@@ -387,11 +387,14 @@ def test_no_narration_starts_when_recording_used_the_whole_window(monkeypatch):
 # ── readers window on the miss's own date ───────────────────────────────────────────────────────────
 
 
-def test_the_window_predicate_checks_the_miss_date_of_both_sources_behind_the_write_time_prefilter():
+def test_the_window_predicate_starts_from_the_miss_date_of_both_sources():
+    # Starts from the misses scored in the window (idx_oracle_pred_scored_at), not from rows written
+    # in it, so backfilled old misses add no cost (2026-11-29).
     sql = miss_on_or_after_sql(":cutoff")
-    assert sql.startswith("(tp.generated_at >= :cutoff AND (")
-    assert "op_w.id = tp.prediction_id AND op_w.scored_at >= :cutoff" in sql
-    assert "orr_w.id = tp.trade_id AND orr_w.closed_at >= :cutoff" in sql
+    assert sql.startswith("(tp.id IN (SELECT tp_p.id FROM trade_postmortems tp_p JOIN ")
+    assert "ON op_w.id = tp_p.prediction_id WHERE op_w.scored_at >= :cutoff" in sql
+    assert "ON orr_w.id = tp_t.trade_id WHERE orr_w.closed_at >= :cutoff" in sql
+    assert "generated_at" not in sql and "verdict" not in sql   # every verdict, as before
 
 
 @pytest.mark.parametrize("reader", ["load_postmortems", "load_postmortems_top_n", "count_postmortems"])

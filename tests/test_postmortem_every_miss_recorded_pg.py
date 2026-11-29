@@ -226,6 +226,36 @@ def test_the_postmortem_readers_exclude_a_record_of_an_old_miss(mixed_window, mo
     assert pm_mod.count_postmortems(pg, days=365) == 4
 
 
+def test_a_postmortem_of_a_prediction_later_rescored_still_reads_by_its_date(pg):
+    # Same rows as the earlier form: 130 production postmortems belong to predictions later rescored hit.
+    _miss(pg, "rescored", RECENT)
+    pm_mod._store_postmortem(pg, _pm(), trade_id=None, prediction_id="rescored")
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE oracle_predictions SET verdict = 'hit' WHERE id = 'rescored'"))
+    assert [r["prediction_id"] for r in pm_mod.load_postmortems(pg, days=30)] == ["rescored"]
+
+
+def test_a_prediction_rescored_into_the_window_after_its_postmortem_reads_by_its_miss_date(pg):
+    # Partner review: 2,582 production postmortems predate their prediction's (moved) scored_at.
+    _miss(pg, "moved", OLD)
+    pm_mod._store_postmortem(pg, _pm(), trade_id=None, prediction_id="moved")
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE trade_postmortems SET generated_at = now() - interval '200 days' WHERE prediction_id = 'moved'"))
+        conn.execute(text("UPDATE oracle_predictions SET scored_at = now() - interval '2 days' WHERE id = 'moved'"))
+    assert [r["prediction_id"] for r in pm_mod.load_postmortems(pg, days=30)] == ["moved"]
+
+
+def test_backfilled_rows_of_old_misses_are_not_read_whatever_their_number(pg):
+    # The readers start from the miss date: rows written today for May misses never enter.
+    _miss(pg, "recent", RECENT)
+    pm_mod._store_postmortem(pg, _pm(), trade_id=None, prediction_id="recent")
+    for i in range(200):
+        _miss(pg, f"may{i}", OLD)
+        pm_mod._store_postmortem(pg, _pm(), trade_id=None, prediction_id=f"may{i}")
+    assert pm_mod.count_postmortems(pg, days=30) == 1
+    assert [r["prediction_id"] for r in pm_mod.load_postmortems_top_n(pg, n=5, days=30)] == ["recent"]
+
+
 def test_trace_evolver_loads_only_recent_misses(mixed_window):
     from oracle.trace_evolver import TraceAnalyzer
 
