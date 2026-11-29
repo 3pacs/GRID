@@ -1,18 +1,25 @@
-"""PostgreSQL proof for migration op_scored_at_idx_20261129 (2026-11-29).
+"""PostgreSQL proof for migration op_scored_at_idx_20261129 and the Oracle's bootstrap (2026-11-29).
 
-The postmortem readers start from predictions scored inside their window through this index, so
-their cost no longer grows with backfilled rows. The migration builds it CONCURRENTLY (outside a
-transaction), is idempotent, rebuilds an INVALID leftover, skips a database without the table, and
-downgrades cleanly.
+The postmortem readers start from predictions scored inside their window through
+``idx_oracle_pred_scored_at``. These cases pin what Codex review 6102546607 asked for:
+* the exact catalog postcondition (table, btree, the single key ``scored_at``, no predicate, valid
+  and ready), after creation and on rerun;
+* a same-name index of another shape is refused, never treated as good or dropped;
+* a database migrated before the Oracle's first start ends with the index, through the real
+  ``OracleEngine._ensure_tables`` boot path, and an existing table is never indexed inline;
+* an interrupted build's INVALID leftover is rebuilt; downgrade removes only this index.
 """
 from __future__ import annotations
 
 import importlib
 import os
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
+
+from oracle import scored_at_index
 
 MIGRATION = "migrations.versions.op_scored_at_idx_20261129"
 
@@ -39,7 +46,7 @@ def pg():
 
 
 def _run(engine, fn_name: str) -> None:
-    """Run upgrade()/downgrade() the way alembic does, on a connection it may autocommit."""
+    """Run upgrade()/downgrade() as alembic's env.py does: one transaction, autocommit blocks inside."""
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
@@ -56,47 +63,95 @@ def _run(engine, fn_name: str) -> None:
         conn.commit()
 
 
-def _state(engine):
+def _status(engine) -> str:
     with engine.connect() as conn:
-        row = conn.execute(text(
-            "SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i"
-            " WHERE i.indexrelid = to_regclass('idx_oracle_pred_scored_at')"
-        )).fetchone()
-    return None if row is None else (row[0], row[1])
+        return scored_at_index.index_status(conn)
 
 
-def _table(engine):
+def _table(engine, rows: int = 500):
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE oracle_predictions (id text PRIMARY KEY, verdict text, scored_at timestamptz)"))
-        conn.execute(text("INSERT INTO oracle_predictions SELECT 'p'||g, 'miss', now() - g * interval '1 hour'"
-                          " FROM generate_series(1, 500) g"))
+        conn.execute(text(f"INSERT INTO oracle_predictions SELECT 'p'||g, 'miss', now() - g * interval '1 hour'"
+                          f" FROM generate_series(1, {rows}) g"))
 
 
-def test_upgrade_builds_a_valid_index_on_scored_at_and_is_idempotent(pg):
+def test_upgrade_builds_exactly_the_expected_index_and_a_rerun_keeps_it(pg):
     _table(pg)
     _run(pg, "upgrade")
-    valid, definition = _state(pg)
-    assert valid is True and definition.endswith("USING btree (scored_at)")
-    _run(pg, "upgrade")                      # a second run leaves the valid index alone
-    assert _state(pg)[0] is True
+    assert _status(pg) == "ready"
+    with pg.connect() as conn:
+        definition = conn.execute(text("SELECT pg_get_indexdef(to_regclass('idx_oracle_pred_scored_at'))")).scalar()
+    assert definition.endswith("ON oracle_predictions USING btree (scored_at)") or "USING btree (scored_at)" in definition
+    _run(pg, "upgrade")
+    assert _status(pg) == "ready"
 
 
-def test_an_invalid_leftover_is_rebuilt(pg):
+@pytest.mark.parametrize("wrong", [
+    "CREATE INDEX idx_oracle_pred_scored_at ON oracle_predictions (verdict)",                    # wrong key
+    "CREATE INDEX idx_oracle_pred_scored_at ON oracle_predictions (scored_at) WHERE verdict = 'miss'",  # partial
+    "CREATE INDEX idx_oracle_pred_scored_at ON oracle_predictions (scored_at, id)",               # two keys
+    "CREATE INDEX idx_oracle_pred_scored_at ON oracle_predictions USING hash (scored_at)",        # not btree
+    "CREATE INDEX idx_oracle_pred_scored_at ON other_table (scored_at)",                          # other table
+])
+def test_a_same_name_index_of_another_shape_is_refused_and_not_dropped(pg, wrong):
+    _table(pg)
+    with pg.begin() as conn:
+        conn.execute(text("CREATE TABLE other_table (scored_at timestamptz)"))
+        conn.execute(text(wrong))
+    assert _status(pg) == "wrong"
+    with pytest.raises(RuntimeError, match="different definition"):
+        _run(pg, "upgrade")
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT to_regclass('idx_oracle_pred_scored_at')")).scalar() is not None
+    _run(pg, "downgrade")                                   # downgrade leaves an unrelated index alone
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT to_regclass('idx_oracle_pred_scored_at')")).scalar() is not None
+
+
+def test_an_invalid_leftover_of_the_right_shape_is_rebuilt(pg):
     _table(pg)
     with pg.connect() as conn:
         conn.execute(text("CREATE INDEX idx_oracle_pred_scored_at ON oracle_predictions (scored_at)"))
         conn.execute(text("UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('idx_oracle_pred_scored_at')"))
         conn.commit()
-    assert _state(pg)[0] is False
+    assert _status(pg) == "invalid"
     _run(pg, "upgrade")
-    assert _state(pg)[0] is True
+    assert _status(pg) == "ready"
 
 
-def test_a_database_without_the_table_is_skipped_and_downgrade_drops_the_index(pg):
-    _run(pg, "upgrade")                      # schema.sql replay: the Oracle creates the table later
-    assert _state(pg) is None
+def test_a_build_that_ends_not_ready_fails_the_migration(pg, monkeypatch):
+    _table(pg)
+    migration = importlib.import_module(MIGRATION)
+    monkeypatch.setattr(migration, "DEFINITION", "ON oracle_predictions (verdict)")   # builds the wrong index
+    with pytest.raises(RuntimeError, match="not 'ready'"):
+        _run(pg, "upgrade")
+
+
+def test_migrated_before_the_oracles_first_start_ends_with_the_index_via_the_real_boot_path(pg):
+    from oracle.engine import OracleEngine
+
+    _run(pg, "upgrade")                                      # no table yet: nothing to index
+    assert _status(pg) == "absent"
+    OracleEngine._ensure_tables(SimpleNamespace(engine=pg))  # the Oracle's own bootstrap
+    assert _status(pg) == "ready"
+    _run(pg, "upgrade")                                      # a later upgrade finds it as expected
+    assert _status(pg) == "ready"
+
+
+def test_the_boot_path_never_builds_on_an_existing_table(pg):
+    from oracle.engine import OracleEngine
+
+    OracleEngine._ensure_tables(SimpleNamespace(engine=pg))  # the real table, created with its index
+    with pg.begin() as conn:
+        conn.execute(text("DROP INDEX idx_oracle_pred_scored_at"))   # an existing table without it
+    OracleEngine._ensure_tables(SimpleNamespace(engine=pg))  # a later start
+    assert _status(pg) == "absent"                           # reported, left to the migration
+    _run(pg, "upgrade")
+    assert _status(pg) == "ready"
+
+
+def test_downgrade_drops_the_index(pg):
     _table(pg)
     _run(pg, "upgrade")
-    assert _state(pg) is not None
     _run(pg, "downgrade")
-    assert _state(pg) is None
+    assert _status(pg) == "absent"

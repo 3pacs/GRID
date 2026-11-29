@@ -929,7 +929,10 @@ class OracleEngine:
 
     def _ensure_tables(self) -> None:
         """Create oracle tables if they don't exist."""
+        from oracle import scored_at_index
+
         with self.engine.begin() as conn:
+            predictions_existed = scored_at_index.table_exists(conn)
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS oracle_predictions (
                     id TEXT PRIMARY KEY,
@@ -961,6 +964,28 @@ class OracleEngine:
                     recording_policy TEXT
                 )
             """))
+            # The postmortem readers' index (oracle/scored_at_index.py). A table created just now is
+            # empty, so the index is built here in the same transaction, instantly: a database
+            # migrated before this first start (migration op_scored_at_idx_20261129 had no table to
+            # index) still ends with it. An existing table is never indexed inline (that would block
+            # writers on a large table); the migration owns it, and a missing one is only reported.
+            if not predictions_existed:
+                conn.execute(text(
+                    f"CREATE INDEX IF NOT EXISTS {scored_at_index.INDEX_NAME} {scored_at_index.DEFINITION}"
+                ))
+            else:
+                try:
+                    # A savepoint, so a failing catalog read cannot abort the boot transaction.
+                    with conn.begin_nested():
+                        index_state = scored_at_index.index_status(conn)
+                except Exception as exc:  # a report only; it must never stop the Oracle's start
+                    index_state = f"unknown ({exc})"
+                if index_state != "ready":
+                    log.warning(
+                        "Oracle: {idx} is {state} on the existing oracle_predictions; postmortem readers "
+                        "fall back to slower plans until migration op_scored_at_idx_20261129 runs",
+                        idx=scored_at_index.INDEX_NAME, state=index_state,
+                    )
             # ADD COLUMN IF NOT EXISTS takes ACCESS EXCLUSIVE on the table even
             # when the column is already there, so it waits behind any open
             # reader of oracle_predictions. 2026-11-06 03:51Z it hit
