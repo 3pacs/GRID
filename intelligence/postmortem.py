@@ -88,21 +88,29 @@ def miss_on_or_after_sql(bound: str, alias: str = "tp") -> str:
 
     Readers window postmortems by the miss's own date, not by when the row was written, so a record
     written today for a miss scored in May never reads as one of this month's lessons. ``bound`` is a
-    SQL expression (``":cutoff"``, ``"NOW() - INTERVAL '30 days'"``). The ``generated_at`` term is
-    implied (a postmortem is written after its miss is scored): the miss dates are checked by primary
-    key only for rows written inside the window. That is as cheap as before while those rows are few
-    (0.11 s on 2026-11-27); for 30 days after a backfill they include every backfilled row (measured
-    ~4 s for 280 K rows). An index on ``oracle_predictions(scored_at) WHERE verdict = 'miss'`` (a
-    migration) would let readers start from the miss date instead.
+    SQL expression (``":cutoff"``, ``"NOW() - INTERVAL '30 days'"``).
+
+    The predicate starts from the predictions scored (and trades closed) inside the window, through
+    ``idx_oracle_pred_scored_at`` (migration op_scored_at_idx_20261129), and keeps the
+    postmortem rows of those: its cost does not depend on how many rows were written recently. The
+    previous form started from rows written inside the window and probed each one's prediction; the
+    postmortem backfill writes months-old misses today, which took the production dashboard count
+    from 0.21 s to 1.09 s at 40 K backfilled rows (2026-11-29). Same rows as that form, with one
+    difference: a prediction re-scored after its postmortem was written (its ``scored_at`` moved later
+    into the window) now reads by its miss date, where the old form's ``generated_at`` term hid it
+    (2,582 such rows on 2026-11-29, none inside a 30-day window). Every verdict counts, as before
+    (130 stored postmortems belong to predictions later rescored as hits). On a 365-day window the
+    index prunes little (99.9% of predictions are scored inside it) and the cost is the old form's
+    order (4.5 s against 6.3 s on a production-scale copy).
     """
     return (
-        f"({alias}.generated_at >= {bound} AND ("
-        f"EXISTS (SELECT 1 FROM {VISIBLE_ORACLE_PREDICTIONS} op_w WHERE op_w.id = {alias}.prediction_id"
-        f" AND op_w.scored_at >= {bound})"
-        f" OR EXISTS (SELECT 1 FROM options_recommendations orr_w WHERE orr_w.id = {alias}.trade_id"
-        f" AND orr_w.closed_at >= {bound})))"
+        f"({alias}.id IN ("
+        f"SELECT tp_p.id FROM trade_postmortems tp_p JOIN {VISIBLE_ORACLE_PREDICTIONS} op_w"
+        f" ON op_w.id = tp_p.prediction_id WHERE op_w.scored_at >= {bound}"
+        f" UNION ALL"
+        f" SELECT tp_t.id FROM trade_postmortems tp_t JOIN options_recommendations orr_w"
+        f" ON orr_w.id = tp_t.trade_id WHERE orr_w.closed_at >= {bound}))"
     )
-
 
 # The baseline prose of a row: what it said when first written. A narrated row keeps the values it
 # replaced in full_analysis.rule_narrative; any other row's columns never change after insert.
@@ -1623,8 +1631,8 @@ def _store_postmortem(
     batch's ``NOT IN`` check before either inserted. A transaction-scoped advisory lock on the key makes
     the existence check and the insert atomic between writers on PostgreSQL.
     """
-    # Write chronology: a record is written after its miss. Readers prefilter on generated_at
-    # (miss_on_or_after_sql), so a record dated before its own miss would be invisible to them.
+    # Write chronology: a record is written after its miss, never dated before it (an invariant the
+    # postmortem history relies on; Codex review 6093994627).
     miss_when = _as_utc(_parse_iso(getattr(pm, "miss_at", None)))
     written_when = _as_utc(_parse_iso(getattr(pm, "generated_at", None)))
     if miss_when is not None and written_when is not None and written_when < miss_when:
@@ -1997,8 +2005,9 @@ def postmortem_coverage(engine: Engine, days: int = 30) -> dict[str, Any]:
 
     The window is on the miss's own date, the population is exactly what the batch selects, and a
     failure with no record is reported as ``not_analysed`` (not "waiting": nothing guarantees a later
-    run reaches it once it leaves the window). Scans oracle_predictions by scored date (no index on it
-    today), so it belongs on cached or batch paths, not on a hot request.
+    run reaches it once it leaves the window). Reads oracle_predictions by scored date through
+    ``idx_oracle_pred_scored_at``; it still counts every eligible miss of the window, so it belongs on
+    cached or batch paths, not on a hot request.
     """
     cutoff = date.today() - timedelta(days=days)
     has_row = "EXISTS (SELECT 1 FROM trade_postmortems tp WHERE tp.{col} = src.id)"
