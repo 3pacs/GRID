@@ -59,5 +59,35 @@ def index_status(conn: Any) -> str:
     return "ready" if (is_valid and is_ready) else "invalid"
 
 
+def index_owner(conn: Any) -> str | None:
+    """The relation the same-name index belongs to (``schema.table``), or None when there is none."""
+    return conn.execute(
+        text("SELECT indrelid::regclass::text FROM pg_index WHERE indexrelid = to_regclass(:n)"),
+        {"n": INDEX_NAME},
+    ).scalar()
+
+
+def main() -> int:
+    """The operator's completion check after a deploy: ``python -m oracle.scored_at_index``.
+
+    Prints the status and exits 0 when it is ``ready``, 1 when it is not, and 2 when there is no
+    ``oracle_predictions`` table yet (expected before the Oracle's first start, which creates both).
+    """
+    from db import get_engine
+
+    with get_engine().connect() as conn:
+        if not table_exists(conn):
+            print(f"{INDEX_NAME}: no {TABLE} table yet (the Oracle's first start creates both)")
+            return 2
+        status = index_status(conn)
+        owner = index_owner(conn) if status == "wrong" else None
+    print(f"{INDEX_NAME}: {status}" + (f" (the existing index is on {owner})" if owner else ""))
+    return 0 if status == "ready" else 1
+
+
 def table_exists(conn: Any) -> bool:
     return conn.execute(text("SELECT to_regclass(:t)"), {"t": TABLE}).scalar() is not None
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

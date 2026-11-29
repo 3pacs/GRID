@@ -34,7 +34,8 @@ The shape is decided and confirmed by ``oracle.scored_at_index.index_status`` (o
   and drops nothing. An operator decides what that index is.
 * No ``oracle_predictions`` table (a schema.sql replay, or a database migrated before the Oracle's
   first start): nothing to index, so nothing is done. The Oracle's ``_ensure_tables`` creates the
-  index in the same transaction as the new, empty table (``tests/test_oracle_pred_scored_at_idx_
+  index in the same transaction as the new, empty table, and refuses to start unless the result is
+  ``ready`` (a same-name relation elsewhere is left in place, not dropped) (``tests/test_oracle_pred_scored_at_idx_
   migration_pg.py`` runs that path). On an existing table it never builds inline.
 
 Cost and timing (operator, read this)
@@ -52,9 +53,10 @@ Cost and timing (operator, read this)
   older transaction the build must outlive).
 * Progress: ``SELECT phase, blocks_done, blocks_total, lockers_done, lockers_total FROM
   pg_stat_progress_create_index``. Abort by hand: ``pg_cancel_backend(<pid>)`` from that view,
-  with the same outcome as a timeout. Done means ``index_status`` reports ``ready``:
-  ``SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid =
-  to_regclass('idx_oracle_pred_scored_at')``.
+  with the same outcome as a timeout. Done means the exact postcondition, not only the validity
+  flags: ``python -m oracle.scored_at_index`` prints ``ready`` and exits 0 (it runs
+  ``index_status``: table, btree, single key ``scored_at``, no predicate, valid and ready); it
+  exits 1 for any other status and 2 when there is no ``oracle_predictions`` table yet.
 
 Downgrade drops the index (``CONCURRENTLY``, with the same bounds) only when it has this index's
 exact shape. No data is touched either way.

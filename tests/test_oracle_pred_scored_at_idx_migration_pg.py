@@ -138,6 +138,35 @@ def test_migrated_before_the_oracles_first_start_ends_with_the_index_via_the_rea
     assert _status(pg) == "ready"
 
 
+def test_a_fresh_boot_with_a_same_name_index_elsewhere_refuses_and_drops_nothing(pg):
+    # Codex review 6102609101: IF NOT EXISTS would skip silently; the boot now requires 'ready'.
+    from oracle.engine import OracleEngine
+
+    with pg.begin() as conn:
+        conn.execute(text("CREATE TABLE other_table (scored_at timestamptz)"))
+        conn.execute(text("CREATE INDEX idx_oracle_pred_scored_at ON other_table (scored_at)"))
+    _run(pg, "upgrade")                                      # no oracle_predictions: nothing to index
+    with pytest.raises(RuntimeError, match="already exists \\(on other_table\\)"):
+        OracleEngine._ensure_tables(SimpleNamespace(engine=pg))
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT to_regclass('oracle_predictions')")).scalar() is None   # rolled back
+        owner = conn.execute(text(
+            "SELECT indrelid::regclass::text FROM pg_index WHERE indexrelid = to_regclass('idx_oracle_pred_scored_at')"
+        )).scalar()
+    assert owner == "other_table"                            # the unrelated index is untouched
+
+
+def test_the_operator_check_reports_the_exact_status(pg, monkeypatch, capsys):
+    import db
+
+    monkeypatch.setattr(db, "get_engine", lambda: pg)
+    assert scored_at_index.main() == 2 and "no oracle_predictions table yet" in capsys.readouterr().out
+    _table(pg)
+    assert scored_at_index.main() == 1 and "absent" in capsys.readouterr().out
+    _run(pg, "upgrade")
+    assert scored_at_index.main() == 0 and "ready" in capsys.readouterr().out
+
+
 def test_the_boot_path_never_builds_on_an_existing_table(pg):
     from oracle.engine import OracleEngine
 

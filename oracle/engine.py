@@ -973,6 +973,20 @@ class OracleEngine:
                 conn.execute(text(
                     f"CREATE INDEX IF NOT EXISTS {scored_at_index.INDEX_NAME} {scored_at_index.DEFINITION}"
                 ))
+                # IF NOT EXISTS skips silently when a relation of that name exists elsewhere; the same
+                # exact postcondition as the migration's applies (Codex review 6102609101). Nothing
+                # unrelated is dropped: the start fails until an operator resolves the name.
+                # The rule: a brand-new table refuses to start without the exact index (a fresh
+                # database has nothing to lose by stopping); an existing table only warns (below),
+                # so a running Oracle is never stopped over this index, which the migration owns.
+                created_state = scored_at_index.index_status(conn)
+                if created_state != "ready":
+                    owner = scored_at_index.index_owner(conn)
+                    raise RuntimeError(
+                        f"{scored_at_index.INDEX_NAME} is {created_state!r} after creating oracle_predictions: "
+                        f"a relation of that name already exists (on {owner or 'an unknown relation'}). "
+                        "Rename or drop it by hand, then start again; nothing was dropped."
+                    )
             else:
                 try:
                     # A savepoint, so a failing catalog read cannot abort the boot transaction.
