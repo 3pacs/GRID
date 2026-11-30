@@ -629,7 +629,10 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
             check()
             counts = oracle._last_store_counts
             from oracle.forward_health import pass_outcome
-            outcome = pass_outcome(captured, getattr(oracle, "_last_forward_detail", None))
+            from oracle.forward_receipt import duplicate_forecast_count
+            detail = getattr(oracle, "_last_forward_detail", None)
+            verdicts = getattr(oracle, "_last_guard_verdicts", None)
+            outcome = pass_outcome(captured, detail)
             if outcome["all_abstained"]:
                 # 2026-11-23..25: three sessions of this reported "completed".
                 log.error(
@@ -666,6 +669,8 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
                 "new_record_rows": counts.get("inserted", 0),
                 "duplicates": counts.get("duplicates", 0),
                 "unchanged_forecasts": counts.get("duplicates", 0),
+                "duplicate_forecasts": duplicate_forecast_count(detail, captured),
+                "guard_evaluated": len(verdicts) if type(verdicts) is list else None,
                 "rejected": counts.get("rejected", 0),
                 "rejected_models": counts.get("rejected", 0),
                 "failed_tickers": counts.get("failed_tickers", 0),
@@ -852,6 +857,15 @@ def _run_oracle_forward_step(
         # Covers timeout, errors and successful return; orphan callbacks never
         # regain admission on a later cycle or after a wall-clock rollback.
         cancelled.set()
+        # A single metadata-only receipt from the outer worker, including
+        # timeouts. No extra DB query, fetch, or public output.
+        try:
+            import json
+            from oracle.forward_receipt import make_forward_receipt
+            receipt = make_forward_receipt(now, cycle_result.get("oracle"))
+            log.info("Oracle forward receipt {receipt}", receipt=json.dumps(receipt, sort_keys=True))
+        except Exception:  # noqa: BLE001 - do not affect cadence or alerts
+            log.warning("Oracle forward receipt unavailable")
         # A pass that left the session waiting may be followed sooner than an
         # hour later; an exception keeps the hourly gap.
         try:
