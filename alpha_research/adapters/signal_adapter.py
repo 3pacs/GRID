@@ -50,6 +50,9 @@ def publish_factor_signals(
     confidence: float = 0.6,
     valid_hours: int = 24,
     signal_type: str | None = None,
+    *,
+    max_lag_rows: int = 0,
+    universe: str | None = None,
 ) -> int:
     """
     Publish a cross-sectional factor signal to SignalRegistry.
@@ -62,6 +65,12 @@ def publish_factor_signals(
       - "momentum"   (top=BULLISH, bottom=BEARISH): dual_horizon_*, vol_regime_*
       - unknown:     publish as NEUTRAL (no direction asserted)
 
+    ``max_lag_rows`` lets a ticker blank on the last row use its own value
+    from up to that many rows earlier (``session_panels.latest_cross_section``);
+    0 is the last row alone. ``universe`` names the calendar view the panel
+    was computed on and, when given, stamps it and each ticker's row date
+    (``session_date``) into the metadata.
+
     Returns number of signals registered.
     """
     if as_of_date is None:
@@ -71,7 +80,9 @@ def publish_factor_signals(
     if signal_panel.empty:
         return 0
 
-    latest = signal_panel.iloc[-1].dropna()
+    from alpha_research.data.session_panels import latest_cross_section
+
+    latest, row_dates = latest_cross_section(signal_panel, max_lag_rows=max_lag_rows)
     if len(latest) < 5:
         return 0
 
@@ -125,7 +136,11 @@ def publish_factor_signals(
             ticker=str(ticker),
             z_score=float(rank_value - 0.5) * 2,
             freshness_hours=float(valid_hours),
-            metadata={"signal_name": signal_name, "rank": float(rank_value)},
+            metadata={
+                "signal_name": signal_name, "rank": float(rank_value),
+                **({"universe": universe, "session_date": row_dates[ticker].isoformat()}
+                   if universe is not None else {}),
+            },
             provenance=f"alpha_research/{signal_name} as_of {as_of_date}",
         )
         signals.append(sig)
@@ -196,9 +211,47 @@ def publish_regime_signal(
     return SignalRegistry.register([sig], engine)
 
 
-def publish_all_alpha_signals(engine: Engine, as_of_date: date | None = None) -> dict:
+#: Calendar views the factor signals are computed and ranked on
+#: (``alpha_research.data.session_panels``). Equities rank against equities
+#: on completed XNYS sessions; continuous (24/7) instruments against each
+#: other on completed UTC days.
+EQUITY_SESSIONS_UNIVERSE = "us_equity_completed_sessions"
+CONTINUOUS_DAYS_UNIVERSE = "continuous_completed_utc_days"
+
+
+def _factor_universes(prices: pd.DataFrame, now: datetime) -> list[tuple[str, pd.DataFrame]]:
+    """The non-empty calendar views of ``prices`` a factor signal runs on, at ``now``."""
+    from alpha_research.data.session_panels import (
+        completed_equity_sessions,
+        completed_utc_days,
+        split_by_trading_calendar,
+    )
+
+    equities, continuous = split_by_trading_calendar(prices)
+    views = [
+        (EQUITY_SESSIONS_UNIVERSE, completed_equity_sessions(equities, now)),
+        (CONTINUOUS_DAYS_UNIVERSE, completed_utc_days(continuous, now)),
+    ]
+    return [(name, view) for name, view in views if not view.empty and len(view.columns)]
+
+
+def publish_all_alpha_signals(
+    engine: Engine, as_of_date: date | None = None, *, now: datetime | None = None,
+) -> dict:
     """
     Run all alpha research signals and publish to SignalRegistry.
+
+    The three factor signals are computed per calendar universe
+    (``_factor_universes``): equities on XNYS sessions whose close is
+    complete at ``now`` (default: the wall clock), continuous instruments on
+    UTC days that have ended. Before 2026-12-01 they ran on the mixed panel
+    and ranked its last row, which blanked every equity on Mondays, after
+    holidays and whenever "today" held a 24/7 print or a partial value
+    (``alpha_research/data/session_panels.py`` has the production counts).
+    Each universe's ranks are published under the same source; a ticker
+    whose close for the newest completed session has not landed is ranked
+    from its own previous session (``max_lag_rows=1``), and every row says
+    which universe and session it describes.
 
     Returns dict of signal_name → count registered.
     """
@@ -213,29 +266,30 @@ def publish_all_alpha_signals(engine: Engine, as_of_date: date | None = None) ->
 
     if as_of_date is None:
         as_of_date = date.today()
+    if now is None:
+        now = datetime.now(timezone.utc)
 
     results = {}
 
-    # 1. Vol-Price Divergence (proven signal: Sharpe 0.94 on GRID data)
+    # 1. Factor signals, each on its calendar universes:
+    #    vol-price divergence (proven signal: Sharpe 0.94 on GRID data) and
+    #    the equity-tuned momentum signals.
     prices = build_price_panel(engine, start_date=as_of_date - timedelta(days=120), end_date=as_of_date)
     if not prices.empty:
-        vpd_signal = vol_price_divergence(prices)
-        results["vol_price_divergence"] = publish_factor_signals(
-            engine, "vol_price_divergence", vpd_signal, as_of_date
+        factors = (
+            ("vol_price_divergence", vol_price_divergence, {}),
+            ("vol_regime_equity", vol_regime_adaptive_equity, {"top_pct": 0.20, "confidence": 0.5}),
+            ("dual_horizon_equity", dual_horizon_equity, {"top_pct": 0.20, "confidence": 0.5}),
         )
-
-        # 1b. Equity-tuned momentum signals
-        vol_regime_eq = vol_regime_adaptive_equity(prices)
-        results["vol_regime_equity"] = publish_factor_signals(
-            engine, "vol_regime_equity", vol_regime_eq, as_of_date,
-            top_pct=0.20, confidence=0.5,
-        )
-
-        dual_eq = dual_horizon_equity(prices)
-        results["dual_horizon_equity"] = publish_factor_signals(
-            engine, "dual_horizon_equity", dual_eq, as_of_date,
-            top_pct=0.20, confidence=0.5,
-        )
+        universes = _factor_universes(prices, now)
+        for name, compute, kwargs in factors:
+            results[name] = 0
+            for universe, view in universes:
+                published = publish_factor_signals(
+                    engine, name, compute(view), as_of_date,
+                    max_lag_rows=1, universe=universe, **kwargs,
+                )
+                results[name] = results.get(name, 0) + published
 
     # 2. VIX Exposure Scalar
     vix_result = compute_vix_exposure_scalar(engine, as_of_date)
