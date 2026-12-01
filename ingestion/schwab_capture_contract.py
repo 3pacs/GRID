@@ -67,3 +67,36 @@ def can_share_one_minute(
         and have.end <= receipt.captured_at <= as_of
         and as_of - receipt.captured_at <= max_age
     )
+
+
+def project_cash_history(
+    body: dict,
+    receipt: OneMinuteReceipt,
+    need: OneMinuteScope,
+    *,
+    as_of: datetime,
+    max_age: timedelta,
+) -> dict | None:
+    """Narrow a proven private superset for the existing cash-only parser.
+
+    Preserve duplicate and malformed-in-window observations for its validator.
+    Return None for unproven provenance/scope; an empty valid projection doesn't
+    imply completeness or terminate a consumer's missing-bar retry.
+    """
+    if need.extended or not can_share_one_minute(receipt, need, as_of=as_of, max_age=max_age):
+        return None
+    if type(body) is not dict or body.get("symbol") != need.symbol:
+        return None
+    candles = body.get("candles")
+    if type(candles) is not list or len(candles) > 32_768:
+        return None
+    start = int(need.start.timestamp() * 1000)
+    end = int(need.end.timestamp() * 1000)
+    projected = [
+        dict(row) for row in candles
+        if type(row) is dict and type(row.get("datetime")) is int
+        and start <= row["datetime"] < end
+    ]
+    if len(projected) > 1_500:
+        return None
+    return {"symbol": need.symbol, "candles": projected}

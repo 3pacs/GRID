@@ -21,3 +21,23 @@ Both refusals received by the `gex-watch/quote` client were **chain** GETs (15:3
 4. Validate against a normal session using status/counts, not raw values: all required paths still qualify, no missing completed 1m bar relative to baseline, bounded request budget, no new 429s, and Oracle capture separate from a new forecast receipt. Archive/publish no raw Schwab payload. Coordinate one reviewed release and rollback; only the owner applies.
 
 Source anchors: GRID `7927871d` (`ingestion/options_schwab.py`, `api/gamma_board_schwab.py`, `api/gamma_board_intraday.py`, `scripts/record_gamma_time.py`, `scripts/gex_native_volume_snapshot.py`, `scripts/watch_spy_bands.py`); GEX `20ed5d74` (`src/gex-watch/schwab_leg.py`, `schwab_chain.py`). This PR stages a contract only. It changes no polling or release.
+
+### Private minute-history replay
+
+The existing band parser rejects any response with more than 1,500 rows even
+before applying its date filter. The replay reproduces that failure with the
+native volume request's multi-session response. The projection sends only the
+requested cash-session slice, preserving identities, timestamps and conflicting
+rows for the watcher's existing parser. Real native-volume compute and watcher
+cycle match the separate-request baseline on a full session and an early close,
+including healthy, missing latest, internal gap and conflicting duplicate cases.
+The injected history call count goes from two to one; the independent quote
+asked for by the volume lane is unchanged.
+
+The replay uses synthetic replies whose shared bars agree by construction. It
+proves consumer behavior, not Schwab equivalence between the two parameter sets
+or readiness at the different scheduler offsets. Before cutover, compare exact
+provider query shapes, cash-window OHLCV and last completed candle publication,
+and measure retries at the pinned offsets; use only approved private evidence.
+The watcher's normal and recovery calls stay unchanged until then. The new
+projection is not called by live code.
