@@ -995,3 +995,28 @@ def test_the_kind_the_engine_writes_is_the_one_the_plan_reads() -> None:
 
     assert (policy.ABSTENTION_KIND_KEY, policy.ABSTENTION_NO_QUALIFIED_QUOTE) == (
         "abstention_kind", "no_qualified_quote")
+
+
+def test_capture_diagnostic_is_allowlisted_and_does_not_infer_auth(ho) -> None:
+    rows = [
+        {"ticker": "SPY", "status": "SKIPPED", "reason": "schwab_recent_capture"},
+        {"ticker": "QQQ", "status": "FAILED", "reason": "source_access_denied",
+         "error": "private text must not leave adapter", "http_status": 403},
+    ]
+    assert ho._oracle_forward_capture_status(["SPY", "QQQ"], rows) == {
+        "SPY": "schwab_recent_capture", "QQQ": "source_access_denied"}
+    assert ho._oracle_forward_capture_status(["SPY", "QQQ"], rows[:1]) == {
+        "SPY": "schwab_recent_capture", "QQQ": "missing_result"}
+    rows[0] = {"ticker": "SPY", "status": "SUCCESS", "signals": {"private": "ignored"}}
+    rows[1] = {"ticker": "QQQ", "status": "FAILED", "reason": {"private": 1},
+               "error": "401-looking text is not an authenticated classification"}
+    assert ho._oracle_forward_capture_status(["SPY", "QQQ"], rows) == {
+        "SPY": "captured", "QQQ": "capture_failed_unclassified"}
+
+
+def test_optional_bad_no_vote_metadata_cannot_break_retry_outcome() -> None:
+    note = fh.outcome_note("partial", ATTEMPT_CLOCK, {"SPY": "no_capture", "QQQ": "forecast"})
+    malformed = note + "|why.SPY=unicode:²,overlong:" + "9" * 5000 + ",no_vol:1"
+    parsed = fh.parse_outcome_note(malformed)
+    assert parsed["tickers"] == fh.parse_outcome_note(note)["tickers"]
+    assert parsed["no_vote_reasons"] == {"SPY": {"no_vol": 1}}
