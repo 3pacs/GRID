@@ -59,6 +59,7 @@ __all__ = [
     "LONG_DIRECTION_SQL",
     "GradingRule",
     "GradingRun",
+    "HISTORICAL_RULE_VERSIONS",
     "GradedPrediction",
     "InMemorySettledMarket",
     "NOTE_DIRECTION_NOT_GRADEABLE",
@@ -71,6 +72,7 @@ __all__ = [
     "RescoreRun",
     "SettledMarket",
     "SplitEvent",
+    "V2_1",
     "close_in_entry_basis",
     "close_series_id",
     "expiry_session_date",
@@ -199,7 +201,7 @@ class GradingRule:
     session_lookback_days: int = 7
 
 
-# oracle_expiry_close_v2 (live since 2026-11-06):
+# oracle_expiry_close_v2_1 (this module; same rule data as v2):
 # * Prices come only from raw_series through store/observations.py: SUCCESS,
 #   ``YF:{symbol}:close`` (raw, unadjusted -- the basis entry_price is taken
 #   on), one source per price: TIINGO first, then yfinance, per date.
@@ -213,15 +215,31 @@ class GradingRule:
 # * Created at or after that session's close: No data NOTE_NO_SESSION.
 # * A missing close stays Pending until ``grace_days`` after the session
 #   settled, then No data NOTE_NO_PRICE.
-V2 = GradingRule(
-    version="oracle_expiry_close_v2",
+#
+# Why "v2_1" and not v2: oracle_expiry_close_v2 (live 2026-11-06 .. this
+# module) read the same rule through ``read_window``. The closes here come
+# through ``read_completed_closes`` (PostgresSettledMarket), which also refuses
+# rows whose payload says ``capture_state`` != POLICY_ELIGIBLE or another
+# ``price_basis``. The read-only production parity run (2026-12-01, 45 days,
+# 4,389 graded predictions) found 3 verdicts that differ: KPTI after its
+# 2026-11-11 Nasdaq suspension, hit -> No data. So the moved rule carries its
+# own name. v2 stays a historical name only: verdict score_notes written before
+# this module say ``oracle_expiry_close_v2``, and the frozen 2026-11 rescores in
+# scripts/score_oracle_trades.py stamp it. It is not in RULES and cannot be
+# re-run here (its reader is not this seam).
+V2_1 = GradingRule(
+    version="oracle_expiry_close_v2_1",
     sources=("TIINGO", "yfinance"),
     combine="first_source",
     tolerance=None,
 )
 
-RULES: Mapping[str, GradingRule] = {V2.version: V2}
-LIVE_RULE: GradingRule = V2
+RULES: Mapping[str, GradingRule] = {V2_1.version: V2_1}
+LIVE_RULE: GradingRule = V2_1
+
+# Earlier live rule names that appear in stored score_notes and rescores but
+# are not reproducible through this module's seam.
+HISTORICAL_RULE_VERSIONS: frozenset[str] = frozenset({"oracle_expiry_close_v2"})
 
 # Stamped into score_notes whenever a split factor != 1 was applied.
 SPLIT_RULE = "split_adjusted_v1"
@@ -252,6 +270,9 @@ def _rule(rule: GradingRule | str) -> GradingRule:
         return rule
     if isinstance(rule, str) and rule in RULES:
         return RULES[rule]
+    if rule in HISTORICAL_RULE_VERSIONS:
+        raise ValueError(f"unknown grading rule {rule!r}: a historical name, not reproducible "
+                         "through this seam (its reader was read_window)")
     raise ValueError(f"unknown grading rule {rule!r}")
 
 

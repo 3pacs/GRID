@@ -4,7 +4,9 @@ The bug (griddb, 2026-11-06): every one of the 15,792 dedup_keep rows noted
 "No price data at expiry" was stamped on its own expiry date between 00:00
 and 01:59 UTC: a missing close was turned into a final no_data. The rule that
 fixed it (oracle_expiry_close_v2) now lives in evaluation/realized_outcomes.py
-and is tested at that module's interface (tests/test_realized_outcomes.py).
+as oracle_expiry_close_v2_1 (same rule, closes read through
+read_completed_closes) and is tested at that module's interface
+(tests/test_realized_outcomes.py).
 
 Pinned here:
 

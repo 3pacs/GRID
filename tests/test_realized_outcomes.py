@@ -1,7 +1,7 @@
 """Realized outcomes at the module interface (evaluation/realized_outcomes.py).
 
 ``realize`` is tested with the in-memory adapter: every rule case of
-oracle_expiry_close_v2 (session choice, non-trading expiry, no session,
+oracle_expiry_close_v2_1 (session choice, non-trading expiry, no session,
 grace, splits, crypto, thresholds, directions, Held / No data entries,
 lookahead). ``grade_due_predictions`` and ``rescore_predictions`` run on a
 SQLite stand-in through the Postgres adapter (``store.observations`` SQL is
@@ -279,11 +279,11 @@ def test_verdict_thresholds(direction, close, expected, verdict):
     assert out.pnl_pct == pytest.approx(sign * (close - 100.0))  # unrounded percent points
 
 
-def test_verdict_note_is_unchanged_from_the_v2_scorer():
+def test_verdict_note_keeps_the_v2_format_under_the_v2_1_name():
     out = realize(_pred(TUE), _market(_v("SPY", TUE, 101.0)), now=AFTER)
     assert out.note == ("Entry $100.00 → Actual $101.00 (+1.0%) "
-                        "[close 2026-11-03 TIINGO, oracle_expiry_close_v2]")
-    assert (out.rule_version, out.graded_at) == ("oracle_expiry_close_v2", AFTER)
+                        "[close 2026-11-03 TIINGO, oracle_expiry_close_v2_1]")
+    assert (out.rule_version, out.graded_at) == ("oracle_expiry_close_v2_1", AFTER)
 
 
 # ── direction: read, never rewritten ───────────────────────────────────────
@@ -353,11 +353,15 @@ def test_naive_clock_unknown_rule_and_negative_grace_raise():
         realize(pred, market, now=AFTER, rule="oracle_expiry_close_v9")
     with pytest.raises(ValueError, match="unknown grading rule"):
         realize(pred, market, now=AFTER,
-                rule=ro.GradingRule("oracle_expiry_close_v2", ("TIINGO",), "first_source", None))
+                rule=ro.GradingRule("oracle_expiry_close_v2_1", ("TIINGO",), "first_source", None))
+    with pytest.raises(ValueError, match="historical name"):
+        realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2")
     with pytest.raises(ValueError, match="grace_days"):
         realize(pred, market, now=AFTER, grace_days=-1)
-    assert realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2").status == "pending"
-    assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v2"]
+    assert realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2_1").status == "pending"
+    assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v2_1"] is ro.V2_1
+    assert set(ro.RULES) == {"oracle_expiry_close_v2_1"}
+    assert ro.HISTORICAL_RULE_VERSIONS == {"oracle_expiry_close_v2"}
 
 
 # ── grade_due_predictions on a SQLite stand-in ─────────────────────────────
@@ -455,7 +459,7 @@ def test_grading_run_writes_verdicts_and_no_data_and_leaves_the_rest():
     assert (s["held_legacy_entry_price"], s["held_unmarked_null_entry_price"]) == (1, 1)
     assert s["pending_price"] == 1 and s["lost_race"] == 0
     assert s["lessons_written"] == 2 and s["complete"] is True
-    assert s["rule"] == "oracle_expiry_close_v2"
+    assert s["rule"] == "oracle_expiry_close_v2_1"
     assert s["graded_at"] == _ny(TUE, 20).astimezone(UTC).isoformat()
     assert s["processed"] == 7 and s["chunks"] == 4
 
@@ -473,6 +477,37 @@ def test_grading_run_writes_verdicts_and_no_data_and_leaves_the_rest():
         assert c.execute(text(
             "SELECT predictions_made, hits, misses, round(cumulative_pnl, 5) FROM oracle_models"
         )).one() == (2, 1, 1, round(1.23456 - 3.0, 5))
+
+
+def test_a_print_labelled_unknown_is_not_a_close_kpti_parity_case():
+    """The 3 production parity differences (2026-12-01): KPTI after its Nasdaq suspension.
+
+    Tiingo rows after the 2026-11-10 last session are another listing's
+    (dropped by every reader); the yfinance writer labels a print for a ticker
+    with no session convention ``capture_state: UNKNOWN``. ``read_window``
+    (v2) took that print; ``read_completed_closes`` (v2_1) refuses it, so the
+    prediction is No data after the grace window instead of a Verdict.
+    """
+    import json
+
+    eng = _engine()
+    friday = date(2026, 11, 13)
+    with eng.begin() as c:
+        _row(c, "kpti", "KPTI", date(2026, 11, 15), entry=0.20, direction="PUT")
+        c.execute(text(
+            "INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_timestamp, "
+            "pull_status, raw_payload) VALUES ('YF:KPTI:close', 2, :d, 0.0254, :p, 'SUCCESS', :pl)"
+        ), {"d": friday, "p": _ny(friday, 23).astimezone(UTC), "pl": json.dumps({
+            "price_basis": "YF:KPTI:close", "capture_state": "UNKNOWN",
+            "capture_reason": "daily_session_policy_unknown"})})
+        # Control: the same print with no payload label is a close.
+        _row(c, "control", "KPTX", date(2026, 11, 15), entry=0.20, direction="PUT")
+        _close(c, "KPTX", friday, 0.0254, _ny(friday, 23), src=2)
+    s = grade_due_predictions(eng, now=datetime(2026, 12, 1, 7, 40, tzinfo=UTC)).summary()
+    assert (s["hits"], s["no_data_by_reason"]) == (1, {"no_price": 1})
+    rows = _rows(eng)
+    assert rows["kpti"][0::5] == ("no_data", ro.NOTE_NO_PRICE)
+    assert rows["control"][0] == "hit"
 
 
 def test_a_second_run_writes_nothing_new():
@@ -535,7 +570,7 @@ def test_live_grader_refuses_a_naive_clock_and_takes_no_rule():
     with pytest.raises(ValueError, match="timezone-aware"):
         grade_due_predictions(_engine(), now=datetime(2026, 11, 4))
     with pytest.raises(TypeError):
-        grade_due_predictions(_engine(), now=AFTER, rule="oracle_expiry_close_v2")  # type: ignore[call-arg]
+        grade_due_predictions(_engine(), now=AFTER, rule="oracle_expiry_close_v2_1")  # type: ignore[call-arg]
 
 
 def test_a_stale_selection_loses_the_race_and_counts_nothing():
@@ -589,7 +624,7 @@ def test_rescore_dry_run_projects_and_writes_nothing():
         _row(c, "r-3", "SPY", TUE)                       # pending: not a candidate
         _close(c, "SPY", TUE, 103.0, _ny(TUE, 19))
     before = _rows(eng)
-    run = rescore_predictions(eng, rule="oracle_expiry_close_v2", now=AFTER)
+    run = rescore_predictions(eng, rule="oracle_expiry_close_v2_1", now=AFTER)
     s = run.summary()
     assert s["mode"] == "dry_run" and s["rows_appended"] == 0
     assert s["counts"] == {"hit": 1, "no_data": 1, "rows_to_append": 1, "already_rescored": 0}
@@ -616,7 +651,7 @@ def test_rescore_apply_appends_verdicts_once_and_never_touches_predictions():
         row = c.execute(text(
             "SELECT verdict, official, score_class, actual_move_pct, expiry_rule, prior_verdict "
             "FROM oracle_prediction_rescores")).one()
-    assert row == ("hit", 0, "exploratory_hindsight", 3.1235, "oracle_expiry_close_v2", "no_data")
+    assert row == ("hit", 0, "exploratory_hindsight", 3.1235, "oracle_expiry_close_v2_1", "no_data")
 
 
 def test_rescore_refuses_to_create_its_table():

@@ -14,9 +14,9 @@ PUT, anything else is closed as No data "Direction not gradeable".
 
 ``--rescore-no-data`` and ``--rescore-splits`` are frozen history: the
 hindsight rescores of 2026-11 (bug-closed no_data rows, split-spanning
-verdicts) under oracle_expiry_close_v2. They keep their own close lookup
-below so their recorded projections stay reproducible; nothing new calls
-them. Dry run unless ``--apply``; with ``--apply`` they only append to
+verdicts) under oracle_expiry_close_v2 (the read_window reader). They keep
+their own close lookup below so their recorded projections stay
+reproducible; nothing new calls them. Dry run unless ``--apply``; with ``--apply`` they only append to
 ``oracle_prediction_rescores`` (exploratory hindsight, never official) and
 never update oracle_predictions.
 """
@@ -47,8 +47,8 @@ from config import settings
 from evaluation.realized_outcomes import (
     NOTE_NO_PRICE,
     NOTE_NO_SESSION,
-    RULES,
     SPLIT_RULE,
+    V2_1,
     close_series_id,
     expiry_session_date,
     grade_due_predictions,
@@ -121,7 +121,8 @@ def get_yf_symbol(ticker: str) -> str:
 # tickers and dates (e.g. SPY 2026-11-03 754.35, pulled 23:35Z that day).
 #
 # The rule below (EXPIRY_CLOSE_RULE) is what the live scorer used until it
-# moved to evaluation/realized_outcomes.py, and what the hindsight rescores use:
+# moved to evaluation/realized_outcomes.py (as oracle_expiry_close_v2_1, read
+# through read_completed_closes), and what the hindsight rescores use:
 #
 # * Prices come only from ``raw_series`` through ``store/observations.py``:
 #   SUCCESS rows, the latest vintage per obs_date, ``YF:{symbol}:close`` (raw,
@@ -311,10 +312,13 @@ def resolve_expiry_close(
 def classify_outcome(
     direction: str, entry: float, actual: float, expected: float | None,
 ) -> tuple[str, float, float] | None:
-    """``(verdict, actual_move_pct, pnl_pct)`` or None for a non-CALL/PUT row (frozen v2)."""
+    """``(verdict, actual_move_pct, pnl_pct)`` or None for a non-CALL/PUT row (frozen v2).
+
+    The thresholds are v2's, unchanged in oracle_expiry_close_v2_1.
+    """
     if direction not in ("CALL", "PUT"):
         return None
-    return verdict_for(direction, entry, actual, expected, RULES[EXPIRY_CLOSE_RULE])
+    return verdict_for(direction, entry, actual, expected, V2_1)
 
 
 def _score_note(entry: float, res: ExpiryClose, actual_move: float, factor: float = 1.0) -> str:
