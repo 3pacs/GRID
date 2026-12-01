@@ -546,6 +546,47 @@ def _oracle_forward_regular_session(now: datetime) -> bool:
             and wall_time(9, 30) <= local.time() < market_close_time(local.date()))
 
 
+# Reporting only: never copy arbitrary provider errors, URLs or quote data.
+_ORACLE_CAPTURE_SKIP_REASONS = frozenset({
+    "non-equity-session", "non-equity-session or UTC date mismatch", "pre-session",
+    "post-session", "schwab_not_configured", "schwab_recent_rate_limit",
+    "schwab_recent_capture", "no dated regular-market price", "no chain listed",
+})
+_ORACLE_CAPTURE_DENIALS = frozenset({
+    "source_access_denied", "source_stopped",
+    "source_access_denied_before_request", "source_stopped_before_request",
+})
+
+
+def _oracle_forward_capture_status(tickers, rows):
+    """One safe classification per requested ticker, without changing admission."""
+    result = {}
+    for ticker in tickers:
+        matches = [r for r in rows if r.get("ticker") == ticker]
+        if any(r.get("status") == "SUCCESS" for r in matches):
+            result[ticker] = "captured"
+        elif len(matches) != 1:
+            result[ticker] = "missing_result" if not matches else "ambiguous_result"
+        else:
+            row = matches[0]
+            status, reason = row.get("status"), row.get("reason")
+            if isinstance(reason, str) and reason in _ORACLE_CAPTURE_DENIALS:
+                tag = reason
+            elif status == "SKIPPED" and isinstance(reason, str) and reason in _ORACLE_CAPTURE_SKIP_REASONS:
+                tag = reason
+            elif status == "DEFERRED":
+                tag = "budget_deferred"
+            elif status == "NO_NEW_DATA" and row.get("no_options") is True:
+                tag = "no_listed_options"
+            elif status == "FAILED":
+                tag = ("provider_no_data" if row.get("error") == "no data from options provider"
+                       else "capture_failed_unclassified")
+            else:
+                tag = "capture_not_admitted_unclassified"
+            result[ticker] = tag
+    return result
+
+
 def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]) -> dict[str, Any]:
     """Existing Oracle measurement, serialized and throttled across restarts.
 
@@ -616,6 +657,9 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
             captured = [ticker for ticker in ORACLE_FORWARD_TICKERS
                         if any(row.get("ticker") == ticker and row.get("status") == "SUCCESS"
                                for row in capture)]
+            capture_status = _oracle_forward_capture_status(ORACLE_FORWARD_TICKERS, capture)
+            if len(captured) < len(ORACLE_FORWARD_TICKERS):
+                log.info("Oracle forward capture receipt: {status}", status=capture_status)
             if not captured:
                 _record_oracle_forward_outcome(
                     engine, "no_capture", attempt_at, dict.fromkeys(ORACLE_FORWARD_TICKERS, "no_capture"))
