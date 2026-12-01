@@ -616,6 +616,7 @@ jobs:
             tests/test_hermes_timeout_budgets.py::test_forward_capture_failure_never_generates_and_attempt_remains_durable \
             tests/test_hermes_timeout_budgets.py::test_forward_existing_worker_lock_defers_without_capture_or_attempt \
             tests/test_score_oracle_trades_expiry_close.py::test_postgres_competing_scorers_count_and_emit_once \
+            tests/test_realized_outcomes_pg.py \
             | tee /tmp/grid-oracle-forward-pg.txt
           if grep -qE "^SKIPPED \[" /tmp/grid-oracle-forward-pg.txt; then
             echo "::error::An Oracle forward measurement PostgreSQL contract was skipped"

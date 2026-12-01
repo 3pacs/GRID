@@ -1,22 +1,21 @@
-"""S1: oracle expiry-close lookup (oracle_expiry_close_v2) and the hindsight rescore.
+"""S1: the callers of the realized-outcome grader, and the frozen hindsight rescore.
 
 The bug (griddb, 2026-11-06): every one of the 15,792 dedup_keep rows noted
 "No price data at expiry" was stamped on its own expiry date between 00:00
-and 01:59 UTC. The old lookup returned None for "the expiry-day close does not
-exist yet", and score_one_chunk() turned that None into a final no_data. A
-weekend expiry could never price at all.
+and 01:59 UTC: a missing close was turned into a final no_data. The rule that
+fixed it (oracle_expiry_close_v2) now lives in evaluation/realized_outcomes.py
+and is tested at that module's interface (tests/test_realized_outcomes.py).
 
 Pinned here:
 
-* trading-day expiry uses that day's close only; a non-trading expiry uses the
-  previous trading close, never the next one (no lookahead);
-* nothing dated after the expiry is read, and an intraday (unsettled) vintage
-  is never a close; reads go through store.observations (SUCCESS only, latest
-  vintage), TIINGO first, yfinance second, raw ``:close`` never ``adj_close``;
-* a missing close leaves the row pending inside the grace window (the exact
-  production failure), and the chunk walk still terminates;
-* the rescore is additive (oracle_predictions untouched), idempotent, and
-  every rescored row is marked exploratory hindsight / not official.
+* the scheduled engine (``OracleEngine.score_expired_predictions``) grades
+  through that module over raw_series: it waits for the settled close, never
+  substitutes an old price, honours the weekend / post-close creation
+  boundary, and counts a verdict once;
+* two real PostgreSQL scorers racing for one row count and emit it once;
+* the frozen 2026-11 rescore is additive (oracle_predictions untouched),
+  idempotent, and every rescored row is marked exploratory hindsight / not
+  official.
 """
 
 from __future__ import annotations
@@ -30,9 +29,10 @@ import pytest
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 
+import evaluation.realized_outcomes as ro
 import oracle.engine  # noqa: F401  (import the real oracle package first; see test_oracle_null_readers)
 import scripts.score_oracle_trades as sot
-from store.observations import Observation
+from evaluation.realized_outcomes import grade_due_predictions
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NY = ZoneInfo("America/New_York")
@@ -47,125 +47,10 @@ FRI, SAT, SUN, MON, TUE = (date(2026, 10, 30), date(2026, 10, 31), date(2026, 11
                            date(2026, 11, 2), date(2026, 11, 3))
 
 
-def _obs(ticker: str, d: date, value: float, *, pulled: datetime | None = None,
-         source: str = "TIINGO") -> Observation:
-    pulled = pulled or datetime.combine(d, time(19, 30), NY).astimezone(UTC)
-    return Observation(sot.close_series_id(ticker), d, value, pulled, source)
-
-
-def _book(ticker: str, closes: dict[date, float]) -> dict:
-    return {ticker: {d: _obs(ticker, d, v) for d, v in closes.items()}}
-
-
 CREATED = datetime(2026, 10, 20, 14, 0, tzinfo=UTC)
 
 
-# ── session rule ────────────────────────────────────────────────────────────
-
-@pytest.mark.parametrize(("expiry", "session"), [
-    (TUE, TUE),                                   # trading day: itself
-    (SAT, FRI), (SUN, FRI),                       # weekend: previous close
-    (date(2026, 11, 26), date(2026, 11, 25)),     # Thanksgiving -> Wednesday
-    (date(2026, 4, 3), date(2026, 4, 2)),         # Good Friday -> Thursday
-    (date(2026, 4, 5), date(2026, 4, 2)),         # Easter Sunday -> Thursday
-])
-def test_expiry_session_is_the_last_trading_day_on_or_before_expiry(expiry, session):
-    assert sot.expiry_session_date("SPY", expiry) == session
-    assert sot.expiry_session_date("SPY", expiry) <= expiry
-
-
-def test_crypto_trades_every_day():
-    assert sot.expiry_session_date("BTC", SAT) == SAT
-    assert sot.close_series_id("BTC") == "YF:BTC-USD:close"
-
-
-@pytest.mark.parametrize("day", [date(2026, 11, 27), date(2026, 12, 24),
-                                 date(2027, 11, 26), date(2028, 7, 3)])
-def test_cash_equity_half_day_closes_at_one_eastern(day):
-    assert sot.session_close_utc("SPY", day) == datetime.combine(day, time(13), NY).astimezone(UTC)
-    # A decision after an early close has not forecast that session's result.
-    result = sot.resolve_expiry_close(
-        _book("SPY", {day: 101}), "SPY", day,
-        created_at=datetime.combine(day, time(13, 1), NY),
-        now=datetime.combine(day, time(20), NY),
-    )
-    assert result.status == "no_data" and result.note == sot.NOTE_NO_SESSION
-
-
-def test_day_before_observed_independence_holiday_is_not_invented_half_day():
-    day = date(2026, 7, 2)
-    assert sot.session_close_utc("SPY", day) == datetime.combine(day, time(16), NY).astimezone(UTC)
-
-
-def test_close_series_is_raw_close_never_adjusted():
-    assert sot.close_series_id("AAPL") == "YF:AAPL:close"
-    assert "adj_close" not in sot.close_series_id("AAPL")
-
-
-# ── resolve_expiry_close ────────────────────────────────────────────────────
-
-def test_trading_day_expiry_uses_that_days_close_only():
-    book = _book("SPY", {MON: 752.10, TUE: 754.35})
-    res = sot.resolve_expiry_close(book, "SPY", TUE, created_at=CREATED,
-                                   now=datetime(2026, 11, 4, 1, tzinfo=UTC))
-    assert (res.status, res.price, res.session_date) == ("priced", 754.35, TUE)
-
-
-def test_trading_day_without_its_close_never_falls_back_to_an_earlier_close():
-    book = _book("SPY", {MON: 752.10})
-    inside = sot.resolve_expiry_close(book, "SPY", TUE, created_at=CREATED,
-                                      now=datetime(2026, 11, 5, tzinfo=UTC))
-    assert inside.status == "pending" and inside.price is None
-    after = sot.resolve_expiry_close(book, "SPY", TUE, created_at=CREATED,
-                                     now=datetime(2026, 11, 8, tzinfo=UTC))
-    assert after.status == "no_data" and after.note == sot.NOTE_NO_PRICE
-
-
-def test_the_production_failure_expiry_day_at_midnight_stays_pending():
-    """Exactly what closed 15,792 rows: run at 00:00Z on the expiry date."""
-    res = sot.resolve_expiry_close({}, "SPY", TUE, created_at=CREATED,
-                                   now=datetime(2026, 11, 3, 0, 0, 7, tzinfo=UTC))
-    assert res.status == "pending"
-
-
-def test_weekend_expiry_uses_the_previous_close_not_the_next():
-    book = _book("SPY", {FRI: 755.72, MON: 752.10})
-    for expiry in (SAT, SUN):
-        res = sot.resolve_expiry_close(book, "SPY", expiry, created_at=CREATED,
-                                       now=datetime(2026, 11, 4, tzinfo=UTC))
-        assert (res.status, res.price, res.session_date) == ("priced", 755.72, FRI)
-
-
-def test_weekend_expiry_prices_at_saturday_midnight_run():
-    book = _book("SPY", {FRI: 755.72})
-    res = sot.resolve_expiry_close(book, "SPY", SAT, created_at=CREATED,
-                                   now=datetime(2026, 10, 31, 0, 0, 7, tzinfo=UTC))
-    assert res.status == "priced" and res.price == 755.72
-
-
-def test_prediction_created_after_the_session_closed_is_unscorable():
-    """Created Saturday, expiring Sunday: no session between the two."""
-    book = _book("SPY", {FRI: 755.72})
-    res = sot.resolve_expiry_close(
-        book, "SPY", SUN, created_at=datetime(2026, 10, 31, 9, tzinfo=UTC),
-        now=datetime(2026, 11, 4, tzinfo=UTC),
-    )
-    assert res.status == "no_data" and res.note == sot.NOTE_NO_SESSION
-
-
-def test_classify_outcome_matches_the_scorer_thresholds():
-    assert sot.classify_outcome("CALL", 100.0, 106.0, 10.0)[0] == "hit"
-    assert sot.classify_outcome("CALL", 100.0, 102.0, 10.0)[0] == "partial"
-    assert sot.classify_outcome("PUT", 100.0, 102.0, -10.0)[0] == "miss"
-    assert sot.classify_outcome("NONE", 100.0, 102.0, 1.0) is None
-
-
-def test_explicit_zero_expected_move_is_not_replaced_with_a_one_percent_target():
-    assert sot.classify_outcome("CALL", 100.0, 100.1, 0.0)[0] == "hit"
-    assert sot.classify_outcome("CALL", 100.0, 100.1, None)[0] == "partial"
-
-
-# ── load_expiry_closes over raw_series (SQLite stand-in) ───────────────────
+# ── raw_series + oracle_predictions on a SQLite stand-in ──────────────────
 
 def _price_engine():
     eng = create_engine("sqlite://", connect_args={"detect_types": sqlite3.PARSE_DECLTYPES})
@@ -196,44 +81,7 @@ def _ny(d: date, hh: int, mm: int = 0) -> datetime:
     return datetime.combine(d, time(hh, mm), NY)
 
 
-def test_load_reads_settled_success_closes_and_never_after_end():
-    eng = _price_engine()
-    with eng.begin() as c:
-        _raw(c, "YF:SPY:close", 1, FRI, 755.72, _ny(FRI, 19, 30))
-        _raw(c, "YF:SPY:close", 1, MON, 752.10, _ny(MON, 19, 30))       # after end
-        _raw(c, "YF:SPY:adj_close", 1, FRI, 700.00, _ny(FRI, 19, 30))   # wrong basis
-        _raw(c, "YF:SPY:close", 1, TUE, 0.0, _ny(TUE, 19), "FAILED")    # failure marker
-    with eng.connect() as c:
-        book = sot.load_expiry_closes(c, ["SPY"], FRI - timedelta(days=7), SAT)
-    assert set(book["SPY"]) == {FRI}
-    assert book["SPY"][FRI].value == 755.72
-
-
-def test_load_rejects_an_intraday_vintage_and_takes_the_settled_one():
-    eng = _price_engine()
-    with eng.begin() as c:
-        _raw(c, "YF:AAPL:close", 1, TUE, 330.00, _ny(TUE, 11))          # intraday only
-        _raw(c, "YF:AAPL:close", 1, MON, 338.10, _ny(MON, 12))
-        _raw(c, "YF:AAPL:close", 1, MON, 338.32, _ny(MON, 18, 1))       # settled re-pull
-    with eng.connect() as c:
-        book = sot.load_expiry_closes(c, ["AAPL"], MON, TUE)
-    assert TUE not in book["AAPL"]
-    assert book["AAPL"][MON].value == 338.32
-
-
-def test_load_prefers_tiingo_and_falls_back_to_yfinance_per_date():
-    eng = _price_engine()
-    with eng.begin() as c:
-        _raw(c, "YF:SPY:close", 1, MON, 752.10, _ny(MON, 19))
-        _raw(c, "YF:SPY:close", 2, MON, 752.0999, _ny(MON, 23))
-        _raw(c, "YF:SPY:close", 2, TUE, 754.3499, _ny(TUE, 23))
-    with eng.connect() as c:
-        book = sot.load_expiry_closes(c, ["SPY"], MON, TUE)
-    assert (book["SPY"][MON].source, book["SPY"][MON].value) == ("TIINGO", 752.10)
-    assert book["SPY"][TUE].source == "yfinance"
-
-
-# ── score_one_chunk: pending rows are left alone and the walk terminates ───
+# ── the scheduled engine grades through evaluation.realized_outcomes ───────
 
 _PRED_DDL = """
 CREATE TABLE oracle_predictions (
@@ -270,38 +118,6 @@ def _pred(c, pid: str, ticker: str, expiry: date, *, entry: float = 100.0, direc
         "VALUES (:id, :cr, :t, :dir, :e, :x, 0.6, :exp, 'm', '{}', :v, :n, :k)"
     ), {"id": pid, "cr": created, "t": ticker, "dir": direction, "e": entry, "x": expiry,
         "exp": expected, "v": verdict, "n": notes, "k": keep})
-
-
-def test_chunk_walk_leaves_awaiting_rows_pending_and_terminates():
-    eng = _pred_engine()
-    with eng.begin() as c:
-        _pred(c, "a-1", "SPY", TUE)
-        _pred(c, "a-2", "SPY", TUE)
-        _pred(c, "b-1", "QQQ", MON)      # priced
-    # A losing row keeps the success-lesson writer (its own connection on the
-    # shared SQLite memory DB) out of the way; lessons are not under test.
-    book = _book("QQQ", {MON: 90.0})
-    now = datetime(2026, 11, 3, 0, 0, 7, tzinfo=UTC)
-    totals: dict[str, int] = {}
-    cursor, calls = None, 0
-    while True:
-        calls += 1
-        assert calls < 10, "chunk walk did not terminate"
-        with eng.begin() as c:
-            counters = sot.score_one_chunk(c, engine=eng, prices=book, today=TUE,
-                                           chunk_size=1, now=now, after=cursor)
-        fetched, cursor = counters.pop("fetched"), counters.pop("cursor")
-        for k, v in counters.items():
-            totals[k] = totals.get(k, 0) + v
-        if fetched == 0 or cursor is None:
-            break
-    assert totals["pending_price"] == 2 and totals["no_data"] == 0
-    assert totals["scored"] == 1
-    with eng.connect() as c:
-        verdicts = dict(c.execute(text("SELECT id, verdict FROM oracle_predictions")).fetchall())
-        notes = c.execute(text("SELECT score_notes FROM oracle_predictions WHERE id='b-1'")).scalar()
-    assert verdicts == {"a-1": "pending", "a-2": "pending", "b-1": "miss"}
-    assert sot.EXPIRY_CLOSE_RULE in notes and "close 2026-11-02 TIINGO" in notes
 
 
 def _scheduled_oracle(eng):
@@ -364,8 +180,7 @@ def test_scheduled_engine_missing_close_grace_does_not_substitute_old_price():
     assert row == ("no_data", None, sot.NOTE_NO_PRICE)
 
 
-@pytest.mark.parametrize("scorer", ["scheduled", "manual"])
-def test_stale_selected_row_cannot_double_count_or_overwrite_verdict(monkeypatch, scorer):
+def test_stale_selected_row_cannot_double_count_or_overwrite_verdict():
     """Replay the stale SELECT an overlapping worker held before the winner committed."""
     from contextlib import contextmanager
     from types import SimpleNamespace
@@ -375,10 +190,9 @@ def test_stale_selected_row_cannot_double_count_or_overwrite_verdict(monkeypatch
     with eng.begin() as c:
         _pred(c, "race", "SPY", TUE)
         _raw(c, "YF:SPY:close", 1, TUE, 101.0, _ny(TUE, 19))
-        cols = ("id, ticker, direction, target_price, entry_price, expiry, confidence, "
-                "expected_move_pct, model_name, ")
-        cols += "null_write_policy, created_at" if scorer == "scheduled" else "signals, created_at"
-        stale = c.execute(text("SELECT " + cols + " FROM oracle_predictions")).fetchall()
+        stale = c.execute(text(
+            "SELECT id, ticker, direction, entry_price, expiry, created_at, expected_move_pct, "
+            "null_write_policy, model_name, confidence FROM oracle_predictions")).fetchall()
     obj = _scheduled_oracle(eng)
     assert obj.score_expired_predictions(now=now)["hits"] == 1
 
@@ -399,17 +213,10 @@ def test_stale_selected_row_cannot_double_count_or_overwrite_verdict(monkeypatch
             yield StaleSelection(conn)
 
     lessons = []
-    if scorer == "scheduled":
-        obj.engine = SimpleNamespace(begin=stale_begin)
-        obj._write_verdict_lessons = lambda rows: lessons.extend(rows) or len(rows)
-        counts = obj.score_expired_predictions(now=now)
-        assert counts["total"] == 0 and counts["hits"] == 0
-    else:
-        monkeypatch.setattr(sot, "_record_success_lesson_safe", lambda **kw: lessons.append(kw))
-        with stale_begin() as c:
-            counts = sot.score_one_chunk(c, engine=eng, prices=_book("SPY", {TUE: 101.0}),
-                                         today=TUE, chunk_size=10, now=now)
-        assert counts["scored"] == 0 and counts["hits"] == 0
+    obj.engine = SimpleNamespace(begin=stale_begin)
+    obj._write_verdict_lessons = lambda rows: lessons.extend(rows) or len(rows)
+    counts = obj.score_expired_predictions(now=now)
+    assert (counts["total"], counts["hits"], counts["lost_race"]) == (0, 0, 1)
     assert lessons == []
     with eng.connect() as c:
         assert c.execute(text("SELECT predictions_made, hits FROM oracle_models")).one() == (1, 1)
@@ -470,33 +277,18 @@ def test_decision_timestamp_is_after_guard_inputs_and_only_committed_rows_return
     monkeypatch.setattr("oracle.hallucination_guard.verify_predictions", guard)
     result = obj.generate_predictions(["SPY"])
     assert captured[0].timestamp == after
-    assert captured[0].timestamp > sot.session_close_utc("SPY", before.date())
+    assert captured[0].timestamp > ro.session_close_utc("SPY", before.date())
     assert [p.id for p in result] == ["committed"]
 
 
-def test_hourly_verdict_lessons_are_queued_without_writing_before_commit(monkeypatch):
-    eng = _pred_engine()
-    with eng.begin() as conn:
-        _pred(conn, "rollback", "SPY", TUE)
-    emitted, queued = [], []
-    monkeypatch.setattr(sot, "_record_success_lesson_safe", lambda **kw: emitted.append(kw))
-    with pytest.raises(RuntimeError, match="force rollback"):
-        with eng.begin() as conn:
-            result = sot.score_one_chunk(
-                conn, engine=eng, prices=_book("SPY", {TUE: 101}), today=TUE,
-                chunk_size=10, now=_ny(TUE, 20), verdicts_after_commit=queued,
-            )
-            assert result["hits"] == 1 and len(queued) == 1
-            assert emitted == []
-            raise RuntimeError("force rollback")
-    assert emitted == []
-    with eng.connect() as conn:
-        assert conn.execute(text("SELECT verdict FROM oracle_predictions WHERE id='rollback'")).scalar() == "pending"
-
-
 @pytest.mark.parametrize("competitor", ["scheduled", "hourly"])
-def test_postgres_competing_scorers_count_and_emit_once(pg_engine, monkeypatch, competitor):
-    """Two real PG transactions select pending before either updates it."""
+def test_postgres_competing_scorers_count_and_emit_once(pg_engine, competitor):
+    """Two real PG transactions select pending before either updates it.
+
+    "scheduled" is OracleEngine.score_expired_predictions; "hourly" is the
+    CLI's call, grade_due_predictions with a lesson callback. Both read the
+    close from a real raw_series through the Postgres adapter.
+    """
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     from uuid import uuid4
@@ -521,12 +313,16 @@ def test_postgres_competing_scorers_count_and_emit_once(pg_engine, monkeypatch, 
                 "cumulative_pnl DOUBLE PRECISION DEFAULT 0, last_updated TIMESTAMPTZ)"
             ))
             c.execute(text("INSERT INTO oracle_models (name) VALUES ('m')"))
+            c.execute(text("CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT)"))
+            c.execute(text(
+                "CREATE TABLE raw_series (id SERIAL PRIMARY KEY, series_id TEXT, source_id INTEGER, "
+                "obs_date DATE, value DOUBLE PRECISION, pull_timestamp TIMESTAMPTZ, "
+                "pull_status TEXT, raw_payload JSONB)"
+            ))
+            c.execute(text("INSERT INTO source_catalog (id, name) VALUES (1, 'TIINGO'), (2, 'yfinance')"))
+            _raw(c, "YF:SPY:close", 1, TUE, 101.0, _ny(TUE, 19))
             _pred(c, "race", "SPY", TUE, keep=True)
-        book = _book("SPY", {TUE: 101.0})
-        monkeypatch.setattr(sot, "load_expiry_closes", lambda *a, **kw: book)
-        monkeypatch.setattr(sot, "load_split_book", lambda *a, **kw: {})
         lessons = []
-        monkeypatch.setattr(sot, "_record_success_lesson_safe", lambda **kw: lessons.append(kw))
         barrier = Barrier(2, timeout=5)
 
         @event.listens_for(eng, "after_cursor_execute")
@@ -536,13 +332,9 @@ def test_postgres_competing_scorers_count_and_emit_once(pg_engine, monkeypatch, 
 
         def run(which):
             if which == "hourly":
-                queued = []
-                with eng.begin() as c:
-                    result = sot.score_one_chunk(c, engine=eng, prices=book, today=TUE,
-                                                 chunk_size=10, now=_ny(TUE, 20),
-                                                 verdicts_after_commit=queued)["scored"]
-                lessons.extend(queued)
-                return result
+                return grade_due_predictions(
+                    eng, now=_ny(TUE, 20), on_committed=lessons.extend,
+                ).summary()["total"]
             obj = _scheduled_oracle(eng)
             obj._write_verdict_lessons = lambda rows: lessons.extend(rows) or len(rows)
             return obj.score_expired_predictions(now=_ny(TUE, 20))["total"]

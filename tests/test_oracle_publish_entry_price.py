@@ -22,9 +22,7 @@ from __future__ import annotations
 
 import inspect
 import json
-import re
-import sqlite3
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -262,159 +260,9 @@ class TestNullWritePolicyStamp:
 # -- Scoring consumers -------------------------------------------------------
 
 
-class _SqliteConn:
-    """Enough of a SQLAlchemy connection for `score_one_chunk`."""
-
-    def __init__(self, raw):
-        self._raw = raw
-
-    def execute(self, stmt, params=None):
-        raw_sql = str(stmt)
-        sql = raw_sql.replace("NOW()", "CURRENT_TIMESTAMP")
-        ordered = []
-        if params:
-            names = [n for n in re.findall(r":(\w+)", raw_sql) if n in params]
-            ordered = [params[n] for n in names]
-            for name in sorted(set(names), key=len, reverse=True):
-                sql = sql.replace(f":{name}", "?")
-        return self._raw.execute(sql, ordered)
-
-
-sqlite3.register_adapter(date, lambda d: d.isoformat())
-sqlite3.register_converter("DATE", lambda b: date.fromisoformat(b.decode()))
-
-
-def _settled_book(ticker, expiry, price):
-    """A PriceBook holding ``ticker``'s settled close for ``expiry``'s session."""
-    from datetime import datetime, time, timezone
-
-    from scripts.score_oracle_trades import close_series_id, expiry_session_date
-    from store.observations import Observation
-
-    session = expiry_session_date(ticker, expiry)
-    pulled = datetime.combine(session + timedelta(days=1), time(6), timezone.utc)
-    return {ticker: {session: Observation(close_series_id(ticker), session, price, pulled, "TIINGO")}}
-
-
-def _scoring_db(rows):
-    raw = sqlite3.connect(":memory:", detect_types=sqlite3.PARSE_DECLTYPES)
-    raw.execute(
-        "CREATE TABLE oracle_predictions ("
-        "id TEXT, ticker TEXT, direction TEXT, target_price REAL, "
-        "entry_price REAL, expiry DATE, confidence REAL, "
-        "expected_move_pct REAL, model_name TEXT, signals TEXT, "
-        "created_at DATE, verdict TEXT, actual_price REAL, "
-        "actual_move_pct REAL, pnl_pct REAL, scored_at TEXT, "
-        "score_notes TEXT)"
-    )
-    raw.execute(
-        "CREATE TABLE oracle_models ("
-        "name TEXT, hits INTEGER DEFAULT 0, partials INTEGER DEFAULT 0, "
-        "misses INTEGER DEFAULT 0, predictions_made INTEGER DEFAULT 0, "
-        "cumulative_pnl REAL DEFAULT 0.0, last_updated TEXT)"
-    )
-    raw.execute("INSERT INTO oracle_models (name) VALUES ('m')")
-    raw.executemany(
-        "INSERT INTO oracle_predictions "
-        "(id, ticker, direction, target_price, entry_price, expiry, "
-        " confidence, expected_move_pct, model_name, signals, created_at, "
-        " verdict) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        rows,
-    )
-    return raw
-
-
-class TestScorerExcludesNullEntry:
-    def test_a_null_entry_row_is_never_fetched_for_scoring(self):
-        from scripts.score_oracle_trades import score_one_chunk
-
-        yesterday = date.today() - timedelta(days=1)
-        raw = _scoring_db([
-            ("null-entry", "AAPL", "CALL", None, None, yesterday,
-             0.6, 2.0, "m", "{}", yesterday, "pending"),
-            ("priced", "MSFT", "CALL", None, 100.0, yesterday,
-             0.6, 2.0, "m", "{}", yesterday - timedelta(days=7), "pending"),
-        ])
-
-        counters = score_one_chunk(
-            _SqliteConn(raw),
-            engine=None,
-            prices=_settled_book("MSFT", yesterday, 110.0),
-            today=date.today(),
-            chunk_size=100,
-        )
-
-        assert counters["fetched"] == 1, (
-            "the NULL-entry prediction must not enter the scoring chunk"
-        )
-        assert counters["scored"] == 1
-
-        verdicts = dict(
-            raw.execute("SELECT id, verdict FROM oracle_predictions").fetchall()
-        )
-        assert verdicts["null-entry"] == "pending", (
-            "excluded from scoring, not scored as a 0% return"
-        )
-
-    def test_a_null_entry_never_produces_a_return(self):
-        """No ZeroDivisionError, no infinite move, no 0.0 pnl."""
-        from scripts.score_oracle_trades import score_one_chunk
-
-        yesterday = date.today() - timedelta(days=1)
-        raw = _scoring_db([
-            ("null-entry", "AAPL", "CALL", None, None, yesterday,
-             0.6, 2.0, "m", "{}", yesterday, "pending"),
-        ])
-        counters = score_one_chunk(
-            _SqliteConn(raw),
-            engine=None,
-            prices=_settled_book("AAPL", yesterday, 110.0),
-            today=date.today(),
-            chunk_size=100,
-        )
-        assert counters["scored"] == 0
-        row = raw.execute(
-            "SELECT pnl_pct, actual_move_pct FROM oracle_predictions"
-        ).fetchone()
-        assert row == (None, None)
-
-    def test_the_chunk_query_excludes_null_explicitly(self):
-        from scripts import score_oracle_trades
-
-        src = inspect.getsource(score_oracle_trades.score_one_chunk)
-        assert "entry_price IS NOT NULL" in src, (
-            "NULL exclusion must be written down, not left to SQL's "
-            "NULL > 0 -> NULL accident"
-        )
-
-    def test_a_null_entry_is_swept_to_no_data_with_a_reason(self):
-        """`entry_price = 0` never matches a NULL, so a published-with-no-price
-        row would sit 'pending' forever unless NULL is named.
-
-        The sweep binds the reason from ``oracle.entry_price_policy`` rather
-        than spelling it inline, so the scorer, the engine and the API route
-        cannot drift into different wordings for the same finding.
-
-        HISTORICAL-WRITE HOLD: the sweep's WHERE names only
-        ``entry_price IS NULL``. A non-null invalid entry_price (0 or
-        negative) can only be a legacy row written before the column was
-        nullable, and it must never be part of this sweep — it is held,
-        never updated/closed/rescored/re-labelled.
-        """
-        from oracle.entry_price_policy import SCORE_NOTE_ENTRY_NULL
-        from scripts import score_oracle_trades
-
-        src = inspect.getsource(score_oracle_trades.main)
-        assert "AND entry_price IS NULL" in src
-        assert "entry_price IS NULL OR entry_price <= 0" not in src
-        assert ":note_null" in src
-        assert SCORE_NOTE_ENTRY_NULL == "No entry price was measured at publish time"
-
-    def test_the_backfill_skip_is_an_explicit_none_test(self):
-        from scripts import score_oracle_trades
-
-        src = inspect.getsource(score_oracle_trades.main)
-        assert "if entry_price is not None and entry_price > 0:" in src
+# The grader's handling of a NULL / zero entry (Held or No data, never
+# divided by) is pinned at its interface: tests/test_realized_outcomes.py and
+# tests/test_oracle_null_readers.py.
 
 
 class TestCalibrationIgnoresEntryPrice:
