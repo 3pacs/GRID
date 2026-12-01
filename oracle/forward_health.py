@@ -86,6 +86,11 @@ HOURLY_INTERVAL = timedelta(hours=1)
 #: apart, and only the account of the newest attempt is read (:func:`outcome_note`,
 #: :func:`parse_outcome_note`).
 FORWARD_OUTCOME_NOTE_PREFIX = "oracle_forward_v2:SPY_QQQ:1d:outcome:"
+#: Optional fields of an outcome note: ``why.<TICKER>=<reason>:<n>,...``, how
+#: the models left a ticker that ended the pass without a forecast
+#: (``oracle.engine.NO_VOTE_*``). Reporting only: parsed into their own key,
+#: never into the ticker outcomes the retry plan reads.
+NO_VOTE_FIELD_PREFIX = "why."
 OUTCOME_NO_CAPTURE = "no_capture"
 
 #: What one ticker ended one pass with.
@@ -149,6 +154,14 @@ def pass_outcome(captured: list[str] | tuple[str, ...], detail: Any) -> dict[str
         return sum(int(row.get(key) or 0) for key in keys)
 
     with_forecast = [t for t in captured if count(t, "qualified", "duplicate_forecasts") > 0]
+    exits = (detail or {}).get("no_vote_reasons") if isinstance(detail, dict) else None
+    exits = exits if isinstance(exits, dict) else {}
+    # How the models left each captured ticker that ended without a forecast,
+    # most frequent first. Empty for an engine that predates the counts.
+    no_vote_reasons = {
+        name: _ordered_counts(exits.get(name))
+        for name in captured if name not in with_forecast and exits.get(name)
+    }
     abstained = [t for t in captured if t not in with_forecast
                  and count(t, "abstained", "duplicate_abstentions") > 0]
     without_candidates = [t for t in captured if t not in with_forecast and t not in abstained]
@@ -173,6 +186,7 @@ def pass_outcome(captured: list[str] | tuple[str, ...], detail: Any) -> dict[str
         "tickers_abstained": abstained,
         "tickers_without_candidates": without_candidates if known else [],
         "abstention_reasons": ordered,
+        "no_vote_reasons": no_vote_reasons,
         "no_result": known and bool(captured) and not with_forecast and not abstained,
         "all_abstained": bool(captured) and not with_forecast and bool(abstained),
     }
@@ -222,15 +236,45 @@ def forward_session(now: datetime, *, ended_only: bool = False) -> dict[str, Any
     raise RuntimeError("no trading session found in the last 15 days")
 
 
-def outcome_note(status: str, attempt_at: Any, ticker_outcomes: dict[str, str]) -> str:
-    """The note of a pass's outcome row. ``attempt_at`` is that pass's own attempt row's clock."""
+def _ordered_counts(counts: Any) -> dict[str, int]:
+    """Positive integer counts, most frequent first, then by name."""
+    if not isinstance(counts, dict):
+        return {}
+    clean: dict[str, int] = {}
+    for key, value in counts.items():
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            clean[str(key)] = number
+    return dict(sorted(clean.items(), key=lambda item: (-item[1], item[0])))
+
+
+def outcome_note(
+    status: str, attempt_at: Any, ticker_outcomes: dict[str, str],
+    no_vote_reasons: dict[str, dict[str, int]] | None = None,
+) -> str:
+    """The note of a pass's outcome row. ``attempt_at`` is that pass's own attempt row's clock.
+
+    ``no_vote_reasons`` (from :func:`pass_outcome`) adds one ``why.<TICKER>``
+    field per ticker that has them; a note without them is unchanged.
+    """
     parts = [FORWARD_OUTCOME_NOTE_PREFIX + status, "attempt=" + (_iso(attempt_at) or "")]
     parts += [f"{name}={outcome}" for name, outcome in sorted(ticker_outcomes.items())]
+    for name, reasons in sorted((no_vote_reasons or {}).items()):
+        counts = _ordered_counts(reasons)
+        if counts:
+            parts.append(f"{NO_VOTE_FIELD_PREFIX}{name}=" + ",".join(f"{k}:{v}" for k, v in counts.items()))
     return "|".join(parts)
 
 
 def parse_outcome_note(note: Any) -> dict[str, Any] | None:
-    """``{"status", "attempt", "tickers"}`` from an outcome note, or None when it is not one."""
+    """``{"status", "attempt", "tickers"}`` from an outcome note, or None when it is not one.
+
+    A note with ``why.<TICKER>`` fields also has ``"no_vote_reasons"``
+    (``{ticker: {reason: count}}``); those fields never reach ``"tickers"``.
+    """
     if not isinstance(note, str) or not note.startswith(FORWARD_OUTCOME_NOTE_PREFIX):
         return None
     status, *fields = note[len(FORWARD_OUTCOME_NOTE_PREFIX):].split("|")
@@ -239,6 +283,15 @@ def parse_outcome_note(note: Any) -> dict[str, Any] | None:
         key, _, value = field.partition("=")
         if key == "attempt":
             parsed["attempt"] = value or None
+        elif key.startswith(NO_VOTE_FIELD_PREFIX):
+            name = key[len(NO_VOTE_FIELD_PREFIX):]
+            counts = {}
+            for item in value.split(","):
+                reason, _, number = item.rpartition(":")
+                if reason and number.isdigit():
+                    counts[reason] = int(number)
+            if name and counts:
+                parsed.setdefault("no_vote_reasons", {})[name] = counts
         elif key and value:
             parsed["tickers"][key] = value
     return parsed
@@ -369,6 +422,7 @@ def forward_health(
     alert_sent = False
     last_outcome = None
     ticker_outcomes: dict[str, str] = {}
+    no_vote_reasons: dict[str, dict[str, int]] = {}
     if admin:
         # oracle_iterations is not cohort-filtered: every pass is recorded,
         # private-use ones included. Read for admin requests only.
@@ -394,6 +448,7 @@ def forward_health(
                 parsed = parse_outcome_note(note)
                 if parsed is not None and parsed["attempt"] == newest_attempt:
                     last_outcome, ticker_outcomes = parsed["status"], parsed["tickers"]
+                    no_vote_reasons = parsed.get("no_vote_reasons") or {}
                     break
 
     source = oracle_predictions_from(include_schwab)
@@ -500,6 +555,8 @@ def forward_health(
         health["alert_sent"] = alert_sent
         health["last_outcome"] = last_outcome
         health["ticker_outcomes"] = ticker_outcomes
+        # How the models left each ticker without a forecast in the newest pass.
+        health["no_vote_reasons"] = no_vote_reasons
         notes: dict[str, str] = {}
         for name, row in per_ticker.items():
             if row["qualified"] or row["first_abstention_at"] is None:
@@ -539,6 +596,9 @@ def local_report(health: dict[str, Any], *, with_notes: bool = False) -> str:
     for name, row in health["tickers"].items():
         lines.append(f"{name}: {row['qualified']} forecast(s), {row['abstained']} abstention(s)"
                      + (f"; {row['top_reason']}" if row.get("top_reason") else ""))
+    for name, reasons in (health.get("no_vote_reasons") or {}).items():
+        lines.append(f"{name}, newest pass, how the models left it: "
+                     + ", ".join(f"{count} {reason}" for reason, count in reasons.items()))
     if with_notes:
         for name, note in (health.get("operator_notes") or {}).items():
             lines.append(f"{name}: {note}")
