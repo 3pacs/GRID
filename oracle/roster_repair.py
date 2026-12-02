@@ -71,6 +71,7 @@ class ModelPlan:
     families_after: list[str]
     sources_before: list[str]
     sources_after: list[str]
+    before: dict[str, Any]
     features: int = 0
     directional: int = 0
     families_shadowed_by: RegistryReach | None = None
@@ -82,6 +83,12 @@ class ModelPlan:
         out["families_shadowed_by"] = None if shadow is None else {"rows": shadow.rows,
                                                                     "directional": shadow.directional}
         return out
+
+
+def before_image(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep raw JSONB text: SQL NULL, JSON null, [] and a JSON string differ."""
+    return {key: row[key] for key in (
+        "version", "active", "created_by", "families_json", "sources_json")}
 
 
 def _shadow(sources: list[str], registry: dict[str, RegistryReach]) -> RegistryReach | None:
@@ -109,13 +116,13 @@ def plan_reactivation(
         sources = parse_list(row.get("signal_sources"))
         fit = model_fitness(families, reach)
         shadow = _shadow(sources, registry)
-        base = dict(name=name, families_before=families, families_after=families,
+        base = dict(name=name, before=before_image(row), families_before=families, families_after=families,
                     sources_before=sources, sources_after=sources,
                     features=fit.features, directional=fit.directional)
         if row.get("created_by") != HAND_BUILT:
             plans.append(ModelPlan(action="skip", reason="not hand-built", **base))
-        elif row.get("active") is True:
-            plans.append(ModelPlan(action="skip", reason="already active", **base))
+        elif row.get("active") is not False:
+            plans.append(ModelPlan(action="skip", reason="already active" if row.get("active") else "unknown activation", **base))
         elif not fit.can_vote:
             plans.append(ModelPlan(
                 action="skip", reason=(f"families {families} give {fit.features} readable signal(s), "
@@ -131,54 +138,43 @@ def plan_reactivation(
 def plan_backfill(
     models: Iterable[dict[str, Any]], reach: dict[str, FamilyReach],
     registry: dict[str, RegistryReach], scored: dict[str, int],
-    taken_signatures: Iterable[tuple[str, ...]] = (),
 ) -> list[ModelPlan]:
-    """Families for active models that have none, or retirement.
+    """Only additive repairs to evolver rows. No automatic retirement.
 
-    Each model's families are derived from its sources. A model whose derived
-    families cannot vote is retired. Models that derive the same family set
-    would vote identically whenever they read families (the evolver refuses
-    such functional clones), so one keeps it (most scored predictions, then
-    name) and the rest are retired, as is any model whose set already belongs
-    to a model with families (``taken_signatures``).
+    Reach is a current observation, not a completeness proof; two models
+    sharing fallback families may use different registry votes or parameters.
+    Neither an empty mapping nor a duplicate signature proves obsolescence.
     """
-    taken = {tuple(sorted(sig)) for sig in taken_signatures if sig}
-    candidates = []
     plans: list[ModelPlan] = []
     for row in models:
-        name = str(row["name"])
-        families = parse_list(row.get("signal_families"))
-        sources = parse_list(row.get("signal_sources"))
-        if families or row.get("active") is not True:
+        families = parse_list(row["signal_families"])
+        sources = parse_list(row["signal_sources"])
+        if families or row["active"] is not True:
             continue
+        name = row["name"]
+        mapped = sorted({family for src in sources for family in families_for_source(src)})
         derived = derive_families(sources, reach)
         fit = model_fitness(derived, reach)
-        base = dict(name=name, families_before=families, sources_before=sources, sources_after=sources,
-                    features=fit.features, directional=fit.directional,
-                    families_shadowed_by=_shadow(sources, registry),
-                    extra={"scored": int(scored.get(name, 0))})
-        if not fit.can_vote:
-            unread = sorted(s for s in sources if not families_for_source(s))
-            plans.append(ModelPlan(
-                action="retire", reason=(f"no readable families: sources measure {derived or 'none'} "
-                                         f"({fit.features} readable, {fit.directional} directional)"),
-                families_after=[], **{**base, "extra": {**base["extra"], "unmapped_sources": unread}}))
-        else:
-            candidates.append((tuple(derived), base))
-    by_signature: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    for sig, base in candidates:
-        by_signature.setdefault(sig, []).append(base)
-    for sig in sorted(by_signature):
-        group = sorted(by_signature[sig], key=lambda b: (-b["extra"]["scored"], b["name"]))
-        keeper = None if sig in taken else group[0]["name"]
-        for base in group:
-            if base["name"] == keeper:
-                plans.append(ModelPlan(action="set_families", reason="families derived from its sources",
-                                       families_after=list(sig), **base))
-            else:
-                owner = keeper or "an existing model with families"
-                plans.append(ModelPlan(action="retire", reason=f"functional clone of {owner} on {list(sig)}",
-                                       families_after=[], **base))
+        reason = "families derived from its sources"
+        action = "set_families"
+        # Only touch an actual NULL/empty array (including legacy string "[]"),
+        # never a malformed value that parse_list happens to read as empty.
+        raw = row["families_json"]
+        if not str(row["created_by"]).startswith("evolver:"):
+            action, reason = "skip", "not an evolver model"
+        elif raw is not None and json.loads(raw) not in ([], "[]"):
+            action, reason = "skip", "invalid or unsupported family representation"
+        elif not mapped:
+            action, reason = "skip", "no supported source mapping; retirement not authorized"
+        elif not reach or any(family not in reach for family in mapped):
+            action, reason = "skip", "family coverage unavailable or incomplete"
+        elif not fit.can_vote:
+            action, reason = "skip", "no demonstrated readable fallback; retirement not authorized"
+        plans.append(ModelPlan(name=name, before=before_image(row), action=action, reason=reason,
+                               families_before=families, families_after=derived if action != "skip" else families,
+                               sources_before=sources, sources_after=sources, features=fit.features,
+                               directional=fit.directional, families_shadowed_by=_shadow(sources, registry),
+                               extra={"scored": int(scored.get(name, 0))}))
     return sorted(plans, key=lambda p: (p.action, p.name))
 
 
@@ -192,15 +188,13 @@ def summarize(plans: Iterable[ModelPlan]) -> dict[str, int]:
 # ── Plan identity ─────────────────────────────────────────────────────
 
 
-def plan_digest(plans: Iterable[ModelPlan]) -> str:
-    """SHA-256 of what a plan would write. ``--apply`` must quote the dry-run's digest."""
+def plan_digest(plans: Iterable[ModelPlan], *, kind: str, actions: set[str], max_changes: int) -> str:
+    """Versioned authorization for this mode, selection, cap and complete plan."""
     import hashlib
 
-    body = sorted(
-        (p.name, p.action, p.families_after, p.sources_after)
-        for p in plans if p.action != "skip"
-    )
-    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    body = {"version": 2, "kind": kind, "actions": sorted(actions), "max_changes": max_changes,
+            "plans": [p.to_dict() for p in sorted(plans, key=lambda p: p.name)]}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 # ── Reads (read-only) ─────────────────────────────────────────────────
@@ -210,7 +204,7 @@ def load_models(conn: Any) -> list[dict[str, Any]]:
     from sqlalchemy import text
 
     rows = conn.execute(text(
-        "SELECT name, active, created_by, signal_families, signal_sources FROM oracle_models ORDER BY name"
+        "SELECT name, version, active, created_by, signal_families, signal_sources, signal_families::text AS families_json, signal_sources::text AS sources_json FROM oracle_models ORDER BY name"
     )).mappings().all()
     return [dict(r) for r in rows]
 
@@ -253,7 +247,8 @@ class PlanDrift(RuntimeError):
     """The roster changed between the plan and the write; nothing was written."""
 
 
-def apply_plans(conn: Any, plans: Iterable[ModelPlan], *, kind: str, actions: set[str]) -> dict[str, int]:
+def apply_plans(conn: Any, plans: Iterable[ModelPlan], *, kind: str, actions: set[str],
+                max_changes: int, approved_digest: str) -> dict[str, int]:
     """Write the chosen actions of a plan on ``conn``'s transaction; raise :class:`PlanDrift` on any mismatch.
 
     Each statement repeats the plan's precondition in its ``WHERE``; a row that
@@ -263,34 +258,45 @@ def apply_plans(conn: Any, plans: Iterable[ModelPlan], *, kind: str, actions: se
     """
     from sqlalchemy import text
 
+    plans = list(plans)
+    allowed = {"backfill": {"set_families"}, "deactivate": {"retire"}, "reactivate": {"reactivate"}}
+    if actions != allowed.get(kind) or max_changes < 0:
+        raise PlanDrift("invalid action selection or cap")
+    if approved_digest != plan_digest(plans, kind=kind, actions=actions, max_changes=max_changes):
+        raise PlanDrift("authorization does not match this complete plan")
+    chosen = [plan for plan in plans if plan.action in actions]
+    if len(chosen) > max_changes or len({p.name for p in chosen}) != len(chosen):
+        raise PlanDrift("write cap exceeded or duplicate target")
+    cas = (" WHERE name = :n AND version IS NOT DISTINCT FROM :old_version"
+           " AND active IS NOT DISTINCT FROM :old_active AND created_by IS NOT DISTINCT FROM :old_creator"
+           " AND signal_families IS NOT DISTINCT FROM CAST(:old_families AS jsonb)"
+           " AND signal_sources IS NOT DISTINCT FROM CAST(:old_sources AS jsonb)")
     statements = {
-        "reactivate": (
-            "UPDATE oracle_models SET active = TRUE, signal_sources = :src, last_updated = NOW()"
-            " WHERE name = :n AND active IS FALSE AND created_by = 'human'"),
-        # Empty families: NULL, [] or a double-encoded "[]".
-        "set_families": (
-            "UPDATE oracle_models SET signal_families = :fam, last_updated = NOW()"
-            " WHERE name = :n AND active IS TRUE AND (signal_families IS NULL"
-            " OR signal_families = '[]'::jsonb OR signal_families = '\"[]\"'::jsonb)"),
-        "retire": "UPDATE oracle_models SET active = FALSE, last_updated = NOW() WHERE name = :n AND active IS TRUE",
+        "reactivate": "UPDATE oracle_models SET active = TRUE, signal_sources = CAST(:src AS jsonb), last_updated = NOW()",
+        "set_families": "UPDATE oracle_models SET signal_families = CAST(:fam AS jsonb), last_updated = NOW()",
+        "retire": "UPDATE oracle_models SET active = FALSE, last_updated = NOW()",
     }
     done: dict[str, int] = {}
     changed = []
     for plan in plans:
         if plan.action not in actions:
             continue
-        result = conn.execute(text(statements[plan.action]), {
-            "n": plan.name, "src": json.dumps(plan.sources_after), "fam": json.dumps(plan.families_after)})
+        result = conn.execute(text(statements[plan.action] + cas), {
+            "n": plan.name, "old_version": plan.before["version"], "old_active": plan.before["active"],
+            "old_creator": plan.before["created_by"], "old_families": plan.before["families_json"],
+            "old_sources": plan.before["sources_json"],
+            "src": (plan.before["sources_json"] if plan.sources_after == plan.sources_before
+                    else json.dumps(plan.sources_after)), "fam": json.dumps(plan.families_after)})
         if getattr(result, "rowcount", 0) != 1:
             raise PlanDrift(f"{plan.name}: {plan.action} matched {getattr(result, 'rowcount', 0)} rows")
         done[plan.action] = done.get(plan.action, 0) + 1
-        changed.append({"name": plan.name, "action": plan.action,
+        changed.append({"before": plan.before, "name": plan.name, "action": plan.action,
                         "families_before": plan.families_before, "families_after": plan.families_after,
                         "sources_before": plan.sources_before, "sources_after": plan.sources_after})
     if changed:
         conn.execute(text(
             "INSERT INTO oracle_iterations (models_updated, predictions_scored, weight_changes, notes)"
             " VALUES (:k, 0, :wc, :note)"
-        ), {"k": len(changed), "wc": json.dumps({"changed": changed}),
+        ), {"k": len(changed), "wc": json.dumps({"changed": changed, "plan_sha": approved_digest, "max_changes": max_changes}),
             "note": AUDIT_NOTE_PREFIX + kind + ":" + ",".join(sorted(done))})
     return done

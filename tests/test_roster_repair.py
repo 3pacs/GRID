@@ -26,12 +26,14 @@ REGISTRY = {"trust_scorer": rr.RegistryReach(3060, 0), "flow_thesis": rr.Registr
 
 
 def _hand(name: str, families: list[str], sources: list[str] | None = None, active: bool = False) -> dict:
-    return {"name": name, "active": active, "created_by": "human",
+    return {"name": name, "active": active, "created_by": "human", "version": "v1",
+            "families_json": json.dumps(families), "sources_json": json.dumps(sources or []),
             "signal_families": json.dumps(families), "signal_sources": json.dumps(sources or [])}
 
 
 def _evolved(name: str, sources: list[str], families: list[str] | None = None, active: bool = True) -> dict:
-    return {"name": name, "active": active, "created_by": "evolver:hypothesis",
+    return {"name": name, "active": active, "created_by": "evolver:hypothesis", "version": "v1",
+            "families_json": json.dumps(families or []), "sources_json": json.dumps(sources),
             "signal_families": json.dumps(families or []), "signal_sources": json.dumps(sources)}
 
 
@@ -68,7 +70,7 @@ def test_clear_sources_makes_the_engine_read_the_families() -> None:
 # ── Backfill ─────────────────────────────────────────────────────────
 
 
-def test_backfill_sets_families_once_per_family_set_and_retires_the_rest() -> None:
+def test_backfill_preserves_distinct_registry_paths_and_skips_unproven_candidates() -> None:
     models = [
         _evolved("hyp_a", ["alpha_research:dual_horizon_equity", "trust_scorer"]),
         _evolved("hyp_b", ["alpha_research:vol_regime_equity"]),       # same set as hyp_a
@@ -79,17 +81,15 @@ def test_backfill_sets_families_once_per_family_set_and_retires_the_rest() -> No
         _evolved("hyp_g", ["feature:vol"], active=False),               # inactive: untouched
     ]
     plans = {p.name: p for p in rr.plan_backfill(
-        models, READABLE, REGISTRY, scored={"hyp_b": 40, "hyp_a": 12},
-        taken_signatures=[("credit",)])}
+        models, READABLE, REGISTRY, scored={"hyp_b": 40, "hyp_a": 12})}
     assert set(plans) == {"hyp_a", "hyp_b", "hyp_c", "hyp_d", "hyp_e"}
     assert (plans["hyp_b"].action, plans["hyp_b"].families_after) == ("set_families", ["equity"])  # more scored
-    assert plans["hyp_a"].action == "retire" and "clone of hyp_b" in plans["hyp_a"].reason
+    assert plans["hyp_a"].action == "set_families"
     assert (plans["hyp_c"].action, plans["hyp_c"].families_after) == ("set_families", ["sentiment", "vol"])
-    assert plans["hyp_d"].action == "retire" and plans["hyp_d"].extra["unmapped_sources"] == [
-        "snap:llm_task_offshore_tier1"]
-    assert plans["hyp_e"].action == "retire" and "existing model" in plans["hyp_e"].reason
+    assert plans["hyp_d"].action == "skip" and "coverage" in plans["hyp_d"].reason
+    assert plans["hyp_e"].action == "set_families"
     assert plans["hyp_a"].families_shadowed_by == rr.RegistryReach(3060, 0)
-    assert rr.summarize(plans.values()) == {"retire": 3, "set_families": 2}
+    assert rr.summarize(plans.values()) == {"skip": 1, "set_families": 4}
 
 
 def test_parse_list_reads_double_encoded_json() -> None:
@@ -122,13 +122,18 @@ def _backfill_plans() -> list[rr.ModelPlan]:
     return rr.plan_backfill(models, READABLE, {}, {})
 
 
+def _apply(conn, plans, *, kind, actions, max_changes=10):
+    return rr.apply_plans(conn, plans, kind=kind, actions=actions, max_changes=max_changes,
+                          approved_digest=rr.plan_digest(plans, kind=kind, actions=actions, max_changes=max_changes))
+
+
 def test_apply_writes_only_the_chosen_actions_with_their_preconditions_and_an_audit_row() -> None:
     conn = _Conn()
-    done = rr.apply_plans(conn, _backfill_plans(), kind="backfill", actions={"set_families"})
+    done = _apply(conn, _backfill_plans(), kind="backfill", actions={"set_families"})
     assert done == {"set_families": 1}
     (sql, params), (audit_sql, audit) = conn.calls
-    assert sql.startswith("UPDATE oracle_models SET signal_families = :fam")
-    assert "active IS TRUE" in sql and "signal_families IS NULL" in sql
+    assert sql.startswith("UPDATE oracle_models SET signal_families = CAST(:fam AS jsonb)")
+    assert "active IS NOT DISTINCT FROM" in sql and "signal_families IS NOT DISTINCT FROM" in sql
     assert (params["n"], json.loads(params["fam"])) == ("hyp_a", ["equity"])
     assert audit_sql.startswith("INSERT INTO oracle_iterations")
     assert audit["note"] == "operator:roster_repair:backfill:set_families"
@@ -136,9 +141,9 @@ def test_apply_writes_only_the_chosen_actions_with_their_preconditions_and_an_au
 
 
 def test_a_row_that_changed_since_the_plan_refuses_the_whole_write() -> None:
-    conn = _Conn(rowcounts={"hyp_d": 0})
+    conn = _Conn(rowcounts={"hyp_a": 0})
     with pytest.raises(rr.PlanDrift):
-        rr.apply_plans(conn, _backfill_plans(), kind="backfill", actions={"set_families", "retire"})
+        _apply(conn, _backfill_plans(), kind="backfill", actions={"set_families"})
     assert not any(sql.startswith("INSERT INTO oracle_iterations") for sql, _ in conn.calls)
 
 
@@ -146,18 +151,18 @@ def test_reactivation_writes_active_and_the_chosen_sources() -> None:
     plans = rr.plan_reactivation([_hand("flow_momentum", ["equity"], ["trust_scorer"])], READABLE, REGISTRY,
                                  clear_sources=True)
     conn = _Conn()
-    rr.apply_plans(conn, plans, kind="reactivate", actions={"reactivate"})
+    _apply(conn, plans, kind="reactivate", actions={"reactivate"})
     sql, params = conn.calls[0]
-    assert "SET active = TRUE, signal_sources = :src" in sql and "created_by = 'human'" in sql
+    assert "SET active = TRUE, signal_sources = CAST(:src AS jsonb)" in sql and params["old_creator"] == "human"
     assert json.loads(params["src"]) == []
 
 
 def test_the_digest_changes_with_what_would_be_written() -> None:
     plans = _backfill_plans()
-    same = rr.plan_digest(_backfill_plans())
-    assert rr.plan_digest(plans) == same
+    same = rr.plan_digest(_backfill_plans(), kind="backfill", actions={"set_families"}, max_changes=1)
+    assert rr.plan_digest(plans, kind="backfill", actions={"set_families"}, max_changes=1) == same
     plans[0].families_after = ["vol"]
-    assert rr.plan_digest(plans) != same
+    assert rr.plan_digest(plans, kind="backfill", actions={"set_families"}, max_changes=1) != same
 
 
 def test_the_scripts_refuse_an_apply_without_the_reviewed_digest(monkeypatch, capsys) -> None:
@@ -166,7 +171,7 @@ def test_the_scripts_refuse_an_apply_without_the_reviewed_digest(monkeypatch, ca
     import sys
 
     root = pathlib.Path(__file__).resolve().parents[1]
-    for script, flag in (("oracle_backfill_model_families.py", "--apply-retire"),
+    for script, flag in (("oracle_backfill_model_families.py", "--apply-families"),
                          ("oracle_reactivate_hand_built_models.py", "--apply")):
         spec = importlib.util.spec_from_file_location(script[:-3], root / "scripts" / script)
         module = importlib.util.module_from_spec(spec)
@@ -178,3 +183,39 @@ def test_the_scripts_refuse_an_apply_without_the_reviewed_digest(monkeypatch, ca
         assert module.main([flag, "--plan-sha", "0" * 64]) == 2
         assert engine_calls == []
         assert "refused" in capsys.readouterr().err
+
+
+def test_authorization_binds_raw_before_images_cap_mode_and_selection():
+    def plan(source):
+        return rr.plan_reactivation([_hand("m", ["equity"], [source])], READABLE, {}, clear_sources=True)
+    a, b = plan("feature:vol"), plan("feature:equity")
+    opts = dict(kind="reactivate", actions={"reactivate"}, max_changes=1)
+    token = rr.plan_digest(a, **opts)
+    assert token != rr.plan_digest(b, **opts)
+    for change in (dict(kind="deactivate"), dict(actions={"retire"}), dict(max_changes=2)):
+        assert token != rr.plan_digest(a, **(opts | change))
+    with pytest.raises(rr.PlanDrift):
+        rr.apply_plans(_Conn(), b, approved_digest=token, **opts)
+    with pytest.raises(rr.PlanDrift, match="cap"):
+        _apply(_Conn(), a, kind="reactivate", actions={"reactivate"}, max_changes=0)
+
+
+@pytest.mark.parametrize("reach", [{}, {"equity": FamilyReach(0, 0)}])
+def test_missing_coverage_can_never_plan_retirement(reach):
+    p, = rr.plan_backfill([_evolved("m", ["feature:equity"])], reach, {}, {})
+    assert p.action == "skip"
+    with pytest.raises(rr.PlanDrift):
+        _apply(_Conn(), [p], kind="backfill", actions={"retire"})
+
+
+def test_unsupported_mapping_is_not_missing_observations():
+    p, = rr.plan_backfill([_evolved("m", ["unknown"])], READABLE, {}, {})
+    assert p.action == "skip" and "no supported source mapping" in p.reason
+
+
+def test_blank_rollback_selection_never_expands_to_all_hand_built():
+    from scripts import oracle_reactivate_hand_built_models as cli
+
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--deactivate", "--models", " , , ", "--apply", "--plan-sha", "bad"])
+    assert caught.value.code == 2
