@@ -1,33 +1,10 @@
 #!/usr/bin/env python3
-"""Give active Oracle models without feature families real ones, or retire them. Dry-run by default.
+"""Preview additive family repairs for active evolver models. Never retires models.
 
-Production on 2026-12-01: 303 of the 305 active models were made by the evolver
-with ``signal_families = []``. Each one's families are derived from its signal
-sources (``oracle.model_families.derive_families``: what each source measures,
-kept only where the engine can read directional features now). Rules
-(``oracle.roster_repair.plan_backfill``):
-
-* families that cannot vote (fewer than 3 readable signals or none
-  directional) -> retire, with the sources that measure nothing listed;
-* models that derive the same family set would vote identically whenever they
-  read families, which the evolver refuses as functional clones -> the one
-  with the most scored predictions keeps the set, the rest retire; a set that
-  an active model with families already has is not given again.
-
-In registry mode a model reads its families only when its sources reach no
-registry row; the dry-run prints that per model (``families_shadowed_by``).
-
-Usage, in order (after scripts/oracle_reactivate_hand_built_models.py, so the
-hand-built models' family sets count as taken):
-
-    python scripts/oracle_backfill_model_families.py            # plan + digest, writes nothing
-    python scripts/oracle_backfill_model_families.py --apply-families --plan-sha <digest>
-    python scripts/oracle_backfill_model_families.py --apply-retire --plan-sha <digest>
-
-Both apply flags may be given together. Each run re-plans and refuses unless
-the digest matches. Every write is one transaction with an audit row
-(``oracle_iterations.notes = 'operator:roster_repair:backfill:...'``) holding
-each model's previous families.
+Use --max-changes N to select a maximum write count. Inspect --json (including
+every selected row and its before-image). To apply that exact plan, repeat
+the cap with --apply-families --plan-sha DIGEST. A registry-backed model may
+not read its fallback families; this is not proof of a directional vote.
 """
 
 from __future__ import annotations
@@ -49,9 +26,7 @@ def build_plan(engine):
         registry = rr.registry_reach(conn)
         scored = rr.scored_counts(conn)
     reach = family_reach(engine)
-    taken = [tuple(sorted(rr.parse_list(m.get("signal_families")))) for m in models
-             if m.get("active") is True and rr.parse_list(m.get("signal_families"))]
-    return rr.plan_backfill(models, reach, registry, scored, taken_signatures=taken)
+    return rr.plan_backfill(models, reach, registry, scored)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,13 +36,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--plan-sha", help="the digest the dry run printed")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--limit", type=int, default=40, help="rows of each action to print (text mode)")
+    ap.add_argument("--max-changes", type=int, default=1, help="maximum reviewed writes (default: 1); use the same cap for preview and apply")
     args = ap.parse_args(argv)
+    if args.max_changes < 0:
+        ap.error("--max-changes must be nonnegative")
+
+    if args.apply_retire:
+        ap.error("automatic retirement is disabled; no equivalence or completeness proof")
 
     from db import get_engine
 
     engine = get_engine()
     plans = build_plan(engine)
-    digest = rr.plan_digest(plans)
+    kind, actions = "backfill", {"set_families"}
+    digest = rr.plan_digest(plans, kind=kind, actions=actions, max_changes=args.max_changes)
     if args.json:
         print(json.dumps({"plan": [p.to_dict() for p in plans], "summary": rr.summarize(plans),
                           "plan_sha": digest}, indent=2, default=str))
@@ -86,8 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nsummary: {rr.summarize(plans)}"
               f"\nset_families whose families the engine reads now (no registry rows): {read_now}"
               f"\nplan_sha: {digest}")
-    actions = ({"set_families"} if args.apply_families else set()) | ({"retire"} if args.apply_retire else set())
-    if not actions:
+    if not args.apply_families:
         print("\ndry run: nothing written.", file=sys.stderr)
         return 0
     if args.plan_sha != digest:
@@ -95,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         with engine.begin() as conn:
-            done = rr.apply_plans(conn, plans, kind="backfill", actions=actions)
+            done = rr.apply_plans(conn, plans, kind=kind, actions=actions, max_changes=args.max_changes, approved_digest=args.plan_sha)
     except rr.PlanDrift as exc:
         print(f"refused, nothing written: {exc}", file=sys.stderr)
         return 3

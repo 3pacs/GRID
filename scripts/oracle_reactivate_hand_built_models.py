@@ -51,7 +51,7 @@ def build_plan(engine, *, clear_sources: bool, names: list[str] | None, deactiva
         models = [m for m in models if m["name"] in set(names)]
     if deactivate:
         return [rr.ModelPlan(
-            name=m["name"], action="retire" if m.get("active") is True else "skip",
+            name=m["name"], before=rr.before_image(m), action="retire" if m.get("active") is True else "skip",
             reason="operator rollback" if m.get("active") is True else "already inactive",
             families_before=rr.parse_list(m.get("signal_families")),
             families_after=rr.parse_list(m.get("signal_families")),
@@ -73,16 +73,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="write the plan (needs --plan-sha from the dry-run)")
     ap.add_argument("--plan-sha", help="the digest the dry-run printed")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--max-changes", type=int, default=1, help="maximum reviewed writes (default: 1); use the same cap for preview and apply")
     args = ap.parse_args(argv)
-    if args.deactivate and not args.models:
+    if args.max_changes < 0:
+        ap.error("--max-changes must be nonnegative")
+    names = [n.strip() for n in args.models.split(",") if n.strip()] if args.models is not None else None
+    if args.models is not None and not names:
+        ap.error("--models must contain at least one model name")
+    if args.deactivate and not names:
         ap.error("--deactivate needs --models")
 
     from db import get_engine
 
     engine = get_engine()
-    names = [n.strip() for n in args.models.split(",") if n.strip()] if args.models else None
     plans = build_plan(engine, clear_sources=args.clear_sources, names=names, deactivate=args.deactivate)
-    digest = rr.plan_digest(plans)
+    kind = "deactivate" if args.deactivate else "reactivate"
+    actions = {"retire" if args.deactivate else "reactivate"}
+    digest = rr.plan_digest(plans, kind=kind, actions=actions, max_changes=args.max_changes)
     if args.json:
         print(json.dumps({"plan": [p.to_dict() for p in plans], "summary": rr.summarize(plans),
                           "plan_sha": digest}, indent=2, default=str))
@@ -102,11 +109,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.plan_sha != digest:
         print("refused: --plan-sha does not match this plan (run the dry run again and review it).", file=sys.stderr)
         return 2
-    action = "retire" if args.deactivate else "reactivate"
     try:
         with engine.begin() as conn:
-            done = rr.apply_plans(conn, plans, kind="deactivate" if args.deactivate else "reactivate",
-                                  actions={action})
+            done = rr.apply_plans(conn, plans, kind=kind, actions=actions, max_changes=args.max_changes,
+                                  approved_digest=args.plan_sha)
     except rr.PlanDrift as exc:
         print(f"refused, nothing written: {exc}", file=sys.stderr)
         return 3
