@@ -7,7 +7,7 @@ and registers them for Oracle consumption.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -235,6 +235,28 @@ def _factor_universes(prices: pd.DataFrame, now: datetime) -> list[tuple[str, pd
     return [(name, view) for name, view in views if not view.empty and len(view.columns)]
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _factor_decision_clock(as_of_date: date | None, now: datetime | None) -> tuple[date, datetime]:
+    """Date-only end-of-day view or a live decision; never intraday replay."""
+    wall = _utc_now()
+    today = wall.date()
+    if now is not None:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        # This API uses a date-only store. An injected earlier intraday clock
+        # must not let today's later pulls masquerade as what was known then.
+        raise ValueError("an explicit decision instant requires a receipt-aware reader")
+    day = today if as_of_date is None else as_of_date
+    if day > today:
+        raise ValueError("as_of_date must not be in the future")
+    if day < today:
+        return day, datetime.combine(day, time.max, tzinfo=timezone.utc)
+    return day, wall
+
+
 def publish_all_alpha_signals(
     engine: Engine, as_of_date: date | None = None, *, now: datetime | None = None,
 ) -> dict:
@@ -243,7 +265,7 @@ def publish_all_alpha_signals(
 
     The three factor signals are computed per calendar universe
     (``_factor_universes``): equities on XNYS sessions whose close is
-    complete at ``now`` (default: the wall clock), continuous instruments on
+    complete at the decision clock, continuous instruments on
     UTC days that have ended. Before 2026-12-01 they ran on the mixed panel
     and ranked its last row, which blanked every equity on Mondays, after
     holidays and whenever "today" held a 24/7 print or a partial value
@@ -253,8 +275,16 @@ def publish_all_alpha_signals(
     from its own previous session (``max_lag_rows=1``), and every row says
     which universe and session it describes.
 
+    The default is a live read at the current UTC clock. An explicit
+    historical ``as_of_date`` (without ``now``) is an end-of-UTC-day view and
+    pins the resolved-price vintage cutoff to that date. It is not exact
+    receipt-time evidence: the resolved store has date-granularity vintages.
+    Historical intraday decisions are refused rather than approximated.
+
     Returns dict of signal_name → count registered.
     """
+    as_of_date, now = _factor_decision_clock(as_of_date, now)
+
     from alpha_research.data.panel_builder import build_price_panel
     from alpha_research.signals.credit_cycle import compute_credit_cycle
     from alpha_research.signals.exposure_scaler import compute_vix_exposure_scalar
@@ -264,20 +294,18 @@ def publish_all_alpha_signals(
         dual_horizon_equity,
     )
 
-    if as_of_date is None:
-        as_of_date = date.today()
-    if now is None:
-        now = datetime.now(timezone.utc)
-
     results = {}
 
     # 1. Factor signals, each on its calendar universes:
     #    vol-price divergence (proven signal: Sharpe 0.94 on GRID data) and
     #    the equity-tuned momentum signals.
-    prices = build_price_panel(engine, start_date=as_of_date - timedelta(days=120), end_date=as_of_date)
+    prices = build_price_panel(
+        engine, start_date=as_of_date - timedelta(days=120),
+        end_date=as_of_date, as_of_date=as_of_date,
+    )
     if not prices.empty:
         factors = (
-            ("vol_price_divergence", vol_price_divergence, {}),
+            ("vol_price_divergence", lambda view: vol_price_divergence(view, require_observed=True), {}),
             ("vol_regime_equity", vol_regime_adaptive_equity, {"top_pct": 0.20, "confidence": 0.5}),
             ("dual_horizon_equity", dual_horizon_equity, {"top_pct": 0.20, "confidence": 0.5}),
         )

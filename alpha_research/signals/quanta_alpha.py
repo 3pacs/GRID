@@ -140,6 +140,8 @@ def vol_price_divergence(
     sma_window: int = 20,
     zscore_window: int = 20,
     price_threshold: float = 1.5,
+    *,
+    require_observed: bool = False,
 ) -> pd.DataFrame:
     """
     Volume-Price Divergence Contrarian.
@@ -173,6 +175,8 @@ def vol_price_divergence(
         columns=prices.columns,
     )
 
+    if require_observed:
+        signal = signal.where(prices.notna())
     return _rank_cross_section(signal)
 
 

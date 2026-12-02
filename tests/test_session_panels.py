@@ -180,7 +180,8 @@ def _publish(monkeypatch: pytest.MonkeyPatch, panel: pd.DataFrame, now: datetime
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
     engine = _Engine()
-    signal_adapter.publish_all_alpha_signals(engine, as_of_date=now.date(), now=now)
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: now)
+    signal_adapter.publish_all_alpha_signals(engine)
     return engine.conn.rows
 
 
@@ -211,3 +212,82 @@ def test_crypto_ranks_only_against_crypto(monkeypatch) -> None:
     # Percentile ranks over six instruments: 1/6 .. 6/6, whatever the stocks did.
     assert ranks == pytest.approx([(i + 1) / len(CRYPTO) for i in range(len(CRYPTO))])
     assert {json.loads(r["metadata"])["session_date"] for r in crypto} == {"2026-11-29"}
+
+def test_omitted_early_close_is_an_interior_gap_not_a_return() -> None:
+    panel = pd.DataFrame({"SPY": [680.0, 700.0]}, index=pd.to_datetime(["2026-11-25", "2026-11-30"]))
+    view = sp.completed_equity_sessions(panel, TUESDAY_BEFORE_CLOSE)
+    assert list(view.index) == list(pd.to_datetime(["2026-11-25", "2026-11-27", "2026-11-30"]))
+    assert view.loc["2026-11-27"].isna().all()
+    assert view.pct_change(fill_method=None).loc["2026-11-30"].isna().all()
+
+
+def test_missing_terminal_sessions_count_toward_lag() -> None:
+    panel = pd.DataFrame({"SPY": [680.0]}, index=pd.to_datetime(["2026-11-25"]))
+    one_behind = sp.completed_equity_sessions(panel, MONDAY_BEFORE_CLOSE)
+    assert sp.latest_cross_section(one_behind)[1]["SPY"] == date(2026, 11, 25)
+    two_behind = sp.completed_equity_sessions(panel, TUESDAY_BEFORE_CLOSE)
+    assert list(two_behind.index[-2:]) == list(pd.to_datetime(["2026-11-27", "2026-11-30"]))
+    assert sp.latest_cross_section(two_behind)[0].empty
+
+
+def test_one_off_exchange_closure_does_not_consume_lag() -> None:
+    panel = pd.DataFrame({"SPY": [680.0]}, index=pd.to_datetime(["2025-01-08"]))
+    view = sp.completed_equity_sessions(panel, datetime(2025, 1, 10, 22, tzinfo=timezone.utc))
+    assert list(view.index) == list(pd.to_datetime(["2025-01-08", "2025-01-10"]))
+    assert sp.latest_cross_section(view)[0]["SPY"] == 680.0
+
+
+def test_omitted_utc_day_counts_toward_lag() -> None:
+    panel = pd.DataFrame({"BTC_USD": [100.0]}, index=pd.to_datetime(["2026-11-28"]))
+    view = sp.completed_utc_days(panel, TUESDAY_BEFORE_CLOSE)
+    assert list(view.index) == list(pd.to_datetime(["2026-11-28", "2026-11-29", "2026-11-30"]))
+    assert sp.latest_cross_section(view)[0].empty
+
+
+def test_explicit_intraday_decision_is_refused_before_reading() -> None:
+    with pytest.raises(ValueError, match="receipt-aware"):
+        signal_adapter.publish_all_alpha_signals(object(), MONDAY_BEFORE_CLOSE.date(), now=MONDAY_BEFORE_CLOSE)
+
+
+def test_vpd_does_not_rank_a_missing_close_as_zero() -> None:
+    from alpha_research.signals.quanta_alpha import vol_price_divergence
+
+    panel = _panel(date(2026, 12, 1), spy_late=True)[STOCKS]
+    assert pd.notna(vol_price_divergence(panel).iloc[-1]["SPY"])
+    assert pd.isna(vol_price_divergence(panel, require_observed=True).iloc[-1]["SPY"])
+
+def test_historical_publisher_passes_date_fence_to_real_selector(monkeypatch) -> None:
+    # Exercise the real publisher, panel builder and PIT query/bind without
+    # connecting to a database. The fake models the selector's SQL fence.
+    from contextlib import nullcontext
+    from alpha_research.signals import credit_cycle, exposure_scaler, quanta_alpha
+
+    decision = date(2026, 11, 30)
+    first = (1, decision, 680.0, decision, decision)
+    correction = (1, decision, 999.0, decision, date(2026, 12, 1))
+    observed = []
+
+    class Connection:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "FROM feature_registry" in sql:
+                rows = [(1, "spy_full")]
+            elif "FROM resolved_series rs" in sql:
+                assert "rs.vintage_date <= :aod" in sql
+                cutoff = params["aod"]
+                rows = [max((r for r in (first, correction) if r[4] <= cutoff), key=lambda r: r[4])]
+            else:  # no recorded split rows in the fixture
+                rows = []
+            return types.SimpleNamespace(fetchall=lambda: rows)
+
+    def observe(panel, **kwargs):
+        observed.append(float(panel.loc["2026-11-30", "SPY"]))
+        return panel
+
+    stub_engine = types.SimpleNamespace(connect=lambda: nullcontext(Connection()))
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: TUESDAY_AFTER_CLOSE)
+    monkeypatch.setattr(quanta_alpha, "vol_price_divergence", observe)
+    monkeypatch.setattr(exposure_scaler, "compute_vix_exposure_scalar", lambda *a: {"regime_hint": "unknown"})
+    monkeypatch.setattr(credit_cycle, "compute_credit_cycle", lambda *a: {})
+    signal_adapter.publish_all_alpha_signals(stub_engine, as_of_date=decision)
+    assert observed == [680.0]

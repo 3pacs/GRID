@@ -267,12 +267,14 @@ def test_publish_all_alpha_signals_orchestrates_factor_and_regime_publish(
         index=pd.to_datetime(["2026-06-14", "2026-06-15"]),
     )
 
-    def build_price_panel(engine_arg: Any, start_date: date, end_date: date) -> pd.DataFrame:
-        calls.append(("build_price_panel", (engine_arg, start_date, end_date)))
+    def build_price_panel(
+        engine_arg: Any, start_date: date, end_date: date, as_of_date: date,
+    ) -> pd.DataFrame:
+        calls.append(("build_price_panel", (engine_arg, start_date, end_date, as_of_date)))
         return prices
 
     def factor(name: str) -> Any:
-        def compute(prices_arg: pd.DataFrame) -> pd.DataFrame:
+        def compute(prices_arg: pd.DataFrame, **_kwargs: Any) -> pd.DataFrame:
             calls.append((name, prices_arg))
             return _factor_panel()
 
@@ -332,7 +334,7 @@ def test_publish_all_alpha_signals_orchestrates_factor_and_regime_publish(
     }
     assert calls[0] == (
         "build_price_panel",
-        (engine, AS_OF - timedelta(days=120), AS_OF),
+        (engine, AS_OF - timedelta(days=120), AS_OF, AS_OF),
     )
     assert [name for name, _ in calls] == [
         "build_price_panel",
