@@ -22,14 +22,16 @@ _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s'\"<>]*@(?=[^\s@
 # body '{"password": "a\"b c"}' quoted in an error, a Python repr) does not
 # close it, so the whole value is taken. An unterminated value (a message cut
 # at its length limit, a trailing backslash) runs to the end of the text. The
-# _LINE forms also stop at a line break.
-_DQ = r'"(?:[^"\\]|\\.)*\\?(?:"|$)'
-_SQ = r"'(?:[^'\\]|\\.)*\\?(?:'|$)"
-_DQ_LINE = r'"(?:[^"\\\n]|\\.)*\\?(?:"|$)'
-_SQ_LINE = r"'(?:[^'\\\n]|\\.)*\\?(?:'|$)"
+# _LINE forms also stop at a line break, which ends the value (it is redacted
+# up to the break). A backslash escapes any character, a line break included:
+# in the full forms "a\<LF>b" is one value, never cut short at the backslash.
+_DQ = r'"(?:[^"\\]|\\[\s\S])*\\?(?:"|$)'
+_SQ = r"'(?:[^'\\]|\\[\s\S])*\\?(?:'|$)"
+_DQ_LINE = r'"(?:[^"\\\r\n]|\\[^\r\n])*\\?(?:"|$|(?=[\r\n]))'
+_SQ_LINE = r"'(?:[^'\\\r\n]|\\[^\r\n])*\\?(?:'|$|(?=[\r\n]))"
 # Authorization headers: everything to end of line / closing quote (an
 # escaped quote does not close it).
-_AUTH_HEADER_RE = re.compile(r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?)(?:[^\r\n'\"\\]|\\.)+\\?")
+_AUTH_HEADER_RE = re.compile(r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?)(?:[^\r\n'\"\\]|\\[^\r\n])+\\?")
 # Credential schemes outside a header (Bearer/Basic/Digest + value).
 _AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}")
 # JSON Web Tokens.

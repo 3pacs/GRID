@@ -304,3 +304,25 @@ def test_text_after_a_properly_closed_escaped_value_stays_readable() -> None:
     out = redact_secrets('{"password": "testpass' + _ESC + '" more", "ticker": "SPY"} done')
     assert "testpass" not in out and "more" not in out
     assert '"ticker": "SPY"} done' in out
+
+
+# 2026-12-03 (automated security review of e211bbf8): the escape branch took any character except a line break, so
+# a backslash right before a line break inside a quoted value stopped the match and the whole value leaked (the
+# pre-#1558 recognizer redacted it). An escape now covers a line break too; the line-bounded spaced form ends the
+# value at the break and still redacts it.
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ('password="testpass' + _ESC + '\nleakedtail9" x', ("testpass", "leakedtail9")),
+        ("{'api_key': 'testpass" + _ESC + "\r\nleakedtail9'}", ("testpass", "leakedtail9")),
+        ('token: "testpass' + _ESC + '\n', ("testpass",)),
+        ('password "testpass' + _ESC + '\nnext line', ("testpass",)),
+        ('password "testpass\nnext line', ("testpass",)),
+        ('{"Authorization": "Token testpass' + _ESC + '\nnext"}', ("testpass",)),
+    ],
+)
+def test_a_backslash_before_a_line_break_does_not_leak_the_value(text: str, gone: tuple[str, ...]) -> None:
+    out = redact_secrets(text)
+    for word in gone:
+        assert word not in out, out
+    assert "[REDACTED]" in out
