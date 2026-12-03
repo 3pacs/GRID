@@ -24,8 +24,8 @@ issues a verdict only as a declared trial, once:
    ``analytical_snapshots`` row counts) is ``untestable``. Both are recorded as
    trials with p = 1 and can never confirm.
 2. **Point-in-time holdout.** Only data dated after ``created_at`` is tested:
-   convergence hypotheses on completed raw closes
-   (:func:`store.observations.read_completed_closes`, the #980 reader; entry at
+   convergence hypotheses on completed closes put on ``evaluated_at``'s share
+   basis (:func:`load_completed_closes`, over the #980 reader; entry at
    the first close after creation, exit at the last close inside the declared
    window, both known at ``evaluated_at``), ranked against up to 500 US stocks
    over the same days, each in units of its own pre-creation volatility (v4;
@@ -82,7 +82,11 @@ from analysis.offline_research_proof import (
     excluded as _research_excluded,
 )
 
-SCORER_VERSION = "hypothesis-trials/4"
+# /5 (2026-12-02): ticker closes are split-rebased onto evaluated_at's share
+# basis before the agreement check (load_completed_closes). Verdicts can
+# differ from /4 only for tickers with a recorded split inside the read
+# window; /4 verdicts already in the ledger stay final.
+SCORER_VERSION = "hypothesis-trials/5"
 
 ET = ZoneInfo("America/New_York")
 US_CLOSE = dtime(16, 0)
@@ -458,7 +462,20 @@ def ticker_move_close_universe(conn: Any) -> list[str]:
 
 def load_completed_closes(conn: Any, ticker: str, start: date, end: date,
                           evaluated_at: datetime) -> dict[date, float]:
-    """Completed raw closes (#980 reader); ambiguous labels are dropped.
+    """Completed closes (#980 reader) on one share basis; ambiguous labels are dropped.
+
+    Basis: the close field (splits only, never dividends) in the share count
+    that traded on ``evaluated_at``'s New York date, using the splits GRID had
+    recorded by ``evaluated_at`` -- the rule #1550 set for the signal-outcome
+    accessor and ADR 0001 (#1537) for grading. Every vintage of every source
+    is rebased first and only then checked for agreement
+    (``store.observations.read_completed_closes_on_basis``). Before, the
+    stored values were pooled: TIINGO is as traded and Yahoo split-adjusted
+    as of its pull, so across a split an entry and an exit (and the
+    pre-creation volatility scale) mixed share counts -- NVDA 2024-06-07 ->
+    06-14 read -89 % for a +9 % move -- or a good label was dropped as
+    ambiguous. A label with no split between it and the basis date is its
+    stored close, unchanged.
 
     Raises ``evaluation.prices.UnsupportedInstrumentError`` for non-US-listed
     or crypto tickers (their session policy is not NYSE's).
@@ -470,16 +487,16 @@ def load_completed_closes(conn: Any, ticker: str, start: date, end: date,
         UnsupportedInstrumentError,
         us_listed_close_boundary,
     )
-    from store.observations import read_completed_closes
+    from store.observations import read_completed_closes_on_basis
 
     if _CRYPTO_TICKER_PATTERN.match(ticker) or not _US_TICKER_PATTERN.match(ticker):
         raise UnsupportedInstrumentError(f"not a US-listed ticker: {ticker!r}")
-    closes = read_completed_closes(
-        conn, f"YF:{ticker}:close", start=start, end=end,
-        boundary=us_listed_close_boundary, source=COMPLETED_CLOSE_SOURCES,
-        as_of_ts=evaluated_at,
+    closes = read_completed_closes_on_basis(
+        conn, ticker, start=start, end=end,
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES,
+        as_of_ts=evaluated_at, basis_date=evaluated_at.astimezone(ET).date(),
     )
-    return {d: c.latest.value for d, c in closes.items() if not c.ambiguous}
+    return {d: c.value for d, c in closes.items() if c.usable}
 
 
 _CROWD_SQL = text("""

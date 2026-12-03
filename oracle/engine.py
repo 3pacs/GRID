@@ -28,6 +28,7 @@ import json
 import math
 import os
 import threading
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -207,6 +208,30 @@ _HARD_VETO_ANTI_SIGNALS: frozenset[str] = frozenset({
     "cross_lens_supply_shock",
     "regulatory_threat",
 })
+
+# How each model left a ticker in one ``_oracle_one_ticker`` call (reporting
+# only; ``generate_predictions`` gathers them into ``_last_forward_detail``).
+# Until 2026-12-01 every exit below except the vetoes and no_vol was silent, so
+# a forward pass in which no model voted said only "no candidate": 11-27 and
+# 11-30 needed production reads to find that 191 models had no signals and
+# 114 had no directional ones. The two signal exits carry where the model's
+# signals came from (registry rows, its feature families, or neither).
+NO_VOTE_CANDIDATE = "candidate"
+NO_VOTE_TOO_FEW_SIGNALS = "too_few_signals"
+NO_VOTE_NO_DIRECTION = "no_direction"
+NO_VOTE_VETO_OPPOSING = "veto_opposing"
+NO_VOTE_VETO_HARD_ANTI = "veto_hard_anti"
+NO_VOTE_NO_VOL = "no_vol"
+NO_VOTE_MODEL_ERROR = "model_error"
+NO_VOTE_TIMESFM_NO_FORECAST = "timesfm_no_forecast"
+NO_VOTE_TIMESFM_HORIZON = "timesfm_horizon_mismatch"
+NO_VOTE_TIMESFM_NO_CALL = "timesfm_no_call"
+#: Added by ``generate_predictions`` after the model loop.
+NO_VOTE_GUARD_REJECTED = "guard_rejected"
+NO_VOTE_NOT_ADMITTED = "not_admitted"
+SIGNAL_ORIGIN_REGISTRY = "registry"
+SIGNAL_ORIGIN_FAMILIES = "families"
+SIGNAL_ORIGIN_NO_FAMILIES = "no_families"
 
 # Process-level daily dedup state for unknown-polarity feature logging so the
 # set of unknown feature names is emitted at INFO once per process per day.
@@ -1830,8 +1855,14 @@ class OracleEngine:
         horizon_days: int | None = None,
         *,
         decision_mode: str = DECISION_MODE_REPLAY,
+        exit_counts: dict[str, int] | None = None,
     ) -> list["OraclePrediction"]:
         """Run the per-ticker prediction pipeline once.
+
+        ``exit_counts`` (optional, one dict per ticker) receives how each model
+        left this ticker: ``NO_VOTE_*`` reasons for the exits that produce no
+        candidate, ``candidate`` for the ones that did. Reporting only; it
+        changes nothing the models read or decide.
 
         ``decision_mode`` declares whether this is a decision being made now
         (``DECISION_MODE_ACTING``) or anything else. It decides whether the
@@ -1845,6 +1876,11 @@ class OracleEngine:
         """
         ticker_predictions: list["OraclePrediction"] = []
         ticker_started = datetime.now(timezone.utc)
+
+        def _exit(reason: str) -> None:
+            if exit_counts is not None:
+                exit_counts[reason] = exit_counts.get(reason, 0) + 1
+
         log.info("Oracle generating {idx}/{total}: {ticker}", idx=idx, total=total_tickers, ticker=ticker)
         flow_ctx = self._get_flow_context(ticker)
         log.info("Oracle {ticker}: flow context ready", ticker=ticker)
@@ -1936,6 +1972,7 @@ class OracleEngine:
 
                         fc = self._get_timesfm_forecast(ticker)
                         if not fc:
+                            _exit(NO_VOTE_TIMESFM_NO_FORECAST)
                             continue  # No forecast available for this ticker
                         if horizon_days is not None and int(fc["horizon"]) != int(horizon_days):
                             # A seven-day forecast is not a next-session
@@ -1943,6 +1980,7 @@ class OracleEngine:
                             # make it fit the requested measurement cohort.
                             log.info("TimesFM {t}: cached horizon {h} does not match requested {r}",
                                      t=ticker, h=fc["horizon"], r=horizon_days)
+                            _exit(NO_VOTE_TIMESFM_HORIZON)
                             continue
 
                         # Build a lightweight forecast result object
@@ -1999,15 +2037,23 @@ class OracleEngine:
                                 flow_context={**pred.flow_context, **flow_ctx},
                             )
                             ticker_predictions.append(pred)
+                            _exit(NO_VOTE_CANDIDATE)
+                        else:
+                            _exit(NO_VOTE_TIMESFM_NO_CALL)
                     except Exception as exc:
                         log.debug(
                             "TimesFM model skipped for {t}: {e}",
                             t=ticker, e=str(exc),
                         )
+                        _exit(NO_VOTE_MODEL_ERROR)
                     continue  # Skip standard signal gathering for this model
 
                 # Try signal registry first (when enabled), fall back to legacy
                 signals = self._gather_signals_from_registry(ticker, model) if _USE_SIGNAL_REGISTRY else []
+                # Where this model's signals came from, for the exit reasons below.
+                origin = (SIGNAL_ORIGIN_REGISTRY if signals
+                          else SIGNAL_ORIGIN_FAMILIES if model.signal_families
+                          else SIGNAL_ORIGIN_NO_FAMILIES)
                 if not signals:
                     family_key = tuple(sorted(str(f) for f in model.signal_families))
                     cache_key = (ticker, family_key)
@@ -2030,6 +2076,7 @@ class OracleEngine:
                     log.debug("Actor signal enrichment skipped for {t}: {e}", t=ticker, e=str(exc))
 
                 if len(signals) < 3:
+                    _exit(f"{NO_VOTE_TOO_FEW_SIGNALS}/{origin}")
                     continue  # Not enough data for this model
 
                 # ── Per-signal weight overrides ──────────────────────
@@ -2101,6 +2148,8 @@ class OracleEngine:
                 elif bear_score > bull_score:
                     direction = "PUT"
                 else:
+                    # Equal (usually zero) bullish and bearish mass.
+                    _exit(f"{NO_VOTE_NO_DIRECTION}/{origin}")
                     continue  # No signal
 
                 # Count-robust signal strength: |sum(w * z_signed)| / sqrt(sum(w^2)).
@@ -2147,6 +2196,7 @@ class OracleEngine:
                             dir=direction, tk=ticker,
                             frac=opposing_fraction, lim=OPPOSING_VETO_FRACTION,
                         )
+                        _exit(NO_VOTE_VETO_OPPOSING)
                         continue  # skip this prediction entirely
 
                     hard_anti = [a for a in anti_signals if a.name in _HARD_VETO_ANTI_SIGNALS]
@@ -2167,6 +2217,7 @@ class OracleEngine:
                                 hc=high_sev_count, thr=_veto_high_sev,
                                 ts=total_severity,
                             )
+                            _exit(NO_VOTE_VETO_HARD_ANTI)
                             continue  # skip this prediction entirely
                 coherence = self._compute_coherence(signals, direction)
 
@@ -2235,6 +2286,7 @@ class OracleEngine:
                             "oracle: reject predictions on {tk} — reason=no_vol",
                             tk=ticker,
                         )
+                    _exit(NO_VOTE_NO_VOL)
                     continue
 
                 strength_norm = min(1.0, signal_strength / 3.0)
@@ -2281,9 +2333,11 @@ class OracleEngine:
                 )
 
                 ticker_predictions.append(pred)
+                _exit(NO_VOTE_CANDIDATE)
 
             except Exception as e:
                 log.warning("Model {m} failed for {t}: {e}", m=model.name, t=ticker, e=str(e))
+                _exit(NO_VOTE_MODEL_ERROR)
         elapsed = (datetime.now(timezone.utc) - ticker_started).total_seconds()
         log.info(
             "Oracle ticker complete {idx}/{total}: {ticker} in {seconds:.1f}s; predictions={n}",
@@ -2317,8 +2371,9 @@ class OracleEngine:
         self._last_store_counts = dict(totals)
         self._last_guard_verdicts = []
         # Per-ticker outcomes and abstention reasons of this whole call
-        # (oracle.forward_health.pass_outcome reads it).
-        forward_detail: dict[str, Any] = {"abstention_reasons": {}, "tickers": {}}
+        # (oracle.forward_health.pass_outcome reads it). ``no_vote_reasons``:
+        # per ticker, how each model left it (NO_VOTE_* counts), reporting only.
+        forward_detail: dict[str, Any] = {"abstention_reasons": {}, "tickers": {}, "no_vote_reasons": {}}
         self._last_forward_detail = forward_detail
 
         def check_budget():
@@ -2352,6 +2407,8 @@ class OracleEngine:
             batch = tickers[offset:offset + batch_size]
             batch_started = datetime.now(timezone.utc)
             signal_cache: dict[tuple[str, tuple[str, ...]], list[Signal]] = {}
+            # One dict per ticker, so worker threads never share one.
+            batch_exits: dict[str, dict[str, int]] = {ticker: {} for ticker in batch}
 
             def run_one(args):
                 idx, ticker = args
@@ -2363,6 +2420,7 @@ class OracleEngine:
                     return self._oracle_one_ticker(
                         idx, ticker, total_tickers, batch_started, signal_cache,
                         horizon_days=horizon_days, decision_mode=DECISION_MODE_ACTING,
+                        exit_counts=batch_exits[ticker],
                     ), False
                 except Exception as exc:
                     log.warning("Oracle ticker {t} failed: {e}", t=ticker, e=str(exc))
@@ -2382,6 +2440,7 @@ class OracleEngine:
                 totals["failed_tickers"] += int(failed)
             candidates.sort(key=lambda p: -(p.confidence or 0.0))
             check_budget()
+            before_guard = Counter(p.ticker for p in candidates)
             try:
                 from oracle.hallucination_guard import verify_predictions
                 candidates, verdicts = verify_predictions(
@@ -2391,6 +2450,8 @@ class OracleEngine:
             except Exception as exc:
                 self._last_store_counts = dict(totals)
                 raise RuntimeError("Oracle verification guard unavailable; batch not published") from exc
+            for name, dropped in (before_guard - Counter(p.ticker for p in candidates)).items():
+                batch_exits.setdefault(name, {})[NO_VOTE_GUARD_REJECTED] = dropped
             check_budget()
             # The last input and guard precede this instant. Storage performs
             # the final source-age/session validation against this exact clock.
@@ -2398,6 +2459,7 @@ class OracleEngine:
             candidates = [replace(p, timestamp=decision_at) for p in candidates]
             check_budget()
             self._last_store_detail = None
+            self._last_store_not_admitted = None
             try:
                 if should_continue is None:
                     committed = self._store_predictions(candidates)
@@ -2413,6 +2475,14 @@ class OracleEngine:
             for name, outcome in (stored_detail.get("tickers") or {}).items():
                 merged = forward_detail["tickers"].setdefault(name, {})
                 for key, count in outcome.items():
+                    merged[key] = merged.get(key, 0) + int(count)
+            for name, count in (getattr(self, "_last_store_not_admitted", None) or {}).items():
+                batch_exits.setdefault(name, {})[NO_VOTE_NOT_ADMITTED] = int(count)
+            for name, exits in batch_exits.items():
+                if not exits:
+                    continue
+                merged = forward_detail["no_vote_reasons"].setdefault(name, {})
+                for key, count in exits.items():
                     merged[key] = merged.get(key, 0) + int(count)
             for key in totals:
                 if key not in {"failed_tickers", "completed_batches"}:
@@ -2878,6 +2948,9 @@ class OracleEngine:
         # this morning's forecasts.
         detail: dict[str, Any] = {"abstention_reasons": {}, "tickers": {}}
         self._last_store_detail = detail
+        # Candidates per ticker whose model was not admitted (reporting only).
+        not_admitted: dict[str, int] = {}
+        self._last_store_not_admitted = not_admitted
         with self.engine.begin() as conn:
             check_publication_budget()
             if should_continue is not None:
@@ -2891,6 +2964,7 @@ class OracleEngine:
             for p in predictions:
                 if p.model_name not in admitted:
                     rejected += 1
+                    not_admitted[p.ticker] = not_admitted.get(p.ticker, 0) + 1
                     continue
                 receipt = p.flow_context.get("entry_price_basis")
                 receipt_error = validate_quote_reference(receipt, as_of=p.timestamp, ticker=p.ticker)
