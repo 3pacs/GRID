@@ -65,6 +65,7 @@ __all__ = [
     "NOTE_DIRECTION_NOT_GRADEABLE",
     "NOTE_NO_PRICE",
     "NOTE_NO_SESSION",
+    "NO_DATA_TAG_OPEN",
     "PostgresSettledMarket",
     "Prediction",
     "RULES",
@@ -78,6 +79,7 @@ __all__ = [
     "expiry_session_date",
     "grade_due_predictions",
     "graded_side",
+    "no_data_note",
     "realize",
     "rescore_predictions",
     "session_close_utc",
@@ -249,6 +251,10 @@ SPLIT_RULE = "split_adjusted_v1"
 NOTE_NO_PRICE = "No price data at expiry"
 NOTE_NO_SESSION = "No trading session closed between creation and expiry"
 NOTE_DIRECTION_NOT_GRADEABLE = "Direction not gradeable"
+# Separates the legacy note from the rule/reason tag on a stored No data note.
+# A reader that matched a legacy note by equality matches
+# ``note = :legacy OR note LIKE :legacy || ' [%'`` (scripts/score_oracle_trades.py).
+NO_DATA_TAG_OPEN = " ["
 
 REASON_NO_PRICE = "no_price"
 REASON_NO_SESSION = "no_session"
@@ -316,7 +322,8 @@ class RealizedOutcome:
     """What one prediction turned out to be at ``graded_at``.
 
     ``move_pct`` and ``pnl_pct`` are unrounded percent points; storage rounds
-    them. ``evidence`` is every close vintage the outcome stands on.
+    them. ``evidence`` is every close vintage the outcome stands on. ``note``
+    is the legacy reason text; :attr:`stored_note` is what the writer stores.
     """
 
     status: str
@@ -332,6 +339,29 @@ class RealizedOutcome:
     move_pct: float | None = None
     pnl_pct: float | None = None
     evidence: tuple[CloseVintage, ...] = ()
+
+    @property
+    def stored_note(self) -> str | None:
+        """The ``score_notes`` text the writer stores for this outcome.
+
+        A Verdict's note already names the rule. A No data note keeps the
+        legacy reason text first (older readers match it) and appends the rule
+        version, the reason code and the session, so a row closed under this
+        rule is told apart from one closed under an earlier rule:
+        ``No price data at expiry [oracle_expiry_close_v2_1, reason=no_price,
+        session=2026-11-13]``.
+        """
+        if self.status != STATUS_NO_DATA or self.note is None:
+            return self.note
+        return no_data_note(self.note, self.rule_version, self.reason, self.session_date)
+
+
+def no_data_note(note: str, rule_version: str, reason: str | None, session: date | None) -> str:
+    """``<legacy note> [<rule>, reason=<code>[, session=<date>]]`` (see ``stored_note``)."""
+    tag = f"{rule_version}, reason={reason}"
+    if session is not None:
+        tag += f", session={session.isoformat()}"
+    return f"{note}{NO_DATA_TAG_OPEN}{tag}]"
 
 
 @dataclass(frozen=True)
@@ -895,7 +925,7 @@ def _apply(
         return
     if result.status == STATUS_NO_DATA:
         if conn.execute(text(_WRITE_NO_DATA_SQL),
-                        {"id": p.id, "notes": result.note}).fetchone() is None:
+                        {"id": p.id, "notes": result.stored_note}).fetchone() is None:
             run.counts["lost_race"] += 1
             return
         run.counts["no_data"] += 1
@@ -904,7 +934,7 @@ def _apply(
     written = conn.execute(text(_WRITE_VERDICT_SQL), {
         "id": p.id, "verdict": result.verdict, "actual_price": result.close_in_entry_basis,
         "actual_move_pct": round(result.move_pct, 2), "pnl_pct": round(result.pnl_pct, 2),
-        "notes": result.note,
+        "notes": result.stored_note,
     }).fetchone()
     if written is None:
         run.counts["lost_race"] += 1

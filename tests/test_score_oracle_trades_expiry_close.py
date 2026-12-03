@@ -166,7 +166,8 @@ def test_scheduled_engine_weekend_and_postclose_creation_boundary():
     with eng.connect() as c:
         rows = {r[0]: r for r in c.execute(text("SELECT id, verdict, score_notes FROM oracle_predictions"))}
     assert rows["before"][1] == "hit"
-    assert rows["after"][1:] == ("no_data", sot.NOTE_NO_SESSION)
+    assert rows["after"][1:] == ("no_data", ro.no_data_note(
+        ro.NOTE_NO_SESSION, "oracle_expiry_close_v2_1", "no_session", FRI))
 
 
 def test_scheduled_engine_missing_close_grace_does_not_substitute_old_price():
@@ -179,7 +180,8 @@ def test_scheduled_engine_missing_close_grace_does_not_substitute_old_price():
     assert obj.score_expired_predictions(now=_ny(TUE + timedelta(days=5), 20))["no_data"] == 1
     with eng.connect() as c:
         row = c.execute(text("SELECT verdict, actual_price, score_notes FROM oracle_predictions")).one()
-    assert row == ("no_data", None, sot.NOTE_NO_PRICE)
+    assert row == ("no_data", None, ro.no_data_note(
+        ro.NOTE_NO_PRICE, "oracle_expiry_close_v2_1", "no_price", TUE))
 
 
 def test_stale_selected_row_cannot_double_count_or_overwrite_verdict():
@@ -422,6 +424,31 @@ def test_rescore_apply_is_additive_idempotent_and_marked_hindsight():
         assert r[2] == "exploratory_hindsight" and not r[3]
         assert r[4] == sot.RESCORE_SCORING_VERSION and r[7] == sot.EXPIRY_CLOSE_RULE
     assert models == 0, "a rescore must never touch oracle_models"
+
+
+def test_frozen_rescore_still_selects_no_price_rows_with_the_graders_tag():
+    """The frozen query matched NOTE_NO_PRICE by equality; tagged notes still match.
+
+    A row the grader closes as No data stores ``<legacy note> [rule, reason=..]``.
+    The candidate query matches the legacy note bare or followed by the tag,
+    and nothing else that merely starts with the same words.
+    """
+    eng = _pred_engine()
+    with eng.begin() as c:
+        _pred(c, "tagged", "SPY", TUE, entry=750.0)
+        _pred(c, "bare", "SPY", TUE, entry=750.0, verdict="no_data", notes=sot.NOTE_NO_PRICE)
+        _pred(c, "lookalike", "SPY", TUE, entry=750.0, verdict="no_data",
+              notes=sot.NOTE_NO_PRICE + " (checked by hand)")
+    graded = grade_due_predictions(eng, now=_ny(TUE + timedelta(days=5), 20)).summary()
+    assert graded["no_data_by_reason"] == {"no_price": 1}
+    with eng.connect() as c:
+        tagged = c.execute(text("SELECT score_notes FROM oracle_predictions WHERE id = 'tagged'")).scalar()
+    assert tagged.startswith(sot.NOTE_NO_PRICE + " [oracle_expiry_close_v2_1, reason=no_price")
+    with eng.begin() as c:
+        _raw(c, "YF:SPY:close", 1, TUE, 754.35, _ny(TUE, 19, 30))
+    proj = sot.rescore_no_data(eng, apply=False, now=RUN)
+    assert proj["tally"]["dedup_keep"] == {"candidates": 2, "partial": 2}   # 750 -> 754.35
+    assert proj["rows_to_append"] == 2
 
 
 def test_rescore_table_refuses_an_official_row():

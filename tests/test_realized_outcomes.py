@@ -467,8 +467,11 @@ def test_grading_run_writes_verdicts_and_no_data_and_leaves_the_rest():
     # Stored moves are rounded to 2 dp; the price is the close on the entry basis.
     assert rows["a-hit"][:5] == ("hit", "CALL", 101.23456, 1.23, 1.23)
     assert rows["b-bull"][:5] == ("miss", "BULLISH", 97.0, -3.0, -3.0)   # direction not rewritten
-    assert rows["c-neutral"][0::5] == ("no_data", ro.NOTE_DIRECTION_NOT_GRADEABLE)
-    assert rows["e-null"][0::5] == ("no_data", SCORE_NOTE_ENTRY_NULL)
+    # No data rows keep the legacy reason first, then name the rule and reason.
+    assert rows["c-neutral"][0::5] == (
+        "no_data", "Direction not gradeable [oracle_expiry_close_v2_1, reason=direction_not_gradeable]")
+    assert rows["e-null"][0::5] == (
+        "no_data", SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
     for held in ("d-legacy", "f-unmarked", "g-await", "h-future"):
         assert rows[held] == before[held]
     assert sorted(g.prediction.id for g in committed) == ["a-hit", "b-bull"]
@@ -506,7 +509,8 @@ def test_a_print_labelled_unknown_is_not_a_close_kpti_parity_case():
     s = grade_due_predictions(eng, now=datetime(2026, 12, 1, 7, 40, tzinfo=UTC)).summary()
     assert (s["hits"], s["no_data_by_reason"]) == (1, {"no_price": 1})
     rows = _rows(eng)
-    assert rows["kpti"][0::5] == ("no_data", ro.NOTE_NO_PRICE)
+    assert rows["kpti"][0::5] == (
+        "no_data", "No price data at expiry [oracle_expiry_close_v2_1, reason=no_price, session=2026-11-13]")
     assert rows["control"][0] == "hit"
 
 

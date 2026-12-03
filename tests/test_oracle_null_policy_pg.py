@@ -497,7 +497,8 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
     # The MARKED new-policy NULL row is closed honestly -- never scored as
     # if the entry were 0, and the reason is the shared, named one.
     assert after[new_policy_null]["verdict"] == "no_data"
-    assert after[new_policy_null]["score_notes"] == SCORE_NOTE_ENTRY_NULL
+    assert after[new_policy_null]["score_notes"] == (
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 
@@ -598,7 +599,8 @@ def test_preservation_legacy_rows_survive_engine_score_expired_predictions(
 
     # MARKED new-policy NULL row: closed as intended.
     assert after[new_policy_null]["verdict"] == "no_data"
-    assert after[new_policy_null]["score_notes"] == SCORE_NOTE_ENTRY_NULL
+    assert after[new_policy_null]["score_notes"] == (
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 

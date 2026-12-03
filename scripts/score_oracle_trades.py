@@ -45,6 +45,7 @@ from sqlalchemy.engine import Engine
 # this import does to sys.path).
 from config import settings
 from evaluation.realized_outcomes import (
+    NO_DATA_TAG_OPEN,
     NOTE_NO_PRICE,
     NOTE_NO_SESSION,
     SPLIT_RULE,
@@ -395,13 +396,16 @@ ON CONFLICT (prediction_id, scoring_version) DO NOTHING
 """
 
 # Only rows the price-lookup bug closed: a NEUTRAL row or a NULL/zero entry is
-# unscorable for its own reason and is not a candidate.
+# unscorable for its own reason and is not a candidate. The grader in
+# evaluation/realized_outcomes.py stores the same legacy note followed by a
+# " [rule, reason=..., session=...]" tag, so the note matches bare or tagged:
+# exactly the rows this query matched before the tag existed.
 _RESCORE_CANDIDATES = """
 SELECT p.id, p.ticker, p.direction, p.entry_price, p.expiry,
        p.expected_move_pct, p.created_at, p.dedup_keep, p.verdict, p.score_notes
 FROM oracle_predictions p
 WHERE p.verdict = 'no_data'
-  AND p.score_notes = :note
+  AND (p.score_notes = :note OR p.score_notes LIKE :note_tagged)
   AND p.entry_price > 0
   AND p.direction IN ('CALL', 'PUT')
 ORDER BY p.expiry, p.id
@@ -426,7 +430,9 @@ def rescore_no_data(engine: Engine, *, apply: bool, now: datetime | None = None)
         if pg:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             conn.execute(text("SET LOCAL statement_timeout = '600s'"))
-        candidates = conn.execute(text(_RESCORE_CANDIDATES), {"note": NOTE_NO_PRICE}).fetchall()
+        candidates = conn.execute(text(_RESCORE_CANDIDATES), {
+            "note": NOTE_NO_PRICE, "note_tagged": NOTE_NO_PRICE + NO_DATA_TAG_OPEN + "%",
+        }).fetchall()
         already: set[str] = set()
         if _rescore_table_exists(conn):
             already = {

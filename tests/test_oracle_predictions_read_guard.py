@@ -59,6 +59,7 @@ ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
     "scripts/backtest_intelligence.py": (2, "operator-run offline backtest report"),
     "scripts/walk_forward_profitability.py": (3, "operator-run offline walk-forward report"),
     "scripts/walk_forward_validate.py": (2, "operator-run offline walk-forward report"),
+    "scripts/realized_outcome_parity.py": (1, "operator-run READ ONLY grading parity report; not served or stored"),
 }
 
 
