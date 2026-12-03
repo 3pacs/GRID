@@ -1026,6 +1026,13 @@ def adjust_history_for_splits(
 # for a +9 % move); a lone 120.888 already divided by Yahoo with the split
 # recorded only after the clock, pulled later or on Friday 06-07's own
 # evening.
+#
+# Exemption (Anik, 2026-12-03, "Accept now, exempt later"; follow-up to #1552):
+# an index (``^``), futures contract (``=F``) or FX pair (``=X``) has no shares
+# to split, so its yfinance close establishes basis on its own
+# (:func:`cannot_split`) -- unless a split is recorded for the symbol, which
+# contradicts the shape and fails closed. Crypto pairs and dotted listings get
+# no exemption.
 
 AS_TRADED_BASIS = "as_traded_close"
 SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
@@ -1061,13 +1068,33 @@ class BasisClose:
         return not (self.ambiguous or self.uncorroborated)
 
 
-def basis_established(source: str) -> bool:
+def cannot_split(symbol: str | None) -> bool:
+    """True for a Yahoo symbol whose instrument has no shares to split.
+
+    Index (``^GSPC``, ``^VIX``), futures contract (``CL=F``) or FX pair
+    (``EURUSD=X``): no split can be pending at a pull, so a Yahoo close of
+    one is as traded. Symbol shape only; anything else (stocks, ETFs, crypto
+    pairs, dotted listings) can split or redenominate and gets no exemption.
+    """
+    if not symbol:
+        return False
+    s = symbol.strip().upper()
+    return s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+
+
+def basis_established(source: str, *, symbol: str | None = None,
+                      splits: Iterable[SplitEvent] = ()) -> bool:
     """Whether a completed-close vintage from ``source`` establishes its label's split basis.
 
-    Only a TIINGO close does (as traded). Same predicate as #1550's
+    A TIINGO close does (as traded); same predicate as #1550's
     ``evaluation.prices._basis_established``; see the "Known basis" comment.
+    Exemption (Anik, 2026-12-03, "Accept now, exempt later"): any source's
+    close of an instrument that :func:`cannot_split` does too, unless a split
+    is recorded for it -- a contradiction, so it fails closed.
     """
-    return source.lower() == "tiingo"
+    if source.lower() == "tiingo":
+        return True
+    return cannot_split(symbol) and not any(True for _ in splits)
 
 
 def read_completed_closes_on_basis(
@@ -1119,7 +1146,7 @@ def read_completed_closes_on_basis(
                     stored, d, basis_date=target, splits=splits,
                     source=src, pull_timestamp=pulled,
                 )))
-                if basis_established(src):
+                if basis_established(src, symbol=symbol, splits=splits):
                     known.setdefault(d, []).append((pulled, rebased[d][-1][3]))
     out: dict[date, BasisClose] = {}
     for d, vintages in rebased.items():
