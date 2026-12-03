@@ -121,7 +121,7 @@ FILES = {'yield': ('ingestion/altdata/yield_curve_full.py', 'FullYieldCurvePulle
          'tiingo': ('ingestion/tiingo_fundamentals_pull.py', 'TiingoFundamentalsPuller')}
 
 
-def project(path, pd=None, overrides=None):
+def project(path, pd=None, overrides=None, only=None):
     pd = pd or Pandas()
     ns = dict(Any=object, date=date, datetime=datetime, timedelta=timedelta,
         math=math, io=io, log=NullLog(), pd=pd, text=lambda x: x, Engine=object,
@@ -144,6 +144,8 @@ def project(path, pd=None, overrides=None):
         if path.name == "base.py" and not (isinstance(node, ast.ClassDef) and node.name == "BasePuller"):
             continue
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            if only is not None and node.name not in only:
+                continue
             for child in ast.walk(node):
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)): child.decorator_list = []
             body.append(node)
@@ -156,10 +158,16 @@ def project(path, pd=None, overrides=None):
 
 
 CLASSIFIERS = {}
+# The classifier and its helpers: ingestion/puller_run.py since 2026-12-03
+# (public names), ingestion/smart_scheduler.py before (private names).
+_CLASSIFIER_NAMES = {"puller_owns_catalog", "_result_children", "_materialization_accounting",
+                     "extract_rows", "_aggregate_coverage", "classify_outcome"}
+_CLASSIFIER_NAMES |= {"_" + n.lstrip("_") for n in _CLASSIFIER_NAMES}
 
 def classifier(ref):
     if str(ref) not in CLASSIFIERS:
-        CLASSIFIERS[str(ref)] = project(ref)["_classify_outcome"]
+        ns = project(ref, only=_CLASSIFIER_NAMES)
+        CLASSIFIERS[str(ref)] = ns.get("classify_outcome") or ns["_classify_outcome"]
     return CLASSIFIERS[str(ref)]
 
 
@@ -180,7 +188,7 @@ def puller(root, key, *, frame=None, engine=None, data=None, overrides=None):
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REF = ROOT / "ingestion/smart_scheduler.py"
+REF = ROOT / "ingestion/puller_run.py"
 
 
 def baseline(root, ref):

@@ -824,7 +824,23 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # PR1102 (9fe8b16b) replaces the ordinary Oracle slot with a bounded
         # forward pass and adds its helpers and budget. The SEC dispatch
         # prefix and entire smart_scheduler.py match parent 18e49822.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','bb3f67d02233d956f54c3634367f95dfd4e458b4c5e7589576cadd510d63ec6b')]:
+        # SCHED re-pinned bb3f67d0 -> 70fb4aa6 (2026-12-03,
+        # claude/puller-run-pr1-31151e, on main 1cfce51b): "run one puller
+        # once" PR 1, a move with identical behaviour. The outcome classifier
+        # (_ROW_COUNT_KEYS through _classify_outcome, OUTCOME_* constants),
+        # MISSING_API_KEY_PREFIX and MissingPullerApiKey move unchanged to
+        # ingestion/puller_run.py and stay here as import aliases under the
+        # old names; _run_puller builds its kwargs with
+        # puller_run.prepare_call and judges with puller_run.conclude (same
+        # resolution, stop wiring, SPY normalization and freshness rule);
+        # _build_puller_instance calls puller_run.build_puller with an
+        # environ lookup; _update_last_pull writes through
+        # puller_run.PostgresFreshness (LOWER(name) = LOWER(:name), same row
+        # for every ASCII catalog name); fred, fed_liquidity and uk_companies
+        # write their existing api_key_mode "first" explicitly. No SEC, FINRA,
+        # options-adapter or tick change. Needs reviewer acceptance like the
+        # prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','70fb4aa65340ac2abcb6f31cd7b2e0620851ac59342a01837001c0109d3321f0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

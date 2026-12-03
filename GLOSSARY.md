@@ -57,3 +57,17 @@ _Avoid_: holiday list, econ calendar (that file carries event tags, not sessions
 **Coverage**:
 The date range a **Session manifest** answers for. Inside it, a date with no **Session** is definitely not one; outside it, the answer is unknown, never "weekdays are **Sessions**".
 _Avoid_: calendar range, horizon
+
+### Ingestion
+
+**Pull run**:
+One call of one registry entry's pull method, by any runner (grid-scheduler, the SmartScheduler or Hermes repair). Built, called and judged by `ingestion/puller_run.py`; the runner keeps its own budget and its own `pull_log` row.
+_Avoid_: pull (alone), job, attempt, tick
+
+**Outcome**:
+What a **Pull run** turned out to be: SUCCESS (complete coverage, known positive writes), PARTIAL (some coverage missing, deferred or failed; committed rows kept), FAILED (nothing trustworthy, including an unknown write count), SKIPPED (not attempted: a hold, a lock, a missing key, outside a session) or NO_NEW_DATA (a completed check that wrote nothing).
+_Avoid_: status, result, ok
+
+**Fresh**:
+A **Pull run** that may advance its source's `last_pull_at`: only a SUCCESS, only when the writer's catalog identity did not change during the call, and only when the writer does not publish its own catalog freshness (options). A check that found nothing new is never Fresh.
+_Avoid_: current, up to date, recovered

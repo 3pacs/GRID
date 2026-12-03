@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import os
 import re
 import threading
 import time
@@ -29,6 +28,7 @@ from loguru import logger as log
 
 from utils.redaction import redact_secrets
 
+from ingestion import puller_run
 from scripts.hermes_health import (
     OperatorState,
     log_issue,
@@ -2292,58 +2292,27 @@ class NoRetryHandler(ValueError):
     """
 
 
-class MissingRetryApiKey(Exception):
-    """A retry handler's declared API key is unset (operator configuration).
+# A retry handler's declared API key is unset (operator configuration).
+# Deliberately NOT a ValueError: callers treat ValueError from
+# _resolve_puller as "no handler registered", which this is not.
+MissingRetryApiKey = puller_run.MissingApiKey
 
-    Deliberately NOT a ValueError: callers treat ValueError from
-    _resolve_puller as "no handler registered", which this is not.
-    """
-
-    def __init__(self, key_name: str) -> None:
-        self.key_name = key_name
-        super().__init__(f"Missing API key: {key_name}")
-
-
-def _lookup_retry_api_key(key_name: str) -> str:
-    """Settings field if declared, else the process environment, else ''.
-
-    getattr with a default so an API key the registry names but
-    config.Settings does not declare (QUIVERQUANT_API_KEY was one, 6x/day
-    "'Settings' object has no attribute ...") reads as missing instead of
-    crashing the retry.
-    """
-    from config import settings
-
-    value = getattr(settings, key_name, "") or os.environ.get(key_name, "")
-    return value if isinstance(value, str) else str(value or "")
+# Settings field if declared, else the process environment, else ''.
+_lookup_retry_api_key = puller_run.settings_then_env_key
 
 
 def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any:
-    """Instantiate a retry puller with the scheduler's constructor convention.
+    """Instantiate a retry puller with the shared constructor convention.
 
-    Mirrors ingestion/smart_scheduler.py::SmartScheduler._build_puller_instance
-    (``api_key_mode``): "env" -> cls(db_engine=engine) after checking the key
-    is set (the puller reads it itself); "first" -> cls(key, engine);
-    "keyword" -> cls(db_engine=engine, api_key=key). Entries derived from
-    PULLER_REGISTRY carry the scheduler's mode (default "first");
-    hand-written extras without a mode keep the historic retry convention
-    ("keyword"). An unset key raises MissingRetryApiKey, which _retry_source
-    turns into a SKIPPED result instead of a crash.
+    ``ingestion.puller_run.build_puller``: "env" -> cls(db_engine=engine)
+    after checking the key is set (the puller reads it itself); "first" ->
+    cls(key, engine); "keyword" -> cls(db_engine=engine, api_key=key). Every
+    keyed entry declares its mode (PULLER_REGISTRY entries and the
+    hand-written extras alike). Repair reads keys settings-then-environment.
+    An unset key raises MissingRetryApiKey, which _retry_source turns into a
+    SKIPPED result instead of a crash.
     """
-    key_name = entry.get("api_key")
-    if not key_name:
-        return cls(db_engine=engine)
-    mode = entry.get("api_key_mode", "keyword")
-    if mode not in {"env", "first", "keyword"}:
-        raise ValueError(f"Unknown api_key_mode for retry handler: {mode}")
-    key_value = _lookup_retry_api_key(key_name)
-    if not key_value:
-        raise MissingRetryApiKey(key_name)
-    if mode == "first":
-        return cls(key_value, engine)
-    if mode == "keyword":
-        return cls(db_engine=engine, api_key=key_value)
-    return cls(db_engine=engine)
+    return puller_run.build_puller(entry, cls, engine, lookup_key=_lookup_retry_api_key)
 
 
 def _retry_registry_entry(source_name: str) -> dict[str, Any] | None:
@@ -2606,27 +2575,31 @@ def _retry_source(
                 "reason": "missing_api_key", "missing_api_key": exc.key_name,
                 "outcome_note": str(exc),
             }
-        kwargs = dict(kwargs)
         pull_fn = getattr(puller, method)
-        expected_catalog = getattr(puller, "SOURCE_NAME", None)
+        expected_catalog = puller_run.writer_identity(puller)
+
+        # B. Cooperative budget, only for pullers that accept it: the
+        # caller's should_continue (e.g. a deadline check from
+        # run_self_diagnostics or diagnose_and_fix_pulls) combined with "am
+        # I still the current attempt for this source".
+        outer_should_continue = should_continue
+
+        def _combined_should_continue() -> bool:
+            if outer_should_continue is not None and not outer_should_continue():
+                return False
+            current = _REPAIRS_IN_FLIGHT.get(source_key)
+            return current is not None and current.get("token") == token
 
         # Registry kwargs may be plain values OR zero-arg callables (e.g.
         # FINRA's "anchor_date": _finra_short_volume_trade_date, which must
         # be evaluated at call time, not once when PULLER_REGISTRY is built
-        # at import -- see smart_scheduler.SmartScheduler._run_puller's
-        # identical resolution). _resolve_puller/_build_source_registry
-        # copy PULLER_REGISTRY's "kwargs" through verbatim into
-        # "pull_kwargs", so a callable value reaching here unresolved would
-        # get passed to pull_fn AS a function object instead of the date
-        # string it computes -- resolve it the same way the scheduler does.
-        for key, val in list(kwargs.items()):
-            if key != "should_continue" and callable(val):
-                kwargs[key] = val()
-
-        try:
-            params = inspect.signature(pull_fn).parameters
-        except (TypeError, ValueError):
-            params = {}
+        # at import). puller_run.prepare_call resolves them the same way the
+        # SmartScheduler does and wires should_continue into a method that
+        # accepts it.
+        kwargs = puller_run.prepare_call(
+            pull_fn, kwargs, should_continue=_combined_should_continue,
+        )
+        params = puller_run.accepted_params(pull_fn)
 
         # A. Bounded window — never full history. Never widened past
         # 3 * REPAIR_LOOKBACK_DAYS: attempt is capped at MAX_PULL_RETRIES by
@@ -2652,23 +2625,11 @@ def _retry_source(
         if backlog and "ticker_list" in params:
             kwargs["ticker_list"] = list(backlog)
 
-        # B. Cooperative budget, only for pullers that accept it.
-        if "should_continue" in params:
-            outer_should_continue = should_continue
-
-            def _combined_should_continue() -> bool:
-                if outer_should_continue is not None and not outer_should_continue():
-                    return False
-                current = _REPAIRS_IN_FLIGHT.get(source_key)
-                return current is not None and current.get("token") == token
-
-            kwargs["should_continue"] = _combined_should_continue
-
         # Dynamic kwargs retain their call-time behavior, but cannot change
         # which catalog the already-resolved writer is allowed to represent.
         if (
             not _retry_target_matches(source_name, puller)
-            or getattr(puller, "SOURCE_NAME", None) != expected_catalog
+            or puller_run.writer_identity(puller) != expected_catalog
         ):
             raise ValueError("Retry handler catalog identity changed before dispatch")
         raw_result = pull_fn(**kwargs)
@@ -2679,18 +2640,17 @@ def _retry_source(
         # equity session) or failed, a {"status": "FAILED"} dict, or a
         # lock-skipped {"status": "SKIPPED"} still advanced last_pull_at
         # below and was recorded as a recovered pull by every caller.
-        # Classify with the SmartScheduler's own rules; see
+        # Judged with the shared Pull run rules (ingestion.puller_run); see
         # retry_not_fresh_reason() for what callers do with it.
-        from ingestion.smart_scheduler import _classify_outcome, _puller_owns_catalog
-
-        outcome, outcome_rows, outcome_note = _classify_outcome(raw_result)
+        run = puller_run.conclude(
+            raw_result, owner_name=source_name, writer=puller,
+            expected_identity=expected_catalog,
+        )
+        outcome, outcome_rows, outcome_note = run.outcome, run.rows, run.note
         result = dict(raw_result) if isinstance(raw_result, dict) else {"status": outcome}
         # Keep failures, unknown counts and no-new-data under the unchanged
         # classifier. A positive result from a rebound writer is not recovery.
-        identity_changed = (
-            not _retry_target_matches(source_name, puller)
-            or getattr(puller, "SOURCE_NAME", None) != expected_catalog
-        )
+        identity_changed = run.identity_changed or not _retry_target_matches(source_name, puller)
         if identity_changed:
             outcome = "FAILED"
             # A reported count from another target is not this target's count.
@@ -2804,16 +2764,8 @@ def _retry_source(
         # Only complete positive-write runs advance source freshness.
         # NO_NEW_DATA is a completed check; callers keep its cadence without
         # reporting recovery, refreshing a stale source, or claiming filled gaps.
-        if not stopped_by_budget and outcome == "SUCCESS" and not _puller_owns_catalog(source_name, puller):
-            try:
-                from sqlalchemy import text
-                with engine.begin() as conn:
-                    conn.execute(text(
-                        "UPDATE source_catalog SET last_pull_at = NOW() "
-                        "WHERE LOWER(name) = LOWER(:name)"
-                    ), {"name": source_name})
-            except Exception:
-                pass  # Non-critical — pull succeeded even if catalog update fails
+        if not stopped_by_budget:
+            puller_run.publish_freshness(run, puller_run.PostgresFreshness(engine), source_name)
 
         return result
     finally:
