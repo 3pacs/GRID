@@ -131,7 +131,7 @@ def _measured(monkeypatch, runs: dict[str, tuple[int, int]]) -> list[int]:
 def _blocking_retry(monkeypatch, release: threading.Event) -> list[str]:
     calls: list[str] = []
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         release.wait(5)                           # a provider call nothing can stop
         return {"status": "abandoned", "reason": "deadline_passed"}
@@ -194,7 +194,7 @@ def test_a_recovery_between_overruns_restarts_the_count(monkeypatch):
     release = threading.Event()
     outcomes = iter(["slow", "slow", "ok", "slow", "slow"])
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         if next(outcomes) == "slow":
             release.wait(5)
             return {"status": "abandoned", "reason": "deadline_passed"}
@@ -451,7 +451,7 @@ def test_an_unimportable_puller_is_unknown_not_slow(monkeypatch):
 def _recording_retry(monkeypatch) -> list[str]:
     calls: list[str] = []
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA", "rows_inserted": 0}
 

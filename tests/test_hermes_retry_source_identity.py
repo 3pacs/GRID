@@ -83,7 +83,8 @@ def project(fixers: Path, puller_run: Path, importer):
                  "extract_rows", "_aggregate_coverage", "classify_outcome",
                  "MissingApiKey", "build_puller", "settings_then_env_key", "accepted_params",
                  "resolve_kwargs", "prepare_call", "writer_identity", "PullRun", "conclude",
-                 "PostgresFreshness", "publish_freshness"}
+                 "PostgresFreshness", "publish_freshness",
+                 "expects_spy_refusal", "writer_expects_spy_refusal"}
     constant_names = {"_ROW_COUNT_KEYS", "_RESULT_KEYS", "OUTCOME_SUCCESS", "OUTCOME_NO_NEW_DATA",
                       "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL", "OUTCOMES",
                       "MISSING_API_KEY_PREFIX", "API_KEY_MODES", "IDENTITY_CHANGED_NOTE",

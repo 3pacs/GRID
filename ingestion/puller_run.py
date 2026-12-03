@@ -10,14 +10,15 @@ and its own ``pull_log`` rows.
 
 Interface, in the order a runner uses it:
 
-``build_puller(entry, cls, engine, lookup_key=...)``
+``build_puller(entry, cls, engine)``
     Construct the writer. A keyed entry must declare ``api_key_mode``
-    ("first", "keyword" or "env"); there is no default. An unset key raises
-    ``MissingApiKey`` before construction.
+    ("first", "keyword" or "env"); there is no default. Keys are read from
+    settings, then the environment (``settings_then_env_key``), for every
+    runner. An unset key raises ``MissingApiKey`` before construction.
 ``prepare_call(method, registry_kwargs, should_continue=..., deadline_at=...)``
     Resolve call-time kwargs (zero-arg callables run now) and wire the
     cooperative stop into methods that accept it.
-``conclude(raw, owner_name=..., writer=..., expected_identity=...)``
+``conclude(raw, owner_name=..., writer=..., expected_identity=..., normalize_spy_refusal=...)``
     Judge the return value: an **Outcome** (SUCCESS, PARTIAL, FAILED, SKIPPED
     or NO_NEW_DATA), the committed row count, a note, and whether the run is
     **Fresh**. Pure; no I/O.
@@ -357,7 +358,7 @@ class MissingApiKey(Exception):
 
 
 def environ_key_lookup(environ: Mapping[str, str]) -> Callable[[str], str]:
-    """Key lookup that reads only ``environ`` (the SmartScheduler's source)."""
+    """Key lookup that reads only ``environ`` (for tests and one-off callers)."""
     return lambda key_name: environ.get(key_name, "")
 
 
@@ -382,9 +383,12 @@ def build_puller(
     cls: Any,
     engine: Any,
     *,
-    lookup_key: Callable[[str], str],
+    lookup_key: Callable[[str], str] | None = None,
 ) -> Any:
     """Construct a registry entry's writer with its declared constructor shape.
+
+    ``lookup_key`` defaults to ``settings_then_env_key``, the one key source
+    every runner uses (2026-12-03, PR 2); tests pass ``environ_key_lookup``.
 
     No ``api_key``: ``cls(db_engine=engine)``. With one, ``api_key_mode`` is
     required: "first" -> ``cls(key, engine)``; "keyword" ->
@@ -401,7 +405,7 @@ def build_puller(
     mode = entry["api_key_mode"]
     if mode not in API_KEY_MODES:
         raise ValueError(f"Unknown api_key_mode for {name}: {mode}")
-    key_value = lookup_key(key_name)
+    key_value = (lookup_key or settings_then_env_key)(key_name)
     if not key_value:
         raise MissingApiKey(key_name)
     if mode == "first":
@@ -481,6 +485,12 @@ def writer_identity(writer: Any) -> Any:
 def expects_spy_refusal(entry: Mapping[str, Any]) -> bool:
     """True for the YFinance entry, whose SPY provisional-close refusal is expected."""
     return entry.get("mod") == "ingestion.yfinance_pull" and entry.get("cls") == "YFinancePuller"
+
+
+def writer_expects_spy_refusal(writer: Any) -> bool:
+    """``expects_spy_refusal`` for an already-built writer (Hermes repair)."""
+    cls = type(writer)
+    return expects_spy_refusal({"mod": cls.__module__, "cls": cls.__name__})
 
 
 @dataclass(frozen=True)

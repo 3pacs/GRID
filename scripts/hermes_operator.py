@@ -4867,6 +4867,7 @@ def run_cycle(state: OperatorState, dry_run: bool = False) -> dict[str, Any]:
                     pull_result = _retry_source(
                         src, engine, attempt=1, state=state,
                         should_continue=lambda: time.monotonic() < cycle_deadline,
+                        deadline_at=cycle_deadline,
                     )
                     if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
                         log.info("Skipping stale refresh for {s} — repair already in flight", s=src)

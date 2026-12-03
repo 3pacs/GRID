@@ -178,7 +178,7 @@ def _engine(sources: list[str], at: datetime = FAILED_AT) -> Any:
 def _failing_retry(monkeypatch, outcome_note: str = "5 of 5 items failed or partial") -> list[str]:
     calls: list[str] = []
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "FAILED", "outcome": "FAILED", "rows_inserted": 0, "outcome_note": outcome_note}
 
@@ -305,7 +305,7 @@ def test_a_count_short_of_the_threshold_carries_over_and_the_ordinary_cooldown_d
 def test_a_recovery_before_the_restart_is_still_a_recovery_after_it(monkeypatch, table):
     calls: list[str] = []
 
-    def recovers(name, engine, *, attempt, state, should_continue):
+    def recovers(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA", "rows_inserted": 0}
 
