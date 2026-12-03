@@ -1305,7 +1305,7 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     # FRED_DEADLINE_MARGIN_S, which must equal timeout_s / stop_margin_s here (pinned by
     # tests/test_fred_transient_timeout.py): the cooperative callback and FRED's own
     # deadline both fall at 285 s.
-    {"name": "fred",              "mod": "ingestion.fred",                "cls": "FREDPuller",               "method": "pull_all",  "freq_h": 12, "timeout_s": 300, "stop_margin_s": 15, "api_key": "FRED_API_KEY"},
+    {"name": "fred",              "mod": "ingestion.fred",                "cls": "FREDPuller",               "method": "pull_all",  "freq_h": 12, "timeout_s": 300, "stop_margin_s": 15, "api_key": "FRED_API_KEY", "api_key_mode": "first"},
 
     # ── Alt data (daily) ──
     {"name": "insider_filings",   "mod": "ingestion.altdata.insider_filings",   "cls": "InsiderFilingsPuller",     "method": "pull_all",      "freq_h": 12, "timeout_s": 120},
@@ -1316,7 +1316,7 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     {"name": "kalshi",            "mod": "ingestion.altdata.kalshi",            "cls": "KalshiPuller",             "method": "pull_all",      "freq_h": 12, "timeout_s": 60},
     {"name": "prediction_pmxt",   "mod": "ingestion.altdata.prediction_pmxt",   "cls": "PmxtPredictionPuller",     "method": "pull",          "freq_h": 12, "timeout_s": 120},
     {"name": "smart_money",       "mod": "ingestion.altdata.smart_money",       "cls": "SmartMoneyPuller",         "method": "pull_all",      "freq_h": 1, "timeout_s": 240},  # hourly: 5 Arctic Shift reads per run (free community API; Reddit RSS 404 since 2026-11-17)
-    {"name": "fed_liquidity",     "mod": "ingestion.altdata.fed_liquidity",     "cls": "FedLiquidityPuller",       "method": "pull_all",      "freq_h": 12, "timeout_s": 60, "api_key": "FRED_API_KEY"},
+    {"name": "fed_liquidity",     "mod": "ingestion.altdata.fed_liquidity",     "cls": "FedLiquidityPuller",       "method": "pull_all",      "freq_h": 12, "timeout_s": 60, "api_key": "FRED_API_KEY", "api_key_mode": "first"},
     {"name": "etf_flows",         "mod": "ingestion.altdata.institutional_flows","cls": "InstitutionalFlowsPuller", "method": "pull_all",      "freq_h": 24, "timeout_s": 600,  # full 13F read measured 346 s (2026-11-23); 120 s timed out every run after 11-22 16:37Z. Raised once the #1409 re-run dedupe was live
      "repair_hold_reason": "its scheduled run is its only writer: Hermes repair retries ran the full 13F pass 89 times in 2.6 days (2026-11-24..26), each abandoned at 60 s while it kept writing, with no pull_log row (GRID #1492)"},
     {"name": "analyst_ratings",   "mod": "ingestion.altdata.analyst_ratings",   "cls": "AnalystRatingsPuller",     "method": "pull_all",      "freq_h": 24, "timeout_s": 60},
@@ -1388,7 +1388,7 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     {"name": "foia_cables",       "mod": "ingestion.altdata.foia_cables",       "cls": "FOIACablesPuller",         "method": "pull_all",      "freq_h": 168, "timeout_s": 120},
 
     # ── Corporate registry / asset cross-reference ──
-    {"name": "uk_companies",     "mod": "ingestion.altdata.uk_companies_house", "cls": "UKCompaniesHousePuller", "method": "pull_all",      "freq_h": 168, "timeout_s": 120, "api_key": "UK_COMPANIES_HOUSE_KEY"},
+    {"name": "uk_companies",     "mod": "ingestion.altdata.uk_companies_house", "cls": "UKCompaniesHousePuller", "method": "pull_all",      "freq_h": 168, "timeout_s": 120, "api_key": "UK_COMPANIES_HOUSE_KEY", "api_key_mode": "first"},
     {"name": "opencorporates",   "mod": "ingestion.altdata.opencorporates",     "cls": "OpenCorporatesPuller",   "method": "pull_all",      "freq_h": 168, "timeout_s": 120},
     {"name": "asset_registries", "mod": "ingestion.altdata.asset_registries",  "cls": "AssetRegistryPuller",    "method": "pull_all",      "freq_h": 168, "timeout_s": 120},
 
@@ -1658,290 +1658,29 @@ def _as_utc(value: Any) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
-_ROW_COUNT_KEYS = (
-    "rows_inserted", "total_inserted", "inserted", "rows_written", "rows",
-    "rows_upserted", "records_inserted", "records_written", "articles_inserted",
-    "events_inserted", "total_rows", "series_stored", "stored", "raw_series_inserted",
+# "Run one puller once" lives in ingestion/puller_run.py (2026-12-03): the
+# outcome classifier, catalog ownership and the constructor convention moved
+# there unchanged. These are temporary aliases under the old names for
+# existing importers; new code imports ingestion.puller_run.
+from ingestion import puller_run  # noqa: E402
+from ingestion.puller_run import (  # noqa: E402,F401
+    _RESULT_KEYS,
+    _ROW_COUNT_KEYS,
+    MISSING_API_KEY_PREFIX,
+    OUTCOME_FAILED,
+    OUTCOME_NO_NEW_DATA,
+    OUTCOME_PARTIAL,
+    OUTCOME_SKIPPED,
+    OUTCOME_SUCCESS,
+    _aggregate_coverage,
+    _materialization_accounting,
+    _result_children,
 )
-# These are write-result envelopes, never provider payloads or counts of tickers.
-_RESULT_KEYS = (
-    "results", "bills", "hearings", "votes", "member_votes", "registrants",
-    "activities", "pac_contributions", "individual_contributions",
-)
+from ingestion.puller_run import MissingApiKey as MissingPullerApiKey  # noqa: E402,F401
+from ingestion.puller_run import classify_outcome as _classify_outcome  # noqa: E402,F401
+from ingestion.puller_run import extract_rows as _extract_rows  # noqa: E402,F401
+from ingestion.puller_run import puller_owns_catalog as _puller_owns_catalog  # noqa: E402,F401
 
-
-def _puller_owns_catalog(name: str | None, puller: Any = None) -> bool:
-    """Options owns its final bounded catalog publication (#735 contract)."""
-    return str(name or "").lower() in {"options", "yfinance_options"} or (
-        str(getattr(puller, "SOURCE_NAME", "")).upper() == "YFINANCE_OPTIONS"
-    )
-
-
-def _result_children(out: dict) -> list[Any]:
-    return [out[k] for k in _RESULT_KEYS if k in out and isinstance(out[k], (dict, list))]
-
-
-def _materialization_accounting(out: list) -> tuple[str, int | None, str | None] | None:
-    """Consume SEC's coverage summary AND leaves, not a successful prefix.
-
-    This bridges to existing outcome/freshness handling. The immutable helper
-    checks declared partitions only; it is not database durability proof.
-    """
-    marked = [item for item in out if isinstance(item, dict) and "accounting_version" in item]
-    if not marked:
-        return None
-    if len(marked) != 1 or marked[0].get("accounting_version") != "SEC_XBRL_SHARES_V1":
-        return OUTCOME_FAILED, None, "invalid materialization accounting version"
-    summary = marked[0]
-    items = [item for item in out if item is not summary]
-    required = ("total", "attempted", "succeeded", "no_data", "failed", "unknown",
-                "unattempted", "known_committed_rows", "unknown_commit_counts")
-    if summary.get("status") != "SUMMARY" or any(
-        key not in summary or type(summary[key]) is not int or summary[key] < 0
-        for key in required
-    ) or "rows_written" not in summary or type(summary.get("stopped_by_budget")) is not bool:
-        return OUTCOME_FAILED, None, "invalid materialization accounting counts"
-    if any(not isinstance(item, dict) or item.get("status") == "SUMMARY" for item in items):
-        return OUTCOME_FAILED, None, "invalid materialization leaf"
-    counts = {"succeeded": 0, "no_data": 0, "failed": 0, "unknown": 0}
-    status_keys = {"SUCCESS": "succeeded", "NO_NEW_DATA": "no_data",
-                   "FAILED": "failed", "PARTIAL": "unknown"}
-    known = unknown_counts = 0
-    for item in items:
-        key = status_keys.get(item.get("status"))
-        if key is None or "rows" not in item:
-            return OUTCOME_FAILED, None, "invalid materialization leaf outcome"
-        count = item["rows"]
-        if count is not None and (type(count) is not int or count < 0):
-            return OUTCOME_FAILED, None, "invalid materialization leaf rows"
-        if key == "no_data" and count != 0:
-            return OUTCOME_FAILED, None, "clean empty materialization has unknown or positive rows"
-        if key == "succeeded" and (count is None or count <= 0):
-            return OUTCOME_FAILED, None, "materialization success has no known positive rows"
-        counts[key] += 1
-        if count is None:
-            unknown_counts += 1
-        else:
-            known += count
-    if summary["attempted"] != len(items) or any(summary[k] != v for k, v in counts.items()):
-        return OUTCOME_FAILED, None, "materialization summary/leaf partition mismatch"
-    if summary["known_committed_rows"] != known or summary["unknown_commit_counts"] != unknown_counts:
-        return OUTCOME_FAILED, None, "materialization row accounting mismatch"
-    rows = None if unknown_counts else known
-    if summary["rows_written"] != rows or (
-        summary["rows_written"] is not None and type(summary["rows_written"]) is not int
-    ):
-        return OUTCOME_FAILED, None, "materialization total cannot override unknown committed rows"
-    from analysis.materialization_accounting import CoverageDeclaration, CoverageState, diagnose_coverage
-
-    coverage = diagnose_coverage(CoverageDeclaration(
-        summary["total"], summary["attempted"], counts["succeeded"], counts["no_data"],
-        counts["failed"], counts["unknown"], summary["unattempted"],
-    ))
-    if coverage.state is CoverageState.INCONSISTENT or coverage.unaccounted_items not in (None, 0):
-        return OUTCOME_FAILED, rows, "inconsistent materialization coverage"
-    if summary.get("error"):
-        return OUTCOME_FAILED, rows, str(summary["error"])
-    if coverage.state is not CoverageState.COMPLETE or summary["stopped_by_budget"]:
-        return OUTCOME_PARTIAL, rows, "materialization coverage incomplete or deferred"
-    if not items:
-        return OUTCOME_NO_NEW_DATA, rows, "materialization universe checked, no rows"
-    outcome, _leaf_rows, note = _classify_outcome(items)
-    return outcome, rows, note
-
-
-def _extract_rows(out: Any) -> int | None:
-    """Reported committed writes; unknown counts stay None, never list length.
-
-    Counts on an aggregate replace its leaf counts. SEC SUMMARY rows are
-    metadata when ticker results are present, so they are never added twice.
-    """
-    summary = getattr(out, "summary", None)
-    if isinstance(summary, dict):
-        return _extract_rows(summary)
-    if isinstance(out, bool) or out is None:
-        return None
-    if isinstance(out, int):
-        return out if out >= 0 else None
-    if isinstance(out, dict):
-        for key in _ROW_COUNT_KEYS:
-            if key in out:
-                val = out[key]
-                return val if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else None
-        children = _result_children(out)
-        return _extract_rows(children) if children else None
-    if isinstance(out, list):
-        materialization = _materialization_accounting(out)
-        if materialization is not None:
-            return materialization[1]
-        items = [i for i in out if not isinstance(i, dict) or i.get("status") != "SUMMARY"]
-        if not items:
-            items = out  # a summary-only aggregate can report its own count
-        counts = [_extract_rows(i) for i in items]
-        known = [n for n in counts if n is not None]
-        return sum(known) if known else None
-    return None
-
-
-# Only complete runs with known positive writes advance source freshness.
-OUTCOME_SUCCESS = "SUCCESS"
-OUTCOME_NO_NEW_DATA = "NO_NEW_DATA"
-OUTCOME_SKIPPED = "SKIPPED"
-OUTCOME_FAILED = "FAILED"
-OUTCOME_PARTIAL = "PARTIAL"
-
-
-def _aggregate_coverage(out: dict, rows: int | None) -> tuple[str, int | None, str] | None:
-    """Explicit failure/deferred counts cannot be overridden by SUCCESS.
-
-    Tiingo's incremental envelope counts current, successful and clean no-data
-    tickers separately. Its ``fetched`` count excludes current/unattempted
-    tickers, and failed_tickers is a capped diagnostic, not another count.
-    """
-    keys = ("failed", "unattempted", "current", "no_data", "succeeded")
-    if not any(k in out for k in ("failed", "failed_tickers", "unattempted", "current")):
-        return None
-    counts = {k: out.get(k, 0) for k in keys}
-    if any(not isinstance(n, int) or isinstance(n, bool) or n < 0 for n in counts.values()):
-        return OUTCOME_FAILED, rows, "invalid or unknown coverage counts"
-    failed_tickers = out.get("failed_tickers", [])
-    if not isinstance(failed_tickers, list):
-        return OUTCOME_FAILED, rows, "invalid or unknown failed_tickers coverage"
-    failed = max(counts["failed"], len(failed_tickers))
-    unattempted = counts["unattempted"]
-    checked = counts["current"] + counts["succeeded"] + counts["no_data"]
-    detail = f"{checked} items checked, {failed} failed, {unattempted} unattempted"
-    # Validate the actual #733 aggregate, including unexplained omissions.
-    # Other envelopes may use tickers as a list; it is not a coverage count.
-    if "current" in out and "tickers" in out:
-        total = out["tickers"]
-        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
-            return OUTCOME_FAILED, rows, "invalid or unknown ticker coverage"
-        if not all(k in out for k in keys):
-            return OUTCOME_PARTIAL, rows, "incomplete ticker coverage counts"
-        covered = checked + failed + unattempted
-        fetched = out.get("fetched")
-        if (covered > total or not isinstance(fetched, int) or isinstance(fetched, bool)
-                or fetched != counts["succeeded"] + counts["no_data"] + counts["failed"]):
-            return OUTCOME_FAILED, rows, "inconsistent ticker coverage counts"
-        if covered < total:
-            return OUTCOME_PARTIAL, rows, f"{covered} of {total} tickers accounted for: {detail}"
-    if failed or unattempted:
-        outcome = OUTCOME_PARTIAL if checked or rows or unattempted else OUTCOME_FAILED
-        return outcome, rows, detail
-    return None
-
-
-def _classify_outcome(out: Any) -> tuple[str, int | None, str | None]:
-    """Normalize committed writes and coverage for every ingestion caller.
-
-    A positive count cannot override errors, deferred work, or unknown
-    coverage. UNCHANGED is a completed zero-write check. Opaque returns are
-    failures of the write contract, not evidence of freshness.
-    """
-    summary = getattr(out, "summary", None)
-    if isinstance(summary, dict):
-        return _classify_outcome(summary)
-    rows = _extract_rows(out)
-    if isinstance(out, dict):
-        status = str(out.get("status") or "").upper()
-        note = out.get("error") or out.get("errors") or out.get("reason") or out.get("skipped_reason")
-        note = str(note) if note else None
-        if status in {"SKIPPED", "SKIP", "DEFERRED"} or out.get("skipped_reason"):
-            if rows is not None and rows > 0:
-                return OUTCOME_PARTIAL, rows, note or "writes reported by an incomplete run"
-            return OUTCOME_SKIPPED, rows, note or "puller reported SKIPPED"
-        if status in {"FAILED", "ERROR", "TIMEOUT"}:
-            return OUTCOME_FAILED, rows, note or f"puller reported {status}"
-        # An explicit PARTIAL can truthfully report unknown committed rows.
-        # Keep NULL and its retry semantics; invalid counts and unknown
-        # SUCCESS still fail closed before any freshness decision.
-        invalid = any(
-            k in out and not (status == "PARTIAL" and out[k] is None)
-            and (not isinstance(out[k], int) or isinstance(out[k], bool) or out[k] < 0)
-            for k in _ROW_COUNT_KEYS
-        )
-        if invalid:
-            return OUTCOME_FAILED, None, "invalid or unknown reported write count"
-        children = _result_children(out)
-        child_outcome = _classify_outcome(children) if children else None
-        coverage = _aggregate_coverage(out, rows)
-        if coverage:
-            return coverage
-        # YFinance's SUCCESS envelope is only a loop-completion claim; its
-        # per-ticker outcomes determine coverage and its counts count tickers.
-        if status == "PARTIAL" or out.get("stopped_by_budget") or out.get("tickers_not_attempted"):
-            if out.get("outcome") in {"error", "no_data"} and not rows:
-                return OUTCOME_FAILED, rows, note or str(out["outcome"])
-            if "counts" in out and child_outcome and child_outcome[0] == OUTCOME_FAILED:
-                return OUTCOME_FAILED, rows, child_outcome[2]
-            return OUTCOME_PARTIAL, rows, note or "puller reported PARTIAL"
-        if child_outcome and child_outcome[0] in {OUTCOME_FAILED, OUTCOME_PARTIAL, OUTCOME_SKIPPED}:
-            return child_outcome[0], rows, child_outcome[2]
-        if out.get("error") or out.get("errors") or out.get("outcome") in {"error", "no_data"}:
-            return (OUTCOME_PARTIAL if rows else OUTCOME_FAILED), rows, note or str(out.get("outcome"))
-        if "succeeded" in out and "total" in out:
-            succeeded, total = out["succeeded"], out["total"]
-            if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (succeeded, total)) or succeeded > total:
-                return OUTCOME_FAILED, rows, "invalid coverage counts"
-            if succeeded < total:
-                return (OUTCOME_PARTIAL if succeeded or rows else OUTCOME_FAILED), rows, f"{succeeded} of {total} items completed"
-        # NO_DATA is the pullers' "checked, the source had nothing new" leaf
-        # (FedSpeeches all-deduped scores, WorldNews zero-article days). A
-        # NO_DATA that carries an error already failed above; producers whose
-        # empty answer is a real failure report FAILED with a reason.
-        if status in {"UNCHANGED", "NO_NEW_DATA", "NO_DATA"}:
-            if rows not in (None, 0):
-                return OUTCOME_FAILED, rows, "unchanged outcome reported positive writes"
-            return OUTCOME_NO_NEW_DATA, 0, "run checked, nothing changed"
-        if child_outcome and rows is None:
-            rows = child_outcome[1]
-        if rows is None:
-            return OUTCOME_FAILED, None, "puller did not report committed write count"
-        if status not in {"", "SUCCESS", "OK", "SUMMARY"}:
-            return OUTCOME_FAILED, rows, note or f"unrecognized puller status {status}"
-        return (OUTCOME_SUCCESS, rows, None) if rows > 0 else (OUTCOME_NO_NEW_DATA, 0, "run completed, 0 rows written")
-
-    if isinstance(out, list):
-        materialization = _materialization_accounting(out)
-        if materialization is not None:
-            return materialization
-        if not out:
-            return OUTCOME_SKIPPED, 0, "puller returned no per-item results"
-        items = [i for i in out if not isinstance(i, dict) or i.get("status") != "SUMMARY"]
-        if not items:
-            return _classify_outcome(out[-1])
-        classified = [_classify_outcome(i) for i in items]
-        statuses = [r[0] for r in classified]
-        n_skip = statuses.count(OUTCOME_SKIPPED)
-        n_failed = statuses.count(OUTCOME_FAILED)
-        n_partial = statuses.count(OUTCOME_PARTIAL)
-        n_checked = sum(s in {OUTCOME_SUCCESS, OUTCOME_NO_NEW_DATA} for s in statuses)
-        note = next((r[2] for r in classified if r[0] in {OUTCOME_FAILED, OUTCOME_PARTIAL} and r[2]), None)
-        if n_skip == len(items):
-            reason = next((r[2] for r in classified if r[2]), None)
-            return OUTCOME_SKIPPED, 0, f"all {len(items)} items skipped" + (f": {reason}" if reason else "")
-        if n_failed or n_partial or n_skip:
-            # A sole zero-row PARTIAL attempt with errors is a failed attempt;
-            # a clean checked item alongside it makes coverage partial.
-            only_failed = not n_checked and not rows and all(
-                r[0] in {OUTCOME_FAILED, OUTCOME_SKIPPED} or
-                (r[0] == OUTCOME_PARTIAL and isinstance(i, dict) and (i.get("errors") or i.get("error")))
-                for i, r in zip(items, classified)
-            )
-            outcome = OUTCOME_FAILED if only_failed else OUTCOME_PARTIAL
-            detail = f"{n_failed + n_partial} of {len(items)} items failed or partial, {n_skip} skipped, {rows if rows is not None else 'unknown'} rows written"
-            return outcome, rows, detail + (f": {note}" if note else "")
-        if rows is None:
-            # All explicit UNCHANGED leaves have a known zero-write meaning.
-            if all(r[0] == OUTCOME_NO_NEW_DATA for r in classified):
-                return OUTCOME_NO_NEW_DATA, 0, "run checked, nothing changed"
-            return OUTCOME_FAILED, None, "puller did not report committed write count"
-        return (OUTCOME_SUCCESS, rows, None) if rows > 0 else (OUTCOME_NO_NEW_DATA, 0, "run completed, 0 rows written")
-
-    if isinstance(out, int) and not isinstance(out, bool) and out >= 0:
-        return (OUTCOME_SUCCESS, out, None) if out > 0 else (OUTCOME_NO_NEW_DATA, 0, "run completed, 0 rows written")
-    return OUTCOME_FAILED, None, "invalid or unknown committed write count"
 
 
 # How many pullers to run per tick (keeps cycles short)
@@ -1952,17 +1691,6 @@ SKIP_RETRY_MINUTES = 30
 
 # Per-tick time budget (seconds) — stop scheduling more if we're over this
 TICK_TIME_BUDGET_S = 300  # 5 minutes
-
-
-MISSING_API_KEY_PREFIX = "Missing API key: "
-
-
-class MissingPullerApiKey(Exception):
-    """Raised when a registry entry requires an unset API key."""
-
-    def __init__(self, key_name: str) -> None:
-        self.key_name = key_name
-        super().__init__(f"{MISSING_API_KEY_PREFIX}{key_name}")
 
 
 class SmartScheduler:
@@ -2263,7 +1991,6 @@ class SmartScheduler:
              lock-skipped run would be indistinguishable from a real one.
         """
         import importlib
-        import inspect
         import os
 
         name = puller["name"]
@@ -2307,34 +2034,19 @@ class SmartScheduler:
                 return result
 
             method = getattr(instance, puller["method"])
-            method_kwargs = dict(puller.get("kwargs") or {})
-            # Registry kwargs may be plain values or zero-arg callables
-            # (e.g. a "recent N days" start_date that must be computed at
-            # call time, not once when PULLER_REGISTRY is built at import).
-            # `should_continue` is itself always a callable BY CONTRACT (a
-            # cooperative-cancellation check, not a value to precompute) —
-            # never resolve it here, or an explicit registry-supplied one
-            # would be invoked once and replaced by its boolean result.
-            for key, val in list(method_kwargs.items()):
-                if key != "should_continue" and callable(val):
-                    method_kwargs[key] = val()
-
-            # Cooperative-cancellation wiring: if the puller's method
-            # accepts should_continue and the registry didn't already
-            # supply one, bind a deadline a bit inside this call's own
-            # timeout_s so it can stop itself between items instead of
-            # being abandoned by the hard join timeout below. See this
-            # method's docstring, mitigation 1.
-            try:
-                accepted_params = inspect.signature(method).parameters
-            except (TypeError, ValueError):
-                accepted_params = {}
-            if "should_continue" not in method_kwargs and "should_continue" in accepted_params:
-                method_kwargs["should_continue"] = (
-                    lambda _deadline=cooperative_deadline: time.monotonic() < _deadline
-                )
-            if "deadline_at" not in method_kwargs and "deadline_at" in accepted_params:
-                method_kwargs["deadline_at"] = cooperative_deadline
+            # Registry kwargs are resolved at call time (zero-arg callables
+            # run now; should_continue never is). Cooperative-cancellation
+            # wiring: if the puller's method accepts should_continue and the
+            # registry didn't already supply one, bind a deadline a bit
+            # inside this call's own timeout_s so it can stop itself between
+            # items instead of being abandoned by the hard join timeout
+            # below (this method's docstring, mitigation 1); deadline_at
+            # gets the same instant. See puller_run.prepare_call.
+            method_kwargs = puller_run.prepare_call(
+                method, puller.get("kwargs"),
+                should_continue=puller_run.deadline_check(cooperative_deadline),
+                deadline_at=cooperative_deadline,
+            )
 
             # Run with timeout — don't let any puller block for minutes
             out_box: list[Any] = [None]
@@ -2371,13 +2083,15 @@ class SmartScheduler:
             if err_box[0]:
                 raise err_box[0]
 
-            out = out_box[0]
-            if puller["mod"] == "ingestion.yfinance_pull" and puller["cls"] == "YFinancePuller":
-                # The grid-scheduler path's expected SPY provisional-close
-                # refusal applies here too; otherwise every run is PARTIAL.
-                from ingestion.scheduler import _normalize_expected_spy_refusal
-                out = _normalize_expected_spy_refusal(out)
-            outcome, rows, note = _classify_outcome(out)
+            # The grid-scheduler path's expected SPY provisional-close
+            # refusal applies to the YFinance entry here too; otherwise
+            # every run is PARTIAL.
+            run = puller_run.conclude(
+                out_box[0], owner_name=name,
+                normalize_spy_refusal=puller_run.expects_spy_refusal(puller),
+            )
+            out = run.raw
+            outcome, rows, note = run.outcome, run.rows, run.note
             result["rows_inserted"] = rows
             result["detail"] = str(out)[:200] if out else ""
 
@@ -2413,7 +2127,7 @@ class SmartScheduler:
             result["status"] = OUTCOME_SUCCESS
             if note:
                 result["note"] = note
-            if not _puller_owns_catalog(name):
+            if run.fresh:
                 self._update_last_pull(name)
 
         except Exception as exc:
@@ -2435,24 +2149,13 @@ class SmartScheduler:
         cls: type,
         environ: dict[str, str],
     ) -> Any:
-        """Instantiate a puller using the constructor shape declared in registry."""
-        api_key_name = puller.get("api_key")
-        if not api_key_name:
-            return cls(db_engine=self.engine)
+        """Instantiate a puller using the constructor shape declared in registry.
 
-        key_val = environ.get(api_key_name, "")
-        if not key_val:
-            raise MissingPullerApiKey(api_key_name)
-
-        mode = puller.get("api_key_mode", "first")
-        if mode == "first":
-            return cls(key_val, self.engine)
-        if mode == "keyword":
-            return cls(db_engine=self.engine, api_key=key_val)
-        if mode == "env":
-            return cls(db_engine=self.engine)
-
-        raise ValueError(f"Unknown api_key_mode for {puller['name']}: {mode}")
+        See puller_run.build_puller; this runner reads keys from ``environ``.
+        """
+        return puller_run.build_puller(
+            puller, cls, self.engine, lookup_key=puller_run.environ_key_lookup(environ),
+        )
 
     def _update_last_pull(self, name: str) -> None:
         """Advance source_catalog.last_pull_at for the row this entry writes.
@@ -2462,14 +2165,7 @@ class SmartScheduler:
         the 2026-09-29 fix this matched ``name.lower()`` directly and was a
         silent no-op for 48 of the 92 entries.
         """
-        try:
-            with self.engine.begin() as conn:
-                conn.execute(text(
-                    "UPDATE source_catalog SET last_pull_at = NOW() "
-                    "WHERE LOWER(name) = :n"
-                ), {"n": catalog_name_for(name).lower()})
-        except Exception:
-            pass  # best effort
+        puller_run.PostgresFreshness(self.engine).mark_fresh(catalog_name_for(name))
 
     def _log_run(self, name: str, started_at: datetime, result: dict[str, Any]) -> None:
         """Persist one pull_log row per real run -- the restart-state record.
