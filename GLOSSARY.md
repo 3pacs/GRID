@@ -39,3 +39,29 @@ _Avoid_: trading day, market day
 **Settled close**:
 A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing once put on one split basis. Under `oracle_expiry_close_v3` a date is established only by a Tiingo close (a yfinance close corroborates but never stands alone), except for an instrument that cannot split, whose close from any source establishes it (ADR 0001). A price received earlier, or one the sources disagree on, is not a settled close.
 _Avoid_: close (alone), EOD price, last price, spot
+
+**Early close**:
+A **Session** whose close is 13:00 ET instead of 16:00 ET.
+_Avoid_: half day, short day
+
+**Session manifest**:
+The pinned, generated list of every **Session** in a date range, with each one's open and close; the only source of truth for which days are **Sessions**.
+_Avoid_: holiday list, econ calendar (that file carries event tags, not sessions)
+
+**Coverage**:
+The date range a **Session manifest** answers for. Inside it, a date with no **Session** is definitely not one; outside it, the answer is unknown, never "weekdays are **Sessions**".
+_Avoid_: calendar range, horizon
+
+### Ingestion
+
+**Pull run**:
+One call of one registry entry's pull method, by any runner (grid-scheduler, the SmartScheduler or Hermes repair). Built, called and judged by `ingestion/puller_run.py`; the runner keeps its own budget and its own `pull_log` row.
+_Avoid_: pull (alone), job, attempt, tick
+
+**Outcome**:
+What a **Pull run** turned out to be: SUCCESS (complete coverage, known positive writes), PARTIAL (some coverage missing, deferred or failed; committed rows kept), FAILED (nothing trustworthy, including an unknown write count), SKIPPED (not attempted: a hold, a lock, a missing key, outside a session) or NO_NEW_DATA (a completed check that wrote nothing).
+_Avoid_: status, result, ok
+
+**Fresh**:
+A **Pull run** that may advance its source's `last_pull_at`: only a SUCCESS, only when the writer's catalog identity did not change during the call, and only when the writer does not publish its own catalog freshness (options). A check that found nothing new is never Fresh.
+_Avoid_: current, up to date, recovered

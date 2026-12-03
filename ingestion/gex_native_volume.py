@@ -82,20 +82,18 @@ import json
 import math
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
-from pathlib import Path
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ingestion.market_calendar import ManifestCalendar, MarketSession
+from ingestion.market_calendar import LIVE_XNYS, MANIFEST_ROOT, MarketSession, SessionManifest
 
 SCHEMA = "grid.native-volume.v1"
 ENVELOPE_SCHEMA = "grid.native-volume.snapshot.v1"
 SYMBOL = "SPY"
 SOURCE = "schwab_pricehistory"
-CALENDAR_PATH = (Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests/"
-                 "xnys-rth-20261001-20271231.json")
-CALENDAR_SHA256 = "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad"
+CALENDAR_PATH = MANIFEST_ROOT / LIVE_XNYS[0]     # the live Session manifest (ingestion.market_calendar)
+CALENDAR_SHA256 = LIVE_XNYS[1]
 CALENDAR_VERSION = (f"manifest:{CALENDAR_SHA256}:exchange_calendars:4.11.2:pandas:2.3.3:"
                     "numpy:2.5.4:tzdata:2026.6:XNYS:2026-01-01:2027-12-31")
 # Must match gex-watch grid_native_volume (VWAP_BASIS, RVOL_BASIS, INTEGRITY_SCOPE,
@@ -147,16 +145,16 @@ def _bars(body: Mapping[str, Any]) -> list[tuple[float, float, float, float, int
     return out
 
 
-def _calendar() -> ManifestCalendar:
+def _calendar() -> SessionManifest:
     # Revalidate each invocation; a missing/corrupt/replaced file must not leave
     # a previously cached schedule usable. The digest is pinned in source.
-    calendar = ManifestCalendar(CALENDAR_PATH, CALENDAR_SHA256)
-    if calendar.version != CALENDAR_VERSION:
+    calendar = SessionManifest(((CALENDAR_PATH.name, CALENDAR_SHA256),), CALENDAR_PATH.parent)
+    if calendar.parts[0].version != CALENDAR_VERSION:
         raise ValueError("calendar provenance mismatch")
     return calendar
 
 
-def calendar_window(now: float) -> tuple[ManifestCalendar, MarketSession | None, tuple[MarketSession, ...]]:
+def calendar_window(now: float) -> tuple[SessionManifest, MarketSession | None, tuple[MarketSession, ...]]:
     """Current open session + exact ten prior sessions, or closed/unknown.
 
     None current means known closed. Unknown coverage or insufficient preceding
