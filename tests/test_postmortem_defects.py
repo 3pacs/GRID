@@ -62,7 +62,7 @@ def _misses_inside_the_event_window(monkeypatch):
     """These tests pin what a PostmortemCompleted carries; their fixture misses are dated
     April-May 2026, older than POSTMORTEM_EVENT_WINDOW_DAYS, which emit nothing since
     2026-11-27 (tests/test_postmortem_every_miss_recorded_20261127.py). Treat them as recent."""
-    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when: True)
+    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when, **_k: True)
 
 
 def _capture_emits(monkeypatch) -> list:
