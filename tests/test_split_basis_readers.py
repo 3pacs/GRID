@@ -1,0 +1,304 @@
+"""Completed-close readers put every vintage on one share basis before judging agreement.
+
+#1550 fixed ``evaluation.prices.CompletedCloseAccessor``: TIINGO's ``close``
+is as traded, Yahoo's is split-adjusted as of its pull, so a pooled
+agreement check on stored values refuses good labels around a split and a
+single-source history prices an entry and an exit on different share
+counts. The same pooled read was left in three readers; this file pins the
+fix in each, through ``store.observations.read_completed_closes_on_basis``:
+
+* ``trading.options_recommender.underlying_momentum`` -- a ratio, so any one
+  basis gives the same number; read on ``run_date``'s basis.
+* ``intelligence.hypothesis_trials.load_completed_closes`` (``ticker_closes``)
+  -- the share basis of ``evaluated_at``'s New York date, the rule #1550 and
+  ADR 0001 (#1537) set for grading.
+* ``scripts.close_backfill_universe.eligible_closes`` -- each label's
+  as-traded close: ``ticker_metrics_daily`` is a per-date fact table, and an
+  as-traded close stays true after later splits.
+
+Worked example: NVDA 10-for-1, effective Monday 2024-06-10. As traded:
+06-05 1224.40, 06-06 1209.98, 06-07 1208.88, 06-10 121.79, 06-11 120.91,
+06-12 125.20, 06-14 131.88. A yfinance pull after the split stores the
+pre-split labels divided by 10 (06-07: 120.888).
+
+Local fakes only: no network, no database.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import scripts.close_backfill_universe as backfill
+from evaluation.prices import COMPLETED_CLOSE_SOURCES, us_listed_close_boundary
+from intelligence import hypothesis_trials as ht
+from store.observations import read_completed_closes_on_basis
+from trading.options_recommender import underlying_momentum
+
+NY = ZoneInfo("America/New_York")
+SPLIT = date(2024, 6, 10)
+AS_TRADED = {
+    date(2024, 6, 3): 1150.00, date(2024, 6, 4): 1164.37, date(2024, 6, 5): 1224.40,
+    date(2024, 6, 6): 1209.98, date(2024, 6, 7): 1208.88, date(2024, 6, 10): 121.79,
+    date(2024, 6, 11): 120.91, date(2024, 6, 12): 125.20, date(2024, 6, 13): 129.61,
+    date(2024, 6, 14): 131.88,
+}
+
+
+def ny(d: date, hh: int, mm: int = 0) -> datetime:
+    return datetime(d.year, d.month, d.day, hh, mm, tzinfo=NY)
+
+
+def evening(d: date) -> datetime:
+    """A completed-close pull: 19:30 New York on the label day."""
+    return ny(d, 19, 30)
+
+
+class FakeDB:
+    """Answers the per-source raw_series window SQL and the split-book SQL."""
+
+    def __init__(self) -> None:
+        self.raw: list[dict] = []
+        self.splits: list[dict] = []
+        self.close_reads: list[dict] = []
+        self.split_reads: list[dict] = []
+        self.fail_split_reads = False
+
+    def add_close(self, d: date, value: float, pulled: datetime, *, source: str = "TIINGO",
+                  ticker: str = "NVDA") -> None:
+        self.raw.append({"sid": f"YF:{ticker}:close", "od": d, "val": value, "pulled": pulled, "src": source})
+
+    def add_split(self, effective: date, ratio: float, pulled: datetime, *, ticker: str = "NVDA") -> None:
+        self.splits.append({"sid": f"YF:{ticker}:split_factor", "od": effective, "val": ratio,
+                            "pulled": pulled, "src": "TIINGO"})
+
+    def tiingo_history(self, through: date, *, ticker: str = "NVDA") -> None:
+        for d, v in AS_TRADED.items():
+            if d <= through:
+                self.add_close(d, v, evening(d), ticker=ticker)
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        p = dict(params or {})
+        if "FROM raw_series" in sql and str(p.get("sid", "")).endswith(":split_factor"):
+            self.split_reads.append(p)
+            if self.fail_split_reads:
+                raise RuntimeError("split book read failed")
+            rows = [r for r in self.splits
+                    if r["sid"] == p["sid"] and p["ok"] == "SUCCESS"
+                    and (p["start"] is None or r["od"] >= p["start"])
+                    and (p["end"] is None or r["od"] <= p["end"])
+                    and (p["as_of_ts"] is None or r["pulled"] <= p["as_of_ts"])]
+            rows.sort(key=lambda r: (r["od"], -r["pulled"].timestamp()))
+            return SimpleNamespace(fetchall=lambda: [(r["od"], r["val"], r["pulled"], r["src"]) for r in rows])
+        if "FROM raw_series" in sql:
+            self.close_reads.append(p)
+            rows = [r for r in self.raw
+                    if r["sid"] == p["sid"] and p["ok"] == "SUCCESS"
+                    and r["src"].lower() == p["source"].lower()
+                    and (p["start"] is None or r["od"] >= p["start"])
+                    and (p["as_of"] is None or r["od"] <= p["as_of"])
+                    and (p["as_of_ts"] is None or r["pulled"] <= p["as_of_ts"])]
+            rows.sort(key=lambda r: (r["od"], -r["pulled"].timestamp()))
+            return SimpleNamespace(fetchall=lambda: [(r["od"], r["val"], r["pulled"], r["src"], None) for r in rows])
+        raise AssertionError(f"unexpected SQL: {sql[:80]}")
+
+
+def _nvda_db(*, split_recorded: datetime = ny(date(2024, 6, 7), 20)) -> FakeDB:
+    db = FakeDB()
+    db.add_split(SPLIT, 10.0, split_recorded)
+    return db
+
+
+def _yahoo_repull(db: FakeDB, labels: list[date], pulled: datetime) -> None:
+    """A yfinance pull after the split: pre-split labels stored divided by 10."""
+    for d in labels:
+        db.add_close(d, AS_TRADED[d] / 10.0 if d < SPLIT else AS_TRADED[d], pulled, source="yfinance")
+
+
+# ── the shared reader ────────────────────────────────────────────────────────
+
+def _read(db: FakeDB, *, basis_date: date | None, as_of_ts: datetime, start=date(2024, 6, 3),
+          end=date(2024, 6, 14)):
+    return read_completed_closes_on_basis(
+        db, "NVDA", start=start, end=end, boundary=us_listed_close_boundary,
+        sources=COMPLETED_CLOSE_SOURCES, as_of_ts=as_of_ts, basis_date=basis_date,
+    )
+
+
+def test_reader_agrees_across_sources_after_rebasing_onto_one_stated_basis():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    _yahoo_repull(db, [date(2024, 6, 7), date(2024, 6, 14)], evening(date(2024, 6, 14)))
+    out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=ny(date(2024, 6, 14), 21))
+    assert not out[date(2024, 6, 7)].ambiguous
+    assert out[date(2024, 6, 7)].value == pytest.approx(120.888)
+    assert out[date(2024, 6, 7)].basis_date == date(2024, 6, 14)
+    assert out[date(2024, 6, 7)].sources == "TIINGO+yfinance"
+    assert out[date(2024, 6, 14)].value == pytest.approx(131.88)
+    # one close read per source, one split read, all fenced at as_of_ts
+    assert [r["source"] for r in db.close_reads] == list(COMPLETED_CLOSE_SOURCES)
+    assert len(db.split_reads) == 1
+    assert all(r["as_of_ts"] == ny(date(2024, 6, 14), 21) for r in db.close_reads + db.split_reads)
+
+
+def test_reader_as_traded_basis_undoes_yahoos_adjustment_per_label():
+    db = _nvda_db()
+    _yahoo_repull(db, [date(2024, 6, 7), date(2024, 6, 10)], evening(date(2024, 6, 14)))
+    out = _read(db, basis_date=None, as_of_ts=ny(date(2024, 6, 14), 21))
+    assert out[date(2024, 6, 7)].value == pytest.approx(1208.88)
+    assert out[date(2024, 6, 7)].basis_date == date(2024, 6, 7)
+    assert out[date(2024, 6, 10)].value == pytest.approx(121.79)
+
+
+def test_reader_genuine_disagreement_after_rebasing_is_ambiguous():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    db.add_close(date(2024, 6, 7), 110.0, evening(date(2024, 6, 14)), source="yfinance")  # 1100 rebased
+    out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=ny(date(2024, 6, 14), 21))
+    assert out[date(2024, 6, 7)].ambiguous
+
+
+def test_reader_split_not_recorded_by_as_of_is_not_applied_and_yahoo_vintage_disagrees():
+    db = _nvda_db(split_recorded=ny(date(2024, 6, 20), 12))     # recorded after as_of_ts
+    db.tiingo_history(date(2024, 6, 14))
+    _yahoo_repull(db, [date(2024, 6, 7)], evening(date(2024, 6, 14)))
+    out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=ny(date(2024, 6, 14), 21))
+    assert out[date(2024, 6, 7)].ambiguous                      # refused, never guessed
+    assert out[date(2024, 6, 10)].value == pytest.approx(121.79)
+
+
+def test_reader_failed_split_read_raises_and_naive_as_of_refuses():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    db.fail_split_reads = True
+    with pytest.raises(RuntimeError, match="split book"):
+        _read(db, basis_date=date(2024, 6, 14), as_of_ts=ny(date(2024, 6, 14), 21))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        _read(_nvda_db(), basis_date=None, as_of_ts=datetime(2024, 6, 14, 21))
+
+
+# ── options_recommender: 5-session momentum ─────────────────────────────────
+
+RUN = date(2024, 6, 12)                     # window 06-05 .. 06-12, split on 06-10
+AT_RUN = ny(RUN, 21)
+
+
+def _momentum_db() -> FakeDB:
+    """TIINGO as traded each evening; yfinance each evening, plus one yfinance
+    history re-pull on 06-11 that stores 06-05..06-07 divided by 10."""
+    db = _nvda_db()
+    db.tiingo_history(RUN)
+    for d, v in AS_TRADED.items():
+        if d <= RUN:
+            db.add_close(d, v, evening(d) .replace(minute=45), source="yfinance")
+    _yahoo_repull(db, [date(2024, 6, 5), date(2024, 6, 6), date(2024, 6, 7)], evening(date(2024, 6, 11)))
+    return db
+
+
+def test_momentum_across_a_split_is_measured_not_refused():
+    m = underlying_momentum(_momentum_db(), "NVDA", RUN, as_of_ts=AT_RUN)
+    assert m.momentum is not None, m.reason      # pooled check said "ambiguous (vintages disagree)"
+    assert m.momentum == pytest.approx(125.20 / 122.44 - 1.0)
+    assert (m.start, m.end) == (date(2024, 6, 5), RUN)
+
+
+def test_momentum_genuine_disagreement_still_skips():
+    db = _momentum_db()
+    db.add_close(date(2024, 6, 6), 100.0, evening(date(2024, 6, 11)), source="yfinance")  # 1000, not 1209.98
+    m = underlying_momentum(db, "NVDA", RUN, as_of_ts=AT_RUN)
+    assert m.momentum is None and "ambiguous" in m.reason and "2024-06-06" in m.reason
+
+
+def test_momentum_does_not_see_vintages_or_splits_pulled_after_the_decision():
+    db = _momentum_db()
+    db.add_close(RUN, 999.0, ny(RUN, 22), source="TIINGO")       # pulled after AT_RUN: invisible
+    db.add_split(date(2024, 6, 11), 2.0, ny(RUN, 22))           # recorded after AT_RUN: not applied
+    m = underlying_momentum(db, "NVDA", RUN, as_of_ts=AT_RUN)
+    assert m.momentum == pytest.approx(125.20 / 122.44 - 1.0)
+    assert all(r["as_of_ts"] == AT_RUN for r in db.close_reads + db.split_reads)
+
+
+# ── hypothesis_trials: ticker closes on evaluated_at's share basis ──────────
+
+EVAL = ny(date(2024, 6, 14), 21)
+
+
+def test_ticker_closes_cross_a_split_on_one_share_basis():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))                        # TIINGO only: the usual single-stock case
+    closes = ht.load_completed_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert closes[date(2024, 6, 7)] == pytest.approx(120.888)   # was 1208.88: -89 % for a +9 % move
+    assert closes[date(2024, 6, 14)] / closes[date(2024, 6, 7)] - 1.0 == pytest.approx(0.0909, abs=1e-4)
+
+
+def test_ticker_closes_agree_across_sources_after_rebasing():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    _yahoo_repull(db, [date(2024, 6, 5), date(2024, 6, 7)], evening(date(2024, 6, 13)))
+    closes = ht.load_completed_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert closes[date(2024, 6, 7)] == pytest.approx(120.888)   # was dropped as ambiguous
+    assert closes[date(2024, 6, 5)] == pytest.approx(122.44)
+
+
+def test_ticker_closes_drop_a_genuine_disagreement():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    db.add_close(date(2024, 6, 7), 110.0, evening(date(2024, 6, 13)), source="yfinance")
+    closes = ht.load_completed_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert date(2024, 6, 7) not in closes and date(2024, 6, 6) in closes
+
+
+def test_ticker_closes_lookahead_fence():
+    db = _nvda_db(split_recorded=ny(date(2024, 6, 20), 12))     # split recorded after EVAL
+    db.tiingo_history(date(2024, 6, 14))
+    db.add_close(date(2024, 6, 14), 500.0, ny(date(2024, 6, 15), 9))   # pulled after EVAL
+    closes = ht.load_completed_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert closes[date(2024, 6, 7)] == pytest.approx(1208.88)   # no split known yet: as traded
+    assert closes[date(2024, 6, 14)] == pytest.approx(131.88)
+    assert all(r["as_of_ts"] == EVAL for r in db.close_reads + db.split_reads)
+
+
+# ── close_backfill_universe: as-traded per label ────────────────────────────
+
+def test_backfill_fills_the_as_traded_close_not_yahoos_adjusted_one():
+    db = _nvda_db()
+    _yahoo_repull(db, [date(2024, 6, 6), date(2024, 6, 7), date(2024, 6, 10)], evening(date(2024, 6, 14)))
+    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert ambiguous == 0
+    assert [(d, round(v, 2)) for d, v, _s in rows] == [
+        (date(2024, 6, 6), 1209.98), (date(2024, 6, 7), 1208.88), (date(2024, 6, 10), 121.79)]
+
+
+def test_backfill_both_sources_agree_once_on_the_as_traded_basis():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    _yahoo_repull(db, [date(2024, 6, 7)], evening(date(2024, 6, 14)))
+    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    by_day = {d: (v, s) for d, v, s in rows}
+    assert ambiguous == 0                                        # was 1: 06-07 withheld
+    assert by_day[date(2024, 6, 7)][0] == pytest.approx(1208.88)
+    assert by_day[date(2024, 6, 7)][1] == "TIINGO+yfinance"
+
+
+def test_backfill_withholds_a_genuine_disagreement():
+    db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
+    db.add_close(date(2024, 6, 7), 110.0, evening(date(2024, 6, 14)), source="yfinance")
+    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert ambiguous == 1 and date(2024, 6, 7) not in {d for d, _v, _s in rows}
+
+
+def test_backfill_lookahead_unrecorded_split_withholds_yahoo_adjusted_label():
+    db = _nvda_db(split_recorded=ny(date(2024, 6, 20), 12))
+    db.tiingo_history(date(2024, 6, 14))
+    _yahoo_repull(db, [date(2024, 6, 7)], evening(date(2024, 6, 14)))
+    db.add_close(date(2024, 6, 13), 1.0, ny(date(2024, 6, 15), 9), source="yfinance")   # after EVAL
+    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    by_day = {d: v for d, v, _s in rows}
+    assert ambiguous == 1 and date(2024, 6, 7) not in by_day
+    assert by_day[date(2024, 6, 13)] == pytest.approx(129.61)
+    assert all(r["as_of_ts"] == EVAL for r in db.close_reads + db.split_reads)

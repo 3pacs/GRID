@@ -996,3 +996,101 @@ def adjust_history_for_splits(
         return pts, []
     out = [(d, v / cumulative_split_factor(applied, d, last)) for d, v in pts]
     return out, applied
+
+
+# ── Completed closes on one stated share basis ──────────────────────────────
+#
+# ``read_completed_closes`` pools its sources and judges agreement on the
+# stored values. TIINGO's ``close`` is as traded; Yahoo's is split-adjusted as
+# of its pull. Around a split the pooled check either refuses a good label
+# (NVDA 2024-06-07: TIINGO 1208.88, yfinance pulled 2026-03-29 120.888) or,
+# when one source has the label, hands back whatever basis that vintage is
+# on, so an entry before a split and an exit after it are priced on different
+# share counts (-89 % for a +9 % move). This reader is the fix #1550 made in
+# ``evaluation.prices.CompletedCloseAccessor``, as one shared helper: one
+# ``read_completed_closes`` per source (each vintage keeps its source), one
+# ``read_splits`` fenced at ``as_of_ts``, every vintage rebased with
+# :func:`price_in_basis`, and only then the agreement check. A failed read
+# raises; nothing is guessed.
+
+AS_TRADED_BASIS = "as_traded_close"
+SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
+
+
+@dataclass(frozen=True)
+class BasisClose:
+    """One label's completed close on a stated share basis.
+
+    ``value`` is the newest pull, rebased. ``basis_date`` is the share basis
+    of ``value`` (the label's own date when the caller asked for as-traded
+    closes). ``vintages`` are ``(pulled, source, stored, rebased)``, oldest
+    pull first. ``ambiguous`` is judged on the rebased values.
+    """
+
+    obs_date: date
+    value: float
+    basis_date: date
+    vintages: tuple[tuple[datetime, str, float, float], ...]
+    ambiguous: bool
+
+    @property
+    def sources(self) -> str:
+        return "+".join(sorted({src for _t, src, _s, _r in self.vintages}))
+
+
+def read_completed_closes_on_basis(
+    conn: Any,
+    symbol: str,
+    *,
+    start: date,
+    end: date,
+    boundary: Any,
+    sources: tuple[str, ...],
+    as_of_ts: datetime,
+    basis_date: date | None,
+    rel_tolerance: float = COMPLETED_CLOSE_REL_TOLERANCE,
+) -> dict[date, BasisClose]:
+    """Completed ``YF:{symbol}:close`` labels in ``[start, end]`` on one share basis.
+
+    ``basis_date`` names the basis: every label is expressed in the share
+    count that traded on ``basis_date``, using only the splits GRID had
+    recorded by ``as_of_ts``. ``None`` asks for each label's as-traded close
+    (its own date's basis), the basis of a per-date fact table. Splits only,
+    never dividends. A label with no recorded split between it and the basis
+    date is its stored TIINGO close, unchanged.
+
+    Fail closed: a vintage pulled after ``as_of_ts`` or a split recorded
+    after it is invisible; a Yahoo vintage that already carries a split GRID
+    had not recorded by ``as_of_ts`` keeps that adjustment, disagrees with
+    TIINGO and makes the label ``ambiguous``. A failed read raises.
+    """
+    if as_of_ts is None or as_of_ts.tzinfo is None:
+        raise ValueError("as_of_ts must be timezone-aware: the split book is read as known then")
+    series_id = f"YF:{symbol}:close"
+    # No try/except: an unreadable split book must not price on an unknown basis.
+    splits = read_splits(conn, symbol, as_of_ts=as_of_ts)
+    rebased: dict[date, list[tuple[datetime, str, float, float]]] = {}
+    for src in sources:
+        closes = read_completed_closes(
+            conn, series_id, start=start, end=end, boundary=boundary,
+            source=src, as_of_ts=as_of_ts, rel_tolerance=rel_tolerance,
+        )
+        # ``closes[d].ambiguous`` is ignored on purpose: one source's vintages
+        # can straddle a split (yfinance pulled before and after it).
+        for d, cc in closes.items():
+            target = d if basis_date is None else basis_date
+            for pulled, stored in cc.vintages:
+                rebased.setdefault(d, []).append((pulled, src, stored, price_in_basis(
+                    stored, d, basis_date=target, splits=splits,
+                    source=src, pull_timestamp=pulled,
+                )))
+    out: dict[date, BasisClose] = {}
+    for d, vintages in rebased.items():
+        vintages.sort(key=lambda v: v[0])
+        lo = min(v[3] for v in vintages)
+        hi = max(v[3] for v in vintages)
+        out[d] = BasisClose(
+            d, vintages[-1][3], d if basis_date is None else basis_date,
+            tuple(vintages), ambiguous=(hi - lo) / lo > rel_tolerance,
+        )
+    return out

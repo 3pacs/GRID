@@ -35,9 +35,12 @@ the US-listed boundary of ``evaluation.prices``:
   ticker's last session (another instrument's price) is dropped;
 * a payload that marks the row not policy-eligible, or on another price
   basis, is dropped;
-* when the stored vintages of one day disagree by more than the reader's
-  tolerance (two sources, or a restated split basis) the day is
-  **ambiguous** and withheld, not resolved by recency.
+* every vintage is first put on the day's **as-traded** basis (a Yahoo
+  close is split-adjusted as of its pull; the splits GRID had recorded by
+  the run are multiplied back), and only then, when the vintages of one day
+  disagree by more than the reader's tolerance, the day is **ambiguous** and
+  withheld, not resolved by recency. A Yahoo vintage carrying a split GRID
+  has not recorded still disagrees and is withheld.
 
 A ticker that is not a US-listed symbol (crypto pairs, foreign suffixes) is
 unsupported and withheld whole.
@@ -85,7 +88,7 @@ from evaluation.prices import (  # noqa: E402
     COMPLETED_CLOSE_SOURCES,
     us_listed_close_boundary,
 )
-from store.observations import read_completed_closes  # noqa: E402
+from store.observations import read_completed_closes_on_basis  # noqa: E402
 
 SOURCE_LABEL = "stored_close_backfill"
 
@@ -148,17 +151,23 @@ def eligible_closes(
 ) -> tuple[list[tuple[date, float, str]], int]:
     """``([(obs_date, close, sources), ...], ambiguous_days)`` for ``ticker``.
 
-    Completed closes only (see the module docstring); ambiguous days are
-    counted and withheld. Raises ``ValueError`` for an unsupported instrument.
+    Completed closes only (see the module docstring), each the **as-traded**
+    close of its own day: ``ticker_metrics_daily`` is a per-date fact table,
+    and an as-traded close stays true after later splits. A Yahoo vintage
+    (split-adjusted as of its pull) is multiplied back by the splits GRID had
+    recorded by ``evaluated_at``; only then are the vintages of a day checked
+    for agreement (``store.observations.read_completed_closes_on_basis``,
+    #1550's rule). Ambiguous days are counted and withheld. Raises
+    ``ValueError`` for an unsupported instrument.
     """
     if not is_supported_instrument(ticker):
         raise ValueError(f"not a US-listed ticker: {ticker!r}")
-    closes = read_completed_closes(
-        conn, f"YF:{ticker}:close", start=start, end=end,
-        boundary=us_listed_close_boundary, source=COMPLETED_CLOSE_SOURCES,
-        as_of_ts=evaluated_at,
+    closes = read_completed_closes_on_basis(
+        conn, ticker, start=start, end=end,
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES,
+        as_of_ts=evaluated_at, basis_date=None,
     )
-    rows = [(d, float(c.latest.value), str(c.source or "unknown"))
+    rows = [(d, float(c.value), c.sources or "unknown")
             for d, c in sorted(closes.items()) if not c.ambiguous]
     return rows, sum(1 for c in closes.values() if c.ambiguous)
 

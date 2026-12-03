@@ -363,7 +363,8 @@ def test_revision_pulled_after_the_cutoff_is_unseen_then_ambiguous(pg):
     assert m.momentum == pytest.approx(97.0 / 100.0 - 1.0)
     assert _cross_asset(pg, "REV", "PUT") == {
         "status": "SKIP",
-        "reason": "No momentum: completed REV close for 2026-11-18 is ambiguous (vintages disagree)",
+        "reason": "No momentum: completed REV close for 2026-11-18 is ambiguous "
+                  "(vintages disagree on the 2026-11-23 share basis)",
     }
 
 
@@ -427,7 +428,8 @@ _WINDOW = "(needs all 6 sessions 2026-11-13 to 2026-11-20)"
 
 
 @pytest.mark.parametrize(("ticker", "reason"), [
-    ("AMB", "No momentum: completed AMB close for 2026-11-20 is ambiguous (vintages disagree)"),
+    ("AMB", "No momentum: completed AMB close for 2026-11-20 is ambiguous "
+            "(vintages disagree on the 2026-11-23 share basis)"),
     ("STL", "No momentum: newest completed STL close is 2026-11-18, before the fresh window from 2026-11-20"),
     ("GAP", f"No momentum: no completed GAP close for 2026-11-13 {_WINDOW}"),
     ("SPARSE", f"No momentum: no completed SPARSE close for 2026-11-17 {_WINDOW}"),
