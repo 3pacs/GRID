@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import types
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -256,7 +257,7 @@ def _publish(monkeypatch: pytest.MonkeyPatch, panel: pd.DataFrame, now: datetime
         for key, value in attrs.items():
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (now.date(), now))
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: now)
     engine = _Engine()
     signal_adapter.publish_all_alpha_signals(engine, as_of_date=as_of_date)
     return engine.conn.rows
@@ -341,7 +342,7 @@ def _pit_publish(monkeypatch: pytest.MonkeyPatch, rows: pd.DataFrame, names: dic
         for key, value in attrs.items():
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (wall_clock.date(), wall_clock))
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: wall_clock)
     engine = _Engine()
     engine.connect = lambda: _RegistryConn(names)  # type: ignore[attr-defined]
     signal_adapter.publish_all_alpha_signals(engine, as_of_date=as_of_date)
@@ -406,12 +407,12 @@ def test_the_decision_date_rules(monkeypatch) -> None:
     clock = signal_adapter._decision_clock
     end_of_day = datetime(2026, 12, 1, 23, 59, 59, 999999, tzinfo=timezone.utc)
 
-    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (date(2026, 12, 10), LATER_WALL_CLOCK))
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: LATER_WALL_CLOCK)
     assert clock(date(2026, 12, 1)) == (date(2026, 12, 1), end_of_day)       # a past date: its whole UTC day
     assert clock(None) == (date(2026, 12, 10), LATER_WALL_CLOCK)             # live: today, the wall clock
 
     # Today's date, mid-session: sessions are complete only up to the wall clock.
-    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (date(2026, 12, 1), TUESDAY_BEFORE_CLOSE))
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: TUESDAY_BEFORE_CLOSE)
     assert clock(date(2026, 12, 1)) == (date(2026, 12, 1), TUESDAY_BEFORE_CLOSE)
     with pytest.raises(ValueError, match="after today's UTC date"):
         clock(date(2026, 12, 2))
@@ -425,3 +426,52 @@ def test_todays_date_does_not_read_the_session_in_progress(monkeypatch) -> None:
         dates = {json.loads(r["metadata"])["session_date"] for r in rows
                  if r["source_module"] == "alpha_research:dual_horizon_equity" and r["ticker"] in STOCKS}
         assert dates == {"2026-11-30"}
+
+
+# ── The live date is the UTC date of the same instant (Codex hold 6166289440) ──
+
+
+@pytest.fixture
+def host_tz(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Set the host's local time zone (``TZ`` + ``time.tzset``) for one test, then restore it."""
+    def set_tz(name: str) -> None:
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield set_tz
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("host", ["America/Los_Angeles", "Asia/Tokyo", "UTC"])
+@pytest.mark.parametrize("instant", [
+    datetime(2026, 12, 3, 0, 30, tzinfo=timezone.utc),    # Los Angeles still on 12-02
+    datetime(2026, 12, 2, 23, 30, tzinfo=timezone.utc),   # Tokyo already on 12-03
+])
+def test_the_live_date_is_the_utc_date_on_any_host(monkeypatch, host_tz, host: str, instant: datetime) -> None:
+    """Implicit (live) and explicit decisions agree at the UTC midnight rollover, whatever the host's zone."""
+    host_tz(host)
+    monkeypatch.setattr(signal_adapter, "_utc_now", lambda: instant)
+    utc_day = instant.date()
+
+    assert signal_adapter._decision_clock(None) == (utc_day, instant)
+    assert signal_adapter._decision_clock(utc_day) == (utc_day, instant)        # accepted, same instant
+    with pytest.raises(ValueError, match="after today's UTC date"):
+        signal_adapter._decision_clock(utc_day + timedelta(days=1))
+
+    reads: list[date] = []
+    module = types.ModuleType("alpha_research.data.panel_builder")
+    module.build_price_panel = lambda *a, **k: reads.append(k["as_of_date"]) or pd.DataFrame()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "alpha_research.data.panel_builder", module)
+    for name, attrs in (
+        ("alpha_research.signals.exposure_scaler",
+         {"compute_vix_exposure_scalar": lambda *a, **k: {"regime_hint": "unknown"}}),
+        ("alpha_research.signals.credit_cycle", {"compute_credit_cycle": lambda *a, **k: {"confidence": 0}}),
+    ):
+        stub = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(stub, key, value)
+        monkeypatch.setitem(sys.modules, name, stub)
+    signal_adapter.publish_all_alpha_signals(_Engine())
+    signal_adapter.publish_all_alpha_signals(_Engine(), as_of_date=utc_day)
+    assert reads == [utc_day, utc_day]                                            # one PIT vintage day

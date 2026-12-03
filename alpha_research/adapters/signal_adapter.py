@@ -256,9 +256,20 @@ def _ranks_on_observed_prices(ranks: pd.DataFrame, prices: pd.DataFrame) -> pd.D
     return ranks.where(observed).rank(axis=1, pct=True)
 
 
+def _utc_now() -> datetime:
+    """The wall clock, in UTC; the one seam tests pin."""
+    return datetime.now(timezone.utc)
+
+
 def _live_clock() -> tuple[date, datetime]:
-    """``(today, wall clock)`` for the live call; one seam so tests can pin it."""
-    return date.today(), datetime.now(timezone.utc)
+    """``(today, wall clock)``: one sampled UTC instant and its UTC date.
+
+    The date is the instant's UTC date, never the host's local date, so the
+    vintage day of the live call matches the UTC-day vintages
+    (``store/pit.py``) and the explicit-date check on every host time zone.
+    """
+    wall_clock = _utc_now().astimezone(timezone.utc)
+    return wall_clock.date(), wall_clock
 
 
 def _decision_clock(as_of_date: date | None) -> tuple[date, datetime]:
@@ -307,8 +318,9 @@ def publish_all_alpha_signals(
     the pull it was resolved from, is on or before ``as_of_date``, whatever
     hour that pull landed. A past ``as_of_date`` reads every vintage of that
     day and every XNYS session complete by the end of that UTC day. With no
-    ``as_of_date`` (the live Hermes call) the date is today and the sessions
-    are those complete at the wall clock; an ``as_of_date`` of today does
+    ``as_of_date`` (the live Hermes call) the date is today's UTC date (not
+    the host's local date) and the sessions are those complete at the wall
+    clock; an ``as_of_date`` of today does
     the same, so a session still in progress is never read as complete. A
     date after today's UTC date is refused (``ValueError``). There is no
     intraday decision instant and no intraday point-in-time claim: proving
