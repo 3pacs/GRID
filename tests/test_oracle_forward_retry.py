@@ -995,3 +995,15 @@ def test_the_kind_the_engine_writes_is_the_one_the_plan_reads() -> None:
 
     assert (policy.ABSTENTION_KIND_KEY, policy.ABSTENTION_NO_QUALIFIED_QUOTE) == (
         "abstention_kind", "no_qualified_quote")
+
+
+def test_optional_bad_no_vote_metadata_cannot_break_retry_outcome() -> None:
+    """Codex hold 6138158116: a malformed why.* count is discarded; the ticker outcomes retry reads stand."""
+    note = fh.outcome_note("partial", ATTEMPT_CLOCK, {"SPY": "no_capture", "QQQ": "forecast"})
+    malformed = note + "|why.SPY=unicode:\u00b2,overlong:" + "9" * 5000 + ",zero:0,no_vol:1"
+    parsed = fh.parse_outcome_note(malformed)
+    assert parsed["tickers"] == fh.parse_outcome_note(note)["tickers"]
+    assert parsed["no_vote_reasons"] == {"SPY": {"no_vol": 1}}
+    # Nothing valid left: the optional key is absent and the outcome still parses.
+    only_bad = fh.parse_outcome_note(note + "|why.QQQ=unicode:\u00b2")
+    assert "no_vote_reasons" not in only_bad and only_bad["tickers"] == {"SPY": "no_capture", "QQQ": "forecast"}

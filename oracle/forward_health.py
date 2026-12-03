@@ -288,7 +288,11 @@ def parse_outcome_note(note: Any) -> dict[str, Any] | None:
             counts = {}
             for item in value.split(","):
                 reason, _, number = item.rpartition(":")
-                if reason and number.isdigit():
+                # An invalid optional diagnostic must not hide the core
+                # outcome from the restart/retry reader: "²".isdigit() is
+                # True and int() of it raises. Bound before int().
+                if (reason and 0 < len(number) <= 9 and number.isascii()
+                        and number.isdecimal() and int(number) > 0):
                     counts[reason] = int(number)
             if name and counts:
                 parsed.setdefault("no_vote_reasons", {})[name] = counts
