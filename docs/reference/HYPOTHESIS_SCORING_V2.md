@@ -26,6 +26,18 @@ Rules:
 - **One look.** A row is declared once, when its window has closed. A row whose
   data has not arrived is *pending* (not declared) until twice its window, then
   declared `untestable` / `NO_DATA`. The ledger refuses a second declaration.
+- **Price basis (2026-12-02).** Every close a ticker-move trial reads (the
+  stock's entry and exit, its pre-creation volatility scale, the crowd's) is
+  the close field split-rebased onto the share basis of `evaluated_at`'s New
+  York date, using the splits recorded by `evaluated_at`; the vintages of a
+  label are checked for agreement only after rebasing
+  (`store.observations.read_completed_closes_on_basis`, #1550's rule). Before,
+  yfinance (split-adjusted at its pull) and TIINGO (as traded) values were
+  pooled: across a split a good label was dropped as ambiguous, or an entry
+  and exit were priced on different share counts (NVDA 2024-06-07 → 06-14:
+  −89 % for a +9 % move). Labels with no split between them and the basis
+  date are unchanged. `SCORER_VERSION` moved to `hypothesis-trials/5` with
+  this change, so the ledger tells the two apart; `/4` verdicts stay final.
 - **FDR.** The ledger computes Benjamini-Hochberg q-values over every declared
   trial of the batch (untestable/ineligible at p = 1 count in the denominator)
   at its frozen `q` (≤ 0.10). Batches draw nothing from S11's alpha-spending

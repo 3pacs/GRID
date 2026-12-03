@@ -82,7 +82,11 @@ from analysis.offline_research_proof import (
     excluded as _research_excluded,
 )
 
-SCORER_VERSION = "hypothesis-trials/4"
+# /5 (2026-12-02): ticker closes are split-rebased onto evaluated_at's share
+# basis before the agreement check (load_completed_closes). Verdicts can
+# differ from /4 only for tickers with a recorded split inside the read
+# window; /4 verdicts already in the ledger stay final.
+SCORER_VERSION = "hypothesis-trials/5"
 
 ET = ZoneInfo("America/New_York")
 US_CLOSE = dtime(16, 0)

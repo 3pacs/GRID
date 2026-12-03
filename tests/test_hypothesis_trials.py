@@ -250,8 +250,9 @@ def test_run_trial_ranks_against_the_crowd_without_the_ticker() -> None:
     assert "S3" not in test.call_args.args[1] and len(test.call_args.args[1]) == 299
 
 
-def test_scorer_version_names_v4() -> None:
-    assert ht.SCORER_VERSION == "hypothesis-trials/4"
+def test_scorer_version_names_v5_split_basis() -> None:
+    # /5: ticker closes on evaluated_at's share basis (tests/test_split_basis_readers.py)
+    assert ht.SCORER_VERSION == "hypothesis-trials/5"
     assert ht.TICKER_MOVE_HELD is False
 
 
