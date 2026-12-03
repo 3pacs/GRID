@@ -152,6 +152,8 @@ def test_reader_as_traded_basis_undoes_yahoos_adjustment_per_label():
     assert out[date(2024, 6, 7)].value == pytest.approx(1208.88)
     assert out[date(2024, 6, 7)].basis_date == date(2024, 6, 7)
     assert out[date(2024, 6, 10)].value == pytest.approx(121.79)
+    # Late Yahoo pulls alone have no established basis: rebased, but not usable.
+    assert out[date(2024, 6, 7)].uncorroborated and not out[date(2024, 6, 7)].usable
 
 
 def test_reader_genuine_disagreement_after_rebasing_is_ambiguous():
@@ -266,18 +268,27 @@ def test_ticker_closes_lookahead_fence():
 
 def test_backfill_fills_the_as_traded_close_not_yahoos_adjusted_one():
     db = _nvda_db()
+    db.tiingo_history(date(2024, 6, 14))
     _yahoo_repull(db, [date(2024, 6, 6), date(2024, 6, 7), date(2024, 6, 10)], evening(date(2024, 6, 14)))
-    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
-    assert ambiguous == 0
-    assert [(d, round(v, 2)) for d, v, _s in rows] == [
-        (date(2024, 6, 6), 1209.98), (date(2024, 6, 7), 1208.88), (date(2024, 6, 10), 121.79)]
+    rows, ambiguous, uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert (ambiguous, uncorroborated) == (0, 0)
+    by_day = {d: round(v, 2) for d, v, _s in rows}
+    assert [by_day[d] for d in (date(2024, 6, 6), date(2024, 6, 7), date(2024, 6, 10))] == [
+        1209.98, 1208.88, 121.79]
+
+
+def test_backfill_withholds_yahoo_only_late_pulls_as_uncorroborated():
+    db = _nvda_db()
+    _yahoo_repull(db, [date(2024, 6, 6), date(2024, 6, 7), date(2024, 6, 10)], evening(date(2024, 6, 14)))
+    rows, ambiguous, uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert rows == [] and (ambiguous, uncorroborated) == (0, 3)
 
 
 def test_backfill_both_sources_agree_once_on_the_as_traded_basis():
     db = _nvda_db()
     db.tiingo_history(date(2024, 6, 14))
     _yahoo_repull(db, [date(2024, 6, 7)], evening(date(2024, 6, 14)))
-    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    rows, ambiguous, _uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
     by_day = {d: (v, s) for d, v, s in rows}
     assert ambiguous == 0                                        # was 1: 06-07 withheld
     assert by_day[date(2024, 6, 7)][0] == pytest.approx(1208.88)
@@ -288,7 +299,7 @@ def test_backfill_withholds_a_genuine_disagreement():
     db = _nvda_db()
     db.tiingo_history(date(2024, 6, 14))
     db.add_close(date(2024, 6, 7), 110.0, evening(date(2024, 6, 14)), source="yfinance")
-    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    rows, ambiguous, _uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
     assert ambiguous == 1 and date(2024, 6, 7) not in {d for d, _v, _s in rows}
 
 
@@ -297,8 +308,123 @@ def test_backfill_lookahead_unrecorded_split_withholds_yahoo_adjusted_label():
     db.tiingo_history(date(2024, 6, 14))
     _yahoo_repull(db, [date(2024, 6, 7)], evening(date(2024, 6, 14)))
     db.add_close(date(2024, 6, 13), 1.0, ny(date(2024, 6, 15), 9), source="yfinance")   # after EVAL
-    rows, ambiguous = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    rows, ambiguous, _uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
     by_day = {d: v for d, v, _s in rows}
     assert ambiguous == 1 and date(2024, 6, 7) not in by_day
     assert by_day[date(2024, 6, 13)] == pytest.approx(129.61)
     assert all(r["as_of_ts"] == EVAL for r in db.close_reads + db.split_reads)
+
+
+# ── a lone Yahoo vintage whose basis nothing binds (Codex hold on #1552) ────
+#
+# Two single-source inputs the agreement check cannot catch, because there is
+# no second vintage to disagree with:
+#
+# A. Pulled before the split took effect, but on a UTC date after it: Friday
+#    06-07's close pulled Sunday 06-09 21:00 New York (Monday 01:00 UTC) is
+#    still 1208.88, unadjusted. Reading the pull's UTC date as "Yahoo had
+#    already divided by 10" multiplies it back to 12088.80.
+# B. Already adjusted, split not recorded by ``as_of_ts``, TIINGO absent:
+#    06-07 stored as 120.888 with no split to undo it, so it reads as traded.
+#
+# Neither may reach a caller as a usable close: backfill does not fill it,
+# a trial does not score on it, momentum does not measure across it.
+
+SUNDAY_PULL = ny(date(2024, 6, 9), 21)          # 2024-06-10 01:00 UTC
+
+
+def _refused(out, d: date) -> bool:
+    return d not in out or not out[d].usable
+
+
+def _lone_yahoo_presplit(*, through: date, lone: date) -> FakeDB:
+    """A: split recorded; TIINGO everywhere but ``lone``; ``lone`` only from a
+    Sunday-night yfinance pull that still holds the as-traded close."""
+    db = _nvda_db()
+    for d, v in AS_TRADED.items():
+        if d <= through and d != lone:
+            db.add_close(d, v, evening(d))
+    db.add_close(lone, AS_TRADED[lone], SUNDAY_PULL, source="yfinance")
+    return db
+
+
+def _lone_yahoo_unrecorded(*, through: date, lone: date, pulled: datetime) -> FakeDB:
+    """B: split recorded only after the decision; ``lone`` only from a yfinance
+    pull that already divided it by 10."""
+    db = _nvda_db(split_recorded=ny(date(2024, 6, 20), 12))
+    for d, v in AS_TRADED.items():
+        if d <= through and d != lone:
+            db.add_close(d, v, evening(d))
+    db.add_close(lone, AS_TRADED[lone] / 10.0, pulled, source="yfinance")
+    return db
+
+
+@pytest.mark.parametrize("basis_date", [None, date(2024, 6, 14)])
+def test_reader_refuses_lone_presplit_yahoo_pulled_before_the_split_took_effect(basis_date):
+    db = _lone_yahoo_presplit(through=date(2024, 6, 14), lone=date(2024, 6, 7))
+    out = _read(db, basis_date=basis_date, as_of_ts=EVAL)
+    assert _refused(out, date(2024, 6, 7))      # was 12088.80 (None) / 1208.88 (06-14), unambiguous
+    assert not out[date(2024, 6, 6)].ambiguous  # TIINGO labels around it are untouched
+
+
+@pytest.mark.parametrize("basis_date", [None, date(2024, 6, 14)])
+def test_reader_refuses_lone_adjusted_yahoo_when_the_split_is_not_recorded(basis_date):
+    db = _lone_yahoo_unrecorded(through=date(2024, 6, 14), lone=date(2024, 6, 7),
+                                pulled=evening(date(2024, 6, 14)))
+    out = _read(db, basis_date=basis_date, as_of_ts=EVAL)
+    assert _refused(out, date(2024, 6, 7))      # was 120.888, unambiguous
+
+
+def test_backfill_does_not_fill_a_lone_yahoo_close_whose_basis_is_unbound():
+    for db in (_lone_yahoo_presplit(through=date(2024, 6, 14), lone=date(2024, 6, 7)),
+               _lone_yahoo_unrecorded(through=date(2024, 6, 14), lone=date(2024, 6, 7),
+                                      pulled=evening(date(2024, 6, 14)))):
+        rows, _ambiguous, uncorroborated = backfill.eligible_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+        by_day = {d: v for d, v, _s in rows}
+        assert date(2024, 6, 7) not in by_day   # was 12088.80 / 120.888 written as the as-traded close
+        assert uncorroborated == 1
+        assert by_day[date(2024, 6, 6)] == pytest.approx(1209.98)
+
+
+def test_trial_does_not_score_on_a_lone_yahoo_close_whose_basis_is_unbound():
+    for db in (_lone_yahoo_presplit(through=date(2024, 6, 14), lone=date(2024, 6, 7)),
+               _lone_yahoo_unrecorded(through=date(2024, 6, 14), lone=date(2024, 6, 7),
+                                      pulled=evening(date(2024, 6, 14)))):
+        closes = ht.load_completed_closes(db, "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+        assert date(2024, 6, 7) not in closes   # A: 1208.88 vs 131.88 scored -89 % for a +9 % move
+
+
+def test_momentum_does_not_measure_across_a_lone_yahoo_close_whose_basis_is_unbound():
+    for db in (_lone_yahoo_presplit(through=RUN, lone=date(2024, 6, 5)),
+               _lone_yahoo_unrecorded(through=RUN, lone=date(2024, 6, 5),
+                                      pulled=evening(date(2024, 6, 11)))):
+        m = underlying_momentum(db, "NVDA", RUN, as_of_ts=AT_RUN)
+        assert m.momentum is None, m.momentum  # A: 125.20 / 1224.40 - 1 = -89.8 %
+        assert "2024-06-05" in m.reason
+
+
+def test_reader_refuses_lone_yahoo_pulled_the_evening_before_a_recorded_split():
+    db = _nvda_db()
+    db.add_close(date(2024, 6, 7), 1208.88, ny(date(2024, 6, 7), 22), source="yfinance")
+    out = _read(db, basis_date=None, as_of_ts=EVAL)
+    assert _refused(out, date(2024, 6, 7))      # Yahoo may or may not have divided it yet
+
+
+def test_reader_same_evening_yahoo_with_no_split_ahead_still_prices():
+    db = _nvda_db()
+    for d in (date(2024, 6, 11), date(2024, 6, 12)):
+        db.add_close(d, AS_TRADED[d], evening(d), source="yfinance")
+    out = _read(db, basis_date=date(2024, 6, 12), as_of_ts=EVAL)
+    assert out[date(2024, 6, 11)].usable and out[date(2024, 6, 11)].value == pytest.approx(120.91)
+    assert out[date(2024, 6, 12)].usable and out[date(2024, 6, 12)].value == pytest.approx(125.20)
+
+
+def test_reader_late_yahoo_beside_tiingo_is_bound_and_a_disagreement_still_refuses():
+    db = _nvda_db()
+    db.add_close(date(2024, 6, 7), 1208.88, evening(date(2024, 6, 7)))                       # TIINGO
+    db.add_close(date(2024, 6, 7), 120.888, evening(date(2024, 6, 14)), source="yfinance")  # late, newest
+    out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=EVAL)
+    assert out[date(2024, 6, 7)].usable and out[date(2024, 6, 7)].value == pytest.approx(120.888)
+    db.add_close(date(2024, 6, 7), 110.0, ny(date(2024, 6, 14), 20), source="yfinance")
+    out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=EVAL)
+    assert out[date(2024, 6, 7)].ambiguous and not out[date(2024, 6, 7)].usable

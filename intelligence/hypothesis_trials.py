@@ -496,7 +496,7 @@ def load_completed_closes(conn: Any, ticker: str, start: date, end: date,
         boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES,
         as_of_ts=evaluated_at, basis_date=evaluated_at.astimezone(ET).date(),
     )
-    return {d: c.value for d, c in closes.items() if not c.ambiguous}
+    return {d: c.value for d, c in closes.items() if c.usable}
 
 
 _CROWD_SQL = text("""

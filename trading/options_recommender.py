@@ -290,6 +290,13 @@ def underlying_momentum(
             None, base, end,
             f"completed {symbol} close for {', '.join(str(d) for d in ambiguous)}"
             f" is ambiguous (vintages disagree on the {run_date} share basis)")
+    unbound = [d for d in window if closes[d].uncorroborated]
+    if unbound:
+        return UnderlyingMomentum(
+            None, base, end,
+            f"completed {symbol} close for {', '.join(str(d) for d in unbound)}"
+            f" has no vintage of established split basis (only yfinance pulls after"
+            f" that session's evening or on the evening before a recorded split)")
     path = [closes[d].value for d in window]
     if not all(math.isfinite(p) and p > 0 for p in path):
         return UnderlyingMomentum(None, base, end, f"{symbol} close is not a positive price")

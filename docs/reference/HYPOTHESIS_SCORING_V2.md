@@ -36,8 +36,15 @@ Rules:
   pooled: across a split a good label was dropped as ambiguous, or an entry
   and exit were priced on different share counts (NVDA 2024-06-07 → 06-14:
   −89 % for a +9 % move). Labels with no split between them and the basis
-  date are unchanged. `SCORER_VERSION` moved to `hypothesis-trials/5` with
-  this change, so the ledger tells the two apart; `/4` verdicts stay final.
+  date are unchanged. A label is used only when at least one vintage has a
+  known split basis: a TIINGO close (as traded), or a yfinance close pulled
+  on its own session's evening with no recorded split before the next
+  session. A label with only later yfinance pulls is dropped
+  (`uncorroborated`): its basis rests on Yahoo's unproven convention (a lone
+  Sunday-night pull before a Monday split read as already divided). Same rule
+  as #1550's `CompletedCloseAccessor` (`store.observations.basis_established`).
+  `SCORER_VERSION` moved to `hypothesis-trials/5` with this change, so the
+  ledger tells the two apart; `/4` verdicts stay final.
 - **FDR.** The ledger computes Benjamini-Hochberg q-values over every declared
   trial of the batch (untestable/ineligible at p = 1 count in the denominator)
   at its frozen `q` (≤ 0.10). Batches draw nothing from S11's alpha-spending
