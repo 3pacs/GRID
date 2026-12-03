@@ -813,11 +813,19 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # _oracle_forward_next_gap helper (600 s after an all-abstained or
         # capture-less pass, else hourly). No SEC, FINRA or dispatch-prefix
         # change. Needs reviewer acceptance like the prior pins.
+        # OPER re-pinned c40aaf76 -> eca7cbd1 (2026-12-01,
+        # claude/oracle-no-vote-reasons-20261201): reporting only. The forward
+        # pass carries pass_outcome's new no_vote_reasons (how the models left
+        # each ticker without a forecast) into its no_result log line, its
+        # result dict, and _record_oracle_forward_outcome, which gains a
+        # keyword-only no_vote_reasons argument passed to outcome_note. No
+        # status, gate, interval, SEC, FINRA or dispatch-prefix change.
+        # Needs reviewer acceptance like the prior pins.
         # PR1102 (9fe8b16b) replaces the ordinary Oracle slot with a bounded
         # forward pass and adds its helpers and budget. The SEC dispatch
         # prefix and entire smart_scheduler.py match parent 18e49822.
         # SCHED re-pinned bb3f67d0 -> 70fb4aa6 (2026-12-03,
-        # claude/puller-run-pr1-31151e, on main 7927871d): "run one puller
+        # claude/puller-run-pr1-31151e, on main 1cfce51b): "run one puller
         # once" PR 1, a move with identical behaviour. The outcome classifier
         # (_ROW_COUNT_KEYS through _classify_outcome, OUTCOME_* constants),
         # MISSING_API_KEY_PREFIX and MissingPullerApiKey move unchanged to
@@ -832,7 +840,7 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # write their existing api_key_mode "first" explicitly. No SEC, FINRA,
         # options-adapter or tick change. Needs reviewer acceptance like the
         # prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','c40aaf76d86f87b1c48ebac3f720a5d2698cd2bcebc0f98f97f6c4f277d76f3f'),(SCHED,'\nimport calendar\n','70fb4aa65340ac2abcb6f31cd7b2e0620851ac59342a01837001c0109d3321f0')]:
+        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','70fb4aa65340ac2abcb6f31cd7b2e0620851ac59342a01837001c0109d3321f0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

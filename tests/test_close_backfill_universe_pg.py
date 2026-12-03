@@ -93,7 +93,7 @@ def test_universe_run_on_postgres(pg_engine):
         _close(conn, "AAA", 1, THU, 10.0)
         _close(conn, "AAA", 1, FRI, 11.0)
         _close(conn, "AAA", 1, FRI, 0.0, status="FAILED")           # a failed pull is not an observation
-        _close(conn, "BBB", 2, FRI, 5.5)
+        _close(conn, "BBB", 2, FRI, 5.5)                            # yfinance alone: basis unestablished
         _close(conn, "BBB", 2, THU, 5.4, pulled=datetime(2026, 11, 19, 19, 0, tzinfo=timezone.utc))  # 14:00 NY
         _close(conn, "AMB", 1, FRI, 100.0)
         _close(conn, "AMB", 2, FRI, 50.0)                           # the sources disagree
@@ -108,24 +108,25 @@ def test_universe_run_on_postgres(pg_engine):
     receipt = mod.run(pg_engine, "universe", evaluated_at=EVALUATED_AT)
 
     assert receipt["tickers"] == 5
-    assert receipt["eligible_tickers"] == 2 and receipt["eligible_closes"] == 4
-    assert receipt["no_completed_close"] == ["AMB", "GLEN"] and receipt["unsupported"] == ["BTC-USD"]
+    assert receipt["eligible_tickers"] == 1 and receipt["eligible_closes"] == 3
+    assert receipt["no_completed_close"] == ["AMB", "GLEN", "BBB"] and receipt["unsupported"] == ["BTC-USD"]
     assert receipt["ambiguous_days_withheld"] == 1 and receipt["failed"] == []
-    assert receipt["by_source"] == {"TIINGO": 1, "yfinance": 1}
+    assert receipt["uncorroborated_days_withheld"] == 1                          # BBB's yfinance-only Friday
+    assert receipt["by_source"] == {"TIINGO": 1}
     rows = _metrics(pg_engine)
     assert rows[("AAA", FRI)] == (10.9, 1000, "sec_xbrl + yfinance")              # untouched
     assert rows[("AAA", THU)] == (9.99, None, "twelvedata_universe_backfill")      # an existing close is kept
     assert rows[("AAA", WED)] == (9.0, None, "stored_close_backfill:TIINGO")      # the missing close is filled
-    assert rows[("BBB", FRI)] == (5.5, None, "stored_close_backfill:yfinance")
+    assert ("BBB", FRI) not in rows                                               # yfinance never fills alone
     assert ("BBB", THU) not in rows                                               # only a provisional price
     assert not any(t in ("OLD", "FINE", "GLEN", "AMB", "BTC-USD") for t, _d in rows)
-    assert (receipt["written"], receipt["left_as_is"]) == (2, 2)
+    assert (receipt["written"], receipt["left_as_is"]) == (1, 2)
 
     again = mod.run(pg_engine, "universe", evaluated_at=EVALUATED_AT)
-    assert again["written"] == 0 and again["left_as_is"] == 4 and _metrics(pg_engine) == rows
+    assert again["written"] == 0 and again["left_as_is"] == 3 and _metrics(pg_engine) == rows
 
     dry = mod.run(pg_engine, "universe", evaluated_at=EVALUATED_AT, dry_run=True)
-    assert dry["eligible_tickers"] == 2 and dry["written"] == 0 and _metrics(pg_engine) == rows
+    assert dry["eligible_tickers"] == 1 and dry["written"] == 0 and _metrics(pg_engine) == rows
 
 
 def test_basis_conflict_and_unverified_on_postgres(pg_engine):

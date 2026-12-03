@@ -4,7 +4,8 @@ closes from GRID's own stored prices, and only from completed closes.
 Owner decision 2026-11-23: "drop the twelve stuff, get it from our other
 sources instead". Codex HOLD 6031399890 on the first version: it took a
 generic latest positive close and could overwrite an existing close. This
-version reads through ``store.observations.read_completed_closes`` (the real
+version reads through ``store.observations.read_completed_closes`` (since the
+split-basis fix via ``read_completed_closes_on_basis``, as-traded per day; the real
 reader runs in these tests, over scripted raw rows) and only fills what is
 missing. The script is not wired to a unit; the Twelve Data scripts are
 unchanged until its coverage has been measured.
@@ -69,6 +70,10 @@ class _Conn:
             rows = [(d, c) for (t, d, c) in self.engine.existing
                     if t == params["ticker"] and d >= params["start"]]
             return SimpleNamespace(fetchall=lambda: rows)
+        if "FROM raw_series" in statement and params["sid"].endswith(":split_factor"):
+            # The split book (read_completed_closes_on_basis): none recorded
+            # unless a test adds one; split cases live in test_split_basis_readers.
+            return SimpleNamespace(fetchall=lambda: list(self.engine.split_rows.get(params["sid"], [])))
         if "FROM raw_series" in statement:
             assert params["ok"] == "SUCCESS"
             rows = [
@@ -87,6 +92,7 @@ class _Engine:
                  existing: list[tuple] | None = None) -> None:
         self.work_rows, self.raw_rows = work_rows, raw_rows or []
         self.existing = existing or []          # (ticker, obs_date, close_price) already in ticker_metrics_daily
+        self.split_rows: dict[str, list[tuple]] = {}
         self.rowcount, self.fail_writes = rowcount, set(fail_writes)
         self.statements: list[tuple[str, dict]] = []
         self.fills: list[dict] = []
@@ -225,7 +231,8 @@ def test_windows_by_bucket_and_the_work_query():
     statement, params = engine.statements[0]
     assert "FROM data_freshness_audit" in statement and "MAX(audited_at)" in statement
     assert params == {"stale": ["DEAD", "STALE_30+", "STALE_7_30"], "expected": date(2026, 11, 23)}
-    starts = {p["sid"].split(":")[1]: p["start"] for s, p in engine.statements if "FROM raw_series" in s}
+    starts = {p["sid"].split(":")[1]: p["start"] for s, p in engine.statements
+              if "FROM raw_series" in s and p["sid"].endswith(":close")}
     assert starts == {"AAA": date(2025, 11, 24), "BBB": date(2026, 9, 25)}       # 365 and 60 days back
 
 
@@ -233,7 +240,8 @@ def test_the_behind_cohort_gets_a_30_day_window_and_is_counted(capsys):
     """2026-11-27: tickers whose last close trailed Tiingo's were skipped until the audit graded them stale."""
     engine = _Engine([("AAA", "DEAD"), ("BEH", "BEHIND"), ("BEH2", "BEHIND")], [raw("BEH", FRI, 5.0), raw("BEH", MON, 5.5)])
     receipt = _run(engine)
-    starts = {p["sid"].split(":")[1]: p["start"] for s, p in engine.statements if "FROM raw_series" in s}
+    starts = {p["sid"].split(":")[1]: p["start"] for s, p in engine.statements
+              if "FROM raw_series" in s and p["sid"].endswith(":close")}
     assert starts == {"AAA": date(2025, 11, 24), "BEH": date(2026, 10, 25), "BEH2": date(2026, 10, 25)}   # 365 and 30 days back
     assert receipt["tickers"] == 3 and receipt["behind_cohort"] == 2
     assert [f["ticker"] for f in engine.fills] == ["BEH", "BEH"] and receipt["no_completed_close"] == ["AAA", "BEH2"]
@@ -290,7 +298,8 @@ def test_gem_run_takes_tickers_without_a_recent_close_and_a_60_day_window():
     statement, params = engine.statements[0]
     assert "FROM gem_alerts" in statement and "NOT EXISTS" in statement
     assert params == {"fresh_since": date(2026, 11, 17)}
-    assert [p["start"] for s, p in engine.statements if "FROM raw_series" in s][0] == date(2026, 9, 25)
+    assert [p["start"] for s, p in engine.statements
+            if "FROM raw_series" in s and p["sid"].endswith(":close")][0] == date(2026, 9, 25)
     assert receipt["eligible_tickers"] == 1 and engine.fills[0]["ticker"] == "FLUT"
 
 
@@ -331,7 +340,8 @@ def test_environment_switches_reach_the_run(monkeypatch):
     engine = _Engine([("AAA", "DEAD"), ("BBB", "DEAD")], [raw("AAA", THU, 11.0)])
     assert _main(monkeypatch, engine, ["universe"], {"DRY_RUN": "1", "ONLY_BUCKET": "DEAD", "LIMIT": "1"}) == 0
     assert engine.statements[0][1] == {"stale": ["DEAD"], "expected": None} and engine.begins == 0
-    assert len({p["sid"] for s, p in engine.statements if "FROM raw_series" in s}) == 1
+    assert len({p["sid"] for s, p in engine.statements
+                if "FROM raw_series" in s and p["sid"].endswith(":close")}) == 1
 
 
 # ── what the script is and is not ───────────────────────────────────────────
@@ -346,7 +356,7 @@ def test_no_twelve_data_call_key_or_credential_in_the_new_script():
 
 def test_closes_are_read_through_the_completed_close_reader_only():
     source = (ROOT / "scripts" / "close_backfill_universe.py").read_text(encoding="utf-8")
-    assert "from store.observations import read_completed_closes" in source
+    assert "from store.observations import read_completed_closes_on_basis" in source
     assert "boundary=us_listed_close_boundary" in source
     assert not re.search(r"from\s+raw_series\b", source, re.I)
 
