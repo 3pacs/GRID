@@ -45,7 +45,7 @@ jobs:
         image: postgres:14.24
         env:
           POSTGRES_USER: grid
-          POSTGRES_PASSWORD: rescores-pg14-ci-only
+          POSTGRES_PASSWORD: testpass
           POSTGRES_DB: griddb_test
         ports:
           - 5432:5432
@@ -60,16 +60,16 @@ jobs:
       DB_PORT: "5432"
       DB_NAME: griddb_test
       DB_USER: grid
-      DB_PASSWORD: rescores-pg14-ci-only
+      DB_PASSWORD: testpass
       GRID_JWT_SECRET: rescores-pg14-ci-only
       TESTING: "true"
-      GRID_TEST_DB_URL: postgresql://grid:rescores-pg14-ci-only@127.0.0.1:5432/griddb_test
+      GRID_TEST_DB_URL: postgresql://grid:testpass@127.0.0.1:5432/griddb_test
       REQUIRE_RESCORES_PG: "1"
       PGHOST: 127.0.0.1
       PGPORT: "5432"
       PGDATABASE: griddb_test
       PGUSER: grid
-      PGPASSWORD: rescores-pg14-ci-only
+      PGPASSWORD: testpass
 
     steps:
       - uses: actions/checkout@v7

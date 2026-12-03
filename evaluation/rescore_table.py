@@ -44,7 +44,8 @@ ROW_TRIGGER = "oracle_prediction_rescores_no_row_mutation"
 TRUNCATE_TRIGGER = "oracle_prediction_rescores_no_truncate"
 MIGRATION = "op_rescores_no_data_20261203"
 # Every constraint, by name -> (type, definition as pg_get_constraintdef renders it;
-# identical on PostgreSQL 15 and 16, compared without whitespace or case). The
+# identical on PostgreSQL 14, 15 and 16; compared without whitespace or case
+# outside quotes, quoted literals exact). The
 # first four come from the CLI's DDL (auto-named) and are required in both shapes.
 KEPT_CONSTRAINTS: dict[str, tuple[str, str]] = {
     "oracle_prediction_rescores_pkey": ("p", "PRIMARY KEY (prediction_id, scoring_version)"),
@@ -129,11 +130,28 @@ _TRIGGERS_SQL = text("""
 _ROW, _BEFORE, _DELETE, _UPDATE, _TRUNCATE = 1, 2, 8, 16, 32
 
 
+_QUOTED = re.compile(r"""('(?:[^']|'')*'|"(?:[^"]|"")*")""")
+
+
 def _norm(definition: str | None) -> str:
-    # pg_get_constraintdef appends " NOT VALID" to an unvalidated constraint;
-    # validation is checked on its own (convalidated), so it is not part of the definition.
-    text_ = re.sub(r"\s+NOT\s+VALID\s*$", "", (definition or "").strip(), flags=re.I)
-    return re.sub(r"\s+", "", text_).lower()
+    """A definition for comparison: quoted literals and identifiers exact, the rest folded.
+
+    Outside quotes, whitespace is dropped and case folded (pg_get_constraintdef's
+    layout and keyword case carry no meaning). Inside single or double quotes
+    nothing changes: ``'no_data'``, ``'No_data'`` and ``'no data'`` stay three
+    different values. ``pg_get_constraintdef`` appends `` NOT VALID`` to an
+    unvalidated constraint; validation is checked on its own (convalidated), so
+    a trailing NOT VALID outside quotes is not part of the definition.
+    """
+    parts = _QUOTED.split((definition or "").strip())
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2:                       # a quoted literal or identifier: exact
+            out.append(part)
+        else:
+            out.append(re.sub(r"\s+", "", part).lower())
+    folded = "".join(out)
+    return folded[: -len("notvalid")] if folded.endswith("notvalid") else folded
 
 
 def _constraint_problems(cons: dict[str, tuple[str, bool, str]],

@@ -314,6 +314,19 @@ def test_a_partial_table_with_only_status_is_refused_by_the_migration_and_the_wr
     ("CREATE OR REPLACE FUNCTION oracle_prediction_rescores_append_only_guard() RETURNS trigger "
      "LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END $$",                    # same name, no refusal
      "function oracle_prediction_rescores_append_only_guard() body differs"),
+    # Codex HOLD 6168327112: a literal is compared exactly, never case- or space-folded.
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_status_check ;; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_status_check "
+     "CHECK (status IN ('verdict', 'No_data'))",
+     "constraint oracle_prediction_rescores_status_check definition differs"),
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_score_class_check ;; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_score_class_check "
+     "CHECK (score_class = 'exploratory hindsight')",
+     "constraint oracle_prediction_rescores_score_class_check definition differs"),
+    ("CREATE OR REPLACE FUNCTION oracle_prediction_rescores_append_only_guard() RETURNS trigger "
+     "LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'ORACLE_PREDICTION_RESCORES IS APPEND-ONLY: % on % refused', "
+     "TG_OP, TG_TABLE_NAME USING ERRCODE = 'restrict_violation'; END $$",
+     "function oracle_prediction_rescores_append_only_guard() body differs"),
     ("ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT extra_check CHECK (notes IS NULL OR notes <> '')",
      "unexpected constraint extra_check"),
     ("ALTER TABLE oracle_prediction_rescores ALTER COLUMN reason TYPE VARCHAR(20)",

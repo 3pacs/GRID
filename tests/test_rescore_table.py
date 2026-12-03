@@ -44,3 +44,15 @@ def test_require_ready_names_the_migration_and_the_problem():
             require_ready(conn)
     with _engine([*LEGACY_COLUMNS, *NEW_COLUMNS]).connect() as conn:
         require_ready(conn)
+
+
+def test_norm_folds_layout_and_keywords_but_keeps_literals_exact():
+    from evaluation.rescore_table import _norm
+
+    expected = "CHECK ((status = ANY (ARRAY['verdict'::text, 'no_data'::text])))"
+    assert _norm(expected) == _norm("check ( ( STATUS = any (array['verdict'::TEXT,'no_data'::text])))")
+    assert _norm(expected) == _norm(expected + " NOT VALID")
+    assert _norm(expected) != _norm(expected.replace("'no_data'", "'No_data'"))
+    assert _norm("CHECK ((s = 'no data'::text))") != _norm("CHECK ((s = 'nodata'::text))")
+    assert _norm('CHECK (("Status" = 1))') != _norm('CHECK (("status" = 1))')
+    assert _norm("CHECK ((s = 'it''s'::text))") != _norm("CHECK ((s = 'its'::text))")
