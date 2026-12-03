@@ -344,6 +344,78 @@ def test_one_read_per_source_and_one_split_read_per_instrument_cached_until_evic
     assert len(db.raw_reads) == 4 and len(db.split_reads) == 2 and acc.reads == 2
 
 
+# ── a lone Yahoo close whose split basis GRID cannot establish ──────────────
+#
+# Codex HOLD on #1550 (reviews 6163082695, 6163875076): a single yfinance
+# vintage has no second source to disagree with, so a wrong guess about
+# whether Yahoo had already divided it by a split prices silently.
+SUNDAY_EVENING = ny(date(2024, 6, 9), 21)   # Sun 21:00 ET = Mon 2024-06-10 01:00 UTC
+
+
+def _yahoo_only_db(pre_value, pre_pulled, *, record_split=True):
+    db = FakeDB()
+    db.add_close("NVDA", NVDA_PRE, pre_value, pre_pulled, source="yfinance")
+    db.add_close("NVDA", NVDA_POST, 131.88, ny(NVDA_POST, 21), source="yfinance")
+    if record_split:
+        db.add_split("NVDA", NVDA_SPLIT, 10.0, ny(NVDA_SPLIT, 17, 30))
+    return db
+
+
+def test_lone_yahoo_close_pulled_the_night_before_a_split_is_not_priced():
+    # Still pre-split 1208.88, pulled Sunday 21:00 ET. The pull's UTC date is
+    # the ex-date, so it used to be taken as already divided: 1208.88 on the
+    # post-split basis against 131.88 = -89.09 %, graded WRONG for a +9 % move.
+    db = _yahoo_only_db(1208.88, SUNDAY_EVENING)
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    with pytest.raises(so.UncorroboratedBasisError):
+        acc("NVDA", NVDA_PRE)
+    assert acc("NVDA", NVDA_POST).price == pytest.approx(131.88)   # same-evening, no split ahead
+    out = _eval(_nvda_buy(), db=db, start=date(2024, 6, 1))
+    assert out.outcome == "INELIGIBLE"
+    assert out.eligibility_reason == so.REASON_UNCORROBORATED_BASIS
+
+
+def test_lone_yahoo_close_already_adjusted_for_an_unrecorded_split_is_not_priced():
+    # Yahoo had divided 06-07 by 10 when it was pulled, GRID has no split row by
+    # the clock and TIINGO has no close: nothing disagrees, so the basis must
+    # be established some other way, or the label is refused.
+    clock = ny(date(2024, 6, 20), 9)
+    db = _yahoo_only_db(120.888, ny(date(2024, 6, 18), 21), record_split=False)
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=clock)
+    with pytest.raises(so.UncorroboratedBasisError):
+        acc("NVDA", NVDA_PRE)
+
+
+def test_lone_yahoo_close_pulled_the_evening_before_a_recorded_split_is_not_priced():
+    # Friday 22:00 ET, the evening before Monday's split: whether Yahoo had
+    # already divided it is the vendor convention nothing here proves.
+    db = _yahoo_only_db(1208.88, ny(NVDA_PRE, 22))
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    with pytest.raises(so.UncorroboratedBasisError):
+        acc("NVDA", NVDA_PRE)
+
+
+def test_same_evening_yahoo_close_with_no_split_ahead_is_priced():
+    db = FakeDB()
+    for d, v in CLOSES.items():
+        db.add_close("AAA", d, v, ny(d, 21), source="yfinance")
+    out = _eval(_rec(), db=db)
+    assert out.outcome != "INELIGIBLE", out.eligibility_reason
+
+
+def test_an_uncertain_yahoo_close_is_priced_only_through_a_vintage_of_known_basis():
+    # TIINGO's as-traded close establishes the basis; the late Yahoo vintage
+    # agrees once rebased, so the label is priced from the TIINGO vintage.
+    db = _yahoo_only_db(120.888, LATE_PULL)
+    db.add_close("NVDA", NVDA_PRE, 1208.88, ny(NVDA_PRE, 17, 30))
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    assert acc("NVDA", NVDA_PRE).price == pytest.approx(120.888)
+    db.add_close("NVDA", NVDA_PRE, 110.0, LATE_PULL, source="yfinance")   # and disagreement still refuses
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    with pytest.raises(AmbiguousPriceError):
+        acc("NVDA", NVDA_PRE)
+
+
 # ── evaluate_signal with NYSE sessions ───────────────────────────────────────
 
 

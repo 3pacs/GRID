@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from evaluation.signal_outcomes import SPLIT_REBASED_CLOSE
 from evaluation.signal_outcomes import AmbiguousPriceError as _EvaluationAmbiguous
+from evaluation.signal_outcomes import UncorroboratedBasisError as _EvaluationUncorroborated
 from evaluation.signal_outcomes import UnsupportedInstrumentError as _EvaluationUnsupported
 from evaluation.signal_outcomes import UnverifiedCutoverError as _EvaluationUnverifiedCutover
 
@@ -26,6 +27,10 @@ class UnsupportedInstrumentError(_EvaluationUnsupported):
 
 class AmbiguousPriceError(_EvaluationAmbiguous, UnsupportedInstrumentError):
     """More than one distinct raw-close value exists for the selected date."""
+
+
+class UncorroboratedBasisError(_EvaluationUncorroborated, AmbiguousPriceError):
+    """No vintage of the selected date has a split basis that can be established."""
 
 
 class UnverifiedCutoverError(_EvaluationUnverifiedCutover, UnsupportedInstrumentError):
@@ -197,6 +202,21 @@ prove the close field after multiple raw fields merge into one feature.
 # only, never dividends. A label with no split between it and the basis date
 # is its as-traded close, unchanged. A Yahoo vintage carrying a split GRID
 # had not recorded still disagrees and is refused, never guessed.
+#
+# Known basis. Agreement only protects a label with two vintages. A label is
+# priced only when at least one of its vintages has a basis that does not
+# depend on the vendor's split convention (``_basis_established``):
+#   * a TIINGO close: as traded by definition;
+#   * a yfinance close pulled on the evening of its own session (New York
+#     date of the pull == the label) when no recorded split falls between the
+#     label and the next session: no split it could carry had happened yet.
+# Any other yfinance vintage -- pulled on a later date (it may carry a split
+# GRID never recorded), or on the evening before a recorded split (Yahoo may
+# or may not have divided it already) -- counts only next to such a vintage,
+# where the agreement check binds it. A label with none is refused
+# (``UncorroboratedBasisError``, reason ``split_basis_uncorroborated``).
+# Codex HOLD on #1550: a lone 1208.88 pulled Sun 21:00 ET before NVDA's
+# Monday split read as already divided (its UTC date is the ex-date), -89 %.
 
 _US_TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9]{0,5}(-[A-Z]{1,3})?$")  # trust_scorer._YF_SYMBOL_RE
 
@@ -225,6 +245,24 @@ def us_listed_close_boundary(obs_date: date) -> Optional[datetime]:
                             ZoneInfo("America/New_York")).astimezone(timezone.utc)
 
 
+def _basis_established(source: str, obs_date: date, pulled: datetime, splits) -> bool:
+    """Whether a completed-close vintage's split basis is known without the vendor's convention.
+
+    See the "Known basis" section comment above. ``splits`` are the split
+    events GRID had recorded by ``evaluated_at``.
+    """
+    from datetime import timedelta
+
+    from ingestion.market_calendar import next_trading_day
+
+    if source.lower() != "yfinance":
+        return True   # TIINGO ``close``: as traded
+    if pulled.astimezone(ZoneInfo("America/New_York")).date() != obs_date:
+        return False  # a later pull may carry a split GRID never recorded
+    next_session = next_trading_day(obs_date + timedelta(days=1))
+    return not any(obs_date < s.effective_date <= next_session for s in splits)
+
+
 class CompletedCloseAccessor:
     """``(instrument, as_of) -> PricePoint | None`` over completed yfinance/TIINGO closes.
 
@@ -243,10 +281,10 @@ class CompletedCloseAccessor:
         self._start = start
         self._evaluated_at = evaluated_at
         self.basis_date: date = evaluated_at.astimezone(ZoneInfo("America/New_York")).date()
-        self._cache: dict[str, tuple[list[date], list[float], list[bool]]] = {}
+        self._cache: dict[str, tuple[list[date], list[float], list[bool], list[bool]]] = {}
         self.reads = 0
 
-    def _load(self, instrument: str) -> tuple[list[date], list[float], list[bool]]:
+    def _load(self, instrument: str) -> tuple[list[date], list[float], list[bool], list[bool]]:
         from store.observations import (
             COMPLETED_CLOSE_REL_TOLERANCE,
             price_in_basis,
@@ -257,7 +295,7 @@ class CompletedCloseAccessor:
         # Same symbol namespace as the closes (``YF:{instrument}:split_factor``).
         # No try/except: an unreadable split book must not price on an unknown basis.
         splits = read_splits(self._conn, instrument, as_of_ts=self._evaluated_at)
-        rebased: dict[date, list[tuple[datetime, float]]] = {}
+        rebased: dict[date, list[tuple[datetime, float, bool]]] = {}
         for src in COMPLETED_CLOSE_SOURCES:
             closes = read_completed_closes(
                 self._conn, f"YF:{instrument}:close",
@@ -273,18 +311,21 @@ class CompletedCloseAccessor:
                     rebased.setdefault(d, []).append((pulled, price_in_basis(
                         value, d, basis_date=self.basis_date, splits=splits,
                         source=src, pull_timestamp=pulled,
-                    )))
+                    ), _basis_established(src, d, pulled, splits)))
         self.reads += 1
         dates = sorted(rebased)
         values: list[float] = []
         ambiguous: list[bool] = []
+        uncorroborated: list[bool] = []
         for d in dates:
             vintages = sorted(rebased[d], key=lambda tv: tv[0])
-            lo = min(v for _, v in vintages)
-            hi = max(v for _, v in vintages)
-            values.append(vintages[-1][1])   # newest pull, as before
+            lo = min(v for _, v, _ in vintages)
+            hi = max(v for _, v, _ in vintages)
+            known = [v for _, v, ok in vintages if ok]
+            values.append(known[-1] if known else vintages[-1][1])   # newest vintage of known basis
             ambiguous.append((hi - lo) / lo > COMPLETED_CLOSE_REL_TOLERANCE)
-        return dates, values, ambiguous
+            uncorroborated.append(not known)
+        return dates, values, ambiguous, uncorroborated
 
     def evict(self, instrument: str) -> None:
         self._cache.pop(instrument, None)
@@ -298,10 +339,16 @@ class CompletedCloseAccessor:
             raise TypeError("as_of must be a DATE")
         if instrument not in self._cache:
             self._cache[instrument] = self._load(instrument)
-        dates, values, ambiguous = self._cache[instrument]
+        dates, values, ambiguous, uncorroborated = self._cache[instrument]
         i = bisect_right(dates, as_of) - 1
         if i < 0:
             return None
+        if uncorroborated[i]:
+            raise UncorroboratedBasisError(
+                f"no completed YF:{instrument}:close vintage of {dates[i]} has an established "
+                f"split basis (only yfinance pulls after that session's evening or on the "
+                f"evening before a recorded split)"
+            )
         if ambiguous[i]:
             raise AmbiguousPriceError(
                 f"completed YF:{instrument}:close vintages disagree on {dates[i]} "

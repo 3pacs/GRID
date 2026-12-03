@@ -69,6 +69,7 @@ REASON_STALE_EXIT = "stale_exit_bar"
 REASON_UNVERIFIED_KNOWN_AT = "known_at_unverified"
 REASON_AMBIGUOUS_PRICE = "ambiguous_raw_close_multiple_values"
 REASON_UNVERIFIED_CUTOVER = "price_basis_cutover_unverified"
+REASON_UNCORROBORATED_BASIS = "split_basis_uncorroborated"
 
 
 def validate_scoring_parameters(dead_band_pct: float, cost_bps: float) -> None:
@@ -102,6 +103,17 @@ class AmbiguousPriceError(UnsupportedInstrumentError):
     date outright rather than silently pick "the latest pull wins" -> a
     dedicated subclass of ``UnsupportedInstrumentError`` so callers can label
     the refusal distinctly from a generic unsupported-instrument refusal.
+    """
+
+
+class UncorroboratedBasisError(AmbiguousPriceError):
+    """Raise when no vintage of a date has a share basis the accessor can establish.
+
+    A Yahoo close is split-adjusted as of its pull, and whether a pull near a
+    split had already been divided by it is the vendor's convention, which
+    nothing here proves. A lone vintage has no second source to disagree with,
+    so a wrong assumption would price silently. Refusing it is a distinct
+    reason (``split_basis_uncorroborated``) so its coverage cost can be counted.
     """
 
 
@@ -395,6 +407,8 @@ def _evaluate_signal(
 
     try:
         entry = price_accessor(record.instrument, entry_as_of)
+    except UncorroboratedBasisError:
+        return _ineligible(record, REASON_UNCORROBORATED_BASIS, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
     except AmbiguousPriceError:
         return _ineligible(record, REASON_AMBIGUOUS_PRICE, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
     except UnverifiedCutoverError:
@@ -445,6 +459,8 @@ def _evaluate_signal(
 
     try:
         exit_ = price_accessor(record.instrument, exit_as_of)
+    except UncorroboratedBasisError:
+        return _ineligible(record, REASON_UNCORROBORATED_BASIS, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
     except AmbiguousPriceError:
         return _ineligible(record, REASON_AMBIGUOUS_PRICE, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
     except UnverifiedCutoverError:
