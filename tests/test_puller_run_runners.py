@@ -247,3 +247,127 @@ def test_smart_scheduler_loads_settings_at_construction_not_mid_run(monkeypatch)
     monkeypatch.setattr(ss.SmartScheduler, "_warn_registry_divergence", lambda self: None)
     ss.SmartScheduler(object())
     assert calls == ["preload", "state"]
+
+
+# ── 1b. "env"-mode keys: validate exactly what the writer reads ─────────
+#
+# An "env"-mode writer reads os.environ itself, so the runners resolve its
+# key from the process environment only and refuse, before construction
+# and dispatch, when settings holds a value the writer would never see
+# (Codex review of PR 2, 2026-12-03). Fake key values only.
+
+_ENV_KEY = "WORLDNEWS_API_KEY"  # a declared Settings field, "env" mode in the registry
+
+
+class _EnvWriter:
+    """Reads its key from os.environ at call time, as the real env writers do."""
+
+    SOURCE_NAME = "fred"
+    built: list[str] = []
+    consumed: list[str] = []
+
+    def __init__(self, db_engine):
+        _EnvWriter.built.append("built")
+
+    def pull_all(self):
+        import os
+
+        _EnvWriter.consumed.append(os.environ.get(_ENV_KEY, ""))
+        return {"rows_inserted": 1}
+
+
+def _key_sources(monkeypatch, *, settings_value: str, env_value: str | None) -> None:
+    import config
+
+    monkeypatch.setattr(config.settings, _ENV_KEY, settings_value)
+    if env_value is None:
+        monkeypatch.delenv(_ENV_KEY, raising=False)
+    else:
+        monkeypatch.setenv(_ENV_KEY, env_value)
+    _EnvWriter.built, _EnvWriter.consumed = [], []
+
+
+def _repair_builds(monkeypatch, cls) -> None:
+    """Repair resolves the source to ``cls`` through its real constructor path."""
+    monkeypatch.setattr(hf, "_resolve_puller", lambda name, engine: (
+        hf._construct_retry_puller({"api_key": _ENV_KEY, "api_key_mode": "env"}, cls, engine),
+        "pull_all", {}))
+
+
+_REFUSALS = [
+    # settings only: the writer would read an empty environment
+    ("fake-settings-only-0001", None, pr.KEY_MISSING_IN_ENVIRONMENT),
+    # both set, different: the writer would read the environment's value
+    ("fake-settings-value-0002", "fake-env-value-0003", pr.KEY_SOURCE_CONFLICT),
+]
+
+
+@pytest.mark.parametrize("settings_value,env_value,reason", _REFUSALS)
+def test_build_puller_refuses_env_mode_key_drift(monkeypatch, settings_value, env_value, reason) -> None:
+    _key_sources(monkeypatch, settings_value=settings_value, env_value=env_value)
+    with pytest.raises(pr.ApiKeySourceRefused) as info:
+        pr.build_puller(_entry(api_key=_ENV_KEY, api_key_mode="env"), _EnvWriter, object())
+    assert info.value.reason == reason and info.value.key_name == _ENV_KEY
+    assert isinstance(info.value, pr.MissingApiKey)  # every runner's config-skip path
+    assert str(info.value).startswith(pr.MISSING_API_KEY_PREFIX + _ENV_KEY + f" ({reason}:")
+    assert settings_value not in str(info.value)
+    assert env_value is None or env_value not in str(info.value)
+    assert _EnvWriter.built == []
+
+
+@pytest.mark.parametrize("settings_value,env_value,reason", _REFUSALS)
+def test_smart_scheduler_refuses_env_mode_key_drift_before_dispatch(
+        monkeypatch, settings_value, env_value, reason) -> None:
+    _key_sources(monkeypatch, settings_value=settings_value, env_value=env_value)
+    sched, fresh = _smart(monkeypatch, _EnvWriter)
+    out = sched._run_puller(_entry(api_key=_ENV_KEY, api_key_mode="env"))
+    assert out["status"] == "SKIPPED"
+    assert out["reason"].startswith(pr.MISSING_API_KEY_PREFIX + _ENV_KEY + f" ({reason}:")
+    assert _EnvWriter.built == [] and _EnvWriter.consumed == [] and fresh == []
+
+
+@pytest.mark.parametrize("settings_value,env_value,reason", _REFUSALS)
+def test_repair_refuses_env_mode_key_drift_before_dispatch(
+        monkeypatch, settings_value, env_value, reason) -> None:
+    _key_sources(monkeypatch, settings_value=settings_value, env_value=env_value)
+    _repair_builds(monkeypatch, _EnvWriter)
+    engine = MagicMock()
+    result = hf._retry_source("fred", engine)
+    assert result["outcome"] == "SKIPPED"
+    assert result["reason"] == "missing_api_key"  # the existing configuration-skip category
+    assert result["key_refusal"] == reason and result["missing_api_key"] == _ENV_KEY
+    assert _EnvWriter.built == [] and _EnvWriter.consumed == []
+    engine.begin.assert_not_called()
+
+
+@pytest.mark.parametrize("settings_value", ["fake-matching-key-0004", ""])
+def test_env_mode_runs_with_the_validated_environment_value(monkeypatch, settings_value) -> None:
+    # Matching values, or the environment alone: the writer runs and reads
+    # exactly the value that was validated.
+    _key_sources(monkeypatch, settings_value=settings_value, env_value="fake-matching-key-0004")
+    sched, fresh = _smart(monkeypatch, _EnvWriter)
+    out = sched._run_puller(_entry(api_key=_ENV_KEY, api_key_mode="env"))
+    assert out["status"] == "SUCCESS"
+    assert _EnvWriter.consumed == ["fake-matching-key-0004"] and fresh == ["synthetic"]
+
+    _EnvWriter.consumed = []
+    _repair_builds(monkeypatch, _EnvWriter)
+    result = hf._retry_source("fred", MagicMock())
+    assert result["outcome"] == "SUCCESS"
+    assert "key_refusal" not in result
+    assert _EnvWriter.consumed == ["fake-matching-key-0004"]
+
+
+@pytest.mark.parametrize("mode", ["first", "keyword"])
+def test_argument_modes_are_passed_the_value_that_was_selected(monkeypatch, mode) -> None:
+    # Settings wins and that very value is the constructor argument, so the
+    # writer consumes what was validated even when the environment differs.
+    _key_sources(monkeypatch, settings_value="fake-settings-value-0005", env_value="fake-env-value-0006")
+    seen: list[str] = []
+
+    class Arg:
+        def __init__(self, *args, db_engine=None, api_key=None):
+            seen.append(api_key if mode == "keyword" else args[0])
+
+    pr.build_puller(_entry(api_key=_ENV_KEY, api_key_mode=mode), Arg, object())
+    assert seen == ["fake-settings-value-0005"]

@@ -2299,10 +2299,6 @@ class NoRetryHandler(ValueError):
 # _resolve_puller as "no handler registered", which this is not.
 MissingRetryApiKey = puller_run.MissingApiKey
 
-# Settings field if declared, else the process environment, else ''.
-_lookup_retry_api_key = puller_run.settings_then_env_key
-
-
 def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any:
     """Instantiate a retry puller with the shared constructor convention.
 
@@ -2310,11 +2306,14 @@ def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any
     after checking the key is set (the puller reads it itself); "first" ->
     cls(key, engine); "keyword" -> cls(db_engine=engine, api_key=key). Every
     keyed entry declares its mode (PULLER_REGISTRY entries and the
-    hand-written extras alike). Repair reads keys settings-then-environment.
-    An unset key raises MissingRetryApiKey, which _retry_source turns into a
-    SKIPPED result instead of a crash.
+    hand-written extras alike). Keys follow puller_run's key rule, as on the
+    SmartScheduler: "first"/"keyword" get the settings-then-environment value;
+    "env" is checked against the process environment only, and refused
+    (ApiKeySourceRefused) when settings holds a different or environment-less
+    value (2026-12-03). An unusable key raises MissingRetryApiKey, which
+    _retry_source turns into a SKIPPED result instead of a crash.
     """
-    return puller_run.build_puller(entry, cls, engine, lookup_key=_lookup_retry_api_key)
+    return puller_run.build_puller(entry, cls, engine)
 
 
 def _retry_registry_entry(source_name: str) -> dict[str, Any] | None:
@@ -2574,15 +2573,23 @@ def _retry_source(
             # Operator configuration, not a provider failure: report a
             # SKIPPED (not-fresh) outcome before any construction or
             # provider call, and never advance freshness.
+            # An "env"-mode key whose settings and environment disagree
+            # (puller_run.ApiKeySourceRefused) is the same configuration
+            # skip, with its named reason in "key_refusal"
+            # ("key_missing_in_environment" / "key_source_conflict").
+            refusal = exc.reason if exc.reason != "missing_api_key" else None
             log.info(
-                "Retry for {s} skipped — {k} is not configured",
-                s=source_name, k=exc.key_name,
+                "Retry for {s} skipped — {k} is not usable ({r})",
+                s=source_name, k=exc.key_name, r=exc.reason,
             )
-            return {
+            skipped = {
                 "status": "SKIPPED", "outcome": "SKIPPED", "rows_inserted": 0,
                 "reason": "missing_api_key", "missing_api_key": exc.key_name,
                 "outcome_note": str(exc),
             }
+            if refusal:
+                skipped["key_refusal"] = refusal
+            return skipped
         pull_fn = getattr(puller, method)
         expected_catalog = puller_run.writer_identity(puller)
 
@@ -3351,8 +3358,11 @@ def diagnose_and_fix_pulls(
                 result["abandoned"] += 1
                 continue
             if pull_result.get("reason") == "missing_api_key":
+                refusal = pull_result.get("key_refusal")
                 _record_deterministic_failure(
-                    source_name, f"{pull_result.get('missing_api_key')} is not configured",
+                    source_name,
+                    f"{pull_result.get('missing_api_key')} is not usable ({refusal})" if refusal
+                    else f"{pull_result.get('missing_api_key')} is not configured",
                 )
                 state.cooldowns.record_attempt(
                     source_name, success=False, error=pull_result.get("outcome_note"),
