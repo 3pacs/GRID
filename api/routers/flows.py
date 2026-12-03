@@ -33,6 +33,34 @@ def _today() -> date:
     return date.today()
 
 
+def _utc_today() -> date:
+    """Today's UTC date: the ``as_of`` of the ETF flow read (one clock, owner decision Q4).
+
+    A seam like ``_today``: tests pin it with ``monkeypatch.setattr``.
+    """
+    return datetime.now(timezone.utc).date()
+
+
+def _read_etf_flow_5d(engine: Any, etf_ticker: str) -> tuple[float | None, str | None, str]:
+    """The sector ETF's latest 5d value held today: (value, its session date, its unit).
+
+    ``store.etf_flow_windows.read_etf_flow_span`` over one week (Q2: the
+    latest 5d value, never a sum of overlapping 5d windows), on the New York
+    session calendar and the UTC date (Q4). Unsigned dollar volume in USD.
+    """
+    from store.etf_flow_windows import UNITS, read_etf_flow_span, sessions_in_span
+
+    as_of = _utc_today()
+    if not etf_ticker:
+        return None, None, UNITS["5d"]
+    with engine.connect() as conn:
+        span = read_etf_flow_span(conn, as_of=as_of, sessions=sessions_in_span(as_of, 7), tickers=[etf_ticker])
+    held = span.latest.get(etf_ticker)
+    if held is None:
+        return None, None, span.unit
+    return held.value, held.obs_date.isoformat(), span.unit
+
+
 # Tables each provenance-carrying endpoint actually reads (see
 # docs/flows_provenance_contract.md). Provenance describes materialization
 # state of these tables, not the truth of the values served.
@@ -955,6 +983,8 @@ def get_sector_detail(
     dark_pool_as_of: str | None = None
     dark_pool_reason: str | None = "no_rows"
     etf_flow_5d: float | None = None
+    etf_flow_5d_date: str | None = None
+    etf_flow_5d_unit: str | None = None
 
     # Each query runs independently so one missing table doesn't kill the rest
     if sector_tickers:
@@ -992,15 +1022,9 @@ def get_sector_detail(
             log.warning("dark_pool_weekly query failed (non-fatal): {e}", e=str(exc))
 
     try:
-        with engine.connect() as conn:
-            etf_flow_row = conn.execute(text(
-                "SELECT SUM(flow_value) FROM etf_flows "
-                "WHERE ticker = :etf AND flow_date >= :d5"
-            ), {"etf": etf_ticker, "d5": today - timedelta(days=5)}).fetchone()
-            if etf_flow_row and etf_flow_row[0] is not None:
-                etf_flow_5d = float(etf_flow_row[0])
+        etf_flow_5d, etf_flow_5d_date, etf_flow_5d_unit = _read_etf_flow_5d(engine, etf_ticker)
     except Exception as exc:
-        log.warning("etf_flows query failed (non-fatal): {e}", e=str(exc))
+        log.warning("ETF flow read failed (non-fatal): {e}", e=str(exc))
 
     # SPY fallback for relative strength: resolved_series → raw_series batch
     if spy_change is None and "SPY" in raw_price_map:
@@ -1126,6 +1150,8 @@ def get_sector_detail(
         "sector_metrics": {
             "relative_strength_1m": relative_strength_1m,
             "etf_flow_5d": etf_flow_5d,
+            "etf_flow_5d_date": etf_flow_5d_date,
+            "etf_flow_5d_unit": etf_flow_5d_unit,
             "dark_pool_signal": dark_pool_signal,
             "dark_pool_as_of": dark_pool_as_of,
             "dark_pool_reason": dark_pool_reason,
