@@ -39,3 +39,15 @@ _Avoid_: trading day, market day
 **Settled close**:
 A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing. A price received earlier, or one the sources disagree on, is not a settled close.
 _Avoid_: close (alone), EOD price, last price, spot
+
+**Early close**:
+A **Session** whose close is 13:00 ET instead of 16:00 ET.
+_Avoid_: half day, short day
+
+**Session manifest**:
+The pinned, generated list of every **Session** in a date range, with each one's open and close; the only source of truth for which days are **Sessions**.
+_Avoid_: holiday list, econ calendar (that file carries event tags, not sessions)
+
+**Coverage**:
+The date range a **Session manifest** answers for. Inside it, a date with no **Session** is definitely not one; outside it, the answer is unknown, never "weekdays are **Sessions**".
+_Avoid_: calendar range, horizon
