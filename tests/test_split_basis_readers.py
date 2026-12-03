@@ -71,9 +71,10 @@ class FakeDB:
                   ticker: str = "NVDA") -> None:
         self.raw.append({"sid": f"YF:{ticker}:close", "od": d, "val": value, "pulled": pulled, "src": source})
 
-    def add_split(self, effective: date, ratio: float, pulled: datetime, *, ticker: str = "NVDA") -> None:
+    def add_split(self, effective: date, ratio: float, pulled: datetime, *, ticker: str = "NVDA",
+                  source: str = "TIINGO") -> None:
         self.splits.append({"sid": f"YF:{ticker}:split_factor", "od": effective, "val": ratio,
-                            "pulled": pulled, "src": "TIINGO"})
+                            "pulled": pulled, "src": source})
 
     def tiingo_history(self, through: date, *, ticker: str = "NVDA") -> None:
         for d, v in AS_TRADED.items():
@@ -476,3 +477,99 @@ def test_callers_do_not_use_a_same_friday_adjusted_yahoo_close():
     assert date(2024, 6, 7) not in closes
     m = underlying_momentum(_same_friday_adjusted(through=RUN), "NVDA", RUN, as_of_ts=AT_RUN)
     assert m.momentum is None and "2024-06-07" in m.reason
+
+
+# ── exemption: instruments that cannot split (Anik 2026-12-03, "Accept now, exempt later") ──
+
+from store.observations import basis_established, cannot_split  # noqa: E402
+
+
+@pytest.mark.parametrize(("symbol", "exempt"), [
+    ("^VIX", True), ("^GSPC", True), ("CL=F", True), ("cl=f", True), ("EURUSD=X", True),
+    ("BTC-USD", True), ("ETH-USD", True), ("SOL-USD", True), ("DX-Y.NYB", True), ("dx-y.nyb", True),
+    ("NVDA", False), ("BRK-B", False), ("ATD.TO", False), ("MOG.A", False), ("", False), (None, False),
+    # oracle tickers are not Yahoo symbols: BTC/ETH are mini-trust ETFs, SOL is ReneSola, DXY unmapped
+    ("BTC", False), ("ETH", False), ("SOL", False), ("DXY", False),
+])
+def test_cannot_split_is_symbol_shape_only(symbol, exempt):
+    assert cannot_split(symbol) is exempt
+
+
+def test_basis_established_tiingo_always_yahoo_only_for_a_clean_non_splitting_symbol():
+    split = [object()]
+    assert basis_established("TIINGO") and basis_established("tiingo", symbol="NVDA", splits=split)
+    assert not basis_established("yfinance") and not basis_established("yfinance", symbol="NVDA")
+    assert basis_established("yfinance", symbol="CL=F") and basis_established("YFinance", symbol="BTC-USD")
+    assert not basis_established("yfinance", symbol="CL=F", splits=split)   # contradiction: fail closed
+
+
+@pytest.mark.parametrize("source", ["", "  ", None, "polygon", "schwab", "unknown", "yahoo", "TIINGO_IEX"])
+def test_basis_established_exemption_is_yfinance_only(source):
+    # Codex HOLD on #1554 (review 6167618930): a blank or unknown provider
+    # never establishes basis, even for a symbol that cannot split.
+    assert not basis_established(source, symbol="CL=F")
+    assert not basis_established(source, symbol="DX-Y.NYB")
+
+
+def test_reader_unknown_source_close_of_a_non_splitting_symbol_is_refused():
+    db = FakeDB()
+    for i, d in enumerate(sorted(AS_TRADED)):
+        db.add_close(d, 80.0 + i, evening(d), source="polygon", ticker="CL=F")
+    # The reader refuses the provider before any close is priced (second layer
+    # behind basis_established's own refusal).
+    for sources in (("polygon",), ("",), ("yfinance", "polygon")):
+        with pytest.raises(ValueError, match="yfinance/TIINGO sources"):
+            read_completed_closes_on_basis(
+                db, "CL=F", start=date(2024, 6, 3), end=date(2024, 6, 14),
+                boundary=us_listed_close_boundary, sources=sources, as_of_ts=EVAL, basis_date=None)
+
+
+def _crude_db(*, through: date) -> FakeDB:
+    """CL=F: yfinance only (TIINGO's CL=F rows are Colgate and never read)."""
+    db = FakeDB()
+    for i, d in enumerate(sorted(AS_TRADED)):
+        if d <= through:
+            db.add_close(d, 80.0 + i, evening(d), source="yfinance", ticker="CL=F")
+    return db
+
+
+def test_reader_yahoo_only_non_splitting_instrument_is_usable():
+    out = read_completed_closes_on_basis(
+        _crude_db(through=date(2024, 6, 14)), "CL=F", start=date(2024, 6, 3), end=date(2024, 6, 14),
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES, as_of_ts=EVAL,
+        basis_date=date(2024, 6, 14))
+    assert out and all(c.usable for c in out.values())
+    assert out[date(2024, 6, 14)].value == pytest.approx(89.0)
+
+
+def test_reader_non_splitting_symbol_with_a_recorded_split_fails_closed():
+    db = _crude_db(through=date(2024, 6, 14))
+    # A yfinance split row: TIINGO's CL=F rows are Colgate's and are never read.
+    db.add_split(SPLIT, 10.0, ny(date(2024, 6, 7), 20), ticker="CL=F", source="yfinance")
+    out = read_completed_closes_on_basis(
+        db, "CL=F", start=date(2024, 6, 3), end=date(2024, 6, 14),
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES, as_of_ts=EVAL, basis_date=None)
+    assert out and all(c.uncorroborated and not c.usable for c in out.values())
+
+
+def test_momentum_restored_for_a_yahoo_only_future():
+    m = underlying_momentum(_crude_db(through=RUN), "CL=F", RUN, as_of_ts=AT_RUN)
+    # window 06-05 .. 06-12: the 3rd and 8th sessions, closes 82 and 87
+    assert m.momentum == pytest.approx(87.0 / 82.0 - 1.0), m.reason
+
+
+def test_exemption_does_not_reach_a_yahoo_only_stock():
+    db = _crude_db(through=RUN)
+    for r in db.raw:
+        r["sid"] = "YF:NVDX:close"
+    m = underlying_momentum(db, "NVDX", RUN, as_of_ts=AT_RUN)
+    assert m.momentum is None and "no TIINGO close" in m.reason
+
+
+def test_momentum_restored_for_yahoo_only_crypto_and_dollar_index():
+    for symbol in ("BTC-USD", "DX-Y.NYB"):
+        db = _crude_db(through=RUN)
+        for r in db.raw:
+            r["sid"] = f"YF:{symbol}:close"
+        m = underlying_momentum(db, symbol, RUN, as_of_ts=AT_RUN)
+        assert m.momentum == pytest.approx(87.0 / 82.0 - 1.0), (symbol, m.reason)
