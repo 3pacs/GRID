@@ -75,6 +75,7 @@ __all__ = [
     "SettledMarket",
     "SplitEvent",
     "V2_1",
+    "V3",
     "close_in_entry_basis",
     "close_series_id",
     "expiry_session_date",
@@ -191,8 +192,13 @@ class GradingRule:
     """One versioned grading rule.
 
     ``combine`` says how the sources' closes for one session become one
-    Settled close: ``first_source`` takes the first source in ``sources``
-    order that has a settled close (no blending, no agreement check).
+    Settled close:
+
+    * ``first_source``: the first source in ``sources`` order that has a
+      settled close (no blending, no agreement check).
+    * ``tiingo_anchored``: every settled vintage of every source is put on
+      the entry's split basis; they must agree within ``tolerance``; only a
+      Tiingo close establishes the date (``_v3_anchor``), Yahoo corroborates.
     """
 
     version: str
@@ -237,7 +243,24 @@ V2_1 = GradingRule(
     tolerance=None,
 )
 
-RULES: Mapping[str, GradingRule] = {V2_1.version: V2_1}
+# oracle_expiry_close_v3 (shadow only: run through rescore_predictions, never
+# live; a live switch is Anik's own later decision). ADR 0001 as amended
+# 2026-12-03: each source is read separately, every settled vintage is put on
+# the entry's split basis, and the date is No data when they still differ by
+# more than 0.05% ("sources_disagree"). Only a Tiingo close establishes the
+# date's split basis; a Yahoo close corroborates but never prices a date
+# alone ("split_basis_uncorroborated"), the rule #1550 set for the signal
+# evaluator (Anik: "Tiingo anchors"). The price is the newest Tiingo vintage on
+# the entry basis. Session choice, lookback, creation boundary, grace and
+# thresholds are v2_1's.
+V3 = GradingRule(
+    version="oracle_expiry_close_v3",
+    sources=("TIINGO", "yfinance"),
+    combine="tiingo_anchored",
+    tolerance=5e-4,  # store.observations.COMPLETED_CLOSE_REL_TOLERANCE (0.05 %)
+)
+
+RULES: Mapping[str, GradingRule] = {V2_1.version: V2_1, V3.version: V3}
 LIVE_RULE: GradingRule = V2_1
 
 # Earlier live rule names that appear in stored score_notes and rescores but
@@ -252,6 +275,8 @@ SPLIT_RULE = "split_adjusted_v1"
 NOTE_NO_PRICE = "No price data at expiry"
 NOTE_NO_SESSION = "No trading session closed between creation and expiry"
 NOTE_DIRECTION_NOT_GRADEABLE = "Direction not gradeable"
+NOTE_SOURCES_DISAGREE = "Settled close sources disagree"
+NOTE_SPLIT_BASIS_UNCORROBORATED = "No Tiingo close establishes the split basis"
 # Separates the legacy note from the rule/reason tag on a stored No data note.
 # A reader that matched a legacy note by equality matches
 # ``note = :legacy OR note LIKE :legacy || ' [%'`` (scripts/score_oracle_trades.py).
@@ -261,6 +286,8 @@ REASON_NO_PRICE = "no_price"
 REASON_NO_SESSION = "no_session"
 REASON_ENTRY_NOT_MEASURED = "entry_not_measured"
 REASON_DIRECTION_NOT_GRADEABLE = "direction_not_gradeable"
+REASON_SOURCES_DISAGREE = "sources_disagree"
+REASON_SPLIT_BASIS_UNCORROBORATED = "split_basis_uncorroborated"
 REASON_HELD_LEGACY_ENTRY = "legacy_entry_price"
 REASON_HELD_UNMARKED_NULL_ENTRY = "unmarked_null_entry_price"
 
@@ -323,7 +350,8 @@ class RealizedOutcome:
     """What one prediction turned out to be at ``graded_at``.
 
     ``move_pct`` and ``pnl_pct`` are unrounded percent points; storage rounds
-    them. ``evidence`` is every close vintage the outcome stands on. ``note``
+    them. ``evidence`` is every close vintage the outcome stands on; ``close``
+    is the one that priced a Verdict (v3: the newest Tiingo vintage). ``note``
     is the legacy reason text; :attr:`stored_note` is what the writer stores.
     """
 
@@ -340,6 +368,7 @@ class RealizedOutcome:
     move_pct: float | None = None
     pnl_pct: float | None = None
     evidence: tuple[CloseVintage, ...] = ()
+    close: CloseVintage | None = None
 
     @property
     def stored_note(self) -> str | None:
@@ -528,6 +557,62 @@ def _pick_first_source(
     return None
 
 
+@dataclass(frozen=True)
+class _Choice:
+    """One session's Settled close under a rule, or why there is none."""
+
+    close: CloseVintage | None
+    reason: str | None = None
+    considered: tuple[CloseVintage, ...] = ()
+
+
+def _settled_vintages(
+    vintages: Sequence[CloseVintage], ticker: str, d: date, rule: GradingRule,
+) -> tuple[CloseVintage, ...]:
+    settled = session_settled_utc(ticker, d)
+    names = {src.lower() for src in rule.sources}
+    return tuple(sorted(
+        (v for v in vintages
+         if v.obs_date == d and v.source.lower() in names
+         and v.received_at >= settled and _positive_finite(v.value)),
+        key=lambda v: (v.source.lower(), v.received_at),
+    ))
+
+
+def _v3_anchor(considered: Sequence[CloseVintage]) -> CloseVintage | None:
+    """The vintage that establishes the date: the newest Tiingo close, else none.
+
+    The one policy choice of v3 (Anik, 2026-12-03, "Tiingo anchors"; #1550):
+    TIINGO's ``close`` is as traded, a Yahoo close is adjusted as of its pull,
+    so only TIINGO fixes the split basis and Yahoo only corroborates.
+    """
+    tiingo = [v for v in considered if v.source.lower() == "tiingo"]
+    return max(tiingo, key=lambda v: v.received_at) if tiingo else None
+
+
+def _choose(
+    vintages: Sequence[CloseVintage], ticker: str, d: date, rule: GradingRule, *,
+    basis_date: date | None, splits: Sequence[SplitEvent],
+) -> _Choice:
+    if rule.combine == "first_source":
+        close = _pick_first_source(vintages, ticker, d, rule)
+        return _Choice(close, considered=(close,) if close else ())
+    considered = _settled_vintages(vintages, ticker, d, rule)
+    if not considered:
+        return _Choice(None)
+    anchor = _v3_anchor(considered)
+    if anchor is None:
+        return _Choice(None, REASON_SPLIT_BASIS_UNCORROBORATED, considered)
+    # Same split basis first, then agreement: a Yahoo close pulled after a split
+    # differs from TIINGO's as-traded close by the ratio until both are rebased.
+    rebased = [close_in_entry_basis(v, basis_date if basis_date else d, splits)[0]
+               for v in considered]
+    lo, hi = min(rebased), max(rebased)
+    if (hi - lo) / lo > rule.tolerance:
+        return _Choice(None, REASON_SOURCES_DISAGREE, considered)
+    return _Choice(anchor, considered=considered)
+
+
 def settled_closes(
     market: SettledMarket, ticker: str, *, start: date, end: date, known_at: datetime,
     rule: GradingRule | str = LIVE_RULE,
@@ -545,9 +630,11 @@ def settled_closes(
                               settled_after=_settled_after(ticker)),
         ticker, start=start, end=end, known_at=known_at,
     )
+    splits = (() if rule.combine == "first_source"
+              else _known_splits(market.split_events(ticker, known_at=known_at), known_at))
     out: dict[date, CloseVintage] = {}
     for d in sorted({v.obs_date for v in vintages}):
-        chosen = _pick_first_source(vintages, ticker, d, rule)
+        chosen = _choose(vintages, ticker, d, rule, basis_date=d, splits=splits).close
         if chosen is not None:
             out[d] = chosen
     return out
@@ -675,21 +762,32 @@ def realize(
                               settled_after=_settled_after(ticker)),
         ticker, start=session, end=min(session, expiry), known_at=known_at,
     )
-    close = _pick_first_source(vintages, ticker, session, rule)
+    splits = _known_splits(market.split_events(ticker, known_at=known_at), known_at)
+    basis_date = _created_basis_date(prediction.created_at)
+    choice = _choose(vintages, ticker, session, rule, basis_date=basis_date, splits=splits)
+    close = choice.close
     if close is None:
+        if choice.reason == REASON_SOURCES_DISAGREE:  # more vintages cannot remove a disagreement
+            return outcome(STATUS_NO_DATA, reason=REASON_SOURCES_DISAGREE,
+                           note=NOTE_SOURCES_DISAGREE, session_date=session,
+                           evidence=choice.considered)
         deadline = session_settled_utc(ticker, session) + timedelta(days=grace_days)
         if known_at < deadline:
-            return outcome(STATUS_PENDING, session_date=session)
+            return outcome(STATUS_PENDING, session_date=session, evidence=choice.considered)
+        if choice.reason == REASON_SPLIT_BASIS_UNCORROBORATED:
+            return outcome(STATUS_NO_DATA, reason=REASON_SPLIT_BASIS_UNCORROBORATED,
+                           note=NOTE_SPLIT_BASIS_UNCORROBORATED, session_date=session,
+                           evidence=choice.considered)
         return outcome(STATUS_NO_DATA, reason=REASON_NO_PRICE, note=NOTE_NO_PRICE,
                        session_date=session)
 
-    splits = _known_splits(market.split_events(ticker, known_at=known_at), known_at)
-    adjusted, factor = close_in_entry_basis(close, _created_basis_date(prediction.created_at), splits)
+    adjusted, factor = close_in_entry_basis(close, basis_date, splits)
     verdict, move, pnl = verdict_for(side, entry, adjusted, prediction.expected_move_pct, rule)
     return outcome(
         STATUS_VERDICT, verdict=verdict, session_date=session, raw_close=float(close.value),
         close_in_entry_basis=adjusted, split_factor=factor, move_pct=move, pnl_pct=pnl,
-        note=_verdict_note(entry, close, adjusted, move, factor, rule), evidence=(close,),
+        note=_verdict_note(entry, close, adjusted, move, factor, rule), evidence=choice.considered,
+        close=close,
     )
 
 
@@ -1013,7 +1111,7 @@ def _rescore_row(
     version: str, rule: GradingRule,
 ) -> dict[str, Any]:
     verdict = result.status == STATUS_VERDICT
-    close = result.evidence[0] if verdict else None
+    close = result.close if verdict else None
     entry = None if entry_price_score_note(p.entry_price) else float(p.entry_price)
     return {
         "prediction_id": p.id, "scoring_version": version, "score_class": RESCORE_SCORE_CLASS,

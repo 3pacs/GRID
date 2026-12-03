@@ -360,8 +360,91 @@ def test_naive_clock_unknown_rule_and_negative_grace_raise():
         realize(pred, market, now=AFTER, grace_days=-1)
     assert realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2_1").status == "pending"
     assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v2_1"] is ro.V2_1
-    assert set(ro.RULES) == {"oracle_expiry_close_v2_1"}
+    assert set(ro.RULES) == {"oracle_expiry_close_v2_1", "oracle_expiry_close_v3"}
+    assert ro.LIVE_RULE is not ro.V3                           # v3 is shadow only
     assert ro.HISTORICAL_RULE_VERSIONS == {"oracle_expiry_close_v2"}
+
+
+# ── oracle_expiry_close_v3: Tiingo anchors, Yahoo corroborates (shadow only) ─
+
+LATER = datetime(2026, 11, 4, 12, tzinfo=UTC)   # after a 23:00 New York receipt on TUE
+
+
+def _v3(pred, market, now=AFTER, **kw):
+    return realize(pred, market, now=now, rule=ro.V3, **kw)
+
+
+def test_v3_tiingo_alone_prices_the_date_at_the_newest_tiingo_vintage():
+    market = _market(_v("SPY", TUE, 103.00, received=_ny(TUE, 19)),
+                     _v("SPY", TUE, 103.02, received=_ny(TUE, 23)))   # within 0.05%
+    out = _v3(_pred(TUE), market, now=LATER)
+    assert (out.status, out.verdict, out.raw_close) == ("verdict", "hit", 103.02)
+    assert out.close.received_at == _ny(TUE, 23) and len(out.evidence) == 2
+    assert out.rule_version == "oracle_expiry_close_v3" and "oracle_expiry_close_v3" in out.note
+
+
+def test_v3_yahoo_alone_waits_then_is_no_data_split_basis_uncorroborated():
+    market = _market(_v("SPY", TUE, 103.0, source="yfinance"))
+    inside = _v3(_pred(TUE), market, now=_ny(TUE, 21))
+    assert inside.status == "pending" and inside.evidence[0].source == "yfinance"
+    after = _v3(_pred(TUE), market, now=datetime(2026, 11, 8, tzinfo=UTC))
+    assert (after.status, after.reason, after.note) == (
+        "no_data", "split_basis_uncorroborated", ro.NOTE_SPLIT_BASIS_UNCORROBORATED)
+    assert [v.source for v in after.evidence] == ["yfinance"]
+    # v2_1 would have priced the same Yahoo close.
+    assert realize(_pred(TUE), market, now=AFTER).verdict == "hit"
+
+
+def test_v3_yahoo_corroborates_within_tolerance_and_tiingo_prices():
+    market = _market(_v("SPY", TUE, 103.00), _v("SPY", TUE, 103.04, source="yfinance"))
+    out = _v3(_pred(TUE), market)
+    assert (out.status, out.raw_close, out.close.source) == ("verdict", 103.00, "TIINGO")
+    assert sorted(v.source for v in out.evidence) == ["TIINGO", "yfinance"]
+
+
+def test_v3_sources_that_disagree_are_no_data_at_once_with_every_vintage_as_evidence():
+    market = _market(_v("SPY", TUE, 103.00), _v("SPY", TUE, 103.10, source="yfinance"))  # 0.097%
+    out = _v3(_pred(TUE), market, now=_ny(TUE, 21))        # inside the grace window
+    assert (out.status, out.reason, out.note) == (
+        "no_data", "sources_disagree", ro.NOTE_SOURCES_DISAGREE)
+    assert {v.value for v in out.evidence} == {103.00, 103.10}
+    corrected = _market(_v("SPY", TUE, 103.0, received=_ny(TUE, 19)),
+                        _v("SPY", TUE, 104.0, received=_ny(TUE, 23)))
+    assert _v3(_pred(TUE), corrected, now=LATER).reason == "sources_disagree"   # every vintage must agree
+
+
+def test_v3_rebases_every_vintage_to_the_entry_basis_before_the_agreement_check():
+    """NVDA 10:1 on 2024-06-10: TIINGO as traded 1208.88 vs a Yahoo pull after the split 120.888."""
+    split = SplitEvent("NVDA", date(2024, 6, 10), 10.0, "TIINGO", datetime(2024, 6, 10, 23, tzinfo=UTC))
+    day = date(2024, 6, 7)
+    market = _market(_v("NVDA", day, 1208.88),
+                     _v("NVDA", day, 120.888, source="yfinance", received=datetime(2026, 3, 29, tzinfo=UTC)),
+                     splits={"NVDA": [split]})
+    pred = _pred(day, ticker="NVDA", entry=1224.40, created=datetime(2024, 6, 5, 15, tzinfo=UTC))
+    out = _v3(pred, market, now=datetime(2026, 4, 1, tzinfo=UTC))
+    assert (out.status, out.close.source) == ("verdict", "TIINGO")
+    assert out.close_in_entry_basis == pytest.approx(1208.88)
+    assert out.verdict == "miss"
+    # Raw values differ by ~900%; on one basis they agree. A genuine gap still refuses.
+    wrong = _market(_v("NVDA", day, 1208.88),
+                    _v("NVDA", day, 110.0, source="yfinance", received=datetime(2026, 3, 29, tzinfo=UTC)),
+                    splits={"NVDA": [split]})
+    assert _v3(pred, wrong, now=datetime(2026, 4, 1, tzinfo=UTC)).reason == "sources_disagree"
+
+
+def test_v3_ignores_unsettled_and_late_vintages_like_v2_1():
+    market = _market(_v("SPY", TUE, 120.0, received=_ny(TUE, 11)),              # intraday
+                     _v("SPY", TUE, 103.0, received=_ny(TUE, 19)),
+                     _v("SPY", TUE, 90.0, source="yfinance", received=_ny(TUE, 23)))  # after now
+    out = _v3(_pred(TUE), market, now=_ny(TUE, 20))
+    assert (out.status, out.raw_close, len(out.evidence)) == ("verdict", 103.0, 1)
+
+
+def test_settled_closes_under_v3_follow_the_same_choice():
+    market = _market(_v("SPY", MON, 98.0, source="yfinance"),                   # Yahoo alone
+                     _v("SPY", TUE, 103.0), _v("SPY", TUE, 103.01, source="yfinance"))
+    got = ro.settled_closes(market, "SPY", start=MON, end=TUE, known_at=AFTER, rule=ro.V3)
+    assert {d: (v.value, v.source) for d, v in got.items()} == {TUE: (103.0, "TIINGO")}
 
 
 # ── grade_due_predictions on a SQLite stand-in ─────────────────────────────
@@ -716,3 +799,27 @@ def test_rescore_apply_refuses_before_the_migration():
     assert rescore_predictions(legacy, rule=ro.LIVE_RULE, now=AFTER).rows_appended == 0  # dry run ok
     with pytest.raises(ValueError, match="unknown grading rule"):
         rescore_predictions(_engine(), rule="nope", now=AFTER)
+
+
+def test_v3_rescore_reports_per_reason_counts_and_appends_no_data():
+    eng = _with_rescore_table(_engine())
+    with eng.begin() as c:
+        _row(c, "t", "SPY", TUE, verdict="hit")                   # TIINGO + agreeing Yahoo
+        _row(c, "y", "QQQ", TUE, verdict="miss")                  # Yahoo alone
+        _row(c, "d", "IWM", TUE, verdict="hit")                   # disagreeing sources
+        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19))
+        _close(c, "SPY", TUE, 103.03, _ny(TUE, 23), src=2)
+        _close(c, "QQQ", TUE, 98.0, _ny(TUE, 23), src=2)
+        _close(c, "IWM", TUE, 103.0, _ny(TUE, 19))
+        _close(c, "IWM", TUE, 105.0, _ny(TUE, 23), src=2)
+    run = rescore_predictions(eng, rule=ro.V3, now=AFTER + timedelta(days=5), apply=True)
+    assert run.summary()["counts"] == {
+        "already_rescored": 0, "hit": 1, "no_data:sources_disagree": 1,
+        "no_data:split_basis_uncorroborated": 1, "rows_to_append": 3}
+    with eng.connect() as c:
+        rows = {r[0]: r[1:] for r in c.execute(text(
+            "SELECT prediction_id, status, reason, scoring_version, price_source, expiry_rule "
+            "FROM oracle_prediction_rescores"))}
+    assert rows["t"] == ("verdict", None, "oracle_expiry_close_v3", "TIINGO", "oracle_expiry_close_v3")
+    assert rows["y"][:2] == ("no_data", "split_basis_uncorroborated")
+    assert rows["d"][:2] == ("no_data", "sources_disagree")
