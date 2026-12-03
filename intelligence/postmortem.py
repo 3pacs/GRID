@@ -1062,7 +1062,6 @@ def batch_postmortem(
     """
     _ensure_tables(engine)
     window = Window.last_days(now or _utcnow(), days)
-    cutoff = window.since
     misses = population if population is not None else PostgresMissStore(engine)
     postmortems: list[PostMortem] = []
 
@@ -1108,22 +1107,23 @@ def batch_postmortem(
     if postmortems:
         _log_aggregate_patterns(postmortems, days)
 
-    # Phase 2 — narrate the newest rule-based records in the window, in place.
+    # Phase 2 — narrate the newest rule-based records in the window, in place. The records are joined
+    # through the same recordable-miss population and window as phase 1 and coverage
+    # (miss_population.records_sql: both bounds, ``since <= miss_at <= now``), so a record whose source
+    # is no longer a recordable miss (AstroGrid, non-gradeable, hidden) or is dated after this batch's
+    # ``now`` never takes a narration slot.
     narrated = 0
     if not stopped_at_deadline:
-        narrate_sql = (
-            "SELECT tp.id, op.scored_at AS miss_at FROM trade_postmortems tp"
-            " JOIN " + VISIBLE_ORACLE_PREDICTIONS + " op ON op.id = tp.prediction_id"
-            " WHERE tp.generated_at >= :cutoff AND op.scored_at >= :cutoff AND " + UNNARRATED_SQL +
-            " AND " + NEWEST_COPY_SQL + " AND " + NARRATABLE_SQL +
-            " UNION ALL"
-            " SELECT tp.id, orr.closed_at AS miss_at FROM trade_postmortems tp"
-            " JOIN options_recommendations orr ON orr.id = tp.trade_id"
-            " WHERE tp.generated_at >= :cutoff AND orr.closed_at >= :cutoff AND " + UNNARRATED_SQL +
-            " AND " + NEWEST_COPY_SQL + " AND " + NARRATABLE_SQL +
-            " ORDER BY miss_at DESC, id DESC"
-        )
-        narrate_params: dict[str, Any] = {"cutoff": cutoff}
+        narrate_parts: list[str] = []
+        narrate_params: dict[str, Any] = {}
+        for source in (PREDICTIONS, TRADES):
+            records_from, source_params = miss_population.records_sql(source, window)
+            narrate_parts.append(
+                "SELECT tp.id, pop.miss_at " + records_from +
+                " WHERE " + UNNARRATED_SQL + " AND " + NEWEST_COPY_SQL + " AND " + NARRATABLE_SQL
+            )
+            narrate_params.update(source_params)   # one window: the same bound values for both sources
+        narrate_sql = " UNION ALL ".join(narrate_parts) + " ORDER BY miss_at DESC, id DESC"
         if limit is not None and int(limit) > 0:   # 0 or less: no cap (the old off-switch)
             narrate_sql += " LIMIT :lim"
             narrate_params["lim"] = int(limit)

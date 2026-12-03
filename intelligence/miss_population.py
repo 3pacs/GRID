@@ -20,7 +20,8 @@ Interface (everything else is implementation):
   ``now``: ``since <= miss_at < before`` and ``miss_at <= now``. A miss is dated by its own
   instant: a prediction's ``scored_at``, a trade's ``closed_at``.
 * :func:`population_sql` -- the rule in SQL, built once here: ``(from_where, params)`` for a
-  source, a window and optionally "no postmortem yet".
+  source, a window and optionally "no postmortem yet". :func:`records_sql` joins the postmortem
+  records to it (the batch's narration phase selects through it).
 * :class:`MissStore` -- the seam the callers read the population through, with two adapters:
   :class:`PostgresMissStore` (the SQL above) and :class:`InMemoryMissStore` (plain rows and
   :func:`refusal`). PostgreSQL proves both select the same rows
@@ -71,6 +72,7 @@ __all__ = [
     "miss_at_of",
     "miss_at_sql",
     "population_sql",
+    "records_sql",
     "refusal",
 ]
 
@@ -226,6 +228,24 @@ def population_sql(source: str, window: Window, *, unrecorded: bool = False) -> 
     sql = s.from_sql + " WHERE " + s.rule_sql + window_sql
     if unrecorded:
         sql += " AND " + _UNRECORDED_SQL[source]
+    return sql, params
+
+
+def records_sql(source: str, window: Window) -> tuple[str, dict[str, Any]]:
+    """``("FROM trade_postmortems tp JOIN (<population>) pop ON ...", params)``: the postmortem
+    records whose source row is a recordable miss of ``source`` inside ``window``.
+
+    Built on :func:`population_sql`, so a record of an AstroGrid, non-gradeable, unscored or
+    private-use source, or of a miss dated outside the window (after ``now`` included), is never
+    joined. Callers add ``WHERE`` with their own record predicates (alias ``tp``) and may read
+    ``pop.miss_at``.
+    """
+    s = _source(source)
+    from_where, params = population_sql(source, window)
+    sql = (
+        "FROM trade_postmortems tp JOIN (SELECT src.id AS miss_id, " + s.miss_at + " AS miss_at "
+        + from_where + ") pop ON pop.miss_id = tp." + s.record_key
+    )
     return sql, params
 
 

@@ -260,6 +260,56 @@ def test_the_backfill_selects_only_recordable_misses(edges, monkeypatch):
     assert bf.count_unrecorded(edges, now=NOW)["predictions"]["total"] == 0
 
 
+def _legacy_record(engine, *, prediction_id=None, trade_id=None, generated_at):
+    """A pre-existing rule-based record, written straight to the table (as older writers did, before
+    the writer guard): it is narratable and the newest copy of its source."""
+    analysis = {"analysis_method": ANALYSIS_RULES, "actual_return_unit": "percent_points"}
+    with engine.begin() as conn:
+        row_id = conn.execute(text(
+            "INSERT INTO trade_postmortems (trade_id, prediction_id, ticker, outcome, failure_category,"
+            " what_we_missed, full_analysis, generated_at)"
+            " VALUES (:t, :p, 'SPY', 'miss', 'wrong_signal', 'x', CAST(:fa AS jsonb), :g) RETURNING id"
+        ), {"t": trade_id, "p": prediction_id, "fa": json.dumps(analysis), "g": generated_at}).scalar()
+    return int(row_id)
+
+
+@pytest.mark.parametrize("limit", [1, 0])
+def test_narration_selects_only_records_of_recordable_misses_up_to_now(pg, monkeypatch, limit):
+    """Codex HOLD on #1560: phase 2 joined old records on lower date bounds and visibility only.
+
+    Pre-existing records whose source is AstroGrid, non-gradeable, or dated after the batch's ``now``
+    are all newer than the one valid sibling; under narration limit 1 they used to take the slot.
+    Now only the valid sibling is narrated, with the limit (1) and without it (0: no cap).
+    """
+    d = timedelta(days=1)
+    later = NOW + timedelta(hours=1)
+    _pred(pg, "astrogrid:2026-12-02:venus", NOW - d)
+    _pred(pg, "neutral", NOW - d, direction="NEUTRAL")
+    _pred(pg, "future", later)
+    _trade(pg, 41, later)
+    _pred(pg, "valid", NOW - 3 * d)
+    bad = [
+        _legacy_record(pg, prediction_id="astrogrid:2026-12-02:venus", generated_at=NOW - d),
+        _legacy_record(pg, prediction_id="neutral", generated_at=NOW - d),
+        _legacy_record(pg, prediction_id="future", generated_at=later + timedelta(minutes=5)),
+        _legacy_record(pg, trade_id=41, generated_at=later + timedelta(minutes=5)),
+    ]
+    valid = _legacy_record(pg, prediction_id="valid", generated_at=NOW - 2 * d)
+
+    written = _spy_writers(monkeypatch)
+    narrated: list[int] = []
+    monkeypatch.setattr(pm_mod, "narrate_postmortem", lambda _e, row_id: narrated.append(row_id))
+    pm_mod.batch_postmortem(pg, days=30, limit=limit, now=NOW)
+
+    assert written == []                       # nothing to record: the valid miss already has its record
+    assert narrated == [valid]
+    assert not set(narrated) & set(bad)
+    # Coverage counts the same population: one recordable prediction, recorded, not yet narrated.
+    cov = pm_mod.postmortem_coverage(pg, days=30, now=NOW)
+    assert cov["predictions"] == {"eligible": 1, "recorded": 1, "narrated": 0, "not_analysed": 0}
+    assert cov["trades"]["eligible"] == 0
+
+
 @pytest.mark.parametrize("pid", ["astrogrid:2026-12-01:mars", "dir-NEUTRAL", "dir-null", "unscored", "private",
                                  "pnl-nan", "hit"])
 def test_the_writer_refuses_what_the_population_excludes(edges, pid):

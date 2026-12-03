@@ -21,7 +21,8 @@ import pytest
 os.environ.setdefault("DB_PASSWORD", "ci_placeholder_pw")
 
 import intelligence.postmortem as pm_mod
-from intelligence.miss_population import InMemoryMissStore
+from intelligence import miss_population
+from intelligence.miss_population import PREDICTIONS, TRADES, InMemoryMissStore, Window
 from intelligence.postmortem import (
     ANALYSIS_LLM,
     ANALYSIS_RULES,
@@ -455,7 +456,13 @@ def test_the_batch_records_every_selected_miss_without_the_llm_then_narrates_new
     narr_sql, narr_params = next((s, p) for s, p in seen_sql if s.startswith("SELECT tp.id"))
     assert "ORDER BY miss_at DESC" in narr_sql and narr_params["lim"] == 20  # newest miss first, capped
     assert _norm(UNNARRATED_SQL) in narr_sql
-    assert narr_params["cutoff"] == FIXED_NOW - timedelta(days=30)          # the same window, from ``now``
+    # The same window as phase 1, from ``now``, both bounds: since <= miss_at <= now.
+    assert narr_params["mp_since"] == FIXED_NOW - timedelta(days=30)
+    assert narr_params["mp_now"] == FIXED_NOW
+    # Joined through the recordable-miss population (miss_population.records_sql), for both sources.
+    for source in (PREDICTIONS, TRADES):
+        records_from, _ = miss_population.records_sql(source, Window.last_days(FIXED_NOW, 30))
+        assert _norm(records_from) in narr_sql
 
 
 def test_narration_stops_at_the_deadline_and_leaves_the_rest_labelled_rule_based(monkeypatch):
