@@ -236,3 +236,14 @@ def test_repull_command_forwards_its_deadline(monkeypatch) -> None:
     hf._execute_hermes_repair_command("REPULL:fred", MagicMock(), {}, state,
                                       should_continue=lambda: True, deadline_at=99.0)
     assert calls and calls[0]["deadline_at"] == 99.0
+
+
+def test_smart_scheduler_loads_settings_at_construction_not_mid_run(monkeypatch) -> None:
+    """config is imported once when the scheduler starts; a Pull run (and its
+    worker thread) never performs config's first import."""
+    calls: list[str] = []
+    monkeypatch.setattr(pr, "preload_settings", lambda: calls.append("preload"))
+    monkeypatch.setattr(ss.SmartScheduler, "_load_state_from_db", lambda self: calls.append("state"))
+    monkeypatch.setattr(ss.SmartScheduler, "_warn_registry_divergence", lambda self: None)
+    ss.SmartScheduler(object())
+    assert calls == ["preload", "state"]

@@ -378,6 +378,18 @@ def settings_then_env_key(key_name: str) -> str:
     return value if isinstance(value, str) else str(value or "")
 
 
+def preload_settings() -> None:
+    """Load ``config`` once, at runner start-up, not inside a Pull run.
+
+    ``settings_then_env_key`` reads ``config.settings``. Importing config the
+    first time runs load_dotenv, validates Settings and attaches log sinks;
+    that belongs when a runner starts (a bad config fails there, once), never
+    inside a puller call or its worker thread. The SmartScheduler calls this
+    from its constructor; Hermes already imports config at start-up.
+    """
+    from config import settings  # noqa: F401
+
+
 def build_puller(
     entry: Mapping[str, Any],
     cls: Any,

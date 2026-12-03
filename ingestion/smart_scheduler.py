@@ -1722,6 +1722,8 @@ class SmartScheduler:
         # Cumulative count of daemon threads that exceeded their timeout
         # and were left running in the background. See class docstring.
         self._orphan_thread_count: int = 0
+        # Key lookup reads config.settings; load it here, never mid-run.
+        puller_run.preload_settings()
         self._load_state_from_db()
         self._warn_registry_divergence()
 
