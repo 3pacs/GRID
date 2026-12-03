@@ -499,8 +499,29 @@ def test_basis_established_tiingo_always_yahoo_only_for_a_clean_non_splitting_sy
     split = [object()]
     assert basis_established("TIINGO") and basis_established("tiingo", symbol="NVDA", splits=split)
     assert not basis_established("yfinance") and not basis_established("yfinance", symbol="NVDA")
-    assert basis_established("yfinance", symbol="CL=F")
+    assert basis_established("yfinance", symbol="CL=F") and basis_established("YFinance", symbol="BTC-USD")
     assert not basis_established("yfinance", symbol="CL=F", splits=split)   # contradiction: fail closed
+
+
+@pytest.mark.parametrize("source", ["", "  ", None, "polygon", "schwab", "unknown", "yahoo", "TIINGO_IEX"])
+def test_basis_established_exemption_is_yfinance_only(source):
+    # Codex HOLD on #1554 (review 6167618930): a blank or unknown provider
+    # never establishes basis, even for a symbol that cannot split.
+    assert not basis_established(source, symbol="CL=F")
+    assert not basis_established(source, symbol="DX-Y.NYB")
+
+
+def test_reader_unknown_source_close_of_a_non_splitting_symbol_is_refused():
+    db = FakeDB()
+    for i, d in enumerate(sorted(AS_TRADED)):
+        db.add_close(d, 80.0 + i, evening(d), source="polygon", ticker="CL=F")
+    # The reader refuses the provider before any close is priced (second layer
+    # behind basis_established's own refusal).
+    for sources in (("polygon",), ("",), ("yfinance", "polygon")):
+        with pytest.raises(ValueError, match="yfinance/TIINGO sources"):
+            read_completed_closes_on_basis(
+                db, "CL=F", start=date(2024, 6, 3), end=date(2024, 6, 14),
+                boundary=us_listed_close_boundary, sources=sources, as_of_ts=EVAL, basis_date=None)
 
 
 def _crude_db(*, through: date) -> FakeDB:

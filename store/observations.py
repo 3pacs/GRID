@@ -1034,7 +1034,8 @@ def adjust_history_for_splits(
 # (:func:`cannot_split`) -- unless a split is recorded for the symbol, which
 # contradicts the shape and fails closed. Widened the same day to crypto pairs
 # (``-USD``) and the dollar index (``DX-Y.NYB``); other dotted listings get no
-# exemption.
+# exemption. Only a yfinance close is exempt: a blank or unknown source never
+# establishes basis.
 
 AS_TRADED_BASIS = "as_traded_close"
 SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
@@ -1097,18 +1098,23 @@ def cannot_split(symbol: str | None) -> bool:
             or s.endswith("-USD") or s == "DX-Y.NYB")
 
 
-def basis_established(source: str, *, symbol: str | None = None,
+def basis_established(source: str | None, *, symbol: str | None = None,
                       splits: Iterable[SplitEvent] = ()) -> bool:
     """Whether a completed-close vintage from ``source`` establishes its label's split basis.
 
     A TIINGO close does (as traded); same predicate as #1550's
     ``evaluation.prices._basis_established``; see the "Known basis" comment.
-    Exemption (Anik, 2026-12-03, "Accept now, exempt later"): any source's
-    close of an instrument that :func:`cannot_split` does too, unless a split
-    is recorded for it -- a contradiction, so it fails closed.
+    Exemption (Anik, 2026-12-03, "Accept now, exempt later"): a **yfinance**
+    close (:data:`SPLIT_ADJUSTED_AT_PULL_SOURCES`) of an instrument that
+    :func:`cannot_split` does too, unless a split is recorded for it -- a
+    contradiction, so it fails closed. Any other source, blank or unknown,
+    never establishes basis (Codex HOLD on #1554, review 6167618930).
     """
-    if source.lower() == "tiingo":
+    src = (source or "").strip().lower()
+    if src == "tiingo":
         return True
+    if src not in {s.lower() for s in SPLIT_ADJUSTED_AT_PULL_SOURCES}:
+        return False
     return cannot_split(symbol) and not any(True for _ in splits)
 
 
