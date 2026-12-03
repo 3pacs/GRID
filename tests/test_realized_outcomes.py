@@ -440,6 +440,39 @@ def test_v3_ignores_unsettled_and_late_vintages_like_v2_1():
     assert (out.status, out.raw_close, len(out.evidence)) == ("verdict", 103.0, 1)
 
 
+@pytest.mark.parametrize(("symbol", "expected"), [
+    ("^GSPC", True), ("^VIX", True), ("CL=F", True), ("EURUSD=X", True),
+    ("BTC-USD", True), ("eth-usd", True), ("DX-Y.NYB", True),
+    ("AAPL", False), ("BRK-B", False), ("ATD.TO", False), ("MOG.A", False),
+    ("", False), (None, False),
+])
+def test_cannot_split_is_one_shared_symbol_shape_predicate(symbol, expected):
+    from store.observations import cannot_split
+
+    assert cannot_split(symbol) is expected
+
+
+def test_v3_exempts_instruments_that_cannot_split_from_the_tiingo_anchor():
+    """Anik 2026-12-03, "Yes, exempt them": crypto and DXY price on a Yahoo close."""
+    day_end = datetime(2026, 11, 1, tzinfo=UTC)
+    btc = _market(_v("BTC", SAT, 71_000.0, source="yfinance", received=day_end + timedelta(minutes=5)))
+    out = _v3(_pred(SAT, ticker="BTC", entry=69_000.0), btc, now=day_end + timedelta(hours=1))
+    assert (out.status, out.verdict, out.close.source) == ("verdict", "hit", "yfinance")
+    dxy = _market(_v("DXY", TUE, 101.0, source="yfinance"))
+    assert _v3(_pred(TUE, ticker="DXY"), dxy).close.source == "yfinance"
+    # The same agreement check still applies to the exempt instruments.
+    both = _market(_v("DXY", TUE, 101.0, source="yfinance"),
+                   _v("DXY", TUE, 101.2, source="yfinance", received=_ny(TUE, 20)))
+    assert _v3(_pred(TUE, ticker="DXY"), both).reason == "sources_disagree"
+
+
+def test_v3_exemption_fails_closed_when_a_split_is_recorded_for_the_symbol():
+    split = SplitEvent("DX-Y.NYB", date(2026, 10, 1), 2.0, "yfinance", datetime(2026, 10, 2, tzinfo=UTC))
+    market = _market(_v("DXY", TUE, 101.0, source="yfinance"), splits={"DXY": [split]})
+    out = _v3(_pred(TUE, ticker="DXY"), market, now=datetime(2026, 11, 8, tzinfo=UTC))
+    assert (out.status, out.reason) == ("no_data", "split_basis_uncorroborated")
+
+
 def test_settled_closes_under_v3_follow_the_same_choice():
     market = _market(_v("SPY", MON, 98.0, source="yfinance"),                   # Yahoo alone
                      _v("SPY", TUE, 103.0), _v("SPY", TUE, 103.01, source="yfinance"))

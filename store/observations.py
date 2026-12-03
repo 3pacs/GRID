@@ -796,6 +796,33 @@ SPLIT_ADJUSTED_AT_PULL_SOURCES: frozenset[str] = frozenset({"yfinance"})
 SPLIT_RATIO_EPS = 1e-9
 
 
+# The one shared definition of an instrument that has no shares to split
+# (Anik, 2026-12-03; same function and wording as #1554, which adds it for the
+# completed-close readers, plus crypto and DXY for the realized-outcome module's
+# oracle_expiry_close_v3, "Yes, exempt them"). Whichever change lands second
+# reuses it. A Yahoo close of such an instrument is as traded at any pull, so it
+# may establish a date's basis without a TIINGO close -- unless a split is
+# recorded for the symbol, which contradicts the shape and fails closed.
+_CANNOT_SPLIT_SYMBOLS = frozenset({"DX-Y.NYB"})
+
+
+def cannot_split(symbol: str | None) -> bool:
+    """True for a Yahoo symbol whose instrument has no shares to split.
+
+    Index (``^GSPC``, ``^VIX``), futures contract (``CL=F``), FX pair
+    (``EURUSD=X``), crypto pair (``BTC-USD``) or the ICE dollar index
+    (``DX-Y.NYB``): no split can be pending at a pull, so a Yahoo close of one
+    is as traded. Symbol shape only; anything else (stocks, ETFs, dotted
+    listings other than DX-Y.NYB) can split or redenominate and gets no
+    exemption.
+    """
+    if not symbol:
+        return False
+    s = symbol.strip().upper()
+    return (s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+            or s.endswith("-USD") or s in _CANNOT_SPLIT_SYMBOLS)
+
+
 def split_series_id(symbol: str) -> str:
     """``YF:{symbol}:split_factor`` -- same symbol namespace as the closes."""
     return f"YF:{symbol}:{SPLIT_FIELD}"

@@ -50,7 +50,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.market_calendar import is_market_open, market_close_time
 from oracle.entry_price_policy import NULL_WRITE_POLICY, entry_price_score_note
-from store.observations import SplitEvent, price_in_basis
+from store.observations import SplitEvent, cannot_split, price_in_basis
 
 __all__ = [
     "CloseVintage",
@@ -251,7 +251,10 @@ V2_1 = GradingRule(
 # date's split basis; a Yahoo close corroborates but never prices a date
 # alone ("split_basis_uncorroborated"), the rule #1550 set for the signal
 # evaluator (Anik: "Tiingo anchors"). The price is the newest Tiingo vintage on
-# the entry basis. Session choice, lookback, creation boundary, grace and
+# the entry basis. Instruments that cannot split (store.observations.
+# cannot_split: indices, futures, FX, crypto, DXY) are exempt: their newest
+# close from any source prices the date, after the same agreement check, unless
+# a split is recorded for them (Anik: "Yes, exempt them"). Session choice, lookback, creation boundary, grace and
 # thresholds are v2_1's.
 V3 = GradingRule(
     version="oracle_expiry_close_v3",
@@ -579,15 +582,25 @@ def _settled_vintages(
     ))
 
 
-def _v3_anchor(considered: Sequence[CloseVintage]) -> CloseVintage | None:
-    """The vintage that establishes the date: the newest Tiingo close, else none.
+def _v3_anchor(
+    considered: Sequence[CloseVintage], *, ticker: str, splits: Sequence[SplitEvent],
+) -> CloseVintage | None:
+    """The vintage that establishes the date, else none.
 
-    The one policy choice of v3 (Anik, 2026-12-03, "Tiingo anchors"; #1550):
-    TIINGO's ``close`` is as traded, a Yahoo close is adjusted as of its pull,
-    so only TIINGO fixes the split basis and Yahoo only corroborates.
+    The policy of v3 (Anik, 2026-12-03): "Tiingo anchors" (#1550) -- TIINGO's
+    ``close`` is as traded and a Yahoo close is adjusted as of its pull, so the
+    newest Tiingo close establishes the date and Yahoo only corroborates. "Yes,
+    exempt them" -- an instrument that cannot split
+    (:func:`store.observations.cannot_split`: indices, futures, FX, crypto,
+    DXY) has no basis to establish, so its newest close from any source does,
+    unless a split is recorded for it (a contradiction: fail closed).
     """
     tiingo = [v for v in considered if v.source.lower() == "tiingo"]
-    return max(tiingo, key=lambda v: v.received_at) if tiingo else None
+    if tiingo:
+        return max(tiingo, key=lambda v: v.received_at)
+    if cannot_split(yf_symbol(ticker)) and not splits:
+        return max(considered, key=lambda v: v.received_at)
+    return None
 
 
 def _choose(
@@ -600,7 +613,7 @@ def _choose(
     considered = _settled_vintages(vintages, ticker, d, rule)
     if not considered:
         return _Choice(None)
-    anchor = _v3_anchor(considered)
+    anchor = _v3_anchor(considered, ticker=ticker, splits=splits)
     if anchor is None:
         return _Choice(None, REASON_SPLIT_BASIS_UNCORROBORATED, considered)
     # Same split basis first, then agreement: a Yahoo close pulled after a split
