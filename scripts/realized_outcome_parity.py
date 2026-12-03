@@ -7,7 +7,9 @@ module's ``PostgresSettledMarket`` (``read_completed_closes``). The report
 separates outcomes that change (status, verdict or No data reason) from
 outcomes that stay the same but rest on a different price or provenance:
 the close value, the stored move (2 dp), the source, the receipt instant and
-the split factor. One READ ONLY transaction; nothing is written.
+the split factor. Every gradeable direction counts (CALL, PUT, BULLISH,
+BEARISH). On PostgreSQL every read shares one REPEATABLE READ, READ ONLY
+snapshot; nothing is written.
 
     python -m scripts.realized_outcome_parity --days 45
 """
@@ -26,15 +28,21 @@ from sqlalchemy.engine import Engine
 
 import evaluation.realized_outcomes as ro
 
+# Every direction the live grader grades (CALL, PUT and their BULLISH /
+# BEARISH aliases), from the same mapping the grader reads.
 _GRADED_SQL = """
     SELECT id, ticker, direction, entry_price, expiry, created_at, expected_move_pct,
            null_write_policy, model_name, confidence
     FROM oracle_predictions
     WHERE verdict IN ('hit', 'partial', 'miss', 'no_data')
-      AND direction IN ('CALL', 'PUT')
+      AND direction IN """ + ro.GRADEABLE_DIRECTION_SQL + """
       AND expiry > :since AND expiry <= :today
     ORDER BY expiry, id
 """
+# One snapshot for every read (PostgreSQL): under the default READ COMMITTED
+# each SELECT sees its own snapshot, so a close ingested mid-run would read as
+# a difference between the readers. Must be the transaction's first statement.
+_SNAPSHOT_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 _MAX_EXAMPLES = 20
 
 
@@ -91,7 +99,7 @@ def parity(engine: Engine, *, days: int = 45, now: datetime | None = None) -> di
     pg = engine.dialect.name == "postgresql"
     with engine.connect() as conn:
         if pg:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
+            conn.execute(text(_SNAPSHOT_SQL))
             conn.execute(text("SET LOCAL statement_timeout = '600s'"))
         rows = conn.execute(text(_GRADED_SQL), {
             "since": (now - timedelta(days=days)).date(), "today": now.date(),
@@ -107,6 +115,7 @@ def parity(engine: Engine, *, days: int = 45, now: datetime | None = None) -> di
     counts: Counter = Counter()
     transitions: Counter = Counter()
     deltas: Counter = Counter()
+    by_direction: Counter = Counter()
     max_close_rel = 0.0
     max_move_pp = 0.0
     changed: list[dict[str, Any]] = []
@@ -115,6 +124,7 @@ def parity(engine: Engine, *, days: int = 45, now: datetime | None = None) -> di
         a = ro.realize(p, old, now=now, rule=ro.V2_1)
         b = ro.realize(p, new, now=now, rule=ro.V2_1)
         counts["predictions"] += 1
+        by_direction[str(p.direction)] += 1
         if (a.status, a.verdict, a.reason) != (b.status, b.verdict, b.reason):
             counts["outcome_differs"] += 1
             transitions[f"{a.verdict or a.reason or a.status}->{b.verdict or b.reason or b.status}"] += 1
@@ -138,6 +148,9 @@ def parity(engine: Engine, *, days: int = 45, now: datetime | None = None) -> di
     return {
         "as_of": now.isoformat(),
         "days": days,
+        "snapshot": "repeatable_read_read_only" if pg else "single_connection",
+        "directions": sorted(ro.GRADEABLE_DIRECTIONS),
+        "predictions_by_direction": dict(sorted(by_direction.items())),
         "counts": dict(sorted(counts.items())),
         "changed_outcomes": dict(sorted(transitions.items())),
         "same_outcome_deltas": dict(sorted(deltas.items())),
