@@ -8,7 +8,9 @@ Type=simple
 User=grid
 WorkingDirectory=/home/grid/grid_v4/grid_repo
 EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
-ExecStart=/usr/bin/python3 -m ingestion.scheduler
+# Python 3.14 venv (deploy/python314). /usr/bin/python3 is the OS's 3.10, which GRID no longer supports; the
+# py314.conf drop-in repeats this line, so installing this file changes nothing on a host that has it.
+ExecStart=/data/grid_v4/grid_venv-314/bin/python -m ingestion.scheduler
 Restart=always
 RestartSec=30
 StandardOutput=append:/data/grid/logs/grid-scheduler.log

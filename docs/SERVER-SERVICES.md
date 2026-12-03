@@ -43,6 +43,11 @@ Verified read-only on 2026-09-11 (ops-exec runs
 | `ExecStart` | `/usr/bin/python3 scripts/hermes_operator.py` |
 | `/proc/<MainPID>/cwd` | `/data/grid_v4/grid_repo` |
 
+Interpreter since 2026-11-04: `/data/grid_v4/grid_venv-314/bin/python` (CPython 3.14), set by the `py314.conf`
+drop-in from `deploy/python314/cutover.sh`; the base units in `server_setup/` name the same interpreter. The
+`/usr/bin/python3` above is the OS's 3.10, which GRID no longer runs on. Verified read-only on 2026-12-03:
+`readlink /proc/<MainPID>/exe` for grid-api and grid-hermes is `cpython-3.14.9/bin/python3.14`.
+
 Note this is `…/grid_repo`, **not** `…/grid_repo/grid/` as older rows on this
 page say.
 
@@ -118,10 +123,10 @@ the CLI prints a ready-to-paste retry line per failure. Because every insert is
 | 1 | **PostgreSQL + TimescaleDB** | 5432 | Docker container `grid_db` | `~/grid_v4/grid_repo/grid/docker-compose.yml` |
 | 2 | **llama.cpp (Qwen3.8-27B, RTX 3090)** | 127.0.0.1:18081 | `grid-hermes-3090-oracle.service` (`llama-server`, CUDA) | `/data/fleet-software/llama.cpp/v0.4.0/build/bin/llama-server` (`100.75.185.36:8086` is `grid-oracle-forward-z4.socket`, a proxy to gridz4, not this GPU) |
 | 3 | **Crucix** | 3117 | Node.js app | `~/grid_v4/Crucix/` (has own `.env`) |
-| 4 | **GRID API (uvicorn)** | 8000 | `python3 -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
-| 5 | **Hermes Operator** | — | `python3 scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
+| 4 | **GRID API (uvicorn)** | 8000 | `grid_venv-314/bin/python -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
+| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
 | 6 | **Compute Coordinator** | 8100 | `uvicorn scripts.compute_coordinator:app` | `~/grid_v4/grid_repo/grid/` |
-| 7 | **Compute Worker** | — | `python3 scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
+| 7 | **Compute Worker** | — | `grid_venv-314/bin/python scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
 
 ## Start Commands (Manual)
 
