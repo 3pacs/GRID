@@ -1,0 +1,55 @@
+# GRID
+
+A systematic trading-intelligence platform: it captures market and macro data, makes predictions, and grades them against what later happened. This glossary pins the words those parts share.
+
+## Language
+
+### Grading
+
+**Realized outcome**:
+What one prediction turned out to be: the **Settled close** that counts at its grading instant, the return from entry on the same split basis, and the **Verdict**. **Pending** and **No data** are realized outcomes too, not errors.
+_Avoid_: result, actual, score (alone), resolution
+
+**Verdict**:
+The judgement a **Realized outcome** carries about the prediction's call: hit (the expiry **Settled close** moved the called way by at least half the expected move), partial (the called way, but less), or miss.
+_Avoid_: grade, label, correct/wrong
+
+**Pending**:
+A **Realized outcome** whose **Settled close** may still arrive; it becomes a **Verdict** or **No data** later.
+_Avoid_: unscored, open
+
+**No data**:
+A **Realized outcome** that can never become a **Verdict**, always carrying the reason (no close stored, sources disagree, no **Session** between creation and expiry).
+_Avoid_: missing, null, unscorable, ineligible
+
+**Held**:
+A **Realized outcome** withheld because the prediction's entry price cannot be trusted (a legacy zero or negative value, or a missing value never proven to be honestly missing); unlike **Pending**, no close will resolve it, and unlike **No data**, fixing the entry would.
+_Avoid_: skipped, stuck, quarantined
+
+**Rescore**:
+A later **Realized outcome** for an already-graded prediction under a newer grading rule, kept beside the original, which is never changed.
+_Avoid_: regrade, correction, re-run
+
+### Market calendar
+
+**Session**:
+One XNYS regular-hours trading day, identified by its date and bounded by its open and close instants.
+_Avoid_: trading day, market day
+
+**Settled close**:
+A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing. A price received earlier, or one the sources disagree on, is not a settled close.
+_Avoid_: close (alone), EOD price, last price, spot
+
+### Ingestion
+
+**Pull run**:
+One call of one registry entry's pull method, by any runner (grid-scheduler, the SmartScheduler or Hermes repair). Built, called and judged by `ingestion/puller_run.py`; the runner keeps its own budget and its own `pull_log` row.
+_Avoid_: pull (alone), job, attempt, tick
+
+**Outcome**:
+What a **Pull run** turned out to be: SUCCESS (complete coverage, known positive writes), PARTIAL (some coverage missing, deferred or failed; committed rows kept), FAILED (nothing trustworthy, including an unknown write count), SKIPPED (not attempted: a hold, a lock, a missing key, outside a session) or NO_NEW_DATA (a completed check that wrote nothing).
+_Avoid_: status, result, ok
+
+**Fresh**:
+A **Pull run** that may advance its source's `last_pull_at`: only a SUCCESS, only when the writer's catalog identity did not change during the call, and only when the writer does not publish its own catalog freshness (options). A check that found nothing new is never Fresh.
+_Avoid_: current, up to date, recovered
