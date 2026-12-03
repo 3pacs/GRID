@@ -17,13 +17,19 @@ by``). ``--clear-sources`` sets a reactivated model's ``signal_sources`` to
 
 Usage, in order:
 
-    python scripts/oracle_reactivate_hand_built_models.py [--clear-sources]
+    python scripts/oracle_reactivate_hand_built_models.py --clear-sources --max-writes 9
         # prints the plan and its digest; writes nothing
-    python scripts/oracle_reactivate_hand_built_models.py [--clear-sources] --apply --plan-sha <digest>
-        # one transaction; refuses if the plan changed since the dry-run
+    python scripts/oracle_reactivate_hand_built_models.py --clear-sources --max-writes 9 \
+        --apply --plan-sha <digest>
+        # one transaction; refuses if any row differs from the dry run's before-image
 
-Rollback: ``--deactivate --models a,b --apply --plan-sha <digest>`` sets them
-inactive again; their previous ``signal_sources`` are in the audit row
+The digest binds the whole plan: each hand-built model's before-image
+(identity, active flag, families, sources, filters), what it would become, the
+action and the cap. ``--apply`` refuses without ``--max-writes`` or over it.
+
+Rollback: ``--deactivate --models a,b --max-writes 2`` (dry run, then the same
+with ``--apply --plan-sha``) sets them inactive again; their previous
+``signal_sources`` are in the audit row
 (``oracle_iterations.notes = 'operator:roster_repair:reactivate:...'``).
 """
 
@@ -50,14 +56,7 @@ def build_plan(engine, *, clear_sources: bool, names: list[str] | None, deactiva
             raise SystemExit(f"unknown model(s): {', '.join(missing)}")
         models = [m for m in models if m["name"] in set(names)]
     if deactivate:
-        return [rr.ModelPlan(
-            name=m["name"], action="retire" if m.get("active") is True else "skip",
-            reason="operator rollback" if m.get("active") is True else "already inactive",
-            families_before=rr.parse_list(m.get("signal_families")),
-            families_after=rr.parse_list(m.get("signal_families")),
-            sources_before=rr.parse_list(m.get("signal_sources")),
-            sources_after=rr.parse_list(m.get("signal_sources")),
-        ) for m in models if m.get("created_by") == rr.HAND_BUILT]
+        return rr.plan_deactivation(models, names or [])
     reach = family_reach(engine)
     return rr.plan_reactivation(
         [m for m in models if m.get("created_by") == rr.HAND_BUILT], reach, registry,
@@ -70,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="set reactivated models' signal_sources to [] so the engine reads their families")
     ap.add_argument("--models", help="comma-separated names (default: every hand-built model)")
     ap.add_argument("--deactivate", action="store_true", help="rollback: set the named hand-built models inactive")
+    ap.add_argument("--max-writes", type=int, help="cap on models written (required to apply; part of the digest)")
     ap.add_argument("--apply", action="store_true", help="write the plan (needs --plan-sha from the dry-run)")
     ap.add_argument("--plan-sha", help="the digest the dry-run printed")
     ap.add_argument("--json", action="store_true")
@@ -82,10 +82,14 @@ def main(argv: list[str] | None = None) -> int:
     engine = get_engine()
     names = [n.strip() for n in args.models.split(",") if n.strip()] if args.models else None
     plans = build_plan(engine, clear_sources=args.clear_sources, names=names, deactivate=args.deactivate)
-    digest = rr.plan_digest(plans)
+    kind = "deactivate" if args.deactivate else "reactivate"
+    action = "retire" if args.deactivate else "reactivate"
+    caps = {action: args.max_writes}
+    digest = rr.plan_digest(plans, kind=kind, actions={action}, caps=caps)
+    writes = sum(1 for p in plans if p.action == action)
     if args.json:
-        print(json.dumps({"plan": [p.to_dict() for p in plans], "summary": rr.summarize(plans),
-                          "plan_sha": digest}, indent=2, default=str))
+        print(json.dumps({"kind": kind, "plan": [p.to_dict() for p in plans], "summary": rr.summarize(plans),
+                          "caps": caps, "plan_sha": digest}, indent=2, default=str))
     else:
         for p in plans:
             shadow = p.families_shadowed_by
@@ -95,19 +99,23 @@ def main(argv: list[str] | None = None) -> int:
                   + (f" families_shadowed_by={shadow.rows} registry rows ({shadow.directional} directional)"
                      if shadow else "")
                   + f"  [{p.reason}]")
-        print(f"\nsummary: {rr.summarize(plans)}\nplan_sha: {digest}")
+        print(f"\nkind: {kind}\nsummary: {rr.summarize(plans)}"
+              f"\nwrites: {writes} {action} (cap {args.max_writes})\nplan_sha: {digest}")
+    if args.max_writes is not None and writes > args.max_writes:
+        print(f"\nover the cap: {writes} > {args.max_writes}; an apply will refuse.", file=sys.stderr)
     if not args.apply:
         print("\ndry run: nothing written.", file=sys.stderr)
         return 0
+    if args.max_writes is None:
+        print("refused: --apply needs --max-writes (and a dry run with the same cap).", file=sys.stderr)
+        return 2
     if args.plan_sha != digest:
         print("refused: --plan-sha does not match this plan (run the dry run again and review it).", file=sys.stderr)
         return 2
-    action = "retire" if args.deactivate else "reactivate"
     try:
         with engine.begin() as conn:
-            done = rr.apply_plans(conn, plans, kind="deactivate" if args.deactivate else "reactivate",
-                                  actions={action})
-    except rr.PlanDrift as exc:
+            done = rr.apply_plans(conn, plans, kind=kind, actions={action}, caps=caps, plan_sha=digest)
+    except (rr.PlanDrift, rr.PlanRefused) as exc:
         print(f"refused, nothing written: {exc}", file=sys.stderr)
         return 3
     print(f"applied: {done}")

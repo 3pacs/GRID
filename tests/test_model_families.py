@@ -116,6 +116,26 @@ def test_family_reach_counts_features_with_five_observations_and_a_polarity(monk
     assert seen["policy"] == "LATEST_AS_OF"
 
 
+def test_coverage_tells_unsupported_from_partial(monkeypatch) -> None:
+    """Retirement needs this: a family with eligible features that are not readable now is unknown."""
+    from store import pit
+
+    rows = [(1, "vix_spot", "vol"), (2, "spy_macd", "vol"), (3, "stale_vol", "vol"), (4, "fed_funds_rate", "rates")]
+    days = pd.date_range("2026-11-01", "2026-11-30", freq="D")
+    matrix = pd.DataFrame({1: np.arange(30.0), 2: np.arange(30.0), 3: [np.nan] * 30, 4: np.arange(30.0)},
+                          index=days)
+    monkeypatch.setattr(pit.PITStore, "__init__", lambda self, engine: None)
+    monkeypatch.setattr(pit.PITStore, "get_feature_matrix", lambda self, *a, **k: matrix)
+    coverage = mf.family_coverage(_Engine(rows), as_of=date(2026, 11, 30))
+    assert coverage.eligible == {"rates": 1, "vol": 3}
+    assert coverage.complete is True
+    assert coverage.status("vol") == "partial"          # 2 of 3 readable now
+    assert coverage.status("rates") == "complete"
+    assert coverage.status("flows") == "unsupported"    # no eligible feature registered
+    assert mf.FeatureCoverage(reach={}, eligible={"vol": 3}).complete is False
+    assert mf.FeatureCoverage(reach={}, eligible={}).complete is False
+
+
 # ── The evolver stages only models that can vote ─────────────────────
 
 

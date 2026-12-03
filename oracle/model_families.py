@@ -115,8 +115,36 @@ def model_fitness(families: Iterable[str], reach: dict[str, FamilyReach]) -> Fit
     return Fitness(fams, features, directional)
 
 
-def family_reach(engine: Any, as_of: date | None = None) -> dict[str, FamilyReach]:
-    """Per family: model-eligible features with >= 5 PIT observations in the trailing 30 days.
+@dataclass(frozen=True)
+class FeatureCoverage:
+    """What the engine could read now, and what it could read at most.
+
+    ``reach``: readable features per family (:func:`family_reach`).
+    ``eligible``: ``model_eligible`` features registered per family, readable or
+    not. The difference is what a destructive decision must not ignore: a
+    family with eligible features that are not readable now (``partial``) is
+    temporarily unknown, not unsupported.
+    """
+
+    reach: dict[str, FamilyReach]
+    eligible: dict[str, int]
+
+    @property
+    def complete(self) -> bool:
+        """The read worked at all: features are registered and some are readable."""
+        return bool(self.eligible) and any(r.features > 0 for r in self.reach.values())
+
+    def status(self, family: str) -> str:
+        """``unsupported`` (no eligible feature), ``complete`` (all readable now) or ``partial``."""
+        eligible = int(self.eligible.get(family, 0))
+        if eligible <= 0:
+            return "unsupported"
+        readable = self.reach.get(family, FamilyReach(0, 0)).features
+        return "complete" if readable >= eligible else "partial"
+
+
+def family_coverage(engine: Any, as_of: date | None = None) -> FeatureCoverage:
+    """Per family: model-eligible features, and those with >= 5 PIT observations in the trailing 30 days.
 
     The same read ``OracleEngine._gather_signals`` makes (``PITStore`` feature
     matrix, ``LATEST_AS_OF``, as of ``as_of``), so a family counted here is one
@@ -131,6 +159,9 @@ def family_reach(engine: Any, as_of: date | None = None) -> dict[str, FamilyReac
             "SELECT id, name, family FROM feature_registry WHERE model_eligible = TRUE"
         )).fetchall()
     meta = {int(r[0]): (str(r[1]), str(r[2])) for r in rows}
+    eligible: dict[str, int] = {}
+    for _name, family in meta.values():
+        eligible[family] = eligible.get(family, 0) + 1
     reach: dict[str, list[int]] = {}
     if meta:
         matrix = PITStore(engine).get_feature_matrix(
@@ -146,6 +177,11 @@ def family_reach(engine: Any, as_of: date | None = None) -> dict[str, FamilyReac
             polarity, _source = resolve_feature_polarity(name, family)
             counts[1] += int(polarity != 0)
     out = {family: FamilyReach(c[0], c[1]) for family, c in sorted(reach.items())}
-    log.info("family_reach as of {d}: {r}", d=as_of,
-             r={f: (v.features, v.directional) for f, v in out.items()})
-    return out
+    log.info("family_reach as of {d}: {r} (eligible {e})", d=as_of,
+             r={f: (v.features, v.directional) for f, v in out.items()}, e=dict(sorted(eligible.items())))
+    return FeatureCoverage(reach=out, eligible=dict(sorted(eligible.items())))
+
+
+def family_reach(engine: Any, as_of: date | None = None) -> dict[str, FamilyReach]:
+    """Readable and directional features per family now (:func:`family_coverage`'s ``reach``)."""
+    return family_coverage(engine, as_of).reach

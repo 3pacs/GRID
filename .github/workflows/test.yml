@@ -350,6 +350,20 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_pipeline_health_pg.py -q -rA
 
+      # Oracle roster repair (oracle/roster_repair.py, #1542): an apply writes
+      # the reviewed plan or nothing. A row that drifted from the dry run's
+      # before-image refuses the write, a failure after the first UPDATE rolls
+      # every UPDATE back, and missing feature coverage never becomes a
+      # retirement. Fails instead of skipping when REQUIRE_ROSTER_REPAIR_PG=1.
+      - name: Oracle roster repair PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_ROSTER_REPAIR_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_roster_repair_pg.py -q -rA
+
       # The postmortem batch selectors must skip rows the writers refuse (NaN, +/-Infinity, NULL
       # return) before the LIMIT, or enough newer ones starve older valid misses (#959).
       - name: Postmortem batch selection PostgreSQL contract
