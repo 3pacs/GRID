@@ -35,9 +35,16 @@ the US-listed boundary of ``evaluation.prices``:
   ticker's last session (another instrument's price) is dropped;
 * a payload that marks the row not policy-eligible, or on another price
   basis, is dropped;
-* when the stored vintages of one day disagree by more than the reader's
-  tolerance (two sources, or a restated split basis) the day is
-  **ambiguous** and withheld, not resolved by recency.
+* every vintage is first put on the day's **as-traded** basis (a Yahoo
+  close is split-adjusted as of its pull; the splits GRID had recorded by
+  the run are multiplied back), and only then, when the vintages of one day
+  disagree by more than the reader's tolerance, the day is **ambiguous** and
+  withheld, not resolved by recency. A Yahoo vintage carrying a split GRID
+  has not recorded still disagrees and is withheld;
+* a day needs a **TIINGO** close (as traded), the only vintage whose split
+  basis is established. A day with only yfinance vintages (they may carry a
+  split GRID has not recorded yet) is **uncorroborated** and withheld,
+  counted apart in the receipt (#1550's rule).
 
 A ticker that is not a US-listed symbol (crypto pairs, foreign suffixes) is
 unsupported and withheld whole.
@@ -85,7 +92,7 @@ from evaluation.prices import (  # noqa: E402
     COMPLETED_CLOSE_SOURCES,
     us_listed_close_boundary,
 )
-from store.observations import read_completed_closes  # noqa: E402
+from store.observations import read_completed_closes_on_basis  # noqa: E402
 
 SOURCE_LABEL = "stored_close_backfill"
 
@@ -145,22 +152,32 @@ def is_supported_instrument(ticker: str) -> bool:
 
 def eligible_closes(
     conn: Any, ticker: str, start: date, end: date, evaluated_at: datetime,
-) -> tuple[list[tuple[date, float, str]], int]:
-    """``([(obs_date, close, sources), ...], ambiguous_days)`` for ``ticker``.
+) -> tuple[list[tuple[date, float, str]], int, int]:
+    """``([(obs_date, close, sources), ...], ambiguous_days, uncorroborated_days)`` for ``ticker``.
 
-    Completed closes only (see the module docstring); ambiguous days are
-    counted and withheld. Raises ``ValueError`` for an unsupported instrument.
+    Completed closes only (see the module docstring), each the **as-traded**
+    close of its own day: ``ticker_metrics_daily`` is a per-date fact table,
+    and an as-traded close stays true after later splits. A Yahoo vintage
+    (split-adjusted as of its pull) is multiplied back by the splits GRID had
+    recorded by ``evaluated_at``; only then are the vintages of a day checked
+    for agreement (``store.observations.read_completed_closes_on_basis``,
+    #1550's rule). Ambiguous days are counted and withheld. So are
+    uncorroborated days: no TIINGO close, the only vintage of known split
+    basis (yfinance only corroborates), counted apart so their coverage cost
+    shows.
+    Raises ``ValueError`` for an unsupported instrument.
     """
     if not is_supported_instrument(ticker):
         raise ValueError(f"not a US-listed ticker: {ticker!r}")
-    closes = read_completed_closes(
-        conn, f"YF:{ticker}:close", start=start, end=end,
-        boundary=us_listed_close_boundary, source=COMPLETED_CLOSE_SOURCES,
-        as_of_ts=evaluated_at,
+    closes = read_completed_closes_on_basis(
+        conn, ticker, start=start, end=end,
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES,
+        as_of_ts=evaluated_at, basis_date=None,
     )
-    rows = [(d, float(c.latest.value), str(c.source or "unknown"))
-            for d, c in sorted(closes.items()) if not c.ambiguous]
-    return rows, sum(1 for c in closes.values() if c.ambiguous)
+    rows = [(d, float(c.value), c.sources or "unknown")
+            for d, c in sorted(closes.items()) if c.usable]
+    return (rows, sum(1 for c in closes.values() if c.ambiguous),
+            sum(1 for c in closes.values() if c.uncorroborated and not c.ambiguous))
 
 
 def basis_conflicts(existing: list[tuple[date, Any]], closes: list[tuple[date, float, str]]) -> list[date]:
@@ -228,7 +245,7 @@ def run(engine: Any, mode: str, *, evaluated_at: datetime | None = None, dry_run
         "tickers": len(work),
         "behind_cohort": sum(1 for _t, d in work if mode == "universe" and d == WINDOW_BY_BUCKET[BEHIND]),
         "eligible_tickers": 0, "eligible_closes": 0,
-        "written": 0, "left_as_is": 0, "ambiguous_days_withheld": 0,
+        "written": 0, "left_as_is": 0, "ambiguous_days_withheld": 0, "uncorroborated_days_withheld": 0,
         "no_completed_close": [], "unsupported": [], "basis_conflict": [], "basis_unverified": [], "failed": [], "by_source": {},
     }
     for i, (ticker, days) in enumerate(work, 1):
@@ -239,12 +256,15 @@ def run(engine: Any, mode: str, *, evaluated_at: datetime | None = None, dry_run
             continue
         try:
             with engine.connect() as conn:
-                closes, ambiguous = eligible_closes(conn, ticker, start, today, evaluated_at)
+                closes, ambiguous, uncorroborated = eligible_closes(conn, ticker, start, today, evaluated_at)
             receipt["ambiguous_days_withheld"] += ambiguous
+            receipt["uncorroborated_days_withheld"] += uncorroborated
+            withheld = (f"{ambiguous} ambiguous" if ambiguous else "") + (
+                f"{', ' if ambiguous else ''}{uncorroborated} uncorroborated" if uncorroborated else "")
             if not closes:
                 receipt["no_completed_close"].append(ticker)
                 print(f"[{i}/{len(work)}] {ticker}: skipped, no completed close since {start}"
-                      + (f" ({ambiguous} ambiguous days withheld)" if ambiguous else ""))
+                      + (f" ({withheld} days withheld)" if withheld else ""))
                 continue
             with engine.connect() as conn:
                 existing = [(r[0], r[1]) for r in conn.execute(
@@ -281,11 +301,12 @@ def run(engine: Any, mode: str, *, evaluated_at: datetime | None = None, dry_run
         verb = "eligible" if dry_run else "filled"
         print(f"[{i}/{len(work)}] {ticker}: {len(closes)} completed closes "
               f"({closes[0][0]}..{closes[-1][0]}), {verb} {len(closes) if dry_run else written}"
-              + (f", {ambiguous} ambiguous days withheld" if ambiguous else ""))
+              + (f", {withheld} days withheld" if withheld else ""))
 
     print(f"\nDONE eligible_tickers={receipt['eligible_tickers']}/{len(work)} behind_cohort={receipt['behind_cohort']} "
           f"eligible_closes={receipt['eligible_closes']} written={receipt['written']} "
           f"left_as_is={receipt['left_as_is']} ambiguous_days_withheld={receipt['ambiguous_days_withheld']} "
+          f"uncorroborated_days_withheld={receipt['uncorroborated_days_withheld']} "
           f"no_completed_close={len(receipt['no_completed_close'])} unsupported={len(receipt['unsupported'])} "
           f"basis_conflict={len(receipt['basis_conflict'])} basis_unverified={len(receipt['basis_unverified'])} "
           f"failed={len(receipt['failed'])}")

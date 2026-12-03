@@ -1,0 +1,40 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; nothing in a deploy does.
+# Pre-market daily layout (analysis/daily_layout.py, docs/reference/DAILY_LAYOUT.md): one private markdown file of what
+# GRID holds for the trading day (Oracle forecasts and abstentions, track record, yesterday against the close, market
+# state and regime, GEX levels, system health, asks awaiting the owner), delivered to the Obsidian vault with the fleet
+# reporter so the owner's cloud morning routine, which reads only git checkouts, can read it:
+#   agent-report grid-svr grid-daily-layout <file>   ->   00-Agent-Reports/<day>/ in 3pacs/obsidian-vault
+# READ ONLY: the database connection is opened with default_transaction_read_only=on and the run refuses when that is
+# not confirmed. It writes no table (decision_journal included), a private file under DAILY_LAYOUT_DIR (0700/0600) and
+# one agent-report. Peer authentication on the local socket: no database password is read for the layout's own queries.
+# The EnvironmentFile is only for the GRID config the dealer-gamma and scoreboard modules import.
+# The owner's private view: rows tagged flow_context.private_use = "schwab" appear, labelled schwab-private. The file
+# goes to the owner's private vault only; nothing serves it (tests/test_daily_layout_guard.py).
+# Install (on grid-svr), only after an explicit operator decision:
+#   sudo cp deploy/systemd/grid-daily-layout.service.template /etc/systemd/system/grid-daily-layout.service
+#   sudo cp deploy/systemd/grid-daily-layout.timer.template   /etc/systemd/system/grid-daily-layout.timer
+#   sudo systemctl daemon-reload
+#   # dry run first (prints the file; writes and reports nothing), as the grid user:
+#   sudo -u grid /data/grid_v4/grid_venv-314/bin/python -B -m scripts.daily_layout run --dry-run
+#   sudo systemctl enable --now grid-daily-layout.timer
+# Rerun by hand for the same session writes nothing (the first file of a session is the one the routine read);
+# `--force` replaces it. `agent-report` is fail-soft (it spools when the hub is down and exits 0): read the printed
+# receipt, and `agent-report --flush` resends spooled reports.
+[Unit]
+Description=GRID pre-market daily layout to the vault (read only; private owner view)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=grid
+WorkingDirectory=/data/grid_v4/grid_release
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=GRID_PYTHON_RUNTIME=3.14
+Environment=DAILY_LAYOUT_DIR=/data/grid_v4/daily-layout
+UMask=0077
+ExecStart=/usr/bin/flock -n /tmp/grid-daily-layout.lock /data/grid_v4/grid_venv-314/bin/python -B -m scripts.daily_layout run --report --agent grid-svr
+TimeoutStartSec=10min
+Nice=10
+StandardOutput=journal
+StandardError=journal
