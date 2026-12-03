@@ -154,7 +154,7 @@ class OptionsSignalRead:
     read_at: datetime | None = None
 
 from oracle.entry_price_policy import (
-    ABSTENTION_KIND_KEY, ABSTENTION_NO_QUALIFIED_QUOTE, NULL_WRITE_POLICY, entry_price_score_note,
+    ABSTENTION_KIND_KEY, ABSTENTION_NO_QUALIFIED_QUOTE, NULL_WRITE_POLICY,
 )
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
 
@@ -1655,44 +1655,40 @@ class OracleEngine:
     ) -> float | None:
         """Trailing ``window``-session realized daily log-return vol from PIT closes.
 
-        Uses the same settled raw-close source (``load_expiry_closes`` +
-        split rebasing via ``load_split_book`` / ``price_in_basis``) as the
-        scoring loop, bounded strictly by ``as_of``. Fails closed (``None``)
-        when fewer than ``window + 1`` settled closes exist or vol is invalid.
+        Reads the Settled closes known at ``as_of`` through the grading seam
+        (``evaluation.realized_outcomes``: same per-date choice as grading,
+        split rebasing to the last close's basis), bounded strictly by
+        ``as_of``. Fails closed (``None``) when fewer than ``window + 1``
+        settled closes exist or vol is invalid.
         """
-        from scripts.score_oracle_trades import load_expiry_closes, load_split_book
-        from store.observations import price_in_basis
+        from evaluation.realized_outcomes import (
+            PostgresSettledMarket,
+            close_in_entry_basis,
+            settled_closes,
+        )
 
         as_of_utc = as_of.astimezone(timezone.utc) if as_of.tzinfo is not None else as_of.replace(tzinfo=timezone.utc)
         end_date = as_of_utc.date()
         start_date = end_date - timedelta(days=max(60, window * 3))
         try:
             with self.engine.connect() as conn:
-                price_book = load_expiry_closes(
-                    conn, [ticker], start_date, end_date, as_of_ts=as_of_utc,
+                market = PostgresSettledMarket(conn)
+                ticker_closes = settled_closes(
+                    market, ticker, start=start_date, end=end_date, known_at=as_of_utc,
                 )
-                split_book = load_split_book(conn, [ticker], as_of_ts=as_of_utc)
+                splits = market.split_events(ticker, known_at=as_of_utc)
         except Exception as exc:
             log.warning("Oracle realized vol lookup failed for {t}: {e}", t=ticker, e=str(exc))
             return None
 
-        ticker_closes = price_book.get(ticker) or {}
         if len(ticker_closes) < window + 1:
             return None
 
         ordered = sorted(ticker_closes.items())[-(window + 1):]
         basis_date = ordered[-1][0]
-        splits = split_book.get(ticker) or []
         prices: list[float] = []
-        for obs_date, obs in ordered:
-            px = price_in_basis(
-                obs.value,
-                obs_date,
-                basis_date=basis_date,
-                splits=splits,
-                source=obs.source,
-                pull_timestamp=obs.pull_timestamp,
-            )
+        for _obs_date, close in ordered:
+            px, _factor = close_in_entry_basis(close, basis_date, splits)
             if not math.isfinite(px) or px <= 0.0:
                 return None
             prices.append(float(px))
@@ -2504,216 +2500,31 @@ class OracleEngine:
     # ── Scoring Loop ────────────────────────────────────────────────────
 
     def score_expired_predictions(self, *, now: datetime | None = None) -> dict[str, Any]:
-        """Score all predictions that have reached their expiry date.
+        """Grade every prediction past expiry; return the run summary.
 
-        This is the feedback loop. Every scored prediction adjusts model weights.
+        This is the feedback loop. The rule, the guarded pending -> verdict
+        write and the counters live in ``evaluation.realized_outcomes``;
+        lessons are written only for Verdicts this run won, after commit.
         """
-        from scripts.score_oracle_trades import (
-            _as_date,
-            _score_note,
-            classify_outcome,
-            load_expiry_closes,
-            load_split_book,
-            resolve_expiry_close,
-            split_adjusted_close,
+        from evaluation.realized_outcomes import grade_due_predictions
+
+        run = grade_due_predictions(
+            self.engine, now=now, on_committed=self._write_graded_lessons,
         )
+        return run.summary()
 
-        now = now or datetime.now(timezone.utc)
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise ValueError("scoring clock must be timezone-aware")
-        now = now.astimezone(timezone.utc)
-        today = now.date()
-        scored = 0
-        results = {
-            "hits": 0,
-            "misses": 0,
-            "partials": 0,
-            "total": 0,
-            "pending_price": 0,
-            "no_data": 0,
-            # Rows closed as 'no_data' because their entry price was NULL
-            # AND the row is stamped as written under the honest-NULL policy
-            # (null_write_policy == NULL_WRITE_POLICY). Reported, never
-            # folded into misses and never left out of the tally altogether.
-            "unscorable_entry_price": 0,
-            # Legacy pending rows (non-null 0/negative entry_price, written
-            # before the column was nullable) that the historical-write
-            # hold left untouched this run.
-            "held_legacy_entry_price": 0,
-            # entry_price IS NULL but null_write_policy does NOT prove it --
-            # unmarked provenance. The nullable schema alone does not
-            # establish this is an honest-policy NULL (item (a)'s whole
-            # point); held rather than closed, same as a legacy row. Should
-            # be structurally impossible on today's writers (both stamp
-            # every INSERT) -- a nonzero count here is itself a finding.
-            "held_unmarked_null_entry_price": 0,
-        }
-
-        verdict_lessons: list[dict[str, Any]] = []
-        with self.engine.begin() as conn:
-            # Get pending predictions past expiry
-            rows = conn.execute(text("""
-                SELECT id, ticker, direction, target_price, entry_price, expiry,
-                       confidence, expected_move_pct, model_name, null_write_policy,
-                       created_at
-                FROM oracle_predictions
-                WHERE verdict = 'pending' AND expiry <= :today
-                ORDER BY expiry, id
-            """), {"today": today}).fetchall()
-
-            # no_data rows are already final - exclude from scoring loop
-            rows = [r for r in rows if r[2] != "NONE"]
-            # The scheduled engine and manual scorer share the same settled,
-            # raw-close policy. Load once per batch, preserving source/vintage
-            # for split rebasing; never fall back to an intraday options spot
-            # or an adjusted/stale close. Failed reads abort rather than grade
-            # on an unknown share basis.
-            priceable = [r for r in rows if r[2] in ("CALL", "PUT")
-                         and entry_price_score_note(r[4]) is None]
-            price_book, split_book = {}, {}
-            if priceable:
-                tickers = sorted({r[1] for r in priceable})
-                start = min(_as_date(r[5]) for r in priceable) - timedelta(days=7)
-                end = max(_as_date(r[5]) for r in priceable)
-                price_book = load_expiry_closes(conn, tickers, start, end, as_of_ts=now)
-                split_book = load_split_book(conn, tickers, as_of_ts=now)
-            for r in rows:
-                (pred_id, ticker, direction, target, entry, expiry, conf, expected,
-                 model, policy, created_at) = r
-
-                # An entry price that cannot be divided by is settled here,
-                # BEFORE the division below. NULL is not a zero entry and a
-                # zero entry is not a 0% move: `(actual - entry) / entry`
-                # raises TypeError on the first and ZeroDivisionError on the
-                # second. The price is never repaired or invented.
-                #
-                # Historical-write hold: a non-null invalid entry_price (0 or
-                # negative) can only be a legacy row written before
-                # oracle_pred_nullable_0918 made the column nullable -- the
-                # new publish path writes NULL, never 0, when nothing was
-                # measured. Historical rescoring/repair is on hold, so that
-                # row is left exactly as it is: not updated, closed, rescored
-                # or re-labelled. Only a NULL entry_price whose
-                # null_write_policy PROVES it was written under the honest
-                # policy (item (a)'s provenance boundary -- a bare NULL
-                # entry_price is not enough on its own) is closed to
-                # 'no_data' here, carrying the reason it could not be scored
-                # so it stops sitting 'pending' forever and the reason
-                # survives in score_notes. Same contract and same strings as
-                # scripts/score_oracle_trades.py.
-                entry_note = entry_price_score_note(entry)
-                if entry_note is not None:
-                    if entry is None and policy == NULL_WRITE_POLICY:
-                        closed = conn.execute(text("""
-                            UPDATE oracle_predictions
-                            SET verdict = 'no_data',
-                                score_notes = :notes,
-                                scored_at = NOW()
-                            WHERE id = :id AND verdict = 'pending'
-                            RETURNING id
-                        """), {"notes": entry_note, "id": pred_id}).fetchone()
-                        if closed is not None:
-                            results["unscorable_entry_price"] += 1
-                            results["no_data"] += 1
-                    elif entry is None:
-                        log.warning(
-                            "score_expired_predictions: pending row {id} has "
-                            "entry_price IS NULL but null_write_policy={p!r} "
-                            "does not prove the honest-NULL policy -- held, "
-                            "not closed (should be structurally impossible; "
-                            "investigate the writer that produced this row)",
-                            id=pred_id, p=policy,
-                        )
-                        results["held_unmarked_null_entry_price"] += 1
-                    else:
-                        log.debug(
-                            "score_expired_predictions: legacy pending row "
-                            "{id} held (entry_price={e!r}, historical-write "
-                            "hold — never updated/closed/rescored)",
-                            id=pred_id, e=entry,
-                        )
-                        results["held_legacy_entry_price"] += 1
-                    continue
-
-                if direction not in ("CALL", "PUT"):
-                    continue
-                res = resolve_expiry_close(
-                    price_book, ticker, expiry, created_at=created_at, now=now,
-                )
-                if res.status == "pending":
-                    results["pending_price"] += 1
-                    continue
-                if res.status != "priced":
-                    closed = conn.execute(text("""
-                        UPDATE oracle_predictions
-                        SET verdict = 'no_data', score_notes = :notes, scored_at = NOW()
-                        WHERE id = :id AND verdict = 'pending'
-                        RETURNING id
-                    """), {"notes": res.note, "id": pred_id}).fetchone()
-                    if closed is not None:
-                        results["no_data"] += 1
-                    continue
-
-                actual, factor = split_adjusted_close(
-                    split_book, ticker, res.price, res.session_date,
-                    created_at=created_at, source=res.source,
-                    pull_timestamp=res.pull_timestamp,
-                )
-                verdict, actual_move, pnl = classify_outcome(direction, entry, actual, expected)
-
-                # Only the scorer that wins the pending transition may count
-                # this verdict or emit a lesson. A concurrent scorer can have
-                # selected the same row before this transaction commits.
-                updated = conn.execute(text("""
-                    UPDATE oracle_predictions
-                    SET verdict = :v, actual_price = :ap, actual_move_pct = :am,
-                        pnl_pct = :pnl, scored_at = NOW(),
-                        score_notes = :notes
-                    WHERE id = :id AND verdict = 'pending'
-                    RETURNING id
-                """), {
-                    "v": verdict, "ap": actual, "am": round(actual_move, 2),
-                    "pnl": round(pnl, 2), "id": pred_id,
-                    "notes": _score_note(entry, res, actual_move, factor),
-                }).fetchone()
-                if updated is None:
-                    continue
-                results[{"hit": "hits", "partial": "partials", "miss": "misses"}[verdict]] += 1
-                verdict_lessons.append({
-                    "prediction_id": pred_id, "ticker": ticker, "direction": direction,
-                    "verdict": verdict, "model": model, "created_at": created_at,
-                    "expiry": expiry, "actual_move": actual_move, "pnl": pnl,
-                })
-
-                # Update model stats
-                # verdict is from internal logic (hit/partial/miss) — map to safe column names
-                _verdict_col_map = {
-                    "hit": "hits",
-                    "partial": "partials",
-                    "miss": "misses",
-                }
-                verdict_col = _verdict_col_map.get(verdict)
-                if verdict_col is None:
-                    log.warning("Unknown verdict {v}, skipping model stats update", v=verdict)
-                else:
-                    conn.execute(text(
-                        f"UPDATE oracle_models "
-                        f"SET {verdict_col} = {verdict_col} + 1, "
-                        "    predictions_made = predictions_made + 1, "
-                        "    cumulative_pnl = cumulative_pnl + :pnl, "
-                        "    last_updated = NOW() "
-                        "WHERE name = :model"
-                    ), {"pnl": pnl, "model": model})
-
-                scored += 1
-
-        results["total"] = scored
-        log.info("Scored {n} predictions: {h}H/{p}P/{m}M",
-                 n=scored, h=results["hits"], p=results["partials"], m=results["misses"])
-        # After the commit: a lesson for a verdict that rolled back would be a lie.
-        results["lessons_written"] = self._write_verdict_lessons(verdict_lessons)
-
-        return results
+    def _write_graded_lessons(self, graded: list[Any]) -> int:
+        """Adapt committed ``GradedPrediction`` values to the lesson writer."""
+        return self._write_verdict_lessons([
+            {
+                "prediction_id": g.prediction.id, "ticker": g.prediction.ticker,
+                "direction": g.prediction.direction, "verdict": g.outcome.verdict,
+                "model": g.prediction.model_name, "created_at": g.prediction.created_at,
+                "expiry": g.prediction.expiry, "actual_move": g.outcome.move_pct,
+                "pnl": g.outcome.pnl_pct,
+            }
+            for g in graded
+        ])
 
     def _write_verdict_lessons(self, verdicts: list[dict[str, Any]]) -> int:
         """One ReasoningBank lesson per official verdict, both sides.
@@ -3070,79 +2881,6 @@ class OracleEngine:
         """Compatibility price-only view of the qualified reference receipt."""
         receipt = self._get_entry_price_reference(ticker)
         return receipt.get("price") if receipt.get("status") == "measured" else None
-
-    def _load_split_book(self, tickers: list[str]) -> dict[str, list[Any]]:
-        """Recorded splits per ticker; ``{}`` (no adjustment) if the read fails.
-
-        Own read-only connection, so a failed read can never abort the
-        scoring transaction.
-        """
-        from store.observations import read_splits
-
-        book: dict[str, list[Any]] = {}
-        if not tickers:
-            return book
-        try:
-            with self.engine.connect() as sconn:
-                for t in tickers:
-                    events = read_splits(sconn, t)
-                    if events:
-                        book[t] = events
-        except Exception as exc:  # noqa: BLE001 - degrade to unadjusted rather than block scoring
-            log.warning("score_expired_predictions: split read failed: {e}", e=str(exc))
-            return {}
-        return book
-
-    @staticmethod
-    def _split_adjust_exit(
-        split_book: dict[str, list[Any]], ticker: str, price: float,
-        expiry: date, created_at: Any,
-    ) -> float:
-        """Put an as-traded expiry price on the share basis of the creation date.
-
-        Only splits dated after the creation date and on/before ``expiry``
-        apply. ``_get_price_at_date`` returns no provenance, so its price is
-        treated as as-traded on ``expiry`` (spot / a vintage pulled at the
-        session); a lookup that returns source + pull time should pass them
-        to ``store.observations.price_in_basis`` instead.
-        """
-        from store.observations import price_in_basis
-
-        events = split_book.get(ticker)
-        if not events or created_at is None or not price or price <= 0:
-            return price
-        if isinstance(created_at, datetime):
-            from zoneinfo import ZoneInfo
-
-            created = (created_at.astimezone(ZoneInfo("America/New_York")).date()
-                       if created_at.tzinfo is not None else created_at.date())
-        else:
-            created = created_at
-        if not isinstance(created, date):
-            try:
-                created = date.fromisoformat(str(created_at)[:10])
-            except ValueError:
-                return price
-        exit_day = expiry.date() if isinstance(expiry, datetime) else expiry
-        return price_in_basis(price, exit_day, basis_date=created, splits=events)
-
-    def _get_price_at_date(self, ticker: str, target_date: date) -> float | None:
-        """Return the settled raw expiry close, with no stale/adjusted fallback.
-
-        The scoring loop uses the batch resolver directly so it retains the
-        source, vintage, creation boundary and split basis. This compatibility
-        helper uses the same price-admission policy for price-only callers.
-        """
-        from scripts.score_oracle_trades import load_expiry_closes, resolve_expiry_close
-
-        now = datetime.now(timezone.utc)
-        with self.engine.connect() as conn:
-            book = load_expiry_closes(
-                conn, [ticker], target_date - timedelta(days=7), target_date,
-                as_of_ts=now,
-            )
-        result = resolve_expiry_close(book, ticker, target_date, created_at=None, now=now)
-        return result.price if result.status == "priced" else None
 
     def _next_monthly_expiry(self) -> date:
         """Get the next monthly options expiry (3rd Friday)."""
