@@ -7,7 +7,8 @@ to estimates -- never crashes.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
+from typing import Any
 
 from loguru import logger
 from sqlalchemy import text
@@ -20,8 +21,9 @@ from .helpers import (
     compute_changes,
     dominant_confidence,
 )
-from .etf_flow_evidence import RAW_SOURCE, is_historical, known_5d_flows, utc_today
+from .etf_flow_evidence import utc_today
 from .types import FlowLayer, FlowNode
+from store.etf_flow_windows import read_etf_flow_span, sessions_in_span
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -195,47 +197,44 @@ def _build_crypto_fear_greed_node(engine: Engine, as_of: date) -> FlowNode:
     )
 
 
-def _build_btc_etf_flows_node(engine: Engine, as_of: date) -> FlowNode:
-    """BTC ETF flows from etf_flows table (IBIT, GBTC, FBTC).
+_BTC_ETF_LOOKBACK_DAYS = 30
 
-    ``etf_flows`` is a current view with no receipt clock, so it is read only
-    for today. For a past ``as_of`` the node sums what the raw series held by
-    the end of that day (``etf_flow_evidence.known_5d_flows``) and falls back
-    to its estimate when nothing was held.
+
+def _build_btc_etf_flows_node(engine: Engine, as_of: date) -> FlowNode:
+    """BTC ETF dollar volume over the last 30 days (IBIT, GBTC, FBTC).
+
+    One read for every ``as_of`` (``store.etf_flow_windows.read_etf_flow_span``,
+    owner decisions Q2-Q4, 2026-12-03): a 30-day span is longer than five
+    sessions, so each ETF's latest **20d** value held by the end of UTC day
+    ``as_of``, never a sum of overlapping windows. The unit (unsigned dollar
+    volume, USD, 20 sessions) is named in ``metadata["unit"]``. Falls back to
+    its estimate (0, ``source="estimate"``) when no ETF has a value.
     """
     total_flow: float | None = None
     per_ticker: dict[str, float] = {}
-    historical = is_historical(as_of)
+    metadata_extra: dict[str, Any] = {}
 
     try:
         with engine.connect() as conn:
-            if historical:
-                held = known_5d_flows(conn, as_of, as_of - timedelta(days=30), _BTC_ETF_TICKERS)
-                per_ticker = {
-                    ticker: sum(o.value for o in observations) for ticker, observations in held.items()
-                }
-            for ticker in ([] if historical else _BTC_ETF_TICKERS):
-                row = conn.execute(text("""
-                    SELECT COALESCE(SUM(flow_value), 0) FROM etf_flows
-                    WHERE ticker = :t
-                    AND flow_date >= :since AND flow_date <= :d
-                """), {
-                    "t": ticker,
-                    "since": as_of - timedelta(days=30),
-                    "d": as_of,
-                }).fetchone()
-                if row and row[0] is not None:
-                    val = float(row[0])
-                    per_ticker[ticker] = val
-
-        if per_ticker:
-            total_flow = sum(per_ticker.values())
+            span = read_etf_flow_span(
+                conn, as_of=as_of, sessions=sessions_in_span(as_of, _BTC_ETF_LOOKBACK_DAYS),
+                tickers=_BTC_ETF_TICKERS,
+            )
+        per_ticker = {ticker: held.value for ticker, held in sorted(span.latest.items())}
+        total_flow = span.total()
+        metadata_extra = {
+            "unit": span.unit,
+            "metric": span.metric,
+            "span_sessions": span.span_sessions,
+            "rule": span.rule,
+            "latest_dates": {t: v.obs_date.isoformat() for t, v in sorted(span.latest.items())},
+        }
     except Exception:
-        logger.warning("btc_etf_flows: failed to query etf_flows table")
+        logger.warning("btc_etf_flows: the ETF flow span read failed")
 
     if total_flow is not None:
         confidence = "derived"
-        source = RAW_SOURCE if historical else "etf_flows"
+        source = "raw_series:ETF_FLOW:*:" + str(metadata_extra.get("metric", "20d"))
         value = total_flow
     else:
         confidence = "estimated"
@@ -243,7 +242,7 @@ def _build_btc_etf_flows_node(engine: Engine, as_of: date) -> FlowNode:
         value = 0.0
 
     logger.debug(
-        "btc_etf_flows: total_30d={:.0f}M, tickers={}, confidence={}",
+        "btc_etf_flows: latest={:.0f}M, tickers={}, confidence={}",
         value / 1e6 if value else 0, per_ticker, confidence,
     )
 
@@ -258,7 +257,8 @@ def _build_btc_etf_flows_node(engine: Engine, as_of: date) -> FlowNode:
         metadata={
             "per_ticker_30d": per_ticker,
             "tickers": list(_BTC_ETF_TICKERS),
-            "lookback_days": 30,
+            "lookback_days": _BTC_ETF_LOOKBACK_DAYS,
+            **metadata_extra,
         },
     )
 

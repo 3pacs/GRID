@@ -83,7 +83,7 @@ This module reads only; it never writes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable
 
@@ -128,6 +128,11 @@ class Observation:
     # (raw_payload ->> 'pull_run_id', stamped by ingestion/yfinance_pull.py since
     # 2026-11-21). None on older rows and on writers that do not stamp one.
     pull_run_id: str | None = None
+    # Set only by read_window_known_at(id_tiebreak=True): the raw_series.id of
+    # the exact vintage the value came from, so a later read of that row (its
+    # payload) is bound to it, not to whatever wins a re-run of the tiebreak.
+    # Provenance, not part of the observation's identity: equality ignores it.
+    row_id: int | None = field(default=None, compare=False)
 
     @property
     def age_days(self) -> int:
@@ -217,6 +222,9 @@ _LATEST_SQL = (
 # Opt-in (read_window_known_at(id_tiebreak=True)) because older fixtures and
 # readers do not select or declare an id column.
 _WINDOW_ID_SQL = _WINDOW_SQL.replace(
+    "r.pull_timestamp, sc.name FROM raw_series r",
+    "r.pull_timestamp, sc.name, r.id FROM raw_series r",
+).replace(
     "ORDER BY r.obs_date ASC, r.pull_timestamp DESC",
     "ORDER BY r.obs_date ASC, r.pull_timestamp DESC, r.id DESC",
 )
@@ -571,15 +579,19 @@ def read_window_known_at(
 
     # Group vintages per obs_date. Rows arrive obs_date ASC, pull_timestamp
     # DESC; values that are NULL are not observations.
-    groups: list[tuple[date, list[tuple[float, datetime | None, str | None]]]] = []
-    for obs_date, value, pull_ts, source_name in rows:
+    # With id_tiebreak each row also carries its raw_series.id (fifth column).
+    groups: list[tuple[date, list[tuple[float, datetime | None, str | None, int | None]]]] = []
+    for row in rows:
+        obs_date, value, pull_ts, source_name = row[0], row[1], row[2], row[3]
         if value is None:
             continue
+        row_id = int(row[4]) if id_tiebreak and row[4] is not None else None
         d = _coerce_date(obs_date)
+        vintage = (float(value), _coerce_ts(pull_ts), source_name, row_id)
         if groups and groups[-1][0] == d:
-            groups[-1][1].append((float(value), _coerce_ts(pull_ts), source_name))
+            groups[-1][1].append(vintage)
         else:
-            groups.append((d, [(float(value), _coerce_ts(pull_ts), source_name)]))
+            groups.append((d, [vintage]))
 
     modeled = lag.known_dates([d for d, _ in groups]) if lag is not None else [None] * len(groups)
 
@@ -591,19 +603,19 @@ def read_window_known_at(
             continue  # official reference period was never published
         if d in release_overrides and not known_by(release_overrides[d]):
             continue  # an anomalous early pull cannot override an official embargo
-        pulled = [(v, ts, s, _utc_date(ts)) for v, ts, s in vintages]
+        pulled = [(v, ts, s, _utc_date(ts), rid) for v, ts, s, rid in vintages]
         proven = [p for p in pulled if pulled_by(p[1], p[3])]
         if proven:
-            v, ts, s, pull_day = proven[0]  # latest vintage pulled by as_of
+            v, ts, s, pull_day, rid = proven[0]  # latest vintage pulled by as_of
             known = pull_day if modeled_known is None else min(pull_day, modeled_known)
             known = max(d, known, release_overrides.get(d, date.min))
-            out.append(Observation(series_id, d, v, ts, s, known, "pulled"))
+            out.append(Observation(series_id, d, v, ts, s, known, "pulled", row_id=rid))
             known_sources.update(p[2] for p in proven if p[2] is not None)
         elif as_of_ts is None and modeled_known is not None and known_by(modeled_known):
             # End-of-day reads only. Under as_of_ts every vintage here was pulled after the cutoff, so GRID did not
             # hold the observation then, whatever its modeled publication date (#1312).
-            v, ts, s, _ = pulled[-1]  # earliest pulled vintage
-            out.append(Observation(series_id, d, v, ts, s, modeled_known, "modeled_lag"))
+            v, ts, s, _, rid = pulled[-1]  # earliest pulled vintage
+            out.append(Observation(series_id, d, v, ts, s, modeled_known, "modeled_lag", row_id=rid))
             # SQL does not order sources tied at the earliest timestamp.
             # All tied sources must participate in the ambiguity guard.
             known_sources.update(p[2] for p in pulled if p[1] == ts and p[2] is not None)

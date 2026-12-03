@@ -28,6 +28,7 @@ if str(REPO) not in sys.path:
 
 from analysis import daily_layout as L  # noqa: E402
 from analysis import desk_brief as B  # noqa: E402
+from utils.redaction import redact_secrets  # noqa: E402
 
 DEFAULT_AGENT = "grid-svr"
 
@@ -85,7 +86,9 @@ def run(args: argparse.Namespace) -> int:
     try:
         L.assert_read_only(engine)
     except Exception as exc:  # noqa: BLE001
-        print(json.dumps({"refused": f"read-only connection not confirmed: {type(exc).__name__}: {exc}"}))
+        # A driver error can carry the connection URL; the command's output reaches cron mail and the journal.
+        print(json.dumps({"refused": "read-only connection not confirmed: "
+                          + (redact_secrets(f"{type(exc).__name__}: {exc}") or "")}))
         return 2
     layout = L.build_layout(engine, as_of=as_of, generated_at=datetime.now(UTC), as_of_by_hand=by_hand,
                             code_version=_code_version(),
@@ -102,7 +105,8 @@ def run(args: argparse.Namespace) -> int:
         # The hub shim is fail-soft (exit 0 even when it spools); its stdout is the delivery receipt to read.
         proc = subprocess.run([args.reporter, args.agent, L.SLUG, str(path)], capture_output=True, text=True,
                               timeout=60, check=False)
-        result["report"] = {"exit": proc.returncode, "receipt": (proc.stdout + proc.stderr).strip()[-400:]}
+        receipt = redact_secrets((proc.stdout + proc.stderr).strip()) or ""     # redacted whole, then cut
+        result["report"] = {"exit": proc.returncode, "receipt": receipt[-400:]}
     print(json.dumps(result))
     return 0
 
