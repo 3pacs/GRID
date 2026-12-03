@@ -60,7 +60,7 @@ from typing import Any
 from sqlalchemy import text
 
 from ingestion.market_calendar import is_market_open
-from store.observations import Observation, read_window_known_at
+from store.observations import Observation, known_at_cutoff, read_window_known_at
 
 METRICS: tuple[str, ...] = ("5d", "20d", "accel")
 
@@ -91,10 +91,17 @@ def _check_metric(metric: str) -> None:
         raise ValueError(f"unknown ETF flow metric {metric!r}; expected one of {METRICS}")
 
 
-def session_window_start(as_of: date, sessions: int) -> date:
-    """The first exchange session of the ``sessions`` sessions ending on or before ``as_of``."""
+def _check_sessions(sessions: Any) -> None:
+    """``sessions`` is a plain ``int`` in ``[1, _MAX_SESSIONS]``: not a bool, float or string."""
+    if isinstance(sessions, bool) or not isinstance(sessions, int):
+        raise ValueError(f"sessions must be an int, got {type(sessions).__name__} {sessions!r}")
     if not 1 <= sessions <= _MAX_SESSIONS:
         raise ValueError(f"sessions must be between 1 and {_MAX_SESSIONS}, got {sessions}")
+
+
+def session_window_start(as_of: date, sessions: int) -> date:
+    """The first exchange session of the ``sessions`` sessions ending on or before ``as_of``."""
+    _check_sessions(sessions)
     day = as_of
     found = 0
     while True:
@@ -185,25 +192,31 @@ def read_etf_flow_window(
     ``metric`` dated in the window. ``as_of_ts`` (timezone-aware, before the
     end of ``as_of``'s UTC day) answers what was held at that instant.
 
+    Every argument is checked before the calendar is walked or the database
+    read, so a bad one raises ``ValueError`` whatever the data holds: an empty
+    ``tickers``, ETFs with no series and a populated window are refused alike.
+    ``as_of_ts`` follows :func:`store.observations.known_at_cutoff`, the rule
+    the per-series read applies.
+
     Raises :class:`store.observations.MixedSourceError` if a series' held rows
     come from more than one source: the writer is the only source.
     """
     _check_metric(metric)
-    if sessions is not None and start is not None:
+    if (sessions is None) == (start is None):
         raise ValueError("give exactly one of sessions= or start=")
-    if as_of_ts is not None and as_of_ts.utcoffset() is None:
-        raise ValueError("as_of_ts must be timezone-aware")
     if sessions is not None:
-        window_start = session_window_start(as_of, sessions)
-    elif start is not None:
-        window_start = start
-    else:  # neither bound given
-        raise ValueError("give exactly one of sessions= or start=")
+        _check_sessions(sessions)
+    known_at_cutoff(as_of, as_of_ts)
+    if isinstance(tickers, str):
+        raise ValueError("tickers must be an iterable of tickers, not one string")
+    asked = None if tickers is None else tuple(tickers)
 
-    if tickers is None:
+    window_start = session_window_start(as_of, sessions) if sessions is not None else start
+
+    if asked is None:
         series_ids = _discover_series(conn, metric, window_start, as_of)
     else:
-        series_ids = [series_id(ticker, metric) for ticker in tickers]
+        series_ids = [series_id(ticker, metric) for ticker in asked]
 
     unit = UNITS[metric]
     by_ticker: dict[str, tuple[EtfFlowValue, ...]] = {}

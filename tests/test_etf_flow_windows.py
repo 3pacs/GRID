@@ -202,6 +202,132 @@ def test_discovery_reads_only_the_asked_metric(engine):
     assert list(_read(engine, as_of=NOV27, sessions=5, metric="20d").by_ticker) == ["SPY"]
 
 
+# ── Every argument is checked before the calendar or the database ──────────
+#
+# The cutoff rule is store.observations.known_at_cutoff, the one the
+# per-series read applies. The window read applies it up front, so its answer
+# does not depend on whether any series exists.
+
+UTC = timezone.utc
+# One populated ETF (SPY 5d); an ETF with no rows (XLK); a metric nothing has.
+_WINDOW_CASES: dict[str, dict[str, Any]] = {
+    "empty tickers": {"tickers": []},
+    "tickers with no series": {"tickers": ["XLK"]},
+    "nothing discovered": {"metric": "20d"},
+    "populated": {"tickers": ["SPY"]},
+    "populated, discovered": {},
+}
+_OUT_OF_RANGE_TS: list[Any] = [
+    datetime(2026, 11, 25, 0, 0, tzinfo=UTC),               # exactly the end of as_of's UTC day
+    datetime(2026, 11, 25, 5, 10, tzinfo=UTC),              # the next morning
+    datetime(2026, 11, 24, 20, 0, tzinfo=timezone(timedelta(hours=-5))),   # 01:00Z on the 25th
+    datetime(2026, 11, 24, 5, 0),                           # naive
+    NOV24,                                                  # a date, not an instant
+]
+_TICKER_ARGS = pytest.mark.parametrize("tickers", [None, [], ["SPY"]], ids=["discover", "empty", "SPY"])
+
+
+def _window_args(case: str) -> dict[str, Any]:
+    return {"as_of": NOV24, "sessions": 5, **_WINDOW_CASES[case]}
+
+
+def _per_series_error(as_of_ts: Any) -> str:
+    """What the per-series reader says about this cutoff, on a series that does exist."""
+    engine = s.make_sqlite_engine()
+    _first_seen_403_then_revised_to_490(engine)
+    with engine.connect() as conn, pytest.raises(ValueError) as exc:
+        read_window_known_at(conn, "ETF_FLOW:SPY:5d", as_of=NOV24, lag=None, as_of_ts=as_of_ts)
+    return str(exc.value)
+
+
+@pytest.mark.parametrize("as_of_ts", _OUT_OF_RANGE_TS, ids=repr)
+def test_an_out_of_range_as_of_ts_is_refused_alike_whatever_the_window_holds(engine, as_of_ts):
+    _first_seen_403_then_revised_to_490(engine)
+    expected = _per_series_error(as_of_ts)
+
+    for case in _WINDOW_CASES:
+        with pytest.raises(ValueError) as exc:
+            _read(engine, **_window_args(case), as_of_ts=as_of_ts)
+        assert str(exc.value) == expected, case
+
+
+def test_a_valid_as_of_ts_reads_each_window_as_before(engine):
+    _first_seen_403_then_revised_to_490(engine)
+    cut = datetime(2026, 11, 24, 5, 0, tzinfo=UTC)               # before the revision to 490
+
+    reads = {case: _read(engine, **_window_args(case), as_of_ts=cut) for case in _WINDOW_CASES}
+
+    assert reads["empty tickers"].by_ticker == {}
+    assert reads["tickers with no series"].by_ticker == {}
+    assert reads["nothing discovered"].by_ticker == {}
+    for case in ("populated", "populated, discovered"):
+        window = reads[case]
+        assert list(window.by_ticker) == ["SPY"], case
+        with engine.connect() as conn:
+            direct = read_window_known_at(conn, "ETF_FLOW:SPY:5d", as_of=NOV24, lag=None,
+                                          start=window.start, as_of_ts=cut, id_tiebreak=True)
+        assert window.observations()["SPY"] == direct, case
+        assert [(v.obs_date, v.value) for v in window.by_ticker["SPY"]] == [(NOV20, 403.0)], case
+    # The last instant before the end of as_of's UTC day is still in range.
+    last = datetime(2026, 11, 24, 23, 59, 59, 999999, tzinfo=UTC)
+    assert _read(engine, as_of=NOV24, sessions=5, as_of_ts=last).latest()["SPY"].value == 490.0
+
+
+class _NeverCalled:
+    """A connection and a calendar that fail the test if the read reaches either."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append("execute")
+        raise AssertionError("the database was read before the arguments were checked")
+
+    def is_market_open(self, day: date) -> bool:
+        self.calls.append("calendar")
+        raise AssertionError("the calendar was walked before the arguments were checked")
+
+
+@pytest.fixture()
+def never(monkeypatch) -> _NeverCalled:
+    stub = _NeverCalled()
+    monkeypatch.setattr(w, "is_market_open", stub.is_market_open)
+    return stub
+
+
+@pytest.mark.parametrize("sessions", [True, False, 5.0, 1.5, "5", 0, -1, 2001],
+                         ids=lambda v: f"{type(v).__name__}-{v!r}")
+@_TICKER_ARGS
+def test_a_bad_session_count_is_refused_before_the_calendar_or_the_database(never, sessions, tickers):
+    with pytest.raises(ValueError, match="sessions"):
+        w.read_etf_flow_window(never, as_of=NOV30, sessions=sessions, tickers=tickers)
+    with pytest.raises(ValueError, match="sessions"):
+        w.session_window_start(NOV30, sessions)
+    assert never.calls == []
+
+
+@pytest.mark.parametrize("as_of_ts", _OUT_OF_RANGE_TS, ids=repr)
+@_TICKER_ARGS
+def test_a_bad_cutoff_is_refused_before_the_calendar_or_the_database(never, as_of_ts, tickers):
+    with pytest.raises(ValueError, match="as_of_ts"):
+        w.read_etf_flow_window(never, as_of=NOV24, sessions=5, tickers=tickers, as_of_ts=as_of_ts)
+    with pytest.raises(ValueError, match="as_of_ts"):
+        w.read_etf_flow_window(never, as_of=NOV24, start=NOV20, tickers=tickers, as_of_ts=as_of_ts)
+    assert never.calls == []
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"metric": "1d", "sessions": 5}, "metric"),
+    ({}, "exactly one"),
+    ({"sessions": 5, "start": NOV20}, "exactly one"),
+    ({"sessions": 5, "tickers": "SPY"}, "one string"),
+])
+def test_other_bad_arguments_are_refused_before_the_calendar_or_the_database(never, kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        w.read_etf_flow_window(never, as_of=NOV24, **kwargs)
+    assert never.calls == []
+
+
 # ── The moved readers return what they returned before ─────────────────────
 #
 # Frozen verbatim from main a2ab80d2:

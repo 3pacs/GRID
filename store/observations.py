@@ -479,6 +479,23 @@ def _day_end(d: date) -> datetime:
     return datetime.combine(d + timedelta(days=1), time(0), tzinfo=timezone.utc)
 
 
+def known_at_cutoff(as_of: date, as_of_ts: datetime | None) -> datetime | None:
+    """Check ``as_of_ts`` against ``as_of`` and return it as an aware UTC instant (``None`` when not given).
+
+    The one rule for a known-at instant: ``as_of_ts`` is a timezone-aware ``datetime`` strictly before the end of
+    ``as_of``'s UTC day. :func:`read_window_known_at` applies it per series; a reader over many series calls it
+    first, so a bad cutoff is refused before any discovery or read, whatever the data holds. Raises ``ValueError``.
+    """
+    if as_of_ts is None:
+        return None
+    if not isinstance(as_of_ts, datetime) or as_of_ts.utcoffset() is None:
+        raise ValueError("as_of_ts must be timezone-aware")
+    cut = as_of_ts.astimezone(timezone.utc)
+    if cut >= _day_end(as_of):
+        raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
+    return cut
+
+
 def read_window_known_at(
     conn: Any,
     series_id: str,
@@ -530,19 +547,14 @@ def read_window_known_at(
     "newest vintage" is deterministic; without it their order is whatever the database returns. It needs an
     ``id`` column on ``raw_series`` (production has one).
     """
-    if as_of_ts is None:
+    cut = known_at_cutoff(as_of, as_of_ts)
+    if cut is None:
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return pull_day is not None and pull_day <= as_of
 
         def known_by(day: date) -> bool:
             return day <= as_of
     else:
-        if as_of_ts.utcoffset() is None:
-            raise ValueError("as_of_ts must be timezone-aware")
-        cut = as_of_ts.astimezone(timezone.utc)
-        if cut >= _day_end(as_of):
-            raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
-
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return ts is not None and _utc_instant(ts) <= cut
 
