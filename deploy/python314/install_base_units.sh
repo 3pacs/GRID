@@ -10,14 +10,18 @@
 # apply, in order:
 #   1. capture all five installed units into a new run directory (mktemp -d under $BACKUP_ROOT, so each run gets a
 #      unique timestamped directory; no earlier before-image is ever overwritten), cp -p -n, sha256-verified, with
-#      a SHA256SUMS manifest; record each unit's MainPID and effective ExecStart (path + argv);
-#   2. preflight all five before any write. A unit passes only if the installed file is byte-for-byte the repo file
+#      a SHA256SUMS manifest; stage the five repo units once into RUN_DIR/incoming/ with an INCOMING.SHA256SUMS pin
+#      (preflight and the writes use only these staged bytes, never the repo files again); record each unit's
+#      MainPID and effective ExecStart (path + argv);
+#   2. preflight all five before any write. A unit passes only if the installed file is byte-for-byte the staged file
 #      with (a) the '# ' comment block directly above its single ExecStart removed and (b) the interpreter
 #      $VENV_PY put back to $OLD_PY, or if it already equals the repo file. Any other difference in any of the
 #      five aborts with exit 2 and writes nothing;
-#   3. write the pending units one by one (live sha re-checked against the capture just before each write, repo
-#      sha checked after). On any failure, stop, restore every unit this run touched from its before-image
-#      (cp -p, sha-verified), skip daemon-reload, exit 1 (exit 4 if a restore itself failed);
+#   3. write the pending units one by one. Before each write the live sha must still equal the capture; a unit that
+#      drifted is left exactly as found (never restored by this run). Only after that check passes does the unit
+#      join the restore set, and the staged copy (sha = its pin) is installed, the result checked against the pin.
+#      On a drift or a failed write, stop, restore the units this run wrote (cp -p, sha-verified), skip
+#      daemon-reload, exit 1 (exit 4 if a restore itself failed);
 #   4. only after every write succeeded: systemctl daemon-reload, then require the same MainPID, the same effective
 #      ExecStart and NeedDaemonReload=no for all five (exit 3 otherwise). Never restarts, starts or stops a unit.
 #
@@ -40,6 +44,7 @@ GROUP=${GRID_UNITS_GROUP:-root}
 
 die() { echo "ABORT: $*" >&2; exit 2; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+manifest_sha() { awk -v f="$2.service" '$2 == f { print $1 }' "$1"; }   # manifest_sha MANIFEST UNIT
 
 # The installed file the repo unit expects to replace: the repo unit without the '# ' comment block directly above
 # its single ExecStart line, and with $OLD_PY back as that line's interpreter. Non-zero if the repo unit does not
@@ -70,17 +75,17 @@ classify() {
   rm -f "$exp"
 }
 
-# preflight DIR_WITH_INSTALLED_COPIES: classifies all five, prints diffs, sets PENDING; returns 1 if any mismatch
+# preflight INSTALLED_DIR REPO_DIR: classifies all five, prints diffs, sets PENDING; returns 1 if any mismatch
 preflight() {
-  local dir=$1 u state bad=0
+  local dir=$1 repo=$2 u state bad=0
   PENDING=()
   for u in "${UNITS[@]}"; do
-    state=$(classify "$dir/$u.service" "$SRC/$u.service")
+    state=$(classify "$dir/$u.service" "$repo/$u.service")
     printf '%-9s %s.service\n' "$state" "$u"
     case $state in
-      pending) PENDING+=("$u"); diff -u "$dir/$u.service" "$SRC/$u.service" | sed 's/^/    /' || true ;;
+      pending) PENDING+=("$u"); diff -u "$dir/$u.service" "$repo/$u.service" | sed 's/^/    /' || true ;;
       installed) ;;
-      *) bad=1; diff -u "$dir/$u.service" "$SRC/$u.service" | sed 's/^/    /' || true ;;
+      *) bad=1; diff -u "$dir/$u.service" "$repo/$u.service" | sed 's/^/    /' || true ;;
     esac
   done
   return "$bad"
@@ -118,7 +123,7 @@ restore_units() {
   local run=$1 u want failed=0
   shift
   for u in "$@"; do
-    want=$(awk -v f="$u.service" '$2 == f { print $1 }' "$run/SHA256SUMS")
+    want=$(manifest_sha "$run/SHA256SUMS" "$u")
     if [[ -n "$want" && "$(sha "$TARGET/$u.service" 2>/dev/null || true)" == "$want" ]]; then
       echo "restored  $u.service (already the before-image)"; continue
     fi
@@ -131,13 +136,24 @@ restore_units() {
   return "$failed"
 }
 
+# stop_and_restore RUN_DIR STOPPED_AT [UNIT_THIS_RUN_WROTE...]: restore those, skip daemon-reload, exit 1 (4 if a
+# restore failed). The unit it stopped at is restored only if it is listed (its write was attempted).
+stop_and_restore() {
+  local run=$1 at=$2
+  shift 2
+  if [[ $# -eq 0 ]]; then echo "stopped at $at; nothing written by this run" | tee "$run/RESULT"; exit 1; fi
+  echo "restoring $* from $run (no daemon-reload)" >&2
+  if restore_units "$run" "$@"; then echo "stopped at $at; restored $*" > "$run/RESULT"; exit 1; fi
+  echo "stopped at $at; RESTORE FAILED" > "$run/RESULT"; exit 4
+}
+
 do_check() {
   check_files
-  if preflight "$TARGET"; then echo "preflight PASS (read-only; nothing written)"; else die "preflight FAILED: see diffs above"; fi
+  if preflight "$TARGET" "$SRC"; then echo "preflight PASS (read-only; nothing written)"; else die "preflight FAILED: see diffs above"; fi
 }
 
 do_apply() {
-  local u run b written=() s_live s_repo
+  local u run b written=() want
   check_files
   [[ -w "$TARGET" ]] || die "$TARGET not writable (run with sudo)"
   lock_backup_root
@@ -154,11 +170,18 @@ do_apply() {
     echo "$(sha "$b")  $u.service" >> "$run/SHA256SUMS"
   done
   chmod 0444 "$run/SHA256SUMS"
-  (cd "$SRC" && for u in "${UNITS[@]}"; do sha256sum "$u.service"; done) > "$run/SOURCE.SHA256SUMS"
+  # stage the approved incoming bytes once; from here on $SRC is never read again
+  mkdir "$run/incoming"
+  : > "$run/INCOMING.SHA256SUMS"
+  for u in "${UNITS[@]}"; do
+    cp -n "$SRC/$u.service" "$run/incoming/$u.service"
+    echo "$(sha "$run/incoming/$u.service")  $u.service" >> "$run/INCOMING.SHA256SUMS"
+  done
+  chmod 0444 "$run/incoming/"*.service "$run/INCOMING.SHA256SUMS"
   unit_state > "$run/state.before"
 
   # 2. exact preflight on the captured copies, all five, before any write
-  if ! preflight "$run"; then
+  if ! preflight "$run" "$run/incoming"; then
     echo "preflight FAILED" > "$run/RESULT"
     die "preflight FAILED: nothing written (before-images kept in $run)"
   fi
@@ -170,21 +193,21 @@ do_apply() {
     [[ "$(sha "$TARGET/$u.service")" == "$(sha "$run/$u.service")" ]] || die "$u.service changed since capture; nothing written"
   done
 
-  # 3. write; on any failure stop and restore what this run touched
+  # 3. write the staged bytes; on drift or failure stop and restore only what this run wrote
   for u in "${PENDING[@]}"; do
-    written+=("$u")
-    s_repo=$(sha "$SRC/$u.service")
-    s_live=$(sha "$TARGET/$u.service")
-    if [[ "$s_live" == "$(sha "$run/$u.service")" ]] \
-       && "$INSTALL" -m 0644 -o "$OWNER" -g "$GROUP" "$SRC/$u.service" "$TARGET/$u.service" \
-       && [[ "$(sha "$TARGET/$u.service")" == "$s_repo" ]]; then
+    if [[ "$(sha "$TARGET/$u.service")" != "$(manifest_sha "$run/SHA256SUMS" "$u")" ]]; then
+      echo "DRIFT     $u.service changed since capture; left as found, not restored by this run" >&2
+      stop_and_restore "$run" "$u" "${written[@]}"
+    fi
+    written+=("$u")   # drift check passed: from here this run may change the file, so it may restore it
+    want=$(manifest_sha "$run/INCOMING.SHA256SUMS" "$u")
+    if [[ -n "$want" && "$(sha "$run/incoming/$u.service")" == "$want" ]] \
+       && "$INSTALL" -m 0644 -o "$OWNER" -g "$GROUP" "$run/incoming/$u.service" "$TARGET/$u.service" \
+       && [[ "$(sha "$TARGET/$u.service")" == "$want" ]]; then
       echo "wrote     $u.service"
     else
-      echo "WRITE FAILED $u.service: restoring ${written[*]} from $run (no daemon-reload)" >&2
-      if restore_units "$run" "${written[@]}"; then
-        echo "write failed at $u; restored ${written[*]}" > "$run/RESULT"; exit 1
-      fi
-      echo "write failed at $u; RESTORE FAILED" > "$run/RESULT"; exit 4
+      echo "WRITE FAILED $u.service" >&2
+      stop_and_restore "$run" "$u" "${written[@]}"
     fi
   done
 
@@ -204,15 +227,16 @@ do_apply() {
 
 do_restore() {
   local run=${1:-} u s_live
-  [[ -n "$run" && -f "$run/SHA256SUMS" ]] || die "usage: restore RUN_DIR (a run directory with SHA256SUMS)"
+  [[ -n "$run" && -f "$run/SHA256SUMS" && -f "$run/INCOMING.SHA256SUMS" ]] \
+    || die "usage: restore RUN_DIR (an apply run directory with SHA256SUMS and INCOMING.SHA256SUMS)"
   check_files
   lock_backup_root
   for u in "${UNITS[@]}"; do   # verify every before-image and every live file before any write
-    [[ "$(sha "$run/$u.service")" == "$(awk -v f="$u.service" '$2 == f { print $1 }' "$run/SHA256SUMS")" ]] \
+    [[ "$(sha "$run/$u.service")" == "$(manifest_sha "$run/SHA256SUMS" "$u")" ]] \
       || die "before-image $run/$u.service does not match its SHA256SUMS entry"
     s_live=$(sha "$TARGET/$u.service")
-    [[ "$s_live" == "$(sha "$run/$u.service")" || "$s_live" == "$(sha "$SRC/$u.service")" ]] \
-      || die "$TARGET/$u.service is neither the before-image nor the repo unit; nothing restored"
+    [[ "$s_live" == "$(sha "$run/$u.service")" || "$s_live" == "$(manifest_sha "$run/INCOMING.SHA256SUMS" "$u")" ]] \
+      || die "$TARGET/$u.service is neither the before-image nor the unit this run installed; nothing restored"
   done
   restore_units "$run" "${UNITS[@]}" || exit 4
   "$SYSTEMCTL" daemon-reload

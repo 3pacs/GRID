@@ -38,11 +38,14 @@ esac
 exit 0
 """
 
-# fails on grid-scheduler (unit 3) after leaving a half-written file, like a full disk mid-copy
-INSTALL_FAIL_STUB = """#!/usr/bin/env bash
+# STUB_FAIL_UNIT: leave a half-written file and fail, like a full disk mid-copy.
+# STUB_AFTER_UNIT + STUB_TOUCH_FILE: after installing that unit, append a line to another file (an outside writer).
+INSTALL_STUB = """#!/usr/bin/env bash
 dest="${@: -1}"
-if [ "$(basename "$dest")" = grid-scheduler.service ]; then echo "[Unit" > "$dest"; exit 1; fi
-exec %s "$@"
+name=$(basename "$dest")
+if [ "$name" = "${STUB_FAIL_UNIT:-}" ]; then echo "[Unit" > "$dest"; exit 1; fi
+%s "$@" || exit $?
+if [ "$name" = "${STUB_AFTER_UNIT:-}" ]; then echo "# changed by someone else" >> "$STUB_TOUCH_FILE"; fi
 """
 
 
@@ -69,23 +72,27 @@ def executable(path: Path, text: str) -> Path:
 
 @pytest.fixture
 def host(tmp_path: Path) -> dict:
-    target, backups, stub = tmp_path / "etc", tmp_path / "backups", tmp_path / "bin"
+    target, backups, stub, src = tmp_path / "etc", tmp_path / "backups", tmp_path / "bin", tmp_path / "src"
     target.mkdir()
     stub.mkdir()
+    src.mkdir()
     for u in UNITS:
+        shutil.copyfile(SRC / f"{u}.service", src / f"{u}.service")
         (target / f"{u}.service").write_text(installed_text((SRC / f"{u}.service").read_text()))
         os.utime(target / f"{u}.service", (1_700_000_000, 1_700_000_000))
     executable(stub / "systemctl", SYSTEMCTL_STUB)
     real_install = shutil.which("install")
     assert real_install
-    executable(stub / "install-fail", INSTALL_FAIL_STUB % real_install)
+    executable(stub / "install", INSTALL_STUB % real_install)
     original = {u: (target / f"{u}.service").read_bytes() for u in UNITS}
-    return {"target": target, "backups": backups, "stub": stub, "original": original}
+    return {"target": target, "backups": backups, "stub": stub, "src": src, "original": original}
 
 
 def run(host: dict, *args: str, fail_install: bool = False, **extra: str) -> subprocess.CompletedProcess:
     env = dict(
         os.environ,
+        GRID_UNITS_SRC=str(host["src"]),
+        GRID_UNITS_INSTALL=str(host["stub"] / "install"),
         GRID_UNITS_TARGET=str(host["target"]),
         GRID_UNITS_BACKUP_ROOT=str(host["backups"]),
         GRID_UNITS_SYSTEMCTL=str(host["stub"] / "systemctl"),
@@ -93,9 +100,8 @@ def run(host: dict, *args: str, fail_install: bool = False, **extra: str) -> sub
         GRID_UNITS_GROUP=grp.getgrgid(os.getgid()).gr_name,
         **extra,
     )
-    env.pop("GRID_UNITS_SRC", None)
     if fail_install:
-        env["GRID_UNITS_INSTALL"] = str(host["stub"] / "install-fail")
+        env["STUB_FAIL_UNIT"] = "grid-scheduler.service"
     return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, check=False)
 
 
@@ -137,7 +143,7 @@ def test_check_is_read_only(host):
 def test_happy_path_writes_all_five_then_one_reload_and_no_restart(host):
     result = run(host, "apply")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert all(live(host, u) == (SRC / f"{u}.service").read_bytes() for u in UNITS)
+    assert all(live(host, u) == (host["src"] / f"{u}.service").read_bytes() for u in UNITS)
     assert all(stat.S_IMODE((host["target"] / f"{u}.service").stat().st_mode) == 0o644 for u in UNITS)
     assert systemctl_calls(host) == ["daemon-reload"]
     (run_dir,) = run_dirs(host)
@@ -185,7 +191,7 @@ def test_write_failure_on_unit_three_restores_units_one_to_three(host):
 def test_retry_keeps_the_first_runs_before_images(host):
     assert run(host, "apply", fail_install=True).returncode == 1
     first = run_dirs(host)[0]
-    first_bytes = {p.name: p.read_bytes() for p in first.iterdir()}
+    first_bytes = {p.relative_to(first): p.read_bytes() for p in first.rglob("*") if p.is_file()}
 
     retry = run(host, "apply")
     assert retry.returncode == 0, retry.stdout + retry.stderr
@@ -194,10 +200,10 @@ def test_retry_keeps_the_first_runs_before_images(host):
 
     dirs = run_dirs(host)
     assert len(dirs) == 3 and len({d.name for d in dirs}) == 3
-    assert {p.name: p.read_bytes() for p in first.iterdir()} == first_bytes
+    assert {p.relative_to(first): p.read_bytes() for p in first.rglob("*") if p.is_file()} == first_bytes
     assert_before_images(first, host["original"])
     images = [{u: (d / f"{u}.service").read_bytes() for u in UNITS} for d in dirs]
-    repo = {u: (SRC / f"{u}.service").read_bytes() for u in UNITS}
+    repo = {u: (host["src"] / f"{u}.service").read_bytes() for u in UNITS}
     assert images.count(host["original"]) == 2 and images.count(repo) == 1   # failed run, retry, no-op run
     assert systemctl_calls(host) == ["daemon-reload"]
 
@@ -215,3 +221,31 @@ def test_changed_main_pid_after_reload_fails_the_post_check(host):
     result = run(host, "apply", STUB_BUMP_PID="1")
     assert result.returncode == 3, result.stdout + result.stderr
     assert "restore" in result.stderr
+
+
+def test_unit_drifted_after_capture_is_left_as_found_and_earlier_writes_restored(host):
+    """Unit 1 valid and written; unit 2 changed by an outside writer after capture (during unit 1's install)."""
+    hermes = host["target"] / "grid-hermes.service"
+    result = run(host, "apply", STUB_AFTER_UNIT="grid-api.service", STUB_TOUCH_FILE=str(hermes))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "wrote     grid-api.service" in result.stdout
+    assert "DRIFT     grid-hermes.service" in result.stderr
+    assert live(host, "grid-api") == host["original"]["grid-api"]                 # this run's write undone
+    assert live(host, "grid-hermes") == host["original"]["grid-hermes"] + b"# changed by someone else\n"
+    for u in UNITS[2:]:                                                           # nothing later written
+        assert live(host, u) == host["original"][u]
+    assert "wrote     grid-scheduler" not in result.stdout
+    assert systemctl_calls(host) == []
+
+
+def test_repo_source_changed_after_preflight_installs_the_staged_bytes(host):
+    """The approved bytes are staged and pinned at preflight; a later change to the source is not installed."""
+    approved = (host["src"] / "grid-hermes.service").read_bytes()
+    result = run(host, "apply", STUB_AFTER_UNIT="grid-api.service",
+                 STUB_TOUCH_FILE=str(host["src"] / "grid-hermes.service"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (host["src"] / "grid-hermes.service").read_bytes() != approved
+    assert live(host, "grid-hermes") == approved
+    (run_dir,) = run_dirs(host)
+    assert (run_dir / "incoming" / "grid-hermes.service").read_bytes() == approved
+    assert systemctl_calls(host) == ["daemon-reload"]
