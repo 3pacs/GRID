@@ -1026,6 +1026,16 @@ def adjust_history_for_splits(
 # for a +9 % move); a lone 120.888 already divided by Yahoo with the split
 # recorded only after the clock, pulled later or on Friday 06-07's own
 # evening.
+#
+# Exemption (Anik, 2026-12-03, "Accept now, exempt later"; follow-up to #1552):
+# an index (``^``), futures contract (``=F``), FX pair (``=X``), crypto pair
+# (``-USD``) or the dollar index (``DX-Y.NYB``) has no shares
+# to split, so its yfinance close establishes basis on its own
+# (:func:`cannot_split`) -- unless a split is recorded for the symbol, which
+# contradicts the shape and fails closed. Widened the same day to crypto pairs
+# (``-USD``) and the dollar index (``DX-Y.NYB``); other dotted listings get no
+# exemption. Only a yfinance close is exempt: a blank or unknown source never
+# establishes basis.
 
 AS_TRADED_BASIS = "as_traded_close"
 SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
@@ -1061,13 +1071,51 @@ class BasisClose:
         return not (self.ambiguous or self.uncorroborated)
 
 
-def basis_established(source: str) -> bool:
+def cannot_split(symbol: str | None) -> bool:
+    """True for a Yahoo symbol whose instrument has no shares to split.
+
+    Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
+    ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
+    (``scripts.score_oracle_trades.get_yf_symbol``). On Yahoo a bare ``BTC`` or
+    ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
+    can split.
+
+    Exempt, by symbol shape only: an index (``^GSPC``, ``^VIX``), a futures
+    contract (``CL=F``), an FX pair (``EURUSD=X``), a crypto pair (``BTC-USD``,
+    ``ETH-USD``, ``SOL-USD``: Yahoo's crypto shape, which no US equity uses)
+    and the dollar index ``DX-Y.NYB``. No split can be pending at a pull, so a
+    Yahoo close of one is as traded. Stocks, ETFs and dotted listings other
+    than ``DX-Y.NYB`` (``ATD.TO`` is a stock) get no exemption.
+
+    The one shared definition (Anik, 2026-12-03): the completed-close basis
+    rule (:func:`basis_established`, #1554) and realized-outcome grading
+    ``oracle_expiry_close_v3`` (#1537 PR 2) both use it.
+    """
+    if not symbol:
+        return False
+    s = symbol.strip().upper()
+    return (s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+            or s.endswith("-USD") or s == "DX-Y.NYB")
+
+
+def basis_established(source: str | None, *, symbol: str | None = None,
+                      splits: Iterable[SplitEvent] = ()) -> bool:
     """Whether a completed-close vintage from ``source`` establishes its label's split basis.
 
-    Only a TIINGO close does (as traded). Same predicate as #1550's
+    A TIINGO close does (as traded); same predicate as #1550's
     ``evaluation.prices._basis_established``; see the "Known basis" comment.
+    Exemption (Anik, 2026-12-03, "Accept now, exempt later"): a **yfinance**
+    close (:data:`SPLIT_ADJUSTED_AT_PULL_SOURCES`) of an instrument that
+    :func:`cannot_split` does too, unless a split is recorded for it -- a
+    contradiction, so it fails closed. Any other source, blank or unknown,
+    never establishes basis (Codex HOLD on #1554, review 6167618930).
     """
-    return source.lower() == "tiingo"
+    src = (source or "").strip().lower()
+    if src == "tiingo":
+        return True
+    if src not in {s.lower() for s in SPLIT_ADJUSTED_AT_PULL_SOURCES}:
+        return False
+    return cannot_split(symbol) and not any(True for _ in splits)
 
 
 def read_completed_closes_on_basis(
@@ -1119,7 +1167,7 @@ def read_completed_closes_on_basis(
                     stored, d, basis_date=target, splits=splits,
                     source=src, pull_timestamp=pulled,
                 )))
-                if basis_established(src):
+                if basis_established(src, symbol=symbol, splits=splits):
                     known.setdefault(d, []).append((pulled, rebased[d][-1][3]))
     out: dict[date, BasisClose] = {}
     for d, vintages in rebased.items():
