@@ -72,6 +72,14 @@ ETF_FLOW_TICKERS: list[str] = [
     "XLF",   # Financial Select
     "XLE",   # Energy Select
     "XLV",   # Healthcare Select
+    # Spot bitcoin ETFs, read by analysis/money_flow_engine/layer_crypto.py's
+    # BTC ETF node (owner decision 2026-12-03, slice F Q5). Same arithmetic
+    # as the ETFs above. IBIT and FBTC list from 2024-01-11. GBTC was the
+    # Grayscale Bitcoin Trust before it converted to an ETF that day, so its
+    # bars before 2024-01-11 are the trust's OTC trading, not an ETF's.
+    "IBIT",  # iShares Bitcoin Trust
+    "GBTC",  # Grayscale Bitcoin Trust
+    "FBTC",  # Fidelity Wise Origin Bitcoin Fund
 ]
 
 # Rolling windows for flow computation
