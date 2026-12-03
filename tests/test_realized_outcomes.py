@@ -466,11 +466,48 @@ def test_v3_exempts_instruments_that_cannot_split_from_the_tiingo_anchor():
     assert _v3(_pred(TUE, ticker="DXY"), both).reason == "sources_disagree"
 
 
-def test_v3_exemption_fails_closed_when_a_split_is_recorded_for_the_symbol():
+@pytest.mark.parametrize("with_tiingo", [False, True])
+def test_v3_refuses_a_split_recorded_for_a_non_splitting_symbol_before_any_anchor(with_tiingo):
+    """Codex HOLD 6167358572: the contradiction is refused first, Tiingo present or not."""
     split = SplitEvent("DX-Y.NYB", date(2026, 10, 1), 2.0, "yfinance", datetime(2026, 10, 2, tzinfo=UTC))
-    market = _market(_v("DXY", TUE, 101.0, source="yfinance"), splits={"DXY": [split]})
-    out = _v3(_pred(TUE, ticker="DXY"), market, now=datetime(2026, 11, 8, tzinfo=UTC))
-    assert (out.status, out.reason) == ("no_data", "split_basis_uncorroborated")
+    vintages = [_v("DXY", TUE, 101.0, source="yfinance")]
+    if with_tiingo:
+        vintages.append(_v("DXY", TUE, 101.0))
+    market = _market(*vintages, splits={"DXY": [split]})
+    out = _v3(_pred(TUE, ticker="DXY"), market, now=_ny(TUE, 21))     # inside the grace window
+    assert (out.status, out.reason, out.note) == (
+        "no_data", "split_recorded_for_non_splitting_symbol", ro.NOTE_SPLIT_CONTRADICTS_NON_SPLITTING)
+    assert len(out.evidence) == len(vintages)
+    # The same data without the contradictory split prices on the anchor.
+    clean = _market(*vintages)
+    assert _v3(_pred(TUE, ticker="DXY"), clean).status == "verdict"
+
+
+class _SplitStoreDown(InMemorySettledMarket):
+    """A market whose split store fails: a no-close row must never ask it."""
+
+    calls = 0
+
+    def split_events(self, ticker, *, known_at):
+        type(self).calls += 1
+        raise RuntimeError("split store unavailable")
+
+
+@pytest.mark.parametrize("rule", [ro.V2_1, ro.V3], ids=["v2_1", "v3"])
+def test_a_row_without_a_settled_close_never_reads_the_split_book(rule):
+    """Codex HOLD 6167358572: v2_1's order is close first, splits after."""
+    _SplitStoreDown.calls = 0
+    market = _SplitStoreDown({"SPY": [_v("SPY", TUE, 120.0, received=_ny(TUE, 11))]})  # intraday only
+    inside = realize(_pred(TUE), market, now=_ny(TUE, 21), rule=rule)
+    after = realize(_pred(TUE), market, now=datetime(2026, 11, 8, tzinfo=UTC), rule=rule)
+    assert (inside.status, after.status, after.reason) == ("pending", "no_data", "no_price")
+    assert ro.settled_closes(market, "SPY", start=TUE, end=TUE, known_at=AFTER, rule=rule) == {}
+    assert _SplitStoreDown.calls == 0
+    # Once a close exists the split book is read (once), and a failure propagates.
+    priced = _SplitStoreDown({"SPY": [_v("SPY", TUE, 103.0)]})
+    with pytest.raises(RuntimeError, match="split store unavailable"):
+        realize(_pred(TUE), priced, now=AFTER, rule=rule)
+    assert _SplitStoreDown.calls == 1
 
 
 def test_settled_closes_under_v3_follow_the_same_choice():

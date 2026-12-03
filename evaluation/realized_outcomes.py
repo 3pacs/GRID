@@ -253,8 +253,10 @@ V2_1 = GradingRule(
 # evaluator (Anik: "Tiingo anchors"). The price is the newest Tiingo vintage on
 # the entry basis. Instruments that cannot split (store.observations.
 # cannot_split: indices, futures, FX, crypto, DXY) are exempt: their newest
-# close from any source prices the date, after the same agreement check, unless
-# a split is recorded for them (Anik: "Yes, exempt them"). Session choice, lookback, creation boundary, grace and
+# close from any source prices the date, after the same agreement check (Anik:
+# "Yes, exempt them"). A split recorded for such a symbol contradicts the
+# exemption: the date is No data "split_recorded_for_non_splitting_symbol",
+# whichever source has it, Tiingo included. Session choice, lookback, creation boundary, grace and
 # thresholds are v2_1's.
 V3 = GradingRule(
     version="oracle_expiry_close_v3",
@@ -280,6 +282,7 @@ NOTE_NO_SESSION = "No trading session closed between creation and expiry"
 NOTE_DIRECTION_NOT_GRADEABLE = "Direction not gradeable"
 NOTE_SOURCES_DISAGREE = "Settled close sources disagree"
 NOTE_SPLIT_BASIS_UNCORROBORATED = "No Tiingo close establishes the split basis"
+NOTE_SPLIT_CONTRADICTS_NON_SPLITTING = "A split is recorded for an instrument that cannot split"
 # Separates the legacy note from the rule/reason tag on a stored No data note.
 # A reader that matched a legacy note by equality matches
 # ``note = :legacy OR note LIKE :legacy || ' [%'`` (scripts/score_oracle_trades.py).
@@ -291,6 +294,7 @@ REASON_ENTRY_NOT_MEASURED = "entry_not_measured"
 REASON_DIRECTION_NOT_GRADEABLE = "direction_not_gradeable"
 REASON_SOURCES_DISAGREE = "sources_disagree"
 REASON_SPLIT_BASIS_UNCORROBORATED = "split_basis_uncorroborated"
+REASON_SPLIT_CONTRADICTS_NON_SPLITTING = "split_recorded_for_non_splitting_symbol"
 REASON_HELD_LEGACY_ENTRY = "legacy_entry_price"
 REASON_HELD_UNMARKED_NULL_ENTRY = "unmarked_null_entry_price"
 
@@ -582,9 +586,7 @@ def _settled_vintages(
     ))
 
 
-def _v3_anchor(
-    considered: Sequence[CloseVintage], *, ticker: str, splits: Sequence[SplitEvent],
-) -> CloseVintage | None:
+def _v3_anchor(considered: Sequence[CloseVintage], *, ticker: str) -> CloseVintage | None:
     """The vintage that establishes the date, else none.
 
     The policy of v3 (Anik, 2026-12-03): "Tiingo anchors" (#1550) -- TIINGO's
@@ -592,33 +594,57 @@ def _v3_anchor(
     newest Tiingo close establishes the date and Yahoo only corroborates. "Yes,
     exempt them" -- an instrument that cannot split
     (:func:`store.observations.cannot_split`: indices, futures, FX, crypto,
-    DXY) has no basis to establish, so its newest close from any source does,
-    unless a split is recorded for it (a contradiction: fail closed).
+    DXY) has no basis to establish, so its newest close from any source does.
+    A split recorded for such an instrument is refused before this is asked
+    (:func:`_choose`).
     """
     tiingo = [v for v in considered if v.source.lower() == "tiingo"]
     if tiingo:
         return max(tiingo, key=lambda v: v.received_at)
-    if cannot_split(yf_symbol(ticker)) and not splits:
+    if cannot_split(yf_symbol(ticker)):
         return max(considered, key=lambda v: v.received_at)
     return None
 
 
+def _lazy_splits(market: SettledMarket, ticker: str, known_at: datetime) -> Callable[[], list[SplitEvent]]:
+    """The split book, read on first use only (once per call site).
+
+    v2_1 never reads splits for a date with no settled close: an unavailable
+    split store must not block a Pending or No data outcome, and a no-close row
+    pays no split read.
+    """
+    cache: list[list[SplitEvent]] = []
+
+    def read() -> list[SplitEvent]:
+        if not cache:
+            cache.append(_known_splits(market.split_events(ticker, known_at=known_at), known_at))
+        return cache[0]
+
+    return read
+
+
 def _choose(
     vintages: Sequence[CloseVintage], ticker: str, d: date, rule: GradingRule, *,
-    basis_date: date | None, splits: Sequence[SplitEvent],
+    basis_date: date | None, splits: Callable[[], Sequence[SplitEvent]],
 ) -> _Choice:
+    """The date's close under ``rule``; ``splits`` is called only once a close exists."""
     if rule.combine == "first_source":
         close = _pick_first_source(vintages, ticker, d, rule)
         return _Choice(close, considered=(close,) if close else ())
     considered = _settled_vintages(vintages, ticker, d, rule)
     if not considered:
         return _Choice(None)
-    anchor = _v3_anchor(considered, ticker=ticker, splits=splits)
+    book = splits()
+    if cannot_split(yf_symbol(ticker)) and book:
+        # A split recorded for an instrument that cannot split contradicts the
+        # shape the exemption rests on: refuse the date, whichever source has it.
+        return _Choice(None, REASON_SPLIT_CONTRADICTS_NON_SPLITTING, considered)
+    anchor = _v3_anchor(considered, ticker=ticker)
     if anchor is None:
         return _Choice(None, REASON_SPLIT_BASIS_UNCORROBORATED, considered)
     # Same split basis first, then agreement: a Yahoo close pulled after a split
     # differs from TIINGO's as-traded close by the ratio until both are rebased.
-    rebased = [close_in_entry_basis(v, basis_date if basis_date else d, splits)[0]
+    rebased = [close_in_entry_basis(v, basis_date if basis_date else d, book)[0]
                for v in considered]
     lo, hi = min(rebased), max(rebased)
     if (hi - lo) / lo > rule.tolerance:
@@ -643,8 +669,7 @@ def settled_closes(
                               settled_after=_settled_after(ticker)),
         ticker, start=start, end=end, known_at=known_at,
     )
-    splits = (() if rule.combine == "first_source"
-              else _known_splits(market.split_events(ticker, known_at=known_at), known_at))
+    splits = _lazy_splits(market, ticker, known_at)
     out: dict[date, CloseVintage] = {}
     for d in sorted({v.obs_date for v in vintages}):
         chosen = _choose(vintages, ticker, d, rule, basis_date=d, splits=splits).close
@@ -775,15 +800,16 @@ def realize(
                               settled_after=_settled_after(ticker)),
         ticker, start=session, end=min(session, expiry), known_at=known_at,
     )
-    splits = _known_splits(market.split_events(ticker, known_at=known_at), known_at)
+    splits = _lazy_splits(market, ticker, known_at)
     basis_date = _created_basis_date(prediction.created_at)
     choice = _choose(vintages, ticker, session, rule, basis_date=basis_date, splits=splits)
     close = choice.close
     if close is None:
-        if choice.reason == REASON_SOURCES_DISAGREE:  # more vintages cannot remove a disagreement
-            return outcome(STATUS_NO_DATA, reason=REASON_SOURCES_DISAGREE,
-                           note=NOTE_SOURCES_DISAGREE, session_date=session,
-                           evidence=choice.considered)
+        final = {REASON_SOURCES_DISAGREE: NOTE_SOURCES_DISAGREE,
+                 REASON_SPLIT_CONTRADICTS_NON_SPLITTING: NOTE_SPLIT_CONTRADICTS_NON_SPLITTING}
+        if choice.reason in final:  # more vintages cannot remove either finding
+            return outcome(STATUS_NO_DATA, reason=choice.reason, note=final[choice.reason],
+                           session_date=session, evidence=choice.considered)
         deadline = session_settled_utc(ticker, session) + timedelta(days=grace_days)
         if known_at < deadline:
             return outcome(STATUS_PENDING, session_date=session, evidence=choice.considered)
@@ -794,7 +820,7 @@ def realize(
         return outcome(STATUS_NO_DATA, reason=REASON_NO_PRICE, note=NOTE_NO_PRICE,
                        session_date=session)
 
-    adjusted, factor = close_in_entry_basis(close, basis_date, splits)
+    adjusted, factor = close_in_entry_basis(close, basis_date, splits())
     verdict, move, pnl = verdict_for(side, entry, adjusted, prediction.expected_move_pct, rule)
     return outcome(
         STATUS_VERDICT, verdict=verdict, session_date=session, raw_close=float(close.value),
