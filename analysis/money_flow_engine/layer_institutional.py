@@ -13,7 +13,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from .etf_flow_evidence import known_5d_flows
+from store.etf_flow_windows import read_etf_flow_window
+
 from .types import FlowLayer, FlowNode
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -122,10 +123,11 @@ def _build_etf_flow_proxy(engine: Engine, as_of: date) -> FlowNode:
     Looks for series matching ``ETF_FLOW:<ticker>:5d`` pattern.
 
     Point-in-time: a date's value is the newest vintage *pulled by the end of
-    the UTC day* ``as_of`` (``etf_flow_evidence.known_5d_flows``, pull
-    evidence only). The writer revises a recent date whose value changed, and
-    stores a date no earlier than the day after it; neither a later revision
-    nor a date first stored after ``as_of`` can reach a read for ``as_of``.
+    the UTC day* ``as_of`` (``store.etf_flow_windows.read_etf_flow_window``,
+    pull evidence only). The writer revises a recent date whose value changed,
+    and stores a date no earlier than the day after it; neither a later
+    revision nor a date first stored after ``as_of`` can reach a read for
+    ``as_of``. The window is still 10 calendar days, so the value is unchanged.
     """
     value: float | None = None
     etf_count = 0
@@ -133,11 +135,12 @@ def _build_etf_flow_proxy(engine: Engine, as_of: date) -> FlowNode:
 
     try:
         with engine.connect() as conn:
-            held = known_5d_flows(conn, as_of, lookback)
+            window = read_etf_flow_window(conn, as_of=as_of, metric="5d", start=lookback)
         # The latest date of each ETF that was held by the end of as_of.
-        if held:
-            value = sum(observations[-1].value for observations in held.values())
-            etf_count = len(held)
+        latest = window.latest()
+        if latest:
+            value = sum(held.value for held in latest.values())
+            etf_count = len(latest)
     except Exception as exc:
         log.warning("etf_flow_proxy query failed: {}", exc)
 

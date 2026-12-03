@@ -212,6 +212,15 @@ _LATEST_SQL = (
     "ORDER BY r.obs_date DESC, r.pull_timestamp DESC LIMIT 1"
 )
 
+# _WINDOW_SQL with a deterministic tiebreak: two vintages of one date pulled at
+# the same instant resolve to the higher raw_series id (the later insert).
+# Opt-in (read_window_known_at(id_tiebreak=True)) because older fixtures and
+# readers do not select or declare an id column.
+_WINDOW_ID_SQL = _WINDOW_SQL.replace(
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC",
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC, r.id DESC",
+)
+
 # Cheap pre-check for read_latest: names only, no values, so it is far
 # lighter than fetching the whole bounded window just to test for mixing.
 _SOURCE_NAMES_SQL = (
@@ -479,6 +488,7 @@ def read_window_known_at(
     source: str | None = None,
     start: date | None = None,
     as_of_ts: datetime | None = None,
+    id_tiebreak: bool = False,
 ) -> list[Observation]:
     """Accepted observations of ``series_id`` that were known by the end of ``as_of``.
 
@@ -515,6 +525,10 @@ def read_window_known_at(
     There is no modeled path: a modeled known-at date never admits a row GRID first pulled later. A release
     override can still delay a row: it counts only once the override's whole UTC day has ended by ``as_of_ts``,
     since the time of day is not known. Without ``as_of_ts`` the result is exactly the end-of-day read above.
+
+    ``id_tiebreak=True`` orders vintages pulled at the same instant by ``raw_series.id`` (highest first), so
+    "newest vintage" is deterministic; without it their order is whatever the database returns. It needs an
+    ``id`` column on ``raw_series`` (production has one).
     """
     if as_of_ts is None:
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
@@ -536,7 +550,7 @@ def read_window_known_at(
             return _day_end(day) <= cut
 
     rows = conn.execute(
-        text(_WINDOW_SQL),
+        text(_WINDOW_ID_SQL if id_tiebreak else _WINDOW_SQL),
         {
             "sid": series_id, "ok": SUCCESS, "source": source,
             "start": start, "as_of": as_of, "as_of_ts": None,

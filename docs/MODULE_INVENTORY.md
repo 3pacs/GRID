@@ -4003,6 +4003,12 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `config`, `datetime`, `io`, `loguru`, `minio`
 **Imported by:** `api/routers/blob.py`
 
+#### `store/etf_flow_windows.py` — 227 LOC
+**Docstring:** ETF flow over a window: the one read of the ``ETF_FLOW:<T>:{5d,20d,accel}`` series.
+**Functions:** `read_etf_flow_window` (tickers, a window in New York exchange sessions or a calendar start, `as_of` / aware `as_of_ts` -> per-ETF values with the unit named, "unsigned dollar volume", and `known_at`; vintage rule SUCCESS, newest pull, id tiebreak, pulled by the end of UTC day `as_of`, via `store.observations.read_window_known_at`), `EtfFlowWindow`, `EtfFlowValue`, `session_window_start`, `series_id`, `UNITS`, `METRICS`, `VINTAGE_RULE`
+**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `ingestion`, `sqlalchemy`, `store`, `typing`
+**Imported by:** `analysis/money_flow_engine/etf_flow_evidence.py`, `analysis/money_flow_engine/layer_institutional.py`
+
 #### `store/graph.py` — 424 LOC
 **Docstring:** Apache AGE graph query wrapper for GRID.
 **Functions:** `GraphStore`, `analytics_table`, `get_actor_analytics`, `get_community_members`, `get_top_actors`, `get_community_list`, `get_community_category_mix`, `get_graph_store`
