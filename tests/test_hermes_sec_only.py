@@ -813,10 +813,18 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # _oracle_forward_next_gap helper (600 s after an all-abstained or
         # capture-less pass, else hourly). No SEC, FINRA or dispatch-prefix
         # change. Needs reviewer acceptance like the prior pins.
+        # OPER re-pinned c40aaf76 -> eca7cbd1 (2026-12-01,
+        # claude/oracle-no-vote-reasons-20261201): reporting only. The forward
+        # pass carries pass_outcome's new no_vote_reasons (how the models left
+        # each ticker without a forecast) into its no_result log line, its
+        # result dict, and _record_oracle_forward_outcome, which gains a
+        # keyword-only no_vote_reasons argument passed to outcome_note. No
+        # status, gate, interval, SEC, FINRA or dispatch-prefix change.
+        # Needs reviewer acceptance like the prior pins.
         # PR1102 (9fe8b16b) replaces the ordinary Oracle slot with a bounded
         # forward pass and adds its helpers and budget. The SEC dispatch
         # prefix and entire smart_scheduler.py match parent 18e49822.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','c40aaf76d86f87b1c48ebac3f720a5d2698cd2bcebc0f98f97f6c4f277d76f3f'),(SCHED,'\nimport calendar\n','bb3f67d02233d956f54c3634367f95dfd4e458b4c5e7589576cadd510d63ec6b')]:
+        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','bb3f67d02233d956f54c3634367f95dfd4e458b4c5e7589576cadd510d63ec6b')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
