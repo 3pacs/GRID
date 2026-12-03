@@ -277,7 +277,7 @@ def test_gex_levels_with_age_and_private_label(engine):
     seen = {"SPY": {"owner": _profile("b-schwab"), "public": _profile("b-cboe", snap="2026-12-02")},
             "QQQ": {"owner": {"available": False, "reason": "no verified prior close for QQQ"}, "public": {}}}
     with engine.begin() as c:
-        c.execute(text("INSERT INTO dealer_gex_daily (obs_date, ticker, spot_price, gamma_flip_strike, gex_regime,"
+        c.execute(text("INSERT INTO dealer_gex_daily (obs_date, ticker, spot_price, gamma_flip_strike, regime,"
                        " created_at) VALUES ('2026-12-01','SPY',732.9,728.55,'NEUTRAL','2026-12-02 23:05:10+00:00')"))
     sec = L.gex_levels(engine, PREV, AS_OF, reader=lambda e, t: seen[t])
     text_ = "\n".join(sec.lines)
@@ -385,7 +385,7 @@ def test_safe_redacts_credentials_but_keeps_plain_asks():
     ("{'access_token':'AT-999'}", "AT-999"),
     ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
     ("Authorization: Bearer abc.def.ghi", "abc.def.ghi"),
-    ("failed postgres://grid:pw0rd@db.local/griddb", "pw0rd"),
+    ("failed postgres://grid:testpass@db.local/griddb", "testpass"),
     ("SCHWAB_APP_PRIVATE_KEY=MIIEvQ", "MIIEvQ"),
     ("X-Api-Key: k-777", "k-777"),
 ])

@@ -507,7 +507,7 @@ def market_state_section(engine: Any, session: B.SessionTimes, prev_day: date, a
 
 _GEX_STORED_SQL = text(
     "SELECT obs_date, ticker, COALESCE(spot, spot_price) AS spot, COALESCE(gamma_flip, gamma_flip_strike) AS flip,"
-    " COALESCE(regime, gex_regime) AS regime, gamma_wall, put_wall, call_wall, created_at, available_at"
+    " regime, gamma_wall, put_wall, call_wall, created_at, available_at"
     " FROM dealer_gex_daily WHERE ticker = :t AND COALESCE(available_at, created_at) <= :as_of"
     " ORDER BY obs_date DESC, created_at DESC LIMIT 1")
 
