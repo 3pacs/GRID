@@ -20,6 +20,11 @@ through here for a past date:
   first received later is not returned.
 * ``is_historical`` says when that is required. On or after today's UTC date
   a builder may keep reading its current view.
+
+Since slice F PR 2 the market and crypto layers' ETF nodes read
+``store.etf_flow_windows.read_etf_flow_span`` for every ``as_of`` (one value
+per ETF, never a sum of overlapping windows) and no current view at all;
+``RAW_SOURCE`` and ``utc_today`` remain shared from here.
 """
 
 from __future__ import annotations

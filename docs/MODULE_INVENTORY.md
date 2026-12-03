@@ -4010,11 +4010,11 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `config`, `datetime`, `io`, `loguru`, `minio`
 **Imported by:** `api/routers/blob.py`
 
-#### `store/etf_flow_windows.py` — 227 LOC
+#### `store/etf_flow_windows.py` — 406 LOC
 **Docstring:** ETF flow over a window: the one read of the ``ETF_FLOW:<T>:{5d,20d,accel}`` series.
-**Functions:** `read_etf_flow_window` (tickers, a window in New York exchange sessions or a calendar start, `as_of` / aware `as_of_ts` -> per-ETF values with the unit named, "unsigned dollar volume", and `known_at`; vintage rule SUCCESS, newest pull, id tiebreak, pulled by the end of UTC day `as_of`, via `store.observations.read_window_known_at`), `EtfFlowWindow`, `EtfFlowValue`, `session_window_start`, `series_id`, `UNITS`, `METRICS`, `VINTAGE_RULE`
-**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `ingestion`, `sqlalchemy`, `store`, `typing`
-**Imported by:** `analysis/money_flow_engine/etf_flow_evidence.py`, `analysis/money_flow_engine/layer_institutional.py`
+**Functions:** `read_etf_flow_window` (tickers, a window in New York exchange sessions or a calendar start, `as_of` / aware `as_of_ts` -> per-ETF values with the unit named, "unsigned dollar volume", and `known_at`; vintage rule SUCCESS, newest pull, id tiebreak, pulled by the end of UTC day `as_of`, via `store.observations.read_window_known_at`), `EtfFlowWindow`, `EtfFlowValue`, `session_window_start`, `series_id`, `UNITS`, `METRICS`, `VINTAGE_RULE`, `read_etf_flow_span` (one value per ETF over a span, owner decision Q2: the latest 5d for up to 5 sessions, the latest 20d for longer, dated within the metric's own sessions), `EtfFlowSpan`, `sessions_in_span`, `span_metric`, `SPAN_RULE`, `read_etf_flow_payloads` (raw_payload of the exact vintage read)
+**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `ingestion`, `json`, `sqlalchemy`, `store`, `typing`
+**Imported by:** `analysis/money_flow_engine/etf_flow_evidence.py`, `analysis/money_flow_engine/layer_institutional.py`, `analysis/money_flow_engine/layer_market.py`, `analysis/money_flow_engine/layer_crypto.py`, `intelligence/dollar_flows.py`, `ingestion/flow_materializer.py`, `api/routers/flows.py`
 
 #### `store/graph.py` — 424 LOC
 **Docstring:** Apache AGE graph query wrapper for GRID.
