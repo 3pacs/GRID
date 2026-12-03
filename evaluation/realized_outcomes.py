@@ -1216,9 +1216,10 @@ def rescore_predictions(
     ``oracle_prediction_rescores`` (exploratory hindsight, never official;
     ON CONFLICT DO NOTHING), with ``status``, ``reason`` and ``evidence``
     (every close vintage the outcome stands on). Pending and Held outcomes
-    are counted, not appended. ``apply`` needs migration
-    ``op_rescores_no_data_20261203``; without it the run raises before
-    writing.
+    are counted, not appended. ``apply`` needs the table in the shape
+    migration ``op_rescores_no_data_20261203`` leaves (every column,
+    constraint and append-only trigger, :mod:`evaluation.rescore_table`);
+    otherwise the run raises before writing.
     """
     rule = _rule(rule)
     known_at = _clock(now if now is not None else datetime.now(timezone.utc))
@@ -1234,11 +1235,12 @@ def rescore_predictions(
         if pg:
             conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         has_table = inspect(conn).has_table(RESCORE_TABLE)
-        if apply and not (has_table and "status" in {
-                c["name"] for c in inspect(conn).get_columns(RESCORE_TABLE)}):
-            raise RuntimeError(
-                f"{RESCORE_TABLE} lacks the No data shape; it is created by migration "
-                f"{RESCORE_MIGRATION}")
+        if apply:
+            # Every postcondition of the migration, not just one column: a drifted or
+            # half-applied table is never written to (evaluation.rescore_table).
+            from evaluation.rescore_table import require_ready
+
+            require_ready(conn)
         already = ({r[0] for r in conn.execute(text(_RESCORED_IDS_SQL), {"v": version})}
                    if has_table else set())
         inserts: list[dict[str, Any]] = []

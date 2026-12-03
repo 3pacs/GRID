@@ -245,3 +245,72 @@ def test_rescore_apply_appends_verdict_and_no_data_rows_with_jsonb_evidence_once
     assert rows["graded"][4]["vintages"][0]["source"] == "TIINGO"      # JSONB comes back as a dict
     assert rows["missing"][:4] == ("no_data", None, "no_price", None)
     assert rows["missing"][4]["vintages"] == []
+
+
+# ── Codex HOLD 6167618616: partial or drifted shapes are refused, never stamped ─
+
+def _status(engine) -> tuple[str, list[str]]:
+    from evaluation.rescore_table import table_status
+
+    with engine.connect() as conn:
+        return table_status(conn)
+
+
+def _rescore_apply(engine) -> None:
+    import evaluation.realized_outcomes as ro
+
+    ro.rescore_predictions(engine, rule=ro.LIVE_RULE, now=datetime(2026, 12, 3, tzinfo=UTC), apply=True)
+
+
+def test_table_status_reads_absent_legacy_and_ready(pg):
+    assert _status(pg) == ("absent", [])
+    _legacy_table(pg)
+    assert _status(pg) == ("legacy", [])
+    _run(pg, "upgrade")
+    assert _status(pg) == ("ready", [])
+
+
+def test_a_partial_table_with_only_status_is_refused_by_the_migration_and_the_writer(pg):
+    _legacy_table(pg)
+    with pg.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE oracle_prediction_rescores ADD COLUMN status TEXT NOT NULL DEFAULT 'verdict'"))
+    state, problems = _status(pg)
+    assert state == "partial"
+    assert "missing column reason" in problems and "missing column evidence" in problems
+    assert "missing trigger oracle_prediction_rescores_no_row_mutation" in problems
+    with pytest.raises(RuntimeError, match="partial before upgrade"):
+        _run(pg, "upgrade")
+    cols = _columns(pg)
+    assert "reason" not in cols and "evidence" not in cols and cols["verdict"] == "NO"   # nothing changed
+    with pytest.raises(RuntimeError, match="is partial, not the shape migration op_rescores_no_data_20261203"):
+        _rescore_apply(pg)
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM oracle_prediction_rescores")).scalar() == 1
+
+
+@pytest.mark.parametrize("drift, problem", [
+    ("DROP TRIGGER oracle_prediction_rescores_no_row_mutation ON oracle_prediction_rescores",
+     "missing trigger oracle_prediction_rescores_no_row_mutation"),
+    ("ALTER TABLE oracle_prediction_rescores DISABLE TRIGGER oracle_prediction_rescores_no_truncate",
+     "trigger oracle_prediction_rescores_no_truncate is not enabled"),
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_outcome_shape; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_outcome_shape "
+     "CHECK (status IS NOT NULL) NOT VALID",
+     "constraint oracle_prediction_rescores_outcome_shape is not a validated CHECK"),
+    ("ALTER TABLE oracle_prediction_rescores ALTER COLUMN reason TYPE VARCHAR(20)",
+     "reason is character varying(20), expected text"),
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_official_check",
+     "missing constraint oracle_prediction_rescores_official_check"),
+])
+def test_a_drifted_migrated_table_is_partial_and_neither_restamped_nor_written(pg, drift, problem):
+    _run(pg, "upgrade")
+    with pg.begin() as conn:
+        for stmt in drift.split("; "):
+            conn.execute(text(stmt))
+    state, problems = _status(pg)
+    assert state == "partial" and any(p.startswith(problem) for p in problems), problems
+    with pytest.raises(RuntimeError, match="partial before upgrade"):
+        _run(pg, "upgrade")
+    with pytest.raises(RuntimeError, match="is partial"):
+        _rescore_apply(pg)

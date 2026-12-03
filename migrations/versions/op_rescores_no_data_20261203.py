@@ -16,6 +16,13 @@ CHECK IN ('hit', 'partial', 'miss'), and every price column NOT NULL.
 
 What upgrade() does
 -------------------
+The table's shape is read first (``evaluation.rescore_table.table_status``: ``absent``,
+``legacy``, ``ready`` or ``partial``). ``ready`` is a no-op; ``partial`` (a drifted or
+half-applied table: any missing column, nullability, constraint, guard or trigger) is refused
+before any change and never stamped; ``absent`` and ``legacy`` are upgraded, and the result must
+read ``ready`` or the migration raises and rolls back. ``rescore_predictions(apply=True)`` writes
+only to a ``ready`` table (the same check).
+
 * No table yet (a fresh database: schema.sql does not create it): creates it in the
   ``_RESCORE_DDL`` shape first, so both paths end in the same place.
 * Adds ``status`` (``verdict`` or ``no_data``; existing rows are Verdicts, and the default keeps
@@ -50,17 +57,14 @@ from __future__ import annotations
 from alembic import op
 from sqlalchemy import text
 
+from evaluation.rescore_table import table_status
+
 revision = "op_rescores_no_data_20261203"
 down_revision = "op_scored_at_idx_20261129"
 branch_labels = None
 depends_on = None
 
 TABLE = "oracle_prediction_rescores"
-SHAPE_CHECK = "oracle_prediction_rescores_outcome_shape"
-STATUS_CHECK = "oracle_prediction_rescores_status_check"
-GUARD = "oracle_prediction_rescores_append_only_guard"
-ROW_TRIGGER = "oracle_prediction_rescores_no_row_mutation"
-TRUNCATE_TRIGGER = "oracle_prediction_rescores_no_truncate"
 
 # The shape scripts/score_oracle_trades.py has created at run time since 2026-11-06.
 _LEGACY_DDL = """
@@ -87,11 +91,16 @@ CREATE TABLE IF NOT EXISTS oracle_prediction_rescores (
 """
 
 
-def _column_exists(column: str) -> bool:
-    return bool(op.get_bind().execute(text(
-        "SELECT 1 FROM information_schema.columns "
-        "WHERE table_schema = current_schema() AND table_name = :t AND column_name = :c"
-    ), {"t": TABLE, "c": column}).scalar())
+def _shape() -> tuple[str, list[str]]:
+    return table_status(op.get_bind())
+
+
+def _refuse(state: str, problems: list[str], when: str) -> None:
+    raise RuntimeError(
+        f"{TABLE} is {state} {when}: {'; '.join(problems) or 'unexpected shape'}. Nothing was "
+        "changed by this step; inspect the table (\\d+ oracle_prediction_rescores) and resolve "
+        "by hand, then rerun."
+    )
 
 
 def _require_owner() -> None:
@@ -111,9 +120,13 @@ def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("SET LOCAL statement_timeout = '10min'")
     _require_owner()
-    op.execute(_LEGACY_DDL)
-    if _column_exists("status"):
-        return  # already at this revision's shape (a rerun after a stamp)
+    state, problems = _shape()
+    if state == "ready":
+        return  # every postcondition already holds (a rerun after a stamp)
+    if state == "partial":
+        _refuse(state, problems, "before upgrade")  # drifted or half-applied: never stamped
+    if state == "absent":
+        op.execute(_LEGACY_DDL)
 
     op.execute("""
         ALTER TABLE oracle_prediction_rescores
@@ -160,15 +173,19 @@ def upgrade() -> None:
             BEFORE TRUNCATE ON oracle_prediction_rescores
             FOR EACH STATEMENT EXECUTE FUNCTION oracle_prediction_rescores_append_only_guard()
     """)
+    state, problems = _shape()
+    if state != "ready":
+        _refuse(state, problems, "after upgrade")  # raises: the transaction rolls back
 
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("SET LOCAL statement_timeout = '10min'")
-    if op.get_bind().execute(text("SELECT to_regclass(:t)"), {"t": TABLE}).scalar() is None:
+    state, problems = _shape()
+    if state in ("absent", "legacy"):
         return
-    if not _column_exists("status"):
-        return
+    if state == "partial":
+        _refuse(state, problems, "before downgrade")
     no_data = op.get_bind().execute(
         text("SELECT COUNT(*) FROM oracle_prediction_rescores WHERE status = 'no_data'")
     ).scalar()
@@ -189,3 +206,6 @@ def downgrade() -> None:
     op.execute("ALTER TABLE oracle_prediction_rescores ALTER COLUMN pnl_pct SET NOT NULL")
     op.execute("ALTER TABLE oracle_prediction_rescores ALTER COLUMN price_session_date SET NOT NULL")
     op.execute("ALTER TABLE oracle_prediction_rescores DROP COLUMN evidence, DROP COLUMN reason, DROP COLUMN status")
+    state, problems = _shape()
+    if state != "legacy":
+        _refuse(state, problems, "after downgrade")
