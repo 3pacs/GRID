@@ -212,6 +212,15 @@ _LATEST_SQL = (
     "ORDER BY r.obs_date DESC, r.pull_timestamp DESC LIMIT 1"
 )
 
+# _WINDOW_SQL with a deterministic tiebreak: two vintages of one date pulled at
+# the same instant resolve to the higher raw_series id (the later insert).
+# Opt-in (read_window_known_at(id_tiebreak=True)) because older fixtures and
+# readers do not select or declare an id column.
+_WINDOW_ID_SQL = _WINDOW_SQL.replace(
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC",
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC, r.id DESC",
+)
+
 # Cheap pre-check for read_latest: names only, no values, so it is far
 # lighter than fetching the whole bounded window just to test for mixing.
 _SOURCE_NAMES_SQL = (
@@ -470,6 +479,23 @@ def _day_end(d: date) -> datetime:
     return datetime.combine(d + timedelta(days=1), time(0), tzinfo=timezone.utc)
 
 
+def known_at_cutoff(as_of: date, as_of_ts: datetime | None) -> datetime | None:
+    """Check ``as_of_ts`` against ``as_of`` and return it as an aware UTC instant (``None`` when not given).
+
+    The one rule for a known-at instant: ``as_of_ts`` is a timezone-aware ``datetime`` strictly before the end of
+    ``as_of``'s UTC day. :func:`read_window_known_at` applies it per series; a reader over many series calls it
+    first, so a bad cutoff is refused before any discovery or read, whatever the data holds. Raises ``ValueError``.
+    """
+    if as_of_ts is None:
+        return None
+    if not isinstance(as_of_ts, datetime) or as_of_ts.utcoffset() is None:
+        raise ValueError("as_of_ts must be timezone-aware")
+    cut = as_of_ts.astimezone(timezone.utc)
+    if cut >= _day_end(as_of):
+        raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
+    return cut
+
+
 def read_window_known_at(
     conn: Any,
     series_id: str,
@@ -479,6 +505,7 @@ def read_window_known_at(
     source: str | None = None,
     start: date | None = None,
     as_of_ts: datetime | None = None,
+    id_tiebreak: bool = False,
 ) -> list[Observation]:
     """Accepted observations of ``series_id`` that were known by the end of ``as_of``.
 
@@ -515,20 +542,19 @@ def read_window_known_at(
     There is no modeled path: a modeled known-at date never admits a row GRID first pulled later. A release
     override can still delay a row: it counts only once the override's whole UTC day has ended by ``as_of_ts``,
     since the time of day is not known. Without ``as_of_ts`` the result is exactly the end-of-day read above.
+
+    ``id_tiebreak=True`` orders vintages pulled at the same instant by ``raw_series.id`` (highest first), so
+    "newest vintage" is deterministic; without it their order is whatever the database returns. It needs an
+    ``id`` column on ``raw_series`` (production has one).
     """
-    if as_of_ts is None:
+    cut = known_at_cutoff(as_of, as_of_ts)
+    if cut is None:
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return pull_day is not None and pull_day <= as_of
 
         def known_by(day: date) -> bool:
             return day <= as_of
     else:
-        if as_of_ts.utcoffset() is None:
-            raise ValueError("as_of_ts must be timezone-aware")
-        cut = as_of_ts.astimezone(timezone.utc)
-        if cut >= _day_end(as_of):
-            raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
-
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return ts is not None and _utc_instant(ts) <= cut
 
@@ -536,7 +562,7 @@ def read_window_known_at(
             return _day_end(day) <= cut
 
     rows = conn.execute(
-        text(_WINDOW_SQL),
+        text(_WINDOW_ID_SQL if id_tiebreak else _WINDOW_SQL),
         {
             "sid": series_id, "ok": SUCCESS, "source": source,
             "start": start, "as_of": as_of, "as_of_ts": None,
