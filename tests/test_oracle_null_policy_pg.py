@@ -42,11 +42,11 @@ Five things proved here, matching the extraction's handoff doc:
 3. test_preservation_legacy_rows_survive_a_real_scorer_run -- the
    historical-write hold on the MANUAL path: two legacy pending rows
    (entry_price=0.0, non-null confidence) run through the real
-   scripts/score_oracle_trades.py against a stubbed price source and come
-   out byte-identical; a new-policy NULL row is closed per Step 4.
+   scripts/score_oracle_trades.py CLI and come out byte-identical (Held);
+   a new-policy NULL row is closed as No data.
 4. test_preservation_legacy_rows_survive_engine_score_expired_predictions --
    the same hold, proved on the AUTOMATIC path:
-   OracleEngine.score_expired_predictions() against a stubbed price lookup.
+   OracleEngine.score_expired_predictions().
 5. test_migration_downgrade_with_null_rows_present -- alembic downgrade
    behaviour with NULL rows present, run inside a transaction that is always
    rolled back so it can never touch the shared table's real constraints.
@@ -426,8 +426,8 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
     stamping the column is not enough without the scorer actually checking
     it -- this proves the check, not just the column).
 
-    The scorer's own price lookups are stubbed (no network access); this
-    only proves the hold, not price-fetching.
+    The CLI grades through evaluation.realized_outcomes (one guarded
+    pending-to-final writer); no price is read for these rows.
     """
     import scripts.score_oracle_trades as sot
 
@@ -476,23 +476,8 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
     for pid, row in before.items():
         assert row is not None, pid
 
-    # Stub: the real raw_series-backed load_expiry_closes is not exercised
-    # here. Any ticker this run asks about that we have no opinion on
-    # (i.e. every ticker except ours) resolves to "no close", which leaves
-    # those unrelated rows pending (inside the grace window) or closes them
-    # honestly -- not a claim this test makes about them.
-    from store.observations import Observation
-
-    def _stub_load_expiry_closes(conn, tickers, start, end, *, as_of_ts=None):
-        pulled = datetime.now(timezone.utc)
-        return {
-            ticker: {
-                d: Observation(sot.close_series_id(ticker), d, 999.0, pulled, "TIINGO")
-                for d in (expiry_a, expiry_b, expiry_c, expiry_d, date.today())
-            },
-        }
-
-    monkeypatch.setattr(sot, "load_expiry_closes", _stub_load_expiry_closes)
+    # Every row here has an untrusted or honest-NULL entry, so the grader
+    # never reads a close for this ticker. Only the DB URL is redirected.
     monkeypatch.setattr(sot, "create_engine", lambda *a, **kw: pg_engine)
 
     sot.main(["--chunk-size", "500"])
@@ -512,7 +497,8 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
     # The MARKED new-policy NULL row is closed honestly -- never scored as
     # if the entry were 0, and the reason is the shared, named one.
     assert after[new_policy_null]["verdict"] == "no_data"
-    assert after[new_policy_null]["score_notes"] == SCORE_NOTE_ENTRY_NULL
+    assert after[new_policy_null]["score_notes"] == (
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 
@@ -613,7 +599,8 @@ def test_preservation_legacy_rows_survive_engine_score_expired_predictions(
 
     # MARKED new-policy NULL row: closed as intended.
     assert after[new_policy_null]["verdict"] == "no_data"
-    assert after[new_policy_null]["score_notes"] == SCORE_NOTE_ENTRY_NULL
+    assert after[new_policy_null]["score_notes"] == (
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 
