@@ -631,7 +631,7 @@ class Settings(BaseSettings):
     GRID_ENABLE_SENTIMENT_WEIGHT_PROMOTION: bool = False
 
     # evaluation.signal_outcomes.score_forward: each trust cycle appends the
-    # corrected (sig-eval-4-sessions) outcome of recent signal_sources rows to
+    # corrected (SESSION_EVALUATION_VERSION) outcome of recent signal_sources rows to
     # the additive signal_source_outcomes table. signal_sources.outcome and
     # every consumer of it are untouched. Off until an operator turns it on.
     GRID_ENABLE_SIGNAL_OUTCOME_FORWARD_SCORING: bool = False
@@ -639,7 +639,7 @@ class Settings(BaseSettings):
     # S16 learning loop (docs/research/prune-rule-v1-preregistration.md).
     # GRID_TRUST_USE_CORRECTED_OUTCOMES: trust_scorer.update_trust_scores /
     # get_trusted_sources / detect_convergence read signal_source_outcomes
-    # (sig-eval-4-sessions) instead of the legacy signal_sources.outcome.
+    # (SESSION_EVALUATION_VERSION) instead of the legacy signal_sources.outcome.
     # CORRECT = hit, WRONG = miss; NO_MOVE, INELIGIBLE and unscored count as
     # neither. Off until Anik decides to flip it.
     GRID_TRUST_USE_CORRECTED_OUTCOMES: bool = False

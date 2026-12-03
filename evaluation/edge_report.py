@@ -14,7 +14,7 @@ module implements it:
 * the verdict ``EDGE`` / ``NO_EDGE`` / ``ANTI_EDGE`` / ``INSUFFICIENT``.
 
 Families: ``signal_source_type`` and ``signal_feed`` (``signal_source_outcomes``
-version ``sig-eval-4-sessions``), ``oracle_model`` (official
+version ``SESSION_EVALUATION_VERSION``, currently ``sig-eval-5-split-basis``), ``oracle_model`` (official
 ``oracle_predictions`` verdicts) and ``astrogrid_model`` (effective
 ``astrogrid.prediction_score`` rows; ``grid-crypto-v1`` is one unit).
 Rows rescored in hindsight (``oracle_prediction_rescores``,

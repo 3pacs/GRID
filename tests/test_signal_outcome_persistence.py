@@ -1,4 +1,4 @@
-"""Offline replay and forward scoring of ``signal_sources`` (S8, sig-eval-4-sessions).
+"""Offline replay and forward scoring of ``signal_sources`` (S8, SESSION_EVALUATION_VERSION).
 
 Background (griddb, read-only, 2026-11-06): ``signal_sources.outcome`` holds
 693k WRONG / 85k CORRECT / 125k EXPIRED / 132k null over 1.03M rows because
@@ -482,6 +482,27 @@ def test_replay_apply_appends_final_rows_once_and_resumes():
     assert row["evaluation_version"] == so.SESSION_EVALUATION_VERSION
     second = so.replay_signal_sources(db, apply=True, evaluated_at=EVAL_AT)
     assert second["rows"] == 1 and second["written"] == 0     # only the unresolved row is reread
+
+
+def test_split_basis_fix_is_its_own_evaluation_version():
+    # #1550 changes grades across splits, so rows written under it must not be
+    # mixed with the version-4 rows already persisted.
+    assert so.SESSION_EVALUATION_VERSION == "sig-eval-5-split-basis"
+    assert so.SESSION_EVALUATION_VERSION not in ("sig-eval-4-sessions", so.EVALUATION_VERSION)
+    from intelligence import trust_scorer as ts
+
+    assert ts.corrected_outcome_version() == so.SESSION_EVALUATION_VERSION
+
+
+def test_version_4_rows_stay_and_do_not_block_the_version_5_replay():
+    db = _db()
+    db.existing.update({(i, "sig-eval-4-sessions") for i in (10, 11, 12, 13)})
+    before = set(db.existing)
+    out = so.replay_signal_sources(db, apply=True, evaluated_at=EVAL_AT)
+    assert out["evaluation_version"] == "sig-eval-5-split-basis"
+    assert out["written"] == 4                       # v4 rows do not count as scored
+    assert before <= db.existing                     # append-only: v4 rows untouched
+    assert {r["evaluation_version"] for r in db.inserted} == {"sig-eval-5-split-basis"}
 
 
 def test_replay_sample_mod_and_ticker_filter():

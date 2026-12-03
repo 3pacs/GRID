@@ -33,8 +33,17 @@ from typing import Callable, Iterable, Optional
 EVALUATION_VERSION: str = "sig-eval-3-dryrun"
 # Same rules plus NYSE-session rolling of the entry and exit dates (see
 # ``evaluate_signal(session_calendar=...)``). This is the version persisted
-# to ``signal_source_outcomes`` by the replay and the forward scorer.
-SESSION_EVALUATION_VERSION: str = "sig-eval-4-sessions"
+# to ``signal_source_outcomes`` by the replay and the forward scorer, and the
+# one the edge report and the trust meter read.
+#   sig-eval-4-sessions: session rolling; completed closes pooled across
+#     yfinance and TIINGO and checked for agreement before any split rebasing.
+#   sig-eval-5-split-basis (current): every completed-close vintage is
+#     rebased to the share basis of evaluated_at's New York date (splits GRID
+#     had recorded by evaluated_at) before the agreement check, so an entry and
+#     exit across a split share one share count (GRID #1550). Version-4 rows
+#     stay in the table untouched; readers see version 5 only once the replay
+#     (``scripts/evaluate_signals.py replay --apply``) has written it.
+SESSION_EVALUATION_VERSION: str = "sig-eval-5-split-basis"
 # A session is searched for at most this many calendar days forward.
 MAX_SESSION_ROLL_DAYS: int = 7
 MARKET_TZ = ZoneInfo("America/New_York")
