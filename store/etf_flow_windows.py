@@ -69,10 +69,10 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from ingestion.market_calendar import is_market_open
 from store.observations import Observation, known_at_cutoff, read_window_known_at
@@ -346,31 +346,14 @@ def read_etf_flow_span(
 
 # ── The payload of the vintage a value was read from ───────────────────────
 
-_PAYLOAD_SQL = (
-    "SELECT r.obs_date, r.pull_timestamp, r.id, r.raw_payload FROM raw_series r "
-    "JOIN source_catalog sc ON sc.id = r.source_id "
-    "WHERE r.series_id = :sid AND r.pull_status = 'SUCCESS' AND r.value IS NOT NULL "
-    "AND r.obs_date >= :lo AND r.obs_date <= :hi"
-)
-
-
-def _utc_instant(ts: Any) -> datetime | None:
-    if ts is None:
-        return None
-    if not isinstance(ts, datetime):
-        try:
-            ts = datetime.fromisoformat(str(ts))
-        except ValueError:
-            return None
-    return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
-
-
-def _as_date(value: Any) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    return date.fromisoformat(str(value)[:10])
+# Bound to the exact row the value came from (``Observation.row_id``), never a
+# second "highest id at that timestamp" query: a row inserted at the same
+# instant between the two reads would otherwise change the payload (and the
+# direction it carries) while the value stayed the same.
+_PAYLOAD_BY_ID_SQL = text(
+    "SELECT r.id, r.raw_payload FROM raw_series r "
+    "WHERE r.id IN :ids AND r.pull_status = 'SUCCESS'"
+).bindparams(bindparam("ids", expanding=True))
 
 
 def _payload_dict(raw: Any) -> dict[str, Any]:
@@ -383,26 +366,19 @@ def _payload_dict(raw: Any) -> dict[str, Any]:
 
 
 def read_etf_flow_payloads(conn: Any, values: Iterable[EtfFlowValue]) -> dict[tuple[str, date], dict[str, Any]]:
-    """The ``raw_payload`` of the exact vintage each value was read from, keyed ``(series_id, obs_date)``.
+    """The ``raw_payload`` of the exact row each value was read from, keyed ``(series_id, obs_date)``.
 
-    The vintage is the one :data:`VINTAGE_RULE` chose: SUCCESS, the value's
-    own ``pull_timestamp``, the highest ``raw_series.id`` at that instant. A
-    payload that is not a JSON object reads as ``{}``.
+    The row is the one :data:`VINTAGE_RULE` chose, by its ``raw_series.id``
+    (``Observation.row_id``, set by the window read). A value without a row id,
+    a row no longer SUCCESS, or a payload that is not a JSON object reads as
+    ``{}``.
     """
-    by_series: dict[str, list[EtfFlowValue]] = {}
-    for value in values:
-        by_series.setdefault(value.observation.series_id, []).append(value)
-
-    out: dict[tuple[str, date], dict[str, Any]] = {}
-    for sid, held in by_series.items():
-        dates = [v.obs_date for v in held]
-        rows = conn.execute(text(_PAYLOAD_SQL), {"sid": sid, "lo": min(dates), "hi": max(dates)}).fetchall()
-        best: dict[tuple[date, datetime | None], tuple[int, Any]] = {}
-        for obs_date, pull_ts, row_id, raw_payload in rows:
-            key = (_as_date(obs_date), _utc_instant(pull_ts))
-            if key not in best or int(row_id) > best[key][0]:
-                best[key] = (int(row_id), raw_payload)
-        for value in held:
-            found = best.get((value.obs_date, _utc_instant(value.pull_timestamp)))
-            out[(sid, value.obs_date)] = _payload_dict(found[1]) if found else {}
-    return out
+    held = list(values)
+    ids = sorted({v.observation.row_id for v in held if v.observation.row_id is not None})
+    payloads: dict[int, Any] = {}
+    if ids:
+        payloads = {int(row_id): raw for row_id, raw in conn.execute(_PAYLOAD_BY_ID_SQL, {"ids": ids}).fetchall()}
+    return {
+        (v.observation.series_id, v.obs_date): _payload_dict(payloads.get(v.observation.row_id))
+        for v in held
+    }

@@ -23,6 +23,7 @@ table for the PR body (``pytest -s``).
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import textwrap
 from datetime import date, datetime, timedelta, timezone
@@ -396,19 +397,23 @@ def test_k_readers_give_one_etf_entry_per_span_with_its_unit(engine, today_is):
     assert week["amount_unit"] == dollar_flows.etf_flow_amount_unit("5d")
 
     agg = dollar_flows.get_aggregate_flows(engine, days=30)
-    assert agg["flow_count"] == agg["etf_flow_count"] == 5
-    assert agg["total_inflow"] == agg["total_outflow"] == 0.0     # unsigned: no direction
+    assert agg["flow_count"] == 0 and agg["etf_flow_count"] == 5    # ETFs are not transactions
+    assert agg["total_inflow"] == agg["total_outflow"] == 0.0
     assert agg["etf_amount_unit"] == dollar_flows.etf_flow_amount_unit("20d")
     assert agg["amount_unit"] == dollar_flows.DOLLAR_FLOW_AMOUNT_UNIT
+    assert agg["etf_turnover_proxy_unsigned"] == pytest.approx(
+        sum(_rolling(t, SESSIONS.index(NOV24), 20) for t in BASE) * 0.003)
 
-    movers = dollar_flows.get_biggest_movers(engine, days=7)
-    assert [m["ticker"] for m in movers] == ["SPY", "QQQ", "IBIT", "XLK", "GBTC"]
-    assert all(m["amount_unit"] == dollar_flows.etf_flow_amount_unit("5d") for m in movers)
+    assert dollar_flows.get_biggest_movers(engine, days=7) == []       # transactions only
+    proxies = dollar_flows.get_etf_turnover_proxies(engine, days=7)
+    assert [m["ticker"] for m in proxies] == ["SPY", "QQQ", "IBIT", "XLK", "GBTC"]
+    assert all(m["amount_unit"] == dollar_flows.etf_flow_amount_unit("5d") for m in proxies)
 
 
 def test_k_list_readers_refuse_a_past_as_of(engine, today_is):
     today_is(LATER)
-    for reader in (dollar_flows.get_flows_by_ticker, dollar_flows.get_biggest_movers):
+    for reader in (dollar_flows.get_flows_by_ticker, dollar_flows.get_biggest_movers,
+                   dollar_flows.get_etf_turnover_proxies):
         args = (engine, "SPY") if reader is dollar_flows.get_flows_by_ticker else (engine,)
         with pytest.raises(ValueError, match="current_view"):
             reader(*args, as_of=AS_OF)
@@ -429,7 +434,7 @@ def test_k_a_stored_non_etf_row_still_names_its_unit(engine, today_is):
 
 _READERS = {
     dollar_flows: ("_normalize_etf_flows", "_etf_span_flows", "get_flows_by_ticker", "get_flows_by_sector",
-                   "get_aggregate_flows", "get_biggest_movers"),
+                   "get_aggregate_flows", "get_biggest_movers", "get_etf_turnover_proxies"),
     flow_materializer: ("sync_etf_flows",),
     layer_market: ("_build_etf_flows",),
     layer_crypto: ("_build_btc_etf_flows_node",),
@@ -547,16 +552,21 @@ def test_before_and_after_table(engine, today_is, capsys):
                  str(len(old_k_spy)), str(len(new_k_spy))))
     rows.append(("K get_flows_by_ticker(SPY, 30d)", "sum of etf_flow amount_usd",
                  _bn(sum(r["amount_usd"] for r in old_k_spy)), _bn(sum(r["amount_usd"] for r in new_k_spy))))
-    rows.append(("K get_aggregate_flows(30d)", "flow_count (all ETF)", str(old_k_count), str(new_agg["flow_count"])))
+    rows.append(("K get_aggregate_flows(30d)", "flow_count (fixture is all ETF)", str(old_k_count),
+                 str(new_agg["flow_count"])))
+    rows.append(("K get_aggregate_flows(30d)", "etf_flow_count (own field, new)", "n/a", str(new_agg["etf_flow_count"])))
     rows.append(("K get_biggest_movers(7d)", "tickers in the top 10",
-                 ",".join(m["ticker"] for m in old_movers), ",".join(m["ticker"] for m in new_movers)))
+                 ",".join(m["ticker"] for m in old_movers), ",".join(m["ticker"] for m in new_movers) or "(none: transactions only)"))
     rows.append(("K get_biggest_movers(7d)", "sum of top-10 amount_usd",
                  _bn(sum(m["amount_usd"] for m in old_movers)), _bn(sum(m["amount_usd"] for m in new_movers))))
+    new_proxies = dollar_flows.get_etf_turnover_proxies(engine, days=7)
+    rows.append(("K get_etf_turnover_proxies(7d) (new)", "tickers", "n/a", ",".join(m["ticker"] for m in new_proxies)))
 
     # Every changed number moves the way the decisions say.
     assert float(_bn(old_g_past).replace(",", "")) > float(_bn(new_g_past).replace(",", "")) * 3
     assert len(old_k_spy) > 1 and len(new_k_spy) == 1
-    assert old_k_count > new_agg["flow_count"] == 5
+    assert old_k_count > new_agg["etf_flow_count"] == 5 and new_agg["flow_count"] == 0
+    assert new_movers == []
 
     with capsys.disabled():
         print("\n| Reader | Quantity at as_of 2026-11-25 (amounts in USD bn) | Before | After |")
@@ -622,3 +632,137 @@ def test_postgres_payload_and_span_follow_the_vintage_rule(pg_engine):
         payloads = w.read_etf_flow_payloads(conn, span.latest.values())
     assert span.latest["SPY"].value == 2.0
     assert payloads[("ETF_FLOW:SPY:5d", NOV23)] == {"net_flow": 1}
+
+
+# ── Codex HOLD 6172797771: no turnover proxy in a transaction total ─────────
+
+
+def _signed_20d(engine, ticker: str, value: float, net_flow: float) -> None:
+    """A signed ETF: 20d ``value`` and a 5d of a quarter of it, both with a signed payload."""
+    with engine.begin() as conn:
+        for metric, v in (("20d", value), ("5d", value / 4)):
+            conn.execute(text(
+                "INSERT INTO raw_series (series_id, source_id, obs_date, value, raw_payload, pull_status, "
+                "pull_timestamp) VALUES (:sid, 7, :d, :v, :p, 'SUCCESS', :ts)"),
+                {"sid": f"ETF_FLOW:{ticker}:{metric}", "d": NOV24, "v": v, "ts": _morning_after(NOV24),
+                 "p": '{"ticker": "%s", "net_flow": %s}' % (ticker, net_flow)})
+
+
+def _transaction(engine, source_type: str, ticker: str, amount: float, direction: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO dollar_flows (source_type, actor_name, ticker, amount_usd, direction, confidence, flow_date) "
+            "VALUES (:st, :a, :t, :amt, :dir, 'derived', :d)"),
+            {"st": source_type, "a": f"{source_type}:{ticker}", "t": ticker, "amt": amount, "dir": direction,
+             "d": NOV24})
+
+
+def old_aggregate_totals(engine, days: int, *, as_of: date) -> tuple[float, float, int]:
+    """K: main 351500b5 get_aggregate_flows' totals (every stored non-13F row, ETF rows included)."""
+    rows = _old_stored(engine,
+        "SELECT source_type, amount_usd, direction FROM dollar_flows WHERE flow_date >= :c AND flow_date <= :a",
+        {"c": as_of - timedelta(days=days), "a": as_of})
+    kept = [(float(a), d) for st, a, d in rows if st != "13f" and d != "quarantined"]
+    return (sum(a for a, d in kept if d == "inflow"), sum(a for a, d in kept if d == "outflow"), len(kept))
+
+
+def test_aggregate_control_transactions_unsigned_etf_and_signed_etf(engine, today_is, capsys):
+    """Transaction totals are the non-ETF sum only; the ETF proxies, signed or
+    not, appear only in their own unit-named fields."""
+    _signed_20d(engine, "HYG", 4e9, 1.0)              # signed inflow ETF
+    _signed_20d(engine, "TLT", 6e9, -1.0)             # signed outflow ETF
+    _transaction(engine, "insider", "AAPL", 100.0, "inflow")
+    _transaction(engine, "congressional", "MSFT", 40.0, "outflow")
+    _transaction(engine, "darkpool", "NVDA", 7.0, "neutral")
+    today_is(AS_OF)
+
+    # Before: main's C stored the signed ETF rows with their direction, and
+    # main's aggregate added them to the transaction totals.
+    stored_etf = dollar_flows._normalize_etf_flows(engine, 30, as_of=AS_OF)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM dollar_flows WHERE source_type = 'etf_flow'"))
+    dollar_flows._persist_flows(engine, stored_etf + [
+        {"source_type": "insider", "actor_name": "insider:AAPL", "ticker": "AAPL", "amount_usd": 100.0,
+         "direction": "inflow", "flow_date": NOV24},
+        {"source_type": "congressional", "actor_name": "congressional:MSFT", "ticker": "MSFT", "amount_usd": 40.0,
+         "direction": "outflow", "flow_date": NOV24},
+        {"source_type": "darkpool", "actor_name": "darkpool:NVDA", "ticker": "NVDA", "amount_usd": 7.0,
+         "direction": "neutral", "flow_date": NOV24},
+    ])
+    before = old_aggregate_totals(engine, 30, as_of=AS_OF)
+
+    agg = dollar_flows.get_aggregate_flows(engine, days=30)
+
+    assert (agg["total_inflow"], agg["total_outflow"], agg["net_flow"]) == (100.0, 40.0, 60.0)
+    assert agg["flow_count"] == 3
+    assert set(agg["by_source_type"]) == {"insider", "congressional"}
+    assert not any(a.startswith("ETF:") for a in agg["by_actor"])
+    assert agg["etf_flow_count"] == 7                               # the five unsigned ETFs, HYG and TLT
+    assert agg["etf_turnover_proxy_in"] == pytest.approx(4e9 * 0.003)
+    assert agg["etf_turnover_proxy_out"] == pytest.approx(6e9 * 0.003)
+    assert agg["etf_turnover_proxy_net"] == pytest.approx(-2e9 * 0.003)
+    assert agg["etf_turnover_proxy_unsigned"] == pytest.approx(
+        sum(_rolling(t, SESSIONS.index(NOV24), 20) for t in BASE) * 0.003)
+    assert agg["etf_turnover_proxies"]["HYG"]["direction"] == "inflow"
+    assert agg["etf_turnover_proxies"]["TLT"]["direction_basis"] == "net_flow"
+    assert agg["etf_amount_unit"] == dollar_flows.etf_flow_amount_unit("20d") != agg["amount_unit"]
+    assert before[0] > 100.0 and before[1] > 40.0                    # main folded the proxies in
+
+    movers = dollar_flows.get_biggest_movers(engine, days=7)
+    assert [m["source_type"] for m in movers] == ["insider", "congressional", "darkpool"]
+    assert all(m["amount_unit"] == dollar_flows.DOLLAR_FLOW_AMOUNT_UNIT for m in movers)
+
+    with capsys.disabled():
+        print("\n| get_aggregate_flows(30d), mixed control | Before (main) | After |")
+        print("|---|---|---|")
+        print(f"| total_inflow (USD) | {before[0]:,.0f} | {agg['total_inflow']:,.0f} |")
+        print(f"| total_outflow (USD) | {before[1]:,.0f} | {agg['total_outflow']:,.0f} |")
+        print(f"| flow_count | {before[2]} | {agg['flow_count']} |")
+        print(f"| etf_turnover_proxy_in / _out (USD, 0.3% of 20-session turnover) | n/a | "
+              f"{agg['etf_turnover_proxy_in']:,.0f} / {agg['etf_turnover_proxy_out']:,.0f} |")
+
+
+def test_the_payload_is_read_by_the_exact_row_id_of_the_value(engine, monkeypatch):
+    """A row inserted at the same pull_timestamp between the value read and the
+    payload read (as a concurrent writer could under READ COMMITTED) changes
+    neither the payload nor the direction: the payload is read by the winning
+    row's id, not by a fresh highest-id query."""
+    pulled = _morning_after(NOV23)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO raw_series (series_id, source_id, obs_date, value, raw_payload, pull_status, pull_timestamp) "
+            "VALUES ('ETF_FLOW:TLT:5d', 7, :d, 5.0, '{\"net_flow\": -2.0}', 'SUCCESS', :ts)"),
+            {"d": NOV23, "ts": pulled})
+    real_window = dollar_flows.read_etf_flow_window
+
+    def window_then_concurrent_insert(conn, **kwargs):
+        window = real_window(conn, **kwargs)
+        conn.execute(text(
+            "INSERT INTO raw_series (series_id, source_id, obs_date, value, raw_payload, pull_status, pull_timestamp) "
+            "VALUES ('ETF_FLOW:TLT:5d', 7, :d, 5.0, '{\"net_flow\": 9.0}', 'SUCCESS', :ts)"),
+            {"d": NOV23, "ts": pulled})                          # same value, same instant, higher id
+        return window
+
+    monkeypatch.setattr(dollar_flows, "read_etf_flow_window", window_then_concurrent_insert)
+    (tlt,) = [f for f in dollar_flows._normalize_etf_flows(engine, 30, as_of=AS_OF) if f["ticker"] == "TLT"]
+    assert (tlt["direction"], tlt["evidence"]["direction_basis"]) == ("outflow", "net_flow")
+
+    # The concurrent row above was never committed. Commit one now: a fresh read
+    # picks it (same value, same instant, higher id), and each value's payload
+    # is still the payload of its own row.
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO raw_series (series_id, source_id, obs_date, value, raw_payload, pull_status, pull_timestamp) "
+            "VALUES ('ETF_FLOW:TLT:5d', 7, :d, 5.0, :p, 'SUCCESS', :ts)"),
+            {"d": NOV23, "ts": pulled, "p": '{"net_flow": 9.0}'})
+    with engine.connect() as conn:
+        first_id, second_id = [r[0] for r in conn.execute(text(
+            "SELECT id FROM raw_series WHERE series_id = 'ETF_FLOW:TLT:5d' ORDER BY id"))]
+        window = w.read_etf_flow_window(conn, as_of=AS_OF, sessions=5, tickers=["TLT"])
+        (held,) = [v for v in window.by_ticker["TLT"] if v.obs_date == NOV23]
+        assert held.observation.row_id == second_id
+        assert w.read_etf_flow_payloads(conn, [held]) == {("ETF_FLOW:TLT:5d", NOV23): {"net_flow": 9.0}}
+        earlier = w.EtfFlowValue("TLT", "5d", dataclasses.replace(held.observation, row_id=first_id), held.unit)
+        assert w.read_etf_flow_payloads(conn, [earlier]) == {("ETF_FLOW:TLT:5d", NOV23): {"net_flow": -2.0}}
+        no_id = w.EtfFlowValue("TLT", "5d", dataclasses.replace(held.observation, row_id=None), held.unit)
+        assert w.read_etf_flow_payloads(conn, [no_id]) == {("ETF_FLOW:TLT:5d", NOV23): {}}

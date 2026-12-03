@@ -2435,10 +2435,12 @@ def get_aggregate_flows(
 ) -> dict[str, Any]:
     """Compute aggregate net flows per sector and per actor tier.
 
-    Stored rows of every source but ETF, plus one ``etf_flow`` entry per ETF
-    for the span (``_etf_span_flows``), so an ETF counts once, never once per
-    overlapping window. ETF dollar volume is unsigned: an ETF entry adds to
-    ``flow_count`` but to no inflow or outflow unless its payload is signed.
+    Transaction totals come from the stored rows of every source but ETF.
+    ETFs are reported apart, one entry per ETF for the span
+    (``_etf_span_flows``, never once per overlapping window), in the
+    ``etf_*`` fields: their amounts are 0.3% turnover proxies, so even a
+    signed one never reaches ``total_inflow``/``total_outflow``, ``flow_count``
+    or the by-sector/source/actor tables.
 
     Parameters:
         engine: SQLAlchemy engine.
@@ -2453,8 +2455,9 @@ def get_aggregate_flows(
         Dict with 'by_sector', 'by_source_type', 'by_actor' aggregations
         and 'total_inflow', 'total_outflow', 'net_flow'. 'withheld_reason'
         is ``None`` when the totals are an answer. 'amount_unit' names the
-        unit of the stored amounts and 'etf_amount_unit' that of the ETF
-        entries ('etf_flow_count' of them).
+        unit of the transaction totals; 'etf_amount_unit' that of the ETF
+        fields ('etf_flow_count', 'etf_turnover_proxy_in'/'_out'/'_net'/
+        '_unsigned', 'etf_turnover_proxies').
     """
     if is_past_as_of(as_of):
         log.warning(
@@ -2494,10 +2497,9 @@ def get_aggregate_flows(
             {"cutoff": cutoff, "as_of": ref_date},
         ).fetchall()
 
+    # ETF turnover proxies stay out of every transaction total below (Q3: no
+    # reader mixes units); they are reported in their own fields.
     etf_flows = _etf_span_flows(engine, days, ref_date)
-    rows = list(rows) + [
-        (f["source_type"], f["actor_name"], f["ticker"], f["amount_usd"], f["direction"]) for f in etf_flows
-    ]
 
     sector_flows: dict[str, dict[str, float]] = defaultdict(
         lambda: {"inflow": 0.0, "outflow": 0.0}
@@ -2583,17 +2585,59 @@ def get_aggregate_flows(
         "as_of": ref_date.isoformat(),
         "withheld_reason": None,
         "amount_unit": DOLLAR_FLOW_AMOUNT_UNIT,
+        **_etf_turnover_proxy_fields(etf_flows),
+    }
+
+
+def _etf_turnover_proxy_fields(etf_flows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The ETF part of ``get_aggregate_flows``, kept apart from the transaction totals.
+
+    An ETF entry's ``amount_usd`` is a 0.3% share of turnover (unsigned dollar
+    volume), not a transaction amount, even when its payload gives it a
+    direction, so it is never added to ``total_inflow``/``total_outflow`` or
+    the by-sector/source/actor tables. Its own fields name its unit.
+    """
+    proxy_in = sum(f["amount_usd"] for f in etf_flows if f["direction"] == "inflow")
+    proxy_out = sum(f["amount_usd"] for f in etf_flows if f["direction"] == "outflow")
+    return {
         "etf_flow_count": len(etf_flows),
         "etf_amount_unit": etf_flows[0]["evidence"]["amount_unit"] if etf_flows else None,
+        "etf_turnover_proxy_in": proxy_in,
+        "etf_turnover_proxy_out": proxy_out,
+        "etf_turnover_proxy_net": proxy_in - proxy_out,
+        "etf_turnover_proxy_unsigned": sum(f["amount_usd"] for f in etf_flows if f["direction"] == "neutral"),
+        "etf_turnover_proxies": {
+            f["ticker"]: {
+                "amount_usd": f["amount_usd"],
+                "direction": f["direction"],
+                "direction_basis": f["evidence"]["direction_basis"],
+                "flow_date": f["flow_date"].isoformat(),
+                "amount_unit": f["evidence"]["amount_unit"],
+            }
+            for f in etf_flows
+        },
     }
+
+
+def get_etf_turnover_proxies(engine: Engine, days: int = 7, *, as_of: date | None = None) -> list[dict]:
+    """One ``etf_flow`` entry per ETF for the span, each with its ``amount_unit``.
+
+    The ETF counterpart of ``get_biggest_movers``, which ranks transactions
+    only: a turnover proxy is not ranked against transaction amounts.
+    """
+    ref_date = _list_reader_as_of(as_of, "get_etf_turnover_proxies")
+    flows = [_etf_flow_out(f, with_created_at=False) for f in _etf_span_flows(engine, days, ref_date)]
+    flows.sort(key=lambda f: f["amount_usd"], reverse=True)
+    return flows
 
 
 def get_biggest_movers(engine: Engine, days: int = 7, *, as_of: date | None = None) -> list[dict]:
     """Return top 10 flows by absolute dollar amount.
 
-    Stored rows of every source but 13F and ETF, plus one ``etf_flow`` entry
-    per ETF for the span (``_etf_span_flows``), so one ETF cannot fill the
-    list with its overlapping windows. Every entry names its ``amount_unit``.
+    Transactions only: stored rows of every source but 13F and ETF. An ETF's
+    ``amount_usd`` is a turnover proxy in another unit, so it is not ranked
+    against them; ``get_etf_turnover_proxies`` lists the ETFs (one entry per
+    ETF for the span). Every entry names its ``amount_unit``.
 
     Parameters:
         engine: SQLAlchemy engine.
@@ -2622,9 +2666,6 @@ def get_biggest_movers(engine: Engine, days: int = 7, *, as_of: date | None = No
         ).fetchall()
 
     movers = [_stored_flow_out(r) for r in rows]
-    movers += [_etf_flow_out(f, with_created_at=False) for f in _etf_span_flows(engine, days, ref_date)]
-    movers.sort(key=lambda f: f["amount_usd"], reverse=True)
-    movers = movers[:10]
     for f in movers:
         f["sector"] = _get_sector(f["ticker"])
     return movers

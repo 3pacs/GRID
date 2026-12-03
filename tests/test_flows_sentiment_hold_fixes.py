@@ -565,7 +565,8 @@ def test_aggregators_quarantine_legacy_unrebuilt_13f_rows_in_dollar_flows():
     )
     # get_aggregate_flows reads ETFs from the raw series (slice F PR 2: one value
     # per ETF per span), so the same signed XLK money is there too: a 30-day
-    # span reads the latest 20d value, and the stored amount is 0.3% of it.
+    # span reads the latest 20d value, and the proxy is 0.3% of it. It is a
+    # turnover proxy, not a transaction: reported apart from the totals.
     _insert_raw(
         engine, "ETF_FLOW:XLK:20d", YESTERDAY, 5_000_000.0 / dollar_flows.ETF_FLOW_AMOUNT_SHARE,
         payload={"ticker": "XLK", "net_flow": 5_000_000.0},
@@ -593,8 +594,9 @@ def test_aggregators_quarantine_legacy_unrebuilt_13f_rows_in_dollar_flows():
     )
 
     agg = dollar_flows.get_aggregate_flows(engine, days=30)
-    assert agg["total_inflow"] == pytest.approx(5_000_000.0)
-    assert agg["net_flow"] == pytest.approx(5_000_000.0)
+    assert agg["total_inflow"] == 0.0 and agg["net_flow"] == 0.0     # no transaction but 13F here
+    assert agg["etf_turnover_proxy_in"] == pytest.approx(5_000_000.0)
+    assert agg["etf_turnover_proxy_net"] == pytest.approx(5_000_000.0)
     assert agg["quarantined_13f"] == 2
     assert "13f" not in agg["by_source_type"]
 
