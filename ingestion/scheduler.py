@@ -280,7 +280,7 @@ def _extract_rows_inserted(result: Any) -> int | None:
     Materialization totals preserve unknown commit counts as None; a SUMMARY
     may not hide deferred leaves or promote a known subtotal to a full total.
     """
-    from ingestion.smart_scheduler import _extract_rows
+    from ingestion.puller_run import extract_rows as _extract_rows
 
     return _extract_rows(result)
 
@@ -407,7 +407,7 @@ def run_tiingo_prices(db_engine: Engine, puller: Any | None = None) -> dict[str,
                             "FAILED", 0, f"{type(exc).__name__}: {exc}")
         return {"status": "FAILED", "error": str(exc)}
 
-    from ingestion.smart_scheduler import _classify_outcome
+    from ingestion.puller_run import classify_outcome as _classify_outcome
 
     status, rows, note = _classify_outcome(result)
     normalized = dict(result) if isinstance(result, dict) else {}
@@ -918,7 +918,7 @@ def run_pull_group(
                 #                   error_message; last_pull_at untouched;
                 #   PARTIAL      -> preserved with committed rows, nonfresh;
                 #   SUCCESS      -> complete coverage with positive writes.
-                from ingestion.smart_scheduler import _classify_outcome
+                from ingestion.puller_run import classify_outcome as _classify_outcome
 
                 outcome, rows, note = _classify_outcome(result)
                 ctx.record_rows(rows)
@@ -950,7 +950,7 @@ def run_pull_group(
                 summary["partial_count"] = summary.get("partial_count", 0) + 1
                 continue
 
-            from ingestion.smart_scheduler import _puller_owns_catalog
+            from ingestion.puller_run import puller_owns_catalog as _puller_owns_catalog
             if not _puller_owns_catalog(source_name or puller_name, puller_instance):
                 _touch_source_catalog_last_pull(
                     db_engine,
@@ -2226,7 +2226,7 @@ def _run_yfinance_daily(
         # here) — each item now also carries an "outcome" key (Check 1a,
         # fable-hermes-repair-bound follow-up review, 2026-09-19):
         # "inserted" | "duplicate_only" | "no_data" | "error".
-        from ingestion.smart_scheduler import _classify_outcome
+        from ingestion.puller_run import classify_outcome as _classify_outcome
         from ingestion.pull_context import PullContext
         # Target attribution describes intent, not proof of a qualified raw row.
         attribution = (
