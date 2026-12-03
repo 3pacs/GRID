@@ -1075,7 +1075,7 @@ def cannot_split(symbol: str | None) -> bool:
 
     Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
     ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
-    (``scripts.score_oracle_trades.YF_MAP``). On Yahoo a bare ``BTC`` or
+    (``scripts.score_oracle_trades.get_yf_symbol``). On Yahoo a bare ``BTC`` or
     ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
     can split.
 
