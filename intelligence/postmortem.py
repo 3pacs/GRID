@@ -30,13 +30,15 @@ from collections import Counter
 from itertools import zip_longest
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence import miss_population
+from intelligence.miss_population import PREDICTIONS, TRADES, MissStore, PostgresMissStore, Window
 from oracle.entry_price_policy import entry_price_score_note
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_ORACLE_PREDICTIONS, visible_sql
 
@@ -216,15 +218,16 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _miss_is_recent(miss_at: Any) -> bool:
+def _miss_is_recent(miss_at: Any, now: datetime | None = None) -> bool:
     """True only for a known miss inside the event window: from ``now - POSTMORTEM_EVENT_WINDOW_DAYS``
     to ``now``, both inclusive. Fails closed: an unknown date or a date in the future emits nothing
-    (Codex HOLD 6093994627)."""
+    (Codex HOLD 6093994627). ``now`` defaults to the clock seam ``_utcnow``. It is the same window
+    the nightly batch records from (``Window.last_days``), so every miss the batch records is
+    eligible to emit."""
     when = _as_utc(miss_at)
     if when is None:
         return False
-    now = _utcnow()
-    return now - timedelta(days=POSTMORTEM_EVENT_WINDOW_DAYS) <= when <= now
+    return Window.last_days(now or _utcnow(), POSTMORTEM_EVENT_WINDOW_DAYS).contains(when)
 
 
 # ── Data Classes ──────────────────────────────────────────────────────────
@@ -473,6 +476,10 @@ def generate_postmortem(
     trade_id: int,
     *,
     narrate: bool = True,
+    records: RecordStore | None = None,
+    emit: Callable[[Any], Any] | None = None,
+    llm: Callable[..., dict[str, Any]] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> PostMortem | None:
     """Generate a full post-mortem for a failed options trade.
 
@@ -485,10 +492,13 @@ def generate_postmortem(
         engine: SQLAlchemy engine.
         trade_id: options_recommendations.id
         narrate: Ask the LLM for the narrative fields.
+        records, emit, llm, clock: the writer's seams (``WRITER_SEAMS_DOC``); None is the
+            production adapter.
 
     Returns:
-        PostMortem, or None if the trade is not found, not a failure, or
-        nothing was written (a record already exists, or the write was refused).
+        PostMortem, or None if the trade is not found, not a recordable miss
+        (``miss_population.refusal``), or nothing was written (a record already
+        exists, or the write was refused).
     """
     _ensure_tables(engine)
 
@@ -515,9 +525,21 @@ def generate_postmortem(
     decision_signals = _parse_json(signals_json) or []
     decision_opposing = _parse_json(opposing_signals_json) or []
 
-    # Only generate for failures
-    if outcome not in ("LOSS", "EXPIRED"):
-        log.debug("Post-mortem: trade {id} outcome={o} — not a failure", id=trade_id, o=outcome)
+    # Only a recordable miss gets a record (intelligence/miss_population.py: a failure with a finite return).
+    # A LOSS/EXPIRED row with no recorded return has no measured return. `0.0` here was
+    # stored as a measured 0%, narrated as "Return: +0.00%", averaged into the lessons
+    # report and emitted as realized_pnl (#959). Nothing is written instead; the batch
+    # does not select such rows either.
+    why_not = miss_population.refusal(TRADES, {"outcome": outcome, "actual_return": actual_return})
+    if why_not is not None:
+        if outcome not in miss_population.TRADE_FAILURE_OUTCOMES:
+            log.debug("Post-mortem: trade {id} outcome={o} — not a failure", id=trade_id, o=outcome)
+        else:
+            log.warning(
+                "Post-mortem: trade {id} is not a recordable miss ({why}); "
+                "not generating, a missing return is not a 0% return",
+                id=trade_id, why=why_not,
+            )
         return None
 
     # Same contract as the prediction path below: an entry price nobody
@@ -525,19 +547,7 @@ def generate_postmortem(
     entry_f = float(entry_price) if entry_price is not None else None
     strike_f = float(strike) if strike else 0.0
     target_f = float(target_price) if target_price else 0.0
-    # A LOSS/EXPIRED row with no recorded return has no measured return. `0.0` here was
-    # stored as a measured 0%, narrated as "Return: +0.00%", averaged into the lessons
-    # report and emitted as realized_pnl (#959). Write nothing instead, as the prediction
-    # path does; batch_postmortem does not select such rows either.
-    ret_f = _finite_or_none(actual_return)
-    if ret_f is None:
-        log.warning(
-            "Post-mortem: trade {id} is a {o} with no recorded return (actual_return={r!r}); "
-            "not generating, a missing return is not a 0% return",
-            id=trade_id, o=outcome, r=actual_return,
-        )
-        return None
-    actual_ret = ret_f
+    actual_ret = float(actual_return)   # finite: the guard above refused anything else
     float(confidence) if confidence else 0.0
 
     # Parse sanity_status
@@ -619,9 +629,10 @@ def generate_postmortem(
         signals_right=signals_right,
         decision_signals=decision_signals,
         decision_opposing=decision_opposing,
+        llm=llm,
     )
 
-    now = datetime.now(timezone.utc)
+    now = (clock or _utcnow)()
     miss_at = _as_utc(closed_at)
 
     pm = PostMortem(
@@ -648,7 +659,8 @@ def generate_postmortem(
     )
 
     # Persist
-    if _store_postmortem(engine, pm, trade_id=trade_id, prediction_id=None) is False:
+    store = records if records is not None else PostgresRecordStore(engine)
+    if store.write(pm, trade_id=trade_id, prediction_id=None) is False:
         return None
 
     # SYNTH-C / SYNTH-41 — non-fatal PostmortemCompleted fanout for the
@@ -656,8 +668,8 @@ def generate_postmortem(
     # own contract (see ``apply_contagion_feedback`` below) — this hook
     # is strictly for the trade post-mortem pipeline. Only a new record of
     # a known recent miss emits (POSTMORTEM_EVENT_WINDOW_DAYS).
-    if _miss_is_recent(closed_at):
-        _emit_trade_postmortem(pm=pm, trade_id=trade_id)
+    if _miss_is_recent(closed_at, now=now):
+        _emit_trade_postmortem(pm=pm, trade_id=trade_id, emit=emit)
 
     log.info(
         "Post-mortem generated for trade {id} ({t} {d}): {cat}",
@@ -668,30 +680,11 @@ def generate_postmortem(
 
 # ── 2. Generate Post-Mortem for an Oracle Prediction ──────────────────────
 
-# SQL twins of `_finite_or_none`, for the batch selectors. `IS NOT NULL` alone still admits NaN and
-# +/-Infinity (oracle_predictions.pnl_pct is DOUBLE PRECISION; options_recommendations.actual_return
-# is NUMERIC, which also holds NaN), and a row the writer then refuses stays selectable, so enough
-# newer ones fill every batch's LIMIT and older valid rows never advance (Codex hold on #1486).
-# In PostgreSQL NaN compares equal to itself, so NOT IN excludes it. A measured 0 stays selected.
-_NON_FINITE_FLOAT8_SQL = "'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8"
-FINITE_PNL_PCT_SQL = "pnl_pct IS NOT NULL AND pnl_pct::float8 NOT IN (" + _NON_FINITE_FLOAT8_SQL + ")"
-# options_recommendations.actual_return is unconstrained NUMERIC, so it is compared in NUMERIC and never
-# cast to float8: a value outside float8's range (e.g. 1e400) makes `::float8` raise and abort the whole
-# selection, starving every older valid row (Codex hold on #1488). PostgreSQL orders NaN and +/-Infinity
-# above every finite NUMERIC, so `ABS(x) < 1e300` rejects them and anything the writer's float() cannot
-# hold, and keeps every real return (a return is a small fraction) including a measured 0.
-FINITE_ACTUAL_RETURN_SQL = "actual_return IS NOT NULL AND ABS(actual_return) < 1e300"
-
-
-def _finite_or_none(value: Any) -> float | None:
-    """``float(value)`` when it is a finite number, else None (missing, blank or NaN/inf)."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
+# The finite-return SQL lives with the recordable-miss rule (intelligence/miss_population.py); these
+# names stay for readers that imported them from here.
+FINITE_PNL_PCT_SQL = miss_population.FINITE_PNL_PCT_SQL
+FINITE_ACTUAL_RETURN_SQL = miss_population.FINITE_ACTUAL_RETURN_SQL
+_finite_or_none = miss_population.finite_or_none
 
 
 def generate_prediction_postmortem(
@@ -699,19 +692,27 @@ def generate_prediction_postmortem(
     prediction_id: str,
     *,
     narrate: bool = True,
+    records: RecordStore | None = None,
+    emit: Callable[[Any], Any] | None = None,
+    llm: Callable[..., dict[str, Any]] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> PostMortem | None:
     """Generate a full post-mortem for a failed oracle prediction.
 
     Same analysis pipeline as trade post-mortems but queries the
-    oracle_predictions table instead. ``narrate`` as in ``generate_postmortem``.
+    oracle_predictions table instead. ``narrate`` and the seams as in ``generate_postmortem``.
+
+    Only a recordable miss is written (``miss_population.refusal``): an AstroGrid prediction, a
+    direction that cannot be graded (NEUTRAL, NONE, ...), an unscored row or a row with no finite
+    return is refused here as well as never selected, so a direct call cannot record one either.
 
     Args:
         engine: SQLAlchemy engine.
         prediction_id: oracle_predictions.id (text hash).
 
     Returns:
-        PostMortem, or None if the prediction is not found, not a failure,
-        or nothing was written.
+        PostMortem, or None if the prediction is not found, not a recordable
+        miss, or nothing was written.
     """
     _ensure_tables(engine)
 
@@ -741,12 +742,27 @@ def generate_prediction_postmortem(
      actual_move_pct, pnl_pct, scored_at, score_notes,
      created_at) = row
 
-    # Only generate for failures
-    if verdict not in ("miss",):
-        log.debug(
-            "Post-mortem: prediction {id} verdict={v} — not a failure",
-            id=prediction_id, v=verdict,
-        )
+    # Only a recordable miss gets a record (intelligence/miss_population.py).
+    # A prediction scored a miss with no recorded return has no measured return. Storing
+    # `0.0` there stored a measured 0% (narrated as "Return: +0.00%", averaged into the
+    # lessons report and emitted as realized_pnl), and #1471's reader cannot tell that zero
+    # from a real one afterwards. Without a return there is nothing true to analyse here, so
+    # no post-mortem is written; the batch does not select such rows either.
+    why_not = miss_population.refusal(PREDICTIONS, {
+        "id": pred_id, "direction": direction, "verdict": verdict, "pnl_pct": pnl_pct,
+        "scored_at": scored_at, "flow_context": _parse_json(flow_context_json),
+    })
+    if why_not is not None:
+        if verdict != miss_population.PREDICTION_MISS_VERDICT:
+            log.debug(
+                "Post-mortem: prediction {id} verdict={v} — not a failure",
+                id=prediction_id, v=verdict,
+            )
+        else:
+            log.warning(
+                "Post-mortem: prediction {id} is not a recordable miss ({why}); not generating",
+                id=prediction_id, why=why_not,
+            )
         return None
 
     # An unmeasured entry price and an unstated confidence are not zeros.
@@ -762,20 +778,7 @@ def generate_prediction_postmortem(
     # {:+.2%} formatters and PostmortemCompleted.realized_pnl expect one, so
     # convert here. Without it a -3.81% miss read "-381.00%" and the lessons
     # report averaged two units together.
-    # A prediction scored a miss with no recorded return has no measured return. Storing
-    # `0.0` there stored a measured 0% (narrated as "Return: +0.00%", averaged into the
-    # lessons report and emitted as realized_pnl), and #1471's reader cannot tell that zero
-    # from a real one afterwards. Without a return there is nothing true to analyse here, so
-    # no post-mortem is written; batch_postmortem does not select such rows either.
-    pnl_f = _finite_or_none(pnl_pct)
-    if pnl_f is None:
-        log.warning(
-            "Post-mortem: prediction {id} is a miss with no recorded return (pnl_pct={p!r}); "
-            "not generating, a missing return is not a 0% return",
-            id=prediction_id, p=pnl_pct,
-        )
-        return None
-    actual_ret = pnl_f / 100.0
+    actual_ret = float(pnl_pct) / 100.0   # finite: the guard above refused anything else
     conf = float(confidence) if confidence is not None else None
 
     signals = _parse_json(signals_json)
@@ -839,9 +842,10 @@ def generate_prediction_postmortem(
         price_path=price_path,
         signals_wrong=signals_wrong,
         signals_right=signals_right,
+        llm=llm,
     )
 
-    now = datetime.now(timezone.utc)
+    now = (clock or _utcnow)()
     miss_at = _as_utc(scored_at)
 
     pm = PostMortem(
@@ -867,15 +871,17 @@ def generate_prediction_postmortem(
         generated_at=now.isoformat(),
     )
 
-    if _store_postmortem(engine, pm, trade_id=None, prediction_id=prediction_id) is False:
+    store = records if records is not None else PostgresRecordStore(engine)
+    if store.write(pm, trade_id=None, prediction_id=prediction_id) is False:
         return None
 
     # Only a new record of a known recent miss emits (POSTMORTEM_EVENT_WINDOW_DAYS).
-    if _miss_is_recent(scored_at):
+    if _miss_is_recent(scored_at, now=now):
         _emit_prediction_postmortem(
             pm=pm,
             prediction_id=prediction_id,
             model_name=model_name,
+            emit=emit,
         )
 
     log.info(
@@ -978,9 +984,8 @@ _WAITING_COUNT_TIMEOUT_S = 3
 
 
 def _count_waiting(
-    engine: Engine,
-    selections: dict[str, str],
-    params: dict[str, Any],
+    population: MissStore,
+    window: Window,
     finish_by: float | None = None,
 ) -> str:
     """"trades=N, predictions=M" still eligible, each counted up to ``_WAITING_COUNT_BOUND`` ("1000+").
@@ -989,23 +994,15 @@ def _count_waiting(
     ``_WAITING_COUNT_TIMEOUT_S + 1`` seconds remain before ``finish_by`` ("skipped"), and every count runs under
     a ``_WAITING_COUNT_TIMEOUT_S`` statement timeout. Never raises: a failed count reads "unknown".
     """
-    cutoff_params = {"cutoff": params["cutoff"]}
     parts: list[str] = []
-    for name, base_sql in selections.items():
+    for name, source in (("trades", TRADES), ("predictions", PREDICTIONS)):
         if finish_by is not None and time.monotonic() + _WAITING_COUNT_TIMEOUT_S + 1 > finish_by:
             parts.append(f"{name}=skipped (no time left)")
             continue
         try:
-            with engine.connect() as conn:
-                conn.execute(text("SET LOCAL statement_timeout = '" + str(_WAITING_COUNT_TIMEOUT_S * 1000) + "ms'"))
-                n = conn.execute(
-                    text(
-                        "SELECT COUNT(*) FROM (" + base_sql + "\n        LIMIT "
-                        + str(_WAITING_COUNT_BOUND + 1) + ") AS waiting"
-                    ),
-                    cutoff_params,
-                ).scalar()
-            n = int(n)
+            n = int(population.count_unrecorded(
+                source, window, bound=_WAITING_COUNT_BOUND + 1, timeout_ms=_WAITING_COUNT_TIMEOUT_S * 1000,
+            ))
             parts.append(f"{name}={_WAITING_COUNT_BOUND}+" if n > _WAITING_COUNT_BOUND else f"{name}={n}")
         except Exception as exc:
             log.debug("Post-mortem: waiting count for {k} failed: {e}", k=name, e=str(exc))
@@ -1019,6 +1016,9 @@ def batch_postmortem(
     limit: int | None = None,
     deadline: float | None = None,
     finish_by: float | None = None,
+    *,
+    now: datetime | None = None,
+    population: MissStore | None = None,
 ) -> list[PostMortem]:
     """Record every failed trade and prediction of the last N days, then narrate the newest.
 
@@ -1036,9 +1036,15 @@ def batch_postmortem(
     Misses older than the window are not touched here; recording them is a
     separate, explicit run (``scripts/postmortem_backfill.py``).
 
+    The failures are the window's recordable misses (``intelligence/miss_population.py``): AstroGrid
+    predictions and directions that cannot be graded are not selected, as everywhere else.
+
     Args:
         engine: SQLAlchemy engine.
-        days: Lookback window in days, on the miss's scored date (trade: closed date).
+        days: Lookback window in days on the miss's own instant (prediction: scored_at; trade:
+            closed_at): ``now - days <= miss_at <= now``.
+        now: aware instant the window ends at (None: the clock seam ``_utcnow``).
+        population: where the recordable misses are read (None: ``PostgresMissStore(engine)``).
         limit: Optional cap on rows NARRATED per run (phase 2). Recording is
             bounded by ``RECORD_PHASE_MAX_ROWS`` and the deadline only.
 
@@ -1055,42 +1061,14 @@ def batch_postmortem(
         list of PostMortem objects: the records written, then the rows narrated.
     """
     _ensure_tables(engine)
-    cutoff = date.today() - timedelta(days=days)
+    window = Window.last_days(now or _utcnow(), days)
+    cutoff = window.since
+    misses = population if population is not None else PostgresMissStore(engine)
     postmortems: list[PostMortem] = []
 
-    # Phase 1 selects every unrecorded failure in the window (bounded per source).
-    trade_sql = """
-        SELECT id FROM options_recommendations
-        WHERE outcome IN ('LOSS', 'EXPIRED')
-          AND closed_at >= :cutoff
-          AND """ + FINITE_ACTUAL_RETURN_SQL + """
-          AND id NOT IN (
-              SELECT trade_id FROM trade_postmortems
-              WHERE trade_id IS NOT NULL
-          )
-        ORDER BY closed_at DESC
-    """
-    pred_sql = """
-        SELECT id FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions
-        WHERE verdict = 'miss'
-          AND scored_at >= :cutoff
-          AND """ + FINITE_PNL_PCT_SQL + """
-          AND id NOT LIKE 'astrogrid:%'
-          AND id NOT IN (
-              SELECT prediction_id FROM trade_postmortems
-              WHERE prediction_id IS NOT NULL
-          )
-        ORDER BY scored_at DESC
-    """
-    params: dict[str, Any] = {"cutoff": cutoff, "rec_lim": int(RECORD_PHASE_MAX_ROWS)}
-    # The same selections without the batch LIMIT, for the bounded "how many are still waiting" count below.
-    remaining_sql = {"trades": trade_sql, "predictions": pred_sql}
-    trade_sql += "\n        LIMIT :rec_lim"
-    pred_sql += "\n        LIMIT :rec_lim"
-
-    with engine.connect() as conn:
-        trade_rows = conn.execute(text(trade_sql), params).fetchall()
-        pred_rows = conn.execute(text(pred_sql), params).fetchall()
+    # Phase 1 selects every unrecorded recordable miss in the window, newest first (bounded per source).
+    trade_rows = misses.unrecorded(TRADES, window, limit=int(RECORD_PHASE_MAX_ROWS))
+    pred_rows = misses.unrecorded(PREDICTIONS, window, limit=int(RECORD_PHASE_MAX_ROWS))
 
     stopped_at_deadline = False
 
@@ -1105,7 +1083,7 @@ def batch_postmortem(
             if _past_deadline():
                 stopped_at_deadline = True
                 break
-            (trade_id,) = trade_row
+            trade_id = trade_row.id
             try:
                 pm = generate_postmortem(engine, trade_id, narrate=False)
                 if pm:
@@ -1117,7 +1095,7 @@ def batch_postmortem(
             if _past_deadline():
                 stopped_at_deadline = True
                 break
-            (pred_id,) = pred_row
+            pred_id = pred_row.id
             try:
                 pm = generate_prediction_postmortem(engine, pred_id, narrate=False)
                 if pm:
@@ -1171,7 +1149,7 @@ def batch_postmortem(
     # How many eligible rows are STILL waiting after this run, counted up to a bound (an unbounded NOT IN
     # count over the whole corpus is not something a nightly step should run). A batch that processes fewer
     # rows than arrive falls behind; this makes that visible in the log instead of silent.
-    waiting = _count_waiting(engine, remaining_sql, params, finish_by)
+    waiting = _count_waiting(misses, window, finish_by)
 
     log.info(
         "Batch post-mortem complete: {n} failures analysed over {d} days ({r} recorded, {nr} narrated)"
@@ -1471,8 +1449,10 @@ def _emit_trade_postmortem(
     pm: "PostMortem",
     trade_id: int,
     producer_module: str | None = None,
+    emit: Callable[[Any], Any] | None = None,
 ) -> None:
-    """Non-fatal PostmortemCompleted emit for the trade postmortem path."""
+    """Non-fatal PostmortemCompleted emit for the trade postmortem path. ``emit``: the emit seam
+    (None: ``contracts.emit.emit``, which writes ``contracts_audit`` and the event bus)."""
     try:
         from decimal import Decimal
         from uuid import uuid5, NAMESPACE_URL
@@ -1481,11 +1461,12 @@ def _emit_trade_postmortem(
             get_current_correlation_id,
             new_correlation_id,
         )
-        from contracts.emit import emit as _emit
+        from contracts.emit import emit as _contracts_emit
         from contracts.schemas import PostmortemCompleted
     except Exception as exc:  # pragma: no cover — defensive import guard
         log.debug("postmortem: contracts import failed: {e}", e=str(exc))
         return
+    _emit = emit if emit is not None else _contracts_emit
 
     try:
         corr_id = get_current_correlation_id() or new_correlation_id()
@@ -1541,6 +1522,7 @@ def _emit_prediction_postmortem(
     pm: "PostMortem",
     prediction_id: str,
     model_name: str | None = None,
+    emit: Callable[[Any], Any] | None = None,
 ) -> None:
     """Non-fatal PostmortemCompleted emit for the oracle-prediction postmortem path.
 
@@ -1556,11 +1538,12 @@ def _emit_prediction_postmortem(
             get_current_correlation_id,
             new_correlation_id,
         )
-        from contracts.emit import emit as _emit
+        from contracts.emit import emit as _contracts_emit
         from contracts.schemas import PostmortemCompleted
     except Exception as exc:  # pragma: no cover — defensive import guard
         log.debug("postmortem: contracts import failed: {e}", e=str(exc))
         return
+    _emit = emit if emit is not None else _contracts_emit
 
     try:
         corr_id = get_current_correlation_id() or new_correlation_id()
@@ -1619,6 +1602,81 @@ def _emit_prediction_postmortem(
         )
 
 
+# ── Writer seams: record store, emit, LLM, clock ──────────────────────────
+#
+# WRITER_SEAMS_DOC: ``generate_postmortem`` and ``generate_prediction_postmortem`` take
+#   records  a RecordStore (None: PostgresRecordStore(engine), i.e. ``_store_postmortem``);
+#   emit     a callable taking a contract (None: ``contracts.emit.emit``; InMemoryEmit in tests);
+#   llm      the narrator, called like ``_get_llm_postmortem`` (None: that function, the LLM router);
+#   clock    returns an aware now for ``generated_at`` and the event window (None: ``_utcnow``).
+WRITER_SEAMS_DOC = "records, emit, llm, clock"
+
+
+class RecordStore(Protocol):
+    """Where a postmortem record is written: at most one per prediction or trade."""
+
+    def write(self, pm: PostMortem, *, trade_id: int | None, prediction_id: str | None) -> bool | None:
+        """Write ``pm``; False when nothing was written (a record exists, or it was refused)."""
+        ...
+
+
+class PostgresRecordStore:
+    """:class:`RecordStore` over ``trade_postmortems`` (``_store_postmortem``)."""
+
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
+    def write(self, pm: PostMortem, *, trade_id: int | None, prediction_id: str | None) -> bool | None:
+        return _store_postmortem(self.engine, pm, trade_id=trade_id, prediction_id=prediction_id)
+
+
+class InMemoryRecordStore:
+    """:class:`RecordStore` over a list, with the PostgreSQL store's two refusals: a record dated before
+    its own miss, and a second record for the same prediction or trade."""
+
+    def __init__(self) -> None:
+        self.records: list[dict[str, Any]] = []
+
+    def write(self, pm: PostMortem, *, trade_id: int | None, prediction_id: str | None) -> bool:
+        if _written_before_its_miss(pm, trade_id=trade_id, prediction_id=prediction_id):
+            return False
+        for rec in self.records:
+            if (prediction_id is not None and rec["prediction_id"] == prediction_id) or (
+                prediction_id is None and trade_id is not None and rec["trade_id"] == trade_id
+            ):
+                return False
+        self.records.append({
+            "trade_id": trade_id, "prediction_id": prediction_id, "postmortem": pm,
+            "narrated": getattr(pm, "analysis_method", None) == ANALYSIS_LLM,
+        })
+        return True
+
+
+class InMemoryEmit:
+    """An emit seam that keeps the contracts instead of writing ``contracts_audit``."""
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    def __call__(self, contract: Any) -> Any:
+        self.events.append(contract)
+        return getattr(contract, "event_id", None)
+
+
+def _written_before_its_miss(pm: Any, *, trade_id: int | None, prediction_id: str | None) -> bool:
+    """Write chronology: a record is written after its miss, never dated before it (an invariant the
+    postmortem history relies on; Codex review 6093994627)."""
+    miss_when = _as_utc(_parse_iso(getattr(pm, "miss_at", None)))
+    written_when = _as_utc(_parse_iso(getattr(pm, "generated_at", None)))
+    if miss_when is not None and written_when is not None and written_when < miss_when:
+        log.warning(
+            "Post-mortem: refusing a record written {w} before its miss {m} ({p}/{t})",
+            w=written_when.isoformat(), m=miss_when.isoformat(), p=prediction_id, t=trade_id,
+        )
+        return True
+    return False
+
+
 def _store_postmortem(
     engine: Engine,
     pm: PostMortem,
@@ -1631,15 +1689,7 @@ def _store_postmortem(
     batch's ``NOT IN`` check before either inserted. A transaction-scoped advisory lock on the key makes
     the existence check and the insert atomic between writers on PostgreSQL.
     """
-    # Write chronology: a record is written after its miss, never dated before it (an invariant the
-    # postmortem history relies on; Codex review 6093994627).
-    miss_when = _as_utc(_parse_iso(getattr(pm, "miss_at", None)))
-    written_when = _as_utc(_parse_iso(getattr(pm, "generated_at", None)))
-    if miss_when is not None and written_when is not None and written_when < miss_when:
-        log.warning(
-            "Post-mortem: refusing a record written {w} before its miss {m} ({p}/{t})",
-            w=written_when.isoformat(), m=miss_when.isoformat(), p=prediction_id, t=trade_id,
-        )
+    if _written_before_its_miss(pm, trade_id=trade_id, prediction_id=prediction_id):
         return False
     if prediction_id is not None:
         key, where, ident = f"trade_postmortems:prediction:{prediction_id}", "prediction_id = :ident", str(prediction_id)
@@ -1740,6 +1790,7 @@ def _narrative_fields(
     *,
     rule_what_missed: str,
     root_cause: str,
+    llm: Callable[..., dict[str, Any]] | None = None,
     **llm_kwargs: Any,
 ) -> tuple[str, str, float | None, str]:
     """``(what_we_missed, recommended_fix, confidence, analysis_method)`` for a postmortem.
@@ -1750,7 +1801,7 @@ def _narrative_fields(
     LLM wrote ``LEGACY_LLM_FALLBACK_TEXT`` and a 0.5 confidence instead.
     """
     if narrate:
-        narrative = _get_llm_postmortem(root_cause=root_cause, **llm_kwargs)
+        narrative = (llm or _get_llm_postmortem)(root_cause=root_cause, **llm_kwargs)
         if narrative.get("narrated", True):
             return (
                 narrative.get("what_we_missed", rule_what_missed),
@@ -2000,46 +2051,35 @@ def count_postmortems(engine: Engine, days: int = 30) -> int:
     return int(n or 0)
 
 
-def postmortem_coverage(engine: Engine, days: int = 30) -> dict[str, Any]:
-    """How many of the window's failures have a postmortem, and how many of those are narrated.
+def postmortem_coverage(
+    engine: Engine,
+    days: int = 30,
+    *,
+    now: datetime | None = None,
+    population: MissStore | None = None,
+) -> dict[str, Any]:
+    """How many of the window's recordable misses have a postmortem, and how many of those are narrated.
 
-    The window is on the miss's own date, the population is exactly what the batch selects, and a
-    failure with no record is reported as ``not_analysed`` (not "waiting": nothing guarantees a later
-    run reaches it once it leaves the window). Reads oracle_predictions by scored date through
-    ``idx_oracle_pred_scored_at``; it still counts every eligible miss of the window, so it belongs on
-    cached or batch paths, not on a hot request.
+    The window is on the miss's own instant (``now - days`` to ``now``), the population is exactly what
+    the batch selects (``intelligence/miss_population.py``), and a miss with no record is reported as
+    ``not_analysed`` (not "waiting": nothing guarantees a later run reaches it once it leaves the
+    window). Reads oracle_predictions by scored date through ``idx_oracle_pred_scored_at``; it still
+    counts every recordable miss of the window, so it belongs on cached or batch paths, not on a hot
+    request.
     """
-    cutoff = date.today() - timedelta(days=days)
-    has_row = "EXISTS (SELECT 1 FROM trade_postmortems tp WHERE tp.{col} = src.id)"
-    narrated_row = "EXISTS (SELECT 1 FROM trade_postmortems tp WHERE tp.{col} = src.id AND NOT " + UNNARRATED_SQL + ")"
-    sources = {
-        "predictions": (
-            "FROM " + VISIBLE_ORACLE_PREDICTIONS + " src WHERE src.verdict = 'miss' AND src.scored_at >= :cutoff"
-            " AND " + FINITE_PNL_PCT_SQL + " AND src.id NOT LIKE 'astrogrid:%'",
-            "prediction_id",
-        ),
-        "trades": (
-            "FROM options_recommendations src WHERE src.outcome IN ('LOSS', 'EXPIRED')"
-            " AND src.closed_at >= :cutoff AND " + FINITE_ACTUAL_RETURN_SQL,
-            "trade_id",
-        ),
-    }
+    window = Window.last_days(now or _utcnow(), days)
+    misses = population if population is not None else PostgresMissStore(engine)
     out: dict[str, Any] = {"window_days": int(days), "window_on": "miss date"}
     totals = {"eligible": 0, "recorded": 0, "narrated": 0}
-    with engine.connect() as conn:
-        for name, (from_where, col) in sources.items():
-            row = conn.execute(text(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE " + has_row.format(col=col) + "),"
-                " COUNT(*) FILTER (WHERE " + narrated_row.format(col=col) + ") " + from_where
-            ), {"cutoff": cutoff}).fetchone()
-            eligible, recorded, narrated = (int(v or 0) for v in row)
-            out[name] = {
-                "eligible": eligible, "recorded": recorded, "narrated": narrated,
-                "not_analysed": eligible - recorded,
-            }
-            totals["eligible"] += eligible
-            totals["recorded"] += recorded
-            totals["narrated"] += narrated
+    for name, source in (("predictions", PREDICTIONS), ("trades", TRADES)):
+        cov = misses.coverage(source, window)
+        out[name] = {
+            "eligible": cov.eligible, "recorded": cov.recorded, "narrated": cov.narrated,
+            "not_analysed": cov.eligible - cov.recorded,
+        }
+        totals["eligible"] += cov.eligible
+        totals["recorded"] += cov.recorded
+        totals["narrated"] += cov.narrated
     out.update(totals)
     out["not_analysed"] = totals["eligible"] - totals["recorded"]
     return out

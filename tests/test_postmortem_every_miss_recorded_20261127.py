@@ -21,6 +21,7 @@ import pytest
 os.environ.setdefault("DB_PASSWORD", "ci_placeholder_pw")
 
 import intelligence.postmortem as pm_mod
+from intelligence.miss_population import InMemoryMissStore
 from intelligence.postmortem import (
     ANALYSIS_LLM,
     ANALYSIS_RULES,
@@ -35,7 +36,7 @@ def _norm(stmt) -> str:
     return " ".join(str(stmt).split())
 
 
-def _prediction_engine(scored_at, statements=None):
+def _prediction_engine(scored_at, statements=None, *, pid="pred-1", direction="CALL"):
     """A fake engine that serves one scored miss (pnl -4.0 percent points)."""
     created = (scored_at or FIXED_NOW) - timedelta(days=7)
 
@@ -53,7 +54,7 @@ def _prediction_engine(scored_at, statements=None):
             res = MagicMock()
             if "FROM (SELECT schwab_o.*" in sql and "WHERE id = :id" in sql:
                 res.fetchone.return_value = (
-                    "pred-1", "SPY", "CALL", 600.0, 590.0, date(2026, 11, 20),
+                    pid, "SPY", direction, 600.0, 590.0, date(2026, 11, 20),
                     0.7, 2.0, "some_model",
                     json.dumps([{"name": "iv_skew", "direction": "bullish"}]),
                     "[]", "{}", "miss", 580.0, -1.7, -4.0, scored_at, "missed", created,
@@ -183,12 +184,95 @@ def test_the_llm_helper_counts_a_reply_as_narration_only_with_a_missed_or_fix_li
     (FIXED_NOW, 1),                                # exactly now: inside
     (FIXED_NOW + timedelta(seconds=1), 0),         # the future: never
     (OLD, 0),
-    (None, 0),                                     # unknown: never (Codex HOLD 6093994627)
 ])
 def test_only_a_known_recent_miss_emits_postmortem_completed(harness, scored_at, emits):
     pm = generate_prediction_postmortem(_prediction_engine(scored_at), "pred-1", narrate=False)
     assert pm is not None
     assert len(harness.emitted) == emits
+
+
+# ── the writer guard: only a recordable miss is written (intelligence/miss_population.py) ───────────
+
+
+@pytest.mark.parametrize("pid,direction,scored_at,why", [
+    ("astrogrid:abc", "CALL", RECENT, "AstroGrid"),          # Q2: AstroGrid is excluded everywhere
+    ("pred-1", "NEUTRAL", RECENT, "not gradeable"),
+    ("pred-1", "pending_analysis", RECENT, "not gradeable"),
+    ("pred-1", "call", RECENT, "not gradeable"),             # read, never rewritten: exact values only
+    ("pred-1", None, RECENT, "not gradeable"),
+    ("pred-1", "CALL", None, "not scored"),                  # unknown miss date: no record (was: a record, no event)
+])
+def test_the_writer_refuses_a_miss_that_is_not_recordable(pid, direction, scored_at, why):
+    records, emitted, asked = pm_mod.InMemoryRecordStore(), pm_mod.InMemoryEmit(), []
+    out = generate_prediction_postmortem(
+        _prediction_engine(scored_at, pid=pid, direction=direction), pid, narrate=True,
+        records=records, emit=emitted, llm=lambda **k: asked.append(k) or {}, clock=lambda: FIXED_NOW,
+    )
+    assert out is None
+    assert records.records == [] and emitted.events == [] and asked == []
+    from intelligence.miss_population import PREDICTIONS, refusal
+
+    assert why in refusal(PREDICTIONS, {"id": pid, "verdict": "miss", "pnl_pct": -4.0,
+                                        "direction": direction, "scored_at": scored_at})
+
+
+@pytest.mark.parametrize("direction", ["CALL", "PUT", "BULLISH", "BEARISH"])
+def test_the_writer_records_every_gradeable_direction_through_its_seams(direction):
+    records, emitted = pm_mod.InMemoryRecordStore(), pm_mod.InMemoryEmit()
+    pm = generate_prediction_postmortem(
+        _prediction_engine(RECENT, direction=direction), "pred-1", narrate=False,
+        records=records, emit=emitted, clock=lambda: FIXED_NOW,
+    )
+    assert pm is not None and pm.generated_at == FIXED_NOW.isoformat()
+    assert [r["prediction_id"] for r in records.records] == ["pred-1"]
+    assert len(emitted.events) == 1                                   # a recent miss emits once
+    assert generate_prediction_postmortem(                            # one record per miss
+        _prediction_engine(RECENT, direction=direction), "pred-1", narrate=False,
+        records=records, emit=emitted, clock=lambda: FIXED_NOW) is None
+    assert len(records.records) == 1 and len(emitted.events) == 1
+
+
+def test_the_writer_event_window_follows_its_injected_clock():
+    # The same miss is recent to one clock and old to another: the window derives from the clock.
+    for clock_now, emits in ((RECENT + timedelta(days=1), 1), (RECENT + timedelta(days=31), 0)):
+        emitted = pm_mod.InMemoryEmit()
+        assert generate_prediction_postmortem(
+            _prediction_engine(RECENT), "pred-1", narrate=False,
+            records=pm_mod.InMemoryRecordStore(), emit=emitted, clock=lambda n=clock_now: n) is not None
+        assert len(emitted.events) == emits
+
+
+def test_the_trade_writer_uses_the_same_rule_and_seams(monkeypatch):
+    monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
+
+    def _trade_engine(outcome, ret):
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, stmt, params=None):
+                res = MagicMock()
+                if "FROM options_recommendations" in _norm(stmt):
+                    res.fetchone.return_value = (
+                        7, "SPY", "CALL", 600.0, date(2026, 11, 20), 2.5, 610.0, None, 0.7, "t",
+                        None, RECENT - timedelta(days=3), outcome, ret, RECENT, None, "[]", "[]")
+                else:
+                    res.fetchone.return_value = None
+                    res.fetchall.return_value = []
+                return res
+
+        return SimpleNamespace(connect=lambda: _Conn(), begin=lambda: _Conn())
+
+    for outcome, ret, written in (("LOSS", -0.4, True), ("EXPIRED", 0.0, True), ("WIN", 0.2, False),
+                                  ("LOSS", None, False), ("LOSS", float("nan"), False), ("LOSS", 1e301, False)):
+        records, emitted = pm_mod.InMemoryRecordStore(), pm_mod.InMemoryEmit()
+        out = pm_mod.generate_postmortem(_trade_engine(outcome, ret), 7, narrate=False,
+                                         records=records, emit=emitted, clock=lambda: FIXED_NOW)
+        assert (out is not None) is written, (outcome, ret)
+        assert len(records.records) == int(written) and len(emitted.events) == int(written)
 
 
 def test_the_store_refuses_a_record_written_before_its_own_miss(monkeypatch):
@@ -331,14 +415,15 @@ def _batch(monkeypatch, *, pred_ids, narrate_ids, record_s=0.02, narrate_s=25.0,
             res = MagicMock()
             if sql.startswith("SELECT tp.id"):
                 res.fetchall.return_value = [(i, None) for i in narrate_ids]
-            elif sql.startswith("SELECT id FROM (SELECT"):
-                res.fetchall.return_value = [(i,) for i in pred_ids]
             else:
                 res.fetchall.return_value = []
-            res.scalar.return_value = 0
             return res
 
     engine = SimpleNamespace(connect=lambda: _Conn())
+    # The recordable misses of the window, newest first in the order given.
+    population = InMemoryMissStore(predictions=[
+        {"id": pid, "verdict": "miss", "pnl_pct": -1.0, "direction": "PUT",
+         "scored_at": FIXED_NOW - timedelta(minutes=k + 1)} for k, pid in enumerate(pred_ids)])
     events: list = []
 
     def _record(_e, ident, **kw):
@@ -354,7 +439,8 @@ def _batch(monkeypatch, *, pred_ids, narrate_ids, record_s=0.02, narrate_s=25.0,
     monkeypatch.setattr(pm_mod, "generate_prediction_postmortem", _record)
     monkeypatch.setattr(pm_mod, "generate_postmortem", _record)
     monkeypatch.setattr(pm_mod, "narrate_postmortem", _narrate)
-    result = pm_mod.batch_postmortem(engine, days=30, limit=limit, deadline=deadline)
+    result = pm_mod.batch_postmortem(engine, days=30, limit=limit, deadline=deadline,
+                                     now=FIXED_NOW, population=population)
     return result, events, seen_sql
 
 
@@ -369,6 +455,7 @@ def test_the_batch_records_every_selected_miss_without_the_llm_then_narrates_new
     narr_sql, narr_params = next((s, p) for s, p in seen_sql if s.startswith("SELECT tp.id"))
     assert "ORDER BY miss_at DESC" in narr_sql and narr_params["lim"] == 20  # newest miss first, capped
     assert _norm(UNNARRATED_SQL) in narr_sql
+    assert narr_params["cutoff"] == FIXED_NOW - timedelta(days=30)          # the same window, from ``now``
 
 
 def test_narration_stops_at_the_deadline_and_leaves_the_rest_labelled_rule_based(monkeypatch):
