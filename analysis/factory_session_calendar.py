@@ -6,7 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from ingestion.market_calendar import ManifestCalendar
+from ingestion.market_calendar import LIVE_XNYS as LIVE_XNYS  # re-exported: the live recorder's pin
+from ingestion.market_calendar import MANIFEST_ROOT, SessionManifest
 
 PINS = (
     (
@@ -46,23 +47,15 @@ class FactoryCalendar:
     recorder and the parity check pass ``pins=PINS``, the research parts plus the forward part."""
 
     def __init__(self, root=None, pins=None):
-        pins = pins or RESEARCH_PINS
-        root = (
-            root
-            or Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests"
-        )
-        self.parts = tuple(
-            ManifestCalendar(Path(root) / name, sha) for name, sha in pins
-        )
-        if any(
-            b.start != a.end + timedelta(days=1)
-            for a, b in zip(self.parts, self.parts[1:])
-        ):
-            raise ValueError("calendar parts must have contiguous date coverage")
-        self.sessions = tuple(s for p in self.parts for s in p.sessions)
+        # Loading and stitching are ingestion.market_calendar.SessionManifest's (contiguous parts only).
+        # The attributes below are the ones factory_prescreen.OlderCalendar also sets, so the inherited
+        # methods read both alike.
+        manifest = SessionManifest(pins or RESEARCH_PINS, root or MANIFEST_ROOT)
+        self.parts = manifest.parts
+        self.sessions = manifest.sessions
         self.by_day = {s.key.split(":")[1]: s for s in self.sessions}
         self.index = {s.key.split(":")[1]: i for i, s in enumerate(self.sessions)}
-        self.version = "pinned XNYS: " + ",".join(sha for _, sha in pins)
+        self.version = manifest.version
 
     def for_day(self, day):
         d = date.fromisoformat(day)
@@ -301,8 +294,7 @@ class FactoryEvents:
 # ``xnys-rth-20261001-20271231.json`` (same exchange_calendars build), re-serialized
 # exactly as the other XNYS parts.
 
-LIVE_XNYS = ("xnys-rth-20261001-20271231.json",
-             "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad")
+# LIVE_XNYS (imported above) is ingestion.market_calendar's pin of that manifest.
 FORWARD_START = "2026-11-11"
 
 

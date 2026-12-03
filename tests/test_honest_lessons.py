@@ -98,28 +98,27 @@ def _scoring_engine(rows, events):
 def test_scorer_writes_one_lesson_per_verdict_after_commit(monkeypatch):
     created = datetime(2026, 11, 1, 15, tzinfo=timezone.utc)
     expiry = date(2026, 11, 8)
+    # (id, ticker, direction, entry, expiry, created, expected, policy, model, confidence)
     rows = [
         # hit: CALL, price 100 -> 110, expected 5%
-        ("p-hit", "NVDA", "CALL", 120.0, 100.0, expiry, 0.6, 5.0, "m1", "oracle_pred_nullable_0918", created),
+        ("p-hit", "NVDA", "CALL", 100.0, expiry, created, 5.0, "oracle_pred_nullable_0918", "m1", 0.6),
         # miss: PUT, price went up
-        ("p-miss", "AAPL", "PUT", 90.0, 100.0, expiry, 0.6, 5.0, "m2", "oracle_pred_nullable_0918", created),
+        ("p-miss", "AAPL", "PUT", 100.0, expiry, created, 5.0, "oracle_pred_nullable_0918", "m2", 0.6),
         # partial: CALL, +1% against an expected 5%
-        ("p-part", "MSFT", "CALL", 110.0, 100.0, expiry, 0.6, 5.0, "m3", "oracle_pred_nullable_0918", created),
+        ("p-part", "MSFT", "CALL", 100.0, expiry, created, 5.0, "oracle_pred_nullable_0918", "m3", 0.6),
     ]
     prices = {"NVDA": 110.0, "AAPL": 104.0, "MSFT": 101.0}
     events: list[str] = []
     eng = OracleEngine.__new__(OracleEngine)
     eng.engine = _scoring_engine(rows, events)
-    import scripts.score_oracle_trades as sot
-    from store.observations import Observation
+    import evaluation.realized_outcomes as ro
 
-    session = sot.expiry_session_date("NVDA", expiry)
-    monkeypatch.setattr(sot, "load_expiry_closes", lambda *a, **kw: {
-        t: {session: Observation(sot.close_series_id(t), session, value,
-                                datetime(2026, 11, 7, tzinfo=timezone.utc), "TIINGO")}
+    session = ro.expiry_session_date("NVDA", expiry)
+    market = ro.InMemorySettledMarket({
+        t: [ro.CloseVintage(t, session, value, "TIINGO", datetime(2026, 11, 7, tzinfo=timezone.utc))]
         for t, value in prices.items()
     })
-    monkeypatch.setattr(sot, "load_split_book", lambda *a, **kw: {})
+    monkeypatch.setattr(ro, "PostgresSettledMarket", lambda conn: market)
     written: list[Any] = []
 
     def _capture(engine, lesson, **kw):

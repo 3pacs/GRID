@@ -9,8 +9,8 @@ the 10-for-1 split on 2024-06-10 read as a crash (1224.40 -> 94.31).
 Pinned here, on SQLite stand-ins of raw_series / source_catalog:
 
 * NVDA 10-for-1 on 2024-06-10 and a 1-for-10 reverse split re-base prices;
-* a prediction spanning a split is scored on the entry's share basis (live
-  scorer, OracleEngine, additive split rescore);
+* a prediction spanning a split is graded on the entry's share basis (the
+  realized-outcome grader, the scheduled OracleEngine, the frozen split rescore);
 * point in time: a split never applies before its effective date, and a split
   row pulled after ``as_of_ts`` is invisible;
 * a ticker with no recorded split is unchanged;
@@ -31,6 +31,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.pool import StaticPool
 
 import oracle.engine  # noqa: F401  (import the real oracle package first; see test_oracle_null_readers)
+import evaluation.realized_outcomes as ro
 import scripts.score_oracle_trades as sot
 from store.observations import (
     SplitEvent,
@@ -231,7 +232,7 @@ def test_split_adjusted_return_no_split_ticker_equals_plain_return():
                                      source="TIINGO") is None
 
 
-# ── oracle scorer (scripts/score_oracle_trades.py) ─────────────────────────
+# ── oracle grading (evaluation/realized_outcomes.py) ───────────────────────
 
 _PRED_DDL = """
 CREATE TABLE oracle_predictions (
@@ -270,24 +271,16 @@ def _pred(c, pid: str, ticker: str, expiry: date, *, entry: float, created: str,
         "exp": expected, "v": verdict, "n": notes})
 
 
-def test_scorer_split_adjusts_a_prediction_spanning_the_split():
+def test_grader_split_adjusts_a_prediction_spanning_the_split():
     eng = _pred_engine()
     with eng.begin() as c:
         _seed_nvda(c)
         # PUT at 1224.40 on 06-05: raw close 125.20 would score -89.8% (a "hit").
         _pred(c, "spans", "NVDA", date(2024, 6, 12), entry=1224.40, created="2024-06-05 15:00:00")
-        # Created after the split: no adjustment. (Both rows lose, which keeps
-        # the success-lesson writer out of the way; lessons are not under test.)
+        # Created after the split: no adjustment.
         _pred(c, "after", "NVDA", date(2024, 6, 12), entry=121.79, created="2024-06-10 20:30:00")
-    with eng.connect() as c:
-        book = sot.load_expiry_closes(c, ["NVDA"], date(2024, 6, 1), date(2024, 6, 12))
-        splits = sot.load_split_book(c, ["NVDA"])
-    with eng.begin() as c:
-        counters = sot.score_one_chunk(
-            c, engine=eng, prices=book, today=date(2024, 6, 13), chunk_size=10,
-            now=datetime(2024, 6, 13, tzinfo=UTC), splits=splits,
-        )
-    assert counters["split_adjusted"] == 1
+    run = ro.grade_due_predictions(eng, now=datetime(2024, 6, 13, tzinfo=UTC)).summary()
+    assert run["split_adjusted"] == 1 and run["misses"] == 2
     with eng.connect() as c:
         rows = {r[0]: r for r in c.execute(text(
             "SELECT id, verdict, actual_price, actual_move_pct, score_notes FROM oracle_predictions"
@@ -295,9 +288,9 @@ def test_scorer_split_adjusts_a_prediction_spanning_the_split():
     assert rows["spans"][1] == "miss"
     assert rows["spans"][2] == pytest.approx(1252.0)
     assert rows["spans"][3] == pytest.approx(2.25, abs=0.01)
-    assert sot.SPLIT_RULE in rows["spans"][4] and "x10 split" in rows["spans"][4]
+    assert ro.SPLIT_RULE in rows["spans"][4] and "x10 split" in rows["spans"][4]
     assert rows["after"][2] == pytest.approx(125.20)
-    assert sot.SPLIT_RULE not in rows["after"][4]
+    assert ro.SPLIT_RULE not in rows["after"][4]
 
 
 def test_scheduled_scorer_preserves_source_vintage_for_split_rebasing():
@@ -325,15 +318,24 @@ def test_scheduled_scorer_preserves_source_vintage_for_split_rebasing():
     assert "yfinance" in notes and "x10 split" in notes
 
 
-def test_scorer_reverse_split_and_no_split_tickers():
-    splits = {"RVS": REV}
-    res = sot.ExpiryClose("priced", price=9.50, session_date=date(2025, 3, 5), source="TIINGO")
-    adj, factor = sot.split_adjusted_close(splits, "RVS", res.price, res.session_date,
-                                           created_at="2025-02-20 15:00:00", source="TIINGO")
-    assert (adj, factor) == (pytest.approx(0.95), pytest.approx(0.1))
-    assert sot.classify_outcome("CALL", 1.00, adj, 2.0)[0] == "miss"
-    assert sot.split_adjusted_close(splits, "KO", 63.0, date(2025, 3, 5),
-                                    created_at="2025-02-20 15:00:00") == (63.0, 1.0)
+def _realize_on(ticker: str, splits: list, close: float, session: date, *, entry: float,
+                created: datetime, direction: str = "CALL"):
+    market = ro.InMemorySettledMarket(
+        {ticker: [ro.CloseVintage(ticker, session, close, "TIINGO", _settled(session))]},
+        {ticker: splits},
+    )
+    pred = ro.Prediction(id="p", ticker=ticker, direction=direction, entry_price=entry,
+                         expiry=session, created_at=created, expected_move_pct=2.0)
+    return ro.realize(pred, market, now=datetime.combine(session + timedelta(days=1), time(12), UTC))
+
+
+def test_grader_reverse_split_and_no_split_tickers():
+    created = datetime(2025, 2, 20, 15, tzinfo=UTC)
+    out = _realize_on("RVS", REV, 9.50, date(2025, 3, 5), entry=1.00, created=created)
+    assert (out.close_in_entry_basis, out.split_factor) == (pytest.approx(0.95), pytest.approx(0.1))
+    assert out.verdict == "miss"
+    ko = _realize_on("KO", [], 63.0, date(2025, 3, 5), entry=60.0, created=created)
+    assert (ko.close_in_entry_basis, ko.split_factor) == (63.0, 1.0)
 
 
 def test_split_rescore_is_additive_and_only_covers_spanning_rows():
@@ -393,30 +395,26 @@ def test_split_rescore_args_are_mutually_exclusive():
     assert sot._parse_args(["--rescore-splits", "--apply"]).apply
 
 
-# ── OracleEngine (Hermes 6-hour scoring path) ──────────────────────────────
 
-def test_oracle_engine_split_adjusts_exit_price():
-    from oracle.engine import OracleEngine
 
-    book = {"NVDA": NVDA}
+def test_grade_puts_the_close_on_the_creation_days_share_basis():
     created = datetime(2024, 6, 5, 15, tzinfo=UTC)
-    assert OracleEngine._split_adjust_exit(book, "NVDA", 125.20, date(2024, 6, 12), created) \
-        == pytest.approx(1252.0)
-    assert OracleEngine._split_adjust_exit(book, "NVDA", 1208.88, date(2024, 6, 7), created) \
-        == pytest.approx(1208.88)
-    assert OracleEngine._split_adjust_exit(book, "KO", 63.0, date(2024, 6, 12), created) == 63.0
+    assert _realize_on("NVDA", NVDA, 125.20, date(2024, 6, 12), entry=1224.40,
+                       created=created).close_in_entry_basis == pytest.approx(1252.0)
+    assert _realize_on("NVDA", NVDA, 1208.88, date(2024, 6, 7), entry=1224.40,
+                       created=created).close_in_entry_basis == pytest.approx(1208.88)
+    assert _realize_on("KO", [], 63.0, date(2024, 6, 12), entry=60.0,
+                       created=created).close_in_entry_basis == 63.0
     # 2024-06-11 01:00Z is 06-10 21:00 New York: the split day, post-split basis.
-    assert OracleEngine._split_adjust_exit(
-        book, "NVDA", 125.20, date(2024, 6, 12), datetime(2024, 6, 11, 1, tzinfo=UTC),
-    ) == pytest.approx(125.20)
+    assert _realize_on("NVDA", NVDA, 125.20, date(2024, 6, 12), entry=121.0,
+                       created=datetime(2024, 6, 11, 1, tzinfo=UTC),
+                       ).close_in_entry_basis == pytest.approx(125.20)
 
 
-def test_oracle_engine_creation_on_split_day_uses_post_split_basis():
-    from oracle.engine import OracleEngine
-
+def test_creation_on_split_day_uses_post_split_basis():
     created = datetime(2024, 6, 10, 20, tzinfo=UTC)  # 16:00 NY on the split day
-    assert OracleEngine._split_adjust_exit({"NVDA": NVDA}, "NVDA", 125.20, date(2024, 6, 12),
-                                           created) == pytest.approx(125.20)
+    assert _realize_on("NVDA", NVDA, 125.20, date(2024, 6, 12), entry=121.0,
+                       created=created).close_in_entry_basis == pytest.approx(125.20)
 
 
 # ── ten-year portfolio chart loader ────────────────────────────────────────

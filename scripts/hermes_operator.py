@@ -638,8 +638,9 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
                 )
             elif outcome["no_result"]:
                 log.error(
-                    "Oracle forward pass: no captured ticker ({t}) has a forecast or a candidate",
-                    t=",".join(captured),
+                    "Oracle forward pass: no captured ticker ({t}) has a forecast or a candidate;"
+                    " how the models left them: {w}",
+                    t=",".join(captured), w=outcome.get("no_vote_reasons") or "unknown",
                 )
             # "completed" and "partial" mean at least one captured ticker holds a
             # forecast (stored now or repeated from earlier today). A pass that
@@ -656,6 +657,7 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
                 "tickers_abstained": outcome["tickers_abstained"],
                 "tickers_without_candidates": outcome["tickers_without_candidates"],
                 "abstention_reasons": outcome["abstention_reasons"],
+                "no_vote_reasons": outcome.get("no_vote_reasons") or {},
                 "cycle_started_at": started.isoformat(),
                 "cycle_completed_at": datetime.now(timezone.utc).isoformat(),
                 "scoring": scoring, "evolution": {"mode": "held", "changes": {}},
@@ -679,7 +681,10 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
             # A cohort ticker that was not captured has no account from the engine.
             ticker_outcomes = {name: "no_capture" for name in ORACLE_FORWARD_TICKERS if name not in captured}
             ticker_outcomes.update(outcome.get("ticker_outcomes") or {})
-            _record_oracle_forward_outcome(engine, result["status"], attempt_at, ticker_outcomes)
+            _record_oracle_forward_outcome(
+                engine, result["status"], attempt_at, ticker_outcomes,
+                no_vote_reasons=outcome.get("no_vote_reasons") or {},
+            )
             return result
         finally:
             # Roll back any failed catalogue read before releasing the session
@@ -693,6 +698,7 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
 
 def _record_oracle_forward_outcome(
     engine: Any, status: str, attempt_at: Any, ticker_outcomes: dict[str, str],
+    *, no_vote_reasons: dict[str, dict[str, int]] | None = None,
 ) -> None:
     """Write this pass's own account of how it ended (``oracle.forward_health.retry_plan`` reads it).
 
@@ -702,7 +708,8 @@ def _record_oracle_forward_outcome(
     vote, no capture). The retry plan follows the newest attempt's account
     only, matched by that clock. A failure to write it is logged and costs
     only the short interval: with no account for the newest attempt the plan
-    stays hourly.
+    stays hourly. ``no_vote_reasons`` adds how the models left each ticker
+    without a forecast (reporting only; the plan does not read it).
     """
     try:
         from oracle.forward_health import outcome_note
@@ -712,7 +719,7 @@ def _record_oracle_forward_outcome(
                 INSERT INTO oracle_iterations
                 (iteration_at, models_updated, predictions_scored, notes)
                 VALUES (clock_timestamp(), 0, 0, :note)
-            """), {"note": outcome_note(status, attempt_at, ticker_outcomes)})
+            """), {"note": outcome_note(status, attempt_at, ticker_outcomes, no_vote_reasons)})
     except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a pass that already ran
         log.warning("Oracle forward outcome not recorded: {e}", e=str(exc))
 
