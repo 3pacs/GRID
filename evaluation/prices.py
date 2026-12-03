@@ -15,6 +15,7 @@ from math import isfinite
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from evaluation.signal_outcomes import SPLIT_REBASED_CLOSE
 from evaluation.signal_outcomes import AmbiguousPriceError as _EvaluationAmbiguous
 from evaluation.signal_outcomes import UnsupportedInstrumentError as _EvaluationUnsupported
 from evaluation.signal_outcomes import UnverifiedCutoverError as _EvaluationUnverifiedCutover
@@ -48,6 +49,8 @@ class PricePoint:
     value: float
     source_ref: str
     basis: str = "raw_close"
+    # Share basis of ``value`` when ``basis`` is ``SPLIT_REBASED_CLOSE``.
+    basis_date: Optional[date] = None
 
     @property
     def price(self) -> float:
@@ -177,9 +180,23 @@ prove the close field after multiple raw fields merge into one feature.
 # the same label (12 different SPY values on 2026-04-15 alone), so it can
 # never price history. This accessor reads through
 # ``store.observations.read_completed_closes``: only captures pulled after
-# the session closed count (yfinance and TIINGO raw closes, pooled), and a
-# label whose completed vintages disagree -- across pulls or across the two
+# the session closed count (yfinance and TIINGO raw closes), and a label
+# whose completed vintages disagree -- across pulls or across the two
 # sources, e.g. an adjusted-close writer sharing the series id -- is refused.
+#
+# Split basis. TIINGO's ``close`` is as traded; Yahoo's is split-adjusted as
+# of its pull. Comparing them raw makes every label before a split look
+# ambiguous (NVDA 2024-06-07: TIINGO 1208.88, yfinance pulled 2026-03-29
+# 120.888) and lets a TIINGO-only history price an entry before a split
+# against an exit after it (-89 % for a +9 % move). So each source is read
+# separately (a pooled read loses each vintage's source), every vintage is
+# rebased with ``store.observations.price_in_basis`` onto ONE share basis --
+# the America/New_York date of ``evaluated_at``, using the splits GRID had
+# recorded by ``evaluated_at`` -- and only then checked for agreement. Every
+# PricePoint is that close in that basis (``SPLIT_REBASED_CLOSE``): splits
+# only, never dividends. A label with no split between it and the basis date
+# is its as-traded close, unchanged. A Yahoo vintage carrying a split GRID
+# had not recorded still disagrees and is refused, never guessed.
 
 _US_TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9]{0,5}(-[A-Z]{1,3})?$")  # trust_scorer._YF_SYMBOL_RE
 
@@ -209,11 +226,14 @@ def us_listed_close_boundary(obs_date: date) -> Optional[datetime]:
 
 
 class CompletedCloseAccessor:
-    """``(instrument, as_of) -> PricePoint | None`` over completed yfinance closes.
+    """``(instrument, as_of) -> PricePoint | None`` over completed yfinance/TIINGO closes.
 
-    Each instrument's history is read once (one bounded series read over
-    ``[start, evaluated_at]``, vintages known at ``evaluated_at``) and cached;
-    call :meth:`evict` when an instrument is finished to bound memory.
+    Each instrument is loaded once -- one bounded close read per source over
+    ``[start, evaluated_at]`` plus one split-book read, all as known at
+    ``evaluated_at`` -- and cached; call :meth:`evict` when an instrument is
+    finished to bound memory. ``reads`` counts instrument loads. Prices are on
+    the share basis of ``basis_date`` (``evaluated_at``'s New York date); see
+    the section comment above. A failed read raises and caches nothing.
     """
 
     def __init__(self, conn, *, start: date, evaluated_at: datetime) -> None:
@@ -222,21 +242,49 @@ class CompletedCloseAccessor:
         self._conn = conn
         self._start = start
         self._evaluated_at = evaluated_at
+        self.basis_date: date = evaluated_at.astimezone(ZoneInfo("America/New_York")).date()
         self._cache: dict[str, tuple[list[date], list[float], list[bool]]] = {}
         self.reads = 0
 
     def _load(self, instrument: str) -> tuple[list[date], list[float], list[bool]]:
-        from store.observations import read_completed_closes
-
-        closes = read_completed_closes(
-            self._conn, f"YF:{instrument}:close",
-            start=self._start, end=self._evaluated_at.astimezone(ZoneInfo("America/New_York")).date(),
-            boundary=us_listed_close_boundary, source=COMPLETED_CLOSE_SOURCES,
-            as_of_ts=self._evaluated_at,
+        from store.observations import (
+            COMPLETED_CLOSE_REL_TOLERANCE,
+            price_in_basis,
+            read_completed_closes,
+            read_splits,
         )
+
+        # Same symbol namespace as the closes (``YF:{instrument}:split_factor``).
+        # No try/except: an unreadable split book must not price on an unknown basis.
+        splits = read_splits(self._conn, instrument, as_of_ts=self._evaluated_at)
+        rebased: dict[date, list[tuple[datetime, float]]] = {}
+        for src in COMPLETED_CLOSE_SOURCES:
+            closes = read_completed_closes(
+                self._conn, f"YF:{instrument}:close",
+                start=self._start, end=self.basis_date,
+                boundary=us_listed_close_boundary, source=src,
+                as_of_ts=self._evaluated_at,
+            )
+            # ``closes[d].ambiguous`` is ignored on purpose: one source's
+            # vintages can straddle a split (yfinance pulled before and after
+            # it). Agreement is judged below, on the rebased values.
+            for d, cc in closes.items():
+                for pulled, value in cc.vintages:
+                    rebased.setdefault(d, []).append((pulled, price_in_basis(
+                        value, d, basis_date=self.basis_date, splits=splits,
+                        source=src, pull_timestamp=pulled,
+                    )))
         self.reads += 1
-        dates = sorted(closes)
-        return dates, [closes[d].latest.value for d in dates], [closes[d].ambiguous for d in dates]
+        dates = sorted(rebased)
+        values: list[float] = []
+        ambiguous: list[bool] = []
+        for d in dates:
+            vintages = sorted(rebased[d], key=lambda tv: tv[0])
+            lo = min(v for _, v in vintages)
+            hi = max(v for _, v in vintages)
+            values.append(vintages[-1][1])   # newest pull, as before
+            ambiguous.append((hi - lo) / lo > COMPLETED_CLOSE_REL_TOLERANCE)
+        return dates, values, ambiguous
 
     def evict(self, instrument: str) -> None:
         self._cache.pop(instrument, None)
@@ -255,5 +303,12 @@ class CompletedCloseAccessor:
         if i < 0:
             return None
         if ambiguous[i]:
-            raise AmbiguousPriceError(f"completed YF:{instrument}:close vintages disagree on {dates[i]}")
-        return PricePoint(dates[i], values[i], f"completed:YF:{instrument}:close")
+            raise AmbiguousPriceError(
+                f"completed YF:{instrument}:close vintages disagree on {dates[i]} "
+                f"after rebasing to the {self.basis_date} share basis"
+            )
+        return PricePoint(
+            dates[i], values[i],
+            f"completed:YF:{instrument}:close (split basis {self.basis_date.isoformat()})",
+            basis=SPLIT_REBASED_CLOSE, basis_date=self.basis_date,
+        )

@@ -65,6 +65,9 @@ class FakeDB:
         self.inserted: list[dict] = []
         self.statements: list[str] = []
         self.raw_reads: list[dict] = []
+        self.splits: list[dict] = []
+        self.split_reads: list[dict] = []
+        self.fail_split_reads = False
 
     # connection protocol
     def connect(self):
@@ -86,12 +89,27 @@ class FakeDB:
         self.raw.append({"sid": f"YF:{ticker}:close", "od": d, "val": value, "pulled": pulled,
                          "src": source, "status": status, "payload": payload})
 
+    def add_split(self, ticker, effective, ratio, pulled, *, source="TIINGO"):
+        self.splits.append({"sid": f"YF:{ticker}:split_factor", "od": effective, "val": ratio,
+                            "pulled": pulled, "src": source})
+
     def execute(self, stmt, params=None):
         sql = str(stmt)
         self.statements.append(sql)
         p = params or {}
         if "to_regclass" in sql:
             return Result(scalar="signal_source_outcomes" if self.table_exists else None)
+        if "FROM raw_series" in sql and str(p.get("sid", "")).endswith(":split_factor"):
+            self.split_reads.append(dict(p))
+            if self.fail_split_reads:
+                raise RuntimeError("split book read failed")
+            rows = [r for r in self.splits
+                    if r["sid"] == p["sid"] and p["ok"] == "SUCCESS"
+                    and (p["start"] is None or r["od"] >= p["start"])
+                    and (p["end"] is None or r["od"] <= p["end"])
+                    and (p["as_of_ts"] is None or r["pulled"] <= p["as_of_ts"])]
+            rows.sort(key=lambda r: (r["od"], -r["pulled"].timestamp()))
+            return Result([(r["od"], r["val"], r["pulled"], r["src"]) for r in rows])
         if "FROM raw_series" in sql:
             self.raw_reads.append(dict(p))
             rows = [r for r in self.raw
@@ -216,6 +234,116 @@ def test_accessor_reads_each_instrument_once_and_refuses_unsupported_or_ambiguou
             acc(bad, date(2026, 9, 15))
 
 
+# ── split basis: rebase every vintage first, then check agreement ────────────
+#
+# NVDA split 10-for-1 effective Mon 2024-06-10. TIINGO's close is as traded
+# (1208.88 on Fri 06-07); Yahoo's close is split-adjusted as of its pull, so a
+# yfinance vintage of 06-07 pulled after the split reads 120.888 and one pulled
+# before it reads 1208.88. All three are the same close.
+
+NVDA_PRE, NVDA_SPLIT, NVDA_POST = date(2024, 6, 7), date(2024, 6, 10), date(2024, 6, 14)
+LATE_PULL = ny(date(2026, 3, 29), 12)   # the yfinance history backfill
+
+
+def nvda_split_db(*, yahoo=True):
+    db = FakeDB()
+    db.add_close("NVDA", NVDA_PRE, 1208.88, ny(NVDA_PRE, 17, 30))                     # TIINGO, as traded
+    db.add_close("NVDA", NVDA_POST, 131.88, ny(NVDA_POST, 17, 30))
+    if yahoo:
+        db.add_close("NVDA", NVDA_PRE, 1208.88, ny(NVDA_PRE, 22), source="yfinance")  # pulled pre-split
+        db.add_close("NVDA", NVDA_PRE, 120.888, LATE_PULL, source="yfinance")         # Yahoo-adjusted
+        db.add_close("NVDA", NVDA_POST, 131.88, LATE_PULL, source="yfinance")
+    db.add_split("NVDA", NVDA_SPLIT, 10.0, ny(NVDA_SPLIT, 17, 30))
+    return db
+
+
+def _nvda_buy():
+    return _rec(instrument="NVDA", signal_date=NVDA_PRE, created_at=ny(NVDA_PRE, 10))
+
+
+def test_split_vintages_agree_after_rebasing_and_price_on_the_evaluation_share_basis():
+    # Before the fix: the pooled 06-07 vintages {1208.88, 1208.88, 120.888}
+    # were compared before rebasing, so a good label raised AmbiguousPriceError.
+    acc = CompletedCloseAccessor(nvda_split_db(), start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    pre, post = acc("NVDA", NVDA_PRE), acc("NVDA", NVDA_POST)
+    assert pre.price == pytest.approx(120.888) and pre.bar_date == NVDA_PRE
+    assert post.price == pytest.approx(131.88)
+    assert pre.basis == post.basis == so.SPLIT_REBASED_CLOSE
+    assert pre.basis_date == post.basis_date == date(2026, 11, 6)
+    assert "split basis 2026-11-06" in pre.source_ref
+
+
+def test_split_crossing_signal_is_graded_on_one_share_basis():
+    out = _eval(_nvda_buy(), db=nvda_split_db(), start=date(2024, 6, 1))
+    assert out.outcome == "CORRECT", out.eligibility_reason
+    assert out.raw_return == pytest.approx((131.88 / 120.888 - 1) * 100)
+    assert out.entry_price_basis == out.exit_price_basis == so.SPLIT_REBASED_CLOSE
+
+
+def test_tiingo_only_split_crossing_is_not_a_ninety_percent_loss():
+    # Before the fix: entry 1208.88 (as traded) vs exit 131.88 -> -89% -> WRONG.
+    out = _eval(_nvda_buy(), db=nvda_split_db(yahoo=False), start=date(2024, 6, 1))
+    assert out.outcome == "CORRECT"
+    assert out.entry_price == pytest.approx(120.888)
+
+
+def test_genuine_disagreement_around_a_split_still_refuses():
+    db = nvda_split_db(yahoo=False)
+    db.add_close("NVDA", NVDA_PRE, 110.0, LATE_PULL, source="yfinance")   # 1100 as traded != 1208.88
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    with pytest.raises(AmbiguousPriceError):
+        acc("NVDA", NVDA_PRE)
+    assert acc("NVDA", NVDA_POST).price == pytest.approx(131.88)
+    out = _eval(_nvda_buy(), db=db, start=date(2024, 6, 1))
+    assert out.outcome == "INELIGIBLE" and out.eligibility_reason == so.REASON_AMBIGUOUS_PRICE
+
+
+def test_vintages_and_splits_pulled_after_evaluated_at_are_invisible():
+    db = nvda_split_db()
+    db.add_close("NVDA", NVDA_PRE, 999.0, ny(date(2024, 6, 13), 9), source="yfinance")  # pulled after clock
+    clock = ny(date(2024, 6, 12), 23)
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=clock)
+    # Known by the clock: TIINGO 1208.88, yfinance pre-split 1208.88, split row.
+    assert acc("NVDA", NVDA_PRE).price == pytest.approx(120.888)
+    assert acc("NVDA", NVDA_PRE).basis_date == date(2024, 6, 12)
+    assert acc("NVDA", NVDA_POST).bar_date == NVDA_PRE   # 06-14's close was not pulled yet
+    assert all(r["as_of_ts"] == clock for r in db.raw_reads + db.split_reads)
+
+
+def test_split_not_yet_recorded_is_not_applied_and_a_yahoo_adjusted_vintage_refuses():
+    clock = ny(NVDA_SPLIT, 12)   # split row is written at 17:30 that day
+    db = nvda_split_db(yahoo=False)
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=clock)
+    assert acc("NVDA", NVDA_PRE).price == pytest.approx(1208.88)   # what GRID knew: no split yet
+
+    db.add_close("NVDA", NVDA_PRE, 120.888, ny(NVDA_SPLIT, 9), source="yfinance")  # Yahoo already adjusted
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=clock)
+    with pytest.raises(AmbiguousPriceError):
+        acc("NVDA", NVDA_PRE)   # basis unknown to GRID: refuse, never guess
+
+
+def test_failed_split_book_read_raises_and_never_prices_on_an_unknown_basis():
+    db = nvda_split_db()
+    db.fail_split_reads = True
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    with pytest.raises(RuntimeError, match="split book"):
+        acc("NVDA", NVDA_PRE)
+    db.fail_split_reads = False
+    assert acc("NVDA", NVDA_PRE).price == pytest.approx(120.888)   # nothing half-cached
+
+
+def test_one_read_per_source_and_one_split_read_per_instrument_cached_until_evicted():
+    db = nvda_split_db()
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
+    acc("NVDA", NVDA_PRE)
+    acc("NVDA", NVDA_POST)
+    assert sorted(r["source"] for r in db.raw_reads) == ["TIINGO", "yfinance"]
+    assert len(db.split_reads) == 1 and acc.reads == 1
+    acc.evict("NVDA")
+    acc("NVDA", NVDA_PRE)
+    assert len(db.raw_reads) == 4 and len(db.split_reads) == 2 and acc.reads == 2
+
+
 # ── evaluate_signal with NYSE sessions ───────────────────────────────────────
 
 
@@ -226,11 +354,11 @@ def _rec(**kw):
     return so.SignalRecord(**base)
 
 
-def _eval(rec, db=None, today=date(2026, 11, 6)):
+def _eval(rec, db=None, today=date(2026, 11, 6), start=date(2026, 9, 1)):
     if db is None:
         db = FakeDB()
         tiingo_eod(db)
-    acc = CompletedCloseAccessor(db, start=date(2026, 9, 1), evaluated_at=ny(today, 9))
+    acc = CompletedCloseAccessor(db, start=start, evaluated_at=ny(today, 9))
     from ingestion.market_calendar import is_market_open
     return so.evaluate_signal(rec, acc, dead_band_pct=1.0, today=today, session_calendar=is_market_open)
 

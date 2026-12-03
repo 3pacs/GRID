@@ -155,6 +155,15 @@ class PricePoint:
     basis: str = "raw_close"
 
 
+# ``basis`` labels a priced bar may carry. ``raw_close``: the stored close as
+# traded on its own date. ``SPLIT_REBASED_CLOSE``: the same close field (never
+# dividend-adjusted), with recorded splits applied so every bar from one
+# accessor is in one share basis (``evaluation.prices.CompletedCloseAccessor``).
+# An entry and its exit must carry the same label.
+SPLIT_REBASED_CLOSE: str = "split_rebased_close"
+CLOSE_BASES: frozenset[str] = frozenset({"raw_close", SPLIT_REBASED_CLOSE})
+
+
 # A price accessor takes (instrument, as_of) and returns the PIT-safe price
 # bar to use as of that date (i.e. the latest bar with date <= as_of), or
 # None if no such bar exists yet. It may raise UnsupportedInstrumentError.
@@ -387,7 +396,7 @@ def _evaluate_signal(
     if entry is None:
         return _ineligible(record, REASON_MISSING_ENTRY, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
 
-    if entry.basis != "raw_close":
+    if entry.basis not in CLOSE_BASES:
         return _ineligible(record, REASON_UNSUPPORTED_INSTRUMENT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
     # The accessor returns the latest bar at or before the target. An older
@@ -437,7 +446,7 @@ def _evaluate_signal(
     if exit_ is None:
         return _ineligible(record, REASON_MISSING_EXIT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
-    if exit_.basis != "raw_close":
+    if exit_.basis != entry.basis:
         return _ineligible(record, REASON_UNSUPPORTED_INSTRUMENT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
     # An earlier bar cannot stand in for the nominal horizon. An exact-date
@@ -821,7 +830,10 @@ def outcome_params(outcome: SignalOutcomeRecord, record: SignalRecord, evaluated
         "exit_price_date": outcome.exit_price_date,
         "raw_return": outcome.raw_return,
         "cost_adjusted_return": outcome.cost_adjusted_return,
-        "price_basis": f"YF:{outcome.instrument}:close yfinance+TIINGO raw close pulled >= 17:00 ET",
+        "price_basis": (
+            f"YF:{outcome.instrument}:close yfinance+TIINGO close pulled >= 17:00 ET, "
+            f"splits rebased to the {evaluated_at.astimezone(MARKET_TZ).date().isoformat()} share basis"
+        ),
         "known_at_source": record.metadata.get("known_at_source"),
         "legacy_outcome": record.metadata.get("legacy_outcome"),
         "evaluated_at": evaluated_at,
