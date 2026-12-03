@@ -51,7 +51,7 @@ def test_build_puller_instance_supports_env_api_key_mode() -> None:
 
 def test_build_puller_instance_supports_first_arg_api_key_mode() -> None:
     instance = _scheduler("engine")._build_puller_instance(
-        {"name": "first_source", "api_key": "API_KEY"},
+        {"name": "first_source", "api_key": "API_KEY", "api_key_mode": "first"},
         _FirstArgPuller,
         {"API_KEY": "secret"},
     )
@@ -74,7 +74,7 @@ def test_build_puller_instance_supports_keyword_api_key_mode() -> None:
 def test_build_puller_instance_raises_on_missing_required_api_key() -> None:
     with pytest.raises(MissingPullerApiKey):
         _scheduler("engine")._build_puller_instance(
-            {"name": "source", "api_key": "API_KEY"},
+            {"name": "source", "api_key": "API_KEY", "api_key_mode": "first"},
             _FirstArgPuller,
             {},
         )
