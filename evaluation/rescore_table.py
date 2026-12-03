@@ -11,10 +11,13 @@ shape the table is in:
   or triggers).
 * ``ready``: every postcondition of the migration holds -- the legacy columns,
   ``status`` (text, NOT NULL, default ``'verdict'``), ``reason`` (text) and
-  ``evidence`` (jsonb); the price columns nullable; the status CHECK and the
-  outcome-shape CHECK present, of type CHECK, on this table and validated; the
-  guard function present; the row trigger (BEFORE UPDATE OR DELETE, FOR EACH
-  ROW) and the TRUNCATE trigger present, enabled and calling the guard.
+  ``evidence`` (jsonb); the price columns nullable; every constraint present
+  with exactly the expected definition (``pg_get_constraintdef``, compared
+  without whitespace or case; the primary key on ``(prediction_id,
+  scoring_version)``), validated, and no other constraint; the guard a
+  zero-argument PL/pgSQL trigger function in the current schema whose body is
+  the migration's; the row trigger (BEFORE UPDATE OR DELETE, FOR EACH ROW) and
+  the TRUNCATE trigger present, enabled, and bound to that function's oid.
 * ``partial``: anything else (a drifted or half-applied table). Never upgraded
   and never written to; the problems say what differs.
 
@@ -28,6 +31,7 @@ the columns can be read, so :func:`table_status` checks columns only there.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import inspect, text
@@ -39,13 +43,36 @@ GUARD = "oracle_prediction_rescores_append_only_guard"
 ROW_TRIGGER = "oracle_prediction_rescores_no_row_mutation"
 TRUNCATE_TRIGGER = "oracle_prediction_rescores_no_truncate"
 MIGRATION = "op_rescores_no_data_20261203"
-# Constraints the CLI's DDL already creates (auto-named), required in both shapes.
-KEPT_CONSTRAINTS: dict[str, str] = {
-    "oracle_prediction_rescores_pkey": "p",
-    "oracle_prediction_rescores_score_class_check": "c",
-    "oracle_prediction_rescores_official_check": "c",
-    "oracle_prediction_rescores_verdict_check": "c",
+# Every constraint, by name -> (type, definition as pg_get_constraintdef renders it;
+# identical on PostgreSQL 15 and 16, compared without whitespace or case). The
+# first four come from the CLI's DDL (auto-named) and are required in both shapes.
+KEPT_CONSTRAINTS: dict[str, tuple[str, str]] = {
+    "oracle_prediction_rescores_pkey": ("p", "PRIMARY KEY (prediction_id, scoring_version)"),
+    "oracle_prediction_rescores_score_class_check": (
+        "c", "CHECK ((score_class = 'exploratory_hindsight'::text))"),
+    "oracle_prediction_rescores_official_check": ("c", "CHECK ((official = false))"),
+    "oracle_prediction_rescores_verdict_check": (
+        "c", "CHECK ((verdict = ANY (ARRAY['hit'::text, 'partial'::text, 'miss'::text])))"),
 }
+NEW_CONSTRAINTS: dict[str, tuple[str, str]] = {
+    STATUS_CHECK: ("c", "CHECK ((status = ANY (ARRAY['verdict'::text, 'no_data'::text])))"),
+    SHAPE_CHECK: ("c", (
+        "CHECK ((((status = 'verdict'::text) AND (verdict IS NOT NULL) AND (reason IS NULL) "
+        "AND (entry_price IS NOT NULL) AND (actual_price IS NOT NULL) "
+        "AND (actual_move_pct IS NOT NULL) AND (pnl_pct IS NOT NULL) "
+        "AND (price_session_date IS NOT NULL)) OR ((status = 'no_data'::text) "
+        "AND (verdict IS NULL) AND (reason IS NOT NULL) AND (actual_move_pct IS NULL) "
+        "AND (pnl_pct IS NULL))))"
+    )),
+}
+# The guard's PL/pgSQL body, exactly as the migration creates it (prosrc keeps the
+# source text; compared without whitespace).
+GUARD_BODY = """
+        BEGIN
+            RAISE EXCEPTION 'oracle_prediction_rescores is append-only: % on % refused',
+                TG_OP, TG_TABLE_NAME USING ERRCODE = 'restrict_violation';
+        END
+        """
 
 # column -> (NOT NULL in the legacy shape, NOT NULL once migrated)
 LEGACY_COLUMNS: dict[str, tuple[bool, bool]] = {
@@ -82,19 +109,46 @@ _COLUMNS_SQL = text("""
     WHERE a.attrelid = to_regclass(:t) AND a.attnum > 0 AND NOT a.attisdropped
 """)
 _CONSTRAINTS_SQL = text("""
-    SELECT conname, contype, convalidated FROM pg_constraint
-    WHERE conrelid = to_regclass(:t) AND conname = ANY(:names)
+    SELECT conname, contype, convalidated, pg_get_constraintdef(oid) FROM pg_constraint
+    WHERE conrelid = to_regclass(:t)
 """)
-_FUNCTION_SQL = text("SELECT p.oid FROM pg_proc p WHERE p.proname = :f "
-                     "AND p.pronamespace = to_regnamespace(current_schema())")
+# The guard: a zero-argument function of this name in the current schema.
+_FUNCTION_SQL = text("""
+    SELECT p.oid, l.lanname, p.prorettype::regtype::text, p.prosrc
+    FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+    WHERE p.proname = :f AND p.pronargs = 0
+      AND p.pronamespace = to_regnamespace(current_schema())
+""")
 _TRIGGERS_SQL = text("""
-    SELECT t.tgname, t.tgtype, t.tgenabled, p.proname
-    FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+    SELECT t.tgname, t.tgtype, t.tgenabled, t.tgfoid
+    FROM pg_trigger t
     WHERE t.tgrelid = to_regclass(:t) AND NOT t.tgisinternal
 """)
 
 # pg_trigger.tgtype bits
 _ROW, _BEFORE, _DELETE, _UPDATE, _TRUNCATE = 1, 2, 8, 16, 32
+
+
+def _norm(definition: str | None) -> str:
+    # pg_get_constraintdef appends " NOT VALID" to an unvalidated constraint;
+    # validation is checked on its own (convalidated), so it is not part of the definition.
+    text_ = re.sub(r"\s+NOT\s+VALID\s*$", "", (definition or "").strip(), flags=re.I)
+    return re.sub(r"\s+", "", text_).lower()
+
+
+def _constraint_problems(cons: dict[str, tuple[str, bool, str]],
+                         expected: dict[str, tuple[str, str]]) -> list[str]:
+    problems = []
+    for name, (kind, definition) in expected.items():
+        if name not in cons:
+            problems.append(f"missing constraint {name}")
+            continue
+        got_kind, validated, got_def = cons[name]
+        if got_kind != kind or _norm(got_def) != _norm(definition):
+            problems.append(f"constraint {name} definition differs: {got_def!r}")
+        if not validated:
+            problems.append(f"constraint {name} is not validated")
+    return problems
 
 
 def _exists(conn: Any) -> bool:
@@ -120,21 +174,19 @@ def table_status(conn: Any) -> tuple[str, list[str]]:
         return "partial", [f"missing column {c}" for c in sorted(set(NEW_COLUMNS) - new)]
 
     cols = {r[0]: (r[1], bool(r[2]), r[3]) for r in conn.execute(_COLUMNS_SQL, {"t": TABLE})}
-    cons = {r[0]: (r[1], bool(r[2])) for r in conn.execute(
-        _CONSTRAINTS_SQL, {"t": TABLE, "names": [STATUS_CHECK, SHAPE_CHECK, *KEPT_CONSTRAINTS]})}
-    guard = conn.execute(_FUNCTION_SQL, {"f": GUARD}).scalar() is not None
-    trigs = {r[0]: (int(r[1]), r[2], r[3]) for r in conn.execute(_TRIGGERS_SQL, {"t": TABLE})}
+    cons = {r[0]: (r[1], bool(r[2]), r[3]) for r in conn.execute(_CONSTRAINTS_SQL, {"t": TABLE})}
+    guard_row = conn.execute(_FUNCTION_SQL, {"f": GUARD}).fetchone()
+    trigs = {r[0]: (int(r[1]), r[2], int(r[3])) for r in conn.execute(_TRIGGERS_SQL, {"t": TABLE})}
 
     missing_legacy = sorted(set(LEGACY_COLUMNS) - set(cols))
     if missing_legacy:
         return "partial", [f"missing column {c}" for c in missing_legacy]
-    kept = [f"missing constraint {n}" for n, kind in KEPT_CONSTRAINTS.items()
-            if cons.get(n) != (kind, True)]
+    kept = _constraint_problems(cons, KEPT_CONSTRAINTS)
     if kept:
         return "partial", kept
 
     migrated_pieces = (set(NEW_COLUMNS) & set(cols)) or (
-        {STATUS_CHECK, SHAPE_CHECK} & set(cons)) or guard or (
+        set(NEW_CONSTRAINTS) & set(cons)) or guard_row is not None or (
         {ROW_TRIGGER, TRUNCATE_TRIGGER} & set(trigs))
     if not migrated_pieces:
         legacy_problems = [
@@ -158,13 +210,18 @@ def table_status(conn: Any) -> tuple[str, list[str]]:
             problems.append(f"{c} should be {'NOT NULL' if notnull else 'nullable'}")
     if "status" in cols and (cols["status"][2] or "").split("::")[0] != "'verdict'":
         problems.append(f"status default is {cols['status'][2]!r}, expected 'verdict'")
-    for name in (STATUS_CHECK, SHAPE_CHECK):
-        if name not in cons:
-            problems.append(f"missing constraint {name}")
-        elif cons[name] != ("c", True):
-            problems.append(f"constraint {name} is not a validated CHECK")
-    if not guard:
+    problems += _constraint_problems(cons, NEW_CONSTRAINTS)
+    extra = sorted(set(cons) - set(KEPT_CONSTRAINTS) - set(NEW_CONSTRAINTS))
+    problems += [f"unexpected constraint {n}: {cons[n][2]!r}" for n in extra]
+    guard_oid = None
+    if guard_row is None:
         problems.append(f"missing function {GUARD}()")
+    else:
+        guard_oid, lang, rettype, body = int(guard_row[0]), guard_row[1], guard_row[2], guard_row[3]
+        if lang != "plpgsql" or rettype != "trigger":
+            problems.append(f"function {GUARD}() is {lang} returning {rettype}, expected plpgsql trigger")
+        if _norm(body) != _norm(GUARD_BODY):
+            problems.append(f"function {GUARD}() body differs from the migration's guard")
     expected_triggers = {
         ROW_TRIGGER: _ROW | _BEFORE | _DELETE | _UPDATE,
         TRUNCATE_TRIGGER: _BEFORE | _TRUNCATE,
@@ -173,13 +230,13 @@ def table_status(conn: Any) -> tuple[str, list[str]]:
         if name not in trigs:
             problems.append(f"missing trigger {name}")
             continue
-        tgtype, enabled, func = trigs[name]
+        tgtype, enabled, func_oid = trigs[name]
         if tgtype != bits:
             problems.append(f"trigger {name} has type {tgtype}, expected {bits}")
         if enabled != "O":
             problems.append(f"trigger {name} is not enabled (tgenabled={enabled!r})")
-        if func != GUARD:
-            problems.append(f"trigger {name} calls {func}(), expected {GUARD}()")
+        if guard_oid is None or func_oid != guard_oid:
+            problems.append(f"trigger {name} does not call this schema's {GUARD}()")
     return ("ready", []) if not problems else ("partial", problems)
 
 

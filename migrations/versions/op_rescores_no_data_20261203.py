@@ -57,7 +57,7 @@ from __future__ import annotations
 from alembic import op
 from sqlalchemy import text
 
-from evaluation.rescore_table import table_status
+from evaluation.rescore_table import GUARD_BODY, table_status
 
 revision = "op_rescores_no_data_20261203"
 down_revision = "op_scored_at_idx_20261129"
@@ -154,15 +154,11 @@ def upgrade() -> None:
     """)
     op.execute("ALTER TABLE oracle_prediction_rescores VALIDATE CONSTRAINT oracle_prediction_rescores_outcome_shape")
 
-    op.execute("""
-        CREATE OR REPLACE FUNCTION oracle_prediction_rescores_append_only_guard() RETURNS trigger
-        LANGUAGE plpgsql AS $$
-        BEGIN
-            RAISE EXCEPTION 'oracle_prediction_rescores is append-only: % on % refused',
-                TG_OP, TG_TABLE_NAME USING ERRCODE = 'restrict_violation';
-        END
-        $$
-    """)
+    # The body is the shared constant the shape check compares the stored guard with.
+    op.execute(
+        "CREATE OR REPLACE FUNCTION oracle_prediction_rescores_append_only_guard() RETURNS trigger "
+        "LANGUAGE plpgsql AS $guard$" + GUARD_BODY + "$guard$"
+    )
     op.execute("""
         CREATE TRIGGER oracle_prediction_rescores_no_row_mutation
             BEFORE UPDATE OR DELETE ON oracle_prediction_rescores

@@ -294,10 +294,28 @@ def test_a_partial_table_with_only_status_is_refused_by_the_migration_and_the_wr
      "missing trigger oracle_prediction_rescores_no_row_mutation"),
     ("ALTER TABLE oracle_prediction_rescores DISABLE TRIGGER oracle_prediction_rescores_no_truncate",
      "trigger oracle_prediction_rescores_no_truncate is not enabled"),
-    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_outcome_shape; "
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_outcome_shape ;; "
      "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_outcome_shape "
      "CHECK (status IS NOT NULL) NOT VALID",
-     "constraint oracle_prediction_rescores_outcome_shape is not a validated CHECK"),
+     "constraint oracle_prediction_rescores_outcome_shape is not validated"),
+    # Codex HOLD 6167819371: names are not enough -- definitions and identities count.
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_outcome_shape ;; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_outcome_shape "
+     "CHECK (true)",                                                       # validated tautology
+     "constraint oracle_prediction_rescores_outcome_shape definition differs"),
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_verdict_check ;; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_verdict_check "
+     "CHECK (verdict IS NULL OR verdict <> '')",
+     "constraint oracle_prediction_rescores_verdict_check definition differs"),
+    ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_pkey ;; "
+     "ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT oracle_prediction_rescores_pkey "
+     "PRIMARY KEY (prediction_id, scoring_version, rescored_at)",
+     "constraint oracle_prediction_rescores_pkey definition differs"),
+    ("CREATE OR REPLACE FUNCTION oracle_prediction_rescores_append_only_guard() RETURNS trigger "
+     "LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END $$",                    # same name, no refusal
+     "function oracle_prediction_rescores_append_only_guard() body differs"),
+    ("ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT extra_check CHECK (notes IS NULL OR notes <> '')",
+     "unexpected constraint extra_check"),
     ("ALTER TABLE oracle_prediction_rescores ALTER COLUMN reason TYPE VARCHAR(20)",
      "reason is character varying(20), expected text"),
     ("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT oracle_prediction_rescores_official_check",
@@ -306,7 +324,7 @@ def test_a_partial_table_with_only_status_is_refused_by_the_migration_and_the_wr
 def test_a_drifted_migrated_table_is_partial_and_neither_restamped_nor_written(pg, drift, problem):
     _run(pg, "upgrade")
     with pg.begin() as conn:
-        for stmt in drift.split("; "):
+        for stmt in drift.split(" ;; "):
             conn.execute(text(stmt))
     state, problems = _status(pg)
     assert state == "partial" and any(p.startswith(problem) for p in problems), problems
@@ -314,3 +332,42 @@ def test_a_drifted_migrated_table_is_partial_and_neither_restamped_nor_written(p
         _run(pg, "upgrade")
     with pytest.raises(RuntimeError, match="is partial"):
         _rescore_apply(pg)
+
+
+def test_correct_shape_check_left_not_valid_is_partial(pg):
+    from evaluation.rescore_table import NEW_CONSTRAINTS, SHAPE_CHECK
+
+    _run(pg, "upgrade")
+    definition = NEW_CONSTRAINTS[SHAPE_CHECK][1]
+    with pg.begin() as conn:
+        conn.execute(text("ALTER TABLE oracle_prediction_rescores DROP CONSTRAINT " + SHAPE_CHECK))
+        conn.execute(text("ALTER TABLE oracle_prediction_rescores ADD CONSTRAINT " + SHAPE_CHECK
+                          + " " + definition + " NOT VALID"))
+    state, problems = _status(pg)
+    assert state == "partial" and problems == [f"constraint {SHAPE_CHECK} is not validated"]
+
+
+def test_a_trigger_bound_to_a_same_name_guard_in_another_schema_is_partial(pg):
+    from evaluation.rescore_table import GUARD_BODY
+
+    _run(pg, "upgrade")
+    other = f"other_{uuid.uuid4().hex[:8]}"
+    with pg.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{other}"'))
+        conn.execute(text(
+            f'CREATE FUNCTION "{other}".oracle_prediction_rescores_append_only_guard() RETURNS trigger '
+            "LANGUAGE plpgsql AS $g$" + GUARD_BODY + "$g$"))
+        conn.execute(text("DROP TRIGGER oracle_prediction_rescores_no_truncate ON oracle_prediction_rescores"))
+        conn.execute(text(
+            "CREATE TRIGGER oracle_prediction_rescores_no_truncate BEFORE TRUNCATE ON oracle_prediction_rescores "
+            f'FOR EACH STATEMENT EXECUTE FUNCTION "{other}".oracle_prediction_rescores_append_only_guard()'))
+    try:
+        state, problems = _status(pg)
+        assert state == "partial"
+        assert problems == ["trigger oracle_prediction_rescores_no_truncate does not call this schema's "
+                            "oracle_prediction_rescores_append_only_guard()"]
+        with pytest.raises(RuntimeError, match="is partial"):
+            _rescore_apply(pg)
+    finally:
+        with pg.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{other}" CASCADE'))
