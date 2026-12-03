@@ -18,8 +18,18 @@ _URL_QUERY_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#'\"<>]+)\?([^\s#'\
 # Userinfo of any scheme, greedy to the LAST "@" that is followed by a host,
 # so passwords containing "@" or "/" are covered (over-redacts a path "@").
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s'\"<>]*@(?=[^\s@/'\"<>]+)")
-# Authorization headers: everything to end of line / closing quote.
-_AUTH_HEADER_RE = re.compile(r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?)[^\r\n'\"]+")
+# A quoted value, escape-aware: a backslash-escaped quote inside it (a JSON
+# body '{"password": "a\"b c"}' quoted in an error, a Python repr) does not
+# close it, so the whole value is taken. An unterminated value (a message cut
+# at its length limit, a trailing backslash) runs to the end of the text. The
+# _LINE forms also stop at a line break.
+_DQ = r'"(?:[^"\\]|\\.)*\\?(?:"|$)'
+_SQ = r"'(?:[^'\\]|\\.)*\\?(?:'|$)"
+_DQ_LINE = r'"(?:[^"\\\n]|\\.)*\\?(?:"|$)'
+_SQ_LINE = r"'(?:[^'\\\n]|\\.)*\\?(?:'|$)"
+# Authorization headers: everything to end of line / closing quote (an
+# escaped quote does not close it).
+_AUTH_HEADER_RE = re.compile(r"(?i)\b((?:proxy-)?authorization['\"]?\s*[:=]\s*['\"]?)(?:[^\r\n'\"\\]|\\.)+\\?")
 # Credential schemes outside a header (Bearer/Basic/Digest + value).
 _AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}")
 # JSON Web Tokens.
@@ -37,7 +47,7 @@ _SECRET_ASSIGN_RE = re.compile(
     # followed by whitespace ("token: ..."). A bare colon is not one: the
     # rendered log location "api.auth:login:42" must stay readable.
     r"(?:\s*=\s*|['\"]\s*:\s*|:\s+))"
-    r"(?:\"[^\"]*(?:\"|$)|'[^']*(?:'|$)|[^\s,&'\"}]+)"
+    r"(?:" + _DQ + "|" + _SQ + r"|[^\s,&'\"}]+)"
 )
 
 # Vendor-shaped keys that need no key word in front: AWS access key ids,
@@ -63,7 +73,7 @@ _SECRET_SPACED_RE = re.compile(
     r"(?i)\b((?:api[ _-]?key|apikey|access[ _-]?key|secret[ _-]?key|private[ _-]?key|client[ _-]?secret"
     r"|(?:access|refresh|auth|bearer|api)[ _-]?token|token|secret|password|passwd|passphrase)"
     r"\s+(?:(?:is|was)\s+)?)"
-    r"(?:\"[^\"\n]*(?:\"|$)|'[^'\n]*(?:'|$)"
+    r"(?:" + _DQ_LINE + "|" + _SQ_LINE +
     r"|(?![/~.])(?!\d{4}-\d{2}-\d{2})(?=[^\s'\"<>,;)}\]]*[A-Za-z])(?=[^\s'\"<>,;)}\]]*\d)[^\s'\"<>,;)}\]]{6,})"
 )
 

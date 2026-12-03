@@ -203,3 +203,120 @@ def test_command_output_never_prints_a_credential(monkeypatch, engine, tmp_path,
     result = json.loads(capsys.readouterr().out)
     assert "tok_9f8e7d" not in result["report"]["receipt"] and _GHP not in result["report"]["receipt"]
     assert "spooled" in result["report"]["receipt"]
+
+
+# ── 2026-12-03 Codex hold on #1558: escaped quotes and published keys, at each output boundary ──
+# Benign markers only: "testpass" is the credential guard's placeholder and "leakedtail" a plain word. An escaped
+# quote inside a quoted value must not close it, or the rest of the value ("leakedtail") would be published.
+
+_ESC = "\\"
+_ESCAPED_JSON = '{"password": "testpass' + _ESC + '" leakedtail"}'
+_ESCAPED_REPR = "{'client_secret': 'testpass" + _ESC + "' leakedtail'}"
+
+
+def _seed_failed_pull(engine, message: str) -> None:  # noqa: F811
+    from sqlalchemy import text
+
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO pull_log VALUES ('fake_src', :s, :s, 'FAILED', :e)"),
+                  {"s": (AS_OF - timedelta(hours=1)).isoformat(sep=" "), "e": message})
+
+
+@pytest.mark.parametrize("raw", [_ESCAPED_JSON, _ESCAPED_REPR, 'password "testpass' + _ESC + '" leakedtail"'])
+def test_safe_takes_an_escaped_quote_as_part_of_the_value(raw: str) -> None:
+    out = L._safe("upstream body " + raw + " end", 400)
+    assert "testpass" not in out and "leakedtail" not in out, out
+    assert "(redacted)" in out and out.endswith("end")
+
+
+def test_markdown_and_json_carry_no_value_past_an_escaped_quote(engine, monkeypatch, tmp_path) -> None:  # noqa: F811
+    """The markdown file and its JSON twin as the command writes them (both from the one sanitized dict)."""
+    _seed_failed_pull(engine, "400 body " + _ESCAPED_JSON + " and " + _ESCAPED_REPR)
+    assert _run_cli(monkeypatch, engine, tmp_path, "--force") == 0
+    out = tmp_path / "out"
+    md = (out / "2026-12-03-grid-daily-layout.md").read_text()
+    js_text = (out / "2026-12-03-grid-daily-layout.json").read_text()
+    assert "FAILED fake_src" in md                                   # the line is relayed, its value is not
+    for published in (md, js_text, json.dumps(json.loads(js_text))):
+        assert "testpass" not in published and "leakedtail" not in published
+
+
+def test_command_output_carries_no_value_past_an_escaped_quote(monkeypatch, engine, tmp_path, capsys) -> None:  # noqa: F811
+    def deny(_engine):
+        raise RuntimeError("driver said " + _ESCAPED_JSON)
+
+    monkeypatch.setattr(L, "assert_read_only", deny)
+    assert _run_cli(monkeypatch, engine, tmp_path) == 2
+    out = capsys.readouterr().out
+    assert "testpass" not in out and "leakedtail" not in out and "read-only connection not confirmed" in out
+
+    monkeypatch.undo()
+    echoed = tmp_path / "hub-echo.txt"
+    echoed.write_text("spooled; hub echoed " + _ESCAPED_JSON + "\n")
+    reporter = tmp_path / "fake-agent-report"
+    reporter.write_text("#!/bin/sh\ncat " + str(echoed) + "\n")
+    reporter.chmod(0o755)
+    assert _run_cli(monkeypatch, engine, tmp_path, "--report", "--reporter", str(reporter), "--force") == 0
+    printed = capsys.readouterr().out
+    assert "spooled" in json.loads(printed)["report"]["receipt"]
+    assert "testpass" not in printed and "leakedtail" not in printed
+
+
+def _all_keys(obj) -> set:
+    if isinstance(obj, dict):
+        return set(obj) | {k for v in obj.values() for k in _all_keys(v)}
+    if isinstance(obj, (list, tuple)):
+        return {k for v in obj for k in _all_keys(v)}
+    return set()
+
+
+def test_every_published_key_is_in_the_key_contract(engine) -> None:  # noqa: F811
+    from tests.test_daily_layout import _readers
+
+    _pred(engine, made=AS_OF - timedelta(hours=3), private=True)
+    layout = L.build_layout(engine, as_of=AS_OF, generated_at=NOW, readers=_readers(), session_day=TODAY,
+                            code_version="abc1234")
+    gex = next(s for s in layout["sections"] if s["key"] == "gex_levels")
+    tickers = set(gex["facts"])
+    verdicts = {k for s in layout["sections"] for k in (s["facts"].get("verdicts") or {})}
+    unknown = _all_keys(layout) - L.LAYOUT_KEYS - tickers - verdicts
+    assert not unknown, unknown
+    assert not any(k.startswith("(unexpected key") for k in _all_keys(layout))
+
+
+def test_an_unexpected_key_is_replaced_not_published(engine, monkeypatch) -> None:  # noqa: F811
+    from analysis import desk_brief as B
+    from tests.test_daily_layout import _readers
+
+    def leaky_regime(engine_, prev_day, as_of):
+        return B.Section("regime", "Regime", "ok", "fake", AS_OF - timedelta(hours=1), ("regime CALM",),
+                         {"regime": "CALM", "obs_date": "2026-12-02", "password=testpass leakedtail": 1,
+                          "testpass": {"obs_date": "x"}})
+
+    monkeypatch.setattr(L, "regime_row", leaky_regime)
+    layout = L.build_layout(engine, as_of=AS_OF, generated_at=NOW, readers=_readers(), session_day=TODAY,
+                            code_version="abc1234")
+    md, js = L.render_markdown(layout), json.dumps(layout, sort_keys=True)
+    for published in (md, js):
+        assert "testpass" not in published and "leakedtail" not in published
+    facts = next(s for s in layout["sections"] if s["key"] == "regime")["facts"]
+    assert facts["regime"] == "CALM"
+    assert set(facts) == {"regime", "obs_date", "(unexpected key 1)", "(unexpected key 2)"}
+    assert {"obs_date": "x"} in facts.values()                       # the value is kept (and redacted), the key is not
+
+
+def test_data_keys_pass_only_where_keys_are_data_and_only_as_short_words() -> None:
+    tree = {"sections": [
+        {"key": "gex_levels", "title": "GEX", "facts": {"SPY": {"gamma_flip": 1.0}, "BRK.B": {},
+                                                        "testpass9x": {}, "token=testpass": {}}},
+        {"key": "yesterday", "title": "Yesterday", "facts": {"verdicts": {"correct": 2, "not scored yet": 1,
+                                                                          "testpass9x": 1}}},
+        {"key": "regime", "title": "Regime", "facts": {"SPY": 1}},      # not a data-keyed map: a ticker is refused
+    ]}
+    out = L._redact_tree(tree)
+    gex, yest, regime = (s["facts"] for s in out["sections"])
+    assert {"SPY", "BRK.B"} <= set(gex) and "testpass9x" not in gex and "token=testpass" not in gex
+    assert gex["SPY"] == {"gamma_flip": 1.0}
+    assert {"correct", "not scored yet"} <= set(yest["verdicts"]) and "testpass9x" not in yest["verdicts"]
+    assert "SPY" not in regime
+    assert not any("testpass" in k for k in _all_keys(out))

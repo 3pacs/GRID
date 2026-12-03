@@ -269,3 +269,38 @@ def test_credential_words_without_a_value_stay_readable() -> None:
                 "the key levels for SPY are 736.93", "merged at 5d7a3b5a1e2f3c4d5e6f708192a3b4c5d6e7f809",
                 "risk-adjusted desk-brief sk-learn", "password file /etc/grid/db2.pass is missing"):
         assert redact_secrets(msg) == msg
+
+
+# 2026-12-03 (Codex hold on #1558): a backslash-escaped quote inside a quoted value does not close it. Before, the
+# recognizers took the escaped quote as the end, so the rest of the value (here "leakedtail9") stayed. Values are
+# benign markers: "testpass" is the credential guard's placeholder and the tails are plain words.
+_ESC = "\\"
+
+
+@pytest.mark.parametrize(
+    "text, tail",
+    [
+        # JSON quoted in an error message (a request or response body)
+        ('400: body {"password": "testpass' + _ESC + '" leakedtail9"} rejected', "leakedtail9"),
+        ('{"api_key": "testpass' + _ESC + '"' + _ESC + '" leakedtail9", "ok": 1}', "leakedtail9"),
+        # a Python repr with an escaped single quote
+        ("kwargs={'client_secret': 'testpass" + _ESC + "' leakedtail9'}", "leakedtail9"),
+        # key=value and the spaced form
+        ('secret="testpass' + _ESC + '" leakedtail9" next', "leakedtail9"),
+        ('password "testpass' + _ESC + '" leakedtail9" next', "leakedtail9"),
+        # a quoted Authorization header
+        ('headers {"Authorization": "Token testpass' + _ESC + '" leakedtail9"}', "leakedtail9"),
+        # cut at its length limit right after the escape: runs to the end
+        ('token: "testpass leakedtail9' + _ESC, "leakedtail9"),
+    ],
+)
+def test_an_escaped_quote_does_not_close_a_quoted_value(text: str, tail: str) -> None:
+    out = redact_secrets(text)
+    assert "testpass" not in out and tail not in out, out
+    assert "[REDACTED]" in out
+
+
+def test_text_after_a_properly_closed_escaped_value_stays_readable() -> None:
+    out = redact_secrets('{"password": "testpass' + _ESC + '" more", "ticker": "SPY"} done')
+    assert "testpass" not in out and "more" not in out
+    assert '"ticker": "SPY"} done' in out
