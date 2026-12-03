@@ -46,7 +46,10 @@ Verified read-only on 2026-09-11 (ops-exec runs
 Interpreter since 2026-11-04: `/data/grid_v4/grid_venv-314/bin/python` (CPython 3.14), set by the `py314.conf`
 drop-in from `deploy/python314/cutover.sh`; the base units in `server_setup/` name the same interpreter. The
 `/usr/bin/python3` above is the OS's 3.10, which GRID no longer runs on. Verified read-only on 2026-12-03:
-`readlink /proc/<MainPID>/exe` for grid-api and grid-hermes is `cpython-3.14.9/bin/python3.14`.
+`readlink /proc/<MainPID>/exe` for grid-api and grid-hermes is `cpython-3.14.9/bin/python3.14`. Install those five
+base units with `deploy/python314/install_base_units.sh` (`check`, then `apply`; `restore RUN_DIR` rolls back): it
+captures all five, refuses any difference beyond the interpreter swap and its comment, keeps a unique before-image per
+run, restores on a partial write, and only daemon-reloads (no restart).
 
 Note this is `…/grid_repo`, **not** `…/grid_repo/grid/` as older rows on this
 page say.
