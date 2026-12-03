@@ -5,7 +5,8 @@ like production (``tests/thirteenf_holdings_support``): the session window
 across a holiday, a late vintage left out by ``as_of`` / ``as_of_ts``, the id
 tiebreak, the unit label, and identical outputs for the readers moved onto it
 (``etf_flow_evidence.known_5d_flows`` and the institutional layer's ETF flow
-proxy, plus the market and BTC ETF nodes that still call ``known_5d_flows``).
+proxy). The market and BTC ETF nodes moved in PR 2, with their numbers
+(``tests/test_etf_flow_window_numbers.py``).
 
 The "before" readers are frozen verbatim below from main a2ab80d2 so the
 parity tests compare against the code this PR replaced, not against itself.
@@ -23,7 +24,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, make_url, text
 
-from analysis.money_flow_engine import etf_flow_evidence, layer_crypto, layer_institutional, layer_market
+from analysis.money_flow_engine import etf_flow_evidence, layer_institutional
 from analysis.money_flow_engine.types import FlowNode
 from store import etf_flow_windows as w
 from store.observations import MixedSourceError, Observation, read_window_known_at
@@ -460,23 +461,6 @@ def test_the_institutional_proxy_node_still_withholds_a_mixed_source_read(engine
     after = layer_institutional._build_etf_flow_proxy(engine, NOV27)
     assert after.to_dict() == before.to_dict()
     assert after.value is None
-
-
-@pytest.mark.parametrize("module,builder", [
-    (layer_market, "_build_etf_flows"),
-    (layer_crypto, "_build_btc_etf_flows_node"),
-], ids=["market_etf_flows", "crypto_btc_etf_flows"])
-def test_the_nodes_still_calling_known_5d_flows_are_unchanged(engine, monkeypatch, module, builder):
-    """Not moved in this PR (their numbers change in PR 2), but they read through the adapter."""
-    _seed_history(engine)
-    monkeypatch.setattr(etf_flow_evidence, "_utc_today", lambda: LAST + timedelta(days=30))
-    build = getattr(module, builder)
-    for as_of in AS_OF_DATES:
-        after = build(engine, as_of)
-        with monkeypatch.context() as m:
-            m.setattr(module, "known_5d_flows", _legacy_known_5d_flows)
-            before = build(engine, as_of)
-        assert after.to_dict() == before.to_dict(), as_of
 
 
 # ── PostgreSQL types (TIMESTAMPTZ receipts, BIGSERIAL ids) ──────────────────

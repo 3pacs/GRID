@@ -76,6 +76,7 @@ def _make_engine(*, preserve_ts_text: bool = False, typed_dates: bool = False):
     )
     Table(
         "raw_series", md,
+        Column("id", Integer, primary_key=True),  # production has one; the ETF read's id tiebreak uses it
         Column("series_id", String, nullable=False),
         Column("source_id", Integer, ForeignKey("source_catalog.id"), nullable=False),
         Column("obs_date", Date, nullable=False),
@@ -561,6 +562,13 @@ def test_aggregators_quarantine_legacy_unrebuilt_13f_rows_in_dollar_flows():
     _insert_flow(
         engine, "etf_flow", "ETF:XLK", "XLK", 5_000_000.0, "inflow", YESTERDAY,
         confidence="estimated", evidence={"net_flow": 5_000_000.0},
+    )
+    # get_aggregate_flows reads ETFs from the raw series (slice F PR 2: one value
+    # per ETF per span), so the same signed XLK money is there too: a 30-day
+    # span reads the latest 20d value, and the stored amount is 0.3% of it.
+    _insert_raw(
+        engine, "ETF_FLOW:XLK:20d", YESTERDAY, 5_000_000.0 / dollar_flows.ETF_FLOW_AMOUNT_SHARE,
+        payload={"ticker": "XLK", "net_flow": 5_000_000.0},
     )
     # Legacy un-rebuilt 13F row in dollar_flows (confirmed, empty evidence)
     _insert_flow(
