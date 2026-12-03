@@ -796,31 +796,34 @@ SPLIT_ADJUSTED_AT_PULL_SOURCES: frozenset[str] = frozenset({"yfinance"})
 SPLIT_RATIO_EPS = 1e-9
 
 
-# The one shared definition of an instrument that has no shares to split
-# (Anik, 2026-12-03; same function and wording as #1554, which adds it for the
-# completed-close readers, plus crypto and DXY for the realized-outcome module's
-# oracle_expiry_close_v3, "Yes, exempt them"). Whichever change lands second
-# reuses it. A Yahoo close of such an instrument is as traded at any pull, so it
-# may establish a date's basis without a TIINGO close -- unless a split is
-# recorded for the symbol, which contradicts the shape and fails closed.
-_CANNOT_SPLIT_SYMBOLS = frozenset({"DX-Y.NYB"})
-
-
+# The one shared definition of an instrument that has no shares to split, verbatim
+# from #1554 (commit 32752180, agreed with that session 2026-12-03); whichever of
+# #1554 and the realized-outcome PR 2 lands second reuses it.
 def cannot_split(symbol: str | None) -> bool:
     """True for a Yahoo symbol whose instrument has no shares to split.
 
-    Index (``^GSPC``, ``^VIX``), futures contract (``CL=F``), FX pair
-    (``EURUSD=X``), crypto pair (``BTC-USD``) or the ICE dollar index
-    (``DX-Y.NYB``): no split can be pending at a pull, so a Yahoo close of one
-    is as traded. Symbol shape only; anything else (stocks, ETFs, dotted
-    listings other than DX-Y.NYB) can split or redenominate and gets no
-    exemption.
+    Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
+    ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
+    (``scripts.score_oracle_trades.YF_MAP``). On Yahoo a bare ``BTC`` or
+    ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
+    can split.
+
+    Exempt, by symbol shape only: an index (``^GSPC``, ``^VIX``), a futures
+    contract (``CL=F``), an FX pair (``EURUSD=X``), a crypto pair (``BTC-USD``,
+    ``ETH-USD``, ``SOL-USD``: Yahoo's crypto shape, which no US equity uses)
+    and the dollar index ``DX-Y.NYB``. No split can be pending at a pull, so a
+    Yahoo close of one is as traded. Stocks, ETFs and dotted listings other
+    than ``DX-Y.NYB`` (``ATD.TO`` is a stock) get no exemption.
+
+    The one shared definition (Anik, 2026-12-03): the completed-close basis
+    rule (:func:`basis_established`, #1554) and realized-outcome grading
+    ``oracle_expiry_close_v3`` (#1537 PR 2) both use it.
     """
     if not symbol:
         return False
     s = symbol.strip().upper()
     return (s.startswith("^") or s.endswith("=F") or s.endswith("=X")
-            or s.endswith("-USD") or s in _CANNOT_SPLIT_SYMBOLS)
+            or s.endswith("-USD") or s == "DX-Y.NYB")
 
 
 def split_series_id(symbol: str) -> str:
