@@ -6,7 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from ingestion.market_calendar import LIVE_XNYS, MANIFEST_ROOT, SessionManifest
+from ingestion.market_calendar import LIVE_XNYS as LIVE_XNYS  # re-exported: the live recorder's pin
+from ingestion.market_calendar import MANIFEST_ROOT, SessionManifest
 
 PINS = (
     (

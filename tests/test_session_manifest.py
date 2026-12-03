@@ -174,6 +174,26 @@ def test_live_coverage_reaches_at_least_90_days_ahead():
         "re-point ingestion.market_calendar.LIVE_XNYS) before Coverage runs out.")
 
 
+def test_every_live_caller_refuses_a_date_past_coverage():
+    """Owner's decision 2026-12-02 ("Keep refusing"): past Coverage the answer is unknown, never the rules'."""
+    import ingestion.gex_native_volume as gnv
+    import intelligence.desk_source_receipts as dsr
+    import intelligence.regime.market_state as ms
+    from analysis.factory_session_calendar import PINS, FactoryCalendar
+
+    past = date(2028, 1, 3)                     # a Monday the rule calendar calls a Session
+    assert is_market_open(past)
+    noon = datetime(2028, 1, 3, 17, tzinfo=timezone.utc).timestamp()
+    with pytest.raises(ValueError, match="outside verified bounds"):
+        gnv.calendar_window(noon)
+    with pytest.raises(dsr.ReceiptError, match="cannot be checked"):
+        dsr.session_cutoff(past)
+    with pytest.raises(ValueError, match="outside the pinned XNYS calendar"):
+        ms.sessions_after(date(2027, 12, 30), past)
+    with pytest.raises(ValueError, match="outside qualified calendar"):
+        FactoryCalendar(pins=PINS).for_day(past.isoformat())
+
+
 # ── same answers as before the move ──────────────────────────────────────────
 
 

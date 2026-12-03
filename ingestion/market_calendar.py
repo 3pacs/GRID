@@ -402,6 +402,11 @@ class ManifestCalendar:
 # ``PINS`` and ``PRESCREEN_PINS`` stay in ``analysis/factory_session_calendar.py``: the deploy's
 # ``scripts/prepare_factory_calendars.py`` reads them from that file's syntax tree.
 #
+# Outside Coverage the answer is unknown, and every live caller refuses such a date; none falls back to the
+# rule calendar (owner's decision 2026-12-02, "Keep refusing"). The guard is the runway test in
+# ``tests/test_session_manifest.py``: it fails 90 days before live Coverage ends, so the next manifest is
+# pinned while the current one still answers.
+#
 # Sealed research readers keep their own parsers and pins and do not come through here (the edge_stream data
 # module, paper_log gex_levels sessions, prereg-defined sessions, evals/e2, factory_prescreen's OlderCalendar,
 # panel_insider_density_v9, holdout_basis_probe, collectors/gamma_watch).
