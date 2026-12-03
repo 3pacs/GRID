@@ -240,8 +240,12 @@ class _Engine:
         return _Ctx()
 
 
-def _publish(monkeypatch: pytest.MonkeyPatch, panel: pd.DataFrame, now: datetime) -> list[dict[str, Any]]:
-    """publish_all_alpha_signals with the real factor code on ``panel``; regime signals stubbed out."""
+def _publish(monkeypatch: pytest.MonkeyPatch, panel: pd.DataFrame, now: datetime,
+             as_of_date: date | None = None) -> list[dict[str, Any]]:
+    """publish_all_alpha_signals with the real factor code on ``panel``, the wall clock at ``now``.
+
+    Without ``as_of_date`` this is the live Hermes call. Regime signals are stubbed out.
+    """
     for name, attrs in (
         ("alpha_research.data.panel_builder", {"build_price_panel": lambda *a, **k: panel}),
         ("alpha_research.signals.exposure_scaler",
@@ -252,8 +256,9 @@ def _publish(monkeypatch: pytest.MonkeyPatch, panel: pd.DataFrame, now: datetime
         for key, value in attrs.items():
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (now.date(), now))
     engine = _Engine()
-    signal_adapter.publish_all_alpha_signals(engine, as_of_date=now.date(), now=now)
+    signal_adapter.publish_all_alpha_signals(engine, as_of_date=as_of_date)
     return engine.conn.rows
 
 
@@ -313,9 +318,13 @@ class _RegistryConn:
         return types.SimpleNamespace(fetchall=lambda: rows)
 
 
+#: A wall clock well after every decision date below.
+LATER_WALL_CLOCK = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+
+
 def _pit_publish(monkeypatch: pytest.MonkeyPatch, rows: pd.DataFrame, names: dict[int, str],
-                 **clock: Any) -> list[dict[str, Any]]:
-    """publish_all_alpha_signals through the real ``build_price_panel`` over an in-memory PIT store."""
+                 as_of_date: date, wall_clock: datetime = LATER_WALL_CLOCK) -> list[dict[str, Any]]:
+    """publish_all_alpha_signals for a decision date, through the real ``build_price_panel`` over an in-memory PIT store."""
     from alpha_research.data import panel_builder
     from store.pit import PITWindowCache
 
@@ -332,9 +341,10 @@ def _pit_publish(monkeypatch: pytest.MonkeyPatch, rows: pd.DataFrame, names: dic
         for key, value in attrs.items():
             setattr(module, key, value)
         monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (wall_clock.date(), wall_clock))
     engine = _Engine()
     engine.connect = lambda: _RegistryConn(names)  # type: ignore[attr-defined]
-    signal_adapter.publish_all_alpha_signals(engine, **clock)
+    signal_adapter.publish_all_alpha_signals(engine, as_of_date=as_of_date)
     return engine.conn.rows
 
 
@@ -359,32 +369,59 @@ def _session_dates(rows: list[dict[str, Any]]) -> dict[str, str]:
 
 
 def test_a_close_whose_vintage_arrived_after_the_decision_is_refused(monkeypatch) -> None:
-    """SPY's 12-01 close was resolved on 12-02. Decided on 12-01 after the close, it is not read."""
+    """SPY's 12-01 close was resolved on 12-02. A 12-01 decision does not read it."""
     rows, names = _vintaged_rows(spy_close_vintage=date(2026, 12, 2))
-    decided = _session_dates(_pit_publish(monkeypatch, rows, names,
-                                          as_of_date=date(2026, 12, 1), now=TUESDAY_AFTER_CLOSE))
+    decided = _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 1)))
     assert set(decided) == set(STOCKS)
     assert decided["SPY"] == "2026-11-30"                       # its own previous session
     assert {decided[t] for t in STOCKS if t != "SPY"} == {"2026-12-01"}
 
-    # The decision date alone pins the same read (now = the end of that UTC day).
-    assert _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 1))) == decided
-
     # A day later the vintage exists and SPY is ranked on 12-01.
-    later = _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 2),
-                                        now=datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)))
+    later = _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 2)))
     assert later["SPY"] == "2026-12-01"
 
 
-def test_the_decision_clock_rules() -> None:
+# ── The contract is a decision date (Codex hold 6165914496) ──────────
+
+
+def test_the_decision_is_a_date_and_its_vintages_are_the_whole_utc_day(monkeypatch) -> None:
+    """A vintage dated 12-01 is read by a 12-01 decision, whatever hour it landed, and the wall clock does not change a past decision."""
+    rows, names = _vintaged_rows(spy_close_vintage=date(2026, 12, 1))
+    decided = _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 1)))
+    assert set(decided.values()) == {"2026-12-01"}
+    for wall_clock in (datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc),
+                       datetime(2027, 3, 1, 12, 0, tzinfo=timezone.utc)):
+        assert _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 1),
+                                           wall_clock=wall_clock)) == decided
+
+
+def test_there_is_no_intraday_decision_instant() -> None:
+    """``now`` is not an argument: an intraday point-in-time read would need timestamped receipts."""
+    with pytest.raises(TypeError):
+        signal_adapter.publish_all_alpha_signals(_Engine(), as_of_date=date(2026, 12, 1),  # type: ignore[call-arg]
+                                                 now=TUESDAY_AFTER_CLOSE)
+
+
+def test_the_decision_date_rules(monkeypatch) -> None:
     clock = signal_adapter._decision_clock
     end_of_day = datetime(2026, 12, 1, 23, 59, 59, 999999, tzinfo=timezone.utc)
-    assert clock(date(2026, 12, 1), None) == (date(2026, 12, 1), end_of_day)
-    assert clock(None, TUESDAY_AFTER_CLOSE) == (date(2026, 12, 1), TUESDAY_AFTER_CLOSE)
-    assert clock(date(2026, 11, 30), TUESDAY_AFTER_CLOSE) == (date(2026, 11, 30), TUESDAY_AFTER_CLOSE)
-    with pytest.raises(ValueError, match="after the decision instant"):
-        clock(date(2026, 12, 2), TUESDAY_AFTER_CLOSE)
-    with pytest.raises(ValueError):
-        clock(date(2026, 12, 1), datetime(2026, 12, 1, 22, 30))
-    live_day, live_now = clock(None, None)
-    assert live_now.tzinfo is not None and live_day == date.today()
+
+    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (date(2026, 12, 10), LATER_WALL_CLOCK))
+    assert clock(date(2026, 12, 1)) == (date(2026, 12, 1), end_of_day)       # a past date: its whole UTC day
+    assert clock(None) == (date(2026, 12, 10), LATER_WALL_CLOCK)             # live: today, the wall clock
+
+    # Today's date, mid-session: sessions are complete only up to the wall clock.
+    monkeypatch.setattr(signal_adapter, "_live_clock", lambda: (date(2026, 12, 1), TUESDAY_BEFORE_CLOSE))
+    assert clock(date(2026, 12, 1)) == (date(2026, 12, 1), TUESDAY_BEFORE_CLOSE)
+    with pytest.raises(ValueError, match="after today's UTC date"):
+        clock(date(2026, 12, 2))
+
+
+def test_todays_date_does_not_read_the_session_in_progress(monkeypatch) -> None:
+    """Deciding 12-01 at 10:00 New York: the 12-01 row is partial, so stocks rank on 11-30, as the live call does."""
+    panel = _panel(date(2026, 12, 1), partial_today=True)
+    for as_of_date in (date(2026, 12, 1), None):
+        rows = _publish(monkeypatch, panel, TUESDAY_BEFORE_CLOSE, as_of_date=as_of_date)
+        dates = {json.loads(r["metadata"])["session_date"] for r in rows
+                 if r["source_module"] == "alpha_research:dual_horizon_equity" and r["ticker"] in STOCKS}
+        assert dates == {"2026-11-30"}

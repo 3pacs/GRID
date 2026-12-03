@@ -256,37 +256,40 @@ def _ranks_on_observed_prices(ranks: pd.DataFrame, prices: pd.DataFrame) -> pd.D
     return ranks.where(observed).rank(axis=1, pct=True)
 
 
-def _decision_clock(as_of_date: date | None, now: datetime | None) -> tuple[date, datetime]:
-    """``(as_of_date, now)`` for ``publish_all_alpha_signals``; its docstring has the rules."""
-    if now is not None and (now.tzinfo is None or now.utcoffset() is None):
-        raise ValueError("now must be timezone-aware")
-    if as_of_date is None and now is None:
-        return date.today(), datetime.now(timezone.utc)
-    if now is None:
-        from store.pit import retraction_cutoff  # end of the UTC day, as the PIT read means it
+def _live_clock() -> tuple[date, datetime]:
+    """``(today, wall clock)`` for the live call; one seam so tests can pin it."""
+    return date.today(), datetime.now(timezone.utc)
 
-        return as_of_date, retraction_cutoff(as_of_date)
-    now_day = now.astimezone(timezone.utc).date()
+
+def _decision_clock(as_of_date: date | None) -> tuple[date, datetime]:
+    """``(as_of_date, sessions_complete_by)`` for ``publish_all_alpha_signals``.
+
+    The contract is a decision date; its docstring has the rules. The instant
+    returned only picks which sessions are complete; it never narrows the
+    vintages read, which are day-granular.
+    """
+    today, wall_clock = _live_clock()
     if as_of_date is None:
-        return now_day, now
-    if as_of_date > now_day:
+        return today, wall_clock
+    if as_of_date > wall_clock.astimezone(timezone.utc).date():
         raise ValueError(
-            f"as_of_date {as_of_date} is after the decision instant's UTC day {now_day}: "
-            "vintages from after now would be read"
+            f"decision date {as_of_date} is after today's UTC date: its vintages do not exist yet"
         )
-    return as_of_date, now
+    from store.pit import retraction_cutoff  # the last instant of the UTC day, as the PIT read means it
+
+    return as_of_date, min(retraction_cutoff(as_of_date), wall_clock)
 
 
 def publish_all_alpha_signals(
-    engine: Engine, as_of_date: date | None = None, *, now: datetime | None = None,
+    engine: Engine, as_of_date: date | None = None,
 ) -> dict:
     """
     Run all alpha research signals and publish to SignalRegistry.
 
     The three factor signals are computed per calendar universe
     (``_factor_universes``): equities on XNYS sessions whose close is
-    complete at ``now`` (default: the wall clock), continuous instruments on
-    UTC days that have ended. Before 2026-12-01 they ran on the mixed panel
+    complete (see "Decision date" below), continuous instruments on UTC days
+    that have ended. Before 2026-12-01 they ran on the mixed panel
     and ranked its last row, which blanked every equity on Mondays, after
     holidays and whenever "today" held a 24/7 print or a partial value
     (``alpha_research/data/session_panels.py`` has the production counts).
@@ -298,21 +301,19 @@ def publish_all_alpha_signals(
     session with no data is a gap: returns are not bridged across it and a
     value older than one session is not published.
 
-    Decision clock. ``as_of_date`` is the point-in-time vintage day of every
-    read (``store/pit.py``): a value counts only if its vintage, the UTC day
-    of the pull it was resolved from, is on or before ``as_of_date``. ``now``
-    is the decision instant and decides which sessions are complete. With
-    neither given (the live Hermes call) they are today and the wall clock.
-    Given ``as_of_date`` alone, ``now`` is the end of that UTC day (the
-    instant a day-granular vintage read stands for). Given ``now`` alone,
-    ``as_of_date`` is ``now``'s UTC day. Given both, ``as_of_date`` may not be
-    after ``now``'s UTC day (``ValueError``: those vintages did not exist at
-    ``now``). Vintages are day-granular, so a vintage dated ``now``'s UTC day
-    counts as known at ``now``. That is exact live (nothing was written
-    after the wall clock) but not for a replay at an earlier instant of a
-    past day, which would admit vintages written later that day; a
-    receipt-exact intraday replay passes ``as_of_date`` = the previous UTC
-    day.
+    Decision date (day-granular). The contract is a date, not an instant.
+    ``as_of_date`` is the point-in-time vintage day of every read
+    (``store/pit.py``): a value counts only if its vintage, the UTC day of
+    the pull it was resolved from, is on or before ``as_of_date``, whatever
+    hour that pull landed. A past ``as_of_date`` reads every vintage of that
+    day and every XNYS session complete by the end of that UTC day. With no
+    ``as_of_date`` (the live Hermes call) the date is today and the sessions
+    are those complete at the wall clock; an ``as_of_date`` of today does
+    the same, so a session still in progress is never read as complete. A
+    date after today's UTC date is refused (``ValueError``). There is no
+    intraday decision instant and no intraday point-in-time claim: proving
+    what was known at an hour of a past day needs timestamped receipts,
+    which ``resolved_series`` does not provide.
 
     Returns dict of signal_name → count registered.
     """
@@ -325,7 +326,7 @@ def publish_all_alpha_signals(
         dual_horizon_equity,
     )
 
-    as_of_date, now = _decision_clock(as_of_date, now)
+    as_of_date, sessions_complete_by = _decision_clock(as_of_date)
 
     results = {}
 
@@ -342,7 +343,7 @@ def publish_all_alpha_signals(
             ("vol_regime_equity", vol_regime_adaptive_equity, {"top_pct": 0.20, "confidence": 0.5}),
             ("dual_horizon_equity", dual_horizon_equity, {"top_pct": 0.20, "confidence": 0.5}),
         )
-        universes = _factor_universes(prices, now, start=start_date)
+        universes = _factor_universes(prices, sessions_complete_by, start=start_date)
         for name, compute, kwargs in factors:
             results[name] = 0
             for universe, view in universes:
