@@ -14,9 +14,10 @@ on 20 November, corrected to 490 on the 24th, re-materialized, came back as
 through here for a past date:
 
 * ``known_5d_flows`` reads the raw series through
-  ``store.observations.read_window_known_at`` with pull evidence only: the
-  newest vintage pulled by the end of the UTC day ``as_of``; a date first
-  received later is not returned.
+  ``store.etf_flow_windows.read_etf_flow_window`` (the one ETF-flow window
+  read, over ``store.observations.read_window_known_at``) with pull evidence
+  only: the newest vintage pulled by the end of the UTC day ``as_of``; a date
+  first received later is not returned.
 * ``is_historical`` says when that is required. On or after today's UTC date
   a builder may keep reading its current view.
 """
@@ -27,12 +28,10 @@ from collections.abc import Iterable
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import text
-
-from store.observations import Observation, read_window_known_at
+from store.etf_flow_windows import read_etf_flow_window
+from store.observations import Observation
 
 RAW_SOURCE = "raw_series:ETF_FLOW:*:5d"
-_PATTERN = "ETF_FLOW:%:5d"
 
 
 def _utc_today() -> date:
@@ -65,22 +64,11 @@ def known_5d_flows(
 
     Keyed by ticker, each list in date order. A ticker with nothing held by
     then is absent. ``tickers`` limits the read; default every ETF flow series.
+    ``start`` is a calendar bound, kept so its callers' numbers do not change;
+    the vintage rule is ``store.etf_flow_windows.VINTAGE_RULE``.
     """
-    if tickers is None:
-        series_ids = sorted(str(row[0]) for row in conn.execute(
-            text(
-                "SELECT DISTINCT series_id FROM raw_series "
-                "WHERE series_id LIKE :pattern AND obs_date >= :start AND obs_date <= :end "
-                "AND pull_status = 'SUCCESS'"
-            ),
-            {"pattern": _PATTERN, "start": start, "end": as_of},
-        ).fetchall())
-    else:
-        series_ids = [f"ETF_FLOW:{ticker}:5d" for ticker in tickers]
-
-    held: dict[str, list[Observation]] = {}
-    for series_id in series_ids:
-        observations = read_window_known_at(conn, series_id, as_of=as_of, lag=None, start=start)
-        if observations:
-            held[series_id.split(":")[1]] = observations
-    return held
+    window = read_etf_flow_window(
+        conn, as_of=as_of, metric="5d", start=start,
+        tickers=None if tickers is None else list(tickers),
+    )
+    return window.observations()
