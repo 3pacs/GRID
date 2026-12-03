@@ -486,7 +486,10 @@ from store.observations import basis_established, cannot_split  # noqa: E402
 
 @pytest.mark.parametrize(("symbol", "exempt"), [
     ("^VIX", True), ("^GSPC", True), ("CL=F", True), ("cl=f", True), ("EURUSD=X", True),
-    ("NVDA", False), ("BRK-B", False), ("BTC-USD", False), ("DX-Y.NYB", False), ("", False), (None, False),
+    ("BTC-USD", True), ("ETH-USD", True), ("SOL-USD", True), ("DX-Y.NYB", True), ("dx-y.nyb", True),
+    ("NVDA", False), ("BRK-B", False), ("ATD.TO", False), ("MOG.A", False), ("", False), (None, False),
+    # oracle tickers are not Yahoo symbols: BTC/ETH are mini-trust ETFs, SOL is ReneSola, DXY unmapped
+    ("BTC", False), ("ETH", False), ("SOL", False), ("DXY", False),
 ])
 def test_cannot_split_is_symbol_shape_only(symbol, exempt):
     assert cannot_split(symbol) is exempt
@@ -540,3 +543,12 @@ def test_exemption_does_not_reach_a_yahoo_only_stock():
         r["sid"] = "YF:NVDX:close"
     m = underlying_momentum(db, "NVDX", RUN, as_of_ts=AT_RUN)
     assert m.momentum is None and "no TIINGO close" in m.reason
+
+
+def test_momentum_restored_for_yahoo_only_crypto_and_dollar_index():
+    for symbol in ("BTC-USD", "DX-Y.NYB"):
+        db = _crude_db(through=RUN)
+        for r in db.raw:
+            r["sid"] = f"YF:{symbol}:close"
+        m = underlying_momentum(db, symbol, RUN, as_of_ts=AT_RUN)
+        assert m.momentum == pytest.approx(87.0 / 82.0 - 1.0), (symbol, m.reason)

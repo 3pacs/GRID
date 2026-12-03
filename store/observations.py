@@ -1028,11 +1028,13 @@ def adjust_history_for_splits(
 # evening.
 #
 # Exemption (Anik, 2026-12-03, "Accept now, exempt later"; follow-up to #1552):
-# an index (``^``), futures contract (``=F``) or FX pair (``=X``) has no shares
+# an index (``^``), futures contract (``=F``), FX pair (``=X``), crypto pair
+# (``-USD``) or the dollar index (``DX-Y.NYB``) has no shares
 # to split, so its yfinance close establishes basis on its own
 # (:func:`cannot_split`) -- unless a split is recorded for the symbol, which
-# contradicts the shape and fails closed. Crypto pairs and dotted listings get
-# no exemption.
+# contradicts the shape and fails closed. Widened the same day to crypto pairs
+# (``-USD``) and the dollar index (``DX-Y.NYB``); other dotted listings get no
+# exemption.
 
 AS_TRADED_BASIS = "as_traded_close"
 SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
@@ -1071,15 +1073,28 @@ class BasisClose:
 def cannot_split(symbol: str | None) -> bool:
     """True for a Yahoo symbol whose instrument has no shares to split.
 
-    Index (``^GSPC``, ``^VIX``), futures contract (``CL=F``) or FX pair
-    (``EURUSD=X``): no split can be pending at a pull, so a Yahoo close of
-    one is as traded. Symbol shape only; anything else (stocks, ETFs, crypto
-    pairs, dotted listings) can split or redenominate and gets no exemption.
+    Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
+    ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
+    (``scripts.score_oracle_trades.YF_MAP``). On Yahoo a bare ``BTC`` or
+    ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
+    can split.
+
+    Exempt, by symbol shape only: an index (``^GSPC``, ``^VIX``), a futures
+    contract (``CL=F``), an FX pair (``EURUSD=X``), a crypto pair (``BTC-USD``,
+    ``ETH-USD``, ``SOL-USD``: Yahoo's crypto shape, which no US equity uses)
+    and the dollar index ``DX-Y.NYB``. No split can be pending at a pull, so a
+    Yahoo close of one is as traded. Stocks, ETFs and dotted listings other
+    than ``DX-Y.NYB`` (``ATD.TO`` is a stock) get no exemption.
+
+    The one shared definition (Anik, 2026-12-03): the completed-close basis
+    rule (:func:`basis_established`, #1554) and realized-outcome grading
+    ``oracle_expiry_close_v3`` (#1537 PR 2) both use it.
     """
     if not symbol:
         return False
     s = symbol.strip().upper()
-    return s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+    return (s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+            or s.endswith("-USD") or s == "DX-Y.NYB")
 
 
 def basis_established(source: str, *, symbol: str | None = None,
