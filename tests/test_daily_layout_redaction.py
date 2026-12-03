@@ -188,12 +188,12 @@ def test_the_final_pass_changes_nothing_in_a_clean_layout(engine, monkeypatch) -
 
 def test_command_output_never_prints_a_credential(monkeypatch, engine, tmp_path, capsys) -> None:  # noqa: F811
     def deny(_engine):
-        raise RuntimeError("could not connect to postgresql://grid:fakepw9@db.local/griddb password hunter2")
+        raise RuntimeError("could not connect to postgresql://grid:testpass@db.local/griddb password hunter2")
 
     monkeypatch.setattr(L, "assert_read_only", deny)
     assert _run_cli(monkeypatch, engine, tmp_path) == 2
     out = capsys.readouterr().out
-    assert "fakepw9" not in out and "hunter2" not in out and "read-only connection not confirmed" in out
+    assert "testpass" not in out and "hunter2" not in out and "read-only connection not confirmed" in out
 
     monkeypatch.undo()
     reporter = tmp_path / "fake-agent-report"
