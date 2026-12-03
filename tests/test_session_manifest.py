@@ -4,7 +4,8 @@
 * Agreement: inside every pinned XNYS manifest's Coverage, the rule calendar (``is_market_open``,
   ``market_close_time``) names the same Sessions, the same 09:30 opens and the same closes, Early closes
   included. The manifests are the truth inside Coverage; this says the rules would not answer differently.
-* Runway: every live caller's Coverage ends at least 90 days ahead, so the next manifest is pinned in time.
+* Runway: every live caller answers each of the next 90 days, its lookback included, so the next manifest is
+  pinned in time and early enough; a synthetic rollover shows a successor without overlap is caught.
 * Same answers as before: each live caller's session list over its real range equals the one it gave at
   origin/main 7927871d, before loading and stitching moved here (digests below).
 """
@@ -147,51 +148,177 @@ def test_rule_calendar_agrees_with_the_manifest_on_sessions_opens_closes_and_ear
         assert early_manifest            # a year of Sessions always holds an Early close
 
 
-# ── runway: the live Coverage must reach 90 days ahead ───────────────────────
+# ── runway: every live caller answers the next 90 days, lookback included ────
+#
+# Coverage ending 90 days out is not enough. The native-volume job needs the ten Sessions before today and
+# the Desk's receipts walk back to the last closed Session, and both read one pinned part (``LIVE_XNYS``).
+# A successor that starts on the day it takes over would leave the first days without their history. So
+# the guard runs the real callers on every day from today to today + 90 and fails on the first refusal.
+
+#: Native volume and the receipts read the single live part; the other two stitch several.
+SINGLE_PART = ("gex_native_volume", "desk_source_receipts")
 
 
-def _live_coverage_ends() -> dict[str, date]:
+def _checks() -> dict:
+    """One check per live caller: the caller's own code, asked what it asks on a working day."""
     import ingestion.gex_native_volume as gnv
     import intelligence.desk_source_receipts as dsr
     import intelligence.regime.market_state as ms
     from analysis.factory_session_calendar import PINS, FactoryCalendar
 
-    return {
-        "market_state.xnys_sessions": ms.xnys_sessions()[1],
-        "FactoryCalendar(pins=PINS)": FactoryCalendar(pins=PINS).parts[-1].end,
-        "gex_native_volume": gnv._calendar().end,
-        "desk_source_receipts": dsr._calendar().end,
-    }
+    def native_volume(day: date) -> None:
+        s = gnv._calendar().for_date(day)
+        noon = datetime.combine(day, time(12), ET).timestamp()
+        _, current, prior = gnv.calendar_window(s.opens.timestamp() + 60 if s else noon)
+        assert (current, len(prior)) == ((s, gnv.BASELINE_SESSIONS) if s else (None, 0))
+
+    def receipts(day: date) -> None:
+        dsr.latest_closed_session(datetime.combine(day, time(8), ET))     # before the bell: walks back
+
+    def market_state(day: date) -> None:
+        ms.sessions_after(day - timedelta(days=1), day)
+
+    factory = FactoryCalendar(pins=PINS)
+
+    def factory_live(day: date) -> None:
+        if factory.for_day(day.isoformat()) is not None:
+            factory.previous_day(day.isoformat())
+
+    return {"gex_native_volume": native_volume, "desk_source_receipts": receipts,
+            "market_state.xnys_sessions": market_state, "FactoryCalendar(pins=PINS)": factory_live}
 
 
-def test_live_coverage_reaches_at_least_90_days_ahead():
+def _window_problems(today: date, checks: dict, days: int = RUNWAY_DAYS) -> dict[str, str]:
+    """The first day each caller refuses in [today, today + days], with its error."""
+    problems = {}
+    for name, check in checks.items():
+        for offset in range(days + 1):
+            day = today + timedelta(days=offset)
+            try:
+                check(day)
+            except Exception as exc:  # noqa: BLE001 — any refusal is the finding
+                problems[name] = f"{day}: {type(exc).__name__}: {exc}"
+                break
+    return problems
+
+
+def test_every_live_caller_answers_the_next_90_days_with_its_lookback():
     today = datetime.now(timezone.utc).date()
-    short = {name: end.isoformat() for name, end in _live_coverage_ends().items()
-             if end < today + timedelta(days=RUNWAY_DAYS)}
-    assert not short, (
-        f"live XNYS Session manifest Coverage ends within {RUNWAY_DAYS} days: {short}. Pin the next manifest "
-        "(scripts/build_factory_calendar_manifest.py; add a part to analysis/factory_session_calendar.PINS and "
-        "re-point ingestion.market_calendar.LIVE_XNYS) before Coverage runs out.")
+    problems = _window_problems(today, _checks())
+    assert not problems, (
+        f"a live caller refuses a day within {RUNWAY_DAYS} days: {problems}. Pin the next Session manifest "
+        "(scripts/build_factory_calendar_manifest.py) before Coverage runs out: add a part to "
+        "analysis/factory_session_calendar.PINS, and re-point ingestion.market_calendar.LIVE_XNYS to a "
+        "manifest whose Coverage starts early enough for today's lookback (in practice one that overlaps "
+        "the current manifest), then update gex_native_volume.CALENDAR_VERSION.")
 
 
-def test_every_live_caller_refuses_a_date_past_coverage():
+# A synthetic rollover through the two single-part callers. The manifests come from the rule calendar,
+# which agrees with every pinned manifest (above); only their Coverage differs.
+SYNTHETIC_VERSION = "exchange_calendars:4.11.2:pandas:2.3.3:numpy:2.4.0:tzdata:2025.2:XNYS:2027-01-01:2028-12-31"
+
+
+def _synthetic(tmp_path: Path, start: date, end: date) -> tuple[str, str]:
+    rows, day = [], start
+    while day <= end:
+        if is_market_open(day):
+            opens = datetime.combine(day, time(9, 30), ET).astimezone(timezone.utc)
+            closes = datetime.combine(day, market_close_time(day), ET).astimezone(timezone.utc)
+            rows.append({"key": f"XNYS:{day}:RTH", "opens": opens.isoformat(), "closes": closes.isoformat()})
+        day += timedelta(days=1)
+    doc = {"schema": SCHEMA, "exchange": "XNYS", "session_type": "RTH", "timezone": "America/New_York",
+           "start": start.isoformat(), "end": end.isoformat(), "calendar_version": SYNTHETIC_VERSION,
+           "sessions": rows}
+    raw = canonical(doc)
+    name = f"xnys-rth-{start:%Y%m%d}-{end:%Y%m%d}.json"
+    (tmp_path / name).write_bytes(raw)
+    (tmp_path / name).chmod(0o600)
+    return name, hashlib.sha256(raw).hexdigest()
+
+
+@pytest.fixture
+def pin_live(tmp_path, monkeypatch):
+    """Re-point the live pin the way a rollover would: the path, the sha and native volume's version."""
+    import ingestion.gex_native_volume as gnv
+    import intelligence.desk_source_receipts as dsr
+
+    def pin(start: date, end: date) -> None:
+        name, sha = _synthetic(tmp_path, start, end)
+        for module in (gnv, dsr):
+            monkeypatch.setattr(module, "CALENDAR_PATH", tmp_path / name)
+            monkeypatch.setattr(module, "CALENDAR_SHA256", sha)
+        monkeypatch.setattr(gnv, "CALENDAR_VERSION", f"manifest:{sha}:{SYNTHETIC_VERSION}")
+        dsr._calendar.cache_clear()
+
+    yield pin
+    dsr._calendar.cache_clear()
+
+
+def test_a_successor_that_starts_on_its_first_day_is_caught_before_and_at_cutover(pin_live):
+    import ingestion.gex_native_volume as gnv
+    import intelligence.desk_source_receipts as dsr
+
+    checks = {name: check for name, check in _checks().items() if name in SINGLE_PART}
+    october, cutover = date(2027, 10, 15), date(2028, 1, 3)        # 2028-01-03: the first Session of 2028
+    assert is_market_open(cutover) and not any(is_market_open(date(2028, 1, d)) for d in (1, 2))
+
+    pin_live(date(2027, 7, 1), date(2027, 12, 31))                 # the current manifest, in October
+    assert set(_window_problems(october, checks)) == set(SINGLE_PART)
+
+    pin_live(date(2028, 1, 1), date(2028, 12, 31))                 # a successor with no overlap
+    assert gnv._calendar().end >= october + timedelta(days=RUNWAY_DAYS)   # an end-date check would pass
+    assert set(_window_problems(october, checks)) == set(SINGLE_PART)
+    assert set(_window_problems(cutover, checks)) == set(SINGLE_PART)
+    first = gnv._calendar().for_date(cutover)
+    with pytest.raises(ValueError, match="insufficient manifest history"):
+        gnv.calendar_window(first.opens.timestamp() + 60)
+    with pytest.raises(dsr.ReceiptError, match="cannot be checked"):
+        dsr.latest_closed_session(datetime.combine(cutover, time(8), ET))
+
+
+def test_a_successor_that_overlaps_the_current_manifest_carries_every_caller_across(pin_live):
+    import ingestion.gex_native_volume as gnv
+    import intelligence.desk_source_receipts as dsr
+
+    checks = {name: check for name, check in _checks().items() if name in SINGLE_PART}
+    october, cutover = date(2027, 10, 15), date(2028, 1, 3)
+    pin_live(date(2027, 10, 1), date(2028, 12, 31))
+    assert _window_problems(october, checks) == {}
+    assert _window_problems(cutover, checks) == {}
+    first = gnv._calendar().for_date(cutover)
+    _, current, prior = gnv.calendar_window(first.opens.timestamp() + 60)
+    assert current == first and len(prior) == gnv.BASELINE_SESSIONS
+    assert prior[-1].key < "XNYS:2028-01-01:RTH" <= current.key            # the history is 2027's
+    last_2027 = max(d for d in (date(2027, 12, 31) - timedelta(days=i) for i in range(7)) if is_market_open(d))
+    assert dsr.latest_closed_session(datetime.combine(cutover, time(8), ET)) == last_2027
+
+
+def test_every_live_caller_refuses_the_first_session_past_its_coverage():
     """Owner's decision 2026-12-02 ("Keep refusing"): past Coverage the answer is unknown, never the rules'."""
     import ingestion.gex_native_volume as gnv
     import intelligence.desk_source_receipts as dsr
     import intelligence.regime.market_state as ms
     from analysis.factory_session_calendar import PINS, FactoryCalendar
 
-    past = date(2028, 1, 3)                     # a Monday the rule calendar calls a Session
-    assert is_market_open(past)
-    noon = datetime(2028, 1, 3, 17, tzinfo=timezone.utc).timestamp()
+    def past(end: date) -> date:
+        day = end + timedelta(days=1)
+        while not is_market_open(day):                # a day the rule calendar calls a Session
+            day += timedelta(days=1)
+        return day
+
+    day = past(gnv._calendar().end)
+    noon = datetime.combine(day, time(12), ET).timestamp()
     with pytest.raises(ValueError, match="outside verified bounds"):
         gnv.calendar_window(noon)
+    day = past(dsr._calendar().end)
     with pytest.raises(dsr.ReceiptError, match="cannot be checked"):
-        dsr.session_cutoff(past)
+        dsr.session_cutoff(day)
+    end = ms.xnys_sessions()[1]
     with pytest.raises(ValueError, match="outside the pinned XNYS calendar"):
-        ms.sessions_after(date(2027, 12, 30), past)
+        ms.sessions_after(end - timedelta(days=1), past(end))
+    factory = FactoryCalendar(pins=PINS)
     with pytest.raises(ValueError, match="outside qualified calendar"):
-        FactoryCalendar(pins=PINS).for_day(past.isoformat())
+        factory.for_day(past(factory.parts[-1].end).isoformat())
 
 
 # ── same answers as before the move ──────────────────────────────────────────

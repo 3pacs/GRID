@@ -404,8 +404,9 @@ class ManifestCalendar:
 #
 # Outside Coverage the answer is unknown, and every live caller refuses such a date; none falls back to the
 # rule calendar (owner's decision 2026-12-02, "Keep refusing"). The guard is the runway test in
-# ``tests/test_session_manifest.py``: it fails 90 days before live Coverage ends, so the next manifest is
-# pinned while the current one still answers.
+# ``tests/test_session_manifest.py``: it runs each live caller on every day of the next 90, lookback
+# included, and fails on the first refusal, so the next manifest is pinned while the current one still
+# answers and starts early enough to carry the history the callers read back.
 #
 # Sealed research readers keep their own parsers and pins and do not come through here (the edge_stream data
 # module, paper_log gex_levels sessions, prereg-defined sessions, evals/e2, factory_prescreen's OlderCalendar,
@@ -413,7 +414,10 @@ class ManifestCalendar:
 
 MANIFEST_ROOT = Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests"
 #: The live recorder's Session manifest, pinned by name and sha256. The native-volume job and the Desk's
-#: source receipts read it; the factory's forward part is a slice of it.
+#: source receipts read it, and only it; the factory's forward part is a slice of it. Its successor must
+#: start early enough for their lookback on the day it is pinned (native volume's ten prior Sessions, the
+#: receipts' walk back to the last closed Session), so in practice it overlaps this manifest. A successor
+#: that starts on its first day of use fails the runway test; the synthetic rollover tests show both cases.
 LIVE_XNYS = ("xnys-rth-20261001-20271231.json",
              "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad")
 
