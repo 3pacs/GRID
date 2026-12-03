@@ -295,8 +295,7 @@ def underlying_momentum(
         return UnderlyingMomentum(
             None, base, end,
             f"completed {symbol} close for {', '.join(str(d) for d in unbound)}"
-            f" has no vintage of established split basis (only yfinance pulls after"
-            f" that session's evening or on the evening before a recorded split)")
+            f" has no TIINGO close to establish its split basis (yfinance only corroborates)")
     path = [closes[d].value for d in window]
     if not all(math.isfinite(p) and p > 0 for p in path):
         return UnderlyingMomentum(None, base, end, f"{symbol} close is not a positive price")

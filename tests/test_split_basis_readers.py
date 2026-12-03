@@ -410,13 +410,29 @@ def test_reader_refuses_lone_yahoo_pulled_the_evening_before_a_recorded_split():
     assert _refused(out, date(2024, 6, 7))      # Yahoo may or may not have divided it yet
 
 
-def test_reader_same_evening_yahoo_with_no_split_ahead_still_prices():
+def test_ordinary_same_session_yahoo_close_alone_is_not_priced():
+    """Control under the TIINGO-only rule: no split anywhere near, pulled on
+    the session's own evening, still refused alone -- the split ledger cannot
+    show that none was pending at the pull."""
     db = _nvda_db()
     for d in (date(2024, 6, 11), date(2024, 6, 12)):
         db.add_close(d, AS_TRADED[d], evening(d), source="yfinance")
     out = _read(db, basis_date=date(2024, 6, 12), as_of_ts=EVAL)
-    assert out[date(2024, 6, 11)].usable and out[date(2024, 6, 11)].value == pytest.approx(120.91)
-    assert out[date(2024, 6, 12)].usable and out[date(2024, 6, 12)].value == pytest.approx(125.20)
+    assert _refused(out, date(2024, 6, 11)) and _refused(out, date(2024, 6, 12))
+    assert out[date(2024, 6, 12)].uncorroborated and not out[date(2024, 6, 12)].ambiguous
+
+
+def test_ordinary_same_session_yahoo_close_beside_tiingo_prices_exactly_as_tiingo_alone():
+    with_yahoo, tiingo_only = _nvda_db(), _nvda_db()
+    for db in (with_yahoo, tiingo_only):
+        db.tiingo_history(date(2024, 6, 14))
+    for d in (date(2024, 6, 11), date(2024, 6, 12)):
+        with_yahoo.add_close(d, AS_TRADED[d], evening(d).replace(minute=45), source="yfinance")  # newest pull
+    a = _read(with_yahoo, basis_date=date(2024, 6, 12), as_of_ts=EVAL)
+    b = _read(tiingo_only, basis_date=date(2024, 6, 12), as_of_ts=EVAL)
+    for d in (date(2024, 6, 11), date(2024, 6, 12)):
+        assert a[d].usable and a[d].sources == "TIINGO+yfinance"
+        assert a[d].value == b[d].value
 
 
 def test_reader_late_yahoo_beside_tiingo_is_bound_and_a_disagreement_still_refuses():
@@ -428,3 +444,35 @@ def test_reader_late_yahoo_beside_tiingo_is_bound_and_a_disagreement_still_refus
     db.add_close(date(2024, 6, 7), 110.0, ny(date(2024, 6, 14), 20), source="yfinance")
     out = _read(db, basis_date=date(2024, 6, 14), as_of_ts=EVAL)
     assert out[date(2024, 6, 7)].ambiguous and not out[date(2024, 6, 7)].usable
+
+
+# ── C: same-session pull, already adjusted, split recorded later (Codex 6165517813) ──
+#
+# Friday 06-07's close pulled Friday 22:00 New York, the same session's
+# evening, but Yahoo has already divided it by Monday's 10:1 (120.888). The
+# split is recorded only on 06-20, after the decision, and TIINGO is absent.
+# A same-session pull is no proof of as-traded basis when the split ledger
+# could not yet have known about the split.
+
+FRIDAY_LATE = ny(date(2024, 6, 7), 22)
+
+
+def _same_friday_adjusted(*, through: date) -> FakeDB:
+    return _lone_yahoo_unrecorded(through=through, lone=date(2024, 6, 7), pulled=FRIDAY_LATE)
+
+
+@pytest.mark.parametrize("basis_date", [None, date(2024, 6, 14)])
+def test_reader_refuses_same_friday_adjusted_yahoo_with_split_recorded_later(basis_date):
+    out = _read(_same_friday_adjusted(through=date(2024, 6, 14)), basis_date=basis_date, as_of_ts=EVAL)
+    assert _refused(out, date(2024, 6, 7))      # was 120.888, taken as the as-traded close
+
+
+def test_callers_do_not_use_a_same_friday_adjusted_yahoo_close():
+    rows, _ambiguous, uncorroborated = backfill.eligible_closes(
+        _same_friday_adjusted(through=date(2024, 6, 14)), "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert date(2024, 6, 7) not in {d for d, _v, _s in rows} and uncorroborated == 1
+    closes = ht.load_completed_closes(
+        _same_friday_adjusted(through=date(2024, 6, 14)), "NVDA", date(2024, 6, 3), date(2024, 6, 14), EVAL)
+    assert date(2024, 6, 7) not in closes
+    m = underlying_momentum(_same_friday_adjusted(through=RUN), "NVDA", RUN, as_of_ts=AT_RUN)
+    assert m.momentum is None and "2024-06-07" in m.reason

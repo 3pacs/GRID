@@ -41,11 +41,10 @@ the US-listed boundary of ``evaluation.prices``:
   disagree by more than the reader's tolerance, the day is **ambiguous** and
   withheld, not resolved by recency. A Yahoo vintage carrying a split GRID
   has not recorded still disagrees and is withheld;
-* a day needs at least one vintage of **known split basis**: a TIINGO close
-  (as traded), or a yfinance close pulled on the evening of its own session
-  with no recorded split before the next session. A day with only later
-  yfinance pulls (they may carry a split GRID never recorded, or none yet) is
-  **uncorroborated** and withheld, counted apart in the receipt (#1550's rule).
+* a day needs a **TIINGO** close (as traded), the only vintage whose split
+  basis is established. A day with only yfinance vintages (they may carry a
+  split GRID has not recorded yet) is **uncorroborated** and withheld,
+  counted apart in the receipt (#1550's rule).
 
 A ticker that is not a US-listed symbol (crypto pairs, foreign suffixes) is
 unsupported and withheld whole.
@@ -163,9 +162,9 @@ def eligible_closes(
     recorded by ``evaluated_at``; only then are the vintages of a day checked
     for agreement (``store.observations.read_completed_closes_on_basis``,
     #1550's rule). Ambiguous days are counted and withheld. So are
-    uncorroborated days: no vintage of known split basis (a TIINGO close, or a
-    yfinance close pulled on its own session's evening with no recorded split
-    before the next session), counted apart so their coverage cost shows.
+    uncorroborated days: no TIINGO close, the only vintage of known split
+    basis (yfinance only corroborates), counted apart so their coverage cost
+    shows.
     Raises ``ValueError`` for an unsupported instrument.
     """
     if not is_supported_instrument(ticker):

@@ -1013,22 +1013,19 @@ def adjust_history_for_splits(
 # :func:`price_in_basis`, and only then the agreement check. A failed read
 # raises; nothing is guessed.
 #
-# Known basis (#1550's rule, commit 73513618; Codex HOLD on #1550 and #1552).
+# Known basis (#1550's rule, commit f40fe4de; Codex HOLDs on #1550 and #1552).
 # Agreement only protects a label with two vintages. A label is usable only
-# when at least one of its vintages has a split basis that does not depend on
-# the vendor's convention (:func:`basis_established`):
-#   * a TIINGO close: as traded by definition;
-#   * a yfinance close pulled on the evening of its own session (New York date
-#     of the pull == the label) when no recorded split falls between the label
-#     and the next session: no split it could carry had happened yet.
-# Any other yfinance vintage -- pulled on a later date (it may carry a split
-# GRID never recorded), or on the evening before a recorded split (Yahoo may
-# or may not have divided it already) -- is rebased and counts in the
-# agreement check, but only next to a vintage of known basis; it never prices
-# a label alone. Worked failures it closes: a lone 1208.88 pulled Sunday
-# 2024-06-09 21:00 New York (Monday UTC) read as already divided by NVDA's
-# Monday 10:1 split (12088.80 as traded; -89 % for a +9 % move), and a lone
-# 120.888 already divided by Yahoo with the split not yet recorded.
+# when at least one of its vintages is a TIINGO close (:func:`basis_established`):
+# TIINGO's ``close`` is as traded by definition. A yfinance vintage is rebased
+# and counts in the agreement check, but it never prices a label alone,
+# whenever it was pulled: nothing in the data proves its basis. The split
+# ledger stores only non-unit factors ("no row" means "none recorded", not
+# "checked, none"), so a split pending at Yahoo's pull may be recorded only
+# later. Counterexamples it closes: a lone 1208.88 pulled Sunday 2024-06-09
+# 21:00 New York read as already divided by NVDA's Monday 10:1 split (-89 %
+# for a +9 % move); a lone 120.888 already divided by Yahoo with the split
+# recorded only after the clock, pulled later or on Friday 06-07's own
+# evening.
 
 AS_TRADED_BASIS = "as_traded_close"
 SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
@@ -1042,10 +1039,10 @@ class BasisClose:
     of ``value`` (the label's own date when the caller asked for as-traded
     closes). ``vintages`` are ``(pulled, source, stored, rebased)``, oldest
     pull first. ``ambiguous`` is judged on all the rebased values.
-    ``uncorroborated`` means no vintage has an established split basis
-    (:func:`basis_established`); ``value`` is then the newest vintage, rebased,
-    and must not be used. Otherwise ``value`` is the newest vintage of known
-    basis. ``usable`` is the one test a caller needs.
+    ``uncorroborated`` means no vintage establishes the split basis (no TIINGO
+    close, :func:`basis_established`); ``value`` is then the newest vintage,
+    rebased, and must not be used. Otherwise ``value`` is the newest TIINGO
+    vintage, rebased. ``usable`` is the one test a caller needs.
     """
 
     obs_date: date
@@ -1064,23 +1061,13 @@ class BasisClose:
         return not (self.ambiguous or self.uncorroborated)
 
 
-def basis_established(source: str, obs_date: date, pulled: datetime, splits: Iterable[SplitEvent]) -> bool:
-    """Whether a completed-close vintage's split basis is known without the vendor's convention.
+def basis_established(source: str) -> bool:
+    """Whether a completed-close vintage from ``source`` establishes its label's split basis.
 
-    Same rule as #1550's ``evaluation.prices._basis_established`` (see the
-    "Known basis" comment above). ``splits`` are the events GRID had recorded
-    by the reader's ``as_of_ts``; ``pulled`` must be timezone-aware.
+    Only a TIINGO close does (as traded). Same predicate as #1550's
+    ``evaluation.prices._basis_established``; see the "Known basis" comment.
     """
-    from zoneinfo import ZoneInfo
-
-    from ingestion.market_calendar import next_trading_day
-
-    if source.lower() not in {s.lower() for s in SPLIT_ADJUSTED_AT_PULL_SOURCES}:
-        return True   # TIINGO ``close``: as traded
-    if pulled.astimezone(ZoneInfo("America/New_York")).date() != obs_date:
-        return False  # a later pull may carry a split GRID never recorded
-    next_session = next_trading_day(obs_date + timedelta(days=1))
-    return not any(obs_date < s.effective_date <= next_session for s in splits)
+    return source.lower() == "tiingo"
 
 
 def read_completed_closes_on_basis(
@@ -1107,8 +1094,8 @@ def read_completed_closes_on_basis(
     Fail closed: a vintage pulled after ``as_of_ts`` or a split recorded
     after it is invisible; a Yahoo vintage that already carries a split GRID
     had not recorded by ``as_of_ts`` keeps that adjustment, disagrees with
-    TIINGO and makes the label ``ambiguous``; a label none of whose vintages
-    has an established basis is ``uncorroborated``. Callers use a label only
+    TIINGO and makes the label ``ambiguous``; a label with no TIINGO vintage
+    is ``uncorroborated`` (Yahoo only corroborates). Callers use a label only
     when ``usable``. A failed read raises.
     """
     if as_of_ts is None or as_of_ts.tzinfo is None:
@@ -1132,7 +1119,7 @@ def read_completed_closes_on_basis(
                     stored, d, basis_date=target, splits=splits,
                     source=src, pull_timestamp=pulled,
                 )))
-                if basis_established(src, d, pulled, splits):
+                if basis_established(src):
                     known.setdefault(d, []).append((pulled, rebased[d][-1][3]))
     out: dict[date, BasisClose] = {}
     for d, vintages in rebased.items():
