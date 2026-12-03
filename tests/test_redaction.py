@@ -226,3 +226,46 @@ def test_log_location_and_prose_stay_readable() -> None:
                 "token refresh scheduled", "no CF Radar token configured"):
         assert redact_secrets(msg) == msg
     assert "v4lue" not in redact_secrets("token: v4lue") and "v5lue" not in redact_secrets('{"secret": "v5lue"}')
+
+
+# 2026-12-03: forms the daily layout relayed before (a key word, a space, then the value; vendor-shaped keys;
+# PEM blocks). Values are fake and built at runtime.
+_FAKE_GHP = "ghp_" + "Fake0Test0" * 4
+_FAKE_AWS = "AKIA" + "FAKE0TEST0KEY000"
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ("upstream said API key abc123 was rejected", "abc123"),
+        ("login failed: password hunter2", "hunter2"),
+        ("the password is hunter22", "hunter22"),
+        ("client secret xyz789abc refused", "xyz789abc"),
+        ('token "two words 42"', "words 42"),
+        ("decoded " + "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWc" + " here", "ZmFrZS1zaWc"),
+        ("clone with " + _FAKE_GHP + " failed", _FAKE_GHP),
+        ("github_pat_" + "Fake0Test0_" * 3, "Fake0Test0_Fake0Test0"),
+        ("AWS rejected " + _FAKE_AWS, _FAKE_AWS),
+        ("openai said " + "sk-" + "fake" * 6, "fake" * 6),
+        ("stripe " + "sk_live_" + "Fake0Test" * 2, "Fake0Test" * 2),
+        ("slack " + "xoxb-" + "1234567890-fake-test", "1234567890-fake-test"),
+        ("maps " + "AIza" + "FakeTestKey0" * 3, "FakeTestKey0" * 3),
+        ("-----BEGIN PRIVATE KEY-----\nMIIfakeTEST0\n-----END PRIVATE KEY-----", "MIIfakeTEST0"),
+    ],
+)
+def test_spaced_and_vendor_credential_forms_are_removed(text: str, secret: str) -> None:
+    assert secret not in redact_secrets(text)
+
+
+def test_several_spaced_credentials_in_one_text_are_all_removed() -> None:
+    out = redact_secrets("API key aaa111\npassword bbb222 and token ccc333, then " + _FAKE_GHP)
+    for secret in ("aaa111", "bbb222", "ccc333", _FAKE_GHP):
+        assert secret not in out
+
+
+def test_credential_words_without_a_value_stay_readable() -> None:
+    for msg in ("no API key configured for FRED", "password reset required before the next pull",
+                "token budget 4096 of 8192 used", "max tokens 8192 reached", "token refreshed at 2026-12-03T13:30:00Z",
+                "the key levels for SPY are 736.93", "merged at 5d7a3b5a1e2f3c4d5e6f708192a3b4c5d6e7f809",
+                "risk-adjusted desk-brief sk-learn", "password file /etc/grid/db2.pass is missing"):
+        assert redact_secrets(msg) == msg
