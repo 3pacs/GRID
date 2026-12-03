@@ -72,7 +72,50 @@ ETF_FLOW_TICKERS: list[str] = [
     "XLF",   # Financial Select
     "XLE",   # Energy Select
     "XLV",   # Healthcare Select
+    # Spot bitcoin ETFs, read by analysis/money_flow_engine/layer_crypto.py's
+    # BTC ETF node (owner decision 2026-12-03, slice F Q5). Same arithmetic
+    # as the ETFs above. IBIT and FBTC list from 2024-01-11. GBTC was the
+    # Grayscale Bitcoin Trust before it converted to an ETF that day, so its
+    # bars before 2024-01-11 are the trust's OTC trading, not an ETF's.
+    "IBIT",  # iShares Bitcoin Trust
+    "GBTC",  # Grayscale Bitcoin Trust
+    "FBTC",  # Fidelity Wise Origin Bitcoin Fund
 ]
+
+# The first session a ticker traded as an ETF, for a ticker whose provider
+# history starts earlier under another regime. GBTC's bars before 2024-01-11
+# are the Grayscale Bitcoin Trust's OTC trading (owner decision 2026-12-03:
+# ETF dates only). Those bars are dropped where they are fetched, before any
+# arithmetic, so they are neither stored nor used to fill the first 5d / 20d /
+# accel windows: the first ETF session's 5d value is the first stored once
+# five ETF sessions exist, its 20d once twenty do (Codex review on 105f9f5f).
+# The writer and scripts/repair_etf_flow_partial_bars.py both read bars
+# through ``drop_before_etf_regime``.
+#
+# Effect on readers that sum every ``ETF_FLOW:*`` series (all of them read
+# ``ETF_FLOW:%:<metric>``, with no ticker list): once the writer has run,
+# the institutional layer's ``etf_flow_proxy`` node
+# (analysis/money_flow_engine/layer_institutional.py) and the /dollar-flows
+# ``etf_turnover_proxies`` and ``etf_flow_count`` include the three bitcoin
+# ETFs' turnover beside the original eleven. layer_crypto's BTC ETF node reads
+# the same three series, so their turnover now counts in both layers. Their
+# history starts 2024-01-11, so a sum over earlier dates is unchanged.
+ETF_REGIME_START: dict[str, date] = {
+    "GBTC": date(2024, 1, 11),
+}
+
+
+def drop_before_etf_regime(ticker: str, bars: pd.DataFrame) -> pd.DataFrame:
+    """``bars`` without the rows dated before ``ticker``'s ETF regime start.
+
+    The index may hold timestamps (yfinance) or dates. A ticker with no entry
+    in ``ETF_REGIME_START`` is returned as it is.
+    """
+    start = ETF_REGIME_START.get(ticker)
+    if start is None:
+        return bars
+    keep = [_bar_date(stamp) >= start for stamp in bars.index]
+    return bars[keep]
 
 # Rolling windows for flow computation
 _FLOW_WINDOW_5D: int = 5
@@ -1213,7 +1256,8 @@ class InstitutionalFlowsPuller(BasePuller):
         # moving) is not stored. It ends no stored window, so
         # dropping it changes no stored date's value.
         eligible = [_bar_date(stamp) < session_day for stamp in data.index]
-        return data[eligible].copy(), len(eligible) - sum(eligible), None
+        settled = drop_before_etf_regime(ticker, data[eligible])
+        return settled.copy(), len(eligible) - sum(eligible), None
 
     @staticmethod
     def _serialize_etf_write(conn: Any, budget: _RunBudget | None = None) -> datetime | None:

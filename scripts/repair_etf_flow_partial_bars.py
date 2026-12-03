@@ -235,6 +235,8 @@ def fetch_settled_bars(yf: Any, ticker: str, start: date, session_day: date) -> 
         }, index=[inst._bar_date(s) for s in data.index])
         frame = frame[[d < session_day for d in frame.index]]
         frame = frame[~frame.index.duplicated(keep="last")].sort_index()
+        # The writer's input: no bar from before the ticker traded as an ETF.
+        frame = inst.drop_before_etf_regime(ticker, frame)
         if frame.empty:
             raise ProviderError(f"{ticker}: no finished session from {start}")
         return frame
