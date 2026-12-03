@@ -369,7 +369,8 @@ def test_lone_yahoo_close_pulled_the_night_before_a_split_is_not_priced():
     acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=EVAL_AT)
     with pytest.raises(so.UncorroboratedBasisError):
         acc("NVDA", NVDA_PRE)
-    assert acc("NVDA", NVDA_POST).price == pytest.approx(131.88)   # same-evening, no split ahead
+    with pytest.raises(so.UncorroboratedBasisError):
+        acc("NVDA", NVDA_POST)   # no TIINGO close either: Yahoo alone never prices
     out = _eval(_nvda_buy(), db=db, start=date(2024, 6, 1))
     assert out.outcome == "INELIGIBLE"
     assert out.eligibility_reason == so.REASON_UNCORROBORATED_BASIS
@@ -395,12 +396,41 @@ def test_lone_yahoo_close_pulled_the_evening_before_a_recorded_split_is_not_pric
         acc("NVDA", NVDA_PRE)
 
 
-def test_same_evening_yahoo_close_with_no_split_ahead_is_priced():
+def test_lone_same_evening_yahoo_close_already_divided_for_a_split_recorded_later_is_not_priced():
+    # Codex re-review 6165517959: 120.888 pulled Fri 22:00 ET, i.e. Yahoo had
+    # already divided Friday's close for Monday's 10:1 split, the split row is
+    # pulled only after the clock and there is no TIINGO close. Nothing in the
+    # data can show Yahoo had not divided it, so it is refused.
+    clock = ny(NVDA_SPLIT, 12)
+    db = _yahoo_only_db(120.888, ny(NVDA_PRE, 22), record_split=False)
+    db.add_split("NVDA", NVDA_SPLIT, 10.0, ny(NVDA_SPLIT, 17, 30))   # recorded after the clock
+    acc = CompletedCloseAccessor(db, start=date(2024, 6, 1), evaluated_at=clock)
+    with pytest.raises(so.UncorroboratedBasisError):
+        acc("NVDA", NVDA_PRE)
+    assert all(r["as_of_ts"] == clock for r in db.split_reads)
+
+
+def test_ordinary_same_session_yahoo_close_alone_is_not_priced():
+    # Same-session control: a plain Yahoo capture on its own evening, no split
+    # anywhere. Its basis rests on Yahoo's convention alone, so it is refused.
     db = FakeDB()
     for d, v in CLOSES.items():
         db.add_close("AAA", d, v, ny(d, 21), source="yfinance")
     out = _eval(_rec(), db=db)
-    assert out.outcome != "INELIGIBLE", out.eligibility_reason
+    assert out.outcome == "INELIGIBLE"
+    assert out.eligibility_reason == so.REASON_UNCORROBORATED_BASIS
+
+
+def test_ordinary_same_session_yahoo_close_beside_tiingo_is_priced():
+    # Same-session control: the same Yahoo captures next to TIINGO's as-traded
+    # closes agree and the signal is graded exactly as on TIINGO alone.
+    db = FakeDB()
+    tiingo_eod(db)
+    for d, v in CLOSES.items():
+        db.add_close("AAA", d, v, ny(d, 21), source="yfinance")
+    out, ref = _eval(_rec(), db=db), _eval(_rec())
+    assert out.outcome == ref.outcome and out.outcome != "INELIGIBLE"
+    assert out.raw_return == pytest.approx(ref.raw_return)
 
 
 def test_an_uncertain_yahoo_close_is_priced_only_through_a_vintage_of_known_basis():

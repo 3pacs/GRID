@@ -204,19 +204,22 @@ prove the close field after multiple raw fields merge into one feature.
 # had not recorded still disagrees and is refused, never guessed.
 #
 # Known basis. Agreement only protects a label with two vintages. A label is
-# priced only when at least one of its vintages has a basis that does not
-# depend on the vendor's split convention (``_basis_established``):
-#   * a TIINGO close: as traded by definition;
-#   * a yfinance close pulled on the evening of its own session (New York
-#     date of the pull == the label) when no recorded split falls between the
-#     label and the next session: no split it could carry had happened yet.
-# Any other yfinance vintage -- pulled on a later date (it may carry a split
-# GRID never recorded), or on the evening before a recorded split (Yahoo may
-# or may not have divided it already) -- counts only next to such a vintage,
-# where the agreement check binds it. A label with none is refused
+# priced only when at least one of its vintages is a TIINGO close
+# (``_basis_established``): TIINGO's ``close`` is as traded by definition.
+# A yfinance close is split-adjusted as of its pull, and whether Yahoo had
+# already divided a close by a split it knew of -- even on the label's own
+# evening, before a next-session split GRID had not recorded yet -- is the
+# vendor's convention, which nothing here proves. The split ledger cannot
+# prove no split was pending either: it stores only non-unit factors, so
+# "no row" means "none recorded", not "checked, none", and TIINGO only writes
+# split rows from pulls since 2026-11-05 (26bdbc30). So a yfinance vintage is
+# rebased and must agree with the TIINGO vintage, but it never prices a label
+# by itself; a label with no TIINGO close is refused
 # (``UncorroboratedBasisError``, reason ``split_basis_uncorroborated``).
-# Codex HOLD on #1550: a lone 1208.88 pulled Sun 21:00 ET before NVDA's
-# Monday split read as already divided (its UTC date is the ex-date), -89 %.
+# Codex HOLDs on #1550: a lone 1208.88 pulled Sun 21:00 ET before NVDA's
+# Monday split read as already divided (its UTC date is the ex-date), -89 %;
+# a lone 120.888 pulled Fri 22:00 ET, already divided for a Monday split
+# recorded later, read as as traded.
 
 _US_TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9]{0,5}(-[A-Z]{1,3})?$")  # trust_scorer._YF_SYMBOL_RE
 
@@ -245,22 +248,12 @@ def us_listed_close_boundary(obs_date: date) -> Optional[datetime]:
                             ZoneInfo("America/New_York")).astimezone(timezone.utc)
 
 
-def _basis_established(source: str, obs_date: date, pulled: datetime, splits) -> bool:
+def _basis_established(source: str) -> bool:
     """Whether a completed-close vintage's split basis is known without the vendor's convention.
 
-    See the "Known basis" section comment above. ``splits`` are the split
-    events GRID had recorded by ``evaluated_at``.
+    Only a TIINGO ``close`` (as traded); see the "Known basis" section comment above.
     """
-    from datetime import timedelta
-
-    from ingestion.market_calendar import next_trading_day
-
-    if source.lower() != "yfinance":
-        return True   # TIINGO ``close``: as traded
-    if pulled.astimezone(ZoneInfo("America/New_York")).date() != obs_date:
-        return False  # a later pull may carry a split GRID never recorded
-    next_session = next_trading_day(obs_date + timedelta(days=1))
-    return not any(obs_date < s.effective_date <= next_session for s in splits)
+    return source.lower() == "tiingo"
 
 
 class CompletedCloseAccessor:
@@ -311,7 +304,7 @@ class CompletedCloseAccessor:
                     rebased.setdefault(d, []).append((pulled, price_in_basis(
                         value, d, basis_date=self.basis_date, splits=splits,
                         source=src, pull_timestamp=pulled,
-                    ), _basis_established(src, d, pulled, splits)))
+                    ), _basis_established(src)))
         self.reads += 1
         dates = sorted(rebased)
         values: list[float] = []
@@ -346,8 +339,7 @@ class CompletedCloseAccessor:
         if uncorroborated[i]:
             raise UncorroboratedBasisError(
                 f"no completed YF:{instrument}:close vintage of {dates[i]} has an established "
-                f"split basis (only yfinance pulls after that session's evening or on the "
-                f"evening before a recorded split)"
+                f"split basis (no TIINGO close; a yfinance close only corroborates)"
             )
         if ambiguous[i]:
             raise AmbiguousPriceError(

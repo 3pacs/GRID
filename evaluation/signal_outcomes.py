@@ -109,10 +109,11 @@ class AmbiguousPriceError(UnsupportedInstrumentError):
 class UncorroboratedBasisError(AmbiguousPriceError):
     """Raise when no vintage of a date has a share basis the accessor can establish.
 
-    A Yahoo close is split-adjusted as of its pull, and whether a pull near a
-    split had already been divided by it is the vendor's convention, which
-    nothing here proves. A lone vintage has no second source to disagree with,
-    so a wrong assumption would price silently. Refusing it is a distinct
+    A Yahoo close is split-adjusted as of its pull, and whether it had already
+    been divided by a split -- even one GRID had not recorded yet -- is the
+    vendor's convention, which nothing here proves. With no as-traded vintage
+    beside it there is nothing to disagree with, so a wrong assumption would
+    price silently. Refusing it is a distinct
     reason (``split_basis_uncorroborated``) so its coverage cost can be counted.
     """
 
