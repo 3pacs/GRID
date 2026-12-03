@@ -13,8 +13,10 @@ creates it. No production table is read or written.
   UPDATE in the transaction.
 * Empty feature coverage never becomes a retirement, and the writer refuses a
   retirement whose recorded basis is missing, on a real transaction.
-* The scripts end to end: dry run, digest, apply; and the same apply after a
-  drift exits 3 with the roster unchanged.
+* Two models with identical inputs both get their families; a forged clone
+  retirement is refused (hold 6166221787: confidence differs by model).
+* The scripts end to end: dry run, digest, apply; over a cap exits 3 and the
+  same apply after a drift exits 2, both with the roster unchanged.
 
 Uses ``GRID_TEST_DB_URL``; the dedicated CI step sets
 ``REQUIRE_ROSTER_REPAIR_PG=1`` so a skip fails.
@@ -89,7 +91,7 @@ def _seed(engine: Engine, name: str, *, active: bool, created_by: str, families:
 def _seed_backfill(engine: Engine) -> None:
     _seed(engine, "hyp_a", active=True, created_by="evolver:hypothesis", families=[],
           sources=["alpha_research:dual_horizon_equity"])
-    # Same engine inputs as hyp_a; legacy double-encoded empty families.
+    # Same engine inputs as hyp_a (still not retired: confidence differs by model); legacy "[]".
     _seed(engine, "hyp_a2", active=True, created_by="evolver:hypothesis", families='"[]"',
           sources=["alpha_research:dual_horizon_equity"])
     _seed(engine, "hyp_d", active=True, created_by="evolver:hypothesis", families=[],
@@ -116,16 +118,18 @@ def _backfill_plan(engine: Engine, coverage: FeatureCoverage = COVERAGE) -> list
 def test_the_reviewed_backfill_writes_exactly_its_plan(roster_pg: Engine) -> None:
     _seed_backfill(roster_pg)
     plans = _backfill_plan(roster_pg)
-    assert {p.name: p.action for p in plans} == {"hyp_a": "set_families", "hyp_a2": "retire", "hyp_d": "retire"}
+    assert {p.name: p.action for p in plans} == {
+        "hyp_a": "set_families", "hyp_a2": "set_families", "hyp_d": "retire"}
     with roster_pg.begin() as conn:
         done = rr.apply_plans(conn, plans, kind="backfill", actions=BOTH, caps=CAPS, plan_sha="sha")
-    assert done == {"retire": 2, "set_families": 1}
+    assert done == {"retire": 1, "set_families": 2}
     with roster_pg.connect() as conn:
         rows = {r["name"]: r for r in conn.execute(text(
             "SELECT name, active, signal_families FROM oracle_models")).mappings()}
         audit = conn.execute(text("SELECT weight_changes, notes FROM oracle_iterations")).mappings().one()
     assert (rows["hyp_a"]["active"], rows["hyp_a"]["signal_families"]) == (True, ["equity"])
-    assert rows["hyp_a2"]["active"] is False and rows["hyp_d"]["active"] is False
+    assert (rows["hyp_a2"]["active"], rows["hyp_a2"]["signal_families"]) == (True, ["equity"])
+    assert rows["hyp_d"]["active"] is False
     assert rows["flow_momentum"]["active"] is False                       # not in this plan
     assert audit["notes"] == "operator:roster_repair:backfill:retire,set_families"
     assert audit["weight_changes"]["plan_sha"] == "sha"
@@ -191,6 +195,20 @@ def test_no_coverage_never_retires_and_the_writer_refuses_a_retirement_without_b
     assert _snapshot(roster_pg) == before
 
 
+def test_the_writer_refuses_a_clone_retirement_on_a_real_transaction(roster_pg: Engine) -> None:
+    _seed_backfill(roster_pg)
+    plans = _backfill_plan(roster_pg)
+    hyp_a2 = next(p for p in plans if p.name == "hyp_a2")
+    forged = rr.ModelPlan(**{**hyp_a2.__dict__, "action": "retire", "active_after": False, "families_after": [],
+                             "extra": {**hyp_a2.extra, "basis": "clone", "keeper": "hyp_a", "derived": ["equity"]}})
+    others = [p for p in plans if p.name != "hyp_a2"]
+    before = _snapshot(roster_pg)
+    with pytest.raises(rr.PlanRefused, match="hyp_a2"):
+        with roster_pg.begin() as conn:
+            rr.apply_plans(conn, others + [forged], kind="backfill", actions=BOTH, caps=CAPS)
+    assert _snapshot(roster_pg) == before
+
+
 def _run_script(monkeypatch, capsys, engine: Engine, argv: list[str]) -> tuple[int, str, str]:
     import importlib.util
     import pathlib
@@ -213,10 +231,21 @@ def _run_script(monkeypatch, capsys, engine: Engine, argv: list[str]) -> tuple[i
 
 def test_the_script_dry_run_then_apply_and_refusal_after_drift(roster_pg: Engine, monkeypatch, capsys) -> None:
     _seed_backfill(roster_pg)
-    select = ["--families", "--retire", "--max-set-families", "1", "--max-retire", "2"]
+    select = ["--families", "--retire", "--max-set-families", "2", "--max-retire", "1"]
     code, out, _ = _run_script(monkeypatch, capsys, roster_pg, select + ["--json"])
     assert code == 0
-    digest = json.loads(out)["plan_sha"]
+    planned = json.loads(out)
+    assert {p["name"]: p["action"] for p in planned["plan"]} == {
+        "hyp_a": "set_families", "hyp_a2": "set_families", "hyp_d": "retire"}
+    digest = planned["plan_sha"]
+    # Over a cap: the same plan with a smaller cap is refused in the transaction (exit 3), nothing written.
+    before = _snapshot(roster_pg)
+    small = ["--families", "--retire", "--max-set-families", "1", "--max-retire", "1"]
+    code, out, _ = _run_script(monkeypatch, capsys, roster_pg, small + ["--json"])
+    small_sha = json.loads(out)["plan_sha"]
+    code, _, err = _run_script(monkeypatch, capsys, roster_pg, small + ["--apply", "--plan-sha", small_sha])
+    assert code == 3 and "exceed the cap" in err
+    assert _snapshot(roster_pg) == before
     # Drift after the dry run: the apply re-plans, the digest no longer matches, nothing is written.
     with roster_pg.begin() as conn:
         conn.execute(text("UPDATE oracle_models SET signal_filters = '{\"min_confidence\": 0.9}'::jsonb"
@@ -225,15 +254,11 @@ def test_the_script_dry_run_then_apply_and_refusal_after_drift(roster_pg: Engine
     code, _, err = _run_script(monkeypatch, capsys, roster_pg, select + ["--apply", "--plan-sha", digest])
     assert code == 2 and "refused" in err
     assert _snapshot(roster_pg) == before
-    # A fresh dry run is a different plan (hyp_a2 no longer shares hyp_a's inputs); applying it writes it.
-    code, out, _ = _run_script(monkeypatch, capsys, roster_pg,
-                               ["--families", "--retire", "--max-set-families", "2", "--max-retire", "1", "--json"])
+    # A fresh dry run binds the new before-image; applying it writes it.
+    code, out, _ = _run_script(monkeypatch, capsys, roster_pg, select + ["--json"])
     fresh = json.loads(out)
-    assert {p["name"]: p["action"] for p in fresh["plan"]} == {
-        "hyp_a": "set_families", "hyp_a2": "set_families", "hyp_d": "retire"}
-    code, out, _ = _run_script(monkeypatch, capsys, roster_pg,
-                               ["--families", "--retire", "--max-set-families", "2", "--max-retire", "1",
-                                "--apply", "--plan-sha", fresh["plan_sha"]])
+    assert fresh["plan_sha"] != digest
+    code, out, _ = _run_script(monkeypatch, capsys, roster_pg, select + ["--apply", "--plan-sha", fresh["plan_sha"]])
     assert code == 0 and "applied" in out
     with roster_pg.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM oracle_iterations")).scalar_one() == 1

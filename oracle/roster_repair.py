@@ -38,12 +38,14 @@ What an apply may do (Codex hold 6138644952 on #1542):
   are not readable now is *unknown*, and the model is ``blocked``. With no
   coverage at all, every such model is blocked. The writer re-checks each
   retirement's recorded basis and refuses one without it.
-* **Dedup only on identical engine inputs.** Two models vote in the same
-  direction on every ticker only when the engine gives them the same signals:
-  the same registry subscriptions (``signal_sources`` and ``signal_filters``,
-  read first) and the same families (read when the registry has nothing). A
-  model is retired as a clone only when another keeps exactly those inputs.
-  Equal family sets alone are not enough.
+* **No clone retirement.** Models that would get the same families, even
+  with the same sources and filters, all keep them. Equal engine inputs give
+  the same direction, but ``_oracle_one_ticker`` scales confidence by
+  ``model.weight`` and calibrates it by ``model.name``, and selection ranks by
+  confidence, so retiring one changes what is published (Codex hold
+  6166221787). Clone retirement is a separate follow-up: it needs a synthetic
+  same-input/different-confidence selection fixture and Anik's acceptance of
+  the trade-off.
 
 Pure planning here; ``scripts/oracle_reactivate_hand_built_models.py`` and
 ``scripts/oracle_backfill_model_families.py`` read the database and apply.
@@ -129,17 +131,6 @@ class RowImage:
         return {"name": self.name, "active": self.active, "created_by": self.created_by,
                 "families": list(self.families), "sources": list(self.sources),
                 "filters": json.loads(self.filters)}
-
-
-def engine_inputs(families: Iterable[str], sources: Iterable[str], filters: str) -> tuple:
-    """What decides a model's vote direction in ``OracleEngine._oracle_one_ticker``.
-
-    The registry rows its ``signal_sources`` reach (``signal_filters`` can drop
-    some), else its ``signal_families``. Weight and calibration change
-    confidence, not direction. Two models with equal inputs vote alike on
-    every ticker; equal families alone do not show that.
-    """
-    return (tuple(sorted(set(families))), tuple(sorted(set(sources))), filters)
 
 
 @dataclass(frozen=True)
@@ -259,23 +250,15 @@ def plan_backfill(
 ) -> list[ModelPlan]:
     """Families for active models that have none, retirement, or ``blocked``.
 
-    * Families derived from the sources can vote -> ``set_families``, unless
-      another model has the same engine inputs (:func:`engine_inputs`): then
-      one keeps them (an existing model with families, else the most scored,
-      then name) and the others retire as clones.
+    * Families derived from the sources can vote -> ``set_families``, for
+      every such model: models that would share families (or sources) are
+      not deduplicated here (see the module docstring).
     * They cannot vote -> ``retire`` only when that is structural (see the
       module docstring); otherwise ``blocked``, which nothing writes.
     """
     rows = [dict(r) for r in models]
-    held: dict[tuple, list[RowImage]] = {}
-    for row in rows:
-        image = RowImage.from_row(row)
-        if image.active is True and image.families:
-            key = engine_inputs(image.families, image.sources, image.filters)
-            held.setdefault(key, []).append(image)
     reach = coverage.reach
     plans: list[ModelPlan] = []
-    candidates: dict[tuple, list[dict[str, Any]]] = {}
     for row in rows:
         before = RowImage.from_row(row)
         if before.families or before.active is not True:
@@ -287,8 +270,10 @@ def plan_backfill(
         kw = dict(features=fit.features, directional=fit.directional, families_shadowed_by=shadow)
         extra = {"scored": int(scored.get(before.name, 0)), "registry_backed": shadow is not None}
         if fit.can_vote:
-            key = engine_inputs(derived, before.sources, before.filters)
-            candidates.setdefault(key, []).append(dict(before=before, derived=derived, kw=kw, extra=extra))
+            plans.append(ModelPlan(
+                name=before.name, action="set_families", reason="families derived from its sources",
+                before=before, families_after=list(derived), sources_after=list(before.sources),
+                active_after=True, extra=extra, **kw))
             continue
         status = {f: coverage.status(f) for f in mapped}
         unmapped = sorted(s for s in before.sources if not families_for_source(s))
@@ -309,26 +294,6 @@ def plan_backfill(
                 f"cannot vote, structurally: sources map to {status or 'no family'} "
                 f"({fit.features} readable, {fit.directional} directional)"),
                 extra={**extra, "basis": "unsupported"}, **kw)
-            plan.active_after = False
-            plans.append(plan)
-    for key in sorted(candidates):
-        group = sorted(candidates[key], key=lambda c: (-c["extra"]["scored"], c["before"].name))
-        holders = sorted(held.get(key, []), key=lambda h: h.name)
-        keeper = holders[0].name if holders else group[0]["before"].name
-        for c in group:
-            before, derived = c["before"], c["derived"]
-            if before.name == keeper:
-                plans.append(ModelPlan(
-                    name=before.name, action="set_families", reason="families derived from its sources",
-                    before=before, families_after=list(derived), sources_after=list(before.sources),
-                    active_after=True, extra=c["extra"], **c["kw"]))
-                continue
-            extra = {**c["extra"], "basis": "clone", "keeper": keeper, "derived": list(derived)}
-            if holders:
-                extra["keeper_before"] = holders[0].to_dict()
-            plan = _unchanged(before, "retire", (
-                f"same engine inputs as {keeper} (families {list(derived)}, same sources and filters)"),
-                extra=extra, **c["kw"])
             plan.active_after = False
             plans.append(plan)
     return sorted(plans, key=lambda p: (p.action, p.name))
@@ -426,7 +391,7 @@ _STATEMENTS = {
 }
 
 
-def _check_basis(plan: ModelPlan, kind: str, selected: list[ModelPlan]) -> None:
+def _check_basis(plan: ModelPlan, kind: str) -> None:
     """Refuse a write the plan does not justify on its own record."""
     b = plan.before
     fail = None
@@ -449,14 +414,9 @@ def _check_basis(plan: ModelPlan, kind: str, selected: list[ModelPlan]) -> None:
             if plan.extra.get("coverage_complete") is not True or not isinstance(status, dict) \
                     or any(v not in ("unsupported", "complete") for v in status.values()):
                 fail = "retirement without complete feature coverage"
-        elif basis == "clone":
-            keeper = plan.extra.get("keeper")
-            kept_here = any(p.name == keeper and p.action == "set_families"
-                            and p.families_after == plan.extra.get("derived") for p in selected)
-            if not keeper or not (kept_here or plan.extra.get("keeper_before")):
-                fail = f"clone of {keeper!r} whose keeper is not written in this transaction or bound"
         else:
-            fail = f"retirement without a recorded basis ({basis!r})"
+            # "clone" included: clone retirement is not part of this writer (Codex hold 6166221787).
+            fail = f"retirement without an accepted basis ({basis!r})"
     if fail:
         raise PlanRefused(f"{plan.name}: {fail}")
 
@@ -469,8 +429,7 @@ def apply_plans(
 
     Refuses (:class:`PlanRefused`) an unknown kind or action, a selected action
     without a cap or over it, and any write whose recorded basis does not
-    justify it. Then locks every row it will write (and every keeper it relies
-    on) with ``FOR UPDATE`` and compares it with the plan's before-image: any
+    justify it. Then locks every row it will write with ``FOR UPDATE`` and compares it with the plan's before-image: any
     difference raises :class:`PlanDrift`. Raising inside the caller's
     ``engine.begin()`` rolls the whole write back. One audit row in
     ``oracle_iterations`` records each model's before and after.
@@ -491,13 +450,11 @@ def apply_plans(
         if count > cap:
             raise PlanRefused(f"{action}: {count} writes exceed the cap of {cap}")
     for plan in selected:
-        _check_basis(plan, kind, selected)
+        _check_basis(plan, kind)
     if not selected:
         return {}
 
-    keepers = {p.extra["keeper_before"]["name"]: p.extra["keeper_before"]
-               for p in selected if isinstance(p.extra.get("keeper_before"), dict)}
-    names = sorted({p.name for p in selected} | set(keepers))
+    names = sorted({p.name for p in selected})
     locked = conn.execute(text(
         "SELECT name, active, created_by, signal_families, signal_sources, signal_filters"
         " FROM oracle_models WHERE name = ANY(:names) ORDER BY name FOR UPDATE"
@@ -508,10 +465,6 @@ def apply_plans(
             now = current.get(plan.name)
             raise PlanDrift(f"{plan.name}: row is {now.to_dict() if now else 'missing'}, "
                             f"plan expected {plan.before.to_dict()}")
-    for name, image in keepers.items():
-        now = current.get(name)
-        if now is None or now.to_dict() != image:
-            raise PlanDrift(f"{name}: keeper is {now.to_dict() if now else 'missing'}, plan expected {image}")
 
     done: dict[str, int] = {}
     changed = []

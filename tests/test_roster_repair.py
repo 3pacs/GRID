@@ -8,8 +8,10 @@ rules, each pinned here:
 1. the digest binds every model's before-image, the selection and the caps,
    and the write compares the locked rows with that before-image;
 2. missing or partial feature coverage blocks retirement (planner and writer);
-3. models are deduplicated only on identical engine inputs, never on equal
-   family sets alone.
+3. duplicates are not retired (hold 6166221787): models with the same
+   families, sources and filters still differ in confidence (``model.weight``,
+   per-model calibration), and selection ranks by confidence. Every model whose
+   families can vote gets them; the writer refuses a clone retirement.
 
 Offline: plain dicts and a fake connection holding a small roster. The same
 writes against real PostgreSQL are in tests/test_roster_repair_pg.py.
@@ -84,35 +86,30 @@ def test_clear_sources_makes_the_engine_read_the_families() -> None:
 # ── Backfill ─────────────────────────────────────────────────────────
 
 
-def test_backfill_dedups_only_identical_engine_inputs() -> None:
+def test_backfill_gives_every_model_its_families_and_retires_no_duplicates() -> None:
     models = [
         _evolved("hyp_a", ["alpha_research:dual_horizon_equity"]),
         _evolved("hyp_a2", ["alpha_research:dual_horizon_equity"]),      # same inputs as hyp_a
-        # Same family set (equity) as hyp_a but other sources: registry-backed, votes differently.
+        # Same family set (equity) as hyp_a but other sources: registry-backed.
         _evolved("hyp_b", ["alpha_research:vol_regime_equity", "trust_scorer"]),
-        # Same sources as hyp_a but a confidence filter: not the same registry read.
         _evolved("hyp_a_filtered", ["alpha_research:dual_horizon_equity"], filters={"min_confidence": 0.7}),
         _evolved("hyp_c", ["sig:breaking_news", "alpha_research:vix_exposure"]),
         _evolved("hyp_e", ["alpha_research:credit_cycle"]),              # same inputs as hyp_held
-        _evolved("hyp_held", ["alpha_research:credit_cycle"], families=["credit"]),
+        _evolved("hyp_held", ["alpha_research:credit_cycle"], families=["credit"]),   # has families: untouched
         _evolved("hyp_g", ["feature:vol"], active=False),                # inactive: untouched
     ]
     plans = {p.name: p for p in rr.plan_backfill(
         models, COVERAGE, REGISTRY, scored={"hyp_a2": 40, "hyp_a": 12})}
     assert set(plans) == {"hyp_a", "hyp_a2", "hyp_b", "hyp_a_filtered", "hyp_c", "hyp_e"}
-    # hyp_a and hyp_a2: identical inputs; the more scored one keeps them.
-    assert (plans["hyp_a2"].action, plans["hyp_a2"].families_after) == ("set_families", ["equity"])
-    assert plans["hyp_a"].action == "retire" and plans["hyp_a"].extra["keeper"] == "hyp_a2"
-    # Equal family sets but different sources or filters: each keeps its own vote.
-    for name in ("hyp_b", "hyp_a_filtered"):
+    # Identical engine inputs still differ in confidence, so each keeps its own families.
+    for name in ("hyp_a", "hyp_a2", "hyp_b", "hyp_a_filtered"):
         assert (plans[name].action, plans[name].families_after) == ("set_families", ["equity"]), name
+    assert (plans["hyp_e"].action, plans["hyp_e"].families_after) == ("set_families", ["credit"])
     assert plans["hyp_b"].extra["registry_backed"] is True
     assert plans["hyp_b"].families_shadowed_by == rr.RegistryReach(3060, 0)
     assert (plans["hyp_c"].action, plans["hyp_c"].families_after) == ("set_families", ["sentiment", "vol"])
-    # A model that already has exactly these inputs keeps them; its before-image is bound.
-    assert plans["hyp_e"].action == "retire" and plans["hyp_e"].extra["keeper"] == "hyp_held"
-    assert plans["hyp_e"].extra["keeper_before"]["families"] == ["credit"]
-    assert rr.summarize(plans.values()) == {"retire": 2, "set_families": 4}
+    assert all("basis" not in p.extra and "keeper" not in p.extra for p in plans.values())
+    assert rr.summarize(plans.values()) == {"set_families": 6}
 
 
 def test_unsupported_sources_retire_but_unknown_availability_is_blocked() -> None:
@@ -218,18 +215,19 @@ def _backfill_plans(coverage: FeatureCoverage = COVERAGE) -> list[rr.ModelPlan]:
 def test_apply_locks_compares_and_writes_only_the_selection_with_an_audit_row() -> None:
     conn = _Conn(_backfill_models())
     done = rr.apply_plans(conn, _backfill_plans(), kind="backfill", actions=BOTH, caps=CAPS, plan_sha="abc")
-    assert done == {"retire": 2, "set_families": 1}
+    assert done == {"retire": 1, "set_families": 2}
     lock_sql, lock = conn.calls[0]
     assert lock_sql.endswith("FOR UPDATE") and lock["names"] == ["hyp_a", "hyp_a2", "hyp_d"]
-    fam = next(p for s, p in conn.calls if s.startswith("UPDATE oracle_models SET signal_families"))
-    assert (fam["n"], json.loads(fam["fam"])) == ("hyp_a", ["equity"])
+    fams = [(p["n"], json.loads(p["fam"])) for s, p in conn.calls
+            if s.startswith("UPDATE oracle_models SET signal_families")]
+    assert fams == [("hyp_a", ["equity"]), ("hyp_a2", ["equity"])]
     audit_sql, audit = conn.calls[-1]
     assert audit_sql.startswith("INSERT INTO oracle_iterations")
     assert audit["note"] == "operator:roster_repair:backfill:retire,set_families"
     record = json.loads(audit["wc"])
     assert record["plan_sha"] == "abc"
     assert {c["name"]: c["basis"] for c in record["changed"]} == {
-        "hyp_a": None, "hyp_a2": "clone", "hyp_d": "unsupported"}
+        "hyp_a": None, "hyp_a2": None, "hyp_d": "unsupported"}
 
 
 @pytest.mark.parametrize("change", [
@@ -249,7 +247,7 @@ def test_any_drift_from_the_before_image_refuses_before_any_write(change: dict) 
 
 
 def test_a_missing_or_exceeded_cap_refuses() -> None:
-    for caps in ({"set_families": 5}, {**CAPS, "retire": 1}):
+    for caps in ({"set_families": 5}, {**CAPS, "retire": 0}, {**CAPS, "set_families": 1}):
         conn = _Conn(_backfill_models())
         with pytest.raises(rr.PlanRefused):
             rr.apply_plans(conn, _backfill_plans(), kind="backfill", actions=BOTH, caps=caps)
@@ -268,11 +266,19 @@ def test_the_writer_refuses_a_retirement_without_complete_coverage() -> None:
         assert conn.calls == []
 
 
-def test_a_clone_retires_only_with_its_keeper_in_the_same_write() -> None:
-    conn = _Conn(_backfill_models())
-    with pytest.raises(rr.PlanRefused, match="keeper"):
-        rr.apply_plans(conn, _backfill_plans(), kind="backfill", actions={"retire"}, caps=CAPS)
-    assert conn.calls == []
+def test_the_writer_refuses_a_clone_retirement() -> None:
+    """Hold 6166221787: a same-input duplicate is not behaviour-preserving to retire."""
+    plans = _backfill_plans()
+    hyp_a2 = next(p for p in plans if p.name == "hyp_a2")
+    for extra in ({"basis": "clone", "keeper": "hyp_a", "derived": ["equity"]},
+                  {"basis": "clone", "keeper": "hyp_a", "keeper_before": {"name": "hyp_a"}}):
+        forged = rr.ModelPlan(**{**hyp_a2.__dict__, "action": "retire", "active_after": False,
+                                 "families_after": [], "extra": {**hyp_a2.extra, **extra}})
+        conn = _Conn(_backfill_models())
+        with pytest.raises(rr.PlanRefused, match="hyp_a2"):
+            rr.apply_plans(conn, [p for p in plans if p.name == "hyp_a"] + [forged], kind="backfill",
+                           actions=BOTH, caps=CAPS)
+        assert conn.calls == []
 
 
 def test_blocked_plans_are_never_written() -> None:

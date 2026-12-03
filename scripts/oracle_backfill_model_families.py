@@ -7,11 +7,11 @@ sources (``oracle.model_families.derive_families``: what each source measures,
 kept only where the engine can read directional features now). Rules
 (``oracle.roster_repair.plan_backfill``):
 
-* derived families can vote -> ``set_families``; if other models have exactly
-  the same engine inputs (families, ``signal_sources``, ``signal_filters``),
-  one keeps them (a model that already has them, else the most scored) and the
-  others retire as clones. Equal family sets alone never retire a model: with
-  the registry on, models with different sources vote differently.
+* derived families can vote -> ``set_families``, for every such model.
+  Duplicates are not retired here: models with the same families, sources and
+  filters still differ in confidence (``model.weight``, per-model
+  calibration), which decides selection. Clone retirement is a separate,
+  later change (Codex hold 6166221787 on #1542).
 * derived families cannot vote -> ``retire`` only when that is structural (the
   sources measure nothing, or every family they map to is fully readable now
   or has no eligible feature). If a family has eligible features that are not
@@ -28,9 +28,7 @@ Usage (after scripts/oracle_reactivate_hand_built_models.py):
     python scripts/oracle_backfill_model_families.py --families --retire \
         --max-set-families N --max-retire M --apply --plan-sha <digest>
 
-``--families`` and ``--retire`` select what is written; a clone is retired
-only in the same transaction that gives its keeper the families (or when the
-keeper already has them). The digest binds the selection, the caps and every
+``--families`` and ``--retire`` select what is written. The digest binds the selection, the caps and every
 model's before-image and planned values; each run re-plans and refuses unless
 the digest matches. The write locks the rows and refuses on any drift. Every
 write is one transaction with an audit row
