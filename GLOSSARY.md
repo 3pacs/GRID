@@ -30,6 +30,12 @@ _Avoid_: skipped, stuck, quarantined
 A later **Realized outcome** for an already-graded prediction under a newer grading rule, kept beside the original, which is never changed.
 _Avoid_: regrade, correction, re-run
 
+### Postmortems
+
+**Recordable miss**:
+A failure that gets a postmortem record: a visible Oracle prediction whose **Verdict** is miss, with a finite return, a gradeable direction (CALL, PUT, BULLISH, BEARISH), a scored instant and an id outside AstroGrid; or a trade that closed LOSS or EXPIRED with a finite return. It is dated by its own instant (scored or closed), and a window of them always ends at a stated now.
+_Avoid_: eligible failure, candidate (alone), missed prediction
+
 ### Market calendar
 
 **Session**:

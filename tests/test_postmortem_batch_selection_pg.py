@@ -34,9 +34,11 @@ def selector_pg():
         with engine.begin() as conn:
             # Only the columns the selectors read; types follow the real tables
             # (oracle/engine.py: pnl_pct DOUBLE PRECISION; schema.sql: actual_return NUMERIC).
+            # direction: the recordable-miss rule reads it (intelligence/miss_population.py).
             conn.execute(text(
                 "CREATE TABLE oracle_predictions (id text PRIMARY KEY, verdict text, "
-                "scored_at timestamptz, pnl_pct double precision, flow_context jsonb)"
+                "scored_at timestamptz, pnl_pct double precision, flow_context jsonb, "
+                "direction text DEFAULT 'CALL')"
             ))
             conn.execute(text(
                 "CREATE TABLE options_recommendations (id integer PRIMARY KEY, outcome text, "
