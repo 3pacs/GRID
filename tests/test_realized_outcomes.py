@@ -611,55 +611,108 @@ def test_a_stale_selection_loses_the_race_and_counts_nothing():
 
 
 # ── rescore_predictions: append-only ───────────────────────────────────────
+#
+# SQLite stand-in of the table after migration op_rescores_no_data_20261203
+# (its PostgreSQL CHECKs and append-only triggers are proved in
+# tests/test_rescores_no_data_migration_pg.py).
+
+_RESCORE_DDL_AFTER_MIGRATION = """
+CREATE TABLE oracle_prediction_rescores (
+    prediction_id TEXT NOT NULL, scoring_version TEXT NOT NULL,
+    score_class TEXT NOT NULL CHECK (score_class = 'exploratory_hindsight'),
+    official BOOLEAN NOT NULL DEFAULT FALSE CHECK (official = FALSE),
+    prior_verdict TEXT NOT NULL, prior_score_notes TEXT,
+    status TEXT NOT NULL DEFAULT 'verdict' CHECK (status IN ('verdict', 'no_data')),
+    verdict TEXT CHECK (verdict IN ('hit', 'partial', 'miss')), reason TEXT,
+    entry_price DOUBLE PRECISION, actual_price DOUBLE PRECISION,
+    actual_move_pct DOUBLE PRECISION, pnl_pct DOUBLE PRECISION, price_session_date DATE,
+    price_source TEXT, price_pull_timestamp TEXT, expiry_rule TEXT NOT NULL, notes TEXT,
+    evidence TEXT, rescored_at TEXT NOT NULL,
+    PRIMARY KEY (prediction_id, scoring_version)
+)
+"""
+
 
 def _with_rescore_table(eng):
-    import scripts.score_oracle_trades as sot
-
     with eng.begin() as c:
-        c.execute(text(sot._RESCORE_DDL))
+        c.execute(text(_RESCORE_DDL_AFTER_MIGRATION))
     return eng
+
+
+def _seed_rescore(eng, close: float = 103.0) -> None:
+    with eng.begin() as c:
+        _row(c, "r-1", "SPY", TUE, verdict="no_data", notes=ro.NOTE_NO_PRICE)
+        _row(c, "r-2", "SPY", TUE, verdict="hit", direction="NEUTRAL")
+        _row(c, "r-3", "IWM", TUE, verdict="miss")            # no close stored: No data
+        _row(c, "r-4", "SPY", TUE, verdict="miss", entry=0.0, policy=None)   # legacy: Held
+        _row(c, "r-5", "SPY", TUE)                            # pending: not a candidate
+        _close(c, "SPY", TUE, close, _ny(TUE, 19))
 
 
 def test_rescore_dry_run_projects_and_writes_nothing():
     eng = _with_rescore_table(_engine())
-    with eng.begin() as c:
-        _row(c, "r-1", "SPY", TUE, verdict="no_data", notes=ro.NOTE_NO_PRICE)
-        _row(c, "r-2", "SPY", TUE, verdict="hit", direction="NEUTRAL")
-        _row(c, "r-3", "SPY", TUE)                       # pending: not a candidate
-        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19))
+    _seed_rescore(eng)
     before = _rows(eng)
-    run = rescore_predictions(eng, rule="oracle_expiry_close_v2_1", now=AFTER)
+    run = rescore_predictions(eng, rule="oracle_expiry_close_v2_1", now=AFTER + timedelta(days=5))
     s = run.summary()
     assert s["mode"] == "dry_run" and s["rows_appended"] == 0
-    assert s["counts"] == {"hit": 1, "no_data": 1, "rows_to_append": 1, "already_rescored": 0}
-    assert s["transitions"] == {"no_data->hit": 1, "hit->no_data": 1}
+    assert s["counts"] == {
+        "already_rescored": 0, "hit": 1, "held:legacy_entry_price": 1,
+        "no_data:direction_not_gradeable": 1, "no_data:no_price": 1, "rows_to_append": 3}
+    assert s["transitions"] == {
+        "no_data->hit": 1, "hit->no_data:direction_not_gradeable": 1,
+        "miss->no_data:no_price": 1, "miss->held:legacy_entry_price": 1}
     assert _rows(eng) == before
     with eng.connect() as c:
         assert c.execute(text("SELECT COUNT(*) FROM oracle_prediction_rescores")).scalar() == 0
 
 
-def test_rescore_apply_appends_verdicts_once_and_never_touches_predictions():
+def test_rescore_apply_appends_verdicts_and_no_data_once_and_never_touches_predictions():
+    import json
+
     eng = _with_rescore_table(_engine())
-    with eng.begin() as c:
-        _row(c, "r-1", "SPY", TUE, verdict="no_data", notes=ro.NOTE_NO_PRICE)
-        _close(c, "SPY", TUE, 103.123456, _ny(TUE, 19))
+    _seed_rescore(eng, close=103.123456)
     before = _rows(eng)
-    first = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=AFTER,
-                                apply=True)
-    second = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=AFTER,
-                                 apply=True)
-    assert first.rows_appended == 1 and second.rows_appended == 0
-    assert second.counts["already_rescored"] == 1
+    now = AFTER + timedelta(days=5)
+    first = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
+    second = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
+    assert first.rows_appended == 3 and second.rows_appended == 0
+    assert second.counts["already_rescored"] == 3
     assert _rows(eng) == before
     with eng.connect() as c:
-        row = c.execute(text(
-            "SELECT verdict, official, score_class, actual_move_pct, expiry_rule, prior_verdict "
-            "FROM oracle_prediction_rescores")).one()
-    assert row == ("hit", 0, "exploratory_hindsight", 3.1235, "oracle_expiry_close_v2_1", "no_data")
+        rows = {r[0]: r[1:] for r in c.execute(text(
+            "SELECT prediction_id, status, verdict, reason, official, score_class, entry_price, "
+            "actual_price, actual_move_pct, pnl_pct, price_session_date, price_source, "
+            "expiry_rule, prior_verdict, notes, evidence FROM oracle_prediction_rescores"))}
+    assert set(rows) == {"r-1", "r-2", "r-3"}                # Held r-4 is counted, not appended
+    hit = rows["r-1"]
+    assert hit[:9] == ("verdict", "hit", None, 0, "exploratory_hindsight", 100.0, 103.123456,
+                       3.1235, 3.1235)
+    assert (str(hit[9]), hit[10], hit[11], hit[12]) == (
+        "2026-11-03", "TIINGO", "oracle_expiry_close_v2_1", "no_data")
+    evidence = json.loads(hit[14])
+    assert evidence["vintages"] == [{"source": "TIINGO", "obs_date": "2026-11-03", "value": 103.123456,
+                                     "received_at": _ny(TUE, 19).astimezone(UTC).isoformat()}]
+    assert evidence["rule"] == "oracle_expiry_close_v2_1" and evidence["split_factor"] == 1.0
+    no_price = rows["r-3"]
+    assert no_price[:9] == ("no_data", None, "no_price", 0, "exploratory_hindsight", 100.0,
+                            None, None, None)
+    assert no_price[13] == ro.no_data_note(ro.NOTE_NO_PRICE, "oracle_expiry_close_v2_1",
+                                           "no_price", TUE)
+    assert json.loads(no_price[14])["vintages"] == []
+    assert rows["r-2"][:3] == ("no_data", None, "direction_not_gradeable")
 
 
-def test_rescore_refuses_to_create_its_table():
-    with pytest.raises(RuntimeError, match="created by migration"):
+def test_rescore_apply_refuses_before_the_migration():
+    import scripts.score_oracle_trades as sot
+
+    with pytest.raises(RuntimeError, match="op_rescores_no_data_20261203"):
         rescore_predictions(_engine(), rule=ro.LIVE_RULE, now=AFTER, apply=True)
+    legacy = _engine()
+    with legacy.begin() as c:
+        c.execute(text(sot._RESCORE_DDL))                     # the pre-migration shape
+    with pytest.raises(RuntimeError, match="op_rescores_no_data_20261203"):
+        rescore_predictions(legacy, rule=ro.LIVE_RULE, now=AFTER, apply=True)
+    assert rescore_predictions(legacy, rule=ro.LIVE_RULE, now=AFTER).rows_appended == 0  # dry run ok
     with pytest.raises(ValueError, match="unknown grading rule"):
         rescore_predictions(_engine(), rule="nope", now=AFTER)

@@ -355,6 +355,10 @@ RESCORE_TABLE = "oracle_prediction_rescores"
 RESCORE_SCORING_VERSION = "oracle_rescore_hindsight_v1"
 RESCORE_SCORE_CLASS = "exploratory_hindsight"
 
+# The table's shape is owned by migration op_rescores_no_data_20261203 (No data rows,
+# status / reason / evidence, append-only triggers). This frozen DDL only creates the
+# earlier shape on a database that has neither; its inserts do not name status and
+# land as Verdicts through the column default.
 _RESCORE_DDL = """
 CREATE TABLE IF NOT EXISTS oracle_prediction_rescores (
     prediction_id TEXT NOT NULL,

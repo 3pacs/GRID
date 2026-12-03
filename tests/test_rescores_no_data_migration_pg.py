@@ -1,0 +1,247 @@
+"""PostgreSQL proof for migration op_rescores_no_data_20261203 and the append-only rescore write.
+
+* On the table the CLI created (``_RESCORE_DDL``, with a Verdict row): upgrade keeps the row as a
+  Verdict, accepts No data rows, binds the columns to ``status`` with one CHECK, keeps the
+  ``score_class`` / ``official`` / verdict CHECKs, and refuses UPDATE, DELETE and TRUNCATE. The
+  frozen 2026-11 CLI insert, which does not name ``status``, still writes a Verdict.
+* On a database with no table yet, upgrade creates the same end state; a rerun changes nothing.
+* A role that does not own the table is refused before anything changes.
+* Downgrade refuses while No data rows exist and otherwise restores the earlier shape.
+* ``rescore_predictions(apply=True)`` appends Verdict and No data rows with JSONB evidence, once.
+Each case runs in its own schema of the database named by ``GRID_TEST_DB_URL``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import uuid
+from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
+
+MIGRATION = "migrations.versions.op_rescores_no_data_20261203"
+NY = ZoneInfo("America/New_York")
+UTC = timezone.utc
+TUE = date(2026, 11, 3)
+
+
+@pytest.fixture
+def pg():
+    db_url = os.environ.get("GRID_TEST_DB_URL")
+    if not db_url:
+        if os.environ.get("REQUIRE_RESCORES_PG") == "1":
+            pytest.fail("GRID_TEST_DB_URL is required for the rescore migration proof")
+        pytest.skip("GRID_TEST_DB_URL is not configured")
+    admin = create_engine(db_url, pool_pre_ping=True)
+    if not (admin.url.database or "").endswith("_test"):
+        pytest.skip("rescore migration proof requires a disposable _test database")
+    schema = f"rescore_mig_{uuid.uuid4().hex[:12]}"
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(admin.url, connect_args={"options": f"-csearch_path={schema}"})
+    engine.info_schema = schema
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _run(engine, fn_name: str, *, role: str | None = None) -> None:
+    """Run upgrade()/downgrade() as alembic's env.py does: one transaction."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = importlib.import_module(MIGRATION)
+    with engine.connect() as conn:
+        if role is not None:
+            conn.execute(text(f'SET ROLE "{role}"'))
+        ctx = MigrationContext.configure(conn, opts={"transactional_ddl": True})
+        real_op = migration.op
+        migration.op = Operations(ctx)
+        try:
+            with ctx.begin_transaction():
+                getattr(migration, fn_name)()
+        finally:
+            migration.op = real_op
+        conn.commit()
+
+
+def _legacy_table(engine) -> None:
+    import scripts.score_oracle_trades as sot
+
+    with engine.begin() as conn:
+        conn.execute(text(sot._RESCORE_DDL))
+        conn.execute(text(sot._RESCORE_INSERT), _verdict_row("legacy"))
+
+
+def _verdict_row(pid: str, **over) -> dict:
+    row = {
+        "prediction_id": pid, "scoring_version": "v", "score_class": "exploratory_hindsight",
+        "prior_verdict": "no_data", "prior_score_notes": None, "verdict": "hit",
+        "entry_price": 100.0, "actual_price": 103.0, "actual_move_pct": 3.0, "pnl_pct": 3.0,
+        "price_session_date": TUE, "price_source": "TIINGO", "price_pull_timestamp": None,
+        "expiry_rule": "r", "notes": None, "rescored_at": datetime(2026, 12, 3, tzinfo=UTC),
+    }
+    row.update(over)
+    return row
+
+
+_INSERT_NEW = """
+    INSERT INTO oracle_prediction_rescores (
+        prediction_id, scoring_version, score_class, prior_verdict, status, verdict, reason,
+        entry_price, actual_price, actual_move_pct, pnl_pct, price_session_date,
+        expiry_rule, evidence, rescored_at)
+    VALUES (:pid, 'v', :sc, 'miss', :status, :verdict, :reason, 100.0, :ap, :am, :pnl, :sd,
+            'r', CAST(:ev AS JSONB), now())
+"""
+
+
+def _insert_new(engine, pid: str, **over) -> None:
+    params = {"pid": pid, "sc": "exploratory_hindsight", "status": "no_data", "verdict": None,
+              "reason": "no_price", "ap": None, "am": None, "pnl": None, "sd": TUE,
+              "ev": json.dumps({"vintages": []})}
+    params.update(over)
+    with engine.begin() as conn:
+        conn.execute(text(_INSERT_NEW), params)
+
+
+def _columns(engine) -> dict[str, str]:
+    with engine.connect() as conn:
+        return dict(conn.execute(text(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'oracle_prediction_rescores'"
+        )).fetchall())
+
+
+def test_upgrade_on_the_cli_table_keeps_verdicts_admits_no_data_and_is_append_only(pg):
+    _legacy_table(pg)
+    _run(pg, "upgrade")
+    cols = _columns(pg)
+    assert {"status", "reason", "evidence"} <= set(cols)
+    for name in ("verdict", "entry_price", "actual_price", "actual_move_pct", "pnl_pct",
+                 "price_session_date"):
+        assert cols[name] == "YES", name
+    with pg.connect() as conn:
+        assert conn.execute(text(
+            "SELECT status, verdict, reason, evidence FROM oracle_prediction_rescores")).one() == (
+            "verdict", "hit", None, None)
+        assert conn.execute(text(
+            "SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'oracle_prediction_rescores' AND column_name = 'evidence'")).scalar() == "jsonb"
+
+    _insert_new(pg, "nd-1")                                           # a No data row
+    _insert_new(pg, "v-1", status="verdict", verdict="miss", reason=None, ap=99.0, am=-1.0, pnl=-1.0)
+    refused = [
+        dict(status="no_data", verdict="hit"),                       # No data with a verdict
+        dict(status="no_data", reason=None),                         # No data without a reason
+        dict(status="no_data", am=1.0),                              # No data with a move
+        dict(status="verdict", verdict="hit", reason=None, ap=None, am=1.0, pnl=1.0),  # no price
+        dict(status="verdict", verdict="win", reason=None, ap=1.0, am=1.0, pnl=1.0),   # bad verdict
+        dict(status="maybe"),                                        # unknown status
+        dict(sc="official"),                                         # score_class CHECK kept
+    ]
+    for i, over in enumerate(refused):
+        with pytest.raises(DBAPIError):
+            _insert_new(pg, f"bad-{i}", **over)
+    import scripts.score_oracle_trades as sot
+
+    with pytest.raises(DBAPIError):                                  # official CHECK kept
+        with pg.begin() as conn:
+            conn.execute(text(sot._RESCORE_INSERT.replace(":score_class, FALSE", ":score_class, TRUE")),
+                         _verdict_row("official"))
+    with pg.begin() as conn:                                         # the frozen CLI insert still works
+        conn.execute(text(sot._RESCORE_INSERT), _verdict_row("frozen-cli"))
+        assert conn.execute(text(
+            "SELECT status FROM oracle_prediction_rescores WHERE prediction_id = 'frozen-cli'")).scalar() == "verdict"
+    for stmt in ("UPDATE oracle_prediction_rescores SET notes = 'x'",
+                 "DELETE FROM oracle_prediction_rescores WHERE prediction_id = 'nd-1'",
+                 "TRUNCATE oracle_prediction_rescores"):
+        with pytest.raises(DBAPIError, match="append-only"):
+            with pg.begin() as conn:
+                conn.execute(text(stmt))
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM oracle_prediction_rescores")).scalar() == 4
+
+    _run(pg, "upgrade")                                              # rerun: nothing changes
+    with pytest.raises(RuntimeError, match="No data rows"):
+        _run(pg, "downgrade")
+
+
+def test_upgrade_on_a_fresh_database_creates_the_table_and_downgrade_restores_the_old_shape(pg):
+    _run(pg, "upgrade")
+    assert {"status", "reason", "evidence", "prior_verdict"} <= set(_columns(pg))
+    _insert_new(pg, "v-1", status="verdict", verdict="hit", reason=None, ap=103.0, am=3.0, pnl=3.0)
+    _run(pg, "downgrade")
+    cols = _columns(pg)
+    assert "status" not in cols and "evidence" not in cols
+    assert cols["verdict"] == "NO" and cols["actual_price"] == "NO"
+    with pg.begin() as conn:                                         # triggers gone with the downgrade
+        conn.execute(text("DELETE FROM oracle_prediction_rescores"))
+
+
+def test_a_role_that_does_not_own_the_table_is_refused_before_any_change(pg):
+    owner, app = f"rs_owner_{uuid.uuid4().hex[:8]}", f"rs_app_{uuid.uuid4().hex[:8]}"
+    with pg.begin() as conn:
+        conn.execute(text(f'CREATE ROLE "{owner}" NOLOGIN'))
+        conn.execute(text(f'CREATE ROLE "{app}" NOLOGIN'))
+    try:
+        _legacy_table(pg)
+        with pg.begin() as conn:
+            conn.execute(text(f'GRANT USAGE ON SCHEMA "{pg.info_schema}" TO "{app}"'))
+            conn.execute(text(f'ALTER TABLE oracle_prediction_rescores OWNER TO "{owner}"'))
+        with pytest.raises(RuntimeError, match=f"owned by '{owner}'"):
+            _run(pg, "upgrade", role=app)
+    finally:
+        pg.dispose()                                                 # drop the connection that SET ROLE
+        assert "status" not in _columns(pg)
+        with pg.begin() as conn:
+            conn.execute(text('DROP TABLE IF EXISTS oracle_prediction_rescores'))
+            conn.execute(text(f'REVOKE ALL ON SCHEMA "{pg.info_schema}" FROM "{app}"'))
+            conn.execute(text(f'DROP ROLE IF EXISTS "{app}"'))
+            conn.execute(text(f'DROP ROLE IF EXISTS "{owner}"'))
+
+
+def test_rescore_apply_appends_verdict_and_no_data_rows_with_jsonb_evidence_once(pg):
+    import evaluation.realized_outcomes as ro
+
+    _run(pg, "upgrade")
+    with pg.begin() as conn:
+        conn.execute(text("CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(text(
+            "CREATE TABLE raw_series (id BIGSERIAL PRIMARY KEY, series_id TEXT, source_id INTEGER, "
+            "obs_date DATE, value DOUBLE PRECISION, pull_timestamp TIMESTAMPTZ, pull_status TEXT, "
+            "raw_payload JSONB)"))
+        conn.execute(text("INSERT INTO source_catalog VALUES (1, 'TIINGO'), (2, 'yfinance')"))
+        conn.execute(text(
+            "CREATE TABLE oracle_predictions (id TEXT PRIMARY KEY, ticker TEXT, direction TEXT, "
+            "entry_price DOUBLE PRECISION, expiry DATE, created_at TIMESTAMPTZ, "
+            "expected_move_pct DOUBLE PRECISION, null_write_policy TEXT, model_name TEXT, "
+            "confidence DOUBLE PRECISION, verdict TEXT, score_notes TEXT)"))
+        for pid, ticker in (("graded", "SPY"), ("missing", "IWM")):
+            conn.execute(text(
+                "INSERT INTO oracle_predictions VALUES (:id, :t, 'CALL', 100.0, :x, "
+                "'2026-10-20 14:00+00', 2.0, NULL, 'm', 0.6, 'miss', 'old')"), {"id": pid, "t": ticker, "x": TUE})
+        conn.execute(text(
+            "INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_timestamp, pull_status) "
+            "VALUES ('YF:SPY:close', 1, :d, 103.0, :p, 'SUCCESS')"),
+            {"d": TUE, "p": datetime.combine(TUE, time(19), NY)})
+    now = datetime(2026, 12, 3, tzinfo=UTC)
+    first = ro.rescore_predictions(pg, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
+    second = ro.rescore_predictions(pg, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
+    assert (first.rows_appended, second.rows_appended) == (2, 0)
+    with pg.connect() as conn:
+        rows = {r[0]: r[1:] for r in conn.execute(text(
+            "SELECT prediction_id, status, verdict, reason, actual_price, evidence "
+            "FROM oracle_prediction_rescores"))}
+    assert rows["graded"][:4] == ("verdict", "hit", None, 103.0)
+    assert rows["graded"][4]["vintages"][0]["source"] == "TIINGO"      # JSONB comes back as a dict
+    assert rows["missing"][:4] == ("no_data", None, "no_price", None)
+    assert rows["missing"][4]["vintages"] == []

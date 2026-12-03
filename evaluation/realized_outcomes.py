@@ -35,6 +35,7 @@ a PUT, and anything else (NEUTRAL, NONE, pending_analysis, ...) is No data
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -966,26 +967,69 @@ _RESCORE_CANDIDATES_SQL = """
     LIMIT :limit
 """
 
+# Needs migration op_rescores_no_data_20261203 (status / reason / evidence).
 _RESCORE_INSERT_SQL = """
     INSERT INTO oracle_prediction_rescores (
         prediction_id, scoring_version, score_class, official,
-        prior_verdict, prior_score_notes, verdict,
+        prior_verdict, prior_score_notes, status, verdict, reason,
         entry_price, actual_price, actual_move_pct, pnl_pct,
         price_session_date, price_source, price_pull_timestamp,
-        expiry_rule, notes, rescored_at
+        expiry_rule, notes, evidence, rescored_at
     ) VALUES (
         :prediction_id, :scoring_version, :score_class, FALSE,
-        :prior_verdict, :prior_score_notes, :verdict,
+        :prior_verdict, :prior_score_notes, :status, :verdict, :reason,
         :entry_price, :actual_price, :actual_move_pct, :pnl_pct,
         :price_session_date, :price_source, :price_pull_timestamp,
-        :expiry_rule, :notes, :rescored_at
+        :expiry_rule, :notes, :evidence, :rescored_at
     )
     ON CONFLICT (prediction_id, scoring_version) DO NOTHING
 """
+RESCORE_MIGRATION = "op_rescores_no_data_20261203"
 
 _RESCORED_IDS_SQL = (
     "SELECT prediction_id FROM oracle_prediction_rescores WHERE scoring_version = :v"
 )
+
+
+def _evidence_json(result: RealizedOutcome) -> str:
+    return json.dumps({
+        "rule": result.rule_version,
+        "graded_at": result.graded_at.isoformat(),
+        "status": result.status,
+        "reason": result.reason,
+        "session_date": result.session_date.isoformat() if result.session_date else None,
+        "close_in_entry_basis": result.close_in_entry_basis,
+        "split_factor": result.split_factor,
+        "vintages": [
+            {"source": v.source, "obs_date": v.obs_date.isoformat(), "value": v.value,
+             "received_at": _as_utc(v.received_at).isoformat()}
+            for v in result.evidence
+        ],
+    }, sort_keys=True)
+
+
+def _rescore_row(
+    p: Prediction, prior_verdict: Any, prior_notes: Any, result: RealizedOutcome,
+    version: str, rule: GradingRule,
+) -> dict[str, Any]:
+    verdict = result.status == STATUS_VERDICT
+    close = result.evidence[0] if verdict else None
+    entry = None if entry_price_score_note(p.entry_price) else float(p.entry_price)
+    return {
+        "prediction_id": p.id, "scoring_version": version, "score_class": RESCORE_SCORE_CLASS,
+        "prior_verdict": prior_verdict, "prior_score_notes": prior_notes,
+        "status": result.status, "verdict": result.verdict,
+        "reason": None if verdict else result.reason,
+        "entry_price": entry,
+        "actual_price": result.close_in_entry_basis if verdict else None,
+        "actual_move_pct": round(result.move_pct, 4) if verdict else None,
+        "pnl_pct": round(result.pnl_pct, 4) if verdict else None,
+        "price_session_date": result.session_date,
+        "price_source": close.source if close else None,
+        "price_pull_timestamp": close.received_at if close else None,
+        "expiry_rule": rule.version, "notes": result.stored_note,
+        "evidence": _evidence_json(result), "rescored_at": result.graded_at,
+    }
 
 
 @dataclass
@@ -1029,12 +1073,15 @@ def rescore_predictions(
     """Re-grade already graded predictions under ``rule``; project or append.
 
     The original row is never changed: ``oracle_predictions`` and
-    ``oracle_models`` are not written. A dry run reads in a READ ONLY
-    transaction (PostgreSQL) and writes nothing anywhere. ``apply=True``
-    appends one row per Verdict to ``oracle_prediction_rescores`` (marked
-    exploratory hindsight, never official; ON CONFLICT DO NOTHING). That
-    table's schema holds Verdicts only, so No data / Pending / Held outcomes
-    are counted, not appended.
+    ``oracle_models`` are not written. Every read shares one REPEATABLE READ,
+    READ ONLY snapshot (PostgreSQL); a dry run writes nothing anywhere.
+    ``apply=True`` appends one row per Verdict and per No data outcome to
+    ``oracle_prediction_rescores`` (exploratory hindsight, never official;
+    ON CONFLICT DO NOTHING), with ``status``, ``reason`` and ``evidence``
+    (every close vintage the outcome stands on). Pending and Held outcomes
+    are counted, not appended. ``apply`` needs migration
+    ``op_rescores_no_data_20261203``; without it the run raises before
+    writing.
     """
     rule = _rule(rule)
     known_at = _clock(now if now is not None else datetime.now(timezone.utc))
@@ -1048,10 +1095,13 @@ def rescore_predictions(
     cursor: tuple[Any, Any] = (None, None)
     with engine.connect() as conn:
         if pg:
-            conn.execute(text("SET TRANSACTION READ ONLY"))
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         has_table = inspect(conn).has_table(RESCORE_TABLE)
-        if apply and not has_table:
-            raise RuntimeError(f"{RESCORE_TABLE} does not exist; it is created by migration")
+        if apply and not (has_table and "status" in {
+                c["name"] for c in inspect(conn).get_columns(RESCORE_TABLE)}):
+            raise RuntimeError(
+                f"{RESCORE_TABLE} lacks the No data shape; it is created by migration "
+                f"{RESCORE_MIGRATION}")
         already = ({r[0] for r in conn.execute(text(_RESCORED_IDS_SQL), {"v": version})}
                    if has_table else set())
         inserts: list[dict[str, Any]] = []
@@ -1066,24 +1116,12 @@ def rescore_predictions(
             snapshot = _snapshot(market_factory(conn), [p for p, _ in todo], known_at, rule)
             for p, r in todo:
                 result = realize(p, snapshot, now=known_at, rule=rule, grace_days=grace_days)
-                label = result.verdict if result.status == STATUS_VERDICT else result.status
+                label = (result.verdict if result.status == STATUS_VERDICT
+                         else f"{result.status}:{result.reason}" if result.reason else result.status)
                 run.counts[label] += 1
                 run.transitions[f"{r[10]}->{label}"] += 1
-                if result.status != STATUS_VERDICT:
-                    continue
-                close = result.evidence[0]
-                inserts.append({
-                    "prediction_id": p.id, "scoring_version": version,
-                    "score_class": RESCORE_SCORE_CLASS, "prior_verdict": r[10],
-                    "prior_score_notes": r[11], "verdict": result.verdict,
-                    "entry_price": float(p.entry_price),
-                    "actual_price": result.close_in_entry_basis,
-                    "actual_move_pct": round(result.move_pct, 4),
-                    "pnl_pct": round(result.pnl_pct, 4),
-                    "price_session_date": result.session_date, "price_source": close.source,
-                    "price_pull_timestamp": close.received_at, "expiry_rule": rule.version,
-                    "notes": result.note, "rescored_at": known_at,
-                })
+                if result.status in (STATUS_VERDICT, STATUS_NO_DATA):
+                    inserts.append(_rescore_row(p, r[10], r[11], result, version, rule))
             if len(rows) < chunk_size:
                 break
             cursor = (rows[-1][4], rows[-1][0])

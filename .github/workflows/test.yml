@@ -618,6 +618,7 @@ jobs:
             tests/test_score_oracle_trades_expiry_close.py::test_postgres_competing_scorers_count_and_emit_once \
             tests/test_realized_outcomes_pg.py \
             tests/test_realized_outcome_parity.py \
+            tests/test_rescores_no_data_migration_pg.py \
             | tee /tmp/grid-oracle-forward-pg.txt
           if grep -qE "^SKIPPED \[" /tmp/grid-oracle-forward-pg.txt; then
             echo "::error::An Oracle forward measurement PostgreSQL contract was skipped"
