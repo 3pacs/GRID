@@ -797,14 +797,14 @@ SPLIT_RATIO_EPS = 1e-9
 
 
 # The one shared definition of an instrument that has no shares to split, verbatim
-# from #1554 (commit 32752180, agreed with that session 2026-12-03); whichever of
+# from #1554 (commit e3628346, agreed with that session 2026-12-03); whichever of
 # #1554 and the realized-outcome PR 2 lands second reuses it.
 def cannot_split(symbol: str | None) -> bool:
     """True for a Yahoo symbol whose instrument has no shares to split.
 
     Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
     ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
-    (``scripts.score_oracle_trades.YF_MAP``). On Yahoo a bare ``BTC`` or
+    (``scripts.score_oracle_trades.get_yf_symbol``). On Yahoo a bare ``BTC`` or
     ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
     can split.
 
