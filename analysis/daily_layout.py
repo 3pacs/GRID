@@ -933,7 +933,7 @@ def render_markdown(layout: dict) -> str:
                f"{as_of.astimezone(NY).strftime('%H:%M ET')}; clock {layout['as_of_rule']}) · generated "
                f"{layout['generated_at']} · session opens {layout['session_opens']} · code "
                f"{layout.get('code_version') or 'unknown'}")
-    out += ["", f"> Private owner view ({layout['view']}). Not for contributor surfaces. Copies stored records; "
+    out += ["", f"**Private owner view** ({layout['view']}). Not for contributor surfaces. Copies stored records; "
             "states no trade. Every figure names its source and age; a gap says so and is never filled. Lines that start "
             "with '>' are " + QUOTE_NOTE + ".", ""]
     out += ["## Read this first", "", *_headline(layout), ""]
