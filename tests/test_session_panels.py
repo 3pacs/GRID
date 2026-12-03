@@ -137,6 +137,79 @@ def test_a_late_close_is_ranked_from_its_own_previous_session() -> None:
         dual_horizon_equity(sp.completed_equity_sessions(equities, TUESDAY_AFTER_CLOSE)), max_lag_rows=0)[0]
 
 
+# ── Sessions with no rows at all (Codex hold 6138555509) ─────────────
+
+MONDAY_AFTER_CLOSE = datetime(2026, 11, 30, 22, 30, tzinfo=timezone.utc)        # Mon 11-30
+
+
+def _without(panel: pd.DataFrame, *days: str) -> pd.DataFrame:
+    """``panel`` with these dates' rows removed: absent from the input, not present as NaN."""
+    return panel.drop(index=[pd.Timestamp(d) for d in days])
+
+
+def test_an_absent_interior_session_is_a_gap_not_a_bridged_return() -> None:
+    """SPY 680 on 11-25, no row at all for the 11-27 session, 700 on 11-30."""
+    panel = pd.DataFrame(
+        {"SPY": [670.0, 680.0, 700.0]},
+        index=pd.DatetimeIndex(pd.to_datetime(["2026-11-24", "2026-11-25", "2026-11-30"]), name="obs_date"),
+    )
+    sessions = sp.completed_equity_sessions(panel, MONDAY_AFTER_CLOSE)
+    assert [d.date() for d in sessions.index] == [
+        date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 27), date(2026, 11, 30)]
+    assert sessions.index.name == "obs_date"
+    assert sessions.loc["2026-11-27"].isna().all()
+    returns = sessions.pct_change(fill_method=None)["SPY"]
+    assert np.isnan(returns.loc["2026-11-30"])                    # not 700 / 680 - 1 = +2.94 %
+    assert returns.loc["2026-11-25"] == pytest.approx(680.0 / 670.0 - 1.0)
+
+
+def test_absent_terminal_sessions_enforce_the_one_session_lag() -> None:
+    """Neither 11-27 nor 11-30 has a row: 11-25 is two sessions old at 11-30's close, so nothing is ranked."""
+    panel = pd.DataFrame(
+        {"SPY": [670.0, 680.0]},
+        index=pd.DatetimeIndex(pd.to_datetime(["2026-11-24", "2026-11-25"]), name="obs_date"),
+    )
+    sessions = sp.completed_equity_sessions(panel, MONDAY_AFTER_CLOSE)
+    assert sessions.index[-1].date() == date(2026, 11, 30)
+    assert sessions.loc[["2026-11-27", "2026-11-30"]].isna().all().all()
+    values, _ = sp.latest_cross_section(sessions)
+    assert values.empty
+
+
+def test_absent_sessions_in_a_full_panel() -> None:
+    """The mixed panel and the real factor, 11-27 absent: the 11-30 return spans the gap, so 11-30 ranks no stock; 12-01 does."""
+    panel = _without(_panel(date(2026, 12, 1)), "2026-11-27")
+    equities, _ = sp.split_by_trading_calendar(panel)
+
+    at_monday = sp.completed_equity_sessions(equities.loc[:"2026-11-30"], MONDAY_AFTER_CLOSE)
+    assert pd.Timestamp("2026-11-27") in at_monday.index
+    assert at_monday.pct_change(fill_method=None).loc[["2026-11-27", "2026-11-30"]].isna().all().all()
+    assert sp.latest_cross_section(dual_horizon_equity(at_monday))[0].empty
+
+    values, dates = sp.latest_cross_section(
+        dual_horizon_equity(sp.completed_equity_sessions(equities, TUESDAY_AFTER_CLOSE)))
+    assert set(values.index) == set(STOCKS)
+    assert set(dates) == {date(2026, 12, 1)}
+
+    panel = _without(_panel(date(2026, 11, 30)), "2026-11-27", "2026-11-30")
+    equities, _ = sp.split_by_trading_calendar(panel)
+    sessions = sp.completed_equity_sessions(equities, MONDAY_AFTER_CLOSE)
+    assert sessions.index[-1].date() == date(2026, 11, 30)
+    assert sp.latest_cross_section(dual_horizon_equity(sessions))[0].empty
+
+
+def test_the_spine_starts_at_start_and_is_the_calendar() -> None:
+    spine = sp.completed_session_spine(date(2026, 11, 20), MONDAY_BEFORE_CLOSE)
+    assert [d.date() for d in spine] == [
+        date(2026, 11, 20), date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 27)]
+    panel = _panel(date(2026, 11, 30)).loc["2026-11-24":]
+    sessions = sp.completed_equity_sessions(panel, MONDAY_BEFORE_CLOSE, start=date(2026, 11, 20))
+    assert sessions.index[0].date() == date(2026, 11, 20)
+    assert sessions.loc[["2026-11-20", "2026-11-23"]].isna().all().all()
+    with pytest.raises(ValueError):
+        sp.completed_session_spine(date(2026, 11, 20), datetime(2026, 11, 30, 15, 0))
+
+
 # ── Published rows ───────────────────────────────────────────────────
 
 
@@ -211,3 +284,107 @@ def test_crypto_ranks_only_against_crypto(monkeypatch) -> None:
     # Percentile ranks over six instruments: 1/6 .. 6/6, whatever the stocks did.
     assert ranks == pytest.approx([(i + 1) / len(CRYPTO) for i in range(len(CRYPTO))])
     assert {json.loads(r["metadata"])["session_date"] for r in crypto} == {"2026-11-29"}
+
+
+def test_publishing_an_absent_terminal_session_ranks_no_stock(monkeypatch) -> None:
+    """End to end: no rows for 11-27 or 11-30, decided after 11-30's close; crypto is unaffected."""
+    panel = _without(_panel(date(2026, 11, 30)), "2026-11-27", "2026-11-30")
+    rows = _publish(monkeypatch, panel, MONDAY_AFTER_CLOSE)
+    assert not [r for r in rows if r["ticker"] in STOCKS]
+    assert {r["ticker"] for r in rows if r["source_module"] == "alpha_research:dual_horizon_equity"} == set(CRYPTO)
+
+
+# ── The decision date pins the point-in-time read (Codex hold 6138555509) ──
+
+
+class _RegistryConn:
+    def __init__(self, names: dict[int, str]) -> None:
+        self.names = names
+
+    def __enter__(self) -> "_RegistryConn":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+    def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+        assert "FROM feature_registry" in str(getattr(stmt, "text", stmt))
+        rows = list(self.names.items())
+        return types.SimpleNamespace(fetchall=lambda: rows)
+
+
+def _pit_publish(monkeypatch: pytest.MonkeyPatch, rows: pd.DataFrame, names: dict[int, str],
+                 **clock: Any) -> list[dict[str, Any]]:
+    """publish_all_alpha_signals through the real ``build_price_panel`` over an in-memory PIT store."""
+    from alpha_research.data import panel_builder
+    from store.pit import PITWindowCache
+
+    cache = PITWindowCache(rows, feature_ids=list(names), start_date=date(2026, 1, 1),
+                           end_date=date(2026, 12, 31), max_as_of=date(2100, 1, 1))
+    monkeypatch.setattr(panel_builder, "PITStore", lambda _engine: cache)
+    monkeypatch.setattr(panel_builder, "_read_recorded_splits", lambda *a, **k: [])
+    for name, attrs in (
+        ("alpha_research.signals.exposure_scaler",
+         {"compute_vix_exposure_scalar": lambda *a, **k: {"regime_hint": "unknown"}}),
+        ("alpha_research.signals.credit_cycle", {"compute_credit_cycle": lambda *a, **k: {"confidence": 0}}),
+    ):
+        module = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(module, key, value)
+        monkeypatch.setitem(sys.modules, name, module)
+    engine = _Engine()
+    engine.connect = lambda: _RegistryConn(names)  # type: ignore[attr-defined]
+    signal_adapter.publish_all_alpha_signals(engine, **clock)
+    return engine.conn.rows
+
+
+def _vintaged_rows(spy_close_vintage: date) -> tuple[pd.DataFrame, dict[int, str]]:
+    """Stock closes through 12-01, each resolved on its own day, but SPY's 12-01 close on ``spy_close_vintage``."""
+    panel = _panel(date(2026, 12, 1))[STOCKS]
+    names = {i + 1: f"{t.lower()}_full" for i, t in enumerate(STOCKS)}
+    ids = {t: i + 1 for i, t in enumerate(STOCKS)}
+    records = []
+    for stamp, row in panel.iterrows():
+        for ticker, value in row.dropna().items():
+            day = stamp.date()
+            vintage = spy_close_vintage if (ticker == "SPY" and day == date(2026, 12, 1)) else day
+            records.append({"feature_id": ids[ticker], "obs_date": day, "value": float(value),
+                            "release_date": day, "vintage_date": vintage, "retracted_at": None})
+    return pd.DataFrame(records), names
+
+
+def _session_dates(rows: list[dict[str, Any]]) -> dict[str, str]:
+    return {r["ticker"]: json.loads(r["metadata"])["session_date"] for r in rows
+            if r["source_module"] == "alpha_research:dual_horizon_equity"}
+
+
+def test_a_close_whose_vintage_arrived_after_the_decision_is_refused(monkeypatch) -> None:
+    """SPY's 12-01 close was resolved on 12-02. Decided on 12-01 after the close, it is not read."""
+    rows, names = _vintaged_rows(spy_close_vintage=date(2026, 12, 2))
+    decided = _session_dates(_pit_publish(monkeypatch, rows, names,
+                                          as_of_date=date(2026, 12, 1), now=TUESDAY_AFTER_CLOSE))
+    assert set(decided) == set(STOCKS)
+    assert decided["SPY"] == "2026-11-30"                       # its own previous session
+    assert {decided[t] for t in STOCKS if t != "SPY"} == {"2026-12-01"}
+
+    # The decision date alone pins the same read (now = the end of that UTC day).
+    assert _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 1))) == decided
+
+    # A day later the vintage exists and SPY is ranked on 12-01.
+    later = _session_dates(_pit_publish(monkeypatch, rows, names, as_of_date=date(2026, 12, 2),
+                                        now=datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)))
+    assert later["SPY"] == "2026-12-01"
+
+
+def test_the_decision_clock_rules() -> None:
+    clock = signal_adapter._decision_clock
+    end_of_day = datetime(2026, 12, 1, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    assert clock(date(2026, 12, 1), None) == (date(2026, 12, 1), end_of_day)
+    assert clock(None, TUESDAY_AFTER_CLOSE) == (date(2026, 12, 1), TUESDAY_AFTER_CLOSE)
+    assert clock(date(2026, 11, 30), TUESDAY_AFTER_CLOSE) == (date(2026, 11, 30), TUESDAY_AFTER_CLOSE)
+    with pytest.raises(ValueError, match="after the decision instant"):
+        clock(date(2026, 12, 2), TUESDAY_AFTER_CLOSE)
+    with pytest.raises(ValueError):
+        clock(date(2026, 12, 1), datetime(2026, 12, 1, 22, 30))
+    live_day, live_now = clock(None, None)
+    assert live_now.tzinfo is not None and live_day == date.today()

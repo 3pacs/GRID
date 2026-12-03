@@ -25,8 +25,10 @@ final at the decision instant:
 
 * :func:`split_by_trading_calendar`: equities (no prints off the XNYS
   calendar) versus continuous instruments.
-* :func:`completed_equity_sessions`: XNYS sessions whose close is complete at
-  ``now`` (``evaluation.prices.us_listed_close_boundary``, 17:00 New York).
+* :func:`completed_equity_sessions`: the panel reindexed onto every XNYS
+  session whose close is complete at ``now``
+  (``evaluation.prices.us_listed_close_boundary``, 17:00 New York), so a
+  session with no row at all is an all-NaN gap, never skipped.
 * :func:`completed_utc_days`: calendar days that ended (UTC) before ``now``.
 * :func:`latest_cross_section`: each ticker's newest value within the last
   rows, with the date it describes, so a close that lands later than its
@@ -36,11 +38,12 @@ final at the decision instant:
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 from evaluation.prices import us_listed_close_boundary
-from ingestion.market_calendar import is_market_open
+from ingestion.market_calendar import is_market_open, trading_days_between
 
 #: A column with at least this many values on non-XNYS dates in the panel is a
 #: continuous (24/7 or Sunday-bar) instrument. Three, not one, so a single
@@ -70,21 +73,51 @@ def split_by_trading_calendar(prices: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     return prices[equities], prices[continuous]
 
 
-def completed_equity_sessions(prices: pd.DataFrame, now: datetime) -> pd.DataFrame:
-    """Rows that are XNYS sessions whose close is complete at ``now``.
+def completed_session_spine(start: date, now: datetime) -> pd.DatetimeIndex:
+    """Every XNYS session from ``start`` whose close is complete at ``now``.
 
-    Weekends, holidays and today's session before 17:00 New York are dropped,
-    whatever partial values they hold. A completed session with no closes at
-    all stays (all NaN): an outage is a gap, not a reason to compute returns
-    across two sessions as if they were adjacent.
+    Built from the calendar (``ingestion.market_calendar`` and
+    ``us_listed_close_boundary``), not from the rows a panel happens to hold,
+    so a session with no data is still on it, at the end as much as inside.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
-    keep = []
-    for stamp in prices.index:
-        boundary = us_listed_close_boundary(_day(stamp))
-        keep.append(boundary is not None and boundary <= now)
-    return prices.loc[keep]
+    last = now.astimezone(ZoneInfo("America/New_York")).date()
+    sessions = []
+    for day in trading_days_between(start, last):
+        boundary = us_listed_close_boundary(day)
+        if boundary is not None and boundary <= now:
+            sessions.append(pd.Timestamp(day))
+    return pd.DatetimeIndex(sessions)
+
+
+def completed_equity_sessions(
+    prices: pd.DataFrame, now: datetime, *, start: date | None = None,
+) -> pd.DataFrame:
+    """``prices`` reindexed onto the XNYS sessions whose close is complete at ``now``.
+
+    The rows are :func:`completed_session_spine` from ``start`` (default: the
+    panel's first date) to the newest completed session. Weekends, holidays
+    and today's session before 17:00 New York are dropped, whatever partial
+    values they hold. A completed session the panel has no row for, inside
+    the window or at its end, becomes an all-NaN row: an outage is a gap,
+    so returns are never computed across it and a ticker's newest value is
+    never older than the lag its reader allows (:func:`latest_cross_section`).
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    if start is None:
+        if prices.empty:
+            return prices.copy()
+        start = min(_day(stamp) for stamp in prices.index)
+    spine = completed_session_spine(start, now)
+    spine.name = prices.index.name
+    days = pd.DatetimeIndex([pd.Timestamp(_day(stamp)) for stamp in prices.index])
+    on_spine = days.isin(spine)
+    rows = prices.loc[on_spine].copy()
+    rows.index = days[on_spine]
+    rows = rows.loc[~rows.index.duplicated(keep="last")]
+    return rows.reindex(spine)
 
 
 def completed_utc_days(prices: pd.DataFrame, now: datetime) -> pd.DataFrame:

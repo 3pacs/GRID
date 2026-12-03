@@ -219,8 +219,14 @@ EQUITY_SESSIONS_UNIVERSE = "us_equity_completed_sessions"
 CONTINUOUS_DAYS_UNIVERSE = "continuous_completed_utc_days"
 
 
-def _factor_universes(prices: pd.DataFrame, now: datetime) -> list[tuple[str, pd.DataFrame]]:
-    """The non-empty calendar views of ``prices`` a factor signal runs on, at ``now``."""
+def _factor_universes(
+    prices: pd.DataFrame, now: datetime, *, start: date | None = None,
+) -> list[tuple[str, pd.DataFrame]]:
+    """The non-empty calendar views of ``prices`` a factor signal runs on, at ``now``.
+
+    The equity view is on the XNYS session spine from ``start`` (default: the
+    panel's first date), so a completed session with no data is a gap.
+    """
     from alpha_research.data.session_panels import (
         completed_equity_sessions,
         completed_utc_days,
@@ -229,10 +235,46 @@ def _factor_universes(prices: pd.DataFrame, now: datetime) -> list[tuple[str, pd
 
     equities, continuous = split_by_trading_calendar(prices)
     views = [
-        (EQUITY_SESSIONS_UNIVERSE, completed_equity_sessions(equities, now)),
+        (EQUITY_SESSIONS_UNIVERSE, completed_equity_sessions(equities, now, start=start)),
         (CONTINUOUS_DAYS_UNIVERSE, completed_utc_days(continuous, now)),
     ]
     return [(name, view) for name, view in views if not view.empty and len(view.columns)]
+
+
+def _ranks_on_observed_prices(ranks: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    """``ranks`` only where the ticker has a price on that row, re-ranked among those tickers.
+
+    ``vol_price_divergence`` scores a ticker with no price as 0 (no
+    extension), so a session with no close, or with one ticker's close
+    missing, would rank fabricated zeros. Masking them and re-ranking gives
+    the percentile the raw score has among the tickers that printed (rank is
+    order-preserving); for the momentum factors, already NaN there, it is
+    the identity. A ticker without a close is then read from its own
+    previous session, or not at all (``latest_cross_section``).
+    """
+    observed = prices.reindex(index=ranks.index, columns=ranks.columns).notna()
+    return ranks.where(observed).rank(axis=1, pct=True)
+
+
+def _decision_clock(as_of_date: date | None, now: datetime | None) -> tuple[date, datetime]:
+    """``(as_of_date, now)`` for ``publish_all_alpha_signals``; its docstring has the rules."""
+    if now is not None and (now.tzinfo is None or now.utcoffset() is None):
+        raise ValueError("now must be timezone-aware")
+    if as_of_date is None and now is None:
+        return date.today(), datetime.now(timezone.utc)
+    if now is None:
+        from store.pit import retraction_cutoff  # end of the UTC day, as the PIT read means it
+
+        return as_of_date, retraction_cutoff(as_of_date)
+    now_day = now.astimezone(timezone.utc).date()
+    if as_of_date is None:
+        return now_day, now
+    if as_of_date > now_day:
+        raise ValueError(
+            f"as_of_date {as_of_date} is after the decision instant's UTC day {now_day}: "
+            "vintages from after now would be read"
+        )
+    return as_of_date, now
 
 
 def publish_all_alpha_signals(
@@ -251,7 +293,26 @@ def publish_all_alpha_signals(
     Each universe's ranks are published under the same source; a ticker
     whose close for the newest completed session has not landed is ranked
     from its own previous session (``max_lag_rows=1``), and every row says
-    which universe and session it describes.
+    which universe and session it describes. The equity view is reindexed
+    onto every completed XNYS session (``completed_equity_sessions``), so a
+    session with no data is a gap: returns are not bridged across it and a
+    value older than one session is not published.
+
+    Decision clock. ``as_of_date`` is the point-in-time vintage day of every
+    read (``store/pit.py``): a value counts only if its vintage, the UTC day
+    of the pull it was resolved from, is on or before ``as_of_date``. ``now``
+    is the decision instant and decides which sessions are complete. With
+    neither given (the live Hermes call) they are today and the wall clock.
+    Given ``as_of_date`` alone, ``now`` is the end of that UTC day (the
+    instant a day-granular vintage read stands for). Given ``now`` alone,
+    ``as_of_date`` is ``now``'s UTC day. Given both, ``as_of_date`` may not be
+    after ``now``'s UTC day (``ValueError``: those vintages did not exist at
+    ``now``). Vintages are day-granular, so a vintage dated ``now``'s UTC day
+    counts as known at ``now``. That is exact live (nothing was written
+    after the wall clock) but not for a replay at an earlier instant of a
+    past day, which would admit vintages written later that day; a
+    receipt-exact intraday replay passes ``as_of_date`` = the previous UTC
+    day.
 
     Returns dict of signal_name → count registered.
     """
@@ -264,29 +325,29 @@ def publish_all_alpha_signals(
         dual_horizon_equity,
     )
 
-    if as_of_date is None:
-        as_of_date = date.today()
-    if now is None:
-        now = datetime.now(timezone.utc)
+    as_of_date, now = _decision_clock(as_of_date, now)
 
     results = {}
 
     # 1. Factor signals, each on its calendar universes:
     #    vol-price divergence (proven signal: Sharpe 0.94 on GRID data) and
     #    the equity-tuned momentum signals.
-    prices = build_price_panel(engine, start_date=as_of_date - timedelta(days=120), end_date=as_of_date)
+    start_date = as_of_date - timedelta(days=120)
+    prices = build_price_panel(
+        engine, start_date=start_date, end_date=as_of_date, as_of_date=as_of_date,
+    )
     if not prices.empty:
         factors = (
             ("vol_price_divergence", vol_price_divergence, {}),
             ("vol_regime_equity", vol_regime_adaptive_equity, {"top_pct": 0.20, "confidence": 0.5}),
             ("dual_horizon_equity", dual_horizon_equity, {"top_pct": 0.20, "confidence": 0.5}),
         )
-        universes = _factor_universes(prices, now)
+        universes = _factor_universes(prices, now, start=start_date)
         for name, compute, kwargs in factors:
             results[name] = 0
             for universe, view in universes:
                 published = publish_factor_signals(
-                    engine, name, compute(view), as_of_date,
+                    engine, name, _ranks_on_observed_prices(compute(view), view), as_of_date,
                     max_lag_rows=1, universe=universe, **kwargs,
                 )
                 results[name] = results.get(name, 0) + published
