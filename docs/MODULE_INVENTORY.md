@@ -879,6 +879,13 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `event_row`, `apply_write_plan`
 **Reads:** `__future__`, `contextlib`, `datetime`, `intelligence`, `json`, `pandas`, `sqlalchemy`, `typing`
 
+#### `intelligence/miss_population.py` — 506 LOC
+**Docstring:** Recordable misses: which failures get a postmortem record. The one home of that rule (slice E PR 1, 2026-12-03).
+**Functions:** `refusal`, `is_recordable`, `Window`, `population_sql`, `miss_at_sql`, `MissStore`, `PostgresMissStore`, `InMemoryMissStore`, `Candidate`, `Coverage`
+**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `evaluation`, `math`, `sqlalchemy`, `store`, `typing`
+**Imported by:** `intelligence/postmortem.py`, `scripts/postmortem_backfill.py`, `scripts/miss_population_parity.py`
+**Notes:** A prediction is recordable when it is in the visible Oracle view, verdict `miss`, finite `pnl_pct`, a gradeable direction (CALL/PUT/BULLISH/BEARISH, `evaluation.realized_outcomes.GRADEABLE_DIRECTIONS`), `scored_at` set, and not `astrogrid:%`; a trade when its outcome is LOSS/EXPIRED with a finite `actual_return`. Windows derive from an aware `now` (no `date.today()`, no `CURRENT_DATE`). The batch selector and waiting count, `postmortem_coverage`, the backfill and the writer guards read through it; `scripts/parallel_postmortem_runner.py` was retired with it.
+
 #### `intelligence/pocket_lining.py` — 284 LOC
 **Docstring:** GRID Intelligence — Pocket-Lining Detection.
 **Functions:** `assess_pocket_lining`

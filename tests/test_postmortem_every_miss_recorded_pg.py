@@ -459,12 +459,13 @@ def test_the_backfill_records_every_old_miss_once_across_pages(pg, monkeypatch):
     _trade(pg, 4, OLD, outcome="WIN")
     pm_mod._store_postmortem(pg, _pm(), trade_id=None, prediction_id="done")
     counts = bf.count_unrecorded(pg)
-    assert counts["predictions"]["by_month"] == {"2026-05": 5, "no date": 1}
+    # An unscored miss is not a recordable miss (intelligence/miss_population.py): never counted or selected.
+    assert counts["predictions"]["by_month"] == {"2026-05": 5}
     assert counts["trades"]["total"] == 1
     assert list(bf.iter_unrecorded(pg, "predictions", page_size=2)) == ["old0", "old1", "old2", "old3", "old4"]
     stats = bf.run_backfill(pg, page_size=2)
     assert stats == {"selected": 6, "written": 6, "skipped": 0, "errors": 0, "stopped": 0}
     assert bf.run_backfill(pg, page_size=2)["selected"] == 0
-    assert bf.count_unrecorded(pg)["predictions"]["by_month"] == {"no date": 1}   # reported, never selected
+    assert bf.count_unrecorded(pg)["predictions"]["by_month"] == {}
     limited = bf.count_unrecorded(pg, scored_before=OLD.date())
     assert limited["predictions"]["total"] == 0
