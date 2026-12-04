@@ -120,7 +120,7 @@ def _exercise(monkeypatch, *, query_seconds=0, diagnosis_seconds=0,
     monkeypatch.setitem(__import__("sys").modules, "sqlalchemy", sql)
     pulls = []
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         pulls.append((name, should_continue()))
         if expire_in_first_pull:
             clock.now = 181

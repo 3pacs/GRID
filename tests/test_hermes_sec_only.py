@@ -840,7 +840,22 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # write their existing api_key_mode "first" explicitly. No SEC, FINRA,
         # options-adapter or tick change. Needs reviewer acceptance like the
         # prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','70fb4aa65340ac2abcb6f31cd7b2e0620851ac59342a01837001c0109d3321f0')]:
+        # SCHED re-pinned 70fb4aa6 -> 75a0401a and OPER eca7cbd1 -> 2b3de739
+        # (2026-12-03, claude/puller-run-pr2, on main 59d1ff75 after #1557): "run one
+        # puller once" PR 2, behaviour. SmartScheduler: _run_puller calls
+        # _build_puller_instance(puller, cls) without os.environ, so keys
+        # come from settings then the environment (an explicit environ
+        # mapping is still honoured), drops its now-unused local os import,
+        # records the writer's SOURCE_NAME before dispatch and passes the
+        # writer and that identity to puller_run.conclude (a writer that
+        # declares another row after the call is FAILED, never fresh), and
+        # its constructor calls puller_run.preload_settings() so config is
+        # first imported at start-up, never inside a Pull run. Operator:
+        # the stale-refresh _retry_source call passes
+        # deadline_at=cycle_deadline; nothing else. No SEC, FINRA, options-
+        # adapter or tick change. Needs reviewer acceptance like the prior
+        # pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','2b3de739687a3b38b32120c0deada7ca27b4d5416834cfdec95ba5d75134f721'),(SCHED,'\nimport calendar\n','75a0401a1c7e13316c055a6b97c918406c67c7e15d000e919a6edce946bb6189')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

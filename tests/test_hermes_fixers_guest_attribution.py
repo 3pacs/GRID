@@ -62,7 +62,7 @@ class _Client:
 def _record_retries(monkeypatch) -> list[str]:
     retried: list[str] = []
 
-    def fake_retry(name, engine, *, attempt, state, should_continue):
+    def fake_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         retried.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA", "rows_inserted": 0}
 

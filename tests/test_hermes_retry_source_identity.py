@@ -82,12 +82,16 @@ def project(fixers: Path, puller_run: Path, importer):
     run_names = {"puller_owns_catalog", "_result_children", "_materialization_accounting",
                  "extract_rows", "_aggregate_coverage", "classify_outcome",
                  "MissingApiKey", "build_puller", "settings_then_env_key", "accepted_params",
+                 # "env"-mode key rule (2026-12-03, PR 2 review).
+                 "ApiKeySourceRefused", "env_mode_key", "_settings_key", "_process_environment_key",
                  "resolve_kwargs", "prepare_call", "writer_identity", "PullRun", "conclude",
-                 "PostgresFreshness", "publish_freshness"}
+                 "PostgresFreshness", "publish_freshness",
+                 "expects_spy_refusal", "writer_expects_spy_refusal"}
     constant_names = {"_ROW_COUNT_KEYS", "_RESULT_KEYS", "OUTCOME_SUCCESS", "OUTCOME_NO_NEW_DATA",
                       "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL", "OUTCOMES",
                       "MISSING_API_KEY_PREFIX", "API_KEY_MODES", "IDENTITY_CHANGED_NOTE",
-                      "_IDENTITY_UNCHECKED"}
+                      "_IDENTITY_UNCHECKED", "KEY_MISSING_IN_ENVIRONMENT", "KEY_SOURCE_CONFLICT",
+                      "_KEY_REFUSAL_TEXT"}
     selected = []
     for node in ast.parse(puller_run.read_text()).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in run_names:
@@ -102,7 +106,7 @@ def project(fixers: Path, puller_run: Path, importer):
     names = {"_FunctionPuller", "_resolve_puller", "_retry_source", "_next_repair_token",
              "_thread_is_alive", "retry_not_fresh_reason", "_retry_target_matches",
              # api_key_mode-aware construction (2026-11-04).
-             "MissingRetryApiKey", "_lookup_retry_api_key", "_construct_retry_puller",
+             "MissingRetryApiKey", "_construct_retry_puller",
              "NoRetryHandler",
              # _resolve_puller's registry lookup, moved out unchanged so the
              # too-slow-for-a-repair rule resolves a source the same way (2026-11-27).

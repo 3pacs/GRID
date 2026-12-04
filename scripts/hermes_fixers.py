@@ -1916,13 +1916,15 @@ def _execute_hermes_repair_command(
     health: dict,
     state: OperatorState,
     should_continue: Callable[[], bool] | None = None,
+    deadline_at: float | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded Hermes repair command.
 
     ``should_continue`` (added for fable-hermes-repair-bound, 2026-09-19)
-    is forwarded to REPULL's ``_retry_source`` call — see that function's
-    docstring. Every other command ignores it; only REPULL can trigger a
-    long-running puller loop.
+    and ``deadline_at`` (its monotonic instant, 2026-12-03) are forwarded to
+    REPULL's ``_retry_source`` call — see that function's docstring. Every
+    other command ignores them; only REPULL can trigger a long-running
+    puller loop.
     """
     raw_cmd = cmd.strip()
     upper_cmd = raw_cmd.upper()
@@ -1957,7 +1959,7 @@ def _execute_hermes_repair_command(
             log.info("Hermes action: re-pulling {s}", s=source)
             pull_result = _retry_source(
                 source, _require_engine(engine, raw_cmd), attempt=1,
-                state=state, should_continue=should_continue,
+                state=state, should_continue=should_continue, deadline_at=deadline_at,
             )
             if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
                 # Another worker (possibly an abandoned one from a prior
@@ -2297,10 +2299,6 @@ class NoRetryHandler(ValueError):
 # _resolve_puller as "no handler registered", which this is not.
 MissingRetryApiKey = puller_run.MissingApiKey
 
-# Settings field if declared, else the process environment, else ''.
-_lookup_retry_api_key = puller_run.settings_then_env_key
-
-
 def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any:
     """Instantiate a retry puller with the shared constructor convention.
 
@@ -2308,11 +2306,14 @@ def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any
     after checking the key is set (the puller reads it itself); "first" ->
     cls(key, engine); "keyword" -> cls(db_engine=engine, api_key=key). Every
     keyed entry declares its mode (PULLER_REGISTRY entries and the
-    hand-written extras alike). Repair reads keys settings-then-environment.
-    An unset key raises MissingRetryApiKey, which _retry_source turns into a
-    SKIPPED result instead of a crash.
+    hand-written extras alike). Keys follow puller_run's key rule, as on the
+    SmartScheduler: "first"/"keyword" get the settings-then-environment value;
+    "env" is checked against the process environment only, and refused
+    (ApiKeySourceRefused) when settings holds a different or environment-less
+    value (2026-12-03). An unusable key raises MissingRetryApiKey, which
+    _retry_source turns into a SKIPPED result instead of a crash.
     """
-    return puller_run.build_puller(entry, cls, engine, lookup_key=_lookup_retry_api_key)
+    return puller_run.build_puller(entry, cls, engine)
 
 
 def _retry_registry_entry(source_name: str) -> dict[str, Any] | None:
@@ -2458,8 +2459,14 @@ def _retry_source(
     attempt: int = 1,
     state: OperatorState | None = None,
     should_continue: Callable[[], bool] | None = None,
+    deadline_at: float | None = None,
 ) -> dict[str, Any]:
     """Retry a single source pull, bounded to a recent window and a budget.
+
+    ``deadline_at`` (2026-12-03): the caller's absolute ``time.monotonic()``
+    deadline, passed to a pull method that accepts it (FRED caps individual
+    operations against it), exactly as the SmartScheduler does. It never
+    replaces ``should_continue``, which still decides abandonment.
 
     Strategy per attempt — ALWAYS a bounded recent window, never full
     history (see REPAIR_LOOKBACK_DAYS above for why):
@@ -2566,15 +2573,23 @@ def _retry_source(
             # Operator configuration, not a provider failure: report a
             # SKIPPED (not-fresh) outcome before any construction or
             # provider call, and never advance freshness.
+            # An "env"-mode key whose settings and environment disagree
+            # (puller_run.ApiKeySourceRefused) is the same configuration
+            # skip, with its named reason in "key_refusal"
+            # ("key_missing_in_environment" / "key_source_conflict").
+            refusal = exc.reason if exc.reason != "missing_api_key" else None
             log.info(
-                "Retry for {s} skipped — {k} is not configured",
-                s=source_name, k=exc.key_name,
+                "Retry for {s} skipped — {k} is not usable ({r})",
+                s=source_name, k=exc.key_name, r=exc.reason,
             )
-            return {
+            skipped = {
                 "status": "SKIPPED", "outcome": "SKIPPED", "rows_inserted": 0,
                 "reason": "missing_api_key", "missing_api_key": exc.key_name,
                 "outcome_note": str(exc),
             }
+            if refusal:
+                skipped["key_refusal"] = refusal
+            return skipped
         pull_fn = getattr(puller, method)
         expected_catalog = puller_run.writer_identity(puller)
 
@@ -2598,6 +2613,7 @@ def _retry_source(
         # accepts it.
         kwargs = puller_run.prepare_call(
             pull_fn, kwargs, should_continue=_combined_should_continue,
+            deadline_at=deadline_at,
         )
         params = puller_run.accepted_params(pull_fn)
 
@@ -2642,12 +2658,15 @@ def _retry_source(
         # below and was recorded as a recovered pull by every caller.
         # Judged with the shared Pull run rules (ingestion.puller_run); see
         # retry_not_fresh_reason() for what callers do with it.
+        # The expected SPY provisional-close refusal is a clean check here
+        # too, as on the SmartScheduler and grid-scheduler paths (2026-12-03).
         run = puller_run.conclude(
             raw_result, owner_name=source_name, writer=puller,
             expected_identity=expected_catalog,
+            normalize_spy_refusal=puller_run.writer_expects_spy_refusal(puller),
         )
         outcome, outcome_rows, outcome_note = run.outcome, run.rows, run.note
-        result = dict(raw_result) if isinstance(raw_result, dict) else {"status": outcome}
+        result = dict(run.raw) if isinstance(run.raw, dict) else {"status": outcome}
         # Keep failures, unknown counts and no-new-data under the unchanged
         # classifier. A positive result from a rebound writer is not recovery.
         identity_changed = run.identity_changed or not _retry_target_matches(source_name, puller)
@@ -3283,9 +3302,10 @@ def diagnose_and_fix_pulls(
 
             _note_repair_started(source_key)
             finished, pull_result, retry_exc = _run_bounded(
-                lambda _name=source_name, _attempt=attempt, _cont=source_should_continue: _retry_source(
+                lambda _name=source_name, _attempt=attempt, _cont=source_should_continue,
+                       _until=source_deadline: _retry_source(
                     _name, engine, attempt=_attempt,
-                    state=state, should_continue=_cont,
+                    state=state, should_continue=_cont, deadline_at=_until,
                 ),
                 source_budget,
                 f"hermes-repair-{source_key}"[:60],
@@ -3338,8 +3358,11 @@ def diagnose_and_fix_pulls(
                 result["abandoned"] += 1
                 continue
             if pull_result.get("reason") == "missing_api_key":
+                refusal = pull_result.get("key_refusal")
                 _record_deterministic_failure(
-                    source_name, f"{pull_result.get('missing_api_key')} is not configured",
+                    source_name,
+                    f"{pull_result.get('missing_api_key')} is not usable ({refusal})" if refusal
+                    else f"{pull_result.get('missing_api_key')} is not configured",
                 )
                 state.cooldowns.record_attempt(
                     source_name, success=False, error=pull_result.get("outcome_note"),
@@ -3724,6 +3747,7 @@ def run_self_diagnostics(
             try:
                 action_result = _execute_hermes_repair_command(
                     cmd, engine, health, state, should_continue=should_continue,
+                    deadline_at=deadline,
                 )
                 if action_result.get("status") != "skipped":
                     result["actions_taken"].append(action_result)

@@ -62,7 +62,7 @@ def test_slow_source_is_capped_and_pass_returns_before_its_deadline(monkeypatch)
     release = threading.Event()
     calls: list[str] = []
 
-    def fake_retry(name, engine, *, attempt, state, should_continue):
+    def fake_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         if name == "SLOW":
             release.wait(5)  # an uninterruptible provider call
@@ -103,7 +103,7 @@ def test_whole_pass_never_exceeds_the_repair_budget(monkeypatch):
     monkeypatch.setattr(hf, "PER_SOURCE_REPAIR_SECONDS", 0.25)
     release = threading.Event()
 
-    def blocking_retry(name, engine, *, attempt, state, should_continue):
+    def blocking_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         release.wait(5)
         return {"status": "abandoned", "reason": "deadline_passed"}
 
@@ -130,7 +130,7 @@ def test_deterministic_failure_is_skipped_on_later_passes(monkeypatch, exc):
     _no_llm(monkeypatch)
     calls: list[str] = []
 
-    def failing_retry(name, engine, *, attempt, state, should_continue):
+    def failing_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         raise exc
 
@@ -155,7 +155,7 @@ def test_transient_typeerror_keeps_the_ordinary_cooldown(monkeypatch):
 def test_no_handler_is_recorded_once(monkeypatch):
     _no_llm(monkeypatch)
 
-    def no_handler(name, engine, *, attempt, state, should_continue):
+    def no_handler(name, engine, *, attempt, state, should_continue, deadline_at=None):
         raise ValueError("Retry handler catalog identity does not match requested source")
 
     monkeypatch.setattr(hf, "_retry_source", no_handler)
@@ -222,7 +222,7 @@ def test_slow_diagnosis_cannot_spend_the_repair_budget(monkeypatch):
     monkeypatch.setattr(hf, "DIAGNOSIS_LLM_BUDGET_SECONDS", 0.2)
     retried: list[str] = []
 
-    def fake_retry(name, engine, *, attempt, state, should_continue):
+    def fake_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         retried.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA"}
 
@@ -510,7 +510,7 @@ def test_diagnose_escalates_a_dead_source_after_repeated_failures(monkeypatch):
     _no_llm(monkeypatch)
     calls = []
 
-    def dead(name, engine, *, attempt, state, should_continue):
+    def dead(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "FAILED", "outcome": "FAILED", "rows_inserted": 0,
                 "outcome_note": "5 of 5 items failed or partial"}

@@ -1722,6 +1722,8 @@ class SmartScheduler:
         # Cumulative count of daemon threads that exceeded their timeout
         # and were left running in the background. See class docstring.
         self._orphan_thread_count: int = 0
+        # Key lookup reads config.settings; load it here, never mid-run.
+        puller_run.preload_settings()
         self._load_state_from_db()
         self._warn_registry_divergence()
 
@@ -1991,7 +1993,6 @@ class SmartScheduler:
              lock-skipped run would be indistinguishable from a real one.
         """
         import importlib
-        import os
 
         name = puller["name"]
         timeout_s = puller.get("timeout_s", 120)
@@ -2027,12 +2028,15 @@ class SmartScheduler:
             cls = getattr(mod, puller["cls"])
 
             try:
-                instance = self._build_puller_instance(puller, cls, os.environ)
+                instance = self._build_puller_instance(puller, cls)
             except MissingPullerApiKey as exc:
                 result["status"] = "SKIPPED"
                 result["reason"] = str(exc)
                 return result
 
+            # The catalog row this writer declares, before dispatch: a writer
+            # that declares another row afterwards is FAILED, not fresh.
+            expected_identity = puller_run.writer_identity(instance)
             method = getattr(instance, puller["method"])
             # Registry kwargs are resolved at call time (zero-arg callables
             # run now; should_continue never is). Cooperative-cancellation
@@ -2087,7 +2091,8 @@ class SmartScheduler:
             # refusal applies to the YFinance entry here too; otherwise
             # every run is PARTIAL.
             run = puller_run.conclude(
-                out_box[0], owner_name=name,
+                out_box[0], owner_name=name, writer=instance,
+                expected_identity=expected_identity,
                 normalize_spy_refusal=puller_run.expects_spy_refusal(puller),
             )
             out = run.raw
@@ -2147,15 +2152,16 @@ class SmartScheduler:
         self,
         puller: dict[str, Any],
         cls: type,
-        environ: dict[str, str],
+        environ: dict[str, str] | None = None,
     ) -> Any:
         """Instantiate a puller using the constructor shape declared in registry.
 
-        See puller_run.build_puller; this runner reads keys from ``environ``.
+        See puller_run.build_puller. Keys come from settings, then the
+        environment, like every runner (2026-12-03); an explicit ``environ``
+        mapping (tests) is the only key source when given.
         """
-        return puller_run.build_puller(
-            puller, cls, self.engine, lookup_key=puller_run.environ_key_lookup(environ),
-        )
+        lookup = None if environ is None else puller_run.environ_key_lookup(environ)
+        return puller_run.build_puller(puller, cls, self.engine, lookup_key=lookup)
 
     def _update_last_pull(self, name: str) -> None:
         """Advance source_catalog.last_pull_at for the row this entry writes.
