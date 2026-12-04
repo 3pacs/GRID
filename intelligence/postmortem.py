@@ -37,6 +37,13 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.realized_outcomes import (
+    V3,
+    PostgresSettledMarket,
+    SettledMarket,
+    graded_side,
+    settled_path,
+)
 from intelligence import miss_population
 from intelligence.miss_population import PREDICTIONS, TRADES, MissStore, PostgresMissStore, Window
 from oracle.entry_price_policy import entry_price_score_note
@@ -480,6 +487,7 @@ def generate_postmortem(
     emit: Callable[[Any], Any] | None = None,
     llm: Callable[..., dict[str, Any]] | None = None,
     clock: Callable[[], datetime] | None = None,
+    market: SettledMarket | None = None,
 ) -> PostMortem | None:
     """Generate a full post-mortem for a failed options trade.
 
@@ -492,8 +500,8 @@ def generate_postmortem(
         engine: SQLAlchemy engine.
         trade_id: options_recommendations.id
         narrate: Ask the LLM for the narrative fields.
-        records, emit, llm, clock: the writer's seams (``WRITER_SEAMS_DOC``); None is the
-            production adapter.
+        records, emit, llm, clock, market: the writer's seams (``WRITER_SEAMS_DOC``); None is
+            the production adapter.
 
     Returns:
         PostMortem, or None if the trade is not found, not a recordable miss
@@ -545,10 +553,13 @@ def generate_postmortem(
     # Same contract as the prediction path below: an entry price nobody
     # recorded stays None rather than becoming a stated $0.00 entry.
     entry_f = float(entry_price) if entry_price is not None else None
-    strike_f = float(strike) if strike else 0.0
-    target_f = float(target_price) if target_price else 0.0
+    # A strike or target nobody recorded is None, not a stated $0.00 (slice E, Q6).
+    strike_f = _finite_positive(strike)
+    target_f = _finite_positive(target_price)
     actual_ret = float(actual_return)   # finite: the guard above refused anything else
-    float(confidence) if confidence else 0.0
+    # One clock (slice E, Q4): the price path is read as known at this instant, and the same
+    # instant dates the record and the event window.
+    now = (clock or _utcnow)()
 
     # Parse sanity_status
     sanity = _parse_json(sanity_status)
@@ -568,10 +579,12 @@ def generate_postmortem(
     if decision_opposing:
         data_at_decision["decision_signals_opposing"] = decision_opposing
 
-    # Load price path from entry to outcome, tracking which source supplied it
-    price_path, price_source = _load_price_path_with_source(
-        engine, ticker, generated_at, closed_at or expiry,
+    # The underlying's Settled closes from the decision to the close (or expiry), known at now.
+    price_path, path_basis = _load_settled_price_path(
+        engine, ticker, decision_at=generated_at, expiry=expiry, closed_at=closed_at,
+        now=now, market=market,
     )
+    data_at_decision["price_path_basis"] = path_basis
 
     # Underlying spot at decision/entry time (PIT-safe, same price source as
     # the path). options_recommendations.entry_price is the option premium, NOT
@@ -580,7 +593,7 @@ def generate_postmortem(
     # and reconstructed scanner context never does (Codex HOLD 6030815214);
     # when nothing qualifies, the reason is kept with the record, not a guess.
     underlying_spot, spot_note = _load_underlying_entry_spot(
-        engine, ticker, generated_at, data_at_decision, price_source=price_source,
+        engine, ticker, generated_at, data_at_decision, price_source=PRICE_PATH_SOURCE,
     )
     if underlying_spot is not None:
         data_at_decision["underlying_entry_spot"] = underlying_spot
@@ -632,7 +645,6 @@ def generate_postmortem(
         llm=llm,
     )
 
-    now = (clock or _utcnow)()
     miss_at = _as_utc(closed_at)
 
     pm = PostMortem(
@@ -696,6 +708,7 @@ def generate_prediction_postmortem(
     emit: Callable[[Any], Any] | None = None,
     llm: Callable[..., dict[str, Any]] | None = None,
     clock: Callable[[], datetime] | None = None,
+    market: SettledMarket | None = None,
 ) -> PostMortem | None:
     """Generate a full post-mortem for a failed oracle prediction.
 
@@ -770,7 +783,9 @@ def generate_prediction_postmortem(
     # "with 0% confidence" into the LLM prompt below, both of which read as
     # findings about the prediction rather than as missing data.
     entry_f = float(entry_price) if entry_price is not None else None
-    target_f = float(target_price) if target_price else 0.0
+    # The prediction's target price (None when unrecorded, never $0.00). Oracle predictions
+    # have no strike; the target is never narrated as one (slice E, Q6).
+    target_f = _finite_positive(target_price)
     # oracle_predictions.pnl_pct is stored in PERCENT POINTS (-50.24 means
     # -50.24%), the same unit as actual_move_pct (2,317,610 of 2,317,610
     # scored rows agree). PostMortem.actual_return is a FRACTION everywhere
@@ -789,7 +804,8 @@ def generate_prediction_postmortem(
     data_at_decision = {
         "model_name": model_name,
         "confidence": conf,
-        "expected_move_pct": float(expected_move) if expected_move else 0.0,
+        # Unstated is None; a stated 0 stays 0 (slice E, Q6).
+        "expected_move_pct": _finite_or_none(expected_move),
         "signals": signals,
         "anti_signals": anti_signals,
         "flow_context": flow_context,
@@ -805,8 +821,15 @@ def generate_prediction_postmortem(
         f"{conf_str} confidence based on signals: {', '.join(signal_names[:5])}"
     )
 
-    # Load price path
-    price_path = _load_price_path(engine, ticker, created_at, scored_at or expiry)
+    # One clock (slice E, Q4) for the path read, the record date and the event window.
+    now = (clock or _utcnow)()
+
+    # The underlying's Settled closes from creation to expiry (never to scored_at past the
+    # expiry), known at now.
+    price_path, path_basis = _load_settled_price_path(
+        engine, ticker, decision_at=created_at, expiry=expiry, now=now, market=market,
+    )
+    data_at_decision["price_path_basis"] = path_basis
 
     # Classify
     category, root_cause, signals_wrong, signals_right, what_missed = _classify_prediction_failure(
@@ -815,16 +838,17 @@ def generate_prediction_postmortem(
         entry_price=entry_f,
         target=target_f,
         expiry=expiry,
-        actual_price=float(actual_price) if actual_price else None,
-        actual_move_pct=float(actual_move_pct) if actual_move_pct else None,
+        # A missing value is None; a measured 0.0 move stays 0.0 (slice E, Q6).
+        actual_price=_finite_positive(actual_price),
+        actual_move_pct=_finite_or_none(actual_move_pct),
         signals=signals,
         anti_signals=anti_signals,
         price_path=price_path,
     )
 
     what_happened = _summarise_what_happened(
-        ticker, direction, entry_f, target_f,
-        "miss", actual_ret, price_path,
+        ticker, direction, entry_f, None,
+        "miss", actual_ret, price_path, target=target_f,
     )
 
     what_missed_final, recommended_fix, analysis_confidence, analysis_method = _narrative_fields(
@@ -845,7 +869,6 @@ def generate_prediction_postmortem(
         llm=llm,
     )
 
-    now = (clock or _utcnow)()
     miss_at = _as_utc(scored_at)
 
     pm = PostMortem(
@@ -1608,8 +1631,11 @@ def _emit_prediction_postmortem(
 #   records  a RecordStore (None: PostgresRecordStore(engine), i.e. ``_store_postmortem``);
 #   emit     a callable taking a contract (None: ``contracts.emit.emit``; InMemoryEmit in tests);
 #   llm      the narrator, called like ``_get_llm_postmortem`` (None: that function, the LLM router);
-#   clock    returns an aware now for ``generated_at`` and the event window (None: ``_utcnow``).
-WRITER_SEAMS_DOC = "records, emit, llm, clock"
+#   clock    returns an aware now for the price-path read, ``generated_at`` and the event window
+#            (None: ``_utcnow``);
+#   market   the realized-outcome seam the price path is read through
+#            (None: ``evaluation.realized_outcomes.PostgresSettledMarket``; InMemorySettledMarket in tests).
+WRITER_SEAMS_DOC = "records, emit, llm, clock, market"
 
 
 class RecordStore(Protocol):
@@ -2463,76 +2489,86 @@ def _reconstruct_decision_data(
     return data
 
 
-def _load_price_path_with_source(
+# ── Price path: Settled closes through the realized-outcome seam (slice E, Q5) ──
+#
+# A new record's price path is the underlying's Settled closes from the decision's
+# session to the end of its window, read through evaluation.realized_outcomes
+# (``settled_path``): settled closes only (received at or after 17:00 New York on
+# the session date), received at or before the writer's one clock ``now``, nothing
+# dated after the expiry, every close on the decision date's share basis, and
+# Tiingo-anchored under ``oracle_expiry_close_v3`` (ADR 0001: a Yahoo close
+# corroborates but never prices a date alone). A date with no Settled close is
+# absent from the path; a window with none is an empty path whose reason is kept
+# in ``data_at_decision['price_path_basis']``: never a 0.0, and never a fallback to
+# options_daily_signals spot (descriptive context, not a close) or to a Yahoo-only
+# close. Records written before this rule keep the path they were written with.
+
+PRICE_PATH_RULE = V3
+PRICE_PATH_SOURCE = "settled_closes"
+# Path sources made of closes: the entry anchor is then a completed close, never scanner spot.
+_CLOSE_PATH_SOURCES = frozenset({PRICE_PATH_SOURCE, "raw_series"})
+
+
+def _ny_date(val: Any) -> date | None:
+    """The New York date of an instant, or the date of a bare date value."""
+    clock = _decision_clock(val)
+    return clock.astimezone(_ET).date() if clock is not None else _to_date(val)
+
+
+def _load_settled_price_path(
     engine: Engine,
     ticker: str,
-    start_date: Any,
-    end_date: Any,
-) -> tuple[list[dict], str | None]:
-    """Load day-by-day underlying price data from entry to exit plus source tag.
+    *,
+    decision_at: Any,
+    expiry: Any,
+    now: datetime,
+    closed_at: Any = None,
+    market: SettledMarket | None = None,
+) -> tuple[list[dict], dict[str, Any]]:
+    """``(path, basis)``: the underlying's Settled closes from decision to window end, known at ``now``.
 
-    Returns ``(path, source)`` where ``source`` is ``"options_daily_signals"``,
-    ``"raw_series"``, or ``None`` when no rows were found.
+    The window starts on the decision's New York date and ends at the expiry, or on
+    ``closed_at``'s date when the position closed earlier; it never reaches past the
+    expiry (a prediction scored days after its expiry is still read to its expiry).
+    ``path`` is ``[{"date", "price", "source"}]``, oldest first, prices on the
+    decision date's share basis. ``basis`` states the source, rule, clock and window,
+    and when the path is empty why (``unavailable``). ``market`` is the seam (None:
+    :class:`~evaluation.realized_outcomes.PostgresSettledMarket` on ``engine``).
     """
-    start = _to_date(start_date)
-    end = _to_date(end_date)
-    if not start or not end:
-        return [], None
+    start = _ny_date(decision_at)
+    ends = [d for d in (_to_date(expiry), _ny_date(closed_at)) if d is not None]
+    end = min(ends) if ends else None
+    basis: dict[str, Any] = {
+        "source": PRICE_PATH_SOURCE,
+        "rule": PRICE_PATH_RULE.version,
+        "known_at": now.isoformat(),
+        "start": start.isoformat() if start else None,
+        "end": end.isoformat() if end else None,
+        "basis_date": start.isoformat() if start else None,
+    }
+    if start is None or end is None or end < start:
+        basis["sessions"] = 0
+        basis["unavailable"] = "no window between the decision and the expiry"
+        return [], basis
 
-    path: list[dict] = []
+    def read(m: SettledMarket) -> list:
+        return settled_path(m, ticker, start=start, end=end, known_at=now,
+                            basis_date=start, rule=PRICE_PATH_RULE)
 
-    with engine.connect() as conn:
-        # Try options_daily_signals first
-        rows = conn.execute(visible_sql("""
-            SELECT signal_date, spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date >= :s AND signal_date <= :e
-              AND spot_price > 0
-            ORDER BY signal_date
-        """), {"t": ticker, "s": start, "e": end}).fetchall()
-
-        if rows:
-            for r in rows:
-                price = _finite_positive(r[1])
-                if price is not None:
-                    path.append({"date": str(r[0]), "price": price})
-            if path:
-                return path, "options_daily_signals"
-
-        # Fallback to raw_series (latest vintage per obs_date)
-        rows = conn.execute(text("""
-            SELECT obs_date, value FROM raw_series
-            WHERE series_id = :sid
-              AND obs_date >= :s AND obs_date <= :e
-              AND pull_status = 'SUCCESS'
-              AND value > 0
-            ORDER BY obs_date ASC, pull_timestamp DESC
-        """), {"sid": f"YF:{ticker}:close", "s": start, "e": end}).fetchall()
-
-        seen_dates: set[str] = set()
-        for r in rows:
-            d_str = str(r[0])
-            if d_str in seen_dates:
-                continue
-            price = _finite_positive(r[1])
-            if price is not None:
-                seen_dates.add(d_str)
-                path.append({"date": d_str, "price": price})
-
-    return (path, "raw_series") if path else ([], None)
-
-
-def _load_price_path(
-    engine: Engine,
-    ticker: str,
-    start_date: Any,
-    end_date: Any,
-) -> list[dict]:
-    """Load day-by-day price data from entry to exit.
-
-    Returns a list of {date, price} dicts.
-    """
-    path, _ = _load_price_path_with_source(engine, ticker, start_date, end_date)
-    return path
+    if market is not None:
+        points = read(market)
+    else:
+        with engine.connect() as conn:
+            points = read(PostgresSettledMarket(conn))
+    path = [{"date": p.obs_date.isoformat(), "price": p.price, "source": p.close.source}
+            for p in points]
+    basis["sessions"] = len(path)
+    if not path:
+        basis["unavailable"] = (
+            f"no Settled close of {ticker} from {start.isoformat()} to {end.isoformat()} "
+            f"was known at {now.isoformat()} under {PRICE_PATH_RULE.version}"
+        )
+    return path, basis
 
 
 def _load_underlying_entry_spot(
@@ -2547,7 +2583,9 @@ def _load_underlying_entry_spot(
 
     ``decision_date`` is the decision clock (``generated_at``). The anchor
     shares the price source that supplied ``price_path``:
-      - ``"raw_series"`` or ``None`` (no path loaded): the newest completed
+      - ``PRICE_PATH_SOURCE`` (every new trade record: the path is Settled
+        closes, :func:`_load_settled_price_path`), the legacy ``"raw_series"``,
+        or ``None`` (no path loaded): the newest completed
         ``YF:{ticker}:close`` known at the clock
         (:class:`evaluation.prices.CompletedCloseAccessor`);
       - ``"options_daily_signals"``: none. Its spot values are descriptive
@@ -2567,7 +2605,7 @@ def _load_underlying_entry_spot(
 
     linked = _scanner_with_lineage(data_at_decision)
     linked_spot = _finite_positive(linked.get("spot_price"))
-    if price_source != "raw_series" and linked_spot is not None:
+    if price_source not in _CLOSE_PATH_SOURCES and linked_spot is not None:
         return linked_spot, (
             f"options_daily_signals {linked.get('signal_date')} with recorded lineage "
             f"({linked.get('lineage')})"
@@ -2645,8 +2683,8 @@ def _classify_failure(
     ticker: str,
     direction: str,
     entry_price: float | None,
-    strike: float,
-    target: float,
+    strike: float | None,
+    target: float | None,
     expiry: Any,
     outcome: str,
     actual_return: float,
@@ -2841,7 +2879,7 @@ def _classify_prediction_failure(
     ticker: str,
     direction: str,
     entry_price: float | None,
-    target: float,
+    target: float | None,
     expiry: Any,
     actual_price: float | None,
     actual_move_pct: float | None,
@@ -2852,18 +2890,24 @@ def _classify_prediction_failure(
     """Classify a prediction failure into a category.
 
     Similar logic to trade classification but works with oracle signals.
+
+    The stored direction is read as the side it is graded as
+    (``evaluation.realized_outcomes.graded_side``): BULLISH as a CALL, BEARISH
+    as a PUT. A direction that is not gradeable gets no signal alignment and
+    no timing verdict (the writer never records one; slice E, Q6).
     """
     signals_wrong: list[str] = []
     signals_right: list[str] = []
+    side = graded_side(direction)
+    target_dir = {"CALL": "bullish", "PUT": "bearish"}.get(side or "")
 
     # Analyse which signals were right/wrong
-    if isinstance(signals, list):
+    if isinstance(signals, list) and target_dir is not None:
         for sig in signals:
             if not isinstance(sig, dict):
                 continue
             name = sig.get("name", "unknown")
             sig_dir = sig.get("direction", "neutral")
-            target_dir = "bullish" if direction in ("CALL", "LONG") else "bearish"
             if sig_dir == target_dir:
                 signals_wrong.append(name)  # aligned with prediction but prediction failed
             elif sig_dir != "neutral":
@@ -2910,10 +2954,10 @@ def _classify_prediction_failure(
             if not price:
                 continue
             move = (price - entry_price) / entry_price * 100
-            if direction in ("CALL", "LONG") and move > 1.0:
+            if side == "CALL" and move > 1.0:
                 direction_was_right = True
                 break
-            elif direction in ("PUT", "SHORT") and move < -1.0:
+            elif side == "PUT" and move < -1.0:
                 direction_was_right = True
                 break
 
@@ -2948,7 +2992,7 @@ def _classify_prediction_failure(
     return (
         "wrong_signal",
         f"Model predicted {direction} for {ticker} but actual move was "
-        f"{actual_move_pct:+.1f}%." if actual_move_pct else
+        f"{actual_move_pct:+.1f}%." if actual_move_pct is not None else
         f"Model predicted {direction} for {ticker} but the prediction missed.",
         signals_wrong,
         signals_right,
@@ -2960,12 +3004,19 @@ def _summarise_what_happened(
     ticker: str,
     direction: str,
     entry_price: float | None,
-    strike: float,
+    strike: float | None,
     outcome: str,
     actual_return: float,
     price_path: list[dict],
+    *,
+    target: float | None = None,
 ) -> str:
-    """Build a factual summary of what happened."""
+    """Build a factual summary of what happened.
+
+    ``strike`` is an option's strike and ``target`` a price target; either is
+    left out when there is none (an Oracle prediction has no strike), never
+    printed as $0.00 and never one in place of the other.
+    """
     # "entered at $0.00" was, for a NULL, a measurement nobody took — it read
     # as a finding about the prediction. A NULL says so instead of printing a
     # price. A *measured* zero still prints as $0.00, because that is what was
@@ -2977,7 +3028,12 @@ def _summarise_what_happened(
         entry_str = "no measured entry price"
     else:
         entry_str = f"entered at ${float(entry_price):.2f} — {entry_note}"
-    parts = [f"{ticker} {direction}: {entry_str}, strike ${strike:.2f}."]
+    levels = [entry_str]
+    if strike is not None:
+        levels.append(f"strike ${strike:.2f}")
+    if target is not None:
+        levels.append(f"target ${target:.2f}")
+    parts = [f"{ticker} {direction}: {', '.join(levels)}."]
 
     if price_path:
         first_price = price_path[0].get("price")
