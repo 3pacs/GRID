@@ -83,7 +83,7 @@ def _same_outcome_deltas(a: ro.RealizedOutcome, b: ro.RealizedOutcome) -> list[s
         out.append("close")
     if round(a.move_pct, 2) != round(b.move_pct, 2):
         out.append("stored_move")
-    va, vb = a.evidence[0], b.evidence[0]
+    va, vb = a.close, b.close
     if va.source != vb.source:
         out.append("source")
     if va.received_at != vb.received_at:
@@ -143,8 +143,8 @@ def parity(engine: Engine, *, days: int = 45, now: datetime | None = None) -> di
         max_move_pp = max(max_move_pp, abs(b.move_pct - a.move_pct))
         if len(same) < _MAX_EXAMPLES:
             same.append({"id": p.id, "ticker": p.ticker, "expiry": str(p.expiry), "deltas": kinds,
-                         "old": [a.raw_close, a.evidence[0].source, str(a.evidence[0].received_at)],
-                         "new": [b.raw_close, b.evidence[0].source, str(b.evidence[0].received_at)]})
+                         "old": [a.raw_close, a.close.source, str(a.close.received_at)],
+                         "new": [b.raw_close, b.close.source, str(b.close.received_at)]})
     return {
         "as_of": now.isoformat(),
         "days": days,
