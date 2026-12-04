@@ -67,6 +67,7 @@ __all__ = [
     "NOTE_NO_PRICE",
     "NOTE_NO_SESSION",
     "NO_DATA_TAG_OPEN",
+    "PathClose",
     "PostgresSettledMarket",
     "Prediction",
     "RULES",
@@ -87,6 +88,7 @@ __all__ = [
     "session_close_utc",
     "session_settled_utc",
     "settled_closes",
+    "settled_path",
     "verdict_for",
     "yf_symbol",
 ]
@@ -675,6 +677,45 @@ def settled_closes(
         chosen = _choose(vintages, ticker, d, rule, basis_date=d, splits=splits).close
         if chosen is not None:
             out[d] = chosen
+    return out
+
+
+@dataclass(frozen=True)
+class PathClose:
+    """One session's Settled close on a fixed share basis: a point of a price path."""
+
+    obs_date: date
+    close: CloseVintage
+    price: float
+    split_factor: float
+
+
+def settled_path(
+    market: SettledMarket, ticker: str, *, start: date, end: date, known_at: datetime,
+    basis_date: date | None, rule: GradingRule | str,
+) -> list[PathClose]:
+    """The Settled closes in ``[start, end]`` known at ``known_at``, on ``basis_date``'s share basis.
+
+    For readers of the path between a decision and its expiry (postmortems).
+    Each date is chosen exactly as :func:`settled_closes` chooses it under
+    ``rule`` (named by the caller: no default, so a Yahoo-only rule is never
+    picked by accident); a date with no Settled close is absent, never 0 and
+    never filled. Each close is put on ``basis_date``'s share basis with the
+    split book known at ``known_at``. Oldest first.
+    """
+    known_at = _clock(known_at, "known_at")
+    rule = _rule(rule)
+    if end < start:
+        return []
+    closes = settled_closes(market, ticker, start=start, end=end, known_at=known_at, rule=rule)
+    if not closes:
+        return []
+    book = _known_splits(market.split_events(ticker, known_at=known_at), known_at)
+    out: list[PathClose] = []
+    for d in sorted(closes):
+        price, factor = close_in_entry_basis(closes[d], basis_date, book)
+        if _positive_finite(price):
+            out.append(PathClose(d, closes[d], price, factor))
     return out
 
 

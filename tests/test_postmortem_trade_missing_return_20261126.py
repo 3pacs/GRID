@@ -49,7 +49,7 @@ def _generate(monkeypatch, actual_return, outcome="LOSS"):
     # A known close inside the event window on a fixed clock: only a known recent miss emits (2026-11-27).
     monkeypatch.setattr(pm_mod, "_utcnow", lambda: datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc))
     monkeypatch.setattr(pm_mod, "_reconstruct_decision_data", lambda _e, _t, _g, s, d: {})
-    monkeypatch.setattr(pm_mod, "_load_price_path_with_source", lambda *_a, **_k: ([], None))
+    monkeypatch.setattr(pm_mod, "_load_settled_price_path", lambda *_a, **_k: ([], {}))
     monkeypatch.setattr(pm_mod, "_load_underlying_entry_spot", lambda *_a, **_k: (100.0, "fixture"))
     monkeypatch.setattr(pm_mod, "_get_llm_postmortem", lambda **kw: seen.update(kw) or {})
     monkeypatch.setattr(pm_mod, "_store_postmortem", lambda _e, pm, **_k: stored.append(pm))
