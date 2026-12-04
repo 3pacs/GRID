@@ -64,8 +64,9 @@ def test_etf_flows_runs_on_its_schedule_but_is_not_repaired() -> None:
 
 
 def test_the_failed_list_filter_drops_etf_flows_before_diagnosis() -> None:
-    # diagnose_and_fix_pulls drops every failed row whose normalized name is
-    # in _held_source_names() before any diagnosis or _retry_source call.
+    # diagnose_and_fix_pulls admits every failed row through the repair
+    # ledger, whose first refusal is a hold (_held_source_names, every alias),
+    # and drops the held ones before any diagnosis or _retry_source call.
     import ast
     import pathlib
 
@@ -73,7 +74,16 @@ def test_the_failed_list_filter_drops_etf_flows_before_diagnosis() -> None:
     (fn,) = [n for n in ast.parse(source).body
              if isinstance(n, ast.FunctionDef) and n.name == "diagnose_and_fix_pulls"]
     body = ast.get_source_segment(source, fn)
-    assert body.index("held = _held_source_names()") < body.index("_retry_source(")
+    admitted = body.index("ledger.admit(")
+    assert admitted < body.index("_ask_hermes") < body.index("_retry_source(")
+    assert admitted < body.index("repair_ledger.HELD")
+    from datetime import datetime, timezone
+
+    from scripts import hermes_repair_ledger as rl
+
+    ledger = rl.RepairLedger()                       # the real registry holds
+    verdict = ledger.admit("INSTITUTIONAL_FLOWS", datetime.now(timezone.utc))
+    assert isinstance(verdict, rl.Refuse) and verdict.reason == rl.HELD
     held = hf._held_source_names()
     assert hf._normalize_source_key("INSTITUTIONAL_FLOWS") in held
 
