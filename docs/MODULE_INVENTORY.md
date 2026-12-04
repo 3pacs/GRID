@@ -879,6 +879,13 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `event_row`, `apply_write_plan`
 **Reads:** `__future__`, `contextlib`, `datetime`, `intelligence`, `json`, `pandas`, `sqlalchemy`, `typing`
 
+#### `intelligence/miss_population.py` — 506 LOC
+**Docstring:** Recordable misses: which failures get a postmortem record. The one home of that rule (slice E PR 1, 2026-12-03).
+**Functions:** `refusal`, `is_recordable`, `Window`, `population_sql`, `miss_at_sql`, `MissStore`, `PostgresMissStore`, `InMemoryMissStore`, `Candidate`, `Coverage`
+**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `evaluation`, `math`, `sqlalchemy`, `store`, `typing`
+**Imported by:** `intelligence/postmortem.py`, `scripts/postmortem_backfill.py`, `scripts/miss_population_parity.py`
+**Notes:** A prediction is recordable when it is in the visible Oracle view, verdict `miss`, finite `pnl_pct`, a gradeable direction (CALL/PUT/BULLISH/BEARISH, `evaluation.realized_outcomes.GRADEABLE_DIRECTIONS`), `scored_at` set, and not `astrogrid:%`; a trade when its outcome is LOSS/EXPIRED with a finite `actual_return`. Windows derive from an aware `now` (no `date.today()`, no `CURRENT_DATE`). The batch selector and waiting count, `postmortem_coverage`, the backfill and the writer guards read through it; `scripts/parallel_postmortem_runner.py` was retired with it.
+
 #### `intelligence/pocket_lining.py` — 284 LOC
 **Docstring:** GRID Intelligence — Pocket-Lining Detection.
 **Functions:** `assess_pocket_lining`
@@ -4003,6 +4010,12 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `config`, `datetime`, `io`, `loguru`, `minio`
 **Imported by:** `api/routers/blob.py`
 
+#### `store/etf_flow_windows.py` — 406 LOC
+**Docstring:** ETF flow over a window: the one read of the ``ETF_FLOW:<T>:{5d,20d,accel}`` series.
+**Functions:** `read_etf_flow_window` (tickers, a window in New York exchange sessions or a calendar start, `as_of` / aware `as_of_ts` -> per-ETF values with the unit named, "unsigned dollar volume", and `known_at`; vintage rule SUCCESS, newest pull, id tiebreak, pulled by the end of UTC day `as_of`, via `store.observations.read_window_known_at`), `EtfFlowWindow`, `EtfFlowValue`, `session_window_start`, `series_id`, `UNITS`, `METRICS`, `VINTAGE_RULE`, `read_etf_flow_span` (one value per ETF over a span, owner decision Q2: the latest 5d for up to 5 sessions, the latest 20d for longer, dated within the metric's own sessions), `EtfFlowSpan`, `sessions_in_span`, `span_metric`, `SPAN_RULE`, `read_etf_flow_payloads` (raw_payload of the exact vintage read)
+**Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `ingestion`, `json`, `sqlalchemy`, `store`, `typing`
+**Imported by:** `analysis/money_flow_engine/etf_flow_evidence.py`, `analysis/money_flow_engine/layer_institutional.py`, `analysis/money_flow_engine/layer_market.py`, `analysis/money_flow_engine/layer_crypto.py`, `intelligence/dollar_flows.py`, `ingestion/flow_materializer.py`, `api/routers/flows.py`
+
 #### `store/graph.py` — 424 LOC
 **Docstring:** Apache AGE graph query wrapper for GRID.
 **Functions:** `GraphStore`, `analytics_table`, `get_actor_analytics`, `get_community_members`, `get_top_actors`, `get_community_list`, `get_community_category_mix`, `get_graph_store`
@@ -5035,13 +5048,20 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Notes:** A read-only price accessor with no network calls. `PITPriceAccessor` reads the exact `YF:{ticker}:{field}` raw series for the provisional signal evaluator (`evaluation/signal_outcomes.py`, `scripts/evaluate_signals.py`). It never reads resolved features, and it refuses crypto, ambiguous multi-valued dates and unverified raw-close cutovers. `CompletedCloseAccessor` maps `(instrument, as_of)` to a `PricePoint` over completed US closes, pooling yfinance and TIINGO (`COMPLETED_CLOSE_SOURCES`) through `store.observations.read_completed_closes`, with vintages known at `evaluated_at`. A close counts as complete after 17:00 ET on NYSE sessions (`us_listed_close_boundary`), and closes whose vintages disagree are refused as ambiguous. `evaluation/signal_outcomes.py` uses it for corrected scoring. `intelligence/hypothesis_trials.py` reuses `us_listed_close_boundary` and `COMPLETED_CLOSE_SOURCES`, and `intelligence/sleuth_intersections.py` mirrors its ticker patterns.
 **Tests:** `tests/test_evaluation_prices.py`, `tests/test_signal_outcomes.py`, `tests/test_signal_outcome_persistence.py`
 
-##### `evaluation/realized_outcomes.py` — 1096 LOC
+##### `evaluation/realized_outcomes.py` — 1273 LOC
 **Docstring:** Realized outcomes of Oracle predictions: the one home of the grading rule.
 **Functions:** `realize`, `grade_due_predictions`, `rescore_predictions`, `settled_closes`, `close_in_entry_basis`, `verdict_for`, `GradingRule`, `RULES`, `LIVE_RULE`, `Prediction`, `RealizedOutcome`, `GradedPrediction`, `GradingRun`, `RescoreRun`, `CloseVintage`, `SettledMarket`, `PostgresSettledMarket`, `InMemorySettledMarket`, `expiry_session_date`, `session_close_utc`, `session_settled_utc`, `close_series_id`, `graded_side`
 **Reads:** `__future__`, `collections`, `dataclasses`, `datetime`, `ingestion`, `loguru`, `math`, `oracle`, `sqlalchemy`, `store`, `typing`, `zoneinfo`
 **Imported by:** `oracle/engine.py`, `oracle/calibration.py`, `evaluation/edge_report.py`, `scripts/score_oracle_trades.py`
-**Notes:** Owns the rule that turns an Oracle prediction into a **Realized outcome** (GLOSSARY.md: Verdict, Pending, Held, No data) and the only guarded pending-to-final write on `oracle_predictions`. Rules are versioned data (`RULES`; `LIVE_RULE` = `oracle_expiry_close_v2_1`: v2's rule with closes read through `read_completed_closes`, renamed because the 2026-12-01 production parity run found 3 differing verdicts; `oracle_expiry_close_v2` is a historical name in `HISTORICAL_RULE_VERSIONS`); `grade_due_predictions` takes no rule. Seam: `SettledMarket` (settled closes + split book), with `PostgresSettledMarket` (one `read_completed_closes` call per source, `read_splits` under the YF symbol) and `InMemorySettledMarket`. Direction is read, never rewritten (BULLISH graded as CALL, BEARISH as PUT, anything else No data); `GRADEABLE_DIRECTION_SQL` keeps `oracle/calibration.py` and `evaluation/edge_report.py` on the same mapping. ADR: `docs/adr/0001-grading-reads-pooled-settled-closes.md`.
+**Notes:** Owns the rule that turns an Oracle prediction into a **Realized outcome** (GLOSSARY.md: Verdict, Pending, Held, No data) and the only guarded pending-to-final write on `oracle_predictions`. Rules are versioned data (`RULES`; `LIVE_RULE` = `oracle_expiry_close_v2_1`: v2's rule with closes read through `read_completed_closes`, renamed because the 2026-12-01 production parity run found 3 differing verdicts; `oracle_expiry_close_v2` is a historical name in `HISTORICAL_RULE_VERSIONS`); `grade_due_predictions` takes no rule. `oracle_expiry_close_v3` (shadow only, via `rescore_predictions`): Tiingo anchors, yfinance corroborates within 0.05% on one split basis (`_v3_anchor`, ADR 0001 as amended 2026-12-03), except instruments that cannot split (`store.observations.cannot_split`: indices, futures, FX, crypto, DXY), which price on any source; rescores record No data rows with reason and JSONB evidence (migration `op_rescores_no_data_20261203`, table append-only). Seam: `SettledMarket` (settled closes + split book), with `PostgresSettledMarket` (one `read_completed_closes` call per source, `read_splits` under the YF symbol) and `InMemorySettledMarket`. Direction is read, never rewritten (BULLISH graded as CALL, BEARISH as PUT, anything else No data); `GRADEABLE_DIRECTION_SQL` keeps `oracle/calibration.py` and `evaluation/edge_report.py` on the same mapping. ADR: `docs/adr/0001-grading-reads-pooled-settled-closes.md`.
 **Tests:** `tests/test_realized_outcomes.py`, `tests/test_realized_outcomes_pg.py`, `tests/test_score_oracle_trades_expiry_close.py`, `tests/test_oracle_null_readers.py`, `tests/test_oracle_null_policy_pg.py`
+
+##### `evaluation/rescore_table.py` — 251 LOC
+**Docstring:** The shape of ``oracle_prediction_rescores``: one check for the migration and the writer.
+**Functions:** `table_status`, `require_ready`
+**Imported by:** `migrations/versions/op_rescores_no_data_20261203.py`, `evaluation/realized_outcomes.py`
+**Notes:** Reads the catalog and says `absent`, `legacy` (the CLI-created shape), `ready` (every postcondition of migration `op_rescores_no_data_20261203`: columns, nullability, every constraint's exact definition validated and no extra one, the guard's identity and body, enabled append-only triggers bound to it) or `partial` with the problems. The migration upgrades only `absent`/`legacy`, refuses `partial` before any change and raises unless the result is `ready`; `rescore_predictions(apply=True)` writes only to a `ready` table. Columns only on non-PostgreSQL stand-ins.
+**Tests:** `tests/test_rescore_table.py`, `tests/test_rescores_no_data_migration_pg.py`
 
 ##### `evaluation/signal_outcomes.py` — 1036 LOC
 **Docstring:** Versioned, honest per-signal outcome evaluator (workstream W3b, wired S8).

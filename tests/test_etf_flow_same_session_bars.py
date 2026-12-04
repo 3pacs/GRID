@@ -345,14 +345,15 @@ def test_the_materialized_table_holds_the_newest_vintage_of_each_date(engine, mo
     assert upserted == 2                                              # one row offered per date, not per vintage
 
 
-def test_the_sync_limit_counts_dates_not_vintages(engine, monkeypatch):
-    """Limiting raw rows before choosing the newest vintage spent the limit on
-    the older vintage of the 20th and never reached the 19th."""
+def test_the_sync_window_counts_sessions_not_vintages(engine, monkeypatch):
+    """The sync reads a window of New York sessions through
+    ``store.etf_flow_windows`` (slice F PR 2), so a revised date's older
+    vintage never spends it: four sessions ending the 24th reach the 19th."""
     _first_seen_403_then_revised_to_490(engine)
     _etf_flows_table(engine, monkeypatch)
-    monkeypatch.setattr(flow_materializer, "_ETF_FLOW_SYNC_LIMIT", 2)
+    monkeypatch.setattr(flow_materializer, "_ETF_FLOW_SYNC_SESSIONS", 4)      # 24, 23, 20, 19
 
-    flow_materializer.sync_etf_flows(engine)
+    flow_materializer.sync_etf_flows(engine, as_of=NOV24)
 
     assert _materialized(engine) == {"2026-11-19": 380.0, "2026-11-20": 490.0}
 
@@ -404,13 +405,16 @@ def _node(flow_map, node_id: str):
 
 @pytest.mark.parametrize("as_of,proxy,market", [
     (NOV19, None, None),            # the 19th was first received on the 20th
-    (NOV20, 403.0, 380.0 + 403.0),  # the correction did not exist yet
-    (NOV23, 403.0, 380.0 + 403.0),
-    (NOV24, 490.0, 380.0 + 490.0),  # received that day
+    (NOV20, 403.0, 403.0),          # the correction did not exist yet
+    (NOV23, 403.0, 403.0),
+    (NOV24, 490.0, 490.0),          # received that day
 ], ids=["before_first_receipt", "old_as_of", "day_before_the_correction", "day_of_the_correction"])
 def test_a_past_flow_map_shows_what_was_held_then_in_both_etf_nodes_after_rematerialization(
     engine, monkeypatch, today_is, as_of, proxy, market
 ):
+    """Slice F PR 2 (owner decision Q2): the market node is each ETF's latest
+    5d value, no longer the 19th's and the 20th's overlapping windows added
+    (before: 380 + 403 and 380 + 490)."""
     _materialize_revise_and_materialize_again(engine, monkeypatch)
     today_is(NOV27)
 
@@ -433,49 +437,53 @@ def test_control_the_table_alone_would_give_the_corrected_value_for_the_old_date
     assert leaked == 380.0 + 490.0
 
 
-def test_todays_flow_map_still_reads_the_current_view(engine, monkeypatch, today_is):
+def test_todays_flow_map_reads_the_same_raw_series_as_a_past_one(engine, monkeypatch, today_is):
+    """Slice F PR 2: one read for every as_of. Today's market node no longer
+    sums the ``etf_flows`` current view (before: 380 + 490 from the table)."""
     _materialize_revise_and_materialize_again(engine, monkeypatch)
     today_is(NOV24)
 
     flow_map = money_flow_engine.build_flow_map(engine, as_of=NOV24)
 
     market_node = _node(flow_map, "etf_flows")
-    assert market_node.value == 380.0 + 490.0 and market_node.source == "etf_flows"
-    assert market_node.metadata["evidence"] == "current_view"
+    assert market_node.value == 490.0 and market_node.source == etf_flow_evidence.RAW_SOURCE
+    assert market_node.metadata["evidence"] == "held_by_as_of"
+    assert "unsigned dollar volume" in market_node.metadata["unit"]
     assert _node(flow_map, "etf_flow_proxy").value == 490.0
 
 
-def test_the_market_nodes_dollar_flows_fallback_is_also_withheld_for_a_past_date(engine, today_is):
-    """dollar_flows is rewritten on each normalization: a current view too."""
+def test_the_market_node_never_reads_the_dollar_flows_amounts(engine, today_is):
+    """dollar_flows' etf_flow amounts are 0.3% of dollar volume (a different
+    unit); the market node used them as a fallback today. It reads only the
+    raw series now (owner decision Q3), past or today."""
     with engine.begin() as conn:
         conn.execute(text(
             "INSERT INTO dollar_flows (source_type, amount_usd, direction, flow_date) "
             "VALUES ('etf_flow', 999.0, 'neutral', :d)"), {"d": NOV20})
 
+    for today in (NOV27, NOV20):
+        today_is(today)
+        node = layer_market._build_etf_flows(engine, NOV20)
+        assert node.value is None and node.source == etf_flow_evidence.RAW_SOURCE
+
+
+def test_the_btc_etf_node_reads_the_latest_20d_value(engine, monkeypatch, today_is):
+    """A 30-day span is longer than five sessions, so the node reads each BTC
+    ETF's latest 20d value (owner decision Q2), the same for today and a past date."""
+    _store(engine, NOV20, 1.0, volume=1, pulled=datetime(2026, 11, 20, 15, 0))           # SPY: not a BTC ETF
+    _store(engine, NOV20, 7.0, volume=1, pulled=datetime(2026, 11, 20, 15, 0), series_id="ETF_FLOW:IBIT:5d")
+    _store(engine, NOV20, 10.0, volume=1, pulled=datetime(2026, 11, 20, 15, 0), series_id="ETF_FLOW:IBIT:20d")
+    _store(engine, NOV20, 25.0, volume=1, pulled=datetime(2026, 11, 24, 5, 10), series_id="ETF_FLOW:IBIT:20d")
+
+    for today in (NOV27, NOV24):
+        today_is(today)
+        assert layer_crypto._build_btc_etf_flows_node(engine, NOV24).value == 25.0
     today_is(NOV27)
-    past = layer_market._build_etf_flows(engine, NOV20)
-    assert past.value is None and past.metadata["current_views_withheld"] is True
-
-    today_is(NOV20)
-    current = layer_market._build_etf_flows(engine, NOV20)
-    assert current.value == 999.0 and current.source == "dollar_flows:etf_flow"
-
-
-def test_the_btc_etf_node_follows_the_same_rule(engine, monkeypatch, today_is):
-    _store(engine, NOV20, 10.0, volume=1, pulled=datetime(2026, 11, 20, 15, 0), series_id="ETF_FLOW:IBIT:5d")
-    _store(engine, NOV20, 25.0, volume=1, pulled=datetime(2026, 11, 24, 5, 10), series_id="ETF_FLOW:IBIT:5d")
-    _etf_flows_table(engine, monkeypatch)
-    flow_materializer.sync_etf_flows(engine)                             # the table holds 25
-
-    today_is(NOV27)
-    assert layer_crypto._build_btc_etf_flows_node(engine, NOV20).value == 10.0
-    assert layer_crypto._build_btc_etf_flows_node(engine, NOV24).value == 25.0
+    past = layer_crypto._build_btc_etf_flows_node(engine, NOV20)
+    assert past.value == 10.0 and past.source == "raw_series:ETF_FLOW:*:20d"
+    assert past.metadata["metric"] == "20d" and past.metadata["per_ticker_30d"] == {"IBIT": 10.0}
     nothing_held = layer_crypto._build_btc_etf_flows_node(engine, NOV19)
     assert nothing_held.value == 0.0 and nothing_held.source == "estimate"
-
-    today_is(NOV24)
-    current = layer_crypto._build_btc_etf_flows_node(engine, NOV24)
-    assert current.value == 25.0 and current.source == "etf_flows"
 
 
 def test_historical_means_before_todays_utc_date(today_is):
