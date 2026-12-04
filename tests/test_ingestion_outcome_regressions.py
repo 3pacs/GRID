@@ -248,13 +248,25 @@ def test_coverage_and_invalid_count_edges(out, expected, rows):
 def test_repull_zero_check_keeps_cadence_without_reporting_recovery(monkeypatch):
     from scripts import hermes_fixers
 
+    from datetime import datetime, timezone
+
+    from scripts import hermes_repair_ledger as rl
+    from tests.hermes_ledger_support import install_ledger
+
+    ledger = install_ledger(monkeypatch)
     state = MagicMock()
-    state.cooldowns.can_retry.return_value = True
     monkeypatch.setattr(hermes_fixers, "_retry_source", lambda *_a, **_kw:
                         {"outcome": "NO_NEW_DATA", "rows_inserted": 0})
     result = hermes_fixers._execute_hermes_repair_command("REPULL:fixture", MagicMock(), {}, state)
+    # A completed check, not a freshness claim: the command says no_new_data, not ok.
     assert result["status"] == "no_new_data"
-    state.cooldowns.record_attempt.assert_called_once_with("fixture", success=True)
+    # It keeps the source's cadence: a successful attempt starts the ordinary
+    # cooldown, now in the repair ledger on every path (not OperatorState.cooldowns).
+    view = ledger.view("fixture")
+    assert view.last_attempt is not None and view.consecutive_fails == 0
+    verdict = ledger.admit("fixture", datetime.now(timezone.utc))
+    assert isinstance(verdict, rl.Refuse) and verdict.reason == rl.COOLDOWN
+    state.cooldowns.record_attempt.assert_not_called()
 
 
 def test_missing_registry_contracts_are_held_before_provider_import(sched, monkeypatch):

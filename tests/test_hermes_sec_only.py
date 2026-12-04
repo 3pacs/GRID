@@ -855,7 +855,24 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # deadline_at=cycle_deadline; nothing else. No SEC, FINRA, options-
         # adapter or tick change. Needs reviewer acceptance like the prior
         # pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','2b3de739687a3b38b32120c0deada7ca27b4d5416834cfdec95ba5d75134f721'),(SCHED,'\nimport calendar\n','75a0401a1c7e13316c055a6b97c918406c67c7e15d000e919a6edce946bb6189')]:
+        # OPER re-pinned 2b3de739 -> 8671125f (2026-12-04,
+        # claude/repair-ledger-pr1-20261204): slice B PR 1, one per-source
+        # repair ledger (scripts/hermes_repair_ledger.py). The fixers import
+        # list drops fill_data_gaps (deleted, no non-test caller),
+        # _record_deterministic_failure, repair_deterministically_blocked and
+        # note_repair_failure/note_repair_recovered, and gains
+        # _sync_repair_store, settle_repair and the hermes_repair_ledger
+        # module; _STALE_NO_HANDLER is gone; _stale_refresh_not_actionable
+        # asks the ledger's admit() (held incl. repair_hold_reason, too slow,
+        # skip, cooldown, in flight) instead of the deterministic skip and the
+        # no-handler set, and logs once per source and reason; step 2b moves
+        # unchanged in bounds (15 admitted retries, cycle_deadline, attempt=1,
+        # deadline_at) into the new _refresh_stale_sources(), which syncs the
+        # ledger once and records every outcome through settle_repair instead
+        # of state.cooldowns / note_repair_* / _record_deterministic_failure.
+        # No SEC, FINRA, dispatch-prefix, schedule or step-order change. Needs
+        # reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','75a0401a1c7e13316c055a6b97c918406c67c7e15d000e919a6edce946bb6189')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
@@ -865,7 +882,8 @@ class CurrentSecDefaultTests(unittest.TestCase):
         mutations=[
             ('stale_attempted >= 15','stale_attempted >= 16'),
             (' or time.monotonic() >= cycle_deadline',''),
-            ('if state.cooldowns.can_retry(src):','if True:'),
+            ('if _stale_refresh_not_actionable(stale):','if False:'),
+            ('if isinstance(verdict, hermes_repair_ledger.Refuse):','if False:'),
             ('def git_pull() -> dict[str, Any]:','def unintended_git_pull() -> dict[str, Any]:'),
             ('_run_oracle_forward_step(engine, state, dry_run, cycle_result, cycle_deadline)',
              '_run_oracle_forward_step(engine, state, False, cycle_result, cycle_deadline)'),
