@@ -397,12 +397,11 @@ def test_symbol_collision_cl_equity_vs_crude(pg):
     # The option CL is Colgate: 98.71 / 99.67 = -0.96% (griddb's verdict on
     # 2026-11-23). Crude reads only under its own symbol, CL=F;
     # cl_close (crude, in resolved_series) was the old read and would FAIL
-    # the CALL. CL=F has only yfinance closes, and since #1550's known-basis
-    # rule a yfinance close never prices a label alone (no TIINGO close to
-    # establish its split basis), so crude gets no momentum at all.
+    # the CALL. CL=F has only yfinance closes; #1552's known-basis rule
+    # refused them (a yfinance close never prices a stock alone), and the
+    # non-splitting exemption restores them: a futures contract cannot split.
     assert _momentum(pg, "CL").momentum == pytest.approx(98.71 / 99.67 - 1.0)
-    crude = _momentum(pg, "CL=F")
-    assert crude.momentum is None and "no TIINGO close to establish its split basis" in crude.reason
+    assert _momentum(pg, "CL=F").momentum == pytest.approx(83.62 / 88.92 - 1.0)
     assert _cross_asset(pg, "CL", "CALL") == {
         "status": "PASS",
         "reason": "Partial alignment — momentum=-0.96% (CL close 2026-11-13 to 2026-11-20), news_aligned=False",

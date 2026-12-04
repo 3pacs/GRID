@@ -392,6 +392,7 @@ def test_sector_detail_adds_provenance_without_changing_fields(api_engine, monke
     assert set(out["sector_metrics"]) == {
         "relative_strength_1m", "etf_flow_5d", "dark_pool_signal", "dark_pool_as_of",
         "dark_pool_reason", "congressional_activity", "insider_activity",
+        "etf_flow_5d_date", "etf_flow_5d_unit",                 # additive (slice F PR 2)
     }
     _assert_envelope(out, flows._PROV_SECTOR_DETAIL)
 
