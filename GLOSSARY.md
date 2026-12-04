@@ -71,3 +71,7 @@ _Avoid_: status, result, ok
 **Fresh**:
 A **Pull run** that may advance its source's `last_pull_at`: only a SUCCESS, only when the writer's catalog identity did not change during the call, and only when the writer does not publish its own catalog freshness (options). A check that found nothing new is never Fresh.
 _Avoid_: current, up to date, recovered
+
+**Repair ledger**:
+Hermes's one per-source record of repairs (`scripts/hermes_repair_ledger.py`): whether a repair may start (admit: held, recovered since the failure, too slow, skip, cooldown, in flight, in that order) and what each attempt turned out to be (recovered, failed, budget stopped, deterministic, no handler, overran, blacklisted), for every repair path alike. Counted failures, long skips, recoveries and operator clears are stored; pacing and code-defect skips are process memory.
+_Avoid_: cooldown table, repair state, retry bookkeeping

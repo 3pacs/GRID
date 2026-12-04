@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -50,7 +49,10 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from scripts import hermes_fixers as hf
+from scripts import hermes_repair_ledger as rl
 from scripts.hermes_health import OperatorState
+from scripts.hermes_repair_ledger import Outcome, Refuse
+from tests.hermes_ledger_support import install_ledger, reset_fixers_memory
 
 _REQUIRE_ENV = "REQUIRE_HERMES_SLOW_SOURCE_PG"
 FAILED_AT = datetime(2026, 11, 27, 13, 28, tzinfo=timezone.utc)
@@ -87,21 +89,28 @@ def clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_schedule(monkeypatch):
-    monkeypatch.setattr(hf, "_REPAIR_LAST_STARTED", {})
-    monkeypatch.setattr(hf, "_DETERMINISTIC_SKIPS", {})
-    monkeypatch.setattr(hf, "_DIAGNOSIS_CACHE", {})
-    monkeypatch.setattr(hf, "_THROTTLED_WARNINGS", {})
-    monkeypatch.setattr(hf, "_REPEATED_FAILURES", {})
-    monkeypatch.setattr(hf, "_REPAIR_RECOVERED_AT", {})
-    monkeypatch.setattr(hf, "_REPAIRS_IN_FLIGHT", {})
-    monkeypatch.setattr(hf, "_UNROUTED_FAILURES_REPORTED", {})
-    monkeypatch.setattr(hf, "_SCHEDULED_RUNS", dict(_NEVER_READ))
+def ledger(monkeypatch):
+    # A new process: an in-memory repair ledger whose too-slow policy is the
+    # real rule (late-bound, so a patched pull_log read applies).
+    reset_fixers_memory(monkeypatch)
+    fresh = install_ledger(monkeypatch, slow=lambda source, engine: hf._slow_repair_reason(source, engine))
     monkeypatch.setattr(hf, "_relation_exists", lambda *_a: True)
     monkeypatch.setattr(hf, "log_issue", MagicMock())
     monkeypatch.setattr(hf, "resolve_source_issues", MagicMock(return_value=0))
     monkeypatch.setattr("llm.router.get_llm", lambda *a, **k: pytest.fail("LLM not expected"))
-    yield
+    yield fresh
+
+
+def _at(monkeypatch, hours: float) -> datetime:
+    """The repair paths' wall clock, ``hours`` after FAILED_AT (past the ordinary cooldown)."""
+    moved = FAILED_AT + timedelta(hours=hours)
+    monkeypatch.setattr(hf, "_utcnow", lambda: moved)
+    return moved
+
+
+def _skip_reason(ledger, source: str, at: datetime) -> str | None:
+    verdict = ledger.admit(source, at)
+    return verdict.detail if isinstance(verdict, Refuse) and verdict.reason == rl.SKIP else None
 
 
 def _failed(sources: list[str], at: datetime = FAILED_AT) -> Any:
@@ -140,36 +149,38 @@ def _blocking_retry(monkeypatch, release: threading.Event) -> list[str]:
     return calls
 
 
-def test_three_overruns_in_a_row_put_the_source_on_the_long_skip(monkeypatch):
+def test_three_overruns_in_a_row_put_the_source_on_the_long_skip(monkeypatch, ledger):
     monkeypatch.setattr(hf, "REPAIR_BUDGET_SECONDS", 3.0)
     monkeypatch.setattr(hf, "PER_SOURCE_REPAIR_SECONDS", 0.15)
     release = threading.Event()
     calls = _blocking_retry(monkeypatch, release)
     state = OperatorState()
     try:
-        for expected_blocked in (False, False, True, True):
-            state.cooldowns = OperatorState().cooldowns     # past the ordinary 30-minute cooldown
+        for hours, expected_blocked in ((1, False), (2, False), (3, True), (4, True)):
+            now = _at(monkeypatch, hours)                       # past the ordinary 30-minute cooldown
             result = hf.diagnose_and_fix_pulls(_failed(["SYNTH_SLOW"]), False, state)
-            assert (hf.repair_deterministically_blocked("SYNTH_SLOW") is not None) is expected_blocked
+            assert (_skip_reason(ledger, "SYNTH_SLOW", now) is not None) is expected_blocked
     finally:
         release.set()
 
     assert calls == ["SYNTH_SLOW"] * 3, "the fourth pass does not start it again"
     assert result["skipped_deterministic"] == 1 and result.get("per_source_timeouts") == 0
-    until, why = hf._DETERMINISTIC_SKIPS["synth_slow"]
-    assert until - time.monotonic() > 23 * 3600
-    assert "same failure 3x in a row" in why and hf.REPAIR_OVERRAN_REASON in why
+    hist = ledger.view("synth_slow").history
+    assert hist.skip_until - FAILED_AT > timedelta(hours=23)
+    assert "same failure 3x in a row" in hist.skip_reason and hf.REPAIR_OVERRAN_REASON in hist.skip_reason
 
 
-def test_the_overrun_reason_is_the_same_failure_whatever_the_cap(monkeypatch):
-    """No digits and no source name: note_repair_failure compares it as written."""
+def test_the_overrun_reason_is_the_same_failure_whatever_the_cap(ledger):
+    """No digits and no source name: every counted overrun is one failure,
+    whatever cap the cooldown's own reason names."""
     assert not any(ch.isdigit() for ch in hf.REPAIR_OVERRAN_REASON)
-    assert not hf.note_repair_failure("S", hf.REPAIR_OVERRAN_REASON)
-    assert not hf.note_repair_failure("S", hf.REPAIR_OVERRAN_REASON)
-    assert hf.note_repair_failure("S", hf.REPAIR_OVERRAN_REASON)
+    for cap, tripped in ((60, False), (45, False), (12, True)):
+        overran = Outcome(rl.OVERRAN, f"repair exceeded the {cap}s per-source cap", counted=True)
+        assert ledger.record("S", overran, FAILED_AT) is tripped
+    assert hf.REPAIR_OVERRAN_REASON in ledger.view("S").history.skip_reason
 
 
-def test_an_overrun_on_a_budget_cut_short_by_the_pass_deadline_is_not_counted(monkeypatch):
+def test_an_overrun_on_a_budget_cut_short_by_the_pass_deadline_is_not_counted(monkeypatch, ledger):
     """The second source gets what is left of the pass, less than the cap:
     it is cooled down as before, but that says nothing about the source."""
     monkeypatch.setattr(hf, "REPAIR_BUDGET_SECONDS", 1.0)
@@ -183,12 +194,12 @@ def test_an_overrun_on_a_budget_cut_short_by_the_pass_deadline_is_not_counted(mo
         release.set()
 
     assert calls == ["SYNTH_A", "SYNTH_B"] and result["per_source_timeouts"] == 2
-    assert hf._REPEATED_FAILURES["synth_a"][:2] == [hf.REPAIR_OVERRAN_REASON, 1]
-    assert "synth_b" not in hf._REPEATED_FAILURES
-    assert "per-source cap" in state.cooldowns.get_status("SYNTH_B")["last_error"]
+    assert ledger.view("synth_a").history.repeated[:2] == [hf.REPAIR_OVERRAN_REASON, 1]
+    assert ledger.view("synth_b").history.repeated is None
+    assert "per-source cap" in ledger.view("SYNTH_B").last_error
 
 
-def test_a_recovery_between_overruns_restarts_the_count(monkeypatch):
+def test_a_recovery_between_overruns_restarts_the_count(monkeypatch, ledger):
     monkeypatch.setattr(hf, "REPAIR_BUDGET_SECONDS", 3.0)
     monkeypatch.setattr(hf, "PER_SOURCE_REPAIR_SECONDS", 0.15)
     release = threading.Event()
@@ -203,18 +214,16 @@ def test_a_recovery_between_overruns_restarts_the_count(monkeypatch):
     monkeypatch.setattr(hf, "_retry_source", retry)
     state = OperatorState()
     try:
-        for _ in range(5):
-            state.cooldowns = OperatorState().cooldowns
-            hf.diagnose_and_fix_pulls(_failed(["SYNTH_SLOW"]), False, state)
-            # The failed-pull query still lists it after the recovery; the
-            # recovery stamp (the one real-clock write here) is dropped so the
-            # next pass does not depend on how it compares with FAILED_AT.
-            hf._REPAIR_RECOVERED_AT.clear()
+        for hours in range(1, 6):
+            now = _at(monkeypatch, hours)
+            # Each pass sees a failure at its own time, so a recovery on an
+            # earlier pass does not answer it.
+            hf.diagnose_and_fix_pulls(_failed(["SYNTH_SLOW"], at=now), False, state)
     finally:
         release.set()
 
-    assert hf.repair_deterministically_blocked("SYNTH_SLOW") is None
-    assert hf._REPEATED_FAILURES["synth_slow"][1] == 2
+    assert _skip_reason(ledger, "SYNTH_SLOW", now) is None
+    assert ledger.view("synth_slow").history.repeated[1] == 2
 
 
 # ── 2. A source whose own runs do not fit is not started ───────────────────
@@ -459,7 +468,7 @@ def _recording_retry(monkeypatch) -> list[str]:
     return calls
 
 
-def test_the_pass_repairs_the_rest_and_reports_the_slow_source_once_per_failure(monkeypatch):
+def test_the_pass_repairs_the_rest_and_reports_the_slow_source_once_per_failure(monkeypatch, ledger):
     _measured(monkeypatch, RUNS_20261127)
     calls = _recording_retry(monkeypatch)
     warnings: list[str] = []
@@ -472,7 +481,7 @@ def test_the_pass_repairs_the_rest_and_reports_the_slow_source_once_per_failure(
     assert calls == ["SYNTH_FAST"], "the slow source is never started"
     assert first["skipped_too_slow"] == second["skipped_too_slow"] == 1
     assert first["retried"] == 1 and second["retried"] == 0
-    assert state.cooldowns.get_status("SEC_XBRL_Financials") is None, "nothing ran: no cooldown outcome"
+    assert ledger.view("SEC_XBRL_Financials") is None, "nothing ran: no outcome recorded"
 
     issues = [c.kwargs for c in hf.log_issue.call_args_list
               if c.kwargs.get("source") == "SEC_XBRL_Financials"]
@@ -497,7 +506,7 @@ def _issues(source: str) -> list[dict]:
     return [c.kwargs for c in hf.log_issue.call_args_list if c.kwargs.get("source") == source]
 
 
-def test_a_failure_already_recovered_is_not_reported_and_the_next_failure_is_reported_once(monkeypatch):
+def test_a_failure_already_recovered_is_not_reported_and_the_next_failure_is_reported_once(monkeypatch, ledger):
     """fail -> recovered -> new failure. A stale refresh (not capped at 60 s)
     can complete a held source; that is recorded like any repair recovery."""
     _measured(monkeypatch, RUNS_20261127)
@@ -505,7 +514,7 @@ def test_a_failure_already_recovered_is_not_reported_and_the_next_failure_is_rep
     warnings = _warnings(monkeypatch)
     state = OperatorState()
     source = "SEC_XBRL_Financials"
-    hf._REPAIR_RECOVERED_AT[hf._normalize_source_key(source)] = FAILED_AT + timedelta(hours=1)
+    ledger.record(source, Outcome(rl.RECOVERED), FAILED_AT + timedelta(hours=1))
 
     recovered = hf.diagnose_and_fix_pulls(_failed([source]), False, state)
 

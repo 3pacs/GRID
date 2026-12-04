@@ -1,105 +1,48 @@
-"""Call-entry deadline/ownership regression with synthetic SQL/LLM/pullers.
+"""Call-entry deadline/ownership regression, on the real module.
 
-The actual diagnostics function and token helpers are compiled from source.
-No application module, live connection, provider, admission or pipeline runs.
+The real ``diagnose_and_fix_pulls`` with a fresh in-memory repair ledger
+(tests/hermes_ledger_support.py), a hand-moved monotonic clock, synthetic
+failed-pull rows, a synthetic REASON-tier client and a recording
+``_retry_source``. No live connection, provider or pipeline runs. (Before
+slice B this file compiled the function and its helpers out of the source
+into a namespace of stand-ins.)
 """
 from __future__ import annotations
 
-import ast
-import __future__
-from datetime import date, datetime, timedelta, timezone
-import json
-from pathlib import Path
-import re
-import threading
+from datetime import datetime, timezone
 from types import ModuleType, SimpleNamespace
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-
-def _load(source: str | None = None):
-    path = Path(__file__).resolve().parents[1] / "scripts/hermes_fixers.py"
-    tree = ast.parse(path.read_text(encoding="utf8") if source is None else source)
-    names = {"diagnose_and_fix_pulls", "_next_diagnostics_token", "_diagnostics_abandoned",
-             "_normalize_source_key", "_classify_pull_failure",
-             # Progress-per-pass scheduling helpers (2026-11-04).
-             "_order_repair_candidates", "_note_repair_started",
-             "_deterministic_skip_reason", "_record_deterministic_failure",
-             "_is_deterministic_retry_error", "_cached_diagnosis", "_store_diagnosis",
-             "_chat_kwargs_without_thinking", "_warn_throttled", "_run_bounded",
-             "note_repair_failure", "note_repair_recovered",
-             # Held/recovered failed-list filter (2026-11-08).
-             "_recovered_after", "_held_source_names",
-             # Guest pull_log runs with no repair route (2026-11-21).
-             "_report_unrouted_failures"}
-    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    assert len(nodes) == len(names)
-    clock = SimpleNamespace(now=0.0)
-    namespace = {"Any": Any, "OperatorState": object, "date": date,
-                 "datetime": datetime, "timezone": timezone, "json": json, "re": re,
-                 "time": SimpleNamespace(monotonic=lambda: clock.now),
-                 "_DIAGNOSTICS_LOCK": threading.Lock(), "_DIAGNOSTICS_TOKEN": 0,
-                 "REPAIR_BUDGET_SECONDS": 180, "MAX_PULL_RETRIES": 3,
-                 "HERMES_TEMPERATURE": 0.3, "log": MagicMock(),
-                 "_relation_exists": lambda *a: True,
-                 "_format_pull_action_catalog": lambda: "RETRY",
-                 "_parse_pull_diagnosis_actions": lambda response: {},
-                 "log_issue": MagicMock(), "resolve_source_issues": MagicMock(),
-                 "threading": threading, "inspect": __import__("inspect"),
-                 "traceback": __import__("traceback"), "Callable": Any,
-                 "DIAGNOSIS_LLM_BUDGET_SECONDS": 45.0, "PER_SOURCE_REPAIR_SECONDS": 60.0,
-                 "MAX_DIAGNOSIS_SOURCES": 12, "DIAGNOSIS_CACHE_TTL_SECONDS": 3600.0,
-                 "DETERMINISTIC_FAILURE_COOLDOWN_SECONDS": 43200.0,
-                 "REPAIR_WARNING_INTERVAL_SECONDS": 3600.0,
-                 "_REPAIR_SCHEDULE_LOCK": threading.Lock(), "_REPAIR_LAST_STARTED": {},
-                 "_DETERMINISTIC_SKIPS": {}, "_DIAGNOSIS_CACHE": {}, "_THROTTLED_WARNINGS": {},
-                 "_DETERMINISTIC_RETRY_ERRORS": (AttributeError, ImportError, NotImplementedError),
-                 "_SIGNATURE_TYPEERROR_MARKERS": ("unexpected keyword argument",),
-                 "_REPEATED_FAILURES": {}, "_REPAIR_RECOVERED_AT": {},
-                 "REPEATED_FAILURE_THRESHOLD": 3,
-                 "REPEATED_FAILURE_COOLDOWN_SECONDS": 86400.0,
-                 "REPEATED_FAILURE_MAX_COOLDOWN_SECONDS": 604800.0,
-                 # The scheduler-derived guest list; none of these rows is a guest.
-                 "_guest_pull_log_names": lambda: frozenset({"smart:finra_dix"}),
-                 # Too-slow-for-a-repair hold and overrun count (2026-11-27): no
-                 # source here is a scheduler registry entry.
-                 "_slow_repair_reason": lambda source, engine: None,
-                 "REPAIR_OVERRAN_REASON": "repair exceeded the per-source cap",
-                 # The durable repair store (2026-11-28): none here;
-                 # tests/test_hermes_repair_store_20261128.py covers it.
-                 "_sync_repair_store": lambda engine, state: None,
-                 "_transact": lambda _source, transition, **_k: transition(), "timedelta": timedelta,
-                 "redact_secrets": __import__("utils.redaction", fromlist=["redact_secrets"]).redact_secrets,
-                 "_UNROUTED_FAILURES_REPORTED": {},
-                 "UNROUTED_GUEST_REASON": "synthetic no-route reason"}
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec",
-                 flags=__future__.annotations.compiler_flag), namespace)
-    return namespace, clock
+from scripts import hermes_fixers as hf
+from tests.hermes_ledger_support import install_ledger, reset_fixers_memory
 
 
 def _exercise(monkeypatch, *, query_seconds=0, diagnosis_seconds=0,
-              supersede_in_diagnosis=False, dry_run=False, source=None,
+              supersede_in_diagnosis=False, dry_run=False,
               expire_in_first_pull=False, supersede_in_query=False,
               diagnosis_raises=False):
-    namespace, clock = _load(source)
+    reset_fixers_memory(monkeypatch)
+    ledger = install_ledger(monkeypatch)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(hf, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(hf, "log_issue", MagicMock())
+    monkeypatch.setattr(hf, "resolve_source_issues", MagicMock(return_value=0))
     rows = [(name, 1, datetime(2026, 10, 28, tzinfo=timezone.utc), "synthetic timeout")
             for name in ("Synthetic_A", "Synthetic_B")]
     engine = MagicMock()
     conn = engine.connect.return_value.__enter__.return_value
 
-    def execute(*a, **k):
+    def execute(statement, *a, **k):
+        if "to_regclass" in str(statement):                 # the pull_log probe
+            return SimpleNamespace(scalar=lambda: True)
         clock.now += query_seconds
         if supersede_in_query:
-            namespace["_next_diagnostics_token"]()
+            hf._next_diagnostics_token()
         return SimpleNamespace(fetchall=lambda: rows)
 
     conn.execute.side_effect = execute
-    cooldowns = MagicMock()
-    cooldowns.can_retry.return_value = True
-    cooldowns.get_status.return_value = None
-    state = SimpleNamespace(cooldowns=cooldowns, cycle_count=1)
     client = MagicMock()
 
     def chat(**kwargs):
@@ -107,7 +50,7 @@ def _exercise(monkeypatch, *, query_seconds=0, diagnosis_seconds=0,
         if diagnosis_raises:
             raise RuntimeError("synthetic diagnosis failure")
         if supersede_in_diagnosis:
-            namespace["_next_diagnostics_token"]()
+            hf._next_diagnostics_token()
         return "Synthetic_A: RETRY - synthetic"
 
     client.chat.side_effect = chat
@@ -115,9 +58,6 @@ def _exercise(monkeypatch, *, query_seconds=0, diagnosis_seconds=0,
     router.get_llm = MagicMock(return_value=client)
     router.Tier = SimpleNamespace(REASON="synthetic")
     monkeypatch.setitem(__import__("sys").modules, "llm.router", router)
-    sql = ModuleType("sqlalchemy")
-    sql.text = lambda value: value
-    monkeypatch.setitem(__import__("sys").modules, "sqlalchemy", sql)
     pulls = []
 
     def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
@@ -127,62 +67,69 @@ def _exercise(monkeypatch, *, query_seconds=0, diagnosis_seconds=0,
             pulls.append(("AFTER_EXPIRY_CALLBACK", should_continue()))
         return {"outcome": "NO_NEW_DATA"}
 
-    namespace["_retry_source"] = retry
-    result = namespace["diagnose_and_fix_pulls"](
-        engine, hermes_available=True, state=state, dry_run=dry_run)
-    return result, pulls, client, state, namespace
+    monkeypatch.setattr(hf, "_retry_source", retry)
+    state = SimpleNamespace(cooldowns=MagicMock(), cycle_count=1)
+    token_before = hf._DIAGNOSTICS_TOKEN
+    result = hf.diagnose_and_fix_pulls(engine, hermes_available=True, state=state, dry_run=dry_run)
+    return result, pulls, client, ledger, hf._DIAGNOSTICS_TOKEN - token_before
+
+
+def _recorded(ledger) -> list[str]:
+    """Sources with an outcome recorded in the ledger (an attempt or a skip)."""
+    return [key for key in ledger.sources()
+            if ledger.view(key).last_attempt is not None or ledger.view(key).history.skip_until]
 
 
 @pytest.mark.parametrize("query_seconds,diagnosis_seconds", [(181, 0), (0, 241), (120, 61)])
 def test_expired_call_never_starts_a_source_repair(monkeypatch, query_seconds, diagnosis_seconds):
-    result, pulls, client, state, ns = _exercise(
+    result, pulls, client, ledger, _tokens = _exercise(
         monkeypatch, query_seconds=query_seconds, diagnosis_seconds=diagnosis_seconds)
     assert pulls == []
     assert result["skipped_actions"] == ["Synthetic_A", "Synthetic_B"]
-    state.cooldowns.record_attempt.assert_not_called()
-    ns["log_issue"].assert_not_called()
-    ns["resolve_source_issues"].assert_not_called()
+    assert _recorded(ledger) == []
+    hf.log_issue.assert_not_called()
+    hf.resolve_source_issues.assert_not_called()
     if query_seconds >= 180:
         client.chat.assert_not_called()
 
 
 @pytest.mark.parametrize("where", ["query", "diagnosis"])
 def test_older_slow_call_cannot_reclaim_newer_diagnostics_ownership(monkeypatch, where):
-    result, pulls, client, state, ns = _exercise(
+    result, pulls, client, ledger, tokens = _exercise(
         monkeypatch, supersede_in_query=where == "query",
         supersede_in_diagnosis=where == "diagnosis")
     assert pulls == []
     assert result["skipped_actions"] == ["Synthetic_A", "Synthetic_B"]
-    state.cooldowns.record_attempt.assert_not_called()
-    assert ns["_DIAGNOSTICS_TOKEN"] == 2
+    assert _recorded(ledger) == []
+    assert tokens == 2
 
 
 def test_timely_query_and_diagnosis_keep_normal_repair_checks(monkeypatch):
-    result, pulls, client, state, ns = _exercise(
+    result, pulls, client, ledger, _tokens = _exercise(
         monkeypatch, query_seconds=20, diagnosis_seconds=30)
     assert pulls == [("Synthetic_A", True), ("Synthetic_B", True)]
     assert result["retried"] == 2
     assert result["fixed"] == 0  # unchanged checks are not fresh materialization
-    assert state.cooldowns.record_attempt.call_count == 2
+    assert _recorded(ledger) == ["synthetic_a", "synthetic_b"]
 
 
 def test_inflight_callback_and_next_source_use_original_deadline(monkeypatch):
-    result, pulls, client, state, ns = _exercise(
+    result, pulls, client, ledger, _tokens = _exercise(
         monkeypatch, diagnosis_seconds=30, expire_in_first_pull=True)
     assert pulls == [("Synthetic_A", True), ("AFTER_EXPIRY_CALLBACK", False)]
     assert result["skipped_actions"] == ["Synthetic_B"]
 
 
 def test_dry_run_does_not_take_diagnostics_ownership_or_dispatch(monkeypatch):
-    result, pulls, client, state, ns = _exercise(monkeypatch, dry_run=True)
-    assert ns["_DIAGNOSTICS_TOKEN"] == 0
+    result, pulls, client, ledger, tokens = _exercise(monkeypatch, dry_run=True)
+    assert tokens == 0
     assert pulls == []
-    state.cooldowns.record_attempt.assert_not_called()
+    assert _recorded(ledger) == []
 
 
 def test_failed_slow_diagnosis_does_not_restart_repair_budget(monkeypatch):
-    result, pulls, client, state, ns = _exercise(
+    result, pulls, client, ledger, _tokens = _exercise(
         monkeypatch, diagnosis_seconds=241, diagnosis_raises=True)
     assert pulls == []
     assert result["skipped_actions"] == ["Synthetic_A", "Synthetic_B"]
-    state.cooldowns.record_attempt.assert_not_called()
+    assert _recorded(ledger) == []

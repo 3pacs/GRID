@@ -14,6 +14,8 @@ import types
 from typing import Any, Callable
 import unittest
 
+from scripts.hermes_repair_ledger import Refuse, RepairLedger, source_key
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXERS = ROOT / "scripts/hermes_fixers.py"
 # One Pull run's build/call/judge/freshness rules (moved out of
@@ -76,8 +78,11 @@ def project(fixers: Path, puller_run: Path, importer):
            "inspect": inspect, "threading": threading, "log": Log(),
            "time": types.SimpleNamespace(monotonic=lambda: 10.0),
            "MAX_PULL_RETRIES": 3, "REPAIR_LOOKBACK_DAYS": 7,
-           "_REPAIRS_LOCK": threading.RLock(), "_REPAIRS_IN_FLIGHT": {},
-           "_repair_token_seq": 0,
+           # The in-flight claim is the repair ledger's (slice B, PR 1): a
+           # real RepairLedger, imported here, outside the rejecting importer.
+           "_ledger": lambda: env["ledger"], "ledger": RepairLedger(holds=lambda: {}),
+           "_utcnow": lambda: datetime(2026, 10, 27, 15, tzinfo=timezone.utc),
+           "Refuse": Refuse, "_normalize_source_key": source_key,
            "__builtins__": dict(vars(builtins), __import__=importer)}
     run_names = {"puller_owns_catalog", "_result_children", "_materialization_accounting",
                  "extract_rows", "_aggregate_coverage", "classify_outcome",
@@ -103,8 +108,8 @@ def project(fixers: Path, puller_run: Path, importer):
     exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), "<actual-puller-run>", "exec"), env)
     # hermes_fixers reaches the module as ``puller_run.<name>``.
     env["puller_run"] = types.SimpleNamespace(**{n: env[n] for n in run_names | constant_names})
-    names = {"_FunctionPuller", "_resolve_puller", "_retry_source", "_next_repair_token",
-             "_thread_is_alive", "retry_not_fresh_reason", "_retry_target_matches",
+    names = {"_FunctionPuller", "_resolve_puller", "_retry_source",
+             "retry_not_fresh_reason", "_retry_target_matches",
              # api_key_mode-aware construction (2026-11-04).
              "MissingRetryApiKey", "_construct_retry_puller",
              "NoRetryHandler",
@@ -331,7 +336,10 @@ class SourceIdentityTests(unittest.TestCase):
     def test_14_superseded_actual_token_cannot_join_other_attempt_result(self):
         self.h.add("requested", "requested")
         def callback(puller, kwargs):
-            self.h.env["_REPAIRS_IN_FLIGHT"]["requested"]["token"] += 1
+            # Another attempt takes the source's claim over.
+            ledger = self.h.env["ledger"]
+            ledger.release("requested", ledger.view("requested").in_flight.token)
+            ledger.claim("requested", datetime(2026, 10, 27, 15, tzinfo=timezone.utc))
             return {"status": "SUCCESS", "rows_inserted": 3}
         self.h.callback = callback
         result = self.h.retry("requested")
@@ -376,7 +384,7 @@ class SourceIdentityTests(unittest.TestCase):
             self.h.retry("requested")
         self.assertNotIn("SYNTHETIC_PRIVATE_VALUE", repr(self.h.env["log"].entries))
         self.assertEqual(self.h.engine.formed_updates, [])
-        self.assertEqual(self.h.env["_REPAIRS_IN_FLIGHT"], {})
+        self.assertIsNone(self.h.env["ledger"].view("requested").in_flight)
 
     def test_19_function_route_without_catalog_contract_refuses_before_invocation(self):
         self.h.registry["function_route"] = {"mod": "synthetic.functions", "fn": "run"}
@@ -463,8 +471,7 @@ class SourceIdentityTests(unittest.TestCase):
                 self.assertEqual(h.calls, [])
                 self.assertEqual(h.imports, [])
                 self.assertEqual(h.engine.formed_updates, [])
-                self.assertEqual(h.env["_REPAIRS_IN_FLIGHT"], {})
-                self.assertEqual(h.env["_repair_token_seq"], 0)
+                self.assertEqual(h.env["ledger"].sources(), [], "no claim was ever taken")
                 self.assertEqual(h.engine.observed_sql[0][0], "SET TRANSACTION READ ONLY")
 
     def test_27_unknown_metadata_cannot_become_fallback_or_freshness(self):
@@ -497,7 +504,7 @@ class SourceIdentityTests(unittest.TestCase):
         result = self.h.retry("options")
         self.assertEqual(result["reason"], "invalid_options_writer_policy")
         self.assertEqual(getattr(self.h.engine, "observations", 0), 0)
-        self.assertEqual(self.h.env["_repair_token_seq"], 0)
+        self.assertEqual(self.h.env["ledger"].sources(), [], "no claim was ever taken")
         self.assertEqual(self.h.calls + self.h.constructed, [])
 
     def test_30_allowlist_does_not_admit_options_module_or_provider_imports(self):

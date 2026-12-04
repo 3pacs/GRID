@@ -23,21 +23,20 @@ import pytest
 from ingestion.source_freshness import GUEST_PULL_LOG_NAMES
 from scripts import hermes_fixers as hf
 from scripts.hermes_health import OperatorState
+from tests.hermes_ledger_support import install_ledger, reset_fixers_memory
 
 T0 = datetime(2026, 11, 18, 7, 53, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
-def _fresh_state(monkeypatch):
-    for name in ("_REPAIR_LAST_STARTED", "_DETERMINISTIC_SKIPS", "_DIAGNOSIS_CACHE",
-                 "_THROTTLED_WARNINGS", "_REPEATED_FAILURES", "_REPAIR_RECOVERED_AT",
-                 "_REPAIRS_IN_FLIGHT", "_UNROUTED_FAILURES_REPORTED"):
-        monkeypatch.setattr(hf, name, {})
+def ledger(monkeypatch):
+    # A new process's repair ledger (no holds) and fixers caches.
+    reset_fixers_memory(monkeypatch)
+    fresh = install_ledger(monkeypatch)
     monkeypatch.setattr(hf, "_relation_exists", lambda *_a: True)
-    monkeypatch.setattr(hf, "_held_source_names", lambda: {})
     monkeypatch.setattr(hf, "log_issue", MagicMock())
     monkeypatch.setattr(hf, "resolve_source_issues", MagicMock(return_value=0))
-    yield
+    yield fresh
 
 
 def _engine(rows: list[tuple[str, int, datetime, str]]) -> Any:
@@ -97,7 +96,7 @@ def test_query_binds_guest_names_on_the_failure_and_recovery_sides(monkeypatch):
 # ── a DIX failure: no retry under any name, reported once ────────────
 
 
-def test_dix_failure_does_not_retry_the_short_volume_puller(monkeypatch):
+def test_dix_failure_does_not_retry_the_short_volume_puller(monkeypatch, ledger):
     retried = _record_retries(monkeypatch)
     monkeypatch.setattr("llm.router.get_llm", lambda *a, **k: pytest.fail("LLM not expected"))
     state = OperatorState()
@@ -108,8 +107,8 @@ def test_dix_failure_does_not_retry_the_short_volume_puller(monkeypatch):
     assert retried == []
     assert result["skipped_no_handler"] == 1
     assert result["retried"] == result["escalated"] == result["diagnosed"] == 0
-    assert state.cooldowns.get_status("smart:finra_dix") is None
-    assert state.cooldowns.get_status("FINRA_SHORT_VOLUME") is None
+    assert ledger.view("smart:finra_dix") is None
+    assert ledger.view("FINRA_SHORT_VOLUME") is None
     [issue] = _issues()
     assert issue["severity"] == "WARNING"
     assert issue["source"] == "smart:finra_dix"
