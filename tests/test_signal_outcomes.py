@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from evaluation.signal_outcomes import PricePoint, SignalRecord, evaluate_signal
+from evaluation.signal_outcomes import SPLIT_REBASED_CLOSE, PricePoint, SignalRecord, evaluate_signal
 from evaluation.prices import PITPriceAccessor
 
 
@@ -103,6 +103,20 @@ def test_adjusted_close_basis_is_refused():
     calls = []
     result = evaluate_signal(rec(), accessor({date(2026, 9, 1): point(date(2026, 9, 1), basis="adj_close")}, calls), today=date(2026, 9, 8))
     assert result.eligibility_reason == "unsupported_instrument_history"
+
+
+@pytest.mark.parametrize("entry_basis,exit_basis,outcome", [
+    (SPLIT_REBASED_CLOSE, SPLIT_REBASED_CLOSE, "CORRECT"),
+    ("raw_close", SPLIT_REBASED_CLOSE, "INELIGIBLE"),   # two share bases: never one return
+    (SPLIT_REBASED_CLOSE, "raw_close", "INELIGIBLE"),
+])
+def test_entry_and_exit_must_share_one_close_basis(entry_basis, exit_basis, outcome):
+    prices = {date(2026, 9, 1): point(date(2026, 9, 1), basis=entry_basis),
+              date(2026, 9, 6): point(date(2026, 9, 6), 110, basis=exit_basis)}
+    result = evaluate_signal(rec(), accessor(prices, []), today=date(2026, 9, 8))
+    assert result.outcome == outcome
+    if outcome == "INELIGIBLE":
+        assert result.eligibility_reason == "unsupported_instrument_history"
 
 
 def test_horizon_must_be_positive():
