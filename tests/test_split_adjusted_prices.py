@@ -294,19 +294,33 @@ def test_grader_split_adjusts_a_prediction_spanning_the_split():
 
 
 def test_scheduled_scorer_preserves_source_vintage_for_split_rebasing():
-    """A later yfinance pull already reflects a split after the expiry date."""
-    eng = _pred_engine()
+    """A later yfinance pull already reflects a split after the expiry date.
+
+    Live grading (oracle_expiry_close_v3) restores that Yahoo vintage to the
+    as-traded basis to check it against TIINGO's close, which prices the date.
+    Without the TIINGO close the lone Yahoo vintage prices nothing: past the
+    grace window the row is No data "split basis uncorroborated".
+    """
     expiry = date(2024, 6, 7)
-    with eng.begin() as c:
-        _pred(c, "vintage", "NVDA", expiry, entry=1224.40,
-              created="2024-06-05 15:00:00", direction="CALL")
-        _raw(c, "YF:NVDA:close", 2, expiry, 120.888,
-             datetime(2024, 6, 12, 23, tzinfo=UTC))
-        _raw(c, split_series_id("NVDA"), 1, NVDA_SPLIT, 10.0,
-             datetime(2024, 6, 10, 23, tzinfo=UTC))
-    obj = object.__new__(oracle.engine.OracleEngine)
-    obj.engine = eng
-    obj._write_verdict_lessons = lambda rows: 0
+
+    def seeded(with_tiingo: bool):
+        eng = _pred_engine()
+        with eng.begin() as c:
+            _pred(c, "vintage", "NVDA", expiry, entry=1224.40,
+                  created="2024-06-05 15:00:00", direction="CALL")
+            _raw(c, "YF:NVDA:close", 2, expiry, 120.888,
+                 datetime(2024, 6, 12, 23, tzinfo=UTC))
+            if with_tiingo:
+                _raw(c, "YF:NVDA:close", 1, expiry, 1208.88,
+                     datetime(2024, 6, 7, 23, tzinfo=UTC))
+            _raw(c, split_series_id("NVDA"), 1, NVDA_SPLIT, 10.0,
+                 datetime(2024, 6, 10, 23, tzinfo=UTC))
+        obj = object.__new__(oracle.engine.OracleEngine)
+        obj.engine = eng
+        obj._write_verdict_lessons = lambda rows: 0
+        return eng, obj
+
+    eng, obj = seeded(with_tiingo=True)
     counts = obj.score_expired_predictions(now=datetime(2024, 6, 13, tzinfo=UTC))
     assert counts["misses"] == 1
     with eng.connect() as c:
@@ -315,7 +329,13 @@ def test_scheduled_scorer_preserves_source_vintage_for_split_rebasing():
         )).one()
     assert actual == pytest.approx(1208.88)
     assert move == pytest.approx(-1.27, abs=0.01)
-    assert "yfinance" in notes and "x10 split" in notes
+    assert "TIINGO" in notes and "oracle_expiry_close_v3" in notes
+
+    eng, alone = seeded(with_tiingo=False)
+    assert alone.score_expired_predictions(now=datetime(2024, 6, 13, tzinfo=UTC))["no_data"] == 1
+    with eng.connect() as c:
+        verdict, notes = c.execute(text("SELECT verdict, score_notes FROM oracle_predictions")).one()
+    assert verdict == "no_data" and "reason=split_basis_uncorroborated" in notes
 
 
 def _realize_on(ticker: str, splits: list, close: float, session: date, *, entry: float,

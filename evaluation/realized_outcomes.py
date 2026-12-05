@@ -212,7 +212,11 @@ class GradingRule:
     session_lookback_days: int = 7
 
 
-# oracle_expiry_close_v2_1 (this module; same rule data as v2):
+# oracle_expiry_close_v2_1 (this module; same rule data as v2). The live rule
+# from #1537's deploy until PR 3 of the realized-outcome module is deployed
+# (Anik decided on 2026-12-05: "Yes, build PR 3"). It stays in RULES: a Rescore can still run it,
+# and Verdicts and No data notes written while it was live name it.
+# What it reads and decides:
 # * Prices come only from raw_series through store/observations.py: SUCCESS,
 #   ``YF:{symbol}:close`` (raw, unadjusted -- the basis entry_price is taken
 #   on), one source per price: TIINGO first, then yfinance, per date.
@@ -245,8 +249,11 @@ V2_1 = GradingRule(
     tolerance=None,
 )
 
-# oracle_expiry_close_v3 (shadow only: run through rescore_predictions, never
-# live; a live switch is Anik's own later decision). ADR 0001 as amended
+# oracle_expiry_close_v3, the LIVE_RULE in PR 3 of the realized-outcome module:
+# live grading uses it from the first run after that PR is deployed (Anik
+# decided on 2026-12-05, after the read-only shadow over every graded
+# prediction on griddb: 98 of 2,338,212 outcomes change, all to No data
+# "sources_disagree"; GRID#1556 comment 7437240292). ADR 0001 as amended
 # 2026-12-03: each source is read separately, every settled vintage is put on
 # the entry's split basis, and the date is No data when they still differ by
 # more than 0.05% ("sources_disagree"). Only a Tiingo close establishes the
@@ -268,7 +275,9 @@ V3 = GradingRule(
 )
 
 RULES: Mapping[str, GradingRule] = {V2_1.version: V2_1, V3.version: V3}
-LIVE_RULE: GradingRule = V2_1
+# The rule grade_due_predictions grades under. Switching it changes every new
+# outcome from the next grading run on; earlier outcomes keep the rule they name.
+LIVE_RULE: GradingRule = V3
 
 # Earlier live rule names that appear in stored score_notes and rescores but
 # are not reproducible through this module's seam.
@@ -387,7 +396,7 @@ class RealizedOutcome:
         legacy reason text first (older readers match it) and appends the rule
         version, the reason code and the session, so a row closed under this
         rule is told apart from one closed under an earlier rule:
-        ``No price data at expiry [oracle_expiry_close_v2_1, reason=no_price,
+        ``No price data at expiry [oracle_expiry_close_v3, reason=no_price,
         session=2026-11-13]``.
         """
         if self.status != STATUS_NO_DATA or self.note is None:
@@ -656,13 +665,15 @@ def _choose(
 
 def settled_closes(
     market: SettledMarket, ticker: str, *, start: date, end: date, known_at: datetime,
-    rule: GradingRule | str = LIVE_RULE,
+    rule: GradingRule | str,
 ) -> dict[date, CloseVintage]:
     """The Settled close per date in ``[start, end]`` known at ``known_at``.
 
-    For pre-trade reads (e.g. realized volatility): the same per-date choice
-    :func:`realize` makes, without a prediction. Values are as stored; put
-    them on one split basis with :func:`close_in_entry_basis`.
+    For pre-trade reads (e.g. realized volatility): the per-date choice
+    :func:`realize` makes under ``rule``, without a prediction. ``rule`` is
+    named by the caller (no default), so a change of :data:`LIVE_RULE` never
+    moves a pre-trade read with it. Values are as stored; put them on one
+    split basis with :func:`close_in_entry_basis`.
     """
     known_at = _clock(known_at, "known_at")
     rule = _rule(rule)
