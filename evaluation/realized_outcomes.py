@@ -212,9 +212,9 @@ class GradingRule:
     session_lookback_days: int = 7
 
 
-# oracle_expiry_close_v2_1 (this module; same rule data as v2). Live from #1537
-# (2026-12-03) until PR 3 of the realized-outcome module made v3 live (Anik,
-# 2026-12-05: "Yes, build PR 3"). It stays in RULES: a Rescore can still run it,
+# oracle_expiry_close_v2_1 (this module; same rule data as v2). The live rule
+# from #1537's deploy until PR 3 of the realized-outcome module is deployed
+# (Anik decided on 2026-12-05: "Yes, build PR 3"). It stays in RULES: a Rescore can still run it,
 # and Verdicts and No data notes written while it was live name it.
 # What it reads and decides:
 # * Prices come only from raw_series through store/observations.py: SUCCESS,
@@ -249,8 +249,9 @@ V2_1 = GradingRule(
     tolerance=None,
 )
 
-# oracle_expiry_close_v3, the LIVE_RULE since PR 3 of the realized-outcome
-# module (Anik, 2026-12-05, after the read-only shadow over every graded
+# oracle_expiry_close_v3, the LIVE_RULE in PR 3 of the realized-outcome module:
+# live grading uses it from the first run after that PR is deployed (Anik
+# decided on 2026-12-05, after the read-only shadow over every graded
 # prediction on griddb: 98 of 2,338,212 outcomes change, all to No data
 # "sources_disagree"; GRID#1556 comment 7437240292). ADR 0001 as amended
 # 2026-12-03: each source is read separately, every settled vintage is put on

@@ -497,8 +497,10 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
     # The MARKED new-policy NULL row is closed honestly -- never scored as
     # if the entry were 0, and the reason is the shared, named one.
     assert after[new_policy_null]["verdict"] == "no_data"
+    # The live rule (LIVE_RULE, oracle_expiry_close_v3 from PR 3) names itself in the tag;
+    # the status and the reason are the ones v2_1 wrote.
     assert after[new_policy_null]["score_notes"] == (
-        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v3, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 
@@ -508,6 +510,36 @@ def test_preservation_legacy_rows_survive_a_real_scorer_run(
         unmarked_null, before[unmarked_null], after[unmarked_null],
     )
     assert after[unmarked_null]["verdict"] == "pending"
+    _assert_rule_controls(ticker, expiry_c)
+
+
+def _assert_rule_controls(ticker: str, expiry: date) -> None:
+    """The same row shapes graded purely: v3 is live, an explicit V2_1 keeps the old tag.
+
+    The marked NULL entry is No data ``entry_not_measured`` under either rule
+    (only the tag differs); unmarked NULL and legacy entries are Held under
+    both. No price is read for any of them.
+    """
+    import evaluation.realized_outcomes as ro
+
+    assert ro.LIVE_RULE is ro.V3
+    market = ro.InMemorySettledMarket({}, {})
+    now = datetime.now(timezone.utc)
+
+    def graded(rule, **kw):
+        pred = ro.Prediction(id="control", ticker=ticker, direction="CALL", expiry=expiry, **kw)
+        return ro.realize(pred, market, now=now, rule=rule)
+
+    for rule in (ro.LIVE_RULE, ro.V2_1):
+        marked = graded(rule, entry_price=None, null_write_policy=NULL_WRITE_POLICY)
+        assert (marked.status, marked.reason) == ("no_data", "entry_not_measured")
+        assert marked.stored_note == (
+            f"{SCORE_NOTE_ENTRY_NULL} [{rule.version}, reason=entry_not_measured]")
+        assert graded(rule, entry_price=None).reason == "unmarked_null_entry_price"
+        assert graded(rule, entry_price=0.0).reason == "legacy_entry_price"
+        assert graded(rule, entry_price=0.0).status == "held"
+    assert graded(ro.V2_1, entry_price=None, null_write_policy=NULL_WRITE_POLICY).stored_note == (
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
 
 
 # ── 4. Historical-write hold on the AUTOMATIC path (Hermes) ────────────────
@@ -599,8 +631,10 @@ def test_preservation_legacy_rows_survive_engine_score_expired_predictions(
 
     # MARKED new-policy NULL row: closed as intended.
     assert after[new_policy_null]["verdict"] == "no_data"
+    # The live rule (LIVE_RULE, oracle_expiry_close_v3 from PR 3) names itself in the tag;
+    # the status and the reason are the ones v2_1 wrote.
     assert after[new_policy_null]["score_notes"] == (
-        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
+        SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v3, reason=entry_not_measured]")
     assert after[new_policy_null]["entry_price"] is None
     assert after[new_policy_null]["pnl_pct"] is None
 
@@ -610,6 +644,7 @@ def test_preservation_legacy_rows_survive_engine_score_expired_predictions(
         unmarked_null, before[unmarked_null], after[unmarked_null],
     )
     assert after[unmarked_null]["verdict"] == "pending"
+    _assert_rule_controls(ticker, expiry_c)
 
     # This test's own two legacy rows and its own unmarked-NULL row are
     # counted among the held ones, and its own marked-NULL row among the

@@ -1662,8 +1662,8 @@ class OracleEngine:
 
         The per-date choice is ``oracle_expiry_close_v2_1`` (first source
         with a settled close), named here rather than following ``LIVE_RULE``:
-        live grading moved to v3 (2026-12-05) on Anik's word about grading
-        only. Whether this pre-trade input also moves to v3 (fewer dates for
+        live grading moves to v3 when PR 3 of the realized-outcome module is
+        deployed, on Anik's word (2026-12-05) about grading only. Whether this pre-trade input also moves to v3 (fewer dates for
         Yahoo-only symbols, a date dropped where sources disagree) is a
         separate decision.
         """

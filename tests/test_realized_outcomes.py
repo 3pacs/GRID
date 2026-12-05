@@ -1,7 +1,7 @@
 """Realized outcomes at the module interface (evaluation/realized_outcomes.py).
 
 ``realize`` is tested with the in-memory adapter: every rule case of the
-live rule, oracle_expiry_close_v3 since PR 3 (session choice, non-trading
+live rule, oracle_expiry_close_v3 from PR 3 (session choice, non-trading
 expiry, no session, grace, splits, crypto, thresholds, directions, Held / No
 data entries, lookahead); the cases where oracle_expiry_close_v2_1 (still a
 Rescore rule) differs name it. ``grade_due_predictions`` and ``rescore_predictions`` run on a
@@ -374,14 +374,14 @@ def test_naive_clock_unknown_rule_and_negative_grace_raise():
     with pytest.raises(ValueError, match="grace_days"):
         realize(pred, market, now=AFTER, grace_days=-1)
     assert realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2_1").status == "pending"
-    # PR 3 (Anik, 2026-12-05): v3 is live; v2_1 stays selectable for Rescores.
+    # PR 3 (Anik decided 2026-12-05): v3 is LIVE_RULE; v2_1 stays selectable for Rescores.
     assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v3"] is ro.V3
     assert set(ro.RULES) == {"oracle_expiry_close_v2_1", "oracle_expiry_close_v3"}
     assert ro.RULES["oracle_expiry_close_v2_1"] is ro.V2_1
     assert ro.HISTORICAL_RULE_VERSIONS == {"oracle_expiry_close_v2"}
 
 
-# ── oracle_expiry_close_v3: Tiingo anchors, Yahoo corroborates (live since PR 3)
+# ── oracle_expiry_close_v3: Tiingo anchors, Yahoo corroborates (LIVE_RULE from PR 3)
 
 LATER = datetime(2026, 11, 4, 12, tzinfo=UTC)   # after a 23:00 New York receipt on TUE
 
@@ -691,7 +691,7 @@ def test_a_print_labelled_unknown_is_not_a_close_kpti_parity_case():
 
 
 def test_live_grading_is_v3_and_v2_1_stays_a_rescore_rule():
-    """PR 3 (Anik, 2026-12-05): grade_due_predictions grades under oracle_expiry_close_v3.
+    """PR 3 (Anik decided 2026-12-05): grade_due_predictions grades under oracle_expiry_close_v3.
 
     Disagreeing sources are No data at once; a lone Yahoo close on a stock
     waits out the grace window, then is No data "split basis uncorroborated";
