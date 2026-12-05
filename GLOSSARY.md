@@ -43,7 +43,7 @@ One XNYS regular-hours trading day, identified by its date and bounded by its op
 _Avoid_: trading day, market day
 
 **Settled close**:
-A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing once put on one split basis. Under `oracle_expiry_close_v3` a date is established only by a Tiingo close (a yfinance close corroborates but never stands alone), except for an instrument that cannot split, whose close from any source establishes it (ADR 0001). A price received earlier, or one the sources disagree on, is not a settled close.
+A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing once put on one split basis. Under `oracle_expiry_close_v3`, the live grading rule since 2026-12-05, a date is established only by a Tiingo close (a yfinance close corroborates but never stands alone), except for an instrument that cannot split, whose close from any source establishes it (ADR 0001). A price received earlier, or one the sources disagree on, is not a settled close.
 _Avoid_: close (alone), EOD price, last price, spot
 
 **Early close**:

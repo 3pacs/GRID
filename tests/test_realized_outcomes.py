@@ -1,9 +1,10 @@
 """Realized outcomes at the module interface (evaluation/realized_outcomes.py).
 
-``realize`` is tested with the in-memory adapter: every rule case of
-oracle_expiry_close_v2_1 (session choice, non-trading expiry, no session,
-grace, splits, crypto, thresholds, directions, Held / No data entries,
-lookahead). ``grade_due_predictions`` and ``rescore_predictions`` run on a
+``realize`` is tested with the in-memory adapter: every rule case of the
+live rule, oracle_expiry_close_v3 since PR 3 (session choice, non-trading
+expiry, no session, grace, splits, crypto, thresholds, directions, Held / No
+data entries, lookahead); the cases where oracle_expiry_close_v2_1 (still a
+Rescore rule) differs name it. ``grade_due_predictions`` and ``rescore_predictions`` run on a
 SQLite stand-in through the Postgres adapter (``store.observations`` SQL is
 portable); the PostgreSQL-only checks live in test_realized_outcomes_pg.py.
 """
@@ -162,22 +163,25 @@ def test_vintage_received_after_the_grading_instant_is_ignored():
     assert realize(_pred(TUE), _market(late), now=_ny(TUE, 22)).raw_close == 101.0
 
 
-def test_intraday_capture_is_never_a_close_and_latest_settled_vintage_wins():
+def test_intraday_capture_is_never_a_close_and_latest_settled_vintage_wins_under_v2_1():
+    """v2_1 reads the latest settled vintage; v3 refuses vintages that differ (below)."""
+    v21 = ro.V2_1
     market = _market(_v("SPY", TUE, 120.0, received=_ny(TUE, 11)),
                      _v("SPY", TUE, 101.0, received=_ny(TUE, 17, 5)),
                      _v("SPY", TUE, 101.5, received=_ny(TUE, 23)))
-    assert realize(_pred(TUE), market, now=_ny(TUE, 12)).status == "pending"
-    assert realize(_pred(TUE), market, now=_ny(TUE, 18)).raw_close == 101.0
-    out = realize(_pred(TUE), market, now=_ny(TUE, 23, 30))
+    assert realize(_pred(TUE), market, now=_ny(TUE, 12), rule=v21).status == "pending"
+    assert realize(_pred(TUE), market, now=_ny(TUE, 18), rule=v21).raw_close == 101.0
+    out = realize(_pred(TUE), market, now=_ny(TUE, 23, 30), rule=v21)
     assert out.raw_close == 101.5 and out.evidence == (market.close_vintages(
         "SPY", start=TUE, end=TUE, known_at=AFTER, settled_after=None)[2],)
 
 
-def test_tiingo_first_then_yfinance_per_date_never_blended():
+def test_v2_1_takes_tiingo_first_then_yfinance_per_date_never_blended():
+    v21 = ro.V2_1
     both = _market(_v("SPY", TUE, 101.0), _v("SPY", TUE, 99.0, source="yfinance"))
-    assert realize(_pred(TUE), both, now=AFTER).evidence[0].source == "TIINGO"
+    assert realize(_pred(TUE), both, now=AFTER, rule=v21).evidence[0].source == "TIINGO"
     only_yf = _market(_v("SPY", TUE, 99.0, source="yfinance"))
-    out = realize(_pred(TUE), only_yf, now=AFTER)
+    out = realize(_pred(TUE), only_yf, now=AFTER, rule=v21)
     assert (out.raw_close, out.evidence[0].source) == (99.0, "yfinance")
 
 
@@ -191,9 +195,15 @@ def test_settled_closes_choose_per_date_like_realize():
     market = _market(_v("SPY", MON, 98.0), _v("SPY", TUE, 120.0, received=_ny(TUE, 11)),
                      _v("SPY", TUE, 99.0, source="yfinance"),
                      _v("SPY", FRI, 97.0, received=_ny(TUE, 23)))
-    got = ro.settled_closes(market, "SPY", start=FRI, end=TUE, known_at=_ny(TUE, 20))
+    got = ro.settled_closes(market, "SPY", start=FRI, end=TUE, known_at=_ny(TUE, 20), rule=ro.V2_1)
     assert {d: (v.value, v.source) for d, v in got.items()} == {
         MON: (98.0, "TIINGO"), TUE: (99.0, "yfinance")}
+
+
+def test_settled_closes_takes_no_default_rule():
+    """A pre-trade read names its rule, so switching LIVE_RULE never moves it silently."""
+    with pytest.raises(TypeError, match="rule"):
+        ro.settled_closes(_market(), "SPY", start=TUE, end=TUE, known_at=AFTER)  # type: ignore[call-arg]
 
 
 # ── splits: the close goes onto the entry's share basis ────────────────────
@@ -223,14 +233,15 @@ def test_creation_on_the_split_day_is_already_on_the_post_split_basis():
     assert out.split_factor == 1.0 and out.close_in_entry_basis == 125.20
 
 
-def test_yfinance_vintage_pulled_after_a_later_split_is_restored_to_as_traded():
+def test_yfinance_vintage_pulled_after_a_later_split_is_restored_to_as_traded_under_v2_1():
+    """v2_1 prices a lone Yahoo close; v3 needs a Tiingo anchor (test_v3_rebases_... below)."""
     later = SplitEvent("NVDA", date(2024, 7, 1), 2.0, "TIINGO", datetime(2024, 6, 20, tzinfo=UTC))
     vintage = _v("NVDA", date(2024, 6, 12), 62.60, source="yfinance",
                  received=datetime(2024, 7, 2, tzinfo=UTC))
     out = realize(_pred(date(2024, 6, 12), ticker="NVDA", entry=120.0,
                         created=datetime(2024, 6, 11, 15, tzinfo=UTC)),
                   _market(vintage, splits={"NVDA": [later]}),
-                  now=datetime(2024, 7, 3, tzinfo=UTC))
+                  now=datetime(2024, 7, 3, tzinfo=UTC), rule=ro.V2_1)
     assert out.close_in_entry_basis == pytest.approx(125.20)
 
 
@@ -279,11 +290,15 @@ def test_verdict_thresholds(direction, close, expected, verdict):
     assert out.pnl_pct == pytest.approx(sign * (close - 100.0))  # unrounded percent points
 
 
-def test_verdict_note_keeps_the_v2_format_under_the_v2_1_name():
-    out = realize(_pred(TUE), _market(_v("SPY", TUE, 101.0)), now=AFTER)
+def test_verdict_note_keeps_the_v2_format_and_names_the_rule_that_graded_it():
+    market = _market(_v("SPY", TUE, 101.0))
+    out = realize(_pred(TUE), market, now=AFTER)                       # the live rule
     assert out.note == ("Entry $100.00 → Actual $101.00 (+1.0%) "
-                        "[close 2026-11-03 TIINGO, oracle_expiry_close_v2_1]")
-    assert (out.rule_version, out.graded_at) == ("oracle_expiry_close_v2_1", AFTER)
+                        "[close 2026-11-03 TIINGO, oracle_expiry_close_v3]")
+    assert (out.rule_version, out.graded_at) == ("oracle_expiry_close_v3", AFTER)
+    old = realize(_pred(TUE), market, now=AFTER, rule=ro.V2_1)
+    assert old.note == out.note.replace("oracle_expiry_close_v3", "oracle_expiry_close_v2_1")
+    assert old.rule_version == "oracle_expiry_close_v2_1"
 
 
 # ── direction: read, never rewritten ───────────────────────────────────────
@@ -359,13 +374,14 @@ def test_naive_clock_unknown_rule_and_negative_grace_raise():
     with pytest.raises(ValueError, match="grace_days"):
         realize(pred, market, now=AFTER, grace_days=-1)
     assert realize(pred, market, now=AFTER, rule="oracle_expiry_close_v2_1").status == "pending"
-    assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v2_1"] is ro.V2_1
+    # PR 3 (Anik, 2026-12-05): v3 is live; v2_1 stays selectable for Rescores.
+    assert ro.LIVE_RULE is ro.RULES["oracle_expiry_close_v3"] is ro.V3
     assert set(ro.RULES) == {"oracle_expiry_close_v2_1", "oracle_expiry_close_v3"}
-    assert ro.LIVE_RULE is not ro.V3                           # v3 is shadow only
+    assert ro.RULES["oracle_expiry_close_v2_1"] is ro.V2_1
     assert ro.HISTORICAL_RULE_VERSIONS == {"oracle_expiry_close_v2"}
 
 
-# ── oracle_expiry_close_v3: Tiingo anchors, Yahoo corroborates (shadow only) ─
+# ── oracle_expiry_close_v3: Tiingo anchors, Yahoo corroborates (live since PR 3)
 
 LATER = datetime(2026, 11, 4, 12, tzinfo=UTC)   # after a 23:00 New York receipt on TUE
 
@@ -391,8 +407,10 @@ def test_v3_yahoo_alone_waits_then_is_no_data_split_basis_uncorroborated():
     assert (after.status, after.reason, after.note) == (
         "no_data", "split_basis_uncorroborated", ro.NOTE_SPLIT_BASIS_UNCORROBORATED)
     assert [v.source for v in after.evidence] == ["yfinance"]
-    # v2_1 would have priced the same Yahoo close.
-    assert realize(_pred(TUE), market, now=AFTER).verdict == "hit"
+    # v2_1 would have priced the same Yahoo close; the live rule (v3) does not.
+    assert realize(_pred(TUE), market, now=AFTER, rule=ro.V2_1).verdict == "hit"
+    assert realize(_pred(TUE), market, now=datetime(2026, 11, 8, tzinfo=UTC)).reason == (
+        "split_basis_uncorroborated")
 
 
 def test_v3_yahoo_corroborates_within_tolerance_and_tiingo_prices():
@@ -612,7 +630,7 @@ def test_grading_run_writes_verdicts_and_no_data_and_leaves_the_rest():
     assert (s["held_legacy_entry_price"], s["held_unmarked_null_entry_price"]) == (1, 1)
     assert s["pending_price"] == 1 and s["lost_race"] == 0
     assert s["lessons_written"] == 2 and s["complete"] is True
-    assert s["rule"] == "oracle_expiry_close_v2_1"
+    assert s["rule"] == "oracle_expiry_close_v3"
     assert s["graded_at"] == _ny(TUE, 20).astimezone(UTC).isoformat()
     assert s["processed"] == 7 and s["chunks"] == 4
 
@@ -622,9 +640,9 @@ def test_grading_run_writes_verdicts_and_no_data_and_leaves_the_rest():
     assert rows["b-bull"][:5] == ("miss", "BULLISH", 97.0, -3.0, -3.0)   # direction not rewritten
     # No data rows keep the legacy reason first, then name the rule and reason.
     assert rows["c-neutral"][0::5] == (
-        "no_data", "Direction not gradeable [oracle_expiry_close_v2_1, reason=direction_not_gradeable]")
+        "no_data", "Direction not gradeable [oracle_expiry_close_v3, reason=direction_not_gradeable]")
     assert rows["e-null"][0::5] == (
-        "no_data", SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
+        "no_data", SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v3, reason=entry_not_measured]")
     for held in ("d-legacy", "f-unmarked", "g-await", "h-future"):
         assert rows[held] == before[held]
     assert sorted(g.prediction.id for g in committed) == ["a-hit", "b-bull"]
@@ -643,6 +661,9 @@ def test_a_print_labelled_unknown_is_not_a_close_kpti_parity_case():
     with no session convention ``capture_state: UNKNOWN``. ``read_window``
     (v2) took that print; ``read_completed_closes`` (v2_1) refuses it, so the
     prediction is No data after the grace window instead of a Verdict.
+    Under the live rule (v3) the unlabelled control print is still a close
+    (it is read, so the date is "split basis uncorroborated", not "no price"),
+    but a lone Yahoo close no longer prices a split-capable stock.
     """
     import json
 
@@ -656,15 +677,59 @@ def test_a_print_labelled_unknown_is_not_a_close_kpti_parity_case():
         ), {"d": friday, "p": _ny(friday, 23).astimezone(UTC), "pl": json.dumps({
             "price_basis": "YF:KPTI:close", "capture_state": "UNKNOWN",
             "capture_reason": "daily_session_policy_unknown"})})
-        # Control: the same print with no payload label is a close.
+        # Control: the same print with no payload label is a close (read as evidence).
         _row(c, "control", "KPTX", date(2026, 11, 15), entry=0.20, direction="PUT")
         _close(c, "KPTX", friday, 0.0254, _ny(friday, 23), src=2)
     s = grade_due_predictions(eng, now=datetime(2026, 12, 1, 7, 40, tzinfo=UTC)).summary()
-    assert (s["hits"], s["no_data_by_reason"]) == (1, {"no_price": 1})
+    assert (s["hits"], s["no_data_by_reason"]) == (
+        0, {"no_price": 1, "split_basis_uncorroborated": 1})
     rows = _rows(eng)
     assert rows["kpti"][0::5] == (
-        "no_data", "No price data at expiry [oracle_expiry_close_v2_1, reason=no_price, session=2026-11-13]")
-    assert rows["control"][0] == "hit"
+        "no_data", "No price data at expiry [oracle_expiry_close_v3, reason=no_price, session=2026-11-13]")
+    assert rows["control"][0::5] == ("no_data", ro.no_data_note(
+        ro.NOTE_SPLIT_BASIS_UNCORROBORATED, "oracle_expiry_close_v3", "split_basis_uncorroborated", friday))
+
+
+def test_live_grading_is_v3_and_v2_1_stays_a_rescore_rule():
+    """PR 3 (Anik, 2026-12-05): grade_due_predictions grades under oracle_expiry_close_v3.
+
+    Disagreeing sources are No data at once; a lone Yahoo close on a stock
+    waits out the grace window, then is No data "split basis uncorroborated";
+    an instrument that cannot split prices on its Yahoo close; a Tiingo close
+    prices as before. A v2_1 Rescore of the same rows still runs.
+    """
+    eng = _with_rescore_table(_engine())
+    with eng.begin() as c:
+        _row(c, "anchored", "SPY", TUE)
+        _row(c, "disagree", "IWM", TUE)
+        _row(c, "yahoo", "QQQ", TUE)
+        _row(c, "dxy", "DXY", TUE)
+        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19))
+        _close(c, "IWM", TUE, 103.0, _ny(TUE, 19))
+        _close(c, "IWM", TUE, 105.0, _ny(TUE, 19, 30), src=2)
+        _close(c, "QQQ", TUE, 103.0, _ny(TUE, 19), src=2)
+        _close(c, "DXY", TUE, 103.0, _ny(TUE, 19), src=2)
+    first = grade_due_predictions(eng, now=_ny(TUE, 20)).summary()     # inside the grace window
+    assert first["rule"] == ro.LIVE_RULE.version == "oracle_expiry_close_v3"
+    assert (first["hits"], first["no_data_by_reason"], first["pending_price"]) == (
+        2, {"sources_disagree": 1}, 1)
+    rows = _rows(eng)
+    assert rows["disagree"][0::5] == ("no_data", ro.no_data_note(
+        ro.NOTE_SOURCES_DISAGREE, "oracle_expiry_close_v3", "sources_disagree", TUE))
+    assert rows["yahoo"][0] == "pending"
+    assert rows["dxy"][0] == "hit" and "yfinance, oracle_expiry_close_v3]" in rows["dxy"][5]
+    assert rows["anchored"][0] == "hit" and "TIINGO, oracle_expiry_close_v3]" in rows["anchored"][5]
+
+    later = grade_due_predictions(eng, now=_ny(TUE + timedelta(days=5), 20)).summary()
+    assert later["no_data_by_reason"] == {"split_basis_uncorroborated": 1}
+    assert _rows(eng)["yahoo"][0::5] == ("no_data", ro.no_data_note(
+        ro.NOTE_SPLIT_BASIS_UNCORROBORATED, "oracle_expiry_close_v3", "split_basis_uncorroborated", TUE))
+
+    # v2_1 (first source wins) is still a Rescore rule: it would price both No data rows.
+    rescore = rescore_predictions(eng, rule="oracle_expiry_close_v2_1",
+                                  now=_ny(TUE + timedelta(days=5), 21)).summary()
+    assert rescore["counts"]["hit"] == 4
+    assert rescore["transitions"] == {"hit->hit": 2, "no_data->hit": 2}
 
 
 def test_a_second_run_writes_nothing_new():
@@ -827,8 +892,9 @@ def test_rescore_apply_appends_verdicts_and_no_data_once_and_never_touches_predi
     _seed_rescore(eng, close=103.123456)
     before = _rows(eng)
     now = AFTER + timedelta(days=5)
-    first = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
-    second = rescore_predictions(eng, rule=ro.LIVE_RULE, scoring_version="t_v1", now=now, apply=True)
+    # v2_1 is no longer live but stays selectable for a Rescore.
+    first = rescore_predictions(eng, rule=ro.V2_1, scoring_version="t_v1", now=now, apply=True)
+    second = rescore_predictions(eng, rule=ro.V2_1, scoring_version="t_v1", now=now, apply=True)
     assert first.rows_appended == 3 and second.rows_appended == 0
     assert second.counts["already_rescored"] == 3
     assert _rows(eng) == before

@@ -6,6 +6,8 @@ A prediction's **Realized outcome** is graded only from stored **Settled closes*
 
 **Exemption, 2026-12-03 (Anik: "Yes, exempt them").** An instrument that cannot split has no split basis to establish: indices (`^`), futures (`=F`), FX pairs (`=X`), crypto pairs (`-USD`) and the ICE dollar index (`DX-Y.NYB`). Its newest close from any source prices the date, after the same rebase and agreement checks. The definition is one shared predicate, `store.observations.cannot_split` (the one #1554 uses for the completed-close readers, widened to crypto and DXY), not a list private to grading. A split recorded for such a symbol contradicts its shape, so the date is refused as No data ("split recorded for a non-splitting symbol"), whichever source has it, Tiingo included.
 
+**Live, 2026-12-05 (Anik: "Yes, build PR 3").** `oracle_expiry_close_v3` is the live rule (`LIVE_RULE`): `grade_due_predictions` grades every new outcome under it from the first run after the deploy. Anik decided on the read-only shadow over every graded prediction on griddb (2,338,212): v3 changes 98 outcomes, all to No data "sources disagree" (about 0.004%); the hit rate is 44.94% under both rules; "split basis uncorroborated" is 0. Outcomes graded earlier keep the rule their notes name (`oracle_expiry_close_v2`, `oracle_expiry_close_v2_1`); `v2_1` stays in `RULES` for Rescores. Pre-trade reads of settled closes (`settled_closes`) name their rule and did not move with the switch: the Oracle's realized volatility still reads `v2_1`, a separate decision.
+
 ## Considered Options
 
 - **First source wins (Tiingo, then yfinance)**: the oracle's live rule (`oracle_expiry_close_v2`, and `v2_1` since it moved into `evaluation/realized_outcomes.py`). Simple, and grades more predictions, but a wrong Tiingo or yfinance print becomes a Verdict with nothing to flag it.
@@ -16,6 +18,6 @@ A prediction's **Realized outcome** is graded only from stored **Settled closes*
 
 ## Consequences
 
-- Some predictions that a single source could grade become No data, with the reason recorded (`sources_disagree`, `split_basis_uncorroborated`); the counts are reported per reason when v3 runs as a **Rescore**. Whether live grading switches to it is Anik's decision, after reading those counts.
+- Some predictions that a single source could grade become No data, with the reason recorded (`sources_disagree`, `split_basis_uncorroborated`); the counts are reported per reason when v3 runs as a **Rescore**. Anik read those counts and made v3 live on 2026-12-05 (above).
 - Instruments Tiingo does not serve but that cannot split (crypto, DXY, indices, futures, FX) are graded on their Yahoo close under the exemption above. Other instruments Tiingo does not serve (dotted non-US listings) are No data ("split basis uncorroborated"); the shadow counts show how many.
 - Missing closes are fixed by the pullers, never by the grader.

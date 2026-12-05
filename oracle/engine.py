@@ -1656,12 +1656,19 @@ class OracleEngine:
         """Trailing ``window``-session realized daily log-return vol from PIT closes.
 
         Reads the Settled closes known at ``as_of`` through the grading seam
-        (``evaluation.realized_outcomes``: same per-date choice as grading,
-        split rebasing to the last close's basis), bounded strictly by
-        ``as_of``. Fails closed (``None``) when fewer than ``window + 1``
-        settled closes exist or vol is invalid.
+        (``evaluation.realized_outcomes``, split rebasing to the last close's
+        basis), bounded strictly by ``as_of``. Fails closed (``None``) when
+        fewer than ``window + 1`` settled closes exist or vol is invalid.
+
+        The per-date choice is ``oracle_expiry_close_v2_1`` (first source
+        with a settled close), named here rather than following ``LIVE_RULE``:
+        live grading moved to v3 (2026-12-05) on Anik's word about grading
+        only. Whether this pre-trade input also moves to v3 (fewer dates for
+        Yahoo-only symbols, a date dropped where sources disagree) is a
+        separate decision.
         """
         from evaluation.realized_outcomes import (
+            V2_1,
             PostgresSettledMarket,
             close_in_entry_basis,
             settled_closes,
@@ -1675,6 +1682,7 @@ class OracleEngine:
                 market = PostgresSettledMarket(conn)
                 ticker_closes = settled_closes(
                     market, ticker, start=start_date, end=end_date, known_at=as_of_utc,
+                    rule=V2_1,
                 )
                 splits = market.split_events(ticker, known_at=as_of_utc)
         except Exception as exc:
