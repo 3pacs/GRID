@@ -128,7 +128,7 @@ _GEM_WORK_SQL = text(
     "WHERE g.t NOT IN ('MACRO', 'NONE', '') AND g.t !~ '[[:space:]]' "
     "AND NOT EXISTS ("
     " SELECT 1 FROM ticker_metrics_daily m"
-    " WHERE m.ticker = g.t AND m.close_price IS NOT NULL AND m.obs_date >= :expected"
+    " WHERE m.ticker = g.t AND m.close_price IS NOT NULL AND m.obs_date = :expected"
     ") ORDER BY 1"
 )
 _EXISTING_CLOSES_SQL = text(
@@ -226,7 +226,11 @@ def _universe_work(conn: Any, only_bucket: str | None, limit: int, evaluated_at:
 
 
 def _gem_work(conn: Any, evaluated_at: datetime) -> list[tuple[str, int]]:
-    """``[(ticker, window_days), ...]``: gem tickers with no stored close on or after the expected session."""
+    """``[(ticker, window_days), ...]``: gem tickers with no stored close on the expected session.
+
+    Only a close dated the expected session itself counts: a later-dated row
+    (a bad or future-dated close) must not hide the missing one.
+    """
     from ingestion.tiingo_pull import expected_latest_session
 
     rows = conn.execute(_GEM_WORK_SQL, {"expected": expected_latest_session(evaluated_at)}).fetchall()

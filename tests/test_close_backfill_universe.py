@@ -300,6 +300,9 @@ def test_gem_run_takes_tickers_behind_the_expected_session_and_a_60_day_window()
     receipt = _run(engine, "gem")
     statement, params = engine.statements[0]
     assert "FROM gem_alerts" in statement and "NOT EXISTS" in statement
+    # Only a close on the expected session itself counts as current: a
+    # later-dated row must not hide the missing one (Codex, #1569).
+    assert "m.obs_date = :expected" in statement and ">= :expected" not in statement
     assert params == {"expected": MON}
     assert [p["start"] for s, p in engine.statements
             if "FROM raw_series" in s and p["sid"].endswith(":close")][0] == date(2026, 9, 25)
