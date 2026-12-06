@@ -154,6 +154,25 @@ describe('SectorDive truthfulness', () => {
         expect(note.textContent).toBe('table stale 27d · 8 future-dated not shown');
     });
 
+    it('says the congressional feed is retired instead of calling the table stale', async () => {
+        api.getSectorDetail.mockResolvedValue({
+            ...DETAIL_NO_SIGNALS,
+            sector_metrics: { relative_strength_1m: 0.02, congressional_activity: [] },
+            provenance: {
+                congressional_trades: {
+                    unavailable: true, reason: 'retired', age_days: 30, stale_after_days: 3, future_dated_rows: 0,
+                    feed: { status: 'retired', vendor: 'QuiverQuant', retired_on: '2026-12-06' },
+                },
+            },
+        });
+        api.getSectorHealth.mockResolvedValue(HEALTH_UNAVAILABLE);
+
+        render(<SectorDive sector="Technology" onBack={vi.fn()} />);
+
+        const note = await screen.findByTestId('note-Congressional (60d)');
+        expect(note.textContent).toBe('feed retired 2026-12-06 (QuiverQuant cancelled); history only');
+    });
+
     it('renders no provenance note when the tables are available', async () => {
         api.getSectorDetail.mockResolvedValue({
             ...DETAIL_NO_SIGNALS,

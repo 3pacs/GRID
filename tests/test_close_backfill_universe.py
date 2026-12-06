@@ -292,12 +292,15 @@ def test_one_failed_write_does_not_stop_the_rest(capsys):
     assert "AAA: FAILED (RuntimeError" in capsys.readouterr().err
 
 
-def test_gem_run_takes_tickers_without_a_recent_close_and_a_60_day_window():
+def test_gem_run_takes_tickers_behind_the_expected_session_and_a_60_day_window():
+    # Since 2026-12-06 (Twelve Data cancelled) this run keeps the gem cohort
+    # current, so it takes every gem ticker without a close on the expected
+    # session (Mon 11-23 at this clock), not only the 7-days-stale ones.
     engine = _Engine([("FLUT",)], [raw("FLUT", FRI, 250.0)])
     receipt = _run(engine, "gem")
     statement, params = engine.statements[0]
     assert "FROM gem_alerts" in statement and "NOT EXISTS" in statement
-    assert params == {"fresh_since": date(2026, 11, 17)}
+    assert params == {"expected": MON}
     assert [p["start"] for s, p in engine.statements
             if "FROM raw_series" in s and p["sid"].endswith(":close")][0] == date(2026, 9, 25)
     assert receipt["eligible_tickers"] == 1 and engine.fills[0]["ticker"] == "FLUT"
@@ -361,14 +364,14 @@ def test_closes_are_read_through_the_completed_close_reader_only():
     assert not re.search(r"from\s+raw_series\b", source, re.I)
 
 
-def test_only_the_universe_unit_is_cut_over():
-    """The universe entry point delegates to this script; the gem cohort's
-    coverage is not yet measured good enough, so its entry point is still
-    Twelve Data (cutover receipts: the universe-cutover PR)."""
+def test_both_cohorts_are_cut_over():
+    """Both entry points delegate to this script. The gem cohort followed the
+    universe on 2026-12-06, when the owner cancelled Twelve Data
+    (ingestion/retired_feeds.py); its tickers joined the Tiingo list."""
     universe = (ROOT / "scripts" / "td_backfill_universe.py").read_text(encoding="utf-8")
     assert "close_backfill_universe" in universe and "api.twelvedata.com" not in universe
     gem = (ROOT / "scripts" / "td_backfill_gem_tickers.py").read_text(encoding="utf-8")
-    assert "api.twelvedata.com" in gem and "close_backfill_universe" not in gem
+    assert "close_backfill_universe" in gem and "api.twelvedata.com" not in gem
 
 
 # ── price basis: never two bases in one series ──────────────────────────────

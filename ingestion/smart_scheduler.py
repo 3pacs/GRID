@@ -1309,7 +1309,8 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
 
     # ── Alt data (daily) ──
     {"name": "insider_filings",   "mod": "ingestion.altdata.insider_filings",   "cls": "InsiderFilingsPuller",     "method": "pull_all",      "freq_h": 12, "timeout_s": 120},
-    {"name": "congressional",     "mod": "ingestion.altdata.congressional",     "cls": "CongressionalTradingPuller",      "method": "pull_all",      "freq_h": 24, "timeout_s": 60},
+    {"name": "congressional",     "mod": "ingestion.altdata.congressional",     "cls": "CongressionalTradingPuller",      "method": "pull_all",      "freq_h": 24, "timeout_s": 60,
+     "hold_reason": "Retired 2026-12-06 (owner): QuiverQuant cancelled 2026-12-06 (Anik); research family closed after the 11-15 FAIL. Its trades came from QuiverQuant's congresstrading endpoint; history stays in signal_sources (ingestion/retired_feeds.py)"},
     {"name": "unusual_whales",    "mod": "ingestion.altdata.unusual_whales",    "cls": "UnusualWhalesPuller",      "method": "pull_all",      "freq_h": 12, "timeout_s": 240},  # 30 tickers at ~4 s each; 60 s timed out every run (2026-11-08)
     {"name": "prediction_odds",   "mod": "ingestion.altdata.prediction_odds",   "cls": "PredictionOddsPuller",     "method": "pull_all",      "freq_h": 0.167, "timeout_s": 240,  # 10 min — critical for breaking events; Reddit RSS slot wait ≤150s
      "hold_reason": "Retired 2026-11-17 (owner): no rapid-shift row ever (0 PREDICTION:* raw_series rows, 0 prediction_market signal_sources rows) across every run since 2026-05-27; suspected cause: the CLOB price history is requested by conditionId, so no prior price is found. Fix that, then lift this hold"},
@@ -1414,7 +1415,8 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     {"name": "tiingo_news",       "mod": "ingestion.tiingo_news_pull",         "cls": "TiingoNewsPuller",         "method": "pull_all",      "freq_h": 6,  "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env"},
     {"name": "tiingo_fundamentals","mod": "ingestion.tiingo_fundamentals_pull","cls": "TiingoFundamentalsPuller", "method": "pull_all",      "freq_h": 24, "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env",
      "hold_reason": "Retired 2026-11-08 (owner): the Tiingo plan covers only the DOW 30 (89 of 138 tickers refused); market cap and shares come from sec_xbrl_shares (ticker_metrics_daily) for the full universe"},
-    {"name": "quiverquant",       "mod": "ingestion.altdata.quiverquant",      "cls": "QuiverQuantPuller",        "method": "pull_all",      "freq_h": 12, "timeout_s": 240, "api_key": "QUIVERQUANT_API_KEY", "api_key_mode": "env"},  # 10 endpoints take 84-124 s; 120 s failed 5 of 13 runs (2026-11-19..23) that then finished and stored their rows
+    {"name": "quiverquant",       "mod": "ingestion.altdata.quiverquant",      "cls": "QuiverQuantPuller",        "method": "pull_all",      "freq_h": 12, "timeout_s": 240, "api_key": "QUIVERQUANT_API_KEY", "api_key_mode": "env",  # 10 endpoints take 84-124 s; 120 s failed 5 of 13 runs (2026-11-19..23) that then finished and stored their rows
+     "hold_reason": "Retired 2026-12-06 (owner): QuiverQuant cancelled 2026-12-06 (Anik); research family closed after the 11-15 FAIL. History stays in signal_sources; free stand-ins: SEC Form 4, Senate LDA, USAspending, FINRA (ingestion/retired_feeds.py)"},
 
     # ── Crypto (DexScreener) ──
     # PumpFun is deliberately not registered (E1-V3): the entry named a
