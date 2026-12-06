@@ -156,8 +156,9 @@ def test_gem_run_on_postgres(pg_engine):
         conn.execute(text(
             "INSERT INTO gem_alerts (backtest_ticker, subject_kind, subject_id) VALUES "
             "('FLUT', 'ticker', 'FLUT'), (NULL, 'ticker', 'HAVE'), ('MACRO', 'macro', 'x y'), (NULL, 'ticker', 'NONE')"))
+        # HAVE already has a close on the expected session (Mon 11-23 at this clock): not work.
         conn.execute(text("INSERT INTO ticker_metrics_daily (ticker, obs_date, close_price, source) "
-                          "VALUES ('HAVE', :d, 3.0, 'sec_xbrl + yfinance')"), {"d": FRI})
+                          "VALUES ('HAVE', :d, 3.0, 'sec_xbrl + yfinance')"), {"d": date(2026, 11, 23)})
         _close(conn, "FLUT", 1, FRI, 250.0)
         _close(conn, "HAVE", 1, FRI, 3.1)
 
@@ -167,7 +168,48 @@ def test_gem_run_on_postgres(pg_engine):
     assert _metrics(pg_engine)[("FLUT", FRI)] == (250.0, None, "stored_close_backfill:TIINGO")
 
 
+def test_gem_run_takes_a_ticker_one_session_behind_on_postgres(pg_engine):
+    """A gem ticker whose newest stored close is Friday's, at Monday's clock, is filled
+    (it used to wait until it was 7 days stale, while Twelve Data kept it current)."""
+    with pg_engine.begin() as conn:
+        conn.execute(text("INSERT INTO gem_alerts (backtest_ticker, subject_kind, subject_id) VALUES "
+                          "('ADT', 'ticker', 'ADT')"))
+        conn.execute(text("INSERT INTO ticker_metrics_daily (ticker, obs_date, close_price, source) "
+                          "VALUES ('ADT', :d, 9.9, 'twelvedata_backfill')"), {"d": THU})
+        _close(conn, "ADT", 1, THU, 9.9)
+        _close(conn, "ADT", 1, FRI, 9.95)
+
+    receipt = mod.run(pg_engine, "gem", evaluated_at=EVALUATED_AT)
+
+    assert receipt["tickers"] == 1 and receipt["eligible_tickers"] == 1
+    rows = _metrics(pg_engine)
+    assert rows[("ADT", THU)] == (9.9, None, "twelvedata_backfill")                 # an existing close is kept
+    assert rows[("ADT", FRI)] == (9.95, None, "stored_close_backfill:TIINGO")
+
+
 MON = date(2026, 11, 23)
+TUE = date(2026, 11, 24)
+
+
+def test_a_later_dated_close_does_not_hide_a_missing_expected_close_on_postgres(pg_engine):
+    """Codex, #1569: a gem ticker with a close dated after the expected session
+    (Mon 11-23 at this clock) but none on it is still work, and Monday is filled.
+    A ticker with Monday's close is not work."""
+    with pg_engine.begin() as conn:
+        conn.execute(text("INSERT INTO gem_alerts (backtest_ticker, subject_kind, subject_id) VALUES "
+                          "('ADT', 'ticker', 'ADT'), ('CUR', 'ticker', 'CUR')"))
+        conn.execute(text("INSERT INTO ticker_metrics_daily (ticker, obs_date, close_price, source) VALUES "
+                          "('ADT', :tue, 10.1, 'x'), ('CUR', :mon, 7.0, 'x')"), {"tue": TUE, "mon": MON})
+        for ticker in ("ADT", "CUR"):
+            _close(conn, ticker, 1, MON, 10.0)
+
+    receipt = mod.run(pg_engine, "gem", evaluated_at=EVALUATED_AT)
+
+    assert receipt["tickers"] == 1
+    rows = _metrics(pg_engine)
+    assert rows[("ADT", MON)] == (10.0, None, "stored_close_backfill:TIINGO")
+    assert rows[("ADT", TUE)] == (10.1, None, "x")                                  # untouched
+    assert rows[("CUR", MON)] == (7.0, None, "x")
 
 
 def test_behind_cohort_selection_on_postgres(pg_engine):

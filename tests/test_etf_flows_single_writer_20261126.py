@@ -499,5 +499,6 @@ def test_a_repull_command_for_another_source_still_reaches_the_retry(monkeypatch
                         lambda name, *_a, **_k: reached.append(name) or {"status": "in_flight_test"})
     state = MagicMock()
     state.cooldowns.can_retry.return_value = True
-    hf._execute_hermes_repair_command("REPULL:quiverquant", engine=object(), health={}, state=state)
-    assert reached == ["quiverquant"]
+    # fred, not quiverquant: QuiverQuant is held since 2026-12-06 (retired feed).
+    hf._execute_hermes_repair_command("REPULL:fred", engine=object(), health={}, state=state)
+    assert reached == ["fred"]

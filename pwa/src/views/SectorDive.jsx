@@ -1034,7 +1034,10 @@ function darkPoolNote(metrics, prov) {
 function congressionalNote(prov) {
     if (!prov) return null;
     const parts = [];
-    const table = provenanceNote(prov);
+    // The feed (QuiverQuant) was cut 2026-12-06: say so instead of "table stale".
+    const table = prov.reason === 'retired' && prov.feed
+        ? `feed retired ${prov.feed.retired_on} (${prov.feed.vendor} cancelled); history only`
+        : provenanceNote(prov);
     if (table) parts.push(table);
     if (prov.future_dated_rows > 0) parts.push(`${prov.future_dated_rows} future-dated not shown`);
     return parts.length ? parts.join(' · ') : null;

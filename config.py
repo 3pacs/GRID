@@ -138,13 +138,17 @@ class Settings(BaseSettings):
     OPENSECRETS_API_KEY: str = ""
     # Read via getattr(settings, ...) by the Hermes retry path; the puller
     # itself reads os.environ (api_key_mode "env" / "first" in the registry).
+    # Retired 2026-12-06 (ingestion/retired_feeds.py): the subscription is
+    # cancelled and every QuiverQuant fetch refuses before reading this key.
     QUIVERQUANT_API_KEY: str = ""
     UK_COMPANIES_HOUSE_KEY: str = ""
 
     # Backup data source API keys
     COINGECKO_API_KEY: str = ""          # Free: 30 req/min, Pro: unlimited
     ALPHAVANTAGE_API_KEY: str = ""       # Free: 25 req/day
-    TWELVEDATA_API_KEY: str = ""         # Free: 800 req/day
+    # Retired 2026-12-06 (ingestion/retired_feeds.py). Only the hash-pinned,
+    # manual price-admission probe still names it, and fails closed without it.
+    TWELVEDATA_API_KEY: str = ""
 
     # Financial Modeling Prep (earnings, financials, transcripts)
     FMP_API_KEY: str = ""                # Free: 250 req/day

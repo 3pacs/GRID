@@ -13,6 +13,11 @@ Pulls all available endpoints from QuiverQuant API (Trader plan $75/mo):
 
 All data stored in signal_sources with source_type='quiverquant:{endpoint}'.
 
+RETIRED 2026-12-06 (owner): the subscription is cancelled. ``pull_all`` and
+``pull_endpoint`` return SKIPPED without an API call while
+``ingestion.retired_feeds`` lists QuiverQuant; the SmartScheduler entry is held
+too. Stored rows stay; readers report the feed as retired.
+
 source_id identifies the act, not the feed: insider / house / senate / lobbying
 rows are keyed ``qq_<endpoint>:<identity>`` (see ``quiverquant_identity``) so
 that two acts on the same ticker and date no longer overwrite each other; the
@@ -42,6 +47,7 @@ from ingestion.altdata.quiverquant_identity import (
 )
 from ingestion.base import BasePuller
 from ingestion.altdata import quiverquant_transactions as tx
+from ingestion.retired_feeds import QUIVERQUANT, is_retired
 from intelligence.actor_identity import is_placeholder_ticker
 
 _BASE_URL = "https://api.quiverquant.com/beta"
@@ -149,6 +155,10 @@ class QuiverQuantPuller(BasePuller):
 
     def pull_all(self) -> list[dict[str, Any]]:
         return pull_all(self.engine)
+
+
+def _retired_reason() -> str:
+    return f"QuiverQuant retired {QUIVERQUANT.retired_on.isoformat()}: {QUIVERQUANT.reason}"
 
 
 def _get_api_key() -> str:
@@ -482,6 +492,12 @@ def pull_endpoint(
     if endpoint_key not in ENDPOINTS:
         return {"endpoint": endpoint_key, "status": "UNKNOWN", "rows": 0}
 
+    if is_retired(QUIVERQUANT.key):
+        # The subscription is cancelled: no API call, no write.
+        reason = _retired_reason()
+        _warn_hold_once(reason)
+        return {"endpoint": endpoint_key, "status": "SKIPPED", "skipped_reason": reason, "stored": 0}
+
     if transition_guard_blocks(endpoint_key):
         # Fail-closed until the coordinator has run the re-key / re-date scripts and
         # created the marker file: no API call (the API is paid) and no write. Returned
@@ -546,6 +562,11 @@ def pull_all(engine: Engine) -> list[dict[str, Any]]:
     retries every 30 minutes with no backoff, makes no API call, and cannot hide an
     aggregate-endpoint failure because no aggregate endpoint runs while held.
     """
+    if is_retired(QUIVERQUANT.key):
+        reason = _retired_reason()
+        _warn_hold_once(reason)
+        return [{"endpoint": key, "status": "SKIPPED", "skipped_reason": reason, "stored": 0} for key in ENDPOINTS]
+
     held = [key for key in ENDPOINTS if transition_guard_blocks(key)]
     if held:
         reason = (

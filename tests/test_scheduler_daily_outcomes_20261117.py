@@ -192,13 +192,17 @@ _RETIRED = {
     # Registry hold from 2026-11-23 (owner): the DOC API refuses grid-svr. It
     # was in _PRODUCING until then (5-10 rows a week through the 429s).
     "GDELT": "GDELTPuller",
+    # Registry hold from 2026-12-06 (owner): QuiverQuant cancelled; the
+    # congressional trades came from its congresstrading endpoint. It was in
+    # _PRODUCING until then.
+    "Congress_Trading": "CongressionalTradingPuller",
 }
 
 # Each wrote raw_series rows in the 30 days to 2026-11-17 (pull_log), or is
 # fed by another runner (CBOE_Indices); none of them may be dropped.
 _PRODUCING = [
     "ECB_SDW", "BCB_BR", "MAS_SG", "AKShare", "OppInsights", "WorldNews",
-    "OFR", "EDINET", "alphavantage_news_sentiment", "NYFed", "Congress_Trading",
+    "OFR", "EDINET", "alphavantage_news_sentiment", "NYFed",
     "Congress_Legislation", "SEC_Insider", "Unusual_Whales", "Smart_Money",
     "Fed_Liquidity", "SEC_XBRL_Financials", "ETF_Flows", "News_Scraper_RSS",
     "Analyst_Ratings", "DeFi_Llama", "Etherscan", "FMP_Earnings",
@@ -265,7 +269,8 @@ def test_removed_pullers_have_no_registry_entry_to_hold():
 @pytest.mark.parametrize(
     ("registry_name", "name", "cls"),
     [("cloudflare_radar", "Cloudflare_Radar", "CloudflareRadarPuller"),
-     ("prediction_odds", "Prediction_Odds", "PredictionOddsPuller")],
+     ("prediction_odds", "Prediction_Odds", "PredictionOddsPuller"),
+     ("congressional", "Congress_Trading", "CongressionalTradingPuller")],
 )
 def test_lifting_a_hold_registers_the_puller_exactly_once(monkeypatch, registry_name, name, cls):
     _lift_holds(monkeypatch, registry_name)

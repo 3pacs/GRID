@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from store.etf_flow_windows import read_etf_flow_window
 
+from .helpers import retire_cut_feed_node
 from .types import FlowLayer, FlowNode
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -257,8 +258,8 @@ def build_institutional_layer(engine: Engine, as_of: date | None = None) -> Flow
         _build_pension_rebalancing(as_of),
         _build_sovereign_wealth(),
         _build_etf_flow_proxy(engine, as_of),
-        _build_qq_congressional(engine, as_of),
-        _build_qq_insider(engine, as_of),
+        retire_cut_feed_node(_build_qq_congressional(engine, as_of)),
+        retire_cut_feed_node(_build_qq_insider(engine, as_of)),
     )
 
     # Aggregate: sum confirmed/derived values for total

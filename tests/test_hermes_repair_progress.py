@@ -317,10 +317,22 @@ def test_quiverquant_retry_constructs_with_db_engine_only(monkeypatch):
     module = types.ModuleType("_grid_test_quiver")
     module.QuiverQuantPuller = FakeQuiver
     monkeypatch.setitem(sys.modules, "_grid_test_quiver", module)
+    # The entry as it was before the 2026-12-06 retirement hold: this pins env-mode
+    # key construction, which test_quiverquant_retry_is_refused_while_retired below
+    # shows no longer runs for QuiverQuant itself.
+    live = {k: v for k, v in ho._SOURCE_REGISTRY["quiverquant"].items() if k != "skip_runtime"}
     monkeypatch.setitem(ho._SOURCE_REGISTRY, "quiverquant", {
-        **ho._SOURCE_REGISTRY["quiverquant"], "mod": "_grid_test_quiver", "cls": "QuiverQuantPuller"})
+        **live, "mod": "_grid_test_quiver", "cls": "QuiverQuantPuller"})
     puller, _method, _kwargs = hf._resolve_puller("quiverquant", "ENGINE")
     assert isinstance(puller, FakeQuiver) and captured == {"db_engine": "ENGINE"}
+
+
+def test_quiverquant_retry_is_refused_while_retired(monkeypatch):
+    # Owner decision 2026-12-06: QuiverQuant cancelled. A Hermes repair never
+    # constructs the puller, so it cannot call the API.
+    monkeypatch.setenv("QUIVERQUANT_API_KEY", "synthetic")
+    with pytest.raises(hf.NoRetryHandler, match="Retired 2026-12-06"):
+        hf._resolve_puller("quiverquant", "ENGINE")
 
 
 # ── stale refresh skips not-configured sources ───────────────────────

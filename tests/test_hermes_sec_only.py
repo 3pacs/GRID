@@ -872,7 +872,15 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # of state.cooldowns / note_repair_* / _record_deterministic_failure.
         # No SEC, FINRA, dispatch-prefix, schedule or step-order change. Needs
         # reviewer acceptance like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','75a0401a1c7e13316c055a6b97c918406c67c7e15d000e919a6edce946bb6189')]:
+        # SCHED re-pinned 75a0401a -> c5c72b6c (2026-12-06,
+        # claude/cut-quiver-twelve-b9d1a4): PULLER_REGISTRY data only. The
+        # quiverquant and congressional entries gain a dated hold_reason (owner
+        # decision 2026-12-06: QuiverQuant cancelled; see
+        # ingestion/retired_feeds.py); the quiverquant entry's trailing comment
+        # moves inside the dict with no text change. No SEC, FINRA, options-
+        # adapter, tick or dispatch change. Needs reviewer acceptance like the
+        # prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','c5c72b6ce9e039eda5107157a4776cb21b27882c165f5bee4fd8034583b1f3a9')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

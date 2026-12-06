@@ -1111,10 +1111,18 @@ def _get_pullers_for_group(
             pullers.append(("NYFed", NYFedPuller(db_engine), "pull_all", {}))
         except Exception as exc:
             log.warning("NYFed puller init failed: {err}", err=str(exc))
-        # Congressional trading disclosures (daily check, ~45-day lag)
+        # Congressional trading disclosures (daily check, ~45-day lag).
+        # Honors the SmartScheduler registry hold (retired 2026-12-06: the
+        # trades came from QuiverQuant, which the owner cancelled; see
+        # ingestion/retired_feeds.py). Lift the "congressional" hold to restore.
         try:
-            from ingestion.altdata.congressional import CongressionalTradingPuller
-            pullers.append(("Congress_Trading", CongressionalTradingPuller(db_engine), "pull_all", {"days_back": 7}))
+            from ingestion.smart_scheduler import hold_reason_for
+            _congress_hold = hold_reason_for("congressional")
+            if _congress_hold:
+                log.info("Congressional trading held: {r}", r=_congress_hold)
+            else:
+                from ingestion.altdata.congressional import CongressionalTradingPuller
+                pullers.append(("Congress_Trading", CongressionalTradingPuller(db_engine), "pull_all", {"days_back": 7}))
         except Exception as exc:
             log.warning("Congressional trading puller init failed: {err}", err=str(exc))
         # Congress.gov legislation tracker — bills, hearings, votes (daily)
