@@ -885,10 +885,11 @@ if set(MAX_AGE) != set(VAR_NAMES):
     raise RuntimeError(f"MAX_AGE must cover exactly VARIABLES: {sorted(set(MAX_AGE) ^ set(VAR_NAMES))}")
 
 
-# Session ages count real NYSE sessions from the hash-pinned XNYS manifests in docs/reference/calendar-manifests,
-# never the approximate scheduler helpers in ingestion.market_calendar. Those close Juneteenth before it existed
-# (2020, 2021) and miss one-off closures such as 2025-01-09, so they misjudge ages both ways. The parts are
-# analysis/factory_session_calendar.PRESCREEN_PINS then PINS: the same lists the deploy's
+# Session ages count real NYSE sessions from the hash-pinned XNYS Session manifests in
+# docs/reference/calendar-manifests, loaded and stitched by ingestion.market_calendar.SessionManifest. Inside their
+# Coverage the manifests are the truth; the rule calendar in that module (is_market_open, market_close_time) is
+# checked against every pinned manifest day by day (tests/test_session_manifest.py), but ages are never counted
+# on it. The parts are analysis/factory_session_calendar.PRESCREEN_PINS then PINS: the same lists the deploy's
 # scripts/prepare_factory_calendars.py normalizes, so a deployed tree can always open them. Prescreen ends
 # 2022-11-11 and the factory parts start 2022-11-01: the overlap must agree.
 _MANIFEST_ROOT = Path(__file__).resolve().parents[2] / "docs/reference/calendar-manifests"
@@ -904,23 +905,10 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
     global _xnys_cache
     if _xnys_cache is None:
         from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
-        from ingestion.market_calendar import ManifestCalendar
+        from ingestion.market_calendar import SessionManifest
 
-        pins = tuple(PRESCREEN_PINS) + tuple(PINS)
-        days: set[date] = set()
-        start = end = None
-        for name, sha in pins:
-            part = ManifestCalendar(_MANIFEST_ROOT / name, sha)
-            own = {date.fromisoformat(s.key.split(":")[1]) for s in part.sessions}
-            if end is not None:
-                if part.start > end + timedelta(days=1):
-                    raise ValueError(f"XNYS calendar gap between {end} and {part.start}")
-                if {d for d in days if d >= part.start} != {d for d in own if d <= end}:
-                    raise ValueError(f"XNYS calendar parts disagree between {part.start} and {end}")
-            days |= own
-            start = part.start if start is None else start
-            end = part.end if end is None else max(end, part.end)
-        _xnys_cache = (start, end, tuple(sorted(days)), "pinned XNYS: " + ",".join(sha for _, sha in pins))
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        _xnys_cache = (manifest.start, manifest.end, manifest.days, manifest.version)
     return _xnys_cache
 
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,22 +21,28 @@ import pytest
 
 from scripts import hermes_fixers as hf
 from scripts import hermes_operator as ho
+from scripts import hermes_repair_ledger as rl
 from scripts.hermes_health import OperatorState
+from scripts.hermes_repair_ledger import Admit, Outcome, Refuse
+from tests.hermes_ledger_support import in_flight, install_ledger, reset_fixers_memory
+
+T0 = datetime(2026, 11, 4, 6, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
-def _fresh_schedule(monkeypatch):
-    monkeypatch.setattr(hf, "_REPAIR_LAST_STARTED", {})
-    monkeypatch.setattr(hf, "_DETERMINISTIC_SKIPS", {})
-    monkeypatch.setattr(hf, "_DIAGNOSIS_CACHE", {})
-    monkeypatch.setattr(hf, "_THROTTLED_WARNINGS", {})
-    monkeypatch.setattr(hf, "_REPEATED_FAILURES", {})
-    monkeypatch.setattr(hf, "_REPAIR_RECOVERED_AT", {})
-    monkeypatch.setattr(hf, "_REPAIRS_IN_FLIGHT", {})
+def ledger(monkeypatch):
+    reset_fixers_memory(monkeypatch)
+    fresh = install_ledger(monkeypatch)
     monkeypatch.setattr(hf, "_relation_exists", lambda *_a: True)
     monkeypatch.setattr(hf, "log_issue", MagicMock())
     monkeypatch.setattr(hf, "resolve_source_issues", MagicMock(return_value=0))
-    yield
+    yield fresh
+
+
+def _later(monkeypatch, hours: float) -> None:
+    """Move the repair paths' clock on (past the ordinary cooldown)."""
+    moved = datetime.now(timezone.utc) + timedelta(hours=hours)
+    monkeypatch.setattr(hf, "_utcnow", lambda: moved)
 
 
 def _engine(sources: list[str]) -> Any:
@@ -55,14 +61,14 @@ def _no_llm(monkeypatch):
 # ── per-source cap + resume order ─────────────────────────────────────
 
 
-def test_slow_source_is_capped_and_pass_returns_before_its_deadline(monkeypatch):
+def test_slow_source_is_capped_and_pass_returns_before_its_deadline(monkeypatch, ledger):
     _no_llm(monkeypatch)
     monkeypatch.setattr(hf, "REPAIR_BUDGET_SECONDS", 3.0)
     monkeypatch.setattr(hf, "PER_SOURCE_REPAIR_SECONDS", 0.3)
     release = threading.Event()
     calls: list[str] = []
 
-    def fake_retry(name, engine, *, attempt, state, should_continue):
+    def fake_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         if name == "SLOW":
             release.wait(5)  # an uninterruptible provider call
@@ -82,18 +88,22 @@ def test_slow_source_is_capped_and_pass_returns_before_its_deadline(monkeypatch)
     assert calls == ["SLOW", "FAST"]
     assert result["per_source_timeouts"] == 1
     # The overrun is a failed attempt (ordinary cooldown), not a recovery.
-    assert state.cooldowns.get_status("SLOW")["consecutive_fails"] == 1
-    assert "per-source cap" in state.cooldowns.get_status("SLOW")["last_error"]
-    assert state.cooldowns.get_status("FAST")["consecutive_fails"] == 0
+    assert ledger.view("SLOW").consecutive_fails == 1
+    assert "per-source cap" in ledger.view("SLOW").last_error
+    assert ledger.view("FAST").consecutive_fails == 0
 
 
-def test_next_pass_resumes_with_sources_the_previous_pass_did_not_reach(monkeypatch):
+def test_next_pass_resumes_with_sources_the_previous_pass_did_not_reach(monkeypatch, ledger):
     infos = [{"source": s, "fail_count": n} for s, n in (("A", 9), ("B", 5), ("C", 1))]
+
+    def started(name: str, minute: int) -> None:   # a repair claimed and finished
+        ledger.release(name, ledger.claim(name, T0 + timedelta(minutes=minute)))
+
     assert hf._order_repair_candidates(infos) == ["A", "B", "C"]
-    hf._note_repair_started("a")  # previous pass reached only A
+    started("a", 0)  # previous pass reached only A
     assert hf._order_repair_candidates(infos) == ["B", "C", "A"]
-    hf._note_repair_started("b")
-    hf._note_repair_started("c")
+    started("b", 1)
+    started("c", 2)
     assert hf._order_repair_candidates(infos) == ["A", "B", "C"]
 
 
@@ -103,7 +113,7 @@ def test_whole_pass_never_exceeds_the_repair_budget(monkeypatch):
     monkeypatch.setattr(hf, "PER_SOURCE_REPAIR_SECONDS", 0.25)
     release = threading.Event()
 
-    def blocking_retry(name, engine, *, attempt, state, should_continue):
+    def blocking_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         release.wait(5)
         return {"status": "abandoned", "reason": "deadline_passed"}
 
@@ -126,20 +136,21 @@ def test_whole_pass_never_exceeds_the_repair_budget(monkeypatch):
     AttributeError("'GDELTPuller' object has no attribute 'pull_all'"),
     TypeError("BasePuller.__init__() got an unexpected keyword argument 'api_key'"),
 ])
-def test_deterministic_failure_is_skipped_on_later_passes(monkeypatch, exc):
+def test_deterministic_failure_is_skipped_on_later_passes(monkeypatch, ledger, exc):
     _no_llm(monkeypatch)
     calls: list[str] = []
 
-    def failing_retry(name, engine, *, attempt, state, should_continue):
+    def failing_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         raise exc
 
     monkeypatch.setattr(hf, "_retry_source", failing_retry)
     state = OperatorState()
     hf.diagnose_and_fix_pulls(_engine(["Broken"]), False, state)
-    assert hf._deterministic_skip_reason("Broken") is not None
-    # Even with the ordinary cooldown cleared, the next pass skips it.
-    state.cooldowns = OperatorState().cooldowns
+    verdict = ledger.admit("Broken", datetime.now(timezone.utc) + timedelta(hours=1))
+    assert isinstance(verdict, Refuse) and verdict.reason == rl.SKIP
+    # Even once the ordinary cooldown has passed, the next pass skips it.
+    _later(monkeypatch, 1)
     result = hf.diagnose_and_fix_pulls(_engine(["Broken"]), False, state)
     assert calls == ["Broken"]
     assert result["skipped_deterministic"] == 1
@@ -155,7 +166,7 @@ def test_transient_typeerror_keeps_the_ordinary_cooldown(monkeypatch):
 def test_no_handler_is_recorded_once(monkeypatch):
     _no_llm(monkeypatch)
 
-    def no_handler(name, engine, *, attempt, state, should_continue):
+    def no_handler(name, engine, *, attempt, state, should_continue, deadline_at=None):
         raise ValueError("Retry handler catalog identity does not match requested source")
 
     monkeypatch.setattr(hf, "_retry_source", no_handler)
@@ -166,12 +177,11 @@ def test_no_handler_is_recorded_once(monkeypatch):
     assert hf.log_issue.call_count == 1
 
 
-def test_deterministic_skip_expires(monkeypatch):
-    monkeypatch.setattr(hf, "DETERMINISTIC_FAILURE_COOLDOWN_SECONDS", 0.05)
-    hf._record_deterministic_failure("X", "AttributeError: nope")
-    assert hf.repair_deterministically_blocked("x") is not None
-    time.sleep(0.08)
-    assert hf.repair_deterministically_blocked("x") is None
+def test_deterministic_skip_expires(ledger):
+    ledger.record("X", Outcome(rl.DETERMINISTIC, "AttributeError: nope"), T0)
+    verdict = ledger.admit("x", T0 + timedelta(hours=11))
+    assert isinstance(verdict, Refuse) and verdict.reason == rl.SKIP
+    assert isinstance(ledger.admit("x", T0 + timedelta(hours=12, seconds=1)), Admit)
 
 
 # ── bounded diagnosis LLM ────────────────────────────────────────────
@@ -192,14 +202,15 @@ class _ThinkingAwareClient:
         return self.answer
 
 
-def test_diagnosis_disables_thinking_and_asks_only_retryable_sources(monkeypatch):
+def test_diagnosis_disables_thinking_and_asks_only_retryable_sources(monkeypatch, ledger):
     client = _ThinkingAwareClient("A: SKIP - known outage\nB: RETRY - transient")
     monkeypatch.setattr("llm.router.get_llm", lambda *a, **k: client)
     monkeypatch.setattr(hf, "_retry_source",
                         lambda *a, **k: {"status": "SUCCESS", "outcome": "NO_NEW_DATA"})
     state = OperatorState()
-    state.cooldowns.record_attempt("Cooling", success=False, error="x")  # 30-min cooldown
-    hf._record_deterministic_failure("Broken", "AttributeError: nope")
+    now = datetime.now(timezone.utc)
+    ledger.record("Cooling", Outcome(rl.BUDGET_STOPPED), now)  # 30-min cooldown
+    ledger.record("Broken", Outcome(rl.DETERMINISTIC, "AttributeError: nope"), now)
 
     result = hf.diagnose_and_fix_pulls(_engine(["A", "B", "Cooling", "Broken"]), True, state)
 
@@ -210,8 +221,9 @@ def test_diagnosis_disables_thinking_and_asks_only_retryable_sources(monkeypatch
     assert "Cooling" not in prompt and "Broken" not in prompt
     assert result["diagnosed"] == 2
 
-    # Same errors next pass: answered from the cache, no second LLM call.
-    state.cooldowns = OperatorState().cooldowns
+    # Same errors next pass (past the cooldown): answered from the cache,
+    # no second LLM call.
+    _later(monkeypatch, 1)
     hf.diagnose_and_fix_pulls(_engine(["A", "B"]), True, state)
     assert len(client.calls) == 1
 
@@ -222,7 +234,7 @@ def test_slow_diagnosis_cannot_spend_the_repair_budget(monkeypatch):
     monkeypatch.setattr(hf, "DIAGNOSIS_LLM_BUDGET_SECONDS", 0.2)
     retried: list[str] = []
 
-    def fake_retry(name, engine, *, attempt, state, should_continue):
+    def fake_retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         retried.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA"}
 
@@ -279,7 +291,7 @@ def test_retry_source_returns_skipped_for_missing_key(monkeypatch):
     assert result["reason"] == "missing_api_key"
     assert hf.retry_not_fresh_reason(result).startswith("puller reported SKIPPED")
     engine.begin.assert_not_called()  # freshness never advanced
-    assert "quiverquant" not in hf._REPAIRS_IN_FLIGHT
+    assert not in_flight("quiverquant")
 
 
 def test_derived_registry_carries_scheduler_key_mode():
@@ -305,10 +317,22 @@ def test_quiverquant_retry_constructs_with_db_engine_only(monkeypatch):
     module = types.ModuleType("_grid_test_quiver")
     module.QuiverQuantPuller = FakeQuiver
     monkeypatch.setitem(sys.modules, "_grid_test_quiver", module)
+    # The entry as it was before the 2026-12-06 retirement hold: this pins env-mode
+    # key construction, which test_quiverquant_retry_is_refused_while_retired below
+    # shows no longer runs for QuiverQuant itself.
+    live = {k: v for k, v in ho._SOURCE_REGISTRY["quiverquant"].items() if k != "skip_runtime"}
     monkeypatch.setitem(ho._SOURCE_REGISTRY, "quiverquant", {
-        **ho._SOURCE_REGISTRY["quiverquant"], "mod": "_grid_test_quiver", "cls": "QuiverQuantPuller"})
+        **live, "mod": "_grid_test_quiver", "cls": "QuiverQuantPuller"})
     puller, _method, _kwargs = hf._resolve_puller("quiverquant", "ENGINE")
     assert isinstance(puller, FakeQuiver) and captured == {"db_engine": "ENGINE"}
+
+
+def test_quiverquant_retry_is_refused_while_retired(monkeypatch):
+    # Owner decision 2026-12-06: QuiverQuant cancelled. A Hermes repair never
+    # constructs the puller, so it cannot call the API.
+    monkeypatch.setenv("QUIVERQUANT_API_KEY", "synthetic")
+    with pytest.raises(hf.NoRetryHandler, match="Retired 2026-12-06"):
+        hf._resolve_puller("quiverquant", "ENGINE")
 
 
 # ── stale refresh skips not-configured sources ───────────────────────
@@ -328,9 +352,10 @@ def test_stale_refresh_skips_not_configured_once_per_process(monkeypatch):
     assert ho._stale_refresh_not_actionable({"source": "FRED", "not_configured": False}) is False
 
 
-def test_stale_refresh_skips_deterministically_failing_source(monkeypatch):
+def test_stale_refresh_skips_deterministically_failing_source(monkeypatch, ledger):
     monkeypatch.setattr(ho, "_STALE_NOT_ACTIONABLE_LOGGED", set())
-    hf._record_deterministic_failure("GDELT", "AttributeError: no pull_all")
+    ledger.record("GDELT", Outcome(rl.DETERMINISTIC, "AttributeError: no pull_all"),
+                  datetime.now(timezone.utc))
     assert ho._stale_refresh_not_actionable({"source": "GDELT"}) is True
 
 
@@ -371,12 +396,11 @@ def test_handlerless_sources_raise_no_retry_handler(source):
         hf._resolve_puller(source, MagicMock())
 
 
-def test_stale_loop_returns_slots_of_handlerless_sources(monkeypatch):
-    from tests.test_hermes_recovery_guard_accounting import _read, _setup
-
-    source, state, engine, active = _setup(monkeypatch)
+def test_stale_loop_returns_slots_of_handlerless_sources(monkeypatch, ledger):
+    source = "guard_accounting"
+    state = OperatorState()
+    engine = MagicMock()
     monkeypatch.setattr(ho, "_STALE_NOT_ACTIONABLE_LOGGED", set())
-    monkeypatch.setattr(ho, "_STALE_NO_HANDLER", set())
     infos: list[str] = []
     monkeypatch.setattr(ho.log, "info", lambda template, **kw: infos.append(template.format(**kw)))
     resolved: list[str] = []
@@ -395,21 +419,25 @@ def test_stale_loop_returns_slots_of_handlerless_sources(monkeypatch):
 
     monkeypatch.setattr(hf, "_resolve_puller", resolve)
     handlerless = [{"source": f"NOHANDLER_{i}"} for i in range(16)]
+    stale = handlerless + [{"source": source}]
+
+    def cycle() -> int:
+        return ho._refresh_stale_sources(engine, state, stale, ho.time.monotonic() + 600)
+
     # 16 handler-less entries ahead of a fixable one: before the fix they
     # used all 15 slots and the fixable source never ran.
-    assert _read("stale", source, state, engine,
-                 stale_sources=handlerless + [{"source": source}]) == 1
+    assert cycle() == 1
     assert resolved[-1] == source
     assert sum("no retry handler for NOHANDLER_0" in line for line in infos) == 1
 
-    # Next cycle: handler-less sources are skipped without a resolve call
-    # and without another log line.
+    # Next cycles: the ledger's no-handler skip refuses them without a
+    # resolve call (and says so once); the refreshed source is cooling down.
     resolved.clear()
     before = len(infos)
-    assert _read("stale", source, state, engine,
-                 stale_sources=handlerless + [{"source": source}]) == 1
-    assert resolved == [source]
-    assert not any("NOHANDLER" in line for line in infos[before:])
+    assert cycle() == 0
+    assert cycle() == 0
+    assert resolved == []
+    assert sum("NOHANDLER_0" in line for line in infos[before:]) == 1
 
 
 # ── source -> handler map identity (no guessing) ─────────────────────
@@ -481,44 +509,49 @@ def test_catalog_name_aliases_are_derived_from_the_scheduler_registry():
 # ── repeated identical failures -> long, doubling skip ───────────────
 
 
-def test_repeated_same_failure_gets_a_long_doubling_skip(monkeypatch):
+def _fail(ledger, source: str, reason: str) -> bool:
+    return ledger.record(source, Outcome(rl.FAILED, reason), T0)
+
+
+def test_repeated_same_failure_gets_a_long_doubling_skip(ledger):
     reason = "puller reported FAILED: 5 of 5 items failed or partial"
-    assert not hf.note_repair_failure("Baltic_Exchange", reason)
-    assert not hf.note_repair_failure("Baltic_Exchange", reason.replace("5", "4"))
-    assert hf.note_repair_failure("Baltic_Exchange", reason)
-    until, why = hf._DETERMINISTIC_SKIPS["baltic_exchange"]
-    first = until - time.monotonic()
-    assert first > 23 * 3600 and "same failure 3x" in why
+    assert not _fail(ledger, "Baltic_Exchange", reason)
+    assert not _fail(ledger, "Baltic_Exchange", reason.replace("5", "4"))
+    assert _fail(ledger, "Baltic_Exchange", reason)
+    hist = ledger.view("baltic_exchange").history
+    first = (hist.skip_until - T0).total_seconds()
+    assert first == 24 * 3600 and "same failure 3x" in hist.skip_reason
 
     for _ in range(3):
-        triggered = hf.note_repair_failure("Baltic_Exchange", reason)
+        triggered = _fail(ledger, "Baltic_Exchange", reason)
     assert triggered
-    second = hf._DETERMINISTIC_SKIPS["baltic_exchange"][0] - time.monotonic()
-    assert second > 1.9 * first, "each further long skip doubles"
+    second = (ledger.view("baltic_exchange").history.skip_until - T0).total_seconds()
+    assert second == 2 * first, "each further long skip doubles"
 
 
-def test_changed_reason_or_recovery_restarts_the_count():
-    hf.note_repair_failure("S", "HTTP 503")
-    hf.note_repair_failure("S", "HTTP 503")
-    assert not hf.note_repair_failure("S", "timeout")  # different reason
-    hf.note_repair_recovered("S")
-    assert not hf.note_repair_failure("S", "timeout")
-    assert hf.repair_deterministically_blocked("S") is None
+def test_changed_reason_or_recovery_restarts_the_count(ledger):
+    _fail(ledger, "S", "HTTP 503")
+    _fail(ledger, "S", "HTTP 503")
+    assert not _fail(ledger, "S", "timeout")  # different reason
+    ledger.record("S", Outcome(rl.RECOVERED), T0)
+    assert not _fail(ledger, "S", "timeout")
+    assert not _fail(ledger, "S", "timeout")
+    assert isinstance(ledger.admit("S", T0 + timedelta(hours=1)), Admit)
 
 
 def test_diagnose_escalates_a_dead_source_after_repeated_failures(monkeypatch):
     _no_llm(monkeypatch)
     calls = []
 
-    def dead(name, engine, *, attempt, state, should_continue):
+    def dead(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "FAILED", "outcome": "FAILED", "rows_inserted": 0,
                 "outcome_note": "5 of 5 items failed or partial"}
 
     monkeypatch.setattr(hf, "_retry_source", dead)
     state = OperatorState()
-    for _ in range(4):
-        state.cooldowns = OperatorState().cooldowns  # ignore the ordinary backoff
+    for hours in range(4):
+        _later(monkeypatch, hours)  # past the ordinary backoff each pass
         # Not a real source name: Baltic_Exchange is held (retired 2026-11-04)
         # and held sources never reach a repair.
         hf.diagnose_and_fix_pulls(_engine(["SYNTH_DEAD"]), False, state)

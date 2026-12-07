@@ -14,7 +14,7 @@ module implements it:
 * the verdict ``EDGE`` / ``NO_EDGE`` / ``ANTI_EDGE`` / ``INSUFFICIENT``.
 
 Families: ``signal_source_type`` and ``signal_feed`` (``signal_source_outcomes``
-version ``sig-eval-4-sessions``), ``oracle_model`` (official
+version ``SESSION_EVALUATION_VERSION``, currently ``sig-eval-5-split-basis``), ``oracle_model`` (official
 ``oracle_predictions`` verdicts) and ``astrogrid_model`` (effective
 ``astrogrid.prediction_score`` rows; ``grid-crypto-v1`` is one unit).
 Rows rescored in hindsight (``oracle_prediction_rescores``,
@@ -41,6 +41,7 @@ import numpy as np
 
 from analysis.offline_research_proof import autocorrelation_block, bh_adjusted
 from evals.e2.scoring import seed_for, splitmix64, wilson_interval
+from evaluation.realized_outcomes import GRADEABLE_DIRECTION_SQL, LONG_DIRECTION_SQL
 from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
 
 RULE_VERSION = "prune_rule_v1"
@@ -353,7 +354,7 @@ _ORACLE_CELLS_SQL = """
            SUM(CASE WHEN p.verdict IN ('hit', 'partial') THEN 1 ELSE 0 END) AS hits,
            COUNT(*) AS n,
            SUM(CASE WHEN p.verdict = 'hit' THEN 1 ELSE 0 END) AS target_hits,
-           SUM(CASE WHEN p.direction = 'CALL' THEN 1 ELSE 0 END) AS long_calls,
+           SUM(CASE WHEN p.direction IN """ + LONG_DIRECTION_SQL + """ THEN 1 ELSE 0 END) AS long_calls,
            SUM(CASE WHEN p.confidence >= 0 AND p.confidence <= 1 THEN 1 ELSE 0 END) AS prob_n,
            SUM(CASE WHEN p.confidence >= 0 AND p.confidence <= 1
                     THEN POWER(p.confidence - CASE WHEN p.verdict IN ('hit', 'partial') THEN 1 ELSE 0 END, 2)
@@ -364,7 +365,7 @@ _ORACLE_CELLS_SQL = """
       FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ p
      WHERE p.dedup_keep
        AND p.verdict IN ('hit', 'partial', 'miss')
-       AND p.direction IN ('CALL', 'PUT')
+       AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
      GROUP BY 1, 2, 3
 """
 
@@ -374,7 +375,7 @@ _ORACLE_RESCORE_CELLS_SQL = """
            SUM(CASE WHEN r.verdict IN ('hit', 'partial') THEN 1 ELSE 0 END) AS hits,
            COUNT(*) AS n,
            SUM(CASE WHEN r.verdict = 'hit' THEN 1 ELSE 0 END) AS target_hits,
-           SUM(CASE WHEN p.direction = 'CALL' THEN 1 ELSE 0 END) AS long_calls,
+           SUM(CASE WHEN p.direction IN """ + LONG_DIRECTION_SQL + """ THEN 1 ELSE 0 END) AS long_calls,
            AVG(p.expiry - CAST((p.created_at AT TIME ZONE 'UTC') AS DATE)) AS horizon
       FROM oracle_prediction_rescores r
       JOIN """ + VISIBLE_ORACLE_PREDICTIONS + """ p ON p.id = r.prediction_id

@@ -7,8 +7,8 @@ averaged it into the lessons report and emitted it as realized_pnl.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from contextlib import contextmanager
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -40,13 +40,16 @@ class _FakeEngine:
 
 def _generate(monkeypatch, actual_return, outcome="LOSS"):
     row = (7, "SPY", "CALL", 700.0, "2026-12-18", 1.0, 2.0, 0.5, 0.6, "thesis",
-           json.dumps({}), "2026-11-20T16:00:00Z", outcome, actual_return, None, "", None, None)
+           json.dumps({}), "2026-11-20T16:00:00Z", outcome, actual_return,
+           datetime(2026, 11, 21, 21, 0, tzinfo=timezone.utc), "", None, None)
     seen: dict = {}
     stored: list = []
     emitted: list = []
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
+    # A known close inside the event window on a fixed clock: only a known recent miss emits (2026-11-27).
+    monkeypatch.setattr(pm_mod, "_utcnow", lambda: datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc))
     monkeypatch.setattr(pm_mod, "_reconstruct_decision_data", lambda _e, _t, _g, s, d: {})
-    monkeypatch.setattr(pm_mod, "_load_price_path_with_source", lambda *_a, **_k: ([], None))
+    monkeypatch.setattr(pm_mod, "_load_settled_price_path", lambda *_a, **_k: ([], {}))
     monkeypatch.setattr(pm_mod, "_load_underlying_entry_spot", lambda *_a, **_k: (100.0, "fixture"))
     monkeypatch.setattr(pm_mod, "_get_llm_postmortem", lambda **kw: seen.update(kw) or {})
     monkeypatch.setattr(pm_mod, "_store_postmortem", lambda _e, pm, **_k: stored.append(pm))
@@ -77,34 +80,8 @@ def test_trade_failure_with_a_return_keeps_it(monkeypatch):
     assert seen["actual_return"] == pytest.approx(-0.62)
 
 
-def test_batch_selection_skips_trades_with_no_recorded_return(monkeypatch):
-    seen_sql: list[str] = []
-
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, stmt, params=None):
-            seen_sql.append(" ".join(str(stmt).split()))
-            res = MagicMock()
-            res.fetchall.return_value = []
-            return res
-
-    class _Engine:
-        def connect(self):
-            return _Conn()
-
-    monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
-    pm_mod.batch_postmortem(_Engine(), days=30, limit=5)
-    trade_sql = [q for q in seen_sql if "FROM options_recommendations" in q and "'LOSS', 'EXPIRED'" in q]
-    assert trade_sql and all("actual_return IS NOT NULL" in q for q in trade_sql)
-    # NaN (and +/-Infinity where NUMERIC allows it) must not fill the LIMIT either.
-    assert all("ABS(actual_return) < 1e300" in q for q in trade_sql)
-    # Compared in NUMERIC: a float8 cast raises out of range on e.g. 1e400 and aborts the whole selection.
-    assert all("::float8" not in q.split("actual_return", 1)[1] for q in trade_sql)
+# The batch selector's finite-return rule is tested where it lives now: tests/test_miss_population.py
+# (both adapters) and tests/test_miss_population_pg.py (the SQL on PostgreSQL, including 1e400).
 
 
 def _real_pm(ret):

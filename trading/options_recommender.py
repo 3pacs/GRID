@@ -217,7 +217,7 @@ def underlying_momentum(
 ) -> UnderlyingMomentum:
     """Return of ``ticker``'s completed close over the last ``MOMENTUM_SESSIONS`` sessions.
 
-    Reads ``YF:{TICKER}:close`` through ``store.observations.read_completed_closes``:
+    Reads ``YF:{TICKER}:close`` completed closes (``store.observations.read_completed_closes``):
     SUCCESS rows from yfinance or TIINGO pulled after 17:00 New York on the
     session day (``evaluation.prices.us_listed_close_boundary``) and by
     ``momentum_cutoff(run_date, as_of_ts)`` (the decision instant when
@@ -229,10 +229,14 @@ def underlying_momentum(
     (``min_fresh_snap_date(run_date)`` on), and every one of the
     ``MOMENTUM_SESSIONS + 1`` consecutive sessions ending there (market
     calendar) needs its own valid, unambiguous completed close. The closes
-    are put on the newest close's share basis with the recorded splits
-    (``store.observations.price_in_basis``); dividends are not adjusted.
-    Momentum is the newest close over the first. Anything missing gives
-    ``momentum=None`` and a reason, never 0.
+    are read through ``store.observations.read_completed_closes_on_basis``:
+    one read per source, every vintage put on ``run_date``'s share basis
+    with the splits recorded by the cutoff, and only then checked for
+    agreement (#1550's rule; a pooled check on stored values called every
+    label before a split ambiguous, since Yahoo stores it split-adjusted and
+    TIINGO as traded). Momentum is a ratio, so any one basis gives the same
+    number; dividends are not adjusted. Momentum is the newest close over
+    the first. Anything missing gives ``momentum=None`` and a reason, never 0.
 
     Retractions: this reads ``raw_series``, not ``resolved_series``, so
     ``resolved_series_retractions`` does not key it. The rows such a
@@ -244,17 +248,17 @@ def underlying_momentum(
     """
     from evaluation.prices import COMPLETED_CLOSE_SOURCES, us_listed_close_boundary
     from ingestion.market_calendar import trading_days_between
-    from store.observations import price_in_basis, read_completed_closes, read_splits
+    from store.observations import read_completed_closes_on_basis
 
     symbol = (ticker or "").strip().upper()
     if not symbol:
         return UnderlyingMomentum(None, None, None, "no ticker")
     cutoff = momentum_cutoff(run_date, as_of_ts)
     start = run_date - timedelta(days=_MOMENTUM_LOOKBACK_DAYS)
-    closes = read_completed_closes(
-        conn, f"YF:{symbol}:close", start=start, end=run_date,
-        boundary=us_listed_close_boundary, source=COMPLETED_CLOSE_SOURCES,
-        as_of_ts=cutoff,
+    closes = read_completed_closes_on_basis(
+        conn, symbol, start=start, end=run_date,
+        boundary=us_listed_close_boundary, sources=COMPLETED_CLOSE_SOURCES,
+        as_of_ts=cutoff, basis_date=run_date,
     )
     if not closes:
         return UnderlyingMomentum(
@@ -285,15 +289,14 @@ def underlying_momentum(
         return UnderlyingMomentum(
             None, base, end,
             f"completed {symbol} close for {', '.join(str(d) for d in ambiguous)}"
-            " is ambiguous (vintages disagree)")
-    splits = read_splits(conn, symbol, start=base, as_of_ts=cutoff)
-
-    def _on_end_basis(d: date) -> float:
-        obs = closes[d].latest
-        return price_in_basis(obs.value, obs.obs_date, basis_date=end, splits=splits,
-                              source=obs.source, pull_timestamp=obs.pull_timestamp)
-
-    path = [_on_end_basis(d) for d in window]
+            f" is ambiguous (vintages disagree on the {run_date} share basis)")
+    unbound = [d for d in window if closes[d].uncorroborated]
+    if unbound:
+        return UnderlyingMomentum(
+            None, base, end,
+            f"completed {symbol} close for {', '.join(str(d) for d in unbound)}"
+            f" has no TIINGO close to establish its split basis (yfinance only corroborates)")
+    path = [closes[d].value for d in window]
     if not all(math.isfinite(p) and p > 0 for p in path):
         return UnderlyingMomentum(None, base, end, f"{symbol} close is not a positive price")
     return UnderlyingMomentum(

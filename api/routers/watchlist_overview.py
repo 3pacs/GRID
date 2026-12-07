@@ -26,6 +26,7 @@ from api.routers.watchlist_helpers import (
 # is how they drift. Module-level import is cheap: entity_resolver's own
 # imports are stdlib + loguru + sqlalchemy.
 from intelligence.entity_resolver import _log_query_failure
+from ingestion.retired_feeds import QUIVERQUANT
 from store.feature_ids import feature_ids
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
 
@@ -75,7 +76,8 @@ def _edge_unavailable_response(ticker: str) -> dict:
         "ticker": ticker,
         "status": "unavailable",
         "reason": "signal_sources_unavailable",
-        "availability": {"signal_sources": {"status": "unavailable", "reason": "signal_sources_unavailable"}},
+        "availability": {"signal_sources": {"status": "unavailable", "reason": "signal_sources_unavailable"},
+                         "congressional": QUIVERQUANT.status()},
         "congressional": [], "insider": [], "dark_pool": None, "whale_flow": [],
         "prediction_markets": [], "smart_money": [], "lever_pullers": [], "leads": [],
         "convergence": {"direction": None, "signal_type": None, "source_count": 0,
@@ -794,6 +796,10 @@ def get_ticker_edge(
         return _edge_unavailable_response(ticker_upper)
 
     availability["signal_sources"] = {"status": "available"}
+    # Congressional trades came only from QuiverQuant, cancelled 2026-12-06
+    # (ingestion/retired_feeds.py): any trade listed is history, and none will
+    # follow. Said here so an empty list never reads as "no congressional activity".
+    availability["congressional"] = QUIVERQUANT.status()
 
     # Persisted profiles only: do not invoke helpers that rebuild or seed them.
     lever_rows = _edge_optional_rows(engine, """

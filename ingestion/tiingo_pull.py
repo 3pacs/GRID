@@ -119,6 +119,23 @@ FRESHNESS_UNIVERSE_TICKERS_SQL = """
     ORDER BY ticker
     LIMIT :cap
 """
+# Gem-alert tickers: the cohort scripts/close_backfill_universe.py fills in
+# ``gem`` mode (the same selection as its _GEM_WORK_SQL, without the "no close
+# in 7 days" filter). Twelve Data kept these closes current until 2026-12-06,
+# when the owner cut it (ingestion/retired_feeds.py): grid-svr that day, 10 of
+# the 78 gem tickers (ADT, FCN, IBP, PATK, PSUS among them) had no Tiingo close
+# to copy. They get a routine Tiingo close here.
+GEM_ALERT_MAX_TICKERS = 500
+GEM_ALERT_TICKERS_SQL = """
+    SELECT DISTINCT g.t FROM (
+        SELECT backtest_ticker AS t FROM gem_alerts WHERE backtest_ticker IS NOT NULL
+        UNION
+        SELECT subject_id AS t FROM gem_alerts WHERE subject_kind = 'ticker' AND subject_id IS NOT NULL
+    ) g
+    WHERE g.t NOT IN ('MACRO', 'NONE', '') AND g.t !~ '[[:space:]]'
+    ORDER BY 1
+    LIMIT :cap
+"""
 INSIDER_BUYER_TICKERS_SQL = """
     SELECT t FROM (
         SELECT upper(trim(ticker)) AS t, source_type,
@@ -771,6 +788,23 @@ class TiingoPuller(BasePuller):
                 if t and not is_placeholder_ticker(t) and is_testable_ticker(t) and is_tiingo_equity(t)]
 
     @staticmethod
+    def gem_tickers(db_engine: Engine) -> list[str]:
+        """Listed equities among the gem-alert tickers (see GEM_ALERT_TICKERS_SQL).
+
+        Never raises; an unreachable DB yields ``[]`` and a warning.
+        """
+        try:
+            from intelligence.actor_identity import is_placeholder_ticker
+
+            with db_engine.connect() as conn:
+                rows = conn.execute(text(GEM_ALERT_TICKERS_SQL), {"cap": GEM_ALERT_MAX_TICKERS}).fetchall()
+        except Exception as exc:  # noqa: BLE001 -- graceful degradation
+            log.warning("Tiingo: gem-alert universe unavailable: {e}", e=str(exc))
+            return []
+        return [str(t).upper() for (t,) in rows
+                if t and not is_placeholder_ticker(str(t)) and is_tiingo_equity(str(t).upper())]
+
+    @staticmethod
     def default_tickers(db_engine: Engine | None = None) -> list[str]:
         """YF_TICKER_LIST ∪ every sector-map ETF/actor ticker ∪ the oracle,
         active-hypothesis and insider-buyer universes.
@@ -787,7 +821,9 @@ class TiingoPuller(BasePuller):
         (:meth:`supply_chain_tickers`; 2026-11-16: 29 of 203 had no close since
         April), and so is the freshness-audit universe
         (:meth:`freshness_universe_tickers`; 2026-11-23: 209 of 618 had no
-        stored close in 5 days and were kept current only by Twelve Data).
+        stored close in 5 days and were kept current only by Twelve Data), and
+        so are the gem-alert tickers (:meth:`gem_tickers`; 2026-12-06: 10 of 78
+        had no Tiingo close when Twelve Data was cut).
 
         Sector-map tickers go through ``analysis.sector_map.price_tickers``:
         renamed symbols are swapped for their successor and acquired,
@@ -804,6 +840,7 @@ class TiingoPuller(BasePuller):
             all_tickers.update(TiingoPuller.insider_buyer_tickers(db_engine))
             all_tickers.update(TiingoPuller.supply_chain_tickers(db_engine))
             all_tickers.update(TiingoPuller.freshness_universe_tickers(db_engine))
+            all_tickers.update(TiingoPuller.gem_tickers(db_engine))
         try:
             from analysis.sector_map import price_ticker, price_tickers
             all_tickers.update(price_tickers())

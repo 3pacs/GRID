@@ -83,7 +83,7 @@ This module reads only; it never writes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Iterable
 
@@ -128,6 +128,11 @@ class Observation:
     # (raw_payload ->> 'pull_run_id', stamped by ingestion/yfinance_pull.py since
     # 2026-11-21). None on older rows and on writers that do not stamp one.
     pull_run_id: str | None = None
+    # Set only by read_window_known_at(id_tiebreak=True): the raw_series.id of
+    # the exact vintage the value came from, so a later read of that row (its
+    # payload) is bound to it, not to whatever wins a re-run of the tiebreak.
+    # Provenance, not part of the observation's identity: equality ignores it.
+    row_id: int | None = field(default=None, compare=False)
 
     @property
     def age_days(self) -> int:
@@ -210,6 +215,18 @@ _LATEST_SQL = (
     "  AND (:as_of IS NULL OR r.obs_date <= :as_of) "
     "  AND (:as_of_ts IS NULL OR r.pull_timestamp <= :as_of_ts) "
     "ORDER BY r.obs_date DESC, r.pull_timestamp DESC LIMIT 1"
+)
+
+# _WINDOW_SQL with a deterministic tiebreak: two vintages of one date pulled at
+# the same instant resolve to the higher raw_series id (the later insert).
+# Opt-in (read_window_known_at(id_tiebreak=True)) because older fixtures and
+# readers do not select or declare an id column.
+_WINDOW_ID_SQL = _WINDOW_SQL.replace(
+    "r.pull_timestamp, sc.name FROM raw_series r",
+    "r.pull_timestamp, sc.name, r.id FROM raw_series r",
+).replace(
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC",
+    "ORDER BY r.obs_date ASC, r.pull_timestamp DESC, r.id DESC",
 )
 
 # Cheap pre-check for read_latest: names only, no values, so it is far
@@ -470,6 +487,23 @@ def _day_end(d: date) -> datetime:
     return datetime.combine(d + timedelta(days=1), time(0), tzinfo=timezone.utc)
 
 
+def known_at_cutoff(as_of: date, as_of_ts: datetime | None) -> datetime | None:
+    """Check ``as_of_ts`` against ``as_of`` and return it as an aware UTC instant (``None`` when not given).
+
+    The one rule for a known-at instant: ``as_of_ts`` is a timezone-aware ``datetime`` strictly before the end of
+    ``as_of``'s UTC day. :func:`read_window_known_at` applies it per series; a reader over many series calls it
+    first, so a bad cutoff is refused before any discovery or read, whatever the data holds. Raises ``ValueError``.
+    """
+    if as_of_ts is None:
+        return None
+    if not isinstance(as_of_ts, datetime) or as_of_ts.utcoffset() is None:
+        raise ValueError("as_of_ts must be timezone-aware")
+    cut = as_of_ts.astimezone(timezone.utc)
+    if cut >= _day_end(as_of):
+        raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
+    return cut
+
+
 def read_window_known_at(
     conn: Any,
     series_id: str,
@@ -479,6 +513,7 @@ def read_window_known_at(
     source: str | None = None,
     start: date | None = None,
     as_of_ts: datetime | None = None,
+    id_tiebreak: bool = False,
 ) -> list[Observation]:
     """Accepted observations of ``series_id`` that were known by the end of ``as_of``.
 
@@ -515,20 +550,19 @@ def read_window_known_at(
     There is no modeled path: a modeled known-at date never admits a row GRID first pulled later. A release
     override can still delay a row: it counts only once the override's whole UTC day has ended by ``as_of_ts``,
     since the time of day is not known. Without ``as_of_ts`` the result is exactly the end-of-day read above.
+
+    ``id_tiebreak=True`` orders vintages pulled at the same instant by ``raw_series.id`` (highest first), so
+    "newest vintage" is deterministic; without it their order is whatever the database returns. It needs an
+    ``id`` column on ``raw_series`` (production has one).
     """
-    if as_of_ts is None:
+    cut = known_at_cutoff(as_of, as_of_ts)
+    if cut is None:
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return pull_day is not None and pull_day <= as_of
 
         def known_by(day: date) -> bool:
             return day <= as_of
     else:
-        if as_of_ts.utcoffset() is None:
-            raise ValueError("as_of_ts must be timezone-aware")
-        cut = as_of_ts.astimezone(timezone.utc)
-        if cut >= _day_end(as_of):
-            raise ValueError(f"as_of_ts {cut.isoformat()} must be before the end of as_of {as_of}")
-
         def pulled_by(ts: datetime | None, pull_day: date | None) -> bool:
             return ts is not None and _utc_instant(ts) <= cut
 
@@ -536,7 +570,7 @@ def read_window_known_at(
             return _day_end(day) <= cut
 
     rows = conn.execute(
-        text(_WINDOW_SQL),
+        text(_WINDOW_ID_SQL if id_tiebreak else _WINDOW_SQL),
         {
             "sid": series_id, "ok": SUCCESS, "source": source,
             "start": start, "as_of": as_of, "as_of_ts": None,
@@ -545,15 +579,19 @@ def read_window_known_at(
 
     # Group vintages per obs_date. Rows arrive obs_date ASC, pull_timestamp
     # DESC; values that are NULL are not observations.
-    groups: list[tuple[date, list[tuple[float, datetime | None, str | None]]]] = []
-    for obs_date, value, pull_ts, source_name in rows:
+    # With id_tiebreak each row also carries its raw_series.id (fifth column).
+    groups: list[tuple[date, list[tuple[float, datetime | None, str | None, int | None]]]] = []
+    for row in rows:
+        obs_date, value, pull_ts, source_name = row[0], row[1], row[2], row[3]
         if value is None:
             continue
+        row_id = int(row[4]) if id_tiebreak and row[4] is not None else None
         d = _coerce_date(obs_date)
+        vintage = (float(value), _coerce_ts(pull_ts), source_name, row_id)
         if groups and groups[-1][0] == d:
-            groups[-1][1].append((float(value), _coerce_ts(pull_ts), source_name))
+            groups[-1][1].append(vintage)
         else:
-            groups.append((d, [(float(value), _coerce_ts(pull_ts), source_name)]))
+            groups.append((d, [vintage]))
 
     modeled = lag.known_dates([d for d, _ in groups]) if lag is not None else [None] * len(groups)
 
@@ -565,19 +603,19 @@ def read_window_known_at(
             continue  # official reference period was never published
         if d in release_overrides and not known_by(release_overrides[d]):
             continue  # an anomalous early pull cannot override an official embargo
-        pulled = [(v, ts, s, _utc_date(ts)) for v, ts, s in vintages]
+        pulled = [(v, ts, s, _utc_date(ts), rid) for v, ts, s, rid in vintages]
         proven = [p for p in pulled if pulled_by(p[1], p[3])]
         if proven:
-            v, ts, s, pull_day = proven[0]  # latest vintage pulled by as_of
+            v, ts, s, pull_day, rid = proven[0]  # latest vintage pulled by as_of
             known = pull_day if modeled_known is None else min(pull_day, modeled_known)
             known = max(d, known, release_overrides.get(d, date.min))
-            out.append(Observation(series_id, d, v, ts, s, known, "pulled"))
+            out.append(Observation(series_id, d, v, ts, s, known, "pulled", row_id=rid))
             known_sources.update(p[2] for p in proven if p[2] is not None)
         elif as_of_ts is None and modeled_known is not None and known_by(modeled_known):
             # End-of-day reads only. Under as_of_ts every vintage here was pulled after the cutoff, so GRID did not
             # hold the observation then, whatever its modeled publication date (#1312).
-            v, ts, s, _ = pulled[-1]  # earliest pulled vintage
-            out.append(Observation(series_id, d, v, ts, s, modeled_known, "modeled_lag"))
+            v, ts, s, _, rid = pulled[-1]  # earliest pulled vintage
+            out.append(Observation(series_id, d, v, ts, s, modeled_known, "modeled_lag", row_id=rid))
             # SQL does not order sources tied at the earliest timestamp.
             # All tied sources must participate in the ambiguity guard.
             known_sources.update(p[2] for p in pulled if p[1] == ts and p[2] is not None)
@@ -996,3 +1034,189 @@ def adjust_history_for_splits(
         return pts, []
     out = [(d, v / cumulative_split_factor(applied, d, last)) for d, v in pts]
     return out, applied
+
+
+# ── Completed closes on one stated share basis ──────────────────────────────
+#
+# ``read_completed_closes`` pools its sources and judges agreement on the
+# stored values. TIINGO's ``close`` is as traded; Yahoo's is split-adjusted as
+# of its pull. Around a split the pooled check either refuses a good label
+# (NVDA 2024-06-07: TIINGO 1208.88, yfinance pulled 2026-03-29 120.888) or,
+# when one source has the label, hands back whatever basis that vintage is
+# on, so an entry before a split and an exit after it are priced on different
+# share counts (-89 % for a +9 % move). This reader is the fix #1550 made in
+# ``evaluation.prices.CompletedCloseAccessor``, as one shared helper: one
+# ``read_completed_closes`` per source (each vintage keeps its source), one
+# ``read_splits`` fenced at ``as_of_ts``, every vintage rebased with
+# :func:`price_in_basis`, and only then the agreement check. A failed read
+# raises; nothing is guessed.
+#
+# Known basis (#1550's rule, commit f40fe4de; Codex HOLDs on #1550 and #1552).
+# Agreement only protects a label with two vintages. A label is usable only
+# when at least one of its vintages is a TIINGO close (:func:`basis_established`):
+# TIINGO's ``close`` is as traded by definition. A yfinance vintage is rebased
+# and counts in the agreement check, but it never prices a label alone,
+# whenever it was pulled: nothing in the data proves its basis. The split
+# ledger stores only non-unit factors ("no row" means "none recorded", not
+# "checked, none"), so a split pending at Yahoo's pull may be recorded only
+# later. Counterexamples it closes: a lone 1208.88 pulled Sunday 2024-06-09
+# 21:00 New York read as already divided by NVDA's Monday 10:1 split (-89 %
+# for a +9 % move); a lone 120.888 already divided by Yahoo with the split
+# recorded only after the clock, pulled later or on Friday 06-07's own
+# evening.
+#
+# Exemption (Anik, 2026-12-03, "Accept now, exempt later"; follow-up to #1552):
+# an index (``^``), futures contract (``=F``), FX pair (``=X``), crypto pair
+# (``-USD``) or the dollar index (``DX-Y.NYB``) has no shares
+# to split, so its yfinance close establishes basis on its own
+# (:func:`cannot_split`) -- unless a split is recorded for the symbol, which
+# contradicts the shape and fails closed. Widened the same day to crypto pairs
+# (``-USD``) and the dollar index (``DX-Y.NYB``); other dotted listings get no
+# exemption. Only a yfinance close is exempt: a blank or unknown source never
+# establishes basis.
+
+AS_TRADED_BASIS = "as_traded_close"
+SPLIT_REBASED_BASIS = "split_rebased_close"   # == evaluation.signal_outcomes.SPLIT_REBASED_CLOSE (#1550)
+
+
+@dataclass(frozen=True)
+class BasisClose:
+    """One label's completed close on a stated share basis.
+
+    ``value`` is the newest pull, rebased. ``basis_date`` is the share basis
+    of ``value`` (the label's own date when the caller asked for as-traded
+    closes). ``vintages`` are ``(pulled, source, stored, rebased)``, oldest
+    pull first. ``ambiguous`` is judged on all the rebased values.
+    ``uncorroborated`` means no vintage establishes the split basis (no TIINGO
+    close, :func:`basis_established`); ``value`` is then the newest vintage,
+    rebased, and must not be used. Otherwise ``value`` is the newest TIINGO
+    vintage, rebased. ``usable`` is the one test a caller needs.
+    """
+
+    obs_date: date
+    value: float
+    basis_date: date
+    vintages: tuple[tuple[datetime, str, float, float], ...]
+    ambiguous: bool
+    uncorroborated: bool = False
+
+    @property
+    def sources(self) -> str:
+        return "+".join(sorted({src for _t, src, _s, _r in self.vintages}))
+
+    @property
+    def usable(self) -> bool:
+        return not (self.ambiguous or self.uncorroborated)
+
+
+def cannot_split(symbol: str | None) -> bool:
+    """True for a Yahoo symbol whose instrument has no shares to split.
+
+    Pass the Yahoo symbol (the one in ``YF:{symbol}:close``), never an oracle
+    ticker: map ``BTC`` -> ``BTC-USD`` and ``DXY`` -> ``DX-Y.NYB`` first
+    (``scripts.score_oracle_trades.get_yf_symbol``). On Yahoo a bare ``BTC`` or
+    ``ETH`` is a Grayscale mini-trust ETF and ``SOL`` is ReneSola, all of which
+    can split.
+
+    Exempt, by symbol shape only: an index (``^GSPC``, ``^VIX``), a futures
+    contract (``CL=F``), an FX pair (``EURUSD=X``), a crypto pair (``BTC-USD``,
+    ``ETH-USD``, ``SOL-USD``: Yahoo's crypto shape, which no US equity uses)
+    and the dollar index ``DX-Y.NYB``. No split can be pending at a pull, so a
+    Yahoo close of one is as traded. Stocks, ETFs and dotted listings other
+    than ``DX-Y.NYB`` (``ATD.TO`` is a stock) get no exemption.
+
+    The one shared definition (Anik, 2026-12-03): the completed-close basis
+    rule (:func:`basis_established`, #1554) and realized-outcome grading
+    ``oracle_expiry_close_v3`` (#1537 PR 2) both use it.
+    """
+    if not symbol:
+        return False
+    s = symbol.strip().upper()
+    return (s.startswith("^") or s.endswith("=F") or s.endswith("=X")
+            or s.endswith("-USD") or s == "DX-Y.NYB")
+
+
+def basis_established(source: str | None, *, symbol: str | None = None,
+                      splits: Iterable[SplitEvent] = ()) -> bool:
+    """Whether a completed-close vintage from ``source`` establishes its label's split basis.
+
+    A TIINGO close does (as traded); same predicate as #1550's
+    ``evaluation.prices._basis_established``; see the "Known basis" comment.
+    Exemption (Anik, 2026-12-03, "Accept now, exempt later"): a **yfinance**
+    close (:data:`SPLIT_ADJUSTED_AT_PULL_SOURCES`) of an instrument that
+    :func:`cannot_split` does too, unless a split is recorded for it -- a
+    contradiction, so it fails closed. Any other source, blank or unknown,
+    never establishes basis (Codex HOLD on #1554, review 6167618930).
+    """
+    src = (source or "").strip().lower()
+    if src == "tiingo":
+        return True
+    if src not in {s.lower() for s in SPLIT_ADJUSTED_AT_PULL_SOURCES}:
+        return False
+    return cannot_split(symbol) and not any(True for _ in splits)
+
+
+def read_completed_closes_on_basis(
+    conn: Any,
+    symbol: str,
+    *,
+    start: date,
+    end: date,
+    boundary: Any,
+    sources: tuple[str, ...],
+    as_of_ts: datetime,
+    basis_date: date | None,
+    rel_tolerance: float = COMPLETED_CLOSE_REL_TOLERANCE,
+) -> dict[date, BasisClose]:
+    """Completed ``YF:{symbol}:close`` labels in ``[start, end]`` on one share basis.
+
+    ``basis_date`` names the basis: every label is expressed in the share
+    count that traded on ``basis_date``, using only the splits GRID had
+    recorded by ``as_of_ts``. ``None`` asks for each label's as-traded close
+    (its own date's basis), the basis of a per-date fact table. Splits only,
+    never dividends. A label with no recorded split between it and the basis
+    date is its stored TIINGO close, unchanged.
+
+    Fail closed: a vintage pulled after ``as_of_ts`` or a split recorded
+    after it is invisible; a Yahoo vintage that already carries a split GRID
+    had not recorded by ``as_of_ts`` keeps that adjustment, disagrees with
+    TIINGO and makes the label ``ambiguous``; a label with no TIINGO vintage
+    is ``uncorroborated`` (Yahoo only corroborates). Callers use a label only
+    when ``usable``. A failed read raises.
+    """
+    if as_of_ts is None or as_of_ts.tzinfo is None:
+        raise ValueError("as_of_ts must be timezone-aware: the split book is read as known then")
+    series_id = f"YF:{symbol}:close"
+    # No try/except: an unreadable split book must not price on an unknown basis.
+    splits = read_splits(conn, symbol, as_of_ts=as_of_ts)
+    rebased: dict[date, list[tuple[datetime, str, float, float]]] = {}
+    known: dict[date, list[tuple[datetime, float]]] = {}
+    for src in sources:
+        closes = read_completed_closes(
+            conn, series_id, start=start, end=end, boundary=boundary,
+            source=src, as_of_ts=as_of_ts, rel_tolerance=rel_tolerance,
+        )
+        # ``closes[d].ambiguous`` is ignored on purpose: one source's vintages
+        # can straddle a split (yfinance pulled before and after it).
+        for d, cc in closes.items():
+            target = d if basis_date is None else basis_date
+            for pulled, stored in cc.vintages:
+                rebased.setdefault(d, []).append((pulled, src, stored, price_in_basis(
+                    stored, d, basis_date=target, splits=splits,
+                    source=src, pull_timestamp=pulled,
+                )))
+                if basis_established(src, symbol=symbol, splits=splits):
+                    known.setdefault(d, []).append((pulled, rebased[d][-1][3]))
+    out: dict[date, BasisClose] = {}
+    for d, vintages in rebased.items():
+        vintages.sort(key=lambda v: v[0])
+        lo = min(v[3] for v in vintages)
+        hi = max(v[3] for v in vintages)
+        anchored = sorted(known.get(d, []), key=lambda v: v[0])
+        out[d] = BasisClose(
+            d, anchored[-1][1] if anchored else vintages[-1][3],
+            d if basis_date is None else basis_date,
+            tuple(vintages), ambiguous=(hi - lo) / lo > rel_tolerance,
+            uncorroborated=not anchored,
+        )
+    return out

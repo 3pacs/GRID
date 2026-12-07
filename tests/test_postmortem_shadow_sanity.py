@@ -147,7 +147,7 @@ def _generate(monkeypatch: pytest.MonkeyPatch, sanity: dict) -> tuple[Any, dict]
     monkeypatch.setattr(pm_mod, "_reconstruct_decision_data",
                         lambda _e, _t, _g, s, d: {"sanity_status": s, "dealer_context": d})
     # #1355 reads the path with its source and anchors on a completed close.
-    monkeypatch.setattr(pm_mod, "_load_price_path_with_source", lambda *_a, **_k: ([], None))
+    monkeypatch.setattr(pm_mod, "_load_settled_price_path", lambda *_a, **_k: ([], {}))
     monkeypatch.setattr(pm_mod, "_load_underlying_entry_spot",
                         lambda *_a, **_k: (UNDERLYING_ENTRY, "fixture: completed close known at decision"))
     monkeypatch.setattr(pm_mod, "_get_llm_postmortem", lambda **kw: seen.update(kw) or {})
