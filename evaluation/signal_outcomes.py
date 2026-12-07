@@ -33,8 +33,17 @@ from typing import Callable, Iterable, Optional
 EVALUATION_VERSION: str = "sig-eval-3-dryrun"
 # Same rules plus NYSE-session rolling of the entry and exit dates (see
 # ``evaluate_signal(session_calendar=...)``). This is the version persisted
-# to ``signal_source_outcomes`` by the replay and the forward scorer.
-SESSION_EVALUATION_VERSION: str = "sig-eval-4-sessions"
+# to ``signal_source_outcomes`` by the replay and the forward scorer, and the
+# one the edge report and the trust meter read.
+#   sig-eval-4-sessions: session rolling; completed closes pooled across
+#     yfinance and TIINGO and checked for agreement before any split rebasing.
+#   sig-eval-5-split-basis (current): every completed-close vintage is
+#     rebased to the share basis of evaluated_at's New York date (splits GRID
+#     had recorded by evaluated_at) before the agreement check, so an entry and
+#     exit across a split share one share count (GRID #1550). Version-4 rows
+#     stay in the table untouched; readers see version 5 only once the replay
+#     (``scripts/evaluate_signals.py replay --apply``) has written it.
+SESSION_EVALUATION_VERSION: str = "sig-eval-5-split-basis"
 # A session is searched for at most this many calendar days forward.
 MAX_SESSION_ROLL_DAYS: int = 7
 MARKET_TZ = ZoneInfo("America/New_York")
@@ -60,6 +69,7 @@ REASON_STALE_EXIT = "stale_exit_bar"
 REASON_UNVERIFIED_KNOWN_AT = "known_at_unverified"
 REASON_AMBIGUOUS_PRICE = "ambiguous_raw_close_multiple_values"
 REASON_UNVERIFIED_CUTOVER = "price_basis_cutover_unverified"
+REASON_UNCORROBORATED_BASIS = "split_basis_uncorroborated"
 
 
 def validate_scoring_parameters(dead_band_pct: float, cost_bps: float) -> None:
@@ -93,6 +103,18 @@ class AmbiguousPriceError(UnsupportedInstrumentError):
     date outright rather than silently pick "the latest pull wins" -> a
     dedicated subclass of ``UnsupportedInstrumentError`` so callers can label
     the refusal distinctly from a generic unsupported-instrument refusal.
+    """
+
+
+class UncorroboratedBasisError(AmbiguousPriceError):
+    """Raise when no vintage of a date has a share basis the accessor can establish.
+
+    A Yahoo close is split-adjusted as of its pull, and whether it had already
+    been divided by a split -- even one GRID had not recorded yet -- is the
+    vendor's convention, which nothing here proves. With no as-traded vintage
+    beside it there is nothing to disagree with, so a wrong assumption would
+    price silently. Refusing it is a distinct
+    reason (``split_basis_uncorroborated``) so its coverage cost can be counted.
     """
 
 
@@ -153,6 +175,15 @@ class PricePoint:
     price: float
     bar_date: date
     basis: str = "raw_close"
+
+
+# ``basis`` labels a priced bar may carry. ``raw_close``: the stored close as
+# traded on its own date. ``SPLIT_REBASED_CLOSE``: the same close field (never
+# dividend-adjusted), with recorded splits applied so every bar from one
+# accessor is in one share basis (``evaluation.prices.CompletedCloseAccessor``).
+# An entry and its exit must carry the same label.
+SPLIT_REBASED_CLOSE: str = "split_rebased_close"
+CLOSE_BASES: frozenset[str] = frozenset({"raw_close", SPLIT_REBASED_CLOSE})
 
 
 # A price accessor takes (instrument, as_of) and returns the PIT-safe price
@@ -377,6 +408,8 @@ def _evaluate_signal(
 
     try:
         entry = price_accessor(record.instrument, entry_as_of)
+    except UncorroboratedBasisError:
+        return _ineligible(record, REASON_UNCORROBORATED_BASIS, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
     except AmbiguousPriceError:
         return _ineligible(record, REASON_AMBIGUOUS_PRICE, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
     except UnverifiedCutoverError:
@@ -387,7 +420,7 @@ def _evaluate_signal(
     if entry is None:
         return _ineligible(record, REASON_MISSING_ENTRY, dead_band_pct=dead_band_pct, cost_bps=cost_bps)
 
-    if entry.basis != "raw_close":
+    if entry.basis not in CLOSE_BASES:
         return _ineligible(record, REASON_UNSUPPORTED_INSTRUMENT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
     # The accessor returns the latest bar at or before the target. An older
@@ -427,6 +460,8 @@ def _evaluate_signal(
 
     try:
         exit_ = price_accessor(record.instrument, exit_as_of)
+    except UncorroboratedBasisError:
+        return _ineligible(record, REASON_UNCORROBORATED_BASIS, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
     except AmbiguousPriceError:
         return _ineligible(record, REASON_AMBIGUOUS_PRICE, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
     except UnverifiedCutoverError:
@@ -437,7 +472,7 @@ def _evaluate_signal(
     if exit_ is None:
         return _ineligible(record, REASON_MISSING_EXIT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
-    if exit_.basis != "raw_close":
+    if exit_.basis != entry.basis:
         return _ineligible(record, REASON_UNSUPPORTED_INSTRUMENT, dead_band_pct=dead_band_pct, cost_bps=cost_bps, entry=entry)
 
     # An earlier bar cannot stand in for the nominal horizon. An exact-date
@@ -821,7 +856,10 @@ def outcome_params(outcome: SignalOutcomeRecord, record: SignalRecord, evaluated
         "exit_price_date": outcome.exit_price_date,
         "raw_return": outcome.raw_return,
         "cost_adjusted_return": outcome.cost_adjusted_return,
-        "price_basis": f"YF:{outcome.instrument}:close yfinance+TIINGO raw close pulled >= 17:00 ET",
+        "price_basis": (
+            f"YF:{outcome.instrument}:close yfinance+TIINGO close pulled >= 17:00 ET, "
+            f"splits rebased to the {evaluated_at.astimezone(MARKET_TZ).date().isoformat()} share basis"
+        ),
         "known_at_source": record.metadata.get("known_at_source"),
         "legacy_outcome": record.metadata.get("legacy_outcome"),
         "evaluated_at": evaluated_at,

@@ -1691,7 +1691,7 @@ def get_api_keys(
         "WORLDNEWS_API_KEY": "World News API",
         "COINGECKO_API_KEY": "CoinGecko crypto data",
         "ALPHAVANTAGE_API_KEY": "Alpha Vantage market data",
-        "TWELVEDATA_API_KEY": "Twelve Data market data",
+        "TWELVEDATA_API_KEY": "Twelve Data market data (retired 2026-12-06)",
         "OPENAI_API_KEY": "OpenAI LLM (cloud)",
         "TRADINGVIEW_WEBHOOK_SECRET": "TradingView webhook",
         "POLYMARKET_API_KEY": "Polymarket prediction market",

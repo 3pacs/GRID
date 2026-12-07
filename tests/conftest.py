@@ -241,6 +241,21 @@ def _options_provider_offline_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_hermes_repair_ledger(monkeypatch):
+    """Each test starts with a new process's repair ledger (scripts/hermes_repair_ledger.py).
+
+    Every Hermes repair path reads the module's ``LEDGER`` at call time, so a
+    repair recorded by one test never refuses a repair in the next. Only when
+    the module is already loaded: a test that imports it first gets a new one.
+    """
+    import sys
+
+    mod = sys.modules.get("scripts.hermes_repair_ledger")
+    if mod is not None:
+        monkeypatch.setattr(mod, "LEDGER", mod.RepairLedger(slow=mod._production_slow))
+
+
+@pytest.fixture(autouse=True)
 def _isolated_options_tail_cursor(tmp_path, monkeypatch):
     """Keep schwab-mode tail cursors (ingestion/options_schwab.py) out of the operator's state directory."""
     monkeypatch.setenv("GRID_OPTIONS_TAIL_CURSOR_DIR", str(tmp_path / "options-tail-cursor"))

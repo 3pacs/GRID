@@ -7,6 +7,7 @@ The batch now takes a deadline after which it stops STARTING rows; the budget is
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -15,7 +16,10 @@ import pytest
 os.environ.setdefault("DB_PASSWORD", "ci_placeholder_pw")
 
 import intelligence.postmortem as pm_mod
+from intelligence.miss_population import InMemoryMissStore
 from scripts import hermes_operator as ho
+
+BATCH_NOW = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
 
 
 class _Clock:
@@ -26,42 +30,58 @@ class _Clock:
         return self.now
 
 
+def _population(trade_ids=(), pred_ids=()):
+    """Recordable misses of the window, newest first in the order given (the batch's own order)."""
+    preds = [{"id": str(pid), "verdict": "miss", "pnl_pct": -1.0, "direction": "CALL",
+              "scored_at": BATCH_NOW - timedelta(minutes=k + 1)} for k, pid in enumerate(pred_ids)]
+    trades = [{"id": tid, "outcome": "LOSS", "actual_return": -0.1,
+               "closed_at": BATCH_NOW - timedelta(minutes=k + 1)} for k, tid in enumerate(trade_ids)]
+    return InMemoryMissStore(predictions=preds, trades=trades)
+
+
+class _NarrationEngine:
+    """The engine the narration phase reads (no rule-based records to narrate here)."""
+
+    def __init__(self, statements=None):
+        self.statements = statements if statements is not None else []
+
+    def connect(self):
+        engine = self
+
+        class _Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, stmt, params=None):
+                engine.statements.append(" ".join(str(stmt).split()))
+                res = MagicMock()
+                res.fetchall.return_value = []
+                return res
+
+        return _Conn()
+
+
 def _batch(monkeypatch, *, trade_ids=(), pred_ids=(), per_row_s=40.0, deadline=None, limit=None):
     clock = _Clock()
     monkeypatch.setattr(pm_mod, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
     monkeypatch.setattr(pm_mod, "_log_aggregate_patterns", lambda *_a, **_k: None)
-
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, stmt, params=None):
-            sql = " ".join(str(stmt).split())
-            res = MagicMock()
-            if "FROM options_recommendations" in sql:
-                res.fetchall.return_value = [(i,) for i in trade_ids]
-            elif "oracle_predictions" in sql:
-                res.fetchall.return_value = [(i,) for i in pred_ids]
-            else:
-                res.fetchall.return_value = []
-            return res
-
-    engine = MagicMock()
-    engine.connect.side_effect = lambda: _Conn()
     started: list = []
 
-    def _gen(_engine, ident):
+    def _gen(_engine, ident, **_kw):
         started.append((ident, clock.now))
         clock.now += per_row_s
         return SimpleNamespace(ticker="X", failure_category="c", actual_return=-0.1, which_signals_were_wrong=[])
 
     monkeypatch.setattr(pm_mod, "generate_postmortem", _gen)
     monkeypatch.setattr(pm_mod, "generate_prediction_postmortem", _gen)
-    result = pm_mod.batch_postmortem(engine, days=30, limit=limit, deadline=deadline)
+    result = pm_mod.batch_postmortem(
+        _NarrationEngine(), days=30, limit=limit, deadline=deadline,
+        now=BATCH_NOW, population=_population(trade_ids, pred_ids),
+    )
     return result, started
 
 
@@ -101,9 +121,15 @@ def test_an_already_passed_deadline_starts_nothing(monkeypatch):
     assert started == [] and result == []
 
 
-def test_the_deadline_still_respects_the_row_limit_query_and_other_arguments(monkeypatch):
+def test_the_narration_limit_does_not_cap_recording(monkeypatch):
     result, started = _batch(monkeypatch, pred_ids=["a", "b", "c"], deadline=1e9, limit=2)
-    assert len(started) == 3      # the fake returns every id; LIMIT is applied in SQL, not here
+    assert len(started) == 3      # ``limit`` caps narration; recording is bounded by RECORD_PHASE_MAX_ROWS
+
+
+def test_recording_is_bounded_by_the_record_phase_maximum(monkeypatch):
+    monkeypatch.setattr(pm_mod, "RECORD_PHASE_MAX_ROWS", 2)
+    result, started = _batch(monkeypatch, trade_ids=[1, 2, 3], pred_ids=["a", "b", "c"], deadline=1e9)
+    assert [i for i, _ in started] == [1, "a", 2, "b"]
 
 
 def test_the_postmortem_step_hands_the_batch_a_deadline_inside_its_budget(monkeypatch):
@@ -136,62 +162,57 @@ def test_the_budget_is_sized_to_the_work_and_fits_the_daily_intel_cycle():
 
 # ── falling behind must be visible: the run logs how many eligible rows are still waiting ───────────────
 
+class _CountingStore(InMemoryMissStore):
+    """The in-memory population whose bounded counts return ``counts`` (or fail), recording each call."""
+
+    def __init__(self, counts, *, fails=False, clock=None, count_s=0.0, **rows):
+        super().__init__(**rows)
+        self.counts, self.fails, self.clock, self.count_s = counts, fails, clock, count_s
+        self.count_calls: list = []
+
+    def count_unrecorded(self, source, window, *, bound=None, timeout_ms=None):
+        self.count_calls.append({"source": source, "bound": bound, "timeout_ms": timeout_ms, "window": window})
+        if self.clock is not None:
+            self.clock.now += self.count_s
+        if self.fails:
+            raise RuntimeError("count blip")
+        return min(self.counts[source], bound) if bound is not None else self.counts[source]
+
+
 def _batch_with_counts(monkeypatch, counts, *, count_fails=False):
-    """batch_postmortem on an engine whose bounded COUNT(*) queries return ``counts`` per source."""
+    """batch_postmortem on a population whose bounded counts return ``counts`` per source."""
     clock = _Clock()
     monkeypatch.setattr(pm_mod, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
     monkeypatch.setattr(pm_mod, "_log_aggregate_patterns", lambda *_a, **_k: None)
-    seen_sql: list[str] = []
-
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, stmt, params=None):
-            sql = " ".join(str(stmt).split())
-            seen_sql.append(sql)
-            res = MagicMock()
-            if sql.startswith("SELECT COUNT(*) FROM ("):
-                if count_fails:
-                    raise RuntimeError("count blip")
-                res.scalar.return_value = counts["trades" if "options_recommendations" in sql else "predictions"]
-            else:
-                res.fetchall.return_value = []
-            return res
-
-    engine = MagicMock()
-    engine.connect.side_effect = lambda: _Conn()
+    store = _CountingStore(counts, fails=count_fails)
     fake_log = MagicMock()
     monkeypatch.setattr(pm_mod, "log", fake_log)
-    result = pm_mod.batch_postmortem(engine, days=30, limit=20, deadline=100.0)
+    result = pm_mod.batch_postmortem(_NarrationEngine(), days=30, limit=20, deadline=100.0,
+                                     now=BATCH_NOW, population=store)
     complete = [c for c in fake_log.info.call_args_list if "Batch post-mortem complete" in c.args[0]]
     assert len(complete) == 1
-    return result, complete[0].kwargs["w"], seen_sql
+    return result, complete[0].kwargs["w"], store
 
 
 def test_the_run_reports_how_many_eligible_rows_are_still_waiting(monkeypatch):
-    result, waiting, sql = _batch_with_counts(monkeypatch, {"trades": 0, "predictions": 37})
+    result, waiting, store = _batch_with_counts(monkeypatch, {"trades": 0, "predictions": 37})
     assert result == []
     assert waiting == "trades=0, predictions=37"
-    counts = [q for q in sql if q.startswith("SELECT COUNT(*) FROM (")]
-    assert len(counts) == 2
-    # Bounded, so a nightly step never counts the whole corpus; and it is the same selection the batch uses.
-    assert all(q.endswith("LIMIT 1001) AS waiting") for q in counts)
-    assert any("options_recommendations" in q and "actual_return" in q for q in counts)
-    assert any("oracle_predictions" in q and "pnl_pct" in q for q in counts)
+    # Bounded, so a nightly step never counts the whole corpus; and over the batch's own window.
+    assert [c["source"] for c in store.count_calls] == ["trades", "predictions"]
+    assert all(c["bound"] == 1001 for c in store.count_calls)
+    assert all(c["window"].now == BATCH_NOW and c["window"].since == BATCH_NOW - timedelta(days=30)
+               for c in store.count_calls)
 
 
 def test_a_large_backlog_reads_as_at_least_the_bound(monkeypatch):
-    _result, waiting, _sql = _batch_with_counts(monkeypatch, {"trades": 5, "predictions": 1001})
+    _result, waiting, _store = _batch_with_counts(monkeypatch, {"trades": 5, "predictions": 5000})
     assert waiting == "trades=5, predictions=1000+"
 
 
 def test_a_failed_count_reads_unknown_and_never_fails_the_batch(monkeypatch):
-    result, waiting, _sql = _batch_with_counts(monkeypatch, {}, count_fails=True)
+    result, waiting, _store = _batch_with_counts(monkeypatch, {}, count_fails=True)
     assert result == []
     assert waiting == "trades=unknown, predictions=unknown"
 
@@ -199,37 +220,15 @@ def test_a_failed_count_reads_unknown_and_never_fails_the_batch(monkeypatch):
 # ── Codex review 6085439290: one absolute deadline for work AND diagnostics ─────────────────────────────────
 
 def _timed_batch(monkeypatch, *, row_s, count_s, rows, deadline, finish_by):
-    """batch_postmortem on a fake clock where every row costs row_s and every COUNT costs count_s."""
+    """batch_postmortem on a fake clock where every row costs row_s and every count costs count_s."""
     clock = _Clock()
     monkeypatch.setattr(pm_mod, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
     monkeypatch.setattr(pm_mod, "_log_aggregate_patterns", lambda *_a, **_k: None)
-    statements: list[str] = []
+    store = _CountingStore({"trades": 7, "predictions": 7}, clock=clock, count_s=count_s,
+                           predictions=_population(pred_ids=rows).predictions)
 
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, stmt, params=None):
-            sql = " ".join(str(stmt).split())
-            statements.append(sql)
-            res = MagicMock()
-            if sql.startswith("SELECT COUNT(*) FROM ("):
-                clock.now += count_s
-                res.scalar.return_value = 7
-            elif "oracle_predictions" in sql:
-                res.fetchall.return_value = [(i,) for i in rows]
-            else:
-                res.fetchall.return_value = []
-            return res
-
-    engine = MagicMock()
-    engine.connect.side_effect = lambda: _Conn()
-
-    def _gen(_e, ident):
+    def _gen(_e, ident, **_kw):
         clock.now += row_s
         return SimpleNamespace(ticker="X", failure_category="c", actual_return=-0.1, which_signals_were_wrong=[])
 
@@ -237,36 +236,35 @@ def _timed_batch(monkeypatch, *, row_s, count_s, rows, deadline, finish_by):
     monkeypatch.setattr(pm_mod, "generate_postmortem", _gen)
     fake_log = MagicMock()
     monkeypatch.setattr(pm_mod, "log", fake_log)
-    result = pm_mod.batch_postmortem(engine, days=30, limit=20, deadline=deadline, finish_by=finish_by)
+    result = pm_mod.batch_postmortem(_NarrationEngine(), days=30, limit=20, deadline=deadline, finish_by=finish_by,
+                                     now=BATCH_NOW, population=store)
     complete = [c for c in fake_log.info.call_args_list if "Batch post-mortem complete" in c.args[0]]
-    return result, clock.now, complete[0].kwargs["w"], statements
+    return result, clock.now, complete[0].kwargs["w"], store
 
 
 def test_a_near_limit_row_plus_slow_counts_still_finishes_inside_the_wrapper(monkeypatch):
     # Codex's reproduction: five 59 s rows (last starts at t=236 < the 240 deadline) and two 7 s counts finished at
     # t=309 against the 300 s wrapper. Now the counts do not start when they cannot finish before finish_by=295.
-    result, elapsed, waiting, statements = _timed_batch(
-        monkeypatch, row_s=59.0, count_s=7.0, rows=list(range(30)), deadline=240.0, finish_by=295.0)
+    result, elapsed, waiting, store = _timed_batch(
+        monkeypatch, row_s=59.0, count_s=7.0, rows=[f"p{i}" for i in range(30)], deadline=240.0, finish_by=295.0)
     assert len(result) == 5
     assert elapsed <= 300.0
     assert waiting == "trades=skipped (no time left), predictions=skipped (no time left)"
-    assert not any(q.startswith("SELECT COUNT(*) FROM (") for q in statements)
+    assert store.count_calls == []
 
 
 def test_the_counts_run_when_there_is_time_and_each_is_bounded_by_a_statement_timeout(monkeypatch):
-    result, elapsed, waiting, statements = _timed_batch(
-        monkeypatch, row_s=10.0, count_s=2.0, rows=list(range(3)), deadline=240.0, finish_by=295.0)
+    result, elapsed, waiting, store = _timed_batch(
+        monkeypatch, row_s=10.0, count_s=2.0, rows=["p0", "p1", "p2"], deadline=240.0, finish_by=295.0)
     assert len(result) == 3
     assert waiting == "trades=7, predictions=7"
     assert elapsed == 30.0 + 4.0
-    for idx, q in enumerate(statements):
-        if q.startswith("SELECT COUNT(*) FROM ("):
-            assert statements[idx - 1] == "SET LOCAL statement_timeout = '3000ms'"
+    assert [c["timeout_ms"] for c in store.count_calls] == [3000, 3000]
 
 
 def test_without_finish_by_the_counts_still_run_for_callers_that_pass_no_budget(monkeypatch):
     result, _elapsed, waiting, _s = _timed_batch(
-        monkeypatch, row_s=1.0, count_s=1.0, rows=[1], deadline=None, finish_by=None)
+        monkeypatch, row_s=1.0, count_s=1.0, rows=["p1"], deadline=None, finish_by=None)
     assert waiting == "trades=7, predictions=7"
 
 

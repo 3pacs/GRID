@@ -90,14 +90,24 @@ class TestCadenceForSource:
 class TestIsExcluded:
     def test_exclusion_set_holds_only_owner_retired_sources(self):
         # Populated only with owner sign-off (audit §5 item 4):
-        # tiingo_fundamentals was retired by the owner on 2026-11-08.
-        assert cadence.RETIRED_SOURCE_EXCLUSIONS == frozenset({"tiingo_fundamentals"})
+        # tiingo_fundamentals was retired by the owner on 2026-11-08; the
+        # QuiverQuant and Twelve Data catalog rows on 2026-12-06 (owner:
+        # "cut quiver, turn off both pullers"; ingestion/retired_feeds.py).
+        assert cadence.RETIRED_SOURCE_EXCLUSIONS == frozenset({
+            "tiingo_fundamentals",
+            "quiverquant", "quiverquant_bulk", "congress_trading",
+            "twelvedata", "twelvedata_stats", "twelvedata_splits", "twelvedata_dividends",
+        })
         assert cadence.is_excluded(" TIINGO_FUNDAMENTALS ") is True
+        assert cadence.is_excluded("CONGRESS_TRADING") is True
+        assert cadence.is_excluded("TWELVEDATA") is True
 
     def test_nothing_else_is_excluded(self):
         assert cadence.is_excluded("GDELT_BULK") is False
         assert cadence.is_excluded("any_source") is False
         assert cadence.is_excluded("TIINGO") is False
+        assert cadence.is_excluded("SEC_INSIDER") is False      # the free Form 4 stand-in stays watched
+        assert cadence.is_excluded("CONGRESS_GOV") is False     # legislation, not trades
 
 
 class TestHfArchiveCadence:

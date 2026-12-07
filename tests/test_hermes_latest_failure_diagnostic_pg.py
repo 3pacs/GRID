@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import ast
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 import json
 import os
-import re
-import threading
 from pathlib import Path
 
 import pytest
@@ -118,6 +116,8 @@ class _Log:
         self.records.append(("INFO", template.format(**kwargs)))
     def warning(self, template, **kwargs):
         self.records.append(("WARNING", template.format(**kwargs)))
+    def debug(self, template, **kwargs):
+        pass
 
 
 class _OneConnection:
@@ -155,43 +155,27 @@ GUEST_PULL_LOG_NAMES = frozenset({"smart:finra_dix"})
 
 
 def _diagnose(conn):
-    # Execute actual function source, not a replacement query or a live import.
-    tree = ast.parse(SOURCE.read_bytes())
-    projected = ("_normalize_source_key", "_classify_pull_failure", "_recovered_after",
-                 "_held_source_names", "_report_unrouted_failures", "diagnose_and_fix_pulls")
-    functions = {
-        node.name: node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in projected
-    }
-    assert set(functions) == set(projected), "MISSING_PROJECTED_DIAGNOSTIC_DEPENDENCY"
-    # The actual no-route reason constant (a module-level assignment).
-    constants = [n for n in tree.body if isinstance(n, ast.Assign)
-                 and [getattr(t, "id", None) for t in n.targets] == ["UNROUTED_GUEST_REASON"]]
-    assert len(constants) == 1, "MISSING_UNROUTED_GUEST_REASON"
-    # The optional-relation probe is the actual hermes_health helper.
-    probe = [n for n in ast.parse(HEALTH.read_bytes()).body
-             if isinstance(n, ast.FunctionDef) and n.name == "_relation_exists"]
-    assert len(probe) == 1, "MISSING_RELATION_PROBE"
-    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    module = ast.fix_missing_locations(ast.Module(
-        body=[future, *probe, *constants, *(functions[name] for name in projected)], type_ignores=[]))
+    # The real diagnose_and_fix_pulls (not a replacement query), its log
+    # captured, on a fresh in-memory repair ledger (real registry holds, no
+    # too-slow policy: no fixture source is a scheduler registry entry, and
+    # tests/test_hermes_repair_slow_source_20261127.py covers that rule) and
+    # an empty report memo, so the pass runs exactly one query. Before slice
+    # B this compiled the function and its helpers out of the source.
+    from unittest import mock
+
+    from scripts import hermes_fixers as hf
+    from scripts import hermes_repair_ledger as rl
+    from scripts.hermes_repair_store import MemoryEventStore
+
+    holds = rl.held_source_names()
     log = _Log()
-    # _guest_pull_log_names imports the scheduler registry (no application
-    # modules here); GUEST_PULL_LOG_NAMES is the one guest it derives today,
-    # pinned against the real helper in test_hermes_fixers_guest_attribution.py.
-    namespace = {"log": log, "json": json, "re": re, "datetime": datetime, "timezone": timezone,
-                 "_REPAIR_SCHEDULE_LOCK": threading.Lock(), "_REPAIR_RECOVERED_AT": {},
-                 "_UNROUTED_FAILURES_REPORTED": {},
-                 "_guest_pull_log_names": lambda: GUEST_PULL_LOG_NAMES,
-                 # No fixture source is a scheduler registry entry, so none is too
-                 # slow for a repair and the pass still runs one query
-                 # (tests/test_hermes_repair_slow_source_20261127.py covers the real helper).
-                 "_slow_repair_reason": lambda source, engine: None}
-    exec(compile(module, str(SOURCE), "exec"), namespace)
+    ledger = rl.RepairLedger(open_store=lambda _engine: MemoryEventStore(), holds=lambda: holds)
+    assert hf._guest_pull_log_names() == GUEST_PULL_LOG_NAMES
     engine = _OneConnection(conn)
     # BOTH flags are necessary: production dry_run is checked after optional LLM diagnosis.
-    result = namespace["diagnose_and_fix_pulls"](
-        engine, hermes_available=False, state=object(), dry_run=True)
+    with mock.patch.object(rl, "LEDGER", ledger), mock.patch.object(hf, "log", log), \
+            mock.patch.dict(hf._UNROUTED_FAILURES_REPORTED, clear=True):
+        result = hf.diagnose_and_fix_pulls(engine, hermes_available=False, state=object(), dry_run=True)
     assert len(engine.queries) == 1
     assert engine.probes == ["pull_log"]
     return engine.rows, result, log.records
