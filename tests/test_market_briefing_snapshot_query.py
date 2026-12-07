@@ -36,6 +36,7 @@ consistent with how the rest of this file's sibling tests
 from __future__ import annotations
 
 import os
+import re
 from datetime import date, datetime, timezone
 
 import pytest
@@ -384,6 +385,27 @@ def test_snapshot_labels_sessionless_tickers_and_takes_newest_pull(tmp_path, mon
     assert vix["collected_at"] == "2026-10-19T20:04:00+00:00"
 
 
+# The two same-day INCOMPLETE ^GSPC values from _gspc_rows(). A bare substring
+# check against the whole context also matched the wall-clock assembly
+# timestamp's fractional seconds (".347704" on hosted 3.14, "7690" at #1504),
+# so they are matched only as standalone numbers.
+_INCOMPLETE_SENTINELS = ("7704", "7690")
+
+
+def _standalone_number(token: str) -> re.Pattern[str]:
+    # Not preceded by a digit or "." (fractional seconds, longer numbers) and
+    # not followed by a further digit; an optional decimal tail is allowed.
+    return re.compile(rf"(?<![\d.]){re.escape(token)}(?:\.\d+)?(?!\d)")
+
+
+def _assert_no_incomplete_vintage(context: str) -> None:
+    line = next(l for l in context.splitlines() if "equities:^GSPC" in l)
+    for token in _INCOMPLETE_SENTINELS:
+        assert token not in line, f"incomplete vintage {token} on the evidence line: {line!r}"
+        hit = _standalone_number(token).search(context)
+        assert hit is None, f"incomplete vintage {token} in the context: {hit.group(0)!r}"
+
+
 def test_snapshot_basis_reaches_the_briefing_evidence_lines(tmp_path):
     conn = _RawSeriesConnection({"YF:^GSPC:close": _gspc_rows()})
     engine = _make_engine(conn, tmp_path)
@@ -393,7 +415,36 @@ def test_snapshot_basis_reaches_the_briefing_evidence_lines(tmp_path):
     assert "raw value=7659.4399" in line
     assert "asof=2026-10-16" in line
     assert "basis=policy_eligible_daily_capture" in line
-    assert "7704" not in context and "7690" not in context
+    _assert_no_incomplete_vintage(context)
+
+
+@pytest.mark.parametrize(
+    "assembled_at",
+    [
+        "2026-12-07T17:12:43.347704+00:00",  # the hosted 3.14 failure (GRID #1548)
+        "2026-12-07T17:12:43.176903+00:00",  # the other sentinel in the fraction
+    ],
+)
+def test_sentinel_check_ignores_assembly_timestamp_digits(tmp_path, assembled_at):
+    conn = _RawSeriesConnection({"YF:^GSPC:close": _gspc_rows()})
+    engine = _make_engine(conn, tmp_path)
+    snapshot = engine._gather_market_snapshot()
+    snapshot["timestamp"] = assembled_at
+    context = engine._build_data_context(snapshot)
+
+    assert assembled_at in context  # the colliding digits really are present
+    _assert_no_incomplete_vintage(context)
+
+
+@pytest.mark.parametrize("leak", ["raw value=7704.3599", "close 7690.73", "level 7704"])
+def test_sentinel_check_still_catches_a_leaked_incomplete_value(leak):
+    context = (
+        "## Market Data Snapshot — 2026-12-07T17:12:43.347704+00:00 (assembly time)\n"
+        "equities:^GSPC raw value=7659.4399 asof=2026-10-16\n"
+        f"note: {leak}\n"
+    )
+    with pytest.raises(AssertionError):
+        _assert_no_incomplete_vintage(context)
 
 
 def test_no_bare_obs_date_limit_1_read_remains_for_yf_series(tmp_path):
