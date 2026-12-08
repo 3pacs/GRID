@@ -18,10 +18,15 @@ qualification and the admission-manifest signature.
   at signing.
 - **§8:** one pointer sentence. The independent reviewer is a fresh-context Claude session that did not author the work it reviews.
 - **§9:** G14 and G15 are reviewed, and G15 qualified, by that reviewer.
-- **§10.7 (new):** who may review, separation of duties (the owner session never signs as reviewer or holds the reviewer
-  key), keys (generated and added only by the operator; G14's two-party rule unchanged), the known limit (independence is
-  by context and authorship, not by vendor or model, and the operator's signature remains the human second party), and
-  what is unchanged.
+- **§10.7 (new), draft 2.** It covers:
+  - who may review: a fresh-context session that never acted as owner, author, editor or committer of the work, with session ids recorded and the brief naming artifacts, not conclusions;
+  - separation of duties;
+  - verdicts are kept: a negative verdict is cleared only by a fix at a new head or a written answer to each finding;
+  - keys, per the operator's 2026-12-08 choice "Reviewer session signs": a dedicated reviewer key created once by a reviewer session with the operator's one-time approval, and the operator key passphrase-protected or hardware-backed, with each principal adding its own;
+  - the known limit: reviewer-key separation is procedural because agents run as the operator's OS user, and the operator's signature is the only cryptographically separate party;
+  - what is unchanged.
+
+Draft 1 (`7a2fe02e`) received REQUEST_CHANGES from an independent reviewer on key custody, verdict shopping, authorship checks, the procedural session id and the at-signing list. Draft 2 answers each point.
 
 ## What does not change
 
@@ -31,6 +36,6 @@ admitted. `tests/test_d0_contract_revision8_draft.py` checks each of these.
 
 ## At signing (not in this draft)
 
-The manifest `reviewer` object moves to the new reviewer, with Codex's record kept under history. The body hash is
+The manifest `reviewer` object moves to the new reviewer, gains a `session_id`, and keeps Codex's record under `history`. The key-model documents (`d0_admission.py` docstring, the admission README, the `allowed_signers` comment) are reconciled with rule 4. The draft files and both draft tests become history. The JSON lists every item. The body hash is
 re-pinned in `analysis/d0_manifest.py` and in the manifest. The revision 7 test becomes history, and a revision 8 test
 checks the signed body.

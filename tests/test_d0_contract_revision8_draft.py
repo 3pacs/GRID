@@ -69,12 +69,35 @@ def test_no_live_header_or_gap_row_names_codex_as_the_current_reviewer():
         assert "reviewed by Codex" not in row and "independent reviewer (§10.7" in row
 
 
-def test_section_10_7_states_independence_separation_keys_and_the_known_limit():
+def test_section_10_7_states_independence_separation_verdicts_keys_and_the_known_limit():
     s = between(applied(), "### 10.7 Revision 8", "<!-- D0-CONTRACT-BODY-END -->")
-    for must in ("fresh context", "did not author", "never holds or uses the reviewer key",
-                 "No agent generates or adds a key", "not from a different vendor or model",
-                 "The operator's signature remains the second party", "nothing is admitted"):
+    for must in ("fresh context", "never acted as research owner", "states that its id is not among the authors'",
+                 "names the artifacts and exact heads, not conclusions", "this rule is procedural",
+                 "No verdict is withdrawn, deleted or ignored", "Each principal adds its own key",
+                 "created once by a reviewer session, with the operator's one-time approval",
+                 "passphrase-protected or hardware-backed, and no agent can use it",
+                 "procedural, not enforced", "not from a different vendor or model",
+                 "the only cryptographically separate party", "sections 1 to 8", "nothing is admitted"):
         assert must in s, must
+
+
+ALLOWED_CHANGED_LINE_PREFIXES = (
+    "# D0 research contract", "| Version |", "| Research owner (signs) |", "| Independent reviewer (signs",
+    "**Status of every number", "(revision 6 was signed 2026-11-14 and is superseded)",
+    "The independent reviewer then:", "| G14 |", "| G15 |",
+)
+
+
+def test_a_line_diff_touches_only_the_allowed_lines_plus_the_new_section_10_7():
+    import difflib
+    old_lines, new_lines = FILE.splitlines(), applied().splitlines()
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        for ln in old_lines[i1:i2]:  # every removed or replaced base line must be an allowed one
+            assert ln.startswith(ALLOWED_CHANGED_LINE_PREFIXES), ln[:80]
+        if tag == "insert":  # pure insertions only for the new section, just before the body end marker
+            assert old_lines[i1] == "<!-- D0-CONTRACT-BODY-END -->", new_lines[j1][:80]
 
 
 def test_the_frozen_admission_spec_is_untouched_by_the_draft():
