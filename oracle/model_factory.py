@@ -319,7 +319,7 @@ class ModelFactory:
                 f"z_score, confidence, valid_from, valid_until, metadata "
                 f"FROM signal_registry WHERE {where} ORDER BY valid_from DESC"
             ), params).mappings().all()
-        return latest_factor_obs_only([dict(r) for r in rows])
+        return latest_session_only([dict(r) for r in rows])
 
     def list_active_models(self) -> list[ModelSpec]:
         with self.engine.connect() as conn:
@@ -340,8 +340,21 @@ class ModelFactory:
         log.info("ModelFactory: retired '{name}'", name=model_name)
 
 
+#: The factor sources whose rows a model counts once per ticker: the two
+#: equity momentum factors, which describe one session's cross-section
+#: (``metadata.session_date``, written by ``publish_all_alpha_signals`` since
+#: GRID#1541). ``vol_price_divergence`` carries the same field but keeps its
+#: copies, and their weight toward each model's three-signal minimum, as
+#: before.
+SESSION_BOUNDED_FACTOR_SOURCES = frozenset({
+    "alpha_research:dual_horizon_equity",
+    "alpha_research:vol_regime_equity",
+})
 
-def _factor_obs_date(row: dict[str, Any]) -> str | None:
+
+def _session_date(row: dict[str, Any]) -> str | None:
+    if row.get("source_module") not in SESSION_BOUNDED_FACTOR_SOURCES:
+        return None
     meta = row.get("metadata")
     if isinstance(meta, str):
         try:
@@ -350,34 +363,36 @@ def _factor_obs_date(row: dict[str, Any]) -> str | None:
             return None
     if not isinstance(meta, dict):
         return None
-    value = meta.get("factor_obs_date")
+    value = meta.get("session_date")
     return value if isinstance(value, str) else None
 
 
-def latest_factor_obs_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per (source_module, ticker) for a session-bounded factor.
+def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per (source_module, ticker) for a session-bounded momentum factor.
 
-    A factor published from a ticker's own latest ranked row records that
-    row's date as ``metadata.factor_obs_date`` and is republished every cycle.
-    Every copy stays valid, so a model would count Friday's and Monday's
-    observations together, and n identical copies of one observation give
-    sqrt(n) times its strength. The copy count differs by ticker (SPY's D-1
-    rows accumulate from its overnight receipt; a same-day ticker's restart
-    at each session's first pull), so it would weight tickers by publication
-    count, not evidence. Keep, per (source_module, ticker), the single row
-    with the newest ``factor_obs_date`` and, among those, the newest
-    ``valid_from``. Once a (source_module, ticker) has a row with the field,
-    its rows without it (published by the previous code and still valid for
-    up to 24 h after the change) are dropped too, so the changeover counts one
-    vote. Rows of a key with no such row (every other source) are unchanged.
+    ``publish_all_alpha_signals`` republishes each ticker's rank about every
+    10 minutes, each copy valid for 24 h, and records the session the rank
+    describes as ``metadata.session_date``. Every copy stays valid, so at a
+    morning pass a model would count the rows of two sessions together (the
+    previous day's publishes of D-2 and the overnight ones of D-1), and n
+    identical copies of one observation give sqrt(n) times its strength
+    (strength is |sum(w*z)| / sqrt(sum(w^2))). The copy count differs by
+    ticker, so the vote would weight tickers by publication count, not
+    evidence, and the older session's copies can outvote the newer one's
+    direction. Keep, per (source_module, ticker) of
+    ``SESSION_BOUNDED_FACTOR_SOURCES``, the single row with the newest
+    ``session_date`` and, among those, the newest ``valid_from``. Once such a
+    key has a dated row, its undated rows (published before GRID#1541 and
+    still valid for up to 24 h) are dropped too, so a changeover counts one
+    vote. Every other row is unchanged, including other sources' copies.
     """
     best: dict[tuple[Any, Any], tuple[str, Any, int]] = {}
     for i, row in enumerate(rows):
-        obs = _factor_obs_date(row)
-        if obs is None:
+        session = _session_date(row)
+        if session is None:
             continue
         key = (row.get("source_module"), row.get("ticker"))
-        rank = (obs, row.get("valid_from"), -i)
+        rank = (session, row.get("valid_from"), -i)
         held = best.get(key)
         if held is None or _newer(rank, held):
             best[key] = rank
@@ -385,13 +400,13 @@ def latest_factor_obs_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         row for i, row in enumerate(rows)
         if i in keep
-        or (_factor_obs_date(row) is None
+        or (_session_date(row) is None
             and (row.get("source_module"), row.get("ticker")) not in best)
     ]
 
 
 def _newer(a: tuple[str, Any, int], b: tuple[str, Any, int]) -> bool:
-    """Newer observation date, then newer publish time, then the earlier row (ties)."""
+    """Newer session date, then newer publish time, then the earlier row (ties)."""
     if a[0] != b[0]:
         return a[0] > b[0]
     if a[1] != b[1] and a[1] is not None and b[1] is not None:
@@ -399,6 +414,7 @@ def _newer(a: tuple[str, Any, int], b: tuple[str, Any, int]) -> bool:
     if a[1] is not None and b[1] is None:
         return True
     return False
+
 
 def migrate_default_models(engine: Engine) -> None:
     """Populate JSONB columns for the legacy Oracle models. Idempotent.

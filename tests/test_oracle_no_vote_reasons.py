@@ -80,7 +80,9 @@ def test_each_model_exit_is_counted_with_where_its_signals_came_from(monkeypatch
     }, families={("equity",): _signals("bearish", 2)})
     exits: dict[str, int] = {}
     preds = oracle._oracle_one_ticker(1, "SPY", 1, NOW, {}, horizon_days=1, exit_counts=exits)
-    assert [p.model_name for p in preds] == ["voter"]
+    # The no-direction model applies (three rows) and writes its stated
+    # abstention (GRID#1510); the exit count still says why it did not vote.
+    assert [(p.model_name, p.direction) for p in preds] == [("neutral_registry", "NONE"), ("voter", "CALL")]
     assert exits == {
         "too_few_signals/no_families": 1,
         "no_direction/registry": 1,
@@ -125,7 +127,8 @@ def test_counting_changes_no_prediction(monkeypatch, quiet) -> None:
         1, "QQQ", 1, NOW, {}, horizon_days=1, exit_counts={})
     key = lambda p: (p.model_name, p.direction, p.confidence, p.target_price)  # noqa: E731
     assert [key(p) for p in plain] == [key(p) for p in counted]
-    assert [p.model_name for p in plain] == ["a", "b"]
+    # "c" is balanced (three neutral rows): its abstention row, not a vote (GRID#1510).
+    assert [(p.model_name, p.direction) for p in plain] == [("a", "CALL"), ("b", "PUT"), ("c", "NONE")]
 
 
 def test_a_ticker_without_a_spot_counts_no_model_exits(monkeypatch, quiet) -> None:
