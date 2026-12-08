@@ -1,0 +1,84 @@
+# Advisory gate for the production pins of Dependabot-ignored pip packages.
+#
+# .github/dependabot.yml ignores floor bumps that need Python >=3.11 (requirements.txt
+# must stay installable on 3.10.12). Ignore rules may also filter Dependabot security
+# updates, and neither requirements.txt (>= floors) nor
+# deploy/python314/constraints-3.14.txt (the lock production installs; not in
+# GitHub's dependency graph) raises an advisory for these packages. This job is the
+# path from an advisory to a lock update. It runs pip-audit, using the OSV
+# database, against the exact lock pins of every ignored package.
+#  - On a pull request it fails the check.
+#  - On the weekly run, a failure opens or updates one issue, assigned to the
+#    repository owner: "Advisory against an ignored pin in constraints-3.14.txt".
+# Fix: bump that package's pin in deploy/python314/constraints-3.14.txt (Python 3.14
+# allows the fixed release), then rebuild grid_venv-314 through the deploy.
+name: Lock advisories (ignored pins)
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/dependabot.yml
+      - .github/workflows/lock-advisories.yml
+      - deploy/python314/constraints-3.14.txt
+      - scripts/ignored_dependency_pins.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: pip-audit ignored pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install pip-audit
+        run: python -m pip install --disable-pip-version-check "pip-audit==2.10.1" "PyYAML>=6.0" "packaging>=24"
+
+      - name: Collect the lock pins of ignored packages
+        run: python scripts/ignored_dependency_pins.py "$RUNNER_TEMP/ignored-pins.txt"
+
+      - name: pip-audit (fails on any known advisory)
+        id: audit
+        run: |
+          rc=0
+          pip-audit -r "$RUNNER_TEMP/ignored-pins.txt" --no-deps --disable-pip \
+            --progress-spinner off --desc on -f markdown -o "$RUNNER_TEMP/audit.md" || rc=$?
+          cat "$RUNNER_TEMP/audit.md" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit "$rc"
+
+      - name: Open or update the tracking issue (weekly run only)
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "Advisory against an ignored pin in constraints-3.14.txt"
+        run: |
+          body="$RUNNER_TEMP/issue.md"
+          {
+            echo "The weekly run of \`${{ github.workflow }}\` found a known advisory against a lock pin of a package"
+            echo "that \`.github/dependabot.yml\` ignores. Dependabot will not raise this."
+            echo
+            echo "Fix: bump the pin in \`deploy/python314/constraints-3.14.txt\`, then deploy so grid_venv-314 is rebuilt."
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            cat "$RUNNER_TEMP/audit.md" 2>/dev/null || echo "(no pip-audit output; see the run log)"
+          } > "$body"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$body" --assignee "${{ github.repository_owner }}"
+          fi
