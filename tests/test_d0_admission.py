@@ -875,4 +875,4 @@ def test_the_committed_manifest_marks_both_struck_cells_and_admits_nothing():
     m = json.loads((M.REPO / M.MANIFEST_PATH).read_text(encoding="utf-8"))
     st = {h["id"]: h["status"] for h in m["hypotheses"]}
     assert st["D2-H1a"].startswith("STRUCK") and st["D2-H1b"].startswith("STRUCK")
-    assert not any(h.get("status") == "ADMITTED" for h in m["hypotheses"]) and m["revision"] == 7
+    assert not any(h.get("status") == "ADMITTED" for h in m["hypotheses"]) and m["revision"] >= 7

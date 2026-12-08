@@ -1,4 +1,6 @@
-# D0 contract revision 8 (independent reviewer = an independent Claude reviewer session): DRAFT, unsigned
+# D0 contract revision 8 (independent reviewer = an independent Claude reviewer session) — APPLIED at signing, 2026-12-08 (history)
+
+> This file is the draft record. Revision 8 is now signed and pinned in the contract itself; the text below describes what the draft did and is kept as history.
 
 Drafted 2026-12-08 by the research owner (Claude), on the operator's "Move signer to Claude". The machine-readable form is
 `d0-contract-revision-8-draft.json`. The signed revision 7 body stays pinned and is not edited. This draft is a set of

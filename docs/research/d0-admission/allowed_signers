@@ -1,4 +1,6 @@
 # D0 admission signers (analysis/d0_admission.py, contract §9 G14).
 # Format (ssh-keygen ALLOWED SIGNERS): <principal> namespaces="grid-d0-admission" <key-type> <public-key> [comment]
 # Required principals: reviewer, operator. Each adds their OWN public key, in a reviewed commit.
+# Contract revision 8, section 10.7: the reviewer key is created once by an independent Claude reviewer session on the
+# operator's one-time approval; the operator key is passphrase-protected or hardware-backed and no agent can use it.
 # This file intentionally lists no keys, so no hypothesis can be admitted yet.

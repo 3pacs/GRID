@@ -1,4 +1,7 @@
-"""The signed D0 contract revision 7 (D2-H1 struck): the live rules, headers and pins are the revision 7 ones."""
+"""D0 contract revision 7 (D2-H1 struck), signed 2026-11-26 and superseded by revision 8 (2026-12-08).
+
+Revision 8 changed only who reviews (section 10.7), so every revision 7 rule checked here is still live;
+the signature displays and the version label are now revision 8's (tests/test_d0_contract_revision8.py)."""
 
 from __future__ import annotations
 
@@ -35,17 +38,19 @@ def section(text: str, start: str, end: str) -> str:
     return text[text.index(start): text.index(end)]
 
 
-def test_the_signed_body_is_revision_7_and_pinned():
+def test_revision_7_was_signed_and_is_kept_in_the_revision_8_body():
     assert M.body_sha256(BODY) == M.D0_CONTRACT_BODY_SHA256 != DRAFT["base_body_sha256"]
-    assert "**revision 7**" in BODY and "### 10.6 Revision 7" in BODY and "**Owner signature (2026-11-26).**" in BODY
+    assert "**revision 8**" in BODY and "revision 7: D2-H1 struck, §10.6" in BODY
+    assert "### 10.6 Revision 7" in BODY and "**Owner signature (2026-11-26).**" in BODY
     assert BODY.count(B) == BODY.count(E) >= 4
     assert M.D0_CONTRACT_BODY_SHA256 not in FILE  # the hash is never inside the body
 
 
 def test_every_draft_change_is_in_the_signed_text_except_the_reworded_status_lines():
     assert DRAFT["status"].startswith("APPLIED")
+    superseded_in_revision_8 = {"Header Version row"}  # the version label now reads revision 8
     for c in DRAFT["changes"]:
-        if c["section"] in DRAFT["reworded_at_signing"]:
+        if c["section"] in DRAFT["reworded_at_signing"] or c["section"] in superseded_in_revision_8:
             continue
         assert c["replacement"] in FILE, c["section"]
 
@@ -82,13 +87,14 @@ def test_g5_is_closed_section_4_claims_nothing_untouched_and_3_1_is_aligned():
     assert "a **candidate** replication window" not in row and "not a candidate replication window" in row
 
 
-def test_every_rendered_signature_display_is_revision_7_and_the_old_one_is_history():
+def test_the_revision_6_and_7_signature_displays_are_history():
     head = FILE.splitlines()[:22]
     shown = [ln for ln in head if "2026-11-14" in ln and "igned" in ln]
     assert shown
     for ln in shown:
         assert "revision 6" in ln.lower() or "superseded" in ln.lower(), ln[:120]
-    assert "revision 7 owner-signed 2026-11-26" in FILE.splitlines()[0]
+    assert "revision 8 owner-signed 2026-12-08" in FILE.splitlines()[0]
+    assert "revision 7 was signed 2026-11-26 (§10.6)" in FILE and "both superseded" in FILE
     assert "unsigned" not in FILE.split("\n---\n", 1)[0].lower()
     assert "### 10.5 Owner signature (2026-11-14)" in BODY and "### 10.6 Revision 7" in BODY
 

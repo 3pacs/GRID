@@ -1,6 +1,6 @@
 {
   "schema": "d0-contract-revision-8-draft/1",
-  "status": "DRAFT_UNSIGNED",
+  "status": "APPLIED_AT_SIGNING_2026-12-08",
   "drafted": "2026-12-08",
   "authority": "operator, 2026-12-08: 'Move signer to Claude' (drafting; signing and pinning need an independent reviewer's ACCEPT of this draft and the operator's separate go)",
   "base_revision": 7,
@@ -92,5 +92,11 @@
     "draft 2: key custody per operator choice 2026-12-08 ('Reviewer session signs'); rules 1-6 rewritten; at-signing list completed",
     "draft 3: the independent ACCEPT_WITH_NOTES at 527667c2 notes 1-3 folded in (the operator checks the reviewer's verdict before signing, the key approval quoted, a rotation clause); note 5 test hardening (exact line pairs)",
     "draft 4: rotation sentence corrected per the REQUEST_CHANGES at a113297d (removing the key invalidates its signatures; re-check and re-sign; operator re-signs if the manifest changes)"
-  ]
+  ],
+  "note": "Applied: this record is history. The signed body is the contract file; tests/test_d0_contract_revision8.py checks the signed body directly. Placeholders were filled at signing: {SIGNED_AT}=2026-12-08, {OPERATOR_GO}=Yes, both, {REVIEWED_HEAD}=eb8babcb.",
+  "filled_at_signing": {
+    "{SIGNED_AT}": "2026-12-08",
+    "{OPERATOR_GO}": "Yes, both",
+    "{REVIEWED_HEAD}": "eb8babcb"
+  }
 }
