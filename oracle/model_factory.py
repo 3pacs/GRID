@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -352,19 +353,52 @@ SESSION_BOUNDED_FACTOR_SOURCES = frozenset({
 })
 
 
-def _session_date(row: dict[str, Any]) -> str | None:
+#: How a row of a session-bounded source reads its session.
+DATED, UNDATED, MALFORMED = "dated", "undated", "malformed"
+
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _session_date(row: dict[str, Any]) -> tuple[str, str | None] | None:
+    """``(DATED, day)``, ``(UNDATED, None)`` or ``(MALFORMED, None)``; ``None`` if not bounded.
+
+    UNDATED is a row written before GRID#1541: metadata without a
+    ``session_date`` key (or with it null). DATED needs the publisher's exact
+    form, ``date.isoformat()`` (``YYYY-MM-DD``, a real calendar day), on or
+    before the UTC day the row was published (``valid_from``): a session is
+    only ranked once it has completed. Anything else is MALFORMED: metadata
+    that is not a JSON object, a non-string or non-canonical value
+    (``2026-11-30T00:00:00``, ``20261130``, ``2026-02-30``, ``"zzzz"``), or a
+    session after its own publish day.
+    """
     if row.get("source_module") not in SESSION_BOUNDED_FACTOR_SOURCES:
         return None
     meta = row.get("metadata")
+    if meta is None:
+        return UNDATED, None
     if isinstance(meta, str):
         try:
             meta = json.loads(meta)
         except ValueError:
-            return None
+            return MALFORMED, None
     if not isinstance(meta, dict):
-        return None
+        return MALFORMED, None
     value = meta.get("session_date")
-    return value if isinstance(value, str) else None
+    if value is None:
+        return UNDATED, None
+    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value):
+        return MALFORMED, None
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return MALFORMED, None
+    published = row.get("valid_from")
+    if isinstance(published, datetime):
+        if published.tzinfo is not None:
+            published = published.astimezone(UTC)
+        if day > published.date():
+            return MALFORMED, None
+    return DATED, value
 
 
 def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -384,23 +418,38 @@ def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ``session_date`` and, among those, the newest ``valid_from``. Once such a
     key has a dated row, its undated rows (published before GRID#1541 and
     still valid for up to 24 h) are dropped too, so a changeover counts one
-    vote. Every other row is unchanged, including other sources' copies.
+    vote; a key with no dated row keeps its undated rows as before.
+
+    A row whose session cannot be read (see ``_session_date``) never votes
+    and never ranks: it cannot displace a valid dated row, and it is not
+    counted as an undated one either. Every other source's rows are
+    unchanged, including their copies.
     """
     best: dict[tuple[Any, Any], tuple[str, Any, int]] = {}
+    states: list[tuple[str, str | None] | None] = []
+    malformed = 0
     for i, row in enumerate(rows):
-        session = _session_date(row)
-        if session is None:
+        state = _session_date(row)
+        states.append(state)
+        if state is None or state[0] != DATED:
+            malformed += state is not None and state[0] == MALFORMED
             continue
         key = (row.get("source_module"), row.get("ticker"))
-        rank = (session, row.get("valid_from"), -i)
+        rank = (state[1], row.get("valid_from"), -i)
         held = best.get(key)
         if held is None or _newer(rank, held):
             best[key] = rank
+    if malformed:
+        log.warning(
+            "latest_session_only: {n} momentum row(s) with an unreadable session_date left out of the vote",
+            n=malformed,
+        )
     keep = {-rank[2] for rank in best.values()}
     return [
         row for i, row in enumerate(rows)
         if i in keep
-        or (_session_date(row) is None
+        or states[i] is None
+        or (states[i][0] == UNDATED
             and (row.get("source_module"), row.get("ticker")) not in best)
     ]
 
