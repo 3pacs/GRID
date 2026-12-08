@@ -11,7 +11,7 @@
  "design": "docs/research/d0-g15-price-exception-v0.md",
  "exception": "price_only",
  "source": "Tiingo end-of-day prices (/tiingo/daily/<ticker>/prices) through GRID's existing key",
- "source_version": "one input snapshot per judged look: one retrieval of one request per event, the request keyed by Tiingo's permanent id (permaTicker) and ticker and ending at the event's own day 0 (the 61-close volatility window ending at P-1, then day 0, nothing later, so no outcome price is in it; analysis/d1_price_snapshot.py), identified by its UTC retrieval interval and the sha256 of each request's canonical payload (date, close, adjClose, divCash, splitFactor) and of all of them (snapshot_digest); outcome prices come from a separately identified read; the development snapshot is fetched only after G15 is CLOSED and the holdout snapshot only after G15 is CLOSED and the hypothesis is admitted; GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
+ "source_version": "one input snapshot per judged look: one retrieval of one request per event, the request keyed by Tiingo's permanent id (permaTicker) and ticker and ending at the event's own day 0, the first or second session after P-1 (the 61-close volatility window ending at P-1, then day 0, nothing later; analysis/d1_price_snapshot.py), so no price after an event's own day 0 is in that event's request; the rule is per request, not per snapshot: a later event or placebo may hold an earlier event's outcome closes in its own volatility window, so every outcome is computed only from a separately identified outcome read, never from the input snapshot; the snapshot is identified by its UTC retrieval interval and the sha256 of each request's canonical payload (date, close, adjClose, divCash, splitFactor; only these fields are stored, the rest of Tiingo's row is discarded) and of all of them (snapshot_digest); the development snapshot is fetched only after G15 is CLOSED and the holdout snapshot only after G15 is CLOSED and the hypothesis is admitted; GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
  "price_basis": "Tiingo adjClose from that one snapshot, used only as within-ticker ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; a judged D1 look takes its price inputs only from this snapshot, never from the contract 7.7 repaired panel",
  "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded",
  "argued_not_receipted": [
@@ -94,15 +94,15 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "d640d450f354411f1bdeec467de8c87644b22deab83d50cdc4a37a55a2f2f445"
+   "sha256": "3e628c71b238f0cd51568f52c19b4eb2dca55db6e59d8a20a8f3f90b1fe86262"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
-   "sha256": "ae19c9e032b8cdac1d6e83b45da6169b6377b1469e0559b3d800f5c14de15a49"
+   "sha256": "682f8de31e07724eedb20c39da6a0535d0c1f74e76d74cbe762b46035613b4eb"
   },
   {
    "path": "tests/test_d1_price_snapshot.py",
-   "sha256": "380f9c1c8ec42dbcaf28d585d1cb40807535b6a3935864509d4b741aebe10a1c"
+   "sha256": "cf3d74ed4da0967e98864d1387da8795484e71f427bc667e47ff94b384737e4d"
   },
   {
    "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
