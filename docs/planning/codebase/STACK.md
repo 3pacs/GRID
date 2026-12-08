@@ -84,7 +84,6 @@
 | `imfdatapy` | >=0.0.6 | IMF IFS/WEO data |
 | `dbnomics` | >=0.2.6 | DBnomics macro aggregator |
 | `eurostat` | >=0.2.1 | Eurostat data |
-| `comtradeapicall` | >=0.1.4 | UN Comtrade trade data |
 | `patent-client` | >=4.0.0 | USPTO PatentsView |
 | `boto3` | >=1.34.0 | AWS S3 (VIIRS data) |
 | `requests-cache` | >=1.1.0 | HTTP response caching |
