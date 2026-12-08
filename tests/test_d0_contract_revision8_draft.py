@@ -73,6 +73,7 @@ def test_section_10_7_states_independence_separation_verdicts_keys_and_the_known
     s = between(applied(), "### 10.7 Revision 8", "<!-- D0-CONTRACT-BODY-END -->")
     for must in ("fresh context", "never acted as research owner", "states that its id is not among the authors'",
                  "names the artifacts and exact heads, not conclusions", "this rule is procedural",
+                 "the operator confirms that `reviewer.session_id` names a session whose ACCEPT", "Rotation.", "Reviewer session signs",
                  "No verdict is withdrawn, deleted or ignored", "Each principal adds its own key",
                  "created once by a reviewer session, with the operator's one-time approval",
                  "passphrase-protected or hardware-backed, and no agent can use it",
@@ -104,3 +105,35 @@ def test_the_frozen_admission_spec_is_untouched_by_the_draft():
     # who reviews changes; what the verifier requires does not
     assert hashlib.sha256(A.canonical(A.FROZEN_SPEC)).hexdigest() == A.FROZEN_SPEC_SHA256
     assert A.FROZEN_SPEC["g15_closure"]["qualified_by"] == "reviewer"
+
+
+def _row(text: str, start: str) -> list[str]:
+    line = next(ln for ln in text.splitlines() if ln.startswith(start))
+    return line.split(" | ")
+
+
+def test_changed_table_rows_change_only_their_value_or_owner_cell():
+    # header rows: only the value cell (index 1 after splitting on " | ") changes;
+    # gap rows: only the "Proposed owner" cell (index 3) changes. Gap, Blocks and Needs stay byte-identical.
+    out = applied()
+    for start, cell in (("| Version |", 1), ("| Research owner (signs) |", 1),
+                        ("| Independent reviewer (signs", 1), ("| G14 |", 3), ("| G15 |", 3)):
+        old, new = _row(FILE, start), _row(out, start)
+        assert len(old) == len(new), start
+        assert [c for i, c in enumerate(old) if i != cell] == [c for i, c in enumerate(new) if i != cell], start
+        assert old[cell] != new[cell], start
+
+
+def test_no_line_is_added_or_removed_outside_the_new_section_10_7():
+    out = applied()
+    before_new = out[: out.index("### 10.7 Revision 8")].splitlines()
+    before_end = FILE[: FILE.index("<!-- D0-CONTRACT-BODY-END -->")].splitlines()
+    assert len(before_new) == len(before_end)
+
+
+def test_the_protective_sentences_survive_word_for_word():
+    out = applied()
+    for must in ("so any edit to the body fails the pin test", "Signing freezes the rules. It admits nothing",
+                 "the D1 holdout stays unopened", "Source and synthetic tests only",
+                 "**Until the reviewer has signed the admission manifest and G14 is closed, no input may carry `ADMITTED`.**"):
+        assert out.count(must) == FILE.count(must) >= 1, must
