@@ -73,7 +73,7 @@ def test_section_10_7_states_independence_separation_verdicts_keys_and_the_known
     s = between(applied(), "### 10.7 Revision 8", "<!-- D0-CONTRACT-BODY-END -->")
     for must in ("fresh context", "never acted as research owner", "states that its id is not among the authors'",
                  "names the artifacts and exact heads, not conclusions", "this rule is procedural",
-                 "the operator confirms that `reviewer.session_id` names a session whose ACCEPT", "Rotation.", "Reviewer session signs",
+                 "the operator confirms that `reviewer.session_id` names a session whose ACCEPT", "Rotation.", "fail verification, so each hypothesis admitted with it is refused", "Reviewer session signs",
                  "No verdict is withdrawn, deleted or ignored", "Each principal adds its own key",
                  "created once by a reviewer session, with the operator's one-time approval",
                  "passphrase-protected or hardware-backed, and no agent can use it",
