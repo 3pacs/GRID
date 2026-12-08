@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 
+from analysis import d0_admission as A
 from analysis import d0_manifest as M
 
 
@@ -97,7 +98,8 @@ def _unsigned(m):
     return m
 
 
-def test_admitted_while_unsigned_is_refused_with_every_reason():
+def test_admitted_while_unsigned_is_refused_with_every_reason(monkeypatch):
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)  # the flag-off reason is one of those checked
     m = _unsigned(_real())
     inp = _admitted_input()
     inp["missingness"] = ""
@@ -111,13 +113,16 @@ def test_admitted_while_unsigned_is_refused_with_every_reason():
         assert needle in errs, needle
 
 
-def test_declared_prerequisites_do_not_authenticate_admission():
+def test_declared_prerequisites_do_not_authenticate_admission(monkeypatch):
     m = _signed(_real())
     m["inputs"].append(_admitted_input())
+    assert M.validate(m) != []  # flag on: still refused, declarations are not receipts or signatures
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
     assert any("not yet accepted by the reviewer" in e for e in M.validate(m))
 
 
-def test_unknown_status_and_unsigned_hypothesis_admission_are_refused():
+def test_unknown_status_and_unsigned_hypothesis_admission_are_refused(monkeypatch):
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)  # the flag-off reason is one of those checked
     m = _real()
     bad = copy.deepcopy(m["inputs"][0])
     bad["admission_status"] = "APPROVED"
@@ -163,3 +168,12 @@ def test_null_visibility_cannot_admit_backfilled_input():
     i["clocks"]["first_availability_receipt"] = "sha256:placeholder"
     i["clocks"]["durable_visibility"] = None
     assert M.validate(m)
+
+
+def test_with_the_flag_on_an_unsigned_admitted_row_is_still_refused_for_its_own_reasons():
+    assert A.VERIFIER_ACCEPTED is True
+    m = _real()
+    m["hypotheses"][0] = dict(m["hypotheses"][0], status="ADMITTED")
+    errs = " | ".join(M.validate(m))
+    assert errs and "not yet accepted by the reviewer" not in errs
+    assert "signature" in errs or "signed" in errs, errs[:400]

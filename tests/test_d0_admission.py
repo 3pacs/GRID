@@ -176,10 +176,12 @@ def test_a_complete_signed_admission_verifies(world):
     assert _errs(world) == []
 
 
-def test_nothing_is_admitted_until_the_verifier_is_accepted(world):
-    assert A.VERIFIER_ACCEPTED is False
+def test_the_committed_flag_is_on_and_nothing_is_admitted_while_it_is_off(world, monkeypatch):
+    assert A.VERIFIER_ACCEPTED is True  # flipped on the operator's go after ACCEPT_ACTIVATION (#1129)
+    assert A.admission_errors(world["m"], repo_root=world["root"], today=TODAY) == []
     ok, errs = _has(_errs(world, accepted=False), "not yet accepted by the reviewer")
     assert ok, errs
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
     ok, errs = _has(A.admission_errors(world["m"], repo_root=world["root"], today=TODAY), "not yet accepted")
     assert ok, errs
 
@@ -294,7 +296,9 @@ def test_missing_ssh_keygen_refuses(world, monkeypatch):
     assert ok, errs
 
 
-def test_validate_is_the_single_entry_point(world):
+def test_validate_is_the_single_entry_point(world, monkeypatch):
+    assert M.validate(world["m"], repo_root=world["root"]) == []  # flag on: the complete admission verifies
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
     errs = M.validate(world["m"], repo_root=world["root"])
     assert any("not yet accepted by the reviewer" in e for e in errs)
 
@@ -388,7 +392,8 @@ def test_committed_manifest_agrees_with_the_frozen_spec_and_its_pin():
     assert A.frozen_spec_errors() == []
     assert A.frozen_spec_digest() == A.FROZEN_SPEC_SHA256
     assert A.frozen_drift_errors(m) == []
-    assert A.VERIFIER_ACCEPTED is False
+    assert A.VERIFIER_ACCEPTED is True
+    assert A.admission_errors(m) == []  # with the flag on, the committed manifest still verifies
     assert not any(h.get("status") == "ADMITTED" for h in m["hypotheses"])
 
 
@@ -573,10 +578,13 @@ def test_reviewer_signed_false_or_undated_is_refused(world):
     _refused(world, m, "reviewer.signed_at is not a real")
 
 
-def test_one_is_not_true_for_the_reviewer_in_the_entry_point():
+def test_one_is_not_true_for_the_reviewer_in_the_entry_point(monkeypatch):
     m = json.loads((M.REPO / M.MANIFEST_PATH).read_text(encoding="utf-8"))
     m["reviewer"].update(signed=1, manifest_sha256="0" * 64)
     m["hypotheses"][0]["status"] = "ADMITTED"
+    errs = M.validate(m)
+    assert any("reviewer.signed must be exactly true or false" in e for e in errs), errs
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
     errs = M.validate(m)
     assert any("reviewer.signed must be exactly true or false" in e for e in errs), errs
     assert any("not yet accepted by the reviewer" in e for e in errs), errs

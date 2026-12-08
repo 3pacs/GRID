@@ -69,9 +69,10 @@ def _denied(res, sentinel, needle=None):
         assert any(needle in e for e in res.errors), res.errors
 
 
-# ---- the committed state: nothing is admitted, the flag is off ----
+# ---- the committed state: the flag is on, nothing is admitted ----
 
 def test_the_committed_manifest_denies_every_supported_hypothesis():
+    assert A.VERIFIER_ACCEPTED is True
     for hid in A.FROZEN_SPEC["hypotheses"]:
         sentinel = Sentinel()
         res = G.run_look(hid, sentinel)
@@ -86,8 +87,9 @@ def test_the_door_still_denies_every_supported_hypothesis_with_the_verifier_flag
         _denied(res, sentinel)
 
 
-def test_a_complete_signed_admission_is_still_denied_while_the_verifier_flag_is_off(world):
-    assert A.VERIFIER_ACCEPTED is False
+def test_a_complete_signed_admission_is_still_denied_while_the_verifier_flag_is_off(world, monkeypatch):
+    assert A.VERIFIER_ACCEPTED is True
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
     res, sentinel = _look(world)
     _denied(res, sentinel, "not yet accepted")
 
