@@ -33,10 +33,60 @@ def _write_json(root: Path, rel: str, obj: dict) -> dict:
     return {"path": rel, "sha256": hashlib.sha256(data).hexdigest()}
 
 
+#: The only fields the reviewer's CLOSED copy may change, plus the binding to the reviewed draft.
+REVIEWER_FIELDS = ("state", "closed_at", "qualified", "qualified_by")
+
+
+def _draft_sha256() -> str:
+    return hashlib.sha256((ROOT / DRAFT).read_bytes()).hexdigest()
+
+
 def _qualified_copy(body: dict, closed_at: str = "2026-12-08") -> dict:
     out = copy.deepcopy(body)
-    out.update({"state": A.CLOSED, "closed_at": closed_at, "qualified": True, "qualified_by": "reviewer"})
+    out.update({"state": A.CLOSED, "closed_at": closed_at, "qualified": True, "qualified_by": "reviewer",
+                "reviewed_draft_sha256": _draft_sha256()})
     return out
+
+
+def closed_copy_errors(draft_bytes: bytes, closed: dict) -> list[str]:
+    """Why ``closed`` is not the reviewed draft with only the reviewer's fields set.
+
+    The frozen G15 check validates shape only (review of #1584, probes P3-P5), so content is bound
+    here: the CLOSED copy names the sha256 of the exact draft bytes it qualifies and equals that draft
+    everywhere except :data:`REVIEWER_FIELDS`.
+    """
+    errs: list[str] = []
+    if closed.get("reviewed_draft_sha256") != hashlib.sha256(draft_bytes).hexdigest():
+        errs.append("reviewed_draft_sha256 does not name the reviewed draft bytes")
+    draft = json.loads(draft_bytes)
+    skip = set(REVIEWER_FIELDS) | {"reviewed_draft_sha256"}
+    for key in sorted((set(draft) | set(closed)) - skip):
+        if draft.get(key) != closed.get(key):
+            errs.append(f"{key} differs from the reviewed draft")
+    return errs
+
+
+def test_draft_json_has_no_duplicate_keys() -> None:
+    def pairs(items: list[tuple[str, object]]) -> dict:
+        keys = [k for k, _ in items]
+        assert len(keys) == len(set(keys)), f"duplicate keys: {keys}"
+        return dict(items)
+
+    json.loads((ROOT / DRAFT).read_text(encoding="utf-8"), object_pairs_hook=pairs)
+
+
+def test_closed_copy_may_change_only_the_reviewer_fields() -> None:
+    raw = (ROOT / DRAFT).read_bytes()
+    assert closed_copy_errors(raw, _qualified_copy(_draft())) == []
+    for key, value in (("forbidden_claims", ["nothing"]), ("clocks_not_established", ["n/a"]),
+                       ("price_basis", "raw close levels, dollar thresholds"), ("source", "any vendor"),
+                       ("retained_evidence", [{"path": "README.md", "sha256": "0" * 64}])):
+        bad = _qualified_copy(_draft())
+        bad[key] = value
+        assert closed_copy_errors(raw, bad) == [f"{key} differs from the reviewed draft"], key
+    stale = _qualified_copy(_draft())
+    stale["reviewed_draft_sha256"] = "0" * 64
+    assert closed_copy_errors(raw, stale) == ["reviewed_draft_sha256 does not name the reviewed draft bytes"]
 
 
 def test_draft_is_typed_for_g15_and_not_closed() -> None:
