@@ -50,8 +50,9 @@ def publish_factor_signals(
     confidence: float = 0.6,
     valid_hours: int = 24,
     signal_type: str | None = None,
-    max_sessions_behind: int | None = None,
-    min_row_universe: int = 5,
+    *,
+    max_lag_rows: int = 0,
+    universe: str | None = None,
 ) -> int:
     """
     Publish a cross-sectional factor signal to SignalRegistry.
@@ -64,22 +65,11 @@ def publish_factor_signals(
       - "momentum"   (top=BULLISH, bottom=BEARISH): dual_horizon_*, vol_regime_*
       - unknown:     publish as NEUTRAL (no direction asserted)
 
-    ``max_sessions_behind`` (None = latest row only, the original behaviour):
-    each ticker is instead published from its own newest ranked row that has
-    at least ``min_row_universe`` peers, provided that row's date is no more
-    than this many NYSE sessions before the session on or before
-    ``as_of_date``. A ticker whose price arrives only as
-    a settled receipt the next day (``spy_full``) is otherwise NaN on every
-    same-day row and never published. Its rank is the one it held within that
-    row's cross-section, which was fully known when it is used; a ticker
-    staler than the bound is not published (fail closed). The row's date and
-    cross-section size are recorded as ``factor_obs_date`` and
-    ``rank_universe_size`` (bounded rows only; an unbounded factor's payload
-    is unchanged). Such a row's ``valid_until`` is also capped at
-    ``_obs_expiry``: 00:00 UTC of the session that would put its observation
-    beyond the bound, so it stops voting when a fresh publish could no longer
-    use it. Readers keep only the newest ``factor_obs_date`` per source and
-    ticker (``oracle.model_factory.latest_factor_obs_only``).
+    ``max_lag_rows`` lets a ticker blank on the last row use its own value
+    from up to that many rows earlier (``session_panels.latest_cross_section``);
+    0 is the last row alone. ``universe`` names the calendar view the panel
+    was computed on and, when given, stamps it and each ticker's row date
+    (``session_date``) into the metadata.
 
     Returns number of signals registered.
     """
@@ -90,18 +80,21 @@ def publish_factor_signals(
     if signal_panel.empty:
         return 0
 
-    picked = _latest_ranks(signal_panel, as_of_date, max_sessions_behind, min_row_universe)
-    if len(picked) < 5:
+    from alpha_research.data.session_panels import latest_cross_section
+
+    latest, row_dates = latest_cross_section(signal_panel, max_lag_rows=max_lag_rows)
+    if len(latest) < 5:
         return 0
 
     now = datetime.now(timezone.utc)
+    valid_until = now + timedelta(hours=valid_hours)
     source = f"alpha_research:{signal_name}"
 
     signals: list[RegisteredSignal] = []
     top_threshold = 1.0 - top_pct
     bottom_threshold = top_pct
 
-    for ticker, (rank_value, obs_date, universe_size) in picked.items():
+    for ticker, rank_value in latest.items():
         if np.isnan(rank_value):
             continue
 
@@ -131,15 +124,6 @@ def publish_factor_signals(
         # Signal strength: distance from 0.5 center
         strength = abs(rank_value - 0.5) * 2  # 0 at center, 1 at extremes
 
-        valid_until = now + timedelta(hours=valid_hours)
-        if max_sessions_behind is not None:
-            # A row stops voting once its own observation falls outside the
-            # bound, not 24 h after it was published (a Monday close must
-            # not still vote at Wednesday's pass).
-            valid_until = min(valid_until, _obs_expiry(obs_date, max_sessions_behind))
-            if valid_until <= now:
-                continue
-
         sig = RegisteredSignal(
             signal_id=make_signal_id(source, f"{ticker}:{as_of_date}"),
             source_module=source,
@@ -152,19 +136,11 @@ def publish_factor_signals(
             ticker=str(ticker),
             z_score=float(rank_value - 0.5) * 2,
             freshness_hours=float(valid_hours),
-            metadata=(
-                {"signal_name": signal_name, "rank": float(rank_value)}
-                if max_sessions_behind is None else {
-                    # Only session-bounded rows carry these: the registry
-                    # reader keeps one row per ticker for rows that do
-                    # (oracle.model_factory.latest_factor_obs_only), and an
-                    # unbounded factor keeps its original payload and vote.
-                    "signal_name": signal_name,
-                    "rank": float(rank_value),
-                    "factor_obs_date": obs_date.isoformat(),
-                    "rank_universe_size": int(universe_size),
-                }
-            ),
+            metadata={
+                "signal_name": signal_name, "rank": float(rank_value),
+                **({"universe": universe, "session_date": row_dates[ticker].isoformat()}
+                   if universe is not None else {}),
+            },
             provenance=f"alpha_research/{signal_name} as_of {as_of_date}",
         )
         signals.append(sig)
@@ -173,86 +149,6 @@ def publish_factor_signals(
         return 0
 
     return SignalRegistry.register(signals, engine)
-
-
-def _session_floor(as_of_date: date, sessions_behind: int) -> date:
-    """The NYSE session ``sessions_behind`` sessions before the one on or before ``as_of_date``."""
-    from ingestion.market_calendar import is_market_open, last_trading_day
-
-    floor = last_trading_day(as_of_date)
-    for _ in range(sessions_behind):
-        floor -= timedelta(days=1)
-        while not is_market_open(floor):
-            floor -= timedelta(days=1)
-    return floor
-
-
-def _obs_expiry(obs_date: date, sessions_behind: int) -> datetime:
-    """00:00 UTC of the first session at which ``obs_date`` is beyond the bound.
-
-    The publisher's floor uses the host date (UTC on the Hermes host), so an
-    observation is publishable through the UTC day of the session
-    ``sessions_behind`` sessions after it, and expires as the next one begins.
-    """
-    from ingestion.market_calendar import is_market_open
-
-    day = obs_date
-    for _ in range(sessions_behind + 1):
-        day += timedelta(days=1)
-        while not is_market_open(day):
-            day += timedelta(days=1)
-    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
-
-
-def _latest_ranks(
-    signal_panel: pd.DataFrame,
-    as_of_date: date,
-    max_sessions_behind: int | None,
-    min_row_universe: int = 5,
-) -> dict[Any, tuple[float, date, int]]:
-    """Ticker -> (rank, row date, peers ranked with it on that row) to publish.
-
-    Peers come from ``signal_panel.attrs["rank_universe_size"]`` when the
-    factor recorded them (``quanta_alpha._rank_by_calendar``: same-calendar
-    peers), else from the row's non-NaN count. In the bounded path a ticker
-    is published from its newest row within the bound that holds at least
-    ``min_row_universe`` peers; a newer row with fewer is skipped, and with no
-    such row the ticker is not published. A lone name is never published at
-    percentile 1.0 because some other day had enough names.
-    """
-    sizes = signal_panel.attrs.get("rank_universe_size")
-    if not isinstance(sizes, pd.DataFrame):
-        counts = signal_panel.notna().sum(axis=1)
-        sizes = pd.DataFrame(
-            np.repeat(counts.to_numpy()[:, None], signal_panel.shape[1], axis=1),
-            index=signal_panel.index, columns=signal_panel.columns,
-        ).where(signal_panel.notna())
-
-    def _day(ts: Any) -> date:
-        return ts.date() if hasattr(ts, "date") else ts
-
-    if max_sessions_behind is None:
-        last = signal_panel.index[-1]
-        return {
-            ticker: (float(value), _day(last), int(sizes.loc[last, ticker]))
-            for ticker, value in signal_panel.iloc[-1].dropna().items()
-        }
-
-    floor = _session_floor(as_of_date, max_sessions_behind)
-    picked: dict[Any, tuple[float, date, int]] = {}
-    for ticker in signal_panel.columns:
-        col = signal_panel[ticker].dropna()
-        for row in reversed(col.index):
-            day = _day(row)
-            if day > as_of_date:
-                continue
-            if day < floor:
-                break
-            peers = sizes.loc[row, ticker]
-            if peers == peers and int(peers) >= min_row_universe:
-                picked[ticker] = (float(col.loc[row]), day, int(peers))
-                break
-    return picked
 
 
 def publish_regime_signal(
@@ -315,9 +211,121 @@ def publish_regime_signal(
     return SignalRegistry.register([sig], engine)
 
 
-def publish_all_alpha_signals(engine: Engine, as_of_date: date | None = None) -> dict:
+#: Calendar views the factor signals are computed and ranked on
+#: (``alpha_research.data.session_panels``). Equities rank against equities
+#: on completed XNYS sessions; continuous (24/7) instruments against each
+#: other on completed UTC days.
+EQUITY_SESSIONS_UNIVERSE = "us_equity_completed_sessions"
+CONTINUOUS_DAYS_UNIVERSE = "continuous_completed_utc_days"
+
+
+def _factor_universes(
+    prices: pd.DataFrame, now: datetime, *, start: date | None = None,
+) -> list[tuple[str, pd.DataFrame]]:
+    """The non-empty calendar views of ``prices`` a factor signal runs on, at ``now``.
+
+    The equity view is on the XNYS session spine from ``start`` (default: the
+    panel's first date), so a completed session with no data is a gap.
+    """
+    from alpha_research.data.session_panels import (
+        completed_equity_sessions,
+        completed_utc_days,
+        split_by_trading_calendar,
+    )
+
+    equities, continuous = split_by_trading_calendar(prices)
+    views = [
+        (EQUITY_SESSIONS_UNIVERSE, completed_equity_sessions(equities, now, start=start)),
+        (CONTINUOUS_DAYS_UNIVERSE, completed_utc_days(continuous, now)),
+    ]
+    return [(name, view) for name, view in views if not view.empty and len(view.columns)]
+
+
+def _ranks_on_observed_prices(ranks: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
+    """``ranks`` only where the ticker has a price on that row, re-ranked among those tickers.
+
+    ``vol_price_divergence`` scores a ticker with no price as 0 (no
+    extension), so a session with no close, or with one ticker's close
+    missing, would rank fabricated zeros. Masking them and re-ranking gives
+    the percentile the raw score has among the tickers that printed (rank is
+    order-preserving); for the momentum factors, already NaN there, it is
+    the identity. A ticker without a close is then read from its own
+    previous session, or not at all (``latest_cross_section``).
+    """
+    observed = prices.reindex(index=ranks.index, columns=ranks.columns).notna()
+    return ranks.where(observed).rank(axis=1, pct=True)
+
+
+def _utc_now() -> datetime:
+    """The wall clock, in UTC; the one seam tests pin."""
+    return datetime.now(timezone.utc)
+
+
+def _live_clock() -> tuple[date, datetime]:
+    """``(today, wall clock)``: one sampled UTC instant and its UTC date.
+
+    The date is the instant's UTC date, never the host's local date, so the
+    vintage day of the live call matches the UTC-day vintages
+    (``store/pit.py``) and the explicit-date check on every host time zone.
+    """
+    wall_clock = _utc_now().astimezone(timezone.utc)
+    return wall_clock.date(), wall_clock
+
+
+def _decision_clock(as_of_date: date | None) -> tuple[date, datetime]:
+    """``(as_of_date, sessions_complete_by)`` for ``publish_all_alpha_signals``.
+
+    The contract is a decision date; its docstring has the rules. The instant
+    returned only picks which sessions are complete; it never narrows the
+    vintages read, which are day-granular.
+    """
+    today, wall_clock = _live_clock()
+    if as_of_date is None:
+        return today, wall_clock
+    if as_of_date > wall_clock.astimezone(timezone.utc).date():
+        raise ValueError(
+            f"decision date {as_of_date} is after today's UTC date: its vintages do not exist yet"
+        )
+    from store.pit import retraction_cutoff  # the last instant of the UTC day, as the PIT read means it
+
+    return as_of_date, min(retraction_cutoff(as_of_date), wall_clock)
+
+
+def publish_all_alpha_signals(
+    engine: Engine, as_of_date: date | None = None,
+) -> dict:
     """
     Run all alpha research signals and publish to SignalRegistry.
+
+    The three factor signals are computed per calendar universe
+    (``_factor_universes``): equities on XNYS sessions whose close is
+    complete (see "Decision date" below), continuous instruments on UTC days
+    that have ended. Before 2026-12-01 they ran on the mixed panel
+    and ranked its last row, which blanked every equity on Mondays, after
+    holidays and whenever "today" held a 24/7 print or a partial value
+    (``alpha_research/data/session_panels.py`` has the production counts).
+    Each universe's ranks are published under the same source; a ticker
+    whose close for the newest completed session has not landed is ranked
+    from its own previous session (``max_lag_rows=1``), and every row says
+    which universe and session it describes. The equity view is reindexed
+    onto every completed XNYS session (``completed_equity_sessions``), so a
+    session with no data is a gap: returns are not bridged across it and a
+    value older than one session is not published.
+
+    Decision date (day-granular). The contract is a date, not an instant.
+    ``as_of_date`` is the point-in-time vintage day of every read
+    (``store/pit.py``): a value counts only if its vintage, the UTC day of
+    the pull it was resolved from, is on or before ``as_of_date``, whatever
+    hour that pull landed. A past ``as_of_date`` reads every vintage of that
+    day and every XNYS session complete by the end of that UTC day. With no
+    ``as_of_date`` (the live Hermes call) the date is today's UTC date (not
+    the host's local date) and the sessions are those complete at the wall
+    clock; an ``as_of_date`` of today does
+    the same, so a session still in progress is never read as complete. A
+    date after today's UTC date is refused (``ValueError``). There is no
+    intraday decision instant and no intraday point-in-time claim: proving
+    what was known at an hour of a past day needs timestamped receipts,
+    which ``resolved_series`` does not provide.
 
     Returns dict of signal_name → count registered.
     """
@@ -325,39 +333,37 @@ def publish_all_alpha_signals(engine: Engine, as_of_date: date | None = None) ->
     from alpha_research.signals.credit_cycle import compute_credit_cycle
     from alpha_research.signals.exposure_scaler import compute_vix_exposure_scalar
     from alpha_research.signals.quanta_alpha import (
-        MIN_RANK_PEERS,
         vol_price_divergence,
         vol_regime_adaptive_equity,
         dual_horizon_equity,
     )
 
-    if as_of_date is None:
-        as_of_date = date.today()
+    as_of_date, sessions_complete_by = _decision_clock(as_of_date)
 
     results = {}
 
-    # 1. Vol-Price Divergence (proven signal: Sharpe 0.94 on GRID data)
-    prices = build_price_panel(engine, start_date=as_of_date - timedelta(days=120), end_date=as_of_date)
+    # 1. Factor signals, each on its calendar universes:
+    #    vol-price divergence (proven signal: Sharpe 0.94 on GRID data) and
+    #    the equity-tuned momentum signals.
+    start_date = as_of_date - timedelta(days=120)
+    prices = build_price_panel(
+        engine, start_date=start_date, end_date=as_of_date, as_of_date=as_of_date,
+    )
     if not prices.empty:
-        vpd_signal = vol_price_divergence(prices)
-        results["vol_price_divergence"] = publish_factor_signals(
-            engine, "vol_price_divergence", vpd_signal, as_of_date
+        factors = (
+            ("vol_price_divergence", vol_price_divergence, {}),
+            ("vol_regime_equity", vol_regime_adaptive_equity, {"top_pct": 0.20, "confidence": 0.5}),
+            ("dual_horizon_equity", dual_horizon_equity, {"top_pct": 0.20, "confidence": 0.5}),
         )
-
-        # 1b. Equity-tuned momentum signals
-        vol_regime_eq = vol_regime_adaptive_equity(prices)
-        results["vol_regime_equity"] = publish_factor_signals(
-            engine, "vol_regime_equity", vol_regime_eq, as_of_date,
-            top_pct=0.20, confidence=0.5, max_sessions_behind=1,
-            min_row_universe=MIN_RANK_PEERS,
-        )
-
-        dual_eq = dual_horizon_equity(prices)
-        results["dual_horizon_equity"] = publish_factor_signals(
-            engine, "dual_horizon_equity", dual_eq, as_of_date,
-            top_pct=0.20, confidence=0.5, max_sessions_behind=1,
-            min_row_universe=MIN_RANK_PEERS,
-        )
+        universes = _factor_universes(prices, sessions_complete_by, start=start_date)
+        for name, compute, kwargs in factors:
+            results[name] = 0
+            for universe, view in universes:
+                published = publish_factor_signals(
+                    engine, name, _ranks_on_observed_prices(compute(view), view), as_of_date,
+                    max_lag_rows=1, universe=universe, **kwargs,
+                )
+                results[name] = results.get(name, 0) + published
 
     # 2. VIX Exposure Scalar
     vix_result = compute_vix_exposure_scalar(engine, as_of_date)

@@ -46,11 +46,12 @@ _RAW_READ = re.compile(
 # over a single Schwab-built prediction gives its entry back (Codex review
 # 6027282293).
 ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
-    "oracle/engine.py": (2, "the writer: dedup and scoring of its own rows"),
+    "oracle/engine.py": (1, "the writer: dedup of its own rows"),
+    "evaluation/realized_outcomes.py": (2, "the grader: writes outcomes back onto the same rows, appends rescores"),
     "oracle/trace_evolver.py": (3, "weight evolution inside the Oracle; stores weights, not predictions"),
     "oracle/model_evolver.py": (1, "model evolution inside the Oracle; stores models, not predictions"),
     "oracle/publish.py": (1, "reads back the AstroGrid row it just inserted (never Schwab-built)"),
-    "scripts/score_oracle_trades.py": (13, "the scorer: writes outcomes back onto the same rows"),
+    "scripts/score_oracle_trades.py": (10, "grading CLI scorecard and the frozen 2026-11 rescores"),
     "scripts/backfill_oracle_prediction_context.py": (1, "enriches the same rows in place"),
     "scripts/backfill_oracle_closes.py": (1, "ticker universe only (DISTINCT ticker)"),
     "ingestion/yfinance_pull.py": (1, "ticker universe only (DISTINCT ticker)"),
@@ -58,6 +59,7 @@ ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
     "scripts/backtest_intelligence.py": (2, "operator-run offline backtest report"),
     "scripts/walk_forward_profitability.py": (3, "operator-run offline walk-forward report"),
     "scripts/walk_forward_validate.py": (2, "operator-run offline walk-forward report"),
+    "scripts/realized_outcome_parity.py": (1, "operator-run READ ONLY grading parity report; not served or stored"),
 }
 
 

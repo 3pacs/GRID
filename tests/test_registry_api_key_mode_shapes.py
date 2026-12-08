@@ -1,10 +1,11 @@
 """Every keyed PULLER_REGISTRY entry's api_key_mode matches its constructor.
 
-``SmartScheduler._build_puller_instance`` calls ``cls(key, engine)`` for
-mode "first" (the default when the entry omits it), ``cls(db_engine=engine,
-api_key=key)`` for "keyword" and ``cls(db_engine=engine)`` for "env". An
-entry whose class takes ``db_engine`` first but defaults to "first" receives
-the API key string as its engine. ``supply_chain`` failed that way on every
+``ingestion.puller_run.build_puller`` calls ``cls(key, engine)`` for mode
+"first", ``cls(db_engine=engine, api_key=key)`` for "keyword" and
+``cls(db_engine=engine)`` for "env"; since 2026-12-03 every keyed entry must
+declare its mode (there is no default). An entry whose class takes
+``db_engine`` first but is declared "first" receives the API key string as
+its engine. ``supply_chain`` failed that way on every
 run (Hermes: "'str' object has no attribute 'connect'") until 2026-11-05.
 
 Construction is exercised for real through ``_build_puller_instance`` with
@@ -32,7 +33,7 @@ def _cls(entry):
 @pytest.mark.parametrize("entry", KEYED, ids=[p["name"] for p in KEYED])
 def test_mode_matches_constructor_signature(entry) -> None:
     params = list(inspect.signature(_cls(entry).__init__).parameters)[1:]
-    mode = entry.get("api_key_mode", "first")
+    mode = entry["api_key_mode"]
     if mode == "first":
         assert params[0] not in ("db_engine", "engine"), (
             f"{entry['name']}: mode 'first' passes the API key positionally first, "

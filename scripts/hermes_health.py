@@ -235,15 +235,30 @@ def export_issues(engine: Any, days_back: int = 30) -> list[dict[str, Any]]:
 # ─── State ───────────────────────────────────────────────────────────
 
 class SourceCooldown:
-    """Track per-source retry state to prevent retry spam."""
+    """Retry pacing for Hermes's own tasks and steps (oracle_cycle,
+    signal_classification, a step that timed out, ...).
+
+    A data source's repair cooldown is not kept here: every repair path
+    reads and records it in the repair ledger (scripts/hermes_repair_ledger.py),
+    which uses this class's numbers (SOURCE_COOLDOWN_MINUTES,
+    SOURCE_MAX_CONSECUTIVE_FAILS, TIMEOUT_BLACKLIST_HOURS). Reports list both
+    (``sources_in_cooldown``, ``sources_blacklisted``).
+    """
 
     def __init__(self) -> None:
-        # source_name → {last_attempt, consecutive_fails, last_error}
+        # canonical source key → {last_attempt, consecutive_fails, last_error}
         self._sources: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _key(source: str) -> str:
+        """One key per source, however it is spelled: the repair code's
+        normalized name (case, and spaces and hyphens as underscores), so
+        "Asset Registries" and "Asset_Registries" are one entry."""
+        return source.strip().lower().replace(" ", "_").replace("-", "_")
 
     def can_retry(self, source: str) -> bool:
         """Check if enough time has passed since last retry for this source."""
-        info = self._sources.get(source.lower())
+        info = self._sources.get(self._key(source))
         if info is None:
             return True
         last = info["last_attempt"]
@@ -262,7 +277,7 @@ class SourceCooldown:
 
     def record_attempt(self, source: str, success: bool, error: str | None = None) -> None:
         """Record a retry attempt result."""
-        key = source.lower()
+        key = self._key(source)
         info = self._sources.get(key, {"consecutive_fails": 0})
         info["last_attempt"] = datetime.now(timezone.utc)
         if success:
@@ -278,7 +293,7 @@ class SourceCooldown:
         """Blacklist a source for TIMEOUT_BLACKLIST_HOURS after it caused
         a cycle timeout. The source won't be retried until the blacklist
         expires. This prevents the same slow source from blocking every cycle."""
-        key = source.lower()
+        key = self._key(source)
         info = self._sources.get(key, {"consecutive_fails": 0})
         info["timeout_blacklisted"] = True
         info["blacklisted_until"] = (
@@ -292,16 +307,25 @@ class SourceCooldown:
         )
 
     def get_status(self, source: str) -> dict[str, Any] | None:
-        return self._sources.get(source.lower())
+        return self._sources.get(self._key(source))
+
+    def forget(self, source: str) -> None:
+        """Drop a source's state: an operator cleared its hold, so retry now.
+
+        One dictionary pop on the canonical key: no scan of the table, so an
+        attempt recorded for another source at the same moment cannot break
+        it, and a second call changes nothing.
+        """
+        self._sources.pop(self._key(source), None)
 
     def skipped_sources(self) -> list[str]:
         """Return sources currently in cooldown."""
-        return [s for s in self._sources if not self.can_retry(s)]
+        return [s for s in list(self._sources) if not self.can_retry(s)]
 
     def blacklisted_sources(self) -> list[dict[str, Any]]:
         """Return sources blacklisted due to timeout with expiry times."""
         result = []
-        for s, info in self._sources.items():
+        for s, info in list(self._sources.items()):
             if info.get("timeout_blacklisted"):
                 bl_until = info.get("blacklisted_until")
                 result.append({
@@ -310,6 +334,29 @@ class SourceCooldown:
                     "last_error": info.get("last_error"),
                 })
         return result
+
+
+def _repair_key(name: Any) -> str:
+    """The repair ledger's one source key (snapshots written before it lowercased only)."""
+    from scripts.hermes_repair_ledger import source_key
+
+    return source_key(name)
+
+
+def sources_in_cooldown(cooldowns: Any) -> list[str]:
+    """Task cooldowns plus every source the repair ledger is pacing now."""
+    from scripts import hermes_repair_ledger
+
+    now = datetime.now(timezone.utc)
+    return sorted(set(cooldowns.skipped_sources()) | set(hermes_repair_ledger.LEDGER.cooling_sources(now)))
+
+
+def sources_blacklisted(cooldowns: Any) -> list[dict[str, Any]]:
+    """Task blacklists plus the repair ledger's source blacklists."""
+    from scripts import hermes_repair_ledger
+
+    now = datetime.now(timezone.utc)
+    return [*cooldowns.blacklisted_sources(), *hermes_repair_ledger.LEDGER.blacklisted_sources(now)]
 
 
 class OperatorState:
@@ -500,7 +547,8 @@ class OperatorState:
         self.capital_flow_ttm_watermark: str | None = None
 
         # Bounded-repair backlog (fable-hermes-repair-bound, 2026-09-19):
-        # source_key (lowercased source_catalog name) -> list of tickers/ids
+        # source_key (the repair ledger's key, hermes_repair_ledger.source_key:
+        # lowercased, spaces and hyphens as underscores) -> list of tickers/ids
         # not yet attempted, left over when a repair pull in
         # scripts/hermes_fixers.py::_retry_source stops early because
         # REPAIR_BUDGET_SECONDS ran out. Persisted so the NEXT repair
@@ -575,8 +623,8 @@ class OperatorState:
             "pulls_retried": self.pulls_retried,
             "hypotheses_tested": self.hypotheses_tested,
             "errors_diagnosed": self.errors_diagnosed,
-            "sources_in_cooldown": self.cooldowns.skipped_sources(),
-            "sources_blacklisted": self.cooldowns.blacklisted_sources(),
+            "sources_in_cooldown": sources_in_cooldown(self.cooldowns),
+            "sources_blacklisted": sources_blacklisted(self.cooldowns),
             "last_hypothesis_discovery": self.last_hypothesis_discovery.isoformat() if self.last_hypothesis_discovery else None,
             "last_rag_index": self.last_rag_index.isoformat() if self.last_rag_index else None,
             "last_trust_cycle": self.last_trust_cycle.isoformat() if self.last_trust_cycle else None,
@@ -685,21 +733,21 @@ class OperatorState:
         backlog = op_state.get("repair_backlog")
         if isinstance(backlog, dict) and not self.repair_backlog:
             self.repair_backlog = {
-                str(k): list(v) for k, v in backlog.items() if isinstance(v, list)
+                _repair_key(k): list(v) for k, v in backlog.items() if isinstance(v, list)
             }
             hydrated_any = hydrated_any or bool(self.repair_backlog)
 
         last_check = op_state.get("repair_last_check")
         if isinstance(last_check, dict) and not self.repair_last_check:
             self.repair_last_check = {
-                str(k): v for k, v in last_check.items() if isinstance(v, dict)
+                _repair_key(k): v for k, v in last_check.items() if isinstance(v, dict)
             }
             hydrated_any = hydrated_any or bool(self.repair_last_check)
 
         uncovered = op_state.get("repair_uncovered")
         if isinstance(uncovered, dict) and not self.repair_uncovered:
             self.repair_uncovered = {
-                str(k): v for k, v in uncovered.items() if isinstance(v, dict)
+                _repair_key(k): v for k, v in uncovered.items() if isinstance(v, dict)
             }
             hydrated_any = hydrated_any or bool(self.repair_uncovered)
 

@@ -46,6 +46,7 @@ import pytest
 from loguru import logger as loguru_logger
 
 from scripts import hermes_fixers as hf
+from tests.hermes_ledger_support import in_flight, install_ledger, take_over
 from scripts import hermes_operator as ho
 from scripts.hermes_health import OperatorState
 
@@ -97,12 +98,25 @@ def _fake_engine(conn: _RecordingConn) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _clean_in_flight_registry():
-    """_REPAIRS_IN_FLIGHT is module-level global state shared with
-    production code — never leak an entry from one test into the next."""
-    hf._REPAIRS_IN_FLIGHT.clear()
-    yield
-    hf._REPAIRS_IN_FLIGHT.clear()
+def ledger(monkeypatch):
+    """A fresh in-memory repair ledger (in-flight claims, cooldowns) per test."""
+    return install_ledger(monkeypatch)
+
+
+def ledger_view_attempt(source: str):
+    from scripts import hermes_repair_ledger as ledger_mod
+
+    view = ledger_mod.LEDGER.view(source)
+    return None if view is None else view.last_attempt
+
+
+def _cooling(source: str) -> bool:
+    from datetime import datetime, timezone
+
+    from scripts import hermes_repair_ledger as ledger_mod
+
+    verdict = ledger_mod.LEDGER.admit(source, datetime.now(timezone.utc))
+    return isinstance(verdict, ledger_mod.Refuse) and verdict.reason == ledger_mod.COOLDOWN
 
 
 def _patch_resolve_puller(monkeypatch, puller: Any, method: str = "pull_all", kwargs: dict | None = None) -> None:
@@ -272,7 +286,7 @@ class TestCooperativeBudgetAndBacklog:
 
         assert result["status"] == "partial"
         assert result["stopped_by_budget"] is True
-        assert not state.cooldowns.can_retry("slowsrc2"), (
+        assert _cooling("slowsrc2"), (
             "a budget-stopped attempt must be recorded as a failed attempt "
             "so the cooldown engages"
         )
@@ -310,8 +324,8 @@ class TestRepeatedZeroInsertResultsStayBounded:
                 assert result["status"] == "SUCCESS"
                 assert result["outcome"] == "NO_NEW_DATA"
                 assert result["stopped_by_budget"] is False
-                state.cooldowns.record_attempt("zerosrc", success=True)
-                assert not state.cooldowns.can_retry("zerosrc"), (
+                hf.settle_repair("zerosrc", result)
+                assert _cooling("zerosrc"), (
                     "cooldown must engage immediately after every attempt, "
                     "success or not, so a zero-insert source is not "
                     "re-selected on the very next cycle"
@@ -366,7 +380,7 @@ class TestNoOverlappingRepairWorkers:
             t.join(5)
 
             assert outcome["first"]["status"] == "SUCCESS"
-            assert "blocksrc" not in hf._REPAIRS_IN_FLIGHT, "entry must be released once the worker finishes"
+            assert not in_flight("blocksrc"), "claim must be released once the worker finishes"
 
             third = hf._retry_source("blocksrc", engine, attempt=1, state=state)
             assert third["status"] != "skipped", "a later call must not be blocked forever"
@@ -388,25 +402,17 @@ class TestNoOverlappingRepairWorkers:
                 # Simulate this attempt's slot being taken over by a
                 # fresher one (e.g. after the outer step timeout abandoned
                 # this worker and a later cycle started a new attempt).
-                with hf._REPAIRS_LOCK:
-                    hf._REPAIRS_IN_FLIGHT["tokensrc"] = {
-                        "started": time.monotonic(),
-                        "token": hf._next_repair_token(),
-                        "thread": threading.get_ident(),
-                    }
+                take_over("tokensrc", thread=threading.get_ident())
                 still_ok = should_continue() if should_continue else True
                 return {"status": "PARTIAL", "stopped_by_budget": not still_ok,
                         "results": [], "tickers_not_attempted": []}
 
         monkeypatch.setattr(hf, "_resolve_puller", lambda name, engine: (RecordingPuller(), "pull_all", {}))
-        try:
-            hf._retry_source("tokensrc", MagicMock(), attempt=1)
-            assert captured["should_continue"]() is False, (
-                "should_continue must go False once this attempt's token "
-                "is no longer the current in-flight entry for the source"
-            )
-        finally:
-            hf._REPAIRS_IN_FLIGHT.pop("tokensrc", None)
+        hf._retry_source("tokensrc", MagicMock(), attempt=1)
+        assert captured["should_continue"]() is False, (
+            "should_continue must go False once this attempt's token "
+            "is no longer the current in-flight claim for the source"
+        )
 
 
 # ─── 5. Diagnostics step has its own timeout — due maintenance not starved ──
@@ -606,9 +612,8 @@ class TestAbandonmentUnderRealOuterTimeout:
             assert result is None
             assert started_event.wait(2), "worker never started"
 
-            entry = hf._REPAIRS_IN_FLIGHT.get("registrysrc")
-            assert entry is not None, (
-                "the caller's own timeout must not remove the in-flight entry"
+            assert in_flight("registrysrc"), (
+                "the caller's own timeout must not remove the in-flight claim"
             )
 
             second = hf._retry_source("registrysrc", engine, attempt=1, state=state)
@@ -617,14 +622,13 @@ class TestAbandonmentUnderRealOuterTimeout:
 
             block_event.set()
             deadline = time.monotonic() + 5
-            while "registrysrc" in hf._REPAIRS_IN_FLIGHT and time.monotonic() < deadline:
+            while in_flight("registrysrc") and time.monotonic() < deadline:
                 time.sleep(0.02)
         finally:
             hf_mod._resolve_puller = orig_resolve
-            hf._REPAIRS_IN_FLIGHT.pop("registrysrc", None)
 
-        assert "registrysrc" not in hf._REPAIRS_IN_FLIGHT, (
-            "the worker's own finally must remove its entry once it actually exits"
+        assert not in_flight("registrysrc"), (
+            "the worker's own finally must release its claim once it actually exits"
         )
 
     def test_abandoned_worker_publishes_nothing_and_logs(self) -> None:
@@ -704,12 +708,7 @@ class TestAbandonmentUnderRealOuterTimeout:
             # Simulate this attempt's slot being taken over by a fresher
             # one. thread=-1 so a later call is not blocked forever once
             # this (fake) entry goes stale.
-            with hf._REPAIRS_LOCK:
-                hf._REPAIRS_IN_FLIGHT["abandonsrc"] = {
-                    "started": time.monotonic(),
-                    "token": hf._next_repair_token(),
-                    "thread": -1,
-                }
+            take_over("abandonsrc", thread=-1)
 
             block_event.set()
             deadline = time.monotonic() + 5
@@ -723,7 +722,7 @@ class TestAbandonmentUnderRealOuterTimeout:
             assert "abandonsrc" not in state.repair_backlog
             assert "abandonsrc" not in state.repair_last_check
             assert "abandonsrc" not in state.repair_uncovered
-            assert state.cooldowns.get_status("abandonsrc") is None
+            assert ledger_view_attempt("abandonsrc") is None
 
             log_text = log_sink.getvalue()
             assert "repair worker for abandonsrc abandoned after" in log_text
@@ -737,4 +736,3 @@ class TestAbandonmentUnderRealOuterTimeout:
         finally:
             loguru_logger.remove(sink_id)
             hf_mod._resolve_puller = orig_resolve
-            hf._REPAIRS_IN_FLIGHT.pop("abandonsrc", None)

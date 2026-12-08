@@ -1,0 +1,123 @@
+name: Rescore table migration on PostgreSQL 14
+
+# Production griddb is PostgreSQL 14; the other CI jobs that run the
+# oracle_prediction_rescores migration test use PostgreSQL 15.
+# evaluation/rescore_table.table_status compares each constraint's
+# pg_get_constraintdef with an expected rendering, so this job proves the
+# migration and its shape check on the production major version:
+#
+#   1. tests/test_rescores_no_data_migration_pg.py (upgrade on the CLI-created
+#      table and on a fresh database, every refusal control, downgrade, the
+#      append-only rescore write); a skip fails the job.
+#   2. schema.sql -> alembic stamp 7e4dfecce247 -> alembic upgrade head, then
+#      table_status must read ('ready', []) and a second upgrade applies nothing.
+#
+# Hosted runner and a job-scoped service container only -- never a persistent
+# or production database. The password is a throwaway for this job alone.
+# PostgreSQL 14.24 is the pin the G3 G5 PG14 job already uses.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "evaluation/rescore_table.py"
+      - "evaluation/realized_outcomes.py"
+      - "migrations/versions/op_rescores_no_data_20261203.py"
+      - "tests/test_rescores_no_data_migration_pg.py"
+      - ".github/workflows/rescores-pg14.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rescores-pg14-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rescores-pg14:
+    name: Rescore migration PostgreSQL 14
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:14.24
+        env:
+          POSTGRES_USER: grid
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: griddb_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grid -d griddb_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_NAME: griddb_test
+      DB_USER: grid
+      DB_PASSWORD: testpass
+      GRID_JWT_SECRET: rescores-pg14-ci-only
+      TESTING: "true"
+      GRID_TEST_DB_URL: postgresql://grid:testpass@127.0.0.1:5432/griddb_test
+      REQUIRE_RESCORES_PG: "1"
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGDATABASE: griddb_test
+      PGUSER: grid
+      PGPASSWORD: testpass
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+
+      - name: Server version
+        run: psql -tAc "SHOW server_version" | tee /tmp/pg-version.txt && grep -q "^14\." /tmp/pg-version.txt
+
+      - name: Migration and shape-check tests (a skip fails)
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_rescores_no_data_migration_pg.py tests/test_rescore_table.py -q -rA \
+            | tee /tmp/rescores-pg14.txt
+          if grep -qE "^SKIPPED \[" /tmp/rescores-pg14.txt; then
+            echo "::error::A rescore migration test was skipped on PostgreSQL 14"
+            exit 1
+          fi
+
+      - name: Fresh-database replay ends ready
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+          psql -v ON_ERROR_STOP=1 -q -f schema.sql
+          python -m alembic stamp 7e4dfecce247
+          python -m alembic upgrade head
+          python - <<'PY'
+          from sqlalchemy import create_engine
+          from config import settings
+          from evaluation.rescore_table import table_status
+          with create_engine(settings.DB_URL).connect() as conn:
+              status = table_status(conn)
+          print("table_status:", status)
+          assert status == ("ready", []), status
+          PY
+          python -m alembic upgrade head 2>&1 | tee /tmp/second-upgrade.log
+          if grep -q "Running upgrade" /tmp/second-upgrade.log; then
+            echo "::error::a second 'alembic upgrade head' applied revisions"
+            exit 1
+          fi

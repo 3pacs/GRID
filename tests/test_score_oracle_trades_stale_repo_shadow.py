@@ -50,14 +50,15 @@ import pytest
 
 _LEGACY_CHECKOUT_PATH = "/data/grid_v4/grid_repo"
 
-# Every first-party module this regression cares about: the two this
-# module imports directly (oracle.entry_price_policy, config), plus two it
-# does not import itself but which must be equally safe (db,
-# intelligence.postmortem -- the latter is scripts/score_oracle_trades.py's
-# own lazy import inside _record_success_lesson_safe).
+# Every first-party module this regression cares about: the ones this
+# module imports directly (config, evaluation.realized_outcomes and, through
+# it, oracle.entry_price_policy), plus two it does not import itself but
+# which must be equally safe (db, intelligence.postmortem -- reached through
+# the lesson writer after a commit).
 _FIRST_PARTY_MODULES = (
     "config",
     "db",
+    "evaluation.realized_outcomes",
     "oracle.entry_price_policy",
     "intelligence.postmortem",
 )
@@ -167,21 +168,22 @@ def test_import_as_a_module_never_mutates_sys_path(tmp_path, monkeypatch):
 
     # This module's own first-party imports are the real ones.
     assert module.settings is not None
-    assert module.SCORE_NOTE_ENTRY_NULL == (
+    assert module.grade_due_predictions.__module__ == "evaluation.realized_outcomes"
+    for name in ("evaluation.realized_outcomes", "oracle.entry_price_policy"):
+        assert str(stale_root) not in sys.modules[name].__file__
+    policy = sys.modules["oracle.entry_price_policy"]
+    assert policy.entry_price_score_note(None) == (
         "No entry price was measured at publish time"
     )
-    assert callable(module.entry_price_score_note)
-    assert module.entry_price_score_note(None) == module.SCORE_NOTE_ENTRY_NULL
-    assert module.entry_price_score_note(150.0) is None
+    assert policy.entry_price_score_note(150.0) is None
 
 
 def test_every_first_party_module_resolves_under_the_real_repo(
     tmp_path, monkeypatch,
 ):
     """Beyond what scripts.score_oracle_trades.py imports itself: config,
-    db and intelligence.postmortem (the latter is this module's OWN lazy
-    import, triggered only much later during actual scoring, inside
-    _record_success_lesson_safe) must all resolve to this repo -- not the
+    db and intelligence.postmortem (reached only much later, through the
+    lesson writer after a graded chunk commits) must all resolve to this repo -- not the
     stale decoys -- whether or not anything ever imports them off the back
     of importing this module.
     """

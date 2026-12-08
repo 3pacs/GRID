@@ -172,14 +172,15 @@ def make_puller(token=TOKENS[0], transport=None, engine=None):
 
 
 def classifier():
+    # The shared classifier lives in ingestion/puller_run.py since 2026-12-03.
     names = {
         "_ROW_COUNT_KEYS", "_RESULT_KEYS", "_result_children",
-        "_materialization_accounting", "_extract_rows", "_aggregate_coverage",
-        "_classify_outcome", "OUTCOME_SUCCESS", "OUTCOME_NO_NEW_DATA",
+        "_materialization_accounting", "extract_rows", "_aggregate_coverage",
+        "classify_outcome", "OUTCOME_SUCCESS", "OUTCOME_NO_NEW_DATA",
         "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL",
     }
-    namespace = project("ingestion/smart_scheduler.py", environment(FakeLog()), names)
-    return namespace["_classify_outcome"]
+    namespace = project("ingestion/puller_run.py", environment(FakeLog()), names)
+    return namespace["classify_outcome"]
 
 
 def propagate(results, log):
