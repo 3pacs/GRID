@@ -10,20 +10,38 @@ and its own ``pull_log`` rows.
 
 Interface, in the order a runner uses it:
 
-``build_puller(entry, cls, engine, lookup_key=...)``
+``build_puller(entry, cls, engine)``
     Construct the writer. A keyed entry must declare ``api_key_mode``
-    ("first", "keyword" or "env"); there is no default. An unset key raises
-    ``MissingApiKey`` before construction.
+    ("first", "keyword" or "env"); there is no default. An unusable key
+    raises ``MissingApiKey`` before construction (see the key rule below).
 ``prepare_call(method, registry_kwargs, should_continue=..., deadline_at=...)``
     Resolve call-time kwargs (zero-arg callables run now) and wire the
     cooperative stop into methods that accept it.
-``conclude(raw, owner_name=..., writer=..., expected_identity=...)``
+``conclude(raw, owner_name=..., writer=..., expected_identity=..., normalize_spy_refusal=...)``
     Judge the return value: an **Outcome** (SUCCESS, PARTIAL, FAILED, SKIPPED
     or NO_NEW_DATA), the committed row count, a note, and whether the run is
     **Fresh**. Pure; no I/O.
 ``publish_freshness(run, store, catalog_name)``
     Advance ``source_catalog.last_pull_at`` through the freshness seam, only
     for a Fresh run.
+
+**Key rule: validate exactly the value the writer consumes** (2026-12-03).
+
+- "first" and "keyword": the key is read settings-then-environment
+  (``settings_then_env_key``) and that selected value is passed to the
+  writer's constructor, so the writer consumes the value that was checked.
+- "env": the writer reads ``os.environ`` itself (Tiingo, Tiingo News, Tiingo
+  Fundamentals, QuiverQuant, World News, EIA, FINRA DIX), so the key is
+  resolved from the process environment only (``env_mode_key``), the same
+  lookup the writer does. If settings holds a non-empty value for that key
+  and the environment does not, the run is refused with reason
+  ``key_missing_in_environment``; if both hold values that differ, with
+  ``key_source_conflict``. Both are ``ApiKeySourceRefused``, a
+  ``MissingApiKey``, raised before construction and dispatch: a writer
+  never runs with a key other than the one validated.
+- An explicit ``lookup_key`` passed to ``build_puller`` is a single
+  injected key source (tests, one-off tools) and is used as-is for every
+  mode. No production runner passes one.
 
 **Fresh** means: SUCCESS (complete coverage, known positive writes), the
 writer's catalog identity did not change during the call, and the writer does
@@ -351,30 +369,109 @@ class MissingApiKey(Exception):
     ValueError (Hermes repair reads ValueError as "no handler").
     """
 
+    reason = "missing_api_key"
+
     def __init__(self, key_name: str) -> None:
         self.key_name = key_name
         super().__init__(f"{MISSING_API_KEY_PREFIX}{key_name}")
 
 
+# Why an "env"-mode key was refused (ApiKeySourceRefused.reason).
+KEY_MISSING_IN_ENVIRONMENT = "key_missing_in_environment"
+KEY_SOURCE_CONFLICT = "key_source_conflict"
+_KEY_REFUSAL_TEXT = {
+    KEY_MISSING_IN_ENVIRONMENT: "settings holds it but the process environment does not; "
+                                "this writer reads only the environment",
+    KEY_SOURCE_CONFLICT: "settings and the process environment hold different values; "
+                         "this writer reads only the environment",
+}
+
+
+class ApiKeySourceRefused(MissingApiKey):
+    """An "env"-mode key whose settings and environment sources disagree.
+
+    The writer reads ``os.environ`` itself, so running it would use a key
+    other than the one settings declares. Refused before construction. The
+    message keeps ``MISSING_API_KEY_PREFIX`` so runners record it as a
+    configuration skip (pull_log "SKIPPED: Missing API key: ..."); it never
+    contains either value.
+    """
+
+    def __init__(self, key_name: str, reason: str) -> None:
+        if reason not in _KEY_REFUSAL_TEXT:
+            raise ValueError(f"Unknown key refusal reason: {reason}")
+        self.key_name = key_name
+        self.reason = reason
+        Exception.__init__(
+            self, f"{MISSING_API_KEY_PREFIX}{key_name} ({reason}: {_KEY_REFUSAL_TEXT[reason]})",
+        )
+
+
 def environ_key_lookup(environ: Mapping[str, str]) -> Callable[[str], str]:
-    """Key lookup that reads only ``environ`` (the SmartScheduler's source)."""
+    """Key lookup that reads only ``environ`` (for tests and one-off callers)."""
     return lambda key_name: environ.get(key_name, "")
 
 
-def settings_then_env_key(key_name: str) -> str:
-    """Settings field if declared, else the process environment, else ''.
+def _settings_key(key_name: str) -> str:
+    """The ``config.settings`` field, or '' when unset or not declared.
 
     getattr with a default so an API key the registry names but
     config.Settings does not declare (QUIVERQUANT_API_KEY was one, 6x/day
     "'Settings' object has no attribute ...") reads as missing instead of
     crashing the run.
     """
-    import os
-
     from config import settings
 
-    value = getattr(settings, key_name, "") or os.environ.get(key_name, "")
+    value = getattr(settings, key_name, "")
     return value if isinstance(value, str) else str(value or "")
+
+
+def _process_environment_key(key_name: str) -> str:
+    """``os.environ[key_name]`` or '': the lookup an "env"-mode writer does."""
+    import os
+
+    return os.environ.get(key_name, "")
+
+
+def settings_then_env_key(key_name: str) -> str:
+    """Settings field if declared and set, else the process environment, else ''.
+
+    The selected value for "first" and "keyword" writers, which receive it
+    as a constructor argument.
+    """
+    return _settings_key(key_name) or _process_environment_key(key_name)
+
+
+def env_mode_key(key_name: str) -> str:
+    """The key an "env"-mode writer will read: the process environment only.
+
+    Settings may not supply a different value the writer would never see: a
+    non-empty settings value with no environment value raises
+    ``ApiKeySourceRefused(KEY_MISSING_IN_ENVIRONMENT)``; one that differs from
+    the environment value raises ``ApiKeySourceRefused(KEY_SOURCE_CONFLICT)``.
+    Neither source set raises ``MissingApiKey``.
+    """
+    env_value = _process_environment_key(key_name)
+    settings_value = _settings_key(key_name)
+    if not env_value:
+        if settings_value:
+            raise ApiKeySourceRefused(key_name, KEY_MISSING_IN_ENVIRONMENT)
+        raise MissingApiKey(key_name)
+    if settings_value and settings_value != env_value:
+        raise ApiKeySourceRefused(key_name, KEY_SOURCE_CONFLICT)
+    return env_value
+
+
+def preload_settings() -> None:
+    """Load ``config`` once, at runner start-up, not inside a Pull run.
+
+    ``settings_then_env_key`` reads ``config.settings``. Importing config the
+    first time runs load_dotenv, validates Settings and attaches log sinks;
+    that belongs when a runner starts (a bad config fails there, once), never
+    inside a puller call or its worker thread. The SmartScheduler calls this
+    from its constructor; Hermes already imports config at start-up.
+    """
+    from config import settings  # noqa: F401
 
 
 def build_puller(
@@ -382,15 +479,23 @@ def build_puller(
     cls: Any,
     engine: Any,
     *,
-    lookup_key: Callable[[str], str],
+    lookup_key: Callable[[str], str] | None = None,
 ) -> Any:
     """Construct a registry entry's writer with its declared constructor shape.
+
+    The key is validated as the writer will consume it (the module's key
+    rule): "first" and "keyword" are passed the ``settings_then_env_key``
+    value; "env" is checked with ``env_mode_key`` (process environment only,
+    refused when settings disagrees). ``lookup_key``, when given, is a
+    single injected source used as-is for every mode (tests pass
+    ``environ_key_lookup``); no production runner passes one.
 
     No ``api_key``: ``cls(db_engine=engine)``. With one, ``api_key_mode`` is
     required: "first" -> ``cls(key, engine)``; "keyword" ->
     ``cls(db_engine=engine, api_key=key)``; "env" -> ``cls(db_engine=engine)``
     once the key is known to be set (the puller reads it itself). A missing or
-    unknown mode is a ValueError; an unset key raises ``MissingApiKey``.
+    unknown mode is a ValueError; an unset key raises ``MissingApiKey``, and
+    an "env" key whose sources disagree raises ``ApiKeySourceRefused``.
     """
     key_name = entry.get("api_key")
     if not key_name:
@@ -401,7 +506,12 @@ def build_puller(
     mode = entry["api_key_mode"]
     if mode not in API_KEY_MODES:
         raise ValueError(f"Unknown api_key_mode for {name}: {mode}")
-    key_value = lookup_key(key_name)
+    if lookup_key is not None:
+        key_value = lookup_key(key_name)
+    elif mode == "env":
+        key_value = env_mode_key(key_name)
+    else:
+        key_value = settings_then_env_key(key_name)
     if not key_value:
         raise MissingApiKey(key_name)
     if mode == "first":
@@ -481,6 +591,12 @@ def writer_identity(writer: Any) -> Any:
 def expects_spy_refusal(entry: Mapping[str, Any]) -> bool:
     """True for the YFinance entry, whose SPY provisional-close refusal is expected."""
     return entry.get("mod") == "ingestion.yfinance_pull" and entry.get("cls") == "YFinancePuller"
+
+
+def writer_expects_spy_refusal(writer: Any) -> bool:
+    """``expects_spy_refusal`` for an already-built writer (Hermes repair)."""
+    cls = type(writer)
+    return expects_spy_refusal({"mod": cls.__module__, "cls": cls.__name__})
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from .etf_flow_evidence import RAW_SOURCE, utc_today
+from .helpers import retire_cut_feed_node
 from .types import FlowLayer, FlowNode
 from store.etf_flow_windows import read_etf_flow_span, sessions_in_span
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
@@ -344,7 +345,7 @@ def build_market_layer(engine: Engine, as_of: date | None = None) -> FlowLayer:
         _build_etf_flows(engine, as_of),
         _build_options_positioning(engine, as_of),
         _build_dark_pool_activity(engine, as_of),
-        _build_qq_offexchange(engine, as_of),
+        retire_cut_feed_node(_build_qq_offexchange(engine, as_of)),
     )
 
     nodes = price_nodes + signal_nodes

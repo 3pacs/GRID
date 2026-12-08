@@ -138,13 +138,17 @@ class Settings(BaseSettings):
     OPENSECRETS_API_KEY: str = ""
     # Read via getattr(settings, ...) by the Hermes retry path; the puller
     # itself reads os.environ (api_key_mode "env" / "first" in the registry).
+    # Retired 2026-12-06 (ingestion/retired_feeds.py): the subscription is
+    # cancelled and every QuiverQuant fetch refuses before reading this key.
     QUIVERQUANT_API_KEY: str = ""
     UK_COMPANIES_HOUSE_KEY: str = ""
 
     # Backup data source API keys
     COINGECKO_API_KEY: str = ""          # Free: 30 req/min, Pro: unlimited
     ALPHAVANTAGE_API_KEY: str = ""       # Free: 25 req/day
-    TWELVEDATA_API_KEY: str = ""         # Free: 800 req/day
+    # Retired 2026-12-06 (ingestion/retired_feeds.py). Only the hash-pinned,
+    # manual price-admission probe still names it, and fails closed without it.
+    TWELVEDATA_API_KEY: str = ""
 
     # Financial Modeling Prep (earnings, financials, transcripts)
     FMP_API_KEY: str = ""                # Free: 250 req/day
@@ -631,7 +635,7 @@ class Settings(BaseSettings):
     GRID_ENABLE_SENTIMENT_WEIGHT_PROMOTION: bool = False
 
     # evaluation.signal_outcomes.score_forward: each trust cycle appends the
-    # corrected (sig-eval-4-sessions) outcome of recent signal_sources rows to
+    # corrected (SESSION_EVALUATION_VERSION) outcome of recent signal_sources rows to
     # the additive signal_source_outcomes table. signal_sources.outcome and
     # every consumer of it are untouched. Off until an operator turns it on.
     GRID_ENABLE_SIGNAL_OUTCOME_FORWARD_SCORING: bool = False
@@ -639,7 +643,7 @@ class Settings(BaseSettings):
     # S16 learning loop (docs/research/prune-rule-v1-preregistration.md).
     # GRID_TRUST_USE_CORRECTED_OUTCOMES: trust_scorer.update_trust_scores /
     # get_trusted_sources / detect_convergence read signal_source_outcomes
-    # (sig-eval-4-sessions) instead of the legacy signal_sources.outcome.
+    # (SESSION_EVALUATION_VERSION) instead of the legacy signal_sources.outcome.
     # CORRECT = hit, WRONG = miss; NO_MOVE, INELIGIBLE and unscored count as
     # neither. Off until Anik decides to flip it.
     GRID_TRUST_USE_CORRECTED_OUTCOMES: bool = False

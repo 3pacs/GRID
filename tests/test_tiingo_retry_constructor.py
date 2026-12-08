@@ -9,6 +9,7 @@ from config import settings
 from ingestion import smart_scheduler as ss, tiingo_pull as tp
 from ingestion.international.kosis import KOSISPuller
 from scripts import hermes_fixers as hf, hermes_operator as ho
+from tests.hermes_ledger_support import in_flight
 
 
 @pytest.fixture
@@ -84,7 +85,7 @@ def test_real_constructor_through_retry_keeps_outcome_honesty(
                if "last_pull_at" in str(call.args[0])]
     assert bool(updates) == fresh
     assert (hf.retry_not_fresh_reason(result) is None) == fresh
-    assert "tiingo" not in hf._REPAIRS_IN_FLIGHT
+    assert not in_flight("tiingo")
     assert not settings.GRID_ALLOW_PAID_LLM
 
 
@@ -95,7 +96,7 @@ def test_missing_module_key_fails_before_catalog_or_freshness(monkeypatch, catal
         hf._retry_source("TIINGO", catalog_engine)
     catalog_engine.connect.assert_not_called()
     catalog_engine.begin.assert_not_called()
-    assert "tiingo" not in hf._REPAIRS_IN_FLIGHT
+    assert not in_flight("tiingo")
 
 
 def test_scheduler_still_refuses_missing_tiingo_key(catalog_engine):

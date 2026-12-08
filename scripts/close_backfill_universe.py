@@ -2,14 +2,15 @@
 """Fill missing ticker_metrics_daily closes from GRID's own stored prices.
 
 The replacement for the two Twelve Data backfills (owner, 2026-11-23: "drop
-the twelve stuff, get it from our other sources instead"). **Wired for the
-universe cohort only**: ``scripts/td_backfill_universe.py``, the entry point of
-``grid-td-universe-backfill.service``, delegates here (``universe`` mode).
-``scripts/td_backfill_gem_tickers.py`` keeps running Twelve Data until the gem
-cohort's coverage is good enough (the gem tickers that are not on the Tiingo
-list have no stored close to fill from). ``DRY_RUN=1`` reads and reports and
-writes nothing; read its receipt line to measure coverage. Joining the Tiingo
-list is not coverage.
+the twelve stuff, get it from our other sources instead"). Wired for both
+cohorts: ``scripts/td_backfill_universe.py``, the entry point of
+``grid-td-universe-backfill.service``, runs ``universe`` then ``gem`` mode.
+The gem cohort was cut over on 2026-12-06, when the owner cancelled Twelve Data
+(``ingestion/retired_feeds.py``): its tickers joined the routine Tiingo list
+(``TiingoPuller.gem_tickers``), and ``scripts/td_backfill_gem_tickers.py`` now
+only delegates here. ``DRY_RUN=1`` reads and reports and writes nothing; read
+its receipt line to measure coverage. Joining the Tiingo list is not coverage:
+a gem ticker gets a close here only once Tiingo has stored one.
 
 Cohorts:
 
@@ -22,8 +23,12 @@ Cohorts:
   only the already-stale left every ticker up to 7 days behind (2026-11-27:
   135 tickers whose last close was Friday 11-20 had Tiingo closes through
   11-25 and were skipped until the audit graded them STALE_7_30).
-* ``gem``: every gem-alert ticker with no close in the last 7 days. Window 60
-  days.
+* ``gem``: every gem-alert ticker whose latest stored close is older than
+  ``expected_latest_session`` (or that has none). Window 60 days. Until
+  2026-12-06 it took only tickers with no close in 7 days, because Twelve Data
+  (the hourly gem-watchlist job and ``grid-td-backfill``) kept the rest current;
+  with Twelve Data cancelled this run is what keeps them current, so it uses
+  the universe's "behind" rule.
 
 Which closes count. Only a **completed** close of the ticker's own
 instrument, as ``store.observations.read_completed_closes`` defines it with
@@ -99,7 +104,6 @@ SOURCE_LABEL = "stored_close_backfill"
 STALE_BUCKETS: tuple[str, ...] = ("DEAD", "STALE_30+", "STALE_7_30")
 BEHIND = "BEHIND"        # not an audit bucket: a ticker whose latest stored close trails the expected session
 WINDOW_BY_BUCKET: dict[str, int] = {"DEAD": 365, "STALE_30+": 180, "STALE_7_30": 60, BEHIND: 30}
-GEM_FRESH_DAYS = 7
 GEM_WINDOW_DAYS = 60
 
 # The universe is the latest audit's tickers. A ticker is work when it is graded stale, or when its latest
@@ -124,7 +128,7 @@ _GEM_WORK_SQL = text(
     "WHERE g.t NOT IN ('MACRO', 'NONE', '') AND g.t !~ '[[:space:]]' "
     "AND NOT EXISTS ("
     " SELECT 1 FROM ticker_metrics_daily m"
-    " WHERE m.ticker = g.t AND m.close_price IS NOT NULL AND m.obs_date >= :fresh_since"
+    " WHERE m.ticker = g.t AND m.close_price IS NOT NULL AND m.obs_date = :expected"
     ") ORDER BY 1"
 )
 _EXISTING_CLOSES_SQL = text(
@@ -221,8 +225,15 @@ def _universe_work(conn: Any, only_bucket: str | None, limit: int, evaluated_at:
     return work[:limit] if limit else work
 
 
-def _gem_work(conn: Any, today: date) -> list[tuple[str, int]]:
-    rows = conn.execute(_GEM_WORK_SQL, {"fresh_since": today - timedelta(days=GEM_FRESH_DAYS)}).fetchall()
+def _gem_work(conn: Any, evaluated_at: datetime) -> list[tuple[str, int]]:
+    """``[(ticker, window_days), ...]``: gem tickers with no stored close on the expected session.
+
+    Only a close dated the expected session itself counts: a later-dated row
+    (a bad or future-dated close) must not hide the missing one.
+    """
+    from ingestion.tiingo_pull import expected_latest_session
+
+    rows = conn.execute(_GEM_WORK_SQL, {"expected": expected_latest_session(evaluated_at)}).fetchall()
     return [(str(r[0]), GEM_WINDOW_DAYS) for r in rows]
 
 
@@ -237,7 +248,7 @@ def run(engine: Any, mode: str, *, evaluated_at: datetime | None = None, dry_run
     today = evaluated_at.date()
     with engine.connect() as conn:
         work = (_universe_work(conn, only_bucket, limit, evaluated_at) if mode == "universe"
-                else _gem_work(conn, today))
+                else _gem_work(conn, evaluated_at))
     print(f"close backfill ({mode}): {len(work)} tickers (dry_run={dry_run})")
 
     receipt: dict[str, Any] = {

@@ -4,9 +4,15 @@ GRID Hermes Operator — pull fixers, pipeline runner, diagnostics.
 Contains:
   - _resolve_puller, _retry_source — source resolution and retry logic
   - diagnose_and_fix_pulls — smart pull diagnosis and repair
+  - settle_repair — the one outcome rule every repair path records through
   - maybe_run_pipeline — pipeline scheduling
-  - fill_data_gaps — historical data gap filler
   - run_self_diagnostics — Hermes self-healing diagnostics
+
+Every repair path (diagnose_and_fix_pulls, the operator's stale refresh and
+the REPULL command) asks scripts/hermes_repair_ledger.py whether a repair may
+start (``admit``) and records what it turned out to be (``record``, through
+``settle_repair``); ``_retry_source`` takes the source's in-flight claim from
+the same ledger.
   - maybe_run_autoresearch — autoresearch trigger
   - save_cycle_snapshot — cycle result persistence
   - _run_intel_task, _hours_since — intelligence task helpers
@@ -20,20 +26,33 @@ import re
 import threading
 import time
 import traceback
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger as log
 
-from utils.redaction import redact_secrets
-
 from ingestion import puller_run
+from scripts import hermes_repair_ledger as repair_ledger
+from scripts.hermes_repair_ledger import (  # noqa: F401 (re-exported names)
+    DETERMINISTIC_FAILURE_COOLDOWN_SECONDS,
+    REPAIR_OVERRAN_REASON,
+    REPEATED_FAILURE_COOLDOWN_SECONDS,
+    REPEATED_FAILURE_MAX_COOLDOWN_SECONDS,
+    REPEATED_FAILURE_THRESHOLD,
+    Admit,
+    Outcome,
+    Refuse,
+    held_source_names as _held_source_names,
+    repair_rules,
+    source_key as _normalize_source_key,
+)
 from scripts.hermes_health import (
     OperatorState,
     log_issue,
     export_issues,
     resolve_source_issues,
+    sources_in_cooldown,
     _ensure_issues_table,
     _relation_exists,
 )
@@ -80,40 +99,15 @@ REPAIR_BUDGET_SECONDS = 180
 # tickers 25 minutes into the NEXT cycle) while the next diagnostics cycle
 # started a fresh _retry_source for the same source, doubling the work and
 # never reaching the `last_pull_at` update or cooldown record for either
-# attempt. _REPAIRS_IN_FLIGHT tracks one entry per source while a
-# _retry_source call for it is active; a second call for the same source
-# while the first's thread is still alive is skipped instead of started.
-# Each entry's `token` also flows into that call's `should_continue`, so an
+# attempt. The repair ledger (scripts/hermes_repair_ledger.py) holds one
+# in-flight claim per source while a _retry_source call for it is active
+# (RepairLedger.claim); a second call for the same source while the first's
+# thread is still alive is skipped instead of started, whichever path made
+# it. Each claim's token also flows into that call's `should_continue`, so an
 # abandoned worker's own puller loop sees should_continue() go False (its
-# token was removed/replaced) and stops at its next ticker boundary rather
-# than running for an hour.
-# RLock, not Lock: _retry_source holds _REPAIRS_LOCK while registering its
-# entry and calls _next_repair_token() in that same critical section (and
-# tests call it directly while simulating a takeover under the same lock);
-# a plain Lock would self-deadlock on that reentrant acquire.
-_REPAIRS_LOCK = threading.RLock()
-_REPAIRS_IN_FLIGHT: dict[str, dict[str, Any]] = {}
-_repair_token_seq = 0
-
-
-def _next_repair_token() -> int:
-    global _repair_token_seq
-    with _REPAIRS_LOCK:
-        _repair_token_seq += 1
-        return _repair_token_seq
-
-
-def _thread_is_alive(ident: int | None) -> bool:
-    """True if a live thread with this identity still exists.
-
-    Used instead of trusting an in-flight entry indefinitely: if the
-    process itself somehow lost track of the thread (should not happen
-    with daemon/orphan threads, but this is a safety net), a stale entry
-    does not permanently block retries for a source.
-    """
-    if ident is None:
-        return False
-    return any(t.ident == ident and t.is_alive() for t in threading.enumerate())
+# claim was released or taken over) and stops at its next ticker boundary
+# rather than running for an hour. A claim whose thread has died is taken
+# over, so a lost thread cannot block a source forever.
 
 
 # ─── Action-loop abandonment (fable-hermes-repair-bound follow-up, ──────
@@ -135,7 +129,7 @@ def _thread_is_alive(ident: int | None) -> bool:
 # into 6301.
 #
 # _DIAGNOSTICS_TOKEN is a module-level "which diagnostics worker is
-# current" counter, parallel to _REPAIRS_IN_FLIGHT's per-source token but
+# current" counter, parallel to the repair ledger's per-source claim token but
 # scoped to a whole run_self_diagnostics/diagnose_and_fix_pulls call
 # rather than one source. Each call takes the next token at entry and
 # captures it locally; _diagnostics_abandoned(token, deadline) is then
@@ -217,24 +211,14 @@ def _diagnostics_abandoned(token: int, deadline: float) -> tuple[bool, str]:
 # The pass therefore returns by REPAIR_BUDGET_SECONDS (plus bookkeeping),
 # well inside DIAGNOSE_PULLS_TIMEOUT_SECONDS, so _run_with_timeout no longer
 # blacklists the step.
+# The skip, long-skip and overrun numbers live with the rest of the repair
+# rules in scripts/hermes_repair_ledger.py (imported above).
 DIAGNOSIS_LLM_BUDGET_SECONDS = 45.0
 PER_SOURCE_REPAIR_SECONDS = 60.0
 MAX_DIAGNOSIS_SOURCES = 12
 DIAGNOSIS_CACHE_TTL_SECONDS = 3600.0
-DETERMINISTIC_FAILURE_COOLDOWN_SECONDS = 12 * 3600.0
 # Re-emit a throttled operational warning at most this often.
 REPAIR_WARNING_INTERVAL_SECONDS = 3600.0
-# A source whose repair fails this many times in a row with the same
-# (digit-normalized) reason is treated as dead/retired, not transient: it
-# gets a long skip that doubles per repeat (Baltic_Exchange "5 of 5 items
-# failed" was retried 30-56x/day under the ordinary 30-min/6h backoff).
-REPEATED_FAILURE_THRESHOLD = 3
-REPEATED_FAILURE_COOLDOWN_SECONDS = 24 * 3600.0
-REPEATED_FAILURE_MAX_COOLDOWN_SECONDS = 7 * 24 * 3600.0
-# What an overrun of the per-source cap is counted as by note_repair_failure.
-# No digits and no source name, so every overrun of one source is "the same
-# failure" to the repeated-failure rule.
-REPAIR_OVERRAN_REASON = "repair exceeded the per-source cap"
 # A source most of whose own scheduled runs take longer than
 # PER_SOURCE_REPAIR_SECONDS is not repaired by diagnose_and_fix_pulls (see
 # _slow_repair_reason). The runs counted are its completed (SUCCESS or
@@ -252,23 +236,16 @@ SLOW_RUN_RETRY_SECONDS = 300.0
 # beyond that the last read is not known to be current.
 SLOW_RUN_MAX_AGE_SECONDS = 6 * 3600.0
 
+# Repair admission and outcome state (cooldowns, skips, repeated-failure
+# counts, recoveries, in-flight claims, start times) lives in the repair
+# ledger, scripts/hermes_repair_ledger.py. What stays here is not admission
+# state: an LLM answer cache, a log throttle, a reporting memo and a
+# pull_log cache.
 _REPAIR_SCHEDULE_LOCK = threading.Lock()
-# source_key -> monotonic time the last repair attempt for it started.
-_REPAIR_LAST_STARTED: dict[str, float] = {}
-# source_key -> (monotonic expiry, reason) for deterministic failures.
-_DETERMINISTIC_SKIPS: dict[str, tuple[float, str]] = {}
 # source_key -> (monotonic time cached, error fingerprint, action).
 _DIAGNOSIS_CACHE: dict[str, tuple[float, str, str]] = {}
 # throttle key -> monotonic time the warning was last emitted.
 _THROTTLED_WARNINGS: dict[str, float] = {}
-# source_key -> [normalized reason, consecutive count, long skips so far].
-_REPEATED_FAILURES: dict[str, list[Any]] = {}
-# source_key -> UTC time a repair last completed a check of the source (a
-# fresh pull or NO_NEW_DATA). pull_log records scheduler runs only, so the
-# failed-source query cannot see these; without this a source Hermes had
-# already repaired was diagnosed and retried until its next scheduled run
-# (OppInsights and Unusual_Whales, 2026-11-08).
-_REPAIR_RECOVERED_AT: dict[str, datetime] = {}
 # source_key -> latest failure time already reported for a source no repair
 # can be routed to (guest pull_log names, see _guest_pull_log_names): one
 # warning and one operator issue per new failure per process. Process memory
@@ -279,21 +256,6 @@ _REPAIR_RECOVERED_AT: dict[str, datetime] = {}
 # OPERATOR_ISSUE_DEDUPE_HOURS). Not persisted: the cost of a restart is one
 # log line per failing guest, and there is one guest today.
 _UNROUTED_FAILURES_REPORTED: dict[str, str | None] = {}
-# Durable copy of the repeated-failure count, long skips, recoveries and
-# cooldowns (scripts/hermes_repair_store.py; table hermes_repair_events).
-# "store": the RepairEventStore in use (None: none yet, or the table is
-# absent); "engine": the engine it was opened on; "restored": whether this
-# process has read its history back (once); "clear_ids": the clear events
-# already looked at, each once.
-# "cooldowns": the pass's SourceCooldown (OperatorState.cooldowns), so a clear
-# applied inside a repair write drops the ordinary cooldown too.
-_REPAIR_STORE: dict[str, Any] = {
-    "store": None, "engine": None, "restored": False, "clear_ids": set(), "cooldowns": None,
-}
-# source_key -> seq of the newest stored event for it (written by this
-# process or restored), in the store's per-source commit order. A clear older
-# than this is superseded, here as in the replay.
-_LAST_EVENT_SEQ: dict[str, int] = {}
 # The last read of scheduled run times from pull_log. "runs": registry name
 # -> (runs longer than the repair cap, completed runs); "good_at": monotonic
 # time of the last read that succeeded (None: none yet); "attempt_at": of the
@@ -361,350 +323,97 @@ def _run_bounded(
     return True, box.get("result"), box.get("exc")
 
 
+def _ledger() -> repair_ledger.RepairLedger:
+    """The process's repair ledger, read at call time (a test installs its own)."""
+    return repair_ledger.LEDGER
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _sync_repair_store(engine: Any, state: Any = None) -> None:
+    """Start of a repair pass: bind the engine, restore stored history once,
+    apply operator clears recorded since (RepairLedger.sync)."""
+    _ledger().sync(engine, _utcnow())
+
+
 def _order_repair_candidates(failed_info: list[dict[str, Any]]) -> list[str]:
     """Least-recently-started first, then most failures, then input order.
 
-    A source never attempted by this process sorts first, so a pass that
+    A source never started by this process sorts first, so a pass that
     stopped at its deadline resumes next cycle with the sources it did not
-    reach instead of re-running the same head of the list.
+    reach instead of re-running the same head of the list. Start times are
+    the ledger's in-flight claims, whichever path made them.
     """
-    with _REPAIR_SCHEDULE_LOCK:
-        started = dict(_REPAIR_LAST_STARTED)
+    ledger = _ledger()
+    never = datetime.min.replace(tzinfo=timezone.utc)
     indexed = list(enumerate(failed_info))
     indexed.sort(key=lambda pair: (
-        started.get(_normalize_source_key(pair[1]["source"]), 0.0),
+        ledger.last_started(pair[1]["source"]) or never,
         -int(pair[1].get("fail_count") or 0),
         pair[0],
     ))
     return [info["source"] for _idx, info in indexed]
 
 
-def _note_repair_started(source_key: str) -> None:
-    with _REPAIR_SCHEDULE_LOCK:
-        _REPAIR_LAST_STARTED[source_key] = time.monotonic()
+def settle_repair(
+    source_name: str,
+    pull_result: dict[str, Any] | None = None,
+    exc: BaseException | None = None,
+    now: datetime | None = None,
+) -> Outcome | None:
+    """The one outcome rule: what a finished ``_retry_source`` call turned out
+    to be, recorded in the repair ledger. Every repair path calls this, in
+    this order:
 
+    1. ``ValueError`` (``NoRetryHandler``, or a handler whose identity
+       changed): ``no_handler`` — a deterministic skip, no cooldown attempt.
+    2. Any other exception: ``deterministic`` for a code or signature defect
+       (_is_deterministic_retry_error), else ``failed`` (counted).
+    3. A refusal ``_retry_source`` returned itself (in flight) or an
+       abandoned worker: nothing is recorded; the owner decides.
+    4. A missing or refused API key: ``deterministic``.
+    5. Stopped by the repair budget: ``budget_stopped`` (cooldown only; the
+       backlog resumes next time; not counted toward the long skip).
+    6. NO_NEW_DATA, or a fresh pull: ``recovered`` (a completed check).
+    7. Any other not-fresh result: ``failed`` (counted).
 
-def _deterministic_skip_reason(source_name: str) -> str | None:
-    """The recorded deterministic-failure reason while its skip is active."""
-    key = _normalize_source_key(source_name)
-    now = time.monotonic()
-    with _REPAIR_SCHEDULE_LOCK:
-        entry = _DETERMINISTIC_SKIPS.get(key)
-        if entry is None:
-            return None
-        if now >= entry[0]:
-            del _DETERMINISTIC_SKIPS[key]
-            return None
-        return entry[1]
-
-
-def _record_deterministic_failure(
-    source_name: str, reason: str, cooldown_s: float | None = None,
-) -> None:
-    """Skip this source's repairs for DETERMINISTIC_FAILURE_COOLDOWN_SECONDS.
-
-    One warning per recording; the skip itself is silent (debug) until it
-    expires. A deploy restarts the daemon and clears the table, so a fixed
-    defect is retried on the first pass after the fix lands.
+    Returns the outcome recorded, or None when nothing was.
     """
-    key = _normalize_source_key(source_name)
-    duration = DETERMINISTIC_FAILURE_COOLDOWN_SECONDS if cooldown_s is None else cooldown_s
-    with _REPAIR_SCHEDULE_LOCK:
-        _DETERMINISTIC_SKIPS[key] = (time.monotonic() + duration, reason[:300])
-    log.warning(
-        "Repair for {s} fails deterministically ({r}) — not retrying for {h:.0f}h",
-        s=source_name, r=reason[:200], h=duration / 3600,
-    )
+    outcome = repair_outcome(pull_result, exc)
+    if outcome is not None:
+        _ledger().record(source_name, outcome, now or _utcnow())
+    return outcome
 
 
-def repair_rules() -> Any:
-    """The repeated-failure rule's numbers, for replaying stored history."""
-    from scripts.hermes_repair_store import Rules
-
-    return Rules(REPEATED_FAILURE_THRESHOLD, REPEATED_FAILURE_COOLDOWN_SECONDS,
-                 REPEATED_FAILURE_MAX_COOLDOWN_SECONDS)
-
-
-def _transact(source_name: str, transition: Callable[[], list[dict[str, Any]]]) -> None:
-    """Apply one repair transition for a source, and store its events, in the stored order.
-
-    ``transition`` updates the in-memory tables and returns the events to
-    store. With a store it runs inside one transaction holding the source's
-    lock (the store's per-source order), after any operator clear for the
-    source that this process has not applied yet: a clear that committed
-    since the last pass is part of the state the transition is computed
-    from, exactly where a replay would put it, so a failure after a clear
-    starts a new count instead of continuing the old one.
-
-    Such a clear drops the source's ordinary cooldown too, as every clear
-    does. The ordinary cooldown is process memory only (a restart starts
-    without one), so dropping it can only make the running process as
-    permissive as a restarted one, never stricter.
-
-    Best effort: if the store cannot be used the transition still runs in
-    memory and a throttled warning says the event is not stored.
-    """
-    from scripts.hermes_repair_store import LOOKBACK_DAYS
-
-    store = _REPAIR_STORE["store"]
-    if store is None:
-        transition()
-        return
-    key = _normalize_source_key(source_name)
-    applied = False
-    try:
-        with store.locked(key) as conn:
-            since = datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)
-            cleared = False
-            for ev in store.read_clears_for(conn, key, since):
-                cleared = _apply_clear(ev, None) or cleared
-            cooldowns = _REPAIR_STORE["cooldowns"]
-            if cleared and cooldowns is not None:
-                cooldowns.forget(source_name)
-            events = transition()
-            applied = True
-            rows = []
-            for ev in events:
-                row = dict(ev, source_key=key, source_name=source_name)
-                # Redacted here and again in RepairEventStore.insert: no key or
-                # token in a provider's error text reaches a stored row.
-                for name in ("reason", "fingerprint"):
-                    if row.get(name) is not None:
-                        row[name] = redact_secrets(row[name])
-                rows.append(row)
-            written = store.insert(conn, rows) if rows else []
-    except Exception as exc:
-        _warn_throttled(
-            "repair_store_write",
-            "Repair event not stored ({kind}); Hermes keeps it in memory only until restart",
-            kind=type(exc).__name__,
-        )
-        if not applied:
-            transition()
-        return
-    with _REPAIR_SCHEDULE_LOCK:
-        for _event_id, seq in written:
-            if seq > _LAST_EVENT_SEQ.get(key, 0):
-                _LAST_EVENT_SEQ[key] = seq
-
-
-def _sync_repair_store(engine: Any, state: Any) -> None:
-    """Open the durable repair store, restore from it once per process, and
-    on later passes apply operator clears recorded since.
-
-    Without the table (migration hermes_repair_events_20261128 not applied)
-    or on a failed read, the bookkeeping stays in memory as before, with one
-    throttled warning; the table is looked for again on the next pass.
-    """
-    from scripts.hermes_repair_store import LOOKBACK_DAYS, RepairEventStore, replay
-
-    _REPAIR_STORE["cooldowns"] = getattr(state, "cooldowns", None)
-    try:
-        if _REPAIR_STORE["restored"]:
-            if _REPAIR_STORE["engine"] is not engine:
-                _REPAIR_STORE.update(store=RepairEventStore(engine), engine=engine)
-            # The whole replay window, every pass: a clear can commit late
-            # with any earlier time, so no time floor is safe either.
-            since = datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)
-            store = _REPAIR_STORE["store"]
-            for ev in store.read_clears_since(since):
-                if ev.id in _REPAIR_STORE["clear_ids"]:
-                    continue
-                # Consumed under the source's store lock, which every
-                # transition for the source also holds (its own connection
-                # from any thread or process), so the clear is applied whole
-                # before or after each of them, never between its read of the
-                # clears and its rows.
-                with store.locked(ev.source_key):
-                    _apply_clear(ev, getattr(state, "cooldowns", None))
-            return
-        store = RepairEventStore(engine)
-        if not store.available():
-            _warn_throttled(
-                "repair_store_absent",
-                "hermes_repair_events is not present: repair counts, long skips and "
-                "recoveries are kept in memory only and a restart forgets them",
-            )
-            return
-        now = datetime.now(timezone.utc)
-        restored = replay(store.read_since(now - timedelta(days=LOOKBACK_DAYS)), now,
-                          rules=repair_rules())
-    except Exception as exc:
-        _warn_throttled(
-            "repair_store_read",
-            "Repair history not read ({kind}); repair bookkeeping is in memory only for now",
-            kind=type(exc).__name__,
-        )
-        return
-    counts = _restore_repair_history(restored, state, now)
-    _REPAIR_STORE.update(store=store, engine=engine, restored=True, clear_ids=set(restored.clear_ids))
-    log.info(
-        "Repair history restored from hermes_repair_events: {s} source(s), {k} long skip(s) "
-        "in force, {r} recovery time(s)",
-        s=len(restored.sources), k=counts["skips"], r=counts["recovered"],
-    )
-
-
-def _restore_repair_history(restored: Any, state: Any, now: datetime) -> dict[str, int]:
-    """Put replayed history into the in-memory tables, never over an entry
-    this process has already written."""
-    counts = {"skips": 0, "recovered": 0}
-    mono = time.monotonic()
-    with _REPAIR_SCHEDULE_LOCK:
-        for key, hist in restored.sources.items():
-            if hist.repeated is not None and key not in _REPEATED_FAILURES:
-                _REPEATED_FAILURES[key] = list(hist.repeated)
-            if hist.skip_until is not None and key not in _DETERMINISTIC_SKIPS:
-                remaining = (hist.skip_until - now).total_seconds()
-                _DETERMINISTIC_SKIPS[key] = (mono + remaining, (hist.skip_reason or "")[:300])
-                counts["skips"] += 1
-            if hist.recovered_at is not None and key not in _REPAIR_RECOVERED_AT:
-                _REPAIR_RECOVERED_AT[key] = hist.recovered_at
-                counts["recovered"] += 1
-            if hist.last_seq and key not in _LAST_EVENT_SEQ:
-                _LAST_EVENT_SEQ[key] = hist.last_seq
-    return counts
-
-
-def _apply_clear(ev: Any, cooldowns: Any) -> bool:
-    """Apply an operator clear where the stored order puts it.
-
-    A clear older than the newest event this process knows for the source
-    was followed by that event, so a replay would apply the clear first and
-    the later event on top of it: here it is superseded likewise and changes
-    nothing. Returns True when it cleared.
-
-    Recording the clear's id as seen and applying it are one step under one
-    lock, so nothing can find it seen and not yet applied. Order is the
-    source's ``seq`` (commit order), never wall time. Applying a clear again
-    changes nothing: its own ``seq`` is then the newest, so it is superseded.
-    """
-    key = ev.source_key
-    with _REPAIR_SCHEDULE_LOCK:
-        _REPAIR_STORE["clear_ids"].add(ev.id)
-        superseded = ev.seq <= _LAST_EVENT_SEQ.get(key, 0)
-        if not superseded:
-            _REPEATED_FAILURES.pop(key, None)
-            _DETERMINISTIC_SKIPS.pop(key, None)
-            _LAST_EVENT_SEQ[key] = ev.seq
-    if superseded:
-        log.info("Operator clear of {s} (seq {n}) is not after its last repair event; "
-                 "superseded, as a restart would read it", s=ev.source_name, n=ev.seq)
-        return False
-    if cooldowns is not None:
-        cooldowns.forget(ev.source_name)
-    log.warning("Repair hold on {s} cleared by an operator: {r}", s=ev.source_name, r=ev.reason or "")
-    return True
-
-
-def note_repair_failure(source_name: str, reason: str) -> bool:
-    """Count a failed (not-recovered) repair; True if it triggered a long skip.
-
-    REPEATED_FAILURE_THRESHOLD consecutive failures with the same reason
-    (digits normalized, so "5 of 5 items" == "4 of 4 items") put the source
-    on a deterministic skip of REPEATED_FAILURE_COOLDOWN_SECONDS, doubling
-    for each further long skip up to REPEATED_FAILURE_MAX_COOLDOWN_SECONDS.
-    A different reason restarts the count; note_repair_recovered and an
-    operator clear clear it. Stored through _transact, so the count is taken
-    after any clear the store orders before this failure.
-    """
-    key = _normalize_source_key(source_name)
-    # Redacted first: the stored rows carry no secret (hermes_repair_store),
-    # and a restart must compare the next failure with the same text.
-    fingerprint = re.sub(r"\d+", "N", redact_secrets(str(reason or "")))[:200]
-    outcome = {"tripped": False}
-
-    def transition() -> list[dict[str, Any]]:
-        with _REPAIR_SCHEDULE_LOCK:
-            entry = _REPEATED_FAILURES.get(key)
-            if entry is None or entry[0] != fingerprint:
-                strikes = entry[2] if entry is not None else 0
-                entry = _REPEATED_FAILURES[key] = [fingerprint, 0, strikes]
-            entry[1] += 1
-            tripped = entry[1] >= REPEATED_FAILURE_THRESHOLD
-            if tripped:
-                cooldown = min(
-                    REPEATED_FAILURE_COOLDOWN_SECONDS * (2 ** entry[2]),
-                    REPEATED_FAILURE_MAX_COOLDOWN_SECONDS,
-                )
-                count = entry[1]
-                entry[1] = 0
-                entry[2] += 1
-                strikes = entry[2]
-        failed = dict(event="repair_failed", fingerprint=fingerprint, reason=str(reason or ""))
-        outcome["tripped"] = tripped
-        if not tripped:
-            return [failed]
-        skip_reason = f"same failure {count}x in a row: {redact_secrets(str(reason or ''))[:160]}"
-        _record_deterministic_failure(source_name, skip_reason, cooldown_s=cooldown)
-        # One transaction: a crash cannot store the tripping failure without its skip.
-        return [failed, dict(
-            event="long_skip", fingerprint=fingerprint, reason=skip_reason,
-            skip_until=datetime.now(timezone.utc) + timedelta(seconds=cooldown), strikes=strikes,
-        )]
-
-    _transact(source_name, transition)
-    return outcome["tripped"]
-
-
-def note_repair_recovered(source_name: str) -> None:
-    key = _normalize_source_key(source_name)
-
-    def transition() -> list[dict[str, Any]]:
-        recovered_at = datetime.now(timezone.utc)
-        with _REPAIR_SCHEDULE_LOCK:
-            _REPEATED_FAILURES.pop(key, None)
-            _REPAIR_RECOVERED_AT[key] = recovered_at
-        # The same instant, so a restart compares it with a failure time exactly as this process did.
-        return [dict(event="recovered", occurred_at=recovered_at)]
-
-    _transact(source_name, transition)
-
-
-def _recovered_after(source_name: str, last_fail: Any) -> bool:
-    """True when a repair completed a check of the source after ``last_fail``."""
-    with _REPAIR_SCHEDULE_LOCK:
-        recovered = _REPAIR_RECOVERED_AT.get(_normalize_source_key(source_name))
-    if recovered is None or last_fail is None:
-        return False
-    if isinstance(last_fail, str):
-        try:
-            last_fail = datetime.fromisoformat(last_fail)
-        except ValueError:
-            return False
-    if not isinstance(last_fail, datetime):
-        return False
-    if last_fail.tzinfo is None:
-        last_fail = last_fail.replace(tzinfo=timezone.utc)
-    return recovered > last_fail
-
-
-def _held_source_names() -> dict[str, str]:
-    """Normalized source names of registry entries Hermes must not repair -> reason.
-
-    A held puller (``hold_reason``) never runs again, so its last failures
-    cannot be repaired and must not be retried, diagnosed or key-checked
-    (TIINGO_FUNDAMENTALS stayed on the failed list for a day after its
-    2026-11-08 retirement). An entry with ``repair_hold_reason`` still runs on
-    its schedule, and that run is its only repair: etf_flows, whose repair
-    retries re-ran the whole 13F pass as unlogged, overlapping writers
-    (GRID #1492).
-    """
-    try:
-        from ingestion.smart_scheduler import (
-            PULLER_REGISTRY, SMART_PULL_LOG_PREFIX, catalog_name_for,
-        )
-    except Exception:
-        return {}
-    held: dict[str, str] = {}
-    for entry in PULLER_REGISTRY:
-        reason = entry.get("hold_reason") or entry.get("repair_hold_reason")
-        if not reason:
-            continue
-        name = entry["name"]
-        for alias in (name, catalog_name_for(name), SMART_PULL_LOG_PREFIX + name):
-            held[_normalize_source_key(alias)] = reason
-    return held
+def repair_outcome(pull_result: dict[str, Any] | None, exc: BaseException | None) -> Outcome | None:
+    """``settle_repair``'s classification, without recording it."""
+    if exc is not None:
+        if isinstance(exc, ValueError):
+            return Outcome(repair_ledger.NO_HANDLER, str(exc))
+        reason = f"{type(exc).__name__}: {exc}"
+        if _is_deterministic_retry_error(exc):
+            return Outcome(repair_ledger.DETERMINISTIC, reason)
+        return Outcome(repair_ledger.FAILED, reason)
+    result = pull_result if isinstance(pull_result, dict) else {}
+    if result.get("status") == "skipped" and result.get("reason") == "in_flight":
+        return None
+    if result.get("status") == "abandoned":
+        return None
+    if result.get("reason") == "missing_api_key":
+        refusal = result.get("key_refusal")
+        key = result.get("missing_api_key")
+        return Outcome(repair_ledger.DETERMINISTIC,
+                       f"{key} is not usable ({refusal})" if refusal else f"{key} is not configured")
+    if result.get("stopped_by_budget"):
+        return Outcome(repair_ledger.BUDGET_STOPPED, "budget")
+    if result.get("outcome") == "NO_NEW_DATA":
+        return Outcome(repair_ledger.RECOVERED, "no new data")
+    not_fresh = retry_not_fresh_reason(result)
+    if not_fresh:
+        return Outcome(repair_ledger.FAILED, not_fresh)
+    return Outcome(repair_ledger.RECOVERED, "fresh")
 
 
 def _read_scheduled_runs(engine: Any) -> dict[str, tuple[int, int]]:
@@ -1003,11 +712,6 @@ def _report_unrouted_failures(
         )
 
 
-def repair_deterministically_blocked(source_name: str) -> str | None:
-    """Public read of the deterministic skip, for other repair entry points."""
-    return _deterministic_skip_reason(source_name)
-
-
 def _is_deterministic_retry_error(exc: BaseException) -> bool:
     if isinstance(exc, _DETERMINISTIC_RETRY_ERRORS):
         return True
@@ -1142,10 +846,6 @@ _COMMON_OUTPUT_DIRS: tuple[Path, ...] = (
     Path("outputs/paper_trades"),
     Path("outputs/llm_insights"),
 )
-
-
-def _normalize_source_key(source_name: str) -> str:
-    return source_name.strip().lower().replace(" ", "_").replace("-", "_")
 
 
 def _parse_pull_diagnosis_actions(diagnosis_text: str) -> dict[str, str]:
@@ -1916,13 +1616,15 @@ def _execute_hermes_repair_command(
     health: dict,
     state: OperatorState,
     should_continue: Callable[[], bool] | None = None,
+    deadline_at: float | None = None,
 ) -> dict[str, Any]:
     """Execute one bounded Hermes repair command.
 
     ``should_continue`` (added for fable-hermes-repair-bound, 2026-09-19)
-    is forwarded to REPULL's ``_retry_source`` call — see that function's
-    docstring. Every other command ignores it; only REPULL can trigger a
-    long-running puller loop.
+    and ``deadline_at`` (its monotonic instant, 2026-12-03) are forwarded to
+    REPULL's ``_retry_source`` call — see that function's docstring. Every
+    other command ignores them; only REPULL can trigger a long-running
+    puller loop.
     """
     raw_cmd = cmd.strip()
     upper_cmd = raw_cmd.upper()
@@ -1946,68 +1648,65 @@ def _execute_hermes_repair_command(
         source = raw_cmd.split(":", 1)[1].strip()
         if not source:
             raise ValueError("REPULL requires a source name")
-        # Held and scheduled-run-only registry entries are never repaired;
-        # diagnose_and_fix_pulls filters them the same way (GRID #1492).
-        # Nothing runs, so no cooldown outcome either way.
-        held_reason = _held_source_names().get(_normalize_source_key(source))
-        if held_reason is not None:
-            log.info("REPULL:{s} not run: {r}", s=source, r=held_reason)
-            return {"cmd": raw_cmd, "status": "skipped", "reason": "held", "detail": held_reason}
-        if state.cooldowns.can_retry(source):
-            log.info("Hermes action: re-pulling {s}", s=source)
+        repair_engine = _require_engine(engine, raw_cmd)
+        _sync_repair_store(repair_engine, state)
+        # The ledger's one admission rule, as on every other repair path:
+        # held and scheduled-run-only entries (GRID #1492), a source too slow
+        # for a repair, a deterministic or long skip, the ordinary cooldown
+        # and a repair already in flight all refuse it. Nothing runs, so
+        # nothing is recorded.
+        verdict = _ledger().admit(source, _utcnow())
+        if isinstance(verdict, Refuse):
+            if verdict.reason == repair_ledger.COOLDOWN:
+                log.info("Hermes wants REPULL:{s} but source in cooldown", s=source)
+                return {"cmd": raw_cmd, "status": "cooldown"}
+            log.info("REPULL:{s} not run ({k}): {r}", s=source, k=verdict.reason, r=verdict.detail)
+            return {"cmd": raw_cmd, "status": "skipped", "reason": verdict.reason,
+                    "detail": verdict.detail}
+        log.info("Hermes action: re-pulling {s}", s=source)
+        try:
             pull_result = _retry_source(
-                source, _require_engine(engine, raw_cmd), attempt=1,
-                state=state, should_continue=should_continue,
+                source, repair_engine, attempt=1,
+                state=state, should_continue=should_continue, deadline_at=deadline_at,
             )
-            if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
-                # Another worker (possibly an abandoned one from a prior
-                # timed-out cycle) is still pulling this source — do not
-                # start a second overlapping pull, and do not touch the
-                # cooldown; the in-flight attempt owns that outcome.
-                log.info(
-                    "REPULL:{s} skipped — repair already in flight (age {a}s)",
-                    s=source, a=pull_result.get("age_s"),
-                )
-                return {"cmd": raw_cmd, "status": "skipped", "reason": "in_flight"}
-            if pull_result.get("status") == "abandoned":
-                # _retry_source already determined nothing here is safe to
-                # publish (see its docstring, Check 2c) — do not record a
-                # cooldown outcome for a result that may be stale/superseded.
-                log.warning(
-                    "REPULL:{s} abandoned — not recording a cooldown outcome",
-                    s=source,
-                )
-                return {"cmd": raw_cmd, "status": "abandoned", "pull_result": pull_result}
-            if pull_result.get("stopped_by_budget"):
-                # Ran out of REPAIR_BUDGET_SECONDS before finishing — record
-                # it as a failed attempt so the cooldown engages (prevents
-                # the same source being retried again next cycle before the
-                # remainder has had a chance), and leave the backlog
-                # _retry_source already persisted for the next attempt.
-                state.cooldowns.record_attempt(source, success=False, error="budget")
-                return {
-                    "cmd": raw_cmd,
-                    "status": "partial",
-                    "stopped_by_budget": True,
-                    "pull_result": pull_result,
-                }
-            if pull_result.get("outcome") == "NO_NEW_DATA":
-                state.cooldowns.record_attempt(source, success=True)
-                return {"cmd": raw_cmd, "status": "no_new_data", "pull_result": pull_result}
-            not_fresh = retry_not_fresh_reason(pull_result)
-            if not_fresh:
-                state.cooldowns.record_attempt(source, success=False, error=not_fresh)
-                log.warning("REPULL:{s} did not recover: {r}", s=source, r=not_fresh)
-                return {
-                    "cmd": raw_cmd,
-                    "status": "failed",
-                    "reason": not_fresh,
-                    "pull_result": pull_result,
-                }
-            state.cooldowns.record_attempt(source, success=True)
-            return {"cmd": raw_cmd, "status": "ok", "pull_result": pull_result}
-        log.info("Hermes wants REPULL:{s} but source in cooldown", s=source)
-        return {"cmd": raw_cmd, "status": "cooldown"}
+        except Exception as exc:
+            # Recorded like the same exception on any other path, then
+            # reported by run_self_diagnostics as a failed action.
+            settle_repair(source, exc=exc)
+            raise
+        # The one outcome rule (settle_repair): a failure counts toward the
+        # long skip and a completed check marks the source recovered, as on
+        # the other paths; in flight and abandoned record nothing.
+        settle_repair(source, pull_result)
+        if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
+            log.info(
+                "REPULL:{s} skipped — repair already in flight (age {a}s)",
+                s=source, a=pull_result.get("age_s"),
+            )
+            return {"cmd": raw_cmd, "status": "skipped", "reason": "in_flight"}
+        if pull_result.get("status") == "abandoned":
+            log.warning("REPULL:{s} abandoned — not recording a cooldown outcome", s=source)
+            return {"cmd": raw_cmd, "status": "abandoned", "pull_result": pull_result}
+        if pull_result.get("stopped_by_budget"):
+            # The backlog _retry_source persisted resumes next time.
+            return {
+                "cmd": raw_cmd,
+                "status": "partial",
+                "stopped_by_budget": True,
+                "pull_result": pull_result,
+            }
+        if pull_result.get("outcome") == "NO_NEW_DATA":
+            return {"cmd": raw_cmd, "status": "no_new_data", "pull_result": pull_result}
+        not_fresh = retry_not_fresh_reason(pull_result)
+        if not_fresh:
+            log.warning("REPULL:{s} did not recover: {r}", s=source, r=not_fresh)
+            return {
+                "cmd": raw_cmd,
+                "status": "failed",
+                "reason": not_fresh,
+                "pull_result": pull_result,
+            }
+        return {"cmd": raw_cmd, "status": "ok", "pull_result": pull_result}
 
     if upper_cmd == "RUN_PIPELINE":
         log.info("Hermes action: triggering pipeline")
@@ -2111,7 +1810,9 @@ def _execute_hermes_repair_command(
         source = raw_cmd.split(":", 1)[1].strip()
         if not source:
             raise ValueError("COOLDOWN_SOURCE requires a source name")
-        state.cooldowns.blacklist_for_timeout(source)
+        # The source's repair cooldown is the ledger's, so every repair path
+        # (not only the ones that read OperatorState.cooldowns) honours it.
+        _ledger().record(source, Outcome(repair_ledger.BLACKLISTED), _utcnow())
         return {
             "cmd": raw_cmd,
             "status": "ok",
@@ -2297,10 +1998,6 @@ class NoRetryHandler(ValueError):
 # _resolve_puller as "no handler registered", which this is not.
 MissingRetryApiKey = puller_run.MissingApiKey
 
-# Settings field if declared, else the process environment, else ''.
-_lookup_retry_api_key = puller_run.settings_then_env_key
-
-
 def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any:
     """Instantiate a retry puller with the shared constructor convention.
 
@@ -2308,11 +2005,14 @@ def _construct_retry_puller(entry: dict[str, Any], cls: Any, engine: Any) -> Any
     after checking the key is set (the puller reads it itself); "first" ->
     cls(key, engine); "keyword" -> cls(db_engine=engine, api_key=key). Every
     keyed entry declares its mode (PULLER_REGISTRY entries and the
-    hand-written extras alike). Repair reads keys settings-then-environment.
-    An unset key raises MissingRetryApiKey, which _retry_source turns into a
-    SKIPPED result instead of a crash.
+    hand-written extras alike). Keys follow puller_run's key rule, as on the
+    SmartScheduler: "first"/"keyword" get the settings-then-environment value;
+    "env" is checked against the process environment only, and refused
+    (ApiKeySourceRefused) when settings holds a different or environment-less
+    value (2026-12-03). An unusable key raises MissingRetryApiKey, which
+    _retry_source turns into a SKIPPED result instead of a crash.
     """
-    return puller_run.build_puller(entry, cls, engine, lookup_key=_lookup_retry_api_key)
+    return puller_run.build_puller(entry, cls, engine)
 
 
 def _retry_registry_entry(source_name: str) -> dict[str, Any] | None:
@@ -2325,7 +2025,7 @@ def _retry_registry_entry(source_name: str) -> dict[str, Any] | None:
     """
     from scripts.hermes_operator import _SOURCE_REGISTRY
 
-    source_lower = source_name.lower().replace(" ", "_").replace("-", "_")
+    source_lower = _normalize_source_key(source_name)
     entry = _SOURCE_REGISTRY.get(source_lower)
     if entry is None:
         mapped = _CATALOG_TO_REGISTRY.get(source_name) or _CATALOG_TO_REGISTRY.get(source_lower)
@@ -2458,8 +2158,14 @@ def _retry_source(
     attempt: int = 1,
     state: OperatorState | None = None,
     should_continue: Callable[[], bool] | None = None,
+    deadline_at: float | None = None,
 ) -> dict[str, Any]:
     """Retry a single source pull, bounded to a recent window and a budget.
+
+    ``deadline_at`` (2026-12-03): the caller's absolute ``time.monotonic()``
+    deadline, passed to a pull method that accepts it (FRED caps individual
+    operations against it), exactly as the SmartScheduler does. It never
+    replaces ``should_continue``, which still decides abandonment.
 
     Strategy per attempt — ALWAYS a bounded recent window, never full
     history (see REPAIR_LOOKBACK_DAYS above for why):
@@ -2475,7 +2181,8 @@ def _retry_source(
 
     Cooperative budget + no-overlap guard:
     - If a repair for this source is already in flight (a live thread
-      registered in _REPAIRS_IN_FLIGHT), this call does nothing and
+      holding the source's claim in the repair ledger), this call does
+      nothing and
       returns {"status": "skipped", "reason": "in_flight", ...} instead of
       starting a second, overlapping pull.
     - Otherwise this call registers itself, and `should_continue` (if
@@ -2494,8 +2201,9 @@ def _retry_source(
     Abandonment (review Check 2c, fable-hermes-repair-bound follow-up,
     2026-09-19): determined explicitly at the point the pull call returns,
     not trusted from the puller's own self-report. Two conditions:
-      - token superseded — this call's `_REPAIRS_IN_FLIGHT` entry is no
-        longer owned by its own token (see the no-overlap guard above).
+      - token superseded — the source's in-flight claim in the repair
+        ledger is no longer this call's token (see the no-overlap guard
+        above).
       - deadline passed AND the puller did NOT itself report
         `stopped_by_budget` — i.e. the puller returned something that looks
         like an ordinary completed result ("ok"), but by the time control
@@ -2521,9 +2229,11 @@ def _retry_source(
         above) — callers must not record a cooldown outcome or touch
         source_catalog for that status.
     """
-    source_key = source_name.lower()
+    # One key per source (the ledger's): the in-flight claim, the backlog,
+    # the last check and the uncovered record all use it.
+    source_key = _normalize_source_key(source_name)
 
-    if source_key.replace(" ", "_").replace("-", "_") in {"options", "yfinance_options"}:
+    if source_key in {"options", "yfinance_options"}:
         from ingestion.options import automatic_options_capture_guard
 
         guarded = automatic_options_capture_guard(engine)
@@ -2532,28 +2242,17 @@ def _retry_source(
             # catalog freshness write; every repair entry point comes here.
             return guarded
 
-    with _REPAIRS_LOCK:
-        existing = _REPAIRS_IN_FLIGHT.get(source_key)
-        if existing is not None and _thread_is_alive(existing.get("thread")):
-            age_s = time.monotonic() - existing["started"]
-            log.warning(
-                "Repair for {s} already in flight (age {a:.0f}s) — skipping",
-                s=source_name, a=age_s,
-            )
-            return {
-                "status": "skipped",
-                "reason": "in_flight",
-                "age_s": round(age_s, 1),
-            }
-        token = _next_repair_token()
-        _REPAIRS_IN_FLIGHT[source_key] = {
-            "started": time.monotonic(),
-            "token": token,
-            "thread": threading.get_ident(),
-        }
+    ledger = _ledger()
+    token = ledger.claim(source_name, _utcnow())
+    if isinstance(token, Refuse):
+        log.warning(
+            "Repair for {s} already in flight (age {a:.0f}s) — skipping",
+            s=source_name, a=token.age_s or 0.0,
+        )
+        return {"status": "skipped", "reason": "in_flight", "age_s": token.age_s}
 
     try:
-        if source_key.replace(" ", "_").replace("-", "_") in {"options", "yfinance_options"}:
+        if source_key in {"options", "yfinance_options"}:
             guarded = _scheduler_options_retry_guard(engine)
             if guarded is not None:
                 # A skip does not clear repair backlog or publish freshness.
@@ -2566,15 +2265,23 @@ def _retry_source(
             # Operator configuration, not a provider failure: report a
             # SKIPPED (not-fresh) outcome before any construction or
             # provider call, and never advance freshness.
+            # An "env"-mode key whose settings and environment disagree
+            # (puller_run.ApiKeySourceRefused) is the same configuration
+            # skip, with its named reason in "key_refusal"
+            # ("key_missing_in_environment" / "key_source_conflict").
+            refusal = exc.reason if exc.reason != "missing_api_key" else None
             log.info(
-                "Retry for {s} skipped — {k} is not configured",
-                s=source_name, k=exc.key_name,
+                "Retry for {s} skipped — {k} is not usable ({r})",
+                s=source_name, k=exc.key_name, r=exc.reason,
             )
-            return {
+            skipped = {
                 "status": "SKIPPED", "outcome": "SKIPPED", "rows_inserted": 0,
                 "reason": "missing_api_key", "missing_api_key": exc.key_name,
                 "outcome_note": str(exc),
             }
+            if refusal:
+                skipped["key_refusal"] = refusal
+            return skipped
         pull_fn = getattr(puller, method)
         expected_catalog = puller_run.writer_identity(puller)
 
@@ -2587,8 +2294,7 @@ def _retry_source(
         def _combined_should_continue() -> bool:
             if outer_should_continue is not None and not outer_should_continue():
                 return False
-            current = _REPAIRS_IN_FLIGHT.get(source_key)
-            return current is not None and current.get("token") == token
+            return ledger.owns(source_name, token)
 
         # Registry kwargs may be plain values OR zero-arg callables (e.g.
         # FINRA's "anchor_date": _finra_short_volume_trade_date, which must
@@ -2598,6 +2304,7 @@ def _retry_source(
         # accepts it.
         kwargs = puller_run.prepare_call(
             pull_fn, kwargs, should_continue=_combined_should_continue,
+            deadline_at=deadline_at,
         )
         params = puller_run.accepted_params(pull_fn)
 
@@ -2642,12 +2349,15 @@ def _retry_source(
         # below and was recorded as a recovered pull by every caller.
         # Judged with the shared Pull run rules (ingestion.puller_run); see
         # retry_not_fresh_reason() for what callers do with it.
+        # The expected SPY provisional-close refusal is a clean check here
+        # too, as on the SmartScheduler and grid-scheduler paths (2026-12-03).
         run = puller_run.conclude(
             raw_result, owner_name=source_name, writer=puller,
             expected_identity=expected_catalog,
+            normalize_spy_refusal=puller_run.writer_expects_spy_refusal(puller),
         )
         outcome, outcome_rows, outcome_note = run.outcome, run.rows, run.note
-        result = dict(raw_result) if isinstance(raw_result, dict) else {"status": outcome}
+        result = dict(run.raw) if isinstance(run.raw, dict) else {"status": outcome}
         # Keep failures, unknown counts and no-new-data under the unchanged
         # classifier. A positive result from a rebound writer is not recovery.
         identity_changed = run.identity_changed or not _retry_target_matches(source_name, puller)
@@ -2669,9 +2379,7 @@ def _retry_source(
         stopped_by_budget = bool(result.get("stopped_by_budget"))
 
         # Explicit abandonment determination — see this function's docstring.
-        with _REPAIRS_LOCK:
-            current_entry = _REPAIRS_IN_FLIGHT.get(source_key)
-            superseded = current_entry is None or current_entry.get("token") != token
+        superseded = not ledger.owns(source_name, token)
         deadline_passed = should_continue is not None and not should_continue()
         abandoned = superseded or (deadline_passed and not stopped_by_budget)
 
@@ -2769,10 +2477,7 @@ def _retry_source(
 
         return result
     finally:
-        with _REPAIRS_LOCK:
-            current = _REPAIRS_IN_FLIGHT.get(source_key)
-            if current is not None and current.get("token") == token:
-                del _REPAIRS_IN_FLIGHT[source_key]
+        ledger.release(source_name, token)
 
 
 def _classify_pull_failure(error: str) -> str:
@@ -2853,9 +2558,11 @@ def diagnose_and_fix_pulls(
     if not dry_run:
         deadline = time.monotonic() + REPAIR_BUDGET_SECONDS
         my_token = _next_diagnostics_token()
-    # Before any hold is read: a restart resumes the counts, long skips,
-    # recoveries and cooldowns it had (scripts/hermes_repair_store.py).
+    # Before any hold is read: a restart resumes the counts, long skips and
+    # recoveries it had (scripts/hermes_repair_ledger.py), and operator
+    # clears recorded since the last pass apply.
     _sync_repair_store(engine, state)
+    ledger = _ledger()
 
     from sqlalchemy import text
     result: dict[str, Any] = {
@@ -2955,18 +2662,26 @@ def diagnose_and_fix_pulls(
                 )
             ).fetchall()
 
-    held = _held_source_names()
-    not_held = [r for r in failed if _normalize_source_key(r[0] or "") not in held]
-    still_failed = [r for r in not_held if not _recovered_after(r[0] or "", r[2])]
-    # A source whose own scheduled run does not fit in a repair is not
-    # repaired either (_slow_repair_reason). Unlike a held source it still
-    # runs and can still fail, so each new failure is reported once. Asked
-    # only of failures that are still open: one a repair or a stale refresh
-    # has already recovered (_recovered_after; the query itself drops one
-    # followed by a successful scheduled run) is not reported as failed.
+    # The ledger's admission rule, once per failed source, before any
+    # reporting. Held and scheduled-run-only sources, and sources a repair
+    # (on any path) has recovered since their last failure, leave the list
+    # quietly. A source whose own scheduled run does not fit in a repair
+    # (_slow_repair_reason) is not repaired either; unlike a held source it
+    # still runs and can still fail, so each new failure is reported once.
+    # A skip, cooldown or repair in flight keeps the source on the list (its
+    # action is still read, e.g. CHECK_DB) and refuses it again in the loop.
+    admitted_at = _utcnow()
+    verdicts = {r[0]: ledger.admit(r[0] or "", admitted_at, failed_at=r[2]) for r in failed}
+
+    def _refused(name: Any, *reasons: str) -> bool:
+        verdict = verdicts.get(name)
+        return isinstance(verdict, Refuse) and verdict.reason in reasons
+
+    not_held = [r for r in failed if not _refused(r[0], repair_ledger.HELD)]
+    still_failed = [r for r in not_held if not _refused(r[0], repair_ledger.RECOVERED_SINCE)]
     too_slow = {
-        r[0]: reason for r in still_failed
-        if r[0] and (reason := _slow_repair_reason(r[0], engine)) is not None
+        r[0]: verdicts[r[0]].detail for r in still_failed
+        if r[0] and _refused(r[0], repair_ledger.TOO_SLOW)
     }
     if too_slow:
         result["skipped_too_slow"] = len(too_slow)
@@ -3009,6 +2724,7 @@ def diagnose_and_fix_pulls(
          "last_error": (r[3] or "")[:200]}
         for r in failed
     ]
+    fail_at = {r[0]: r[2] for r in failed}
     failed_sources = [f["source"] for f in failed_info]
     # Surface the actual upstream error alongside the source name so operators
     # can diagnose without DB access. Previously this line only listed the
@@ -3077,17 +2793,15 @@ def diagnose_and_fix_pulls(
 
         # Progress per pass: resume with the sources the previous pass did
         # not reach, and only ask the LLM about sources this pass can
-        # actually retry (not cooling down, not deterministically failing,
-        # no fresh cached answer for the same error), capped so the prompt
-        # and the one-line-per-source answer stay small.
+        # actually retry (admitted by the ledger: not skipped, cooling down
+        # or in flight; no fresh cached answer for the same error), capped
+        # so the prompt and the one-line-per-source answer stay small.
         failed_sources = _order_repair_candidates(failed_info)
         order = {name: idx for idx, name in enumerate(failed_sources)}
         retryable_info = []
         for info in sorted(diagnosis_info, key=lambda f: order[f["source"]]):
             key = _normalize_source_key(info["source"])
-            if _deterministic_skip_reason(info["source"]) is not None:
-                continue
-            if not state.cooldowns.can_retry(info["source"]):
+            if isinstance(verdicts.get(info["source"]), Refuse):
                 continue
             cached = _cached_diagnosis(key, info.get("last_error") or "")
             if cached is not None:
@@ -3245,173 +2959,84 @@ def diagnose_and_fix_pulls(
             )
             continue
 
-        # A deterministic failure (code/wiring defect, unset key, no handler)
-        # recorded by an earlier pass: retrying changes nothing until a fix
-        # is deployed (which restarts the daemon and clears the skip).
-        deterministic = _deterministic_skip_reason(source_name)
-        if deterministic is not None:
-            log.debug("Skipping {s} — deterministic failure: {r}", s=source_name, r=deterministic)
-            result["skipped_deterministic"] += 1
-            continue
-
-        # Check cooldown
-        if not state.cooldowns.can_retry(source_name):
-            cooldown_info = state.cooldowns.get_status(source_name)
-            fails = cooldown_info.get("consecutive_fails", 0) if cooldown_info else 0
-            log.info(
-                "Skipping {s} — in cooldown ({f} consecutive fails)",
-                s=source_name, f=fails,
-            )
-            result["skipped_cooldown"] += 1
-            continue
-
-        # Determine attempt number from cooldown state
-        cooldown_info = state.cooldowns.get_status(source_name)
-        attempt = (cooldown_info.get("consecutive_fails", 0) + 1) if cooldown_info else 1
-        attempt = min(attempt, MAX_PULL_RETRIES)
-
-        try:
-            # Use BACKFILL strategy if Hermes recommends it
-            if action == "BACKFILL":
-                attempt = MAX_PULL_RETRIES  # force extended lookback
-
-            source_budget = min(PER_SOURCE_REPAIR_SECONDS, max(0.0, deadline - time.monotonic()))
-            source_deadline = time.monotonic() + source_budget
-
-            def source_should_continue(_until: float = source_deadline) -> bool:
-                return should_continue() and time.monotonic() < _until
-
-            _note_repair_started(source_key)
-            finished, pull_result, retry_exc = _run_bounded(
-                lambda _name=source_name, _attempt=attempt, _cont=source_should_continue: _retry_source(
-                    _name, engine, attempt=_attempt,
-                    state=state, should_continue=_cont,
-                ),
-                source_budget,
-                f"hermes-repair-{source_key}"[:60],
-            )
-            if retry_exc is not None:
-                raise retry_exc
-            if not finished:
-                # The worker keeps running until its should_continue goes
-                # False (cooperative pullers) or its provider call returns;
-                # either way _retry_source sees the per-source deadline
-                # passed and publishes nothing, and its in-flight entry
-                # stops the next pass from starting an overlapping repair.
-                # Record the overrun as a failed attempt so the ordinary
-                # cooldown (escalating to 6h) applies to a source that is
-                # too slow for a repair pass.
-                result["per_source_timeouts"] += 1
-                state.cooldowns.record_attempt(
-                    source_name, success=False,
-                    error=f"repair exceeded the {source_budget:.0f}s per-source cap",
-                )
-                _warn_throttled(
-                    f"per_source_cap:{source_key}",
-                    "Repair for {s} exceeded the {t:.0f}s per-source cap — moving on",
-                    s=source_name, t=source_budget,
-                )
-                # An overrun is a failed repair like any other: the third in
-                # a row puts the source on the long skip. Before this an
-                # overrun was never counted, so a source too slow for the cap
-                # was started again after every ordinary cooldown while each
-                # abandoned pull ran to its end (EIA: 40 repairs, 23
-                # overruns, 1 recovery in eight days). Only when the source
-                # had the whole cap: a budget cut short by the pass deadline
-                # says nothing about the source.
-                if source_budget >= PER_SOURCE_REPAIR_SECONDS:
-                    note_repair_failure(source_name, REPAIR_OVERRAN_REASON)
-                continue
-            if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
-                log.info("Skipping {s} — repair already in flight", s=source_name)
-                result["skipped_cooldown"] += 1
-                continue
-            if pull_result.get("status") == "abandoned":
-                # See _retry_source's docstring (Check 2c) — a result marked
-                # abandoned must not be published: no cooldown outcome, no
-                # log_issue "recovered" entry. _note_repair_started above
-                # already moved it to the back of the next pass's order.
-                log.warning(
-                    "Repair for {s} abandoned — not recording a cooldown outcome",
-                    s=source_name,
-                )
-                result["abandoned"] += 1
-                continue
-            if pull_result.get("reason") == "missing_api_key":
-                _record_deterministic_failure(
-                    source_name, f"{pull_result.get('missing_api_key')} is not configured",
-                )
-                state.cooldowns.record_attempt(
-                    source_name, success=False, error=pull_result.get("outcome_note"),
-                )
-                result["retried"] += 1
-                continue
-            if pull_result.get("stopped_by_budget"):
-                state.cooldowns.record_attempt(source_name, success=False, error="budget")
-                result["retried"] += 1
-                log.info("Repair for {s} stopped by budget; backlog persisted", s=source_name)
-                continue
-            if pull_result.get("outcome") == "NO_NEW_DATA":
-                state.cooldowns.record_attempt(source_name, success=True)
-                note_repair_recovered(source_name)
-                result["retried"] += 1
-                continue
-            not_fresh = retry_not_fresh_reason(pull_result)
-            if not_fresh:
-                state.cooldowns.record_attempt(source_name, success=False, error=not_fresh)
-                result["retried"] += 1
-                _warn_throttled(f"not_recovered:{source_name}",
-                                "Repair for {s} did not recover: {r}", s=source_name, r=not_fresh)
-                note_repair_failure(source_name, not_fresh)
-                continue
-
-            result["retried"] += 1
-            result["fixed"] += 1
-            state.cooldowns.record_attempt(source_name, success=True)
-            note_repair_recovered(source_name)
-            resolved_count = resolve_source_issues(
-                engine,
-                source_name,
-                cycle_number=state.cycle_count,
-            )
-            log_issue(
-                engine, category="ingestion", severity="INFO",
-                source=source_name,
-                title=f"Pull recovered — {source_name}",
-                detail=(
-                    f"Fixed on attempt {attempt} (strategy: {action}); "
-                    f"resolved_prior_issues={resolved_count}"
-                ),
-                hermes_diagnosis=diagnosis_text,
-                fix_applied=f"Retried with strategy={action}, attempt={attempt}",
-                fix_result="SUCCESS",
-                cycle_number=state.cycle_count,
-            )
-        except ValueError as exc:
-            # No handler registered for this source — deterministic until a
-            # handler is added, so record it once instead of every pass.
-            log.info("No handler for {s}: {e}", s=source_name, e=str(exc))
-            result["skipped_no_handler"] += 1
-            _record_deterministic_failure(source_name, f"no retry handler: {exc}")
-            log_issue(
-                engine, category="ingestion", severity="WARNING",
-                source=source_name,
-                title=f"No Hermes pull handler — {source_name}",
-                detail=str(exc),
-                hermes_diagnosis=diagnosis_text,
-                fix_result="SKIPPED",
-                cycle_number=state.cycle_count,
-            )
-        except Exception as exc:
-            log.warning("Retry for {s} failed: {e}", s=source_name, e=str(exc))
-            state.cooldowns.record_attempt(source_name, success=False, error=str(exc))
-            result["retried"] += 1
-            if _is_deterministic_retry_error(exc):
-                _record_deterministic_failure(
-                    source_name, f"{type(exc).__name__}: {exc}",
-                )
+        # The ledger's admission rule again, at the moment of the attempt: a
+        # deterministic or long skip (code/wiring defect, unusable key, no
+        # handler, the same failure three times running), the ordinary
+        # cooldown, or a repair already in flight, on whichever path it was
+        # recorded.
+        verdict = ledger.admit(source_name, _utcnow(), failed_at=fail_at.get(source_name))
+        if isinstance(verdict, Refuse):
+            if verdict.reason == repair_ledger.SKIP:
+                log.debug("Skipping {s} — deterministic failure: {r}", s=source_name, r=verdict.detail)
+                result["skipped_deterministic"] += 1
             else:
-                note_repair_failure(source_name, f"{type(exc).__name__}: {exc}")
+                log.info("Skipping {s} — {r}", s=source_name, r=verdict.detail or verdict.reason)
+                result["skipped_cooldown"] += 1
+            continue
+
+        attempt = min(verdict.consecutive_fails + 1, MAX_PULL_RETRIES)
+        # Use BACKFILL strategy if Hermes recommends it
+        if action == "BACKFILL":
+            attempt = MAX_PULL_RETRIES  # force extended lookback
+
+        source_budget = min(PER_SOURCE_REPAIR_SECONDS, max(0.0, deadline - time.monotonic()))
+        source_deadline = time.monotonic() + source_budget
+
+        def source_should_continue(_until: float = source_deadline) -> bool:
+            return should_continue() and time.monotonic() < _until
+
+        finished, pull_result, retry_exc = _run_bounded(
+            lambda _name=source_name, _attempt=attempt, _cont=source_should_continue,
+                   _until=source_deadline: _retry_source(
+                _name, engine, attempt=_attempt,
+                state=state, should_continue=_cont, deadline_at=_until,
+            ),
+            source_budget,
+            f"hermes-repair-{source_key}"[:60],
+        )
+        if not finished:
+            # The worker keeps running until its should_continue goes False
+            # (cooperative pullers) or its provider call returns; either way
+            # _retry_source sees the per-source deadline passed and publishes
+            # nothing, and its in-flight claim stops the next pass from
+            # starting an overlapping repair. The overrun is a failed attempt
+            # (the ordinary cooldown applies) and, when the source had the
+            # whole cap, a counted failure: the third in a row puts it on the
+            # long skip (EIA: 40 repairs, 23 overruns, 1 recovery in eight
+            # days). A budget cut short by the pass deadline says nothing
+            # about the source.
+            result["per_source_timeouts"] += 1
+            ledger.record(source_name, Outcome(
+                repair_ledger.OVERRAN,
+                f"repair exceeded the {source_budget:.0f}s per-source cap",
+                counted=source_budget >= PER_SOURCE_REPAIR_SECONDS,
+            ), _utcnow())
+            _warn_throttled(
+                f"per_source_cap:{source_key}",
+                "Repair for {s} exceeded the {t:.0f}s per-source cap — moving on",
+                s=source_name, t=source_budget,
+            )
+            continue
+
+        # The one outcome rule (settle_repair), as on every repair path.
+        outcome = settle_repair(source_name, pull_result, retry_exc)
+        if retry_exc is not None:
+            exc = retry_exc
+            if outcome is not None and outcome.kind == repair_ledger.NO_HANDLER:
+                log.info("No handler for {s}: {e}", s=source_name, e=str(exc))
+                result["skipped_no_handler"] += 1
+                log_issue(
+                    engine, category="ingestion", severity="WARNING",
+                    source=source_name,
+                    title=f"No Hermes pull handler — {source_name}",
+                    detail=str(exc),
+                    hermes_diagnosis=diagnosis_text,
+                    fix_result="SKIPPED",
+                    cycle_number=state.cycle_count,
+                )
+                continue
+            log.warning("Retry for {s} failed: {e}", s=source_name, e=str(exc))
+            result["retried"] += 1
             log_issue(
                 engine, category="ingestion", severity="ERROR",
                 source=source_name,
@@ -3423,6 +3048,49 @@ def diagnose_and_fix_pulls(
                 fix_result="FAILED",
                 cycle_number=state.cycle_count,
             )
+            continue
+        if outcome is None:
+            if pull_result.get("status") == "abandoned":
+                # _retry_source's Check 2c: nothing here may be published, no
+                # outcome recorded; its claim already moved the source to the
+                # back of the next pass's order.
+                log.warning("Repair for {s} abandoned — not recording a cooldown outcome",
+                            s=source_name)
+                result["abandoned"] += 1
+            else:
+                log.info("Skipping {s} — repair already in flight", s=source_name)
+                result["skipped_cooldown"] += 1
+            continue
+        result["retried"] += 1
+        if outcome.kind == repair_ledger.BUDGET_STOPPED:
+            log.info("Repair for {s} stopped by budget; backlog persisted", s=source_name)
+            continue
+        if outcome.kind == repair_ledger.FAILED:
+            _warn_throttled(f"not_recovered:{source_name}",
+                            "Repair for {s} did not recover: {r}", s=source_name, r=outcome.reason)
+            continue
+        if outcome.kind != repair_ledger.RECOVERED or pull_result.get("outcome") == "NO_NEW_DATA":
+            continue
+
+        result["fixed"] += 1
+        resolved_count = resolve_source_issues(
+            engine,
+            source_name,
+            cycle_number=state.cycle_count,
+        )
+        log_issue(
+            engine, category="ingestion", severity="INFO",
+            source=source_name,
+            title=f"Pull recovered — {source_name}",
+            detail=(
+                f"Fixed on attempt {attempt} (strategy: {action}); "
+                f"resolved_prior_issues={resolved_count}"
+            ),
+            hermes_diagnosis=diagnosis_text,
+            fix_applied=f"Retried with strategy={action}, attempt={attempt}",
+            fix_result="SUCCESS",
+            cycle_number=state.cycle_count,
+        )
 
     return result
 
@@ -3454,114 +3122,6 @@ def maybe_run_pipeline(state: OperatorState, dry_run: bool = False) -> dict[str,
     except Exception as exc:
         log.error("Pipeline failed: {e}", e=str(exc))
         return {"error": str(exc)}
-
-
-# ─── Data gap filler ─────────────────────────────────────────────────
-
-def fill_data_gaps(engine: Any, state: OperatorState, dry_run: bool = False) -> dict[str, Any]:
-    """Find gaps in historical data and actively fill them by re-pulling sources.
-
-    Strategy:
-    1. Find features with sparse data or stale last observations
-    2. Map each feature back to its source via source_catalog
-    3. Re-pull the source with extended lookback to fill the gap
-    """
-    from sqlalchemy import text
-    result: dict[str, Any] = {"gaps_found": 0, "gaps_filled": 0, "sources_repulled": []}
-
-    try:
-        with engine.connect() as conn:
-            # Find features with gaps: sparse data OR stale (>7 days old)
-            rows = conn.execute(
-                text(
-                    "SELECT fr.name, COUNT(rs.id) AS obs_count, "
-                    "       MIN(rs.obs_date) AS first_obs, MAX(rs.obs_date) AS last_obs, "
-                    "       sc.name AS source_name "
-                    "FROM feature_registry fr "
-                    "LEFT JOIN resolved_series rs ON rs.feature_id = fr.id "
-                    "LEFT JOIN raw_series raw ON raw.series_id = fr.name "
-                    "LEFT JOIN source_catalog sc ON raw.source_id = sc.id "
-                    "WHERE fr.model_eligible = TRUE "
-                    "GROUP BY fr.name, sc.name "
-                    "HAVING COUNT(rs.id) < 100 OR MAX(rs.obs_date) < CURRENT_DATE - 7 "
-                    "ORDER BY COUNT(rs.id) ASC "
-                    "LIMIT 15"
-                )
-            ).fetchall()
-
-        if not rows:
-            log.info("No data gaps found")
-            return result
-
-        result["gaps_found"] = len(rows)
-        sources_to_repull: dict[str, dict[str, Any]] = {}
-
-        for r in rows:
-            feature_name, obs_count, first_obs, last_obs, source_name = r
-            log.info(
-                "Data gap: {name} — {count} obs, range {first} to {last} (source: {src})",
-                name=feature_name, count=obs_count,
-                first=first_obs if first_obs else "none",
-                last=last_obs if last_obs else "none",
-                src=source_name or "unknown",
-            )
-            if source_name and source_name not in sources_to_repull:
-                # Calculate how far back to pull based on the gap
-                days_back = 90  # default
-                if last_obs:
-                    gap_days = (date.today() - last_obs).days
-                    days_back = max(gap_days + 7, 30)  # at least 30 days
-                sources_to_repull[source_name] = {"days_back": days_back, "features": []}
-            if source_name:
-                sources_to_repull[source_name]["features"].append(feature_name)
-
-        if dry_run:
-            log.info("Dry run — identified {n} sources to re-pull: {s}",
-                     n=len(sources_to_repull), s=list(sources_to_repull.keys()))
-            return result
-
-        # Actually re-pull each source
-        for source_name, info in sources_to_repull.items():
-            # Respect cooldowns
-            if not state.cooldowns.can_retry(source_name):
-                log.info("Skipping gap-fill for {s} — in cooldown", s=source_name)
-                continue
-
-            try:
-                log.info(
-                    "Gap-filling {s} — {n} features, {d} days back",
-                    s=source_name, n=len(info["features"]), d=info["days_back"],
-                )
-                pull_result = _retry_source(source_name, engine, attempt=2, state=state)  # use extended strategy
-                if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
-                    log.info("Skipping gap-fill for {s} — repair already in flight", s=source_name)
-                    continue
-                if pull_result.get("status") == "abandoned":
-                    # The owning attempt must decide the cooldown outcome.
-                    log.warning("Gap-fill for {s} abandoned — not recording a cooldown outcome", s=source_name)
-                    continue
-                if pull_result.get("outcome") == "NO_NEW_DATA":
-                    state.cooldowns.record_attempt(source_name, success=True)
-                    continue
-                not_fresh = retry_not_fresh_reason(pull_result)
-                if not_fresh:
-                    log.warning("Gap-fill for {s} did not fill: {r}", s=source_name, r=not_fresh)
-                    state.cooldowns.record_attempt(source_name, success=False, error=not_fresh)
-                    continue
-                result["gaps_filled"] += len(info["features"])
-                result["sources_repulled"].append(source_name)
-                state.cooldowns.record_attempt(source_name, success=True)
-                log.info("Gap-fill for {s} succeeded", s=source_name)
-            except ValueError:
-                log.info("No handler for gap-fill source: {s}", s=source_name)
-            except Exception as exc:
-                log.warning("Gap-fill for {s} failed: {e}", s=source_name, e=str(exc))
-                state.cooldowns.record_attempt(source_name, success=False, error=str(exc))
-
-    except Exception as exc:
-        log.warning("Gap analysis failed: {e}", e=str(exc))
-
-    return result
 
 
 # ─── Self-diagnostics ────────────────────────────────────────────────
@@ -3629,7 +3189,7 @@ def run_self_diagnostics(
             "failed_pulls_24h": health["db"].get("failed_pulls_24h", 0),
             "raw_series_count": health["db"].get("raw_series_count", 0),
             "latest_pull": health["db"].get("latest_pull"),
-            "sources_in_cooldown": state.cooldowns.skipped_sources(),
+            "sources_in_cooldown": sources_in_cooldown(state.cooldowns),
             # Check 1b: surfaced so the LLM cannot mistake a "checked"
             # source (last_pull_at advanced, repair_last_check populated)
             # for one with complete coverage — anything listed here is
@@ -3724,6 +3284,7 @@ def run_self_diagnostics(
             try:
                 action_result = _execute_hermes_repair_command(
                     cmd, engine, health, state, should_continue=should_continue,
+                    deadline_at=deadline,
                 )
                 if action_result.get("status") != "skipped":
                     result["actions_taken"].append(action_result)

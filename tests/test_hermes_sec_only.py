@@ -840,7 +840,47 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # write their existing api_key_mode "first" explicitly. No SEC, FINRA,
         # options-adapter or tick change. Needs reviewer acceptance like the
         # prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','eca7cbd16e02c593638ac9bd5501d4d322ecedd5886635cd7d71be080444ab73'),(SCHED,'\nimport calendar\n','70fb4aa65340ac2abcb6f31cd7b2e0620851ac59342a01837001c0109d3321f0')]:
+        # SCHED re-pinned 70fb4aa6 -> 75a0401a and OPER eca7cbd1 -> 2b3de739
+        # (2026-12-03, claude/puller-run-pr2, on main 59d1ff75 after #1557): "run one
+        # puller once" PR 2, behaviour. SmartScheduler: _run_puller calls
+        # _build_puller_instance(puller, cls) without os.environ, so keys
+        # come from settings then the environment (an explicit environ
+        # mapping is still honoured), drops its now-unused local os import,
+        # records the writer's SOURCE_NAME before dispatch and passes the
+        # writer and that identity to puller_run.conclude (a writer that
+        # declares another row after the call is FAILED, never fresh), and
+        # its constructor calls puller_run.preload_settings() so config is
+        # first imported at start-up, never inside a Pull run. Operator:
+        # the stale-refresh _retry_source call passes
+        # deadline_at=cycle_deadline; nothing else. No SEC, FINRA, options-
+        # adapter or tick change. Needs reviewer acceptance like the prior
+        # pins.
+        # OPER re-pinned 2b3de739 -> 8671125f (2026-12-04,
+        # claude/repair-ledger-pr1-20261204): slice B PR 1, one per-source
+        # repair ledger (scripts/hermes_repair_ledger.py). The fixers import
+        # list drops fill_data_gaps (deleted, no non-test caller),
+        # _record_deterministic_failure, repair_deterministically_blocked and
+        # note_repair_failure/note_repair_recovered, and gains
+        # _sync_repair_store, settle_repair and the hermes_repair_ledger
+        # module; _STALE_NO_HANDLER is gone; _stale_refresh_not_actionable
+        # asks the ledger's admit() (held incl. repair_hold_reason, too slow,
+        # skip, cooldown, in flight) instead of the deterministic skip and the
+        # no-handler set, and logs once per source and reason; step 2b moves
+        # unchanged in bounds (15 admitted retries, cycle_deadline, attempt=1,
+        # deadline_at) into the new _refresh_stale_sources(), which syncs the
+        # ledger once and records every outcome through settle_repair instead
+        # of state.cooldowns / note_repair_* / _record_deterministic_failure.
+        # No SEC, FINRA, dispatch-prefix, schedule or step-order change. Needs
+        # reviewer acceptance like the prior pins.
+        # SCHED re-pinned 75a0401a -> c5c72b6c (2026-12-06,
+        # claude/cut-quiver-twelve-b9d1a4): PULLER_REGISTRY data only. The
+        # quiverquant and congressional entries gain a dated hold_reason (owner
+        # decision 2026-12-06: QuiverQuant cancelled; see
+        # ingestion/retired_feeds.py); the quiverquant entry's trailing comment
+        # moves inside the dict with no text change. No SEC, FINRA, options-
+        # adapter, tick or dispatch change. Needs reviewer acceptance like the
+        # prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','c5c72b6ce9e039eda5107157a4776cb21b27882c165f5bee4fd8034583b1f3a9')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
@@ -850,7 +890,8 @@ class CurrentSecDefaultTests(unittest.TestCase):
         mutations=[
             ('stale_attempted >= 15','stale_attempted >= 16'),
             (' or time.monotonic() >= cycle_deadline',''),
-            ('if state.cooldowns.can_retry(src):','if True:'),
+            ('if _stale_refresh_not_actionable(stale):','if False:'),
+            ('if isinstance(verdict, hermes_repair_ledger.Refuse):','if False:'),
             ('def git_pull() -> dict[str, Any]:','def unintended_git_pull() -> dict[str, Any]:'),
             ('_run_oracle_forward_step(engine, state, dry_run, cycle_result, cycle_deadline)',
              '_run_oracle_forward_step(engine, state, False, cycle_result, cycle_deadline)'),

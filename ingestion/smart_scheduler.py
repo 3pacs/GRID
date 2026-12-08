@@ -1309,7 +1309,8 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
 
     # ── Alt data (daily) ──
     {"name": "insider_filings",   "mod": "ingestion.altdata.insider_filings",   "cls": "InsiderFilingsPuller",     "method": "pull_all",      "freq_h": 12, "timeout_s": 120},
-    {"name": "congressional",     "mod": "ingestion.altdata.congressional",     "cls": "CongressionalTradingPuller",      "method": "pull_all",      "freq_h": 24, "timeout_s": 60},
+    {"name": "congressional",     "mod": "ingestion.altdata.congressional",     "cls": "CongressionalTradingPuller",      "method": "pull_all",      "freq_h": 24, "timeout_s": 60,
+     "hold_reason": "Retired 2026-12-06 (owner): QuiverQuant cancelled 2026-12-06 (Anik); research family closed after the 11-15 FAIL. Its trades came from QuiverQuant's congresstrading endpoint; history stays in signal_sources (ingestion/retired_feeds.py)"},
     {"name": "unusual_whales",    "mod": "ingestion.altdata.unusual_whales",    "cls": "UnusualWhalesPuller",      "method": "pull_all",      "freq_h": 12, "timeout_s": 240},  # 30 tickers at ~4 s each; 60 s timed out every run (2026-11-08)
     {"name": "prediction_odds",   "mod": "ingestion.altdata.prediction_odds",   "cls": "PredictionOddsPuller",     "method": "pull_all",      "freq_h": 0.167, "timeout_s": 240,  # 10 min — critical for breaking events; Reddit RSS slot wait ≤150s
      "hold_reason": "Retired 2026-11-17 (owner): no rapid-shift row ever (0 PREDICTION:* raw_series rows, 0 prediction_market signal_sources rows) across every run since 2026-05-27; suspected cause: the CLOB price history is requested by conditionId, so no prior price is found. Fix that, then lift this hold"},
@@ -1414,7 +1415,8 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     {"name": "tiingo_news",       "mod": "ingestion.tiingo_news_pull",         "cls": "TiingoNewsPuller",         "method": "pull_all",      "freq_h": 6,  "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env"},
     {"name": "tiingo_fundamentals","mod": "ingestion.tiingo_fundamentals_pull","cls": "TiingoFundamentalsPuller", "method": "pull_all",      "freq_h": 24, "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env",
      "hold_reason": "Retired 2026-11-08 (owner): the Tiingo plan covers only the DOW 30 (89 of 138 tickers refused); market cap and shares come from sec_xbrl_shares (ticker_metrics_daily) for the full universe"},
-    {"name": "quiverquant",       "mod": "ingestion.altdata.quiverquant",      "cls": "QuiverQuantPuller",        "method": "pull_all",      "freq_h": 12, "timeout_s": 240, "api_key": "QUIVERQUANT_API_KEY", "api_key_mode": "env"},  # 10 endpoints take 84-124 s; 120 s failed 5 of 13 runs (2026-11-19..23) that then finished and stored their rows
+    {"name": "quiverquant",       "mod": "ingestion.altdata.quiverquant",      "cls": "QuiverQuantPuller",        "method": "pull_all",      "freq_h": 12, "timeout_s": 240, "api_key": "QUIVERQUANT_API_KEY", "api_key_mode": "env",  # 10 endpoints take 84-124 s; 120 s failed 5 of 13 runs (2026-11-19..23) that then finished and stored their rows
+     "hold_reason": "Retired 2026-12-06 (owner): QuiverQuant cancelled 2026-12-06 (Anik); research family closed after the 11-15 FAIL. History stays in signal_sources; free stand-ins: SEC Form 4, Senate LDA, USAspending, FINRA (ingestion/retired_feeds.py)"},
 
     # ── Crypto (DexScreener) ──
     # PumpFun is deliberately not registered (E1-V3): the entry named a
@@ -1722,6 +1724,8 @@ class SmartScheduler:
         # Cumulative count of daemon threads that exceeded their timeout
         # and were left running in the background. See class docstring.
         self._orphan_thread_count: int = 0
+        # Key lookup reads config.settings; load it here, never mid-run.
+        puller_run.preload_settings()
         self._load_state_from_db()
         self._warn_registry_divergence()
 
@@ -1991,7 +1995,6 @@ class SmartScheduler:
              lock-skipped run would be indistinguishable from a real one.
         """
         import importlib
-        import os
 
         name = puller["name"]
         timeout_s = puller.get("timeout_s", 120)
@@ -2027,12 +2030,15 @@ class SmartScheduler:
             cls = getattr(mod, puller["cls"])
 
             try:
-                instance = self._build_puller_instance(puller, cls, os.environ)
+                instance = self._build_puller_instance(puller, cls)
             except MissingPullerApiKey as exc:
                 result["status"] = "SKIPPED"
                 result["reason"] = str(exc)
                 return result
 
+            # The catalog row this writer declares, before dispatch: a writer
+            # that declares another row afterwards is FAILED, not fresh.
+            expected_identity = puller_run.writer_identity(instance)
             method = getattr(instance, puller["method"])
             # Registry kwargs are resolved at call time (zero-arg callables
             # run now; should_continue never is). Cooperative-cancellation
@@ -2087,7 +2093,8 @@ class SmartScheduler:
             # refusal applies to the YFinance entry here too; otherwise
             # every run is PARTIAL.
             run = puller_run.conclude(
-                out_box[0], owner_name=name,
+                out_box[0], owner_name=name, writer=instance,
+                expected_identity=expected_identity,
                 normalize_spy_refusal=puller_run.expects_spy_refusal(puller),
             )
             out = run.raw
@@ -2147,15 +2154,16 @@ class SmartScheduler:
         self,
         puller: dict[str, Any],
         cls: type,
-        environ: dict[str, str],
+        environ: dict[str, str] | None = None,
     ) -> Any:
         """Instantiate a puller using the constructor shape declared in registry.
 
-        See puller_run.build_puller; this runner reads keys from ``environ``.
+        See puller_run.build_puller. Keys come from settings, then the
+        environment, like every runner (2026-12-03); an explicit ``environ``
+        mapping (tests) is the only key source when given.
         """
-        return puller_run.build_puller(
-            puller, cls, self.engine, lookup_key=puller_run.environ_key_lookup(environ),
-        )
+        lookup = None if environ is None else puller_run.environ_key_lookup(environ)
+        return puller_run.build_puller(puller, cls, self.engine, lookup_key=lookup)
 
     def _update_last_pull(self, name: str) -> None:
         """Advance source_catalog.last_pull_at for the row this entry writes.

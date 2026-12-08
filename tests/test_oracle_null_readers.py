@@ -526,7 +526,7 @@ class TestEngineScoringLoopEntryPrice:
         # forever, and not folded into the miss column.
         assert rows["null-entry"][0] == "no_data"
         assert rows["null-entry"][1] == (
-            SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v2_1, reason=entry_not_measured]")
+            SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v3, reason=entry_not_measured]")
         assert rows["null-entry"][2] is None
 
         # The legacy non-null-invalid rows are held: still 'pending', no

@@ -17,6 +17,14 @@ from scripts import qq_rekey_signal_sources as rekey
 from scripts import qq_gov_contracts_redate as redate
 from tests.test_qq_transition_scripts import engine as _engine, open_window as _window, _insert, _all_rows, HOUSE, _gov
 
+
+@pytest.fixture(autouse=True)
+def _quiverquant_feed_live(monkeypatch):
+    """These tests exercise the fetch path QuiverQuant had while it was paid for.
+    The feed is retired (ingestion/retired_feeds.py; tests/test_retired_feeds_20261206.py
+    pins that no request is made), so mark it live here to keep that path tested."""
+    monkeypatch.setattr(qq, "is_retired", lambda key: False)
+
 engine = _engine
 open_window = _window
 

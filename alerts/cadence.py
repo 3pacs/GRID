@@ -38,6 +38,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from ingestion.retired_feeds import retired_catalog_names
+
 
 @dataclass(frozen=True)
 class Cadence:
@@ -170,7 +172,10 @@ SOURCE_CADENCE_OVERRIDES: dict[str, Cadence] = {
 #
 # tiingo_fundamentals: retired by the owner 2026-11-08 (SmartScheduler
 # hold_reason); its rows stop on purpose, so staleness is not an alert.
-RETIRED_SOURCE_EXCLUSIONS: frozenset[str] = frozenset({"tiingo_fundamentals"})
+# The cut paid feeds (ingestion/retired_feeds.py: QuiverQuant and Twelve Data,
+# owner 2026-12-06) join it by their source_catalog names: their subscriptions
+# are cancelled, so no new row is a retirement, not a stale source.
+RETIRED_SOURCE_EXCLUSIONS: frozenset[str] = frozenset({"tiingo_fundamentals"}) | retired_catalog_names()
 
 
 def cadence_for_source(

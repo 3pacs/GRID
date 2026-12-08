@@ -43,7 +43,7 @@ One XNYS regular-hours trading day, identified by its date and bounded by its op
 _Avoid_: trading day, market day
 
 **Settled close**:
-A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing once put on one split basis. Under `oracle_expiry_close_v3` a date is established only by a Tiingo close (a yfinance close corroborates but never stands alone), except for an instrument that cannot split, whose close from any source establishes it (ADR 0001). A price received earlier, or one the sources disagree on, is not a settled close.
+A **Session**'s closing price once it is final: received at or after 17:00 New York time on that date (crypto: after the UTC day ends), with every source agreeing once put on one split basis. Under `oracle_expiry_close_v3` (the live grading rule once realized-outcome PR 3 is deployed), a date is established only by a Tiingo close (a yfinance close corroborates but never stands alone), except for an instrument that cannot split, whose close from any source establishes it (ADR 0001). A price received earlier, or one the sources disagree on, is not a settled close.
 _Avoid_: close (alone), EOD price, last price, spot
 
 **Early close**:
@@ -71,3 +71,7 @@ _Avoid_: status, result, ok
 **Fresh**:
 A **Pull run** that may advance its source's `last_pull_at`: only a SUCCESS, only when the writer's catalog identity did not change during the call, and only when the writer does not publish its own catalog freshness (options). A check that found nothing new is never Fresh.
 _Avoid_: current, up to date, recovered
+
+**Repair ledger**:
+Hermes's one per-source record of repairs (`scripts/hermes_repair_ledger.py`): whether a repair may start (admit: held, recovered since the failure, too slow, skip, cooldown, in flight, in that order) and what each attempt turned out to be (recovered, failed, budget stopped, deterministic, no handler, overran, blacklisted), for every repair path alike. Counted failures, long skips, recoveries and operator clears are stored; pacing and code-defect skips are process memory.
+_Avoid_: cooldown table, repair state, retry bookkeeping
