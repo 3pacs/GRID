@@ -1,0 +1,47 @@
+{
+ "keys_total": 572,
+ "query_sha256": "02bac5ddfb35f3560cc2b6f647508acca2fb4ee95162a5364717b56de278b816",
+ "receipt": "g15_tiingo_before_close_symbols",
+ "run_at": {
+  "finished": "2026-12-08T22:08:01Z",
+  "started": "2026-12-08T22:07:40Z"
+ },
+ "series": {
+  "YF:AUDUSD=X:close": {
+   "keys": 68,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-10-09"
+  },
+  "YF:EURUSD=X:close": {
+   "keys": 68,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-09-28"
+  },
+  "YF:GBPUSD=X:close": {
+   "keys": 69,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-09-28"
+  },
+  "YF:NZDUSD=X:close": {
+   "keys": 91,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-10-01"
+  },
+  "YF:USDCAD=X:close": {
+   "keys": 92,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-10-01"
+  },
+  "YF:USDCHF=X:close": {
+   "keys": 91,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-10-01"
+  },
+  "YF:USDJPY=X:close": {
+   "keys": 93,
+   "sessions_from": "2026-04-01",
+   "sessions_to": "2026-10-01"
+  }
+ },
+ "source_name": "TIINGO"
+}

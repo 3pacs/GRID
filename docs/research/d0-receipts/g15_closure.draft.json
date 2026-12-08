@@ -1,0 +1,111 @@
+{
+ "schema": "d0-gap-closure/1",
+ "gap": "G15",
+ "state": "DRAFT",
+ "closed_at": null,
+ "contract": "d0-contract-v0",
+ "contract_revision": 7,
+ "issue": "#1129",
+ "drafted_by": "Claude (research owner)",
+ "drafted_at": "2026-12-08",
+ "design": "docs/research/d0-g15-price-exception-v0.md",
+ "exception": "price_only",
+ "source": "Tiingo end-of-day prices (/tiingo/daily/<ticker>/prices) through GRID's existing key",
+ "source_version": "one retrieval snapshot per judged look, identified by its UTC retrieval interval, its request window and ticker list, and the sha256 of each ticker's canonical payload (date, close, adjClose, divCash, splitFactor in date order) and of that per-ticker map; GRID's first-write raw_series Tiingo rows are not the version",
+ "price_basis": "Tiingo adjClose from that one snapshot, used only as within-ticker ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount",
+ "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded",
+ "established": [
+  "the official close is the listing exchange's closing print, public at O, four hours before D",
+  "the ratio read today from one adjClose snapshot equals the adjusted ratio available at D except for measured vendor revisions: later corporate actions scale both closes by one factor"
+ ],
+ "clocks_not_established": [
+  "clock 2 (first public availability) per historical close: the market print at O is argued in general, not receipted for any 2012-2025 close (halts, missing closing auctions, late or corrected trades, vendor publication time are unobserved)",
+  "clock 3 (retrieval): GRID did not retrieve 2012-2025 closes at the time; a read made today is not a retrieval by D",
+  "clock 4 (durable visibility): no exact-version post-commit visibility receipt exists for these values (G13 open), and a current-view vendor cannot provide one"
+ ],
+ "forbidden_claims": [
+  "any timeliness or latency claim: that GRID, Tiingo or any vendor had a given historical close by D or by any time",
+  "any historical EXCLUDED_LATE_INPUT rate or miss rate; it stays unknown (contract 5.1)",
+  "that GRID could have acted on a historical event, or that an executable order existed at D + 15 minutes",
+  "anything beyond price: volume, liquidity, universe membership, sector, identity, acceptance time and every other input keep their own clocks and gaps",
+  "any use of adjClose as a price level or level threshold",
+  "that the 2026 revision measurement proves the absence of revisions in 2012-2025",
+  "any forward-period substitution: forward C0 still needs retrieval and durable visibility at or before D"
+ ],
+ "revision_rule": "a judged look reads one frozen snapshot; a later differing read is a new coverage observation (contract 8), never an overwrite or re-score; each look reports how many events' direction, eligibility or quintile would change under the later read; above 0.5% of events in any judged cell the exception lapses for new looks until re-measured and re-qualified as v1",
+ "measured": {
+  "window": "obs_date 2026-01-01..2026-11-25 (no D1 data: before the forward period, outside dev and holdout); prices only",
+  "store_same_evening_close": {
+   "keys": 78283,
+   "sessions": 110,
+   "agree_exact": 78276,
+   "agreement_rate": 0.99991,
+   "revised": 7,
+   "revised_outside_d1_universe": 7,
+   "revision_rel_max": 0.2509
+  },
+  "refetch_close_level": {
+   "sample_tickers": 578,
+   "fetched": 573,
+   "keys": 9166,
+   "agree_exact": 9158,
+   "agreement_rate": 0.99913,
+   "revised": 8,
+   "revised_outside_d1_universe": 8,
+   "revision_rel_max": 0.0069
+  },
+  "refetch_no_action_ratio": {
+   "pairs": 7282,
+   "within_1e-9": 7279,
+   "beyond_1e-6": 2
+  },
+  "refetch_dividend_sessions": 55,
+  "refetch_split_sessions": 0,
+  "pre_close_first_pulls": {
+   "keys": 433,
+   "all_fx": true
+  }
+ },
+ "retained_evidence": [
+  {
+   "path": "docs/research/d0-g15-price-exception-v0.md",
+   "sha256": "0024843969ab5fa578eb5c5060d16b21429bcf5f3d678270f0a11afd4e51aaf3"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.sql",
+   "sha256": "6691796c263c846363d178365a91c1eae5058c9f0c320618786e3f00505e10ad"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_run.sh",
+   "sha256": "6c5ea2087c347b501719fa9026be6efb744d058ffdef6f4195bd4a646d591cc5"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_combine.py",
+   "sha256": "d73d9d361f408f9841b81f19292b286af1759ab52726cb15268c7f26a60173e3"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.result.json",
+   "sha256": "4b860d71dd0ae327440a8bfe6f4a4f85faffe4302b3fab2e1ffe44898ad0ec82"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.sql",
+   "sha256": "02bac5ddfb35f3560cc2b6f647508acca2fb4ee95162a5364717b56de278b816"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.result.json",
+   "sha256": "87cd6b776828bd220b4e0c31fe6304debc5d4fc1c5389517952da4e18b4d9968"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
+   "sha256": "4e75dec861bd015df09457dbec5fe35c64e72857c5596dd7abff9771ead5f4cf"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.result.json",
+   "sha256": "44b596dc6f8cd00bf84fa2fcb4aed8034d815b973b966409ad35c1af080de074"
+  }
+ ],
+ "qualified": false,
+ "qualified_by": null,
+ "clock_backfill": false,
+ "outcome_read": false
+}
