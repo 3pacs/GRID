@@ -17,10 +17,11 @@ updates:
     # Dependabot does not manage. Remove an entry when CI drops 3.10.12.
     # Ignore rules can also filter security updates. Advisories against these
     # packages are caught by .github/workflows/lock-advisories.yml instead: it
-    # pip-audits their constraints-3.14.txt pins on every PR touching the lock
-    # or this file, and weekly, where a failure opens an issue whose fix is a
-    # lock bump. Every package ignored here must be pinned in that lock (the
-    # job fails closed otherwise).
+    # pip-audits their constraints-3.14.txt pins against OSV (-s osv) on every
+    # PR touching the lock or this file, and weekly. The weekly run opens an
+    # advisory issue (fix: lock bump) only from a parsed, complete report;
+    # a run that could not scan opens a separate scan-error issue. Every
+    # package ignored here must be pinned in that lock (the scan fails closed).
     ignore:
       - dependency-name: "websockets"
         versions: [">=17"]       # 17.0+ requires Python >=3.11; last 3.10 release 16.1.1
