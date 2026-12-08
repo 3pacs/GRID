@@ -1,0 +1,160 @@
+{
+ "schema": "d0-gap-closure/1",
+ "gap": "G15",
+ "state": "DRAFT",
+ "closed_at": null,
+ "contract": "d0-contract-v0",
+ "contract_revision": 7,
+ "issue": "#1129",
+ "drafted_by": "Claude (research owner)",
+ "drafted_at": "2026-12-08",
+ "design": "docs/research/d0-g15-price-exception-v0.md",
+ "exception": "price_only",
+ "source": "Tiingo end-of-day prices (/tiingo/daily/<ticker>/prices) through GRID's existing key",
+ "source_version": "one input snapshot per judged look: one retrieval of one request per event, the request keyed by Tiingo's permanent id (permaTicker) and ticker and ending at the event's own day 0 (the 61-close volatility window ending at P-1, then day 0, nothing later, so no outcome price is in it; analysis/d1_price_snapshot.py), identified by its UTC retrieval interval and the sha256 of each request's canonical payload (date, close, adjClose, divCash, splitFactor) and of all of them (snapshot_digest); outcome prices come from a separately identified read; the development snapshot is fetched only after G15 is CLOSED and the holdout snapshot only after G15 is CLOSED and the hypothesis is admitted; GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
+ "price_basis": "Tiingo adjClose from that one snapshot, used only as within-ticker ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; a judged D1 look takes its price inputs only from this snapshot, never from the contract 7.7 repaired panel",
+ "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded",
+ "argued_not_receipted": [
+  "the official close is the listing exchange's closing print, public at O, at least four hours before D (seven on a 13:00 early close); that Tiingo's close equals that print is assumed, not measured",
+  "the ratio read today from one adjClose snapshot equals the adjusted ratio available at D except for measured vendor revisions: later corporate actions scale both closes by one factor (dividends measured, splits argued: no split in the sample)"
+ ],
+ "clocks_not_established": [
+  "clock 2 (first public availability) per historical close: the market print at O is argued in general, not receipted for any 2012-2025 close (halts, missing closing auctions, late or corrected trades, vendor publication time are unobserved)",
+  "clock 3 (retrieval): GRID did not retrieve 2012-2025 closes at the time; a read made today is not a retrieval by D",
+  "clock 4 (durable visibility): no exact-version post-commit visibility receipt exists for these values (G13 open), and a current-view vendor cannot provide one"
+ ],
+ "forbidden_claims": [
+  "any timeliness or latency claim: that GRID, Tiingo or any vendor had a given historical close by D or by any time",
+  "any historical EXCLUDED_LATE_INPUT rate or miss rate; it stays unknown (contract 5.1)",
+  "that GRID could have acted on a historical event, or that an executable order existed at D + 15 minutes",
+  "anything beyond price: volume, liquidity, universe membership, sector, identity, acceptance time and every other input keep their own clocks and gaps",
+  "any use of adjClose as a price level or level threshold",
+  "that the 2026 revision measurement proves the absence of revisions in 2012-2025",
+  "any forward-period substitution: forward C0 still needs retrieval and durable visibility at or before D"
+ ],
+ "revision_rule": "a judged look reads one frozen input snapshot; one re-read of the same requests is required no earlier than 20 sessions after the snapshot and before the next judged historical D1 look, and its comparison (events whose direction, eligibility or quintile would differ) is published with the look; a later differing read is a new coverage observation (contract 8), never an overwrite or re-score; above 0.5% of events in any judged cell the exception lapses for new looks until re-measured and re-qualified as v1",
+ "measured": {
+  "window": "obs_date 2026-01-01..2026-11-25 (no D1 data; prices only). Relies on revision 7's signing (2026-11-26) as the forward start; every difference found is dated on or before 2026-09-24",
+  "refetch_same_evening_close": {
+   "sample_tickers": 578,
+   "fetched": 573,
+   "keys": 9166,
+   "agree_exact": 9158,
+   "agreement_rate": 0.99913,
+   "revised": 8,
+   "revised_tickers": [
+    "ADRNY",
+    "KRYAY",
+    "LKNCY"
+   ],
+   "revised_group": "otc",
+   "revision_rel_max": 0.0069
+  },
+  "refetch_stored_close_any_pull": {
+   "tickers": 584,
+   "exchange_listed_keys": 79867,
+   "exchange_listed_first_differs": 3,
+   "exchange_listed_latest_differs": 1,
+   "exchange_listed_differing_ticker": "SGML",
+   "fixed_sample_exchange_listed_differs": 0,
+   "otc_keys": 2458,
+   "otc_first_differs": 12
+  },
+  "refetch_no_action_ratio": {
+   "pairs": 7282,
+   "within_1e-9": 7279,
+   "beyond_1e-6": 2
+  },
+  "refetch_dividend_sessions": 55,
+  "refetch_split_sessions": 0,
+  "repull_changed_keys": {
+   "total": 106,
+   "fx": 100,
+   "otc": 4,
+   "exchange_listed": 2,
+   "exchange_listed_ticker": "SGML"
+  },
+  "store_same_evening_close": {
+   "note": "78,283 same-evening keys; 75,587 have no row after D and agree by construction, so only the re-pulled keys are a revision test",
+   "keys_repulled_after_d": 2696,
+   "agree_exact": 2689,
+   "agreement_rate": 0.9974,
+   "revised": 7,
+   "revised_groups": [
+    "otc",
+    "fx"
+   ],
+   "revision_rel_max": 0.2509
+  },
+  "pre_close_first_pulls": {
+   "keys": 433,
+   "all_fx": true
+  }
+ },
+ "retained_evidence": [
+  {
+   "path": "docs/research/d0-g15-price-exception-v0.md",
+   "sha256": "d640d450f354411f1bdeec467de8c87644b22deab83d50cdc4a37a55a2f2f445"
+  },
+  {
+   "path": "analysis/d1_price_snapshot.py",
+   "sha256": "ae19c9e032b8cdac1d6e83b45da6169b6377b1469e0559b3d800f5c14de15a49"
+  },
+  {
+   "path": "tests/test_d1_price_snapshot.py",
+   "sha256": "380f9c1c8ec42dbcaf28d585d1cb40807535b6a3935864509d4b741aebe10a1c"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
+   "sha256": "4e75dec861bd015df09457dbec5fe35c64e72857c5596dd7abff9771ead5f4cf"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.result.json",
+   "sha256": "44b596dc6f8cd00bf84fa2fcb4aed8034d815b973b966409ad35c1af080de074"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch_stored.py",
+   "sha256": "5d20e715058ba5e09896f59628026a43803e553f2a0b771c1f2afdae89cfbbf6"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch_stored.result.json",
+   "sha256": "b92060f316e4e39d2723af283ad7b60f69b66320b9971b1f15557c84d638b91b"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_repull_changed.sql",
+   "sha256": "33d26622ad1c388ff351f24a4f05ba2230208b2729ac59e5dfa5ab69b7a5ad75"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_repull_changed.result.jsonl",
+   "sha256": "17b82528db2e92111638a09cf789af8386333277bec9a00b055a4c1b88416607"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.sql",
+   "sha256": "6691796c263c846363d178365a91c1eae5058c9f0c320618786e3f00505e10ad"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_run.sh",
+   "sha256": "6c5ea2087c347b501719fa9026be6efb744d058ffdef6f4195bd4a646d591cc5"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_combine.py",
+   "sha256": "d73d9d361f408f9841b81f19292b286af1759ab52726cb15268c7f26a60173e3"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.result.json",
+   "sha256": "4b860d71dd0ae327440a8bfe6f4a4f85faffe4302b3fab2e1ffe44898ad0ec82"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.sql",
+   "sha256": "02bac5ddfb35f3560cc2b6f647508acca2fb4ee95162a5364717b56de278b816"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.result.json",
+   "sha256": "87cd6b776828bd220b4e0c31fe6304debc5d4fc1c5389517952da4e18b4d9968"
+  }
+ ],
+ "qualified": false,
+ "qualified_by": null,
+ "clock_backfill": false,
+ "outcome_read": false
+}
