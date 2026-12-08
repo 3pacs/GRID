@@ -1,0 +1,85 @@
+{
+  "schema": "d0-contract-revision-8-draft/1",
+  "status": "DRAFT_UNSIGNED",
+  "drafted": "2026-12-08",
+  "authority": "operator, 2026-12-08: 'Move signer to Claude' (drafting; signing and pinning need an independent reviewer's ACCEPT of this draft and the operator's separate go)",
+  "base_revision": 7,
+  "base_body_sha256": "9bcb00213bc2bfef0f0dcfecc3e0bcc3ef698a1f84ef8a6ab203bde2ff899665",
+  "placeholders": {
+    "{SIGNED_AT}": "the signing date",
+    "{OPERATOR_GO}": "the operator's exact words authorising signature",
+    "{REVIEWED_HEAD}": "the exact head the independent reviewer accepted"
+  },
+  "changes": [
+    {
+      "section": "Title",
+      "anchor": "v0 (revision 7 owner-signed 2026-11-26)",
+      "replacement": "v0 (revision 8 owner-signed {SIGNED_AT})",
+      "why": "version label"
+    },
+    {
+      "section": "Header Version row (label)",
+      "anchor": "**revision 7** (revision 7: D2-H1 struck, §10.6;",
+      "replacement": "**revision 8** (revision 8: the independent reviewer is an independent Claude reviewer session, §10.7; revision 7: D2-H1 struck, §10.6;",
+      "why": "version label"
+    },
+    {
+      "section": "Header Version row (signature)",
+      "anchor": "— **revision 7 signed by the research owner 2026-11-26** (§10.6); revision 6 was signed 2026-11-14 (§10.5) and is superseded.",
+      "replacement": "— **revision 8 signed by the research owner {SIGNED_AT}** (§10.7); revision 7 was signed 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), both superseded.",
+      "why": "signature display"
+    },
+    {
+      "section": "Header Research owner row",
+      "anchor": "after the reviewer's scoped ACCEPT of the draft at `b35d7928`. The body hash",
+      "replacement": "after the reviewer's scoped ACCEPT of the draft at `b35d7928`. **Revision 8 signed {SIGNED_AT}** on the operator's \"{OPERATOR_GO}\", after the independent reviewer's ACCEPT of the draft at `{REVIEWED_HEAD}`. The body hash",
+      "why": "signature display"
+    },
+    {
+      "section": "Header Independent reviewer row",
+      "anchor": "| Independent reviewer (signs the admission manifest) | **Codex** (named by the operator 2026-11-12).",
+      "replacement": "| Independent reviewer (signs the admission manifest) | **An independent Claude reviewer session** (named by the operator 2026-12-08, revision 8; §10.7 sets who qualifies and the key rules). Reviewer for revisions 1 to 7 and the G14 source reviews to 2026-11-25, kept as history: **Codex** (named by the operator 2026-11-12).",
+      "why": "the operator's decision"
+    },
+    {
+      "section": "Status paragraph",
+      "anchor": "The research owner signed revision 7 of this body on 2026-11-26\n(revision 6 was signed 2026-11-14 and is superseded) and revision 7's hash is pinned",
+      "replacement": "The research owner signed revision 8 of this body on {SIGNED_AT}\n(revisions 6 and 7, signed 2026-11-14 and 2026-11-26, are superseded) and revision 8's hash is pinned",
+      "why": "signature display"
+    },
+    {
+      "section": "§8 reviewer pointer",
+      "anchor": "The independent reviewer then:",
+      "replacement": "The independent reviewer (§10.7: a fresh-context Claude session that did not author the work it reviews) then:",
+      "why": "who may review"
+    },
+    {
+      "section": "§9 G14 row",
+      "anchor": "| every admission, so every look | Claude (research owner), reviewed by Codex |",
+      "replacement": "| every admission, so every look | Claude (research owner), reviewed by the independent reviewer (§10.7; Codex to 2026-11-25) |",
+      "why": "reviewer"
+    },
+    {
+      "section": "§9 G15 row",
+      "anchor": "| every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed by Codex |",
+      "replacement": "| every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed and qualified by the independent reviewer (§10.7) |",
+      "why": "reviewer"
+    },
+    {
+      "section": "§10.7 (new)",
+      "anchor": "an ADMITTED row for either is refused as unsupported.\n\n<!-- D0-CONTRACT-BODY-END -->",
+      "replacement": "an ADMITTED row for either is refused as unsupported.\n\n### 10.7 Revision 8: the independent reviewer is an independent Claude reviewer session ({SIGNED_AT})\n\nThe operator decided on 2026-12-08 (\"Move signer to Claude\") that the independent reviewer who reviews owner work, qualifies G15 and signs the admission manifest is an independent Claude reviewer session, no longer Codex. Codex reviewed revisions 1 to 7 and the G14 source changes up to 2026-11-25. Those reviews and acceptances stand as history, and this revision reopens nothing they accepted.\n\n| Change | Where |\n|---|---|\n| The reviewer row names an independent Claude reviewer session; Codex's record is kept as history | header |\n| G14 and G15 are reviewed by the independent reviewer of this section | §9 |\n| §8 points to this section for who may review | §8 |\n\n**Rules for the independent reviewer (binding from this revision):**\n\n1. **Who.** For each review, qualification or signature, the reviewer is a Claude Code session that was started with fresh context and did not author, edit or commit any of the work under review. Each verdict records the reviewer's session id and the exact head it reviewed. For a manifest signature, the session id goes in the manifest `reviewer` object, which is inside the manifest digest, so both signatures commit to it.\n2. **Separation of duties.** The research-owner session never signs as reviewer and never holds or uses the reviewer key. A reviewer session never edits the work it reviews. An author session fixes each finding, and a reviewer re-reviews at the new exact head.\n3. **Keys.** The operator generates the reviewer principal's key and the operator principal's key, holds both outside the repository, and is the only one who adds them to `docs/research/d0-admission/allowed_signers`. No agent generates or adds a key. G14's two-party rule is unchanged: one key may not be listed under both principals.\n4. **Known limit.** Independence here comes from separate context and authorship, not from a different vendor or model. The operator's signature remains the second party, a human one, for every admission.\n5. **Unchanged.** Every rule, threshold, window, floor and horizon in sections 2 to 8, the frozen admission spec in `analysis/d0_admission.py`, and the typed G15 closure shape. No outcome has been read, and nothing is admitted.\n\n<!-- D0-CONTRACT-BODY-END -->",
+      "why": "revision log and reviewer rules"
+    }
+  ],
+  "at_signing_not_in_this_draft": [
+    "manifest: reviewer.agent becomes 'Claude (independent reviewer session)', named_at 2026-12-08, with the Codex record moved to reviewer.history; research_owner.signature becomes the revision 8 signature; contract_body_sha256 and signed_at updated",
+    "analysis/d0_manifest.py D0_CONTRACT_BODY_SHA256 re-pinned to the revision 8 body",
+    "tests/test_d0_contract_revision7.py becomes history; a revision 8 test checks the signed body directly"
+  ],
+  "not_changed": [
+    "sections 1 to 8 except the one §8 pointer sentence",
+    "FROZEN_SPEC and FROZEN_SPEC_SHA256 in analysis/d0_admission.py",
+    "VERIFIER_ACCEPTED and allowed_signers"
+  ]
+}
