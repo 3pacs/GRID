@@ -618,6 +618,7 @@ def test_generation_adds_up_ticker_outcomes_and_reasons_across_batches(monkeypat
     assert oracle._last_forward_detail == {
         "tickers": {"SPY": {"abstained": 305}, "QQQ": {"abstained": 300, "qualified": 5}},
         "abstention_reasons": {OLD_REASON: 605},
+        "no_vote_reasons": {},   # the fixture engine counts no model exits
     }
     assert fh.pass_outcome(["SPY", "QQQ"], oracle._last_forward_detail)["all_abstained"] is False
 

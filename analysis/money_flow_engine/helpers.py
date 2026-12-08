@@ -16,6 +16,40 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.retired_feeds import RETIRED_FEEDS
+
+
+# ---------------------------------------------------------------------------
+# Retired feeds
+# ---------------------------------------------------------------------------
+
+def retire_cut_feed_node(node: Any) -> Any:
+    """``node`` as a retired node when its source is a cut feed, else ``node``.
+
+    A node read from ``signal_sources:<feed>`` rows of a feed in
+    ``ingestion.retired_feeds`` (QuiverQuant, cancelled 2026-12-06) would
+    otherwise shrink day by day as its window empties and then read
+    "neutral" on no data. It carries no value instead, so it adds nothing to
+    the layer total or to any flow edge, and its metadata says the feed is
+    retired, when and why. The stored rows are untouched.
+    """
+    source = str(getattr(node, "source", "") or "")
+    feed = next((f for f in RETIRED_FEEDS if source.startswith(f"signal_sources:{f.key}")), None)
+    if feed is None:
+        return node
+    from .types import FlowNode
+
+    return FlowNode(
+        id=node.id,
+        label=node.label,
+        layer=node.layer,
+        value=None,
+        confidence="estimated",
+        unit=node.unit,
+        source=node.source,
+        metadata={"signal": "retired", "feed_status": "retired", **feed.status()},
+    )
+
 
 # ---------------------------------------------------------------------------
 # Arithmetic helpers

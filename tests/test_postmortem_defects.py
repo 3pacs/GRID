@@ -62,7 +62,7 @@ def _misses_inside_the_event_window(monkeypatch):
     """These tests pin what a PostmortemCompleted carries; their fixture misses are dated
     April-May 2026, older than POSTMORTEM_EVENT_WINDOW_DAYS, which emit nothing since
     2026-11-27 (tests/test_postmortem_every_miss_recorded_20261127.py). Treat them as recent."""
-    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when: True)
+    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when, **_k: True)
 
 
 def _capture_emits(monkeypatch) -> list:
@@ -194,9 +194,17 @@ class TestDefect1UnitMixing:
         assert pm.data_at_decision["underlying_entry_spot"] == pytest.approx(180.0)
         assert "2026-04-09" in pm.data_at_decision["underlying_entry_spot_basis"]
         # The entry read went through store.observations, fenced at generated_at.
-        entry_reads = [p for sql, p in db.statements if "FROM raw_series r" in sql]
+        close_reads = [p for sql, p in db.statements
+                       if "FROM raw_series r" in sql and p["sid"] == "YF:AAPL:close"]
+        entry_reads = [p for p in close_reads if p["as_of"] == date(2026, 4, 10)]
         assert entry_reads, "entry anchor must be read through store.observations"
         assert all(p["as_of_ts"] == gen_ts for p in entry_reads)
+        # The price path is the realized-outcome seam's Settled closes (slice E, Q5), read
+        # as known at the writer's clock over decision..expiry, not at the decision.
+        path_reads = [p for p in close_reads if p["as_of"] == date(2026, 4, 24)]
+        assert path_reads and all(p["start"] == date(2026, 4, 10) for p in path_reads)
+        assert all(p["as_of_ts"] > gen_ts for p in path_reads)
+        assert [x["price"] for x in pm.price_path] == [180.0, 175.0, 170.0]
 
 
 # ── Decision-clock fence on the entry anchor (Codex HOLD 6011903681) ───────
@@ -571,7 +579,11 @@ class TestReconstructedContextIsDescriptive:
         # Not the consumed row, not the anchor, not an attribution input.
         assert "scanner_signals" not in data
         assert "underlying_entry_spot" not in data
-        assert "descriptive" in data["underlying_entry_spot_unavailable"]
+        # The scanner is never the price path of a new record (slice E, Q5): the path is
+        # Settled closes (none here), so the anchor is a completed close, and none was known.
+        assert data["price_path_basis"]["source"] == pm_mod.PRICE_PATH_SOURCE
+        assert pm.price_path == []
+        assert "no completed YF:AAPL:close" in data["underlying_entry_spot_unavailable"]
         assert pm.failure_category == "insufficient_data", pm.root_cause
         assert _scanner_attributions((pm.which_signals_were_right, pm.which_signals_were_wrong)) == []
 

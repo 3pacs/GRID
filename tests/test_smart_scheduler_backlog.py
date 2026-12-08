@@ -24,7 +24,9 @@ def _load_tick(source: str | None = None):
     names = {"MAX_PULLERS_PER_TICK", "TICK_TIME_BUDGET_S", "OUTCOME_SUCCESS",
              "OUTCOME_NO_NEW_DATA", "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL"}
     namespace = {"Any": Any, "datetime": datetime, "timezone": timezone, "log": MagicMock()}
-    for n in tree.body:
+    # The OUTCOME_* constants live in ingestion/puller_run.py since 2026-12-03.
+    run_tree = ast.parse((path.parent / "puller_run.py").read_text(encoding="utf8"))
+    for n in tree.body + run_tree.body:
         if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in names:
             namespace[n.targets[0].id] = ast.literal_eval(n.value)
     exec(compile(ast.Module(body=[tick], type_ignores=[]), str(path), "exec"), namespace)

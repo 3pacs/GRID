@@ -71,7 +71,7 @@ def _setup(monkeypatch):
     monkeypatch.setattr(pm_mod, "_store_postmortem", lambda *a, **k: None)
     # The fixture miss is dated May 2026; these tests pin the emitted P&L, so treat it as recent
     # (old misses emit nothing since 2026-11-27, POSTMORTEM_EVENT_WINDOW_DAYS).
-    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when: True)
+    monkeypatch.setattr(pm_mod, "_miss_is_recent", lambda _when, **_k: True)
     seen: dict = {}
 
     def _llm(**k):
@@ -115,33 +115,8 @@ def test_prediction_miss_with_a_measured_zero_return_is_still_written(monkeypatc
     assert pm.actual_return == 0.0
 
 
-def test_batch_selection_skips_predictions_with_no_recorded_return(monkeypatch):
-    # Unwritable rows must not be re-selected every batch and crowd out newer ones under LIMIT.
-    seen_sql: list[str] = []
-
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, stmt, params=None):
-            seen_sql.append(" ".join(str(stmt).split()))
-            res = MagicMock()
-            res.fetchall.return_value = []
-            return res
-
-    class _Engine:
-        def connect(self):
-            return _Conn()
-
-    monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
-    pm_mod.batch_postmortem(_Engine(), days=30, limit=5)
-    pred_sql = [q for q in seen_sql if "oracle_predictions" in q and "verdict = 'miss'" in q]
-    assert pred_sql and all("pnl_pct IS NOT NULL" in q for q in pred_sql)
-    # NULL is not the only return the writer refuses: NaN and +/-Infinity must not fill the LIMIT either.
-    assert all("pnl_pct::float8 NOT IN ('NaN'::float8, 'Infinity'::float8, '-Infinity'::float8)" in q for q in pred_sql)
+# The batch selector's finite-return rule is tested where it lives now: tests/test_miss_population.py
+# (both adapters) and tests/test_miss_population_pg.py (the SQL on PostgreSQL).
 
 
 def _pm(ret: float) -> PostMortem:

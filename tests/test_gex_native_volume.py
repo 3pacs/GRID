@@ -292,7 +292,7 @@ def _scheduled_history(day: date, count: int) -> dict:
 
 def test_pinned_calendar_identity_and_dst_boundaries():
     cal = nv._calendar()
-    assert cal.version == nv.CALENDAR_VERSION
+    assert cal.parts[0].version == nv.CALENDAR_VERSION
     assert hashlib.sha256(nv.CALENDAR_PATH.read_bytes()).hexdigest() == nv.CALENDAR_SHA256
     assert cal.for_date(date(2026, 10, 30)).opens.hour == 13
     assert cal.for_date(date(2026, 11, 2)).opens.hour == 14

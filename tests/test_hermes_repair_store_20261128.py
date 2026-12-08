@@ -1,4 +1,4 @@
-"""Hermes's repair bookkeeping survives a restart (2026-11-28).
+"""Hermes's repair bookkeeping survives a restart (2026-11-28), through the ledger.
 
 Before: the repeated-failure count, the long skip it trips, the time a repair
 recovered a source lived in process memory only.
@@ -7,10 +7,13 @@ had tripped (TIINGO, polygon, Asset_Registries, yfinance_options) were
 repaired again after every start.
 
 Now each counted failure, long skip, recovery and operator clear is a row in
-``hermes_repair_events`` (scripts/hermes_repair_store.py), and the first pass
-after a start replays them by the live rules. These cases pin:
+``hermes_repair_events`` (scripts/hermes_repair_store.py), and the repair
+ledger (scripts/hermes_repair_ledger.py) folds each event it records through
+the same function a restart replays the stored ones with. A "process" here is
+a ``RepairLedger``; a restart is a new one on the same event store. These
+cases pin:
 
-- replay leaves exactly the tables the live calls left, for a recorded
+- replay leaves exactly the state the live calls left, for a recorded
   sequence of the live calls themselves (equivalence, not a parallel model);
 - after a restart a long skip in force, a count short of the threshold and a
   recovery all hold, and a skip that has ended does not; the ordinary
@@ -22,11 +25,12 @@ after a start replays them by the live rules. These cases pin:
 - skips for code defects, missing keys and missing handlers are not kept, so
   a deploy or .env fix and its restart still retry;
 - on PostgreSQL: the real migration, its constraints, the store round trip,
-  and the whole restart on real rows.
+  and the whole restart on real rows, through the ledger's PostgreSQL adapter.
 
 Replaced: provider calls (``_retry_source``), the failed-pull query's rows and
 the operator-issue writer, as in the other repair tests. Every case uses its
-own fixed failure time; times the code stamps come from the clock it reads.
+own fixed failure time; the repair paths' clock (``hermes_fixers._utcnow``)
+is moved by hand where a case needs the ordinary cooldown to have passed.
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ import importlib
 import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock
@@ -44,51 +49,37 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from scripts import hermes_fixers as hf
+from scripts import hermes_repair_ledger as rl
 from scripts import hermes_repair_store as store_mod
 from scripts.hermes_health import OperatorState
-from scripts.hermes_repair_store import RepairEvent, replay
+from scripts.hermes_repair_ledger import Outcome, Refuse, RepairLedger
+from scripts.hermes_repair_store import MemoryEventStore, RepairEvent, replay
+from tests.hermes_ledger_support import install_ledger, reset_fixers_memory
 
-RULES = hf.repair_rules()
+RULES = rl.repair_rules()
 
 _REQUIRE_ENV = "REQUIRE_HERMES_REPAIR_STORE_PG"
 FAILED_AT = datetime(2026, 11, 27, 13, 28, tzinfo=timezone.utc)
 REASON = "puller reported FAILED: 5 of 5 items failed or partial"
 
 
-def _fresh_memory(monkeypatch) -> None:
-    """What a new process starts with."""
-    monkeypatch.setattr(hf, "_REPAIR_LAST_STARTED", {})
-    monkeypatch.setattr(hf, "_DETERMINISTIC_SKIPS", {})
-    monkeypatch.setattr(hf, "_DIAGNOSIS_CACHE", {})
-    monkeypatch.setattr(hf, "_THROTTLED_WARNINGS", {})
-    monkeypatch.setattr(hf, "_REPEATED_FAILURES", {})
-    monkeypatch.setattr(hf, "_REPAIR_RECOVERED_AT", {})
-    monkeypatch.setattr(hf, "_REPAIRS_IN_FLIGHT", {})
-    monkeypatch.setattr(hf, "_UNROUTED_FAILURES_REPORTED", {})
-    monkeypatch.setattr(hf, "_SCHEDULED_RUNS",
-                        {"runs": {}, "good_at": None, "attempt_at": None, "failed_reads": 0})
-    monkeypatch.setattr(hf, "_REPAIR_STORE", {"store": None, "engine": None, "restored": False,
-                                              "clear_ids": set(), "cooldowns": None})
-    monkeypatch.setattr(hf, "_LAST_EVENT_SEQ", {})
-
-
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    _fresh_memory(monkeypatch)
+    reset_fixers_memory(monkeypatch)
     monkeypatch.setattr(hf, "_relation_exists", lambda *_a: True)
     monkeypatch.setattr(hf, "log_issue", MagicMock())
     monkeypatch.setattr(hf, "resolve_source_issues", MagicMock(return_value=0))
-    monkeypatch.setattr(hf, "_slow_repair_reason", lambda *_a: None)
     monkeypatch.setattr(store_mod, "_RELEASE", {"sha": "test-release"})
     monkeypatch.setattr("llm.router.get_llm", lambda *a, **k: pytest.fail("LLM not expected"))
     yield
 
 
-class FakeStore:
-    """The store's interface over a list, shared by "processes" like the table."""
+class FakeStore(MemoryEventStore):
+    """The in-memory adapter, shared by "processes" like the table, with
+    switches for an absent table and failed reads or writes."""
 
     def __init__(self) -> None:
-        self.events: list[RepairEvent] = []
+        super().__init__()
         self.batches: list[list[str]] = []
         self.locks: list[str] = []
         self.absent = False
@@ -99,73 +90,102 @@ class FakeStore:
     def available(self) -> bool:
         return not self.absent
 
-    def record(self, event, source_key, source_name, **fields) -> int:
-        return self.record_many([dict(event=event, source_key=source_key, source_name=source_name, **fields)])[0][0]
-
-    def record_many(self, rows) -> list[tuple[int, datetime]]:
+    def insert(self, conn, events):
         if self.fail_writes:
             raise RuntimeError("connection reset")
-        made = []
-        for row in rows:                                  # all or none, like one transaction
-            reason = row.get("reason")
-            made.append(RepairEvent(
-                len(self.events) + len(made) + 1, datetime.now(timezone.utc),
-                row["source_key"], row["source_name"], row["event"], row.get("fingerprint"),
-                None if reason is None else str(reason)[:300], row.get("skip_until"), row.get("strikes"),
-                row.get("occurred_at"), self._next_seq(row["source_key"], made)))
-        self.events.extend(made)
-        self.batches.append([ev.event for ev in made])
-        return [(ev.id, ev.seq) for ev in made]
-
-    def _next_seq(self, source_key, pending=()):
-        return 1 + max([e.seq for e in [*self.events, *pending] if e.source_key == source_key], default=0)
-
-    def commit(self, source_key, source_name, event, *, recorded_at=None, reason=None, seq=None):
-        """A row another writer committed, with the next seq unless one is given."""
-        ev = RepairEvent(len(self.events) + 1, recorded_at or datetime.now(timezone.utc), source_key,
-                         source_name, event, None, reason, None, None, None,
-                         self._next_seq(source_key) if seq is None else seq)
-        self.events.append(ev)
-        return ev
-
-    from contextlib import contextmanager
+        made = super().insert(conn, events)
+        self.batches.append([ev["event"] for ev in events])
+        return made
 
     @contextmanager
     def locked(self, source_key):
         if self.fail_writes:
             raise RuntimeError("connection reset")
         self.locks.append(source_key)
-        yield "the transaction"
+        with super().locked(source_key) as conn:
+            yield conn
 
-    def read_clears_for(self, _conn, source_key, since):
-        return [e for e in self.events if e.event == "cleared" and e.source_key == source_key
-                and e.recorded_at > since]
-
-    def insert(self, _conn, rows):
-        return self.record_many(rows)
+    def commit(self, source_key, source_name, event, *, recorded_at=None, reason=None, seq=None):
+        """A row another writer committed, with the next seq unless one is given."""
+        ev = RepairEvent(len(self.events) + 1, recorded_at or datetime.now(timezone.utc), source_key,
+                         source_name, event, None, reason, None, None, None,
+                         1 + max((e.seq for e in self.events if e.source_key == source_key), default=0)
+                         if seq is None else seq)
+        self.events.append(ev)
+        return ev
 
     def read_since(self, since):
         self.reads += 1
         if self.fail_reads:
             raise RuntimeError("canceling statement due to statement timeout")
-        return [e for e in self.events if e.recorded_at > since]
+        return super().read_since(since)
 
     def read_clears_since(self, since):
         self.reads += 1
         if self.fail_reads:
             raise RuntimeError("canceling statement due to statement timeout")
-        return [e for e in self.events if e.event == "cleared" and e.recorded_at > since]
+        return super().read_clears_since(since)
 
 
 @pytest.fixture()
 def table(monkeypatch) -> FakeStore:
     fake = FakeStore()
+    # The operator command opens the store itself.
     monkeypatch.setattr(store_mod, "RepairEventStore", lambda _engine: fake)
+    _start(monkeypatch, fake)
     return fake
 
 
-def _restart(monkeypatch) -> None:
-    _fresh_memory(monkeypatch)
+def _start(monkeypatch, store) -> RepairLedger:
+    """A new Hermes process on ``store`` (no holds, no too-slow policy)."""
+    return install_ledger(monkeypatch, store=store)
+
+
+def _restart(monkeypatch, store) -> RepairLedger:
+    return _start(monkeypatch, store)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _pass_at(monkeypatch, hours: float) -> datetime:
+    """The repair paths' clock, ``hours`` from now (past the ordinary cooldown)."""
+    moved = _now() + timedelta(hours=hours)
+    monkeypatch.setattr(hf, "_utcnow", lambda: moved)
+    return moved
+
+
+def _sync(engine: Any = "the engine") -> None:
+    hf._sync_repair_store(engine, OperatorState())
+
+
+def _fail(source: str, reason: str = REASON) -> bool:
+    return rl.LEDGER.record(source, Outcome(rl.FAILED, reason), _now())
+
+
+def _recover(source: str) -> None:
+    rl.LEDGER.record(source, Outcome(rl.RECOVERED), _now())
+
+
+def _refusal(source: str, at: datetime | None = None) -> Refuse | None:
+    verdict = rl.LEDGER.admit(source, at or _now())
+    return verdict if isinstance(verdict, Refuse) else None
+
+
+def _blocked(source: str, at: datetime | None = None) -> str | None:
+    refusal = _refusal(source, at)
+    return refusal.detail if refusal is not None and refusal.reason == rl.SKIP else None
+
+
+def _cooling(source: str, at: datetime | None = None) -> bool:
+    refusal = _refusal(source, at)
+    return refusal is not None and refusal.reason == rl.COOLDOWN
+
+
+def _count(source: str) -> int:
+    view = rl.LEDGER.view(source)
+    return 0 if view is None or view.history.repeated is None else view.history.repeated[1]
 
 
 def _engine(sources: list[str], at: datetime = FAILED_AT) -> Any:
@@ -178,7 +198,7 @@ def _engine(sources: list[str], at: datetime = FAILED_AT) -> Any:
 def _failing_retry(monkeypatch, outcome_note: str = "5 of 5 items failed or partial") -> list[str]:
     calls: list[str] = []
 
-    def retry(name, engine, *, attempt, state, should_continue):
+    def retry(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "FAILED", "outcome": "FAILED", "rows_inserted": 0, "outcome_note": outcome_note}
 
@@ -192,13 +212,20 @@ def _warnings(monkeypatch) -> list[str]:
     return seen
 
 
-def _tables() -> dict:
-    now = time.monotonic()
-    return {
-        "repeated": {k: list(v) for k, v in hf._REPEATED_FAILURES.items()},
-        "skips": {k: (round(until - now, -1), why) for k, (until, why) in hf._DETERMINISTIC_SKIPS.items()},
-        "recovered": dict(hf._REPAIR_RECOVERED_AT),
-    }
+def _tables(ledger: RepairLedger | None = None) -> dict:
+    """What a restart must agree on: counts, long skips in force, recoveries."""
+    ledger = ledger or rl.LEDGER
+    now = _now()
+    out: dict = {"repeated": {}, "skips": {}, "recovered": {}}
+    for key in ledger.sources():
+        hist = ledger.view(key).history
+        if hist.repeated is not None:
+            out["repeated"][key] = list(hist.repeated)
+        if hist.skip_until is not None and hist.skip_until > now:
+            out["skips"][key] = (hist.skip_until, hist.skip_reason)
+        if hist.recovered_at is not None:
+            out["recovered"][key] = hist.recovered_at
+    return out
 
 
 # ── replay is the live rules ───────────────────────────────────────────────
@@ -217,19 +244,20 @@ SEQUENCES = {
 
 @pytest.mark.parametrize("steps", SEQUENCES.values(), ids=SEQUENCES.keys())
 def test_replay_leaves_exactly_what_the_live_calls_left(monkeypatch, table, steps):
-    hf._REPAIR_STORE.update(store=table, engine="the engine")
+    _sync()
     for step in steps:
         if step == "R":
-            hf.note_repair_recovered("Synth_Source")
+            _recover("Synth_Source")
         else:
-            hf.note_repair_failure("Synth_Source", step[2:])
+            _fail("Synth_Source", step[2:])
     live = _tables()
+    assert live["repeated"] or live["recovered"]
 
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
 
     assert _tables() == live
-    assert hf._REPAIR_STORE["store"] is table
+    assert rl.LEDGER.store is table
 
 
 def test_a_missing_long_skip_row_is_rebuilt_from_the_tripping_failure():
@@ -267,54 +295,52 @@ def test_a_long_skip_tripped_before_a_restart_still_holds_after_it(monkeypatch, 
     calls = _failing_retry(monkeypatch)
     engine = _engine(["TIINGO"])
     state = OperatorState()
-    for _ in range(3):
-        state.cooldowns = OperatorState().cooldowns          # past the ordinary cooldown
+    for hours in (1, 2, 3):                                   # past the ordinary cooldown each time
+        tripped_at = _pass_at(monkeypatch, hours)
         hf.diagnose_and_fix_pulls(engine, False, state)
-    assert calls == ["TIINGO"] * 3 and hf.repair_deterministically_blocked("TIINGO")
+    assert calls == ["TIINGO"] * 3 and _blocked("TIINGO", tripped_at)
     assert [e.event for e in table.events] == ["repair_failed"] * 3 + ["long_skip"]
     assert table.batches[-1] == ["repair_failed", "long_skip"], "the trip is one write, not two"
 
-    _restart(monkeypatch)
-    restarted = OperatorState()
-    result = hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, restarted)   # a new process, a new engine
+    _restart(monkeypatch, table)
+    later = _pass_at(monkeypatch, 4)
+    result = hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, OperatorState())   # a new process
 
     assert calls == ["TIINGO"] * 3, "not repaired again after the restart"
     assert result["skipped_deterministic"] == 1
-    reason = hf.repair_deterministically_blocked("TIINGO")
+    reason = _blocked("TIINGO", later)
     assert reason is not None and "same failure 3x in a row" in reason
-    remaining = hf._DETERMINISTIC_SKIPS["tiingo"][0] - time.monotonic()
-    assert 23.9 * 3600 < remaining <= 24 * 3600
+    assert rl.LEDGER.view("TIINGO").history.skip_until - tripped_at == timedelta(hours=24)
 
 
 def test_a_count_short_of_the_threshold_carries_over_and_the_ordinary_cooldown_does_not(monkeypatch, table):
     calls = _failing_retry(monkeypatch)
-    engine = _engine(["polygon"])
     state = OperatorState()
-    for _ in range(2):
-        state.cooldowns = OperatorState().cooldowns
-        hf.diagnose_and_fix_pulls(engine, False, state)
+    for hours in (1, 2):
+        _pass_at(monkeypatch, hours)
+        hf.diagnose_and_fix_pulls(_engine(["polygon"]), False, state)
 
-    _restart(monkeypatch)
-    engine = _engine(["polygon"])
-    restarted = OperatorState()
-    hf.diagnose_and_fix_pulls(engine, False, restarted)
+    _restart(monkeypatch, table)
+    at = _pass_at(monkeypatch, 2)                              # no time has passed since the last attempt
+    hf.diagnose_and_fix_pulls(_engine(["polygon"]), False, OperatorState())
     assert calls == ["polygon"] * 3, "no ordinary cooldown after a restart: retried at once"
-    assert hf.repair_deterministically_blocked("polygon"), "the third failure across the restart trips it"
+    assert _blocked("polygon", at), "the third failure across the restart trips it"
 
 
 def test_a_recovery_before_the_restart_is_still_a_recovery_after_it(monkeypatch, table):
     calls: list[str] = []
 
-    def recovers(name, engine, *, attempt, state, should_continue):
+    def recovers(name, engine, *, attempt, state, should_continue, deadline_at=None):
         calls.append(name)
         return {"status": "SUCCESS", "outcome": "NO_NEW_DATA", "rows_inserted": 0}
 
     monkeypatch.setattr(hf, "_retry_source", recovers)
-    failed_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    failed_at = _now() - timedelta(hours=1)
     hf.diagnose_and_fix_pulls(_engine(["OppInsights"], failed_at), False, OperatorState())
     assert calls == ["OppInsights"]
 
-    _restart(monkeypatch)
+    _restart(monkeypatch, table)
+    _pass_at(monkeypatch, 2)                                   # past the cooldown, which is not kept anyway
     result = hf.diagnose_and_fix_pulls(_engine(["OppInsights"], failed_at), False, OperatorState())
     assert calls == ["OppInsights"], "the same failure is not repaired again"
     assert result["retried"] == 0
@@ -322,29 +348,29 @@ def test_a_recovery_before_the_restart_is_still_a_recovery_after_it(monkeypatch,
 
 def test_the_restore_never_overwrites_what_this_process_already_holds(monkeypatch, table):
     table.events.append(RepairEvent(1, FAILED_AT, "s", "S", "long_skip", "x", "old skip",
-                                    datetime.now(timezone.utc) + timedelta(hours=5), 1, None, 1))
-    hf._DETERMINISTIC_SKIPS["s"] = (time.monotonic() + 60, "this process's own skip")
-    state = OperatorState()
-    state.cooldowns.record_attempt("S", success=True)
+                                    _now() + timedelta(hours=5), 1, None, 1))
+    # Recorded before this process first reached the store (memory only).
+    rl.LEDGER.record("S", Outcome(rl.DETERMINISTIC, "this process's own skip"), _now())
 
-    hf._sync_repair_store("the engine", state)
+    _sync()
 
-    assert hf._DETERMINISTIC_SKIPS["s"][1] == "this process's own skip"
-    assert state.cooldowns.get_status("S")["consecutive_fails"] == 0
+    assert _blocked("S") == "this process's own skip"
+    assert rl.LEDGER.view("S").consecutive_fails == 1
 
 
-@pytest.mark.parametrize("record", [
-    lambda: hf._record_deterministic_failure("USDA_NASS", "USDA_NASS_API_KEY is not configured"),
-    lambda: hf._record_deterministic_failure("GDELT", "AttributeError: no pull_all"),
-    lambda: hf._record_deterministic_failure("YFinance_Daily", "no retry handler: none"),
+@pytest.mark.parametrize("source, outcome", [
+    ("USDA_NASS", Outcome(rl.DETERMINISTIC, "USDA_NASS_API_KEY is not configured")),
+    ("GDELT", Outcome(rl.DETERMINISTIC, "AttributeError: no pull_all")),
+    ("YFinance_Daily", Outcome(rl.NO_HANDLER, "none")),
 ], ids=["missing key", "code defect", "no handler"])
-def test_skips_a_deploy_or_env_fix_ends_are_not_kept(monkeypatch, table, record):
-    hf._REPAIR_STORE.update(store=table, engine="the engine")
-    record()
+def test_skips_a_deploy_or_env_fix_ends_are_not_kept(monkeypatch, table, source, outcome):
+    _sync()
+    rl.LEDGER.record(source, outcome, _now())
+    assert _blocked(source) is not None
     assert table.events == []
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
-    assert hf._DETERMINISTIC_SKIPS == {}, "the restart is the retry the fix needs"
+    _restart(monkeypatch, table)
+    _sync()
+    assert _blocked(source) is None, "the restart is the retry the fix needs"
 
 
 # ── an operator clear ──────────────────────────────────────────────────────
@@ -355,18 +381,23 @@ def test_an_operator_clear_lets_the_running_process_retry_once(monkeypatch, tabl
     warnings = _warnings(monkeypatch)
     state = OperatorState()
     engine = _engine(["TIINGO"])
-    for _ in range(4):
-        state.cooldowns = OperatorState().cooldowns
+    for hours in (1, 2, 3, 4):
+        _pass_at(monkeypatch, hours)
         hf.diagnose_and_fix_pulls(engine, False, state)
     assert calls == ["TIINGO"] * 3
 
-    store_mod.RepairEventStore(engine).record("cleared", "tiingo", "TIINGO", reason="FNGR delisted, list fixed")
+    table.record("cleared", "tiingo", "TIINGO", reason="FNGR delisted, list fixed")
     hf.diagnose_and_fix_pulls(engine, False, state)
 
     assert calls == ["TIINGO"] * 4, "retried on the next pass, without a restart"
     assert sum("cleared by an operator: FNGR delisted, list fixed" in w for w in warnings) == 1
+    _pass_at(monkeypatch, 6)
     hf.diagnose_and_fix_pulls(engine, False, state)
     assert sum("cleared by an operator" in w for w in warnings) == 1, "applied once"
+
+
+def _own_skip(source: str = "TIINGO", why: str = "held") -> None:
+    rl.LEDGER.record(source, Outcome(rl.DETERMINISTIC, why), _now())
 
 
 def test_a_clear_stamped_before_the_restore_but_committed_after_it_is_applied(monkeypatch, table):
@@ -374,38 +405,38 @@ def test_a_clear_stamped_before_the_restore_but_committed_after_it_is_applied(mo
     whose transaction was open during the restore read appears later with an
     earlier time. The rescan reaches back far enough to see it."""
     warnings = _warnings(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
-    hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held")
+    _sync()
+    _own_skip()
     table.commit("tiingo", "TIINGO", "cleared", reason="opened before the restore read",
-                 recorded_at=datetime.now(timezone.utc) - timedelta(minutes=2))
-    hf._sync_repair_store("the engine", OperatorState())
-    assert "tiingo" not in hf._DETERMINISTIC_SKIPS
+                 recorded_at=_now() - timedelta(minutes=2))
+    _sync()
+    assert _blocked("TIINGO") is None
     assert sum("cleared by an operator" in w for w in warnings) == 1
 
 
 def test_a_clear_stamped_eleven_minutes_before_the_start_and_committed_after_it_is_applied(monkeypatch, table):
     """No time floor: the whole replay window is rescanned for unseen clears."""
-    hf._sync_repair_store("the engine", OperatorState())
-    hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held")
+    _sync()
+    _own_skip()
     table.commit("tiingo", "TIINGO", "cleared", reason="a transaction open across the restore",
-                 recorded_at=datetime.now(timezone.utc) - timedelta(minutes=11))
-    hf._sync_repair_store("the engine", OperatorState())
-    assert "tiingo" not in hf._DETERMINISTIC_SKIPS
+                 recorded_at=_now() - timedelta(minutes=11))
+    _sync()
+    assert _blocked("TIINGO") is None
 
 
 def test_a_clear_numbered_before_the_sources_last_event_is_superseded_live_and_on_restart(monkeypatch, table):
     """Order is the source's seq. A clear whose number is below the trip's
     (committed before it by a writer this process did not read) is
     superseded live and in a replay alike: the skip stands."""
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", REASON)
+        _fail("TIINGO")
     table.commit("tiingo", "TIINGO", "cleared", reason="numbered first", seq=3)  # below the long skip's 4
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     live = _tables()
     assert "tiingo" in live["skips"]
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live
 
 
@@ -414,72 +445,65 @@ def test_a_clear_committed_after_the_trip_lifts_it_whatever_its_timestamp(monkey
     """Codex 6095402357 (2): wall time is not the order. A clear committed
     after the trip, stamped at the same instant or a second earlier (a
     clock step), lifts the skip live and after a restart."""
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", REASON)
+        _fail("TIINGO")
     trip_at = table.events[-1].recorded_at
     table.commit("tiingo", "TIINGO", "cleared", reason="after the trip",
                  recorded_at=trip_at if stamp == "the same instant" else trip_at - timedelta(seconds=1))
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     live = _tables()
     assert live["skips"] == {} and "tiingo" not in live["repeated"]
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live
 
 
 def test_after_a_restart_a_clear_numbered_before_the_restored_trip_is_superseded(monkeypatch, table):
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", REASON)
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+        _fail("TIINGO")
+    _restart(monkeypatch, table)
+    _sync()
     table.commit("tiingo", "TIINGO", "cleared", reason="numbered first", seq=3)  # below the long skip's 4
-    hf._sync_repair_store("the engine", OperatorState())
-    assert hf.repair_deterministically_blocked("TIINGO") is not None
+    _sync()
+    assert _blocked("TIINGO") is not None
     live = _tables()
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live
 
 
 def test_a_clear_typed_with_spaces_drops_the_cooldown_recorded_with_underscores(monkeypatch, table, capsys):
     """Codex 6095402357 (1): the clear command takes "Asset Registries"; the
-    live cooldown is "Asset_Registries". Both the durable state and the
-    cooldown are dropped."""
+    live state is "Asset_Registries". One key: the durable state and the
+    cooldown are both dropped."""
     monkeypatch.setattr("db.get_engine", lambda: "the engine")
-    state = OperatorState()
-    hf._sync_repair_store("the engine", state)
+    _sync()
     for _ in range(3):
-        state.cooldowns.record_attempt("Asset_Registries", success=False, error="x")
-        hf.note_repair_failure("Asset_Registries", REASON)
-    assert state.cooldowns.can_retry("Asset_Registries") is False
+        _fail("Asset_Registries")
+    assert _blocked("Asset_Registries") is not None
     assert store_mod.main(["clear", "Asset Registries", "--reason", "fixed upstream"]) == 0
-    hf._sync_repair_store("the engine", state)
-    assert hf.repair_deterministically_blocked("Asset_Registries") is None
-    assert state.cooldowns.get_status("Asset_Registries") is None
-    assert state.cooldowns.can_retry("Asset_Registries") is True
-
-
-def _count(source: str) -> int:
-    entry = hf._REPEATED_FAILURES.get(hf._normalize_source_key(source))
-    return 0 if entry is None else entry[1]
+    _sync()
+    assert _blocked("Asset_Registries") is None
+    assert not _cooling("Asset_Registries")
+    assert rl.LEDGER.view("asset registries").last_attempt is None
 
 
 def test_a_clear_committed_between_two_failures_restarts_the_count_before_the_next_pass(monkeypatch, table):
     """Codex 6094982867, first path: failure, a committed clear, a failure,
     no pass in between. The second failure is counted after the clear."""
-    hf._sync_repair_store("the engine", OperatorState())
-    hf.note_repair_failure("TIINGO", REASON)
+    _sync()
+    _fail("TIINGO")
     table.record("cleared", "tiingo", "TIINGO", reason="between polls")
-    hf.note_repair_failure("TIINGO", REASON)
+    _fail("TIINGO")
     assert _count("TIINGO") == 1
-    hf._sync_repair_store("the engine", OperatorState())             # the next pass changes nothing
+    _sync()                                                    # the next pass changes nothing
     live = _tables()
     assert live["repeated"]["tiingo"][1] == 1
 
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live
 
 
@@ -487,80 +511,65 @@ def test_a_clear_between_two_failures_and_a_third_does_not_trip_a_long_skip(monk
     """Codex 6094982867, second path: two failures, a committed clear, one
     failure. Counted from memory alone the third would trip and store a
     long skip the clear had ruled out."""
-    hf._sync_repair_store("the engine", OperatorState())
-    hf.note_repair_failure("TIINGO", REASON)
-    hf.note_repair_failure("TIINGO", REASON)
+    _sync()
+    _fail("TIINGO")
+    _fail("TIINGO")
     table.record("cleared", "tiingo", "TIINGO", reason="between polls")
-    assert hf.note_repair_failure("TIINGO", REASON) is False
-    assert hf.repair_deterministically_blocked("TIINGO") is None
+    assert _fail("TIINGO") is False
+    assert _blocked("TIINGO") is None
     assert "long_skip" not in [e.event for e in table.events]
-    hf._sync_repair_store("the engine", OperatorState())
+    _sync()
     live = _tables()
 
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live and live["skips"] == {}
 
 
-def _retry_now_live_and_after_restart(monkeypatch, state, source="TIINGO") -> tuple[bool, bool]:
-    live = state.cooldowns.can_retry(source)
-    _restart(monkeypatch)
-    cold = OperatorState()
-    hf._sync_repair_store("the engine", cold)
-    return live, cold.cooldowns.can_retry(source)
+@pytest.mark.parametrize("order, live_cooling, count", [
+    # The clear is applied before an attempt made after it: that attempt is
+    # the retry the clear allowed, and its failure earns the ordinary
+    # cooldown and restarts the count at 1.
+    ("failure, clear, failure", True, 1),
+    # A clear after the attempts drops their cooldown and their count.
+    ("failure, failure, clear, pass", False, 0),
+    # A budget stop stores nothing; the clear still drops its cooldown.
+    ("failure, budget stop, clear, pass", False, 0),
+])
+def test_a_clear_is_applied_where_it_was_committed_live_and_after_a_restart(
+        monkeypatch, table, order, live_cooling, count):
+    """Codex 6095079697, 6095220439 and 6095305914, in the ledger's one order:
+    each record applies the source's committed clears first, then folds the
+    attempt. The ordinary cooldown is process memory, so a restart never
+    holds the retry: it is never stricter than the running process."""
+    _sync()
+    steps = order.split(", ")
+    for step in steps:
+        if step == "failure":
+            _fail("TIINGO")
+        elif step == "budget stop":
+            rl.LEDGER.record("TIINGO", Outcome(rl.BUDGET_STOPPED), _now())
+        elif step == "clear":
+            table.record("cleared", "tiingo", "TIINGO", reason="between polls")
+        else:
+            _sync()
+    assert _cooling("TIINGO") is live_cooling
+    assert _count("TIINGO") == count
 
-
-def test_a_clear_taken_in_by_a_repair_write_drops_the_ordinary_cooldown(monkeypatch, table):
-    """Codex 6095079697's order: two failed attempts, a committed clear, one
-    more attempt and failure before the next pass. The clear drops the
-    cooldown; neither the running nor a restarted Hermes holds the retry."""
-    state = OperatorState()
-    hf._sync_repair_store("the engine", state)
-    for _ in range(2):
-        state.cooldowns.record_attempt("TIINGO", success=False, error="puller reported FAILED")
-        hf.note_repair_failure("TIINGO", REASON)
-    table.record("cleared", "tiingo", "TIINGO", reason="between polls")
-    state.cooldowns.record_attempt("TIINGO", success=False, error="puller reported FAILED")
-    hf.note_repair_failure("TIINGO", REASON)
-    hf._sync_repair_store("the engine", state)
-    assert _retry_now_live_and_after_restart(monkeypatch, state) == (True, True)
-
-
-@pytest.mark.parametrize("order", ["attempt, pass, note", "attempt, note, pass", "attempt only, pass"])
-def test_whatever_the_order_a_clear_leaves_the_retry_allowed_live_and_after_restart(monkeypatch, table, order):
-    """Codex 6095220439 and 6095305914: the pass applying the clear between an
-    attempt and its stored failure; after it; and an attempt whose outcome
-    is never stored (a missing key, a budget stop). The ordinary cooldown is
-    process memory and every clear drops it, so all three agree."""
-    state = OperatorState()
-    hf._sync_repair_store("the engine", state)
-    for _ in range(2):
-        state.cooldowns.record_attempt("TIINGO", success=False, error="puller reported FAILED")
-        hf.note_repair_failure("TIINGO", REASON)
-    table.record("cleared", "tiingo", "TIINGO", reason="between polls")
-    state.cooldowns.record_attempt("TIINGO", success=False, error="TIINGO_API_KEY is not configured")
-    if order == "attempt, pass, note":
-        hf._sync_repair_store("the engine", state)
-        hf.note_repair_failure("TIINGO", REASON)
-    elif order == "attempt, note, pass":
-        hf.note_repair_failure("TIINGO", REASON)
-        hf._sync_repair_store("the engine", state)
-    else:
-        hf._sync_repair_store("the engine", state)
-    assert _retry_now_live_and_after_restart(monkeypatch, state) == (True, True)
+    _restart(monkeypatch, table)
+    _sync()
+    assert not _cooling("TIINGO")
+    assert _count("TIINGO") == count, "the count after the clear is restored exactly"
 
 
 def test_after_a_restart_no_ordinary_cooldown_is_restored(monkeypatch, table):
-    state = OperatorState()
-    hf._sync_repair_store("the engine", state)
+    _sync()
     for _ in range(2):
-        state.cooldowns.record_attempt("TIINGO", success=False, error="x")
-        hf.note_repair_failure("TIINGO", REASON)
-    assert state.cooldowns.can_retry("TIINGO") is False
-    _restart(monkeypatch)
-    cold = OperatorState()
-    hf._sync_repair_store("the engine", cold)
-    assert cold.cooldowns.get_status("TIINGO") is None
+        _fail("TIINGO")
+    assert _cooling("TIINGO")
+    _restart(monkeypatch, table)
+    _sync()
+    assert rl.LEDGER.view("TIINGO").last_attempt is None
     assert _count("TIINGO") == 2, "the count is restored; the pacing is not"
 
 
@@ -569,43 +578,36 @@ def test_live_and_replayed_bookkeeping_agree_after_every_step(monkeypatch, table
     """Random interleavings of failures (two reasons), recoveries, clears and
     passes over three sources, with clears landing between passes: after
     every pass a cold replay of what is stored leaves exactly the live
-    tables."""
+    state."""
     import random
 
     rng = random.Random(seed)
-    hf._sync_repair_store("the engine", OperatorState())
+    live_ledger = rl.LEDGER
+    _sync()
     sources = ["Alpha", "Beta", "Gamma"]
     for _step in range(120):
         source = rng.choice(sources)
         roll = rng.random()
         if roll < 0.6:
-            hf.note_repair_failure(source, rng.choice([REASON, "HTTP 503"]))
+            _fail(source, rng.choice([REASON, "HTTP 503"]))
         elif roll < 0.75:
-            hf.note_repair_recovered(source)
+            _recover(source)
         elif roll < 0.9:
-            table.record("cleared", hf._normalize_source_key(source), source, reason="operator")
+            table.record("cleared", rl.source_key(source), source, reason="operator")
         if rng.random() < 0.5:
             continue                                                # no pass yet: clears pile up
-        hf._sync_repair_store("the engine", OperatorState())       # a pass applies new clears
-        live = _tables()
-        memory = {name: getattr(hf, name) for name in
-                  ("_REPEATED_FAILURES", "_DETERMINISTIC_SKIPS", "_REPAIR_RECOVERED_AT", "_LAST_EVENT_SEQ")}
-        snapshot = {k: dict(v) for k, v in memory.items()}
-        _restart(monkeypatch)
-        hf._sync_repair_store("the engine", OperatorState())
-        assert _tables() == live, f"step {_step}"
-        for name, saved in snapshot.items():                       # carry on from the live process
-            monkeypatch.setattr(hf, name, saved)
-        hf._REPAIR_STORE.update(store=table, engine="the engine", restored=True,
-                                clear_ids={e.id for e in table.events if e.event == "cleared"})
+        _sync()                                                     # a pass applies new clears
+        cold = RepairLedger(open_store=lambda _e: table, holds=lambda: {})
+        cold.sync("the engine")
+        assert _tables(cold) == _tables(live_ledger), f"step {_step}"
 
 
 def test_a_clear_recorded_while_hermes_was_down_is_part_of_the_restore(monkeypatch, table):
-    until = datetime.now(timezone.utc) + timedelta(hours=20)
+    until = _now() + timedelta(hours=20)
     table.record("long_skip", "tiingo", "TIINGO", fingerprint="x", reason="same failure 3x", skip_until=until, strikes=1)
     table.record("cleared", "tiingo", "TIINGO", reason="fixed")
-    hf._sync_repair_store("the engine", OperatorState())
-    assert hf.repair_deterministically_blocked("TIINGO") is None
+    _sync()
+    assert _blocked("TIINGO") is None
 
 
 # ── without the table, or when it fails ────────────────────────────────────
@@ -616,8 +618,8 @@ def test_without_the_table_hermes_works_in_memory_says_so_once_and_looks_again(m
     calls = _failing_retry(monkeypatch)
     warnings = _warnings(monkeypatch)
     state = OperatorState()
-    for _ in range(4):
-        state.cooldowns = OperatorState().cooldowns
+    for hours in (1, 2, 3, 4):
+        _pass_at(monkeypatch, hours)
         hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, state)
 
     assert calls == ["TIINGO"] * 3, "the in-memory long skip works as before"
@@ -626,7 +628,7 @@ def test_without_the_table_hermes_works_in_memory_says_so_once_and_looks_again(m
 
     table.absent = False                                          # the migration is applied
     hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, state)
-    assert hf._REPAIR_STORE["store"] is table
+    assert rl.LEDGER.store is table
 
 
 def test_a_failed_read_keeps_memory_and_is_tried_again(monkeypatch, table):
@@ -634,28 +636,28 @@ def test_a_failed_read_keeps_memory_and_is_tried_again(monkeypatch, table):
     warnings = _warnings(monkeypatch)
     _failing_retry(monkeypatch)
     hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, OperatorState())
-    assert hf._REPAIR_STORE["store"] is None
+    assert rl.LEDGER.store is None
     assert any("Repair history not read (RuntimeError)" in w for w in warnings)
     assert not any("statement timeout" in w for w in warnings)
 
     table.fail_reads = False
     hf.diagnose_and_fix_pulls(_engine(["TIINGO"]), False, OperatorState())
-    assert hf._REPAIR_STORE["store"] is table
+    assert rl.LEDGER.store is table
 
 
 def test_a_failed_write_keeps_the_in_memory_count_and_warns_once(monkeypatch, table):
-    hf._REPAIR_STORE.update(store=table, engine="the engine")
+    _sync()
     table.fail_writes = True
     warnings = _warnings(monkeypatch)
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", REASON)
-    assert hf.repair_deterministically_blocked("TIINGO") is not None
+        _fail("TIINGO")
+    assert _blocked("TIINGO") is not None
     assert sum("Repair event not stored (RuntimeError)" in w for w in warnings) == 1
 
 
 def test_concurrent_failures_are_all_recorded(monkeypatch, table):
-    hf._REPAIR_STORE.update(store=table, engine="the engine")
-    threads = [threading.Thread(target=hf.note_repair_failure, args=(f"S{n}", REASON)) for n in range(20)]
+    _sync()
+    threads = [threading.Thread(target=_fail, args=(f"S{n}",)) for n in range(20)]
     for t in threads:
         t.start()
     for t in threads:
@@ -675,9 +677,9 @@ SECRET_REASON = (f"HTTPError: 403 for url https://api.example.test/v2/aggs?apiKe
 
 
 def test_reasons_are_redacted_before_they_are_stored_and_still_count_alike(monkeypatch, table):
-    hf._REPAIR_STORE.update(store=table, engine="the engine")
+    _sync()
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", SECRET_REASON)
+        _fail("TIINGO", SECRET_REASON)
     live = _tables()
 
     stored = " ".join(f"{e.fingerprint} {e.reason}" for e in table.events)
@@ -685,8 +687,8 @@ def test_reasons_are_redacted_before_they_are_stored_and_still_count_alike(monke
     assert "[REDACTED]" in stored or "?" not in stored
     assert [e.event for e in table.events] == ["repair_failed"] * 3 + ["long_skip"]
 
-    _restart(monkeypatch)
-    hf._sync_repair_store("the engine", OperatorState())
+    _restart(monkeypatch, table)
+    _sync()
     assert _tables() == live, "the live fingerprint is the redacted one, so a restart compares alike"
 
 
@@ -709,6 +711,94 @@ def test_the_commands_write_one_clear_and_show_what_a_restart_restores(monkeypat
     assert table.events[-1].reason == "fixed"
     table.absent = True
     assert store_mod.main(["show"]) == 1
+
+
+def test_a_pass_applies_each_clear_once_and_then_leaves_it(monkeypatch, table):
+    _sync()
+    _own_skip()
+    table.locks.clear()
+    table.record("cleared", "tiingo", "TIINGO", reason="once")
+    _sync()
+    assert _blocked("TIINGO") is None and table.locks == ["tiingo"]
+    for _ in range(3):
+        _sync()
+    assert table.locks == ["tiingo"], "a consumed clear takes no lock on later passes"
+
+
+def test_applying_a_clear_twice_changes_nothing_the_second_time(monkeypatch, table):
+    """A clear the pass applied is read again by the source's next write (its
+    store transaction reads the source's clears): it is then not after the
+    source's newest event, so it is superseded and the new skip stands."""
+    _sync()
+    _own_skip()
+    table.record("cleared", "tiingo", "TIINGO", reason="once")
+    _sync()
+    assert _blocked("TIINGO") is None
+    _own_skip(why="held again")
+    assert _blocked("TIINGO") == "held again"
+
+
+def test_one_ledger_entry_per_source_however_it_is_spelled(monkeypatch, table):
+    """Q4: one key for the in-flight claim, the backlog, the ledger and the cooldown."""
+    for spelling in ("Asset Registries", "asset-registries"):
+        rl.LEDGER.record(spelling, Outcome(rl.BUDGET_STOPPED), _now())
+    assert rl.LEDGER.sources() == ["asset_registries"]
+    assert rl.LEDGER.view("Asset_Registries").consecutive_fails == 2
+    assert _cooling("ASSET REGISTRIES")
+
+
+class _GrowsWhileRead(dict):
+    """A cooldown table that gains an entry for another source the moment
+    anything iterates it: the interleaving of Codex 6095577140."""
+
+    def __iter__(self):
+        inner = super().__iter__()
+        for n, key in enumerate(inner):
+            yield key
+            if n == 0:
+                self["some_other_source"] = {"consecutive_fails": 1}
+
+
+def test_a_task_cooldown_forget_is_one_pop_while_other_entries_are_recorded():
+    """Codex 6095577140, on the task cooldowns OperatorState.cooldowns still
+    keeps (sources are paced by the ledger): forget never scans the table."""
+    state = OperatorState()
+    state.cooldowns.record_attempt("Asset_Registries", success=False, error="x")
+    state.cooldowns.record_attempt("Other", success=False, error="y")
+    state.cooldowns._sources = _GrowsWhileRead(state.cooldowns._sources)
+    state.cooldowns.forget("Asset Registries")
+    assert state.cooldowns.get_status("Asset_Registries") is None
+    assert state.cooldowns.get_status("other")["consecutive_fails"] == 1
+    state.cooldowns.forget("Asset Registries")                         # idempotent
+
+
+def test_clears_and_attempts_on_many_threads_never_raise(monkeypatch, table):
+    _sync()
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def record():
+        n = 0
+        while not stop.is_set():
+            try:
+                rl.LEDGER.record(f"Source {n % 50}", Outcome(rl.BUDGET_STOPPED), _now())
+                rl.LEDGER.cooling_sources(_now())
+            except BaseException as exc:                              # noqa: BLE001 - the assertion
+                errors.append(exc)
+            n += 1
+
+    workers = [threading.Thread(target=record) for _ in range(4)]
+    for w in workers:
+        w.start()
+    try:
+        for n in range(300):
+            table.record("cleared", f"source_{n % 50}", f"source-{n % 50}", reason="x")
+            _sync()
+    finally:
+        stop.set()
+        for w in workers:
+            w.join(10)
+    assert errors == []
 
 
 # ── PostgreSQL: the real migration, table and restart ──────────────────────
@@ -750,6 +840,11 @@ def _upgrade(engine) -> None:
             migration.op = real_op
 
 
+def _pg_process(monkeypatch, pg_engine, store=None) -> RepairLedger:
+    """A new Hermes process on the ledger's PostgreSQL adapter."""
+    return _start(monkeypatch, store or store_mod.RepairEventStore(pg_engine))
+
+
 def test_real_types_the_migration_creates_a_table_that_refuses_incomplete_rows(pg_engine):
     _upgrade(pg_engine)
     _upgrade(pg_engine)                                           # a second upgrade is a no-op
@@ -782,7 +877,7 @@ def test_real_types_the_store_round_trips_and_reads_only_what_it_is_asked(pg_eng
     assert [e.event for e in events] == ["repair_failed", "long_skip", "cleared"]
     assert len(events[0].reason) == 300 and events[1].skip_until == until and events[1].strikes == 1
     assert [e.id for e in real.read_clears_since(datetime(2000, 1, 1, tzinfo=timezone.utc))] == [clear]
-    assert real.read_clears_since(datetime.now(timezone.utc) + timedelta(minutes=1)) == []
+    assert real.read_clears_since(_now() + timedelta(minutes=1)) == []
     with pg_engine.connect() as conn:
         assert conn.execute(text("SELECT DISTINCT release FROM hermes_repair_events")).scalar() == "test-release"
     with pytest.raises(ValueError):
@@ -803,56 +898,26 @@ def test_real_types_a_long_skip_survives_a_restart_on_real_rows(pg_engine, monke
     write their rows; a restart reads them back and does not repair; a clear
     row lets the running process repair again."""
     _upgrade(pg_engine)
+    _pg_process(monkeypatch, pg_engine)
     calls = _failing_retry(monkeypatch)
-    rows = [("TIINGO", 3, FAILED_AT, "synthetic failure")]
-
-    class _Failed:
-        """The pass's own failed-pull query answers TIINGO; the store's reads go to PostgreSQL."""
-
-        def __init__(self, engine):
-            self.engine = engine
-
-        def connect(self):
-            outer = self
-
-            class _Conn:
-                def __enter__(self_inner):
-                    self_inner.conn = outer.engine.connect()
-                    return self_inner
-
-                def __exit__(self_inner, *exc):
-                    self_inner.conn.close()
-
-                def execute(self_inner, statement, params=None):
-                    if "FROM hermes_repair_events" in str(statement) or "to_regclass" in str(statement):
-                        return self_inner.conn.execute(statement, params or {})
-                    result = MagicMock()
-                    result.fetchall.return_value = rows
-                    return result
-
-            return _Conn()
-
-        def begin(self):
-            return self.engine.begin()
-
-    engine = _Failed(pg_engine)
+    engine = _engine(["TIINGO"])                     # the failed-pull query; the store is PostgreSQL
     state = OperatorState()
-    for _ in range(3):
-        state.cooldowns = OperatorState().cooldowns
+    for hours in (1, 2, 3):
+        _pass_at(monkeypatch, hours)
         hf.diagnose_and_fix_pulls(engine, False, state)
     assert calls == ["TIINGO"] * 3
     with pg_engine.connect() as conn:
         assert [r[0] for r in conn.execute(text(
             "SELECT event FROM hermes_repair_events ORDER BY id")).fetchall()] == ["repair_failed"] * 3 + ["long_skip"]
 
-    _restart(monkeypatch)
+    _pg_process(monkeypatch, pg_engine)              # a restart
+    at = _pass_at(monkeypatch, 4)
     restarted = OperatorState()
     hf.diagnose_and_fix_pulls(engine, False, restarted)
     assert calls == ["TIINGO"] * 3
-    assert "same failure 3x in a row" in hf.repair_deterministically_blocked("TIINGO")
+    assert "same failure 3x in a row" in _blocked("TIINGO", at)
 
     store_mod.RepairEventStore(pg_engine).record("cleared", "tiingo", "TIINGO", reason="fixed")
-    restarted.cooldowns = OperatorState().cooldowns
     hf.diagnose_and_fix_pulls(engine, False, restarted)
     assert calls == ["TIINGO"] * 4
 
@@ -881,7 +946,7 @@ def test_real_types_rows_cannot_be_rewritten_by_any_role_and_grid_may_only_read_
 def test_real_types_the_tripping_failure_and_its_long_skip_are_stored_together_or_not_at_all(pg_engine):
     _upgrade(pg_engine)
     real = store_mod.RepairEventStore(pg_engine)
-    until = datetime.now(timezone.utc) + timedelta(hours=24)
+    until = _now() + timedelta(hours=24)
     with pytest.raises(Exception, match="check constraint"):
         real.record_many([
             dict(event="repair_failed", source_key="tiingo", source_name="TIINGO", fingerprint="f", reason="r"),
@@ -903,12 +968,12 @@ def test_real_types_a_clear_that_commits_after_a_later_one_is_still_applied(pg_e
     commits after the second; the pass that sees only the second must not
     skip the first when it commits (an id is not a commit order)."""
     _upgrade(pg_engine)
+    _pg_process(monkeypatch, pg_engine)
     warnings = _warnings(monkeypatch)
-    state = OperatorState()
-    hf._sync_repair_store(pg_engine, state)                       # restored: nothing yet
-    assert hf._REPAIR_STORE["restored"] is True
-    far = time.monotonic() + 3600
-    hf._DETERMINISTIC_SKIPS.update(tiingo=(far, "held"), polygon=(far, "held"))
+    _sync(pg_engine)                                              # restored: nothing yet
+    assert rl.LEDGER.store is not None
+    _own_skip("TIINGO")
+    _own_skip("polygon")
 
     slow = pg_engine.connect()
     slow_tx = slow.begin()
@@ -922,20 +987,20 @@ def test_real_types_a_clear_that_commits_after_a_later_one_is_still_applied(pg_e
                 "SELECT min(id), max(id) FROM hermes_repair_events")).one()
         assert lower == higher                                    # only the committed one is visible
 
-        hf._sync_repair_store(pg_engine, state)
-        assert "polygon" not in hf._DETERMINISTIC_SKIPS and "tiingo" in hf._DETERMINISTIC_SKIPS
+        _sync(pg_engine)
+        assert _blocked("polygon") is None and _blocked("TIINGO") is not None
         slow_tx.commit()
     finally:
         if slow_tx.is_active:
             slow_tx.rollback()
         slow.close()
-    hf._sync_repair_store(pg_engine, state)
-    assert "tiingo" not in hf._DETERMINISTIC_SKIPS, "the lower-id clear that committed later is applied"
+    _sync(pg_engine)
+    assert _blocked("TIINGO") is None, "the lower-id clear that committed later is applied"
     with pg_engine.connect() as conn:
         ids = sorted(r[0] for r in conn.execute(text("SELECT id FROM hermes_repair_events")).fetchall())
     assert ids[0] < ids[1] and ids[0] != higher, "the late commit holds the lower id"
 
-    hf._sync_repair_store(pg_engine, state)
+    _sync(pg_engine)
     assert sum("cleared by an operator" in w for w in warnings) == 2, "each clear applied once"
 
 
@@ -948,19 +1013,19 @@ def test_real_types_a_clear_racing_a_trip_on_one_source_is_read_alike_live_and_o
     the clear, so the trip is ordered after it, and the live pass and a cold
     replay both keep the skip. The other way round, both clear it."""
     _upgrade(pg_engine)
-    state = OperatorState()
-    hf._sync_repair_store(pg_engine, state)
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     real = store_mod.RepairEventStore(pg_engine)
     if not clear_first:
         for _ in range(3):
-            hf.note_repair_failure("TIINGO", REASON)
+            _fail("TIINGO")
 
     conn = pg_engine.connect()
     tx = conn.begin()
     try:
         real.insert(conn, [dict(event="cleared", source_key="tiingo", source_name="TIINGO", reason="racing")])
         if clear_first:
-            trip = threading.Thread(target=lambda: [hf.note_repair_failure("TIINGO", REASON) for _ in range(3)])
+            trip = threading.Thread(target=lambda: [_fail("TIINGO") for _ in range(3)])
             trip.start()
             time.sleep(0.5)
             assert trip.is_alive(), "the trip waits for the open clear"
@@ -976,11 +1041,11 @@ def test_real_types_a_clear_racing_a_trip_on_one_source_is_read_alike_live_and_o
         trip.join(10)
         assert not trip.is_alive()
 
-    hf._sync_repair_store(pg_engine, state)                        # the live pass sees the clear
-    held_live = hf.repair_deterministically_blocked("TIINGO") is not None
-    _restart(monkeypatch)
-    hf._sync_repair_store(pg_engine, OperatorState())              # a cold replay
-    held_replayed = hf.repair_deterministically_blocked("TIINGO") is not None
+    _sync(pg_engine)                                               # the live pass sees the clear
+    held_live = _blocked("TIINGO") is not None
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)                                               # a cold replay
+    held_replayed = _blocked("TIINGO") is not None
 
     assert held_live is held_replayed is clear_first
     with pg_engine.connect() as c:
@@ -994,22 +1059,22 @@ def test_real_types_a_backdated_clear_committed_after_the_restore_is_applied(pg_
     """Codex 6094893412 (2): a clear stamped eleven minutes before the start,
     committed after the restore read. The whole window is rescanned."""
     _upgrade(pg_engine)
-    state = OperatorState()
+    _pg_process(monkeypatch, pg_engine)
     conn = pg_engine.connect()
     tx = conn.begin()
     try:
         conn.execute(text(
             "INSERT INTO hermes_repair_events (recorded_at, source_key, source_name, event, reason, seq) "
             "VALUES (clock_timestamp() - interval '11 minutes', 'tiingo', 'TIINGO', 'cleared', 'open', 1)"))
-        hf._sync_repair_store(pg_engine, state)                    # the restore cannot see it yet
-        hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held")
+        _sync(pg_engine)                                           # the restore cannot see it yet
+        _own_skip("TIINGO")
         tx.commit()
     finally:
         if tx.is_active:
             tx.rollback()
         conn.close()
-    hf._sync_repair_store(pg_engine, state)
-    assert "tiingo" not in hf._DETERMINISTIC_SKIPS
+    _sync(pg_engine)
+    assert _blocked("TIINGO") is None
 
 
 def test_real_types_a_row_is_numbered_after_the_source_lock_not_at_its_transaction_start(pg_engine):
@@ -1041,16 +1106,17 @@ def test_real_types_a_clear_between_failures_restarts_the_count_on_real_rows(pg_
     """Codex 6094982867 on PostgreSQL: two failures, a committed clear, one
     failure, no pass in between: no long skip, live or after a restart."""
     _upgrade(pg_engine)
-    hf._sync_repair_store(pg_engine, OperatorState())
-    hf.note_repair_failure("TIINGO", REASON)
-    hf.note_repair_failure("TIINGO", REASON)
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
+    _fail("TIINGO")
+    _fail("TIINGO")
     store_mod.RepairEventStore(pg_engine).record("cleared", "tiingo", "TIINGO", reason="between polls")
-    assert hf.note_repair_failure("TIINGO", REASON) is False
+    assert _fail("TIINGO") is False
     assert _count("TIINGO") == 1
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _sync(pg_engine)
     live = _tables()
-    _restart(monkeypatch)
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     assert _tables() == live and live["skips"] == {}
     with pg_engine.connect() as c:
         assert [r[0] for r in c.execute(text(
@@ -1064,16 +1130,17 @@ def test_real_types_a_failure_waits_for_an_open_clear_before_it_reads_the_count(
     third failure waits, then sees the clear and counts from it: no long
     skip, live or after a restart."""
     _upgrade(pg_engine)
-    hf._sync_repair_store(pg_engine, OperatorState())
-    hf.note_repair_failure("TIINGO", REASON)
-    hf.note_repair_failure("TIINGO", REASON)
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
+    _fail("TIINGO")
+    _fail("TIINGO")
     real = store_mod.RepairEventStore(pg_engine)
     result: dict = {}
     conn = pg_engine.connect()
     tx = conn.begin()
     try:
         real.insert(conn, [dict(event="cleared", source_key="tiingo", source_name="TIINGO", reason="open")])
-        third = threading.Thread(target=lambda: result.update(tripped=hf.note_repair_failure("TIINGO", REASON)))
+        third = threading.Thread(target=lambda: result.update(tripped=_fail("TIINGO")))
         third.start()
         time.sleep(0.5)
         assert third.is_alive(), "the third failure waits on the source's lock"
@@ -1084,66 +1151,67 @@ def test_real_types_a_failure_waits_for_an_open_clear_before_it_reads_the_count(
         conn.close()
     third.join(10)
     assert result == {"tripped": False} and _count("TIINGO") == 1
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _sync(pg_engine)
     live = _tables()
-    _restart(monkeypatch)
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     assert _tables() == live and live["skips"] == {}
 
 
-def test_real_types_a_clear_between_attempts_drops_the_cooldown_on_real_rows(pg_engine, monkeypatch):
+def test_real_types_an_attempt_after_a_clear_is_counted_from_it_and_a_restart_retries_at_once(
+        pg_engine, monkeypatch):
     _upgrade(pg_engine)
-    state = OperatorState()
-    hf._sync_repair_store(pg_engine, state)
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     for _ in range(2):
-        state.cooldowns.record_attempt("TIINGO", success=False, error="puller reported FAILED")
-        hf.note_repair_failure("TIINGO", REASON)
+        _fail("TIINGO")
     store_mod.RepairEventStore(pg_engine).record("cleared", "tiingo", "TIINGO", reason="between polls")
-    state.cooldowns.record_attempt("TIINGO", success=False, error="puller reported FAILED")
-    hf.note_repair_failure("TIINGO", REASON)
-    hf._sync_repair_store(pg_engine, state)
-    assert state.cooldowns.can_retry("TIINGO") is True
-    _restart(monkeypatch)
-    cold = OperatorState()
-    hf._sync_repair_store(pg_engine, cold)
-    assert cold.cooldowns.can_retry("TIINGO") is True
+    _fail("TIINGO")
+    _sync(pg_engine)
+    assert _cooling("TIINGO"), "the attempt after the clear earned the ordinary cooldown"
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
+    assert not _cooling("TIINGO")
     assert _count("TIINGO") == 1, "the count after the clear is restored exactly"
 
 
 def test_real_types_a_pass_paused_while_applying_a_clear_cannot_let_a_failure_trip_past_it(pg_engine, monkeypatch):
     """Codex 6095172882's witness: two failures and a committed clear; the
-    pass is paused just as it applies the clear; a failure for the same
-    source arrives. The pass holds the source's locks while it applies, so
-    the failure waits, then counts after the clear: no long skip, and the
-    stored sequence is failed, failed, cleared, failed."""
+    pass is paused just as it applies the clear (inside the source's store
+    lock); a failure for the same source arrives. The pass holds the
+    source's lock while it applies, so the failure waits, then counts after
+    the clear: no long skip, and the stored sequence is failed, failed,
+    cleared, failed."""
     _upgrade(pg_engine)
-    state = OperatorState()
-    hf._sync_repair_store(pg_engine, state)
-    hf.note_repair_failure("TIINGO", REASON)
-    hf.note_repair_failure("TIINGO", REASON)
-    store_mod.RepairEventStore(pg_engine).record("cleared", "tiingo", "TIINGO", reason="between polls")
-
-    real_apply = hf._apply_clear
     paused, resume = threading.Event(), threading.Event()
     poll_thread: dict = {}
 
-    def pausing_apply(ev, cooldowns):
-        if threading.get_ident() == poll_thread.get("id"):
-            paused.set()
-            resume.wait(10)
-        return real_apply(ev, cooldowns)
+    class PausingStore(store_mod.RepairEventStore):
+        """The ledger's PostgreSQL adapter, pausing the pass inside the lock."""
 
-    monkeypatch.setattr(hf, "_apply_clear", pausing_apply)
+        @contextmanager
+        def locked(self, source_key):
+            with super().locked(source_key) as conn:
+                if threading.get_ident() == poll_thread.get("id"):
+                    paused.set()
+                    resume.wait(10)
+                yield conn
+
+    _pg_process(monkeypatch, pg_engine, PausingStore(pg_engine))
+    _sync(pg_engine)
+    _fail("TIINGO")
+    _fail("TIINGO")
+    store_mod.RepairEventStore(pg_engine).record("cleared", "tiingo", "TIINGO", reason="between polls")
 
     def poll():
         poll_thread["id"] = threading.get_ident()
-        hf._sync_repair_store(pg_engine, state)
+        _sync(pg_engine)
 
     result: dict = {}
     poller = threading.Thread(target=poll)
     poller.start()
     assert paused.wait(10), "the pass reached the clear"
-    third = threading.Thread(target=lambda: result.update(tripped=hf.note_repair_failure("TIINGO", REASON)))
+    third = threading.Thread(target=lambda: result.update(tripped=_fail("TIINGO")))
     third.start()
     time.sleep(0.5)
     try:
@@ -1154,100 +1222,15 @@ def test_real_types_a_pass_paused_while_applying_a_clear_cannot_let_a_failure_tr
         third.join(10)
 
     assert result == {"tripped": False} and _count("TIINGO") == 1
-    assert hf.repair_deterministically_blocked("TIINGO") is None
+    assert _blocked("TIINGO") is None
     with pg_engine.connect() as c:
         assert [r[0] for r in c.execute(text(
             "SELECT event FROM hermes_repair_events ORDER BY seq")).fetchall()] == \
             ["repair_failed", "repair_failed", "cleared", "repair_failed"]
-    monkeypatch.setattr(hf, "_apply_clear", real_apply)
     live = _tables()
-    _restart(monkeypatch)
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     assert _tables() == live and live["skips"] == {}
-
-
-def test_a_pass_applies_each_clear_once_and_then_leaves_it(monkeypatch, table):
-    hf._sync_repair_store("the engine", OperatorState())
-    hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held")
-    table.record("cleared", "tiingo", "TIINGO", reason="once")
-    hf._sync_repair_store("the engine", OperatorState())
-    assert "tiingo" not in hf._DETERMINISTIC_SKIPS and table.locks == ["tiingo"]
-    for _ in range(3):
-        hf._sync_repair_store("the engine", OperatorState())
-    assert table.locks == ["tiingo"], "a consumed clear takes no lock on later passes"
-
-
-class _GrowsWhileRead(dict):
-    """A cooldown table that gains an entry for another source the moment
-    anything iterates it: the interleaving of Codex 6095577140."""
-
-    def __iter__(self):
-        inner = super().__iter__()
-        for n, key in enumerate(inner):
-            yield key
-            if n == 0:
-                self["some_other_source"] = {"consecutive_fails": 1}
-
-
-def test_a_clear_drops_the_cooldown_with_one_pop_while_other_sources_are_recorded():
-    """Codex 6095577140: forget() scanned the table, so an attempt recorded
-    for another source during the scan raised and the cooldown survived.
-    The table is keyed by the canonical name, so forget never scans it."""
-    state = OperatorState()
-    state.cooldowns.record_attempt("Asset_Registries", success=False, error="x")
-    state.cooldowns.record_attempt("Other", success=False, error="y")
-    state.cooldowns._sources = _GrowsWhileRead(state.cooldowns._sources)
-    state.cooldowns.forget("Asset Registries")
-    assert state.cooldowns.get_status("Asset_Registries") is None
-    assert state.cooldowns.get_status("other")["consecutive_fails"] == 1
-    state.cooldowns.forget("Asset Registries")                         # idempotent
-
-
-def test_one_cooldown_entry_per_source_however_it_is_spelled():
-    state = OperatorState()
-    state.cooldowns.record_attempt("Asset Registries", success=False, error="x")
-    state.cooldowns.record_attempt("asset-registries", success=False, error="y")
-    assert state.cooldowns.get_status("Asset_Registries")["consecutive_fails"] == 2
-    assert list(state.cooldowns._sources) == ["asset_registries"]
-    assert state.cooldowns.can_retry("ASSET REGISTRIES") is False
-
-
-def test_clears_and_attempts_on_many_threads_never_raise():
-    state = OperatorState()
-    errors: list[BaseException] = []
-    stop = threading.Event()
-
-    def record():
-        n = 0
-        while not stop.is_set():
-            try:
-                state.cooldowns.record_attempt(f"Source {n % 50}", success=False, error="x")
-                state.cooldowns.skipped_sources()
-            except BaseException as exc:                              # noqa: BLE001 - the assertion
-                errors.append(exc)
-            n += 1
-
-    workers = [threading.Thread(target=record) for _ in range(4)]
-    for w in workers:
-        w.start()
-    try:
-        for n in range(3000):
-            state.cooldowns.forget(f"source-{n % 50}")
-    finally:
-        stop.set()
-        for w in workers:
-            w.join(10)
-    assert errors == []
-
-
-def test_applying_a_clear_twice_changes_nothing_the_second_time(monkeypatch, table):
-    hf._sync_repair_store("the engine", OperatorState())
-    hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held")
-    ev = RepairEvent(99, datetime.now(timezone.utc), "tiingo", "TIINGO", "cleared", None, "once", None, None, None, 1)
-    assert hf._apply_clear(ev, None) is True
-    hf._DETERMINISTIC_SKIPS["tiingo"] = (time.monotonic() + 3600, "held again")
-    assert hf._apply_clear(ev, None) is False
-    assert "tiingo" in hf._DETERMINISTIC_SKIPS
 
 
 @pytest.mark.parametrize("stamp", ["the same instant", "a second earlier"])
@@ -1256,9 +1239,10 @@ def test_real_types_a_clear_after_the_trip_lifts_it_whatever_its_timestamp(pg_en
     under the source's lock, stamped equal to the trip or a second before
     it. The seq orders it after the trip, live and on restart."""
     _upgrade(pg_engine)
-    hf._sync_repair_store(pg_engine, OperatorState())
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
     for _ in range(3):
-        hf.note_repair_failure("TIINGO", REASON)
+        _fail("TIINGO")
     offset = "0 seconds" if stamp == "the same instant" else "1 second"
     with pg_engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('hermes_repair_events:tiingo', 0))"))
@@ -1266,11 +1250,11 @@ def test_real_types_a_clear_after_the_trip_lifts_it_whatever_its_timestamp(pg_en
             "INSERT INTO hermes_repair_events (recorded_at, source_key, source_name, event, reason, seq) "
             "SELECT max(recorded_at) - CAST(:off AS interval), 'tiingo', 'TIINGO', 'cleared', 'after', max(seq) + 1 "
             "FROM hermes_repair_events WHERE source_key = 'tiingo'"), {"off": offset})
-    hf._sync_repair_store(pg_engine, OperatorState())
-    held_live = hf.repair_deterministically_blocked("TIINGO") is not None
-    _restart(monkeypatch)
-    hf._sync_repair_store(pg_engine, OperatorState())
-    assert held_live is False and hf.repair_deterministically_blocked("TIINGO") is None
+    _sync(pg_engine)
+    held_live = _blocked("TIINGO") is not None
+    _pg_process(monkeypatch, pg_engine)
+    _sync(pg_engine)
+    assert held_live is False and _blocked("TIINGO") is None
 
 
 def test_real_types_two_rows_cannot_share_a_sources_number(pg_engine):

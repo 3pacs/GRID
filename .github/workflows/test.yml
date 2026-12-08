@@ -350,8 +350,24 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_pipeline_health_pg.py -q -rA
 
+      # Oracle roster repair (oracle/roster_repair.py, #1542): an apply writes
+      # the reviewed plan or nothing. A row that drifted from the dry run's
+      # before-image refuses the write, a failure after the first UPDATE rolls
+      # every UPDATE back, and missing feature coverage never becomes a
+      # retirement. Fails instead of skipping when REQUIRE_ROSTER_REPAIR_PG=1.
+      - name: Oracle roster repair PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_ROSTER_REPAIR_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_roster_repair_pg.py -q -rA
+
       # The postmortem batch selectors must skip rows the writers refuse (NaN, +/-Infinity, NULL
-      # return) before the LIMIT, or enough newer ones starve older valid misses (#959).
+      # return) before the LIMIT, or enough newer ones starve older valid misses (#959). The
+      # recordable-miss population (intelligence/miss_population.py): its SQL and its Python rule
+      # select the same rows, and every caller selects through it.
       - name: Postmortem batch selection PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -359,7 +375,7 @@ jobs:
           DB_PASSWORD: testpass
           GRID_JWT_SECRET: test-secret-ci
           TESTING: "true"
-        run: python -m pytest tests/test_postmortem_batch_selection_pg.py tests/test_postmortem_every_miss_recorded_pg.py tests/test_oracle_pred_scored_at_idx_migration_pg.py -q -rA
+        run: python -m pytest tests/test_postmortem_batch_selection_pg.py tests/test_postmortem_every_miss_recorded_pg.py tests/test_miss_population_pg.py tests/test_oracle_pred_scored_at_idx_migration_pg.py -q -rA
 
       # A contagion trade ticket written to decision_journal must never be served as the regime
       # (current, history or MCP); regime subtypes with the same name are still regime states (#959).
@@ -616,6 +632,9 @@ jobs:
             tests/test_hermes_timeout_budgets.py::test_forward_capture_failure_never_generates_and_attempt_remains_durable \
             tests/test_hermes_timeout_budgets.py::test_forward_existing_worker_lock_defers_without_capture_or_attempt \
             tests/test_score_oracle_trades_expiry_close.py::test_postgres_competing_scorers_count_and_emit_once \
+            tests/test_realized_outcomes_pg.py \
+            tests/test_realized_outcome_parity.py \
+            tests/test_rescores_no_data_migration_pg.py \
             | tee /tmp/grid-oracle-forward-pg.txt
           if grep -qE "^SKIPPED \[" /tmp/grid-oracle-forward-pg.txt; then
             echo "::error::An Oracle forward measurement PostgreSQL contract was skipped"

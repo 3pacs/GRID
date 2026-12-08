@@ -16,7 +16,8 @@ Conversion rules:
     fabricated default; a row with no real price is dropped and counted,
     see GRID-WAVE3-HELD-WRITERS-TRIAGE-20260927 §4.3 item 1)
   - 13F: quarterly holdings delta (value_usd from raw_series)
-  - ETF flows: daily dollar volume from ETF_FLOW series
+  - ETF flows: 0.3% of the ETF's unsigned dollar volume (``ETF_FLOW_AMOUNT_SHARE``),
+    read through store.etf_flow_windows; one value per ETF per span in the readers
   - Whale options: notional premium from signal_value
   - Prediction markets: probability-implied stake if available
 
@@ -42,7 +43,14 @@ from sqlalchemy import inspect as sa_inspect, text
 from sqlalchemy.engine import Engine
 
 from ingestion.market_calendar import trading_days_between
-from store.observations import read_latest
+from store.etf_flow_windows import (
+    EtfFlowValue,
+    read_etf_flow_payloads,
+    read_etf_flow_span,
+    read_etf_flow_window,
+    sessions_in_span,
+)
+from store.observations import known_at_cutoff, read_latest
 
 
 # ── Constants ─────────────────────────────────────────────────────────────
@@ -149,6 +157,36 @@ _ETF_FLOW_CONTRACT_CHECK_SQLITE = (
     "AND json_extract(evidence, '$.direction_basis') <> '' "
     "AND (direction = 'neutral' OR json_extract(evidence, '$.direction_basis') <> 'unsigned_volume')))"
 )
+
+
+# The stored ETF amount (owner decision Q3, 2026-12-03: unchanged). An
+# ``etf_flow`` row's ``amount_usd`` is 0.3% of the ETF's unsigned dollar volume
+# over the window its value covers: a conservative magnitude proxy, not a
+# signed flow. Every reader names the unit (``amount_unit``) and never adds
+# it to the raw dollar volume of ``store.etf_flow_windows``.
+ETF_FLOW_AMOUNT_SHARE = 0.003
+
+
+def etf_flow_amount_unit(metric: str) -> str:
+    """The unit of an ``etf_flow`` ``amount_usd`` derived from the ``metric`` (``5d``/``20d``) value."""
+    sessions = metric.removesuffix("d")
+    return (
+        f"estimated USD: {ETF_FLOW_AMOUNT_SHARE:.1%} of the ETF's unsigned dollar volume "
+        f"over {sessions} sessions (a magnitude proxy, not a signed flow)"
+    )
+
+
+# The unit of every other source's ``amount_usd``.
+DOLLAR_FLOW_AMOUNT_UNIT = "estimated USD of the reported transaction (per the source type's conversion rule)"
+
+
+def amount_unit(source_type: str | None, evidence: Any = None) -> str:
+    """The unit of a ``dollar_flows`` row's ``amount_usd`` (an ``etf_flow`` row names its window)."""
+    if source_type == "etf_flow":
+        ev = evidence if isinstance(evidence, dict) else {}
+        metric = str(ev.get("series_id") or "").rsplit(":", 1)[-1]
+        return etf_flow_amount_unit(metric if metric in ("5d", "20d") else "5d")
+    return DOLLAR_FLOW_AMOUNT_UNIT
 
 
 def _evidence_dict(flow: dict[str, Any], stored_json_text: bool = False) -> dict[str, Any]:
@@ -1749,107 +1787,112 @@ def _normalize_13f_flows(
     return flows
 
 
+def _etf_flow_row(value: EtfFlowValue, payload: dict[str, Any]) -> dict[str, Any]:
+    """One ``etf_flow`` flow from one held ETF value, in the stored row's shape (Q3, unchanged).
+
+    The series is unsigned dollar volume (Close x Volume), not signed
+    creations/redemptions, so the direction is 'neutral' unless the payload of
+    the vintage the value came from carries a signed measure.
+    """
+    direction, direction_basis = _signed_direction_from_payload(payload)
+    return {
+        "source_type": "etf_flow",
+        "actor_name": f"ETF:{value.ticker}",
+        "ticker": value.ticker,
+        "amount_usd": abs(value.value * ETF_FLOW_AMOUNT_SHARE),
+        "direction": direction,
+        "confidence": "estimated",
+        "evidence": {
+            "series_id": value.observation.series_id,
+            "raw_value": value.value,
+            "direction_basis": direction_basis,
+            "raw_unit": value.unit,
+            "amount_unit": etf_flow_amount_unit(value.metric),
+        },
+        "flow_date": value.obs_date,
+    }
+
+
 def _normalize_etf_flows(
     engine: Engine,
     days: int,
     *,
-    as_of: date | None = None,
+    as_of: date,
     as_of_ts: datetime | None = None,
-    skipped_counts: dict[str, int] | None = None,
 ) -> list[dict]:
-    """Extract ETF flow data from raw_series and normalize to USD.
+    """Each ETF's 5d value of every date in ``[as_of - days, as_of]``, as ``dollar_flows`` rows.
+
+    Reads ``store.etf_flow_windows.read_etf_flow_window`` (its vintage rule:
+    SUCCESS, newest pull, id tiebreak, pulled by the end of UTC day ``as_of``
+    or at/before ``as_of_ts``). One row per ETF and date: the stored table is
+    a per-date current view, so its readers, not this writer, pick one value
+    per span (``_etf_span_flows``). The calendar lower bound matches the other
+    sources this run restates (``_persist_flows`` deletes and rewrites by
+    ``flow_date``). A date after ``as_of`` is never read.
 
     Parameters:
         engine: SQLAlchemy engine.
-        days: Lookback window in days.
-        as_of: Optional PIT observation date upper bound (defaults to today).
-        as_of_ts: Optional PIT pull-timestamp upper bound.
-        skipped_counts: Optional dict updated in place with ``future_date``.
+        days: Lookback window in calendar days.
+        as_of: The UTC date the run reads as of (required: no host clock).
+        as_of_ts: Optional timezone-aware instant before the end of ``as_of``.
 
     Returns:
-        List of normalized flow dicts.
+        List of normalized flow dicts, newest date first.
     """
-    effective_as_of = as_of or date.today()
-    cutoff = effective_as_of - timedelta(days=days)
-    sql_as_of = effective_as_of if skipped_counts is None else as_of
+    known_at_cutoff(as_of, as_of_ts)
+    start = as_of - timedelta(days=days)
     flows: list[dict] = []
 
     try:
         with engine.connect() as conn:
-            # ETF_FLOW:{ticker}:5d series contains 5-day rolling $ flows
-            rows = conn.execute(
-                text(
-                    "SELECT series_id, obs_date, value, raw_payload, pull_timestamp "
-                    "FROM raw_series "
-                    "WHERE series_id LIKE :pattern "
-                    "AND pull_status = 'SUCCESS' "
-                    "AND obs_date >= :cutoff "
-                    "AND (:as_of IS NULL OR obs_date <= :as_of) "
-                    "AND (:as_of_ts IS NULL OR pull_timestamp <= :as_of_ts) "
-                    "ORDER BY series_id ASC, obs_date DESC, pull_timestamp DESC"
-                ),
-                {
-                    "pattern": "ETF_FLOW:%:5d",
-                    "cutoff": cutoff,
-                    "as_of": sql_as_of,
-                    "as_of_ts": as_of_ts,
-                },
-            ).fetchall()
-
-        deduped = _dedup_raw_series_vintages(
-            rows,
-            as_of=as_of,
-            as_of_ts=as_of_ts,
-            filter_pull_by_as_of=(as_of is not None),
-        )
-
-        for series_id, obs_date, raw_val, raw_payload, _pull_ts in deduped:
-            if obs_date > effective_as_of:
-                if skipped_counts is not None:
-                    skipped_counts["future_date"] = skipped_counts.get("future_date", 0) + 1
+            window = read_etf_flow_window(conn, as_of=as_of, metric="5d", start=start, as_of_ts=as_of_ts)
+            values = [v for held in window.by_ticker.values() for v in held]
+            payloads = read_etf_flow_payloads(conn, values)
+        values.sort(key=lambda v: (v.obs_date, v.observation.series_id), reverse=True)
+        for value in values:
+            if not math.isfinite(value.value) or abs(value.value) <= 0:
                 continue
-            if raw_val is None:
-                continue
-            value = float(raw_val)
-            if not math.isfinite(value) or abs(value) <= 0:
-                continue
-
-            payload = raw_payload or {}
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except (json.JSONDecodeError, TypeError):
-                    payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-
-            # Parse series_id: ETF_FLOW:{ticker}:5d
-            # ETF 5d series is unsigned dollar volume (Close * Volume), not
-            # signed creations/redemptions. Emit direction='neutral' unless a
-            # signed measure is present in the payload.
-            parts = series_id.split(":")
-            ticker = parts[1] if len(parts) > 1 else ""
-            # Conservative magnitude proxy (~0.3% of 5d dollar volume)
-            estimated_net = value * 0.003
-            direction, direction_basis = _signed_direction_from_payload(payload)
-
-            flows.append({
-                "source_type": "etf_flow",
-                "actor_name": f"ETF:{ticker}",
-                "ticker": ticker,
-                "amount_usd": abs(estimated_net),
-                "direction": direction,
-                "confidence": "estimated",
-                "evidence": {
-                    "series_id": series_id,
-                    "raw_value": value,
-                    "direction_basis": direction_basis,
-                },
-                "flow_date": obs_date,
-            })
+            payload = payloads.get((value.observation.series_id, value.obs_date), {})
+            flows.append(_etf_flow_row(value, payload))
     except Exception as exc:
         log.warning("ETF flow normalization failed: {e}", e=str(exc))
 
+    return flows
+
+
+def _etf_span_flows(
+    engine: Engine,
+    days: int,
+    as_of: date,
+    tickers: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """One ``etf_flow`` flow per ETF for the ``days`` calendar days ending ``as_of`` (Q2).
+
+    ``store.etf_flow_windows.read_etf_flow_span``: the latest 5d value for a
+    span of up to 5 sessions, the latest 20d value for a longer one, never a
+    sum of overlapping windows. ``amount_usd`` is the stored contract's 0.3%
+    share of that value; ``amount_unit`` names the window it covers. The ETFs
+    are whatever the writer stored. ``tickers=None`` reads every ETF; an empty
+    list reads none. A failed read logs and returns no ETF flows.
+    """
+    if tickers is not None and not tickers:
+        return []
+    try:
+        with engine.connect() as conn:
+            span = read_etf_flow_span(conn, as_of=as_of, sessions=sessions_in_span(as_of, days), tickers=tickers)
+            values = list(span.latest.values())
+            payloads = read_etf_flow_payloads(conn, values)
+    except Exception as exc:
+        log.warning("ETF span read failed: {e}", e=str(exc))
+        return []
+    flows = []
+    for value in sorted(values, key=lambda v: v.ticker):
+        if not math.isfinite(value.value) or abs(value.value) <= 0:
+            continue
+        flow = _etf_flow_row(value, payloads.get((value.observation.series_id, value.obs_date), {}))
+        flow["evidence"]["span_rule"] = span.rule
+        flow["evidence"]["span_sessions"] = span.span_sessions
+        flows.append(flow)
     return flows
 
 
@@ -2036,7 +2079,7 @@ def normalize_all_flows(
             skipped_counts=raw_skips,
             quarantine_reasons=quarantine_reasons,
         )
-        + _normalize_etf_flows(engine, days, skipped_counts=raw_skips)
+        + _normalize_etf_flows(engine, days, as_of=_utc_today())
     ):
         fdate = f.get("flow_date")
         if fdate and fdate > today:
@@ -2233,19 +2276,79 @@ def _persist_flows(
     return inserted
 
 
-def get_flows_by_ticker(engine: Engine, ticker: str, days: int = 30) -> list[dict]:
+def _list_reader_as_of(as_of: date | None, reader: str) -> date:
+    """The UTC date a ``dollar_flows`` list reader answers for (default today's UTC date).
+
+    The table is a current view (``CURRENT_VIEW_WITHHELD_REASON``), so a past
+    date is refused rather than answered with rows rebuilt after it.
+    """
+    if is_past_as_of(as_of):
+        raise ValueError(f"{reader}: as_of={as_of} is past; {CURRENT_VIEW_WITHHELD_REASON}")
+    return as_of or _utc_today()
+
+
+def _stored_flow_out(r: Any) -> dict[str, Any]:
+    """A stored ``dollar_flows`` row (id, source_type, actor_name, ticker, amount_usd,
+    direction, confidence, evidence, flow_date[, created_at]) as a reader's dict."""
+    evidence = r[7] if isinstance(r[7], dict) else {}
+    out = {
+        "id": r[0],
+        "source_type": r[1],
+        "actor_name": r[2],
+        "ticker": r[3],
+        "amount_usd": float(r[4]) if r[4] else 0.0,
+        "direction": r[5],
+        "confidence": r[6],
+        "evidence": evidence,
+        "flow_date": r[8].isoformat() if r[8] else None,
+    }
+    if len(r) > 9:
+        out["created_at"] = r[9].isoformat() if r[9] else None
+    out["amount_unit"] = amount_unit(r[1], evidence)
+    return out
+
+
+def _etf_flow_out(flow: dict[str, Any], *, with_created_at: bool = True) -> dict[str, Any]:
+    """An ``_etf_span_flows`` flow in the readers' dict shape (read from raw_series: no row id)."""
+    out = {
+        "id": None,
+        "source_type": flow["source_type"],
+        "actor_name": flow["actor_name"],
+        "ticker": flow["ticker"],
+        "amount_usd": flow["amount_usd"],
+        "direction": flow["direction"],
+        "confidence": flow["confidence"],
+        "evidence": flow["evidence"],
+        "flow_date": flow["flow_date"].isoformat(),
+    }
+    if with_created_at:
+        out["created_at"] = None
+    out["amount_unit"] = flow["evidence"]["amount_unit"]
+    return out
+
+
+def get_flows_by_ticker(
+    engine: Engine, ticker: str, days: int = 30, *, as_of: date | None = None
+) -> list[dict]:
     """Retrieve normalized dollar flows for a specific ticker.
+
+    Stored rows of every source except 13F and ETF; an ETF ticker gets one
+    ``etf_flow`` entry for the span (``_etf_span_flows``: the latest 5d value
+    for up to 5 sessions, else the latest 20d, never a sum of overlapping
+    windows). Every entry names its ``amount_unit``.
 
     Parameters:
         engine: SQLAlchemy engine.
         ticker: Stock ticker to filter by.
         days: Lookback window in days (default 30).
+        as_of: Today's UTC date by default; a past date is refused (current view).
 
     Returns:
         List of flow dicts sorted by flow_date descending.
     """
+    ref_date = _list_reader_as_of(as_of, "get_flows_by_ticker")
     _ensure_table(engine)
-    cutoff = date.today() - timedelta(days=days)
+    cutoff = ref_date - timedelta(days=days)
 
     with engine.connect() as conn:
         rows = conn.execute(
@@ -2254,41 +2357,37 @@ def get_flows_by_ticker(engine: Engine, ticker: str, days: int = 30) -> list[dic
                 "direction, confidence, evidence, flow_date, created_at "
                 "FROM dollar_flows "
                 "WHERE UPPER(ticker) = :ticker "
-                "AND source_type <> '13f' "
+                "AND source_type NOT IN ('13f', 'etf_flow') "
                 "AND flow_date >= :cutoff AND flow_date <= :today "
                 "ORDER BY flow_date DESC"
             ),
-            {"ticker": ticker.upper(), "cutoff": cutoff, "today": date.today()},
+            {"ticker": ticker.upper(), "cutoff": cutoff, "today": ref_date},
         ).fetchall()
 
-    return [
-        {
-            "id": r[0],
-            "source_type": r[1],
-            "actor_name": r[2],
-            "ticker": r[3],
-            "amount_usd": float(r[4]) if r[4] else 0.0,
-            "direction": r[5],
-            "confidence": r[6],
-            "evidence": r[7] if isinstance(r[7], dict) else {},
-            "flow_date": r[8].isoformat() if r[8] else None,
-            "created_at": r[9].isoformat() if r[9] else None,
-        }
-        for r in rows
-    ]
+    flows = [_stored_flow_out(r) for r in rows]
+    flows += [_etf_flow_out(f) for f in _etf_span_flows(engine, days, ref_date, [ticker.upper()])]
+    flows.sort(key=lambda f: f["flow_date"] or "", reverse=True)
+    return flows
 
 
-def get_flows_by_sector(engine: Engine, sector: str, days: int = 30) -> list[dict]:
+def get_flows_by_sector(
+    engine: Engine, sector: str, days: int = 30, *, as_of: date | None = None
+) -> list[dict]:
     """Retrieve normalized dollar flows for all tickers in a sector.
+
+    Same rows as ``get_flows_by_ticker`` for each ticker in the sector: an ETF
+    in it gets one ``etf_flow`` entry for the span, not one per date.
 
     Parameters:
         engine: SQLAlchemy engine.
         sector: Sector name (e.g., 'Technology', 'Financials').
         days: Lookback window in days (default 30).
+        as_of: Today's UTC date by default; a past date is refused (current view).
 
     Returns:
         List of flow dicts for all tickers in the sector.
     """
+    ref_date = _list_reader_as_of(as_of, "get_flows_by_sector")
     _ensure_table(engine)
     sector_lookup = _build_sector_lookup()
 
@@ -2301,11 +2400,11 @@ def get_flows_by_sector(engine: Engine, sector: str, days: int = 30) -> list[dic
     if not sector_tickers:
         return []
 
-    cutoff = date.today() - timedelta(days=days)
+    cutoff = ref_date - timedelta(days=days)
 
     # Use parameterized IN clause
     placeholders = ", ".join(f":t{i}" for i in range(len(sector_tickers)))
-    params: dict[str, Any] = {"cutoff": cutoff, "today": date.today()}
+    params: dict[str, Any] = {"cutoff": cutoff, "today": ref_date}
     for i, t in enumerate(sector_tickers):
         params[f"t{i}"] = t
 
@@ -2315,35 +2414,33 @@ def get_flows_by_sector(engine: Engine, sector: str, days: int = 30) -> list[dic
         "direction, confidence, evidence, flow_date, created_at "
         "FROM dollar_flows "
         "WHERE UPPER(ticker) IN (" + placeholders + ") "
-        "AND source_type <> '13f' "
+        "AND source_type NOT IN ('13f', 'etf_flow') "
         "AND flow_date >= :cutoff AND flow_date <= :today "
         "ORDER BY flow_date DESC"
     )
     with engine.connect() as conn:
         rows = conn.execute(text(flow_sql), params).fetchall()
 
-    return [
-        {
-            "id": r[0],
-            "source_type": r[1],
-            "actor_name": r[2],
-            "ticker": r[3],
-            "amount_usd": float(r[4]) if r[4] else 0.0,
-            "direction": r[5],
-            "confidence": r[6],
-            "evidence": r[7] if isinstance(r[7], dict) else {},
-            "flow_date": r[8].isoformat() if r[8] else None,
-            "created_at": r[9].isoformat() if r[9] else None,
-            "sector": sector,
-        }
-        for r in rows
-    ]
+    flows = [_stored_flow_out(r) for r in rows]
+    etf_tickers = sorted({t.upper() for t in sector_tickers})
+    flows += [_etf_flow_out(f) for f in _etf_span_flows(engine, days, ref_date, etf_tickers)]
+    flows.sort(key=lambda f: f["flow_date"] or "", reverse=True)
+    for f in flows:
+        f["sector"] = sector
+    return flows
 
 
 def get_aggregate_flows(
     engine: Engine, days: int = 30, *, as_of: date | None = None
 ) -> dict[str, Any]:
     """Compute aggregate net flows per sector and per actor tier.
+
+    Transaction totals come from the stored rows of every source but ETF.
+    ETFs are reported apart, one entry per ETF for the span
+    (``_etf_span_flows``, never once per overlapping window), in the
+    ``etf_*`` fields: their amounts are 0.3% turnover proxies, so even a
+    signed one never reaches ``total_inflow``/``total_outflow``, ``flow_count``
+    or the by-sector/source/actor tables.
 
     Parameters:
         engine: SQLAlchemy engine.
@@ -2357,7 +2454,10 @@ def get_aggregate_flows(
     Returns:
         Dict with 'by_sector', 'by_source_type', 'by_actor' aggregations
         and 'total_inflow', 'total_outflow', 'net_flow'. 'withheld_reason'
-        is ``None`` when the totals are an answer.
+        is ``None`` when the totals are an answer. 'amount_unit' names the
+        unit of the transaction totals; 'etf_amount_unit' that of the ETF
+        fields ('etf_flow_count', 'etf_turnover_proxy_in'/'_out'/'_net'/
+        '_unsigned', 'etf_turnover_proxies').
     """
     if is_past_as_of(as_of):
         log.warning(
@@ -2391,10 +2491,15 @@ def get_aggregate_flows(
                 "SELECT source_type, actor_name, ticker, amount_usd, direction, "
                 "confidence, CASE WHEN source_type = '13f' THEN evidence ELSE NULL END "
                 "FROM dollar_flows "
-                "WHERE flow_date >= :cutoff AND flow_date <= :as_of"
+                "WHERE flow_date >= :cutoff AND flow_date <= :as_of "
+                "AND source_type <> 'etf_flow'"
             ),
             {"cutoff": cutoff, "as_of": ref_date},
         ).fetchall()
+
+    # ETF turnover proxies stay out of every transaction total below (Q3: no
+    # reader mixes units); they are reported in their own fields.
+    etf_flows = _etf_span_flows(engine, days, ref_date)
 
     sector_flows: dict[str, dict[str, float]] = defaultdict(
         lambda: {"inflow": 0.0, "outflow": 0.0}
@@ -2479,21 +2584,72 @@ def get_aggregate_flows(
         "quarantined_13f": quarantined_13f,
         "as_of": ref_date.isoformat(),
         "withheld_reason": None,
+        "amount_unit": DOLLAR_FLOW_AMOUNT_UNIT,
+        **_etf_turnover_proxy_fields(etf_flows),
     }
 
 
-def get_biggest_movers(engine: Engine, days: int = 7) -> list[dict]:
+def _etf_turnover_proxy_fields(etf_flows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The ETF part of ``get_aggregate_flows``, kept apart from the transaction totals.
+
+    An ETF entry's ``amount_usd`` is a 0.3% share of turnover (unsigned dollar
+    volume), not a transaction amount, even when its payload gives it a
+    direction, so it is never added to ``total_inflow``/``total_outflow`` or
+    the by-sector/source/actor tables. Its own fields name its unit.
+    """
+    proxy_in = sum(f["amount_usd"] for f in etf_flows if f["direction"] == "inflow")
+    proxy_out = sum(f["amount_usd"] for f in etf_flows if f["direction"] == "outflow")
+    return {
+        "etf_flow_count": len(etf_flows),
+        "etf_amount_unit": etf_flows[0]["evidence"]["amount_unit"] if etf_flows else None,
+        "etf_turnover_proxy_in": proxy_in,
+        "etf_turnover_proxy_out": proxy_out,
+        "etf_turnover_proxy_net": proxy_in - proxy_out,
+        "etf_turnover_proxy_unsigned": sum(f["amount_usd"] for f in etf_flows if f["direction"] == "neutral"),
+        "etf_turnover_proxies": {
+            f["ticker"]: {
+                "amount_usd": f["amount_usd"],
+                "direction": f["direction"],
+                "direction_basis": f["evidence"]["direction_basis"],
+                "flow_date": f["flow_date"].isoformat(),
+                "amount_unit": f["evidence"]["amount_unit"],
+            }
+            for f in etf_flows
+        },
+    }
+
+
+def get_etf_turnover_proxies(engine: Engine, days: int = 7, *, as_of: date | None = None) -> list[dict]:
+    """One ``etf_flow`` entry per ETF for the span, each with its ``amount_unit``.
+
+    The ETF counterpart of ``get_biggest_movers``, which ranks transactions
+    only: a turnover proxy is not ranked against transaction amounts.
+    """
+    ref_date = _list_reader_as_of(as_of, "get_etf_turnover_proxies")
+    flows = [_etf_flow_out(f, with_created_at=False) for f in _etf_span_flows(engine, days, ref_date)]
+    flows.sort(key=lambda f: f["amount_usd"], reverse=True)
+    return flows
+
+
+def get_biggest_movers(engine: Engine, days: int = 7, *, as_of: date | None = None) -> list[dict]:
     """Return top 10 flows by absolute dollar amount.
+
+    Transactions only: stored rows of every source but 13F and ETF. An ETF's
+    ``amount_usd`` is a turnover proxy in another unit, so it is not ranked
+    against them; ``get_etf_turnover_proxies`` lists the ETFs (one entry per
+    ETF for the span). Every entry names its ``amount_unit``.
 
     Parameters:
         engine: SQLAlchemy engine.
         days: Lookback window in days (default 7).
+        as_of: Today's UTC date by default; a past date is refused (current view).
 
     Returns:
         List of the 10 largest flows by amount_usd.
     """
+    ref_date = _list_reader_as_of(as_of, "get_biggest_movers")
     _ensure_table(engine)
-    cutoff = date.today() - timedelta(days=days)
+    cutoff = ref_date - timedelta(days=days)
 
     with engine.connect() as conn:
         rows = conn.execute(
@@ -2501,26 +2657,15 @@ def get_biggest_movers(engine: Engine, days: int = 7) -> list[dict]:
                 "SELECT id, source_type, actor_name, ticker, amount_usd, "
                 "direction, confidence, evidence, flow_date "
                 "FROM dollar_flows "
-                "WHERE source_type <> '13f' "
+                "WHERE source_type NOT IN ('13f', 'etf_flow') "
                 "AND flow_date >= :cutoff AND flow_date <= :today "
                 "ORDER BY amount_usd DESC "
                 "LIMIT 10"
             ),
-            {"cutoff": cutoff, "today": date.today()},
+            {"cutoff": cutoff, "today": ref_date},
         ).fetchall()
 
-    return [
-        {
-            "id": r[0],
-            "source_type": r[1],
-            "actor_name": r[2],
-            "ticker": r[3],
-            "amount_usd": float(r[4]) if r[4] else 0.0,
-            "direction": r[5],
-            "confidence": r[6],
-            "evidence": r[7] if isinstance(r[7], dict) else {},
-            "flow_date": r[8].isoformat() if r[8] else None,
-            "sector": _get_sector(r[3]),
-        }
-        for r in rows
-    ]
+    movers = [_stored_flow_out(r) for r in rows]
+    for f in movers:
+        f["sector"] = _get_sector(f["ticker"])
+    return movers

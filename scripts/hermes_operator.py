@@ -638,8 +638,9 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
                 )
             elif outcome["no_result"]:
                 log.error(
-                    "Oracle forward pass: no captured ticker ({t}) has a forecast or a candidate",
-                    t=",".join(captured),
+                    "Oracle forward pass: no captured ticker ({t}) has a forecast or a candidate;"
+                    " how the models left them: {w}",
+                    t=",".join(captured), w=outcome.get("no_vote_reasons") or "unknown",
                 )
             # "completed" and "partial" mean at least one captured ticker holds a
             # forecast (stored now or repeated from earlier today). A pass that
@@ -656,6 +657,7 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
                 "tickers_abstained": outcome["tickers_abstained"],
                 "tickers_without_candidates": outcome["tickers_without_candidates"],
                 "abstention_reasons": outcome["abstention_reasons"],
+                "no_vote_reasons": outcome.get("no_vote_reasons") or {},
                 "cycle_started_at": started.isoformat(),
                 "cycle_completed_at": datetime.now(timezone.utc).isoformat(),
                 "scoring": scoring, "evolution": {"mode": "held", "changes": {}},
@@ -679,7 +681,10 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
             # A cohort ticker that was not captured has no account from the engine.
             ticker_outcomes = {name: "no_capture" for name in ORACLE_FORWARD_TICKERS if name not in captured}
             ticker_outcomes.update(outcome.get("ticker_outcomes") or {})
-            _record_oracle_forward_outcome(engine, result["status"], attempt_at, ticker_outcomes)
+            _record_oracle_forward_outcome(
+                engine, result["status"], attempt_at, ticker_outcomes,
+                no_vote_reasons=outcome.get("no_vote_reasons") or {},
+            )
             return result
         finally:
             # Roll back any failed catalogue read before releasing the session
@@ -693,6 +698,7 @@ def _run_oracle_forward_pass(engine: Any, *, should_continue: Callable[[], bool]
 
 def _record_oracle_forward_outcome(
     engine: Any, status: str, attempt_at: Any, ticker_outcomes: dict[str, str],
+    *, no_vote_reasons: dict[str, dict[str, int]] | None = None,
 ) -> None:
     """Write this pass's own account of how it ended (``oracle.forward_health.retry_plan`` reads it).
 
@@ -702,7 +708,8 @@ def _record_oracle_forward_outcome(
     vote, no capture). The retry plan follows the newest attempt's account
     only, matched by that clock. A failure to write it is logged and costs
     only the short interval: with no account for the newest attempt the plan
-    stays hourly.
+    stays hourly. ``no_vote_reasons`` adds how the models left each ticker
+    without a forecast (reporting only; the plan does not read it).
     """
     try:
         from oracle.forward_health import outcome_note
@@ -712,7 +719,7 @@ def _record_oracle_forward_outcome(
                 INSERT INTO oracle_iterations
                 (iteration_at, models_updated, predictions_scored, notes)
                 VALUES (clock_timestamp(), 0, 0, :note)
-            """), {"note": outcome_note(status, attempt_at, ticker_outcomes)})
+            """), {"note": outcome_note(status, attempt_at, ticker_outcomes, no_vote_reasons)})
     except Exception as exc:  # noqa: BLE001 - bookkeeping must not fail a pass that already ran
         log.warning("Oracle forward outcome not recorded: {e}", e=str(exc))
 
@@ -1283,7 +1290,6 @@ from scripts.hermes_fixers import (  # noqa: E402, F401
     retry_not_fresh_reason,
     diagnose_and_fix_pulls,
     maybe_run_pipeline,
-    fill_data_gaps,
     run_self_diagnostics,
     maybe_run_autoresearch,
     save_cycle_snapshot,
@@ -1291,53 +1297,120 @@ from scripts.hermes_fixers import (  # noqa: E402, F401
     _hours_since,
     _execute_hermes_repair_command,
     _refresh_signal_registry,
-    _is_deterministic_retry_error,
-    _record_deterministic_failure,
-    repair_deterministically_blocked,
+    _sync_repair_store,
+    settle_repair,
     NoRetryHandler,
-    note_repair_failure,
-    note_repair_recovered,
 )
+from scripts import hermes_repair_ledger  # noqa: E402
 
 
-# Stale-source entries already reported as not actionable by a retry
-# (once per process per source, not once per cycle).
+# Stale-source entries already reported as not actionable by a retry, by
+# reason (once per process per source and reason, not once per cycle).
 _STALE_NOT_ACTIONABLE_LOGGED: set[str] = set()
-# Stale sources _resolve_puller found no handler for (process lifetime: a
-# handler only appears with a deploy, which restarts the daemon).
-_STALE_NO_HANDLER: set[str] = set()
 
 
 def _stale_refresh_not_actionable(stale: dict[str, Any]) -> bool:
     """True when a stale source must not take one of the 15 refresh slots.
 
-    Three cases, each logged once per process per source:
+    Two cases:
       - ``not_configured`` — check_db_health saw the latest pull_log row
         say the source has no key/token/SDK (an operator action, not a
         retry). Read with ``.get`` so an older health payload without the
         field behaves exactly as before.
-      - a deterministic repair failure recorded by hermes_fixers (code or
-        wiring defect, unset key) whose skip window is still active.
-      - an earlier cycle found no retry handler for it (_resolve_puller
-        raised NoRetryHandler before constructing anything). Handler-less
-        or mis-routed sources (finviz_fundamentals, ecb_tltro, polygon,
-        fmp, USDA_NASS, ...) each used a slot every cycle this way, logging
-        nothing after "Retrying X".
+      - the repair ledger refuses it (scripts/hermes_repair_ledger.py), by
+        the one admission rule every repair path uses: held, including a
+        ``repair_hold_reason`` entry whose scheduled run is its only repair
+        (GRID #1492); too slow for a repair; a deterministic or long skip
+        (code or wiring defect, unusable key, no retry handler, the same
+        failure three times running), on whichever path it was recorded;
+        the ordinary cooldown; or a repair already in flight.
+
+    Lasting reasons are logged once per process per source and reason; the
+    ordinary cooldown and in-flight refusals only at debug.
     """
     src = str(stale.get("source"))
     reason: str | None = None
+    kind = "not_configured"
     if stale.get("not_configured"):
         reason = "not configured: " + str(stale.get("last_attempt_reason") or "no key/token/SDK")[:160]
     else:
-        reason = repair_deterministically_blocked(src)
-    if reason is None and src in _STALE_NO_HANDLER:
-        reason = f"no retry handler for {src}"
+        verdict = hermes_repair_ledger.LEDGER.admit(src, datetime.now(timezone.utc))
+        if isinstance(verdict, hermes_repair_ledger.Refuse):
+            kind, reason = verdict.reason, f"{verdict.reason}: {verdict.detail}"
     if reason is None:
         return False
-    if src not in _STALE_NOT_ACTIONABLE_LOGGED:
-        _STALE_NOT_ACTIONABLE_LOGGED.add(src)
+    if kind in (hermes_repair_ledger.COOLDOWN, hermes_repair_ledger.IN_FLIGHT):
+        log.debug("Stale refresh skips {s} — {r}", s=src, r=reason)
+    elif f"{src}\x00{kind}" not in _STALE_NOT_ACTIONABLE_LOGGED:
+        _STALE_NOT_ACTIONABLE_LOGGED.add(f"{src}\x00{kind}")
         log.info("Stale refresh skips {s} — {r}", s=src, r=reason)
     return True
+
+
+def _refresh_stale_sources(
+    engine: Any, state: OperatorState, stale_sources: list[dict[str, Any]], cycle_deadline: float,
+) -> int:
+    """Step 2b: proactively re-pull stale sources (not just failed ones).
+
+    At most 15 admitted retries, none started after ``cycle_deadline`` (the
+    cycle's own monotonic deadline). Admission and outcomes go through the
+    repair ledger like every other repair path; returns how many sources a
+    fresh pull refreshed.
+    """
+    stale_repulled = 0
+    stale_attempted = 0
+    # A restart resumes the repair ledger's history and operator clears
+    # apply, even when the failed-pull step timed out this cycle.
+    _sync_repair_store(engine, state)
+    for stale in stale_sources:
+        # Refused sources must not consume the bounded repair slots.
+        # Count every admitted retry call, including skipped results,
+        # and never start another after this cycle's deadline.
+        if stale_attempted >= 15 or time.monotonic() >= cycle_deadline:
+            break
+        src = stale["source"]
+        # Sources whose latest pull said "no key/token/SDK", or that the
+        # repair ledger refuses (held, too slow, skipped, cooling down,
+        # in flight), cannot be refreshed by a retry now; give the slots
+        # to fixable sources.
+        if _stale_refresh_not_actionable(stale):
+            continue
+        state.current_step = f"stale_refresh:{src}"
+        stale_attempted += 1
+        pull_result: dict[str, Any] = {}
+        try:
+            pull_result = _retry_source(
+                src, engine, attempt=1, state=state,
+                should_continue=lambda: time.monotonic() < cycle_deadline,
+                deadline_at=cycle_deadline,
+            )
+        except Exception as exc:
+            # The one outcome rule (settle_repair), as on every path.
+            outcome = settle_repair(src, exc=exc)
+            if isinstance(exc, NoRetryHandler):
+                # Routing found nothing to run: not an attempt. Give the
+                # slot back; the ledger's skip refuses it in later cycles.
+                stale_attempted -= 1
+                log.info("Stale refresh: no retry handler for {s} ({e}) — skipping it", s=src, e=str(exc))
+            elif outcome is not None and outcome.kind != hermes_repair_ledger.NO_HANDLER:
+                log.warning("Stale refresh for {s} failed: {e}", s=src, e=str(exc))
+            continue
+        outcome = settle_repair(src, pull_result)
+        if outcome is None:
+            if pull_result.get("status") == "abandoned":
+                log.warning("Stale refresh for {s} abandoned — not recording a cooldown outcome", s=src)
+            else:
+                log.info("Skipping stale refresh for {s} — repair already in flight", s=src)
+        elif outcome.kind != hermes_repair_ledger.RECOVERED:
+            # Skipped / every item failed / stopped by the budget: not a
+            # refresh, and _retry_source left last_pull_at alone (2026-09-29).
+            log.info("Stale refresh for {s} did not refresh: {r}", s=src, r=outcome.reason)
+        elif pull_result.get("outcome") == "NO_NEW_DATA":
+            log.info("Stale source {s} checked with no new writes; remains stale", s=src)
+        else:
+            stale_repulled += 1
+            log.info("Proactively refreshed stale source: {s}", s=src)
+    return stale_repulled
 
 
 # Set once the Solana universe pass has warned that HELIUS_API_KEY is unset
@@ -4846,74 +4919,9 @@ def run_cycle(state: OperatorState, dry_run: bool = False) -> dict[str, Any]:
     # 2b. Proactively re-pull stale sources (not just failed ones)
     stale_sources = health["db"].get("stale_sources", [])
     if stale_sources and not dry_run:
-        stale_repulled = 0
-        stale_attempted = 0
-        for stale in stale_sources:
-            # Cooling sources must not consume the bounded repair slots.
-            # Count every admitted retry call, including skipped/no-handler
-            # results, and never start another after this cycle's deadline.
-            if stale_attempted >= 15 or time.monotonic() >= cycle_deadline:
-                break
-            src = stale["source"]
-            # Sources whose latest pull said "no key/token/SDK", or that no
-            # retry handler can serve, cannot be refreshed by a retry; give
-            # the slots to fixable sources.
-            if _stale_refresh_not_actionable(stale):
-                continue
-            state.current_step = f"stale_refresh:{src}"
-            if state.cooldowns.can_retry(src):
-                stale_attempted += 1
-                try:
-                    pull_result = _retry_source(
-                        src, engine, attempt=1, state=state,
-                        should_continue=lambda: time.monotonic() < cycle_deadline,
-                    )
-                    if pull_result.get("status") == "skipped" and pull_result.get("reason") == "in_flight":
-                        log.info("Skipping stale refresh for {s} — repair already in flight", s=src)
-                        continue
-                    if pull_result.get("status") == "abandoned":
-                        # The owning attempt must decide the cooldown outcome.
-                        log.warning("Stale refresh for {s} abandoned — not recording a cooldown outcome", s=src)
-                        continue
-                    if pull_result.get("outcome") == "NO_NEW_DATA":
-                        state.cooldowns.record_attempt(src, success=True)
-                        note_repair_recovered(src)
-                        log.info("Stale source {s} checked with no new writes; remains stale", s=src)
-                        continue
-                    not_fresh = retry_not_fresh_reason(pull_result)
-                    if not_fresh:
-                        # Skipped / every item failed: not a refresh, and
-                        # _retry_source left last_pull_at alone (2026-09-29).
-                        state.cooldowns.record_attempt(src, success=False, error=not_fresh)
-                        log.info("Stale refresh for {s} did not refresh: {r}", s=src, r=not_fresh)
-                        if pull_result.get("reason") == "missing_api_key":
-                            _record_deterministic_failure(
-                                src, f"{pull_result.get('missing_api_key')} is not configured",
-                            )
-                        else:
-                            note_repair_failure(src, not_fresh)
-                        continue
-                    state.cooldowns.record_attempt(src, success=True)
-                    note_repair_recovered(src)
-                    stale_repulled += 1
-                    log.info("Proactively refreshed stale source: {s}", s=src)
-                except NoRetryHandler as exc:
-                    # Routing found nothing to run: not an attempt. Give the
-                    # slot back and skip this source in later cycles.
-                    stale_attempted -= 1
-                    _STALE_NO_HANDLER.add(src)
-                    log.info("Stale refresh: no retry handler for {s} ({e}) — skipping it", s=src, e=str(exc))
-                    _STALE_NOT_ACTIONABLE_LOGGED.add(src)
-                except ValueError:
-                    pass  # no handler
-                except Exception as exc:
-                    state.cooldowns.record_attempt(src, success=False, error=str(exc))
-                    log.warning("Stale refresh for {s} failed: {e}", s=src, e=str(exc))
-                    if _is_deterministic_retry_error(exc):
-                        _record_deterministic_failure(src, f"{type(exc).__name__}: {exc}")
-                    else:
-                        note_repair_failure(src, f"{type(exc).__name__}: {exc}")
-        cycle_result["stale_refreshed"] = stale_repulled
+        cycle_result["stale_refreshed"] = _refresh_stale_sources(
+            engine, state, stale_sources, cycle_deadline,
+        )
 
     # 3. Smart ingestion — run only due/stale pullers (replaces full pipeline)
     if dry_run:
