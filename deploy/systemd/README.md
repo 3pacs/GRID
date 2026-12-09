@@ -698,15 +698,69 @@ with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead
 live quote recorder (gex-watch). This unit adds one call a session, at 15:54 New
 York.
 
-### Before any install (not done)
+### Who reads what this writes (reviewed 2026-12-09)
 
-Codex's review of 2026-12-09 asks for two things before activation, apart from
-the source: a review of the consumers that read the day's latest SPY batch and
-`options_daily_signals` row (they would read the 15:54 capture in place of an
-earlier one; `git grep -l options_daily_signals -- '*.py'` lists about forty
-modules outside `tests/`), and a statement of evidence continuity for the
-GEX-levels v1 paper log (a note, not a change to its registration). Neither is
-in this pull request.
+Codex's review of 2026-12-09 asked who reads the row this capture overwrites, and
+in particular whether anything takes its 15:54 spot for the close. A run writes
+one `options_capture_batches` row (`spot_provider` schwab, `capture_source`
+`options_closing`), its contracts, and SPY's `options_daily_signals` row for the
+day, spot included. It writes nothing to `resolved_series`.
+
+- **The reader this is for.** The pinned GEX-levels v1 paper-log release on
+  grid-svr (`/data/grid/paper_log/code/07e1fc16...`) reads
+  `options_daily_signals.spot_price` for the exact day, unfiltered, at the next
+  pre-open. The engine in this repository no longer does: since 2026-09-24
+  `physics/dealer_gamma.py` takes SPY's spot from the verified prior close. Both
+  read the day's newest chain.
+- **Readers that price a close.** Eight functions use the row's spot as a close,
+  a settlement or an outcome price: `trading/options_tracker.py`
+  `_get_price_at_date` and `_settlement_spot`; `intelligence/trust_scorer.py`
+  `_get_price_near_date`; `intelligence/thesis_tracker.py` `_get_spy_price_near`;
+  `intelligence/earnings_intel.py` `_get_price_near`;
+  `intelligence/pattern_engine.py` `_get_price_after`;
+  `intelligence/event_sequence.py` `_get_price_series`;
+  `intelligence/forensics.py` `_get_price_moves`. All eight read through
+  `VISIBLE_DAILY_SIGNALS` with no Schwab flag, and a day with a Schwab batch is
+  hidden there. On griddb, SPY's row was hidden from them on every one of the 11
+  sessions from 2026-11-23 to 12-08. So they cannot see what this capture
+  writes, and it changes nothing for them.
+  `tests/test_options_closing_capture.py` holds the three links: the closing
+  batch is a Schwab batch, a Schwab batch hides the day, and each of the eight
+  reads only the filtered relation.
+- **Readers that can see a Schwab day** (the admin flag, or the Oracle under
+  `GRID_ORACLE_SCHWAB=private-use`): the Oracle's `_read_options_signal`, which
+  uses the spot only with the same row's max pain, requires the session's own
+  day and a write time before its read, and takes its entry price from the
+  capture batches; the admin views in `api/routers/options.py`,
+  `derivatives.py` and `watchlist_core.py`; the admin scan
+  (`/derivatives/scan`), where the spot is an entry reference; and
+  `analysis/vol_surface.py` when built with `include_schwab`, where it is paired
+  with the same day's newest chain. After 15:54 these see this capture in place
+  of the afternoon one. None uses it as a close.
+- **Other writers of the same column, unchanged:**
+  `alerts/hundredx_digest.py` `_update_spot_in_db` (a yfinance price, for a
+  ticker it is about to mail, when the stored spot has drifted) and
+  `scripts/pull_surfacer_options.py`. Either can overwrite a day's spot after
+  this capture. Neither names SPY.
+
+**Found on the way, not caused by this and not fixed here.** Those eight readers
+ask for `signal_date <= day`, or a range, with no check that the row is the
+day's own. For a ticker whose days are hidden (about 41 a session since
+2026-11-23, SPY among them) the query returns the newest visible day's spot
+instead, which for SPY is 2026-11-19, and uses it as the price "at" the later
+date before any fallback to a real close is tried. Recorded in
+`.coordination.md` (2026-12-09) for its own change.
+
+### Still owed before any install
+
+- **The measurement break, for the trial's owner to rule on.** From the first
+  session whose row this capture writes, v1's pre-open reference is a 15:54 spot
+  where it was an afternoon one. Exclusion rates before and after that session
+  are not one series. The draft statement is in
+  `docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("If the closing
+  capture is activated"). It recalculates nothing and changes neither the
+  registration nor the pinned code.
+- Codex's check of this head.
 
 ### Install (owner decision)
 

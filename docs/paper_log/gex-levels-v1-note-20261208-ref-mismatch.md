@@ -93,3 +93,32 @@ stay. The 10 excluded sessions stay excluded with their recorded reasons.
   is the last.
 - Not decided here: whether a later version should take its spot from a source that does not
   move with the capture schedule.
+
+## If the closing capture is activated (draft, 2026-12-09; the owner rules on it)
+
+Not in force. GRID#1589 is source only and nothing is installed. This is the
+statement Codex asked for before any activation, written so that it can be
+dated and adopted, changed or refused.
+
+- **What changes.** From the first session whose `options_daily_signals` row is
+  written by the `options_closing` capture, the reference this log reads at the
+  next pre-open is SPY's spot at about 15:54 New York. Before that it was the
+  spot of whichever capture ran last that afternoon (14:23 to 15:33 New York
+  since 2026-11-23).
+- **What does not.** The registration, the pinned code (`07e1fc16`), the
+  0.25% rule, the 60-session evaluation and every record already written. No
+  earlier exclusion is recalculated or reclassified.
+- **The break.** The exclusion rate before that session and the rate after it
+  are measurements of two different inputs. They are reported apart, each with
+  its own dates and counts, and never pooled or compared as a before-and-after
+  effect of anything but the input.
+- **What is recorded.** The first session date under the new input, in this
+  note, on the day it happens. Each session's capture already carries its own
+  writer label (`capture_source`) and source time in `options_capture_batches`,
+  so which input a session had can be read from the batches and not inferred.
+- **What is compared.** Only prospectively: sessions from the break on, each on
+  the inputs recorded for it.
+- **Whether v1 continues across the break** as one trial of 60 valid sessions,
+  or the break ends it, is a ruling under the trial's continuation policy. It is
+  the owner's, and it is not made here.
+

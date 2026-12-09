@@ -17,7 +17,9 @@ to the regular session then) and the writers that capture SPY run on UTC slots
 and scheduler passes, so it has landed between 14:23 and 15:33 New York (12:43
 on the 11-27 half day).
 
-The GEX-levels v1 paper log reads both at the next pre-open and excludes the
+The GEX-levels v1 paper log (the pinned release on grid-svr; this repository's
+engine has since moved SPY's spot to the verified prior close) reads both at the
+next pre-open and excludes the
 session (``ref_mismatch``) when that spot is more than 0.25% from the previous
 close. Nine of its ten excluded sessions are ``ref_mismatch``: five read a Cboe
 evening capture, four a Schwab afternoon one

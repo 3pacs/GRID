@@ -516,3 +516,77 @@ def test_the_timer_calendars_parse() -> None:
         done = subprocess.run(["systemd-analyze", "calendar", spec], capture_output=True, text=True, timeout=30)
         assert done.returncode == 0, done.stderr
         assert f"Normalized form: {spec}" in done.stdout
+
+
+# ── Who can read what the closing capture writes ─────────────────────────
+#
+# The capture overwrites SPY's ``options_daily_signals`` row, spot included,
+# at about 15:54 New York. That is not the official close. Eight functions use
+# the row's spot as a close, a settlement or an outcome price. They read the
+# table through ``VISIBLE_DAILY_SIGNALS`` with no Schwab flag, and a day with a
+# Schwab batch is hidden there, so they cannot see the row this writer leaves.
+# These tests hold the three links of that chain: the closing batch is a
+# Schwab batch; a Schwab batch hides the day; each of the eight reads only the
+# filtered relation. A reader that starts to read the table raw, or to ask for
+# Schwab days, fails here and has to be looked at again.
+
+CLOSE_PRICE_READERS = (
+    ("trading/options_tracker.py", "_get_price_at_date"),
+    ("trading/options_tracker.py", "_settlement_spot"),
+    ("intelligence/trust_scorer.py", "_get_price_near_date"),
+    ("intelligence/thesis_tracker.py", "_get_spy_price_near"),
+    ("intelligence/earnings_intel.py", "_get_price_near"),
+    ("intelligence/pattern_engine.py", "_get_price_after"),
+    ("intelligence/event_sequence.py", "_get_price_series"),
+    ("intelligence/forensics.py", "_get_price_moves"),
+)
+
+
+def _function_source(path: str, name: str) -> str:
+    import ast
+
+    text = (Path(roc.__file__).resolve().parent.parent / path).read_text()
+    found = [node for node in ast.walk(ast.parse(text))
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    assert len(found) == 1, (path, name, len(found))
+    return ast.get_source_segment(text, found[0]) or ""
+
+
+def _reads_the_signals_only_filtered(source: str) -> bool:
+    import re
+
+    raw = re.search(r"(?:FROM|JOIN)\s+options_daily_signals\b", source, re.IGNORECASE)
+    return "VISIBLE_DAILY_SIGNALS" in source and raw is None and "include_schwab" not in source
+
+
+def test_the_closing_batch_is_registered_as_a_schwab_batch(monkeypatch: pytest.MonkeyPatch,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, _out = _main(capsys)
+    batch = env.puller.engine.batches[1]
+    assert rc == 0 and batch["source"] == "options_closing"
+    assert batch["spot_provider"] == "schwab" and json.loads(batch["clock_metadata"])["provider"] == "schwab"
+
+
+def test_a_schwab_batch_hides_that_days_signal_row_from_ordinary_readers() -> None:
+    from store import options_provenance as provenance
+
+    relation = provenance.VISIBLE_DAILY_SIGNALS
+    assert "NOT EXISTS (SELECT 1 FROM options_capture_batches schwab_pb" in relation
+    assert "schwab_pb.ticker = schwab_v.ticker AND schwab_pb.snap_date = schwab_v.signal_date" in relation
+    assert "COALESCE(schwab_pb.spot_provider, '') = 'schwab'" in relation
+    assert provenance.visible_sql("SELECT 1").text == "SELECT 1"  # no flag: nothing is widened
+
+
+@pytest.mark.parametrize(("path", "name"), CLOSE_PRICE_READERS)
+def test_a_reader_that_prices_a_close_cannot_see_a_schwab_day(path: str, name: str) -> None:
+    assert _reads_the_signals_only_filtered(_function_source(path, name)), (path, name)
+
+
+def test_the_reader_check_catches_a_raw_read_and_a_schwab_flag() -> None:
+    filtered = 'conn.execute(visible_sql("SELECT spot_price FROM " + VISIBLE_DAILY_SIGNALS + " ods"))'
+    assert _reads_the_signals_only_filtered(filtered)
+    assert not _reads_the_signals_only_filtered('conn.execute(text("SELECT spot_price FROM options_daily_signals"))')
+    assert not _reads_the_signals_only_filtered(filtered.replace("))", "), include_schwab=True)"))
+    assert not _reads_the_signals_only_filtered('text("SELECT 1 FROM " + VISIBLE_DAILY_SIGNALS + " v JOIN options_daily_signals o ON TRUE")')
