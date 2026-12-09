@@ -98,8 +98,10 @@ VISIBILITY_OK = {"qualified", "not_applicable"}
 VISIBILITY_STATES = VISIBILITY_OK | {"applicable"}
 
 #: Set to True only after the reviewer has accepted this verifier (contract §9 G14), as its
-#: own reviewed commit on the operator's go. Until then nothing can be ADMITTED.
-VERIFIER_ACCEPTED = False
+#: own reviewed commit on the operator's go. Accepted: ACCEPT_ACTIVATION at 567d4c05 (#1129),
+#: operator go 2026-12-08. On its own this admits nothing: an ADMITTED row still needs keys
+#: in ``allowed_signers`` and both principals' signatures.
+VERIFIER_ACCEPTED = True
 
 #: Frozen admission spec per supported hypothesis, transcribed from the owner-signed contract
 #: body (pinned in ``analysis/d0_manifest.D0_CONTRACT_BODY_SHA256``). The verifier reads the

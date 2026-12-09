@@ -106,7 +106,7 @@ def test_old_h1_text_is_kept_as_history_not_deleted():
 
 def test_the_frozen_admission_spec_no_longer_supports_the_struck_cells():
     assert set(A.FROZEN_SPEC["hypotheses"]) == {"D1-F1", "D1-F2", "D2-H2", "D2-H3"}
-    assert A.frozen_spec_errors() == [] and A.VERIFIER_ACCEPTED is False
+    assert A.frozen_spec_errors() == [] and A.VERIFIER_ACCEPTED is True
 
 
 def test_the_signature_is_not_a_cryptographic_signature_and_admits_nothing():
