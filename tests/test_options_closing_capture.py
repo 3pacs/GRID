@@ -10,6 +10,10 @@ Pins (2026-12-08):
   the dedicated-timer hand-off never applies to it;
 * the shared-ledger hold and the owner's writer policy stop it like any
   secondary writer, with exit 0;
+* request time is not source time (review of 2026-12-09): the window is
+  checked again at the request boundary and on the response, and a stale,
+  delayed or undated source is refused before anything is registered, so the
+  day's earlier capture stays the latest;
 * the unit and timer templates are what the install note says.
 
 Offline: every client is a stand-in; every state file is under tmp_path.
@@ -31,6 +35,7 @@ from ingestion import options, options_schwab
 from ingestion.market_calendar import is_market_open, market_close_time
 from scripts import run_options_closing as roc
 from tests.test_options_dedicated_timer import SYSTEMD, _schwab_env, _seconds, _setup, _unit
+from tests import test_options_schwab_provider as provider_tests
 from tests.test_options_schwab_provider import SESSION_NOW, _body
 
 NY = ZoneInfo("America/New_York")
@@ -47,9 +52,28 @@ def _ny(day: date, hour: int, minute: int, second: int = 0) -> datetime:
 IN_WINDOW = _ny(FULL_DAY, 15, 54)
 
 
+def _ms(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+def _fresh(received: datetime = IN_WINDOW, age: float = 2.0, **over: Any) -> dict[str, Any]:
+    """The stand-in chain with its underlying's last trade ``age`` seconds before ``received``."""
+    body = _body(**over)
+    if isinstance(body.get("underlying"), dict):
+        traded = _ms(received - timedelta(seconds=age))
+        body["underlying"] = {**body["underlying"], "tradeTime": traded, "quoteTime": traded + 500}
+    return body
+
+
+def _quote(body: dict[str, Any], day: date = FULL_DAY) -> Any:
+    """What the real Schwab conversion hands the puller for ``body``."""
+    return options_schwab.schwab_chain_pages([body], "KO", day)["quote"]
+
+
 @pytest.fixture(autouse=True)
 def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(options, "_utc_now", lambda: SESSION_NOW)            # the puller's clock, 15:30 New York
+    monkeypatch.setattr(options, "_utc_now", lambda: IN_WINDOW)              # the puller's clock, 15:54 New York
+    monkeypatch.setattr(provider_tests, "SESSION_NOW", IN_WINDOW)            # the stand-in database's clock too
     monkeypatch.setenv("GRID_OPTIONS_YAHOO_HOLD_FILE", str(tmp_path / "hold.json"))
     monkeypatch.setenv("GRID_OPTIONS_CLOSING_LOCK_FILE", str(tmp_path / "closing.lock"))
     monkeypatch.setenv("GRID_OPTIONS_TAIL_CURSOR_DIR", str(tmp_path))
@@ -198,7 +222,8 @@ def test_the_call_is_one_subset_pull_under_its_own_writer(monkeypatch: pytest.Mo
     monkeypatch.setattr(options, "OptionsPuller", Puller)
     engine = object()
     rc, out = _main(capsys, engine=engine)
-    assert seen == {"engine": engine, "tickers": ["SPY"], "capture_source": "options_closing"}
+    assert seen == {"engine": engine, "tickers": ["SPY"], "capture_source": "options_closing",
+                    "source_gate": roc.source_refusal}
     assert rc == 1 and out["status"] == "FAILED"                              # the unit shows red
     assert out["writer"] == "options_closing" and out["tickers"] == ["SPY"]
     assert out["items"] == [{"ticker": "SPY", "status": "FAILED", "reason": None, "provider": None,
@@ -208,7 +233,7 @@ def test_the_call_is_one_subset_pull_under_its_own_writer(monkeypatch: pytest.Mo
 def test_a_run_is_one_schwab_call_and_nothing_else(monkeypatch: pytest.MonkeyPatch,
                                                    capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     _schwab_env(monkeypatch, flag="1")                                        # even with the dedicated timer declared
-    env = _setup(monkeypatch, _body())                                        # core = ["KO"], a Yahoo tail exists
+    env = _setup(monkeypatch, _fresh())                                       # core = ["KO"], a Yahoo tail exists
     monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
     rc, out = _main(capsys)
     assert rc == 0 and out["status"] != "FAILED", out
@@ -240,7 +265,7 @@ def test_a_ledger_hold_skips_the_capture_and_exits_zero(monkeypatch: pytest.Monk
 def test_policy_unset_lets_it_run_and_passes_no_writer(monkeypatch: pytest.MonkeyPatch,
                                                        capsys: pytest.CaptureFixture[str]) -> None:
     _schwab_env(monkeypatch)
-    env = _setup(monkeypatch, _body())
+    env = _setup(monkeypatch, _fresh())
     monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
     calls: list[dict[str, Any]] = []
     real = options.automatic_options_capture_guard
@@ -270,6 +295,182 @@ def test_a_refusing_policy_stops_it(monkeypatch: pytest.MonkeyPatch, capsys: pyt
 
     rc, out = _main(capsys, engine=Engine())
     assert (rc, out["status"], out["reason"]) == (0, "REFUSED", reason)
+
+
+# ── request time is not source time ──────────────────────────────────────
+
+EARLIER = {"batch_id": "the 14:23 capture", "source": "options_dedicated"}   # what the day already holds
+
+
+def _seeded(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> Any:
+    env = _setup(monkeypatch, *answers)
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    env.puller.engine.batches.append(dict(EARLIER))
+    return env
+
+
+def _untouched(env: Any) -> bool:
+    db = env.puller.engine
+    return db.batches == [EARLIER] and db.rows == [] and db.signals == [] and env.published == []
+
+
+def test_the_diagnostic_labels_each_time_with_its_own_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    _schwab_env(monkeypatch)
+    want = ("outside the closing window (15:52:00 to 15:58:00 New York, 20:52:00Z to 20:58:00Z; now 21:05:00Z)")
+    late = _ny(FULL_DAY, 16, 5)
+    assert roc.refusal(late) == want
+    assert roc.refusal(late.astimezone(NY)) == want                           # a New York-zoned clock: same text
+    assert roc.refusal(_ny(HALF_DAY, 13, 5)) == (
+        "outside the closing window (12:52:00 to 12:58:00 New York, 17:52:00Z to 17:58:00Z; now 18:05:00Z)")
+
+
+def test_a_start_that_outlasts_the_window_requests_nothing(monkeypatch: pytest.MonkeyPatch,
+                                                           capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """In the window when it starts; the policy read returns after the window shut. Nothing is requested."""
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh(_ny(FULL_DAY, 15, 58, 30)))             # a chain that would itself pass
+    clock = {"now": _ny(FULL_DAY, 15, 57, 50)}
+    monkeypatch.setattr(options, "_utc_now", lambda: clock["now"])
+
+    def slow_guard(_engine: Any, **_kw: Any) -> None:
+        clock["now"] = _ny(FULL_DAY, 15, 58, 30)                              # 40 s spent on the lock, engine and policy
+        return None
+
+    monkeypatch.setattr(options, "automatic_options_capture_guard", slow_guard)
+    rc = roc.main([], engine=object(), now=lambda: clock["now"])
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                      if ln.startswith("OPTIONS_CLOSING ")][-1].removeprefix("OPTIONS_CLOSING "))
+    assert (rc, out["status"]) == (0, "REFUSED")
+    assert out["reason"].startswith("at the request boundary: outside the closing window")
+    assert env.market.calls == [] and env.writers == []                       # no request, no gap consumed
+    assert _untouched(env)                                                    # the earlier capture is still the latest
+    assert roc._acquire(tmp_path / "closing.lock") is not None                # and the lock was given back
+
+
+@pytest.mark.parametrize(("over", "age", "received", "reason"), [
+    ({}, 2.0, IN_WINDOW, None),
+    ({}, 30.0, IN_WINDOW, None),                                              # exactly the bound
+    ({}, -5.0, IN_WINDOW, None),                                              # the provider's clock 5 s ahead
+    ({}, 30.5, IN_WINDOW, "closing_source_stale"),
+    ({}, 900.0, IN_WINDOW, "closing_source_stale"),                           # a 15-minute delayed feed, unflagged
+    ({}, 24 * 3600.0, IN_WINDOW, "closing_source_undated"),                   # yesterday's trade
+    ({}, -5.5, IN_WINDOW, "closing_source_ahead_of_clock"),
+    ({"isDelayed": True}, 2.0, IN_WINDOW, "closing_source_delayed"),
+    ({}, 2.0, _ny(FULL_DAY, 15, 51, 59), "closing_response_outside_window"),
+    ({}, 2.0, _ny(FULL_DAY, 15, 58, 1), "closing_response_outside_window"),   # the response came back late
+    ({}, 2.0, _ny(FULL_DAY, 16, 0, 1), "closing_response_outside_window"),
+], ids=["fresh", "30s", "5s-ahead", "30.5s", "15min", "yesterday", "5.5s-ahead", "isDelayed", "early", "late", "closed"])
+def test_the_source_rule(over: dict[str, Any], age: float, received: datetime, reason: str | None) -> None:
+    assert roc.source_refusal(_quote(_fresh(received, age, **over)), received) == reason
+
+
+def test_the_source_rule_refuses_what_it_cannot_read() -> None:
+    good = _quote(_fresh())
+    assert roc.source_refusal(good, IN_WINDOW) is None
+    delayed_underlying = _fresh()
+    delayed_underlying["underlying"]["delayed"] = True
+    assert roc.source_refusal(_quote(delayed_underlying), IN_WINDOW) == "closing_source_delayed"
+    no_time = _fresh()
+    no_time["underlying"]["tradeTime"] = None
+    assert roc.source_refusal(_quote(no_time), IN_WINDOW) == "closing_source_undated"
+    for broken, reason in [
+        (None, "closing_source_not_schwab"), ("quote", "closing_source_not_schwab"),
+        ({"regularMarketPrice": 70.2, "regularMarketTime": IN_WINDOW.timestamp()}, "closing_source_not_schwab"),  # Yahoo's shape
+        ({**good, "clockMetadata": {**good["clockMetadata"], "provider": "cboe"}}, "closing_source_not_schwab"),
+        ({**good, "clockMetadata": {k: v for k, v in good["clockMetadata"].items() if k != "provider_delayed"}},
+         "closing_source_delayed"),                                           # no flag is not "not delayed"
+        ({**good, "clockMetadata": {**good["clockMetadata"], "provider_delayed": None}}, "closing_source_delayed"),
+        ({**good, "clockMetadata": {**good["clockMetadata"], "underlying_trade_in_regular_session": False}},
+         "closing_source_undated"),
+        ({**good, "regularMarketTime": None}, "closing_source_undated"),
+        ({**good, "regularMarketTime": True}, "closing_source_undated"),
+        ({**good, "regularMarketTime": float("nan")}, "closing_source_undated"),
+        ({**good, "regularMarketTime": "1794000000"}, "closing_source_undated"),
+        ({**good, "regularMarketTime": 1e300}, "closing_source_undated"),
+    ]:
+        assert roc.source_refusal(broken, IN_WINDOW) == reason, broken
+
+
+def test_the_bounds_are_the_measured_ones() -> None:
+    assert (roc.MAX_SOURCE_AGE, roc.MAX_SOURCE_AHEAD) == (timedelta(seconds=30), timedelta(seconds=5))
+
+
+@pytest.mark.parametrize(("body", "reason"), [
+    (_fresh(age=31.0), "closing_source_stale"),
+    (_fresh(age=1800.0), "closing_source_stale"),                             # the 15:24 trade the puller alone admits
+    (_fresh(isDelayed=True), "closing_source_delayed"),
+    ({**_fresh(), "underlying": {**_fresh()["underlying"], "tradeTime": None}}, "closing_source_undated"),
+], ids=["stale", "half-hour-old", "delayed", "missing-time"])
+def test_a_refused_source_publishes_nothing_and_keeps_the_earlier_capture(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], body: dict[str, Any], reason: str) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, body)
+    rc, out = _main(capsys)
+    assert rc == 0, out
+    assert [(item["status"], item["reason"], item["rows_inserted"]) for item in out["items"]] == [("SKIPPED", reason, 0)]
+    assert out["source_refused"] == [reason] and out["status"] == "SKIPPED"
+    assert len(env.market.calls) == 1                                         # it was asked, once
+    assert _untouched(env)                                                    # nothing registered, nothing published
+
+
+def test_the_puller_alone_would_have_published_that_stale_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control: the same half-hour-old chain, pulled with no gate, is registered. The gate is what stops it."""
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh(age=1800.0))
+    results = env.puller.pull_all(tickers=["KO"], capture_source="options_closing")
+    assert [r["status"] for r in results] == ["SUCCESS"]
+    assert [b["source"] for b in env.puller.engine.batches] == ["options_dedicated", "options_closing"]
+
+
+def test_a_fresh_source_is_published_under_the_closing_label(monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, out = _main(capsys)
+    assert rc == 0 and out["source_refused"] == [] and [i["status"] for i in out["items"]] == ["SUCCESS"], out
+    db = env.puller.engine
+    assert [b["source"] for b in db.batches] == ["options_dedicated", "options_closing"]
+    assert db.batches[1]["spot_market_at"] == IN_WINDOW - timedelta(seconds=2)  # the source's time, not the request's
+    assert json.loads(db.batches[1]["clock_metadata"])["provider_delayed"] is False
+    assert db.rows and db.signals
+
+
+def test_a_response_that_arrives_after_the_window_is_not_published(monkeypatch: pytest.MonkeyPatch,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """Requested inside the window; the provider answers after it shut. The chain itself is fresh."""
+    _schwab_env(monkeypatch)
+    late = _ny(FULL_DAY, 15, 58, 20)
+    env = _seeded(monkeypatch, _fresh(late))
+    clock = {"now": _ny(FULL_DAY, 15, 57, 55)}
+    monkeypatch.setattr(options, "_utc_now", lambda: clock["now"])
+    real = env.market.option_chain
+
+    def slow_chain(symbol: str, **params: Any) -> Any:
+        clock["now"] = late
+        return real(symbol, **params)
+
+    monkeypatch.setattr(env.market, "option_chain", slow_chain)
+    rc = roc.main([], engine=object(), now=lambda: clock["now"])
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                      if ln.startswith("OPTIONS_CLOSING ")][-1].removeprefix("OPTIONS_CLOSING "))
+    assert rc == 0 and out["source_refused"] == ["closing_response_outside_window"], out
+    assert _untouched(env)
+
+
+def test_no_other_writer_is_given_a_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    _schwab_env(monkeypatch)
+    env = _setup(monkeypatch, _fresh(), _fresh())
+    seen: list[dict[str, Any]] = []
+    real = env.puller._pull_ticker
+
+    def recorder(ticker: str, today: str, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return real(ticker, today, **kwargs)
+
+    monkeypatch.setattr(env.puller, "_pull_ticker", recorder)
+    env.puller.pull_all(tickers=["KO"], capture_source="gem_daily")
+    env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal)
+    assert "source_gate" not in seen[0] and seen[1]["source_gate"] is roc.source_refusal
 
 
 # ── the unit templates ───────────────────────────────────────────────────

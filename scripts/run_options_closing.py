@@ -37,18 +37,39 @@ name, no tail cursor, no catalog publication, no hand-off. Everything
 429 hold, this writer's own 45-minute gap, the cash-close cut-off, the
 regular-session dating of the spot, the provenance labels.
 
-It does not capture after the close and does not change what any reader does.
-A run the ledger holds, or one that fails, leaves the day's earlier capture as
-the last one, which is the state before this runner existed.
+Request time is not source time, so two more checks stand between a request
+and a published batch (review of 2026-12-09):
 
-Refusals, all exit 0 with one ``OPTIONS_CLOSING`` JSON line and no provider,
-database or lock touched: not in schwab mode (GRID_OPTIONS_PRIMARY_PROVIDER is
-not schwab, GRID_OPTIONS_SCHWAB_READERS is not admin-only, or the selector did
-not choose schwab); not a session day; outside the closing window. A second
-run while one holds the lock file also exits 0, and so does a run that
+* the window is checked twice more: again once the lock, the engine and the
+  writer policy are in hand, immediately before the puller is called (a slow
+  start must not send a request after the window shut), and once more on the
+  response, by the time it was received;
+* the chain's own clock is checked (``source_refusal``): the underlying's
+  last trade must be dated, inside the regular session, at most
+  ``MAX_SOURCE_AGE`` older than the moment the response was received, not
+  ahead of it by more than ``MAX_SOURCE_AHEAD``, and Schwab must not have
+  flagged the response delayed. The puller alone admits any trade of the
+  same session and only records the delayed flag.
+
+A refusal by either is made before anything is registered: the ticker is
+SKIPPED with the reason and no batch, row or signal is written.
+
+It does not capture after the close and does not change what any reader does.
+A run the ledger holds, one a check above refuses, or one that fails, leaves
+the day's earlier capture as the last one, which is the state before this
+runner existed.
+
+Refusals before any request, all exit 0 with one ``OPTIONS_CLOSING`` JSON line
+and no provider touched. The first three also touch no database or lock: not
+in schwab mode (GRID_OPTIONS_PRIMARY_PROVIDER is not schwab,
+GRID_OPTIONS_SCHWAB_READERS is not admin-only, or the selector did not choose
+schwab); not a session day; outside the closing window. A second run while one
+holds the lock file also exits 0. So does a run that
 GRID_OPTIONS_AUTOMATIC_WRITER_POLICY refuses (``automatic_options_capture_guard``
 with no writer: under ``daily_scheduler`` every secondary writer is refused,
-this one included).
+this one included), and a run whose window shut while it was starting ("at the
+request boundary"). A source refusal is also exit 0: the JSON line carries
+``source_refused`` and the item is SKIPPED.
 
 Exit status: 0 for every outcome except FAILED (no ticker succeeded), which is
 1 so the unit shows red; an unexpected error propagates (non-zero).
@@ -59,10 +80,11 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import sys
-from collections.abc import Callable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +103,12 @@ CLOSING_TICKERS: tuple[str, ...] = ("SPY",)
 # regular session, where the puller can still date its spot.
 WINDOW_OPENS_BEFORE_CLOSE = timedelta(minutes=8)
 WINDOW_SHUTS_BEFORE_CLOSE = timedelta(minutes=2)
+# The chain's own clock. On the 110 Schwab SPY batches registered 2026-11-23 to 12-08 the underlying's
+# last trade was between 3.3 s after and 2.5 s before the capture's start, and none was flagged delayed.
+# 30 s admits every one of them several times over and refuses a 15-minute delayed feed outright.
+MAX_SOURCE_AGE = timedelta(seconds=30)
+MAX_SOURCE_AHEAD = timedelta(seconds=5)     # clock skew between this host and the provider
+SOURCE_PROVIDER = "schwab"
 LOCK_FILE_DEFAULT = "~/.local/state/grid/options_closing.lock"
 
 
@@ -118,8 +146,44 @@ def refusal(moment: datetime) -> str | None:
         return "not a session day"
     opens, shuts = span
     if not opens <= moment <= shuts:
-        return (f"outside the closing window ({opens:%H:%M:%S}Z to {shuts:%H:%M:%S}Z; "
-                f"now {moment:%H:%M:%S}Z)")
+        # Each time is converted before it is labelled, whatever zone the value came in.
+        new_york, utc = options._EQUITY_TZ, timezone.utc
+        return (f"outside the closing window ({opens.astimezone(new_york):%H:%M:%S} to"
+                f" {shuts.astimezone(new_york):%H:%M:%S} New York,"
+                f" {opens.astimezone(utc):%H:%M:%S}Z to {shuts.astimezone(utc):%H:%M:%S}Z;"
+                f" now {moment.astimezone(utc):%H:%M:%S}Z)")
+    return None
+
+
+def source_refusal(quote: Any, received: datetime) -> str | None:
+    """Why a chain whose first response carries ``quote``, received at ``received``, must not be published, or None.
+
+    This is the closing writer's ``source_gate`` (``OptionsPuller.pull_all``). It reads the response's own
+    clock, not the request's: a code is returned for a response received outside the closing window, for a
+    provider other than Schwab, for a response flagged delayed, for an underlying trade that is undated or
+    outside the regular session, ahead of ``received`` by more than ``MAX_SOURCE_AHEAD``, or older than
+    ``MAX_SOURCE_AGE``. Unknown is refused: a missing or malformed field never passes.
+    """
+    span = window(received)
+    if span is None or not span[0] <= received <= span[1]:
+        return "closing_response_outside_window"
+    meta = quote.get("clockMetadata") if isinstance(quote, Mapping) else None
+    if not isinstance(meta, Mapping) or meta.get("provider") != SOURCE_PROVIDER:
+        return "closing_source_not_schwab"
+    if meta.get("provider_delayed") is not False:
+        return "closing_source_delayed"
+    traded = quote.get("regularMarketTime")
+    if (meta.get("underlying_trade_in_regular_session") is not True or isinstance(traded, bool)
+            or not isinstance(traded, (int, float)) or not math.isfinite(traded)):
+        return "closing_source_undated"
+    try:
+        source = datetime.fromtimestamp(traded, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return "closing_source_undated"
+    if source - received > MAX_SOURCE_AHEAD:
+        return "closing_source_ahead_of_clock"
+    if received - source > MAX_SOURCE_AGE:
+        return "closing_source_stale"
     return None
 
 
@@ -177,16 +241,29 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             _report({"status": "REFUSED", "reason": f"writer policy: {guarded.get('reason')}",
                      "policy_result": guarded})
             return 0
+        # The request boundary: the lock, the engine and the policy read took time. The clock is read again
+        # and every refusal re-applied, so a slow start cannot send a request after the window shut.
+        why = refusal((now or options._utc_now)())
+        if why is not None:
+            log.info("options-closing: {why} at the request boundary; nothing requested", why=why)
+            _report({"status": "REFUSED", "reason": f"at the request boundary: {why}"})
+            return 0
         log.info("options-closing: {t} in the closing window, writer {w}",
                  t=",".join(CLOSING_TICKERS), w=CLOSING_CAPTURE_SOURCE)
         results = options.OptionsPuller(db_engine=engine).pull_all(
             tickers=list(CLOSING_TICKERS),
             capture_source=CLOSING_CAPTURE_SOURCE,
+            source_gate=source_refusal,
         )
         summary = results.summary
+        refused = sorted({str(item.get("reason")) for item in results if item.get("source_refused")})
+        if refused:
+            log.warning("options-closing: source refused ({why}); nothing published, the earlier capture stays",
+                        why=", ".join(refused))
         _report({"tickers": list(CLOSING_TICKERS), "writer": CLOSING_CAPTURE_SOURCE,
                  "items": [{k: item.get(k) for k in ("ticker", "status", "reason", "provider", "rows_inserted")}
                            for item in results],
+                 "source_refused": refused,
                  **summary})
         return 1 if summary["status"] == "FAILED" else 0
     finally:

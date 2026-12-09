@@ -646,7 +646,8 @@ Measured on 23 sessions, an in-session capture from 15:40 New York was within
 8 times in 34.
 
 **What it runs.** `OptionsPuller.pull_all(tickers=["SPY"],
-capture_source="options_closing")`: one Schwab `/chains` call. It is a subset
+capture_source="options_closing", source_gate=source_refusal)`: one Schwab
+`/chains` call. It is a subset
 writer, like GEM and the oracle forward pass: no Yahoo name, no tail cursor, no
 catalog publication, no hand-off, and `GRID_OPTIONS_DEDICATED_TIMER` does not
 affect it.
@@ -662,6 +663,26 @@ line and touches no provider, database or lock: not in schwab mode
 (`GRID_OPTIONS_PRIMARY_PROVIDER=schwab`, `GRID_OPTIONS_SCHWAB_READERS=admin-only`
 and the selector); not a session day; outside the closing window.
 
+**Request time is not source time.** Two more checks stand between a request and
+a published batch:
+
+- The window is checked again once the lock, the engine and the writer policy are
+  in hand, immediately before the puller is called. A start that outlasts the
+  window requests nothing (`REFUSED`, "at the request boundary").
+- The response is checked by `source_refusal` before anything is registered: it
+  must have been received inside the window, come from Schwab, not be flagged
+  delayed, and carry an underlying last trade that is dated, inside the regular
+  session, at most 30 seconds older than the moment of receipt and not more than
+  5 seconds ahead of it. A missing or unreadable field is refused.
+
+A refused response is exit 0: SPY is SKIPPED with a `closing_source_*` or
+`closing_response_outside_window` reason, the JSON line lists it under
+`source_refused`, and no batch, row or signal is written. The bound is from the
+110 Schwab SPY batches registered 2026-11-23 to 12-08: the underlying's last
+trade was between 3.3 s after and 2.5 s before the capture's start, and none was
+flagged delayed. Without this rule the puller admits any trade of the same
+session and only records the delayed flag.
+
 **What it honours.** Its own writer label, so its own 45-minute Schwab gap, and
 the shared call ledger: after any client's 429 in the last 10 minutes the core
 is not requested and the run reports SPY as SKIPPED. The cash-close cut-off and
@@ -676,6 +697,16 @@ with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead
 **Shared allowance.** The Schwab app's per-minute allowance is shared with the
 live quote recorder (gex-watch). This unit adds one call a session, at 15:54 New
 York.
+
+### Before any install (not done)
+
+Codex's review of 2026-12-09 asks for two things before activation, apart from
+the source: a review of the consumers that read the day's latest SPY batch and
+`options_daily_signals` row (they would read the 15:54 capture in place of an
+earlier one; `git grep -l options_daily_signals -- '*.py'` lists about forty
+modules outside `tests/`), and a statement of evidence continuity for the
+GEX-levels v1 paper log (a note, not a change to its registration). Neither is
+in this pull request.
 
 ### Install (owner decision)
 

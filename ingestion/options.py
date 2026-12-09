@@ -1061,6 +1061,7 @@ class OptionsPuller(BasePuller):
         should_continue: Callable[[], bool] | None = None,
         capture_source: str = DEFAULT_CAPTURE_SOURCE,
         deadline_at: float | None = None,
+        source_gate: Callable[[Any, datetime], str | None] | None = None,
     ) -> OptionsPullResults:
         """Pull options chains for all tickers and compute signals.
 
@@ -1085,6 +1086,15 @@ class OptionsPuller(BasePuller):
                 run's Yahoo request budget is sized to the time left
                 (``options_schwab.yahoo_budget_for_window``). Ignored on every
                 other path.
+            source_gate: A writer's own admission rule for what the provider
+                returned. Called once per ticker with the first response's
+                ``quote`` and the time it was received, after the header spot
+                is validated and before anything is registered or published.
+                A returned reason makes the ticker SKIPPED with that reason
+                and nothing is written, so the day's earlier capture stays
+                the latest. None (the default) changes nothing for any other
+                writer. ``scripts/run_options_closing.py`` uses it to refuse
+                a stale, delayed or undated source.
 
         Schwab mode, full default universe only: the Yahoo-served names start
         after the last one the previous run of this writer finished, wrapping
@@ -1267,6 +1277,8 @@ class OptionsPuller(BasePuller):
                 # Only non-default writers pass a label; the default call
                 # shape stays what existing wrappers and doubles expect.
                 ticker_kwargs["capture_source"] = capture_source
+            if source_gate is not None:
+                ticker_kwargs["source_gate"] = source_gate
             limited_before = getattr(self._yahoo, "yahoo_rate_limited", False)
             result = self._pull_ticker(ticker, today_str, **ticker_kwargs)
             if in_tail and not limited_before and getattr(self._yahoo, "yahoo_rate_limited", False):
@@ -1374,6 +1386,7 @@ class OptionsPuller(BasePuller):
         self, ticker: str, today_str: str, *, max_expirations: int = MAX_EXPIRATIONS,
         should_continue: Callable[[], bool] | None = None,
         capture_source: str = DEFAULT_CAPTURE_SOURCE,
+        source_gate: Callable[[Any, datetime], str | None] | None = None,
     ) -> dict[str, Any]:
         """Pull options chain for a single ticker and compute signals."""
         try:
@@ -1420,6 +1433,14 @@ class OptionsPuller(BasePuller):
                     or not math.isfinite(spot_price) or spot_price <= 0):
                 return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0,
                         "reason": "no dated regular-market price"}
+            if source_gate is not None:
+                # The writer's own rule on what was returned (pull_all's
+                # docstring). Nothing has been registered or published yet,
+                # so a refusal leaves every earlier capture as it was.
+                refused = source_gate(quote, _utc_now())
+                if refused is not None:
+                    return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0,
+                            "reason": str(refused), "provider": spot_provider, "source_refused": True}
 
             expirations = first.get("expirations", [])
             if not expirations:
