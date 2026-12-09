@@ -223,7 +223,7 @@ def test_the_call_is_one_subset_pull_under_its_own_writer(monkeypatch: pytest.Mo
     engine = object()
     rc, out = _main(capsys, engine=engine)
     assert seen == {"engine": engine, "tickers": ["SPY"], "capture_source": "options_closing",
-                    "source_gate": roc.source_refusal}
+                    "source_gate": roc.source_refusal, "publish_gate": roc.first_schwab_batch_refusal}
     assert rc == 1 and out["status"] == "FAILED"                              # the unit shows red
     assert out["writer"] == "options_closing" and out["tickers"] == ["SPY"]
     assert out["items"] == [{"ticker": "SPY", "status": "FAILED", "reason": None, "provider": None,
@@ -299,14 +299,43 @@ def test_a_refusing_policy_stops_it(monkeypatch: pytest.MonkeyPatch, capsys: pyt
 
 # ── request time is not source time ──────────────────────────────────────
 
-EARLIER = {"batch_id": "the 14:23 capture", "source": "options_dedicated"}   # what the day already holds
+# What the day already holds: the afternoon's Schwab capture.
+EARLIER = {"batch_id": "the 14:23 capture", "source": "options_dedicated", "spot_provider": "schwab"}
+# Or, on a day Schwab was not the afternoon's provider, a capture ordinary readers can see.
+YAHOO_EARLIER = {"batch_id": "the 14:23 capture", "source": "options_smart", "spot_provider": "yahoo"}
+DAY_QUESTION = "schwab_pb.snap_date = :snap_date"
+
+
+def _answer_from_batches(monkeypatch: pytest.MonkeyPatch, db: Any) -> list[str]:
+    """The fake database answers "is a Schwab batch registered today" from the batches it holds.
+
+    Returns the statements it was sent, in order.
+    """
+    asked: list[str] = []
+    real = db.execute
+
+    def execute(statement: Any, params: dict | None = None) -> Any:
+        sql = str(statement)
+        asked.append(sql)
+        if DAY_QUESTION in sql:
+            hit = any(batch.get("spot_provider") == "schwab" for batch in db.batches)
+            return provider_tests._Result((1,) if hit else None)
+        return real(statement, params)
+
+    monkeypatch.setattr(db, "execute", execute)
+    return asked
+
+
+def _day(monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], *answers: Any) -> Any:
+    env = _setup(monkeypatch, *answers)
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    env.puller.engine.batches.extend(dict(batch) for batch in held)
+    env.asked = _answer_from_batches(monkeypatch, env.puller.engine)
+    return env
 
 
 def _seeded(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> Any:
-    env = _setup(monkeypatch, *answers)
-    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
-    env.puller.engine.batches.append(dict(EARLIER))
-    return env
+    return _day(monkeypatch, [EARLIER], *answers)
 
 
 def _untouched(env: Any) -> bool:
@@ -469,8 +498,77 @@ def test_no_other_writer_is_given_a_gate(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(env.puller, "_pull_ticker", recorder)
     env.puller.pull_all(tickers=["KO"], capture_source="gem_daily")
-    env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal)
+    env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal,
+                        publish_gate=roc.first_schwab_batch_refusal)
     assert "source_gate" not in seen[0] and seen[1]["source_gate"] is roc.source_refusal
+    assert "publish_gate" not in seen[0] and seen[1]["publish_gate"] is roc.first_schwab_batch_refusal
+
+
+# ── it is never the day's first Schwab batch ─────────────────────────────
+#
+# A day with a Schwab batch is hidden from ordinary readers. On a day that has
+# none, this capture would be the batch that hides it: a row they could read
+# would vanish, and their queries would answer from an older date.
+
+@pytest.mark.parametrize("held", [[YAHOO_EARLIER], []], ids=["another provider's capture", "no capture at all"])
+def test_it_will_not_be_the_days_first_schwab_batch(monkeypatch: pytest.MonkeyPatch,
+                                                    capsys: pytest.CaptureFixture[str],
+                                                    held: list[dict[str, Any]]) -> None:
+    _schwab_env(monkeypatch)
+    env = _day(monkeypatch, held, _fresh())
+    rc, out = _main(capsys)
+    db = env.puller.engine
+    assert rc == 0 and out["publish_refused"] == [roc.FIRST_SCHWAB_BATCH] and out["source_refused"] == [], out
+    assert out["items"] == [{"ticker": "KO", "status": "SKIPPED", "reason": roc.FIRST_SCHWAB_BATCH,
+                             "provider": "schwab", "rows_inserted": 0}]
+    assert db.batches == held and db.rows == [] and db.signals == [] and env.published == []
+    assert not any("INSERT INTO" in sql for sql in env.asked)                  # the transaction wrote nothing
+    assert [symbol for symbol, _params in env.market.calls] == ["KO"]          # the one call was made, then refused
+
+
+def test_the_puller_alone_would_have_been_that_first_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control: the same day, pulled with no publish gate, gets its first Schwab batch."""
+    _schwab_env(monkeypatch)
+    env = _day(monkeypatch, [YAHOO_EARLIER], _fresh())
+    results = env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal)
+    assert [r["status"] for r in results] == ["SUCCESS"]
+    assert [b["spot_provider"] for b in env.puller.engine.batches] == ["yahoo", "schwab"]
+
+
+def test_the_day_is_asked_under_its_lock_and_before_the_first_insert(monkeypatch: pytest.MonkeyPatch,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, out = _main(capsys)
+    assert rc == 0 and out["publish_refused"] == [] and [i["status"] for i in out["items"]] == ["SUCCESS"], out
+    where = {name: next(i for i, sql in enumerate(env.asked) if marker in sql) for name, marker in (
+        ("lock", "pg_advisory_xact_lock"), ("question", DAY_QUESTION), ("insert", "INSERT INTO"))}
+    assert where["lock"] < where["question"] < where["insert"], where
+    assert sum(DAY_QUESTION in sql for sql in env.asked) == 1
+
+
+def test_the_question_is_the_readers_own_predicate() -> None:
+    from store import options_provenance as provenance
+
+    sent: list[tuple[Any, dict[str, Any]]] = []
+
+    class Conn:
+        def __init__(self, row: Any) -> None:
+            self.row = row
+
+        def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+            sent.append((statement, params))
+            return provider_tests._Result(self.row)
+
+    assert provenance.schwab_batch_on_day(Conn((1,)), "SPY", "2026-12-08") is True
+    assert provenance.schwab_batch_on_day(Conn(None), "SPY", "2026-12-08") is False
+    statement, params = sent[0]
+    assert provenance._SCHWAB_BATCH in str(statement) and provenance._SCHWAB_BATCH in provenance.VISIBLE_DAILY_SIGNALS
+    assert "schwab_pb.ticker = :ticker AND schwab_pb.snap_date = :snap_date" in str(statement)
+    assert statement.compile().params["schwab_from"] == provenance.SCHWAB_POSSIBLE_FROM.isoformat()
+    assert params == {"ticker": "SPY", "snap_date": "2026-12-08"}
+    assert roc.first_schwab_batch_refusal(Conn((1,)), "SPY", "2026-12-08") is None
+    assert roc.first_schwab_batch_refusal(Conn(None), "SPY", "2026-12-08") == roc.FIRST_SCHWAB_BATCH
 
 
 # ── the unit templates ───────────────────────────────────────────────────

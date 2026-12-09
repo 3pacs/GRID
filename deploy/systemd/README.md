@@ -743,6 +743,21 @@ day, spot included. It writes nothing to `resolved_series`.
   `scripts/pull_surfacer_options.py`. Either can overwrite a day's spot after
   this capture. Neither names SPY.
 
+**It is never the day's first Schwab batch.** The 11 sessions above were days
+already hidden by the afternoon's Schwab captures. On a day with none (they
+missed, or another provider served SPY) this capture would be the batch that
+hides the day: a row ordinary readers could see would vanish, and their
+queries would answer from an older date. So the writer asks, inside the write
+transaction, under the ticker and day's advisory lock and before the first
+insert, whether a Schwab batch is already registered for that ticker and day
+(`store/options_provenance.py` `schwab_batch_on_day`, the readers' own
+predicate). If none is, nothing is written: `SKIPPED`,
+`closing_would_be_the_days_first_schwab_batch`, listed under `publish_refused`.
+The one Schwab call has been spent by then. This also refuses on a day with no
+capture at all, where nothing would have been hidden; that is the strict
+reading, chosen so the rule has one condition. On such a day v1 gets no
+closing reference, as it would have without this unit.
+
 **Found on the way, not caused by this and not fixed here.** Those eight readers
 ask for `signal_date <= day`, or a range, with no check that the row is the
 day's own. For a ticker whose days are hidden (about 41 a session since

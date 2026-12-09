@@ -39,6 +39,11 @@ name, no tail cursor, no catalog publication, no hand-off. Everything
 429 hold, this writer's own 45-minute gap, the cash-close cut-off, the
 regular-session dating of the spot, the provenance labels.
 
+It is never the first Schwab batch of SPY's day (``first_schwab_batch_refusal``):
+a day with a Schwab batch is hidden from ordinary readers, so on a day that has
+none this capture would hide a row they can see. It is written only where a
+Schwab batch is already registered, asked inside the write transaction.
+
 Request time is not source time, so two more checks stand between a request
 and a published batch (review of 2026-12-09):
 
@@ -212,6 +217,26 @@ def _report(payload: dict[str, Any]) -> None:
     print("OPTIONS_CLOSING " + json.dumps(payload, sort_keys=True, default=str), flush=True)
 
 
+FIRST_SCHWAB_BATCH = "closing_would_be_the_days_first_schwab_batch"
+
+
+def first_schwab_batch_refusal(conn: Any, ticker: str, snap_date: str) -> str | None:
+    """Refuse to be the first Schwab batch of ``ticker``'s day. None when the capture may be written.
+
+    A day with a Schwab batch is hidden from ordinary readers
+    (``store/options_provenance.py``). On a day that already has one, this
+    capture changes nothing for them. On a day that has none (the afternoon
+    captures missed, or came from another provider) it would be the batch that
+    hides the day: a row they could read would vanish and their queries would
+    answer from an older date. So it is written only where a Schwab batch is
+    already registered, asked with the readers' own predicate, inside the write
+    transaction.
+    """
+    from store.options_provenance import schwab_batch_on_day
+
+    return None if schwab_batch_on_day(conn, ticker, snap_date) else FIRST_SCHWAB_BATCH
+
+
 def main(argv: list[str] | None = None, *, engine: Any = None,
          now: Callable[[], datetime] | None = None) -> int:
     argparse.ArgumentParser(description=__doc__.split("\n\n")[0]).parse_args(argv)
@@ -256,16 +281,21 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             tickers=list(CLOSING_TICKERS),
             capture_source=CLOSING_CAPTURE_SOURCE,
             source_gate=source_refusal,
+            publish_gate=first_schwab_batch_refusal,
         )
         summary = results.summary
         refused = sorted({str(item.get("reason")) for item in results if item.get("source_refused")})
         if refused:
             log.warning("options-closing: source refused ({why}); nothing published, the earlier capture stays",
                         why=", ".join(refused))
+        unpublished = sorted({str(item.get("reason")) for item in results if item.get("publish_refused")})
+        if unpublished:
+            log.warning("options-closing: not published ({why}); the day is left as it was", why=", ".join(unpublished))
         _report({"tickers": list(CLOSING_TICKERS), "writer": CLOSING_CAPTURE_SOURCE,
                  "items": [{k: item.get(k) for k in ("ticker", "status", "reason", "provider", "rows_inserted")}
                            for item in results],
                  "source_refused": refused,
+                 "publish_refused": unpublished,
                  **summary})
         return 1 if summary["status"] == "FAILED" else 0
     finally:
