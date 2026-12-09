@@ -4,6 +4,9 @@ The draft in ``docs/research/d0-receipts/g15_closure.draft.json`` is the researc
 proposal. Only the reviewer qualifies it, so it must be refused, and refused only because it is
 not qualified. A synthetic copy with the reviewer's fields set (in tmp, never in the repository)
 must pass the same check, so the shape is ready for review without any other edit.
+
+Once the manifest's G15 entry carries a typed closure, its evidence is bound to the bytes the
+reviewer reviewed (committed as :data:`REVIEWED`), never to the working-tree draft (review of #1584, N5).
 """
 
 from __future__ import annotations
@@ -19,6 +22,9 @@ from analysis import d0_admission as A
 ROOT = Path(__file__).resolve().parents[1]
 DRAFT = "docs/research/d0-receipts/g15_closure.draft.json"
 DESIGN = "docs/research/d0-g15-price-exception-v0.md"
+MANIFEST = "docs/research/d0-coverage-manifest-v0.json"
+#: The exact draft bytes the reviewer qualified, committed by the reviewer with the closure.
+REVIEWED = "docs/research/d0-receipts/g15_closure.reviewed-draft.json"
 
 
 def _draft() -> dict:
@@ -64,6 +70,79 @@ def closed_copy_errors(draft_bytes: bytes, closed: dict) -> list[str]:
         if draft.get(key) != closed.get(key):
             errs.append(f"{key} differs from the reviewed draft")
     return errs
+
+
+def manifest_closure_binding_errors(repo_root: Path, gap: dict) -> list[str]:
+    """Why the manifest's G15 closure is not the reviewed draft with only the reviewer's fields set.
+
+    No closure yet: nothing to bind (``[]``). With one: its evidence must equal the bytes committed at
+    :data:`REVIEWED` everywhere except the reviewer's fields, and ``reviewed_draft_sha256`` must be the
+    sha256 of those bytes. The working-tree draft is never consulted, so editing it together with the
+    closed copy cannot pass.
+    """
+    if gap.get("closure") is None:
+        return []
+    closure = gap["closure"]
+    body, errs = A.receipt_json(closure.get("evidence") if isinstance(closure, dict) else None,
+                                repo_root, "G15 closure evidence")
+    if errs or body is None:
+        return errs or ["G15 closure evidence is unreadable"]
+    reviewed = repo_root / REVIEWED
+    if not reviewed.is_file():
+        return [f"G15 is closed but the reviewed draft {REVIEWED} is not committed"]
+    raw = reviewed.read_bytes()
+    out = closed_copy_errors(raw, body)
+    draft = json.loads(raw)
+    if draft.get("state") == A.CLOSED or draft.get("qualified") is not False:
+        out.append("the reviewed draft must be the unqualified DRAFT the reviewer read")
+    return out
+
+
+def _manifest_g15(repo_root: Path = ROOT) -> dict:
+    manifest = json.loads((repo_root / MANIFEST).read_text(encoding="utf-8"))
+    (gap,) = [g for g in manifest["gaps"] if g.get("id") == "G15"]
+    return gap
+
+
+def test_manifest_g15_closure_is_bound_to_the_reviewed_draft() -> None:
+    # Trivially true while G15 has no closure; binding as soon as the reviewer adds one.
+    gap = _manifest_g15()
+    assert manifest_closure_binding_errors(ROOT, gap) == []
+    if gap.get("closure") is None:
+        assert _draft()["qualified"] is False
+
+
+def _synthetic_closed_repo(tmp_path: Path, reviewed: dict, closed: dict) -> dict:
+    (tmp_path / REVIEWED).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / REVIEWED).write_bytes((json.dumps(reviewed, indent=1, ensure_ascii=False) + "\n").encode())
+    evidence = _write_json(tmp_path, "receipts/gaps/G15.closure.json", closed)
+    return {"id": "G15", "closure": {"state": A.CLOSED, "closed_at": closed["closed_at"], "evidence": evidence}}
+
+
+def test_manifest_binding_uses_the_reviewed_bytes_not_the_working_draft(tmp_path: Path) -> None:
+    reviewed = _draft()
+    raw = (json.dumps(reviewed, indent=1, ensure_ascii=False) + "\n").encode()
+    closed = copy.deepcopy(reviewed)
+    closed.update({"state": A.CLOSED, "closed_at": "2026-12-08", "qualified": True, "qualified_by": "reviewer",
+                   "reviewed_draft_sha256": hashlib.sha256(raw).hexdigest()})
+    assert manifest_closure_binding_errors(tmp_path, {"id": "G15"}) == []
+    assert manifest_closure_binding_errors(tmp_path, _synthetic_closed_repo(tmp_path, reviewed, closed)) == []
+
+    # Draft and closed copy edited together: the reviewed bytes still hold the original claims.
+    edited = copy.deepcopy(closed)
+    edited["forbidden_claims"] = ["nothing"]
+    gap = _synthetic_closed_repo(tmp_path, reviewed, edited)
+    assert manifest_closure_binding_errors(tmp_path, gap) == ["forbidden_claims differs from the reviewed draft"]
+
+    # Without the reviewed bytes committed, a closure is refused.
+    (tmp_path / REVIEWED).unlink()
+    assert manifest_closure_binding_errors(tmp_path, gap) == [
+        f"G15 is closed but the reviewed draft {REVIEWED} is not committed"]
+
+    # A "reviewed draft" that is itself qualified is not what the reviewer read.
+    gap = _synthetic_closed_repo(tmp_path, closed, closed)
+    assert "the reviewed draft must be the unqualified DRAFT the reviewer read" in \
+        manifest_closure_binding_errors(tmp_path, gap)
 
 
 def test_draft_json_has_no_duplicate_keys() -> None:
