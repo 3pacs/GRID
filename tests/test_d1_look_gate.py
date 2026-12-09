@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import ast
 import copy
-from datetime import date
+from datetime import date, timedelta
+import fcntl
 import inspect
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import threading
 
 import pytest
 
@@ -40,9 +42,46 @@ class Sentinel:
         return self.result
 
 
+DAY_BEFORE = TODAY - timedelta(days=1)
+D1 = "D1-F1"
+
+
+def _register(w, hypothesis=HYP, cell=None, look_date=TODAY, on=DAY_BEFORE, manifest=None):
+    return G._register_look(w["m"] if manifest is None else manifest, hypothesis, cell,
+                            look_date.isoformat() if isinstance(look_date, date) else look_date,
+                            repo_root=w["root"], today=on)
+
+
+def _ledger(w) -> Path:
+    return w["root"] / G.LEDGER_PATH
+
+
+def _cell(hid):
+    cells = A.FROZEN_SPEC["hypotheses"][hid]["cells"]
+    return cells[0] if cells else None
+
+
 @pytest.fixture()
-def world(tmp_path):
+def bare(tmp_path, monkeypatch):
+    """An admitted synthetic world with an empty look ledger."""
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", True)
     return _build(tmp_path, HYP, 120)
+
+
+@pytest.fixture()
+def world(tmp_path, monkeypatch):
+    """An admitted synthetic world whose one look on ``HYP`` is registered for ``TODAY``."""
+    w = _build(tmp_path, HYP, 120)
+    with monkeypatch.context() as mp:
+        mp.setattr(A, "VERIFIER_ACCEPTED", True)
+        assert _register(w).status == G.REGISTERED
+    return w
+
+
+@pytest.fixture()
+def d1world(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", True)
+    return _build(tmp_path, D1, 240)
 
 
 @pytest.fixture()
@@ -54,10 +93,10 @@ def accepted(monkeypatch):
 _UNSET = object()
 
 
-def _look(world, manifest=_UNSET, hypothesis=HYP, reader=None):
+def _look(world, manifest=_UNSET, hypothesis=HYP, reader=None, cell=None, today=TODAY):
     reader = reader if reader is not None else Sentinel()
-    res = G._run_look(world["m"] if manifest is _UNSET else manifest, hypothesis, reader,
-                      repo_root=world["root"], today=TODAY)
+    res = G._run_look(world["m"] if manifest is _UNSET else manifest, hypothesis, cell, reader,
+                      repo_root=world["root"], today=today)
     return res, reader
 
 
@@ -75,7 +114,7 @@ def test_the_committed_manifest_denies_every_supported_hypothesis():
     assert A.VERIFIER_ACCEPTED is True
     for hid in A.FROZEN_SPEC["hypotheses"]:
         sentinel = Sentinel()
-        res = G.run_look(hid, sentinel)
+        res = G.run_look(hid, _cell(hid), sentinel)
         _denied(res, sentinel)
 
 
@@ -83,7 +122,7 @@ def test_the_door_still_denies_every_supported_hypothesis_with_the_verifier_flag
     """Activation alone admits nothing: the committed manifest has no ADMITTED row and no keys."""
     for hid in A.FROZEN_SPEC["hypotheses"]:
         sentinel = Sentinel()
-        res = G.run_look(hid, sentinel)
+        res = G.run_look(hid, _cell(hid), sentinel)
         _denied(res, sentinel)
 
 
@@ -100,11 +139,11 @@ def test_an_admitted_look_makes_exactly_one_read_after_the_check(world, accepted
     sentinel = Sentinel(result={"rows": 3})
     res, _ = _look(world, reader=sentinel)
     assert res.status == G.READ and res.errors == () and res.data == {"rows": 3}
-    assert [e for e, _ in res.events] == ["admission_verified", "read_started"]
+    assert [e for e, _ in res.events] == ["admission_verified", "look_spent", "read_started", "look_closed"]
     assert len(sentinel.requests) == 1
     req = sentinel.requests[0]
-    assert req["hypothesis"] == HYP
-    assert req["window"] == A.frozen_hypothesis(HYP)["window"]  # the frozen window, not a caller's
+    assert req["hypothesis"] == HYP and req["cell"] is None
+    assert req["window"] == {"name": "forward_from", "start": "2026-11-12", "end": None}  # frozen, not a caller's
     assert req["manifest_sha256"] == A.manifest_digest(world["m"])
     assert req["gate"] == G.GATE_VERSION
 
@@ -196,7 +235,7 @@ def test_a_malformed_member_makes_zero_reads(world, accepted, key, bad):
 def test_an_empty_manifest_verifies_nothing_and_is_not_permission(accepted):
     assert A.admission_errors({}, today=TODAY) == []  # the trap: the verifier alone says 'no errors'
     sentinel = Sentinel()
-    res = G._run_look({}, HYP, sentinel, repo_root=M.REPO, today=None)
+    res = G._run_look({}, HYP, None, sentinel, repo_root=M.REPO, today=None)
     _denied(res, sentinel, "not an ADMITTED row")
 
 
@@ -215,8 +254,10 @@ def test_an_unsupported_or_malformed_hypothesis_id_makes_zero_reads(world, accep
 
 @pytest.mark.parametrize("reader", [None, "reader", 3, [lambda r: r]])
 def test_a_reader_that_is_not_callable_is_denied_not_raised(world, accepted, reader):
-    res = G._run_look(world["m"], HYP, reader, repo_root=world["root"], today=TODAY)
+    before = _ledger(world).read_bytes()
+    res = G._run_look(world["m"], HYP, None, reader, repo_root=world["root"], today=TODAY)
     assert res.status == G.DENIED and any("not callable" in e for e in res.errors)
+    assert _ledger(world).read_bytes() == before  # a look that cannot read does not spend the window
 
 
 def test_a_verifier_that_raises_denies_the_look(world, accepted, monkeypatch):
@@ -233,15 +274,16 @@ def test_a_reader_that_raises_is_reported_and_not_retried(world, accepted):
     res, _ = _look(world, reader=sentinel)
     assert res.status == G.READ_FAILED and "OSError" in res.errors[0]
     assert len(sentinel.requests) == 1
-    assert [e for e, _ in res.events] == ["admission_verified", "read_started"]
+    assert [e for e, _ in res.events] == ["admission_verified", "look_spent", "read_started", "look_closed"]
 
 
 # ---- no way around the gate ----
 
 def test_the_gate_has_no_override_argument():
-    """The door takes a hypothesis and a reader: no override, no root, no manifest, no clock (B1)."""
+    """The door takes a hypothesis, a cell and a reader: no override, root, manifest, ledger or clock (B1)."""
     params = inspect.signature(G.run_look).parameters
-    assert list(params) == ["hypothesis", "reader"]
+    assert list(params) == ["hypothesis", "cell", "reader"]
+    assert list(inspect.signature(G.register_look).parameters) == ["hypothesis", "cell", "look_date"]
     assert all(p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and p.default is inspect.Parameter.empty
                for p in params.values())
 
@@ -268,6 +310,11 @@ def test_the_verifier_call_precedes_the_reader_call_in_the_source():
     assert denial_lines[0] < reader_lines[0]  # run_look asks _denials before it ever calls the reader
     ret = [n for n in ast.walk(run) if isinstance(n, ast.If)]
     assert ret and ret[0].lineno < reader_lines[0] and any(isinstance(b, ast.Return) for b in ret[0].body)
+    # the look is spent in the ledger before the reader is called, and a refused spend returns first
+    spend_lines = [c.lineno for c in _calls(run) if isinstance(c.func, ast.Name) and c.func.id == "_append"]
+    assert len(spend_lines) == 2 and denial_lines[0] < spend_lines[0] < reader_lines[0] < spend_lines[1]
+    refused = [n for n in run.body if isinstance(n, ast.If) and spend_lines[0] < n.lineno < reader_lines[0]]
+    assert refused and all(any(isinstance(b, ast.Return) for b in n.body) for n in refused)
 
 
 def _imports(path: Path) -> set[str]:
@@ -283,7 +330,8 @@ def _imports(path: Path) -> set[str]:
 
 def test_the_gate_imports_no_data_access_of_its_own():
     imported = _imports(Path(G.__file__))
-    stdlib = {"__future__", "dataclasses", "datetime", "json", "pathlib", "typing"}
+    stdlib = {"__future__", "argparse", "dataclasses", "datetime", "fcntl", "hashlib", "json", "os", "pathlib",
+              "sys", "typing"}
     assert {m.split(".")[0] for m in imported} <= stdlib | {"analysis"}
     assert {m for m in imported if m.startswith("analysis.")} <= {"analysis.d0_admission", "analysis.d0_manifest"}
 
@@ -338,29 +386,36 @@ def test_the_door_refuses_a_caller_root_manifest_or_clock(world, accepted, kw):
     sentinel = Sentinel()
     value = {"repo_root": world["root"], "manifest": world["m"], "today": TODAY, "accepted": True}[kw]
     with pytest.raises(TypeError):
-        G.run_look(HYP, sentinel, **{kw: value})
+        G.run_look(HYP, None, sentinel, **{kw: value})
     assert sentinel.requests == []
+
+
+@pytest.mark.parametrize("kw", ["repo_root", "manifest", "today", "ledger", "registered_on"])
+def test_registration_refuses_a_caller_root_manifest_ledger_or_clock(world, kw):
+    with pytest.raises(TypeError):
+        G.register_look(HYP, None, "2099-01-01", **{kw: world["root"]})
 
 
 def test_a_caller_manifest_cannot_be_passed_positionally(world, accepted):
     sentinel = Sentinel()
     with pytest.raises(TypeError):
-        G.run_look(world["m"], HYP, sentinel)
+        G.run_look(world["m"], HYP, None, sentinel)
     assert sentinel.requests == []
+    _denied(G.run_look(world["m"], HYP, sentinel), sentinel, "hypothesis id must be a non-empty string")
 
 
 def test_a_self_signed_temp_world_is_denied_through_the_door(world, accepted, monkeypatch):
     """The suite's own throwaway-key world reads through the private seam, but not through the door,
     even when the process runs inside that world."""
     control = Sentinel()
-    assert G._run_look(world["m"], HYP, control, repo_root=world["root"], today=TODAY).status == G.READ
+    assert G._run_look(world["m"], HYP, None, control, repo_root=world["root"], today=TODAY).status == G.READ
     assert len(control.requests) == 1
     mpath = world["root"] / M.MANIFEST_PATH
     mpath.parent.mkdir(parents=True, exist_ok=True)
     mpath.write_text(json.dumps(world["m"]), encoding="utf-8")
     monkeypatch.chdir(world["root"])
     sentinel = Sentinel()
-    res = G.run_look(HYP, sentinel)
+    res = G.run_look(HYP, None, sentinel)
     _denied(res, sentinel)
 
 
@@ -371,7 +426,7 @@ def test_a_stubbed_verifier_cannot_admit_a_manifest_the_door_never_reads(world, 
     monkeypatch.setattr(A, "admission_errors", lambda *a, **k: [])
     for _ in range(3):
         sentinel = Sentinel()
-        res = G.run_look(hid, sentinel)
+        res = G.run_look(hid, _cell(hid), sentinel)
         _denied(res, sentinel, "not an ADMITTED row")
 
 
@@ -385,7 +440,7 @@ def test_the_door_verifies_the_committed_manifest_at_the_committed_root_on_the_r
 
     monkeypatch.setattr(A, "admission_errors", spy)
     sentinel = Sentinel()
-    _denied(G.run_look("D1-F1", sentinel), sentinel)
+    _denied(G.run_look("D1-F1", "+5", sentinel), sentinel)
     committed = json.loads((M.REPO / M.MANIFEST_PATH).read_text(encoding="utf-8"))
     assert seen == [(committed, G.COMMITTED_ROOT, None, None)]  # None: the verifier's own UTC date
 
@@ -402,11 +457,12 @@ def _relocate(world, monkeypatch):
 
 def test_an_admission_committed_at_the_root_reads_once_with_that_manifest_digest(world, accepted, monkeypatch):
     _relocate(world, monkeypatch)
+    monkeypatch.setattr(A, "_today", lambda: TODAY)  # the registered look date; the door has no clock argument
     sentinel = Sentinel(result={"rows": 1})
-    res = G.run_look(HYP, sentinel)
+    res = G.run_look(HYP, None, sentinel)
     assert res.status == G.READ and len(sentinel.requests) == 1
     assert sentinel.requests[0]["manifest_sha256"] == A.manifest_digest(world["m"])
-    assert sentinel.requests[0]["gate"] == G.GATE_VERSION == "d1-look-gate-v2"
+    assert sentinel.requests[0]["gate"] == G.GATE_VERSION == "d1-look-gate-v3"
 
 
 def test_a_committed_manifest_edited_after_signing_is_denied_through_the_door(world, accepted, monkeypatch):
@@ -414,8 +470,9 @@ def test_a_committed_manifest_edited_after_signing_is_denied_through_the_door(wo
     m = copy.deepcopy(world["m"])
     m["signed_at"] = "2026-11-13"  # any edit changes the digest the signatures cover
     path.write_text(json.dumps(m), encoding="utf-8")
+    monkeypatch.setattr(A, "_today", lambda: TODAY)
     sentinel = Sentinel()
-    _denied(G.run_look(HYP, sentinel), sentinel)
+    _denied(G.run_look(HYP, None, sentinel), sentinel)
 
 
 def test_the_door_uses_the_real_clock_not_a_callers(world, accepted, monkeypatch):
@@ -423,7 +480,7 @@ def test_the_door_uses_the_real_clock_not_a_callers(world, accepted, monkeypatch
     _relocate(world, monkeypatch)
     monkeypatch.setattr(A, "_today", lambda: date(2026, 11, 14))
     sentinel = Sentinel()
-    _denied(G.run_look(HYP, sentinel), sentinel, "admission.signed_at is in the future")
+    _denied(G.run_look(HYP, None, sentinel), sentinel, "admission.signed_at is in the future")
 
 
 @pytest.mark.parametrize("content", [None, b"{not json", b"\xff\xfe\x00"])
@@ -433,12 +490,358 @@ def test_an_unreadable_committed_manifest_denies_the_look(tmp_path, accepted, mo
         (tmp_path / M.MANIFEST_PATH).write_bytes(content)
     monkeypatch.setattr(G, "COMMITTED_ROOT", tmp_path)
     sentinel = Sentinel()
-    _denied(G.run_look(HYP, sentinel), sentinel, "committed manifest unreadable")
+    _denied(G.run_look(HYP, None, sentinel), sentinel, "committed manifest unreadable")
 
 
 def test_no_module_outside_tests_calls_the_private_seam():
-    """``_run_look`` takes a manifest, root and clock; only the door in its own module may call it."""
-    seam = re.compile(r"\b_run_look\b")
+    """``_run_look`` and ``_register_look`` take a manifest, root and clock; only the doors in their own
+    module may call them."""
+    seam = re.compile(r"\b_run_look\b|\b_register_look\b")
     users = [p.relative_to(G.COMMITTED_ROOT).as_posix() for p in _repo_modules()
              if seam.search(p.read_text(encoding="utf-8", errors="replace"))]
     assert users == ["analysis/d1_look_gate.py"]
+
+
+# ---- one look per cell (contract §4, §5.2, §7.2, §7.3; first-admission requirement on #1129) ----
+
+def _lines(w) -> list[dict]:
+    return [json.loads(x) for x in _ledger(w).read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_committed_ledger_is_sound_and_registers_nothing():
+    entries, errs = G.read_ledger(G.COMMITTED_ROOT)
+    assert errs == [] and entries == []
+    assert G.main(["check"]) == 0
+
+
+def test_a_look_that_was_never_registered_is_denied_with_zero_reads(bare):
+    res, sentinel = _look(bare)
+    _denied(res, sentinel, "no registration in the look ledger")
+    assert not _ledger(bare).exists()  # a denial writes nothing
+
+
+def test_three_looks_give_read_denied_denied(world):
+    """Review probe 5: three looks through an admitted row gave READ, READ, READ."""
+    first, s1 = _look(world, reader=Sentinel(result=1))
+    second, s2 = _look(world)
+    third, s3 = _look(world)
+    assert first.status == G.READ and len(s1.requests) == 1
+    _denied(second, s2, "this look is spent")
+    _denied(third, s3, "this look is spent")
+    assert [e["kind"] for e in _lines(world)] == [G.REGISTERED, G.OPENED, G.CLOSED]
+    assert _lines(world)[-1]["outcome"] == G.READ
+
+
+def test_a_failed_read_is_spent(world):
+    failed, _ = _look(world, reader=Sentinel(error=OSError("disk gone")))
+    assert failed.status == G.READ_FAILED
+    assert _lines(world)[-1]["outcome"] == G.READ_FAILED
+    again, sentinel = _look(world)
+    _denied(again, sentinel, "this look is spent")
+
+
+def test_a_read_that_dies_is_spent(world):
+    """A reader that never returns (here: a BaseException) leaves OPENED with no CLOSED; that is spent."""
+    def dies(request):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _look(world, reader=dies)
+    assert [e["kind"] for e in _lines(world)] == [G.REGISTERED, G.OPENED]
+    again, sentinel = _look(world)
+    _denied(again, sentinel, "this look is spent")
+    assert G.read_ledger(world["root"])[1] == []
+
+
+def test_the_spend_is_on_disk_before_the_reader_runs(world):
+    seen: list[list[str]] = []
+    res, _ = _look(world, reader=lambda request: seen.append([e["kind"] for e in _lines(world)]) or request)
+    assert res.status == G.READ and seen == [[G.REGISTERED, G.OPENED]]
+    assert res.data["look_seq"] == 2
+
+
+def test_the_door_opens_only_on_the_registered_date(world):
+    early, s1 = _look(world, today=DAY_BEFORE)
+    _denied(early, s1, "does not open before that date")
+    late, s2 = _look(world, today=TODAY + timedelta(days=1))
+    _denied(late, s2, "abandoned unread")
+    assert [e["kind"] for e in _lines(world)] == [G.REGISTERED]
+
+
+def test_an_abandoned_look_cannot_be_registered_again(world):
+    later = TODAY + timedelta(days=30)
+    res = _register(world, look_date=later + timedelta(days=1), on=later)
+    assert res.status == G.DENIED and "already registered" in res.errors[0]
+    again, sentinel = _look(world, today=later + timedelta(days=1))
+    _denied(again, sentinel, "abandoned unread")
+
+
+def test_a_spent_look_cannot_be_registered_again(world):
+    assert _look(world)[0].status == G.READ
+    res = _register(world, look_date=TODAY + timedelta(days=2), on=TODAY + timedelta(days=1))
+    assert res.status == G.DENIED and "already registered" in res.errors[0]
+
+
+@pytest.mark.parametrize("look_date", [DAY_BEFORE, DAY_BEFORE - timedelta(days=1), "2026-13-01", "tomorrow", None, 7])
+def test_a_registration_must_name_a_real_later_date(bare, look_date):
+    res = _register(bare, look_date=look_date)
+    assert res.status == G.DENIED and "look_date must be a real YYYY-MM-DD date after today" in res.errors[0]
+    assert not _ledger(bare).exists()
+
+
+def test_a_registration_needs_the_same_admission_as_a_look(bare, monkeypatch):
+    assert _register(bare, manifest=_unsigned(bare)).status == G.DENIED
+    assert _register(bare, hypothesis="D2-H3").status == G.DENIED
+    monkeypatch.setattr(A, "VERIFIER_ACCEPTED", False)
+    assert _register(bare).status == G.DENIED
+    assert not _ledger(bare).exists()
+
+
+def test_registering_through_the_door_is_denied_at_the_committed_root():
+    for hid in A.FROZEN_SPEC["hypotheses"]:
+        res = G.register_look(hid, _cell(hid), "2099-01-01")
+        assert res.status == G.DENIED
+    assert not (G.COMMITTED_ROOT / G.LEDGER_PATH).exists()
+    assert G.main(["register", HYP, "--look-date", "2099-01-01"]) == 1
+
+
+def test_a_registration_through_the_door_uses_the_real_clock(bare, monkeypatch):
+    _relocate(bare, monkeypatch)
+    monkeypatch.setattr(A, "_today", lambda: DAY_BEFORE)
+    assert G.register_look(HYP, None, DAY_BEFORE.isoformat()).status == G.DENIED  # not after today
+    res = G.register_look(HYP, None, TODAY.isoformat())
+    assert res.status == G.REGISTERED and res.data["registered_on"] == DAY_BEFORE.isoformat()
+    sentinel = Sentinel()
+    _denied(G.run_look(HYP, None, sentinel), sentinel, "does not open before that date")
+    monkeypatch.setattr(A, "_today", lambda: TODAY)
+    assert G.run_look(HYP, None, Sentinel()).status == G.READ
+
+
+# ---- the door names one window and one cell ----
+
+def test_a_d1_look_opens_the_holdout_for_one_cell_only(d1world):
+    assert _register(d1world, D1, "+5").status == G.REGISTERED
+    res, sentinel = _look(d1world, hypothesis=D1, cell="+5")
+    assert res.status == G.READ and res.cell == "+5"
+    req = sentinel.requests[0]
+    assert req["cell"] == "+5"
+    assert req["window"] == {"name": "holdout", "start": "2019-01-01", "end": "2025-12-31"}
+    assert "dev" not in json.dumps(req)
+    other, s2 = _look(d1world, hypothesis=D1, cell="+20")
+    _denied(other, s2, "no registration in the look ledger")  # one cell's look does not open the other
+    again, s3 = _look(d1world, hypothesis=D1, cell="+5")
+    _denied(again, s3, "this look is spent")
+
+
+def test_each_cell_has_its_own_one_look(d1world):
+    for cell in ("+5", "+20"):
+        assert _register(d1world, D1, cell).status == G.REGISTERED
+    for cell in ("+5", "+20"):
+        res, sentinel = _look(d1world, hypothesis=D1, cell=cell)
+        assert res.status == G.READ and sentinel.requests[0]["cell"] == cell
+    assert G.read_ledger(d1world["root"])[1] == []
+
+
+@pytest.mark.parametrize("cell", [None, "", "+7", "5", 5, ["+5"], "+5 "])
+def test_a_cell_outside_the_frozen_cells_is_denied(d1world, cell):
+    assert _register(d1world, D1, cell).status == G.DENIED
+    res, sentinel = _look(d1world, hypothesis=D1, cell=cell)
+    _denied(res, sentinel, "cell must be one of")
+
+
+@pytest.mark.parametrize("cell", ["+5", "", "all", 0])
+def test_a_hypothesis_without_cells_takes_no_cell(world, cell):
+    res, sentinel = _look(world, cell=cell)
+    _denied(res, sentinel, "has no cells")
+
+
+def test_a_reader_cannot_change_the_frozen_spec_through_the_request(world):
+    """Activation review, note 1: the request used to alias the window dict inside FROZEN_SPEC."""
+    def vandal(request):
+        request["window"]["start"] = "1900-01-01"
+        request["window"]["holdout"] = ["1900-01-01", "2099-12-31"]
+        request["cell"] = "+5"
+
+    assert _look(world, reader=vandal)[0].status == G.READ
+    assert A.frozen_spec_errors() == []
+    assert A.frozen_hypothesis(HYP)["window"] == {"forward_from": "2026-11-12"}
+    assert _lines(world)[-1]["window"] == {"name": "forward_from", "start": "2026-11-12", "end": None}
+
+
+# ---- a ledger that cannot be trusted or written denies every look ----
+
+def _rewrite(w, fn):
+    lines = _ledger(w).read_bytes().splitlines(keepends=True)
+    _ledger(w).write_bytes(b"".join(fn(lines)))
+
+
+def _edit_first(lines):
+    entry = json.loads(lines[0])
+    entry["look_date"] = "2026-11-25"
+    return [A.canonical(entry) + b"\n"] + lines[1:]
+
+
+@pytest.mark.parametrize("damage,needle", [
+    (lambda ls: ls[1:], "seq is not 1"),                                   # the registration removed after a look
+    (lambda ls: [ls[0]], None),                                             # truncated back to 'unopened': see below
+    (_edit_first, "prev does not match"),                                   # an earlier line edited
+    (lambda ls: ls[:-1] + [ls[-1][:-1]], "not terminated"),                 # a torn last line
+    (lambda ls: ls + [b"{}\n"], "unknown kind"),
+    (lambda ls: ls + [b"not json\n"], "not UTF-8 JSON"),
+    (lambda ls: [ls[0], ls[1].replace(b'","', b'", "', 1)] + ls[2:], "not in canonical form"),
+    (lambda ls: ls + [ls[1]], "seq is not 4"),                              # a replayed OPENED
+])
+def test_a_damaged_ledger_denies_the_look(bare, damage, needle):
+    assert _register(bare).status == G.REGISTERED
+    assert _look(bare)[0].status == G.READ
+    assert [e["kind"] for e in _lines(bare)] == [G.REGISTERED, G.OPENED, G.CLOSED]
+    _rewrite(bare, damage)
+    res, sentinel = _look(bare)
+    if needle is None:
+        # Cutting the ledger back to its committed registration is not detectable from the file alone:
+        # the trust boundary is the checkout (module docstring). It reads once more, on the look date only.
+        assert G.read_ledger(bare["root"])[1] == [] and res.status == G.READ
+        return
+    _denied(res, sentinel, needle)
+    assert any(needle in e for e in G.read_ledger(bare["root"])[1])
+    assert _register(bare, "D2-H3").status == G.DENIED  # nothing is appended to a ledger that is not sound
+
+
+@pytest.mark.parametrize("entry,needle", [
+    ({"kind": "OPENED"}, "are not exactly the OPENED fields"),
+    ({"hypothesis": "D2-H1a"}, "not a supported hypothesis"),
+    ({"cell": "+5"}, "has no cells"),
+    ({"window": {"name": "forward_from", "start": "2020-01-01", "end": None}}, "is not the frozen"),
+    ({"schema": "d1-look-ledger/0"}, "schema is not"),
+    ({"manifest_sha256": "abc"}, "manifest_sha256"),
+    ({"look_date": "2026-11-19"}, "look_date must be after registered_on"),
+    ({"registered_on": "2026-02-30"}, "real YYYY-MM-DD"),
+    ({"seq": True}, "seq is not 1"),
+    ({"seq": 2}, "seq is not 1"),
+    ({"prev": "0" * 64}, "prev does not match"),
+])
+def test_a_malformed_ledger_line_is_refused(bare, entry, needle):
+    assert _register(bare).status == G.REGISTERED
+    line = {**_lines(bare)[0], **entry}
+    _ledger(bare).write_bytes(A.canonical(line) + b"\n")
+    entries, errs = G.read_ledger(bare["root"])
+    assert entries == [] and len(errs) == 1 and needle in errs[0], errs
+    res, sentinel = _look(bare)
+    _denied(res, sentinel, needle)
+
+
+def test_a_hand_written_second_registration_is_refused(bare):
+    assert _register(bare).status == G.REGISTERED
+    first = _ledger(bare).read_bytes()
+    second = {**_lines(bare)[0], "seq": 2, "prev": G._line_sha(first[:-1]), "look_date": "2026-12-01"}
+    _ledger(bare).write_bytes(first + A.canonical(second) + b"\n")
+    res, sentinel = _look(bare, today=date(2026, 12, 1))
+    _denied(res, sentinel, "a second REGISTERED")
+
+
+def test_a_hand_written_open_on_another_date_is_refused(bare):
+    assert _register(bare).status == G.REGISTERED
+    first = _ledger(bare).read_bytes()
+    reg = _lines(bare)[0]
+    opened = {"schema": G.LEDGER_SCHEMA, "seq": 2, "prev": G._line_sha(first[:-1]), "kind": G.OPENED,
+              "hypothesis": HYP, "cell": None, "window": reg["window"], "manifest_sha256": reg["manifest_sha256"],
+              "opened_on": "2026-11-21", "gate": G.GATE_VERSION}
+    _ledger(bare).write_bytes(first + A.canonical(opened) + b"\n")
+    assert "other than the registered look_date" in G.read_ledger(bare["root"])[1][0]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_a_ledger_that_cannot_be_appended_to_denies_the_look(world):
+    _ledger(world).chmod(0o444)
+    try:
+        res, sentinel = _look(world)
+        _denied(res, sentinel, "cannot be opened for append")
+    finally:
+        _ledger(world).chmod(0o644)
+
+
+def test_a_symlinked_ledger_denies_the_look(world, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "ledger.jsonl"
+    outside.write_bytes(_ledger(world).read_bytes())
+    _ledger(world).unlink()
+    _ledger(world).symlink_to(outside)
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "symlink")
+    assert "symlink" in G.read_ledger(world["root"])[1][0]
+
+
+def test_two_racing_looks_make_one_read(world):
+    barrier, results, reads = threading.Barrier(2), [], []
+
+    def one():
+        barrier.wait()
+        results.append(G._run_look(world["m"], HYP, None, lambda request: reads.append(request["look_seq"]),
+                                   repo_root=world["root"], today=TODAY).status)
+
+    threads = [threading.Thread(target=one) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results) == [G.DENIED, G.READ] and reads == [2]
+    assert G.read_ledger(world["root"])[1] == []
+
+
+def test_the_spend_waits_for_the_ledger_lock(world):
+    """Check-then-append is one locked step: while another writer holds the ledger, no look reads."""
+    reads, done = [], threading.Event()
+    fd = os.open(_ledger(world), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t = threading.Thread(target=lambda: (_look(world, reader=lambda request: reads.append(1)), done.set()))
+        t.start()
+        assert not done.wait(0.4) and reads == []
+        assert [e["kind"] for e in _lines(world)] == [G.REGISTERED]
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    t.join(10)
+    assert done.is_set() and reads == [1]
+
+
+# ---- activation review, note 2: nothing the verifier reads may come through a symlink ----
+
+def _swap_for_symlink(path: Path, outside_dir: Path) -> None:
+    target = outside_dir / path.name
+    target.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize("rel", [A.ALLOWED_SIGNERS, A.SIGNATURE_DIR / f"{HYP}.reviewer.sig",
+                                 A.SIGNATURE_DIR / f"{HYP}.operator.sig", M.CONTRACT_PATH])
+def test_a_verifier_file_behind_a_symlink_is_refused(world, tmp_path_factory, rel):
+    """The bytes are identical, so only the path check can refuse this."""
+    assert A.admission_errors(world["m"], repo_root=world["root"], today=TODAY) == []
+    _swap_for_symlink(world["root"] / rel, tmp_path_factory.mktemp("outside"))
+    errs = A.admission_errors(world["m"], repo_root=world["root"], today=TODAY)
+    assert errs and all("symlink" in e for e in errs), errs
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "symlink")
+
+
+def test_a_signature_directory_behind_a_symlink_is_refused(world, tmp_path_factory):
+    real = world["root"] / A.SIGNATURE_DIR
+    moved = tmp_path_factory.mktemp("outside") / "d0-admission"
+    shutil.move(str(real), str(moved))
+    real.symlink_to(moved, target_is_directory=True)
+    errs = A.admission_errors(world["m"], repo_root=world["root"], today=TODAY)
+    assert errs and all("symlink" in e for e in errs), errs
+
+
+def test_a_committed_manifest_behind_a_symlink_denies_the_look(world, tmp_path_factory, monkeypatch):
+    path = _relocate(world, monkeypatch)
+    monkeypatch.setattr(A, "_today", lambda: TODAY)
+    _swap_for_symlink(path, tmp_path_factory.mktemp("outside"))
+    sentinel = Sentinel()
+    _denied(G.run_look(HYP, None, sentinel), sentinel, "symlink")
+
+
+def test_no_verifier_file_in_the_committed_tree_is_a_symlink():
+    for rel in (M.CONTRACT_PATH, M.MANIFEST_PATH, A.ALLOWED_SIGNERS, G.LEDGER_PATH):
+        assert A.tree_path_errors(G.COMMITTED_ROOT, rel, "committed") == []
