@@ -44,9 +44,9 @@ CONTRACT_PATH = Path("docs/research/d0-research-contract-v0.md")
 BODY_START = "<!-- D0-CONTRACT-BODY-BEGIN -->"
 BODY_END = "<!-- D0-CONTRACT-BODY-END -->"
 
-#: sha256 of the owner-signed contract body (revision 7, signed 2026-11-26). Any edit to the
+#: sha256 of the owner-signed contract body (revision 8, signed 2026-12-08). Any edit to the
 #: body is a new contract version and needs a new pin; it is never edited to match a changed body.
-D0_CONTRACT_BODY_SHA256 = "9bcb00213bc2bfef0f0dcfecc3e0bcc3ef698a1f84ef8a6ab203bde2ff899665"
+D0_CONTRACT_BODY_SHA256 = "d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054"
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")

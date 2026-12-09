@@ -2,7 +2,7 @@
 
 These files feed the D0 admission verifier, `analysis/d0_admission.py` (contract §8, §9 G14).
 
-- `allowed_signers`: the public keys trusted to admit a hypothesis. It ships with **no keys**. The reviewer and the operator each add their own key, under the principal `reviewer` or `operator`, in a reviewed commit. A key is never added on someone else's behalf.
+- `allowed_signers`: the public keys trusted to admit a hypothesis. It ships with **no keys**. The reviewer and the operator each add their own key, under the principal `reviewer` or `operator`, in a reviewed commit. A key is never added on someone else's behalf. Under contract revision 8 (section 10.7), the reviewer is an independent Claude reviewer session: the `reviewer` key is created once by a reviewer session on the operator's one-time approval and is used only for reviewer statements, and the `operator` key is passphrase-protected or hardware-backed so that no agent can use it. Before the operator signs an admission, the operator confirms that `reviewer.session_id` names a session whose ACCEPT is posted at that exact head and manifest digest and that is not among the authors. Removing a key from this file makes every signature it made fail verification; the affected hypotheses are refused until re-checked and re-signed.
 - `<hypothesis>.<principal>.sig`: one SSH signature per hypothesis and principal.
 
 A hypothesis is admitted only when all of these hold:

@@ -1,20 +1,20 @@
-# D0 research contract — event scanner (D1) and SPY volatility lab (D2), v0 (revision 7 owner-signed 2026-11-26)
+# D0 research contract — event scanner (D1) and SPY volatility lab (D2), v0 (revision 8 owner-signed 2026-12-08)
 
 <!-- D0-CONTRACT-BODY-BEGIN -->
 
 | Field | Value |
 |---|---|
 | Issue | #1129 (roadmap #1128; extends #960, does not replace it) |
-| Version | `d0-contract-v0`, **revision 7** (revision 7: D2-H1 struck, §10.6; revision 2 answered the reviewer's first pass; revision 3 added the G11 SKEW receipts and the G6 status, §10.1; revision 4 adds the D2 daily-conditioner rule, §10.2; revision 5 answers the reviewer's re-checks of 88768412 and 217d9c91, §10.3; revision 6 makes historical D1 results diagnostic-only, §10.4) — **revision 7 signed by the research owner 2026-11-26** (§10.6); revision 6 was signed 2026-11-14 (§10.5) and is superseded. The reviewer has not signed the admission manifest, and nothing is admitted |
+| Version | `d0-contract-v0`, **revision 8** (revision 8: the independent reviewer is an independent Claude reviewer session, §10.7; revision 7: D2-H1 struck, §10.6; revision 2 answered the reviewer's first pass; revision 3 added the G11 SKEW receipts and the G6 status, §10.1; revision 4 adds the D2 daily-conditioner rule, §10.2; revision 5 answers the reviewer's re-checks of 88768412 and 217d9c91, §10.3; revision 6 makes historical D1 results diagnostic-only, §10.4) — **revision 8 signed by the research owner 2026-12-08** (§10.7); revision 7 was signed 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), both superseded. The reviewer has not signed the admission manifest, and nothing is admitted |
 | Drafted | 2026-11-12, Claude, from origin/main `b27a2065` |
-| Research owner (signs) | **Claude** (named by the operator 2026-11-12). **Revision 6 was signed 2026-11-14** (superseded) on the operator's "Yes, sign and pin", after the reviewer accepted revision 6 at `5e7c34aa`. **Revision 7 signed 2026-11-26** on the operator's "Sign and pin revision 7", after the reviewer's scoped ACCEPT of the draft at `b35d7928`. The body hash is pinned as `D0_CONTRACT_BODY_SHA256` in `analysis/d0_manifest.py`, checked by a test |
-| Independent reviewer (signs the admission manifest) | **Codex** (named by the operator 2026-11-12). First pass received 2026-11-13: **REQUEST_CHANGES** on head `bf03b8e0`; revision 2 answers it (§10); revision 3 adds measurements only (§10.1); revision 4 adds one D2 rule (§10.2). Re-checks of `88768412` (2026-11-13) and `217d9c91` (2026-11-14): **REQUEST_CHANGES**; revision 5 answers both (§10.3). Re-check of `222e9083` (2026-11-14): **REQUEST_CHANGES** on historical availability only; revision 6 answers it (§10.4). Re-check of `5e7c34aa` (2026-11-14): **ACCEPT**, draft source-review PASS. That is not a signature, admission, holdout access, merge or release |
+| Research owner (signs) | **Claude** (named by the operator 2026-11-12). **Revision 6 was signed 2026-11-14** (superseded) on the operator's "Yes, sign and pin", after the reviewer accepted revision 6 at `5e7c34aa`. **Revision 7 signed 2026-11-26** on the operator's "Sign and pin revision 7", after the reviewer's scoped ACCEPT of the draft at `b35d7928`. **Revision 8 signed 2026-12-08** on the operator's "Yes, both", after the independent reviewer's ACCEPT of the draft at `eb8babcb`. The body hash is pinned as `D0_CONTRACT_BODY_SHA256` in `analysis/d0_manifest.py`, checked by a test |
+| Independent reviewer (signs the admission manifest) | **An independent Claude reviewer session** (named by the operator 2026-12-08, revision 8; §10.7 sets who qualifies and the key rules). Reviewer for revisions 1 to 7 and the G14 source reviews to 2026-11-25, kept as history: **Codex** (named by the operator 2026-11-12). First pass received 2026-11-13: **REQUEST_CHANGES** on head `bf03b8e0`; revision 2 answers it (§10); revision 3 adds measurements only (§10.1); revision 4 adds one D2 rule (§10.2). Re-checks of `88768412` (2026-11-13) and `217d9c91` (2026-11-14): **REQUEST_CHANGES**; revision 5 answers both (§10.3). Re-check of `222e9083` (2026-11-14): **REQUEST_CHANGES** on historical availability only; revision 6 answers it (§10.4). Re-check of `5e7c34aa` (2026-11-14): **ACCEPT**, draft source-review PASS. That is not a signature, admission, holdout access, merge or release |
 | Signing order | reviewer's first pass on this draft → owner revises and signs (body hash pinned) → reviewer runs §8 and signs the admission manifest per hypothesis |
 | Body hash | computed at signing over the text between the `D0-CONTRACT-BODY` markers (LF-normalised sha256), then pinned the house way: a `D0_CONTRACT_BODY_SHA256` constant checked by a test, as `analysis/gex_intraday_prereg.py:36` does |
 | Machine-readable manifest | `docs/research/d0-coverage-manifest-v0.json` |
 
-**Status of every number in this file: frozen for `d0-contract-v0`.** The research owner signed revision 7 of this body on 2026-11-26
-(revision 6 was signed 2026-11-14 and is superseded) and revision 7's hash is pinned, so any edit to the body fails the pin test. A change is a new
+**Status of every number in this file: frozen for `d0-contract-v0`.** The research owner signed revision 8 of this body on 2026-12-08
+(revisions 6 and 7, signed 2026-11-14 and 2026-11-26, are superseded) and revision 8's hash is pinned, so any edit to the body fails the pin test. A change is a new
 contract version with a new pin, recorded before any outcome is read; after an outcome is read it also
 needs fresh evidence, never a free retry. Signing freezes the rules. It admits nothing: admission still
 needs the reviewer's signature, the G14 verifier and §8 for each hypothesis.
@@ -630,7 +630,7 @@ A hypothesis is admitted when every input it uses is `ADMITTED` and coverage mee
 A later live re-query that differs is a **new coverage observation**, recorded with its own receipt. It is
 not a failure, and it does not overwrite the earlier one.
 
-The independent reviewer then:
+The independent reviewer (§10.7: a fresh-context Claude session that did not author the work it reviews) then:
 
 - [ ] re-runs each coverage query from its recorded text against the recorded snapshot, or records a new
       observation as above;
@@ -660,8 +660,8 @@ Gaps block only the hypotheses named in the gap list below.
 | G11 | ~~CBOE SKEW stale since 2026-03-25~~ coverage closed 2026-11-13 | — (SKEW is now `CANDIDATE_UNREVIEWED`, like VIX) | — | #1146 (`entity_map`), #1148 (resolver series filter) and #1149 (obs-date floor) merged and deployed. A scoped backfill wrote 7,696 rows; `skew_index` resolves through 2026-11-11 with 0 conflicting values and 0 vintages before their obs date (receipts in `docs/research/d0-receipts/`). First availability and clock 4 stay open, as for every Cboe input |
 | G12 | `forced_flow_monitor` ignores holidays; FOMC dates hard-coded for 2026 | forced-flow family (not in v1) | intelligence owner | Fix before any v2. Not fixed by #1141 |
 | G13 | No durable exact-version post-commit visibility receipt (clock 4), including corrections and retractions | historical admission of `people_events` and any table whose ingestion time is not commit visibility | people_events owner | Source-only design that links durable receipts to the canonical `people_events` pipeline, plus a disposable-PostgreSQL concurrency test plan. No second materializer, no historical repair, no runtime activation |
-| G14 | No authenticated admission verifier. The provisional checker refuses every `ADMITTED` (§8) | every admission, so every look | Claude (research owner), reviewed by Codex | Exact booleans and validated signature, hash and date formats; explicit required-input ids per hypothesis, each `ADMITTED`, with the sample floor measured and unknown dependencies refused; a durable-visibility state of applicable / qualified / not_applicable with reason and receipt, never null as an exemption; the pinned contract body digest verified at signing, and a manifest digest scope with no self-referential signature field. Source and synthetic tests only |
-| G15 | No qualified historical price-availability exception for D1: historical C₀ availability by D is unknown (§5.1) | every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed by Codex | A price-only exception tied to a named source, version and basis and to retained evidence. It states the clocks it does not establish and the claims it forbids, and is qualified before any judged look. No clock backfill and no outcome read. Until then historical D1 runs are DIAGNOSTIC_ONLY |
+| G14 | No authenticated admission verifier. The provisional checker refuses every `ADMITTED` (§8) | every admission, so every look | Claude (research owner), reviewed by the independent reviewer (§10.7; Codex to 2026-11-25) | Exact booleans and validated signature, hash and date formats; explicit required-input ids per hypothesis, each `ADMITTED`, with the sample floor measured and unknown dependencies refused; a durable-visibility state of applicable / qualified / not_applicable with reason and receipt, never null as an exemption; the pinned contract body digest verified at signing, and a manifest digest scope with no self-referential signature field. Source and synthetic tests only |
+| G15 | No qualified historical price-availability exception for D1: historical C₀ availability by D is unknown (§5.1) | every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed and qualified by the independent reviewer (§10.7) | A price-only exception tied to a named source, version and basis and to retained evidence. It states the clocks it does not establish and the claims it forbids, and is qualified before any judged look. No clock backfill and no outcome read. Until then historical D1 runs are DIAGNOSTIC_ONLY |
 
 ## 10. Revision 2: response to the reviewer's first pass (2026-11-13)
 
@@ -750,5 +750,31 @@ inside the body itself.
 No outcome of any D2 look had been read when this was recorded. D2-H2 and D2-H3 are unchanged.
 
 **Owner signature (2026-11-26).** The research owner signed revision 7 on the operator's "Sign and pin revision 7", after the reviewer's scoped ACCEPT of the draft at `b35d7928`. At signing only status wording changed beyond the draft's anchors. The body hash is pinned in `analysis/d0_manifest.py` (`D0_CONTRACT_BODY_SHA256`) and in the manifest's `contract_body_sha256`, never inside the body itself. The frozen admission spec in `analysis/d0_admission.py` no longer contains D2-H1a or D2-H1b, so an ADMITTED row for either is refused as unsupported.
+
+### 10.7 Revision 8: the independent reviewer is an independent Claude reviewer session (2026-12-08)
+
+The operator decided on 2026-12-08 ("Move signer to Claude") that the independent reviewer, who reviews owner work, qualifies G15 and signs the admission manifest, is an independent Claude reviewer session, no longer Codex. Codex reviewed revisions 1 to 7 and the G14 source changes up to 2026-11-25. Those reviews and acceptances stand as history, and this revision reopens nothing they accepted.
+
+| Change | Where |
+|---|---|
+| The reviewer row names an independent Claude reviewer session; Codex's record is kept as history | header |
+| G14 and G15 are reviewed, and G15 is qualified, by the independent reviewer of this section | §9 |
+| §8 points to this section for who may review | §8 |
+
+**Rules for the independent reviewer (binding from this revision):**
+
+1. **Who.** For each review, qualification or signature, the reviewer is a Claude Code session that was started with fresh context. It never acted as research owner for the work under review, and never authored, edited or committed any of it. Author sessions record their session ids on the pull request or issue where the work lives. The reviewer records its own session id and the exact head it reviewed, and states that its id is not among the authors'. The brief that starts a reviewer names the artifacts and exact heads, not conclusions, and the reviewer posts its own verdict. For a manifest signature, the reviewer's session id goes in the manifest `reviewer.session_id`, which is inside the manifest digest, so both signatures commit to it. The verifier does not itself require `session_id`: this rule is procedural, and a test checks the committed manifest. Before the operator signs an admission, the operator confirms that `reviewer.session_id` names a session whose ACCEPT is posted where the work lives, at that exact head and manifest digest, and that the session is not among the authors.
+2. **Separation of duties.** No session that acted as research owner for the work under review, or authored, edited or committed it, reviews it, signs as reviewer or uses the reviewer key. A reviewer never edits the work it reviews. An author session fixes each finding, and a reviewer re-reviews at the new exact head.
+3. **Verdicts are kept.** Every verdict is posted where the work lives before any later review of the same work. A negative verdict (HOLD or REQUEST_CHANGES) at a head is cleared only in one of two ways: by a fix at a new head that a reviewer then accepts, or by a later reviewer who answers each earlier finding in writing. No verdict is withdrawn, deleted or ignored.
+4. **Keys.** Each principal adds its own key, as G14 already requires.
+   - **Reviewer key.** A dedicated key for the `reviewer` principal is created once by a reviewer session, with the operator's one-time approval: the operator chose "Reviewer session signs" on 2026-12-08. No reviewer key exists before that approval. It is kept outside the repository, at a location only reviewer sessions use, and it signs only reviewer statements. Its public key is added under `reviewer` in a reviewed commit.
+   - **Rotation.** If the reviewer key is lost or exposed, the operator removes its line from `allowed_signers` in a reviewed commit. A replacement key needs a fresh one-time approval from the operator. Removing the line makes every reviewer signature made with that key fail verification, so each hypothesis admitted with it is refused until a reviewer re-checks it at its exact head and signs it again with the replacement key. The operator's signature stays valid only if the manifest is unchanged; if the re-check changes the manifest, the operator signs again too. Each signature file carries the public key that made it, so the record of which key signed what is kept.
+   - **Operator key.** The operator generates, holds and adds the `operator` key. It is passphrase-protected or hardware-backed, and no agent can use it.
+   - **No shared key.** No key is listed under both principals, unchanged from G14.
+5. **Known limit.**
+   - Agents run as the operator's OS user, so keeping the reviewer key away from other sessions is procedural, not enforced. A reviewer signature proves the reviewer key signed; it does not prove the signing session was independent.
+   - Independence comes from separate context and authorship, not from a different vendor or model.
+   - The operator's signature, from a key no agent can use, is the only cryptographically separate party, and every admission requires it.
+6. **Unchanged.** Every rule, threshold, window, floor and horizon in sections 1 to 8 is unchanged, except that §8 now points here for who may review. So are the frozen admission spec in `analysis/d0_admission.py` and the typed G15 closure shape. No outcome has been read, and nothing is admitted.
 
 <!-- D0-CONTRACT-BODY-END -->

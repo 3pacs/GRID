@@ -11,28 +11,40 @@
     "named_at": "2026-11-12",
     "signed": true,
     "signature": {
-      "date": "2026-11-26",
-      "operator_go": "Sign and pin revision 7",
-      "after_review": "Codex scoped ACCEPT of the revision 7 draft at b35d7928 (not authorization to sign; the operator's go followed)",
+      "date": "2026-12-08",
+      "revision": 8,
+      "operator_go": "Yes, both (to 'Sign and pin revision 8, then switch G14 on?')",
+      "after_review": "independent Claude reviewer session ACCEPT of the revision 8 draft at eb8babcb (not authorization to sign; the operator's go followed)",
       "pinned_in": "analysis/d0_manifest.py D0_CONTRACT_BODY_SHA256",
       "admits_nothing": true
     }
   },
   "reviewer": {
-    "agent": "Codex",
+    "agent": "Claude (independent reviewer session)",
     "named_by": "operator",
-    "named_at": "2026-11-12",
-    "pickup_confirmed": true,
+    "named_at": "2026-12-08",
+    "contract_revision": 8,
+    "rules": "contract section 10.7",
+    "session_id": null,
     "signed": false,
-    "first_pass": {
-      "received": "2026-11-13",
-      "verdict": "REQUEST_CHANGES",
-      "reviewed_head": "bf03b8e07666dfe4542f191d73f5ca95394f0dc6",
-      "artifact_sha256_prefix": "86b4f33edd3ece33"
-    }
+    "history": [
+      {
+        "agent": "Codex",
+        "named_by": "operator",
+        "named_at": "2026-11-12",
+        "pickup_confirmed": true,
+        "first_pass": {
+          "received": "2026-11-13",
+          "verdict": "REQUEST_CHANGES",
+          "reviewed_head": "bf03b8e07666dfe4542f191d73f5ca95394f0dc6",
+          "artifact_sha256_prefix": "86b4f33edd3ece33"
+        },
+        "role": "independent reviewer for revisions 1 to 7 and G14 source reviews to 2026-11-25"
+      }
+    ]
   },
-  "signed_at": "2026-11-26",
-  "contract_body_sha256": "9bcb00213bc2bfef0f0dcfecc3e0bcc3ef698a1f84ef8a6ab203bde2ff899665",
+  "signed_at": "2026-12-08",
+  "contract_body_sha256": "d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054",
   "admission_status_values": [
     "ADMITTED",
     "CANDIDATE_UNREVIEWED",
@@ -1199,10 +1211,10 @@
     {
       "id": "G15",
       "text": "no qualified historical price-availability exception for D1: historical C0 availability by the 20:00 ET deadline is unknown",
-      "status": "open; owner Claude, reviewer Codex; D1 holdout unopened, historical runs DIAGNOSTIC_ONLY"
+      "status": "open; owner Claude, reviewer an independent Claude reviewer session (contract revision 8, section 10.7); D1 holdout unopened, historical runs DIAGNOSTIC_ONLY"
     }
   ],
-  "revision": 7,
-  "revised_at": "2026-11-14",
+  "revision": 8,
+  "revised_at": "2026-12-08",
   "admission_rule": "ADMITTED requires: contract signed and body hash pinned, reviewer signed, measured missingness, a first-availability receipt (not an assertion), durable visibility not UNPROVEN where clock 4 applies, and a file or query receipt. analysis/d0_manifest.py currently checks draft labels only and refuses all ADMITTED labels until an authenticated admission verifier exists. An input label is never a hypothesis admission."
 }

@@ -9,7 +9,10 @@ that verifier. It is fail-closed in three independent ways:
 2. Every admission needs SSH signatures (``ssh-keygen -Y verify``, namespace
    :data:`NAMESPACE`) from each principal in :data:`REQUIRED_PRINCIPALS`, checked against
    the committed ``allowed_signers`` file. That file ships with no keys. The reviewer and
-   the operator each add their own key; this module never creates or registers one.
+   the operator each add their own key; this module never creates or registers one. Under
+   contract revision 8 (section 10.7) the reviewer key is created once by an independent Claude
+   reviewer session on the operator's one-time approval, and the operator key is passphrase-protected
+   or hardware-backed so that no agent can use it. Removing a key makes every signature it made fail.
 3. Every other prerequisite is checked against bytes on disk, not against strings that
    claim them.
 
