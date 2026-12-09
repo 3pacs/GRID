@@ -44,14 +44,37 @@ request per event, identified by
   `splitFactor`, in date order), and one sha256 over all of them, keyed by (permanent id, ticker,
   start, end), so a reused ticker cannot compare two companies under one key.
 
+**The stored snapshot is exactly the hashed rows.** Only those five fields are kept
+(`canonical_payload`). Tiingo's other fields (open, high, low, volume and their adjusted forms) are
+discarded before storage, so no stored byte sits outside the version identity.
+
 **Each event's request ends at its own day 0.** It covers the 61 closes of the volatility window ending
-at P₋₁, then day 0, and nothing later. So the snapshot holds no entry open, no +5 or +20 session close
-and no other price the contract treats as an outcome (§2.2 of the contract). `analysis/d1_price_snapshot.py`
-builds that request (`input_request`, `endDate` = day 0), refuses any payload holding a date after day 0,
-a date before the window, a duplicate or non-session date, a non-positive `adjClose` or another company's
-permanent id (`payload_errors`), and computes the identity (`snapshot_digest`).
-`tests/test_d1_price_snapshot.py` pins it. Identity itself (which company a CIK names at the event
-date) stays its own gap (G3 and §5.1); the permanent id only keeps two companies apart.
+at P₋₁, then day 0, and nothing later. Day 0 is the first or second session after P₋₁, the only two
+cases §5.1 produces. So **no price after an event's own day 0 is in that event's request**: not its entry
+open, not its +5 or +20 session close, nothing the contract treats as that event's outcome (§2.2 of the
+contract).
+
+The rule is per request, not per snapshot. A later event of the same issuer, or a placebo shifted later
+(control (b)), legitimately holds an earlier event's entry and exit closes inside its own volatility
+window, because those dates are in its past. So the snapshot as a whole does contain prices that are
+another event's outcomes. **Every outcome is computed only from the separate outcome read, never from the
+input snapshot**, and the look must enforce that when it is built (the D1 look gate's own test, not this
+module's).
+
+`analysis/d1_price_snapshot.py` builds that request (`input_request`, `endDate` = day 0, refused when day 0
+is not the first or second session after P₋₁). It refuses any payload holding a date after day 0, a date
+before the window, a duplicate or non-session date, a non-positive `adjClose` or a permanent id other than
+the request's (`payload_errors`). It computes C₀ / P₋₁ only from a payload with no errors (`day0_ratio`),
+keeps only the canonical rows (`canonical_payload`) and computes the identity (`snapshot_digest`).
+`tests/test_d1_price_snapshot.py` pins all of it, including a later event that holds an earlier event's
+outcome closes. Identity itself (which company a CIK names at the event date) stays its own gap (G3 and
+§5.1).
+
+**What the permanent id does, and what it does not.** It keeps two companies apart in the caller's own
+bookkeeping: the request, the stored payload and the digest key all carry it. Tiingo's prices endpoint
+does not echo the id it served, so the id check in `payload_errors` compares two values the caller
+supplies; it cannot catch the vendor serving the wrong company under a correct request. Whether a request
+by permanent id would have avoided SGML's wrong prices (§3.2) is **not measured**.
 
 Outcome prices are read separately, by their own identified read under the outcome contract (§2.2 of
 the contract), after the input snapshot is frozen. They never enter, extend or replace the input
@@ -63,8 +86,9 @@ CLOSED. The holdout snapshot (2019–2025) only after G15 is CLOSED **and** the 
 
 A later re-read that differs is a new coverage observation (§8), never an overwrite.
 
-The 2026 receipts (§3) were taken before this rule and are keyed by ticker. In that window no ticker
-changes company, and they are evidence about the vendor, not an input snapshot.
+The 2026 receipts (§3) were taken before this rule and are keyed by ticker. They are evidence about the
+vendor, not an input snapshot. In that window no company in them changes ticker, but one vendor episode
+served another company's prices under SGML (§3.2).
 
 GRID's stored `raw_series` Tiingo rows are **not** the historical version. `ingestion/tiingo_pull.py`
 writes a `(series_id, source_id, obs_date)` only when no SUCCESS row exists, yet the window still holds
@@ -237,8 +261,9 @@ measured here.
 ### 3.2 Fresh re-read: every stored close in the sample, any pull time
 
 Receipt `g15_tiingo_refetch_stored.py` and its result JSON (review finding 2). Run 2026-12-08 22:32:18Z →
-22:44:17Z. Same fixed sample, plus every non-FX ticker named by the re-pull list in §3.3 (SGML and RBGLY
-were not in the fixed sample). 584 tickers; one 404. Each ticker is classified by Tiingo's own exchange
+22:44:17Z. 584 tickers: the 578 of the fixed sample, plus the 6 tickers named by the re-pull list in §3.3
+that are not in it (SGML and RBGLY, fetched; AUDUSD, EURUSD, GBPUSD and USDCHF, FX pairs, listed but not
+fetched). One 404. Each ticker is classified by Tiingo's own exchange
 code (`/tiingo/daily/<ticker>`) and keyed by Tiingo's permanent id (company list `sha256` in the result,
 20,853 companies). Both the first stored value (GRID's earliest pull) and the latest stored value are
 compared with today's `close`.
@@ -273,8 +298,9 @@ What this shows, and what it does not:
   ticker in 79,867 keys) and were corrections **toward** the right value. For history, a read made today
   gets the corrected value, so it is closer to the official print than what the vendor served that
   evening. This supports §2.4 (2) for the print; it is not a statement about the vendor's file at D.
-- The SGML case shows that a same-evening vendor value can be another company's price. That is why the
-  input snapshot is keyed by permanent id (§2.2), and why identity stays its own gap.
+- The SGML case shows that a same-evening vendor value can be another company's price. The input snapshot
+  is keyed by permanent id (§2.2) so that the caller never files two companies under one key; whether
+  requesting by permanent id would have avoided this episode is not measured. Identity stays its own gap.
 - On 04-15 SGML's wrong value was corrected **before** D (a later pull at or before 20:00 ET already held
   18.22). So the "value held at D" tests in §3.1 and §3.4 do not see it; the first-stored column here does.
 
@@ -344,7 +370,7 @@ first pulled after D.
 | obs_date not a session | 546 | weekend or holiday rows |
 | Same-evening re-read (§3.1): tickers not fetched | 4 HTTP 404, 1 read timeout (not retried) | 5 of 578 |
 | Same-evening re-read: keys without a row in today's read | 42 | Tiingo no longer serves that date for the ticker |
-| Stored-close re-read (§3.2): tickers not fetched | 1 HTTP 404; 8 FX pairs not fetchable | of 584 |
+| Stored-close re-read (§3.2): tickers not fetched | 1 HTTP 404; 8 symbols with `=` (7 FX pairs and one future, DC=F) not served by the daily endpoint | of 584 |
 | Stored-close re-read: keys without a row in today's read | 459 | as above |
 | FX pairs, futures, OTC securities | all their keys | not exchange-listed common stock, outside the D1 universe; the official-close argument (§2.4) does not apply to them |
 
@@ -354,8 +380,12 @@ first pulled after D.
 2. The contract's reviewer sets `qualified: true`, `qualified_by: "reviewer"`, `state: "CLOSED"` and
    `closed_at` in a copy of the draft closure evidence, and records `reviewed_draft_sha256` (the sha256
    of the exact draft bytes reviewed). Nothing else may change: the frozen G15 check validates shape
-   only, so `tests/test_d0_g15_closure_draft.py` (`closed_copy_errors`) binds the content to the
-   reviewed draft, and the manifest's G15 entry gets the typed
-   closure (`gap_closure_errors`). The verifier chronology then applies: G15 `closed_at` ≤ coverage
+   only, so content is bound by a test. The reviewer commits the exact draft bytes they reviewed as
+   `docs/research/d0-receipts/g15_closure.reviewed-draft.json`, and the manifest's G15 entry gets the
+   typed closure (`gap_closure_errors`). Once that closure exists,
+   `tests/test_d0_g15_closure_draft.py` loads its evidence and requires that the reviewed-draft file's
+   sha256 equals `reviewed_draft_sha256` and that the closed copy equals those bytes everywhere except
+   the reviewer's fields (`closed_copy_errors`). It never compares with the working-tree draft, so editing
+   the draft and the closed copy together cannot pass. The verifier chronology then applies: G15 `closed_at` ≤ coverage
    `measured_at` ≤ reviewer `signed_at` ≤ admission.
 3. Nothing in this PR does step 2. The draft's `qualified` is `false` and its state is `DRAFT`.
