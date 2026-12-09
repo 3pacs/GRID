@@ -369,7 +369,12 @@ class CompletedCloseAccessor:
 # verdicts the trust scorer stored from 2026-11-23, 26,344 were priced that
 # way on the evaluation leg (16,945 of them on a hidden ticker-day).
 #
-# The rule those readers now share:
+# Seven of the eight now share the rule below. ``_get_spy_price_near`` does
+# not: ``intelligence/thesis_tracker.py`` is hash-frozen
+# (``.github/workflows/oct25-native-compatibility.yml``), so it keeps the old
+# statement; its scoring is held by ``THESIS_SCORING_HELD``.
+#
+# The rule:
 #
 # 1. A date names one NYSE session: the latest session on or before it, at
 #    most ``SESSION_MAX_GAP_DAYS`` back (a weekend plus a holiday). No older

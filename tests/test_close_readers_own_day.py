@@ -1,4 +1,10 @@
-"""Eight readers that price a close: the price is the session's own, or nothing.
+"""Readers that price a close: the price is the session's own, or nothing.
+
+Eight readers had the defect below. Seven are changed and held to the rule
+here. The eighth, ``intelligence/thesis_tracker.py::_get_spy_price_near``, is
+not: its file is hash-frozen (``.github/workflows/oct25-native-compatibility.yml``)
+and its scoring is held by ``THESIS_SCORING_HELD``. Section 4 records that it
+still behaves the old way.
 
 The defect (found 2026-12-09, measured read-only on griddb the same day): each
 of these readers asked ``options_daily_signals`` for the newest row dated on
@@ -165,7 +171,7 @@ OLD_RANGE = (
 
 
 def test_control_the_old_statement_priced_a_hidden_day_at_an_earlier_day(hidden):
-    """``_get_price_at_date``, ``_get_price_near_date``, ``_get_spy_price_near`` and ``_get_price_near`` ran this."""
+    """``_get_price_at_date``, ``_get_price_near_date`` and ``_get_price_near`` ran this; ``_get_spy_price_near`` still does."""
     with hidden.connect() as conn:
         for day in (MON, TUE):
             assert tuple(conn.execute(visible_sql(OLD_ON_OR_BEFORE), {"t": "SPY", "d": day}).fetchone()) == (590.0, THU)
@@ -431,29 +437,29 @@ def test_trust_live_fetch_is_bounded_to_the_session():
     assert trust_scorer._last_close(undated, date(2026, 9, 1), not_before=date(2026, 9, 1)) is None
 
 
-# ── 4. intelligence/thesis_tracker.py::_get_spy_price_near ──────────────────
+# ── 4. intelligence/thesis_tracker.py::_get_spy_price_near: NOT changed ─────
+#
+# The file's bytes are pinned by sha256 in both epochs of
+# .github/workflows/oct25-native-compatibility.yml, so this reader keeps the
+# old statement until that freeze's owner re-pins it. Its one caller,
+# score_old_theses, is held by THESIS_SCORING_HELD and returns before any
+# read, so nothing is scored through it today. These two are controls, not
+# the rule: the first fails on the day the reader is fixed, which is the
+# prompt to move it into the sections above.
 
-def _monday_afternoon() -> datetime:
-    return datetime(2026, 11, 23, 19, 0, tzinfo=UTC)
-
-
-def test_thesis_price_hidden_day_does_not_fall_back(hidden):
+def test_control_the_frozen_thesis_reader_still_prices_a_hidden_day_at_an_earlier_day(hidden):
+    monday_afternoon = datetime(2026, 11, 23, 19, 0, tzinfo=UTC)
     with hidden.connect() as conn:
-        assert thesis_tracker._get_spy_price_near(conn, _monday_afternoon()) is None
+        assert thesis_tracker._get_spy_price_near(conn, monday_afternoon) == 590.0   # Thursday's spot
 
 
-def test_thesis_price_uses_the_real_close_then_the_days_own_capture(hidden):
-    close(hidden, "SPY", MON, 600.25)
-    signal(hidden, "SPY", WED, 610.0)
-    with hidden.connect() as conn:
-        assert thesis_tracker._get_spy_price_near(conn, _monday_afternoon()) == 600.25
-        assert thesis_tracker._get_spy_price_near(conn, datetime(2026, 11, 25, 19, 0, tzinfo=UTC)) == 610.0
+def test_thesis_scoring_is_held_so_the_frozen_reader_is_not_reached():
+    class _Untouched:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"a held scorer must not touch the engine ({name})")
 
-
-def test_thesis_price_no_row_is_unavailable_and_scoring_stays_held(db):
-    with db.connect() as conn:
-        assert thesis_tracker._get_spy_price_near(conn, _monday_afternoon()) is None
     assert thesis_tracker.THESIS_SCORING_HELD is True
+    assert thesis_tracker.score_old_theses(_Untouched())["held"] is True
 
 
 # ── 5. intelligence/earnings_intel.py::_get_price_near ──────────────────────
@@ -614,16 +620,17 @@ def test_forensics_series_no_rows_is_empty_and_raw_rows_are_the_last_resort(db):
 
 # ── The readers keep to the filtered relation, and to one day ───────────────
 
+# (path, function, prices one day?). The seven changed readers.
 READERS = (
     ("trading/options_tracker.py", "_get_price_at_date", True),
     ("trading/options_tracker.py", "_settlement_spot", True),
     ("intelligence/trust_scorer.py", "_get_price_near_date", True),
-    ("intelligence/thesis_tracker.py", "_get_spy_price_near", True),
     ("intelligence/earnings_intel.py", "_get_price_near", True),
     ("intelligence/pattern_engine.py", "_get_price_after", False),
     ("intelligence/event_sequence.py", "_get_price_series", False),
     ("intelligence/forensics.py", "_get_price_moves", False),
 )
+FROZEN_READER = ("intelligence/thesis_tracker.py", "_get_spy_price_near")
 
 
 def _function_source(path: str, name: str) -> str:
@@ -634,13 +641,18 @@ def _function_source(path: str, name: str) -> str:
     return ast.get_source_segment(source, found[0]) or ""
 
 
-@pytest.mark.parametrize(("path", "name", "one_day"), READERS)
-def test_reader_reads_only_the_filtered_relation_and_only_its_own_day(path: str, name: str, one_day: bool):
-    """The first three checks are the ones tests/test_options_closing_capture.py (#1589) makes."""
+@pytest.mark.parametrize(("path", "name"), [r[:2] for r in READERS] + [FROZEN_READER])
+def test_reader_reads_only_the_filtered_relation(path: str, name: str):
+    """All eight, the frozen one included: the checks tests/test_options_closing_capture.py (#1589) makes."""
     source = _function_source(path, name)
     assert "VISIBLE_DAILY_SIGNALS" in source
     assert re.search(r"(?:FROM|JOIN)\s+options_daily_signals\b", source, re.IGNORECASE) is None
     assert "include_schwab" not in source
+
+
+@pytest.mark.parametrize(("path", "name", "one_day"), READERS)
+def test_changed_reader_asks_for_the_real_close_and_only_its_own_day(path: str, name: str, one_day: bool):
+    source = _function_source(path, name)
     assert "session_close" in source                                           # the real close is asked first
     if one_day:
         assert "signal_date = :d" in source and "signal_date <=" not in source
