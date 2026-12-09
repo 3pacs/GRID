@@ -117,24 +117,57 @@ stays on the input it has now.
 - **One trial.** v1 continues across the change as one trial. A valid session
   counts toward the 60 whichever input it had. The evaluation is the registered
   one, at 60 valid sessions.
-- **Each session is labelled with its input.** The label is read, not inferred:
-  the writer (`capture_source`) and source time of the SPY batch in
-  `options_capture_batches` that wrote that session's row. A session is
-  "near-close" when that writer is `options_closing`. It is "other" when the
-  closing capture did not write that day (not installed yet, refused, failed,
-  or out of its window) and the day's last other capture stands. So the label
-  is per session, not a date line.
-- **Always shown split.** Exclusion counts and rates, and every result of the
-  evaluation, are reported for all sessions together and for each label apart,
-  each with its dates and counts. A difference between the labels is a
-  difference between two inputs. It is never reported as a before-and-after
-  effect of anything else.
-- **The split is made at reporting.** The pinned code does not know the label
-  and is not changed to learn it. Whoever reports reads the batches.
+- **How the input is reported** (Codex's wording, adopted 2026-12-09; it
+  replaces an earlier paragraph here that promised a label for every session):
+
+  > Each session counts toward the registered 60 under the existing rules.
+  > Report the input as near-close or other only when a captured batch or a
+  > contemporaneous read receipt identifies the actual reference row used at
+  > the decision time. If the row cannot be linked uniquely, label it unknown;
+  > do not infer the label from date, schedule, latest batch, or missing
+  > evidence. Show the registered aggregate and separate near-close, other, and
+  > unknown counts and results when reportable, with dates and counts. Unknown
+  > is a reporting label, not a new exclusion. No historical recomputation and
+  > no change to registered code.
+
+- **Why a label cannot be promised.** The daily row stores no batch id. A batch
+  has its own id and times, and that alone does not say which batch wrote the
+  row the pre-open read. "The latest batch that day" is a guess: a writer that
+  is not a capture can change the row, and a late batch does not always write
+  it.
+- **What counts as a link today.** No read receipt is written at the pre-open:
+  the pinned code writes none and is not changed. So the only link is a
+  captured batch, and it holds only when two independent facts name the same
+  one batch of that ticker and session:
+  1. *Write time.* The row's `created_at` is the start of the transaction that
+     last changed it. A capture samples its batch's `capture_completed_at` as
+     the first statement of that same transaction. So the batch completed at or
+     after `created_at` and less than one second after it.
+  2. *Value.* The row's `spot_price` equals that batch's `spot_price`.
+
+  Exactly one batch meeting both, and a `created_at` before the next pre-open:
+  linked, and the label is "near-close" when that batch's `capture_source` is
+  `options_closing`, "other" when it is anything else. No batch, more than one,
+  or the two facts naming different batches: "unknown".
+- **Two controls, metadata only** (read-only on the live database, 2026-12-09;
+  batch counts, writers and times, no price printed and no outcome read):
+  - *Exact link.* SPY, session 2026-12-08: 9 batches. One completed 1 ms after
+    the row's `created_at` and carries the row's spot; it is the day's last
+    batch, writer `smart_scheduler`, provider `schwab`. Linked: "other". The
+    same holds for all 12 sessions from 2026-11-23 to 2026-12-09, each with one
+    such batch, 1 to 2 ms after the row's write.
+  - *No unique link.* SPY, session 2026-11-19: 22 batches. The write time names
+    one batch (writer `gem`, about 10:00 New York) and the value names a
+    different one. The same for 2026-11-16 to 11-18. The row's `created_at`
+    did not follow its last change then. "Unknown", although the date alone
+    would say "other".
+- **Where the label is made.** At reporting, from the batches, by the rule
+  above. The pinned code does not know the label and is not changed to learn it.
 - **What is recorded here.** The first session date written by `options_closing`,
   on the day it happens.
 - **Against advice, on the record.** Codex advised a separately labelled
   prospective near-close cohort with no pooling (lane `codex-alien`,
   GEX-176-9FBB8A9E-GRID-1589-68E5741B-SCOPED-CLEAR-20261209). The owner ruled
-  that the sessions count toward the one 60, labelled and shown split as above.
+  that the sessions count toward the one 60. How the input is reported is
+  Codex's wording above, which the owner's ruling leaves room for.
   No historical recomputation, as Codex also said.

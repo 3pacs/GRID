@@ -771,10 +771,17 @@ date before any fallback to a real close is tried. Recorded in
 "Start near-close", and sessions under the new input "Count toward the 60".
 From the first session whose row this capture writes, v1's pre-open reference is
 a 15:54 spot where it was an afternoon one. v1 continues as one trial of 60
-valid sessions. Each session is labelled with its input, read from the batch
-that wrote its row, and every count and result is shown in total and split by
-that label. Nothing earlier is recalculated; the registration and the pinned
-code do not change. The full statement is in
+valid sessions. Nothing earlier is recalculated; the registration and the pinned
+code do not change.
+
+A session's input is reported as near-close or other only when a captured batch
+identifies the row the pre-open read: one batch of that session that completed
+within a second of the row's last write and carries the row's spot. Otherwise
+it is reported as unknown, never inferred from the date, the schedule or the
+latest batch. Unknown is a reporting label, not an exclusion. Counts and results
+are shown in total and for near-close, other and unknown apart. The daily row
+stores no batch id, so this link is evidence read at reporting, not a stored
+join. The full statement, with two controls, is in
 `docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("When the closing
 capture is activated"). The ruling installs nothing.
 
