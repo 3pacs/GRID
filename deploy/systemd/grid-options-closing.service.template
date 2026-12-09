@@ -1,0 +1,37 @@
+# TEMPLATE — NOT INSTALLED. Installing this unit (and its .timer) adds one schwab-mode capture of
+# SPY's option chain in the last minutes of the regular session (scripts/run_options_closing.py).
+# The runner does nothing outside schwab mode, off a session day, or outside its closing window
+# (8 to 2 minutes before the cash close); each such run exits 0 with an OPTIONS_CLOSING REFUSED
+# line. Install steps: deploy/systemd/README.md ("grid-options-closing").
+#   sudo install -m 0644 deploy/systemd/grid-options-closing.service.template /etc/systemd/system/grid-options-closing.service
+#   sudo install -m 0644 deploy/systemd/grid-options-closing.timer.template   /etc/systemd/system/grid-options-closing.timer
+#   sudo systemctl daemon-reload && sudo systemctl enable --now grid-options-closing.timer
+# deploy-sync: managed  (deploys reinstall this unit when the template changes; see deploy/systemd/README.md)
+
+[Unit]
+Description=GRID options, schwab-mode closing capture of SPY (one Schwab call before the cash close)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=grid
+# The deployed release tree (same tree grid-api and grid-scheduler run from).
+WorkingDirectory=/data/grid_v4/grid_release
+# Same env file grid-scheduler and grid-hermes use: the GRID_OPTIONS_* switches, the Schwab token
+# path and the DB settings. HOME is grid's, so the lock file and the shared Schwab call ledger sit
+# in ~/.local/state/grid with the scheduler writers' state.
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=PYTHONUNBUFFERED=1
+# Same interpreter grid-scheduler runs under (deploy/python314). The runner takes its own
+# non-blocking flock (~/.local/state/grid/options_closing.lock), so a manual run and the timer
+# cannot overlap; a second one exits 0.
+ExecStart=/data/grid_v4/grid_venv-314/bin/python /data/grid_v4/grid_release/scripts/run_options_closing.py
+# Type=oneshot: TimeoutStartSec bounds the WHOLE run (RuntimeMaxSec has no effect on oneshot).
+# The timer fires 6 minutes before the cash close; 5 minutes ends a stuck request before it.
+TimeoutStartSec=5min
+TimeoutStopSec=30s
+KillMode=control-group
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal

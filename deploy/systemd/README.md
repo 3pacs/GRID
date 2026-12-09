@@ -625,6 +625,105 @@ but `1`) and restart grid-hermes and grid-scheduler as above. Until both restart
 the 16:00Z and 20:00Z slots are still handed off and the timer is off, so those
 slots skip. That leaves a gap, not a double run.
 
+## `grid-options-closing.{service,timer}` (templates, not installed)
+
+One schwab-mode capture of SPY's option chain in the last minutes of the regular
+session (`scripts/run_options_closing.py`).
+
+**Why.** `options_snapshots` shows the newest batch of the day and
+`options_daily_signals.spot_price` is overwritten by each run, so a reader of
+"yesterday's chain" gets whatever was captured last. To 2026-11-06 (Yahoo) that
+was an after-close capture carrying the regular close. From 2026-11-11 to 11-19
+(Cboe) it was an evening capture carrying an after-hours price. Since 2026-11-23
+(Schwab) nothing is requested after the cash close, and the writers that capture
+SPY run on UTC slots and scheduler passes, so it has landed between 14:23 and
+15:33 New York. The GEX-levels v1 paper log excludes a session when that spot is
+more than 0.25% from the previous close (`ref_mismatch`): nine sessions from
+2026-11-12 to 2026-12-07, five on a Cboe evening capture and four on a Schwab
+afternoon one (`docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md`).
+Measured on 23 sessions, an in-session capture from 15:40 New York was within
+0.25% of the close every time (0 of 10); one taken 15:00 to 15:20 was outside it
+8 times in 34.
+
+**What it runs.** `OptionsPuller.pull_all(tickers=["SPY"],
+capture_source="options_closing")`: one Schwab `/chains` call. It is a subset
+writer, like GEM and the oracle forward pass: no Yahoo name, no tail cursor, no
+catalog publication, no hand-off, and `GRID_OPTIONS_DEDICATED_TIMER` does not
+affect it.
+
+**Schedule.** Mon–Fri at 15:54 and 12:54 `America/New_York`: six minutes before
+the 16:00 close and before the 13:00 half-day close. The runner reads the NYSE
+calendar and runs only from 8 to 2 minutes before that day's own close, so on a
+full day the 12:54 firing logs a refusal, on a half day the 15:54 one does, and
+on a holiday both do. `Persistent=false`.
+
+**Refusals.** Each exits 0 with an `OPTIONS_CLOSING {"status": "REFUSED", ...}`
+line and touches no provider, database or lock: not in schwab mode
+(`GRID_OPTIONS_PRIMARY_PROVIDER=schwab`, `GRID_OPTIONS_SCHWAB_READERS=admin-only`
+and the selector); not a session day; outside the closing window.
+
+**What it honours.** Its own writer label, so its own 45-minute Schwab gap, and
+the shared call ledger: after any client's 429 in the last 10 minutes the core
+is not requested and the run reports SPY as SKIPPED. The cash-close cut-off and
+the regular-session dating of the spot apply as for every schwab-mode writer. A
+held or failed run leaves the day's earlier capture as the last one, which is
+the state before this unit existed. Exit 1 only when the run is FAILED.
+
+**Writer policy.** The runner calls `automatic_options_capture_guard(engine)`
+with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead.
+`daily_scheduler` or any other value: refused.
+
+**Shared allowance.** The Schwab app's per-minute allowance is shared with the
+live quote recorder (gex-watch). This unit adds one call a session, at 15:54 New
+York.
+
+### Install (owner decision)
+
+Check the refusal first. Outside the closing window this touches nothing:
+
+```bash
+cd /data/grid_v4/grid_release
+sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
+  /data/grid_v4/grid_venv-314/bin/python scripts/run_options_closing.py'
+# OPTIONS_CLOSING {"reason": "outside the closing window (...)", "status": "REFUSED"}
+```
+
+Then install and enable:
+
+```bash
+sudo install -m 0644 deploy/systemd/grid-options-closing.service.template \
+    /etc/systemd/system/grid-options-closing.service
+sudo install -m 0644 deploy/systemd/grid-options-closing.timer.template \
+    /etc/systemd/system/grid-options-closing.timer
+sudo systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/grid-options-closing.service /etc/systemd/system/grid-options-closing.timer
+sudo systemctl enable --now grid-options-closing.timer
+systemctl list-timers grid-options-closing.timer        # NEXT: a weekday 12:54 or 15:54 New York
+```
+
+No scheduler restart is needed: no other process reads anything this unit sets.
+
+First-run check, after a 15:54 New York firing:
+
+```bash
+journalctl -u grid-options-closing.service -n 20 --no-pager | grep OPTIONS_CLOSING
+psql -d griddb -At -c "select capture_source, to_char(capture_started_at at time zone 'America/New_York','HH24:MI:SS'), row_count \
+  from options_capture_batches where ticker='SPY' and snap_date=current_date order by capture_started_at desc limit 1"
+# options_closing | 15:54:0x | about 4,000
+```
+
+The next morning's GEX-levels pre-open record should carry `"excluded": false`
+unless SPY moved more than 0.25% in the session's last six minutes.
+
+### Roll back
+
+```bash
+sudo systemctl disable --now grid-options-closing.timer
+```
+
+Nothing else changes: the batches it wrote stay, and the next session's last
+capture is again whichever writer ran last.
+
 ## `GRID_ORACLE_SCHWAB=private-use` (grid-hermes; off until set)
 
 Owner decision 2026-11-23: the Oracle forecast engine counts as private use and
