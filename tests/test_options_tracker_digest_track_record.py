@@ -87,6 +87,8 @@ class _Engine:
                     rows = eng.ledger
                 elif "FROM options_daily_signals" in sql:
                     rows = [eng.spots[params["t"]]] if params["t"] in eng.spots else []
+                elif "FROM raw_series" in sql:
+                    rows = []  # no completed close on record: the day's own capture prices it
                 elif "FROM options_snapshots" in sql:
                     rows = [eng.marks[params["t"]]] if params["t"] in eng.marks else []
                 else:
@@ -120,12 +122,16 @@ def test_track_record_dedupes_scores_and_stays_point_in_time():
     assert rec["settled"] == 2 and rec["settled_wins"] == 1 and rec["settled_hit_rate"] == 0.5
     assert rec["open"] == 1 and rec["unpriced"] == 1
 
-    # PIT: every price read is bounded above by as_of; settlement spots are
-    # also bounded below so a dead ticker cannot settle on an old price.
+    # PIT: every price read is bounded above by as_of; a settlement price is
+    # read for the expiry's own session and no other, so a dead ticker (or a
+    # day the reader cannot see) cannot settle on an older price.
+    expiries = {date(2026, 10, 2), date(2026, 9, 11), date(2026, 10, 16)}  # all Fridays, all sessions
     for sql, params in eng.calls:
         if "options_daily_signals" in sql:
-            assert params["hi"] <= AS_OF
-            assert (params["hi"] - params["lo"]).days <= ot._SETTLE_MAX_GAP_DAYS
+            assert "signal_date = :d" in sql and params["d"] in expiries
+        if "raw_series" in sql:
+            assert params["start"] == params["as_of"] and params["start"] in expiries
+            assert params["as_of_ts"] == datetime(2026, 11, 4, tzinfo=timezone.utc)
         if "options_snapshots" in sql:
             assert params["as_of"] == AS_OF and params["o"] == "put"
         if "options_digest_calls" in sql:

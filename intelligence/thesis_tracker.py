@@ -36,6 +36,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.prices import session_close, session_has_closed, session_on_or_before
 from intelligence.thesis_schema import require_thesis_connection
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
@@ -303,33 +304,46 @@ def score_old_theses(engine: Engine, lookback_days: int = 90) -> dict[str, Any]:
 
 
 def _get_spy_price_near(conn, target_ts) -> float | None:
-    """Get SPY price nearest to a target timestamp.
+    """SPY's close for the session a timestamp's date names, or ``None``.
 
-    Tries options_daily_signals first, then raw_series as fallback.
+    The session is the latest NYSE session on or before the date; it must
+    have closed, and no earlier session stands in for it
+    (``evaluation.prices``, "One session's close"). Its completed close
+    first, then its own options_daily_signals row (an intraday capture),
+    then its own raw_series row.
+
+    This does not lift the hold above: a mid-session snapshot is still
+    priced at that same day's close (``THESIS_SCORING_HELD``).
     """
     target_date = target_ts.date() if hasattr(target_ts, "date") else target_ts
+    session = session_on_or_before(target_date)
+    if session is None or not session_has_closed(session):
+        return None
 
-    # Try options_daily_signals (most common SPY source)
+    close = session_close(conn, "SPY", session)
+    if close is not None:
+        return close
+
+    # The session's own options_daily_signals row
     row = conn.execute(visible_sql("""
         SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
         WHERE ticker = 'SPY'
-          AND signal_date <= :d
+          AND signal_date = :d
           AND spot_price > 0
-        ORDER BY signal_date DESC
         LIMIT 1
-    """), {"d": target_date}).fetchone()
+    """), {"d": session}).fetchone()
     if row:
         return float(row[0])
 
-    # Fallback to raw_series
+    # Fallback to the session's own raw_series row
     row = conn.execute(text("""
         SELECT value FROM raw_series
         WHERE series_id = 'YF:SPY:close'
-          AND obs_date <= :d
+          AND obs_date = :d
           AND pull_status = 'SUCCESS'
-        ORDER BY obs_date DESC
+        ORDER BY pull_timestamp DESC
         LIMIT 1
-    """), {"d": target_date}).fetchone()
+    """), {"d": session}).fetchone()
     if row:
         return float(row[0])
 

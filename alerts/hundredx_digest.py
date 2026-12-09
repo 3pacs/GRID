@@ -962,8 +962,9 @@ def _format_track_record(record: dict | None, error: str | None = None) -> dict:
                if hit is not None else "")
             + f"; {record['open']} open (median mark {_fmt(record.get('open_median_return'), '+.0%')})"
             + (f"; {record['unpriced']} unpriced" if record.get("unpriced") else "")
-            + ". Settled = intrinsic at the options_daily_signals spot on or just before expiry "
-              "(intraday capture); open = latest snapshot mid vs entry ask.")
+            + ". Settled = intrinsic at the expiry session's close when one is on record, otherwise "
+              "at that session's own options_daily_signals spot (intraday capture); a contract with "
+              "neither is unpriced. Open = latest snapshot mid vs entry ask.")
     trs = ""
     # The loader bounds this sample to 50 contracts; keep every supplied detail row.
     for c in calls:

@@ -23,6 +23,13 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.prices import (
+    COMPLETED_CLOSE,
+    DAILY_SIGNAL_SPOT,
+    session_close,
+    session_has_closed,
+    session_on_or_before,
+)
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 
 
@@ -75,8 +82,10 @@ def score_expired_recommendations(engine: Engine) -> dict[str, Any]:
     """Score all recommendations whose expiry has passed but outcome is NULL.
 
     For each expired recommendation:
-      - Look up actual closing price at expiry via options_daily_signals
-        or raw_series (yfinance close), or live yfinance as last resort.
+      - Look up the expiry session's own closing price
+        (``_get_price_at_date``). An expiry whose session has not closed,
+        or has no price of its own on record, is left unscored for a later
+        run; an earlier day's price never stands in.
       - Compute actual return relative to entry_price.
       - Determine outcome: WIN / LOSS / EXPIRED.
       - Update the DB row with outcome, actual_return, closed_at.
@@ -565,43 +574,63 @@ def run_improvement_cycle(engine: Engine) -> dict[str, Any]:
 # ── Internal helpers ───────────────────────────────────────────────────
 
 def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> float | None:
-    """Get the closing price for a ticker at or near a specific date.
+    """The closing price of the session ``target_date`` names, or ``None``.
 
-    Checks (in order):
-      1. options_daily_signals.spot_price
-      2. raw_series with YF close data
-      3. Live yfinance fetch (last resort)
+    The session is the latest NYSE session on or before ``target_date`` (an
+    expiry dated on a holiday settles on the session before it). No earlier
+    session ever stands in for it, and a session that has not closed has no
+    close yet: the caller leaves the row unscored and a later run prices it
+    (``evaluation.prices``, "One session's close").
+
+    Checks, all for that one session (in order):
+      1. its completed close (raw_series, as traded)
+      2. its own options_daily_signals row (an intraday capture, not the close)
+      3. its own raw_series YF close row
+      4. live yfinance, that session's bar only (last resort)
 
     Returns:
         float price or None if unavailable.
     """
+    session = session_on_or_before(target_date)
+    if session is None or not session_has_closed(session):
+        return None
     with engine.connect() as conn:
-        # 1. Try options_daily_signals
+        # 1. The real close
+        close = session_close(conn, ticker, session)
+        if close is not None:
+            return close
+
+        # 2. The session's own options_daily_signals row
         row = conn.execute(visible_sql("""
             SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
-            ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "d": target_date}).fetchone()
+            WHERE ticker = :t AND signal_date = :d AND spot_price > 0
+            LIMIT 1
+        """), {"t": ticker, "d": session}).fetchone()
         if row:
+            log.debug(
+                "{t} {d}: no completed close on record, priced at the day's own "
+                "options capture ({b})", t=ticker, d=session, b=DAILY_SIGNAL_SPOT,
+            )
             return float(row[0])
 
-        # 2. Try raw_series (yfinance close)
+        # 3. The session's own raw_series row (yfinance close)
         row = conn.execute(text("""
             SELECT value FROM raw_series
-            WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
-            ORDER BY obs_date DESC LIMIT 1
-        """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
+            WHERE series_id = :sid AND obs_date = :d AND pull_status = 'SUCCESS'
+            ORDER BY pull_timestamp DESC LIMIT 1
+        """), {"sid": f"YF:{ticker}:close", "d": session}).fetchone()
         if row:
             return float(row[0])
 
-    # 3. Last resort: live yfinance
-    return _fetch_yfinance_price(ticker, target_date)
+    # 4. Last resort: live yfinance, that session's bar only
+    return _fetch_yfinance_price(ticker, session)
 
 
 def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
-    """Fetch closing price from yfinance as a last resort.
+    """Fetch ``target_date``'s own closing bar from yfinance as a last resort.
 
-    Gracefully returns None if yfinance is unavailable.
+    Returns None when yfinance is unavailable or has no bar dated
+    ``target_date``: a neighbouring day's bar is never returned.
     """
     try:
         import yfinance as yf
@@ -621,10 +650,10 @@ def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
         )
         if df.empty:
             return None
-        # Get the closest date <= target_date
-        valid = df[df.index.date <= target_date]  # type: ignore[union-attr]
+        # The bar dated target_date, and no other
+        valid = df[df.index.date == target_date]  # type: ignore[union-attr]
         if valid.empty:
-            valid = df  # take whatever we have
+            return None
         close_col = "Close"
         if close_col not in valid.columns:
             return None
@@ -817,7 +846,7 @@ def score_contract_outcome(
     if expiry < as_of:
         if settle_spot is None or settle_spot <= 0:
             return {"status": "UNPRICED", "return": None, "value": None,
-                    "detail": "no underlying price near expiry"}
+                    "detail": "no underlying price for the expiry session"}
         if direction == "CALL":
             value = max(0.0, settle_spot - strike)
         else:
@@ -833,25 +862,36 @@ def score_contract_outcome(
 
 def _settlement_spot(
     engine: Engine, ticker: str, expiry: date, as_of: date,
-) -> tuple[float, date] | None:
-    """Underlying spot on or shortly before ``expiry`` (never after ``as_of``).
+) -> tuple[float, date, str] | None:
+    """Underlying price of the session ``expiry`` names (never after ``as_of``).
 
-    Same primary source as ``_get_price_at_date`` (options_daily_signals),
-    but bounded on both sides; no live-network fallback in the email path.
-    The capture is intraday, not the official close — callers label it.
+    The session is the latest NYSE session on or before ``expiry``, at most
+    ``_SETTLE_MAX_GAP_DAYS`` back. Its completed close when one was on record
+    by the end of ``as_of`` (``COMPLETED_CLOSE``), else its own
+    options_daily_signals row (``DAILY_SIGNAL_SPOT``: an intraday capture,
+    not the official close), else ``None``: the caller reports UNPRICED. An
+    earlier session never stands in, so a ticker whose day these readers
+    cannot see is unpriced, not settled on an older spot. No live-network
+    fallback in the email path.
+
+    Returns ``(price, session, basis)``.
     """
-    upper = min(expiry, as_of)
+    session = session_on_or_before(expiry, max_gap_days=_SETTLE_MAX_GAP_DAYS)
+    known_at = datetime.combine(as_of + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+    if session is None or session > as_of or not session_has_closed(session, known_at):
+        return None
     with engine.connect() as conn:
+        close = session_close(conn, ticker, session, as_of_ts=known_at)
+        if close is not None:
+            return close, session, COMPLETED_CLOSE
         row = conn.execute(visible_sql("""
-            SELECT spot_price, signal_date FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :hi AND signal_date >= :lo
-              AND spot_price > 0
-            ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "hi": upper,
-               "lo": expiry - timedelta(days=_SETTLE_MAX_GAP_DAYS)}).fetchone()
+            SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
+            WHERE ticker = :t AND signal_date = :d AND spot_price > 0
+            LIMIT 1
+        """), {"t": ticker, "d": session}).fetchone()
     if row is None:
         return None
-    return float(row[0]), row[1]
+    return float(row[0]), session, DAILY_SIGNAL_SPOT
 
 
 def _contract_mark(
@@ -936,6 +976,7 @@ def load_digest_track_record(
             ticker=ticker, direction=direction, expiry=expiry, strike=float(strike),
             entry=float(ask) if ask is not None else None, emailed_at=emailed_at,
             score=score, priced_on=(settle or mark or (None, None))[1],
+            priced_basis=settle[2] if settle else None,
         )
         scored.append(out)
 

@@ -26,12 +26,17 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass, asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.prices import (
+    SESSION_MAX_GAP_DAYS,
+    closed_session_on_or_before,
+    session_closes,
+)
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -193,10 +198,28 @@ def _get_watchlist_tickers(engine: Engine) -> list[str]:
         return []
 
 
+def _as_day(value: Any) -> date:
+    """A DATE column value as a ``date`` (drivers hand back date, datetime or text)."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
 def _get_price_after(
     engine: Engine, ticker: str, after_date: datetime, days: int = RETURN_WINDOW_DAYS,
 ) -> float | None:
     """Get the price return in the N days after a given date.
+
+    One price per session, each the session's own: its completed close when
+    one is on record, else its own options_daily_signals row (an intraday
+    capture); raw_series only when neither source has any row in the window.
+    The return runs from the first priced session to the last, and both ends
+    are bounded: the first must fall within ``SESSION_MAX_GAP_DAYS`` of
+    ``after_date`` and the last must reach the latest closed session of the
+    window (``days`` after ``after_date``, or today if that is sooner). A
+    series that stops early is not a return over the window: ``None``.
 
     Returns fractional return (e.g. 0.03 for +3%) or None if data missing.
     """
@@ -205,6 +228,7 @@ def _get_price_after(
 
     try:
         with engine.connect() as conn:
+            by_day: dict[date, float] = dict(session_closes(conn, ticker, start=start, end=end))
             rows = conn.execute(visible_sql("""
                 SELECT signal_date, spot_price
                 FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
@@ -215,8 +239,10 @@ def _get_price_after(
                 ORDER BY signal_date
                 LIMIT 20
             """), {"t": ticker, "s": start, "e": end}).fetchall()
+            for r in rows:
+                by_day.setdefault(_as_day(r[0]), float(r[1]))
 
-            if not rows:
+            if not by_day:
                 rows = conn.execute(text("""
                     SELECT obs_date, value
                     FROM raw_series
@@ -224,15 +250,23 @@ def _get_price_after(
                       AND obs_date >= :s
                       AND obs_date <= :e
                       AND pull_status = 'SUCCESS'
-                    ORDER BY obs_date
-                    LIMIT 20
+                    ORDER BY obs_date, pull_timestamp
+                    LIMIT 40
                 """), {"sid": f"YF:{ticker}:close", "s": start, "e": end}).fetchall()
+                for r in rows:
+                    by_day[_as_day(r[0])] = float(r[1])  # latest vintage of a day wins
 
-            if len(rows) < 2:
+            series = sorted(by_day.items())
+            if len(series) < 2:
                 return None
 
-            p0 = float(rows[0][1])
-            p1 = float(rows[-1][1])
+            (first_day, p0), (last_day, p1) = series[0], series[-1]
+            if (first_day - start).days > SESSION_MAX_GAP_DAYS:
+                return None
+            today = datetime.now(timezone.utc).date()
+            due = closed_session_on_or_before(min(start + timedelta(days=days), today))
+            if due is not None and last_day < due:
+                return None
             if p0 <= 0:
                 return None
             return (p1 - p0) / p0
