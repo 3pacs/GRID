@@ -94,11 +94,17 @@ stay. The 10 excluded sessions stay excluded with their recorded reasons.
 - Not decided here: whether a later version should take its spot from a source that does not
   move with the capture schedule.
 
-## If the closing capture is activated (draft, 2026-12-09; the owner rules on it)
+## When the closing capture is activated (the owner's ruling, 2026-12-09)
 
-Not in force. GRID#1589 is source only and nothing is installed. This is the
-statement Codex asked for before any activation, written so that it can be
-dated and adopted, changed or refused.
+Ruled by the trial's owner on 2026-12-09, typed in the session that prepared
+GRID#1589. Asked whether v1 starts the near-close capture or keeps the
+afternoon input: "Start near-close". Asked whether sessions under the new input
+count toward v1's 60 valid sessions or start their own count: "Count toward the
+60".
+
+The ruling decides how the log is read once the capture runs. It installs
+nothing. Until the `grid-options-closing` units are installed, every session
+stays on the input it has now.
 
 - **What changes.** From the first session whose `options_daily_signals` row is
   written by the `options_closing` capture, the reference this log reads at the
@@ -108,17 +114,27 @@ dated and adopted, changed or refused.
 - **What does not.** The registration, the pinned code (`07e1fc16`), the
   0.25% rule, the 60-session evaluation and every record already written. No
   earlier exclusion is recalculated or reclassified.
-- **The break.** The exclusion rate before that session and the rate after it
-  are measurements of two different inputs. They are reported apart, each with
-  its own dates and counts, and never pooled or compared as a before-and-after
-  effect of anything but the input.
-- **What is recorded.** The first session date under the new input, in this
-  note, on the day it happens. Each session's capture already carries its own
-  writer label (`capture_source`) and source time in `options_capture_batches`,
-  so which input a session had can be read from the batches and not inferred.
-- **What is compared.** Only prospectively: sessions from the break on, each on
-  the inputs recorded for it.
-- **Whether v1 continues across the break** as one trial of 60 valid sessions,
-  or the break ends it, is a ruling under the trial's continuation policy. It is
-  the owner's, and it is not made here.
-
+- **One trial.** v1 continues across the change as one trial. A valid session
+  counts toward the 60 whichever input it had. The evaluation is the registered
+  one, at 60 valid sessions.
+- **Each session is labelled with its input.** The label is read, not inferred:
+  the writer (`capture_source`) and source time of the SPY batch in
+  `options_capture_batches` that wrote that session's row. A session is
+  "near-close" when that writer is `options_closing`. It is "other" when the
+  closing capture did not write that day (not installed yet, refused, failed,
+  or out of its window) and the day's last other capture stands. So the label
+  is per session, not a date line.
+- **Always shown split.** Exclusion counts and rates, and every result of the
+  evaluation, are reported for all sessions together and for each label apart,
+  each with its dates and counts. A difference between the labels is a
+  difference between two inputs. It is never reported as a before-and-after
+  effect of anything else.
+- **The split is made at reporting.** The pinned code does not know the label
+  and is not changed to learn it. Whoever reports reads the batches.
+- **What is recorded here.** The first session date written by `options_closing`,
+  on the day it happens.
+- **Against advice, on the record.** Codex advised a separately labelled
+  prospective near-close cohort with no pooling (lane `codex-alien`,
+  GEX-176-9FBB8A9E-GRID-1589-68E5741B-SCOPED-CLEAR-20261209). The owner ruled
+  that the sessions count toward the one 60, labelled and shown split as above.
+  No historical recomputation, as Codex also said.
