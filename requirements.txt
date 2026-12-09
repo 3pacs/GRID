@@ -66,7 +66,7 @@ openai>=3.13.0
 
 # LLM observability — pipes every LLM call into Langfuse for trace/eval/regression
 # Self-hosted at http://grid-svr:3000; configured via LANGFUSE_HOST/PUBLIC_KEY/SECRET_KEY env
-langfuse>=4.15.2
+langfuse>=5.3.0
 
 # International data
 akshare>=1.14.0
