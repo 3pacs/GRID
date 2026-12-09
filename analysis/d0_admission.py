@@ -324,6 +324,26 @@ def file_receipt_errors(rec: Any, repo_root: Path, label: str) -> list[str]:
     return []
 
 
+def tree_path_errors(repo_root: Path, rel: Path | str, label: str) -> list[str]:
+    """Why a file the verifier reads under the root is not a plain path inside that root.
+
+    The contract, the manifest, ``allowed_signers``, the signatures and the look ledger are read
+    from fixed repository-relative paths. A symlink at any component would let the bytes come from
+    outside the committed tree (G14 activation review on #1129, first-admission note 2), so the
+    path is refused when resolving it moves it at all. A missing file is not this function's
+    concern: its reader reports that.
+    """
+    root = Path(repo_root).resolve()
+    full = root / rel
+    try:
+        resolved = full.resolve()
+    except (OSError, RuntimeError) as exc:  # a symlink loop cannot be resolved
+        return [f"{label}: {rel} cannot be resolved ({type(exc).__name__})"]
+    if resolved != full:
+        return [f"{label}: {rel} is, or passes through, a symlink (it must be a plain path inside the repository)"]
+    return []
+
+
 def receipt_json(rec: Any, repo_root: Path, label: str) -> tuple[dict[str, Any] | None, list[str]]:
     """A verified file receipt's content as a JSON object; (None, reasons) when it is not one."""
     errs = file_receipt_errors(rec, repo_root, label)
@@ -543,6 +563,9 @@ def reviewer_signed_on(manifest: dict[str, Any]) -> date | None:
 
 
 def _owner_errors(manifest: dict[str, Any], repo_root: Path, today: date) -> list[str]:
+    errs = tree_path_errors(repo_root, M.CONTRACT_PATH, "contract")
+    if errs:  # the body is not read through a symlink
+        return errs
     errs = list(M.contract_pin_errors(manifest, repo_root=repo_root))
     owner = manifest.get("research_owner")
     if not isinstance(owner, dict) or owner.get("signed") is not True:
@@ -731,9 +754,14 @@ def hypothesis_errors(hyp: dict[str, Any], manifest: dict[str, Any], repo_root: 
 
     statement = admission_statement(manifest, hid)
     root = Path(repo_root)
+    signer_path = tree_path_errors(root, ALLOWED_SIGNERS, "allowed_signers")
     for principal in REQUIRED_PRINCIPALS:
-        why = verify_signature(statement, root / SIGNATURE_DIR / f"{hid}.{principal}.sig", principal,
-                               root / ALLOWED_SIGNERS)
+        sig_rel = SIGNATURE_DIR / f"{hid}.{principal}.sig"
+        escaped = signer_path + tree_path_errors(root, sig_rel, "signature")
+        if escaped:  # neither the signer list nor a signature is read through a symlink
+            errs += [f"{hid}: {e}" for e in escaped]
+            continue
+        why = verify_signature(statement, root / sig_rel, principal, root / ALLOWED_SIGNERS)
         if why:
             errs.append(f"{hid}: {why}")
     return errs
