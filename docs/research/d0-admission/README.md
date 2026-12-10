@@ -29,3 +29,14 @@ python -m analysis.d0_manifest   # must print OK
 ```
 
 `python -m analysis.d0_admission digest` prints the manifest digest that the statement binds.
+
+## The look ledger
+
+`look-ledger.jsonl` (created by the first registration; `analysis/d1_look_gate.py`) records the one look each hypothesis and cell gets. Operating rule:
+
+1. Register the look (`python -m analysis.d1_look_gate register <hypothesis> --cell <cell> --look-date <date>`) and commit the `REGISTERED` line through review before its date.
+2. Run the look on that date, in the checkout that holds the committed registration.
+3. Commit the `OPENED` and `CLOSED` lines straight after the look, with the result. Do not replace or reset the checkout in between: lines that were never committed exist only on that disk.
+
+In a git checkout the ledger committed at `HEAD` must be a byte prefix of the ledger on disk. A ledger that was truncated, deleted or rewritten after it was committed is refused by `python -m analysis.d1_look_gate check` and denies every registration and every look. This anchor does not cover a line that was never committed, a tree with no `.git`, or two checkouts that both hold the same committed registration.
+
