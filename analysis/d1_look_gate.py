@@ -255,17 +255,23 @@ def _ledger_file(root: Path) -> tuple[Path | None, str | None]:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
-    """One read-only git query against ``root``. No ``GIT_*`` variable of the caller reaches it."""
+    """One read-only git query against ``root``. No ``GIT_*`` variable of the caller reaches it.
+
+    Replace refs are ignored (a replaced blob is not the committed one), and git may not fetch a missing
+    object or prompt: in a partial clone a ledger blob that is not on disk is an unreadable anchor.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, env=env, timeout=30, check=False)
+    env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, env=env, timeout=30, check=False)
 
 
 def committed_ledger(root: Path) -> tuple[bytes | None, str | None]:
     """The ledger's bytes at ``HEAD``: ``(bytes, None)``, ``(None, None)`` when ``root`` is not a git
     checkout (no anchor), or ``(None, reason)`` when it is one and the committed ledger cannot be read.
 
-    A checkout with no commit yet, or whose ``HEAD`` has no ledger, anchors the empty ledger.
+    A checkout with no commit yet (``HEAD`` names a branch that does not exist), or whose ``HEAD`` has no
+    ledger, anchors the empty ledger. A ``HEAD`` that names a commit git cannot read is an error.
     """
     root = Path(root).resolve()
     if not os.path.lexists(root / ".git"):
@@ -278,7 +284,11 @@ def committed_ledger(root: Path) -> tuple[bytes | None, str | None]:
         if Path(os.fsdecode(top.stdout).rstrip("\n")).resolve() != root:
             return None, f"{where}: the checkout's top level is not the committed root"
         if _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode != 0:
-            return b"", None
+            branch = _git(root, "symbolic-ref", "--quiet", "HEAD")
+            ref = os.fsdecode(branch.stdout).strip()
+            if branch.returncode == 0 and ref and _git(root, "show-ref", "--verify", "--quiet", ref).returncode == 1:
+                return b"", None  # an unborn branch: nothing has been committed
+            return None, f"{where}: HEAD does not name a commit git can read"
         tree = _git(root, "ls-tree", "-z", "HEAD", "--", LEDGER_PATH.as_posix())
         if tree.returncode != 0:
             return None, f"{where}: git cannot list HEAD"

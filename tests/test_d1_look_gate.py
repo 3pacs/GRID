@@ -1026,6 +1026,83 @@ def test_a_ledger_committed_as_a_symlink_is_not_an_anchor(bare, tmp_path_factory
 
 
 @needs_git
+def test_a_head_commit_git_cannot_read_is_not_an_empty_anchor(world):
+    """A damaged HEAD must not pass for 'nothing committed yet' and so anchor the empty ledger."""
+    _commit_all(world)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    sha = subprocess.run(["git", "-C", str(world["root"]), "rev-parse", "HEAD"], check=True, capture_output=True, env=env).stdout.decode().strip()
+    obj = world["root"] / ".git" / "objects" / sha[:2] / sha[2:]
+    obj.chmod(0o644)
+    obj.unlink()
+    _ledger(world).write_bytes(b"")
+    assert G.committed_ledger(world["root"]) == (None, "look ledger git anchor: HEAD does not name a commit git can read")
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "HEAD does not name a commit")
+
+
+@needs_git
+def test_a_replaced_ledger_blob_does_not_move_the_anchor(world):
+    _commit_all(world)
+    committed = _ledger(world).read_bytes()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git_out(*args, data=None):
+        return subprocess.run(["git", "-C", str(world["root"]), *args], check=True, capture_output=True, env=env, input=data).stdout.decode().strip()
+
+    old = git_out("rev-parse", f"HEAD:{G.LEDGER_PATH.as_posix()}")
+    new = git_out("hash-object", "-w", "--stdin", data=b"")
+    git_out("replace", old, new)
+    assert git_out("cat-file", "blob", old) == ""  # plain git now shows the empty replacement
+    assert G.committed_ledger(world["root"]) == (committed, None)
+    _ledger(world).write_bytes(b"")
+    res, sentinel = _look(world)
+    _denied(res, sentinel, ANCHOR)
+
+
+@needs_git
+def test_a_root_that_is_not_the_top_of_its_checkout_is_refused(world):
+    _commit_all(world)
+    inner = world["root"] / "inner"
+    (inner / ".git").mkdir(parents=True)  # not a repository: git walks up and answers for the outer checkout
+    assert G.committed_ledger(inner) == (None, "look ledger git anchor: the checkout's top level is not the committed root")
+
+
+@needs_git
+def test_git_is_run_without_prompts_lazy_fetches_or_a_terminal(world, monkeypatch):
+    _commit_all(world)
+    seen = []
+    real = subprocess.run
+
+    def spy(cmd, **kw):
+        seen.append((cmd, kw))
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(G.subprocess, "run", spy)
+    monkeypatch.setenv("GIT_DIR", "/nonexistent")
+    assert G.committed_ledger(world["root"])[1] is None and seen
+    for cmd, kw in seen:
+        assert cmd[:2] == ["git", "--no-replace-objects"] and kw["stdin"] is subprocess.DEVNULL and kw["timeout"] == 30
+        assert kw["env"]["GIT_NO_LAZY_FETCH"] == "1" and kw["env"]["GIT_TERMINAL_PROMPT"] == "0" and "GIT_DIR" not in kw["env"]
+
+
+@needs_git
+@pytest.mark.parametrize("failing", ["ls-tree", "cat-file"])
+def test_a_git_query_that_fails_denies_instead_of_anchoring_nothing(world, monkeypatch, failing):
+    _commit_all(world)
+    real = G._git
+
+    def flaky(root, *args):
+        res = real(root, *args)
+        return subprocess.CompletedProcess(res.args, 128, b"", b"") if args[0] == failing else res
+
+    monkeypatch.setattr(G, "_git", flaky)
+    assert G.committed_ledger(world["root"])[0] is None and G.committed_ledger(world["root"])[1] is not None
+    monkeypatch.setattr(G, "_git", lambda root, *args: (_ for _ in ()).throw(subprocess.TimeoutExpired("git", 30)))
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "git could not be run")
+
+
+@needs_git
 def test_check_reports_the_anchor(world, monkeypatch, capsys):
     monkeypatch.setattr(G, "COMMITTED_ROOT", world["root"])
     assert G.main(["check"]) == 0 and "no git checkout, so no committed anchor" in capsys.readouterr().out
