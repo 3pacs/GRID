@@ -39,8 +39,9 @@ import random
 import re
 import sys
 import time
+import zlib
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -161,11 +162,18 @@ def quarters(start_year: int, end_year: int) -> list[tuple[int, int]]:
 
 
 _ROW = re.compile(r"^(8-K|8-K/A)\s+(.*\S)\s+(\d+)\s+(\d{4}-\d{2}-\d{2}|\d{8})\s+(\S+)\s*$")
-_DAILY_NAME = re.compile(r"^form\.(\d{4})(\d{2})(\d{2})\.idx(\.gz)?$")
+_DAILY_NAME = re.compile(r"form\.([0-9]{4})([0-9]{2})([0-9]{2})\.idx(\.gz)?")  # used with fullmatch only
+MAX_DAILY_GAP_DAYS = 5  # a weekend plus three closed days; the longest real run seen in 2012 is 4
+MAX_WEEKDAYS_WITHOUT_FILE = 6  # federal holidays in a quarter (at most 4) plus two unplanned closures
 
 
-def _index_text(raw: bytes) -> str:
-    return (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("latin-1")
+def _index_text(raw: bytes, what: str = "index") -> str:
+    if raw[:2] != b"\x1f\x8b":
+        return raw.decode("latin-1")
+    try:
+        return gzip.decompress(raw).decode("latin-1")
+    except (EOFError, OSError, zlib.error) as e:
+        raise BackfillError(f"{what}: the gzip stream is cut short or corrupt ({type(e).__name__})") from e
 
 
 def count_index_rows(text: str) -> int:
@@ -210,12 +218,108 @@ def parse_form_idx(text: str) -> list[Planned]:
     return out
 
 
-def plan_quarter_from_daily(out: Path, fetch: Fetch, y: int, q: int) -> tuple[list[Planned], dict]:
-    """Rebuild one quarter's 8-K rows from the SEC's daily form indexes (raw bytes kept, every file hashed).
+def _quarter_of(d: date) -> tuple[int, int]:
+    return d.year, (d.month - 1) // 3 + 1
 
-    Used only when the quarterly index holds no 8-K row. It fails closed: no listing, no daily form file, a
-    daily file outside the quarter, a daily file with no rows at all, or a quarter that still has no 8-K is
-    an error. The plan never records an empty quarter as if it were complete.
+
+def _quarter_bounds(y: int, q: int) -> tuple[date, date]:
+    start = date(y, 3 * q - 2, 1)
+    nxt = date(y + 1, 1, 1) if q == 4 else date(y, 3 * q + 1, 1)
+    return start, nxt - timedelta(days=1)
+
+
+def read_daily_quarter(out: Path, fetch: Fetch, y: int, q: int, *, today: date) -> dict:
+    """Fetch and check every daily form index of one quarter (raw bytes kept, every file hashed).
+
+    Fails closed on anything that could hide a missing day: no listing, an unreadable one, a name that
+    starts with ``form`` but is not ``form.YYYYMMDD.idx[.gz]``, a file dated outside the quarter, two files
+    for one day, no file near the start or the end of the quarter, a gap of more than
+    ``MAX_DAILY_GAP_DAYS`` between files, more than ``MAX_WEEKDAYS_WITHOUT_FILE`` weekdays with no file,
+    a listed file that is missing or has no rows of any form, or a row filed after its own file's day.
+
+    The listing alone cannot tell a single missing weekday from a holiday, so every weekday with no file
+    is written to the result (and the manifest) to be checked against the federal calendar.
+    """
+    tag = f"{y}Q{q}"
+    list_url = DAILY_LIST_URL.format(y=y, q=q)
+    try:
+        listing = fetch(list_url)
+    except FileNotFoundError as e:
+        raise BackfillError(f"{tag}: there is no daily index listing") from e
+    try:
+        listed = [str(i["name"]) for i in json.loads(listing)["directory"]["item"]]
+    except (ValueError, KeyError, TypeError) as e:
+        raise BackfillError(f"{tag}: unreadable daily index listing: {e}") from e
+    start, end = _quarter_bounds(y, q)
+    last_due = min(end, today - timedelta(days=1))  # an unfinished quarter is covered up to yesterday
+    days: dict[date, str] = {}
+    for name in sorted(set(listed)):
+        if not name.lower().startswith("form"):
+            continue
+        m = _DAILY_NAME.fullmatch(name)
+        if not m:
+            raise BackfillError(f"{tag}: daily listing has a form index under a name this job cannot read: {name!r}")
+        try:
+            day = date(int(m[1]), int(m[2]), int(m[3]))
+        except ValueError as e:
+            raise BackfillError(f"{tag}: daily index file {name} does not name a real date") from e
+        if _quarter_of(day) != (y, q):
+            raise BackfillError(f"{tag}: daily index file {name} is outside the quarter")
+        if day in days:
+            raise BackfillError(f"{tag}: two daily index files for {day.isoformat()}")
+        days[day] = name
+    if not days:
+        raise BackfillError(f"{tag}: the daily listing has no form file")
+    ordered = sorted(days)
+    edges = [start - timedelta(days=1), *ordered, last_due + timedelta(days=1)]
+    for a, b in zip(edges, edges[1:]):
+        if (b - a).days - 1 > MAX_DAILY_GAP_DAYS:
+            raise BackfillError(f"{tag}: no daily index file between {a.isoformat()} and {b.isoformat()} "
+                                f"(more than {MAX_DAILY_GAP_DAYS} days); the listing is not complete")
+    no_file = [d.isoformat() for n in range((last_due - start).days + 1)
+               if (d := start + timedelta(days=n)).weekday() < 5 and d not in days]
+    if len(no_file) > MAX_WEEKDAYS_WITHOUT_FILE:
+        raise BackfillError(f"{tag}: {len(no_file)} weekdays have no daily index file "
+                            f"(more than {MAX_WEEKDAYS_WITHOUT_FILE}); the listing is not complete")
+    base = out / "raw" / "index" / "daily" / tag
+    _atomic_write(base / "index.json", listing)
+    files, rows = [], []
+    for day in ordered:
+        name = days[day]
+        try:
+            raw = fetch(DAILY_FILE_URL.format(y=y, q=q, name=name))
+        except FileNotFoundError as e:
+            raise BackfillError(f"{tag}: daily index file {name} is listed but missing") from e
+        _atomic_write(base / name, raw)
+        text = _index_text(raw, name)
+        if count_index_rows(text) == 0:
+            raise BackfillError(f"{tag}: daily index file {name} has no rows")
+        got = parse_form_idx(text)
+        for r in got:
+            if date.fromisoformat(r.filed) > day:
+                raise BackfillError(f"{tag}: {name} lists {r.accession} as filed {r.filed}, after the file's own day")
+        rows.extend((name, r) for r in got)
+        files.append({"name": name, "sha256": sha256_bytes(raw), "bytes": len(raw), "rows": len(got)})
+    return {"quarter": tag, "listing_url": list_url, "listing_sha256": sha256_bytes(listing), "files": files,
+            "weekdays_without_file": no_file, "rows": rows}
+
+
+def plan_quarter_from_daily(out: Path, fetch: Fetch, y: int, q: int, *, today: date | None = None,
+                            first_year: int | None = None, cache: dict | None = None) -> tuple[list[Planned], dict]:
+    """Rebuild one quarter's 8-K rows from the SEC's daily form indexes.
+
+    Used only when the quarterly index holds no 8-K row. Two quarters of daily files are read
+    (``read_daily_quarter``, which fails closed):
+
+    * the quarter's own files, every row kept (a row filed in an earlier quarter and disseminated in this
+      one is kept and counted; a row filed before ``first_year`` is outside the job's window, so it is
+      dropped and counted);
+    * the following quarter's files, for rows *filed before that quarter began*. The SEC lists a filing on
+      the day it is disseminated, so a filing dated on this quarter's last days can sit in the next
+      quarter's files only. If the following quarter has not started there is nothing to read yet, and the
+      result says so (``tail_read: false``).
+
+    A quarter that still has no 8-K is an error: the plan never records an empty quarter as complete.
 
     The SEC sometimes lists one accession in two daily files with two filing dates (a re-dissemination).
     The later file's date is planned and every such case is written to the quarter's manifest. This does not
@@ -223,65 +327,57 @@ def plan_quarter_from_daily(out: Path, fetch: Fetch, y: int, q: int) -> tuple[li
     one, so a wrong choice leaves that accession in ``missing.jsonl`` with a problem line, never accepted.
     One accession listed under two forms is still an error.
     """
+    today = today or datetime.now(UTC).date()
+    cache = {} if cache is None else cache
     tag = f"{y}Q{q}"
-    list_url = DAILY_LIST_URL.format(y=y, q=q)
-    try:
-        listing = fetch(list_url)
-    except FileNotFoundError as e:
-        raise BackfillError(f"{tag}: the quarterly index has no 8-K row and there is no daily index listing") from e
-    try:
-        items = json.loads(listing)["directory"]["item"]
-        names = sorted({str(i["name"]) for i in items if _DAILY_NAME.match(str(i["name"]))})
-    except (ValueError, KeyError, TypeError) as e:
-        raise BackfillError(f"{tag}: unreadable daily index listing: {e}") from e
-    days: dict[str, str] = {}
-    for name in names:
-        yy, mm, dd, _gz = _DAILY_NAME.match(name).groups()
-        day = date(int(yy), int(mm), int(dd))  # raises on a bad date
-        if (day.year, (day.month - 1) // 3 + 1) != (y, q):
-            raise BackfillError(f"{tag}: daily index file {name} is outside the quarter")
-        if day.isoformat() in days:
-            raise BackfillError(f"{tag}: two daily index files for {day.isoformat()}")
-        days[day.isoformat()] = name
-    if not days:
-        raise BackfillError(f"{tag}: the quarterly index has no 8-K row and the daily listing has no form file")
-    base = out / "raw" / "index" / "daily" / tag
-    _atomic_write(base / "index.json", listing)
+
+    def quarter(yy: int, qq: int) -> dict:
+        if (yy, qq) not in cache:
+            cache[(yy, qq)] = read_daily_quarter(out, fetch, yy, qq, today=today)
+        return cache[(yy, qq)]
+
+    own = quarter(y, q)
+    ny, nq = (y + 1, 1) if q == 4 else (y, q + 1)
+    next_start = _quarter_bounds(ny, nq)[0]
+    tail = quarter(ny, nq) if next_start < today else None
+    sources = [(f, r) for f, r in own["rows"]]
+    if tail is not None:
+        sources += [(f"{tail['quarter']}/{f}", r) for f, r in tail["rows"] if date.fromisoformat(r.filed) < next_start]
     by_acc: dict[str, Planned] = {}
-    relisted: dict[str, list[dict]] = {}
-    files = []
-    for name in days.values():
-        try:
-            raw = fetch(DAILY_FILE_URL.format(y=y, q=q, name=name))
-        except FileNotFoundError as e:
-            raise BackfillError(f"{tag}: daily index file {name} is listed but missing") from e
-        _atomic_write(base / name, raw)
-        text = _index_text(raw)
-        if count_index_rows(text) == 0:
-            raise BackfillError(f"{tag}: daily index file {name} has no rows")
-        got = parse_form_idx(text)
-        for r in got:
-            prev = by_acc.get(r.accession)
-            if prev is None:
-                by_acc[r.accession] = r
-                relisted[r.accession] = [{"file": name, "filed": r.filed}]
-                continue
-            if prev.form != r.form:
-                raise BackfillError(f"{tag}: accession {r.accession} is listed as {prev.form} and as {r.form} in the daily indexes")
-            relisted[r.accession].append({"file": name, "filed": r.filed})
-            by_acc[r.accession] = Planned(r.accession, tuple(sorted(set(prev.ciks) | set(r.ciks))), r.form, r.filed)
-        files.append({"name": name, "sha256": sha256_bytes(raw), "bytes": len(raw), "rows": len(got)})
+    listings: dict[str, list[dict]] = {}
+    before_window = 0
+    for fname, r in sources:
+        if first_year is not None and int(r.filed[:4]) < first_year:
+            before_window += 1
+            continue
+        prev = by_acc.get(r.accession)
+        if prev is None:
+            by_acc[r.accession] = r
+            listings[r.accession] = [{"file": fname, "filed": r.filed}]
+            continue
+        if prev.form != r.form:
+            raise BackfillError(f"{tag}: accession {r.accession} is listed as {prev.form} and as {r.form} in the daily indexes")
+        listings[r.accession].append({"file": fname, "filed": r.filed})
+        by_acc[r.accession] = Planned(r.accession, tuple(sorted(set(prev.ciks) | set(r.ciks))), r.form, r.filed)
     rows = list(by_acc.values())
     if not rows:
-        raise BackfillError(f"{tag}: no 8-K row in the quarterly index or in {len(files)} daily index files")
-    outside = sum(1 for r in rows if (int(r.filed[:4]), (int(r.filed[5:7]) - 1) // 3 + 1) != (y, q))
+        raise BackfillError(f"{tag}: no 8-K row in the quarterly index or in {len(own['files'])} daily index files")
+    outside = sum(1 for r in rows if _quarter_of(date.fromisoformat(r.filed)) != (y, q))
+    from_tail = sum(1 for a, ls in listings.items() if all("/" in x["file"] for x in ls))
     two_dates = [{"accession": a, "planned_filed": by_acc[a].filed, "listings": ls}
-                 for a, ls in sorted(relisted.items()) if len({x["filed"] for x in ls}) > 1]
-    detail = (json.dumps({"schema": SCHEMA, "quarter": tag, "listing_url": list_url, "listing_sha256": sha256_bytes(listing),
-                          "files": files, "accessions_listed_with_two_dates": two_dates}, indent=1, sort_keys=True) + "\n").encode()
-    _atomic_write(base / "manifest.json", detail)
-    return rows, {"listing_url": list_url, "listing_sha256": sha256_bytes(listing), "files": len(files),
-                  "manifest_sha256": sha256_bytes(detail), "filed_outside_quarter": outside,
+                 for a, ls in sorted(listings.items()) if len({x["filed"] for x in ls}) > 1]
+
+    def part(d: dict | None) -> dict | None:
+        return None if d is None else {k: d[k] for k in ("quarter", "listing_url", "listing_sha256", "files", "weekdays_without_file")}
+
+    detail = (json.dumps({"schema": SCHEMA, "quarter": tag, "own": part(own), "tail": part(tail),
+                          "accessions_listed_with_two_dates": two_dates}, indent=1, sort_keys=True) + "\n").encode()
+    _atomic_write(out / "raw" / "index" / "daily" / f"{tag}.rebuild.json", detail)
+    return rows, {"listing_url": own["listing_url"], "listing_sha256": own["listing_sha256"], "files": len(own["files"]),
+                  "weekdays_without_file": own["weekdays_without_file"], "manifest_sha256": sha256_bytes(detail),
+                  "filed_outside_quarter": outside, "filed_before_window_dropped": before_window,
+                  "tail_read": tail is not None, "tail_quarter": tail["quarter"] if tail else None,
+                  "tail_files": len(tail["files"]) if tail else 0, "accessions_only_in_tail": from_tail,
                   "accessions_listed_with_two_dates": len(two_dates)}
 
 
@@ -295,16 +391,17 @@ def stage_plan(out: Path, fetch: Fetch, start_year: int, end_year: int, *, today
     today = today or datetime.now(UTC).date()
     planned: dict[str, Planned] = {}
     manifest = []
+    daily_cache: dict = {}  # one read of each quarter's daily files, shared by neighbouring rebuilt quarters
     for y, q in quarters(start_year, end_year):
         if date(y, 3 * q - 2, 1) > today:
             raise BackfillError(f"{y}Q{q} has not started; the window must end before today")
         url = INDEX_URL.format(y=y, q=q)
         raw = fetch(url)
         _atomic_write(out / "raw" / "index" / f"{y}Q{q}.gz", raw)
-        rows = parse_form_idx(_index_text(raw))
+        rows = parse_form_idx(_index_text(raw, f"{y}Q{q} quarterly index"))
         entry = {"quarter": f"{y}Q{q}", "url": url, "sha256": sha256_bytes(raw), "bytes": len(raw), "source": "full-index"}
         if not rows:
-            rows, daily = plan_quarter_from_daily(out, fetch, y, q)
+            rows, daily = plan_quarter_from_daily(out, fetch, y, q, today=today, first_year=start_year, cache=daily_cache)
             entry.update({"source": "daily-index", "quarterly_rows": 0, "daily": daily})
         for r in rows:
             prev = planned.get(r.accession)
