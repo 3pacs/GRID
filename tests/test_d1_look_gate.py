@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import threading
 
 import pytest
@@ -331,7 +332,7 @@ def _imports(path: Path) -> set[str]:
 def test_the_gate_imports_no_data_access_of_its_own():
     imported = _imports(Path(G.__file__))
     stdlib = {"__future__", "argparse", "dataclasses", "datetime", "fcntl", "hashlib", "json", "os", "pathlib",
-              "sys", "typing"}
+              "subprocess", "sys", "typing"}  # subprocess: read-only git queries for the ledger anchor
     assert {m.split(".")[0] for m in imported} <= stdlib | {"analysis"}
     assert {m for m in imported if m.startswith("analysis.")} <= {"analysis.d0_admission", "analysis.d0_manifest"}
 
@@ -682,14 +683,14 @@ def _edit_first(lines):
 
 
 @pytest.mark.parametrize("damage,needle", [
-    (lambda ls: ls[1:], "seq is not 1"),                                   # the registration removed after a look
+    (lambda ls: ls[1:], "seq is not the integer 1"),                                   # the registration removed after a look
     (lambda ls: [ls[0]], None),                                             # truncated back to 'unopened': see below
     (_edit_first, "prev does not match"),                                   # an earlier line edited
     (lambda ls: ls[:-1] + [ls[-1][:-1]], "not terminated"),                 # a torn last line
     (lambda ls: ls + [b"{}\n"], "unknown kind"),
     (lambda ls: ls + [b"not json\n"], "not UTF-8 JSON"),
     (lambda ls: [ls[0], ls[1].replace(b'","', b'", "', 1)] + ls[2:], "not in canonical form"),
-    (lambda ls: ls + [ls[1]], "seq is not 4"),                              # a replayed OPENED
+    (lambda ls: ls + [ls[1]], "seq is not the integer 4"),                              # a replayed OPENED
 ])
 def test_a_damaged_ledger_denies_the_look(bare, damage, needle):
     assert _register(bare).status == G.REGISTERED
@@ -716,8 +717,8 @@ def test_a_damaged_ledger_denies_the_look(bare, damage, needle):
     ({"manifest_sha256": "abc"}, "manifest_sha256"),
     ({"look_date": "2026-11-19"}, "look_date must be after registered_on"),
     ({"registered_on": "2026-02-30"}, "real YYYY-MM-DD"),
-    ({"seq": True}, "seq is not 1"),
-    ({"seq": 2}, "seq is not 1"),
+    ({"seq": True}, "seq is not the integer 1"),
+    ({"seq": 2}, "seq is not the integer 1"),
     ({"prev": "0" * 64}, "prev does not match"),
 ])
 def test_a_malformed_ledger_line_is_refused(bare, entry, needle):
@@ -845,3 +846,199 @@ def test_a_committed_manifest_behind_a_symlink_denies_the_look(world, tmp_path_f
 def test_no_verifier_file_in_the_committed_tree_is_a_symlink():
     for rel in (M.CONTRACT_PATH, M.MANIFEST_PATH, A.ALLOWED_SIGNERS, G.LEDGER_PATH):
         assert A.tree_path_errors(G.COMMITTED_ROOT, rel, "committed") == []
+
+
+# ---- review notes N5 and N6 on the one-look change: the write path and the sequence number ----
+
+@pytest.mark.parametrize("seq", [1.0, True, "1"])
+def test_a_sequence_number_that_is_not_an_integer_is_refused(world, seq):
+    """``1.0 == 1`` and ``True == 1`` in Python; a rewritten chain must not pass on that."""
+    entry = json.loads(_ledger(world).read_bytes())
+    assert entry["seq"] == 1 and G.read_ledger(world["root"])[1] == []
+    _ledger(world).write_bytes(A.canonical({**entry, "seq": seq}) + b"\n")
+    assert G.read_ledger(world["root"])[1] == ["look ledger line 1: seq is not the integer 1"]
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "seq is not the integer 1")
+
+
+def test_every_ledger_line_is_synced_before_the_door_moves_on(bare, monkeypatch):
+    synced: list[int] = []
+    real = os.fsync
+
+    def recording(fd):
+        synced.append(len(_ledger(bare).read_bytes().splitlines()))  # lines on disk when the sync is asked for
+        real(fd)
+
+    monkeypatch.setattr(G.os, "fsync", recording)
+    assert _register(bare).status == G.REGISTERED and synced == [1]
+    order: list[int] = []
+    res, _ = _look(bare, reader=lambda request: order.append(len(synced)))
+    assert res.status == G.READ and order == [2], "the OPENED line was not synced before the reader ran"
+    assert synced == [1, 2, 3]  # REGISTERED, OPENED, CLOSED: one sync each
+
+
+def test_a_spend_that_cannot_be_synced_denies_the_look(world, monkeypatch):
+    def failing(fd):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(G.os, "fsync", failing)
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "cannot be written")
+
+
+def test_a_short_write_denies_the_look_and_leaves_the_ledger_refused(world, monkeypatch):
+    real = os.write
+    # only the ledger line is cut (everything but its newline); other writers in the process are untouched
+    monkeypatch.setattr(G.os, "write", lambda fd, data: real(fd, data[:-1] if G.LEDGER_SCHEMA.encode() in data else data))
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "short write")
+    monkeypatch.undo()
+    assert "torn write" in G.read_ledger(world["root"])[1][0]
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "torn write")
+
+
+def test_the_append_itself_refuses_a_symlinked_ledger(world, tmp_path_factory, monkeypatch):
+    """The path check normally refuses this first; with that check out of the way the open must still refuse."""
+    outside = tmp_path_factory.mktemp("outside") / "ledger.jsonl"
+    before = _ledger(world).read_bytes()
+    outside.write_bytes(before)
+    _ledger(world).unlink()
+    _ledger(world).symlink_to(outside)
+    monkeypatch.setattr(G, "_ledger_file", lambda root: (Path(root).resolve() / G.LEDGER_PATH, None))
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "cannot be opened for append")
+    assert outside.read_bytes() == before
+
+
+# ---- review note N2: where the root is a git checkout, the ledger at HEAD anchors the ledger on disk ----
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+def _git(root: Path, *args: str) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", *args],
+                   check=True, capture_output=True, env=env)
+
+
+def _commit_all(w, message="state") -> None:
+    if not (w["root"] / ".git").exists():
+        _git(w["root"], "init", "-q")
+    _git(w["root"], "add", "-A")
+    _git(w["root"], "commit", "-q", "--allow-empty", "-m", message)
+
+
+ANCHOR = "does not start with the ledger committed at HEAD"
+
+
+@needs_git
+def test_a_committed_registration_still_opens_and_later_lines_extend_it(world):
+    _commit_all(world)
+    assert G.committed_ledger(world["root"]) == (_ledger(world).read_bytes(), None)
+    res, sentinel = _look(world)
+    assert res.status == G.READ and len(sentinel.requests) == 1  # OPENED and CLOSED are appended after HEAD's line
+    entries, errs = G.read_ledger(world["root"])
+    assert errs == [] and [e["kind"] for e in entries] == [G.REGISTERED, G.OPENED, G.CLOSED]
+
+
+@needs_git
+@pytest.mark.parametrize("damage", ["deleted", "emptied", "rewritten"])
+def test_a_ledger_changed_after_it_was_committed_denies_everything(world, damage):
+    """The rewrite is a sound, well-chained ledger on its own: only the committed copy can refuse it."""
+    _commit_all(world)
+    _ledger(world).unlink()
+    if damage == "emptied":
+        _ledger(world).write_bytes(b"")
+    if damage == "rewritten":  # a fresh registration for a later day, as after an abandoned look
+        assert _register(world, look_date=TODAY + timedelta(days=1), on=TODAY).status == G.DENIED
+        entry = {"schema": G.LEDGER_SCHEMA, "seq": 1, "prev": "", "kind": G.REGISTERED, "hypothesis": HYP, "cell": None,
+                 "window": G.look_window(A.frozen_hypothesis(HYP)), "manifest_sha256": A.manifest_digest(world["m"]),
+                 "registered_on": TODAY.isoformat(), "look_date": (TODAY + timedelta(days=1)).isoformat()}
+        _ledger(world).write_bytes(A.canonical(entry) + b"\n")
+        assert G.parse_ledger(_ledger(world).read_bytes())[1] == []
+    assert any(ANCHOR in e for e in G.read_ledger(world["root"])[1])
+    for today in (TODAY, TODAY + timedelta(days=1)):
+        res, sentinel = _look(world, today=today)
+        _denied(res, sentinel, ANCHOR)
+    assert _register(world, look_date=TODAY + timedelta(days=2), on=TODAY).status == G.DENIED
+    if damage == "deleted":
+        assert not _ledger(world).exists()  # a refused registration does not recreate the file
+
+
+@needs_git
+def test_a_checkout_with_no_commit_or_no_committed_ledger_anchors_the_empty_ledger(bare):
+    _git(bare["root"], "init", "-q")
+    assert G.committed_ledger(bare["root"]) == (b"", None)
+    _commit_all(bare, "no ledger yet")
+    assert G.committed_ledger(bare["root"]) == (b"", None)
+    assert _register(bare).status == G.REGISTERED
+    res, sentinel = _look(bare)
+    assert res.status == G.READ and len(sentinel.requests) == 1
+
+
+def test_a_root_that_is_not_a_git_checkout_has_no_anchor(world):
+    assert not (world["root"] / ".git").exists()
+    assert G.committed_ledger(world["root"]) == (None, None) and G.anchor_errors(world["root"], b"anything") == []
+
+
+@needs_git
+def test_the_anchor_ignores_git_variables_of_the_caller(world, tmp_path_factory, monkeypatch):
+    _commit_all(world)
+    other = tmp_path_factory.mktemp("other")
+    _git(other, "init", "-q")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "empty")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))  # would anchor the empty ledger of another repository
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    _ledger(world).write_bytes(b"")
+    res, sentinel = _look(world)
+    _denied(res, sentinel, ANCHOR)
+
+
+@needs_git
+def test_a_checkout_git_cannot_answer_for_denies_the_look(world, monkeypatch):
+    _commit_all(world)
+
+    def no_git(root, *args):
+        raise FileNotFoundError("git")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(G, "_git", no_git)
+        res, sentinel = _look(world)
+        _denied(res, sentinel, "git could not be run")
+    shutil.rmtree(world["root"] / ".git")
+    (world["root"] / ".git").write_text("gitdir: /nonexistent\n")  # looks like a checkout, is not a readable one
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "git cannot read this checkout")
+
+
+@needs_git
+def test_a_ledger_committed_as_a_symlink_is_not_an_anchor(bare, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "ledger.jsonl"
+    outside.write_bytes(b"")
+    _ledger(bare).parent.mkdir(parents=True, exist_ok=True)
+    _ledger(bare).symlink_to(outside)
+    _commit_all(bare, "ledger as a symlink")
+    _ledger(bare).unlink()
+    assert G.committed_ledger(bare["root"]) == (None, "look ledger git anchor: the ledger at HEAD is not a regular file")
+    assert _register(bare).status == G.DENIED
+
+
+@needs_git
+def test_check_reports_the_anchor(world, monkeypatch, capsys):
+    monkeypatch.setattr(G, "COMMITTED_ROOT", world["root"])
+    assert G.main(["check"]) == 0 and "no git checkout, so no committed anchor" in capsys.readouterr().out
+    _commit_all(world)
+    assert G.main(["check"]) == 0 and "continues the ledger committed at HEAD" in capsys.readouterr().out
+    _ledger(world).write_bytes(b"")
+    assert G.main(["check"]) == 1 and ANCHOR in capsys.readouterr().out
+
+
+@needs_git
+def test_this_checkout_s_ledger_continues_the_one_committed_at_head():
+    committed, err = G.committed_ledger(G.COMMITTED_ROOT)
+    assert err is None
+    if committed is not None:  # a source export without git has no anchor
+        path = G.COMMITTED_ROOT / G.LEDGER_PATH
+        assert (path.read_bytes() if path.exists() else b"").startswith(committed)
