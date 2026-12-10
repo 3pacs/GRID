@@ -172,8 +172,8 @@ def risk_constrained_kelly(
         when the sample is unusable or the bet has no positive mean.
 
     Raises:
-        ValueError: If the drawdown limit, ``max_fraction`` or
-            ``mean_shrink_z`` is invalid.  Bad outcome data does not
+        ValueError: If the drawdown limit, ``max_fraction``,
+            ``mean_shrink_z`` or ``min_observations`` is invalid.  Bad outcome data does not
             raise; it returns size 0.
     """
     lam = risk_exponent(drawdown_level, drawdown_probability)
@@ -181,6 +181,12 @@ def risk_constrained_kelly(
         raise ValueError(f"max_fraction must be positive, got {max_fraction!r}")
     if not math.isfinite(mean_shrink_z) or mean_shrink_z < 0.0:
         raise ValueError(f"mean_shrink_z must be zero or positive, got {mean_shrink_z!r}")
+    # A floor that is NaN, zero, negative or fractional would switch the
+    # sample check off (``n < nan`` is always False) and let a one-bet
+    # sample return a full stake.
+    if isinstance(min_observations, bool) or not isinstance(min_observations, (int, np.integer)) \
+            or min_observations < 1:
+        raise ValueError(f"min_observations must be a whole number of at least 1, got {min_observations!r}")
 
     x = np.asarray(outcomes, dtype=float).ravel()
     n = int(x.size)

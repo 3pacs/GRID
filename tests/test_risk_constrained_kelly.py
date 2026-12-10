@@ -222,3 +222,28 @@ def test_result_serialises_to_plain_dict() -> None:
     d = res.to_dict()
     assert d["fraction"] == res.fraction
     assert set(d) >= {"fraction", "kelly_fraction", "risk_exponent", "reason", "n"}
+
+
+@pytest.mark.parametrize("bad", [float("nan"), 0, -5, 2.5, 30.0, True, "30", None])
+def test_a_sample_floor_that_is_not_a_whole_number_of_at_least_one_is_refused(bad) -> None:
+    """Review of 7297f206 (B1): ``n < nan`` and ``n < -5`` are False, so the floor was off and
+    ``[0.5, 0.2]`` came back with a full stake."""
+    with pytest.raises(ValueError, match="min_observations"):
+        risk_constrained_kelly([0.5, 0.2], min_observations=bad)
+
+
+def test_a_floor_of_one_is_allowed_and_a_numpy_integer_is_read_as_a_count() -> None:
+    assert risk_constrained_kelly([0.5], min_observations=1).fraction > 0.0
+    res = risk_constrained_kelly([0.5, 0.2], min_observations=np.int64(3))
+    assert res.fraction == 0.0 and "fewer than the 3 needed" in res.reason
+
+
+def test_the_stake_never_reaches_ruin_when_the_cap_is_above_it() -> None:
+    """With limit 0.5 / 0.25 the exponent is the integer 2, so ``(1 + b*x) ** -2`` stays finite and
+    small past the point where the worst outcome wipes wealth out. Only the ruin cap stops the search
+    there: without it this sample returned the 3.0 cap."""
+    outcomes = [-1.0] + [1.0] * 9
+    res = risk_constrained_kelly(outcomes, drawdown_level=0.5, drawdown_probability=0.25,
+                                 max_fraction=3.0, min_observations=1)
+    assert 0.0 < res.fraction < 1.0
+    assert 1.0 + res.fraction * min(outcomes) > 0.0
