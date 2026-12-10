@@ -62,7 +62,10 @@ def world(tmp_path: Path):
                                   row("8-K12B", "OTHER", 5, "2024-01-09", "0000000005-24-000001"),
                                   row("10-K", "ONE CO", 1, "2024-01-10", "0000000001-24-000009")),
         quarter_url(2024, 2): idx(row("8-K", "TWO CO", 2, "2024-04-02", A3), row("8-K", "ONE CO", 1, "2024-04-02", A3)),
-        quarter_url(2024, 3): idx(), quarter_url(2024, 4): idx(),
+        # fixture only: Q3 and Q4 list two earlier filings again so that no quarter is empty. A quarterly
+        # index with no 8-K row is never taken as complete (see the daily-index tests below).
+        quarter_url(2024, 3): idx(row("8-K", "ONE CO", 1, "2024-01-05", A1)),
+        quarter_url(2024, 4): idx(row("8-K/A", "ONE CO", 1, "2024-01-09", A2)),
         "https://data.sec.gov/submissions/CIK0000000001.json": sub("1", [
             (A1, "2024-01-05", "8-K", "2024-01-05T21:30:05.000Z", "2.02,9.01"),
             (A2, "2024-01-09", "8-K/A", "2024-01-09T14:00:00.000Z", "2.02"),
@@ -132,6 +135,159 @@ def test_plan_refuses_one_accession_with_two_dates(tmp_path):
     site.pages[quarter_url(2024, 4)] = idx(row("8-K", "X", 3, "2024-10-01", A1))
     with pytest.raises(B.BackfillError, match="different form or date"):
         run_plan(site, out)
+
+
+def daily_url(y: int, q: int, name: str) -> str:
+    return B.DAILY_FILE_URL.format(y=y, q=q, name=name)
+
+
+def daily_listing(*names: str) -> bytes:
+    return json.dumps({"directory": {"item": [{"name": n, "type": "file"} for n in names], "name": "x/"}}).encode()
+
+
+DAILY_HEADER = ("Description: Daily Index\n \n \nForm Type   Company Name                                                  CIK\n"
+                "      Date Filed  File Name\n" + "-" * 100 + "\n")
+
+
+def daily_idx(*rows: str) -> bytes:
+    return (DAILY_HEADER + "\n".join(rows) + "\n").encode("latin-1")
+
+
+A4, A5 = "0000000001-24-000004", "0000000003-24-000005"
+
+
+def empty_q3_world(tmp_path: Path):
+    """2024Q3's quarterly index is a header with no rows, as the SEC served 2012Q2-Q4 on 2026-12-09."""
+    site, out = world(tmp_path)
+    site.pages[quarter_url(2024, 3)] = idx()
+    site.pages[B.DAILY_LIST_URL.format(y=2024, q=3)] = daily_listing(
+        "company.20240701.idx", "form.20240701.idx", "form.20240702.idx.gz", "master.20240701.idx", "sitemap.20240701.xml")
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(
+        row("10-Q", "ONE CO", 1, "20240701", "0000000001-24-000008"), row("8-K", "ONE CO", 1, "20240701", A4),
+        row("8-K", "ONE CO", 1, "20240628", A3))  # filed in the earlier quarter, disseminated in this one
+    site.pages[daily_url(2024, 3, "form.20240702.idx.gz")] = gzip.compress(daily_idx(
+        row("8-K/A", "THREE CO", 3, "20240702", A5), row("8-K12B", "OTHER", 5, "20240702", "0000000005-24-000002")))
+    return site, out
+
+
+def test_an_empty_quarterly_index_is_rebuilt_from_the_daily_indexes(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(
+        row("10-Q", "ONE CO", 1, "20240701", "0000000001-24-000008"), row("8-K", "ONE CO", 1, "20240701", A4))
+    s = run_plan(site, out)
+    plan = {p.accession: p for p in B.load_plan(out)}
+    assert s["planned_accessions"] == 5 and s["quarters_from_daily_index"] == ["2024Q3"]
+    assert (plan[A4].filed, plan[A4].form) == ("2024-07-01", "8-K")  # the daily YYYYMMDD date is normalised
+    assert (plan[A5].filed, plan[A5].form, plan[A5].ciks) == ("2024-07-02", "8-K/A", ("0000000003",))
+    q3 = next(m for m in s["quarters"] if m["quarter"] == "2024Q3")
+    assert q3["source"] == "daily-index" and q3["rows"] == 2 and q3["quarterly_rows"] == 0
+    assert q3["daily"]["files"] == 2 and q3["daily"]["filed_outside_quarter"] == 0
+    assert q3["sha256"] == B.sha256_bytes(site.pages[quarter_url(2024, 3)])  # the empty file stays on record
+    base = out / "raw" / "index" / "daily" / "2024Q3"
+    detail = json.loads((base / "manifest.json").read_text())
+    assert q3["daily"]["manifest_sha256"] == B.sha256_bytes((base / "manifest.json").read_bytes())
+    assert [f["name"] for f in detail["files"]] == ["form.20240701.idx", "form.20240702.idx.gz"]
+    for f in detail["files"]:  # raw bytes kept and hashed
+        assert B.sha256_bytes((base / f["name"]).read_bytes()) == f["sha256"] == B.sha256_bytes(site.pages[daily_url(2024, 3, f["name"])])
+    assert all(m["source"] == "full-index" and "daily" not in m for m in s["quarters"] if m["quarter"] != "2024Q3")
+    assert not any("daily-index" in u for u in site.calls if "QTR3" not in u)  # only the empty quarter falls back
+
+
+def test_daily_rows_filed_outside_the_quarter_are_kept_and_counted(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(
+        row("8-K", "ONE CO", 1, "20240701", A4), row("8-K", "FOUR CO", 4, "20240628", "0000000004-24-000006"))
+    s = run_plan(site, out)
+    q3 = next(m for m in s["quarters"] if m["quarter"] == "2024Q3")
+    assert q3["daily"]["filed_outside_quarter"] == 1 and q3["rows"] == 3
+    assert {p.accession: p.filed for p in B.load_plan(out)}["0000000004-24-000006"] == "2024-06-28"
+
+
+def test_one_accession_in_two_daily_files_with_two_dates_plans_the_later_and_is_recorded(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(row("8-K", "ONE CO", 1, "20240702", A4))
+    site.pages[daily_url(2024, 3, "form.20240702.idx.gz")] = daily_idx(
+        row("8-K", "ONE CO", 1, "20240701", A4), row("8-K", "THREE CO", 3, "20240701", A4), row("8-K/A", "THREE CO", 3, "20240702", A5))
+    s = run_plan(site, out)
+    plan = {p.accession: p for p in B.load_plan(out)}
+    assert plan[A4].filed == "2024-07-01" and plan[A4].ciks == ("0000000001", "0000000003")  # the later file's date
+    q3 = next(m for m in s["quarters"] if m["quarter"] == "2024Q3")
+    assert q3["rows"] == 2 and q3["daily"]["accessions_listed_with_two_dates"] == 1
+    detail = json.loads((out / "raw" / "index" / "daily" / "2024Q3" / "manifest.json").read_text())
+    assert detail["accessions_listed_with_two_dates"] == [{"accession": A4, "planned_filed": "2024-07-01", "listings": [
+        {"file": "form.20240701.idx", "filed": "2024-07-02"}, {"file": "form.20240702.idx.gz", "filed": "2024-07-01"},
+        {"file": "form.20240702.idx.gz", "filed": "2024-07-01"}]}]
+
+
+def test_a_two_date_accession_is_accepted_only_when_the_filing_record_agrees_with_the_plan(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(row("8-K", "ONE CO", 1, "20240702", A4))
+    site.pages[daily_url(2024, 3, "form.20240702.idx.gz")] = daily_idx(row("8-K", "ONE CO", 1, "20240701", A4))
+    one = json.loads(site.pages["https://data.sec.gov/submissions/CIK0000000001.json"])
+    for k, v in zip(("accessionNumber", "filingDate", "form", "acceptanceDateTime", "items"), (A4, "2024-07-02", "8-K", "2024-07-02T10:00:00.000Z", "8.01")):
+        one["filings"]["recent"][k].append(v)
+    site.pages["https://data.sec.gov/submissions/CIK0000000001.json"] = json.dumps(one).encode()
+    run_plan(site, out)
+    fetch_all(site, out)
+    res = B.stage_extract(out)
+    assert res["missing"] == 1 and [m["accession"] for m in lines_of(out, "missing.jsonl")] == [A4]
+    assert any(p["accession"] == A4 and "filingDate 2024-07-02 != index 2024-07-01" in p["problem"] for p in lines_of(out, "problems.jsonl"))
+    assert A4 not in {r["accession"] for r in rows_of(out)}
+
+
+def test_one_accession_under_two_forms_in_the_daily_indexes_stops_the_plan(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(row("8-K", "ONE CO", 1, "20240701", A4))
+    site.pages[daily_url(2024, 3, "form.20240702.idx.gz")] = daily_idx(row("8-K/A", "ONE CO", 1, "20240701", A4))
+    with pytest.raises(B.BackfillError, match="is listed as 8-K and as 8-K/A"):
+        run_plan(site, out)
+
+
+def test_a_daily_row_that_contradicts_the_quarterly_index_stops_the_plan(tmp_path):
+    site, out = empty_q3_world(tmp_path)  # A3 is 2024-04-02 in the Q2 index and 2024-06-28 in the daily file
+    with pytest.raises(B.BackfillError, match="different form or date"):
+        run_plan(site, out)
+
+
+@pytest.mark.parametrize("change, needle", [
+    (lambda site: site.pages.pop(B.DAILY_LIST_URL.format(y=2024, q=3)), "no daily index listing"),
+    (lambda site: site.pages.__setitem__(B.DAILY_LIST_URL.format(y=2024, q=3), b"<html>busy</html>"), "unreadable daily index listing"),
+    (lambda site: site.pages.__setitem__(B.DAILY_LIST_URL.format(y=2024, q=3), daily_listing("company.20240701.idx")), "no form file"),
+    (lambda site: site.pages.__setitem__(B.DAILY_LIST_URL.format(y=2024, q=3), daily_listing("form.20240701.idx", "form.20241001.idx")), "outside the quarter"),
+    (lambda site: site.pages.__setitem__(B.DAILY_LIST_URL.format(y=2024, q=3), daily_listing("form.20240701.idx", "form.20240701.idx.gz")), "two daily index files"),
+    (lambda site: site.pages.__setitem__(daily_url(2024, 3, "form.20240702.idx.gz"), daily_idx()), "has no rows"),
+    (lambda site: [site.pages.__setitem__(daily_url(2024, 3, n), daily_idx(row("10-Q", "ONE CO", 1, "20240701", "0000000001-24-000008")))
+                   for n in ("form.20240701.idx", "form.20240702.idx.gz")], "no 8-K row in the quarterly index or in 2 daily"),
+])
+def test_an_empty_quarter_that_cannot_be_rebuilt_stops_the_plan(tmp_path, change, needle):
+    site, out = empty_q3_world(tmp_path)
+    site.pages[daily_url(2024, 3, "form.20240701.idx")] = daily_idx(row("8-K", "ONE CO", 1, "20240701", A4))
+    change(site)
+    with pytest.raises(B.BackfillError, match=needle):
+        run_plan(site, out)
+    assert not (out / "plan.jsonl").exists() and not (out / "plan.summary.json").exists()  # no partial plan
+
+
+def test_a_missing_daily_file_stops_the_plan(tmp_path):
+    site, out = empty_q3_world(tmp_path)
+    del site.pages[daily_url(2024, 3, "form.20240702.idx.gz")]
+    with pytest.raises(B.BackfillError, match="listed but missing"):
+        run_plan(site, out)
+    assert not (out / "plan.jsonl").exists()
+
+
+def test_count_index_rows_tells_a_header_only_file_from_one_with_data():
+    assert B.count_index_rows(daily_idx().decode()) == 0 and B.count_index_rows(gzip.decompress(idx()).decode()) == 0
+    assert B.count_index_rows(daily_idx(row("10-Q", "ONE CO", 1, "20240701", "0000000001-24-000008")).decode()) == 1
+    with pytest.raises(B.BackfillError, match="Form Type"):
+        B.count_index_rows("nothing here\n")
+
+
+def test_parse_reads_the_daily_date_form_and_refuses_a_bad_one():
+    got = B.parse_form_idx(daily_idx(row("8-K", "ONE CO", 1, "20240701", A4)).decode())
+    assert [(p.accession, p.filed) for p in got] == [(A4, "2024-07-01")]
+    with pytest.raises(ValueError):
+        B.parse_form_idx(daily_idx(row("8-K", "ONE CO", 1, "20241345", A4)).decode())
 
 
 def test_plan_window_is_checked():

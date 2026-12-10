@@ -6,7 +6,8 @@ writes **hashed files outside griddb**. There is no table and no DDL here: a tab
 
 Stages (each is resumable and writes only under ``--out``)::
 
-    plan     quarterly form index (form.gz) -> every 8-K / 8-K/A accession filed in the window, and its CIK
+    plan     quarterly form index (form.gz) -> every 8-K / 8-K/A accession filed in the window, and its CIK.
+             A quarter whose index holds no 8-K row is rebuilt from the SEC's daily form indexes, or refused
     fetch    one submissions history per planned CIK (plus its older pages) -> raw gzip + sha256 manifest
     extract  raw -> acceptance_8k.jsonl (UTC instants) + reconciliation.json against the plan
     verify   a seeded sample of accessions re-read from the filing's own header; every mismatch is reported
@@ -49,6 +50,8 @@ UTC = timezone.utc
 SCHEMA = "edgar-acceptance-8k/1"
 FORMS = ("8-K", "8-K/A")
 INDEX_URL = "https://www.sec.gov/Archives/edgar/full-index/{y}/QTR{q}/form.gz"
+DAILY_LIST_URL = "https://www.sec.gov/Archives/edgar/daily-index/{y}/QTR{q}/index.json"
+DAILY_FILE_URL = "https://www.sec.gov/Archives/edgar/daily-index/{y}/QTR{q}/{name}"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/{name}"
 HEADER_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{acc}.hdr.sgml"
 DEFAULT_INTERVAL_S = 0.2  # 5 requests/s, half the SEC limit
@@ -157,11 +160,28 @@ def quarters(start_year: int, end_year: int) -> list[tuple[int, int]]:
     return [(y, q) for y in range(start_year, end_year + 1) for q in (1, 2, 3, 4)]
 
 
-_ROW = re.compile(r"^(8-K|8-K/A)\s+(.*\S)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\S+)\s*$")
+_ROW = re.compile(r"^(8-K|8-K/A)\s+(.*\S)\s+(\d+)\s+(\d{4}-\d{2}-\d{2}|\d{8})\s+(\S+)\s*$")
+_DAILY_NAME = re.compile(r"^form\.(\d{4})(\d{2})(\d{2})\.idx(\.gz)?$")
+
+
+def _index_text(raw: bytes) -> str:
+    return (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("latin-1")
+
+
+def count_index_rows(text: str) -> int:
+    """Rows of any form under the index header. Zero means the file is a header with no data."""
+    lines = text.splitlines()
+    head = next((i for i, ln in enumerate(lines) if ln.startswith("Form Type")), None)
+    if head is None:
+        raise BackfillError("form index has no 'Form Type' header")
+    return sum(1 for ln in lines[head + 1:] if ln.strip() and not ln.lstrip().startswith(("Date Filed", "---")))
 
 
 def parse_form_idx(text: str) -> list[Planned]:
-    """Read a quarterly form index. Only 8-K and 8-K/A rows are kept.
+    """Read a quarterly or daily form index. Only 8-K and 8-K/A rows are kept.
+
+    The quarterly index writes the filing date as YYYY-MM-DD and the daily index as YYYYMMDD; both are
+    returned as YYYY-MM-DD.
 
     The SEC's data columns are not aligned with its header line, so a row is read from its right-hand
     tokens (file name, date, CIK), never by column offsets. A row that starts with an 8-K form but does not
@@ -183,15 +203,94 @@ def parse_form_idx(text: str) -> list[Planned]:
         acc = acc[:-4] if acc.endswith(".txt") else acc
         if not (len(acc) == 20 and acc[10] == "-" and acc[13] == "-"):
             raise BackfillError(f"unreadable accession in index row: {ln!r}")
+        if len(filed) == 8:
+            filed = f"{filed[:4]}-{filed[4:6]}-{filed[6:]}"
         date.fromisoformat(filed)  # raises on a bad date
         out.append(Planned(acc, (cik.zfill(10),), form, filed))
     return out
 
 
+def plan_quarter_from_daily(out: Path, fetch: Fetch, y: int, q: int) -> tuple[list[Planned], dict]:
+    """Rebuild one quarter's 8-K rows from the SEC's daily form indexes (raw bytes kept, every file hashed).
+
+    Used only when the quarterly index holds no 8-K row. It fails closed: no listing, no daily form file, a
+    daily file outside the quarter, a daily file with no rows at all, or a quarter that still has no 8-K is
+    an error. The plan never records an empty quarter as if it were complete.
+
+    The SEC sometimes lists one accession in two daily files with two filing dates (a re-dissemination).
+    The later file's date is planned and every such case is written to the quarter's manifest. This does not
+    decide which date is right: ``extract`` accepts a record only when its own filing date equals the planned
+    one, so a wrong choice leaves that accession in ``missing.jsonl`` with a problem line, never accepted.
+    One accession listed under two forms is still an error.
+    """
+    tag = f"{y}Q{q}"
+    list_url = DAILY_LIST_URL.format(y=y, q=q)
+    try:
+        listing = fetch(list_url)
+    except FileNotFoundError as e:
+        raise BackfillError(f"{tag}: the quarterly index has no 8-K row and there is no daily index listing") from e
+    try:
+        items = json.loads(listing)["directory"]["item"]
+        names = sorted({str(i["name"]) for i in items if _DAILY_NAME.match(str(i["name"]))})
+    except (ValueError, KeyError, TypeError) as e:
+        raise BackfillError(f"{tag}: unreadable daily index listing: {e}") from e
+    days: dict[str, str] = {}
+    for name in names:
+        yy, mm, dd, _gz = _DAILY_NAME.match(name).groups()
+        day = date(int(yy), int(mm), int(dd))  # raises on a bad date
+        if (day.year, (day.month - 1) // 3 + 1) != (y, q):
+            raise BackfillError(f"{tag}: daily index file {name} is outside the quarter")
+        if day.isoformat() in days:
+            raise BackfillError(f"{tag}: two daily index files for {day.isoformat()}")
+        days[day.isoformat()] = name
+    if not days:
+        raise BackfillError(f"{tag}: the quarterly index has no 8-K row and the daily listing has no form file")
+    base = out / "raw" / "index" / "daily" / tag
+    _atomic_write(base / "index.json", listing)
+    by_acc: dict[str, Planned] = {}
+    relisted: dict[str, list[dict]] = {}
+    files = []
+    for name in days.values():
+        try:
+            raw = fetch(DAILY_FILE_URL.format(y=y, q=q, name=name))
+        except FileNotFoundError as e:
+            raise BackfillError(f"{tag}: daily index file {name} is listed but missing") from e
+        _atomic_write(base / name, raw)
+        text = _index_text(raw)
+        if count_index_rows(text) == 0:
+            raise BackfillError(f"{tag}: daily index file {name} has no rows")
+        got = parse_form_idx(text)
+        for r in got:
+            prev = by_acc.get(r.accession)
+            if prev is None:
+                by_acc[r.accession] = r
+                relisted[r.accession] = [{"file": name, "filed": r.filed}]
+                continue
+            if prev.form != r.form:
+                raise BackfillError(f"{tag}: accession {r.accession} is listed as {prev.form} and as {r.form} in the daily indexes")
+            relisted[r.accession].append({"file": name, "filed": r.filed})
+            by_acc[r.accession] = Planned(r.accession, tuple(sorted(set(prev.ciks) | set(r.ciks))), r.form, r.filed)
+        files.append({"name": name, "sha256": sha256_bytes(raw), "bytes": len(raw), "rows": len(got)})
+    rows = list(by_acc.values())
+    if not rows:
+        raise BackfillError(f"{tag}: no 8-K row in the quarterly index or in {len(files)} daily index files")
+    outside = sum(1 for r in rows if (int(r.filed[:4]), (int(r.filed[5:7]) - 1) // 3 + 1) != (y, q))
+    two_dates = [{"accession": a, "planned_filed": by_acc[a].filed, "listings": ls}
+                 for a, ls in sorted(relisted.items()) if len({x["filed"] for x in ls}) > 1]
+    detail = (json.dumps({"schema": SCHEMA, "quarter": tag, "listing_url": list_url, "listing_sha256": sha256_bytes(listing),
+                          "files": files, "accessions_listed_with_two_dates": two_dates}, indent=1, sort_keys=True) + "\n").encode()
+    _atomic_write(base / "manifest.json", detail)
+    return rows, {"listing_url": list_url, "listing_sha256": sha256_bytes(listing), "files": len(files),
+                  "manifest_sha256": sha256_bytes(detail), "filed_outside_quarter": outside,
+                  "accessions_listed_with_two_dates": len(two_dates)}
+
+
 def stage_plan(out: Path, fetch: Fetch, start_year: int, end_year: int, *, today: date | None = None) -> dict:
     """Fetch every quarterly index in the window (raw bytes kept) and write plan.jsonl.
 
-    A quarter that has not finished (or has not started) is refused: a planned set must be final.
+    A quarter that has not finished (or has not started) is refused: a planned set must be final. A
+    finished quarter always holds 8-K filings, so a quarterly index with none is not taken as complete:
+    that quarter is rebuilt from the daily indexes (``plan_quarter_from_daily``) or the plan stops.
     """
     today = today or datetime.now(UTC).date()
     planned: dict[str, Planned] = {}
@@ -202,20 +301,24 @@ def stage_plan(out: Path, fetch: Fetch, start_year: int, end_year: int, *, today
         url = INDEX_URL.format(y=y, q=q)
         raw = fetch(url)
         _atomic_write(out / "raw" / "index" / f"{y}Q{q}.gz", raw)
-        text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("latin-1")
-        rows = parse_form_idx(text)
+        rows = parse_form_idx(_index_text(raw))
+        entry = {"quarter": f"{y}Q{q}", "url": url, "sha256": sha256_bytes(raw), "bytes": len(raw), "source": "full-index"}
+        if not rows:
+            rows, daily = plan_quarter_from_daily(out, fetch, y, q)
+            entry.update({"source": "daily-index", "quarterly_rows": 0, "daily": daily})
         for r in rows:
             prev = planned.get(r.accession)
             if prev and (prev.form, prev.filed) != (r.form, r.filed):
                 raise BackfillError(f"accession {r.accession} appears twice with a different form or date")
             ciks = tuple(sorted(set(prev.ciks) | set(r.ciks))) if prev else r.ciks
             planned[r.accession] = Planned(r.accession, ciks, r.form, r.filed)
-        manifest.append({"quarter": f"{y}Q{q}", "url": url, "sha256": sha256_bytes(raw), "bytes": len(raw), "rows": len(rows)})
+        manifest.append({**entry, "rows": len(rows)})
     lines = [json.dumps({**p.__dict__, "ciks": list(p.ciks)}, sort_keys=True) for p in sorted(planned.values(), key=lambda p: p.accession)]
     body = ("\n".join(lines) + "\n").encode()
     _atomic_write(out / "plan.jsonl", body)
     summary = {"schema": SCHEMA, "window": [start_year, end_year], "planned_accessions": len(planned),
-               "planned_ciks": len({c for p in planned.values() for c in p.ciks}), "plan_sha256": sha256_bytes(body), "quarters": manifest}
+               "planned_ciks": len({c for p in planned.values() for c in p.ciks}), "plan_sha256": sha256_bytes(body),
+               "quarters_from_daily_index": [m["quarter"] for m in manifest if m["source"] == "daily-index"], "quarters": manifest}
     _atomic_write(out / "plan.summary.json", (json.dumps(summary, indent=1, sort_keys=True) + "\n").encode())
     return summary
 
