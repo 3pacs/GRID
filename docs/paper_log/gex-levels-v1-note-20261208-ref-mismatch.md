@@ -106,11 +106,13 @@ The ruling decides how the log is read once the capture runs. It installs
 nothing. Until the `grid-options-closing` units are installed, every session
 stays on the input it has now.
 
-- **What changes.** From the first session whose `options_daily_signals` row is
-  written by the `options_closing` capture, the reference this log reads at the
-  next pre-open is SPY's spot at about 15:54 New York. Before that it was the
+- **What changes.** The capture writes the session's `options_daily_signals`
+  row with SPY's spot at about 15:54 New York. When the next pre-open is shown
+  to have read that row, its reference is that spot, where before it was the
   spot of whichever capture ran last that afternoon (14:23 to 15:33 New York
-  since 2026-11-23).
+  since 2026-11-23). This follows from the input a pre-open is observed to have
+  read, not from the timer: an installed schedule, or a capture that ran, does
+  not show what a later pre-open read.
 - **What does not.** The registration, the pinned code (`07e1fc16`), the
   0.25% rule, the 60-session evaluation and every record already written. No
   earlier exclusion is recalculated or reclassified.
@@ -130,39 +132,88 @@ stays on the input it has now.
   > is a reporting label, not a new exclusion. No historical recomputation and
   > no change to registered code.
 
-- **Why a label cannot be promised.** The daily row stores no batch id. A batch
-  has its own id and times, and that alone does not say which batch wrote the
-  row the pre-open read. "The latest batch that day" is a guess: a writer that
-  is not a capture can change the row, and a late batch does not always write
-  it.
-- **What counts as a link today.** No read receipt is written at the pre-open:
-  the pinned code writes none and is not changed. So the only link is a
-  captured batch, and it holds only when two independent facts name the same
-  one batch of that ticker and session:
-  1. *Write time.* The row's `created_at` is the start of the transaction that
-     last changed it. A capture samples its batch's `capture_completed_at` as
-     the first statement of that same transaction. So the batch completed at or
-     after `created_at` and less than one second after it.
-  2. *Value.* The row's `spot_price` equals that batch's `spot_price`.
+- **Why a label cannot be promised.** The daily row stores no batch id, and it
+  is one mutable row: it shows its last write, not the write a pre-open read. A
+  batch has its own id and times, and that alone does not say which batch wrote
+  the row the pre-open read. "The latest batch that day" is a guess: a writer
+  that is not a capture can change the row, and a late batch does not always
+  write it.
+- **What counts as a link** (Codex's wording, adopted 2026-12-10; it replaces a
+  rule written here on 2026-12-09 that took a write-time and spot match for a
+  link):
 
-  Exactly one batch meeting both, and a `created_at` before the next pre-open:
-  linked, and the label is "near-close" when that batch's `capture_source` is
-  `options_closing`, "other" when it is anything else. No batch, more than one,
-  or the two facts naming different batches: "unknown".
-- **Two controls, metadata only** (read-only on the live database, 2026-12-09;
-  batch counts, writers and times, no price printed and no outcome read):
-  - *Exact link.* SPY, session 2026-12-08: 9 batches. One completed 1 ms after
-    the row's `created_at` and carries the row's spot; it is the day's last
-    batch, writer `smart_scheduler`, provider `schwab`. Linked: "other". The
-    same holds for all 12 sessions from 2026-11-23 to 2026-12-09, each with one
-    such batch, 1 to 2 ms after the row's write.
-  - *No unique link.* SPY, session 2026-11-19: 22 batches. The write time names
-    one batch (writer `gem`, about 10:00 New York) and the value names a
-    different one. The same for 2026-11-16 to 11-18. The row's `created_at`
-    did not follow its last change then. "Unknown", although the date alone
-    would say "other".
-- **Where the label is made.** At reporting, from the batches, by the rule
-  above. The pinned code does not know the label and is not changed to learn it.
+  > A timestamp and spot match can identify a candidate capture, but does not
+  > establish the exact input read at decision time. Without a contemporaneous
+  > receipt identifying the reference row and its attributable batch, or a
+  > preserved decision-time row with verifiable batch lineage, report the
+  > source as unknown. December 8 is a unique candidate, not an exact link;
+  > November 19 is ambiguous. Both are unknown absent decision-time proof.
+  > Unknown is a reporting label only; it changes neither eligibility nor the
+  > registered aggregate.
+
+  So a label needs one of two things. A *receipt*: written at the decision
+  time, naming the reference row that was read and the batch that wrote it. Or
+  a *preserved row*: the row as it stood at the decision time, kept with a
+  batch lineage that can be checked. Neither exists today. The pinned code
+  is not changed, and its pre-open record names the chain's day, not the row's
+  write or a batch. Nothing keeps the row. Until one exists, every session is reported as unknown, the sessions after this
+  capture is installed included. Building either is a separate change with its
+  own review. This PR builds neither.
+- **Why the match is not enough.** The row found at reporting is the row as it
+  is then. A write-time and spot match finds the capture that plausibly wrote
+  it last. It does not show that the pre-open read that write:
+  1. A later capture can overwrite the row with the same spot after the
+     decision. Its time can still fall before a nominal pre-open time when the
+     run actually started earlier.
+  2. A writer that is not a capture can leave the same spot and the same time.
+
+  Even with the actual run time known, the row's provenance at that moment is
+  not kept anywhere.
+- **The live sessions, by this standard** (metadata read on 2026-12-09,
+  read-only: batch counts, writers and times, no price printed and no outcome
+  read. Nothing was read again for this revision):
+  - *A unique candidate, not an exact link.* SPY, session 2026-12-08: 9
+    batches. One completed 1 ms after the row's `created_at` and carries the
+    row's spot; it is the day's last batch, writer `smart_scheduler`, provider
+    `schwab`. Reported as unknown. The same for each of the 12 sessions from
+    2026-11-23 to 2026-12-09: one such candidate, 1 to 2 ms after the row's
+    write, and unknown.
+  - *Ambiguous.* SPY, session 2026-11-19: 22 batches. The write time names one
+    batch (writer `gem`, about 10:00 New York) and the value names a different
+    one. The same for 2026-11-16 to 11-18. Unknown.
+- **Two worked examples, made up** (no database was read for them; they are
+  not a claim that either sequence has happened. Session `D`, its pre-open on
+  the next session day, times `t1 < t2 < t3 < t4`, spots written as letters):
+  - *A positive receipt.*
+    - `t1`: the closing capture's transaction begins. Its batch `B7`
+      (`capture_source` `options_closing`) completes 1 ms later. The row is
+      written: `created_at` `t1`, spot `p`.
+    - `t2`: the pre-open reads the row, and a receipt is written at that
+      moment: ticker SPY, session `D`, the row's `created_at` `t1`, spot `p`,
+      batch `B7`, read at `t2`.
+    - At reporting: the receipt names the row and `B7`, and `B7`'s own record
+      agrees with it (completed 1 ms after `t1`, spot `p`, `options_closing`).
+      Reported as near-close. Had the receipt named a `smart_scheduler` batch,
+      it would be reported as other. What the row holds at reporting does not
+      enter into it.
+  - *A same-spot overwrite.*
+    - `t1`: batch `A3` (`capture_source` `smart_scheduler`) writes the row:
+      `created_at` `t1`, spot `p`.
+    - `t2`: the pre-open actually runs and reads the row `A3` wrote. No
+      receipt is written.
+    - `t3`: capture `B9` writes the same row. The spot is still `p`; other
+      stored values changed, so `created_at` becomes `t3`. `B9` completes 1 ms
+      later.
+    - `t4`: the nominal pre-open time.
+    - At reporting: exactly one batch, `B9`, completed within a second of the
+      row's `created_at` and carries spot `p`, and that `created_at` is before
+      `t4`. The 2026-12-09 rule would have called this a link to `B9`. The
+      pre-open read `A3`'s write. By the standard above there is no receipt
+      and no preserved row, so the session is reported as unknown, which is
+      the only true answer available.
+- **Where the label is made.** At reporting, from a receipt or a preserved row,
+  by the standard above. The pinned code does not know the label and is not
+  changed to learn it.
 - **What is recorded here.** The first session date written by `options_closing`,
   on the day it happens.
 - **Against advice, on the record.** Codex advised a separately labelled

@@ -769,19 +769,25 @@ date before any fallback to a real close is tried. Recorded in
 ### The owner's ruling on the paper log (2026-12-09)
 
 "Start near-close", and sessions under the new input "Count toward the 60".
-From the first session whose row this capture writes, v1's pre-open reference is
-a 15:54 spot where it was an afternoon one. v1 continues as one trial of 60
+When a pre-open is shown to have read a row this capture wrote, its reference is
+a 15:54 spot where it was an afternoon one. That follows from the input observed,
+not from the timer: a capture that ran does not show what a later pre-open read.
+v1 continues as one trial of 60
 valid sessions. Nothing earlier is recalculated; the registration and the pinned
 code do not change.
 
-A session's input is reported as near-close or other only when a captured batch
-identifies the row the pre-open read: one batch of that session that completed
-within a second of the row's last write and carries the row's spot. Otherwise
-it is reported as unknown, never inferred from the date, the schedule or the
-latest batch. Unknown is a reporting label, not an exclusion. Counts and results
-are shown in total and for near-close, other and unknown apart. The daily row
-stores no batch id, so this link is evidence read at reporting, not a stored
-join. The full statement, with two controls, is in
+A session's input is reported as near-close or other only on decision-time
+proof: a receipt written when the pre-open read, naming the reference row and
+the batch that wrote it, or the row as it stood then, kept with a batch lineage
+that can be checked. A batch whose time and spot match the row is a candidate,
+not a link: a later write can leave the same spot. Without that proof the input
+is reported as unknown, never inferred from the date, the schedule, the latest
+batch or such a match. Unknown is a reporting label only; it changes neither
+eligibility nor the registered aggregate. Counts and results are shown in total
+and for near-close, other and unknown apart. Neither kind of proof exists today
+and this PR builds neither, so every session is reported as unknown until one
+does, the sessions after install included. The full statement, with the live sessions
+and two worked examples, is in
 `docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("When the closing
 capture is activated"). The ruling installs nothing.
 
