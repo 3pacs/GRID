@@ -32,9 +32,16 @@ spent as abandoned, because no second registration is accepted. A ledger that ca
 parsed or chained, or that sits behind a symlink, denies every look. A ledger that cannot be
 appended to denies the look before the read.
 
+Git is the anchor where there is one (review note N2 on the one-look change). When the root is a
+git checkout, the ledger committed at ``HEAD`` must be a byte prefix of the ledger on disk: lines
+are only ever added after the committed ones. A ledger that was truncated, deleted or rewritten
+after it was committed is refused by ``check`` and denies every registration and every look. A
+root with no ``.git`` entry has no anchor and is reported as such by ``check``.
+
 What this does not prove: that a ledger line was committed. The trust boundary is the checkout on
 disk (activation review, note 3). Commit the REGISTERED line before its date and the OPENED and
-CLOSED lines with the result; a deploy tree that is replaced loses uncommitted lines.
+CLOSED lines with the result; a deploy tree that is replaced loses uncommitted lines. The anchor
+does not cover a line that was never committed, or a tree whose ``.git`` was removed or rewound.
 
 Fail-closed rules, each pinned by a test:
 
@@ -70,6 +77,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from typing import Any, Callable, Mapping
 
@@ -214,8 +222,8 @@ def parse_ledger(raw: bytes) -> tuple[list[dict[str, Any]], list[str]]:
             return entries, errs
         if A.canonical(entry) != line:
             return entries, [f"look ledger line {n}: not in canonical form"]
-        if entry["seq"] != n or isinstance(entry["seq"], bool):
-            return entries, [f"look ledger line {n}: seq is not {n}"]
+        if type(entry["seq"]) is not int or entry["seq"] != n:  # 1.0 and True are not sequence numbers
+            return entries, [f"look ledger line {n}: seq is not the integer {n}"]
         if entry["prev"] != prev:
             return entries, [f"look ledger line {n}: prev does not match the line before it (the chain is broken)"]
         seen = state.setdefault(_key(entry), {})
@@ -246,17 +254,83 @@ def _ledger_file(root: Path) -> tuple[Path | None, str | None]:
     return path, None
 
 
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """One read-only git query against ``root``. No ``GIT_*`` variable of the caller reaches it.
+
+    Replace refs are ignored (a replaced blob is not the committed one), and git may not fetch a missing
+    object or prompt: in a partial clone a ledger blob that is not on disk is an unreadable anchor.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(root), *args], stdin=subprocess.DEVNULL,
+                          capture_output=True, env=env, timeout=30, check=False)
+
+
+def committed_ledger(root: Path) -> tuple[bytes | None, str | None]:
+    """The ledger's bytes at ``HEAD``: ``(bytes, None)``, ``(None, None)`` when ``root`` is not a git
+    checkout (no anchor), or ``(None, reason)`` when it is one and the committed ledger cannot be read.
+
+    A checkout with no commit yet (``HEAD`` names a branch that does not exist), or whose ``HEAD`` has no
+    ledger, anchors the empty ledger. A ``HEAD`` that names a commit git cannot read is an error.
+    """
+    root = Path(root).resolve()
+    if not os.path.lexists(root / ".git"):
+        return None, None
+    where = "look ledger git anchor"
+    try:
+        top = _git(root, "rev-parse", "--show-toplevel")
+        if top.returncode != 0:
+            return None, f"{where}: git cannot read this checkout"
+        if Path(os.fsdecode(top.stdout).rstrip("\n")).resolve() != root:
+            return None, f"{where}: the checkout's top level is not the committed root"
+        if _git(root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").returncode != 0:
+            branch = _git(root, "symbolic-ref", "--quiet", "HEAD")
+            ref = os.fsdecode(branch.stdout).strip()
+            if branch.returncode == 0 and ref and _git(root, "show-ref", "--verify", "--quiet", ref).returncode == 1:
+                return b"", None  # an unborn branch: nothing has been committed
+            return None, f"{where}: HEAD does not name a commit git can read"
+        tree = _git(root, "ls-tree", "-z", "HEAD", "--", LEDGER_PATH.as_posix())
+        if tree.returncode != 0:
+            return None, f"{where}: git cannot list HEAD"
+        if not tree.stdout:
+            return b"", None
+        meta = tree.stdout.split(b"\t", 1)[0].split()
+        if len(meta) != 3 or meta[0] != b"100644" or meta[1] != b"blob":
+            return None, f"{where}: the ledger at HEAD is not a regular file"
+        blob = _git(root, "cat-file", "blob", meta[2].decode("ascii"))
+        if blob.returncode != 0:
+            return None, f"{where}: git cannot read the ledger at HEAD"
+        return blob.stdout, None
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        return None, f"{where}: git could not be run ({type(exc).__name__})"
+
+
+def anchor_errors(root: Path, raw: bytes) -> list[str]:
+    """Why ``raw`` (the ledger on disk) does not continue the ledger committed at ``HEAD`` (empty = it does,
+    or there is no git checkout to anchor to)."""
+    committed, err = committed_ledger(root)
+    if err:
+        return [err]
+    if committed is None or raw.startswith(committed):
+        return []
+    return [("look ledger git anchor: the ledger on disk does not start with the ledger committed at HEAD "
+             "(truncated, deleted or rewritten after commit)")]
+
+
 def read_ledger(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
     """The ledger under ``root`` (a missing file is an empty ledger) and why it cannot be trusted."""
     path, err = _ledger_file(root)
     if path is None:
         return [], [str(err)]
-    if not path.exists():
-        return [], []
-    try:
-        raw = path.read_bytes()
-    except OSError as exc:
-        return [], [f"look ledger unreadable ({type(exc).__name__})"]
+    raw = b""
+    if path.exists():
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            return [], [f"look ledger unreadable ({type(exc).__name__})"]
+    anchor = anchor_errors(root, raw)
+    if anchor:
+        return [], anchor
     return parse_ledger(raw)
 
 
@@ -297,6 +371,9 @@ def _append(root: Path, build: Callable[[list[dict[str, Any]]], tuple[dict[str, 
     flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     try:
         if not path.exists():
+            anchor = anchor_errors(root, b"")  # a committed ledger that is gone from disk is not an empty one
+            if anchor:
+                return None, anchor[0]
             if not create:
                 fields, why = build([])
                 return None, why if fields is None else "look ledger: the file does not exist"
@@ -310,7 +387,8 @@ def _append(root: Path, build: Callable[[list[dict[str, Any]]], tuple[dict[str, 
         raw = b""
         while chunk := os.read(fd, 1 << 16):
             raw += chunk
-        entries, errs = parse_ledger(raw)
+        errs = anchor_errors(root, raw)
+        entries, errs = ([], errs) if errs else parse_ledger(raw)
         if errs:
             return None, errs[0]
         fields, why = build(entries)
@@ -465,7 +543,9 @@ def main(argv: list[str] | None = None) -> int:
         for e in errs:
             print(f"ERROR {e}")
         if not errs:
-            print(f"OK ({len(entries)} lines)")
+            anchored = committed_ledger(COMMITTED_ROOT)[0] is not None
+            print(f"OK ({len(entries)} lines; " + ("continues the ledger committed at HEAD)" if anchored
+                                                 else "no git checkout, so no committed anchor)"))
         return 1 if errs else 0
     res = register_look(args.hypothesis, args.cell, args.look_date)
     for e in res.errors:
