@@ -153,6 +153,14 @@ def test_the_journal_records_the_basis_and_an_older_ticket_reads_unknown():
     t = _tickets(_engine(None))["aapl"]
     flags = _journal_flags(t)
     assert (flags["iv_basis"], flags["iv_atm"]) == ("default_0.30", 0.30)
+    assert ctt.journal_ticket_basis(flags, "iv_basis") == "default_0.30"
+    assert ctt.journal_ticket_basis(json.dumps(flags), "iv_basis") == "default_0.30"
+    measured = _journal_flags(_tickets(_engine(0.45))["aapl"])
+    assert ctt.journal_ticket_basis(measured, "iv_basis") == "measured"
     legacy = {k: v for k, v in t.items() if k not in ("iv_basis", "iv_atm")}
     flags = _journal_flags(legacy)
     assert (flags["iv_basis"], flags["iv_atm"]) == ("unknown", None)
+    # A row written before the key existed has none: unknown, never measured.
+    assert ctt.journal_ticket_basis({"confidence_basis": "backtest_accuracy"}, "iv_basis") == "unknown"
+    # The confidence reader is unchanged: an IV value is not a confidence basis.
+    assert ctt.journal_ticket_basis({"confidence_basis": "measured"}) == "unknown"

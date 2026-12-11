@@ -82,7 +82,8 @@ JOURNAL_BASIS_UNKNOWN = "unknown"
 
 
 def journal_ticket_basis(contradiction_flags: Any, key: str = "confidence_basis") -> str:
-    """The basis of a journaled ticket's confidence (or kelly, with ``key="kelly_basis"``).
+    """The basis of a journaled ticket's confidence (or kelly, with ``key="kelly_basis"``; or the IV its
+    premiums were priced at, with ``key="iv_basis"``).
 
     Journal rows written before the basis keys existed have none: they count as ``"unknown"``, never as
     measured. Anything that is not a recognised basis string also reads as ``"unknown"``.
@@ -95,7 +96,9 @@ def journal_ticket_basis(contradiction_flags: Any, key: str = "confidence_basis"
     if not isinstance(contradiction_flags, dict):
         return JOURNAL_BASIS_UNKNOWN
     basis = contradiction_flags.get(key)
-    return basis if basis in (CONFIDENCE_BASIS_BACKTEST, CONFIDENCE_BASIS_DEFAULT) else JOURNAL_BASIS_UNKNOWN
+    known = ((IV_BASIS_MEASURED, IV_BASIS_DEFAULT) if key == "iv_basis"
+             else (CONFIDENCE_BASIS_BACKTEST, CONFIDENCE_BASIS_DEFAULT))
+    return basis if basis in known else JOURNAL_BASIS_UNKNOWN
 INVALIDATION_SHORT_UP_PCT: float = 0.02
 INVALIDATION_LONG_DOWN_PCT: float = 0.02
 FLOW_THESIS_TAG: str = "contagion_derived"
