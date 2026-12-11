@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger as log
 from sqlalchemy import text
@@ -9,6 +12,7 @@ from sqlalchemy import text
 from api.auth import require_auth, viewer_is_admin
 from store.feature_ids import feature_ids
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
+from trading.options_tracker import market_date
 from api.dependencies import get_db_engine
 from api.schemas.watchlist import WatchlistItemCreate
 from api.routers.watchlist_helpers import (
@@ -30,9 +34,18 @@ import api.routers.watchlist_helpers as _wh
 router = APIRouter(tags=["watchlist"])
 
 
-def _read_portfolio_options_pnl(engine) -> dict:
-    """Read optional options results without turning a failed read into zero."""
+def _read_portfolio_options_pnl(engine, now: datetime | None = None) -> dict:
+    """Read optional options results without turning a failed read into zero.
+
+    ``open`` and ``awaiting_settlement`` split the unscored rows by the New York
+    market date (#1583, ``options_tracker.market_date``), the same date the
+    scorer settles by: a recommendation is open through its expiry date and
+    awaits settlement from the next date until it is scored, so on its expiry
+    day it is counted as open. ``total_return`` is the sum of the scored
+    returns (fractions) at full precision; the page rounds it as a percent.
+    """
     try:
+        today = market_date(now)
         with engine.connect() as conn:
             stats = conn.execute(text("""
                 SELECT
@@ -40,19 +53,24 @@ def _read_portfolio_options_pnl(engine) -> dict:
                     COUNT(*) FILTER (WHERE outcome = 'WIN') AS wins,
                     COUNT(*) FILTER (WHERE outcome = 'LOSS') AS losses,
                     COUNT(*) FILTER (WHERE outcome = 'EXPIRED') AS expired,
-                    COUNT(*) FILTER (WHERE outcome IS NULL AND expiry > CURRENT_DATE) AS open,
+                    COUNT(*) FILTER (WHERE outcome IS NULL AND expiry >= :today) AS open,
+                    COUNT(*) FILTER (WHERE outcome IS NULL AND expiry < :today) AS awaiting,
                     SUM(actual_return) FILTER (WHERE outcome IS NOT NULL) AS total_return
                 FROM options_recommendations
-            """)).fetchone()
+            """), {"today": today}).fetchone()
         # With no scored return the total is unknown, not 0 (#1583): SUM over no rows is NULL.
-        total_return = None if stats[5] is None else round(float(stats[5]), 2)
+        total_return = None if stats[6] is None else float(stats[6])
+        if total_return is not None and not math.isfinite(total_return):
+            total_return = None
         return {
             "status": "available",
             "total_recommendations": stats[0],
             "wins": stats[1],
             "losses": stats[2] + stats[3],
             "open": stats[4],
+            "awaiting_settlement": stats[5],
             "total_return": total_return,
+            "market_date": today.isoformat(),
         }
     except Exception as exc:
         log.warning("Portfolio options read failed: {error_type}", error_type=type(exc).__name__)
@@ -62,6 +80,7 @@ def _read_portfolio_options_pnl(engine) -> dict:
             "wins": None,
             "losses": None,
             "open": None,
+            "awaiting_settlement": None,
             "total_return": None,
         }
 

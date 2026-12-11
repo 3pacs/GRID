@@ -38,7 +38,7 @@ const fmtDollar = (v) => {
 };
 
 const fmtPct = (v) => {
-    if (v == null) return '--';
+    if (v == null || !Number.isFinite(Number(v))) return '--';
     const pct = (v * 100).toFixed(2);
     return v >= 0 ? `+${pct}%` : `${pct}%`;
 };
@@ -300,6 +300,15 @@ function PositionTable({ positions }) {
 
 /* ── Options P&L Section ── */
 
+// Wins over scored recommendations (losses include EXPIRED); null when none is scored (#1583:
+// 0/0 is no value, not NaN% and not 0%).
+export function optionsWinRate(wins, losses) {
+    const w = Number(wins);
+    const l = Number(losses);
+    if (!Number.isFinite(w) || !Number.isFinite(l) || w < 0 || l < 0 || w + l === 0) return null;
+    return w / (w + l);
+}
+
 function OptionsPnL({ data }) {
     if (!data || data.status === 'unavailable' || data.total_recommendations == null) {
         return (
@@ -317,27 +326,29 @@ function OptionsPnL({ data }) {
         );
     }
 
-    const winRate = data.total_recommendations > 0
-        ? ((data.wins / (data.wins + data.losses)) * 100).toFixed(1)
-        : '0.0';
+    const winRate = optionsWinRate(data.wins, data.losses);
+    const awaiting = Number.isFinite(data.awaiting_settlement) ? data.awaiting_settlement : null;
 
     return (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '10px' }}>
             <MetricCard
                 label="Win Rate"
-                value={`${winRate}%`}
-                subtext={`${data.wins}W / ${data.losses}L`}
-                color={parseFloat(winRate) >= 50 ? colors.green : colors.red}
+                value={winRate == null ? '--' : `${(winRate * 100).toFixed(1)}%`}
+                subtext={winRate == null
+                    ? 'no recommendation scored yet'
+                    : `${data.wins}W / ${data.losses}L`}
+                color={winRate == null ? colors.textMuted : (winRate >= 0.5 ? colors.green : colors.red)}
             />
             <MetricCard
                 label="Total Return"
-                value={fmtPct(data.total_return)}
+                value={data.total_return == null ? '--' : fmtPct(data.total_return)}
+                subtext={data.total_return == null ? 'no scored return yet' : 'sum of scored returns'}
                 color={pnlColor(data.total_return)}
             />
             <MetricCard
                 label="Open"
                 value={data.open}
-                subtext="active positions"
+                subtext={awaiting ? `active · ${awaiting} awaiting settlement` : 'active positions'}
             />
             <MetricCard
                 label="Total Recs"

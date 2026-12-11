@@ -1083,7 +1083,10 @@ CREATE TABLE IF NOT EXISTS options_recommendations (
     generated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     outcome         TEXT,           -- WIN/LOSS/EXPIRED/OPEN
     actual_return   NUMERIC,
-    closed_at       TIMESTAMPTZ
+    closed_at       TIMESTAMPTZ,
+    -- GRID#1583: the price the outcome settled on (alembic opt_rec_settle_basis_20261211)
+    settle_basis    TEXT CHECK (settle_basis IS NULL OR settle_basis IN
+                        ('settled_close', 'options_capture', 'raw_close_window', 'yfinance_download'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_options_rec_ticker
