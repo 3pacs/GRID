@@ -83,7 +83,7 @@ boto3>=1.44.3
 
 # Utilities (extended)
 tqdm>=4.70.1
-tenacity>=8.2.0
+tenacity>=9.2.1
 websockets>=16.1.1
 pyarrow>=25.0.1
 polars>=1.40.1
