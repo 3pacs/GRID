@@ -485,7 +485,10 @@ def test_trial_flows_are_written_once_per_trial_across_sequential_runs(engine):
     import psycopg2
     import psycopg2.extras
 
-    from intelligence.actors.trial_bridge import _record_trial_wealth_flows, _sponsor_actor_id
+    from intelligence.actors.trial_bridge import (
+        _record_trial_wealth_flows,
+        _sponsor_actor_id,
+    )
 
     def trial(nct, sponsor, enrollment, cls="INDUSTRY"):
         return {"protocolSection": {
@@ -538,7 +541,7 @@ def copies(engine):
         _flow(conn, "us_government", "corp_LMT", Decimal("15578682243.1"), day,
               "Gov contract $15,578,682,243 to LMT", copies=5, confidence="confirmed")
         _flow(conn, "ins_jane_doe", "corp_ACME", 1000, day, "Insider sold $1,000 of ACME")
-        # NULL date (trial flows) and NULL amount: NULL keys are one key.
+        # Repeated NULLs are one key: NULL date (trial flows), NULL amount.
         _flow(conn, "ins_john_roe", "trial_NCT1", 500000, None,
               "Clinical trial capital deployment — X investing ~$0.5M", copies=3, confidence="estimated")
         _flow(conn, "pol_sam_hill", "corp_ACME", None, day, "Congress member sold ? of ACME", copies=2)
@@ -553,24 +556,29 @@ def _ids(engine, table="wealth_flows"):
         return sorted(r[0] for r in conn.execute(text(f"SELECT id FROM {table}")))  # nosec B608
 
 
+def _exists(engine, name):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT to_regclass(:n) IS NOT NULL"), {"n": name}).scalar()
+
+
 def test_dedupe_survey_then_apply_keeps_the_lowest_id_of_each_flow(copies):
     dd = _dedupe()
     with copies.connect() as conn:
         before = dd.survey(conn)
     assert before == {"rows": 13, "distinct_flows": 6, "duplicates": 7,
-                      "conflicting_keys": 0, "index_exists": False}
+                      "conflicting_keys": 0, "index": "absent"}
     all_ids = _ids(copies)
 
     # The count under the lock must be the dry run's: anything else changes nothing.
     with pytest.raises(dd.Refused, match="expected 6 duplicates, found 7"), copies.begin() as conn:
         dd.apply(conn, expect_duplicates=6, backup_table="wealth_flows_dupes_test")
-    assert _ids(copies) == all_ids
+    assert _ids(copies) == all_ids and not _exists(copies, "wealth_flows_dupes_test")
 
     with copies.begin() as conn:
         out = dd.apply(conn, expect_duplicates=7, backup_table="wealth_flows_dupes_test")
     assert out["action"] == "applied" and out["deleted"] == 7
     assert out["after"] == {"rows": 6, "distinct_flows": 6, "duplicates": 0,
-                            "conflicting_keys": 0, "index_exists": True}
+                            "conflicting_keys": 0, "index": "valid"}
     kept, backed_up = _ids(copies), _ids(copies, "wealth_flows_dupes_test")
     assert sorted(kept + backed_up) == all_ids                   # nothing lost: every row kept or backed up
     with copies.connect() as conn:
@@ -584,56 +592,106 @@ def test_dedupe_survey_then_apply_keeps_the_lowest_id_of_each_flow(copies):
     # A second run finds nothing to do, and VACUUM runs outside a transaction.
     with copies.begin() as conn:
         assert dd.apply(conn, expect_duplicates=0, backup_table="wealth_flows_dupes_other")["action"] == "nothing_to_do"
+    assert not _exists(copies, "wealth_flows_dupes_other")
     dd.vacuum(copies)
 
 
-def test_dedupe_refuses_copies_that_differ_and_an_existing_backup(engine):
+def test_dedupe_keeps_a_null_apart_from_a_literal_sentinel(engine):
+    # Codex 2026-12-11: NULL and a literal equal to the index's sentinel are
+    # different reader keys. Same other columns and metadata: both are kept,
+    # and the unique index accepts both; repeated NULLs are still one flow.
+    dd = _dedupe()
+    day = date(2026, 12, 1)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO actors VALUES ('', 'blank id')"))
+        for frm, to, amount, d, imp in (
+            (None, "corp_ACME", 5, day, "x"), ("", "corp_ACME", 5, day, "x"),            # from_actor
+            ("ins_jane_doe", "corp_ACME", None, day, "x"), ("ins_jane_doe", "corp_ACME", 0, day, "x"),  # amount
+            ("ins_jane_doe", "corp_BETA", 5, None, "x"),                                     # flow_date
+            ("ins_jane_doe", "corp_BETA", 5, date.min, "x"),
+            ("ins_jane_doe", "corp_LMT", 5, day, None), ("ins_jane_doe", "corp_LMT", 5, day, ""),  # implication
+        ):
+            _flow(conn, frm, to, amount, d, imp)
+        conn.execute(text("UPDATE wealth_flows SET flow_date = '-infinity' WHERE flow_date = :d"), {"d": date.min})
+        _flow(conn, None, "corp_ACME", 5, day, "x", copies=2)                               # a real repeat of a NULL key
+    with engine.connect() as conn:
+        assert dd.survey(conn)["duplicates"] == 2 and dd.survey(conn)["distinct_flows"] == 8
+    with engine.begin() as conn:
+        out = dd.apply(conn, expect_duplicates=2, backup_table="wealth_flows_dupes_test")
+    assert out["after"]["rows"] == 8 and out["after"]["index"] == "valid"
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM wealth_flows WHERE from_actor IS NULL")).scalar() == 1
+        assert conn.execute(text("SELECT count(*) FROM wealth_flows WHERE from_actor = ''")).scalar() == 1
+        assert conn.execute(text("SELECT count(*) FROM wealth_flows WHERE implication IS NULL")).scalar() == 1
+        assert conn.execute(text("SELECT count(*) FROM wealth_flows WHERE implication = ''")).scalar() == 1
+        assert conn.execute(text("SELECT count(*) FROM wealth_flows WHERE flow_date = '-infinity'")).scalar() == 1
+
+
+def test_dedupe_refuses_before_any_change(engine):
     dd = _dedupe()
     day = date(2026, 12, 1)
     with engine.begin() as conn:
         _flow(conn, "ins_jane_doe", "corp_ACME", 1000, day, "Insider sold $1,000 of ACME", confidence="derived")
         _flow(conn, "ins_jane_doe", "corp_ACME", 1000, day, "Insider sold $1,000 of ACME", confidence="confirmed")
-    with pytest.raises(dd.Refused, match="1 flows have copies that differ"), engine.begin() as conn:
-        dd.apply(conn, expect_duplicates=1, backup_table="wealth_flows_dupes_test")
+    ids = _ids(engine)
+
+    def refused(match, backup="wealth_flows_dupes_test"):
+        with pytest.raises(dd.Refused, match=match), engine.begin() as conn:
+            dd.apply(conn, expect_duplicates=1, backup_table=backup)
+        assert _ids(engine) == ids
+
+    refused("1 flows have copies that differ")
     with engine.begin() as conn:   # NULL evidence against '[]' differs too
         conn.execute(text("UPDATE wealth_flows SET confidence = 'derived'"))
         conn.execute(text("UPDATE wealth_flows SET evidence = NULL WHERE id = (SELECT min(id) FROM wealth_flows)"))
-    with pytest.raises(dd.Refused, match="differ"), engine.begin() as conn:
-        dd.apply(conn, expect_duplicates=1, backup_table="wealth_flows_dupes_test")
+    refused("differ")
     with engine.begin() as conn:
         conn.execute(text("UPDATE wealth_flows SET evidence = '[]'"))
+    # An object already named like the index but not the expected one.
+    for ddl, why in (
+        ("CREATE INDEX uq_wealth_flows_natural_key ON wealth_flows (to_entity)", "not a valid, ready, whole-table unique"),
+        ("CREATE UNIQUE INDEX uq_wealth_flows_natural_key ON wealth_flows (id, to_entity)", "wrong number of key columns"),
+        (("CREATE UNIQUE INDEX uq_wealth_flows_natural_key ON wealth_flows (id, (from_actor IS NULL), "
+          "COALESCE(from_actor, ''::text), to_entity, (amount_estimate IS NULL), COALESCE(amount_estimate, 0::numeric), "
+          "(flow_date IS NULL), COALESCE(flow_date, '-infinity'::date), (implication IS NULL))"), "key expressions differ"),
+        ("CREATE TABLE uq_wealth_flows_natural_key (x int)", "not an index on wealth_flows"),
+    ):
+        with engine.begin() as conn:
+            conn.execute(text(ddl))
+        refused(why)
+        assert not _exists(engine, "wealth_flows_dupes_test")      # refused before the backup
+        with engine.begin() as conn:
+            kind = conn.execute(text("SELECT relkind FROM pg_class WHERE relname = 'uq_wealth_flows_natural_key'")).scalar()
+            conn.execute(text(f"DROP {'INDEX' if kind == 'i' else 'TABLE'} uq_wealth_flows_natural_key"))
+    with engine.begin() as conn:
         conn.execute(text("CREATE TABLE wealth_flows_dupes_test (id int)"))
-    with pytest.raises(dd.Refused, match="already exists"), engine.begin() as conn:
-        dd.apply(conn, expect_duplicates=1, backup_table="wealth_flows_dupes_test")
-    with pytest.raises(dd.Refused, match="backup table name"), engine.begin() as conn:
-        dd.apply(conn, expect_duplicates=1, backup_table="wealth_flows; DROP TABLE actors")
-    with engine.connect() as conn:
-        assert dd.survey(conn)["rows"] == 2 and not dd.survey(conn)["index_exists"]
+    refused("already exists")
+    refused("backup table name", backup="wealth_flows; DROP TABLE actors")
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE wealth_flows ALTER COLUMN to_entity DROP NOT NULL"))
+    refused("to_entity is not NOT NULL", backup="wealth_flows_dupes_other")
     with pytest.raises(SystemExit):
         dd._parse_args(["--apply"])                                # --apply needs --expect-duplicates
 
 
-def test_writers_skip_a_copy_once_the_unique_index_exists(copies, enrich):
+def test_after_the_index_a_colliding_writer_fails_instead_of_duplicating(copies, enrich):
+    # Until the writers move to an explicit ON CONFLICT on this index (a
+    # follow-up with the migration that records it), a copy an overlapping run
+    # wrote makes the second insert fail; it is never stored twice.
+    from sqlalchemy.exc import IntegrityError
+
     dd = _dedupe()
     with copies.begin() as conn:
         dd.apply(conn, expect_duplicates=7, backup_table="wealth_flows_dupes_test")
-    # An overlapping run: its key cache was loaded before the other run wrote.
-    enrich._existing_flows = set()
+    enrich._existing_flows = set()        # an overlapping run: its key cache predates the other run's insert
+    with pytest.raises(IntegrityError, match="uq_wealth_flows_natural_key"), copies.begin() as conn:
+        enrich._upsert_flow(conn, "ins_jane_doe", "corp_ACME", 1000.0, "derived",
+                            date(2026, 12, 1), "Insider sold $1,000 of ACME")
+    with pytest.raises(IntegrityError), copies.begin() as conn:   # a NULL-date key collides too
+        _flow(conn, "ins_john_roe", "trial_NCT1", 500000, None,
+              "Clinical trial capital deployment — X investing ~$0.5M", confidence="estimated")
+    enrich._existing_flows = None         # a sequential run skips it as before
     with copies.begin() as conn:
         assert enrich._upsert_flow(conn, "ins_jane_doe", "corp_ACME", 1000.0, "derived",
                                    date(2026, 12, 1), "Insider sold $1,000 of ACME") is False
-        assert enrich._upsert_flow(conn, "ins_jane_doe", "corp_ACME", 1002.0, "derived",
-                                   date(2026, 12, 1), "Insider sold $1,000 of ACME") is True
-    # NULL date and NULL amount keys conflict too (the trial and no-amount shapes).
-    with copies.begin() as conn:
-        for amount, day, imp in ((500000, None, "Clinical trial capital deployment — X investing ~$0.5M"),
-                                 (None, date(2026, 12, 1), "Congress member sold ? of ACME")):
-            frm = "ins_john_roe" if day is None else "pol_sam_hill"
-            to = "trial_NCT1" if day is None else "corp_ACME"
-            conf = "estimated" if day is None else "derived"
-            n = conn.execute(text(
-                "INSERT INTO wealth_flows (from_actor, to_entity, amount_estimate, confidence, flow_date, implication) "
-                "VALUES (:f, :t, :a, :c, :d, :i) ON CONFLICT DO NOTHING"),
-                {"f": frm, "t": to, "a": amount, "c": conf, "d": day, "i": imp}).rowcount
-            assert n == 0
-    assert _count(copies) == 7
+    assert _count(copies) == 6
