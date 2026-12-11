@@ -117,7 +117,11 @@ def test_empty_sweep_narrative_without_counts_keeps_the_old_sentence() -> None:
         regime_signature="divergent", narrative="",
     )
     text = ur.build_narrative(report)
-    assert text.endswith("no high/medium verdicts found — stand down.")
+    # The old sentence, then only the ranking-only note (GRID #1423).
+    assert text.endswith(
+        "no high/medium verdicts found — stand down. Ranking only: the sweep "
+        "issues no tickets (no point-in-time price)."
+    )
 
 
 def test_a_ranked_sweep_narrative_is_unchanged() -> None:
