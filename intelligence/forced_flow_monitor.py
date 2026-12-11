@@ -21,16 +21,40 @@ The module is deliberately thin — it reads existing dealer_gamma output
 and decorates it with the calendar + threshold logic. It does NOT recompute
 GEX (that lives in physics/dealer_gamma.py).
 
-Designed to be called by hermes_operator.run_intelligence_tasks once per
-trading day at ~06:30 ET (pre-open briefing window).
+Designed to be called by hermes_operator.run_intelligence_tasks once a day;
+Hermes runs it at 06:00-06:40 UTC (01:00-02:40 New York time), and the
+window's reference day is the New York date.
+
+Calendar sources (D0 gap G12):
+
+* Sessions, holidays and early closes come from the pinned XNYS Session
+  manifests (``ingestion.market_calendar.SessionManifest`` over
+  ``analysis.factory_session_calendar.PRESCREEN_PINS + PINS``, the parts the
+  market-state record stitches). "Trading days" are manifest Sessions, never
+  weekday arithmetic. Outside the manifests' Coverage the answer is unknown
+  and the calendar refuses (owner's decision 2026-12-02, "Keep refusing").
+* FOMC statement days come from ``config/econ_release_dates.json`` (built by
+  ``scripts/build_econ_release_dates.py`` from the Federal Reserve's own FOMC
+  calendar pages: statement day = last day of a scheduled meeting). A window
+  that reaches past the last listed statement day refuses rather than report
+  "no FOMC". The runway test in ``tests/test_session_manifest.py`` fails 90
+  days before either source runs out.
+* The FOMC file lists the schedule as it happened (cancelled meetings
+  dropped, unscheduled ones never listed), so a historical replay sees the
+  realized schedule, not the one known on the day.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta, timezone
+from bisect import bisect_left, bisect_right
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger as log
 from sqlalchemy import text
@@ -43,22 +67,76 @@ from sqlalchemy.engine import Engine
 GAMMA_FLIP_PROXIMITY_PCT = 1.5      # spot within X% of flip = threshold tripped
 WALL_PROXIMITY_PCT = 2.0            # spot within X% of put/call wall
 REALIZED_IMPLIED_PREMIUM_PCT = 20.0  # realized > implied by this much = short-gamma confirm
-OPEX_WEEK_LOOKAHEAD_DAYS = 10       # how far out to scan the calendar
+OPEX_WEEK_LOOKAHEAD_DAYS = 10       # how far out to scan the calendar, in XNYS Sessions
 WATERFALL_ALERT_THRESHOLD = 2       # >= N tripped conditions triggers alert
 
 
-# 2026 FOMC statement release dates (approximate, update annually from fed.gov).
-# Source: Federal Reserve 2026 FOMC meeting calendar.
-FOMC_DATES_2026: list[date] = [
-    date(2026, 1, 28),
-    date(2026, 3, 18),
-    date(2026, 4, 29),
-    date(2026, 6, 17),
-    date(2026, 7, 29),
-    date(2026, 9, 16),
-    date(2026, 10, 28),
-    date(2026, 12, 9),
-]
+ET = ZoneInfo("America/New_York")
+REGULAR_CLOSE_ET = time(16, 0)
+
+#: FOMC statement days, from the Fed's calendar pages (see the module docstring).
+FOMC_SOURCE = Path(__file__).resolve().parents[1] / "config" / "econ_release_dates.json"
+
+
+class CalendarCoverageError(ValueError):
+    """The window reaches outside what a calendar source covers: the answer is unknown, never "none"."""
+
+
+@dataclass(frozen=True)
+class FomcSchedule:
+    """Scheduled FOMC statement days and the date range the source answers for."""
+
+    days: tuple[date, ...]
+    covers_from: date
+    covers_through: date            # the last listed statement day
+    source: str
+    sha256: str
+    generated_at: str | None = None
+
+    def between(self, start: date, end: date) -> list[date]:
+        """Statement days in [start, end]; raises CalendarCoverageError past the source's coverage."""
+        if start < self.covers_from or end > self.covers_through:
+            raise CalendarCoverageError(
+                f"FOMC schedule covers {self.covers_from}..{self.covers_through}, window is {start}..{end}; "
+                "regenerate config/econ_release_dates.json (scripts/build_econ_release_dates.py)"
+            )
+        return [d for d in self.days if start <= d <= end]
+
+    def provenance(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "sha256": self.sha256,
+            "generated_at": self.generated_at,
+            "covers_from": self.covers_from.isoformat(),
+            "covers_through": self.covers_through.isoformat(),
+        }
+
+
+def load_fomc_schedule(path: Path = FOMC_SOURCE) -> FomcSchedule:
+    """Read the FOMC statement days from the generated release-dates file. Raises when it lists none."""
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    days = tuple(sorted(date.fromisoformat(x) for x in (doc.get("events") or {}).get("fomc") or []))
+    if not days:
+        raise CalendarCoverageError(f"{path.name} lists no FOMC statement days")
+    start = doc.get("start")
+    return FomcSchedule(
+        days=days,
+        covers_from=date.fromisoformat(start) if start else days[0],
+        covers_through=days[-1],
+        source="config/econ_release_dates.json",
+        sha256=hashlib.sha256(raw).hexdigest(),
+        generated_at=doc.get("generated_at"),
+    )
+
+
+@lru_cache(maxsize=1)
+def xnys_calendar() -> Any:
+    """The pinned XNYS Session manifest (PRESCREEN_PINS + PINS), loaded once; every part passes its pin."""
+    from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
+    from ingestion.market_calendar import SessionManifest
+
+    return SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), overlap=True)
 
 
 # ── Data Classes ─────────────────────────────────────────────────────────
@@ -90,7 +168,8 @@ class CalendarEvent:
     kind: str                       # QUARTERLY_OPEX / MONTHLY_OPEX / JHEQX_ROLL /
                                     # FOMC / AUTOCALL_OBS
     label: str
-    trading_days_out: int
+    trading_days_out: int           # XNYS Sessions after the reference day, up to and including this one
+    close_et: str = "16:00"         # the Session's close in New York time; "13:00" on an early close
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -98,7 +177,19 @@ class CalendarEvent:
             "kind": self.kind,
             "label": self.label,
             "trading_days_out": self.trading_days_out,
+            "close_et": self.close_et,
         }
+
+
+@dataclass(frozen=True)
+class CalendarWindow:
+    """The forced-flow calendar for the Sessions after ``ref_date`` through ``horizon``."""
+
+    ref_date: date
+    horizon: date
+    events: list[CalendarEvent]
+    early_closes: list[dict[str, str]]
+    provenance: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -125,12 +216,16 @@ class MorningBriefing:
     thresholds: list[ForcedFlowThreshold]
     waterfall_risk_score: int
     posture: dict[str, str]         # LEVER / CONDITION / THESIS / INVALIDATION
+    early_closes: list[dict[str, str]] = field(default_factory=list)
+    calendar: dict[str, Any] = field(default_factory=dict)   # which calendars the window was counted on
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "generated_at": self.generated_at,
             "regime": asdict(self.regime),
             "upcoming_events": [e.to_dict() for e in self.upcoming_events],
+            "early_closes": self.early_closes,
+            "calendar": self.calendar,
             "thresholds": [t.to_dict() for t in self.thresholds],
             "waterfall_risk_score": self.waterfall_risk_score,
             "posture": self.posture,
@@ -175,104 +270,150 @@ def _third_friday(year: int, month: int) -> date:
     return first_friday + timedelta(days=14)
 
 
-def _last_business_day(year: int, month: int) -> date:
-    """Return the last business day of the given month (approx JHEQX roll)."""
-    if month == 12:
-        next_month = date(year + 1, 1, 1)
-    else:
-        next_month = date(year, month + 1, 1)
-    last = next_month - timedelta(days=1)
-    while last.weekday() >= 5:  # Saturday/Sunday
-        last -= timedelta(days=1)
-    return last
+def _month_end(year: int, month: int) -> date:
+    nxt = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return nxt - timedelta(days=1)
 
 
-def _trading_days_between(start: date, end: date) -> int:
-    """Count weekdays between two dates (holiday-naive approximation)."""
-    if end < start:
-        return -1
-    days = 0
-    cur = start
-    while cur < end:
-        cur += timedelta(days=1)
-        if cur.weekday() < 5:
-            days += 1
-    return days
+def _months(start: date, end: date) -> list[tuple[int, int]]:
+    out, y, m = [], start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        out.append((y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def _opex_session(days: tuple[date, ...], year: int, month: int) -> date | None:
+    """The listed-options expiration Session: the third Friday, or the last Session before it when that
+    Friday is not a Session (Good Friday 2025-04-18, Juneteenth 2026-06-19 and 2027-06-18). Same rule as
+    ``analysis.module_factory.opex_days``."""
+    third = _third_friday(year, month)
+    i = bisect_right(days, third)
+    if i and days[i - 1].year == year and days[i - 1].month == month:
+        return days[i - 1]
+    return None
+
+
+def _last_session(days: tuple[date, ...], year: int, month: int) -> date | None:
+    """The month's last Session (JHEQX / buffer-ETF quarterly roll day)."""
+    i = bisect_right(days, _month_end(year, month))
+    if i and days[i - 1].year == year and days[i - 1].month == month:
+        return days[i - 1]
+    return None
+
+
+def _close_et(session: Any) -> time:
+    return session.closes.astimezone(ET).time()
+
+
+def calendar_window(
+    ref_date: date | None = None,
+    lookahead_days: int = OPEX_WEEK_LOOKAHEAD_DAYS,
+    *,
+    sessions: Any | None = None,
+    fomc: FomcSchedule | None = None,
+) -> CalendarWindow:
+    """Forced-flow dates from ``ref_date`` through the ``lookahead_days``-th XNYS Session after it.
+
+    Includes monthly and quarterly OPEX (third Friday, or the Session before it when that Friday is closed),
+    autocall observation clusters (on quarterly OPEX), the JHEQX roll (last Session of Mar/Jun/Sep/Dec) and
+    FOMC statement days, each with its Session count from ``ref_date`` and its close. Early closes in the
+    window are listed separately: they shorten the day the close-of-day flows have to clear in.
+
+    Raises CalendarCoverageError when the window (through the end of the horizon's month, so a month's OPEX
+    and last Session are known) leaves the XNYS manifests' Coverage or the FOMC schedule's.
+    """
+    cal = sessions if sessions is not None else xnys_calendar()
+    fomc = fomc if fomc is not None else load_fomc_schedule()
+    if ref_date is None:
+        ref_date = datetime.now(ET).date()
+    if type(lookahead_days) is not int or lookahead_days < 1:
+        raise ValueError("lookahead_days must be a positive whole number of Sessions")
+    if not cal.covers(ref_date):
+        raise CalendarCoverageError(
+            f"{ref_date} is outside the pinned XNYS calendar ({cal.start}..{cal.end}); pin the next manifest"
+        )
+
+    days: tuple[date, ...] = cal.days
+    first_after = bisect_right(days, ref_date)
+    if first_after + lookahead_days > len(days):
+        raise CalendarCoverageError(
+            f"the {lookahead_days} Sessions after {ref_date} run past the pinned XNYS calendar (ends {cal.end})"
+        )
+    horizon = days[first_after + lookahead_days - 1]
+    if not cal.covers(_month_end(horizon.year, horizon.month)):
+        raise CalendarCoverageError(
+            f"the pinned XNYS calendar ends {cal.end}, before the end of {horizon:%Y-%m}; pin the next manifest"
+        )
+
+    def session_event(day: date, kind: str, label: str) -> CalendarEvent:
+        session = cal.for_date(day)
+        if session is None:
+            raise CalendarCoverageError(f"{kind} date {day} is not an XNYS Session")
+        close = _close_et(session)
+        if close != REGULAR_CLOSE_ET:
+            label = f"{label}, early close {close:%H:%M} ET"
+        return CalendarEvent(
+            event_date=day,
+            kind=kind,
+            label=label,
+            trading_days_out=bisect_right(days, day) - first_after,
+            close_et=f"{close:%H:%M}",
+        )
+
+    events: list[CalendarEvent] = []
+    for year, month in _months(ref_date, horizon):
+        opex = _opex_session(days, year, month)
+        if opex is not None and ref_date <= opex <= horizon:
+            quarterly = month in (3, 6, 9, 12)
+            name = "Quarterly OPEX" if quarterly else "Monthly OPEX"
+            events.append(session_event(
+                opex, "QUARTERLY_OPEX" if quarterly else "MONTHLY_OPEX", f"{name} ({opex:%b %Y})",
+            ))
+            if quarterly:
+                events.append(session_event(
+                    opex, "AUTOCALL_OBS", "Autocall quarterly observation cluster (SX5E/KOSPI/NKY)",
+                ))
+        if month in (3, 6, 9, 12):
+            roll = _last_session(days, year, month)
+            if roll is not None and ref_date <= roll <= horizon:
+                events.append(session_event(roll, "JHEQX_ROLL", "JHEQX + buffer ETF quarterly collar roll"))
+
+    for day in fomc.between(ref_date, horizon):
+        events.append(session_event(day, "FOMC", "FOMC statement"))
+
+    events.sort(key=lambda e: (e.event_date, e.kind))
+    early = []
+    for day in days[bisect_left(days, ref_date):first_after + lookahead_days]:   # Sessions in [ref, horizon]
+        close = _close_et(cal.for_date(day))
+        if close != REGULAR_CLOSE_ET:
+            early.append({"date": day.isoformat(), "close_et": f"{close:%H:%M}"})
+    return CalendarWindow(
+        ref_date=ref_date,
+        horizon=horizon,
+        events=events,
+        early_closes=early,
+        provenance={
+            "trading_days": "XNYS Sessions from the pinned manifests",
+            "xnys": cal.version,
+            "xnys_covers": [cal.start.isoformat(), cal.end.isoformat()],
+            "fomc": fomc.provenance(),
+            "ref_date": ref_date.isoformat(),
+            "horizon": horizon.isoformat(),
+            "lookahead_sessions": lookahead_days,
+        },
+    )
 
 
 def upcoming_calendar_events(
     ref_date: date | None = None,
     lookahead_days: int = OPEX_WEEK_LOOKAHEAD_DAYS,
+    *,
+    sessions: Any | None = None,
+    fomc: FomcSchedule | None = None,
 ) -> list[CalendarEvent]:
-    """Enumerate forced-flow dates within the lookahead window.
-
-    Returns events sorted by date. Includes monthly OPEX, quarterly OPEX,
-    JHEQX roll (last biz day of quarter), FOMC statement days, and autocall
-    observation dates (approximated as quarterly OPEX + 0).
-    """
-    if ref_date is None:
-        ref_date = datetime.now(timezone.utc).date()
-
-    horizon = ref_date + timedelta(days=lookahead_days + 7)  # pad for weekends
-    events: list[CalendarEvent] = []
-
-    # Monthly and quarterly OPEX (3rd Friday)
-    cur_year, cur_month = ref_date.year, ref_date.month
-    for _ in range(3):  # this month + 2 ahead covers 10-day lookahead
-        opex = _third_friday(cur_year, cur_month)
-        if ref_date <= opex <= horizon:
-            is_quarterly = cur_month in (3, 6, 9, 12)
-            kind = "QUARTERLY_OPEX" if is_quarterly else "MONTHLY_OPEX"
-            label = (
-                f"Quarterly OPEX ({opex.strftime('%b %Y')})"
-                if is_quarterly
-                else f"Monthly OPEX ({opex.strftime('%b %Y')})"
-            )
-            events.append(CalendarEvent(
-                event_date=opex,
-                kind=kind,
-                label=label,
-                trading_days_out=_trading_days_between(ref_date, opex),
-            ))
-            # Autocall observation cluster on quarterly OPEX
-            if is_quarterly:
-                events.append(CalendarEvent(
-                    event_date=opex,
-                    kind="AUTOCALL_OBS",
-                    label="Autocall quarterly observation cluster (SX5E/KOSPI/NKY)",
-                    trading_days_out=_trading_days_between(ref_date, opex),
-                ))
-        # Advance to next month
-        if cur_month == 12:
-            cur_year += 1
-            cur_month = 1
-        else:
-            cur_month += 1
-
-    # JHEQX quarterly roll = last business day of Mar/Jun/Sep/Dec
-    for qm in (3, 6, 9, 12):
-        for y in (ref_date.year, ref_date.year + 1):
-            roll = _last_business_day(y, qm)
-            if ref_date <= roll <= horizon:
-                events.append(CalendarEvent(
-                    event_date=roll,
-                    kind="JHEQX_ROLL",
-                    label="JHEQX + buffer ETF quarterly collar roll",
-                    trading_days_out=_trading_days_between(ref_date, roll),
-                ))
-
-    # FOMC statement days
-    for fomc in FOMC_DATES_2026:
-        if ref_date <= fomc <= horizon:
-            events.append(CalendarEvent(
-                event_date=fomc,
-                kind="FOMC",
-                label="FOMC statement",
-                trading_days_out=_trading_days_between(ref_date, fomc),
-            ))
-
-    events.sort(key=lambda e: (e.event_date, e.kind))
-    return events
+    """The window's forced-flow events, sorted by date (see :func:`calendar_window`)."""
+    return calendar_window(ref_date, lookahead_days, sessions=sessions, fomc=fomc).events
 
 
 # ── Regime + Threshold Checks ────────────────────────────────────────────
@@ -474,7 +615,8 @@ def build_posture(
 def build_morning_briefing(engine: Engine) -> MorningBriefing:
     """Orchestrate the full morning briefing."""
     regime = check_gamma_regime(engine)
-    events = upcoming_calendar_events()
+    window = calendar_window()
+    events = window.events
     thresholds = scan_thresholds(regime, events)
     score = sum(1 for t in thresholds if t.tripped)
     posture = build_posture(regime, events, thresholds)
@@ -486,6 +628,8 @@ def build_morning_briefing(engine: Engine) -> MorningBriefing:
         thresholds=thresholds,
         waterfall_risk_score=score,
         posture=posture,
+        early_closes=window.early_closes,
+        calendar=window.provenance,
     )
 
 
