@@ -28,7 +28,7 @@ backfill a clock and must not read an outcome.
 ### 2.1 Source
 
 **Tiingo end-of-day prices**, the `/tiingo/daily/<id>/prices` endpoint, through GRID's existing key
-(contract §5.1 universe: "Tiingo EOD including delisted names, existing key, no new vendor"). This is the
+(contract §5.1 universe: "Computed from Tiingo EOD including delisted names (existing key, no new vendor)"). This is the
 same source, and the same retrieved files, that the G3 universe was built from: manifest input
 `tiingo.eod_incl_delisted`, registered with G3's closure on 2026-12-11.
 
@@ -91,7 +91,8 @@ window, a duplicate or non-session date, a missing or non-finite `close`, `adjCl
 `splitFactor`, a session of the volatility window, after P₋₁ or day 0 with no row (`required_sessions`), or a
 permanent id other than the request's (`payload_errors`). `generation_file_errors` checks a file's bytes against the generation's
 manifest, and the manifest against the pinned sha256, before any line is read; nothing in this module makes a caller run it first, so the D1 look gate must call
-it before `file_input_rows` on every file and test that order. It computes C₀ / P₋₁ only
+it before `file_input_rows` on every file and test that order. `snapshot_digest` does not itself run `payload_errors`: the look gate must digest only requests that passed,
+and say how refused requests are recorded. It computes C₀ / P₋₁ only
 from rows with no errors (`day0_ratio`), keeps only the canonical fields (`canonical_payload`: date,
 `close`, `adjClose`, `divCash`, `splitFactor`, dates as `YYYY-MM-DD`) and identifies a look's input rows
 by the generation and the sha256 of every request's canonical rows (`snapshot_digest`).
@@ -290,7 +291,9 @@ Every result produced under this exception must not claim, and the review must r
   D1 members traded OTC at their event is **not measured** (§4).
 - **A company's last bar in the generation may not be its own.** SUPN's last bar (2026-11-04, §3.6) equals its
   other company's close after a two-session gap; whether ended companies' last bars in 2012–2025 are their
-  own last trades is not measured. An event whose day 0 is its company's last bar is counted and reported
+  own last trades is not measured. Known cases where the last bar is not the company's end exist: the store's
+  reference (`docs/reference/SMALLCAP_UNIVERSE.md`) records 717 companies Tiingo still marks active whose
+  histories stop in 2023–2026 (stale files), so a last bar in those years can be a stale file, not an end. An event whose day 0 is its company's last bar is counted and reported
   with every look (§2.7). This draft does not exclude such events at the input: knowing that day 0 is a
   company's last bar uses the future (the company ends there), and such an event has no day +1 open in its
   file, so its entry is an outcome that stays UNAVAILABLE under contract §2.2 anyway.
@@ -460,7 +463,8 @@ Two checks of generation `g-55610e7331c3126c`, on its 2026 rows only (2026-01-01
 before 2026 is parsed: such lines are skipped on their first ten characters. No D1 event, acceptance,
 universe row or outcome is read, and nothing is written into the store.
 
-**(a) The generation's own adjustment** (`g15_vintage_ratio_check.py`, run 2026-12-11 19:54:59Z → 19:55:41Z).
+**(a) The generation's own adjustment** (`g15_vintage_ratio_check.py`, run 2026-12-11; the start and end times are from the session's console, not a
+retained file).
 Every one of the 9,471 price files was re-hashed against `panel-manifest.json` (sha256 `6bc80fe5…6625ea`):
 0 mismatches. 5,578 files have 2026 rows (1,150,804 rows, none blank). For each pair of consecutive rows the
 adjusted ratio `adjClose_s / adjClose_{s−1}` is compared with what the as-traded closes give:
@@ -477,12 +481,12 @@ The 38,420 pairs before a later split are the **measured split half of the invar
 391 split ex-dates fell in the generation's 2026 rows (336 of them reverse splits), and the adjusted ratio of
 every earlier no-action pair still equals the as-traded ratio. The dividend-day differences are Tiingo's own
 factor. `g15_context.result.json` lists the 23 beyond 1 % with the row and the row before it: in 20 the
-dividend is at least 10 % of the previous close (the four largest differences: 98 %, 86 %, 49 % and 84 % of
+dividend is at least 10 % of the previous close (the four largest differences: 98 %, 85 %, 49 % and 84 % of
 it; for example 13.56 on a previous close of 15.86), in the other 3 it is 1.1–6.2 %. Where the vendor's
 adjusted ratio is not C / (P − dividend), the exception uses the vendor's (§2.3, "Action days").
 
 **(b) The generation against the closes GRID held** (`g15_vintage_vs_held.sql`, `g15_vintage_vs_held_run.sh`,
-`g15_vintage_vs_held_combine.py`; run 2026-12-11 20:27:27Z → 20:28:15Z). GRID's as-traded close series
+`g15_vintage_vs_held_combine.py`; run 2026-12-11, times not retained). GRID's as-traded close series
 `YF:<T>:close` (source TIINGO) for every ticker that a company with 2026 rows in the generation carries, joined
 by ticker where exactly one company's traded life covers the date (750 keys ambiguous, 394 with no generation
 row: excluded and counted). 2,726 tickers, 455,894 session keys compared; equal means within 1e-9 relative.
@@ -513,7 +517,11 @@ SUPN**:
   step from 10-30; whether that bar is the company's own last trade or the other company's price is **not
   resolved**.
 
-**Ended companies.** 696 companies with a file ended in 2026 (last traded day 2026-11-12 or earlier). 87 of
+**Ended companies.** 696 companies with a file ended in 2026 by the receipt's cutoff (last traded day 2026-11-12 or
+earlier). That cutoff is one session wider than the store's own ended rule (`ENDED_GAP_SESSIONS` = 5, which
+needs 2026-11-11 or earlier); the receipt's docstring calls it the store's rule, which it is not exactly. The G3
+store receipt (`g3_tiingo_store.result.json`) and the coverage manifest record 670 ended in 2026; how much of
+the difference is this one session is not measured. 87 of
 them were held by GRID under their ticker, and 52 for at least one of their last 40 traded days (1,639 keys).
 Only SUPN (37 keys) and KPTI (1 rounding) differ there.
 
@@ -531,7 +539,8 @@ store's own tickers.
 **Which file produced which result.** (a) `g15_vintage_ratio_check.py` → `g15_vintage_ratio_check.result.json`;
 (b) `g15_vintage_vs_held.sql` run by `g15_vintage_vs_held_run.sh` into `g15_vintage_vs_held_combine.py` →
 `g15_vintage_vs_held.result.json`; `g15_supn_reread.py` → `g15_supn_reread.result.json`; `g15_context.py` →
-`g15_context.result.json` and `g15_context.sql` → `g15_context.result.tsv` (run 2026-12-11 20:43:54Z, after
+`g15_context.result.json` (its `asked_at` is 2026-12-11 20:43:54Z) and `g15_context.sql` →
+`g15_context.result.tsv` (run the same evening; its time is not retained), both after
 the review of #1645). The sha256 of every one of these files is in the draft closure's `retained_evidence`;
 the result files do not carry their scripts' hashes themselves. Every run was made from a temporary
 directory on the store's host, removed afterwards with its intermediate files (the runner's `batch.*`

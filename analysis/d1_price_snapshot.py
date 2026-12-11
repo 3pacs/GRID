@@ -6,7 +6,8 @@ generation :data:`GENERATION` (Tiingo end-of-day prices, one request per company
 start 2009-01-02, vintage 2026-11-19; manifest input ``tiingo.eod_incl_delisted``), whose
 ``panel-manifest.json`` has sha256 :data:`PANEL_MANIFEST_SHA256`. Each event's inputs are read from its
 company's file in that generation, **fenced to the event's own request**: the 61 closes of the
-volatility window ending at P-1, then day 0, and nothing later. So no price after an event's own day 0
+volatility window ending at P-1, then every session after P-1 through day 0 (day 0 alone, or the session
+§5.1 skips and day 0; :func:`required_sessions`), and nothing later. So no price after an event's own day 0
 is in that event's input rows (no entry open, no +5 or +20 session close of that event). The rule is per
 request, not per store: a later event of the same issuer, or a placebo shifted later, legitimately holds
 an earlier event's outcome closes inside its own volatility window, because they are in the past for it.
@@ -77,7 +78,7 @@ PAYLOAD_FIELDS = ("date", "close", "adjClose", "divCash", "splitFactor")
 
 @dataclass(frozen=True)
 class InputRequest:
-    """One event's price-input request: the window that ends at P-1, then day 0, and nothing later."""
+    """One event's price-input request: the window that ends at P-1, then every session through day 0, nothing later."""
 
     perma_ticker: str
     ticker: str

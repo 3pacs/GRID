@@ -316,3 +316,17 @@ def test_the_skipped_session_before_a_second_session_day0_is_required() -> None:
 
 def test_required_sessions_for_a_first_session_day0_is_window_then_day0(req: P.InputRequest) -> None:
     assert P.required_sessions(req) == [*_sessions(req.start, PREV), DAY0]
+
+
+@pytest.mark.parametrize("p_prev, day0, between", [
+    (date(2015, 4, 2), date(2015, 4, 6), []),                      # Good Friday 2015 between: day 0 is the first session
+    (date(2015, 4, 2), date(2015, 4, 7), [date(2015, 4, 6)]),      # ... and the second
+    (date(2015, 11, 25), date(2015, 11, 30), [date(2015, 11, 27)]),  # Thanksgiving, then the day after, skipped
+])
+def test_required_sessions_step_over_holidays(p_prev: date, day0: date, between: list[date]) -> None:
+    r = P.input_request("US000000000042", "ABC", p_prev, day0)
+    assert P.required_sessions(r)[-len(between) - 1:] == [*between, day0]
+    text = _file_text(r, end=date(2015, 12, 31))
+    rows = P.file_input_rows(r, text)
+    assert [x["date"][:10] for x in rows] == [d.isoformat() for d in P.required_sessions(r)]
+    assert P.payload_errors(r, rows, "US000000000042") == []
