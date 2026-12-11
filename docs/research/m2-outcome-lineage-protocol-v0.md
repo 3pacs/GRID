@@ -1,16 +1,23 @@
-# M2 outcome lineage and staged research protocol, v0 (draft, unreviewed)
+# M2 outcome lineage and staged research protocol, v0 (adopted)
 
 Issue: [#960](https://github.com/3pacs/GRID/issues/960). Milestone: M2, "Evidence-based outcome learning protocol".
 Machine-readable companion: [`m2-outcome-lineage-v0.json`](m2-outcome-lineage-v0.json). The companion is held to
 the code by `tests/test_m2_outcome_lineage_map.py`.
 
-**Status: DRAFT v0, revision 7** (answers the reviewer's HOLDs 6033027329 on `393cde73`, 6033670709 on
-`4aa18aee`, 6033699395 on `bc0e85db`, 6033821128 on `3c0c79a9`, 6033941569 on `c7be57b6` and 6034193990 on
-`e017229b`; the change maps are §7–§12). It is unreviewed and unsigned, and it authorises nothing. It adds no research job, production
-scoring or learning, evaluation run, DDL, historical rewrite, promotion or trading action. Only the research owner
-can adopt it, and only after the independent reviewer's pass (§6). Adoption is a separate commit that pins this
-file's hash. The D0 contract ([#1129](https://github.com/3pacs/GRID/issues/1129), draft PR #1142) is the first
-application of this protocol. Where D0 already fixes a rule, this document cites it and does not restate or amend it.
+**Status: ADOPTED v0, revision 7, 2026-12-11.** The operator decided adoption on 2026-12-08
+([#960](https://github.com/3pacs/GRID/issues/960#issuecomment-7531556855)) and confirmed the §6.1 roles: Claude is the
+research owner, and reviews from then on come from an independent Claude reviewer session with fresh context. Codex's
+scoped source ACCEPT at `cbc734ee` (review 6034359855) is the §6.2 reviewer pass for revision 7, which answered the
+reviewer's HOLDs 6033027329 on `393cde73`, 6033670709 on `4aa18aee`, 6033699395 on `bc0e85db`, 6033821128 on
+`3c0c79a9`, 6033941569 on `c7be57b6` and 6034193990 on `e017229b` (the change maps are §7–§12).
+
+This is the §6.3 adoption commit. Only the title and this status paragraph differ from revision 7: from §1 to the end
+the text is byte-identical to `cbc734ee`, and `tests/test_m2_outcome_lineage_map.py` pins both that and this file's
+sha256. Any later edit is a new version, never a re-pin. From this commit, evaluation runs under this protocol may
+start (§6.4); each enters at S0 under its own registration. Adoption itself adds no research job, production scoring
+or learning, evaluation run, DDL, historical rewrite, promotion or trading action. The D0 contract
+([#1129](https://github.com/3pacs/GRID/issues/1129)) is the first application of this protocol. Where D0 already
+fixes a rule, this document cites it and does not restate or amend it.
 
 ## 1. What already exists (reuse, do not rebuild)
 
