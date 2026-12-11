@@ -25,6 +25,12 @@ ROOT = Path(__file__).resolve().parents[1]
 REC = ROOT / "docs" / "research" / "d0-receipts"
 TIINGO, UNIVERSE = "tiingo.eod_incl_delisted", "universe.liquid_us_equity_pit"
 RUN_REVISION = "7305013cb2dbc69bd09210e280d823c3ab7098e3"
+#: The builder's dependencies as they were at RUN_REVISION (``git show 7305013c:<path> | sha256sum``).
+DEPENDENCIES_AT_RUN = {
+    "analysis/cross_section_factory.py": "fa28a9a2e53ebb6c4436d5e54c1ff0c280dea8287e50374f163b1c8cd12558ae",
+    "analysis/smallcap_universe.py": "fc509f81786788439b58361cc39e49529b4529a41cbb80b93f77553c1080c5c1",
+    "intelligence/people_events_pipeline/rules.py": "b3d6b86c4dda5cc5ed5f7c1a3d59be2b8137f1d28c00d48adbdf9439a50d0167",
+}
 PINNED_MODULE = "4ef3ac453b4f70ec42978697d058236a899c5d7b2ec7015c7ee8ba1951b6b8e5"
 
 
@@ -195,9 +201,24 @@ def _keys(obj: object) -> list[str]:
     return []
 
 
+def _numbers(obj: object, path: str = "") -> list[tuple[str, object]]:
+    if isinstance(obj, dict):
+        return [x for k, v in obj.items() for x in _numbers(v, f"{path}/{k}")]
+    if isinstance(obj, list):
+        return [x for n, v in enumerate(obj) for x in _numbers(v, f"{path}[{n}]")]
+    return [(path, obj)] if isinstance(obj, (int, float)) and not isinstance(obj, bool) else []
+
+
 def test_no_receipt_carries_a_price_derived_value(receipt: dict, summary: dict, store: dict) -> None:
-    assert [k for k in _keys(receipt) if _PRICE_KEY.search(k)] == []
-    assert [k for k in _keys(store) if _PRICE_KEY.search(k)] == []
+    export = _json("g3_security_master_export.result.json")
+    for body in (receipt, store, export):
+        assert [k for k in _keys(body) if _PRICE_KEY.search(k)] == []
+    # #1636 review note 3: values too, not only key names. Every number is an integer count, except the window
+    # shares (fractions of events) and, in the summary, the rule's floor.
+    for body in (receipt, store, export, summary):
+        for path, v in _numbers(body):
+            if isinstance(v, float):
+                assert path.startswith("/share_of_window_events/") and 0 <= v <= 1 or path == "/rule/floor_usd", path
     # the summary's only such key is the rule's own description of the measure
     assert [k for k in _keys(summary) if _PRICE_KEY.search(k)] == ["dollar_volume"]
     assert isinstance(summary["rule"]["dollar_volume"], str)
@@ -301,3 +322,48 @@ def test_the_tiingo_and_universe_text_states_the_store_and_status_numbers(manife
     for st, n in refused.items():
         assert f"{names[st]} {n:,}" in miss
     assert f"{sum(refused.values()):,} are refused" in miss and f"{receipt['events']:,} D1 events" in miss
+
+
+def test_the_dependencies_are_the_ones_at_the_run_revision(summary: dict) -> None:
+    """#1636 review note 3: the summary's dependency hashes are those of the merged commit."""
+    assert set(summary["code"]["dependencies_sha256"]) == set(D.DEPENDENCIES)
+    assert summary["code"]["dependencies_sha256"] == DEPENDENCIES_AT_RUN
+
+
+def test_the_pinned_dependency_hashes_match_git_history() -> None:
+    """Where the checkout has the run revision (not a shallow CI clone), DEPENDENCIES_AT_RUN is checked against it."""
+    import subprocess
+    try:
+        for rel, want in DEPENDENCIES_AT_RUN.items():
+            blob = subprocess.run(["git", "-C", str(ROOT), "show", f"{RUN_REVISION}:{rel}"],  # nosec B603 B607
+                                  capture_output=True, check=True).stdout
+            assert hashlib.sha256(blob).hexdigest() == want, rel
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("run revision not in this checkout's history")
+
+
+def test_the_panel_file_wording_and_the_tiingo_shares(manifest: dict, receipt: dict) -> None:
+    """#1636 review notes 1 and 3: the 7,434 count is about panel files; the Tiingo copy of the shares is tested."""
+    measured = f"{sum(receipt['coverage']['no_price_file_and_only_unpriced_companies_under_the_ciks_tickers_by_year'].values()):,}"
+    texts = (" ".join(_json("g3_closure.json")["does_not"]), _entry(manifest, TIINGO)["missingness"],
+             _entry(manifest, UNIVERSE)["notes"])
+    for text in texts:
+        sentence = text[text.index(measured):]
+        sentence = sentence[:min(i for i in (sentence.find(". "), sentence.find(";", 200), len(sentence)) if i > 0)]
+        assert "no panel file" in sentence and "no price file and" not in sentence and "priced one" not in sentence
+    sw = receipt["share_of_window_events"]
+    t = _entry(manifest, TIINGO)["missingness"]
+    assert (f"({sw['development']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of development events, "
+            f"{sw['holdout']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of holdout events)") in t
+
+
+def test_the_early_years_sentence_is_what_the_receipt_shows(receipt: dict) -> None:
+    """#1636 review note 3: refusals, and no-price refusals, are most frequent in the early development years."""
+    assert "Refusals are most frequent in the early development years" in " ".join(_json("g3_closure.json")["does_not"])
+    years = receipt["by_acceptance_year_family_status"]
+    refused = {y: sum(n for f in fam.values() for st, n in f.items() if st not in ("MEMBER", "BELOW_FLOOR"))
+               for y, fam in years.items()}
+    no_price = {y: v.get("NO_PRICE_FILE_AT_A", 0) for y, v in receipt["store_limited_by_year"].items()}
+    for counts in (refused, no_price):
+        top = sorted(counts, key=counts.get, reverse=True)[:4]
+        assert sorted(top) == ["2012", "2013", "2014", "2015"]
