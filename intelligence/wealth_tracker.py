@@ -273,13 +273,18 @@ def persist_wealth_flows(
                     skipped_dup += 1
                     continue
 
-                conn.execute(text("""
+                # ON CONFLICT DO NOTHING: with uq_wealth_flows_natural_key
+                # (scripts/dedupe_wealth_flows.py) a copy written by an
+                # overlapping run since the check is skipped, not raised
+                # (a raise would abort this whole transaction).
+                written = conn.execute(text("""
                     INSERT INTO wealth_flows
                         (from_actor, to_entity, amount_estimate,
                          confidence, evidence, flow_date, implication)
                     VALUES
                         (:from_actor, :to_entity, :amount,
                          :conf, :evidence, :flow_date, :impl)
+                    ON CONFLICT DO NOTHING
                 """), {
                     "from_actor": flow.from_actor,
                     "to_entity": flow.to_actor,
@@ -288,8 +293,11 @@ def persist_wealth_flows(
                     "evidence": json.dumps(flow.evidence),
                     "flow_date": flow_date,
                     "impl": flow.implication,
-                })
-                count += 1
+                }).rowcount
+                if written:
+                    count += 1
+                else:
+                    skipped_dup += 1
             except Exception as exc:
                 log.debug("Failed to persist flow: {e}", e=str(exc))
     log.info(

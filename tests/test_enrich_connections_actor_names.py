@@ -50,6 +50,7 @@ def test_placeholder_tickers() -> None:
 class _Result:
     def __init__(self, rows=None, scalar=None) -> None:
         self._rows, self._scalar = rows or [], scalar
+        self.rowcount = 1   # as a real INSERT result: one row written (the writers read it)
 
     def fetchall(self):
         return self._rows

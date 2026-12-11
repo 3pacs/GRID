@@ -422,9 +422,12 @@ jobs:
       # dollars, actor lookup by id in any case or by name) and that its
       # writers (scripts/enrich_connections.py,
       # intelligence/actors/trial_bridge.py) skip rows stored by an earlier
-      # completed run. The table has no unique key, so overlapping runs can
-      # still both insert. Fails instead of skipping when
-      # REQUIRE_WEALTH_FLOWS_PG=1.
+      # completed run. Also scripts/dedupe_wealth_flows.py (an operator
+      # step, never run by deploy): it keeps the lowest id of each flow, backs
+      # up what it deletes, refuses copies that differ, and adds the unique
+      # index uq_wealth_flows_natural_key, after which the writers' ON
+      # CONFLICT DO NOTHING skips a copy an overlapping run stored. Fails
+      # instead of skipping when REQUIRE_WEALTH_FLOWS_PG=1.
       - name: Wealth flows reader and writers PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test

@@ -154,12 +154,12 @@ def _upsert_connection(conn, actor_a: str, actor_b: str, relationship: str, stre
 # (us_government) has over 170k rows.
 #
 # This stops a run from writing again what an earlier, finished run stored
-# (sequential runs: the daily Hermes job). It is not an exactly-once
-# guarantee: two runs that overlap can each load the keys before the other
-# inserts, and both write the same flow. Only a unique key on wealth_flows
-# closes that, and adding one (with the cleanup of stored copies) is a
-# separately reviewed database change. Readers collapse copies either way
-# (intelligence.wealth_tracker.read_flows).
+# (sequential runs: the daily Hermes job). On its own it is not exactly-once:
+# two runs that overlap can each load the keys before the other inserts.
+# The unique index uq_wealth_flows_natural_key closes that once
+# scripts/dedupe_wealth_flows.py has been applied (an operator step); the
+# INSERT's ON CONFLICT DO NOTHING then skips the second copy. Readers
+# collapse copies either way (intelligence.wealth_tracker.read_flows).
 _existing_flows: set[tuple[Any, ...]] | None = None
 
 
@@ -213,15 +213,20 @@ def _upsert_flow(conn, from_actor: str, to_entity: str, amount: float,
     key = _flow_key(from_actor, to_entity, amount, day, implication)
     if key in _existing_flows:
         return False
-    conn.execute(text("""
+    # ON CONFLICT DO NOTHING: once uq_wealth_flows_natural_key exists
+    # (scripts/dedupe_wealth_flows.py), a flow an overlapping run stored
+    # after this run loaded its keys is skipped instead of written twice or
+    # raising. Without the index it never fires.
+    written = conn.execute(text("""
         INSERT INTO wealth_flows (from_actor, to_entity, amount_estimate, confidence, flow_date, implication)
         VALUES (:fa, :te, :amt, :conf, :fd, :imp)
+        ON CONFLICT DO NOTHING
     """), {
         "fa": from_actor, "te": to_entity, "amt": amount,
         "conf": confidence, "fd": day, "imp": implication,
-    })
+    }).rowcount
     _existing_flows.add(key)
-    return True
+    return bool(written)
 
 
 def enrich_insider_connections(engine) -> dict:
