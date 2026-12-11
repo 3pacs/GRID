@@ -318,9 +318,9 @@ is still reported as unknown until a receipt for that session exists.
 The capture's timer fired at 20:54:00Z and the run was SKIPPED
 (`schwab_recent_rate_limit`, no rows, exit 0): another Schwab client had been
 refused at 20:45:15Z, and the shared ledger holds every writer for ten minutes
-after a 429. So no session has been written by `options_closing` yet. The day's
-afternoon capture stayed the last one, and the pre-open of 2026-12-14 reads a
-chain that is not a near-close capture.
+after a 429. So this run published no closing capture, and no session has been
+written by `options_closing` yet. What the 2026-12-14 pre-open reads remains
+unknown until observed and linked by a decision-time receipt.
 
 The runner was changed the same day to wait for a hold that ends inside its
 window (`scripts/run_options_closing.py`, "Waiting out the ledger's 429 hold").

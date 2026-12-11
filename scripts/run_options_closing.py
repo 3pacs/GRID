@@ -83,6 +83,14 @@ that used to run after the lock (writer policy, the request boundary, the
 response's own clock) runs after the wait, unchanged. The wait reads the ledger
 and the clock only: no request, no database, no write.
 
+The 30 seconds are a limit on the start, not only on the plan. A run that
+waited is asked again at the request boundary, of the same reading of the clock
+as the boundary's own check (``late_start_after_wait``): if the sleep overran,
+or the engine or the policy read took the run past ``LAST_START_BEFORE_SHUT``
+before the window shuts, nothing is requested and the run is REFUSED with one
+fixed reason, its ``hold_wait`` kept. A run that never waited is not asked: it
+may still start up to the window's end, as before.
+
 It does not capture after the close and does not change what any reader does.
 A run the ledger holds past the window, one a check above refuses, or one that
 fails, leaves the day's earlier capture as the last one, which is the state
@@ -148,7 +156,8 @@ HOLD_RELEASE_MARGIN = timedelta(seconds=2)
 # took up to 20.6 s from start to completion (above), and the response must be received inside the
 # window (source_refusal), so a later start would spend the call on a response that is refused.
 # The unit's TimeoutStartSec (5 minutes from 15:54:00) ends the run at 15:59:00; the latest start a
-# wait can produce is 15:57:30.
+# wait can produce is 15:57:30. It bounds the plan (await_rate_limit_hold) and, for a run that
+# waited, the moment of the request itself (late_start_after_wait).
 LAST_START_BEFORE_SHUT = timedelta(seconds=30)
 # Each read either returns or sleeps to a hold's end, so more reads than this means 429s kept
 # arriving. The run then goes on unwaited and the puller's own check skips it.
@@ -267,18 +276,20 @@ def await_rate_limit_hold(now: Callable[[], datetime], sleep: Callable[[float], 
     * ``still_held``: ``MAX_HOLD_READS`` reads each found a hold.
 
     Whatever the outcome the caller goes on to the same checks as before, and the puller asks the
-    ledger again before any request: this function decides nothing and requests nothing. ``waited_seconds``
-    is the clock's own difference; ``hold_through`` is the last end read (UTC), or None.
+    ledger again before any request: this function decides nothing and requests nothing. ``waits`` is
+    how many times it slept (a run with any is held to ``late_start_after_wait`` at the request
+    boundary); ``waited_seconds`` is the clock's own difference; ``hold_through`` is the last end read
+    (UTC), or None.
     """
     from ingestion import options_schwab
 
     read_end = hold_until if hold_until is not None else options_schwab.schwab_rate_limit_hold_until
     started = now()
     through: datetime | None = None
-    reads = 0
+    reads = waits = 0
 
     def result(outcome: str, moment: datetime) -> dict[str, Any]:
-        return {"outcome": outcome, "reads": reads,
+        return {"outcome": outcome, "reads": reads, "waits": waits,
                 "waited_seconds": round(max(0.0, (moment - started).total_seconds()), 1),
                 "hold_through": through.strftime("%Y-%m-%dT%H:%M:%SZ") if through is not None else None}
 
@@ -301,8 +312,27 @@ def await_rate_limit_hold(now: Callable[[], datetime], sleep: Callable[[float], 
         if resume > span[1] - LAST_START_BEFORE_SHUT:
             return result("outlasts_window", moment)
         # A hold that stands ends at or after this moment, so the pause is at least the margin.
+        waits += 1
         sleep(max((resume - moment).total_seconds(), HOLD_RELEASE_MARGIN.total_seconds()))
     return result("still_held", now())
+
+
+LATE_START_AFTER_WAIT = "after a waited hold, later than the last start a wait may produce"
+
+
+def late_start_after_wait(moment: datetime) -> str | None:
+    """Why a run that waited must not send its request at ``moment``, or None.
+
+    ``await_rate_limit_hold`` plans a start no later than ``LAST_START_BEFORE_SHUT`` before the window
+    shuts. A plan is not a start: the sleep can overrun and the engine and the policy read take time.
+    So the limit is asked again at the request boundary, of the moment the boundary itself read. The
+    reason is one fixed text. A run that never waited is not asked: it may start up to the window's end,
+    as it always could.
+    """
+    span = window(moment)
+    if span is None or moment > span[1] - LAST_START_BEFORE_SHUT:
+        return LATE_START_AFTER_WAIT
+    return None
 
 
 FIRST_SCHWAB_BATCH = "closing_would_be_the_days_first_schwab_batch"
@@ -366,7 +396,13 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             return 0
         # The request boundary: the lock, the engine and the policy read took time. The clock is read again
         # and every refusal re-applied, so a slow start cannot send a request after the window shut.
-        why = refusal((now or options._utc_now)())
+        boundary = (now or options._utc_now)()
+        why = refusal(boundary)
+        if why is None and waited["waits"]:
+            # A run that waited is held to the wait's own limit at the moment it would send, on the
+            # same reading of the clock: the plan was a start by then, and a late wake or a slow
+            # engine or policy read must not turn it into a later one (review of 2026-12-11).
+            why = late_start_after_wait(boundary)
         if why is not None:
             log.info("options-closing: {why} at the request boundary; nothing requested", why=why)
             _report({"status": "REFUSED", "reason": f"at the request boundary: {why}", **held})

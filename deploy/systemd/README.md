@@ -713,10 +713,16 @@ every check it made before: the writer policy, the request boundary, and the
 puller's own read of the ledger immediately before the request. Nothing is
 requested while a hold stands and the hold is not shortened. A hold that ends
 later is a SKIPPED run as before, and so is one a 429 extends during the wait
-(the hold is longer than the window). On those six sessions the wait reaches
+(the hold is longer than the window). The 30 seconds bound the start itself:
+a run that waited and reaches the request boundary later than 15:57:30 (the
+sleep overran, or the engine or the policy read was slow) requests nothing and
+is REFUSED with the reason `at the request boundary: after a waited hold, later
+than the last start a wait may produce`. A run that never waited may start up
+to the window's end, as before. On those six sessions the wait reaches
 five. A run that met a hold adds `hold_wait` to its JSON line: `outcome`
-(`ended`, `outlasts_window`, `window_shut` or `still_held`), `waited_seconds`,
-`reads` and `hold_through`; a run that met none reports exactly as before. The
+(`ended`, `outlasts_window`, `window_shut` or `still_held`), `waits`,
+`waited_seconds`, `reads` and `hold_through`; a run that met none reports
+exactly as before. The
 installed units do not change: the latest waited start plus the slowest
 measured capture ends well inside `TimeoutStartSec`.
 
