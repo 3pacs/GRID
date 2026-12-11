@@ -959,3 +959,58 @@ def test_the_fifteenth_reviews_probes(tmp_path):
     events = [event(f"{c:010d}-15-000001", [c], when) for _, _, c, when in cases.values()]
     rows = _one(tmp_path, files, ident, events)
     assert {a: r["status"] for a, r in rows.items()} == {e["accession"]: "CONFLICTING_PRICE_FILES" for e in events}
+
+
+_SPAN = {"early": "2012-01-01", **_DAYS, "late": "2015-12-31"}
+
+
+def _row_shapes() -> list[tuple[str, str | None]]:
+    keys = list(_SPAN)
+    return [(a, b) for i, a in enumerate(keys) for b in [*keys[i:], None]]
+
+
+def _holds(start: str, end: str | None, day: str) -> bool:
+    return _SPAN[start] <= day and (end is None or day <= _SPAN[end])
+
+
+def test_the_other_owners_listing_over_every_row_shape(tmp_path):
+    """X owns its file under OWN and holds SZ on Friday and Monday, so SZ is checked. SZ's file is Y's (Y's SZ row
+    holds the file's last day, 2016-12-30). Y has one more row: under SZ itself or another ticker, every start and
+    end from 2012 through Thursday, Friday (the session before), Saturday, Monday (acceptance), Tuesday and late
+    2015, open or closed, primary or not. The file is explained, and the event resolves to X's own file, only when
+    one of Y's rows holds the acceptance date; otherwise it is refused."""
+    files, ident, events, want = {}, [], [], {}
+    cases = [(sh, p, same) for sh in _row_shapes() for p in (True, False) for same in (True, False)]
+    for n, ((start, end), primary, same) in enumerate(cases):
+        x, y, own, sz = 32000 + n, 33000 + n, f"OX{n}", f"SY{n}"
+        files[3000 + 2 * n] = (own.lower(), bars(ALL))
+        files[3001 + 2 * n] = (sz.lower(), bars(sessions(START, "2016-12-30"), 10.0, 100_000))
+        varied = si(y, sz if same else f"LY{n}", _SPAN[start], _SPAN[end] if end else None, primary=primary)
+        ident += [sm(x), si(x, own, "2010-01-01"), si(x, sz, _DAYS["fri"], _DAYS["mon"], primary=False), sm(y), varied]
+        if not (same and end is None):  # Y's SZ row on the file's last day, unless the varied row is that row
+            ident.append(si(y, sz, "2016-12-01", "2016-12-31"))
+        acc = f"{x:010d}-15-000001"
+        events.append(event(acc, [x], _MON_0900))
+        want[acc] = "MEMBER" if _holds(start, end, _DAYS["mon"]) else "CONFLICTING_PRICE_FILES"
+    rows = _one(tmp_path, files, ident, events)
+    assert {a: r["status"] for a, r in rows.items()} == want
+    assert {r["perma"] for r in rows.values() if r["status"] == "MEMBER"} <= {perma(3000 + 2 * n) for n in range(len(cases))}
+
+
+def test_the_ticker_gate_over_every_row_shape(tmp_path):
+    """The event's CIK must hold some ticker on the acceptance date, whatever the row's primary flag; a row under a
+    second ticker that ended earlier does not count. NO_TICKER_AT_A exactly when no row holds the acceptance date."""
+    files, ident, events, want = {}, [], [], {}
+    cases = [(sh, p, two) for sh in _row_shapes() for p in (True, False) for two in (False, True)]
+    for n, ((start, end), primary, two) in enumerate(cases):
+        x, t = 34000 + n, f"GT{n}"
+        files[4000 + n] = (t.lower(), bars(ALL))
+        ident += [sm(x), si(x, t, _SPAN[start], _SPAN[end] if end else None, primary=primary)]
+        if two:
+            ident.append(si(x, f"GO{n}", "2010-01-01", "2011-12-31", primary=not primary))
+        acc = f"{x:010d}-15-000001"
+        events.append(event(acc, [x], _MON_0900))
+        want[acc] = _holds(start, end, _DAYS["mon"])
+    rows = _one(tmp_path, files, ident, events)
+    assert {a: r["status"] != "NO_TICKER_AT_A" for a, r in rows.items()} == want
+    assert set(want.values()) == {True, False}
