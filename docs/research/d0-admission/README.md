@@ -34,9 +34,17 @@ python -m analysis.d0_manifest   # must print OK
 
 `look-ledger.jsonl` (created by the first registration; `analysis/d1_look_gate.py`) records the one look each hypothesis and cell gets. Operating rule:
 
-1. Register the look (`python -m analysis.d1_look_gate register <hypothesis> --cell <cell> --look-date <date>`) and commit the `REGISTERED` line through review before its date.
-2. Run the look on that date, in the checkout that holds the committed registration.
+0. On the one host that will open the look, as the user that runs it, create its place once (`python -m analysis.d1_look_gate place init`) and read its digest (`place show`). The token stays in that user's `~/.config/grid/d1-look-place`, outside every checkout, and is never committed or replaced; the ledger holds only its sha256.
+1. Register the look (`python -m analysis.d1_look_gate register <hypothesis> --cell <cell> --look-date <date> --place <digest>`) and commit the `REGISTERED` line through review before its date. The reviewer checks that the digest is the reading host's `place show`.
+2. Run the look on that date, on that host, in the checkout that holds the committed registration.
 3. Commit the `OPENED` and `CLOSED` lines straight after the look, with the result. Do not replace or reset the checkout in between: lines that were never committed exist only on that disk.
 
-In a git checkout the ledger committed at `HEAD` must be a byte prefix of the ledger on disk. A ledger that was truncated, deleted or rewritten after it was committed is refused by `python -m analysis.d1_look_gate check` and denies every registration and every look. This anchor does not cover a line that was never committed, a tree with no `.git`, or two checkouts that both hold the same committed registration.
+In a git checkout the ledger committed at `HEAD` must be a byte prefix of the ledger on disk. A ledger that was truncated, deleted or rewritten after it was committed is refused by `python -m analysis.d1_look_gate check` and denies every registration and every look. The anchor does not cover a line that was never committed or a rewound `.git`. A tree with no `.git` at all is refused by both doors.
+
+A registration also pins two things the door checks on the look date (operator choices of 2026-12-10):
+
+- **Place** (`place_sha256`): the door opens only where the local place token hashes to the registered digest, so a second checkout or host holding the same committed registration cannot read it. Copying the token on purpose is outside this.
+- **Basis** (`basis_sha256`): the sha256 of the hypothesis's manifest row (without its admission signing date) and the manifest entries of its required inputs and blocking gaps. A changed basis does not open; an unrelated manifest edit, re-signed, does not touch it. Signatures are re-verified at the look either way.
+
+A refusal writes nothing. A look not opened on its date is spent as abandoned. A frozen-window change is a new contract revision and makes the existing ledger unreadable until a reviewed ledger step exists.
 
