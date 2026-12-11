@@ -60,15 +60,15 @@ in a transaction separate from the writes it covers, for one act key `(channel, 
 - **`states`**: every `people_events` row of that key (all versions: current, superseded, retracted) as the
   receipt's snapshot saw them, reduced to the columns a reader can see change (`STATE_COLUMNS` in
   `visibility.py`: `id`, `channel`, `dedup_key`, `known_at`, `known_at_basis`, `actor_id`, `actor_id_basis`,
-  `entity_cik`, `security_id`, `echo_of`, `source_refs`, `n_sources`, `n_source_rows`, `content_hash`,
-  `superseded_at`, `superseded_by`, `retracted_at`, `retraction_reason`);
+  `entity_cik`, `security_id`, `echo_of`, `source_refs`, `n_sources`, `n_source_rows`, `confidence`,
+  `content_hash`, `superseded_at`, `superseded_by`, `retracted_at`, `retraction_reason`);
 - **`seen_row_ids`, `seen_revision_ids`**: exactly which writes (row inserts and logged
   `people_event_revisions` updates) that snapshot saw;
 - **`visible_by`**: a clock read **after** the snapshot was taken. Every seen write had committed before the
   snapshot, so `visible_by` is an upper bound on each of their commits. It is never a pre-commit clock;
-- **`snapshot_not_before`**: the receipt statement's start, a lower bound on the snapshot (diagnostic: it
-  measures receipt latency);
-- **`key_state_sha256`**: the binding hash (§3.2);
+- **`snapshot_not_before`**: the receipt transaction's start (`transaction_timestamp()`), a lower bound on
+  the snapshot at every isolation level (diagnostic: it measures receipt latency; the replay does not use it);
+- **`key_state_sha256`**: the binding hash (§3.2), computed by readers from the stored `states`, never by SQL;
 - **`producer_version`**, **`run_id`**, **`receipt_xid`** (`pg_current_xact_id()`).
 
 It answers one question with proof: *by `visible_by`, a reader of this key saw exactly these row versions.*
@@ -81,12 +81,15 @@ not visible earlier.
   UTC ISO-8601 with microseconds, `source_refs` as a sorted, de-duplicated list of `source|record` strings,
   integers as integers. `state_sha256` hashes it (sorted keys, compact separators, UTF-8).
 - **The key.** `key_state_sha256` hashes the `id:state_sha256` lines of every row of the key in id order.
+  The database stores `states` (append-only, DB-written); readers compute the hash in Python from them, and
+  it is the hash a manifest receipt cites. So no SQL text has to equal Python's canonical form byte for byte.
   One receipt covers all versions of an act together, so a supersession (the old row ends, the new row
   starts, both in one writer transaction) is always seen whole or not at all.
 - **Descriptive columns** (`event_time`, `direction`, `size_usd`, `transaction_code`, `provenance`, …) are
   immutable under `people_events_guard` (migration `people_events_v2_20261001`), so `id` plus `content_hash`
-  bind them. The receipt trigger refuses to run unless that guard, the revision trigger and the version-floor
-  trigger are present and enabled (§3.4); the binding rests on them.
+  bind them. Every column the guard leaves mutable is in `STATE_COLUMNS` (including `confidence`, which no
+  current path updates). The receipt trigger refuses to run unless that guard, the revision trigger and the
+  version-floor trigger are present and set `ENABLE ALWAYS` (§3.4); the binding rests on them.
 - **Writes.** A row's write is its insert, with pre-commit clock `ingested_at` (the transaction start). An
   update's write is its revision, with pre-commit clock `recorded_at`. Rows and revisions are never deleted,
   so the live tables always give a key's complete write list.
@@ -130,36 +133,56 @@ CREATE TABLE people_event_visibility_receipts (
     receipt_xid         xid8,
     snapshot_not_before TIMESTAMPTZ,
     visible_by          TIMESTAMPTZ,
-    states              JSONB,
+    states              JSONB,     -- raw STATE_COLUMNS per row; readers canonicalise and hash
     seen_row_ids        BIGINT[],
     seen_revision_ids   BIGINT[],
-    key_state_sha256    TEXT,
     CHECK (snapshot_not_before <= visible_by)
 );
 CREATE INDEX ON people_event_visibility_receipts (channel, dedup_key, visible_by);
 ```
 
-A `BEFORE INSERT` trigger, `people_event_receipt_fill`, does all of the following, in order:
+Two triggers fill and guard each receipt.
 
-1. Refuses the row if the caller supplied any of `receipt_xid`, the two clocks, `states`, the seen-id
-   arrays or the hash. A writer can name only the key, its run and its producer version.
+A `BEFORE INSERT ... FOR EACH STATEMENT` trigger, `people_event_receipt_first_write`, refuses the statement
+unless `pg_current_xact_id_if_assigned() IS NULL`: the receipt statement must be the transaction's first
+write, so a receipt transaction holds one multi-row `INSERT ... SELECT` and nothing else. This is the second
+of two guards against a receipt seeing its own transaction's writes; step 4 below is the one soundness rests on.
+
+A `BEFORE INSERT ... FOR EACH ROW` trigger, `people_event_receipt_fill`, does all of the following, in order:
+
+1. Refuses the row if the caller supplied any of `receipt_xid`, the two clocks, `states` or the seen-id
+   arrays. A writer can name only the key, its run and its producer version.
 2. Refuses unless `people_events_guard_trg`, `people_events_revision_trg` and
-   `people_events_version_floor_trg` exist and are enabled (`pg_trigger.tgenabled <> 'D'`).
+   `people_events_version_floor_trg` exist with `pg_trigger.tgenabled = 'A'` (`ENABLE ALWAYS`, so
+   `session_replication_role = replica` cannot skip them). The receipt triggers themselves are `ENABLE ALWAYS`.
 3. Reads, **in one SQL statement** (one snapshot), every row of the key (its `STATE_COLUMNS`, `ingested_at`
    and `xmin`) and every revision of those rows (id, `recorded_at`, `xmin`).
-4. Refuses if the key has no rows, or if any of those rows or revisions was written by the current
-   transaction (`xmin` equal to the low 32 bits of `pg_current_xact_id()`). A receipt is never written in
-   the transaction it covers: that would be a pre-commit stamp again.
-5. Stamps `snapshot_not_before = statement_timestamp()`, then, after step 3, `visible_by = clock_timestamp()`
-   and `receipt_xid = pg_current_xact_id()`.
+4. Refuses if the key has no rows, or if **any** seen row or revision is still in progress:
+   `pg_xact_status(x) = 'in progress'`, where `x` is the seen `xmin` extended to `xid8` with the epoch of
+   `pg_current_xact_id()` (one epoch back when the `xmin` is above the current low 32 bits). Within a
+   snapshot, a visible write that is still in progress can only be this transaction's own, including one made
+   in a subtransaction (`SAVEPOINT`, SQLAlchemy `begin_nested()`, a PL/pgSQL `EXCEPTION` block), whose xid
+   differs from the top-level one. Every other visible write has committed. A frozen tuple keeps its raw
+   `xmin` and can alias the current xid after 2^32 transactions; that refuses falsely and fails closed. A
+   status the server no longer keeps (NULL) belongs to a transaction long finished, which cannot be in progress.
+5. Stamps `snapshot_not_before = transaction_timestamp()`, then, after step 3, `visible_by =
+   clock_timestamp()` and `receipt_xid = pg_current_xact_id()`.
 6. Refuses if any seen write's pre-commit clock is later than `visible_by` (the server clock stepped back).
-7. Builds `states` and `key_state_sha256` in the canonical form of §3.2. The SQL text must equal Python's
-   `canonical_state` byte for byte; test P12 (§7) checks it on generated states.
+7. Stores `states` as the raw `STATE_COLUMNS` of each seen row (`jsonb_build_object`). Canonical form and
+   hash are the reader's (§3.2).
 
 Guards follow the house pattern: `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` refuse (as on
 `people_event_revisions`), and the runtime role gets `SELECT, INSERT` only, so append-only is also a
-privilege. The same migration should refuse a caller-supplied `people_events.ingested_at` that is not
-`now()`. As §4 shows, a forged write clock cannot create look-ahead; it can only make strict replay less exact.
+privilege. The same migration should also:
+- refuse a caller-supplied `people_events.ingested_at` that is not `now()`;
+- refuse a direct INSERT into `people_event_revisions` (`pg_trigger_depth() = 0`, as
+  `market_state_daily_revisions` does). Today the runtime role may insert revisions, and a forged one with a
+  future `recorded_at` would leave its key permanently unreceiptable: closed, but a denial of service.
+
+As §4 shows, a forged write clock cannot create look-ahead; it can only make strict replay less exact.
+**Trust boundary:** soundness assumes the receipt triggers ran as written. A superuser or the table owner can
+disable triggers or write rows around them, and step 2 sees only the triggers' state at receipt time, not
+their history. The receipts are evidence against the runtime role, not against the database owner.
 
 **Size.** One receipt per changed key per writer chunk. GRID's historical rows (§8) get no receipts; it is
 right that they stay UNPROVEN. So receipts accrue only for forward writes: roughly one small JSON row per
@@ -178,7 +201,8 @@ For one key at decision cutoff C, given its receipts and its complete write list
    (superseded without a successor in view, or retracted). One → apply the existing PIT rule: `known_at <= C`
    → `VISIBLE` with that exact state, otherwise `NOT_VISIBLE`.
 
-Any malformed evidence fails closed as `INCONSISTENT`: a hash that does not match its states, states that are
+Receipts whose `producer_version` is not on the reviewer-qualified list are ignored before any of this
+(`accepted_producers`). Any malformed evidence fails closed as `INCONSISTENT`: a cited hash that does not match its states, states that are
 not exactly the seen rows, a seen write missing from the write list, an end time after `visible_by`, a write
 clock after `visible_by`, receipts for two keys, or two receipts whose seen sets are not nested.
 
@@ -189,7 +213,9 @@ clock after `visible_by`, receipts for two keys, or two receipts whose seen sets
 - **No look-ahead, both modes.** Every write in the chosen receipt's seen set had committed before its
   snapshot. The snapshot was taken before `visible_by`, which is DB-stamped after the read, and
   `visible_by <= C`. So every write the answer reflects was visible by C. This needs only the DB-stamped
-  post-read clock and the single-statement snapshot. It does not depend on any write clock being honest.
+  post-read clock, the single-statement snapshot and the step-4 refusal of in-progress writes (without it a
+  receipt could see its own uncommitted write, subtransactions included). It does not depend on any write
+  clock being honest.
 - **Exactness, strict mode.** A write cannot commit before it starts, so every write committed by C has a
   pre-commit clock `<= C`. Step 3 passes only if all of those are in the chosen receipt's seen set; with the
   previous point, the committed set at C *is* that seen set. Updates to one row are serialised by its row
@@ -221,9 +247,10 @@ The canonical pipeline is `intelligence/people_events_pipeline/` (`rules` → `a
 `people_events` rows is `writer.apply_write_plan`. Receipts attach there, and **nowhere else**:
 
 - **Per-chunk receipt step.** In `_apply_locked`, after each chunk's transaction commits (after `counts =
-  pending`), open a **new** transaction and insert one receipt per key the chunk touched (both the old and
-  the new row of a supersession share a key). It runs while this run still holds the writer's advisory lock,
-  so no other writer interleaves. A failure here rolls back only the receipts; the committed chunk stays
+  pending`), open a **new** transaction whose only statement is one `INSERT ... SELECT` of a receipt per key
+  the chunk touched (both the old and the new row of a supersession share a key). It runs while this run
+  still holds the writer's advisory lock, which excludes other canonical-writer runs only: the superseded
+  paths of §5.2 do not take it, and the replay stays sound regardless. A failure here rolls back only the receipts; the committed chunk stays
   committed and its keys stay UNPROVEN until §5.2 receipts them.
 - **Run-start sweep.** Before planning, the same writer receipts every key with a write that no receipt has
   seen (crash between commit and receipt, or a write by a non-canonical path). Those receipts carry the
@@ -266,8 +293,8 @@ makes a whole input visible from some date. The manifest's current clock-4 entry
 ## 6. What this change ships, and what it does not
 
 **Ships:** this document; `visibility.py` (canonical state, hashes and the replay rule: pure, no I/O, imported
-by nothing, which a test checks); 18 pure tests pinning the rule on insert, tightening, supersession,
-retraction, stale snapshots and eight fail-closed cases.
+by nothing, which a test checks); 20 pure tests pinning the rule on insert, tightening, supersession,
+retraction, stale snapshots, retired producers, the import check and eight fail-closed cases.
 
 **Does not ship, each a separate approval:**
 
@@ -303,12 +330,15 @@ key's rows and revisions in one statement, read `clock_timestamp()` → b, recor
 snapshot fell inside [a, b]. For every recorded observation and every receipt set the test produced:
 
 - *(no look-ahead)* the lenient and strict replay at C = a reflects only writes in that observation's seen set;
-- *(exactness)* when strict replay at C = b returns `VISIBLE` or `NOT_VISIBLE`, its write set equals the
-  observation's (no write commits inside a and b except when the replay says `AMBIGUOUS`).
+- *(sandwich)* whenever strict replay is non-`AMBIGUOUS` at both ends: replay(a) ⊆ observation ⊆ replay(b).
+  A write can commit between the reader's snapshot and b and be receipted before b, so equality is not
+  required in general;
+- *(exactness, writers paused)* in cases that hold every writer paused across [a, b], a non-`AMBIGUOUS`
+  strict replay at any C in [a, b] equals the observation.
 
 | # | Case | Pass condition |
 |---|---|---|
-| P1 | Receipt written in the same transaction as the insert, and as an UPDATE | trigger refuses both |
+| P1 | Receipt in the same transaction as its write: a plain insert and UPDATE; the write inside a `SAVEPOINT` (released and not released); SQLAlchemy `begin_nested()`; a PL/pgSQL `BEGIN … EXCEPTION` block; a data-modifying CTE in the receipt statement | every variant refused (step 4 and the first-write trigger, each tested alone with the other disabled in the scratch schema) |
 | P2 | Receipt while a writer transaction holds an uncommitted insert/update for the key (READ COMMITTED, REPEATABLE READ, SERIALIZABLE) | receipt shows the pre-write state; after the writer commits, a new receipt shows the new state; canary holds |
 | P3 | Writer `supersede` paused before commit; receipts taken before, during and after | no receipt ever shows two current versions or the new row without the old row's end; replay never returns two |
 | P4 | `tighten_known_at` committed after a receipt | replay at any C before the tightening's receipt never uses the earlier `known_at`; strict is `AMBIGUOUS` from the write's start to its receipt |
@@ -316,13 +346,14 @@ snapshot fell inside [a, b]. For every recorded observation and every receipt se
 | P6 | Crash between chunk commit and receipt step (connection killed in the hook) | the chunk's keys are `UNPROVEN` until the next run's sweep; the sweep's `visible_by` is later than the crash |
 | P7 | REPEATABLE READ receipt whose snapshot predates a commit, inserted after it | seen sets nested; replay picks the larger set; canary holds |
 | P8 | Two writer runs started together | second refused by the advisory lock; receipts of the first complete |
-| P9 | Receipt table guards | UPDATE, DELETE, TRUNCATE refused; caller-supplied clocks, states, seen ids or hash refused; the runtime role has no UPDATE/DELETE |
+| P9 | Receipt table guards | UPDATE, DELETE, TRUNCATE refused; caller-supplied clocks, states or seen ids refused; a second receipt statement in one transaction refused; the runtime role has no UPDATE/DELETE |
 | P10 | Clock seam returns a time before a seen write's `ingested_at` | trigger refuses (step 6) |
-| P11 | people_events guard, revision or version-floor trigger disabled | receipt trigger refuses |
-| P12 | SQL canonical form vs Python `canonical_state` on generated states (unicode, NULLs, refs with duplicates, microsecond and time-zone edges) | `key_state_sha256` identical |
-| P13 | `VACUUM FREEZE` of people_events between writes and receipts | receipts unaffected (they never read `xmin` after step 4) |
+| P11 | people_events guard, revision or version-floor trigger disabled, or enabled only `ORIGIN`; a session with `session_replication_role = replica` (as owner) | receipt trigger refuses unless all three are `ENABLE ALWAYS`; under `replica` the `ALWAYS` triggers still fire |
+| P12 | Stored `states` jsonb read back into Python `canonical_state` on generated rows (unicode, NULLs, refs with duplicates, microsecond and time-zone edges) | canonical form equals that of the live row read directly; hash stable across two reads |
+| P13 | `VACUUM FREEZE` of people_events between writes and receipts | receipts unaffected (frozen `xmin`s are not in progress); the 2^32 alias case is a known false refusal, not tested |
 | P14 | Throughput: one 20,000-key chunk receipted | timing recorded; budget set by the owner before activation |
 | P15 | Receipt for a key with a `KEY_VERSION` bump in flight | old and new namespaces receipted independently; neither replay mixes them |
+| P16 | Direct INSERT into `people_event_revisions` by the runtime role | refused (`pg_trigger_depth() = 0`) |
 
 **Failure rule.** Any canary violation fails the suite, whatever the other cases do.
 

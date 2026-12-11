@@ -6,6 +6,7 @@ document is not run here; these tests pin the pure rule it would be checked agai
 
 from __future__ import annotations
 
+import ast
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,14 +28,23 @@ def row(id_: int, *, known_at: datetime, superseded_at=None, superseded_by=None,
         "id": id_, "channel": "form4", "dedup_key": key, "known_at": known_at, "known_at_basis": "filing",
         "actor_id": "0001", "actor_id_basis": "owner_cik", "entity_cik": "0000320193", "security_id": None,
         "echo_of": None, "source_refs": [{"source": r.split("|")[0], "source_record_id": r.split("|")[1]} for r in refs],
-        "n_sources": 1, "n_source_rows": len(refs), "content_hash": f"h{id_}", "superseded_at": superseded_at,
+        "n_sources": 1, "n_source_rows": len(refs), "confidence": "high", "content_hash": f"h{id_}", "superseded_at": superseded_at,
         "superseded_by": superseded_by, "retracted_at": retracted_at, "retraction_reason": None,
     }
 
 
-def receipt(rid: int, states: list[dict], *, nb: datetime, vb: datetime, revisions=(), key="f4v2|k1") -> V.ReceiptBatch:
+PRODUCER = "receipts-v0-test"
+OK = frozenset({PRODUCER})
+
+
+def visible_at(batches, writes, as_of, **kw):
+    return V.visible_at(batches, writes, as_of, accepted_producers=OK, **kw)
+
+
+def receipt(rid: int, states: list[dict], *, nb: datetime, vb: datetime, revisions=(), key="f4v2|k1",
+            producer: str = PRODUCER) -> V.ReceiptBatch:
     return V.ReceiptBatch(
-        receipt_id=rid, channel="form4", dedup_key=key, snapshot_not_before=nb, visible_by=vb,
+        receipt_id=rid, producer_version=producer, channel="form4", dedup_key=key, snapshot_not_before=nb, visible_by=vb,
         states=tuple(V.canonical_state(s) for s in states), seen_row_ids=frozenset(s["id"] for s in states),
         seen_revision_ids=frozenset(revisions), key_state_sha256=V.key_state_sha256(states),
     )
@@ -56,7 +66,8 @@ def test_state_hash_binds_every_reader_visible_column():
     base = row(1, known_at=at(0))
     for col, value in [("known_at", at(-1)), ("source_refs", [{"source": "x", "source_record_id": "y"}]),
                        ("superseded_at", at(1)), ("retracted_at", at(1)), ("actor_id", "0002"),
-                       ("security_id", "sm_1"), ("n_sources", 2), ("content_hash", "other")]:
+                       ("security_id", "sm_1"), ("n_sources", 2), ("confidence", "low"),
+                       ("content_hash", "other")]:
         assert V.state_sha256({**base, col: value}) != V.state_sha256(base), col
 
 
@@ -76,9 +87,9 @@ def test_insert_is_unproven_until_its_receipt():
     r1 = row(1, known_at=at(-60))
     writes = [V.Write("row", 1, at(0))]
     batches = [receipt(10, [r1], nb=at(1), vb=at(2))]
-    assert V.visible_at(batches, writes, at(-1)).status == V.NOT_VISIBLE  # nothing had started
-    assert V.visible_at(batches, writes, at(1)).status == V.UNPROVEN      # written, not yet proven visible
-    got = V.visible_at(batches, writes, at(2))
+    assert visible_at(batches, writes, at(-1)).status == V.NOT_VISIBLE  # nothing had started
+    assert visible_at(batches, writes, at(1)).status == V.UNPROVEN      # written, not yet proven visible
+    got = visible_at(batches, writes, at(2))
     assert got.status == V.VISIBLE and got.state["id"] == 1 and got.receipt_id == 10
 
 
@@ -91,13 +102,13 @@ def test_tightened_known_at_never_shows_before_its_receipt():
                receipt(11, [after], nb=at(51), vb=at(52), revisions=[7])]
     # The current table says known_at = T-30, but nothing was visible then, and until the tightening
     # committed the stored known_at was T+30.
-    assert V.visible_at(batches, writes, at(-10)).status == V.NOT_VISIBLE
-    assert V.visible_at(batches, writes, at(10)).status == V.NOT_VISIBLE
-    assert V.visible_at(batches, writes, at(40)).state["known_at"] == V.canonical_state(before)["known_at"]
-    assert V.visible_at(batches, writes, at(50)).status == V.AMBIGUOUS
-    lenient = V.visible_at(batches, writes, at(50), strict=False)
+    assert visible_at(batches, writes, at(-10)).status == V.NOT_VISIBLE
+    assert visible_at(batches, writes, at(10)).status == V.NOT_VISIBLE
+    assert visible_at(batches, writes, at(40)).state["known_at"] == V.canonical_state(before)["known_at"]
+    assert visible_at(batches, writes, at(50)).status == V.AMBIGUOUS
+    lenient = visible_at(batches, writes, at(50), strict=False)
     assert lenient.status == V.VISIBLE and lenient.receipt_id == 10
-    assert V.visible_at(batches, writes, at(52)).state["known_at"] == V.canonical_state(after)["known_at"]
+    assert visible_at(batches, writes, at(52)).state["known_at"] == V.canonical_state(after)["known_at"]
 
 
 def test_supersede_shows_one_version_at_every_time():
@@ -108,11 +119,11 @@ def test_supersede_shows_one_version_at_every_time():
     batches = [receipt(10, [old], nb=at(1), vb=at(2)),
                receipt(11, [old_ended, new], nb=at(51), vb=at(52), revisions=[7])]
     for minutes in range(-5, 60):
-        got = V.visible_at(batches, writes, at(minutes))
+        got = visible_at(batches, writes, at(minutes))
         assert got.status != V.INCONSISTENT
         if got.status == V.VISIBLE:
             assert got.state["id"] == (2 if minutes >= 52 else 1)
-    assert V.visible_at(batches, writes, at(51)).status == V.AMBIGUOUS
+    assert visible_at(batches, writes, at(51)).status == V.AMBIGUOUS
 
 
 def test_retraction_hides_the_act_once_receipted():
@@ -120,8 +131,8 @@ def test_retraction_hides_the_act_once_receipted():
     gone = row(1, known_at=at(-60), retracted_at=at(49))
     writes = [V.Write("row", 1, at(0)), V.Write("revision", 7, at(50))]
     batches = [receipt(10, [live], nb=at(1), vb=at(2)), receipt(11, [gone], nb=at(51), vb=at(52), revisions=[7])]
-    assert V.visible_at(batches, writes, at(40)).status == V.VISIBLE
-    assert V.visible_at(batches, writes, at(60)).status == V.NOT_VISIBLE
+    assert visible_at(batches, writes, at(40)).status == V.VISIBLE
+    assert visible_at(batches, writes, at(60)).status == V.NOT_VISIBLE
 
 
 def test_stale_snapshot_receipt_is_sound():
@@ -131,8 +142,8 @@ def test_stale_snapshot_receipt_is_sound():
     writes = [V.Write("row", 1, at(0)), V.Write("revision", 7, at(20))]
     fresh = receipt(10, [grown], nb=at(21), vb=at(22), revisions=[7])
     stale = receipt(11, [before], nb=at(1), vb=at(30))
-    assert V.visible_at([stale], writes, at(30)).status == V.AMBIGUOUS
-    got = V.visible_at([fresh, stale], writes, at(30))
+    assert visible_at([stale], writes, at(30)).status == V.AMBIGUOUS
+    got = visible_at([fresh, stale], writes, at(30))
     assert got.status == V.VISIBLE and got.receipt_id == 10
 
 
@@ -166,18 +177,48 @@ def test_inconsistent_receipts_fail_closed(breakage):
     elif breakage == "rows_not_seen":
         batches = [V.ReceiptBatch(**{**good.__dict__, "seen_row_ids": frozenset({1, 2})})]
         writes.append(V.Write("row", 2, at(0)))
-    assert V.visible_at(batches, writes, at(10)).status == V.INCONSISTENT
+    assert visible_at(batches, writes, at(10)).status == V.INCONSISTENT
 
 
 def test_naive_as_of_and_unknown_write_kind_refused():
     with pytest.raises(ValueError, match="naive"):
-        V.visible_at([], [], datetime(2026, 12, 1))
+        visible_at([], [], datetime(2026, 12, 1))
     with pytest.raises(ValueError, match="write kind"):
-        V.visible_at([], [V.Write("update", 1, at(0))], at(1))
+        visible_at([], [V.Write("update", 1, at(0))], at(1))
+
+
+def test_retired_producer_receipts_are_ignored():
+    r1 = row(1, known_at=at(-60))
+    writes = [V.Write("row", 1, at(0))]
+    good = receipt(10, [r1], nb=at(1), vb=at(2))
+    retired = receipt(9, [r1], nb=at(0.5), vb=at(1), producer="receipts-v0-defective")
+    assert visible_at([retired], writes, at(5)).status == V.UNPROVEN
+    got = visible_at([retired, good], writes, at(5))
+    assert got.status == V.VISIBLE and got.receipt_id == 10
+    with pytest.raises(TypeError):
+        V.visible_at([good], writes, at(5))  # accepted_producers has no default
+
+
+def _imports_visibility(tree: ast.AST) -> bool:
+    target = "intelligence.people_events_pipeline.visibility"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name == target for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == target or (mod == "intelligence.people_events_pipeline"
+                                 and any(a.name in ("visibility", "*") for a in node.names)):
+                return True
+            if node.level and mod in ("", "visibility") and (
+                    mod == "visibility" or any(a.name in ("visibility", "*") for a in node.names)):
+                return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and target in node.value:
+            return True  # importlib.import_module("...visibility") and the like
+    return False
 
 
 def test_scaffolding_is_not_wired_into_any_runtime_path():
-    """G13 is source-only: nothing outside tests imports the receipt module."""
+    """G13 is source-only: nothing outside tests imports the receipt module (AST check, not a grep)."""
     root = Path(__file__).resolve().parents[1]
     skip = {".git", ".claude", "node_modules", "tests", "__pycache__", ".venv", "pwa_dist"}
     hits = []
@@ -190,7 +231,22 @@ def test_scaffolding_is_not_wired_into_any_runtime_path():
             rel = path.relative_to(root).as_posix()
             if rel == "intelligence/people_events_pipeline/visibility.py":
                 continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if "people_events_pipeline.visibility" in text or "people_events_pipeline import visibility" in text:
+            source = path.read_text(encoding="utf-8", errors="ignore")
+            if "visibility" not in source:
+                continue
+            try:
+                tree = ast.parse(source)
+            except SyntaxError:
+                continue
+            if _imports_visibility(tree):
                 hits.append(rel)
     assert hits == []
+
+
+def test_import_detector_catches_the_usual_forms():
+    for src in ("from intelligence.people_events_pipeline import dryrun, visibility",
+                "import intelligence.people_events_pipeline.visibility as v",
+                "from intelligence.people_events_pipeline.visibility import visible_at",
+                "importlib.import_module('intelligence.people_events_pipeline.visibility')"):
+        assert _imports_visibility(ast.parse(src)), src
+    assert not _imports_visibility(ast.parse("from intelligence.people_events_pipeline import plan"))

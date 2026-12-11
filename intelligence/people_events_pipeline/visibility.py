@@ -19,6 +19,9 @@ transaction separate from the write it covers, for one act key ``(channel, dedup
 
 The replay rule (``visible_at``)
 --------------------------------
+Receipts from a ``producer_version`` outside ``accepted_producers`` (the reviewer-qualified list) are ignored
+first: a defective producer is retired by leaving it off the list, never by editing receipts.
+
 At decision cutoff ``as_of``, pick the receipt with the largest seen set among those with
 ``visible_by <= as_of``. Its states are the key's version, then the existing PIT rule applies
 (``known_at <= as_of``, not superseded or retracted).
@@ -42,12 +45,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-#: The columns a reader can see change on a stored row. Descriptive columns are immutable under
-#: ``people_events_guard`` (migration ``people_events_v2_20261001``); ``id`` and ``content_hash`` bind them.
+#: The columns a reader can see change on a stored row: every column ``people_events_guard`` (migration
+#: ``people_events_v2_20261001``) leaves mutable, ``confidence`` included. The guard keeps the descriptive
+#: columns immutable; ``id`` and ``content_hash`` bind them.
 STATE_COLUMNS = (
     "id", "channel", "dedup_key", "known_at", "known_at_basis", "actor_id", "actor_id_basis", "entity_cik",
-    "security_id", "echo_of", "source_refs", "n_sources", "n_source_rows", "content_hash", "superseded_at",
-    "superseded_by", "retracted_at", "retraction_reason",
+    "security_id", "echo_of", "source_refs", "n_sources", "n_source_rows", "confidence", "content_hash",
+    "superseded_at", "superseded_by", "retracted_at", "retraction_reason",
 )
 TIME_COLUMNS = frozenset({"known_at", "superseded_at", "retracted_at"})
 INT_COLUMNS = frozenset({"id", "echo_of", "n_sources", "n_source_rows", "superseded_by"})
@@ -141,6 +145,7 @@ class ReceiptBatch:
     """One visibility receipt for one key, as the database would store it."""
 
     receipt_id: int
+    producer_version: str
     channel: str
     dedup_key: str
     snapshot_not_before: datetime
@@ -203,14 +208,16 @@ def _receipt_errors(batches: list[ReceiptBatch], writes: dict[tuple[str, int], W
 
 
 def visible_at(batches: Iterable[ReceiptBatch], writes: Iterable[Write], as_of: datetime, *,
-               strict: bool = True) -> Visibility:
+               accepted_producers: Iterable[str], strict: bool = True) -> Visibility:
     """The version of one key a reader at ``as_of`` is proven to have seen (module docstring).
 
     ``writes`` must list every row and every logged revision of the key, from the live tables: rows and
-    revisions are never deleted, so the list is complete.
+    revisions are never deleted, so the list is complete. ``accepted_producers`` has no default: a caller
+    must name the qualified producer versions; receipts from any other producer are ignored.
     """
     as_of = _utc(as_of, "as_of")
-    batches = list(batches)
+    accepted = frozenset(accepted_producers)
+    batches = [b for b in batches if b.producer_version in accepted]
     write_list = list(writes)
     for w in write_list:
         if w.kind not in WRITE_KINDS:
