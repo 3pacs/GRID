@@ -60,7 +60,7 @@ ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
     "scripts/walk_forward_profitability.py": (3, "operator-run offline walk-forward report"),
     "scripts/walk_forward_validate.py": (2, "operator-run offline walk-forward report"),
     "scripts/realized_outcome_parity.py": (1, "operator-run READ ONLY grading parity report; not served or stored"),
-    "scripts/rescore_stale_zero_misses.py": (1, "operator-run #1583 rescore: fingerprints the rows it must leave unchanged; nothing served or stored"),
+    "scripts/rescore_stale_zero_misses.py": (2, "operator-run #1583 rescore: checks and fingerprints the rows it must leave unchanged; stores only exploratory rescores, serves nothing"),
 }
 
 

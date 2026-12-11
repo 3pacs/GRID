@@ -117,9 +117,31 @@ def test_no_ids_keeps_the_full_candidate_set():
 def test_script_refuses_a_wrong_count_and_runs_nothing():
     eng = _seeded()
     summary, code = script.run(eng, expect=1013, apply=True, ids=["z-1", "z-2", "z-3"])
-    assert code == 2 and "expected 1013" in summary["refused"]
+    assert code == 4 and "expected 1013" in summary["refused"]
     assert "rescore" not in summary
     assert _rescores(eng) == {}
+
+
+@pytest.mark.parametrize("ids, reason", [
+    (["z-1", "z-2", "other"], "pnl 0 missing"),       # a miss whose stored pnl is not 0
+    (["z-1", "z-2", "pending"], "not a miss"),
+    (["z-1", "z-2", "absent"], "not a prediction"),
+])
+def test_script_refuses_ids_that_are_not_stored_zero_misses(ids, reason):
+    eng = _seeded()
+    with eng.begin() as c:
+        c.execute(text("UPDATE oracle_predictions SET pnl_pct = -1.5 WHERE id = 'other'"))
+    summary, code = script.run(eng, expect=3, apply=True, ids=ids)
+    assert code == 5, reason
+    assert "nothing run" in summary["refused"] and "rescore" not in summary
+    assert _rescores(eng) == {}
+
+
+def test_script_fails_on_a_short_append(monkeypatch):
+    eng = _seeded()
+    monkeypatch.setattr(script, "appended", lambda *_a, **_k: 2)
+    summary, code = script.run(eng, expect=3, apply=True, ids=["z-1", "z-2", "z-3"])
+    assert code == 6 and "expected 3" in summary["error"]
 
 
 def test_script_dry_run_reports_and_writes_nothing():
@@ -130,6 +152,7 @@ def test_script_dry_run_reports_and_writes_nothing():
     assert summary["rescore"]["counts"]["rows_to_append"] == 3
     assert summary["predictions_unchanged"] is True
     assert summary["predictions_before"]["rows"] == 3
+    assert summary["stored_zero_misses"] == 3
     assert "rescore_rows_for_ids" not in summary
     assert _rescores(eng) == {}
 
@@ -182,3 +205,18 @@ def test_selector_is_the_documented_postmortem_zero_rule():
     assert "tp.prediction_id IS NOT NULL" in sql
     assert "(tp.full_analysis->>'actual_return')::numeric = 0" in sql
     assert script._parse_args(["--expect", "1013"]).apply is False
+
+
+def test_ids_page_through_small_chunks_once_each():
+    eng = _seeded()
+    with eng.begin() as c:
+        _row(c, "z-4", "SPY", TUE - timedelta(days=1), verdict="miss")   # an earlier expiry
+        _close(c, "SPY", TUE - timedelta(days=1), 101.0, _ny(TUE - timedelta(days=1), 19))
+    ids = ["z-1", "z-2", "z-3", "z-4"]
+    for chunk in (1, 2, 3, 100):
+        run = rescore_predictions(eng, rule=ro.LIVE_RULE, now=AFTER + timedelta(days=5),
+                                  prediction_ids=ids, chunk_size=chunk)
+        assert run.counts["rows_to_append"] == 4, chunk
+    applied = rescore_predictions(eng, rule=ro.LIVE_RULE, now=AFTER + timedelta(days=5),
+                                  prediction_ids=ids, chunk_size=1, apply=True)
+    assert applied.rows_appended == 4 and set(_rescores(eng)) == set(ids)

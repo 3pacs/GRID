@@ -9,7 +9,8 @@ the predictions whose postmortem stores an exact 0 return: each is an
 What it does:
 
 1. Selects the prediction ids (read only) and refuses unless their number is
-   ``--expect``.
+   ``--expect`` and every one is a stored ``oracle_predictions`` miss with
+   ``pnl_pct = 0`` (the set the ruling names, and nothing else).
 2. Takes a fingerprint of those ``oracle_predictions`` rows (count + sha256
    over every column, ordered by id).
 3. Runs :func:`evaluation.realized_outcomes.rescore_predictions` under
@@ -17,10 +18,14 @@ What it does:
    ``--apply``; with ``--apply`` it appends one row per Verdict / No data to
    ``oracle_prediction_rescores`` (exploratory hindsight, never official,
    ON CONFLICT DO NOTHING, append-only by trigger).
-4. Takes the fingerprint again and exits non-zero if it changed.
+4. Takes the fingerprint again and exits non-zero if it changed (that detects
+   a change by anyone during the run; this script never writes those rows).
+5. With ``--apply``: exits non-zero unless ``expect`` rescore rows of this
+   scoring version now exist for the ids.
 
 ``oracle_predictions`` and ``oracle_models`` are never written. Prints one JSON
-summary.
+summary. Exit codes: 0 done; 3 the original rows changed; 4 wrong count; 5 a
+selected id is not a stored miss with pnl_pct = 0; 6 short append.
 """
 
 from __future__ import annotations
@@ -57,6 +62,12 @@ _ROWS_SQL = text(
     "SELECT * FROM oracle_predictions WHERE id IN :ids ORDER BY id"
 ).bindparams(bindparam("ids", expanding=True))
 
+# Every selected id must be a stored miss with an exact 0 return.
+_PRIOR_STATE_SQL = text(
+    "SELECT COUNT(*) FROM oracle_predictions"
+    " WHERE id IN :ids AND verdict = 'miss' AND pnl_pct = 0"
+).bindparams(bindparam("ids", expanding=True))
+
 _APPENDED_SQL = text(
     "SELECT COUNT(*) FROM oracle_prediction_rescores"
     " WHERE scoring_version = :v AND prediction_id IN :ids"
@@ -91,6 +102,16 @@ def fingerprint(engine: Engine, ids: Sequence[str]) -> dict[str, Any]:
     return {"rows": count, "sha256": digest.hexdigest()}
 
 
+def stale_zero_misses(engine: Engine, ids: Sequence[str]) -> int:
+    """How many of ``ids`` are stored misses with ``pnl_pct = 0``."""
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+        n = conn.execute(_PRIOR_STATE_SQL, {"ids": list(ids)}).scalar()
+        conn.rollback()
+    return int(n or 0)
+
+
 def appended(engine: Engine, ids: Sequence[str], version: str) -> int:
     with engine.connect() as conn:
         n = conn.execute(_APPENDED_SQL, {"v": version, "ids": list(ids)}).scalar()
@@ -106,9 +127,15 @@ def run(engine: Engine, *, expect: int, apply: bool,
                                "rule": LIVE_RULE.version}
     if len(ids) != expect:
         summary["refused"] = f"selected {len(ids)} ids, expected {expect}; nothing run"
-        return summary, 2
+        return summary, 4
     before = fingerprint(engine, ids)
     summary["predictions_before"] = before
+    misses = stale_zero_misses(engine, ids)
+    summary["stored_zero_misses"] = misses
+    if before["rows"] != expect or misses != expect:
+        summary["refused"] = (f"{before['rows']} of {expect} ids are predictions and {misses} are "
+                              "stored misses with pnl_pct = 0; nothing run")
+        return summary, 5
     rescore = rescore_predictions(engine, rule=LIVE_RULE, prediction_ids=ids, apply=apply)
     summary["rescore"] = rescore.summary()
     after = fingerprint(engine, ids)
@@ -119,6 +146,10 @@ def run(engine: Engine, *, expect: int, apply: bool,
     if before != after:
         summary["error"] = "oracle_predictions rows changed during the run"
         return summary, 3
+    if apply and summary["rescore_rows_for_ids"] != expect:
+        summary["error"] = (f"{summary['rescore_rows_for_ids']} rescore rows exist for the ids, "
+                            f"expected {expect}")
+        return summary, 6
     return summary, 0
 
 
