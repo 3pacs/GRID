@@ -9,10 +9,11 @@ the predictions whose postmortem stores an exact 0 return: each is an
 What it does:
 
 1. Selects the prediction ids (read only) and refuses unless their number is
-   ``--expect`` and every one is a stored ``oracle_predictions`` miss with
-   ``pnl_pct = 0`` (the set the ruling names, and nothing else).
+   ``--expect``.
 2. Takes a fingerprint of those ``oracle_predictions`` rows (count + sha256
-   over every column, ordered by id).
+   over every column, ordered by id), and refuses unless every id is a stored
+   miss with ``pnl_pct = 0`` (the set the ruling names, and nothing else).
+   Both are reads; nothing is written before these checks pass.
 3. Runs :func:`evaluation.realized_outcomes.rescore_predictions` under
    ``LIVE_RULE`` for exactly those ids. Dry run (READ ONLY) unless
    ``--apply``; with ``--apply`` it appends one row per Verdict / No data to

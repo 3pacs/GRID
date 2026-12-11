@@ -137,6 +137,16 @@ def test_script_refuses_ids_that_are_not_stored_zero_misses(ids, reason):
     assert _rescores(eng) == {}
 
 
+def test_script_refuses_a_zero_return_that_is_not_a_miss():
+    # pnl_pct = 0 alone is not enough: a hit with a 0 return is not one of the ruling's misses.
+    eng = _seeded()
+    with eng.begin() as c:
+        c.execute(text("UPDATE oracle_predictions SET verdict = 'hit', pnl_pct = 0 WHERE id = 'other'"))
+    summary, code = script.run(eng, expect=3, apply=True, ids=["z-1", "z-2", "other"])
+    assert code == 5 and summary["stored_zero_misses"] == 2
+    assert _rescores(eng) == {}
+
+
 def test_script_fails_on_a_short_append(monkeypatch):
     eng = _seeded()
     monkeypatch.setattr(script, "appended", lambda *_a, **_k: 2)
