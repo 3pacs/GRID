@@ -1425,12 +1425,21 @@
     },
     {
       "id": "G12",
-      "text": "forced_flow_monitor ignores holidays; FOMC dates hard-coded for 2026"
+      "text": "forced_flow_monitor ignores holidays; FOMC dates hard-coded for 2026",
+      "status": "closed 2026-12-11 (typed closure): forced_flow_monitor counts XNYS Sessions from the pinned manifests (holidays and early closes included) and reads FOMC statement days from the Fed-sourced config/econ_release_dates.json (2010 to 2027-11-17), refusing any window past either; nothing is admitted",
+      "closure": {
+        "state": "CLOSED",
+        "closed_at": "2026-12-11",
+        "evidence": {
+          "path": "docs/research/d0-receipts/g12_closure.json",
+          "sha256": "2cc31fe9b9244cdaf073c775e4c8c6a0b6d58deb01f9f25607954f9def904c67"
+        }
+      }
     },
     {
       "id": "G13",
       "text": "no durable exact-version post-commit visibility receipt (clock 4), incl. corrections/retractions",
-      "status": "open; source-only design + disposable-PostgreSQL concurrency plan next"
+      "status": "open; source-only design delivered 2026-12-11 (docs/research/d0-g13-visibility-receipts-v0.md: DB-stamped per-key receipt written after commit, strict replay rule, writer-step link, 16-case disposable-PostgreSQL concurrency plan) with pure scaffolding (intelligence/people_events_pipeline/visibility.py, tests/test_people_events_visibility.py, imported by nothing); no migration, no writer change, no receipts produced, concurrency suite not built or run; receipts can qualify only rows visible before a forward decision, never history retrieved after the fact (design section 8; owner question on #1129); not closed"
     },
     {
       "id": "G14",

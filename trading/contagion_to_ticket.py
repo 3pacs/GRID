@@ -373,6 +373,17 @@ def _build_thesis(
     )
 
 
+def _finite_float(value: Any) -> float | None:
+    """``value`` as a float when it is a finite number, else None (never a substituted 0)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _build_single_ticket(
     engine: Engine,
     prediction: ContagionRow,
@@ -386,7 +397,11 @@ def _build_single_ticket(
         return None, "victim missing id"
     ticker = raw_id.upper()
 
-    margin = float(victim.get("margin_impact_pct", 0.0))
+    # A margin that is not a finite number is refused, not read as a direction (#1583): NaN < 0 is
+    # False, so it used to become a LONG ticket.
+    margin = _finite_float(victim.get("margin_impact_pct"))
+    if margin is None:
+        return None, "margin_impact not a finite number"
     if abs(margin) < MIN_ABS_MARGIN_IMPACT:
         return None, f"margin_impact too small ({margin:.4f})"
 
@@ -398,9 +413,14 @@ def _build_single_ticket(
     # equity through dealer_gamma. Schema is identical so no downstream change.
     gamma_ctx = _load_dealer_context(engine, ticker)
 
-    spot = float(signal["spot_price"])
-    iv_atm = float(signal.get("iv_atm") or 0.30)
-    max_pain = signal.get("max_pain")
+    spot = _finite_float(signal.get("spot_price"))
+    if spot is None or spot <= 0:
+        return None, "spot price not a finite positive number"
+    # A stored IV that is NaN or infinite is refused. A missing IV keeps the 0.30 pricing default.
+    iv_atm = _finite_float(signal.get("iv_atm") if signal.get("iv_atm") is not None else 0.30)
+    if iv_atm is None:
+        return None, "iv_atm not a finite number"
+    max_pain = _finite_float(signal.get("max_pain"))
 
     direction = "short" if margin < 0 else "long"
     instrument = "put" if direction == "short" else "call"
@@ -411,6 +431,13 @@ def _build_single_ticket(
     entry_premium, target_premium, stop_premium = estimate_premium(
         spot, iv_atm, dte
     )
+    # The pricing helpers return 0.0 for inputs they cannot price (a zero IV, say). A 0.0 strike or
+    # premium is not a price, so the ticket is refused rather than stated at $0.00 (#1583).
+    for name, value in (("strike", strike), ("entry_premium", entry_premium),
+                        ("target_premium", target_premium), ("stop_premium", stop_premium)):
+        f = _finite_float(value)
+        if f is None or f <= 0:
+            return None, f"{name} not a finite positive price"
 
     if direction == "short":
         invalidation_price = round(spot * (1 + INVALIDATION_SHORT_UP_PCT), 2)
