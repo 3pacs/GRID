@@ -43,6 +43,29 @@ const PERIODS = [
     { label: '1Y', days: 365 },
 ];
 
+// Actor influence on the 0-1 scale. Most actors are stored that way, but one
+// import wrote percents (35-95); a value above 1 is read as a percent so the
+// tooltip never shows "5500%". The API applies the same rule.
+export function influence01(value) {
+    const v = Number(value);
+    if (!Number.isFinite(v)) return 0;
+    const scaled = v > 1 ? v / 100 : v;
+    return Math.min(Math.max(scaled, 0), 1);
+}
+
+export function formatInfluence(value) {
+    return `${Math.round(influence01(value) * 100)}%`;
+}
+
+// Actor marker radius in screen pixels: 4 px at no influence, 20 px at full.
+// Pixels, not meters: a meter radius made every actor the same clamped size
+// and, drawn flat under the 45-degree pitch, squashed each one into an ellipse.
+export const ACTOR_RADIUS_MIN_PX = 4;
+export const ACTOR_RADIUS_MAX_PX = 20;
+export function actorRadiusPx(influence) {
+    return ACTOR_RADIUS_MIN_PX + influence01(influence) * (ACTOR_RADIUS_MAX_PX - ACTOR_RADIUS_MIN_PX);
+}
+
 // Confidence -> opacity mapping
 const CONF_OPACITY = {
     confirmed: 255,
@@ -218,7 +241,11 @@ function GeoFlows() {
             id: 'actor-scatter',
             data: actors,
             getPosition: d => [d.lng, d.lat],
-            getRadius: d => Math.max(20000, (d.influence || 0) * 200000),
+            // billboard: drawn facing the camera, so a marker stays round
+            // under the map's pitch.
+            billboard: true,
+            radiusUnits: 'pixels',
+            getRadius: d => actorRadiusPx(d.influence),
             getFillColor: d => {
                 const cat = (d.category || '').toLowerCase();
                 if (cat.includes('sovereign')) return [139, 92, 246, 200];
@@ -236,8 +263,8 @@ function GeoFlows() {
                 x: info.x,
                 y: info.y,
             } : null),
-            radiusMinPixels: 4,
-            radiusMaxPixels: 40,
+            radiusMinPixels: ACTOR_RADIUS_MIN_PX,
+            radiusMaxPixels: ACTOR_RADIUS_MAX_PX,
         });
     }, [actors, showActors]);
 
@@ -395,7 +422,7 @@ function GeoFlows() {
                     )}
                     {hoveredItem.influence != null && (
                         <div style={{ fontSize: 10, color: '#5A7080' }}>
-                            Influence: {(hoveredItem.influence * 100).toFixed(0)}%
+                            Influence: {formatInfluence(hoveredItem.influence)}
                         </div>
                     )}
                 </div>

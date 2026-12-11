@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -173,6 +174,24 @@ def get_geo_flows(
     return {"flows": flows, "flow_type": flow_type, "count": len(flows)}
 
 
+def influence_01(value: Any) -> float:
+    """Return an actor's influence on the 0-1 scale the map expects.
+
+    A value above 1 was stored as a percent and is divided by 100. The result is
+    clamped to [0, 1]; a missing or unreadable value is 0. get_geo_actors applies
+    the same rule in SQL for its filter and order.
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if math.isnan(v):
+        return 0.0
+    if v > 1:
+        v /= 100.0
+    return min(max(v, 0.0), 1.0)
+
+
 @router.get("/actors")
 def get_geo_actors(
     min_influence: float = Query(0, ge=0, le=1),
@@ -185,10 +204,15 @@ def get_geo_actors(
     actors: list[dict[str, Any]] = []
 
     with engine.connect() as conn:
+        # influence_score is stored on two scales: almost every row is 0-1, but
+        # one import (2026-07-12) wrote tier defaults as percents (35-95).
+        # Filter and order on the 0-1 value, or the percent rows always fill
+        # the top of the list and every threshold below 1 lets them through.
         query = """
             SELECT id, name, category, tier, influence_score, net_worth_estimate, metadata
             FROM actors
-            WHERE influence_score >= :min_inf
+            WHERE LEAST(GREATEST(CASE WHEN influence_score > 1 THEN influence_score / 100.0
+                                      ELSE influence_score END, 0), 1) >= :min_inf
         """
         params: dict[str, Any] = {"min_inf": min_influence, "lim": limit}
 
@@ -196,7 +220,10 @@ def get_geo_actors(
             query += " AND category = :cat"
             params["cat"] = category
 
-        query += " ORDER BY influence_score DESC NULLS LAST LIMIT :lim"
+        query += (
+            " ORDER BY LEAST(GREATEST(CASE WHEN influence_score > 1 THEN influence_score / 100.0"
+            " ELSE influence_score END, 0), 1) DESC NULLS LAST LIMIT :lim"
+        )
 
         rows = conn.execute(text(query).bindparams(**params)).mappings().all()
 
@@ -210,7 +237,7 @@ def get_geo_actors(
                     "lng": geo["lng"],
                     "category": r.get("category"),
                     "tier": r.get("tier"),
-                    "influence": r.get("influence_score", 0),
+                    "influence": influence_01(r.get("influence_score")),
                     "net_worth": r.get("net_worth_estimate"),
                 })
 

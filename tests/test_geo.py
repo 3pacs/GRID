@@ -338,6 +338,84 @@ class TestGeoActorsEndpoint:
         assert result["count"] == 0
 
 
+class TestInfluence01:
+    """Actor influence is stored on two scales; the map wants 0-1."""
+
+    def test_fraction_kept(self):
+        from api.routers.geo import influence_01
+
+        assert influence_01(0.5) == 0.5
+        assert influence_01(1) == 1.0
+        assert influence_01(0) == 0.0
+
+    def test_percent_divided_by_100(self):
+        from api.routers.geo import influence_01
+
+        assert influence_01(55) == 0.55
+        assert influence_01(95) == 0.95
+
+    def test_clamped_and_missing(self):
+        from decimal import Decimal
+
+        from api.routers.geo import influence_01
+
+        assert influence_01(250) == 1.0
+        assert influence_01(-0.1) == 0.0
+        assert influence_01(None) == 0.0
+        assert influence_01("n/a") == 0.0
+        assert influence_01(float("nan")) == 0.0
+        # psycopg returns numeric columns as Decimal.
+        assert influence_01(Decimal(45)) == 0.45
+
+
+class TestGeoActorsInfluenceScale:
+    """/api/v1/geo/actors reads influence_score on one 0-1 scale."""
+
+    def _row(self, name, score):
+        return {
+            "id": 7,
+            "name": name,
+            "category": "billionaire",
+            "tier": "regional",
+            "influence_score": score,
+            "net_worth_estimate": None,
+            "metadata": json.dumps({"jurisdiction": "US"}),
+        }
+
+    def test_percent_row_returned_as_fraction(self):
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([self._row("Percent Actor", 55)])
+
+        from api.routers.geo import get_geo_actors
+
+        result = _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=100, engine=engine, _=None)
+        )
+
+        assert result["actors"][0]["influence"] == 0.55
+
+    def test_filter_and_order_use_the_0_1_value(self):
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([])
+
+        from api.routers.geo import get_geo_actors
+
+        _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category="billionaire", limit=100, engine=engine, _=None)
+        )
+
+        sql = " ".join(str(conn.execute.call_args[0][0]).split())
+        normalized = (
+            "LEAST(GREATEST(CASE WHEN influence_score > 1 THEN influence_score / 100.0"
+            " ELSE influence_score END, 0), 1)"
+        )
+        assert f"WHERE {normalized} >= :min_inf" in sql
+        assert f"ORDER BY {normalized} DESC NULLS LAST" in sql
+        # The raw column is never compared or ordered on its own.
+        assert "WHERE influence_score >=" not in sql
+        assert "ORDER BY influence_score" not in sql
+
+
 class TestSignalDensityEndpoint:
     """Test /api/v1/geo/signals/density endpoint."""
 
