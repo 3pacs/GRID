@@ -36,10 +36,34 @@ export function priceOrNull(value) {
     return n !== null && n > 0 && n <= MAX_DISPLAY_PRICE ? n : null;
 }
 
-// A ticket's strike as written on its card: "$180" or "strike n/a".
+// A price below one cent: only bad data produces one (#1583). It is shown as "<$0.01" and flagged as a
+// data issue, never as exponent text ("$1e-7") or "$0.00". The API flags the same threshold
+// (api/routers/trade_tickets.py SUB_CENT_PRICE, data_issues).
+export const SUB_CENT_PRICE = 0.01;
+export function isSubCentPrice(value) {
+    const n = priceOrNull(value);
+    return n !== null && n < SUB_CENT_PRICE;
+}
+
+// A ticket's strike as written on its card: "$180", "$182.5", "<$0.01" or "strike n/a".
 export function strikeText(value) {
     const n = priceOrNull(value);
-    return n === null ? 'strike n/a' : '$' + n;
+    if (n === null) return 'strike n/a';
+    if (n < SUB_CENT_PRICE) return '<$0.01';
+    return '$' + Number(n.toFixed(2));
+}
+
+// The labels of a ticket's price fields that hold a sub-cent price (empty when none).
+const TICKET_PRICE_LABELS = [
+    ['strike', 'strike'], ['entry_premium', 'entry'], ['target_premium', 'target'],
+    ['stop_premium', 'stop'], ['invalidation_price', 'invalidation'],
+];
+export function subCentTicketFields(ticket) {
+    if (!ticket || typeof ticket !== 'object') return [];
+    return TICKET_PRICE_LABELS.filter(([key]) => isSubCentPrice(ticket[key])).map(([, label]) => label);
+}
+export function subCentNote(fields) {
+    return fields.length ? 'Sub-cent price (data issue): ' + fields.join(', ') : null;
 }
 
 // Where a ticket's premiums got their implied vol (#1583): a measured IV, or the 0.30 default when

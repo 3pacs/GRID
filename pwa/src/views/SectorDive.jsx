@@ -10,7 +10,10 @@ import * as d3 from 'd3';
 import { api } from '../api.js';
 import { buildRouteHash, parseHashRoute } from '../routing.js';
 import { colors, tokens, shared } from '../styles/shared.js';
-import { IV_BASIS_MEASURED, finiteNumberOrNull, fractionOrNull, ivBasisText, strikeText } from '../utils/numbers.js';
+import {
+    IV_BASIS_MEASURED, finiteNumberOrNull, fractionOrNull, ivBasisText, strikeText, subCentNote,
+    subCentTicketFields,
+} from '../utils/numbers.js';
 import ActorProfileDrawer from '../components/ActorProfileDrawer.jsx';
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -1588,7 +1591,7 @@ export function IntelligenceFeed({ insider, congress, convergence, levers, trade
                 source: 'ticket',
                 ticker: tk.toUpperCase(),
                 actor: String(t.shock_node || 'contagion').toUpperCase(),
-                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry || 'n/a'} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}${t.iv_basis === IV_BASIS_MEASURED ? '' : ' · ' + ivBasisText(t.iv_basis)}`,
+                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry || 'n/a'} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}${t.iv_basis === IV_BASIS_MEASURED ? '' : ' · ' + ivBasisText(t.iv_basis)}${subCentTicketFields(t).length ? ' · ' + subCentNote(subCentTicketFields(t)) : ''}`,
                 date: t.generated_at,
                 confidence: ticketConfidenceTier(t.confidence),
             });
