@@ -1549,3 +1549,84 @@ def test_a_blocking_gap_entry_is_part_of_the_basis(d1world):
         m2 = copy.deepcopy(m)
         next(g for g in m2["gaps"] if g["id"] == gid)["text"] = "edited"
         assert (G.basis_sha256(m2, D1) != want) is changes, gid
+
+
+# ---- review note N-a on #1608: place init checks its directory before it writes ----
+
+def _fresh_place(tmp_path_factory, monkeypatch) -> Path:
+    path = tmp_path_factory.mktemp("newhome") / ".config" / "grid" / "d1-look-place"
+    monkeypatch.setattr(G, "PLACE_FILE", path)
+    return path
+
+
+@pytest.mark.parametrize("mode", [0o775, 0o757, 0o777])
+def test_place_init_refuses_a_shared_directory_before_writing(tmp_path_factory, monkeypatch, mode):
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    path.parent.mkdir(parents=True)
+    path.parent.chmod(mode)
+    digest, why = G.init_place()
+    assert digest is None and "writable by no one else" in why and f"chmod 700 {path.parent}" in why
+    assert not path.exists() and list(path.parent.iterdir()) == []  # nothing written
+    path.parent.chmod(0o700)  # what the refusal says to run
+    digest, why = G.init_place()
+    assert why is None and G.local_place() == (digest, None)
+
+
+def test_place_init_under_a_002_umask_makes_a_place_the_door_accepts(tmp_path_factory, monkeypatch):
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    old = os.umask(0o002)
+    try:
+        digest, why = G.init_place()
+    finally:
+        os.umask(old)
+    assert why is None and G.local_place() == (digest, None)
+    assert path.parent.stat().st_mode & 0o777 == 0o700 and path.stat().st_mode & 0o777 == 0o600
+
+
+def test_place_init_refuses_a_symlinked_directory_before_writing(tmp_path_factory, monkeypatch):
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    real = tmp_path_factory.mktemp("elsewhere")
+    real.chmod(0o700)
+    path.parent.parent.mkdir(parents=True)
+    path.parent.symlink_to(real)
+    digest, why = G.init_place()
+    assert digest is None and "symlink" in why
+    assert list(real.iterdir()) == []
+
+
+def test_place_init_reports_the_directory_not_the_existing_file(tmp_path_factory, monkeypatch):
+    """A token already written into a shared directory (as before this fix) is reported by its directory."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    assert G.init_place()[1] is None
+    before = path.read_bytes()
+    path.parent.chmod(0o775)
+    assert "chmod 700" in G.init_place()[1] and "chmod 700" in G.local_place()[1]
+    path.parent.chmod(0o700)
+    assert "never replaced" in G.init_place()[1] and G.local_place()[1] is None
+    assert path.read_bytes() == before
+
+
+def test_place_init_creates_nothing_when_the_directory_check_fails_after_mkdir(tmp_path_factory, monkeypatch):
+    """The second check guards a directory that changed between the first check and the write."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    real_mkdir = Path.mkdir
+
+    def mkdir_shared(self, *args, **kwargs):
+        real_mkdir(self, *args, **kwargs)
+        if self == path.parent:
+            self.chmod(0o777)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_shared)
+    digest, why = G.init_place()
+    assert digest is None and "writable by no one else" in why and not path.exists()
+
+
+def test_place_init_creates_no_directory_through_a_symlinked_config(tmp_path_factory, monkeypatch):
+    """The check before mkdir: with ~/.config a symlink, init refuses before making grid/ at its target."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    path.parent.parent.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.parent.symlink_to(elsewhere)
+    digest, why = G.init_place()
+    assert digest is None and "symlink" in why
+    assert list(elsewhere.iterdir()) == []
