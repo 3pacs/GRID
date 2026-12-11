@@ -119,8 +119,19 @@ def test_record_of_a_real_decision_holds_every_gateway_input(captured: list[dict
     assert stamped and all(c["scorecard"]["last_updated"] for c in stamped)
 
     adjusters = record["adjusters"]
-    assert set(adjusters["values"]) == set(gdr._ADJUSTER_FIELDS)
-    for name in gdr._ADJUSTER_FIELDS:
+    # Every adjuster layer on the report (its multiplier, penalty and lift
+    # fields), derived from the report class, not from the writer's own list.
+    import dataclasses
+
+    from intelligence.signal_provenance import TradeProvenanceReport
+
+    layer_fields = {
+        f.name for f in dataclasses.fields(TradeProvenanceReport)
+        if f.name.endswith(("_multiplier", "_penalty", "_lift"))
+    }
+    assert len(layer_fields) >= 12
+    assert set(adjusters["values"]) == layer_fields
+    for name in layer_fields:
         assert adjusters["values"][name] == _round_trip({"v": getattr(report, name, None)})["v"], name
     assert adjusters["layer_coverage"] == {k: v for k, v in report.layer_coverage.items()}
     assert adjusters["advisory_layers"] == report.advisory_layers
@@ -201,6 +212,10 @@ def test_replay_reports_a_changed_rule_and_never_edits_the_record(captured: list
     witness._gateway()
     (record,) = captured
     stored = _round_trip(record)
+    # A changed stress score changes the unified reasons: reported, not hidden.
+    changed = copy.deepcopy(stored)
+    changed["stress"].update(label="fragile", score=0.1)
+    assert gdr.replay_record(changed).reasons_match is False
     before = copy.deepcopy(stored)
     # Today's record says conviction 0.1: the rule gives no_trade, not what was stored.
     stored["provenance"]["verdict_inputs"]["aggregate_conviction"] = 0.1
@@ -228,7 +243,9 @@ def test_replay_applies_the_high_band_coverage_gate(captured: list[dict[str, Any
                   eligible_directional_evidence=1, layers_present=5, layers_total=5)
     stored["provenance"]["verdict"] = "high"
     assert gdr.replay_record(stored).replayed_provenance_verdict == "high"
-    inputs["layers_present"] = 1  # 1 of 5 layers: below the 0.6 coverage floor
+    inputs.update(layers_present=0, layers_total=0)  # no layers: coverage 0, never HIGH
+    assert gdr.replay_record(stored).replayed_provenance_verdict == "low"
+    inputs.update(layers_present=1, layers_total=5)  # 1 of 5 layers: below the 0.6 coverage floor
     replay = gdr.replay_record(stored)
     assert replay.replayed_provenance_verdict == "low"
     assert replay.provenance_matches is False
@@ -253,6 +270,8 @@ def test_replay_rederives_the_required_stages_from_stage_errors(captured: list[d
     assert replay.stored_required_stages == []
     assert replay.required_stages_match is False
     assert replay.replayed_unified_verdict == "no_trade" and replay.unified_matches is False
+    assert replay.chained_unified_verdict == "no_trade" and replay.chained_unified_matches is False
+    assert replay.reasons_match is False
 
 
 def test_replay_uses_the_stored_hash_when_given() -> None:
@@ -407,6 +426,12 @@ def test_persist_binds_typed_columns_and_the_record_hash() -> None:
     assert params["schema_version"] == gdr.RECORD_SCHEMA and params["ticket_issued"] is False
     assert params["price_used"] is None and params["price_source"] is None
     assert params["ticket_not_attempted"] == dg.TICKET_NOT_ATTEMPTED_RANKING_ONLY
+    assert params["decision_clock_status"] == "aware"
+
+    naive = dict(record, decision_clock={"status": "decision_clock_missing", "as_of_utc": None})
+    assert gdr.persist_decision_record(engine, naive) == (41, None)
+    _, params = conn.execute.call_args_list[-1].args
+    assert params["decision_clock_status"] == "decision_clock_missing" and params["decision_as_of"] is None
 
 
 @pytest.mark.parametrize("field,value", [
