@@ -271,7 +271,9 @@ class _Morning:
             record = {"kind": "preopen", "session_date": SESSION.isoformat(), "run_at": self.now.isoformat(),
                       "chain": {"snap_date": CHAIN_DAY.isoformat(), "created_at": self.now.isoformat()},
                       "code_sha": rr.PINNED_CODE_SHA, "excluded": False, "exclusion_reason": None,
-                      "engine": {"available": True, "spot": 601.25, "regime": "LONG_GAMMA"}}
+                      "engine": {"available": True, "spot": 601.25, "regime": "LONG_GAMMA"},
+                      # the first record of an empty log, as the pinned store writes it
+                      "prev_sha256": None, "prereg_sha256": rr.PINNED_PREREG_SHA256}
             with open(self.log, "ab") as stream:
                 stream.write((json.dumps(record) + "\n").encode())
 

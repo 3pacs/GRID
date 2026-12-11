@@ -992,11 +992,18 @@ filled in afterwards, and no earlier session is relabelled.
 
 **The label a report may use.** `session_labels(receipts, paper_log)` and
 nothing else. A session is near-close or other only when it has exactly one
-receipt, the receipt is `LINKED`, and the receipt's pre-open line (offset and
-SHA-256) is the line the trial itself uses for that session in the log as it is
-at reporting: the last `preopen` line for the date, the pinned release's own
-rule. A later pre-open line for the same date, a changed or unreadable log, no
-receipt or two receipts all give unknown.
+receipt, the receipt is `LINKED`, the paper log verifies, and the receipt's
+pre-open line (offset and SHA-256) is the line the trial itself uses for that
+session in the log as it is at reporting: the last `preopen` line for the date,
+the pinned release's own rule. "Verifies" is the pinned release's own check
+(`storage.verify_chain`), made on the same single read of the log: the first
+record carries the registration's SHA-256 and every record carries the SHA-256
+of the line before it. A change anywhere in the log, also one that leaves the
+session's own line and its place untouched, takes every label away. A later
+pre-open line for the same date, a log that is missing, broken or ends in an
+unfinished line, no receipt or two receipts all give unknown. `--verify` prints
+`paper_log_verified` and, when it is false, `paper_log_problem` (which record,
+never its content).
 
 **Not wired into any report.** Nothing reads the receipts yet. A report that
 wants the split calls `session_labels()` and reports every session it does not
@@ -1010,10 +1017,14 @@ Check what the runner sees first. This opens no bracket and writes nothing:
 cd /data/grid_v4/grid_release
 sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
   /data/grid_v4/grid_venv-314/bin/python scripts/run_gex_levels_read_receipt.py --check'
-# GEX_LEVELS_READ_RECEIPT {"latest_row": {"batches_sharing_its_transaction": 1, ...}, "paper_log_present": true, "rows": N, "status": "CHECKED", ...}
+# GEX_LEVELS_READ_RECEIPT {"latest_row": {"batches_sharing_its_transaction": 1, ...}, "paper_log_present": true, "paper_log_problem": null, "paper_log_verified": true, "rows": N, "status": "CHECKED", ...}
 ```
 
-`paper_log_present` must be true and `rows` above zero. `batches_sharing_its_transaction`
+`paper_log_present` and `paper_log_verified` must be true and `rows` above zero.
+If `paper_log_verified` is false, stop: no session could be given a label, and
+`paper_log_problem` says which record of the trial's log does not verify. That
+is a finding about the trial's log for its owner, not something to repair from
+here. `batches_sharing_its_transaction`
 is 1 on a normal day; 0 means the latest row was last written by something that
 registered no batch, which is worth understanding before going on.
 

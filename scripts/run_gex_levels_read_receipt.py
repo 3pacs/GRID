@@ -74,13 +74,18 @@ produced a reference), ``NO_PREOPEN_RECORD`` and ``NOT_BRACKETED``.
 
 The label. ``session_labels`` is the only function a report may use. A session
 is ``near_close`` or ``other`` only when it has exactly one receipt, that
-receipt is ``LINKED``, and the receipt's pre-open line (offset and SHA-256) is
-the line the trial itself uses for that session today: the last ``preopen``
-line for the date (pinned ``postclose._find_latest_preopen`` and
-``reading.load_session_pairs``). A later pre-open line for the same date, a
-changed or unreadable log, no receipt or two receipts all give ``unknown``.
-Nothing is ever filled in afterwards: a session whose pre-open ran without
-this runner stays unknown.
+receipt is ``LINKED``, the paper log verifies, and the receipt's pre-open line
+(offset and SHA-256) is the line the trial itself uses for that session today:
+the last ``preopen`` line for the date (pinned ``postclose._find_latest_preopen``
+and ``reading.load_session_pairs``). "Verifies" is the pinned release's own
+check (``storage.verify_chain``), made on the one read of the log that the
+effective lines are taken from: the first record carries the registration's
+SHA-256 and every record carries the SHA-256 of the line before it. So a
+change anywhere in the log, also one that leaves the session's own line and
+its place untouched, takes every label away. A later pre-open line for the
+same date, a log that is missing, broken or ends in an unfinished line, no
+receipt or two receipts all give ``unknown``. Nothing is ever filled in
+afterwards: a session whose pre-open ran without this runner stays unknown.
 
 The receipts file is its own append-only, hash-chained JSON-lines file
 (``prev_sha256`` is the SHA-256 of the previous line), outside the trial's log
@@ -89,8 +94,8 @@ directory and outside its vault mirror. ``--verify`` checks the chain.
 A run outside the opening window (a weekday 08:30:00 to 08:44:30 New York)
 prints ``GEX_LEVELS_READ_RECEIPT {"status": "REFUSED", ...}`` and touches
 nothing. ``--check`` reads one snapshot and prints what it shows (row count,
-the latest row's day and how many batches share its transaction), opening no
-bracket and writing nothing. Exit status 0 for every outcome; an unexpected
+the latest row's day and how many batches share its transaction) and whether
+the paper log verifies, opening no bracket and writing nothing. Exit status 0 for every outcome; an unexpected
 error propagates.
 """
 
@@ -137,6 +142,9 @@ PINNED_CODE_SHA = "07e1fc162e9f1cf9e28eaa104ac7f461a90a75dd"
 EXITS_BEFORE_REFERENCE = frozenset({"market_closed", "late_preopen", "no_chain", "stale_chain", "engine_unavailable"})
 # ... and these come after it, so they do not undo the read.
 EXITS_AFTER_REFERENCE = frozenset({"data_unavailable", "ref_mismatch"})
+# The registration's SHA-256, which the log's first record must carry (pinned
+# ``paper_log/gex_levels/config.py`` PREREG_SHA256; a test holds the two equal).
+PINNED_PREREG_SHA256 = "ce9b55e27913626a0259852ce1f39d81616b7cbe64fddc43bcaa4513c3ffcf77"
 
 # One statement, so the row and its batches come from one snapshot of the database.
 _SNAPSHOT_SQL = (
@@ -228,6 +236,8 @@ def attest_reference(record: Mapping[str, Any]) -> tuple[bool, str]:
         return False, "the record was not written by the pinned release, whose exits this check knows"
     excluded, reason = record.get("excluded"), record.get("exclusion_reason")
     if excluded is True:
+        if not isinstance(reason, str):                   # a list or an object here is a no, not an error
+            return False, "the pre-open's exclusion is not one this check knows"
         if reason in EXITS_BEFORE_REFERENCE:
             return False, f"the pre-open stopped at {reason}, before the engine produced a reference"
         if reason not in EXITS_AFTER_REFERENCE:
@@ -293,33 +303,57 @@ def new_preopen_lines(path: Path, offset: int) -> tuple[list[dict[str, Any]], in
     return found, unparsed
 
 
-def effective_preopen_lines(path: Path) -> dict[str, dict[str, Any]] | None:
-    """session_date -> the offset and SHA-256 of the pre-open line the trial uses for that session.
+def verified_preopen_lines(path: Path) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
+    """(session_date -> the pre-open line the trial uses for that session, None), or (None, why not).
 
-    The trial's own rule, in the pinned release: the last ``preopen`` line for a date wins
-    (``postclose._find_latest_preopen``, ``reading.load_session_pairs``). None when the log is
-    missing or a complete line does not parse: then no session can be given a label. An unfinished
-    last line is not a record yet.
+    One read of the whole log; both answers come from those same bytes.
+
+    First the log must verify the way the pinned release verifies it (``storage.verify_chain``): it
+    ends in a finished line, every line is a record, the first record carries the registration's
+    SHA-256, and every record's ``prev_sha256`` is the SHA-256 of the line before it. A break
+    anywhere, however far from a session's own line, means no session can be given a label.
+
+    Then the trial's own rule, in the pinned release: the last ``preopen`` line for a date wins
+    (``postclose._find_latest_preopen``, ``reading.load_session_pairs``).
+
+    Every line is hashed and parsed; nothing of a line is kept but its place and its SHA-256.
     """
     try:
         data = path.read_bytes()
     except OSError:
-        return None
+        return None, "the paper log is missing or cannot be read"
+    if data and not data.endswith(b"\n"):
+        return None, "the paper log ends in an unfinished line"
     lines: dict[str, dict[str, Any]] = {}
-    position = 0
+    previous: str | None = None
+    position = number = 0
     for raw in data.split(b"\n")[:-1]:
         start, position = position, position + len(raw) + 1
-        if not raw.strip():
-            continue                                  # the pinned reader skips empty lines too
+        line = raw.rstrip(b"\r")                          # what the pinned store hashes (storage._iter_raw_lines)
+        if not line:
+            continue                                      # the pinned reader skips empty lines too
+        number += 1
         try:
-            record = json.loads(raw)
+            record = json.loads(line)
         except ValueError:
-            return None
-        if isinstance(record, dict) and record.get("kind") == "preopen" and isinstance(record.get("session_date"), str):
+            return None, f"paper log record {number} does not parse"
+        if not isinstance(record, dict):
+            return None, f"paper log record {number} is not a record"
+        if record.get("prev_sha256") != previous:
+            return None, f"paper log record {number} does not carry the SHA-256 of the line before it"
+        if number == 1 and record.get("prereg_sha256") != PINNED_PREREG_SHA256:
+            return None, "the paper log's first record does not carry the registration's SHA-256"
+        previous = hashlib.sha256(line).hexdigest()
+        if record.get("kind") == "preopen" and isinstance(record.get("session_date"), str):
             day = record["session_date"]
             lines[day] = {"log_offset": start, "line_sha256": hashlib.sha256(raw).hexdigest(),
                           "preopen_lines": lines.get(day, {}).get("preopen_lines", 0) + 1}
-    return lines
+    return lines, None
+
+
+def effective_preopen_lines(path: Path) -> dict[str, dict[str, Any]] | None:
+    """``verified_preopen_lines`` without the reason: None when the log is missing or does not verify."""
+    return verified_preopen_lines(path)[0]
 
 
 def _parse_clock(value: Any) -> datetime | None:
@@ -419,15 +453,16 @@ def session_inputs(path: Path, paper_log: Path) -> dict[str, dict[str, str]]:
     """session_date -> {"input": label, "why": reason}, from a verified receipts file and the paper log.
 
     A label other than unknown needs all of: one receipt for the session; that receipt ``LINKED``
-    with one named writer; and its pre-open line (offset and SHA-256) equal to the line the trial
-    uses for that session in the log as it is now. A session with no receipt is not in the result:
-    the caller reports it unknown.
+    with one named writer; the paper log, as it is now, verifying from its first record to its last;
+    and the receipt's pre-open line (offset and SHA-256) equal to the line the trial uses for that
+    session in those same bytes. A session with no receipt is not in the result: the caller reports
+    it unknown.
     """
     seen: dict[str, list[dict[str, Any]]] = {}
     for receipt in read_receipts(path):
         if isinstance(receipt.get("session_date"), str):
             seen.setdefault(receipt["session_date"], []).append(receipt)
-    effective = effective_preopen_lines(paper_log)
+    effective, broken = verified_preopen_lines(paper_log)
     out: dict[str, dict[str, str]] = {}
     for day, receipts in seen.items():
         receipt = receipts[0]
@@ -438,7 +473,7 @@ def session_inputs(path: Path, paper_log: Path) -> dict[str, dict[str, str]]:
         elif label(receipt) == "unknown":
             verdict, why = "unknown", f"{receipt.get('status')}: {receipt.get('reason')}"
         elif effective is None:
-            verdict, why = "unknown", "the paper log is missing or has a line that does not parse"
+            verdict, why = "unknown", f"the paper log does not verify: {broken}"
         elif current is None:
             verdict, why = "unknown", "the paper log has no pre-open line for this session"
         elif (preopen.get("log_offset"), preopen.get("line_sha256")) != (current["log_offset"], current["line_sha256"]):
@@ -498,13 +533,15 @@ def _verify(path: Path) -> int:
     counts: dict[str, int] = {}
     for day_label in session_labels(path, log_path()).values():
         counts[day_label] = counts.get(day_label, 0) + 1
+    lines, broken = verified_preopen_lines(log_path())
     _report({"status": "VERIFIED", "receipts": str(path), "lines": len(receipts), "sessions": counts,
-             "paper_log_readable": effective_preopen_lines(log_path()) is not None})
+             "paper_log_verified": lines is not None, "paper_log_problem": broken})
     return 0
 
 
 def _check(engine: Any, snapshot: Callable[[date], dict[str, dict[str, Any]]] | None, moment: datetime) -> int:
-    """A control for the install: can this runner see the log and read a snapshot? Writes nothing."""
+    """A control for the install: can this runner see the log, does the log verify, and can it read a
+    snapshot? Writes nothing."""
     paper_log = log_path()
     if snapshot is None:
         if engine is None:
@@ -515,7 +552,9 @@ def _check(engine: Any, snapshot: Callable[[date], dict[str, dict[str, Any]]] | 
     else:
         shown = snapshot(moment.astimezone(NEW_YORK).date() - LOOKBACK)
     latest = shown[max(shown)] if shown else None
-    _report({"status": "CHECKED", "paper_log_present": paper_log.is_file(), "rows": len(shown),
+    lines, broken = verified_preopen_lines(paper_log)
+    _report({"status": "CHECKED", "paper_log_present": paper_log.is_file(),
+             "paper_log_verified": lines is not None, "paper_log_problem": broken, "rows": len(shown),
              "latest_row": None if latest is None else {
                  "signal_date": latest["signal_date"], "has_spot": latest["has_spot"],
                  "batches_sharing_its_transaction": len(latest["batches"]),

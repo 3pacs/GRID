@@ -287,6 +287,15 @@ is still reported as unknown until a receipt for that session exists.
   the last pre-open line for that date in the log. If it is not, or the log
   cannot be read, the session is unknown. `session_labels()` does this and is
   the only label a report may use.
+- **The label holds only while the whole log verifies.** A line can sit where
+  it sat and hash as it hashed while an older line of the log has been changed.
+  So the same single read of the log that finds each session's line is first
+  verified the way the pinned release verifies its own log
+  (`storage.verify_chain`): the first record carries the registration's
+  SHA-256, and every record carries the SHA-256 of the line before it. If any
+  record fails, or the log ends in an unfinished line, every session is
+  unknown until the log verifies again. The check has not been run on the live
+  log; `--check` and `--verify` print its yes/no at install.
 - **The two worked examples above, by this runner.** *A positive receipt*: the
   version is the same in both reads and `B7` shares its transaction: `LINKED`,
   near-close. *A same-spot overwrite*: `A3` wrote the version the pre-open

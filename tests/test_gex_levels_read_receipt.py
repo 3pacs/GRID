@@ -13,7 +13,10 @@ Pins (2026-12-11):
   had no spot) is never linked, however well the row and batch match; an
   exclusion after the reference (``ref_mismatch``) does not undo the read;
 * a session's label holds only while the receipt's line is the pre-open line
-  the trial itself uses for that session (the last one for the date);
+  the trial itself uses for that session (the last one for the date), and only
+  while the whole paper log verifies as the pinned store verifies it (the
+  registration's hash on the first record, each record carrying the hash of the
+  line before it): a change anywhere in the log takes every label away;
 * the label is the linked batch's writer: ``options_closing`` is near-close,
   anything else is other; nothing is inferred from a date or a schedule;
 * the trial's note's two worked examples come out as the note says;
@@ -104,6 +107,21 @@ def _preopen_line(**how: Any) -> bytes:
     return (json.dumps(_preopen_record(**how), sort_keys=True) + "\n").encode()
 
 
+def _append(log: Path, record: dict[str, Any]) -> bytes:
+    """Append ``record`` the way the pinned store does (storage.PaperLogStore.append); returns the line."""
+    last = None
+    if log.exists():
+        for raw in log.read_bytes().split(b"\n"):
+            last = raw.rstrip(b"\r") or last
+    record = dict(record, prev_sha256=None if last is None else hashlib.sha256(last).hexdigest())
+    if last is None:
+        record["prereg_sha256"] = rr.PINNED_PREREG_SHA256
+    line = json.dumps(record, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    with open(log, "ab") as stream:
+        stream.write(line)
+    return line
+
+
 class _World:
     """A scripted morning: a clock, a paper log, and what the database shows at each snapshot."""
 
@@ -111,7 +129,7 @@ class _World:
         self.now = start
         self.log = tmp_path / "gex_levels_v1" / "gex_levels_v1.jsonl"
         self.log.parent.mkdir()
-        self.log.write_bytes(b'{"kind": "postclose", "session_date": "2026-12-11", "reaches": {"x": 1}}\n')
+        _append(self.log, {"kind": "postclose", "session_date": "2026-12-11", "reaches": {"x": 1}})
         self.receipts = tmp_path / "gex_levels_v1_read_receipts" / "read_receipts.jsonl"
         self.snapshots: list[Any] = []
         self.snapshot_calls: list[tuple[datetime, date]] = []
@@ -142,8 +160,7 @@ class _World:
 
     def preopen_runs(self, **over: Any) -> None:
         """The pre-open starts now and its record lands in the log."""
-        with open(self.log, "ab") as stream:
-            stream.write(_preopen_line(run_at=over.pop("run_at", self.now), **over))
+        _append(self.log, _preopen_record(run_at=over.pop("run_at", self.now), **over))
 
     def run(self, capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
         code = rr.main([], now=self.clock, sleep=self.sleep, snapshot=self.snapshot)
@@ -410,13 +427,20 @@ def test_the_near_close_writer_is_the_closing_captures_own_label() -> None:
     assert rr.NEAR_CLOSE_SOURCE == roc.CLOSING_CAPTURE_SOURCE
 
 
-def _log_with(tmp_path: Path, *lines: bytes) -> tuple[Path, list[dict[str, Any]]]:
-    """A paper log holding ``lines``, and where each one sits (offset and SHA-256)."""
+def _log_with(tmp_path: Path, *items: Any) -> tuple[Path, list[dict[str, Any]]]:
+    """A paper log holding ``items`` (a record is appended as the pinned store would; bytes go in as
+    they are), and where each one sits (offset and SHA-256)."""
     log = tmp_path / "log" / "gex_levels_v1.jsonl"
     log.parent.mkdir(exist_ok=True)
-    log.write_bytes(b"".join(lines))
+    log.write_bytes(b"")
     where, offset = [], 0
-    for line in lines:
+    for item in items:
+        if isinstance(item, bytes):
+            with open(log, "ab") as stream:
+                stream.write(item)
+            line = item
+        else:
+            line = _append(log, item)
         where.append({"log_offset": offset, "line_sha256": hashlib.sha256(line[:-1]).hexdigest()})
         offset += len(line)
     return log, where
@@ -429,8 +453,8 @@ def _linked(day: str, where: dict[str, Any], source: str = "options_closing") ->
 
 def test_a_session_without_a_receipt_has_no_label_and_two_receipts_make_it_unknown(tmp_path: Path) -> None:
     path = tmp_path / "r" / "read_receipts.jsonl"
-    log, (mon, tue) = _log_with(tmp_path, _preopen_line(run_at=_ny(SESSION, 8, 45)),
-                                _preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
+    log, (mon, tue) = _log_with(tmp_path, _preopen_record(run_at=_ny(SESSION, 8, 45)),
+                                _preopen_record(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
     rr.append_receipt(path, _linked("2026-12-14", mon))
     rr.append_receipt(path, _linked("2026-12-15", tue))
     rr.append_receipt(path, _linked("2026-12-15", tue))
@@ -467,10 +491,23 @@ def test_a_later_line_for_another_session_or_another_kind_changes_nothing(world:
     row = _row("900", [_batch(B7, "options_closing")])
     _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
     world.run(capsys)
-    with open(world.log, "ab") as stream:
-        stream.write(b'{"kind": "postclose", "session_date": "' + SESSION.isoformat().encode() + b'"}\n')
-        stream.write(_preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
-        stream.write(b'{"kind": "preopen", "session_date": "' + SESSION.isoformat().encode())   # unfinished
+    _append(world.log, {"kind": "postclose", "session_date": SESSION.isoformat()})
+    _append(world.log, _preopen_record(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
+
+
+def test_a_log_that_ends_in_an_unfinished_line_gives_no_label_until_the_line_is_whole(
+        world: _World, capsys: pytest.CaptureFixture[str]) -> None:
+    # The pinned store's own readers cannot read such a log either (storage.read_all, verify_chain).
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    world.run(capsys)
+    whole = world.log.read_bytes()
+    line = _append(world.log, {"kind": "postclose", "session_date": SESSION.isoformat()})
+    world.log.write_bytes(whole + line[:-1])                # the append has not finished
+    found = rr.session_inputs(world.receipts, world.log)[SESSION.isoformat()]
+    assert found["input"] == "unknown" and "unfinished line" in found["why"]
+    world.log.write_bytes(whole + line)
     assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
 
 
@@ -493,15 +530,132 @@ def test_a_log_that_no_longer_holds_the_receipts_line_gives_no_label(world: _Wor
 
 
 def test_the_effective_line_is_the_last_preopen_line_for_each_date(tmp_path: Path) -> None:
-    first = _preopen_line(run_at=_ny(SESSION, 8, 45))
-    other = _preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15))
-    again = _preopen_line(run_at=_ny(SESSION, 9, 1))
-    log, where = _log_with(tmp_path, first, b"\n", other, b'{"kind": "postclose", "session_date": "2026-12-14"}\n', again)
+    first = _preopen_record(run_at=_ny(SESSION, 8, 45))
+    other = _preopen_record(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15))
+    again = _preopen_record(run_at=_ny(SESSION, 9, 1))
+    log, where = _log_with(tmp_path, first, b"\n", other, {"kind": "postclose", "session_date": "2026-12-14"}, again)
     lines = rr.effective_preopen_lines(log)
     assert lines == {"2026-12-14": dict(where[4], preopen_lines=2), "2026-12-15": dict(where[2], preopen_lines=1)}
+    assert rr.verified_preopen_lines(log) == (lines, None)
     # The same rule as the pinned release's own readers, quoted so a change of rule there is noticed here.
-    assert "last ``preopen`` line for a date wins" in rr.effective_preopen_lines.__doc__
+    assert "last ``preopen`` line for a date wins" in rr.verified_preopen_lines.__doc__
     assert rr.effective_preopen_lines(tmp_path / "absent.jsonl") is None
+    assert rr.verified_preopen_lines(tmp_path / "absent.jsonl") == (None, "the paper log is missing or cannot be read")
+
+
+# ── the label holds only while the whole log verifies ───────────────────────
+
+def test_a_same_length_change_earlier_in_the_log_takes_the_label_away(world: _World,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    _code, _report, (receipt,) = world.run(capsys)
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
+    data = world.log.read_bytes()
+    changed = data.replace(b'"reaches":{"x":1}', b'"reaches":{"x":2}')    # the older, unrelated first line
+    assert changed != data and len(changed) == len(data)
+    world.log.write_bytes(changed)
+    # The receipt's own line is where it was and hashes as it did: the join alone would still label it.
+    place = receipt["preopen"]["log_offset"]
+    session_line = changed[place:].split(b"\n")[0]
+    assert changed[place:] == data[place:]
+    assert hashlib.sha256(session_line).hexdigest() == receipt["preopen"]["line_sha256"]
+    assert json.loads(session_line)["session_date"] == SESSION.isoformat()
+    found = rr.session_inputs(world.receipts, world.log)[SESSION.isoformat()]
+    assert found["input"] == "unknown"
+    assert "does not verify" in found["why"] and "record 2 does not carry the SHA-256 of the line before it" in found["why"]
+    assert rr.main(["--verify"]) == 0
+    shown = json.loads(capsys.readouterr().out.split(" ", 1)[1])
+    assert (shown["sessions"], shown["paper_log_verified"]) == ({"unknown": 1}, False)
+    assert "record 2" in shown["paper_log_problem"]
+
+
+def _records() -> list[dict[str, Any]]:
+    return [{"kind": "postclose", "session_date": "2026-12-11", "reaches": {"x": 1}},
+            _preopen_record(run_at=_ny(SESSION, 8, 45)),
+            {"kind": "postclose", "session_date": SESSION.isoformat(), "reaches": {"x": 3}},
+            _preopen_record(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15))]
+
+
+@pytest.mark.parametrize("damage, why", [
+    ("an old line edited to the same length", "record 2 does not carry"),
+    ("the first line removed", "record 1 does not carry"),
+    ("a middle line removed", "record 3 does not carry"),
+    ("two lines swapped", "record 2 does not carry"),
+    ("a line that is not a record", "record 5 is not a record"),
+    ("a line that does not parse", "record 5 does not parse"),
+    ("an unfinished last line", "unfinished line"),
+])
+def test_the_chain_check_agrees_with_the_pinned_store(tmp_path: Path, damage: str, why: str) -> None:
+    # paper_log/gex_levels/storage.py and config.py in this repository are byte-identical to the pinned
+    # release's (07e1fc16), so the store here is the trial's own writer and verifier.
+    from paper_log.gex_levels import config
+    from paper_log.gex_levels.storage import PaperLogStore
+
+    assert rr.PINNED_PREREG_SHA256 == config.PREREG_SHA256
+    store = PaperLogStore(tmp_path / "pinned")
+    for record in _records():
+        store.append(record)
+    lines, problem = rr.verified_preopen_lines(store.log_path)
+    assert problem is None and store.verify_chain().ok
+    assert sorted(lines) == [SESSION.isoformat(), "2026-12-15"]
+    # The stand-in writer of these tests writes what the pinned store writes.
+    log, _where = _log_with(tmp_path, *_records())
+    assert log.read_bytes() == store.log_path.read_bytes()
+
+    whole = store.log_path.read_bytes().split(b"\n")[:-1]
+    if damage == "an old line edited to the same length":
+        broken = [whole[0].replace(b'{"x":1}', b'{"x":2}')] + whole[1:]
+    elif damage == "the first line removed":
+        broken = whole[1:]
+    elif damage == "a middle line removed":
+        broken = whole[:2] + whole[3:]
+    elif damage == "two lines swapped":
+        broken = [whole[0], whole[2], whole[1], whole[3]]
+    elif damage == "a line that is not a record":
+        broken = whole + [b"[1, 2]"]
+    else:
+        broken = whole + [b"{not json}"]
+    data = b"\n".join(broken) + b"\n"
+    if damage == "an unfinished last line":
+        data = b"\n".join(whole) + b"\n" + whole[1][:40]
+    store.log_path.write_bytes(data)
+    assert rr.verified_preopen_lines(store.log_path)[0] is None
+    assert why in rr.verified_preopen_lines(store.log_path)[1]
+    try:
+        pinned_ok = store.verify_chain().ok
+    except (ValueError, AttributeError):                    # the pinned verifier raises on these
+        pinned_ok = False
+    assert pinned_ok is False
+
+
+def test_a_log_whose_first_record_names_another_registration_gives_no_label(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(rr, "PINNED_PREREG_SHA256", "0" * 64)
+    log, _where = _log_with(tmp_path, *_records())           # consistent hashes, but another registration
+    monkeypatch.undo()
+    assert rr.verified_preopen_lines(log) == (None, "the paper log's first record does not carry the registration's SHA-256")
+    bare = tmp_path / "bare.jsonl"
+    bare.write_bytes(json.dumps({"kind": "preopen", "session_date": SESSION.isoformat(), "prev_sha256": None}).encode() + b"\n")
+    assert rr.verified_preopen_lines(bare)[0] is None
+
+
+def test_an_empty_log_verifies_and_holds_no_session(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.jsonl"
+    empty.write_bytes(b"")
+    assert rr.verified_preopen_lines(empty) == ({}, None)
+
+
+@pytest.mark.parametrize("reason", [["ref_mismatch"], {"ref_mismatch": 1}, 7, True, 0.5])
+def test_an_exclusion_reason_that_is_not_text_is_a_no_and_never_an_error(world: _World, capsys: pytest.CaptureFixture[str],
+                                                                        reason: Any) -> None:
+    record = _preopen_record(run_at=_ny(SESSION, 8, 45), exit="ref_mismatch", exclusion_reason=reason)
+    assert rr.attest_reference(record) == (False, "the pre-open's exclusion is not one this check knows")
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, exit="ref_mismatch", exclusion_reason=reason)
+    code, report, (receipt,) = world.run(capsys)
+    assert (code, report["status"], report["input"]) == (0, "NO_MEASURED_REFERENCE", "unknown")
+    assert receipt["preopen"]["exclusion_reason"] == "unrecognised" and receipt["preopen"]["reference_measured"] is False
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "unknown"}
 
 
 # ── did the pre-open read a reference at all? ───────────────────────────────
@@ -777,7 +931,8 @@ def test_the_check_reads_one_snapshot_and_writes_nothing(world: _World, capsys: 
     out = capsys.readouterr().out
     report = json.loads(out.split(" ", 1)[1])
     assert code == 0 and report == {
-        "status": "CHECKED", "paper_log_present": True, "rows": 2, "would_open_a_bracket_now": True,
+        "status": "CHECKED", "paper_log_present": True, "paper_log_verified": True, "paper_log_problem": None,
+        "rows": 2, "would_open_a_bracket_now": True,
         "latest_row": {"signal_date": CHAIN_DAY, "has_spot": True, "batches_sharing_its_transaction": 1,
                        "writers": ["options_closing"]}}
     assert len(world.snapshot_calls) == 1 and world.sleeps == 0
