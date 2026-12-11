@@ -4,19 +4,19 @@
  "state": "DRAFT",
  "closed_at": null,
  "contract": "d0-contract-v0",
- "contract_revision": 7,
+ "contract_revision": 8,
  "issue": "#1129",
  "drafted_by": "Claude (research owner)",
- "drafted_at": "2026-12-08",
+ "drafted_at": "2026-12-11",
  "design": "docs/research/d0-g15-price-exception-v0.md",
  "exception": "price_only",
- "source": "Tiingo end-of-day prices (/tiingo/daily/<ticker>/prices) through GRID's existing key",
- "source_version": "one input snapshot per judged look: one retrieval of one request per event, the request keyed by Tiingo's permanent id (permaTicker) and ticker and ending at the event's own day 0, the first or second session after P-1 (the 61-close volatility window ending at P-1, then day 0, nothing later; analysis/d1_price_snapshot.py), so no price after an event's own day 0 is in that event's request; the rule is per request, not per snapshot: a later event or placebo may hold an earlier event's outcome closes in its own volatility window, so every outcome is computed only from a separately identified outcome read, never from the input snapshot; the snapshot is identified by its UTC retrieval interval and the sha256 of each request's canonical payload (date, close, adjClose, divCash, splitFactor; only these fields are stored, the rest of Tiingo's row is discarded) and of all of them (snapshot_digest); the development snapshot is fetched only after G15 is CLOSED and the holdout snapshot only after G15 is CLOSED and the hypothesis is admitted; GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
- "price_basis": "Tiingo adjClose from that one snapshot, used only as within-ticker ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; a judged D1 look takes its price inputs only from this snapshot, never from the contract 7.7 repaired panel",
- "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded",
+ "source": "Tiingo end-of-day prices (/tiingo/daily/<permaTicker>/prices) through GRID's existing key, as held in the research owner's Tiingo small-cap store, manifest input tiingo.eod_incl_delisted (registered with G3, 2026-12-11)",
+ "source_version": "the sealed panel generation g-55610e7331c3126c of that store (panel-manifest.json sha256 6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea, 9,471 price files, every file's size and sha256 listed): one pull, one request per included company by Tiingo permanent id, startDate 2009-01-02, endDate (vintage) 2026-11-19, company list sha256 a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138; files cut to each company's traded life, read-only, content-addressed (analysis/d1_price_snapshot.py GENERATION and PANEL_MANIFEST_SHA256). Each event reads only its own request from its company's file: the 61-close volatility window ending at P-1, then day 0, nothing later (file_input_rows parses no other line), so no price after an event's own day 0 is in that event's input rows; the rule is per request, not per store, and every outcome is computed only from a separately identified outcome read, never from the input rows. A look's input rows are identified by the generation and the sha256 of every request's canonical rows (snapshot_digest). Development rows (2012-2018) are read as D1 inputs only after G15 is CLOSED; holdout rows (2019-2025) only inside a look the D1 look gate opened. GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
+ "price_basis": "Tiingo adjClose from one company's file in that generation, used only as within-file ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; on an ex-date the ratio is the vendor's own adjustment for that action (not claimed as total return); a judged D1 look takes its price inputs only from this generation, never from the contract 7.7 repaired panel",
+ "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded; the named generation also holds OTC-traded US common shares, and no point-in-time listing venue is named yet (design doc 4, open before qualification)",
  "argued_not_receipted": [
   "the official close is the listing exchange's closing print, public at O, at least four hours before D (seven on a 13:00 early close); that Tiingo's close equals that print is assumed, not measured",
-  "the ratio read today from one adjClose snapshot equals the adjusted ratio available at D except for measured vendor revisions: later corporate actions scale both closes by one factor (dividends measured, splits argued: no split in the sample)"
+  "the ratios read from the generation's 2012-2025 rows equal the adjusted ratios available at D except for vendor revisions; measured only on 2026 rows (the generation's own consistency and its agreement with closes GRID held), never on 2012-2025 rows"
  ],
  "clocks_not_established": [
   "clock 2 (first public availability) per historical close: the market print at O is argued in general, not receipted for any 2012-2025 close (halts, missing closing auctions, late or corrected trades, vendor publication time are unobserved)",
@@ -30,11 +30,12 @@
   "anything beyond price: volume, liquidity, universe membership, sector, identity, acceptance time and every other input keep their own clocks and gaps",
   "any use of adjClose as a price level or level threshold",
   "that the 2026 revision measurement proves the absence of revisions in 2012-2025",
-  "any forward-period substitution: forward C0 still needs retrieval and durable visibility at or before D"
+  "any forward-period substitution: forward C0 still needs retrieval and durable visibility at or before D",
+  "that a close of a company trading over the counter at the event, or a company's last bar in the generation, is covered as an official exchange close"
  ],
- "revision_rule": "a judged look reads one frozen input snapshot; one re-read of the same requests is required no earlier than 20 sessions after the snapshot and before the next judged historical D1 look, and its comparison (events whose direction, eligibility or quintile would differ) is published with the look; a later differing read is a new coverage observation (contract 8), never an overwrite or re-score; above 0.5% of events in any judged cell the exception lapses for new looks until re-measured and re-qualified as v1",
+ "revision_rule": "a judged look reads its input rows from the named generation only; one re-read of the look's own requests (same permanent ids and date ranges, each ending at its day 0) from Tiingo is required after the look opens and no earlier than 20 sessions after the vintage, and its comparison (events whose direction, eligibility or quintile would differ) is published before the next judged historical D1 look may open; a later differing read is a new coverage observation (contract 8), never an overwrite or re-score; above 0.5% of events in any judged cell the exception lapses for new looks until re-measured and re-qualified as v1; every look also reports the generation id and manifest sha256, its snapshot_digest, events refused by payload_errors by reason, and events with a dividend or split ex-date after P-1 and at or before day 0",
  "measured": {
-  "window": "obs_date 2026-01-01..2026-11-25 (no D1 data; prices only). Relies on revision 7's signing (2026-11-26) as the forward start; every difference found is dated on or before 2026-09-24",
+  "window": "2026 obs_dates only (no D1 data; prices only): 2026-01-01..2026-11-25 for the store and re-read receipts (measured 2026-12-08), 2026-01-01..2026-11-19 for the named generation's checks (measured 2026-12-11). Every difference found in the 2026-12-08 receipts is dated on or before 2026-09-24",
   "refetch_same_evening_close": {
    "sample_tickers": 578,
    "fetched": 573,
@@ -89,20 +90,121 @@
   "pre_close_first_pulls": {
    "keys": 433,
    "all_fx": true
+  },
+  "vintage_ratio_check": {
+   "generation": "g-55610e7331c3126c",
+   "panel_manifest_sha256": "6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea",
+   "files_hashed": 9471,
+   "hash_mismatches": 0,
+   "rows_2026": 1150804,
+   "no_action_pairs": 1138726,
+   "no_action_within_1e-12": 1138726,
+   "no_action_pairs_before_a_later_2026_split": 38420,
+   "no_action_pairs_before_a_later_2026_split_within_1e-12": 38420,
+   "split_days": 385,
+   "split_days_within_1e-12": 378,
+   "dividend_days": 6114,
+   "dividend_days_within_1e-3": 5960,
+   "dividend_days_beyond_1e-2": 23
+  },
+  "vintage_vs_held": {
+   "generation": "g-55610e7331c3126c",
+   "window": [
+    "2026-01-01",
+    "2026-11-19"
+   ],
+   "tolerance_rel": 1e-09,
+   "keys_read": 457038,
+   "tickers_compared": 2726,
+   "unmatched_ticker": 0,
+   "ambiguous_ticker": 750,
+   "no_vintage_row": 394,
+   "compared": {
+    "after_deadline": {
+     "first_value": {
+      "agree": 400790,
+      "buckets": {
+       "<= 0.01": 1,
+       "<= 1e-09": 400790,
+       "> 0.1": 37
+      },
+      "n": 400828
+     },
+     "latest_value": {
+      "agree": 400790,
+      "buckets": {
+       "<= 0.01": 1,
+       "<= 1e-09": 400790,
+       "> 0.1": 37
+      },
+      "n": 400828
+     }
+    },
+    "same_evening": {
+     "first_value": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     },
+     "latest_value": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     },
+     "value_at_d": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     }
+    }
+   },
+   "disagreements_total": 91,
+   "disagreeing_tickers": [
+    "CSBB",
+    "DYNR",
+    "FMCC",
+    "FNMA",
+    "KPTI",
+    "SUPN"
+   ],
+   "hash_mismatches": 0,
+   "ended_2026": {
+    "companies_compared": 87,
+    "companies_compared_in_tail": 52,
+    "companies_disagreeing_in_tail": [
+     "KPTI",
+     "SUPN"
+    ],
+    "companies_ended_2026_with_a_file": 696,
+    "keys_compared_in_tail": 1639,
+    "keys_disagreeing_in_tail": 38
+   }
   }
  },
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "3e628c71b238f0cd51568f52c19b4eb2dca55db6e59d8a20a8f3f90b1fe86262"
+   "sha256": "78cd8ba2ce0097e6103e48f2a7960d2a4b25938ab655e1e3bda5923a8068f90a"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
-   "sha256": "682f8de31e07724eedb20c39da6a0535d0c1f74e76d74cbe762b46035613b4eb"
+   "sha256": "e024b8fe63f8b2af8a0f16aa6b8e0e54db841cdfd2c9e99ff08d280a8d57da03"
   },
   {
    "path": "tests/test_d1_price_snapshot.py",
-   "sha256": "cf3d74ed4da0967e98864d1387da8795484e71f427bc667e47ff94b384737e4d"
+   "sha256": "5424136c2438d6c6c0ececd77f5eb51aef88ec80070fcc11d3c9c1bd067fca9d"
   },
   {
    "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
@@ -151,10 +253,43 @@
   {
    "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.result.json",
    "sha256": "87cd6b776828bd220b4e0c31fe6304debc5d4fc1c5389517952da4e18b4d9968"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_ratio_check.py",
+   "sha256": "f02e560c746a6f2f7747a1ee4a5e4b4de43fe1de53b2d6fb8f90cc92f2d30536"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_ratio_check.result.json",
+   "sha256": "3d2b2d0ccf258d873c3c08026d09fc7bab9859a3b0eef7727bb3a42fac0f4f52"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held.sql",
+   "sha256": "65b74bb6f581a96011dde6ddbb62d3a3c9041c48844ba47956a4e1e4e33d7f10"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held_run.sh",
+   "sha256": "52749196fb3dadaa394611cd7853ade6d443bfa2a7c2ba4bd0ba8f0dcfbe0f00"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held_combine.py",
+   "sha256": "7b72e992dd29e38745ea6f24016ce5b75910291e7b1372e64a5bc580f2c261b9"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held.result.json",
+   "sha256": "5db6e9062b00d2f4bd35c15435c61a3999c75971055299eded2840ec75a9e8d2"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_supn_reread.py",
+   "sha256": "ed516e507d9b723423216302a87610688869bf8e97d3092cb8d80806cb4982b1"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_supn_reread.result.json",
+   "sha256": "6fd681f62e90bc99795014a6f21fbd46a38b31aa73726b4e838d9d0ac95ce448"
   }
  ],
  "qualified": false,
  "qualified_by": null,
  "clock_backfill": false,
- "outcome_read": false
+ "outcome_read": false,
+ "draft_revision": 2
 }
