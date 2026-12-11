@@ -278,3 +278,66 @@ def test_open_and_awaiting_are_complementary_by_the_new_york_date() -> None:
     assert out["open"] + out["awaiting_settlement"] == unscored
     # Full precision: a total under 0.5% is not rounded to 0.00 of a fraction.
     assert out["total_return"] == pytest.approx(0.003)
+
+
+# ── review of 4d14a617: every refusal and both split edges are pinned ──────
+
+@pytest.mark.parametrize("reason", ["split_basis_uncorroborated", "no_session", "sources_disagree",
+                                    "split_recorded_for_non_splitting_symbol"])
+def test_every_grader_refusal_stays_unpriced(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    from evaluation.realized_outcomes import ExpiryClose
+    eng = _db()
+    with eng.begin() as c:
+        _rec(c, 1, "SPY", TUE)
+    monkeypatch.setattr(ot, "_settled_close_at_expiry", lambda *a: ExpiryClose("no_data", reason=reason))
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: pytest.fail("fallback read"))
+    summary = ot.score_expired_recommendations(eng, now=AFTER_TUE + timedelta(days=30))
+    assert summary["unpriced_reasons"] == {f"{ot.UNPRICED_SETTLE_REFUSED}: {reason}": 1}
+
+
+def test_a_yahoo_only_close_is_refused_after_the_grace_end_to_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    eng = _db()
+    with eng.begin() as c:
+        _rec(c, 1, "SPY", TUE)
+        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19), src=2)        # yfinance only: no Tiingo anchor
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: pytest.fail("fallback read"))
+    assert ot.score_expired_recommendations(eng, now=AFTER_TUE)["awaiting_close"] == 1
+    later = ot.score_expired_recommendations(eng, now=AFTER_TUE + timedelta(days=30))
+    assert later["unpriced_reasons"] == {"settled close refused: split_basis_uncorroborated": 1}
+
+
+def test_expiry_close_agrees_with_realize() -> None:
+    from evaluation import realized_outcomes as ro
+    from tests.test_realized_outcomes import NVDA_SPLIT, _market, _pred, _v
+    cases = [
+        (_market(_v("NVDA", date(2024, 6, 12), 125.20), splits={"NVDA": [NVDA_SPLIT]}), "NVDA",
+         date(2024, 6, 12), datetime(2024, 6, 5, 15, tzinfo=UTC), datetime(2024, 6, 14, tzinfo=UTC)),
+        (_market(_v("SPY", TUE, 103.0, source="yfinance")), "SPY", TUE, GENERATED, AFTER_TUE),
+        (_market(_v("SPY", TUE, 103.0, source="yfinance")), "SPY", TUE, GENERATED,
+         AFTER_TUE + timedelta(days=30)),
+        (_market(_v("SPY", TUE, 103.0), _v("SPY", TUE, 140.0, source="yfinance")), "SPY", TUE,
+         GENERATED, AFTER_TUE),
+        (_market(), "SPY", TUE, GENERATED, AFTER_TUE + timedelta(days=30)),
+        (_market(_v("SPY", TUE, 103.0)), "SPY", TUE, _ny(TUE, 16, 30).astimezone(UTC), AFTER_TUE),
+    ]
+    for market, ticker, expiry, created, now in cases:
+        want = ro.realize(_pred(expiry, ticker=ticker, created=created, entry=100.0), market, now=now)
+        got = ro.expiry_close(market, ticker, expiry, created_at=created, now=now, rule=ro.LIVE_RULE)
+        assert (got.status, got.reason, got.session_date) == (want.status, want.reason, want.session_date)
+        if got.status == "verdict":
+            assert got.price == pytest.approx(want.close_in_entry_basis)
+            assert got.split_factor == pytest.approx(want.split_factor)
+
+
+@pytest.mark.parametrize(("created_day", "session", "expected"), [
+    (date(2024, 6, 7), date(2024, 6, 12), True),     # split (6-10) after generation, before the session
+    (date(2024, 6, 10), date(2024, 6, 12), False),   # generated on the split's effective date: already post-split
+    (date(2024, 6, 7), date(2024, 6, 10), True),     # session on the effective date: the close is post-split
+    (date(2024, 6, 5), date(2024, 6, 7), False),     # split after the session: not between
+])
+def test_split_since_basis_edges(created_day: date, session: date, expected: bool) -> None:
+    from tests.test_realized_outcomes import NVDA_SPLIT, _market
+    out = _expiry_close(_market(splits={"NVDA": [NVDA_SPLIT]}), _ny(created_day, 10).astimezone(UTC),
+                        expiry=session, now=datetime(2024, 7, 1, tzinfo=UTC))
+    assert (out.status, out.reason, out.split_since_basis) == ("no_data", "no_price", expected)
+

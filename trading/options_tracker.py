@@ -770,7 +770,7 @@ def _settled_close_at_expiry(
     names why (a refusal such as ``sources_disagree`` is final). Read errors
     propagate.
     """
-    from evaluation import realized_outcomes as ro
+    from evaluation import realized_outcomes as ro  # module object for the rule and the market
 
     with engine.connect() as conn:
         return ro.expiry_close(ro.PostgresSettledMarket(conn), ticker, expiry, created_at=generated_at,
@@ -782,10 +782,16 @@ def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> tuple[
 
     Used only when no settled close exists after the grace period
     (:func:`_settled_close_at_expiry`). Checks (in order):
-      1. options_daily_signals.spot_price (``options_capture``: the day's
-         last capture, often intraday, not the official close)
+      1. options_daily_signals.spot_price (``options_capture``: the newest
+         visible spot within the gap; often the expiry day's last capture,
+         intraday and not the official close, but it can be an earlier day)
       2. raw_series with YF close data (``raw_close_window``)
       3. Live yfinance fetch, last resort (``yfinance_download``)
+
+    Known limit: a Yahoo close (leg 2 pulled after a later split, or leg 3) is
+    adjusted for splits up to its pull, so a split after the session can move
+    it off the strike's basis. The scorer blocks only splits between generation
+    and the session (``ExpiryClose.split_since_basis``).
 
     Each source is bounded to [target_date - _SETTLE_MAX_GAP_DAYS, target_date]
     (#1583): a ticker whose data stopped weeks earlier would otherwise
