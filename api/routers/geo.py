@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -174,24 +173,6 @@ def get_geo_flows(
     return {"flows": flows, "flow_type": flow_type, "count": len(flows)}
 
 
-def influence_01(value: Any) -> float:
-    """Return an actor's influence on the 0-1 scale the map expects.
-
-    A value above 1 was stored as a percent and is divided by 100. The result is
-    clamped to [0, 1]; a missing or unreadable value is 0. get_geo_actors applies
-    the same rule in SQL for its filter and order.
-    """
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    if math.isnan(v):
-        return 0.0
-    if v > 1:
-        v /= 100.0
-    return min(max(v, 0.0), 1.0)
-
-
 @router.get("/actors")
 def get_geo_actors(
     min_influence: float = Query(0, ge=0, le=1),
@@ -205,25 +186,47 @@ def get_geo_actors(
 
     with engine.connect() as conn:
         # influence_score is stored on two scales: almost every row is 0-1, but
-        # one import (2026-07-12) wrote tier defaults as percents (35-95).
-        # Filter and order on the 0-1 value, or the percent rows always fill
-        # the top of the list and every threshold below 1 lets them through.
+        # one import (2026-07-12) wrote tier defaults as percents (35-95). The
+        # map ranks, filters and shows one 0-1 value, influence_01:
+        #   - 0 <= score <= 1: the score itself;
+        #   - 1 < score < Infinity: score / 100, at most 1.
+        # NULL, NaN, +/-Infinity and negative scores are not returned (the old
+        # predicate already dropped NULL and, at min_influence > 0, negatives).
+        # Each branch is ordered on the raw column, so it reads the top of
+        # idx_actors_influence (influence_score DESC) and stops at LIMIT; only
+        # the at most 2 x limit candidates are re-sorted by influence_01.
+        # PostgreSQL sorts NaN above Infinity, so "< 'Infinity'" drops both.
+        # One static statement. psycopg2 inlines the binds, so the planner
+        # folds "(:cat IS NULL OR ...)" away and each branch keeps its index.
         query = """
-            SELECT id, name, category, tier, influence_score, net_worth_estimate, metadata
-            FROM actors
-            WHERE LEAST(GREATEST(CASE WHEN influence_score > 1 THEN influence_score / 100.0
-                                      ELSE influence_score END, 0), 1) >= :min_inf
+            SELECT id, name, category, tier, influence_01, net_worth_estimate, metadata
+            FROM (
+                (SELECT id, name, category, tier, net_worth_estimate, metadata,
+                        LEAST(influence_score / 100.0, 1) AS influence_01
+                 FROM actors
+                 WHERE influence_score > 1 AND influence_score < 'Infinity'
+                   AND influence_score >= :min_pct
+                   AND (:cat IS NULL OR category = :cat)
+                 ORDER BY influence_score DESC
+                 LIMIT :lim)
+                UNION ALL
+                (SELECT id, name, category, tier, net_worth_estimate, metadata,
+                        influence_score AS influence_01
+                 FROM actors
+                 WHERE influence_score <= 1 AND influence_score >= :min_inf
+                   AND (:cat IS NULL OR category = :cat)
+                 ORDER BY influence_score DESC
+                 LIMIT :lim)
+            ) ranked
+            ORDER BY influence_01 DESC
+            LIMIT :lim
         """
-        params: dict[str, Any] = {"min_inf": min_influence, "lim": limit}
-
-        if category:
-            query += " AND category = :cat"
-            params["cat"] = category
-
-        query += (
-            " ORDER BY LEAST(GREATEST(CASE WHEN influence_score > 1 THEN influence_score / 100.0"
-            " ELSE influence_score END, 0), 1) DESC NULLS LAST LIMIT :lim"
-        )
+        params: dict[str, Any] = {
+            "min_inf": min_influence,
+            "min_pct": min_influence * 100.0,
+            "cat": category or None,
+            "lim": limit,
+        }
 
         rows = conn.execute(text(query).bindparams(**params)).mappings().all()
 
@@ -237,7 +240,7 @@ def get_geo_actors(
                     "lng": geo["lng"],
                     "category": r.get("category"),
                     "tier": r.get("tier"),
-                    "influence": influence_01(r.get("influence_score")),
+                    "influence": float(r["influence_01"]),
                     "net_worth": r.get("net_worth_estimate"),
                 })
 
