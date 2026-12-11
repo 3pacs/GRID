@@ -184,8 +184,16 @@ def _checks() -> dict:
         if factory.for_day(day.isoformat()) is not None:
             factory.previous_day(day.isoformat())
 
+    import intelligence.forced_flow_monitor as ffm
+
+    fomc = ffm.load_fomc_schedule()
+
+    def forced_flow(day: date) -> None:      # its 10-Session window, and the FOMC table through it (G12)
+        ffm.calendar_window(day, fomc=fomc)
+
     return {"gex_native_volume": native_volume, "desk_source_receipts": receipts,
-            "market_state.xnys_sessions": market_state, "FactoryCalendar(pins=PINS)": factory_live}
+            "market_state.xnys_sessions": market_state, "FactoryCalendar(pins=PINS)": factory_live,
+            "forced_flow_monitor.calendar_window": forced_flow}
 
 
 def _window_problems(today: date, checks: dict, days: int = RUNWAY_DAYS) -> dict[str, str]:
@@ -210,7 +218,9 @@ def test_every_live_caller_answers_the_next_90_days_with_its_lookback():
         "(scripts/build_factory_calendar_manifest.py) before Coverage runs out: add a part to "
         "analysis/factory_session_calendar.PINS, and re-point ingestion.market_calendar.LIVE_XNYS to a "
         "manifest whose Coverage starts early enough for today's lookback (in practice one that overlaps "
-        "the current manifest), then update gex_native_volume.CALENDAR_VERSION.")
+        "the current manifest), then update gex_native_volume.CALENDAR_VERSION. A forced_flow_monitor refusal "
+        "naming the FOMC schedule needs config/econ_release_dates.json regenerated "
+        "(scripts/build_econ_release_dates.py) once the Fed lists the next year's meetings.")
 
 
 # A synthetic rollover through the two single-part callers. The manifests come from the rule calendar,
@@ -319,6 +329,10 @@ def test_every_live_caller_refuses_the_first_session_past_its_coverage():
     factory = FactoryCalendar(pins=PINS)
     with pytest.raises(ValueError, match="outside qualified calendar"):
         factory.for_day(past(factory.parts[-1].end).isoformat())
+    import intelligence.forced_flow_monitor as ffm
+    end = ffm.xnys_calendar().end
+    with pytest.raises(ValueError, match="outside the pinned XNYS calendar"):
+        ffm.calendar_window(past(end))
 
 
 # ── same answers as before the move ──────────────────────────────────────────
