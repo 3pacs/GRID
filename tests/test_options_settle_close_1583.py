@@ -143,8 +143,79 @@ def test_settled_close_reads_nothing_after_the_session() -> None:
     eng = _db()
     with eng.begin() as c:
         _close(c, "SPY", TUE + timedelta(days=1), 150.0, _ny(TUE + timedelta(days=1), 19))
-    price, waiting = ot._settled_close_at_expiry(eng, "SPY", TUE, GENERATED, AFTER_TUE + timedelta(days=9))
-    assert price is None and waiting is False
+    out = ot._settled_close_at_expiry(eng, "SPY", TUE, GENERATED, AFTER_TUE + timedelta(days=9))
+    assert (out.status, out.price, out.reason) == ("no_data", None, "no_price")
+
+
+def test_a_refused_close_stays_unpriced_and_never_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The grader's final refusal (sources disagree by more than 0.05%) is No data there; here the
+    # row stays unpriced instead of being scored on the old chain after the grace.
+    eng = _db()
+    with eng.begin() as c:
+        _rec(c, 1, "SPY", TUE)
+        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19), src=1)        # TIINGO
+        _close(c, "SPY", TUE, 140.0, _ny(TUE, 19), src=2)        # yfinance
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: pytest.fail("fallback read"))
+    for now in (AFTER_TUE, AFTER_TUE + timedelta(days=30)):
+        summary = ot.score_expired_recommendations(eng, now=now)
+        assert summary["scored"] == 0 and summary["awaiting_close"] == 0
+        assert summary["unpriced_reasons"] == {"settled close refused: sources_disagree": 1}
+    assert _stored(eng)[1] == (None, None, None)
+
+
+def test_a_naive_now_still_scores() -> None:
+    eng = _db()
+    with eng.begin() as c:
+        _rec(c, 1, "SPY", TUE)
+        _close(c, "SPY", TUE, 103.0, _ny(TUE, 19))
+    summary = ot.score_expired_recommendations(eng, now=AFTER_TUE.replace(tzinfo=None))
+    assert summary["scored"] == 1 and summary["settle_read_failed"] == 0
+
+
+# ── realized_outcomes.expiry_close (in memory) ─────────────────────────────
+
+def _expiry_close(market, created, expiry=date(2024, 6, 12), now=datetime(2024, 6, 14, tzinfo=UTC),
+                  ticker="NVDA"):
+    from evaluation import realized_outcomes as ro
+    return ro.expiry_close(market, ticker, expiry, created_at=created, now=now, rule=ro.LIVE_RULE)
+
+
+def test_expiry_close_puts_the_close_on_the_generation_basis() -> None:
+    from tests.test_realized_outcomes import NVDA_SPLIT, _market, _v
+    market = _market(_v("NVDA", date(2024, 6, 12), 125.20), splits={"NVDA": [NVDA_SPLIT]})
+    out = _expiry_close(market, datetime(2024, 6, 5, 15, tzinfo=UTC))
+    assert out.status == "verdict" and out.split_factor == pytest.approx(10.0)
+    assert out.price == pytest.approx(1252.0)
+    # A string timestamp (as some drivers return) is read the grader's way, not dropped.
+    assert _expiry_close(market, "2024-06-05 15:00:00").price == pytest.approx(1252.0)
+
+
+def test_expiry_close_flags_a_split_since_generation_when_there_is_no_close() -> None:
+    from tests.test_realized_outcomes import NVDA_SPLIT, _market
+    market = _market(splits={"NVDA": [NVDA_SPLIT]})
+    out = _expiry_close(market, datetime(2024, 6, 5, 15, tzinfo=UTC), now=datetime(2024, 6, 30, tzinfo=UTC))
+    assert (out.status, out.reason, out.split_since_basis) == ("no_data", "no_price", True)
+    after = _expiry_close(market, datetime(2024, 6, 11, 15, tzinfo=UTC), now=datetime(2024, 6, 30, tzinfo=UTC))
+    assert after.split_since_basis is False
+
+
+def test_a_split_since_generation_blocks_the_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evaluation.realized_outcomes import ExpiryClose
+    eng = _db()
+    with eng.begin() as c:
+        _rec(c, 1, "SPY", TUE)
+    monkeypatch.setattr(ot, "_settled_close_at_expiry",
+                        lambda *a: ExpiryClose("no_data", reason="no_price", split_since_basis=True))
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: pytest.fail("fallback read"))
+    summary = ot.score_expired_recommendations(eng, now=AFTER_TUE + timedelta(days=30))
+    assert summary["unpriced_reasons"] == {ot.UNPRICED_SPLIT_SINCE_GENERATION: 1}
+
+
+def test_expiry_close_refuses_a_recommendation_generated_after_the_session_closed() -> None:
+    from tests.test_realized_outcomes import _market, _v
+    market = _market(_v("NVDA", date(2024, 6, 12), 125.20))
+    out = _expiry_close(market, _ny(date(2024, 6, 12), 16, 30).astimezone(UTC))
+    assert (out.status, out.reason) == ("no_data", "no_session")
 
 
 def test_fallback_legs_carry_their_basis(monkeypatch: pytest.MonkeyPatch) -> None:

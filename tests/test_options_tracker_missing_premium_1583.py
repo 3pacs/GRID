@@ -121,7 +121,9 @@ def _rec(rec_id: int, direction: Any = "CALL", strike: Any = 100.0, entry: Any =
 @pytest.fixture(autouse=True)
 def _no_settled_close(monkeypatch: pytest.MonkeyPatch) -> None:
     # These writer tests exercise the fallback chain: no settled close, grace over.
-    monkeypatch.setattr(ot, "_settled_close_at_expiry", lambda *a: (None, False))
+    from evaluation.realized_outcomes import ExpiryClose
+    monkeypatch.setattr(ot, "_settled_close_at_expiry",
+                        lambda *a: ExpiryClose("no_data", reason="no_price"))
 
 
 def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> None:

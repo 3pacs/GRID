@@ -25,6 +25,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.realized_outcomes import REASON_NO_PRICE, STATUS_PENDING, STATUS_VERDICT
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 
 
@@ -60,7 +61,10 @@ _NY = ZoneInfo("America/New_York")
 # (``evaluation/realized_outcomes.py``) is the price; the other three are the old
 # chain, used only when no settled close exists after SETTLE_CLOSE_GRACE_DAYS.
 SETTLE_BASIS_CLOSE = "settled_close"
-SETTLE_BASIS_CAPTURE = "options_capture"        # options_daily_signals spot: the day's last capture, often intraday
+# The newest visible options_daily_signals spot within the settle gap: often the expiry day's last
+# capture (intraday, not the close), but it can be an earlier visible day (see the 2026-12-09 OPEN
+# entry in .coordination.md).
+SETTLE_BASIS_CAPTURE = "options_capture"
 SETTLE_BASIS_RAW_CLOSE = "raw_close_window"     # raw_series YF close within the settle gap, may be an earlier day
 SETTLE_BASIS_YFINANCE = "yfinance_download"     # live yfinance close within the settle gap
 SETTLE_BASES = (SETTLE_BASIS_CLOSE, SETTLE_BASIS_CAPTURE, SETTLE_BASIS_RAW_CLOSE, SETTLE_BASIS_YFINANCE)
@@ -111,6 +115,11 @@ UNPRICED_NO_ENTRY = "entry premium missing"
 UNPRICED_NO_STRIKE = "strike missing"
 UNPRICED_NO_DIRECTION = "direction is not CALL or PUT"
 UNPRICED_NO_SETTLE = "no underlying price at expiry"
+# The oracle grader refused the expiry session's close (final; never priced by the fallback).
+UNPRICED_SETTLE_REFUSED = "settled close refused"
+# No settled close, and a split since the recommendation was generated: the fallback prices are as
+# stored, not on the strike's share basis.
+UNPRICED_SPLIT_SINCE_GENERATION = "split since generation, no settled close"
 
 
 def _finite_positive(value: Any) -> float | None:
@@ -185,11 +194,15 @@ def score_expired_recommendations(engine: Engine, now: datetime | None = None) -
         rule (:func:`_settled_close_at_expiry`), on the share basis of the day
         the recommendation was generated. ``settle_basis = settled_close``.
       - With no settled close yet, wait (``awaiting_close``) until
-        SETTLE_CLOSE_GRACE_DAYS after the session settled; then fall back to
-        :func:`_get_price_at_date` and record which leg priced it
+        SETTLE_CLOSE_GRACE_DAYS after the session settled; then, only when
+        there is simply no close (``no_price``) and no split since generation,
+        fall back to :func:`_get_price_at_date` and record which leg priced it
         (``options_capture``, ``raw_close_window`` or ``yfinance_download``).
-        A settled-close read that fails is not a missing close: the row waits
-        (``settle_read_failed``) and is never scored on the fallback for it.
+        A close the grader refuses (sources disagree, no Tiingo anchor, a split
+        on an instrument that cannot split, generated after the session closed)
+        stays unpriced, as the grader's No data does. A settled-close read that
+        fails is not a missing close: the row waits (``settle_read_failed``)
+        and is never scored on the fallback for it.
       - ``score_option_at_expiry``: WIN / LOSS / EXPIRED and the return
         relative to entry_price.
       - Update the DB row with outcome, actual_return, closed_at, settle_basis.
@@ -206,6 +219,8 @@ def score_expired_recommendations(engine: Engine, now: datetime | None = None) -
         (count of scored rows per basis)
     """
     now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:  # a naive instant is UTC, as in market_date
+        now = now.replace(tzinfo=timezone.utc)
     today = market_date(now)
     summary: dict[str, Any] = {
         "scored": 0, "wins": 0, "losses": 0, "expired": 0, "total_pnl": 0.0,
@@ -245,15 +260,26 @@ def score_expired_recommendations(engine: Engine, now: datetime | None = None) -
             continue
 
         try:
-            close, waiting = _settled_close_at_expiry(engine, ticker, expiry, generated_at, now)
+            settle = _settled_close_at_expiry(engine, ticker, expiry, generated_at, now)
         except Exception as exc:  # a failed read is not a missing close: never fall back on it
             summary["settle_read_failed"] += 1
-            log.warning("Settled close read failed for rec {id}: {e}", id=rec_id, e=type(exc).__name__)
+            log.warning("Settled close read failed for rec {id}: {t}: {e}",
+                        id=rec_id, t=type(exc).__name__, e=str(exc)[:200])
             continue
-        if close is not None:
-            actual_price, basis = close, SETTLE_BASIS_CLOSE
-        elif waiting:
+        if settle.status == STATUS_VERDICT:
+            actual_price, basis = settle.price, SETTLE_BASIS_CLOSE
+        elif settle.status == STATUS_PENDING:
             summary["awaiting_close"] += 1
+            continue
+        elif settle.reason != REASON_NO_PRICE:
+            # The grader refused the session's close (sources disagree, no Tiingo close
+            # establishes the split basis, a split on an instrument that cannot split, or
+            # generated after the session closed): final, never priced by the fallback.
+            _unpriced(rec_id, f"{UNPRICED_SETTLE_REFUSED}: {settle.reason}")
+            continue
+        elif settle.split_since_basis:
+            # The fallback legs are as stored, not on the strike's share basis.
+            _unpriced(rec_id, UNPRICED_SPLIT_SINCE_GENERATION)
             continue
         else:
             fallback = _get_price_at_date(engine, ticker, expiry)
@@ -732,33 +758,23 @@ def _signal_line(scores: dict[str, Any]) -> str:
 
 def _settled_close_at_expiry(
     engine: Engine, ticker: str, expiry: date, generated_at: Any, now: datetime,
-) -> tuple[float | None, bool]:
-    """``(price, waiting)``: the expiry session's settled close, or why there is none.
+) -> Any:
+    """The expiry session's settled close as the oracle grader reads it (an ``ExpiryClose``).
 
-    The session is the expiry date, or the last session before a non-trading
-    expiry (``realized_outcomes.expiry_session_date``). The close is the one
-    the oracle grader would read under ``LIVE_RULE`` at ``now`` (settled
-    vintages only, Tiingo-anchored, sources agreeing), put on the share basis
-    of the New York date the recommendation was generated, which is the basis
-    of its strike. Nothing after the expiry session is read.
-
-    ``waiting`` is True when there is no close yet and the session settled
-    less than SETTLE_CLOSE_GRACE_DAYS ago: the caller leaves the row for a
-    later run instead of falling back. Read errors propagate.
+    ``realized_outcomes.expiry_close`` under ``LIVE_RULE`` at ``now``: the
+    expiry date's session (or the last session before a non-trading expiry),
+    settled vintages only, Tiingo-anchored, sources agreeing, nothing after the
+    session; the price on the share basis of the New York date the
+    recommendation was generated (the basis of its strike). Status VERDICT
+    carries the price; PENDING means no close yet within the grace; NO_DATA
+    names why (a refusal such as ``sources_disagree`` is final). Read errors
+    propagate.
     """
     from evaluation import realized_outcomes as ro
 
-    session = ro.expiry_session_date(ticker, expiry)
-    if session is None:
-        return None, False
-    basis_date = market_date(generated_at) if isinstance(generated_at, datetime) else None
     with engine.connect() as conn:
-        path = ro.settled_path(ro.PostgresSettledMarket(conn), ticker, start=session, end=session,
-                               known_at=now, basis_date=basis_date, rule=ro.LIVE_RULE)
-    if path:
-        return float(path[0].price), False
-    deadline = ro.session_settled_utc(ticker, session) + timedelta(days=SETTLE_CLOSE_GRACE_DAYS)
-    return None, now < deadline
+        return ro.expiry_close(ro.PostgresSettledMarket(conn), ticker, expiry, created_at=generated_at,
+                               now=now, rule=ro.LIVE_RULE, grace_days=SETTLE_CLOSE_GRACE_DAYS)
 
 
 def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> tuple[float, str] | None:
