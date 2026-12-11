@@ -18,6 +18,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import threading
 
@@ -1404,15 +1405,46 @@ def test_subprocess_only_ever_runs_git():
     """subprocess is allowed for the ledger anchor only: imported once under its own name, never aliased or
     imported from, and called at exactly one site anywhere in the module, ``_git``'s ``subprocess.run`` whose
     argv starts with git (notes A6 on #1605 and on #1607: module-level calls and aliases are covered)."""
-    tree = ast.parse(Path(G.__file__).read_text(encoding="utf-8"))
+    _process_call_check(Path(G.__file__).read_text(encoding="utf-8"))
+
+
+_PROCESS_ATTR = re.compile(r"(system|popen|exec|spawn|posix_spawn|fork|startfile)")
+_SUBPROCESS_VALUES = {"CompletedProcess", "DEVNULL", "SubprocessError"}  # names read, never called
+
+
+def _process_call_check(source: str) -> None:
+    """Raise AssertionError unless ``source`` reaches a process in exactly one way: ``_git``'s
+    ``subprocess.run(["git", ...])`` (note N-d on #1608 added the by-value, ``from os``, ``getattr`` and
+    ``__import__`` routes)."""
+    tree = ast.parse(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 assert not (a.name == "subprocess" and a.asname), f"subprocess imported as {a.asname}"
+                assert not (a.name == "os" and a.asname), f"os imported as {a.asname}"
+                assert a.name.split(".")[0] not in _NO_IMPORT, f"{a.name} imported"
         if isinstance(node, ast.ImportFrom):
             assert node.module != "subprocess", "names imported from subprocess"
-            assert all(a.name != "subprocess" for a in node.names)
+            assert (node.module or "").split(".")[0] not in _NO_IMPORT | {"os"}, f"names imported from {node.module}"
+            assert all(a.name not in ("subprocess", "os") for a in node.names)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            assert node.func.id not in ("__import__", "eval", "exec", "compile"), f"{node.func.id}() call"
+            if node.func.id == "getattr":
+                target, name = node.args[0], node.args[1]
+                assert not (isinstance(target, ast.Name) and target.id == "subprocess"), "getattr(subprocess, ...)"
+                if isinstance(target, ast.Name) and target.id == "os":
+                    assert isinstance(name, ast.Constant) and isinstance(name.value, str), "getattr(os, <not a literal>)"
+                    assert not _PROCESS_ATTR.match(name.value), f"getattr(os, {name.value!r})"
+        if isinstance(node, ast.Name) and node.id in ("__import__", "__builtins__", "builtins"):
+            raise AssertionError(f"{node.id} referenced at line {node.lineno}")
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id == "os":  # called or taken as a value
+                assert not _PROCESS_ATTR.match(node.attr), f"os.{node.attr}"
+            if node.value.id == "subprocess":
+                called = isinstance(parents.get(node), ast.Call) and parents[node].func is node
+                assert called or node.attr in _SUBPROCESS_VALUES, f"subprocess.{node.attr} taken as a value"
 
     def enclosing(node):
         while node in parents:
@@ -1428,8 +1460,6 @@ def test_subprocess_only_ever_runs_git():
         base = node.func.value
         if isinstance(base, ast.Name) and base.id == "subprocess":
             calls.append((enclosing(node), node.func.attr, node))
-        if isinstance(base, ast.Name) and base.id == "os":
-            assert not re.match(r"(system|popen|exec|spawn|posix_spawn|fork)", node.func.attr), f"os.{node.func.attr}"
     for node in ast.walk(tree):  # subprocess never passed around or rebound as a value
         if isinstance(node, ast.Name) and node.id == "subprocess" and not isinstance(parents.get(node), ast.Attribute):
             raise AssertionError(f"bare subprocess reference at line {node.lineno}")
@@ -1437,6 +1467,180 @@ def test_subprocess_only_ever_runs_git():
     argv = calls[0][2].args[0]
     assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Constant) and argv.elts[0].value == "git"
     assert "shell" not in {k.arg for k in calls[0][2].keywords}
+
+
+_NO_IMPORT = {"importlib", "builtins", "multiprocessing", "pty", "runpy", "ctypes", "shlex", "posix"}
+
+
+@pytest.mark.parametrize("extra, needle", [
+    ("def f():\n    run = subprocess.run\n    return run(['sh'])\n", "taken as a value"),
+    ("from os import system\n", "imported from os"),
+    ("def f():\n    return getattr(os, 'system')('true')\n", "getattr(os, 'system')"),
+    ("def f(name):\n    return getattr(os, name)\n", "not a literal"),
+    ("def f():\n    return getattr(subprocess, 'run')(['sh'])\n", "getattr(subprocess"),
+    ("def f():\n    return __import__('subprocess').run(['sh'])\n", "__import__"),
+    ("def f():\n    go = os.system\n    return go('true')\n", "os.system"),
+    ("def f():\n    return os.posix_spawn('/bin/sh', ['sh'], {})\n", "os.posix_spawn"),
+    ("import importlib\n", "importlib imported"),
+    ("import os as _o\n", "os imported as"),
+    ("def f():\n    return eval('1')\n", "eval() call"),
+    ("def f():\n    return subprocess.Popen(['git'])\n", None),
+])
+def test_the_process_call_check_refuses_every_other_route(extra, needle):
+    """N-d on #1608: the four routes that survived, and their neighbours, now fail the static check."""
+    source = Path(G.__file__).read_text(encoding="utf-8")
+    _process_call_check(source)  # the module itself passes the first stage
+    if needle is None:  # a second subprocess call site is caught by the call-site list, as before
+        tree = ast.parse(source + "\n\n" + extra)
+        sites = [n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess"]
+        assert sites != ["run"]
+        return
+    with pytest.raises(AssertionError, match=re.escape(needle)):
+        _process_call_check(source + "\n\n" + extra)
+
+
+# ---- review notes N-c on #1608 and the four notes on #1609 ----
+
+def test_a_fifo_at_the_committed_manifest_path_is_refused_not_waited_on(tmp_path, accepted, monkeypatch):
+    """N-c: the door's own manifest read never blocks."""
+    (tmp_path / M.MANIFEST_PATH).parent.mkdir(parents=True)
+    os.mkfifo(tmp_path / M.MANIFEST_PATH, 0o600)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(G, "COMMITTED_ROOT", tmp_path)
+    sentinel = Sentinel()
+    res = _within(10, lambda: G.run_look(HYP, None, sentinel))
+    _denied(res, sentinel, "committed manifest unreadable")
+
+
+def test_a_directory_at_the_committed_manifest_path_denies_the_look(tmp_path, accepted, monkeypatch):
+    (tmp_path / M.MANIFEST_PATH).mkdir(parents=True)
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(G, "COMMITTED_ROOT", tmp_path)
+    sentinel = Sentinel()
+    _denied(G.run_look(HYP, None, sentinel), sentinel, "committed manifest unreadable")
+
+
+def test_the_manifest_reader_returns_a_regular_file_whole(tmp_path):
+    big = tmp_path / "big.json"
+    big.write_bytes(b"x" * ((1 << 16) * 2 + 7))  # more than one read
+    assert G._read_regular(big) == big.read_bytes()
+
+
+def test_the_manifest_reader_refuses_a_fifo_that_has_data(tmp_path):
+    """A FIFO someone already wrote to would read like a file; it is refused for what it is."""
+    fifo = tmp_path / "manifest.json"
+    os.mkfifo(fifo, 0o600)
+    keep = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        w = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        os.write(w, b"{}")
+        os.close(w)
+        with pytest.raises(OSError, match="not a regular file"):
+            G._read_regular(fifo)
+    finally:
+        os.close(keep)
+
+
+@pytest.mark.parametrize("umask", [0o400, 0o277, 0o777, 0o022])
+def test_place_init_sets_the_token_mode_whatever_the_umask(tmp_path_factory, monkeypatch, umask):
+    """#1609 note: a umask that removes the owner's read bit must not leave an unreadable token."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    path.parent.mkdir(parents=True, mode=0o700)  # the directory exists; only the file is made under the umask
+    old = os.umask(umask)
+    try:
+        digest, why = G.init_place()
+    finally:
+        os.umask(old)
+    assert why is None and G.local_place() == (digest, None)
+    assert path.stat().st_mode & 0o7777 == 0o600
+
+
+def test_place_init_makes_a_missing_config_directory_private(tmp_path_factory, monkeypatch):
+    """#1609 note: .config, when init makes it, is 0700 even under a 002 umask."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    old = os.umask(0o002)
+    try:
+        assert G.init_place()[1] is None
+    finally:
+        os.umask(old)
+    assert path.parent.parent.stat().st_mode & 0o777 == 0o700
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_place_init_leaves_an_existing_config_directory_as_it_is(tmp_path_factory, monkeypatch):
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    path.parent.parent.mkdir(parents=True)
+    path.parent.parent.chmod(0o755)
+    assert G.init_place()[1] is None
+    assert path.parent.parent.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_place_directory_that_is_not_a_directory_is_refused(tmp_path_factory, monkeypatch):
+    """#1609 note: a regular file or a FIFO where grid/ should be is named as such, for show and init."""
+    for make in (lambda q: q.write_bytes(b""), lambda q: os.mkfifo(q, 0o600)):
+        path = _fresh_place(tmp_path_factory, monkeypatch)
+        path.parent.parent.mkdir(parents=True)
+        make(path.parent)
+        assert "is not a directory" in _within(10, G.local_place)[1]
+        assert "is not a directory" in _within(10, G.init_place)[1]
+
+
+def test_the_opened_place_directory_is_checked_again(tmp_path_factory, monkeypatch):
+    """The rule is applied to the opened directory itself, not only to its path a moment earlier."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    assert G.init_place()[1] is None
+    real_open = os.open
+
+    def share_then_open(target, flags, mode=0o777, *, dir_fd=None):
+        if flags & os.O_DIRECTORY:
+            path.parent.chmod(0o777)  # after the path check, before the open
+        return real_open(target, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(G.os, "open", share_then_open)
+    assert "writable by no one else" in G.local_place()[1]
+    assert "writable by no one else" in G.init_place()[1]
+
+
+def test_the_place_file_is_created_in_the_directory_that_was_checked(tmp_path_factory, monkeypatch):
+    """#1609 note: the directory is swapped after the last check; the token goes to the checked one."""
+    path = _fresh_place(tmp_path_factory, monkeypatch)
+    path.parent.mkdir(parents=True, mode=0o700)
+    moved, real_open, calls = path.parent.with_name("grid-checked"), os.open, []
+
+    def swap_then_open(target, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and flags & os.O_CREAT:  # the create: by now the directory has been checked
+            calls.append((target, dir_fd))
+            path.parent.rename(moved)
+            path.parent.mkdir(mode=0o777)
+            path.parent.chmod(0o777)  # what a stranger's directory would look like
+        return real_open(target, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(G.os, "open", swap_then_open)
+    G.init_place()
+    assert calls and calls[0][0] == path.name  # created by name, relative to the opened directory
+    assert list(path.parent.iterdir()) == []  # nothing in the swapped-in directory
+    assert (moved / path.name).stat().st_mode & 0o777 == 0o600
+
+
+def test_the_place_file_is_read_from_the_directory_that_was_checked(world, monkeypatch):
+    """The read goes through the same opened directory: a shared directory swapped in is not read."""
+    path = G.PLACE_FILE
+    moved, real_open, seen = path.parent.with_name("grid-checked"), os.open, []
+
+    def swap_then_open(target, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and not seen:
+            seen.append(target)
+            path.parent.rename(moved)
+            path.parent.mkdir()
+            path.parent.chmod(0o777)
+            (path.parent / path.name).write_text("0" * 64 + "\n")
+            (path.parent / path.name).chmod(0o600)
+        return real_open(target, flags, mode, dir_fd=dir_fd)
+
+    want = hashlib.sha256((path.read_text().strip()).encode()).hexdigest()
+    monkeypatch.setattr(G.os, "open", swap_then_open)
+    assert G.local_place() == (want, None) and seen == [path.name]
 
 
 # ---- review notes on #1607 ----
@@ -1489,7 +1693,8 @@ def test_a_place_file_or_directory_owned_by_another_user_is_refused(world, monke
 
     def other_owner(fd):
         st = list(real_fstat(fd))
-        st[4] = real_uid + 1  # st_uid of the file only; its directory stays ours
+        if stat.S_ISREG(st[0]):
+            st[4] = real_uid + 1  # st_uid of the file only; its directory stays ours
         return os.stat_result(st)
 
     with monkeypatch.context() as mp:

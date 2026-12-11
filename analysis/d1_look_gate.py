@@ -165,9 +165,24 @@ def _committed_manifest(root: Path) -> tuple[Any, str | None]:
         return None, f"committed manifest unreadable: {escaped[0]}"
     path = Path(root) / M.MANIFEST_PATH
     try:
-        return json.loads(path.read_text(encoding="utf-8")), None
+        return json.loads(_read_regular(path).decode("utf-8")), None
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return None, f"committed manifest unreadable ({type(exc).__name__}): {path}"
+
+
+def _read_regular(path: Path) -> bytes:
+    """The bytes of one regular file, opened without following a symlink and without waiting: a FIFO or a
+    device at the path raises ``OSError`` instead of blocking the door (review note N-c on #1608)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        raw = b""
+        while chunk := os.read(fd, 1 << 16):
+            raw += chunk
+        return raw
+    finally:
+        os.close(fd)
 
 
 # ---- the frozen window and cell a look opens ----
@@ -257,10 +272,44 @@ def _place_dir_error(path: Path) -> str | None:
         return None
     except OSError as exc:
         return f"{where}: the place directory cannot be read ({type(exc).__name__})"
+    return _place_dir_stat_error(dst, path)
+
+
+def _place_dir_stat_error(dst: os.stat_result, path: Path) -> str | None:
+    where = "look place"
+    if not stat.S_ISDIR(dst.st_mode):
+        return f"{where}: {path.parent} is not a directory"
     if dst.st_uid != os.getuid() or dst.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         return (f"{where}: the place directory must be owned by this user and writable by no one else "
                 f"(chmod 700 {path.parent})")
     return None
+
+
+def _open_place_dir(path: Path) -> tuple[int | None, str | None]:
+    """The place directory, opened and then checked: ``(fd, None)``; ``(None, None)`` when it does not
+    exist; ``(None, reason)`` when it cannot hold a place.
+
+    The place file is opened and created through this descriptor (``dir_fd``), so the directory that was
+    checked is the one that is used: swapping the directory between the check and the open changes nothing
+    (review note on #1609). The caller closes the descriptor."""
+    where = "look place"
+    dir_err = _place_dir_error(path)
+    if dir_err:
+        return None, dir_err
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"{where}: the place directory cannot be opened ({type(exc).__name__})"
+    try:
+        dir_err = _place_dir_stat_error(os.fstat(dfd), path)
+    except OSError as exc:
+        dir_err = f"{where}: the place directory cannot be read ({type(exc).__name__})"
+    if dir_err:
+        os.close(dfd)
+        return None, dir_err
+    return dfd, None
 
 
 def _read_place_token() -> tuple[str | None, str | None]:
@@ -274,15 +323,20 @@ def _read_place_token() -> tuple[str | None, str | None]:
     where = "look place"
     if path is None:
         return None, f"{where}: this user has no home directory in the password database"
-    dir_err = _place_dir_error(path)
+    missing = f"{where}: this host has no place file (python -m analysis.d1_look_gate place init)"
+    dfd, dir_err = _open_place_dir(path)
     if dir_err:
         return None, dir_err
+    if dfd is None:
+        return None, missing
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path.name, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0), dir_fd=dfd)
     except FileNotFoundError:
-        return None, f"{where}: this host has no place file (python -m analysis.d1_look_gate place init)"
+        return None, missing
     except OSError as exc:
         return None, f"{where}: the place file cannot be opened ({type(exc).__name__})"
+    finally:
+        os.close(dfd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -314,7 +368,12 @@ def init_place() -> tuple[str | None, str | None]:
 
     The directory is checked before anything is written (review note N-a on #1608): an existing
     ``~/.config/grid`` made group-writable by a umask of 002 would otherwise receive a token the door
-    then refuses. Nothing is changed for the operator; the refusal says what to run."""
+    then refuses. Nothing is changed for the operator; the refusal says what to run.
+
+    Review notes on #1609: the file is created through the opened, checked directory (``dir_fd``), so a
+    directory swapped in after the check is not written to; when init has to make ``.config`` it makes it
+    private; and the token's mode is set to 0600 after creation, so a restrictive umask (0400) cannot
+    leave a token its own owner cannot read."""
     path = PLACE_FILE
     if path is None:
         return None, "look place: this user has no home directory in the password database"
@@ -322,25 +381,33 @@ def init_place() -> tuple[str | None, str | None]:
     if dir_err:
         return None, dir_err
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.parent.parent.mkdir(parents=True, exist_ok=True, mode=0o700)  # .config, private when made here
+        path.parent.mkdir(exist_ok=True, mode=0o700)
     except OSError as exc:
         return None, f"look place: the place directory cannot be created ({type(exc).__name__})"
-    dir_err = _place_dir_error(path)  # a directory made just now, or one that changed in between
-    if dir_err:
-        return None, dir_err
+    dfd, dir_err = _open_place_dir(path)  # a directory made just now, or one that changed in between
+    if dfd is None:
+        return None, dir_err or "look place: the place directory is gone"
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    except FileExistsError:
-        return None, "look place: this host already has a place file; it is never replaced"
-    except OSError as exc:
-        return None, f"look place: the place file cannot be created ({type(exc).__name__})"
-    try:
-        line = (secrets.token_hex(32) + "\n").encode("ascii")
-        if os.write(fd, line) != len(line):
-            return None, "look place: short write"
-        os.fsync(fd)
+        try:
+            fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600,
+                         dir_fd=dfd)
+        except FileExistsError:
+            return None, "look place: this host already has a place file; it is never replaced"
+        except OSError as exc:
+            return None, f"look place: the place file cannot be created ({type(exc).__name__})"
+        try:
+            os.fchmod(fd, 0o600)  # whatever the umask was
+            line = (secrets.token_hex(32) + "\n").encode("ascii")
+            if os.write(fd, line) != len(line):
+                return None, "look place: short write"
+            os.fsync(fd)
+        except OSError as exc:
+            return None, f"look place: the place file cannot be written ({type(exc).__name__})"
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(dfd)
     return local_place()
 
 
