@@ -249,9 +249,25 @@ def test_a_bar_with_volume_and_no_close_refuses_the_event(tmp_path):
     assert rows["0000000100-16-000002"]["status"] == "MEMBER"  # a window without that day is fine
 
 
-def test_build_is_written_once_outside_the_repository(tmp_path):
+def test_build_is_written_once_outside_the_repository(tmp_path, monkeypatch):
     w = world(tmp_path)
+    part = w["out"].with_name("." + w["out"].name + ".part")
+    part.mkdir()
+    with pytest.raises(D.UniverseBuildError, match="written once"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    part.rmdir()
+
+    def fail(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(D.os, "replace", fail)
+    with pytest.raises(OSError):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    monkeypatch.undo()
+    assert not part.exists() and not w["out"].exists()  # a failed build leaves no .part behind
     summary, _ = run(w)
+    assert w["out"].stat().st_mode & 0o777 == 0o555
+    assert {f.stat().st_mode & 0o777 for f in w["out"].iterdir()} == {0o444}
+    assert set(summary["rule"]) >= {"identity", "dollar_volume", "session_before"}
     assert summary["universe_jsonl_sha256"] == D._sha(w["out"] / "universe.jsonl")
     assert summary["inputs"]["events_sha256"] == D._sha(w["events"])
     assert summary["calendar"].startswith("pinned XNYS: 9b8f0079")
@@ -261,6 +277,11 @@ def test_build_is_written_once_outside_the_repository(tmp_path):
     with pytest.raises(D.UniverseBuildError, match="inside the repository"):
         D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], inside)
     assert not inside.exists()
+    link = tmp_path / "repo-link"
+    link.symlink_to(Path(D.__file__).resolve().parents[1])
+    with pytest.raises(D.UniverseBuildError, match="inside the repository"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], link / "d1-universe-test-out")
+    assert not (link / "d1-universe-test-out").exists()
     assert D.main(["build", "--events", str(w["events"]), "--identifiers", str(w["identifiers"]), "--meta",
                    str(w["meta"]), "--data-dir", str(w["data_dir"]), "--out", str(w["out"])]) == 1
 
@@ -272,7 +293,19 @@ def test_inputs_it_cannot_read_are_refused(tmp_path):
     w2 = world(tmp_path / "b", ident=[*IDENT, {**sm(100), "entity_id": "sm_other"}])
     with pytest.raises(D.UniverseBuildError, match="two entities"):
         D.build(w2["events"], w2["identifiers"], w2["meta"], w2["data_dir"], w2["out"])
-    assert not w["out"].exists() and not w2["out"].exists()
+    w3 = world(tmp_path / "c", ident=[*IDENT, si(100, "ZZZ", "2010-01-01", primary="yes")])
+    with pytest.raises(D.UniverseBuildError, match="bool is_primary"):
+        D.build(w3["events"], w3["identifiers"], w3["meta"], w3["data_dir"], w3["out"])
+    w4 = world(tmp_path / "d", ident=[*IDENT, si(100, "ZZZ", "2010-1-1")])
+    with pytest.raises(D.UniverseBuildError, match="ISO valid_from"):
+        D.build(w4["events"], w4["identifiers"], w4["meta"], w4["data_dir"], w4["out"])
+    w5 = world(tmp_path / "e")
+    meta = json.loads(w5["meta"].read_text())
+    meta[0]["isADR"] = True
+    w5["meta"].write_text(json.dumps(meta))
+    with pytest.raises(D.UniverseBuildError, match="not an included company"):
+        D.build(w5["events"], w5["identifiers"], w5["meta"], w5["data_dir"], w5["out"])
+    assert not any(w[k].exists() for w in (w, w2, w3, w4, w5) for k in ("out",))
 
 
 def test_windows_go_by_the_new_york_acceptance_date(tmp_path):
@@ -304,12 +337,12 @@ def test_a_ticker_renamed_into_by_another_company_is_not_the_old_holder_s_file(t
 
 
 def test_the_owner_on_the_file_s_last_day(tmp_path):
-    """Two non-primary holders: no owner. Nobody holding on the last day: the holding that ended last owns it."""
+    """Two non-primary holders: no owner. A row ending on the file's last day owns it; one ended earlier does not."""
     rows = _one(tmp_path, {14: ("mmm", bars(ALL, 40.0, 1_000_000)),
                            15: ("nnn", bars(sessions(START, "2015-06-30"), 40.0, 1_000_000))},
                 [sm(1400), si(1400, "MMM", "2010-01-01", primary=False),
                  sm(1401), si(1401, "MMM", "2010-01-01", primary=False),
-                 sm(1500), si(1500, "NNN", "2010-01-01", "2015-03-31"),
+                 sm(1500), si(1500, "NNN", "2010-01-01", "2015-06-30"),
                  sm(1501), si(1501, "NNN", "2010-01-01", "2012-12-31")],
                 [event("0000001400-15-000001", [1400], at_et("2015-06-10", 16, 30)),
                  event("0000001500-15-000001", [1500], at_et("2015-03-10", 16, 30)),
@@ -322,7 +355,7 @@ def test_the_owner_on_the_file_s_last_day(tmp_path):
 def test_ticker_validity_is_read_on_the_acceptance_date_bounds_included(tmp_path):
     """Accepted Monday 2015-06-08 09:00 ET; the session before is Friday 06-05."""
     when = at_et("2015-06-08", 9, 0)
-    rows = _one(tmp_path, {16: ("ooo", bars(ALL)), 17: ("ppp", bars(ALL)), 18: ("qqq", bars(sessions(START, "2015-06-30"))),
+    rows = _one(tmp_path, {16: ("ooo", bars(ALL)), 17: ("ppp", bars(ALL)), 18: ("qqq", bars(sessions(START, "2015-06-08"))),
                  19: ("rrr", bars(ALL))},
                 [sm(1600), si(1600, "OOO", "2015-06-08"),                 # starts on the acceptance date
                  sm(1601), si(1601, "PPP", "2010-01-01", "2015-06-07"),   # ended the day before
@@ -390,45 +423,49 @@ def test_the_calendar_is_refused_when_it_does_not_match_its_pin(tmp_path):
 def test_owner_of_a_file(tmp_path):
     rows = [sm(1), si(1, "XX", "2010-01-01", primary=False), sm(2), si(2, "XX", "2010-01-01"),
             sm(3), si(3, "YY", "2010-01-01"), sm(4), si(4, "YY", "2010-01-01"),
-            sm(5), si(5, "ZZ", "2010-01-01", "2013-12-31"), sm(6), si(6, "ZZ", "2010-01-01", "2014-12-31"),
-            sm(7), si(7, "VV", "2005-01-01", "2008-12-31"),
-            sm(8), si(8, "WW", "2010-01-01", "2013-12-31"),
+            sm(5), si(5, "ZZ", "2010-01-01", "2014-12-31"),
             sm(9), si(9, "SS", "2010-01-01", "2014-06-30"), sm(10), si(10, "SS", "2010-01-01", primary=False),
-            sm(11), si(11, "TT", "2010-01-01", "2014-06-30", primary=False)]
+            sm(11), si(11, "TT", "2010-01-01", "2014-06-30", primary=False),
+            sm(12), si(12, "UU", "2014-07-01")]
     for order in (rows, rows[::-1]):
         p = tmp_path / "ids.jsonl"
         p.write_text("".join(json.dumps(r) + "\n" for r in order))
         o = D.Identity(p).owner_of
-        assert o("XX", "2011-01-03", "2015-01-02") == "sm_0000000002"  # the one primary claimant
-        assert o("YY", "2011-01-03", "2015-01-02") is None             # two primary claimants: no owner
-        assert o("ZZ", "2011-01-03", "2015-01-02") is None             # both ended within the grace period: no owner
-        assert o("ZZ", "2011-01-03", "2015-12-31") == "sm_0000000006"  # only one ended within it
-        assert o("VV", "2012-01-03", "2025-12-31") is None             # held before the file traded
-        assert o("WW", "2011-01-03", "2025-12-31") is None             # ended long before the file's last day
-        assert o("WW", "2011-01-03", "2014-06-30") == "sm_0000000008"  # within the grace period
-        assert o("WW", "2011-01-03", "2015-02-05") is None             # 401 days after the row ended
-        assert o("WW", "2011-01-03", "2015-02-04") == "sm_0000000008"  # 400 days exactly
-        assert o("SS", "2011-01-03", "2025-12-31") == "sm_0000000010"  # the primary row ended long ago
-        assert o("SS", "2011-01-03", "2014-12-31") == "sm_0000000009"  # a primary row beats a non-primary one
-        assert o("TT", "2011-01-03", "2014-12-31") == "sm_0000000011"  # a lone non-primary claimant owns it
-        assert o("QQ", "2011-01-03", "2014-12-31") is None
-        assert o("WW", "2014-03-03", "2014-12-31") is None             # ended before the file began trading
-        assert o("WW", "2013-12-31", "2014-12-31") == "sm_0000000008"  # overlaps on the file's first day
+        assert o("XX", "2015-01-02") == "sm_0000000002"  # the one primary holder
+        assert o("YY", "2015-01-02") is None             # two primary holders: no owner
+        assert o("ZZ", "2014-12-31") == "sm_0000000005"  # held on the last day, the bound included
+        assert o("ZZ", "2015-01-02") is None             # ended before the last day: no grace
+        assert o("SS", "2014-06-30") == "sm_0000000009"  # a primary row beats a non-primary one
+        assert o("SS", "2015-01-02") == "sm_0000000010"  # the primary row has ended
+        assert o("TT", "2014-06-30") == "sm_0000000011"  # a lone non-primary holder owns it
+        assert o("UU", "2014-06-30") is None             # held only after the last day
+        assert o("QQ", "2014-12-31") is None
 
 
 def test_an_old_holder_does_not_take_a_later_company_s_file(tmp_path):
-    """The review's cases: a ticker taken over by a company with no rows for it, and a ticker held long before."""
+    """The reviews' cases: a ticker taken over by a company with no rows for it, a ticker held long before, a row
+    ending shortly before the file's last day (a take-private debt registrant), and a short stray row."""
     rows = _one(tmp_path, {23: ("kk2", bars(ALL)), 24: ("vvv", bars(sessions("2012-01-03", VINTAGE))),
-                           25: ("rr2", bars(sessions("2017-01-03", VINTAGE)))},
+                           25: ("rr2", bars(sessions("2017-01-03", VINTAGE))),
+                           30: ("dbt", bars(sessions("2013-06-03", "2015-06-30"))),
+                           31: ("ren", bars(sessions("2012-01-03", "2015-06-30"))),
+                           32: ("own", bars(ALL)), 33: ("sty", bars(sessions(START, "2015-06-30")))},
                 [sm(2300), si(2300, "KK2", "2010-01-01", "2014-06-30"), sm(2301), si(2301, "LL2", "2010-01-01"),
                  sm(2400), si(2400, "VVV", "2005-01-01", "2008-12-31"), si(2400, "VV2", "2009-01-01"),
-                 sm(2500), si(2500, "RR2", "2010-01-01", "2014-06-30"), si(2500, "RR3", "2014-07-01")],
+                 sm(2500), si(2500, "RR2", "2010-01-01", "2014-06-30"), si(2500, "RR3", "2014-07-01"),
+                 sm(3000), si(3000, "DBT", "2010-01-01", "2015-03-31"),
+                 sm(3100), si(3100, "REN", "2010-01-01", "2014-12-31"),
+                 sm(3200), si(3200, "OWN", "2010-01-01"), si(3200, "STY", "2015-06-01", "2015-06-07")],
                 [event("0000002300-13-000001", [2300], at_et("2013-03-05", 9, 0)),
                  event("0000002400-15-000001", [2400], at_et("2015-06-10", 16, 30)),
-                 event("0000002500-20-000001", [2500], at_et("2020-06-10", 16, 30))])
-    assert {a: r["status"] for a, r in rows.items()} == {
-        "0000002300-13-000001": "FILE_NOT_OWNED", "0000002400-15-000001": "FILE_NOT_OWNED",
-        "0000002500-20-000001": "FILE_NOT_OWNED"}
+                 event("0000002500-20-000001", [2500], at_et("2020-06-10", 16, 30)),
+                 event("0000003000-14-000001", [3000], at_et("2014-06-10", 16, 30)),
+                 event("0000003100-14-000001", [3100], at_et("2014-06-10", 16, 30)),
+                 event("0000003200-15-000001", [3200], at_et("2015-06-05", 16, 30))])
+    assert {a: (r["status"], r["perma"]) for a, r in rows.items()} == {
+        "0000002300-13-000001": ("FILE_NOT_OWNED", None), "0000002400-15-000001": ("FILE_NOT_OWNED", None),
+        "0000002500-20-000001": ("FILE_NOT_OWNED", None), "0000003000-14-000001": ("FILE_NOT_OWNED", None),
+        "0000003100-14-000001": ("FILE_NOT_OWNED", None), "0000003200-15-000001": ("MEMBER", perma(32))}
 
 
 def test_two_share_classes_are_counted_apart_from_other_ambiguity(tmp_path):
@@ -480,3 +517,11 @@ def test_a_file_whose_traded_life_ended_before_the_window_is_not_a_candidate(tmp
     rows = _one(tmp_path, {22: ("uuu", bars(sessions(START, "2014-06-30")))}, [sm(2200), si(2200, "UUU", "2010-01-01")],
                 [event("0000002200-15-000001", [2200], at_et("2015-06-10", 16, 30))])
     assert rows["0000002200-15-000001"]["status"] == "NO_PRICE_FILE_AT_A"
+
+
+def test_item_1_02_alone_is_f2_and_tiingo_tickers_are_folded(tmp_path):
+    rows = _one(tmp_path, {34: ("brk-b", bars(ALL))}, [sm(3400), si(3400, "BRK.B", "2010-01-01")],
+                [event("0000000100-15-000012", [100], at_et("2015-06-10", 16, 30), items=["1.02"]),
+                 event("0000003400-15-000001", [3400], at_et("2015-06-10", 16, 30))])
+    assert rows["0000000100-15-000012"]["family"] == "D1-F2"
+    assert (rows["0000003400-15-000001"]["status"], rows["0000003400-15-000001"]["perma"]) == ("MEMBER", perma(34))

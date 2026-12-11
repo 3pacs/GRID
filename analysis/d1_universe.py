@@ -40,11 +40,12 @@ Rules, in order, per event (``status`` names the first that fails):
    Tiingo's list carries a company's ticker as of its last traded day, so a CIK's later ticker can name its earlier
    life.
 4. **Ticker reuse, resolved by CIK** (``FILE_NOT_OWNED``, ``MULTIPLE_SHARE_CLASSES``, ``AMBIGUOUS_PRICE_FILE``): a
-   candidate is this CIK's file only if this CIK is the file's one owner (``Identity.owner_of``). The claimants are
-   the entities with a row for the file's ticker that overlaps the file's traded life and does not end more than
-   ``GRACE_DAYS`` before the file's last traded day (the bound ``scripts/build_security_master_all_issuers.py``
-   closes a silent holding with). If any claimant's row is primary, only primary claimants count. Exactly one
-   claimant owns the file; none, or more than one, leaves it with no owner. Candidates this CIK does not own are
+   candidate is this CIK's file only if this CIK is the file's one owner (``Identity.owner_of``): the entities
+   whose row for the file's ticker holds it on the file's last traded day are the claimants; if any of those rows
+   is primary, only primary claimants count; exactly one claimant owns the file, and none or several leave it with
+   no owner. There is no grace after a row ends: ``scripts/build_security_master_all_issuers.py`` already keeps a
+   silent holding open 400 days past its last filing. A company with no ticker rows at all (a foreign private
+   issuer filing no Form 3/4/5, say) can therefore own no file, and no other CIK can take its file either. Candidates this CIK does not own are
    refused. Exactly one owned candidate resolves; owned candidates under different tickers are
    ``MULTIPLE_SHARE_CLASSES``, under one ticker ``AMBIGUOUS_PRICE_FILE``.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
@@ -70,13 +71,14 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -98,8 +100,6 @@ CALENDAR = (("vs1-xnys-2007-11-01-2026-06-30.json",
 _REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "FILE_NOT_OWNED",
           "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
 _AMBIGUOUS = ("MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
-#: A holding row can own a price file only if it ends no more than this many days before the file's last traded day.
-GRACE_DAYS = 400
 STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR",
             "MEMBER")
 #: Code the result depends on beyond this module; their sha256s go into the summary.
@@ -180,6 +180,13 @@ class TickerRow:
         return self.valid_from <= day and (self.valid_to is None or day <= self.valid_to)
 
 
+def _is_day(value: object) -> bool:
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 class Identity:
     """``security_master`` CIK -> entity, and each entity's dated ticker rows (folded)."""
 
@@ -201,22 +208,21 @@ class Identity:
                     folded = normalize_ticker(r["id_value"])
                     if folded is None:
                         continue
-                    row = TickerRow(folded, str(r["valid_from"]), None if r.get("valid_to") is None else str(r["valid_to"]),
-                                    bool(r.get("is_primary")))
+                    start, end, primary = r.get("valid_from"), r.get("valid_to"), r.get("is_primary")
+                    if not (_is_day(start) and (end is None or _is_day(end)) and isinstance(primary, bool)):
+                        raise UniverseBuildError(f"line {n}: ticker row needs ISO valid_from/valid_to and a bool is_primary")
+                    row = TickerRow(folded, start, end, primary)
                     self.tickers[r["entity_id"]].append(row)
                     self.holders[folded].append((r["entity_id"], row))
         if not self.entity_of_cik:
             raise UniverseBuildError("no security_master row with a CIK")
 
-    def owner_of(self, ticker: str, first: str, last: str) -> str | None:
-        """The one entity that owns the price file traded under ``ticker`` from ``first`` to ``last``, or None.
+    def owner_of(self, ticker: str, last: str) -> str | None:
+        """The one entity that owns the price file whose traded life ends on ``last`` under ``ticker``, or None.
 
-        Claimants hold a row for ``ticker`` that overlaps ``first`` .. ``last`` and ends no more than ``GRACE_DAYS``
-        before ``last``. If any claimant's row is primary, only primary claimants count. One claimant owns the
-        file; none, or several, leave it with no owner."""
-        floor = (date.fromisoformat(last) - timedelta(days=GRACE_DAYS)).isoformat()
-        rows = [(e, r) for e, r in self.holders.get(ticker, [])
-                if r.valid_from <= last and (r.valid_to is None or r.valid_to >= max(first, floor))]
+        Claimants hold ``ticker`` on ``last``. If any claimant's row is primary, only primary claimants count. One
+        claimant owns the file; none, or several, leave it with no owner."""
+        rows = [(e, r) for e, r in self.holders.get(ticker, []) if r.holds(last)]
         if any(r.primary for _, r in rows):
             rows = [(e, r) for e, r in rows if r.primary]
         who = {e for e, _ in rows}
@@ -347,7 +353,7 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
                    key=lambda pf: pf.perma)
     if not cands:
         return "NO_PRICE_FILE_AT_A", None
-    owned = [pf for pf in cands if ident.owner_of(pf.ticker, pf.first, pf.last) == entity]
+    owned = [pf for pf in cands if ident.owner_of(pf.ticker, pf.last) == entity]
     if not owned:
         return "FILE_NOT_OWNED", None
     if len({pf.ticker for pf in owned}) > 1:
@@ -462,7 +468,10 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
         "schema": SCHEMA,
         "rule": {"floor_usd": FLOOR_USD, "window_sessions": WINDOW_SESSIONS, "first_day": FIRST_DAY,
                  "last_day": LAST_DAY, "dollar_volume": "raw close x raw volume per window session; a zero-volume bar = 0; a session with no bar (MISSING_BAR) or a bar with volume and no positive close (BAD_BAR) refuses the event",
-                 "session_before": "last regular session whose actual close is strictly before acceptance"},
+                 "session_before": "last regular session whose actual close is strictly before acceptance",
+                 "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
+                             "the panel file under a ticker the entity ever held, traded on the session before "
+                             "acceptance, whose one owner on its last traded day is that entity (primary rows first)"},
         "code": {"module_sha256": _sha(Path(__file__)), "revision": _code_revision(),
                  "dependencies_sha256": {d: _sha(repo / d) for d in DEPENDENCIES}},
         "calendar": cal.version,
@@ -477,11 +486,15 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
         **summarize(rows),
     }
     tmp.mkdir(parents=True)
-    (tmp / "universe.jsonl").write_bytes(body)
-    (tmp / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
-    for p in tmp.iterdir():
-        os.chmod(p, 0o444)
-    os.replace(tmp, out)
+    try:
+        (tmp / "universe.jsonl").write_bytes(body)
+        (tmp / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
+        for p in tmp.iterdir():
+            os.chmod(p, 0o444)
+        os.replace(tmp, out)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)  # only the .part this call made
+        raise
     os.chmod(out, 0o555)
     return summary
 
