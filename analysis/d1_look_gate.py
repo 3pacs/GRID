@@ -245,6 +245,24 @@ def _place_token(raw: bytes) -> str | None:
     return text if is_sha256(text) else None
 
 
+def _place_dir_error(path: Path) -> str | None:
+    """Why the place file's directory cannot hold a place (None = it can): a symlink on the way, or a
+    directory not owned by this user or writable by anyone else. A missing directory is not an error here."""
+    where = "look place"
+    if path.parent.is_symlink() or path.parent.parent.is_symlink():  # .config/grid: the home itself may be one
+        return f"{where}: a directory on the way to the place file is a symlink"
+    try:
+        dst = os.stat(path.parent)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"{where}: the place directory cannot be read ({type(exc).__name__})"
+    if dst.st_uid != os.getuid() or dst.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return (f"{where}: the place directory must be owned by this user and writable by no one else "
+                f"(chmod 700 {path.parent})")
+    return None
+
+
 def _read_place_token() -> tuple[str | None, str | None]:
     """This host's place token: ``(token, None)``, or ``(None, reason)``.
 
@@ -256,16 +274,9 @@ def _read_place_token() -> tuple[str | None, str | None]:
     where = "look place"
     if path is None:
         return None, f"{where}: this user has no home directory in the password database"
-    if path.parent.is_symlink() or path.parent.parent.is_symlink():  # .config/grid: the home itself may be one
-        return None, f"{where}: a directory on the way to the place file is a symlink"
-    try:
-        dst = os.stat(path.parent)
-    except FileNotFoundError:
-        return None, f"{where}: this host has no place file (python -m analysis.d1_look_gate place init)"
-    except OSError as exc:
-        return None, f"{where}: the place directory cannot be read ({type(exc).__name__})"
-    if dst.st_uid != os.getuid() or dst.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        return None, f"{where}: the place directory must be owned by this user and writable by no one else"
+    dir_err = _place_dir_error(path)
+    if dir_err:
+        return None, dir_err
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
@@ -299,12 +310,25 @@ def local_place() -> tuple[str | None, str | None]:
 
 
 def init_place() -> tuple[str | None, str | None]:
-    """Create this host's place token once; refuse if one exists. Returns its sha256 or the reason."""
+    """Create this host's place token once; refuse if one exists. Returns its sha256 or the reason.
+
+    The directory is checked before anything is written (review note N-a on #1608): an existing
+    ``~/.config/grid`` made group-writable by a umask of 002 would otherwise receive a token the door
+    then refuses. Nothing is changed for the operator; the refusal says what to run."""
     path = PLACE_FILE
     if path is None:
         return None, "look place: this user has no home directory in the password database"
+    dir_err = _place_dir_error(path)
+    if dir_err:
+        return None, dir_err
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        return None, f"look place: the place directory cannot be created ({type(exc).__name__})"
+    dir_err = _place_dir_error(path)  # a directory made just now, or one that changed in between
+    if dir_err:
+        return None, dir_err
+    try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except FileExistsError:
         return None, "look place: this host already has a place file; it is never replaced"
