@@ -146,3 +146,16 @@ def test_category_applies_to_both_scales(actors_engine):
 
     got = _actors(actors_engine, min_influence=0.3, category="institutional")
     assert got == {"one": 1.0, "frac_055": 0.55}
+
+
+def test_threshold_is_inclusive_on_both_scales_at_an_exact_value(actors_engine):
+    # 0.55 * 100.0 in binary float is 55.00000000000001: a float-bound percent
+    # threshold would drop stored 55 while keeping stored 0.55.
+    got = _actors(actors_engine, min_influence=0.55, limit=1000)
+    assert {"frac_055", "pct_55"} <= set(got)
+    assert got["frac_055"] == got["pct_55"] == 0.55
+
+    got = _actors(actors_engine, min_influence=0.56, limit=1000)
+    assert "frac_055" not in got
+    assert "pct_55" not in got
+    assert got == {"pct_150": 1.0, "one": 1.0, "pct_95": 0.95}

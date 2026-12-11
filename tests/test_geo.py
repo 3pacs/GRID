@@ -374,6 +374,8 @@ class TestGeoActorsInfluenceScale:
         assert isinstance(result["actors"][0]["influence"], float)
 
     def test_two_index_ordered_branches_ranked_by_influence_01(self):
+        from decimal import Decimal
+
         engine, conn = _make_mock_engine()
         conn.execute.return_value = _make_mock_result([])
 
@@ -397,8 +399,8 @@ class TestGeoActorsInfluenceScale:
 
         params = conn.execute.call_args[0][0].compile().params
         assert params["cat"] is None
-        assert params["min_inf"] == 0.3
-        assert params["min_pct"] == 30.0
+        assert params["min_inf"] == Decimal("0.3")
+        assert params["min_pct"] == Decimal("30.0")
         assert params["lim"] == 100
 
     def test_category_filters_both_branches(self):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -221,9 +222,12 @@ def get_geo_actors(
             ORDER BY influence_01 DESC
             LIMIT :lim
         """
+        # Decimal, not float: 0.55 * 100.0 is 55.00000000000001, which would
+        # drop a stored NUMERIC 55 at the exact threshold while 0.55 passes.
+        threshold = Decimal(str(min_influence))
         params: dict[str, Any] = {
-            "min_inf": min_influence,
-            "min_pct": min_influence * 100.0,
+            "min_inf": threshold,
+            "min_pct": threshold * 100,
             "cat": category or None,
             "lim": limit,
         }
