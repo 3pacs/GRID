@@ -7,7 +7,7 @@
 | Research owner | Claude |
 | Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed by such sessions on #1584 and #1587 |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
-| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
+| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
 | Does not change | the pinned contract body, `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
 
 ## 1. The gap
@@ -40,10 +40,13 @@ generation `g-55610e7331c3126c` of the research owner's Tiingo small-cap store**
 (`analysis/smallcap_universe.py`, `docs/reference/SMALLCAP_UNIVERSE.md`):
 
 - **One pull.** One request per included company, **by Tiingo's permanent id** (`permaTicker`), with
-  `startDate` 2009-01-02 and `endDate` 2026-11-19 (the vintage) in every request (`fetch-state.json`:
-  start, vintage and the company list's sha256 `a44c63ce…8b8138`). The price files on disk carry
-  modification times from 2026-11-20 02:06Z to 06:30Z. Those times are the file system's report, not a
-  receipt of when each request was made.
+  `startDate` 2009-01-02 and **no `endDate`**: the store predates the builder's end-date rule
+  (`docs/reference/SMALLCAP_UNIVERSE.md`, "The store … predates these fixes"). `bind-existing` later wrote
+  `fetch-state.json` with start 2009-01-02, the company list's sha256 `a44c63ce…8b8138`, and as "vintage"
+  the last bar on disk, 2026-11-19; it checked every file and asked Tiingo nothing. So "vintage 2026-11-19"
+  is the store's last bar, not a date sent in the requests. The price files on disk carry modification times
+  from 2026-11-20 02:06Z to 06:30Z. Those times are the file system's report; when each request was made is
+  not receipted.
 - **One adjustment basis per file.** Each company's file is one response, so every `adjClose` in it
   carries the adjustment as of that pull. A ratio of two rows from one file is a within-series ratio.
   GRID's stored `raw_series` rows do not have this property (below).
@@ -81,13 +84,15 @@ day 0 is not the first or second session after P₋₁) and reads it (`file_inpu
 text, only lines dated inside the request are parsed; every line before the window or after day 0 is
 skipped on its first ten characters, unparsed). It refuses rows holding a date after day 0 or before the
 window, a duplicate or non-session date, a missing or non-finite `close`, `adjClose`, `divCash` or
-`splitFactor`, or a permanent id other than the request's (`payload_errors`). It computes C₀ / P₋₁ only
+`splitFactor`, a session of the volatility window or day 0 with no row, or a permanent id other than the
+request's (`payload_errors`). `generation_file_errors` checks a file's bytes against the generation's
+manifest, and the manifest against the pinned sha256, before any line is read. It computes C₀ / P₋₁ only
 from rows with no errors (`day0_ratio`), keeps only the canonical fields (`canonical_payload`: date,
 `close`, `adjClose`, `divCash`, `splitFactor`, dates as `YYYY-MM-DD`) and identifies a look's input rows
 by the generation and the sha256 of every request's canonical rows (`snapshot_digest`).
 `tests/test_d1_price_snapshot.py` pins all of it, including a file that holds outcome closes, malformed
-lines outside the request, and a later event that holds an earlier event's outcome closes. Checking a
-file's bytes against the generation's manifest before reading it is the caller's job. Identity itself
+lines outside the request, and a later event that holds an earlier event's outcome closes. Lines are split on
+newline only, and a line with no readable date is refused, not skipped. Identity itself
 (which company a CIK names at the event date) stays outside this exception (G3 and §5.1).
 
 **What the permanent id does, and what it does not.** It keeps two companies apart in the caller's own
@@ -156,8 +161,9 @@ within 1e-12.
 ratio is Tiingo's own adjustment for that action. For splits it is the as-traded ratio times the split
 factor (378 of 385 split days in §3.6 within 1e-12; the other 7 within 1.9 %). For cash dividends Tiingo's
 factor is close to, but not always, C / (P − dividend): of 6,114 dividend ex-dates in the generation's
-2026 rows, 5,960 agree within 0.1 % and 23 differ by more than 1 %, the largest by 97 %; those 23 are
-large special or liquidating distributions (§3.6). The exception takes the vendor's adjusted ratio as the
+2026 rows, 5,960 agree within 0.1 % and 23 differ by more than 1 %, the largest by 97 %. In 20 of those 23
+the dividend is at least 10 % of the previous close (up to 98 %); in the other 3 it is 1.1–6.2 %
+(`g15_context.result.json`, §3.6). The exception takes the vendor's adjusted ratio as the
 basis on those days too; it does not claim that ratio is a total-return measure. Every judged look
 reports how many of its events have an ex-date between P₋₁ and day 0 (§2.7).
 
@@ -222,7 +228,9 @@ Every result produced under this exception must not claim, and the review must r
 6. that the 2026 revision measurement **proves** the absence of revisions in 2012–2025 (it is evidence of
    the vendor's behaviour, not a historical audit);
 7. any **forward-period** substitution: in the forward period C₀'s retrieval time and durable-visibility
-   receipt must still be at or before D (§5.1). This exception covers history only.
+   receipt must still be at or before D (§5.1). This exception covers history only;
+8. that a close of a company trading **over the counter** at the event is covered as an official exchange
+   close, or that a company's **last bar** in the generation is its own last trade (§2.8, §4).
 
 ### 2.7 How a revision found later is handled
 
@@ -242,8 +250,8 @@ Every result produced under this exception must not claim, and the review must r
   look already made keeps its verdict and carries the finding.
 - **Reported with every look:** the generation id and its manifest sha256, the look's `snapshot_digest`,
   the number of events refused by `payload_errors` (by reason), and the number of events with a dividend
-  or split ex-date after P₋₁ and at or before day 0, and the number whose day 0 or P₋₁ is the company's
-  last bar in the generation.
+  or split ex-date after P₋₁ and at or before day 0, and the number whose day 0 is the company's last bar
+  in the generation.
 - A revision is never back-dated into the evidence of an earlier qualification.
 
 ### 2.8 Limits
@@ -268,14 +276,17 @@ Every result produced under this exception must not claim, and the review must r
   consistent and that its 2026 closes match what GRID held; they say nothing direct about its 2012–2025
   rows, which nothing here reads.
 - **The generation's scope is wider than the exception's.** Tiingo's included companies (§2.2) are US common
-  shares wherever they trade, OTC names included (FNMA, FMCC, CSBB, DYNR in §3.6). The exception covers
+  shares wherever they trade, names Tiingo lists today as PINK or OTCD included (FNMA, FMCC, CSBB, DYNR in
+§3.6). The exception covers
   exchange-listed closes only (§2.4), and G3's universe has no listing-venue rule. GRID holds no
   point-in-time venue: `security_master` has no venue column, and Tiingo's company list has none. How many
   D1 members traded OTC at their event is **not measured** (§4).
 - **A company's last bar in the generation may not be its own.** SUPN's last bar (2026-11-04, §3.6) equals its
-  successor's close after a two-session gap; whether ended companies' last bars in 2012–2025 are their own
-  last trades is not measured. An event whose day 0 or P₋₁ is its company's last bar is counted and reported
-  with every look (§2.7).
+  other company's close after a two-session gap; whether ended companies' last bars in 2012–2025 are their
+  own last trades is not measured. An event whose day 0 is its company's last bar is counted and reported
+  with every look (§2.7). This draft does not exclude such events at the input: knowing that day 0 is a
+  company's last bar uses the future (the company ends there), and such an event has no day +1 open in its
+  file, so its entry is an outcome that stays UNAVAILABLE under contract §2.2 anyway.
 - **Dividend ex-dates follow the vendor's factor** (§2.3): on large special distributions the adjusted
   ratio can differ widely from C / (P − dividend).
 - Stored as-traded `close` rows are compared with Tiingo's as-traded `close` today: that is a revision
@@ -288,11 +299,13 @@ Every result produced under this exception must not claim, and the review must r
 Window: obs_date 2026-01-01 .. 2026-11-25 only, outside the development and holdout windows. Prices
 only, no outcomes, no D1 event, no acceptance or event table read.
 
-**Forward boundary.** This relies on revision 7's signing (2026-11-26) as "the signing date" in §5.2 of
-the contract. If the forward period were read from revision 6's signing (2026-11-14), obs_dates
-2026-11-16 .. 11-25 (8 sessions) would fall inside it. Only prices were read there. Every difference found
-in any receipt below is dated on or before 2026-09-24, so ending the window at 2026-11-13 would change
-only the denominators, not one revision count.
+**Forward boundary.** §3.1–§3.4 (measured 2026-12-08) read obs_dates to 2026-11-25; §3.6 (measured
+2026-12-11) reads to 2026-11-19. Contract §5.2 starts the forward period at "the signing date". Read from
+revision 8's signing (2026-12-08) or revision 7's (2026-11-26), no date read here is in it. Read from
+revision 6's (2026-11-14), obs_dates 2026-11-16 .. 11-25 are. Only prices were read on those dates, with no
+D1 event and no outcome; they are evidence about the vendor, not forward D1 observations. In §3.1–§3.4
+every difference found is dated on or before 2026-09-24. In §3.6, differences fall as late as 2026-11-17
+(CSBB, an OTC name), which is inside the forward period on the revision-6 reading.
 
 The revision tests are the fresh re-reads (§3.1, §3.2): GRID's stored value against what Tiingo serves
 today. GRID's store alone (§3.4) cannot show a vendor correction unless GRID happened to pull the key
@@ -456,8 +469,10 @@ adjusted ratio `adjClose_s / adjClose_{s−1}` is compared with what the as-trad
 The 38,420 pairs before a later split are the **measured split half of the invariance argument** (§2.3):
 391 split ex-dates fell in the generation's 2026 rows (336 of them reverse splits), and the adjusted ratio of
 every earlier no-action pair still equals the as-traded ratio. The dividend-day differences are Tiingo's own
-factor; the four largest are large special or liquidating distributions (for example a distribution of
-13.56 on a close of 15.86), where the vendor's adjusted ratio is not C / (P − dividend) (§2.3, "Action days").
+factor. `g15_context.result.json` lists the 23 beyond 1 % with the row and the row before it: in 20 the
+dividend is at least 10 % of the previous close (the four largest differences: 98 %, 86 %, 49 % and 84 % of
+it; for example 13.56 on a previous close of 15.86), in the other 3 it is 1.1–6.2 %. Where the vendor's
+adjusted ratio is not C / (P − dividend), the exception uses the vendor's (§2.3, "Action days").
 
 **(b) The generation against the closes GRID held** (`g15_vintage_vs_held.sql`, `g15_vintage_vs_held_run.sh`,
 `g15_vintage_vs_held_combine.py`; run 2026-12-11 20:27:27Z → 20:28:15Z). GRID's as-traded close series
@@ -471,19 +486,25 @@ row: excluded and counted). 2,726 tickers, 455,894 session keys compared; equal 
 | after D | 400,828 | **400,790**; 38 differ |
 
 The value GRID held **at D** equals the generation's close on 55,061 of 55,066 same-evening keys
-(99.991 %). The 5 that differ are four OTC companies (DYNR, FNMA, FMCC, CSBB; up to 6.6 %), in line with
-§3.1–§3.4. Of the 38 after-D differences, 1 is KPTI (0.0601 against 0.06, a rounding) and **37 are SUPN**:
+(99.991 %). The 5 that differ are on four companies (DYNR, FNMA, FMCC, CSBB; up to 6.6 %) whose listing
+venue Tiingo gives today as PINK or OTCD (`g15_context.result.json`; that is today's venue, not a
+point-in-time one). Of the 38 after-D differences, 1 is KPTI (0.0601 against 0.06, a rounding) and **37 are
+SUPN**:
 
 - SUPN (Supernus Pharmaceuticals, permanent id US000000002711, last traded day 2026-11-04), 2026-09-10 ..
-  10-30, the generation 14–17 % above GRID's values, with different daily returns. GRID first pulled every one
-  of those keys on 2026-11-06, two days after the ticker passed to a successor (Tiingo lists "Supernus, Inc.",
-  US000000058141, as a depositary receipt outside the included companies). A fresh read on 2026-12-11
-  (`g15_supn_reread.py`, result JSON) shows Tiingo still serves both histories for the same dates: by
-  permanent id the generation's closes, by ticker GRID's. So GRID's ticker-keyed pull, made after the ticker
-  changed hands, got the successor's series. This is the case the permanent-id key exists for, not a vendor
-  restatement of the generation. Both keys serve 28.21 for 2026-11-04, the generation's last bar for the
-  company, after a two-session gap and a −32.7 % step from 10-30; whether that bar is the company's own last
-  trade or the successor's price is **not resolved**.
+  10-30: the generation is 16.7–20.9 % above GRID's values (GRID 14.3–17.3 % below the generation), with
+  different daily returns. GRID first pulled every one of its 2026-09-10 .. 11-05 SUPN keys at
+  2026-11-06 02:45Z (`g15_context.sql`, `g15_context.result.tsv`), after the company's last traded day.
+  The store's company list names a second company under the ticker, "Supernus, Inc." (US000000058141),
+  flagged a depositary receipt and not included (`g15_context.result.json`); Tiingo's metadata for the
+  ticker SUPN today names "Supernus, Inc.", NASDAQ, start 2014-12-29. A fresh read on 2026-12-11
+  (`g15_supn_reread.py`, result JSON) shows Tiingo serves two histories for the same dates: by permanent id
+  the generation's closes, by ticker GRID's. **Inference, not receipted:** GRID's ticker-keyed pull, made
+  after the ticker passed to the second company, got that company's series, and the permanent-id file holds
+  US000000002711's own closes. Nothing here checks either series against an exchange record. Both keys serve
+  28.21 for 2026-11-04, the generation's last bar for the company, after a two-session gap and a −32.7 %
+  step from 10-30; whether that bar is the company's own last trade or the other company's price is **not
+  resolved**.
 
 **Ended companies.** 696 companies with a file ended in 2026 (last traded day 2026-11-12 or earlier). 87 of
 them were held by GRID under their ticker, and 52 for at least one of their last 40 traded days (1,639 keys).
@@ -499,6 +520,15 @@ keys with no generation row on that date (no file for that company, or the date 
 not compared. No GRID ticker was without a company in the store, because the series list was built from the
 store's own tickers.
 
+**Which file produced which result.** (a) `g15_vintage_ratio_check.py` → `g15_vintage_ratio_check.result.json`;
+(b) `g15_vintage_vs_held.sql` run by `g15_vintage_vs_held_run.sh` into `g15_vintage_vs_held_combine.py` →
+`g15_vintage_vs_held.result.json`; `g15_supn_reread.py` → `g15_supn_reread.result.json`; `g15_context.py` →
+`g15_context.result.json` and `g15_context.sql` → `g15_context.result.tsv` (run 2026-12-11 20:43:54Z, after
+the review of #1645). The sha256 of every one of these files is in the draft closure's `retained_evidence`;
+the result files do not carry their scripts' hashes themselves. Every run was made from a temporary
+directory on the store's host, removed afterwards with its intermediate files (the runner's `batch.*`
+series lists included); nothing was written into the store.
+
 What (a) and (b) show: the generation's adjusted ratios are its as-traded ratios except on action days, and
 its 2026 closes are the closes GRID held at D, apart from OTC revisions and one ticker reuse that the
 permanent-id key handles. They do not show anything about the generation's 2012–2025 rows (§2.8).
@@ -507,14 +537,19 @@ permanent-id key handles. They do not show anything about the generation's 2012�
 
 1. A source review of this document, the receipts and the draft closure at an exact head, by the
    independent reviewer of contract §10.7 (fresh context, none of this work authored; it records its own
-   session id and the exact head, and that its id is not among the authors').
+   session id and the exact head, and that its id is not among the authors'). **An Agent-tool subagent does
+   not qualify for this:** it runs inside the session that started it and reports that session's id (review
+   of #1645). Such a review is a source review. The qualifying review is a separately started Claude Code
+   session with its own id.
 2. **Qualification is the reviewer's act, not the owner's.** If it accepts, the reviewer sets
    `qualified: true`, `qualified_by: "reviewer"`, `state: "CLOSED"` and `closed_at` in a copy of the
    draft closure evidence, and records `reviewed_draft_sha256` (the sha256 of the exact draft bytes
    reviewed). Nothing else may change: the frozen G15 check validates shape only, so content is bound by a
    test. The reviewer commits the exact draft bytes they reviewed as
    `docs/research/d0-receipts/g15_closure.reviewed-draft.json`, and the manifest's G15 entry gets the
-   typed closure (`gap_closure_errors`). Once that closure exists,
+   typed closure (`gap_closure_errors`). The qualifying review, as posted where the work lives, quotes
+   `reviewed_draft_sha256`, so the anchor exists outside the files it binds (review of #1587, note 2).
+   Once that closure exists,
    `tests/test_d0_g15_closure_draft.py` loads its evidence and requires that the reviewed-draft file's
    sha256 equals `reviewed_draft_sha256` and that the closed copy equals those bytes everywhere except
    the reviewer's fields (`closed_copy_errors`). It never compares with the working-tree draft, so editing
@@ -537,8 +572,8 @@ permanent-id key handles. They do not show anything about the generation's 2012�
      a venue rule and its source are named before qualification. Whether "US-listed" in contract §5.1
      already excludes OTC names is a reading for the reviewer; adding a venue source or rule is the research
      owner's proposal, and any change to §5.1 itself is a contract revision on the operator's word.
-   - **Last bars of ended companies.** Report-only in this draft (§2.7). The reviewer may require an
-     exclusion instead.
+   - **Last bars of ended companies.** Report-only in this draft (§2.7, §2.8: an input exclusion would select
+     on the company's future end). The reviewer may require an exclusion instead.
    - **The two rulings in step 3.**
 5. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
    `tiingo.eod_incl_delisted` (as a volume and universe input) and `universe.liquid_us_equity_pit`, and

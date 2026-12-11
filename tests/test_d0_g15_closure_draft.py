@@ -27,6 +27,16 @@ MANIFEST = "docs/research/d0-coverage-manifest-v0.json"
 REVIEWED = "docs/research/d0-receipts/g15_closure.reviewed-draft.json"
 
 
+def _strict_loads(data: bytes) -> dict:
+    """JSON with duplicate keys refused (review of #1587, note R10): a repeated key could hide a second value."""
+    def pairs(items: list[tuple[str, object]]) -> dict:
+        keys = [k for k, _ in items]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"duplicate keys: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+        return dict(items)
+    return json.loads(data, object_pairs_hook=pairs)
+
+
 def _draft() -> dict:
     return json.loads((ROOT / DRAFT).read_text(encoding="utf-8"))
 
@@ -91,6 +101,11 @@ def manifest_closure_binding_errors(repo_root: Path, gap: dict) -> list[str]:
     if not reviewed.is_file():
         return [f"G15 is closed but the reviewed draft {REVIEWED} is not committed"]
     raw = reviewed.read_bytes()
+    try:
+        _strict_loads(raw)
+        _strict_loads((repo_root / closure["evidence"]["path"]).read_bytes())
+    except ValueError as exc:
+        return [f"G15 closure JSON refused: {exc}"]
     out = closed_copy_errors(raw, body)
     draft = json.loads(raw)
     if draft.get("state") == A.CLOSED or draft.get("qualified") is not False:
@@ -143,6 +158,21 @@ def test_manifest_binding_uses_the_reviewed_bytes_not_the_working_draft(tmp_path
     gap = _synthetic_closed_repo(tmp_path, closed, closed)
     assert "the reviewed draft must be the unqualified DRAFT the reviewer read" in \
         manifest_closure_binding_errors(tmp_path, gap)
+
+
+def test_closure_binding_refuses_duplicate_keys(tmp_path: Path) -> None:
+    reviewed = _draft()
+    raw = (json.dumps(reviewed, indent=1, ensure_ascii=False) + "\n").encode()
+    closed = copy.deepcopy(reviewed)
+    closed.update({"state": A.CLOSED, "closed_at": "2026-12-08", "qualified": True, "qualified_by": "reviewer",
+                   "reviewed_draft_sha256": hashlib.sha256(raw).hexdigest()})
+    gap = _synthetic_closed_repo(tmp_path, reviewed, closed)
+    assert manifest_closure_binding_errors(tmp_path, gap) == []
+    # The same reviewed bytes with a second "qualified" key appended: refused, whatever json.loads keeps.
+    text = (tmp_path / REVIEWED).read_text()
+    (tmp_path / REVIEWED).write_text(text.replace('"qualified": false', '"qualified": false,\n "qualified": false', 1))
+    errs = manifest_closure_binding_errors(tmp_path, gap)
+    assert errs and "duplicate keys" in errs[0]
 
 
 def test_draft_json_has_no_duplicate_keys() -> None:

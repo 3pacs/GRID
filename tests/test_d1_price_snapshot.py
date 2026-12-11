@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from datetime import date
 
+import hashlib
+import json
+
 import pytest
 
 from analysis import d1_price_snapshot as P
@@ -251,3 +254,45 @@ def test_named_version_constants() -> None:
     assert P.GENERATION == "g-55610e7331c3126c"
     assert len(P.PANEL_MANIFEST_SHA256) == 64 and int(P.PANEL_MANIFEST_SHA256, 16) >= 0
     assert P.FILE_HEADER.split(",")[0] == "date" and {"adjClose", "divCash", "splitFactor"} <= set(P.FILE_HEADER.split(","))
+
+
+# --- Review of #1645 (finding 6): line splitting, unreadable dates, a complete window; finding 7: the pin. ---
+
+def test_only_newline_separates_lines(req: P.InputRequest) -> None:
+    # str.splitlines() would also split on \x1e and similar: a crafted physical line dated after day 0 could
+    # then yield an in-window row. Splitting on "\n" only keeps that whole line after day 0, so it is skipped.
+    text = _file_text(req, end=DAY0) + "2015-03-11,1,1,1,1,1,1,1,1,1,1,0.0,1.0\x1e2015-03-10,9,9,9,9,1,9,9,9,9,1,0.0,1.0\n"
+    rows = P.file_input_rows(req, text)
+    assert [r["date"] for r in rows].count(DAY0.isoformat()) == 1
+    assert P.payload_errors(req, rows, "US000000000042") == []
+
+
+@pytest.mark.parametrize("bad", ["garbage", " 2015-03-05,1,1,1,1,1,1,1,1,1,1,0.0,1.0", "2015-3-5,1"])
+def test_a_line_with_no_readable_date_is_refused(req: P.InputRequest, bad: str) -> None:
+    rows = P.file_input_rows(req, _file_text(req, end=DAY0) + bad + "\n")
+    assert any("no ISO date" in e for e in P.payload_errors(req, rows, "US000000000042"))
+
+
+def test_a_gap_in_the_volatility_window_is_refused(req: P.InputRequest) -> None:
+    rows = [r for r in _payload(req) if r["date"][:10] != "2015-02-02"]
+    errs = P.payload_errors(req, rows, "US000000000042")
+    assert errs == ["payload has no row for 2015-02-02"]
+
+
+def _manifest(entries: dict) -> bytes:
+    return json.dumps({"complete": True, "files": entries}, indent=2).encode()
+
+
+def test_generation_file_errors_checks_the_pin_and_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = b"date,close\n"
+    entry = {"prices/US000000000042.csv": {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
+    mbytes = _manifest(entry)
+    assert P.generation_file_errors(mbytes, "prices/US000000000042.csv", body) == [
+        "the manifest is not the named generation's (sha256 differs from PANEL_MANIFEST_SHA256)"]
+    monkeypatch.setattr(P, "PANEL_MANIFEST_SHA256", hashlib.sha256(mbytes).hexdigest())
+    assert P.generation_file_errors(mbytes, "prices/US000000000042.csv", body) == []
+    assert P.generation_file_errors(mbytes, "prices/US000000000042.csv", body + b"x") == [
+        "prices/US000000000042.csv: size differs from the manifest",
+        "prices/US000000000042.csv: sha256 differs from the manifest"]
+    assert P.generation_file_errors(mbytes, "prices/US000000000099.csv", body) == [
+        "the named generation's manifest does not list prices/US000000000099.csv"]

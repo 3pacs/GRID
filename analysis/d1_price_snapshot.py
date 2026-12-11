@@ -20,11 +20,14 @@ This module is pure. It reads no database, provider, clock, file or outcome and 
   first or second session after P-1, the only two cases §5.1 produces (an acceptance in the five minutes
   before a close skips one session). :meth:`InputRequest.params` is the same request against Tiingo's
   prices endpoint, for the required re-read (exception §2.7);
+* :func:`generation_file_errors`: why bytes are not a file of the named generation (the manifest must hash
+  to :data:`PANEL_MANIFEST_SHA256` and list the file with its size and sha256);
 * :func:`file_input_rows`: an event's input rows from the text of its generation price file: only lines
-  dated inside the request are parsed; every other line is skipped on its first ten characters, unparsed;
+  dated inside the request are parsed; every other dated line is skipped on its first ten characters,
+  unparsed, and a line with no readable date is kept so that it is refused;
 * :func:`payload_errors`: why rows may not be used as that event's input (a date after day 0 or before
   the window, a duplicate or non-session date, a missing or non-finite price or action field, rows for
-  another permanent id);
+  another permanent id, a session of the volatility window or day 0 with no row);
 * :func:`canonical_payload`: the rows an input record keeps: only :data:`PAYLOAD_FIELDS`, in date order,
   dates as ``YYYY-MM-DD``;
 * :func:`snapshot_digest`: the identity of a look's input rows: sha256 over the generation and every
@@ -129,19 +132,28 @@ def _num(text: str) -> float | None:
 def file_input_rows(req: InputRequest, text: str) -> list[dict[str, Any]]:
     """``req``'s input rows from the text of its company's price file in :data:`GENERATION`.
 
-    Only lines whose first ten characters fall inside ``req.start .. req.day0`` are parsed; every other
-    line, before the window or after day 0, is skipped unparsed, so no later price enters the rows. The
-    header must be :data:`FILE_HEADER` exactly (ValueError otherwise). A line inside the window that cannot
-    be read keeps its date with ``None`` fields, so :func:`payload_errors` refuses it rather than this
-    function hiding it. Checking the file's bytes against the generation's manifest is the caller's job.
+    Lines are split on ``\\n`` only (the files' own line ending), so no other character can start a line.
+    Only lines whose first ten characters are a date inside ``req.start .. req.day0`` are parsed; every
+    other dated line, before the window or after day 0, is skipped unparsed, so no later price enters the
+    rows. A line whose first ten characters are not a ``YYYY-MM-DD`` date cannot be placed, so it is kept as
+    a row with that text as its date and ``None`` fields, and :func:`payload_errors` refuses the request.
+    The same holds for a window line that cannot be read. The header must be :data:`FILE_HEADER` exactly
+    (ValueError otherwise). Checking the file against the generation's manifest is
+    :func:`generation_file_errors`'s job, before this is called.
     """
-    lines = text.splitlines()
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()                            # the file's final newline
     if not lines or lines[0] != FILE_HEADER:
         raise ValueError("not a price file of the named generation (unexpected header)")
     lo, hi = req.start.isoformat(), req.day0.isoformat()
     rows: list[dict[str, Any]] = []
     for line in lines[1:]:
-        if not (lo <= line[:10] <= hi):
+        head = line[:10]
+        if _row_date({"date": head}) is None:
+            rows.append({"date": head, **{f: None for f in PAYLOAD_FIELDS[1:]}})
+            continue
+        if not (lo <= head <= hi):
             continue
         fields = line.split(",")
         if len(fields) != len(_FILE_COLUMNS):
@@ -189,9 +201,30 @@ def payload_errors(req: InputRequest, payload: Iterable[Mapping[str, Any]], perm
                 errs.append(f"row {n}: {field} is missing, non-finite or not positive")
         if not (_finite(row.get("divCash")) and row.get("divCash") >= 0):
             errs.append(f"row {n}: divCash is missing, non-finite or negative")
-    for key in (req.p_prev, req.day0):
+    window = S._sessions_ending(req.p_prev, VOL_CLOSES, cal)
+    for key in [*window, req.day0]:
         if key not in seen:
             errs.append(f"payload has no row for {key}")
+    return errs
+
+
+def generation_file_errors(manifest_bytes: bytes, rel_path: str, file_bytes: bytes) -> list[str]:
+    """Why ``file_bytes`` is not the file ``rel_path`` of the named generation. Empty means it is.
+
+    ``manifest_bytes`` must hash to :data:`PANEL_MANIFEST_SHA256` and list ``rel_path`` (``prices/<id>.csv``)
+    with exactly this size and sha256. Run before :func:`file_input_rows`, so rows only come from sealed bytes.
+    """
+    if hashlib.sha256(manifest_bytes).hexdigest() != PANEL_MANIFEST_SHA256:
+        return ["the manifest is not the named generation's (sha256 differs from PANEL_MANIFEST_SHA256)"]
+    try:
+        entry = json.loads(manifest_bytes)["files"][rel_path]
+    except (ValueError, KeyError, TypeError):
+        return [f"the named generation's manifest does not list {rel_path}"]
+    errs = []
+    if entry.get("bytes") != len(file_bytes):
+        errs.append(f"{rel_path}: size differs from the manifest")
+    if entry.get("sha256") != hashlib.sha256(file_bytes).hexdigest():
+        errs.append(f"{rel_path}: sha256 differs from the manifest")
     return errs
 
 
