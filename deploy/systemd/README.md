@@ -625,6 +625,479 @@ but `1`) and restart grid-hermes and grid-scheduler as above. Until both restart
 the 16:00Z and 20:00Z slots are still handed off and the timer is off, so those
 slots skip. That leaves a gap, not a double run.
 
+## `grid-options-closing.{service,timer}` (templates, not installed)
+
+One schwab-mode capture of SPY's option chain in the last minutes of the regular
+session (`scripts/run_options_closing.py`).
+
+**Why.** `options_snapshots` shows the newest batch of the day and
+`options_daily_signals.spot_price` is overwritten by each run, so a reader of
+"yesterday's chain" gets whatever was captured last. To 2026-11-06 (Yahoo) that
+was an after-close capture carrying the regular close. From 2026-11-11 to 11-19
+(Cboe) it was an evening capture carrying an after-hours price. Since 2026-11-23
+(Schwab) nothing is requested after the cash close, and the writers that capture
+SPY run on UTC slots and scheduler passes, so it has landed between 14:23 and
+15:33 New York. The GEX-levels v1 paper log excludes a session when that spot is
+more than 0.25% from the previous close (`ref_mismatch`): nine sessions from
+2026-11-12 to 2026-12-07, five on a Cboe evening capture and four on a Schwab
+afternoon one (`docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md`).
+Measured on 23 sessions, an in-session capture from 15:40 New York was within
+0.25% of the close every time (0 of 10); one taken 15:00 to 15:20 was outside it
+8 times in 34.
+
+**What it runs.** `OptionsPuller.pull_all(tickers=["SPY"],
+capture_source="options_closing", source_gate=source_refusal)`: one Schwab
+`/chains` call. It is a subset
+writer, like GEM and the oracle forward pass: no Yahoo name, no tail cursor, no
+catalog publication, no hand-off, and `GRID_OPTIONS_DEDICATED_TIMER` does not
+affect it.
+
+**Schedule.** Mon–Fri at 15:54 and 12:54 `America/New_York`: six minutes before
+the 16:00 close and before the 13:00 half-day close. The runner reads the NYSE
+calendar and runs only from 8 to 2 minutes before that day's own close, so on a
+full day the 12:54 firing logs a refusal, on a half day the 15:54 one does, and
+on a holiday both do. `Persistent=false`.
+
+**Refusals.** Each exits 0 with an `OPTIONS_CLOSING {"status": "REFUSED", ...}`
+line and touches no provider, database or lock: not in schwab mode
+(`GRID_OPTIONS_PRIMARY_PROVIDER=schwab`, `GRID_OPTIONS_SCHWAB_READERS=admin-only`
+and the selector); not a session day; outside the closing window.
+
+**Where schwab mode comes from.** Not from `.env`. grid-svr sets the options
+provider per unit, by a drop-in: `grid-scheduler` and `grid-hermes` each carry
+`zz-options-provider-schwab.conf` with those two settings. This unit loads only
+`.env`, so it needs the same drop-in
+(`deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf`).
+Without it every firing is refused as "not in schwab mode" and nothing is ever
+captured. The reverse holds as well: this drop-in keeps the unit in schwab mode
+until it is removed, whatever the other two units carry (see Roll back). The
+install steps first written here left it out; the owner's first
+dry check on grid-svr found it on 2026-12-11, before anything was installed.
+
+**Request time is not source time.** Two more checks stand between a request and
+a published batch:
+
+- The window is checked again once the lock, the engine and the writer policy are
+  in hand, immediately before the puller is called. A start that outlasts the
+  window requests nothing (`REFUSED`, "at the request boundary").
+- The response is checked by `source_refusal` before anything is registered: it
+  must have been received inside the window, come from Schwab, not be flagged
+  delayed, and carry an underlying last trade that is dated, inside the regular
+  session, at most 30 seconds older than the moment of receipt and not more than
+  5 seconds ahead of it. A missing or unreadable field is refused.
+
+A refused response is exit 0: SPY is SKIPPED with a `closing_source_*` or
+`closing_response_outside_window` reason, the JSON line lists it under
+`source_refused`, and no batch, row or signal is written. The bound is from the
+110 Schwab SPY batches registered 2026-11-23 to 12-08: the underlying's last
+trade was between 3.3 s after and 2.5 s before the capture's start, and none was
+flagged delayed. Without this rule the puller admits any trade of the same
+session and only records the delayed flag.
+
+**What it honours.** Its own writer label, so its own 45-minute Schwab gap, and
+the shared call ledger: after any client's 429 in the last 10 minutes the core
+is not requested and the run reports SPY as SKIPPED. The cash-close cut-off and
+the regular-session dating of the spot apply as for every schwab-mode writer. A
+held or failed run leaves the day's earlier capture as the last one, which is
+the state before this unit existed. Exit 1 only when the run is FAILED.
+
+**Writer policy.** The runner calls `automatic_options_capture_guard(engine)`
+with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead.
+`daily_scheduler` or any other value: refused.
+
+**Shared allowance.** The Schwab app's per-minute allowance is shared with the
+live quote recorder (gex-watch). This unit adds one call a session, at 15:54 New
+York.
+
+### Who reads what this writes (reviewed 2026-12-09)
+
+Codex's review of 2026-12-09 asked who reads the row this capture overwrites, and
+in particular whether anything takes its 15:54 spot for the close. A run writes
+one `options_capture_batches` row (`spot_provider` schwab, `capture_source`
+`options_closing`), its contracts, and SPY's `options_daily_signals` row for the
+day, spot included. It writes nothing to `resolved_series`.
+
+- **The reader this is for.** The pinned GEX-levels v1 paper-log release on
+  grid-svr (`/data/grid/paper_log/code/07e1fc16...`) reads
+  `options_daily_signals.spot_price` for the exact day, unfiltered, at the next
+  pre-open. The engine in this repository no longer does: since 2026-09-24
+  `physics/dealer_gamma.py` takes SPY's spot from the verified prior close. Both
+  read the day's newest chain.
+- **Readers that price a close.** Eight functions use the row's spot as a close,
+  a settlement or an outcome price: `trading/options_tracker.py`
+  `_get_price_at_date` and `_settlement_spot`; `intelligence/trust_scorer.py`
+  `_get_price_near_date`; `intelligence/thesis_tracker.py` `_get_spy_price_near`;
+  `intelligence/earnings_intel.py` `_get_price_near`;
+  `intelligence/pattern_engine.py` `_get_price_after`;
+  `intelligence/event_sequence.py` `_get_price_series`;
+  `intelligence/forensics.py` `_get_price_moves`. All eight read through
+  `VISIBLE_DAILY_SIGNALS` with no Schwab flag, and a day with a Schwab batch is
+  hidden there. On griddb, SPY's row was hidden from them on every one of the 11
+  sessions from 2026-11-23 to 12-08. So they cannot see what this capture
+  writes, and it changes nothing for them.
+  `tests/test_options_closing_capture.py` holds the three links: the closing
+  batch is a Schwab batch, a Schwab batch hides the day, and each of the eight
+  reads only the filtered relation.
+- **Readers that can see a Schwab day** (the admin flag, or the Oracle under
+  `GRID_ORACLE_SCHWAB=private-use`): the Oracle's `_read_options_signal`, which
+  uses the spot only with the same row's max pain, requires the session's own
+  day and a write time before its read, and takes its entry price from the
+  capture batches; the admin views in `api/routers/options.py`,
+  `derivatives.py` and `watchlist_core.py`; the admin scan
+  (`/derivatives/scan`), where the spot is an entry reference; and
+  `analysis/vol_surface.py` when built with `include_schwab`, where it is paired
+  with the same day's newest chain. After 15:54 these see this capture in place
+  of the afternoon one. None uses it as a close.
+- **Other writers of the same column, unchanged:**
+  `alerts/hundredx_digest.py` `_update_spot_in_db` (a yfinance price, for a
+  ticker it is about to mail, when the stored spot has drifted) and
+  `scripts/pull_surfacer_options.py`. Either can overwrite a day's spot after
+  this capture. Neither names SPY.
+
+**It is never the day's first Schwab batch.** The 11 sessions above were days
+already hidden by the afternoon's Schwab captures. On a day with none (they
+missed, or another provider served SPY) this capture would be the batch that
+hides the day: a row ordinary readers could see would vanish, and their
+queries would answer from an older date. So the writer asks, inside the write
+transaction, under the ticker and day's advisory lock and before the first
+insert, whether a Schwab batch is already registered for that ticker and day
+(`store/options_provenance.py` `schwab_batch_on_day`, the readers' own
+predicate). If none is, nothing is written: `SKIPPED`,
+`closing_would_be_the_days_first_schwab_batch`, listed under `publish_refused`.
+The one Schwab call has been spent by then. This also refuses on a day with no
+capture at all, where nothing would have been hidden; that is the strict
+reading, chosen so the rule has one condition. On such a day v1 gets no
+closing reference, as it would have without this unit.
+
+**Found on the way, not caused by this and not fixed here.** Those eight readers
+ask for `signal_date <= day`, or a range, with no check that the row is the
+day's own. For a ticker whose days are hidden (about 41 a session since
+2026-11-23, SPY among them) the query returns the newest visible day's spot
+instead, which for SPY is 2026-11-19, and uses it as the price "at" the later
+date before any fallback to a real close is tried. Recorded in
+`.coordination.md` (2026-12-09) for its own change.
+
+### The owner's ruling on the paper log (2026-12-09)
+
+"Start near-close", and sessions under the new input "Count toward the 60".
+When a pre-open is shown to have read a row this capture wrote, its reference is
+a 15:54 spot where it was an afternoon one. That follows from the input observed,
+not from the timer: a capture that ran does not show what a later pre-open read.
+v1 continues as one trial of 60
+valid sessions. Nothing earlier is recalculated; the registration and the pinned
+code do not change.
+
+A session's input is reported as near-close or other only on decision-time
+proof: a receipt written when the pre-open read, naming the reference row and
+the batch that wrote it, or the row as it stood then, kept with a batch lineage
+that can be checked. A batch whose time and spot match the row is a candidate,
+not a link: a later write can leave the same spot. Without that proof the input
+is reported as unknown, never inferred from the date, the schedule, the latest
+batch or such a match. Unknown is a reporting label only; it changes neither
+eligibility nor the registered aggregate. Counts and results are shown in total
+and for near-close, other and unknown apart. Neither kind of proof exists today
+and this PR builds neither, so every session is reported as unknown until one
+does, the sessions after install included. The full statement, with the live sessions
+and two worked examples, is in
+`docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("When the closing
+capture is activated"). The ruling installs nothing.
+
+### Still owed before any install
+
+- The drop-in and the corrected steps below, checked by Codex and merged. The
+  steps install the drop-in from the release on grid-svr, so the release has to
+  carry it first.
+
+### Install (owner decision)
+
+Check the refusal first, with the two settings the drop-in will supply. Outside
+the closing windows (12:52 to 12:58 and 15:52 to 15:58 New York) this touches
+nothing:
+
+```bash
+cd /data/grid_v4/grid_release
+sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
+  GRID_OPTIONS_PRIMARY_PROVIDER=schwab GRID_OPTIONS_SCHWAB_READERS=admin-only \
+  /data/grid_v4/grid_venv-314/bin/python scripts/run_options_closing.py'
+# OPTIONS_CLOSING {"reason": "outside the closing window (...)", "status": "REFUSED"}
+```
+
+This shell check is a control, not evidence about the installed unit: it shows
+the runner accepts the two settings, not that systemd gives them to the unit.
+A reason that begins "not in schwab mode" here means something other than those
+two settings is missing: stop and find out what. Without the two settings on the
+line the same command says "not in schwab mode: GRID_OPTIONS_PRIMARY_PROVIDER is
+not schwab"; that is the state of a unit installed without its drop-in.
+
+Then install the units and the drop-in:
+
+```bash
+sudo install -m 0644 deploy/systemd/grid-options-closing.service.template \
+    /etc/systemd/system/grid-options-closing.service
+sudo install -m 0644 deploy/systemd/grid-options-closing.timer.template \
+    /etc/systemd/system/grid-options-closing.timer
+sudo install -d -m 0755 /etc/systemd/system/grid-options-closing.service.d
+sudo install -m 0644 deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf \
+    /etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf
+sudo systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/grid-options-closing.service /etc/systemd/system/grid-options-closing.timer
+systemctl show grid-options-closing.service -p DropInPaths   # names zz-options-provider-schwab.conf
+```
+
+Prove the installed unit is in schwab mode before the timer is enabled (Codex's
+wording, adopted 2026-12-11; it replaces an unbounded tail of the journal, which
+could have accepted an older refusal, and a hand start with no bound on when):
+
+> Leave the timer disabled. For this check, use a trading day before noon New
+> York time, and confirm the timer is inactive and the unit's DropInPaths
+> includes the expected file. Record a journal cursor immediately before
+> starting the unit. Start the unit once; read only OPTIONS_CLOSING messages for
+> this unit after that cursor. Require exactly one fresh record, with status
+> REFUSED and a reason beginning 'outside the closing window'. An empty, stale,
+> duplicate, or different record stops here; leave the timer disabled. Do not
+> run this test on a non-session day or in the eligible capture window.
+
+A hand start is a real run: inside a closing window it makes the Schwab request
+and can publish a batch. Before noon New York no window of any session is open
+(the earliest opens at 12:52). On a non-session day the runner answers "not a
+session day", which is a different record, so the check stops there too.
+
+Paste as one block. It starts the unit only if every line before the start
+holds, and it says STOP unless exactly one fresh record is the expected one.
+(The verdict is on its own line after the parentheses on purpose: joined to them
+with `&&`, the shell would ignore `set -e` inside and start the unit regardless.)
+
+```bash
+(
+  set -eu
+  [ "$(TZ=America/New_York date +%H)" -lt 12 ]                      # before noon New York
+  [ "$(systemctl is-active grid-options-closing.timer || true)" = inactive ]
+  [ "$(systemctl is-enabled grid-options-closing.timer || true)" = disabled ]
+  systemctl show grid-options-closing.service -p DropInPaths \
+    | grep -q '/etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf'
+  cursor=$(sudo journalctl -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+  [ -n "$cursor" ]                                                  # no cursor, no start
+  sudo systemctl start grid-options-closing.service
+  sudo journalctl --sync
+  fresh=$(sudo journalctl -u grid-options-closing.service --after-cursor="$cursor" -o cat --no-pager \
+    | grep '^OPTIONS_CLOSING ' || true)
+  printf '%s\n' "$fresh"
+  [ "$(printf '%s\n' "$fresh" | grep -c '^OPTIONS_CLOSING ')" = 1 ]  # exactly one fresh record
+  printf '%s\n' "$fresh" | grep -q '"reason": "outside the closing window'
+  printf '%s\n' "$fresh" | grep -q '"status": "REFUSED"'
+)
+[ $? -eq 0 ] && echo "PROVED: the installed unit is in schwab mode" || echo "STOP: leave the timer disabled"
+```
+
+"not in schwab mode" in the fresh record means the drop-in is not in effect.
+Whatever the STOP was, the timer stays disabled until it is understood.
+
+Only after `PROVED`, enable:
+
+```bash
+sudo systemctl enable --now grid-options-closing.timer
+systemctl list-timers grid-options-closing.timer        # NEXT: a weekday 12:54 or 15:54 New York
+```
+
+No scheduler restart is needed: no other process reads anything this unit sets.
+
+First-run check, after a 15:54 New York firing:
+
+```bash
+journalctl -u grid-options-closing.service -n 20 --no-pager | grep OPTIONS_CLOSING
+psql -d griddb -At -c "select capture_source, to_char(capture_started_at at time zone 'America/New_York','HH24:MI:SS'), row_count \
+  from options_capture_batches where ticker='SPY' and snap_date=current_date order by capture_started_at desc limit 1"
+# options_closing | 15:54:0x | about 4,000
+```
+
+The next morning's GEX-levels pre-open record should carry `"excluded": false`
+unless SPY moved more than 0.25% in the session's last six minutes.
+
+### Roll back
+
+```bash
+sudo systemctl disable --now grid-options-closing.timer
+```
+
+Nothing else changes: the batches it wrote stay, and the next session's last
+capture is again whichever writer ran last.
+
+**Switching schwab mode off on the server does not reach this unit by itself.**
+Clearing the drop-ins on `grid-scheduler` and `grid-hermes` leaves this unit in
+schwab mode, still making its Schwab request at 15:54. Removing this third
+drop-in, or disabling this timer, is a required step of the mode-off runbook,
+to be done with the other two and checked. With its drop-in gone the unit
+refuses at every firing:
+
+```bash
+sudo rm /etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf
+sudo systemctl daemon-reload
+```
+
+Check it took: `systemctl show grid-options-closing.service -p DropInPaths` no
+longer names the file, or `systemctl is-enabled grid-options-closing.timer`
+says `disabled`.
+
+## `grid-gex-levels-read-receipt.{service,timer}` (templates, not installed)
+
+One read-only run each weekday morning that writes a decision-time read receipt
+for the GEX-levels v1 paper log's pre-open (`scripts/run_gex_levels_read_receipt.py`).
+The receipt says whether the pre-open measured a reference at all, which version
+of SPY's `options_daily_signals` row stood while it ran, and which capture batch
+wrote that version. With it a report can call a session's input near-close (the
+batch's writer is `options_closing`) or other; without it the session stays
+unknown. The standard is in
+`docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("What counts as a
+link").
+
+**What it does not touch.** The trial's pinned code, its cron line, its log and
+its registration are not changed, and the runner never takes the trial's lock.
+From the pre-open's new log line it keeps `session_date`, `run_at`,
+`chain.snap_date`, `code_sha`, the two exclusion fields and one yes/no (did the
+engine produce a measured reference); no level, price or outcome. From the
+database it reads version ids, a write time and batch metadata in a read-only
+transaction: no price and no chain value is stored. It requests nothing from any provider, so it needs
+no schwab-mode setting and no drop-in.
+
+**How the read is bracketed.** The trial's cron line starts the pre-open at
+08:45 New York. The timer fires at 08:43. The runner reads the row's version,
+waits for the pre-open's one new log line, and reads the version again. The
+record's own start time must fall between the two reads. The row's version is
+its `xmin` (the id of the transaction that wrote it): the same `xmin` before and
+after means no other version was committed in between. The puller registers a
+batch and writes the row in one transaction, so the batch with the same `xmin`
+is the batch that wrote it. That is evidence for this write path as it is now,
+not a general lineage key.
+
+**Whether the pre-open read anything.** A stable row proves nothing if the
+pre-open stopped before its engine ran. The pinned pre-open records its chain
+and then returns at the stale-chain gate without calling the engine, and the
+engine can fail before it has a spot. So the runner takes one yes/no from the
+record: yes only when the pinned release (`07e1fc16`) wrote it, its exit is not
+one that comes before the reference (`market_closed`, `late_preopen`,
+`no_chain`, `stale_chain`, `engine_unavailable`), and its engine result is
+available with a finite reference above zero. `ref_mismatch` and
+`data_unavailable` come after the reference and do not undo the read. Anything
+missing or unrecognised is a no (`NO_MEASURED_REFERENCE`).
+
+**Outcomes.** One line is appended to
+`/data/grid/paper_log/gex_levels_v1_read_receipts/read_receipts.jsonl` for every
+bracket that opened: `LINKED` (the only status that gives a label), or the
+reason it could not link (`CHANGED`, `NO_BATCH`, `AMBIGUOUS_BATCH`,
+`INCONSISTENT`, `NO_ROW`, `ROW_HAS_NO_SPOT`, `NO_REFERENCE_ROW`,
+`NO_MEASURED_REFERENCE`, `NO_PREOPEN_RECORD`, `NOT_BRACKETED`). The file is an append-only hash chain, in
+its own directory beside the trial's, outside the vault mirror. A session whose
+pre-open ran without this runner has no receipt and stays unknown: nothing is
+filled in afterwards, and no earlier session is relabelled.
+
+**The label a report may use.** `session_labels(receipts, paper_log)` and
+nothing else. A session is near-close or other only when it has exactly one
+receipt, the receipt is `LINKED`, the paper log verifies, and the receipt's
+pre-open line (offset and SHA-256) is the line the trial itself uses for that
+session in the log as it is at reporting: the last `preopen` line for the date,
+the pinned release's own rule. "Verifies" is the pinned release's own check
+(`storage.verify_chain`), made on the same single read of the log: the first
+record carries the registration's SHA-256 and every record carries the SHA-256
+of the line before it. A change anywhere in the log, also one that leaves the
+session's own line and its place untouched, takes every label away. A later
+pre-open line for the same date, a log that is missing, broken or ends in an
+unfinished line, no receipt or two receipts all give unknown. `--verify` prints
+`paper_log_verified` and, when it is false, `paper_log_problem` (which record,
+never its content).
+
+**Not wired into any report.** Nothing reads the receipts yet. A report that
+wants the split calls `session_labels()` and reports every session it does not
+name as unknown.
+
+### Install (owner decision)
+
+Check what the runner sees first. This opens no bracket and writes nothing:
+
+```bash
+cd /data/grid_v4/grid_release
+sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
+  /data/grid_v4/grid_venv-314/bin/python scripts/run_gex_levels_read_receipt.py --check'
+# GEX_LEVELS_READ_RECEIPT {"latest_row": {"batches_sharing_its_transaction": 1, ...}, "paper_log_present": true, "paper_log_problem": null, "paper_log_verified": true, "rows": N, "status": "CHECKED", ...}
+```
+
+`paper_log_present` and `paper_log_verified` must be true and `rows` above zero.
+If `paper_log_verified` is false, stop: no session could be given a label, and
+`paper_log_problem` says which record of the trial's log does not verify. That
+is a finding about the trial's log for its owner, not something to repair from
+here. `batches_sharing_its_transaction`
+is 1 on a normal day; 0 means the latest row was last written by something that
+registered no batch, which is worth understanding before going on.
+
+Then install the units:
+
+```bash
+sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.service.template \
+    /etc/systemd/system/grid-gex-levels-read-receipt.service
+sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.timer.template \
+    /etc/systemd/system/grid-gex-levels-read-receipt.timer
+sudo systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/grid-gex-levels-read-receipt.service /etc/systemd/system/grid-gex-levels-read-receipt.timer
+```
+
+Prove the installed unit runs and refuses before the timer is enabled. A hand
+start inside the opening window (a weekday 08:30:00 to 08:44:30 New York) would
+open a real bracket and write a receipt, and a second receipt for a session
+makes that session unknown. So the block below starts the unit only well away
+from the window, and it says STOP unless exactly one fresh record is the
+expected refusal. Paste as one block. (The verdict is on its own line after the
+parentheses on purpose: joined to them with `&&`, the shell would ignore
+`set -e` inside and start the unit regardless.)
+
+```bash
+(
+  set -eu
+  hhmm=$(TZ=America/New_York date +%H%M)
+  [ "$hhmm" -lt 0815 ] || [ "$hhmm" -gt 0900 ]                      # well away from the opening window
+  [ "$(systemctl is-active grid-gex-levels-read-receipt.timer || true)" = inactive ]
+  [ "$(systemctl is-enabled grid-gex-levels-read-receipt.timer || true)" = disabled ]
+  cursor=$(sudo journalctl -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+  [ -n "$cursor" ]                                                  # no cursor, no start
+  sudo systemctl start grid-gex-levels-read-receipt.service
+  sudo journalctl --sync
+  fresh=$(sudo journalctl -u grid-gex-levels-read-receipt.service --after-cursor="$cursor" -o cat --no-pager \
+    | grep '^GEX_LEVELS_READ_RECEIPT ' || true)
+  printf '%s\n' "$fresh"
+  [ "$(printf '%s\n' "$fresh" | grep -c '^GEX_LEVELS_READ_RECEIPT ')" = 1 ]  # exactly one fresh record
+  printf '%s\n' "$fresh" | grep -q '"status": "REFUSED"'
+  printf '%s\n' "$fresh" | grep -Eq '"reason": "(outside the opening window|not a weekday in New York)'
+)
+[ $? -eq 0 ] && echo "PROVED: the installed unit runs and refuses outside its window" || echo "STOP: leave the timer disabled"
+```
+
+Only after `PROVED`, enable:
+
+```bash
+sudo systemctl enable --now grid-gex-levels-read-receipt.timer
+systemctl list-timers grid-gex-levels-read-receipt.timer    # NEXT: a weekday 08:43 New York
+```
+
+No other service is restarted, and nothing the trial runs is changed.
+
+First-run check, after an 08:45 New York pre-open:
+
+```bash
+sudo journalctl -u grid-gex-levels-read-receipt.service --since today -o cat --no-pager | grep '^GEX_LEVELS_READ_RECEIPT '
+# GEX_LEVELS_READ_RECEIPT {"input": "near_close" | "other" | "unknown", "reason": "...", "session_date": "...", "status": "..."}
+sudo -u grid /data/grid_v4/grid_venv-314/bin/python /data/grid_v4/grid_release/scripts/run_gex_levels_read_receipt.py --verify
+# GEX_LEVELS_READ_RECEIPT {"lines": N, "sessions": {...}, "status": "VERIFIED", ...}
+```
+
+`near_close` is expected only on a morning after the closing capture wrote the
+previous session's row last. `other` after a session whose last capture was an
+earlier one is as true an answer. `unknown` with its reason is the answer
+whenever the read could not be proved.
+
+Roll back: `sudo systemctl disable --now grid-gex-levels-read-receipt.timer`.
+The trial is unaffected either way. Never delete or edit `read_receipts.jsonl`:
+it is the only evidence of what each pre-open read, and a later session cannot
+be given a receipt after the fact. From the day the timer is off, sessions are
+unknown again.
+
 ## `GRID_ORACLE_SCHWAB=private-use` (grid-hermes; off until set)
 
 Owner decision 2026-11-23: the Oracle forecast engine counts as private use and

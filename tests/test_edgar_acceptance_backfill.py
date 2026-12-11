@@ -96,7 +96,7 @@ def test_parse_reads_8k_and_8ka_from_the_right_and_ignores_every_other_form():
     "8-K              X     1     2024-01-02  edgar/data/1/short.txt",
 ])
 def test_a_malformed_8k_row_is_an_error_not_a_skip(bad):
-    with pytest.raises(B.BackfillError if "13-45" not in bad else ValueError):
+    with pytest.raises(B.BackfillError):  # a bad date too (#1604 review note 4), not a bare ValueError
         B.parse_form_idx(HEADER + bad + "\n")
 
 
@@ -283,6 +283,28 @@ def test_one_accession_in_two_daily_files_with_two_dates_plans_the_later_and_is_
         {"file": "form.20240703.idx", "filed": "2024-07-01"}, {"file": "form.20240703.idx", "filed": "2024-07-01"}]}]
 
 
+def test_the_later_file_s_date_is_planned_when_it_differs_from_the_first_listing(tmp_path):
+    """#1604 review note 2: the first and the last listing carry different dates, so planning the first is caught."""
+    site, out = empty_q3_world(tmp_path)
+    set_day(site, 2024, 3, "20240702", row("8-K", "ONE CO", 1, "20240702", A4), row("8-K/A", "THREE CO", 3, "20240702", A5))
+    s = run_plan(site, out)
+    assert {p.accession: p.filed for p in B.load_plan(out)}[A4] == "2024-07-02"
+    detail = json.loads((out / "raw" / "index" / "daily" / "2024Q3.rebuild.json").read_text())
+    assert detail["accessions_listed_with_two_dates"] == [{"accession": A4, "planned_filed": "2024-07-02", "listings": [
+        {"file": "form.20240701.idx", "filed": "2024-07-01"}, {"file": "form.20240702.idx", "filed": "2024-07-02"}]}]
+    assert q3_of(s)["daily"]["accessions_listed_with_two_dates"] == 1
+
+
+def test_an_unfinished_quarter_is_checked_only_up_to_yesterday(tmp_path):
+    """#1604 review note 3: days after ``today - 1`` are not due yet, so their absence is not a hole."""
+    site, out = empty_q3_world(tmp_path)
+    _relist(site, lambda d: d <= date(2024, 8, 14))
+    got = B.read_daily_quarter(out, site, 2024, 3, today=date(2024, 8, 15))
+    assert got["weekdays_without_file"] == ["2024-07-04"] and len(got["files"]) == 32
+    with pytest.raises(B.BackfillError, match="the listing is not complete"):  # the same listing, once the quarter is over
+        B.read_daily_quarter(out, site, 2024, 3, today=date(2024, 10, 1))
+
+
 def test_a_two_date_accession_is_accepted_only_when_the_filing_record_agrees_with_the_plan(tmp_path):
     site, out = empty_q3_world(tmp_path)
     set_day(site, 2024, 3, "20240702", row("8-K", "ONE CO", 1, "20240702", A4))
@@ -344,6 +366,7 @@ def _add_name(site, name: str) -> None:
     (lambda site: site.pages.__setitem__(daily_url(2024, 3, "form.20240802.idx"), gzip.compress(daily_idx(row("10-Q", "N", 9, "20240802", OTHER)))[:-9]),
      "cut short or corrupt"),
     (lambda site: set_day(site, 2024, 3, "20240802", row("8-K", "FOUR CO", 4, "20240805", A6)), "after the file's own day"),
+    (lambda site: set_day(site, 2024, 3, "20240802", row("8-K", "FOUR CO", 4, "20241345", A6)), "bad filing date in 8-K index row"),
     (lambda site: [set_day(site, 2024, 3, d) for d in ("20240701", "20240702")], "no 8-K row in the quarterly index or in 64 daily"),
     (lambda site: site.pages.pop(B.DAILY_LIST_URL.format(y=2024, q=4)), "2024Q4: there is no daily index listing"),
     (lambda site: site.pages.pop(daily_url(2024, 4, "form.20241001.idx")), "2024Q4: daily index file form.20241001.idx is listed but missing"),
@@ -381,7 +404,7 @@ def test_count_index_rows_tells_a_header_only_file_from_one_with_data():
 def test_parse_reads_the_daily_date_form_and_refuses_a_bad_one():
     got = B.parse_form_idx(daily_idx(row("8-K", "ONE CO", 1, "20240701", A4)).decode())
     assert [(p.accession, p.filed) for p in got] == [(A4, "2024-07-01")]
-    with pytest.raises(ValueError):
+    with pytest.raises(B.BackfillError, match="bad filing date"):
         B.parse_form_idx(daily_idx(row("8-K", "ONE CO", 1, "20241345", A4)).decode())
 
 

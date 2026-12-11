@@ -1,0 +1,5514 @@
+{
+ "end_of_holdout_window": {
+  "accepted_by_2025_12_31": [
+   {
+    "accession": "0000950157-25-001042",
+    "cik": "916076",
+    "family": "other",
+    "filing_date": "2026-01-02",
+    "form": "8-K",
+    "header_et": "2025-12-31T18:11:08",
+    "header_sha256": "29d7696b8aec50def72f0efb7baaddc973432d8280af52d33210db4084b3612a",
+    "items": [
+     "7.01"
+    ],
+    "requested_at": "2026-12-11T06:02:13Z"
+   },
+   {
+    "accession": "0001493152-25-029875",
+    "cik": "1263364",
+    "family": "other",
+    "filing_date": "2026-01-02",
+    "form": "8-K",
+    "header_et": "2025-12-31T18:50:16",
+    "header_sha256": "2ba37fa0216273b2e318a6d41ac7597efe09f4bd20119340c9f9093fc8f2bba7",
+    "items": [
+     "5.03",
+     "9.01"
+    ],
+    "requested_at": "2026-12-11T06:02:46Z"
+   }
+  ],
+  "accepted_on_or_before_2025_12_31_et": 2,
+  "by_acceptance_day_et": {
+   "2025-12-31": 2
+  },
+  "by_family": {
+   "other": 2
+  },
+  "daily_index": {
+   "accessions_8k": 164,
+   "name": "form.20260102.idx",
+   "rows_8k": 166,
+   "sha256": "8325a9377ea6f90f0c997dd0ada41e22cf9705030b83b8282dd968f045d8cb83"
+  },
+  "headers_read": 164,
+  "headers_unreadable": 0,
+  "unreadable": []
+ },
+ "finished_at": "2026-12-11T06:03:06Z",
+ "input_id": "sec.edgar.8k_acceptance",
+ "odd_date_rows": {
+  "matched": 419,
+  "mismatched_or_unreadable": 0,
+  "reasons": {
+   "acceptance_day_outside_windows": 7,
+   "filing_date_before_acceptance_day": 413
+  },
+  "results": [
+   {
+    "accession": "0000005513-19-000131",
+    "api_day_et": "2019-10-30",
+    "api_utc": "2019-10-30T12:20:06Z",
+    "filing_date": "2019-10-29",
+    "header_et": "2019-10-30T08:20:06",
+    "header_sha256": "78c23d8668eab1ba3d7b08a13da20b11d4d05497edb84f3f4542540f90db6faa",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000007332-20-000054",
+    "api_day_et": "2020-07-31",
+    "api_utc": "2020-07-31T12:48:10Z",
+    "filing_date": "2020-07-30",
+    "header_et": "2020-07-31T08:48:10",
+    "header_sha256": "8b60ef6e44eab74f8b3ff8f4a080e42d0ea63b60fe9880c06a917aab1e18aab7",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000007789-19-000053",
+    "api_day_et": "2019-10-25",
+    "api_utc": "2019-10-25T13:34:06Z",
+    "filing_date": "2019-10-24",
+    "header_et": "2019-10-25T09:34:06",
+    "header_sha256": "88147afa9d87b9e6b57fc0db0b26adfcbd080d2de1616fb94cc8d425dff907cb",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000040554-12-000032",
+    "api_day_et": "2012-02-23",
+    "api_utc": "2012-02-23T14:31:37Z",
+    "filing_date": "2012-02-22",
+    "header_et": "2012-02-23T09:31:37",
+    "header_sha256": "cf33f0ec060f0e26616bf2046ef6b3f7171ed5de1198131159d6fe0ee51d0799",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000059255-13-000175",
+    "api_day_et": "2013-07-23",
+    "api_utc": "2013-07-23T14:22:49Z",
+    "filing_date": "2013-07-22",
+    "header_et": "2013-07-23T10:22:49",
+    "header_sha256": "7aa5e28b1cb3c14810cc980d8f04f634ba9095560628b47cb16baa99f41b2c91",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000715072-15-000070",
+    "api_day_et": "2015-09-16",
+    "api_utc": "2015-09-16T13:21:56Z",
+    "filing_date": "2015-09-15",
+    "header_et": "2015-09-16T09:21:56",
+    "header_sha256": "2b5c54cf04f591df6d581475018efb7986d4b14a8bd69421e23fcb3bb87bcb79",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000753308-14-000049",
+    "api_day_et": "2014-06-18",
+    "api_utc": "2014-06-18T13:14:44Z",
+    "filing_date": "2014-06-17",
+    "header_et": "2014-06-18T09:14:44",
+    "header_sha256": "8991c60fdea488d3116c49f6bf24f0dc293ee00d9b42a9d84392fcb8846aaae6",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000764581-12-000004",
+    "api_day_et": "2012-05-11",
+    "api_utc": "2012-05-11T13:43:38Z",
+    "filing_date": "2012-05-10",
+    "header_et": "2012-05-11T09:43:38",
+    "header_sha256": "a20afa317fbaa71de039545ab1820cfaa6a18b60ee08c756ae38b72ccb0f3bb5",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000764581-12-000007",
+    "api_day_et": "2012-06-07",
+    "api_utc": "2012-06-07T13:34:43Z",
+    "filing_date": "2012-06-06",
+    "header_et": "2012-06-07T09:34:43",
+    "header_sha256": "1bbae75ba1e75f160e60d01432c53cd399f19681d77e761fc7612540596daeb8",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000764622-19-000030",
+    "api_day_et": "2019-03-07",
+    "api_utc": "2019-03-07T16:02:12Z",
+    "filing_date": "2019-02-26",
+    "header_et": "2019-03-07T11:02:12",
+    "header_sha256": "3100e342088aa170b755200244b591687cbaed674046fc8b5b256699b471f261",
+    "match": true,
+    "requested_at": "2026-12-11T05:58:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000771950-13-000032",
+    "api_day_et": "2013-02-15",
+    "api_utc": "2013-02-15T13:39:01Z",
+    "filing_date": "2013-02-14",
+    "header_et": "2013-02-15T08:39:01",
+    "header_sha256": "7df70de92de8cbae03837799e33e65880a47bb1bce928ec1626c261e230f4d51",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000784199-20-000180",
+    "api_day_et": "2020-07-31",
+    "api_utc": "2020-07-31T13:59:38Z",
+    "filing_date": "2020-07-30",
+    "header_et": "2020-07-31T09:59:38",
+    "header_sha256": "d45521e305983225644be47568de621344a7d7765cf922b0ab027467f48e583d",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000790362-13-000008",
+    "api_day_et": "2013-02-22",
+    "api_utc": "2013-02-22T18:06:45Z",
+    "filing_date": "2013-02-21",
+    "header_et": "2013-02-22T13:06:45",
+    "header_sha256": "b926e1441929268db1f442c48330612eaaf82358477ff63fc911c9a1be2386f1",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000793074-17-000024",
+    "api_day_et": "2017-04-13",
+    "api_utc": "2017-04-13T21:13:41Z",
+    "filing_date": "2017-02-14",
+    "header_et": "2017-04-13T17:13:41",
+    "header_sha256": "a576f70ee135942a3eaabd251f7cfd91e702fac71bb6b54ea9eaa57083fa99e6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000806171-15-000002",
+    "api_day_et": "2015-06-23",
+    "api_utc": "2015-06-23T14:12:23Z",
+    "filing_date": "2015-06-22",
+    "header_et": "2015-06-23T10:12:23",
+    "header_sha256": "60461ec96bfa5bad07fe9cb82ae5155703a535d97c7c157c6e8d1e74ec8e6e35",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000892712-12-000336",
+    "api_day_et": "2012-06-13",
+    "api_utc": "2012-06-13T11:42:22Z",
+    "filing_date": "2012-06-12",
+    "header_et": "2012-06-13T07:42:22",
+    "header_sha256": "d37543283d3d8de4bd8e6f6921ca029f5bc7f467667ed39ac393844847f0463c",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:02Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000892712-12-000394",
+    "api_day_et": "2012-07-16",
+    "api_utc": "2012-07-16T12:40:41Z",
+    "filing_date": "2012-07-13",
+    "header_et": "2012-07-16T08:40:41",
+    "header_sha256": "cec4a4ecd24337e2f79711ed6b450e41ffbef9b2c3822976ec994a7e2d2dfeeb",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:02Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000892712-12-000416",
+    "api_day_et": "2012-08-10",
+    "api_utc": "2012-08-10T13:05:47Z",
+    "filing_date": "2012-08-09",
+    "header_et": "2012-08-10T09:05:47",
+    "header_sha256": "7a520b4f443a8be36950300efc4f06063ca424534a5429f885c57fa500192244",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:02Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000899394-24-000003",
+    "api_day_et": "2024-04-01",
+    "api_utc": "2024-04-01T12:15:28Z",
+    "filing_date": "2024-03-29",
+    "header_et": "2024-04-01T08:15:28",
+    "header_sha256": "068894cddb3b061029a6280f81b10d3d98987f57f84f8ace1013129a1e4c6237",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000907471-19-000152",
+    "api_day_et": "2019-10-25",
+    "api_utc": "2019-10-25T20:16:24Z",
+    "filing_date": "2019-10-24",
+    "header_et": "2019-10-25T16:16:24",
+    "header_sha256": "94d0fb53208c53b4e003c2cbdfb5754843e6e0c092d826e7f717d7267038fe11",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000910521-20-000027",
+    "api_day_et": "2020-07-31",
+    "api_utc": "2020-07-31T13:57:37Z",
+    "filing_date": "2020-07-30",
+    "header_et": "2020-07-31T09:57:37",
+    "header_sha256": "93ef3ba38ca7ed6c208bd5bda13adab783f506ec68a4bcf8a8f2ee9d20fb19fa",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000910680-17-000006",
+    "api_day_et": "2017-01-05",
+    "api_utc": "2017-01-05T16:56:22Z",
+    "filing_date": "2017-01-04",
+    "header_et": "2017-01-05T11:56:22",
+    "header_sha256": "5ebbbfb8097c339ae125e2dc6d09906d7d320580a2282773e66864ee55235e28",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-12-000385",
+    "api_day_et": "2012-07-17",
+    "api_utc": "2012-07-17T18:18:50Z",
+    "filing_date": "2012-07-13",
+    "header_et": "2012-07-17T14:18:50",
+    "header_sha256": "8c1fd838e51525a9a7ef593f942c425581f388d867f371fc02d0012014a1a001",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-13-000450",
+    "api_day_et": "2013-07-23",
+    "api_utc": "2013-07-23T13:59:26Z",
+    "filing_date": "2013-07-22",
+    "header_et": "2013-07-23T09:59:26",
+    "header_sha256": "7436f55b70c212229ae60e08acca22f5dc8f7eda618d2a7433ac5f85a7bba5be",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-13-000670",
+    "api_day_et": "2013-10-23",
+    "api_utc": "2013-10-23T12:11:51Z",
+    "filing_date": "2013-10-22",
+    "header_et": "2013-10-23T08:11:51",
+    "header_sha256": "f4fb42e9523b82088b9efed1f70127dab9af47978f4945ddc6c6dab044c47361",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000025",
+    "api_day_et": "2014-01-15",
+    "api_utc": "2014-01-15T17:31:08Z",
+    "filing_date": "2014-01-14",
+    "header_et": "2014-01-15T12:31:08",
+    "header_sha256": "b50739d91d9895439d5dcfd1c31458d525a8bbb5e20520a5581f677eb30a1323",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000221",
+    "api_day_et": "2014-04-15",
+    "api_utc": "2014-04-15T13:10:42Z",
+    "filing_date": "2014-04-14",
+    "header_et": "2014-04-15T09:10:42",
+    "header_sha256": "788665602f57c698ca7d952cc082d7a7ddf9504b02bf8d148db5dc6e9d7f7f24",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000233",
+    "api_day_et": "2014-04-16",
+    "api_utc": "2014-04-16T14:56:46Z",
+    "filing_date": "2014-04-15",
+    "header_et": "2014-04-16T10:56:46",
+    "header_sha256": "f6e7dc062a6636f8121d7dd22d20a51eccf22946ba7aa171513876ce54be2d41",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000250",
+    "api_day_et": "2014-04-23",
+    "api_utc": "2014-04-23T13:24:24Z",
+    "filing_date": "2014-04-22",
+    "header_et": "2014-04-23T09:24:24",
+    "header_sha256": "f135b2e64204b3f0c2a0e8d648b422de677294749f41cfb6207363ca9dac8d40",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000256",
+    "api_day_et": "2014-04-29",
+    "api_utc": "2014-04-29T13:18:28Z",
+    "filing_date": "2014-04-25",
+    "header_et": "2014-04-29T09:18:28",
+    "header_sha256": "891aa79c4afafd07d2484442b56ddbd76c10ab46bf76c0efe8f57317ba1923be",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000288",
+    "api_day_et": "2014-06-05",
+    "api_utc": "2014-06-05T16:19:28Z",
+    "filing_date": "2014-06-04",
+    "header_et": "2014-06-05T12:19:28",
+    "header_sha256": "a26c1010992e493678bad6dd8a327facf6f014c3ce3fec309c2bd5c7bb3786be",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-14-000289",
+    "api_day_et": "2014-06-05",
+    "api_utc": "2014-06-05T16:19:12Z",
+    "filing_date": "2014-06-04",
+    "header_et": "2014-06-05T12:19:12",
+    "header_sha256": "8f3c3300d0ff8bc60946ba7d2675b29cc25a3aca31e13e311993cc852d091866",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-15-000022",
+    "api_day_et": "2015-01-14",
+    "api_utc": "2015-01-14T15:53:09Z",
+    "filing_date": "2015-01-13",
+    "header_et": "2015-01-14T10:53:09",
+    "header_sha256": "54c0fbbfaa5e9d321cf258bc8aaee8c592ae57dcf65e12486d09b34b713a905a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-15-000036",
+    "api_day_et": "2015-01-22",
+    "api_utc": "2015-01-22T13:39:47Z",
+    "filing_date": "2015-01-21",
+    "header_et": "2015-01-22T08:39:47",
+    "header_sha256": "5909df7e009a0ce120c4f2ff97ecc9d0a1d457ee3e7231154f91a91ac58c5a38",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-15-000654",
+    "api_day_et": "2015-12-07",
+    "api_utc": "2015-12-07T12:42:35Z",
+    "filing_date": "2015-12-03",
+    "header_et": "2015-12-07T07:42:35",
+    "header_sha256": "305539c368544da604c3d00032d1a0db7d39c9f69507cdc800b6239080d21242",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-15-000655",
+    "api_day_et": "2015-12-07",
+    "api_utc": "2015-12-07T12:43:23Z",
+    "filing_date": "2015-12-03",
+    "header_et": "2015-12-07T07:43:23",
+    "header_sha256": "ef37a39ffbfbfcb580b515d43328651e8e8d487d24f067e065df4c944c6f81a1",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-16-001131",
+    "api_day_et": "2016-04-21",
+    "api_utc": "2016-04-21T12:30:13Z",
+    "filing_date": "2016-04-20",
+    "header_et": "2016-04-21T08:30:13",
+    "header_sha256": "e2f339ff6a723c1a6f1bb230bc58cdc494d0defcf801cc08c2bc4d931d83d84b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-16-001133",
+    "api_day_et": "2016-04-21",
+    "api_utc": "2016-04-21T12:30:28Z",
+    "filing_date": "2016-04-20",
+    "header_et": "2016-04-21T08:30:28",
+    "header_sha256": "99f5a770de86670faa6ea7a614db1cb162f92d9190290aaa4d66e5692227ee0f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-17-000520",
+    "api_day_et": "2017-04-21",
+    "api_utc": "2017-04-21T13:21:16Z",
+    "filing_date": "2017-04-20",
+    "header_et": "2017-04-21T09:21:16",
+    "header_sha256": "22837829a73597ea42d4992139c73500b1cedf049247b25c9d996096f8bf7737",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-17-000521",
+    "api_day_et": "2017-04-21",
+    "api_utc": "2017-04-21T13:20:57Z",
+    "filing_date": "2017-04-20",
+    "header_et": "2017-04-21T09:20:57",
+    "header_sha256": "da60ecb014bb8f4ec49165c123a83ecd8a144097efeede593817304698424103",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-18-000082",
+    "api_day_et": "2018-01-16",
+    "api_utc": "2018-01-16T13:30:46Z",
+    "filing_date": "2018-01-12",
+    "header_et": "2018-01-16T08:30:46",
+    "header_sha256": "f5870cfb6ecbdcd2e6e328f46681c60c8cfb6213c185b6cbcbfb652148139f63",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-21-004982",
+    "api_day_et": "2021-07-15",
+    "api_utc": "2021-07-15T13:51:41Z",
+    "filing_date": "2021-07-14",
+    "header_et": "2021-07-15T09:51:41",
+    "header_sha256": "c199b030f9fd0745545cd0e039e47f2fcda5619095730d85c4ecae8bcb7ac7b3",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-21-006666",
+    "api_day_et": "2021-10-14",
+    "api_utc": "2021-10-14T12:12:47Z",
+    "filing_date": "2021-10-13",
+    "header_et": "2021-10-14T08:12:47",
+    "header_sha256": "86adeb534e6f65b5ad634c7f6bd0cc3f26eabbd620aeeb7f1d610b69854791a0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-21-006668",
+    "api_day_et": "2021-10-14",
+    "api_utc": "2021-10-14T12:12:37Z",
+    "filing_date": "2021-10-13",
+    "header_et": "2021-10-14T08:12:37",
+    "header_sha256": "cd2a36a18c712f585abe6713eddbbaff84b623e5d3e98ebd6e90b3a3774f09b0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-22-004120",
+    "api_day_et": "2022-10-14",
+    "api_utc": "2022-10-14T13:41:22Z",
+    "filing_date": "2022-10-13",
+    "header_et": "2022-10-14T09:41:22",
+    "header_sha256": "e7be686f6b83cd51a31ec053c5954f40c79bf34104dca4c13bb8b39bead9ebc2",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-22-004122",
+    "api_day_et": "2022-10-14",
+    "api_utc": "2022-10-14T13:41:08Z",
+    "filing_date": "2022-10-13",
+    "header_et": "2022-10-14T09:41:08",
+    "header_sha256": "8c40f161ca337b3cf4bb0b1dcc50a43b97700b8bdcbaf2a75dd333f2e2413ce7",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-23-000017",
+    "api_day_et": "2023-01-13",
+    "api_utc": "2023-01-13T15:40:15Z",
+    "filing_date": "2023-01-12",
+    "header_et": "2023-01-13T10:40:15",
+    "header_sha256": "2ab82a42cf26e98e348c690ecfc2d8fca35f840dab2b03b48ea7ee9bae4287f3",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000914121-23-000020",
+    "api_day_et": "2023-01-13",
+    "api_utc": "2023-01-13T15:40:31Z",
+    "filing_date": "2023-01-12",
+    "header_et": "2023-01-13T10:40:31",
+    "header_sha256": "29d5a09db556cea463279e306492ae92ac43ce78593a848c30b38b3fa1f82009",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000916365-23-000037",
+    "api_day_et": "2023-02-17",
+    "api_utc": "2023-02-17T12:22:18Z",
+    "filing_date": "2023-02-09",
+    "header_et": "2023-02-17T07:22:18",
+    "header_sha256": "dae4000c0245816f7483fa2107fee42ac030e3e4921eba2f0fd963bc467f8f54",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000916480-14-000130",
+    "api_day_et": "2014-11-26",
+    "api_utc": "2014-11-26T16:42:11Z",
+    "filing_date": "2014-11-25",
+    "header_et": "2014-11-26T11:42:11",
+    "header_sha256": "742bde87c406bbaf8bc94d2597ff50fd5fa2dc8d9256af8c2c1fe7e244bf45c6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000916480-15-000012",
+    "api_day_et": "2015-01-09",
+    "api_utc": "2015-01-09T13:52:19Z",
+    "filing_date": "2015-01-08",
+    "header_et": "2015-01-09T08:52:19",
+    "header_sha256": "b5085d5f6c2548eeddb7bf9d628d7f0cda3af461c4856a16a4758781b7206bea",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000919574-18-006587",
+    "api_day_et": "2018-10-10",
+    "api_utc": "2018-10-10T21:06:35Z",
+    "filing_date": "2018-10-09",
+    "header_et": "2018-10-10T17:06:35",
+    "header_sha256": "a0308fcfb5e4b7d9c5371e364f08b4f11ae57a536e5b189aa9f361cca93f0102",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000929638-12-000779",
+    "api_day_et": "2012-10-15",
+    "api_utc": "2012-10-15T13:31:55Z",
+    "filing_date": "2012-10-12",
+    "header_et": "2012-10-15T09:31:55",
+    "header_sha256": "81e9194ee4c89cd643e8d187f9e8fec4c7f0050de2d8e5106f106ee625fbfee0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:11Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000929638-15-000271",
+    "api_day_et": "2015-03-02",
+    "api_utc": "2015-03-02T12:51:53Z",
+    "filing_date": "2015-02-27",
+    "header_et": "2015-03-02T07:51:53",
+    "header_sha256": "971419895d562cef8caa67715644918d7363897926982960722d02eb9da9b005",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:11Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000931148-17-000002",
+    "api_day_et": "2017-01-12",
+    "api_utc": "2017-01-12T15:32:45Z",
+    "filing_date": "2017-01-11",
+    "header_et": "2017-01-12T10:32:45",
+    "header_sha256": "238048f1ea9fd5b9155cd9b555a483466be75d00390e5bca3d658cd48b40dc12",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:11Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000937556-16-000263",
+    "api_day_et": "2016-04-27",
+    "api_utc": "2016-04-27T14:32:52Z",
+    "filing_date": "2016-04-26",
+    "header_et": "2016-04-27T10:32:52",
+    "header_sha256": "a3c8ffbdcf0661f827cac946932669f8c1d71bc517cd5ace8190163475af6dc5",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000939057-13-000021",
+    "api_day_et": "2013-01-29",
+    "api_utc": "2013-01-29T14:59:02Z",
+    "filing_date": "2013-01-28",
+    "header_et": "2013-01-29T09:59:02",
+    "header_sha256": "49f0808efd25dec4e8c82724fe6f51b7bb84136869eca444aadc5ad9659d34d9",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000943374-15-000643",
+    "api_day_et": "2015-12-02",
+    "api_utc": "2015-12-02T14:40:59Z",
+    "filing_date": "2015-12-01",
+    "header_et": "2015-12-02T09:40:59",
+    "header_sha256": "444b98e14f7f48f3d6775d1553208ac63c39b3569c7d30253f0c15c65a36aa14",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000943374-17-000493",
+    "api_day_et": "2017-11-16",
+    "api_utc": "2017-11-16T14:44:25Z",
+    "filing_date": "2017-11-15",
+    "header_et": "2017-11-16T09:44:25",
+    "header_sha256": "3f236327cd3cb2ffb04d12cf57e1398b94543a60f552cacc325c13c878db92cf",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000944809-22-000041",
+    "api_day_et": "2022-08-05",
+    "api_utc": "2022-08-05T17:13:31Z",
+    "filing_date": "2022-08-04",
+    "header_et": "2022-08-05T13:13:31",
+    "header_sha256": "c73d8f03857708d99314ac7b2c078d05dc8ed4f8ee7d9c0157bd87e1c36cb8d8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000947986-12-000054",
+    "api_day_et": "2012-04-02",
+    "api_utc": "2012-04-02T14:14:28Z",
+    "filing_date": "2012-03-30",
+    "header_et": "2012-04-02T10:14:28",
+    "header_sha256": "206c1c92fbbfb8b408a21d9c8e54ef1099e334269e56a75dbbf6999265637cb8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0000950170-22-006710",
+    "api_day_et": "2022-04-29",
+    "api_utc": "2022-04-29T20:08:00Z",
+    "filing_date": "2022-04-28",
+    "header_et": "2022-04-29T16:08:00",
+    "header_sha256": "a3411a37880216cd139d77a61d6d916d2dd2a1858b46e67be6e04de8c5f682f8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001002014-17-000206",
+    "api_day_et": "2017-10-11",
+    "api_utc": "2017-10-11T13:55:59Z",
+    "filing_date": "2017-10-10",
+    "header_et": "2017-10-11T09:55:59",
+    "header_sha256": "cab6177022e6495fe301d40c609ae4c322168c1bf455f7765b1c51f8e44894f5",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:15Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001010412-14-000174",
+    "api_day_et": "2014-10-22",
+    "api_utc": "2014-10-22T18:37:35Z",
+    "filing_date": "2014-10-20",
+    "header_et": "2014-10-22T14:37:35",
+    "header_sha256": "b44d41a9d73244a0690cdf6e4705187fc060698f9fd1beaa6aa1cdd5b60fd6e0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:16Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001013762-12-002254",
+    "api_day_et": "2012-11-30",
+    "api_utc": "2012-11-30T14:54:16Z",
+    "filing_date": "2012-11-29",
+    "header_et": "2012-11-30T09:54:16",
+    "header_sha256": "210a8e1cc298aefcf8e13ac96c8188a8ab007d8956014fdc4bacf5f84a63a3ab",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:16Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001014473-19-000035",
+    "api_day_et": "2019-10-25",
+    "api_utc": "2019-10-25T14:39:07Z",
+    "filing_date": "2019-10-24",
+    "header_et": "2019-10-25T10:39:07",
+    "header_sha256": "43e3d8e61faed03d08b5dcd83a83eba5f43e15b1f3356ff05126c37f872a603f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:16Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001014897-12-000445",
+    "api_day_et": "2012-12-27",
+    "api_utc": "2012-12-27T19:08:04Z",
+    "filing_date": "2012-09-18",
+    "header_et": "2012-12-27T14:08:04",
+    "header_sha256": "f6a312f7664929ee97ddcee229fa587ff0854c53d1bc1698bafae88974eb2242",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001015328-13-000147",
+    "api_day_et": "2013-07-17",
+    "api_utc": "2013-07-17T12:15:52Z",
+    "filing_date": "2013-07-16",
+    "header_et": "2013-07-17T08:15:52",
+    "header_sha256": "7b0f248079eaafcc0bc456dec07411a6da652ff2d97c6edacbf5a7a000ff89f8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001017386-13-000281",
+    "api_day_et": "2013-11-18",
+    "api_utc": "2013-11-18T14:19:30Z",
+    "filing_date": "2013-11-15",
+    "header_et": "2013-11-18T09:19:30",
+    "header_sha256": "9fcf0fd24f79c168c34c8237302d3c81f5ea3a22d467fb519aba96b612335bab",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001017386-15-000016",
+    "api_day_et": "2015-01-15",
+    "api_utc": "2015-01-15T14:22:39Z",
+    "filing_date": "2015-01-14",
+    "header_et": "2015-01-15T09:22:39",
+    "header_sha256": "9f927cbfb78a8bdd06d9956bb37b8e2dfe8edc2484819fe482533eb074e2adeb",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001017386-25-000122",
+    "api_day_et": "2025-11-03",
+    "api_utc": "2025-11-03T15:30:43Z",
+    "filing_date": "2025-10-31",
+    "header_et": "2025-11-03T10:30:43",
+    "header_sha256": "176a3c2d9603f2de41750ac165a4247a6a183c59eca4be4874dbd972fae2cb38",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-11-004000",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-30T22:54:05Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T17:54:05",
+    "header_sha256": "b7d2ab7294fabf5d88c8f189c2dc220f5f211d4d2db1363c5a36ad504ca7f848",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:18Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001019687-12-002276",
+    "api_day_et": "2012-06-29",
+    "api_utc": "2012-06-29T12:30:50Z",
+    "filing_date": "2012-06-28",
+    "header_et": "2012-06-29T08:30:50",
+    "header_sha256": "8750adbb858449b83dffbe774ee69740528a024ecdcba841188ddcb6d8b58d34",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-14-000598",
+    "api_day_et": "2014-02-24",
+    "api_utc": "2014-02-24T18:19:07Z",
+    "filing_date": "2014-02-21",
+    "header_et": "2014-02-24T13:19:07",
+    "header_sha256": "bf12359b8888c54d018a286ceb01f58e6d7b07f8895ff057989f6759c6976c52",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-14-002776",
+    "api_day_et": "2014-07-22",
+    "api_utc": "2014-07-22T12:25:11Z",
+    "filing_date": "2014-07-21",
+    "header_et": "2014-07-22T08:25:11",
+    "header_sha256": "b6620777cca8b97805cc42dea56eaab3dae8442b90c31a3f193992ed7bf2b63a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-15-001364",
+    "api_day_et": "2015-04-10",
+    "api_utc": "2015-04-10T12:46:51Z",
+    "filing_date": "2015-04-09",
+    "header_et": "2015-04-10T08:46:51",
+    "header_sha256": "8949c2b2672c9d68a6b4e42768609e33bdb1ebacb41dd246775d7dcf874ca3cf",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-15-002256",
+    "api_day_et": "2015-06-04",
+    "api_utc": "2015-06-04T15:39:00Z",
+    "filing_date": "2015-06-03",
+    "header_et": "2015-06-04T11:39:00",
+    "header_sha256": "fd22a0919b7fedd49ab97f880f945661c64f988c682c8dbfed9222cba209552e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-15-002867",
+    "api_day_et": "2015-07-28",
+    "api_utc": "2015-07-28T12:43:07Z",
+    "filing_date": "2015-07-27",
+    "header_et": "2015-07-28T08:43:07",
+    "header_sha256": "3a08773840102a7220c83063ad8afcafb11f60a4296e38f1ac730d3331a18256",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001019687-16-006638",
+    "api_day_et": "2016-06-13",
+    "api_utc": "2016-06-13T12:21:13Z",
+    "filing_date": "2016-06-10",
+    "header_et": "2016-06-13T08:21:13",
+    "header_sha256": "a9bd9d092a142e44cd9e1fb7816c54f04e37be1551322010731c7096e2daab8e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001020229-15-000023",
+    "api_day_et": "2015-07-21",
+    "api_utc": "2015-07-21T12:58:39Z",
+    "filing_date": "2015-07-20",
+    "header_et": "2015-07-21T08:58:39",
+    "header_sha256": "fe0cf5f752ab69c967c06eec71b6a427e2938549ff7504af8d3a332df895f35c",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001020229-15-000035",
+    "api_day_et": "2015-09-10",
+    "api_utc": "2015-09-10T13:29:54Z",
+    "filing_date": "2015-09-09",
+    "header_et": "2015-09-10T09:29:54",
+    "header_sha256": "ebd0eac5b925511bfc43ac94f434e05eed69cd3716edabb6e1289a0466f9dbfe",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001021432-18-000200",
+    "api_day_et": "2018-05-31",
+    "api_utc": "2018-05-31T13:37:41Z",
+    "filing_date": "2018-05-30",
+    "header_et": "2018-05-31T09:37:41",
+    "header_sha256": "b3b3e9e4a476104a40bb7753e7cc4cf0f58de93ebfc9ebd0f88f90a02f6d4e4a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001029800-13-000059",
+    "api_day_et": "2013-12-18",
+    "api_utc": "2013-12-18T17:20:54Z",
+    "filing_date": "2013-12-17",
+    "header_et": "2013-12-18T12:20:54",
+    "header_sha256": "98eaa781998e296ffa0bf79b824449fc32d83c905dbb96db9e258afacfb15afd",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001029800-15-000032",
+    "api_day_et": "2015-06-11",
+    "api_utc": "2015-06-11T13:59:13Z",
+    "filing_date": "2015-06-10",
+    "header_et": "2015-06-11T09:59:13",
+    "header_sha256": "bd6d21c17f44b88d8ff22978acbed7bd4afb1a2317197127ed97df17fd59c8cf",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001029800-15-000033",
+    "api_day_et": "2015-06-11",
+    "api_utc": "2015-06-11T13:59:03Z",
+    "filing_date": "2015-06-10",
+    "header_et": "2015-06-11T09:59:03",
+    "header_sha256": "e896ab2f187dddfe8aa490614a6c3f28d9cd05011b887eece4cabb390bb5a1c1",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001060736-20-000021",
+    "api_day_et": "2020-07-31",
+    "api_utc": "2020-07-31T11:44:32Z",
+    "filing_date": "2020-07-30",
+    "header_et": "2020-07-31T07:44:32",
+    "header_sha256": "625bb3d6ea351fd467baf088516918b3b64e8b62d76273bfe5ffb04df33d8bd6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:21Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001065949-17-000134",
+    "api_day_et": "2017-11-03",
+    "api_utc": "2017-11-03T18:45:45Z",
+    "filing_date": "2017-11-02",
+    "header_et": "2017-11-03T14:45:45",
+    "header_sha256": "59e1b32824cf3d91b61e3976f3c77370ee60f2c4dbab0d94965542be3ecae298",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001065949-20-000006",
+    "api_day_et": "2020-01-27",
+    "api_utc": "2020-01-27T15:20:35Z",
+    "filing_date": "2020-01-24",
+    "header_et": "2020-01-27T10:20:35",
+    "header_sha256": "231c1be9b2374f42f1f3282ee5cccc5bad6254d55623be2198f925eff7f55514",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001065949-20-000046",
+    "api_day_et": "2020-04-23",
+    "api_utc": "2020-04-23T14:26:16Z",
+    "filing_date": "2020-04-22",
+    "header_et": "2020-04-23T10:26:16",
+    "header_sha256": "965c919a5d7b8c527dae5d699079e122ef43ae1629749f31000e5325aa8a5bbd",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001072588-12-000088",
+    "api_day_et": "2012-06-20",
+    "api_utc": "2012-06-20T12:54:53Z",
+    "filing_date": "2012-06-12",
+    "header_et": "2012-06-20T08:54:53",
+    "header_sha256": "41ef83152e7def8cd36d86f11004bf6326d5e11083701fa93723a015959c056f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001076310-20-000003",
+    "api_day_et": "2020-04-08",
+    "api_utc": "2020-04-08T18:51:21Z",
+    "filing_date": "2020-04-03",
+    "header_et": "2020-04-08T14:51:21",
+    "header_sha256": "3a21fb6c090e38eb6a5e9781fa0ed01850a6346b0e1157ff7ec0ee781ea862e8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001078782-18-000160",
+    "api_day_et": "2018-02-15",
+    "api_utc": "2018-02-15T16:10:45Z",
+    "filing_date": "2018-02-14",
+    "header_et": "2018-02-15T11:10:45",
+    "header_sha256": "bc4bc945005917dda1357b44fa08c9582f7fdd4df18b0fc809998a4776c547b0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001084828-22-000008",
+    "api_day_et": "2022-12-14",
+    "api_utc": "2022-12-14T19:11:21Z",
+    "filing_date": "2022-12-13",
+    "header_et": "2022-12-14T14:11:21",
+    "header_sha256": "38693a7e56bf58be8aea7f08c5b10cfb4d5fab1ae248b440274689185bfacb83",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:24Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001084828-22-000009",
+    "api_day_et": "2022-12-14",
+    "api_utc": "2022-12-14T19:10:54Z",
+    "filing_date": "2022-12-13",
+    "header_et": "2022-12-14T14:10:54",
+    "header_sha256": "c7e2ad5b39337dc05405222a68be973ab77614b31736f45a9f631675c6ae1c99",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:24Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001085037-11-000353",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-30T23:15:52Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T18:15:52",
+    "header_sha256": "cc02e1b55f222971c6f78509629e59afb46b489a6c176d64310c59db3a1484cd",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:27Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001085706-12-000005",
+    "api_day_et": "2012-01-30",
+    "api_utc": "2012-01-30T14:28:05Z",
+    "filing_date": "2012-01-27",
+    "header_et": "2012-01-30T09:28:05",
+    "header_sha256": "80ae83ff81f2d4f6ed2e4648a96deda2f1b1f66ba6e7b812b9b56a34444dd342",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:27Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001085706-12-000007",
+    "api_day_et": "2012-02-14",
+    "api_utc": "2012-02-14T14:53:32Z",
+    "filing_date": "2012-02-13",
+    "header_et": "2012-02-14T09:53:32",
+    "header_sha256": "a5e4a0a512f0cda843102d4f7fef9f68a44471b562c0a811cfe7af0e899bcd42",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:27Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001098329-12-000003",
+    "api_day_et": "2012-08-08",
+    "api_utc": "2012-08-08T13:45:19Z",
+    "filing_date": "2012-07-10",
+    "header_et": "2012-08-08T09:45:19",
+    "header_sha256": "94899aa11cd8a9d530346a1b6dae8dc4eabd190eaae1c6ed1538c41a162cb2a3",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001099910-23-000225",
+    "api_day_et": "2023-11-29",
+    "api_utc": "2023-11-29T14:08:04Z",
+    "filing_date": "2023-11-28",
+    "header_et": "2023-11-29T09:08:04",
+    "header_sha256": "5ce48fdefc2ebded25f69d36c6a3e1686208fb762a5824693aedae9cbbe6f874",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001099910-23-000231",
+    "api_day_et": "2023-12-12",
+    "api_utc": "2023-12-12T19:26:35Z",
+    "filing_date": "2023-12-11",
+    "header_et": "2023-12-12T14:26:35",
+    "header_sha256": "1402606eedd0f4fa6a36fffc423ae63b75239ac248e0129c83f54064779e55bf",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001099910-23-000241",
+    "api_day_et": "2023-12-15",
+    "api_utc": "2023-12-15T14:09:33Z",
+    "filing_date": "2023-12-14",
+    "header_et": "2023-12-15T09:09:33",
+    "header_sha256": "fc6c510199f004e84b21d7a582d922b6ecbd43609df54851e7e36ac822eac3c6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001099910-24-000031",
+    "api_day_et": "2024-01-16",
+    "api_utc": "2024-01-16T14:11:54Z",
+    "filing_date": "2024-01-12",
+    "header_et": "2024-01-16T09:11:54",
+    "header_sha256": "887c6131ce2ca5510e385e6a0f10ce5a361741f5fe9e1a144d3f5c48d3f83a6a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001102624-16-003056",
+    "api_day_et": "2016-07-05",
+    "api_utc": "2016-07-05T11:58:04Z",
+    "filing_date": "2016-07-01",
+    "header_et": "2016-07-05T07:58:04",
+    "header_sha256": "226f93366d07161372b3c856d8d33294583921afec6cbdb13393e57469f14b16",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-12-041368",
+    "api_day_et": "2012-06-04",
+    "api_utc": "2012-06-04T13:09:27Z",
+    "filing_date": "2012-06-01",
+    "header_et": "2012-06-04T09:09:27",
+    "header_sha256": "eb40f178b9a213738070f8a54ef824ac732e14f810d617452cbbbaa0a2527531",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-001034",
+    "api_day_et": "2013-01-08",
+    "api_utc": "2013-01-08T14:00:53Z",
+    "filing_date": "2013-01-07",
+    "header_et": "2013-01-08T09:00:53",
+    "header_sha256": "770c612db5b6f1bf4aff89b941202fdafd4da01e6f176f1ed960a792d222620a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-002346",
+    "api_day_et": "2013-01-15",
+    "api_utc": "2013-01-15T12:53:46Z",
+    "filing_date": "2013-01-14",
+    "header_et": "2013-01-15T07:53:46",
+    "header_sha256": "69acdeaf7f6d57c00d29521e0349be28756bc5ef51de0dfc802f6470636c5bd3",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-022989",
+    "api_day_et": "2013-03-22",
+    "api_utc": "2013-03-22T13:09:07Z",
+    "filing_date": "2013-03-21",
+    "header_et": "2013-03-22T09:09:07",
+    "header_sha256": "38d3529219be2e66dbab220ba8e8a55c84b40b6628dbcd59ffaee616909baf66",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-025928",
+    "api_day_et": "2013-04-01",
+    "api_utc": "2013-04-01T13:15:48Z",
+    "filing_date": "2013-03-29",
+    "header_et": "2013-04-01T09:15:48",
+    "header_sha256": "856d6d5a45594a5f629f18dbe950d0752af786d0896ea7e628d18c0d5f1e6b8f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-046198",
+    "api_day_et": "2013-06-03",
+    "api_utc": "2013-06-03T12:00:54Z",
+    "filing_date": "2013-05-31",
+    "header_et": "2013-06-03T08:00:54",
+    "header_sha256": "8cf5961b7ea92f40be0593e87abe34ca4f452db48ffa35f98578bf39dbeb1a4b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-13-068501",
+    "api_day_et": "2013-09-09",
+    "api_utc": "2013-09-09T12:00:05Z",
+    "filing_date": "2013-09-06",
+    "header_et": "2013-09-09T08:00:05",
+    "header_sha256": "92fcd3346907b23f9a134b10290952191042c8106e9c1d7698e978f924ea6541",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-028033",
+    "api_day_et": "2015-04-17",
+    "api_utc": "2015-04-17T11:41:14Z",
+    "filing_date": "2015-04-16",
+    "header_et": "2015-04-17T07:41:14",
+    "header_sha256": "203418df934f4162e64d9053ad727eee21b7e9b76b2c3422e01e5ac62273d941",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-041642",
+    "api_day_et": "2015-05-29",
+    "api_utc": "2015-05-29T13:08:24Z",
+    "filing_date": "2015-05-28",
+    "header_et": "2015-05-29T09:08:24",
+    "header_sha256": "898cb9b68b80f999c0abc2242f9484e1ce6820a585d588de630605aea7069cc8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-049865",
+    "api_day_et": "2015-07-07",
+    "api_utc": "2015-07-07T13:48:52Z",
+    "filing_date": "2015-07-06",
+    "header_et": "2015-07-07T09:48:52",
+    "header_sha256": "89186fb20dc25c3101db6294d9615bfc40123f2e6ca629e00f9c1de8698f18e7",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-080303",
+    "api_day_et": "2015-11-23",
+    "api_utc": "2015-11-23T14:42:36Z",
+    "filing_date": "2015-11-20",
+    "header_et": "2015-11-23T09:42:36",
+    "header_sha256": "f00376b726352e12371196c43082929c9876131733f33e8c616273507a2dd945",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-084419",
+    "api_day_et": "2015-12-14",
+    "api_utc": "2015-12-14T14:09:05Z",
+    "filing_date": "2015-12-11",
+    "header_et": "2015-12-14T09:09:05",
+    "header_sha256": "ab08f5f5242a7d2a354fade1cc5afb060a6db01ed048b88328daaa1ee8e4f0f4",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-084662",
+    "api_day_et": "2015-12-15",
+    "api_utc": "2015-12-15T18:52:09Z",
+    "filing_date": "2015-12-14",
+    "header_et": "2015-12-15T13:52:09",
+    "header_sha256": "26b64fd5856257810779c8eafad415db2aee2ab987582b9aedacc65e25626739",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-15-085547",
+    "api_day_et": "2015-12-18",
+    "api_utc": "2015-12-18T16:34:20Z",
+    "filing_date": "2015-12-17",
+    "header_et": "2015-12-18T11:34:20",
+    "header_sha256": "bcd422426a7cc9bc1b38e838c7a046d5d796f01e7f7c2b54a743e3895698846c",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-005844",
+    "api_day_et": "2017-02-02",
+    "api_utc": "2017-02-02T12:53:18Z",
+    "filing_date": "2017-02-01",
+    "header_et": "2017-02-02T07:53:18",
+    "header_sha256": "06c98825cb864dd3989bfd59ce4e30fc441f12a9c25c006ac4edcf61d52631ae",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-024181",
+    "api_day_et": "2017-04-19",
+    "api_utc": "2017-04-19T11:32:11Z",
+    "filing_date": "2017-04-18",
+    "header_et": "2017-04-19T07:32:11",
+    "header_sha256": "0b23b1da32141b056e4ffbf4a0986d9ba8607576a12710adb21fc5529683ff1f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-063381",
+    "api_day_et": "2017-10-24",
+    "api_utc": "2017-10-24T12:39:17Z",
+    "filing_date": "2017-10-23",
+    "header_et": "2017-10-24T08:39:17",
+    "header_sha256": "8c926fc7e68fe32692f6f115a566f84c135bd81716f6d5b78c61692f8eca84e7",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:35Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-066058",
+    "api_day_et": "2017-11-06",
+    "api_utc": "2017-11-06T13:56:08Z",
+    "filing_date": "2017-11-03",
+    "header_et": "2017-11-06T08:56:08",
+    "header_sha256": "9b11a05d09da5e6f696703c46b745a774a74c12cbdeaa876aa7cac0d1cdfa7e6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:35Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-067437",
+    "api_day_et": "2017-11-13",
+    "api_utc": "2017-11-13T15:29:18Z",
+    "filing_date": "2017-11-09",
+    "header_et": "2017-11-13T10:29:18",
+    "header_sha256": "e069a6cf2c50da3e481dcdb2c6427cefb53d2d3a5cce41c9393050d8a882c598",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-068531",
+    "api_day_et": "2017-11-15",
+    "api_utc": "2017-11-15T20:39:24Z",
+    "filing_date": "2017-11-14",
+    "header_et": "2017-11-15T15:39:24",
+    "header_sha256": "4fedd888527f1e83923be022d792197dd9bc72028a7772e449be5784c1461b04",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-17-069460",
+    "api_day_et": "2017-11-20",
+    "api_utc": "2017-11-20T12:37:38Z",
+    "filing_date": "2017-11-17",
+    "header_et": "2017-11-20T07:37:38",
+    "header_sha256": "7a32f67f0e0dccf21ee03a9cf971298ed7126f2b0eceaefc7b27127863600f52",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-18-009886",
+    "api_day_et": "2018-02-15",
+    "api_utc": "2018-02-15T11:04:22Z",
+    "filing_date": "2018-02-14",
+    "header_et": "2018-02-15T06:04:22",
+    "header_sha256": "bca4a7e4c89bb726f4e85149a15d2548d129cd245b7b405f58e44cc6ab7b72b4",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-18-044794",
+    "api_day_et": "2018-07-13",
+    "api_utc": "2018-07-13T08:16:04Z",
+    "filing_date": "2018-07-12",
+    "header_et": "2018-07-13T04:16:04",
+    "header_sha256": "f7f2ae5ea8343fa48ea14bbe8601329c18efce883922e434e1f3febf7d179101",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-19-001493",
+    "api_day_et": "2019-01-11",
+    "api_utc": "2019-01-11T13:53:52Z",
+    "filing_date": "2019-01-10",
+    "header_et": "2019-01-11T08:53:52",
+    "header_sha256": "2d099eebb7575fe0beb4e32e8e92fa29c5a7fe32c3eb2d9a8d7cf2ef3d9bc438",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-19-036656",
+    "api_day_et": "2019-06-24",
+    "api_utc": "2019-06-24T12:58:20Z",
+    "filing_date": "2019-06-20",
+    "header_et": "2019-06-24T08:58:20",
+    "header_sha256": "ee358f7e3e2492a165aabc4142e159f34e3b12fb42c0eeff6b9550e0d64d0764",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-19-051042",
+    "api_day_et": "2019-09-24",
+    "api_utc": "2019-09-24T15:26:40Z",
+    "filing_date": "2019-09-23",
+    "header_et": "2019-09-24T11:26:40",
+    "header_sha256": "6bc246ecdbe73c91a939350893388634987e81f944203114744a76500d1ce3de",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-19-057497",
+    "api_day_et": "2019-10-30",
+    "api_utc": "2019-10-30T10:59:53Z",
+    "filing_date": "2019-10-29",
+    "header_et": "2019-10-30T06:59:53",
+    "header_sha256": "49c5aae80d7bced53cd37d77804b3d6e4be29bd68502f5e5ae66afbd37d7ea37",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001104659-23-024828",
+    "api_day_et": "2023-02-24",
+    "api_utc": "2023-02-24T15:56:21Z",
+    "filing_date": "2023-02-23",
+    "header_et": "2023-02-24T10:56:21",
+    "header_sha256": "163d8df6fbf9206679b05d7d2f629de44c31c4ad814427b239956fc869d02084",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:40Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001130951-12-000002",
+    "api_day_et": "2013-02-21",
+    "api_utc": "2013-02-21T16:34:08Z",
+    "filing_date": "2012-05-16",
+    "header_et": "2013-02-21T11:34:08",
+    "header_sha256": "504c1d727456588009c9ed6d7fd8fab3512c662b1fccda97bfc76c474ffed572",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:41Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001137050-16-000277",
+    "api_day_et": "2016-07-27",
+    "api_utc": "2016-07-27T12:18:08Z",
+    "filing_date": "2016-07-26",
+    "header_et": "2016-07-27T08:18:08",
+    "header_sha256": "5d16c6b1e9c4928ca7f72516012178ca72577cb8d6747ee34c01900c4ab11d0b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:42Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-12-012854",
+    "api_day_et": "2012-03-05",
+    "api_utc": "2012-03-05T13:18:49Z",
+    "filing_date": "2012-03-02",
+    "header_et": "2012-03-05T08:18:49",
+    "header_sha256": "7077908c8c529fe806eb63ca808d7adda26586e60773391ef2867a7ecb7d7b8d",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:42Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-13-039268",
+    "api_day_et": "2013-10-23",
+    "api_utc": "2013-10-23T12:12:20Z",
+    "filing_date": "2013-10-22",
+    "header_et": "2013-10-23T08:12:20",
+    "header_sha256": "2d4d2a539884e8db324be253f69853e9316d34306a68c98b85e04cb9de9e8d1a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:43Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-18-036734",
+    "api_day_et": "2018-08-22",
+    "api_utc": "2018-08-22T13:04:35Z",
+    "filing_date": "2018-08-21",
+    "header_et": "2018-08-22T09:04:35",
+    "header_sha256": "897b5c3dab756f15493f3b075ad756f2c9ad0f445efe27b9b5781d229eaa899e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:44Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-18-037817",
+    "api_day_et": "2018-09-06",
+    "api_utc": "2018-09-06T19:45:44Z",
+    "filing_date": "2018-09-05",
+    "header_et": "2018-09-06T15:45:44",
+    "header_sha256": "915bdd683b3d3b6529765927c8270204baf00eba0af88a5b18bef20766d11b7b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:44Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-18-045999",
+    "api_day_et": "2018-12-31",
+    "api_utc": "2018-12-31T13:27:06Z",
+    "filing_date": "2018-12-28",
+    "header_et": "2018-12-31T08:27:06",
+    "header_sha256": "8ca5ace9d7b6c42a10e9953603d82d014bd0b5599ca9daebcb6d9227a224e6d5",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:44Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-18-046001",
+    "api_day_et": "2018-12-31",
+    "api_utc": "2018-12-31T13:28:24Z",
+    "filing_date": "2018-12-28",
+    "header_et": "2018-12-31T08:28:24",
+    "header_sha256": "58ebfa4129b34307eeb544ff38d7072e23cdde742bd344fd49b75108f0f88ea7",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:46Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-18-046003",
+    "api_day_et": "2018-12-31",
+    "api_utc": "2018-12-31T13:29:32Z",
+    "filing_date": "2018-12-28",
+    "header_et": "2018-12-31T08:29:32",
+    "header_sha256": "1efd6b1b7a70671416f1770429c827c392bf170c696d05c01d40f03e0e7ae9b5",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:46Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-003206",
+    "api_day_et": "2019-02-15",
+    "api_utc": "2019-02-15T13:29:43Z",
+    "filing_date": "2019-02-14",
+    "header_et": "2019-02-15T08:29:43",
+    "header_sha256": "99e19b4f32f2241d22545897dbf64a092d9eae29b324f128addf34534b352c5a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-003209",
+    "api_day_et": "2019-02-15",
+    "api_utc": "2019-02-15T13:30:19Z",
+    "filing_date": "2019-02-14",
+    "header_et": "2019-02-15T08:30:19",
+    "header_sha256": "ce3db63aee7a874b5d46f1d1238a87d096d87de4deebe38ca2104aeef8a42bd0",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-009079",
+    "api_day_et": "2019-05-15",
+    "api_utc": "2019-05-15T15:05:02Z",
+    "filing_date": "2019-05-14",
+    "header_et": "2019-05-15T11:05:02",
+    "header_sha256": "e00543d2eda37619d71d9ee416ce54470a4b3354a8676a5995e52155d55f78cd",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-013735",
+    "api_day_et": "2019-07-31",
+    "api_utc": "2019-07-31T16:21:12Z",
+    "filing_date": "2019-07-30",
+    "header_et": "2019-07-31T12:21:12",
+    "header_sha256": "0d88a13286f81eda66202c3dd20a2febfefa4e92f6cc2c50b4428f2b9bc211de",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:48Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-013737",
+    "api_day_et": "2019-07-31",
+    "api_utc": "2019-07-31T16:20:52Z",
+    "filing_date": "2019-07-30",
+    "header_et": "2019-07-31T12:20:52",
+    "header_sha256": "474965d7716095c62aedc58ee163907d48445786926ac8031972e92fc0117171",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:48Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-013740",
+    "api_day_et": "2019-07-31",
+    "api_utc": "2019-07-31T16:16:09Z",
+    "filing_date": "2019-07-30",
+    "header_et": "2019-07-31T12:16:09",
+    "header_sha256": "21e2f8bd155c8841ca974b212f55a83492cc3fa846e1553f2baed38b1101682e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:49Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-015042",
+    "api_day_et": "2019-08-15",
+    "api_utc": "2019-08-15T11:40:17Z",
+    "filing_date": "2019-08-14",
+    "header_et": "2019-08-15T07:40:17",
+    "header_sha256": "ef3ac5cdcfbabfb1226aed498a8806cf54eab2cfe89e0ec0d5b9d4041d008e9e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:49Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-015047",
+    "api_day_et": "2019-08-15",
+    "api_utc": "2019-08-15T11:39:38Z",
+    "filing_date": "2019-08-14",
+    "header_et": "2019-08-15T07:39:38",
+    "header_sha256": "07184f2336ac8db1cb40e7f3909ae5094ad4e08e08f1674a26a1e67f6cf507f9",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:49Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-015050",
+    "api_day_et": "2019-08-15",
+    "api_utc": "2019-08-15T11:42:44Z",
+    "filing_date": "2019-08-14",
+    "header_et": "2019-08-15T07:42:44",
+    "header_sha256": "4e056d48a42575e36b42f0bb02f74621ba261213b1754cd46be017fb35519562",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-018448",
+    "api_day_et": "2019-10-16",
+    "api_utc": "2019-10-16T19:31:33Z",
+    "filing_date": "2019-10-15",
+    "header_et": "2019-10-16T15:31:33",
+    "header_sha256": "9b102d0769eab1be32f6324276f8e986b41bf004fdf371b0350e044ba4c62d2b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-018450",
+    "api_day_et": "2019-10-16",
+    "api_utc": "2019-10-16T19:15:47Z",
+    "filing_date": "2019-10-15",
+    "header_et": "2019-10-16T15:15:47",
+    "header_sha256": "fad3725f2ead4c790f2bce937ad271ee4c006e4e21cb7834ea02aa04858cf6b3",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-019540",
+    "api_day_et": "2019-11-01",
+    "api_utc": "2019-11-01T14:51:53Z",
+    "filing_date": "2019-10-31",
+    "header_et": "2019-11-01T10:51:53",
+    "header_sha256": "2e071980b1ac6058e07eb07020b4c13279cf1981d11950b1d83f87ad90591baa",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-19-021934",
+    "api_day_et": "2019-12-05",
+    "api_utc": "2019-12-05T13:28:31Z",
+    "filing_date": "2019-12-04",
+    "header_et": "2019-12-05T08:28:31",
+    "header_sha256": "d8d198d1a5380d5af4b5091c884d02d2ca336eb10121aed031b081eae016bf6e",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-000783",
+    "api_day_et": "2020-01-15",
+    "api_utc": "2020-01-15T16:18:19Z",
+    "filing_date": "2020-01-14",
+    "header_et": "2020-01-15T11:18:19",
+    "header_sha256": "cf38a1a6cc1f0a50e6f22e6d32137aa8c47dfeb0aa93e4e7892d7aa153b4681f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-000788",
+    "api_day_et": "2020-01-15",
+    "api_utc": "2020-01-15T16:18:06Z",
+    "filing_date": "2020-01-14",
+    "header_et": "2020-01-15T11:18:06",
+    "header_sha256": "0dd8169d8eeed9634ab60f73655c988d48ce29b66761a3a13020274d86d8d81b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-014633",
+    "api_day_et": "2020-06-25",
+    "api_utc": "2020-06-25T14:47:09Z",
+    "filing_date": "2020-06-24",
+    "header_et": "2020-06-25T10:47:09",
+    "header_sha256": "121365e0e9b9f49ba1d6d5c1f7d4f3077458b398296c08cbe64fd491a13bfdc2",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-015301",
+    "api_day_et": "2020-07-02",
+    "api_utc": "2020-07-02T12:40:34Z",
+    "filing_date": "2020-07-01",
+    "header_et": "2020-07-02T08:40:34",
+    "header_sha256": "a8d115ab1792cf13e888696ccdde20cb6addb72e582c001fa56b0031bc555154",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-016527",
+    "api_day_et": "2020-07-23",
+    "api_utc": "2020-07-23T16:16:55Z",
+    "filing_date": "2020-07-22",
+    "header_et": "2020-07-23T12:16:55",
+    "header_sha256": "07029d08289425d42ed6004322a28046b26f1a175f43bf087af90afa750fe77a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-20-019760",
+    "api_day_et": "2020-09-04",
+    "api_utc": "2020-09-04T16:19:38Z",
+    "filing_date": "2020-09-03",
+    "header_et": "2020-09-04T12:19:38",
+    "header_sha256": "e1e7235f3a584a379a601d02c0e881c6ff562fc32d2bb41c4ba60e316708febb",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-21-014586",
+    "api_day_et": "2021-04-28",
+    "api_utc": "2021-04-28T13:26:22Z",
+    "filing_date": "2021-04-27",
+    "header_et": "2021-04-28T09:26:22",
+    "header_sha256": "54f234a446dcceff9a0e1c64a8774f7e88852df4544699f83a95060ffd15e6c6",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-21-026055",
+    "api_day_et": "2021-07-30",
+    "api_utc": "2021-07-30T13:55:50Z",
+    "filing_date": "2021-07-29",
+    "header_et": "2021-07-30T09:55:50",
+    "header_sha256": "4d6964f3c1ccbfa2f75e949d34d91cc742645df1eb392cea8f612d1bb31154ac",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-21-029717",
+    "api_day_et": "2021-08-31",
+    "api_utc": "2021-08-31T13:01:38Z",
+    "filing_date": "2021-08-30",
+    "header_et": "2021-08-31T09:01:38",
+    "header_sha256": "44924170582a6895614b513d0162d04a3b4c779b6950a73d24c805f77ed7a4c7",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:53Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-23-024809",
+    "api_day_et": "2023-05-16",
+    "api_utc": "2023-05-16T12:15:23Z",
+    "filing_date": "2023-05-15",
+    "header_et": "2023-05-16T08:15:23",
+    "header_sha256": "c6127ce6f4b5f4e3b0d93b9276f89b38ce16cc6e3a25a1d4c34ada01b55683f4",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:53Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-25-038921",
+    "api_day_et": "2025-10-23",
+    "api_utc": "2025-10-23T13:31:13Z",
+    "filing_date": "2025-10-22",
+    "header_et": "2025-10-23T09:31:13",
+    "header_sha256": "115f190103c39b510ee6a2a585cb276476081000951c44635e51ba2cb2115d13",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001140361-25-038933",
+    "api_day_et": "2025-10-23",
+    "api_utc": "2025-10-23T13:29:38Z",
+    "filing_date": "2025-10-22",
+    "header_et": "2025-10-23T09:29:38",
+    "header_sha256": "adbdad5c8ea00b1a3e193ca57dd7b2339bffe06f023ce443283cf0dad747d603",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-12-053058",
+    "api_day_et": "2012-09-27",
+    "api_utc": "2012-09-27T13:58:46Z",
+    "filing_date": "2012-09-26",
+    "header_et": "2012-09-27T09:58:46",
+    "header_sha256": "777e40ac9017f0c0db79e8725b07675c34361b39c04738be946544660aff55b1",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-12-053265",
+    "api_day_et": "2012-09-28",
+    "api_utc": "2012-09-28T19:21:50Z",
+    "filing_date": "2012-09-27",
+    "header_et": "2012-09-28T15:21:50",
+    "header_sha256": "5f0ea46c0a18480b1f7b2ebcc0e508b486f4b8ab01b2d3ce52495b54ca55b374",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-12-066326",
+    "api_day_et": "2012-12-05",
+    "api_utc": "2012-12-05T12:43:23Z",
+    "filing_date": "2012-12-04",
+    "header_et": "2012-12-05T07:43:23",
+    "header_sha256": "44b8537258772f4ec0397fcaa3d0442ff531446d7a415796b1ab2728d53e389a",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-13-001553",
+    "api_day_et": "2013-01-10",
+    "api_utc": "2013-01-10T13:02:03Z",
+    "filing_date": "2013-01-09",
+    "header_et": "2013-01-10T08:02:03",
+    "header_sha256": "63d5bb15c5540dd5ac319f31309b1998860aa8526d0a0597ea8f5e2c57da7bf8",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-13-014622",
+    "api_day_et": "2013-03-13",
+    "api_utc": "2013-03-13T12:16:56Z",
+    "filing_date": "2013-03-12",
+    "header_et": "2013-03-13T08:16:56",
+    "header_sha256": "3078addc36aaafde7517e7d1018367b4c631f3f66f3db0bcb49438ab268f4111",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-13-058343",
+    "api_day_et": "2013-11-04",
+    "api_utc": "2013-11-04T13:01:19Z",
+    "filing_date": "2013-11-01",
+    "header_et": "2013-11-04T08:01:19",
+    "header_sha256": "2664bce4eb4b26eeae83bb467287941ba305b50275cac084a65f816c9a053b8f",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-14-015658",
+    "api_day_et": "2014-03-17",
+    "api_utc": "2014-03-17T11:55:50Z",
+    "filing_date": "2014-03-14",
+    "header_et": "2014-03-17T07:55:50",
+    "header_sha256": "aab10798f282f111e7cbcccbfb84b9c96b9c8505efbdfd018e1a028f38a2363c",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-14-018826",
+    "api_day_et": "2014-03-31",
+    "api_utc": "2014-03-31T12:05:57Z",
+    "filing_date": "2014-03-28",
+    "header_et": "2014-03-31T08:05:57",
+    "header_sha256": "fa2102d80de8bdf522a650cfdafaaad9577ed6cb05e04b77bb09213f182ee81b",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-14-027264",
+    "api_day_et": "2014-05-05",
+    "api_utc": "2014-05-05T12:01:29Z",
+    "filing_date": "2014-05-02",
+    "header_et": "2014-05-05T08:01:29",
+    "header_sha256": "829c899462a226854c0be7923f74be615957c7a07c18126426ef5ad7b7e5c8dd",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-14-031245",
+    "api_day_et": "2014-05-16",
+    "api_utc": "2014-05-16T16:44:01Z",
+    "filing_date": "2014-05-15",
+    "header_et": "2014-05-16T12:44:01",
+    "header_sha256": "12d408e020b8021f65f407c47806842c76b00ef9e6ee9ec1df3cb169c5f2b7a5",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-15-027274",
+    "api_day_et": "2015-05-05",
+    "api_utc": "2015-05-05T11:47:36Z",
+    "filing_date": "2015-05-04",
+    "header_et": "2015-05-05T07:47:36",
+    "header_sha256": "f049b8b05799210bedf3e2327db192687d7bcf7960e54876eb5c1577631738bc",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-15-070321",
+    "api_day_et": "2015-12-11",
+    "api_utc": "2015-12-11T14:51:16Z",
+    "filing_date": "2015-12-10",
+    "header_et": "2015-12-11T09:51:16",
+    "header_sha256": "ccb248cb2cfb19cdf8da0edd5b89cc33227b8d7f3058968fddcf88bf6061bc92",
+    "match": true,
+    "requested_at": "2026-12-11T05:59:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-17-000904",
+    "api_day_et": "2017-01-06",
+    "api_utc": "2017-01-06T16:10:19Z",
+    "filing_date": "2017-01-05",
+    "header_et": "2017-01-06T11:10:19",
+    "header_sha256": "fb1f64da7dce7354ef0df80e78edaa86c13c8efd8a3416ee33fdab624bac81c9",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-18-004647",
+    "api_day_et": "2018-01-31",
+    "api_utc": "2018-01-31T13:21:02Z",
+    "filing_date": "2018-01-30",
+    "header_et": "2018-01-31T08:21:02",
+    "header_sha256": "00af6ca4b5ba0fcca3846037c738d3a96d9e8051e9355fc54b5f8ccfb5f3cefc",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001144204-19-037840",
+    "api_day_et": "2019-08-07",
+    "api_utc": "2019-08-07T14:37:52Z",
+    "filing_date": "2019-08-06",
+    "header_et": "2019-08-07T10:37:52",
+    "header_sha256": "08fd8f4e55b9795658a416935f4950821e707aafe6f82c05369dbd4c23b3cf1c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001157523-11-007356",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-30T22:32:03Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T17:32:03",
+    "header_sha256": "fc658ded2ae9f5bce421233ead328ae40d69f188a24044c39824eb9403af1413",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:01Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001157523-14-000134",
+    "api_day_et": "2014-01-21",
+    "api_utc": "2014-01-21T19:45:12Z",
+    "filing_date": "2014-01-17",
+    "header_et": "2014-01-21T14:45:12",
+    "header_sha256": "18777a0aa8b766dbaeab949537ceb89cd029cbd453027f1b7c952c12f2b139e3",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001157523-15-004124",
+    "api_day_et": "2015-12-30",
+    "api_utc": "2015-12-30T15:47:33Z",
+    "filing_date": "2015-12-29",
+    "header_et": "2015-12-30T10:47:33",
+    "header_sha256": "255c07ead5e230ebe948f8bfc1d286ece35b98c25c2da9ef272b12739a780489",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171200-12-000803",
+    "api_day_et": "2012-08-23",
+    "api_utc": "2012-08-23T14:24:56Z",
+    "filing_date": "2012-08-22",
+    "header_et": "2012-08-23T10:24:56",
+    "header_sha256": "1ea9d731cd589d3c8d9e780c957e8ce243ecd93e388f1cec82901ccd98a94694",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:02Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171520-17-000398",
+    "api_day_et": "2017-09-08",
+    "api_utc": "2017-09-08T19:32:42Z",
+    "filing_date": "2017-09-07",
+    "header_et": "2017-09-08T15:32:42",
+    "header_sha256": "ed9a6d8b088895faddeebd76b84c0f3bbeb41380b6e0c4e687996a287d32201f",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:02Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-13-002825",
+    "api_day_et": "2013-07-19",
+    "api_utc": "2013-07-19T13:52:37Z",
+    "filing_date": "2013-07-18",
+    "header_et": "2013-07-19T09:52:37",
+    "header_sha256": "9da375270be80d10d9eda9f917043d9b01c0e0b349b3f275064e4147136cb6c1",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-13-002936",
+    "api_day_et": "2013-07-26",
+    "api_utc": "2013-07-26T12:04:41Z",
+    "filing_date": "2013-07-25",
+    "header_et": "2013-07-26T08:04:41",
+    "header_sha256": "9263b88849eb6df0a0109e069bbea0e56a21560a2d02db05def2d9c85ed4dcbd",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-14-001185",
+    "api_day_et": "2014-03-11",
+    "api_utc": "2014-03-11T13:35:41Z",
+    "filing_date": "2014-03-10",
+    "header_et": "2014-03-11T09:35:41",
+    "header_sha256": "df85020955c3f965d153f409012461251b6b5f78ebabcac17ab4ac2469c56487",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-14-003215",
+    "api_day_et": "2014-07-11",
+    "api_utc": "2014-07-11T14:42:47Z",
+    "filing_date": "2014-07-10",
+    "header_et": "2014-07-11T10:42:47",
+    "header_sha256": "1d1d4c5a958fc8aa3b82ef0f9d2905067db3d99df911d5184d1707d790b82c45",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-14-004294",
+    "api_day_et": "2014-09-11",
+    "api_utc": "2014-09-11T13:17:23Z",
+    "filing_date": "2014-09-10",
+    "header_et": "2014-09-11T09:17:23",
+    "header_sha256": "b880d308ff6b8ed2b943fa2be701625cbb41611ead427ceb9c31b8396ad3f4b9",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-20-003175",
+    "api_day_et": "2020-05-01",
+    "api_utc": "2020-05-01T21:21:51Z",
+    "filing_date": "2020-04-24",
+    "header_et": "2020-05-01T17:21:51",
+    "header_sha256": "9827f3368c227124af565b414ab3759485703d32219299141fd1478afadb4007",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001171843-24-005076",
+    "api_day_et": "2024-09-05",
+    "api_utc": "2024-09-05T13:26:21Z",
+    "filing_date": "2024-09-04",
+    "header_et": "2024-09-05T09:26:21",
+    "header_sha256": "5fd09fcffc584e03f74995f8d3b144c08504837dea0785d274e440e410afb26d",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001176256-11-000970",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-30T23:18:39Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T18:18:39",
+    "header_sha256": "2f8070d8b36ce7e9e16d9d17bfff02587f95a36a86e72334b9a660b85688a402",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:05Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001180145-19-000040",
+    "api_day_et": "2019-10-30",
+    "api_utc": "2019-10-30T14:28:14Z",
+    "filing_date": "2019-10-29",
+    "header_et": "2019-10-30T10:28:14",
+    "header_sha256": "902afa2724452591d16e845d1013913e43e47d080860fcd3e6146367f3553b63",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-14-000678",
+    "api_day_et": "2014-03-31",
+    "api_utc": "2014-03-31T12:04:16Z",
+    "filing_date": "2014-03-28",
+    "header_et": "2014-03-31T08:04:16",
+    "header_sha256": "341337562e8b649c5f757e337f864e3911251ddc33537c9d06b4573941bebfb8",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-14-001159",
+    "api_day_et": "2014-05-07",
+    "api_utc": "2014-05-07T14:38:19Z",
+    "filing_date": "2014-05-06",
+    "header_et": "2014-05-07T10:38:19",
+    "header_sha256": "3bfed0ba269b0b809397bb3f33b5527dcf7ddadaced8f2136747423ee5f33d00",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-14-001848",
+    "api_day_et": "2014-07-22",
+    "api_utc": "2014-07-22T12:27:56Z",
+    "filing_date": "2014-07-21",
+    "header_et": "2014-07-22T08:27:56",
+    "header_sha256": "e4395868354972603aa3120eb99275ba679baefb4726c19fc343f53f59e7ae2c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-14-002635",
+    "api_day_et": "2014-10-03",
+    "api_utc": "2014-10-03T14:42:18Z",
+    "filing_date": "2014-10-02",
+    "header_et": "2014-10-03T10:42:18",
+    "header_sha256": "7a57452d64f97d35c474850636e701704f6bc68a2c68ac5fb82dd558210e10a4",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-16-004363",
+    "api_day_et": "2016-05-02",
+    "api_utc": "2016-05-02T19:31:31Z",
+    "filing_date": "2016-04-29",
+    "header_et": "2016-05-02T15:31:31",
+    "header_sha256": "28458002c0592ae1e3fed7460cb347ca00fc9a8a750e42689820c290f82d0677",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-16-005021",
+    "api_day_et": "2016-07-27",
+    "api_utc": "2016-07-27T12:17:52Z",
+    "filing_date": "2016-07-26",
+    "header_et": "2016-07-27T08:17:52",
+    "header_sha256": "cbcc838eab7c0a45995a8224ed8ab5fe042f70b21124d5d54707629bcaa82ed0",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-16-005341",
+    "api_day_et": "2016-08-26",
+    "api_utc": "2016-08-26T13:04:15Z",
+    "filing_date": "2016-08-25",
+    "header_et": "2016-08-26T09:04:15",
+    "header_sha256": "99f5c9f4e14ca3130b1c27c8bb758506f8c352b9b807e0b258fe966d62ea940f",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-16-005440",
+    "api_day_et": "2016-09-19",
+    "api_utc": "2016-09-19T11:46:36Z",
+    "filing_date": "2016-09-16",
+    "header_et": "2016-09-19T07:46:36",
+    "header_sha256": "2cc1b97bc38991205637dab5a1beab5e015f591a512bd7e867611558cfe6e215",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-16-005967",
+    "api_day_et": "2016-12-19",
+    "api_utc": "2016-12-19T13:00:22Z",
+    "filing_date": "2016-12-16",
+    "header_et": "2016-12-19T08:00:22",
+    "header_sha256": "6f89e4a96d893465028820618c1cf350ddb84c46b676a830e96aabdc32f6f5d2",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001185185-17-002021",
+    "api_day_et": "2017-09-19",
+    "api_utc": "2017-09-19T14:41:24Z",
+    "filing_date": "2017-09-18",
+    "header_et": "2017-09-19T10:41:24",
+    "header_sha256": "b895359cdab9181336bc58184705611007ac3428bddff86136a2204a960cde50",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-12-048024",
+    "api_day_et": "2012-02-10",
+    "api_utc": "2012-02-10T16:21:06Z",
+    "filing_date": "2012-02-09",
+    "header_et": "2012-02-10T11:21:06",
+    "header_sha256": "ecb4954b6252db57c8b6aad278f320b37a8584a7a25c26dc94d675cc88fac43c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-12-121740",
+    "api_day_et": "2012-03-20",
+    "api_utc": "2012-03-20T12:12:48Z",
+    "filing_date": "2012-03-19",
+    "header_et": "2012-03-20T08:12:48",
+    "header_sha256": "b7d524ce889e4b034e185c53ab58881208d75c2bd5daf736446b8e4985e0ad55",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-12-260403",
+    "api_day_et": "2012-06-06",
+    "api_utc": "2012-06-06T15:32:27Z",
+    "filing_date": "2012-06-05",
+    "header_et": "2012-06-06T11:32:27",
+    "header_sha256": "0f353a068e197aba14cddfec1f5b85566840a4efb941e28e4da85832d720b472",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-12-374121",
+    "api_day_et": "2012-08-30",
+    "api_utc": "2012-08-30T13:26:51Z",
+    "filing_date": "2012-08-29",
+    "header_et": "2012-08-30T09:26:51",
+    "header_sha256": "614306966b6367c7d64ee5e80fa1c1573784b086991f2f6bff7db4bef7fa3bcf",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-12-471834",
+    "api_day_et": "2012-11-15",
+    "api_utc": "2012-11-15T14:21:40Z",
+    "filing_date": "2012-11-14",
+    "header_et": "2012-11-15T09:21:40",
+    "header_sha256": "f335619f3f931337daf94ddbe1702312364acd6728c4374aa03b65a20242cba9",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-13-124409",
+    "api_day_et": "2013-03-26",
+    "api_utc": "2013-03-26T11:34:41Z",
+    "filing_date": "2013-03-25",
+    "header_et": "2013-03-26T07:34:41",
+    "header_sha256": "515b0e235c2a3ccddbbcf5791401b55129a9749a1d917d20d2382d81b8066aac",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-13-219913",
+    "api_day_et": "2013-05-15",
+    "api_utc": "2013-05-15T12:20:30Z",
+    "filing_date": "2013-05-14",
+    "header_et": "2013-05-15T08:20:30",
+    "header_sha256": "fd5e0c1c4226b2d4c8e0936dd7c31aa26a394fd5d6d40170f16160ec995c35d1",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:11Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-14-146021",
+    "api_day_et": "2014-04-17",
+    "api_utc": "2014-04-17T11:43:17Z",
+    "filing_date": "2014-04-16",
+    "header_et": "2014-04-17T07:43:17",
+    "header_sha256": "3471c82de67975c29f2aad1bd91ebb96e7363705bb70804a84e5451db2018ece",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-14-457895",
+    "api_day_et": "2015-01-07",
+    "api_utc": "2015-01-07T14:11:57Z",
+    "filing_date": "2014-12-31",
+    "header_et": "2015-01-07T09:11:57",
+    "header_sha256": "9306c8948fc80e40f2dd846ac965adc2ac5ecc7c186990912fec20943103d4db",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-051241",
+    "api_day_et": "2015-02-18",
+    "api_utc": "2015-02-18T11:03:40Z",
+    "filing_date": "2015-02-17",
+    "header_et": "2015-02-18T06:03:40",
+    "header_sha256": "726f5436742bf5fff56897eb7c4c73f7c210cb32321d5d0e33e5b057a1218123",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-051451",
+    "api_day_et": "2015-02-18",
+    "api_utc": "2015-02-18T11:17:30Z",
+    "filing_date": "2015-02-17",
+    "header_et": "2015-02-18T06:17:30",
+    "header_sha256": "9e07aacc82d4770e5812ea8f855472287f3f96b2630f0046f1bdd53488c24be6",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-089202",
+    "api_day_et": "2015-03-13",
+    "api_utc": "2015-03-13T12:14:31Z",
+    "filing_date": "2015-03-12",
+    "header_et": "2015-03-13T08:14:31",
+    "header_sha256": "456b2d6c70fd4956ab74167b9f4976678a41f32fad8e12bd329b3601dc79b830",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-159377",
+    "api_day_et": "2015-05-01",
+    "api_utc": "2015-05-01T14:08:30Z",
+    "filing_date": "2015-04-30",
+    "header_et": "2015-05-01T10:08:30",
+    "header_sha256": "b9b3e227874919665bcff64711efb101fc01ba7fd16e341fb5f4542df946d632",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-212166",
+    "api_day_et": "2015-06-04",
+    "api_utc": "2015-06-04T15:38:18Z",
+    "filing_date": "2015-06-03",
+    "header_et": "2015-06-04T11:38:18",
+    "header_sha256": "75b5fd51935f27b02a65ff56607dec73b6aa4fcf8fbff6f6bbf2166ece5ddc78",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-214278",
+    "api_day_et": "2015-06-08",
+    "api_utc": "2015-06-08T11:58:50Z",
+    "filing_date": "2015-06-05",
+    "header_et": "2015-06-08T07:58:50",
+    "header_sha256": "3e638b11a776c9ee555a77639097d02faf504a919ba47f2bfeb62251e22b211f",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-305161",
+    "api_day_et": "2015-08-28",
+    "api_utc": "2015-08-28T15:09:32Z",
+    "filing_date": "2015-08-27",
+    "header_et": "2015-08-28T11:09:32",
+    "header_sha256": "037ea64ae8d4a8dde56fb7332f5efef3f8281f9671c7fdafaeabb90eb1f1742d",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-377186",
+    "api_day_et": "2015-11-16",
+    "api_utc": "2015-11-16T14:01:44Z",
+    "filing_date": "2015-11-13",
+    "header_et": "2015-11-16T09:01:44",
+    "header_sha256": "bd430d9abc418c61149c972327a836fab55260b89d873f1c17691a2d30ef34b9",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-380873",
+    "api_day_et": "2015-11-19",
+    "api_utc": "2015-11-19T14:20:28Z",
+    "filing_date": "2015-11-18",
+    "header_et": "2015-11-19T09:20:28",
+    "header_sha256": "e6eb40c1c32ea6e8239b63ecf63ea252bb1223b65886be513eec285f7c2b7da0",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:15Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-15-402668",
+    "api_day_et": "2015-12-15",
+    "api_utc": "2015-12-15T15:03:50Z",
+    "filing_date": "2015-12-14",
+    "header_et": "2015-12-15T10:03:50",
+    "header_sha256": "a02a370f447c365c43b807871446b072a155ee7cbc5640a75f9daf8c75bcf709",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:15Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-17-139413",
+    "api_day_et": "2017-04-27",
+    "api_utc": "2017-04-27T14:26:34Z",
+    "filing_date": "2017-04-26",
+    "header_et": "2017-04-27T10:26:34",
+    "header_sha256": "da3ff0a76061e645372f46614223737e25903d5334d9cb1d5de0bc1daf7c3c2e",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:16Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-17-354131",
+    "api_day_et": "2017-11-29",
+    "api_utc": "2017-11-29T13:42:21Z",
+    "filing_date": "2017-11-28",
+    "header_et": "2017-11-29T08:42:21",
+    "header_sha256": "3fdbc318f3c42b801dac3caa632acb31c14eb1dd4b34892e15e8e6340f0b6453",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:17Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-19-172576",
+    "api_day_et": "2019-06-14",
+    "api_utc": "2019-06-14T13:11:11Z",
+    "filing_date": "2019-06-13",
+    "header_et": "2019-06-14T09:11:11",
+    "header_sha256": "7ab8a1fb6f6ce73cbf4a45d256bcb7fadbaef43e9e38ed79f30a24b1da67b263",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-19-193215",
+    "api_day_et": "2019-07-15",
+    "api_utc": "2019-07-15T15:38:02Z",
+    "filing_date": "2019-07-12",
+    "header_et": "2019-07-15T11:38:02",
+    "header_sha256": "379eb6be156abb54d9e4b89db83621fa709599529f9be843939ecc73c70a6353",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:18Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-19-234160",
+    "api_day_et": "2019-08-30",
+    "api_utc": "2019-08-30T13:53:42Z",
+    "filing_date": "2019-08-29",
+    "header_et": "2019-08-30T09:53:42",
+    "header_sha256": "3861e4e97639d68513e8fad66f927e6b01366e33941f4ee3e5b56f8edde980c5",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-19-307325",
+    "api_day_et": "2019-12-06",
+    "api_utc": "2019-12-06T12:54:56Z",
+    "filing_date": "2019-12-05",
+    "header_et": "2019-12-06T07:54:56",
+    "header_sha256": "a13d4a7293861e70528410bc27adf2158ad32059e8f82367e9a82bef8ff4ce50",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-20-209813",
+    "api_day_et": "2020-08-05",
+    "api_utc": "2020-08-05T10:33:02Z",
+    "filing_date": "2020-08-04",
+    "header_et": "2020-08-05T06:33:02",
+    "header_sha256": "2e5781f31dc00b5744eb603aba18a09e4f056aec48e1ea31652c68d9dac4a6c2",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-20-209863",
+    "api_day_et": "2020-08-05",
+    "api_utc": "2020-08-05T11:23:06Z",
+    "filing_date": "2020-08-04",
+    "header_et": "2020-08-05T07:23:06",
+    "header_sha256": "f30ba1da49c2ab195d1b863732d05d0de2403d54c7c2544fe36f59cbc634d533",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-20-233348",
+    "api_day_et": "2020-08-27",
+    "api_utc": "2020-08-27T22:46:55Z",
+    "filing_date": "2020-08-11",
+    "header_et": "2020-08-27T18:46:55",
+    "header_sha256": "a43ad1363d33a486cfd35cd63139a8007dbf3368919c15e2e85dfbbdb69beb07",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-20-273673",
+    "api_day_et": "2020-10-22",
+    "api_utc": "2020-10-22T14:28:39Z",
+    "filing_date": "2020-10-21",
+    "header_et": "2020-10-22T10:28:39",
+    "header_sha256": "efec373a31ba955bad020717634eac2c90591739f9957a3caa7009b5badb9211",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-22-015771",
+    "api_day_et": "2022-01-24",
+    "api_utc": "2022-01-24T17:44:54Z",
+    "filing_date": "2016-02-05",
+    "header_et": "2022-01-24T12:44:54",
+    "header_sha256": "916486154d391b473e5a5fd9c48ce2969c668e9faf3f077d72cfe65455665507",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:21Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-22-016016",
+    "api_day_et": "2022-01-24",
+    "api_utc": "2022-01-24T21:05:55Z",
+    "filing_date": "2018-02-02",
+    "header_et": "2022-01-24T16:05:55",
+    "header_sha256": "82c18bb2b3a147f4d4ea01af7d69e9c7845ff54e9676835ffc50e52f9b01ac52",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:21Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-23-040337",
+    "api_day_et": "2023-02-16",
+    "api_utc": "2023-02-16T14:01:13Z",
+    "filing_date": "2023-02-15",
+    "header_et": "2023-02-16T09:01:13",
+    "header_sha256": "e3df85b295c9f521bdac93effa40754a2a7bbe0eb6c14704aab2e0106b349e56",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-24-271586",
+    "api_day_et": "2024-12-06",
+    "api_utc": "2024-12-06T17:07:16Z",
+    "filing_date": "2024-12-05",
+    "header_et": "2024-12-06T12:07:16",
+    "header_sha256": "06bf273552959c066ba970a2922084669b375051e50c73fade487a14acbdd292",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-25-004482",
+    "api_day_et": "2025-01-13",
+    "api_utc": "2025-01-13T13:22:39Z",
+    "filing_date": "2025-01-10",
+    "header_et": "2025-01-13T08:22:39",
+    "header_sha256": "2df5d4ed5760e6785f8a13c00aee29739217027d41c432ec60e19387dee92fcc",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-25-324816",
+    "api_day_et": "2025-12-19",
+    "api_utc": "2025-12-19T13:17:12Z",
+    "filing_date": "2025-12-18",
+    "header_et": "2025-12-19T08:17:12",
+    "header_sha256": "b1ec0f7af7b0b88136be140a4d5bcd595d27dcda7f6638c4fba42e52a323f47c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:24Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193125-25-338382",
+    "api_day_et": "2026-01-02",
+    "api_utc": "2026-01-02T14:34:52Z",
+    "filing_date": "2025-12-31",
+    "header_et": "2026-01-02T09:34:52",
+    "header_sha256": "ab89b0764348cbde22b1609164ccc61e2c6e83981db5542813e7917c71c48bf4",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:24Z",
+    "why": [
+     "filing_date_before_acceptance_day",
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001193805-16-004047",
+    "api_day_et": "2016-10-03",
+    "api_utc": "2016-10-03T14:38:26Z",
+    "filing_date": "2016-09-30",
+    "header_et": "2016-10-03T10:38:26",
+    "header_sha256": "953e3e2e38e05c328f0c76174cc8dbf6c678d2f3535d334928854fc08cc6aa0d",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:25Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193805-17-003437",
+    "api_day_et": "2017-11-13",
+    "api_utc": "2017-11-13T15:28:47Z",
+    "filing_date": "2017-11-09",
+    "header_et": "2017-11-13T10:28:47",
+    "header_sha256": "df12a70111ee7a0d96aa667d12bd0a8c0dd9f2a4d3cb786d00d6dc3ba1381a75",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:25Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193805-18-000268",
+    "api_day_et": "2018-02-21",
+    "api_utc": "2018-02-21T15:08:17Z",
+    "filing_date": "2018-02-20",
+    "header_et": "2018-02-21T10:08:17",
+    "header_sha256": "e5e674a4af29dabe119c232a935c3e2689d5f86d1cc0b171e530c33fda87e807",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:25Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001193805-18-000610",
+    "api_day_et": "2018-05-03",
+    "api_utc": "2018-05-03T13:23:04Z",
+    "filing_date": "2018-05-02",
+    "header_et": "2018-05-03T09:23:04",
+    "header_sha256": "d1fa2a413eb2a9679a7123402babb4f34c7803c9d7254cc0ceef09786f69987e",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:26Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001199835-13-000081",
+    "api_day_et": "2013-02-26",
+    "api_utc": "2013-02-26T12:41:30Z",
+    "filing_date": "2013-02-25",
+    "header_et": "2013-02-26T07:41:30",
+    "header_sha256": "4ed285e53fb6e61e82ad34ca6aa9b3fbb7eb8cda4ae41f25879d9ffb98a2bc20",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:26Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001199835-15-000046",
+    "api_day_et": "2015-02-25",
+    "api_utc": "2015-02-25T12:37:18Z",
+    "filing_date": "2015-02-24",
+    "header_et": "2015-02-25T07:37:18",
+    "header_sha256": "3bbd4099504c085e806ee9281c525b2c5b5890db1b2dfc01753432b37f269d01",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:27Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001206774-12-002127",
+    "api_day_et": "2012-05-18",
+    "api_utc": "2012-05-18T12:22:15Z",
+    "filing_date": "2012-05-17",
+    "header_et": "2012-05-18T08:22:15",
+    "header_sha256": "b5789908b3ad7b8bf52a74f15f30e29ecad778164a63553897d69d14c2b429eb",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001206774-14-001576",
+    "api_day_et": "2014-05-09",
+    "api_utc": "2014-05-09T13:05:33Z",
+    "filing_date": "2014-05-08",
+    "header_et": "2014-05-09T09:05:33",
+    "header_sha256": "fda840b8d1bdb54b261a86c0ca5eea9fdeb79a1954946e13db7f2ac376f8cabf",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-14-001793",
+    "api_day_et": "2014-03-28",
+    "api_utc": "2014-03-28T14:12:24Z",
+    "filing_date": "2014-03-27",
+    "header_et": "2014-03-28T10:12:24",
+    "header_sha256": "bacc63cd90e547feceea2a75c83605e6136152967a341173f933344c1664ee0b",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-15-008564",
+    "api_day_et": "2015-11-16",
+    "api_utc": "2015-11-16T13:56:30Z",
+    "filing_date": "2015-11-13",
+    "header_et": "2015-11-16T08:56:30",
+    "header_sha256": "e83657dcf955558a9cf847d4394e14e35708d9f748f9d20e8530bceed3363125",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-16-009914",
+    "api_day_et": "2016-01-07",
+    "api_utc": "2016-01-07T15:28:17Z",
+    "filing_date": "2016-01-05",
+    "header_et": "2016-01-07T10:28:17",
+    "header_sha256": "ff0ecc19f3e28244fbc00b6ccf91d84d39aa8fc014ed4f23f0e3971223a6aea5",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-16-012662",
+    "api_day_et": "2016-04-21",
+    "api_utc": "2016-04-21T12:30:00Z",
+    "filing_date": "2016-04-20",
+    "header_et": "2016-04-21T08:30:00",
+    "header_sha256": "6ce2b9998582fac72c2c702e078bc7ff1b29549a594498f7362222b3bececacc",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-16-014656",
+    "api_day_et": "2016-07-05",
+    "api_utc": "2016-07-05T11:54:24Z",
+    "filing_date": "2016-07-01",
+    "header_et": "2016-07-05T07:54:24",
+    "header_sha256": "6b2bdc1967f216af2f4eb8dabe80f35a439b5434ffdc32ac0c2d7c36abbfc47a",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-17-012855",
+    "api_day_et": "2017-12-04",
+    "api_utc": "2017-12-04T13:21:45Z",
+    "filing_date": "2017-12-01",
+    "header_et": "2017-12-04T08:21:45",
+    "header_sha256": "071510bf1680873be8deed30ff301f7a54b1ae2c7ef21027bb6001335dc9379f",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-18-008634",
+    "api_day_et": "2018-07-03",
+    "api_utc": "2018-07-03T13:34:50Z",
+    "filing_date": "2018-07-02",
+    "header_et": "2018-07-03T09:34:50",
+    "header_sha256": "38659f6da40c0896a306f729e0e52d7713f5383f1967c5685d221e9dcef74d95",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:30Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-18-017362",
+    "api_day_et": "2018-12-17",
+    "api_utc": "2018-12-17T15:02:42Z",
+    "filing_date": "2018-12-14",
+    "header_et": "2018-12-17T10:02:42",
+    "header_sha256": "daad61a88e7f3a8bad82a09b1d82fce0fcc4d6fed711d1e271f14c67f42e41ff",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-18-017857",
+    "api_day_et": "2018-12-27",
+    "api_utc": "2018-12-27T14:21:25Z",
+    "filing_date": "2018-12-26",
+    "header_et": "2018-12-27T09:21:25",
+    "header_sha256": "c00720dd84445e90e52a2a5810afbb43eb95d25f6403186dd04c923f0477e9a5",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-19-002861",
+    "api_day_et": "2019-02-20",
+    "api_utc": "2019-02-20T15:17:00Z",
+    "filing_date": "2019-02-19",
+    "header_et": "2019-02-20T10:17:00",
+    "header_sha256": "ff0ce1b3ead0d66530a098e866e1d2391916834dc22635e9276a8dcdc406b739",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-19-017856",
+    "api_day_et": "2019-09-13",
+    "api_utc": "2019-09-13T13:32:36Z",
+    "filing_date": "2019-09-12",
+    "header_et": "2019-09-13T09:32:36",
+    "header_sha256": "d212bbf3b5903f34025b6a66be11ef162579c8cd86ab1edf3b62fda00071a4eb",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-19-022614",
+    "api_day_et": "2019-11-12",
+    "api_utc": "2019-11-12T13:25:34Z",
+    "filing_date": "2019-11-08",
+    "header_et": "2019-11-12T08:25:34",
+    "header_sha256": "5cb0f964c2c66e911755f097add5ecc35e035a9291e2bc8d7c612e871e8c11a0",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:31Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-20-004752",
+    "api_day_et": "2020-02-26",
+    "api_utc": "2020-02-26T18:15:35Z",
+    "filing_date": "2020-02-25",
+    "header_et": "2020-02-26T13:15:35",
+    "header_sha256": "b15c4339a9fa4abac07c4b44ba118515a412bdb0143eab4b0b983cd0056dc3d6",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-20-008366",
+    "api_day_et": "2020-04-02",
+    "api_utc": "2020-04-02T12:38:07Z",
+    "filing_date": "2020-04-01",
+    "header_et": "2020-04-02T08:38:07",
+    "header_sha256": "21869d452be8539e10153cdfdf4d59fc4f92f2fb5b9745a6022fe6feda4413f0",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-20-031255",
+    "api_day_et": "2020-10-15",
+    "api_utc": "2020-10-15T13:47:13Z",
+    "filing_date": "2020-10-14",
+    "header_et": "2020-10-15T09:47:13",
+    "header_sha256": "d55be86501b779f9d7bc913b78655d79a71438839426f11a9eaa43f5cc52b5cf",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-20-045595",
+    "api_day_et": "2021-01-05",
+    "api_utc": "2021-01-05T19:29:46Z",
+    "filing_date": "2020-12-31",
+    "header_et": "2021-01-05T14:29:46",
+    "header_sha256": "3ea66569733adacd6e46ed808901ae042b1c48739e77e0396fde1f58f78dd76b",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001213900-23-083943",
+    "api_day_et": "2023-11-06",
+    "api_utc": "2023-11-06T22:35:12Z",
+    "filing_date": "2023-10-30",
+    "header_et": "2023-11-06T17:35:12",
+    "header_sha256": "f2cf3c81d3153f166f5201e923b1f406d8d5bfce1e0ac155f4f26b1e08961f57",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-13-001318",
+    "api_day_et": "2013-03-11",
+    "api_utc": "2013-03-11T12:24:55Z",
+    "filing_date": "2013-03-08",
+    "header_et": "2013-03-11T08:24:55",
+    "header_sha256": "8405ab432a6ff2bcab298c653b6cca36aaec8c58e34710dd0992afe5de708849",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-17-000273",
+    "api_day_et": "2017-01-12",
+    "api_utc": "2017-01-12T14:51:20Z",
+    "filing_date": "2017-01-11",
+    "header_et": "2017-01-12T09:51:20",
+    "header_sha256": "d60958d5d099809b412e057e48a98935c45fac4589e01cc8193a0fa5a3c293f2",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-19-003215",
+    "api_day_et": "2019-05-07",
+    "api_utc": "2019-05-07T12:20:13Z",
+    "filing_date": "2019-05-06",
+    "header_et": "2019-05-07T08:20:13",
+    "header_sha256": "3fb1e5c2dd1a2e9291e5969383423851ef0c74cd21bf24a7c9a0e8ced521308b",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-19-003217",
+    "api_day_et": "2019-05-07",
+    "api_utc": "2019-05-07T12:20:32Z",
+    "filing_date": "2019-05-06",
+    "header_et": "2019-05-07T08:20:32",
+    "header_sha256": "535164aca3fa04a6f123e1fbf44f64a7100b7299f7d1fbaab745186677d2d591",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-21-002304",
+    "api_day_et": "2021-03-01",
+    "api_utc": "2021-03-01T19:56:04Z",
+    "filing_date": "2021-02-24",
+    "header_et": "2021-03-01T14:56:04",
+    "header_sha256": "dd1614e9386b979819aaf42f677bc937593f3a382db7c18926be649b6c3e5e14",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:34Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001214659-24-016539",
+    "api_day_et": "2024-09-19",
+    "api_utc": "2024-09-19T16:05:58Z",
+    "filing_date": "2024-09-17",
+    "header_et": "2024-09-19T12:05:58",
+    "header_sha256": "217daa23c31dac971780651f0a13bf6a3a6aa64e4ae4d5aa1dafd29723e7850d",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:35Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001262463-19-000067",
+    "api_day_et": "2019-03-28",
+    "api_utc": "2019-03-28T16:10:37Z",
+    "filing_date": "2019-03-22",
+    "header_et": "2019-03-28T12:10:37",
+    "header_sha256": "6defe517b220ea6843dac184548f899804e8fb407258d0b0977492c1d8e3a5ef",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:35Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001299933-12-001003",
+    "api_day_et": "2012-04-30",
+    "api_utc": "2012-04-30T13:16:07Z",
+    "filing_date": "2012-04-27",
+    "header_et": "2012-04-30T09:16:07",
+    "header_sha256": "a99cd8c5410332dabe2c64041505045f13316464cbe0696e0fde6aa8bdac16b3",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001341141-15-000012",
+    "api_day_et": "2015-02-24",
+    "api_utc": "2015-02-24T12:23:59Z",
+    "filing_date": "2015-02-23",
+    "header_et": "2015-02-24T07:23:59",
+    "header_sha256": "a6c22ece0aa6f48cf584d0763d3675fcabd7c6ea190522a7e413ac1fcc95ccbb",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001354488-12-005530",
+    "api_day_et": "2012-11-02",
+    "api_utc": "2012-11-02T13:08:55Z",
+    "filing_date": "2012-11-01",
+    "header_et": "2012-11-02T09:08:55",
+    "header_sha256": "7b1c8fbbd42a920210a3bef70da10a8663bdb1574d08b0ed19c1abce76c64200",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001367920-19-000051",
+    "api_day_et": "2019-10-30",
+    "api_utc": "2019-10-30T10:45:17Z",
+    "filing_date": "2019-10-29",
+    "header_et": "2019-10-30T06:45:17",
+    "header_sha256": "ed2533e7f8c57fdd2e3b3f34aaee92351231e6a79c2c3a70ff401ab8a84612db",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001376474-20-000054",
+    "api_day_et": "2020-02-28",
+    "api_utc": "2020-02-28T16:24:52Z",
+    "filing_date": "2020-02-27",
+    "header_et": "2020-02-28T11:24:52",
+    "header_sha256": "45b8eb7d89abceab10a3190fd9c28ad16803dceeca1f06145e21a718647143c0",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001376474-20-000056",
+    "api_day_et": "2020-03-04",
+    "api_utc": "2020-03-04T15:02:01Z",
+    "filing_date": "2020-03-03",
+    "header_et": "2020-03-04T10:02:01",
+    "header_sha256": "ab5f0a6dde6cb8076a2d63dc1cbd91f073e8f112566059af14801244332ec9ab",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:43Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001380277-17-000003",
+    "api_day_et": "2017-11-29",
+    "api_utc": "2017-11-29T15:24:48Z",
+    "filing_date": "2017-11-28",
+    "header_et": "2017-11-29T10:24:48",
+    "header_sha256": "9217264f800e7fa19db21419bd5a02c66ae17f5747195b7afbea7d639ea04673",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:43Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001393905-18-000128",
+    "api_day_et": "2018-04-05",
+    "api_utc": "2018-04-05T16:05:41Z",
+    "filing_date": "2018-04-04",
+    "header_et": "2018-04-05T12:05:41",
+    "header_sha256": "b0df64c9cf8a463e0e66816ef7040f7e9501883ade7d7852e05d5aaefde83b37",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:45Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001393905-21-000042",
+    "api_day_et": "2021-02-08",
+    "api_utc": "2021-02-08T14:20:54Z",
+    "filing_date": "2021-02-05",
+    "header_et": "2021-02-08T09:20:54",
+    "header_sha256": "db9303eadeee9d8062df7a32bf628552bbdedd1032346037bdd17dee451ae923",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:45Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001398432-13-000731",
+    "api_day_et": "2013-11-14",
+    "api_utc": "2013-11-14T14:25:10Z",
+    "filing_date": "2013-11-13",
+    "header_et": "2013-11-14T09:25:10",
+    "header_sha256": "b80823d20dc27eb70b0dea3e4d1a27c2d8df4a28c3a6832065b379e724a4749d",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001398432-13-000786",
+    "api_day_et": "2013-12-05",
+    "api_utc": "2013-12-05T14:44:18Z",
+    "filing_date": "2013-12-04",
+    "header_et": "2013-12-05T09:44:18",
+    "header_sha256": "44c7fccddd9018306d6f08da99e5ccd1d8d4cc6e70548694967c8891385e791a",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001410087-11-000016",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-31T01:41:41Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T20:41:41",
+    "header_sha256": "2e3958351a63a336536d36630abb1b0f6c5a57488e277306552dbaaae5078484",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:48Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001410187-22-000004",
+    "api_day_et": "2022-07-25",
+    "api_utc": "2022-07-25T12:30:53Z",
+    "filing_date": "2022-07-22",
+    "header_et": "2022-07-25T08:30:53",
+    "header_sha256": "11ad328a9af400515cf8e3c63a24b0f960fbe50eded4d5a7beea8da4864b59a9",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:48Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001415889-12-001318",
+    "api_day_et": "2012-08-29",
+    "api_utc": "2012-08-29T11:52:48Z",
+    "filing_date": "2012-08-27",
+    "header_et": "2012-08-29T07:52:48",
+    "header_sha256": "d763feb73ce534cc7208c3cc4f2b5e2de873ffd212557517a4da39afb2181b1e",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:48Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001432315-12-000004",
+    "api_day_et": "2012-08-20",
+    "api_utc": "2012-08-20T11:35:13Z",
+    "filing_date": "2012-08-16",
+    "header_et": "2012-08-20T07:35:13",
+    "header_sha256": "8c0733741f0f0b5283dbcc5fe2abaedba9919b165c5cc7c343094945238f97ed",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:49Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-12-013333",
+    "api_day_et": "2013-01-02",
+    "api_utc": "2013-01-02T14:42:40Z",
+    "filing_date": "2012-12-31",
+    "header_et": "2013-01-02T09:42:40",
+    "header_sha256": "13ec2b522f935406c95e9d0c67b27dead60e7006e5f2562fa48e3cca9b029f4c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-13-005121",
+    "api_day_et": "2013-05-06",
+    "api_utc": "2013-05-06T11:57:45Z",
+    "filing_date": "2013-05-02",
+    "header_et": "2013-05-06T07:57:45",
+    "header_sha256": "2b53fca1bbb864e6194d59726cac59205a56d27b6d5b043b08234541a3c22b75",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-14-013983",
+    "api_day_et": "2014-08-04",
+    "api_utc": "2014-08-04T11:39:19Z",
+    "filing_date": "2014-08-01",
+    "header_et": "2014-08-04T07:39:19",
+    "header_sha256": "4ed3fc3ee0b4de28ee73747ec323ddd676210c3ad13af5d78bc2b6b5910ec4d7",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-14-018548",
+    "api_day_et": "2014-10-21",
+    "api_utc": "2014-10-21T12:25:48Z",
+    "filing_date": "2014-10-20",
+    "header_et": "2014-10-21T08:25:48",
+    "header_sha256": "de1a9fb2c0bafa600bc20fee0d573446a69894f5401c519313bab0a434e3f075",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-15-001225",
+    "api_day_et": "2015-01-27",
+    "api_utc": "2015-01-27T12:32:44Z",
+    "filing_date": "2015-01-26",
+    "header_et": "2015-01-27T07:32:44",
+    "header_sha256": "643f096b3b68d2c71157ab9fdd52c8715b69c0c949e9766b796820b535ec834e",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-15-016537",
+    "api_day_et": "2015-08-28",
+    "api_utc": "2015-08-28T15:09:51Z",
+    "filing_date": "2015-08-27",
+    "header_et": "2015-08-28T11:09:51",
+    "header_sha256": "03b573aebb0aac7ce0ec71edb26e291b1ef6044388d7ce049b599d03dd725f58",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-16-031135",
+    "api_day_et": "2016-05-09",
+    "api_utc": "2016-05-09T12:49:06Z",
+    "filing_date": "2016-05-06",
+    "header_et": "2016-05-09T08:49:06",
+    "header_sha256": "22a599921b0efc5b9f3bd996121720f0208b39c83710eb9187792d2db18917e4",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-16-032244",
+    "api_day_et": "2016-05-19",
+    "api_utc": "2016-05-19T15:50:26Z",
+    "filing_date": "2016-05-18",
+    "header_et": "2016-05-19T11:50:26",
+    "header_sha256": "f87eb6afddf0e2276a1649cd3e9fa4dcdd89821ce6f3cc96af834f85c0c0ae2c",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-16-032672",
+    "api_day_et": "2016-05-24",
+    "api_utc": "2016-05-24T11:56:23Z",
+    "filing_date": "2016-05-23",
+    "header_et": "2016-05-24T07:56:23",
+    "header_sha256": "a7cffe7b21a52497bf4530e2b72cf580e7b71c55af3a0e726d401507827f0fea",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-16-032839",
+    "api_day_et": "2016-05-27",
+    "api_utc": "2016-05-27T11:46:00Z",
+    "filing_date": "2016-05-26",
+    "header_et": "2016-05-27T07:46:00",
+    "header_sha256": "26112f58baea3cf6254fd7d532c789a4393b26a4f06e2ffaf4b426dbeadbb475",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:53Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-16-033352",
+    "api_day_et": "2016-06-07",
+    "api_utc": "2016-06-07T13:02:38Z",
+    "filing_date": "2016-06-06",
+    "header_et": "2016-06-07T09:02:38",
+    "header_sha256": "2492a76e589cd4f671a8d961340291229b39f959afbe7fd0512800a2d8d6ea72",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001437749-21-008846",
+    "api_day_et": "2021-04-14",
+    "api_utc": "2021-04-14T15:07:35Z",
+    "filing_date": "2021-04-13",
+    "header_et": "2021-04-14T11:07:35",
+    "header_sha256": "d381ddee2d1f6006458292335f3fc43937065a7843a7d8124985c2d9c384e4ab",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001445866-17-000820",
+    "api_day_et": "2017-06-08",
+    "api_utc": "2017-06-08T14:02:16Z",
+    "filing_date": "2017-06-07",
+    "header_et": "2017-06-08T10:02:16",
+    "header_sha256": "7c801ceb778310a695b3b5b703cc712bcf6650843de487563dadabda817977f8",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001445866-17-000822",
+    "api_day_et": "2017-06-08",
+    "api_utc": "2017-06-08T14:01:52Z",
+    "filing_date": "2017-06-07",
+    "header_et": "2017-06-08T10:01:52",
+    "header_sha256": "36ec94686dc5788e978a6b7f41020bef3b29ec9fea02af84a11a81b5d749d412",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001446687-11-000028",
+    "api_day_et": "2011-12-30",
+    "api_utc": "2011-12-30T23:26:23Z",
+    "filing_date": "2012-01-03",
+    "header_et": "2011-12-30T18:26:23",
+    "header_sha256": "06a26298994aa555112cff846494351518ddd650bbd1a10f4ed856f47c0631ff",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:56Z",
+    "why": [
+     "acceptance_day_outside_windows"
+    ]
+   },
+   {
+    "accession": "0001469709-17-000059",
+    "api_day_et": "2017-04-11",
+    "api_utc": "2017-04-11T15:49:48Z",
+    "filing_date": "2017-04-10",
+    "header_et": "2017-04-11T11:49:48",
+    "header_sha256": "1987339fc0d0bbb44f9512214fe1756db59d4cb5835ef0ab078d3889c9e3e999",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001469709-18-000040",
+    "api_day_et": "2018-03-21",
+    "api_utc": "2018-03-21T13:08:32Z",
+    "filing_date": "2018-03-20",
+    "header_et": "2018-03-21T09:08:32",
+    "header_sha256": "bef01c1e835c50d7d8aac92cc6d01202b9fb2a6728acaa486d486cb2677d33ff",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001469709-18-000048",
+    "api_day_et": "2018-03-29",
+    "api_utc": "2018-03-29T15:36:00Z",
+    "filing_date": "2018-03-28",
+    "header_et": "2018-03-29T11:36:00",
+    "header_sha256": "8de4f2fa46ed4d2d34d3866930e2c9633c6abf5209233d2b3b3d513f4b6f6b1b",
+    "match": true,
+    "requested_at": "2026-12-11T06:00:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001469709-18-000056",
+    "api_day_et": "2018-04-05",
+    "api_utc": "2018-04-05T15:56:41Z",
+    "filing_date": "2018-04-04",
+    "header_et": "2018-04-05T11:56:41",
+    "header_sha256": "199436e45d710bdedf8e0aaf542f8a60bbfe1e8a1eebeea937e5c9e2bfe6d1ba",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001471242-12-000763",
+    "api_day_et": "2012-08-08",
+    "api_utc": "2012-08-08T13:55:00Z",
+    "filing_date": "2012-05-18",
+    "header_et": "2012-08-08T09:55:00",
+    "header_sha256": "9302ca8992f94e701e7edbb113e29d984181904cd25d1e7814e7ee584f4c950d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001471242-12-001481",
+    "api_day_et": "2012-11-20",
+    "api_utc": "2012-11-20T15:15:28Z",
+    "filing_date": "2012-11-19",
+    "header_et": "2012-11-20T10:15:28",
+    "header_sha256": "76dbd565b0cc5a39541687e84ba68d0c2bc4a800eddc7d073854e3a806a6c7eb",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001471242-14-000368",
+    "api_day_et": "2014-10-07",
+    "api_utc": "2014-10-07T11:59:52Z",
+    "filing_date": "2014-10-06",
+    "header_et": "2014-10-07T07:59:52",
+    "header_sha256": "acbe7c0afa6658da0a15fc12a257f5f67fa5401bef5a4a3dafb4a9493a349937",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-14-003483",
+    "api_day_et": "2014-07-07",
+    "api_utc": "2014-07-07T11:49:42Z",
+    "filing_date": "2014-07-02",
+    "header_et": "2014-07-07T07:49:42",
+    "header_sha256": "99e258b6451ead0dded34ed995af95ae17e536507ba5296e2a8cb82314b63724",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-16-010892",
+    "api_day_et": "2016-06-17",
+    "api_utc": "2016-06-17T13:44:23Z",
+    "filing_date": "2016-06-16",
+    "header_et": "2016-06-17T09:44:23",
+    "header_sha256": "e81dd97a43a38f1de8d6d12021e4fa43dea69b7ff8aa1826e0a65120d2d41696",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-16-010905",
+    "api_day_et": "2016-06-20",
+    "api_utc": "2016-06-20T12:27:41Z",
+    "filing_date": "2016-06-17",
+    "header_et": "2016-06-20T08:27:41",
+    "header_sha256": "245de20704b780e3bdab65c51fcf7976b24cb799f91d58331f6ddf2d49a2d4bc",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-16-011570",
+    "api_day_et": "2016-08-01",
+    "api_utc": "2016-08-01T11:56:03Z",
+    "filing_date": "2016-07-29",
+    "header_et": "2016-08-01T07:56:03",
+    "header_sha256": "97721cd4f79186544c537271aecb786f8f0c2c90c11967b1552b405cff99b9d9",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-16-013644",
+    "api_day_et": "2016-11-21",
+    "api_utc": "2016-11-21T12:37:05Z",
+    "filing_date": "2016-11-18",
+    "header_et": "2016-11-21T07:37:05",
+    "header_sha256": "c42d1d59aef84bb5d8aa0341b41835f4807fa12bee18b49ddc02a2736c5c0ab3",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-19-003509",
+    "api_day_et": "2019-06-14",
+    "api_utc": "2019-06-14T17:32:58Z",
+    "filing_date": "2019-06-13",
+    "header_et": "2019-06-14T13:32:58",
+    "header_sha256": "d99b6f8db3ee6ea4ed40f87afb1f7719f2bfc4b3a5bc7a1582c896f0b2f97e82",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-21-000833",
+    "api_day_et": "2021-02-17",
+    "api_utc": "2021-02-17T14:56:30Z",
+    "filing_date": "2021-02-16",
+    "header_et": "2021-02-17T09:56:30",
+    "header_sha256": "aeca5edb5eda510ae637628e0d271d99d033d847827f2c20507f09ec664fe369",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:05Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001477932-21-006335",
+    "api_day_et": "2021-09-16",
+    "api_utc": "2021-09-16T15:35:23Z",
+    "filing_date": "2021-09-15",
+    "header_et": "2021-09-16T11:35:23",
+    "header_sha256": "898ca53f018955ce6dd4b5b5e6a47262c0fac775666f7691a4e3aa68bf5dc8d2",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:06Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-13-002112",
+    "api_day_et": "2013-11-01",
+    "api_utc": "2013-11-01T16:18:21Z",
+    "filing_date": "2013-10-31",
+    "header_et": "2013-11-01T12:18:21",
+    "header_sha256": "ecf92b2f15e18b7c2afec313ebaf0705840cba271123f1aed9e3de0aa926af28",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-14-000040",
+    "api_day_et": "2014-01-08",
+    "api_utc": "2014-01-08T13:57:21Z",
+    "filing_date": "2014-01-07",
+    "header_et": "2014-01-08T08:57:21",
+    "header_sha256": "b615f416261ef3dae089c2afd7d2310637a6f35b9553d49d1c5726606ff0c5f3",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-14-000842",
+    "api_day_et": "2014-03-27",
+    "api_utc": "2014-03-27T13:49:43Z",
+    "filing_date": "2014-03-26",
+    "header_et": "2014-03-27T09:49:43",
+    "header_sha256": "3ee74dd6cd921c13fec9b140f87a563470091177ce1f254f68ff210b732e9edc",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:07Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-14-000985",
+    "api_day_et": "2014-04-02",
+    "api_utc": "2014-04-02T12:52:14Z",
+    "filing_date": "2014-04-01",
+    "header_et": "2014-04-02T08:52:14",
+    "header_sha256": "3e3e5485bdcc20d239d4cb68d87bd397e3cf5bb00a5703b59e0b1113f823807d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-14-002865",
+    "api_day_et": "2014-09-08",
+    "api_utc": "2014-09-08T11:23:19Z",
+    "filing_date": "2014-09-05",
+    "header_et": "2014-09-08T07:23:19",
+    "header_sha256": "bbb6229f928f70862d8de67e02ab44222ccefdc6e9665842b4dd3eb783318ef9",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-15-000674",
+    "api_day_et": "2015-02-27",
+    "api_utc": "2015-02-27T19:19:55Z",
+    "filing_date": "2015-02-26",
+    "header_et": "2015-02-27T14:19:55",
+    "header_sha256": "f031d4f0e84161be1249f7d8fc44b50cc2048933b1716a27fae106fe6a167b71",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-15-004485",
+    "api_day_et": "2015-09-24",
+    "api_utc": "2015-09-24T13:51:46Z",
+    "filing_date": "2015-09-23",
+    "header_et": "2015-09-24T09:51:46",
+    "header_sha256": "0a12bd2f13379caa3b43c9b1c7092e7a2fd21c74d2916eb88c8abb111fbbb925",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-15-004582",
+    "api_day_et": "2015-09-30",
+    "api_utc": "2015-09-30T12:26:57Z",
+    "filing_date": "2015-09-29",
+    "header_et": "2015-09-30T08:26:57",
+    "header_sha256": "1f79104bd2aa3c25350eaf0c9217b8e2edefa1b5a58d7903dfcf5da2518edbe5",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:08Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-16-008325",
+    "api_day_et": "2016-03-29",
+    "api_utc": "2016-03-29T16:28:23Z",
+    "filing_date": "2016-03-28",
+    "header_et": "2016-03-29T12:28:23",
+    "header_sha256": "ff17c39e7f7a9254bac7e10b7f1681ca457b61b758efcda24b65be341b024d26",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-16-008654",
+    "api_day_et": "2016-04-06",
+    "api_utc": "2016-04-06T11:31:41Z",
+    "filing_date": "2016-04-05",
+    "header_et": "2016-04-06T07:31:41",
+    "header_sha256": "cf86381b708de1f473a73ff0a1dfc66f08275f4294ab5a0fd7a3f590fac0948e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-16-008657",
+    "api_day_et": "2016-04-06",
+    "api_utc": "2016-04-06T11:30:28Z",
+    "filing_date": "2016-04-05",
+    "header_et": "2016-04-06T07:30:28",
+    "header_sha256": "c0a14c848ff0f4670a2b98ee4b81d82cd129fd2fc86732fabbfebba4707df30b",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:09Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-16-010967",
+    "api_day_et": "2016-06-21",
+    "api_utc": "2016-06-21T13:09:55Z",
+    "filing_date": "2016-06-20",
+    "header_et": "2016-06-21T09:09:55",
+    "header_sha256": "7bc31f1e5771b1a44fbeab98df1c2000d1a86cfae1a25d7707615e248481ba7c",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-17-004502",
+    "api_day_et": "2017-05-01",
+    "api_utc": "2017-05-01T11:44:36Z",
+    "filing_date": "2017-04-28",
+    "header_et": "2017-05-01T07:44:36",
+    "header_sha256": "b532a5f62fc5e99f5c83d0a9e330d9da8c98d7d2fb086d84e90e7858cf32f420",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-17-005142",
+    "api_day_et": "2017-05-15",
+    "api_utc": "2017-05-15T11:45:13Z",
+    "filing_date": "2017-05-12",
+    "header_et": "2017-05-15T07:45:13",
+    "header_sha256": "fc43531ea80d72b06cc34f055a2ff57058a40952a2584e3cd02f92227e3faa4e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:10Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-17-011323",
+    "api_day_et": "2017-10-06",
+    "api_utc": "2017-10-06T17:03:02Z",
+    "filing_date": "2017-10-05",
+    "header_et": "2017-10-06T13:03:02",
+    "header_sha256": "cfcf85792f0321f3b85147883f1bb9df8ad9654d62ea753294ac42fb53dd55da",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:11Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-17-013359",
+    "api_day_et": "2017-11-16",
+    "api_utc": "2017-11-16T14:44:44Z",
+    "filing_date": "2017-11-15",
+    "header_et": "2017-11-16T09:44:44",
+    "header_sha256": "9cf6717efd70096dcd94cc06f4a2d19a1e9ebe5cafbaecc9329264c428edaccd",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-18-010884",
+    "api_day_et": "2018-08-07",
+    "api_utc": "2018-08-07T15:04:06Z",
+    "filing_date": "2018-08-02",
+    "header_et": "2018-08-07T11:04:06",
+    "header_sha256": "578f6b76f91f6a6283981ab40d9e1a3a07f130fd0b9d8fd1ad7aa904e5963480",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-18-012987",
+    "api_day_et": "2018-09-10",
+    "api_utc": "2018-09-10T12:28:16Z",
+    "filing_date": "2018-09-07",
+    "header_et": "2018-09-10T08:28:16",
+    "header_sha256": "8e7a68d446d17f35835294e8bad2be21d687444342e3f8cf3be013f453e665fc",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:12Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-19-010414",
+    "api_day_et": "2019-07-10",
+    "api_utc": "2019-07-10T13:55:09Z",
+    "filing_date": "2019-07-09",
+    "header_et": "2019-07-10T09:55:09",
+    "header_sha256": "00df64de5a8fe6ab290b0685c86faf286dfa05b9adb875a92f42b60f890aeafb",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-19-019038",
+    "api_day_et": "2019-12-12",
+    "api_utc": "2019-12-12T15:47:32Z",
+    "filing_date": "2019-12-11",
+    "header_et": "2019-12-12T10:47:32",
+    "header_sha256": "efeddbaa9788493a4bd25cb2a8ece30a3c4c2c4acc629ea39deb1659fe166fd3",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:13Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-21-021658",
+    "api_day_et": "2021-09-02",
+    "api_utc": "2021-09-02T20:25:49Z",
+    "filing_date": "2021-08-31",
+    "header_et": "2021-09-02T16:25:49",
+    "header_sha256": "78c4bd12a51bb7c0eb7fdfd9067f0f39c5848cc5e3c5bcb1a261c45c9006387c",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-21-023045",
+    "api_day_et": "2021-09-20",
+    "api_utc": "2021-09-20T12:47:19Z",
+    "filing_date": "2021-09-17",
+    "header_et": "2021-09-20T08:47:19",
+    "header_sha256": "faf7aae493d96168a4205a0e9f0247768b69e87c433d02b957792857e58e5f2e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:14Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-22-023479",
+    "api_day_et": "2022-08-19",
+    "api_utc": "2022-08-19T21:26:23Z",
+    "filing_date": "2022-08-18",
+    "header_et": "2022-08-19T17:26:23",
+    "header_sha256": "d118d80e9ebfd4e904e82dd4829d5dbc94663c9f2c6f8180639c73edddc19cae",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:15Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-22-035155",
+    "api_day_et": "2022-12-13",
+    "api_utc": "2022-12-13T14:19:10Z",
+    "filing_date": "2022-12-12",
+    "header_et": "2022-12-13T09:19:10",
+    "header_sha256": "58070722eab08ab20aa4c89fc41d77852ac344bb166ced87e0482cf7c4cf1fe6",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:15Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-24-018707",
+    "api_day_et": "2024-05-13",
+    "api_utc": "2024-05-13T12:13:21Z",
+    "filing_date": "2024-05-10",
+    "header_et": "2024-05-13T08:13:21",
+    "header_sha256": "e049304bdfc70fd7b7db2bac73f4ee292b3d380bb02488ea58ab5037197767c4",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:16Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-25-017331",
+    "api_day_et": "2025-10-08",
+    "api_utc": "2025-10-08T13:45:34Z",
+    "filing_date": "2025-10-07",
+    "header_et": "2025-10-08T09:45:34",
+    "header_sha256": "7dd7410ae2f0c58ae6cbf37ce2b3993ae7b52b3103ed00c4515d89f9d504740f",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001493152-25-020886",
+    "api_day_et": "2025-11-06",
+    "api_utc": "2025-11-06T15:36:15Z",
+    "filing_date": "2025-11-05",
+    "header_et": "2025-11-06T10:36:15",
+    "header_sha256": "57ec98da0ad60e3ad94fabf7bbf545eba0a0e7efdc3c8ce0083dbd9a01002e00",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:19Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001498301-20-000079",
+    "api_day_et": "2020-08-10",
+    "api_utc": "2020-08-10T10:52:31Z",
+    "filing_date": "2020-08-07",
+    "header_et": "2020-08-10T06:52:31",
+    "header_sha256": "d10b6e8355abe584d6df570517d08566413f2bd7ade1ba10cb9d3cf2bd588e5c",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001499275-16-000009",
+    "api_day_et": "2016-08-24",
+    "api_utc": "2016-08-24T13:09:37Z",
+    "filing_date": "2016-08-23",
+    "header_et": "2016-08-24T09:09:37",
+    "header_sha256": "db77a3661f8279ca5fc498f60c8ccd9952da6079802290cc5346a7ae5f97c1a8",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001502756-13-000027",
+    "api_day_et": "2013-10-04",
+    "api_utc": "2013-10-04T15:25:59Z",
+    "filing_date": "2013-10-03",
+    "header_et": "2013-10-04T11:25:59",
+    "header_sha256": "cfc7e0096fa2fa250c2d2cb65be997df04df166c6799087e99b76e1312569349",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:20Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001503538-17-000008",
+    "api_day_et": "2017-02-14",
+    "api_utc": "2017-02-14T18:36:42Z",
+    "filing_date": "2017-02-13",
+    "header_et": "2017-02-14T13:36:42",
+    "header_sha256": "c916be7008e45d3ee43b09dc0330e208fba22b6b56fe2f3620a43126db964027",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001510963-16-000086",
+    "api_day_et": "2017-01-02",
+    "api_utc": "2017-01-02T14:15:40Z",
+    "filing_date": "2016-12-29",
+    "header_et": "2017-01-02T09:15:40",
+    "header_sha256": "0459842d813d59519195913683a9799cc7c811e9de65e2014d1fa99766b33eb1",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:22Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001511164-16-001106",
+    "api_day_et": "2016-11-07",
+    "api_utc": "2016-11-07T12:34:35Z",
+    "filing_date": "2016-11-04",
+    "header_et": "2016-11-07T07:34:35",
+    "header_sha256": "eb3568acac2d3ac3d5ed3200c9e18269677f60e65e3f3ab270490aeb3c201046",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001511164-18-000557",
+    "api_day_et": "2018-09-04",
+    "api_utc": "2018-09-04T14:30:51Z",
+    "filing_date": "2018-08-31",
+    "header_et": "2018-09-04T10:30:51",
+    "header_sha256": "622991edbfbaf76aa60ae99c273fdd4313528298c5f00955eeb3f251697f7185",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001520138-16-001275",
+    "api_day_et": "2016-11-30",
+    "api_utc": "2016-11-30T13:48:38Z",
+    "filing_date": "2016-11-29",
+    "header_et": "2016-11-30T08:48:38",
+    "header_sha256": "f4e962741d15a47ca7aee2addb2e15eba2f0188ba53c6aec2a9aa099a5af221e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:23Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001520138-21-000102",
+    "api_day_et": "2021-02-16",
+    "api_utc": "2021-02-16T15:43:34Z",
+    "filing_date": "2021-02-12",
+    "header_et": "2021-02-16T10:43:34",
+    "header_sha256": "5ecdfa0863fe964651a48a41e17d17a5fd5614beb5e76e3a71169fbb270cd5b7",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:24Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001520138-21-000485",
+    "api_day_et": "2021-08-26",
+    "api_utc": "2021-08-26T12:55:28Z",
+    "filing_date": "2021-08-25",
+    "header_et": "2021-08-26T08:55:28",
+    "header_sha256": "530c84f682c7f5437bc362cd4b29dcc9d4306d3364260211d37c6879c2c35b10",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:24Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001528396-23-000024",
+    "api_day_et": "2023-03-07",
+    "api_utc": "2023-03-07T22:33:11Z",
+    "filing_date": "2023-03-03",
+    "header_et": "2023-03-07T17:33:11",
+    "header_sha256": "e02dfd1fad575cf1cede7f49fc4df40d7db8684ffc56b02a25b8e995e5faf59d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:26Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001539497-25-003303",
+    "api_day_et": "2025-12-17",
+    "api_utc": "2025-12-17T15:21:59Z",
+    "filing_date": "2025-12-16",
+    "header_et": "2025-12-17T10:21:59",
+    "header_sha256": "43c09d605c1b120e276e1b397987a9e99fd7e7f905347ff1be35551e3b5cd700",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:27Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001544772-14-000003",
+    "api_day_et": "2014-04-08",
+    "api_utc": "2014-04-08T13:20:35Z",
+    "filing_date": "2014-04-07",
+    "header_et": "2014-04-08T09:20:35",
+    "header_sha256": "fea7c6412fef22d5945921bf0a20f583fd6dd60e697dc9056aa457959514df8d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:27Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001548123-13-000244",
+    "api_day_et": "2013-06-06",
+    "api_utc": "2013-06-06T12:31:20Z",
+    "filing_date": "2013-06-05",
+    "header_et": "2013-06-06T08:31:20",
+    "header_sha256": "20fa133cff3e03c6f748222a96f19ac2007df2860657e31f54f9f5d9c77c35f9",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001548123-17-000227",
+    "api_day_et": "2017-10-06",
+    "api_utc": "2017-10-06T13:57:49Z",
+    "filing_date": "2017-10-04",
+    "header_et": "2017-10-06T09:57:49",
+    "header_sha256": "e3ba4f5df3db56fef6c053b6029042400cb426b1efdc98a8b28a8cddc2dc406e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001548123-17-000272",
+    "api_day_et": "2017-11-16",
+    "api_utc": "2017-11-16T20:26:17Z",
+    "filing_date": "2017-11-15",
+    "header_et": "2017-11-16T15:26:17",
+    "header_sha256": "1c80f6022d1ac884d6b7b0ac17dc6093f8452490262d00e17661a32f9bcda929",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:28Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001548123-18-000024",
+    "api_day_et": "2018-02-28",
+    "api_utc": "2018-02-28T13:42:20Z",
+    "filing_date": "2018-02-27",
+    "header_et": "2018-02-28T08:42:20",
+    "header_sha256": "5efd30e451cad19325170b499f6ff4cc18d0de15add359a481b4bb23f711fb40",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:29Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001548123-19-000195",
+    "api_day_et": "2019-10-07",
+    "api_utc": "2019-10-07T12:20:04Z",
+    "filing_date": "2019-10-04",
+    "header_et": "2019-10-07T08:20:04",
+    "header_sha256": "ffec358b0bca1989d85b32b9416d2bb46e40ed345e2732eedd12554138ce0831",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001551163-19-000269",
+    "api_day_et": "2019-12-09",
+    "api_utc": "2019-12-09T15:15:48Z",
+    "filing_date": "2019-12-06",
+    "header_et": "2019-12-09T10:15:48",
+    "header_sha256": "52a5281556ea4b5e76b2fb84d63b15134b7f46843497750f544e9d5b654465fa",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:32Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001552781-16-001204",
+    "api_day_et": "2016-01-07",
+    "api_utc": "2016-01-07T15:30:17Z",
+    "filing_date": "2016-01-06",
+    "header_et": "2016-01-07T10:30:17",
+    "header_sha256": "521ddb602105b33d0e6c7ce3acd944447c80fa23099ac7ebdafbe40a2a75c9ab",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001552781-16-001206",
+    "api_day_et": "2016-01-07",
+    "api_utc": "2016-01-07T15:30:17Z",
+    "filing_date": "2016-01-06",
+    "header_et": "2016-01-07T10:30:17",
+    "header_sha256": "cfdf3178eb61922f130b4ad6a9af5705176af41e6ac5e573c8b4b29ab97bb483",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:33Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001552781-17-000234",
+    "api_day_et": "2017-04-26",
+    "api_utc": "2017-04-26T12:29:34Z",
+    "filing_date": "2017-04-25",
+    "header_et": "2017-04-26T08:29:34",
+    "header_sha256": "104489a29764d898c617062675bb60d492cf994e0492d4ba6cf8ccb70c24352c",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:35Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001553326-17-000043",
+    "api_day_et": "2017-11-20",
+    "api_utc": "2017-11-20T12:39:07Z",
+    "filing_date": "2017-11-17",
+    "header_et": "2017-11-20T07:39:07",
+    "header_sha256": "87bf7c64aeb33d645ff6c99b7a8166c341660aed988bdf0f82ec8122dcf1d244",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001553350-16-001810",
+    "api_day_et": "2016-04-01",
+    "api_utc": "2016-04-01T17:14:38Z",
+    "filing_date": "2016-03-31",
+    "header_et": "2016-04-01T13:14:38",
+    "header_sha256": "3df911b42ebd025311c9904fcf86e823df6a4453f1ca1aeaed117bd06fa23903",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:36Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001554795-16-000785",
+    "api_day_et": "2016-08-12",
+    "api_utc": "2016-08-12T14:21:43Z",
+    "filing_date": "2016-08-11",
+    "header_et": "2016-08-12T10:21:43",
+    "header_sha256": "5d9072a2f8b372416dc9cbe58d6d27778bc34a7006475a9791810555ed373795",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001557240-13-000228",
+    "api_day_et": "2013-08-30",
+    "api_utc": "2013-08-30T15:32:51Z",
+    "filing_date": "2013-08-16",
+    "header_et": "2013-08-30T11:32:51",
+    "header_sha256": "fa3b0585bc25c36b15f712345fab812969ebfc2debf2f06ae46e72a920c9f348",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:37Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001558370-22-010044",
+    "api_day_et": "2022-06-15",
+    "api_utc": "2022-06-15T20:17:51Z",
+    "filing_date": "2022-06-08",
+    "header_et": "2022-06-15T16:17:51",
+    "header_sha256": "83e3bb6ed6ccbb39a7524141db1e4d6336954d93c259f78c00b4124970702315",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001561661-16-000009",
+    "api_day_et": "2016-02-17",
+    "api_utc": "2016-02-17T14:50:32Z",
+    "filing_date": "2016-02-16",
+    "header_et": "2016-02-17T09:50:32",
+    "header_sha256": "dd2ee59fe12b7bd0fbc287da76a68f983307e9f950e3ce3d258e3a9ccc4c273e",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:38Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001564590-14-001619",
+    "api_day_et": "2014-04-25",
+    "api_utc": "2014-04-25T13:25:39Z",
+    "filing_date": "2014-04-24",
+    "header_et": "2014-04-25T09:25:39",
+    "header_sha256": "c64897ce0405beba9319f77bb44795e139041e05d7383b353f5440a5620ec099",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:39Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001564590-16-018628",
+    "api_day_et": "2016-05-10",
+    "api_utc": "2016-05-10T13:17:09Z",
+    "filing_date": "2016-05-09",
+    "header_et": "2016-05-10T09:17:09",
+    "header_sha256": "4e9d9dee268eba9d9eea9a91f5bccc2bfa7c0c1dc96680fca3ac122dfa1633f3",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:40Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001570931-16-000089",
+    "api_day_et": "2016-10-31",
+    "api_utc": "2016-10-31T12:42:07Z",
+    "filing_date": "2016-10-28",
+    "header_et": "2016-10-31T08:42:07",
+    "header_sha256": "cfcabd124420eb2a53c0b0a1e890674f0069345b5be36d476311fe03636225cb",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:42Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001571049-15-002628",
+    "api_day_et": "2015-04-06",
+    "api_utc": "2015-04-06T11:52:54Z",
+    "filing_date": "2015-04-03",
+    "header_et": "2015-04-06T07:52:54",
+    "header_sha256": "f52766a358fa4bbc4cdb7b8d3c646fba2d1c1b00d4e2d1ea14397459e3b7e65a",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:43Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001574842-14-000014",
+    "api_day_et": "2014-03-27",
+    "api_utc": "2014-03-27T13:14:17Z",
+    "filing_date": "2014-03-26",
+    "header_et": "2014-03-27T09:14:17",
+    "header_sha256": "9d90e56409579ad5767a5220319307dc69458fcde72de67ea27cd4596b7fbaec",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:43Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001599916-21-000034",
+    "api_day_et": "2021-03-11",
+    "api_utc": "2021-03-11T14:33:27Z",
+    "filing_date": "2021-03-10",
+    "header_et": "2021-03-11T09:33:27",
+    "header_sha256": "6eff9bfc2e094a76db2249552a8e87f1c71b2913737e7d54949bf926d745b703",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:44Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001615774-17-003486",
+    "api_day_et": "2017-07-06",
+    "api_utc": "2017-07-06T11:53:36Z",
+    "filing_date": "2017-07-05",
+    "header_et": "2017-07-06T07:53:36",
+    "header_sha256": "5535fe5336e8ace05968c3cf95903635d03f7d8a7f15a0b7b1b132738b3b1696",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:45Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001628280-15-000888",
+    "api_day_et": "2015-02-23",
+    "api_utc": "2015-02-23T12:36:38Z",
+    "filing_date": "2015-02-20",
+    "header_et": "2015-02-23T07:36:38",
+    "header_sha256": "a7a8ca1c0d145a21a43a13d7d37d1fb37cb6a35d4db0a2ddc2aae213a4d64667",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:45Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001628280-16-021486",
+    "api_day_et": "2016-11-15",
+    "api_utc": "2016-11-15T17:41:40Z",
+    "filing_date": "2016-11-14",
+    "header_et": "2016-11-15T12:41:40",
+    "header_sha256": "f9f3cf8ca28da0798fb48d478c5eb44d29d66b3ac900238f32ab44881fee7960",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:46Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001628280-19-012803",
+    "api_day_et": "2019-10-30",
+    "api_utc": "2019-10-30T19:54:42Z",
+    "filing_date": "2019-10-29",
+    "header_et": "2019-10-30T15:54:42",
+    "header_sha256": "a3fd2c9b0f57bbc2747214afcc7d547fa32eee1efab2cde5c7747fc3049344fa",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:46Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001631256-16-000016",
+    "api_day_et": "2016-05-09",
+    "api_utc": "2016-05-09T12:45:26Z",
+    "filing_date": "2016-05-06",
+    "header_et": "2016-05-09T08:45:26",
+    "header_sha256": "414a3fa5d52c1ded957de19064ec547829dd24728ea4f07d790c10c21453e603",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:47Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001640334-19-002089",
+    "api_day_et": "2019-10-22",
+    "api_utc": "2019-10-22T16:38:58Z",
+    "filing_date": "2019-10-21",
+    "header_et": "2019-10-22T12:38:58",
+    "header_sha256": "a8818dafef3e5741292813de456b7e357586d9c701c087bd89b79ce9f1a09158",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001640334-22-000691",
+    "api_day_et": "2022-04-01",
+    "api_utc": "2022-04-01T18:22:58Z",
+    "filing_date": "2022-03-31",
+    "header_et": "2022-04-01T14:22:58",
+    "header_sha256": "5c06cfed65be5bb34a8cde5835ed3d095854e150190063e869a1ad97f49fd2ce",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:50Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001654954-16-002420",
+    "api_day_et": "2016-09-29",
+    "api_utc": "2016-09-29T20:37:56Z",
+    "filing_date": "2016-09-28",
+    "header_et": "2016-09-29T16:37:56",
+    "header_sha256": "cd1ff7c6f8c871bc4ac796de3dbb28af0fee1f08b66559f4274f4061f4a6cc23",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001654954-17-009350",
+    "api_day_et": "2017-10-12",
+    "api_utc": "2017-10-12T14:14:43Z",
+    "filing_date": "2017-09-25",
+    "header_et": "2017-10-12T10:14:43",
+    "header_sha256": "063f1a4c20a5b2bb37a5edaad91db852c315a21ba3814b3b197d66b98da30b82",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:51Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-16-000486",
+    "api_day_et": "2016-11-07",
+    "api_utc": "2016-11-07T12:37:20Z",
+    "filing_date": "2016-11-04",
+    "header_et": "2016-11-07T07:37:20",
+    "header_sha256": "95f76527fd31638c88222ea820aff513a0dea0b540e1e0af8d18ad8b755b8c0a",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-17-000520",
+    "api_day_et": "2017-03-09",
+    "api_utc": "2017-03-09T13:11:21Z",
+    "filing_date": "2017-03-08",
+    "header_et": "2017-03-09T08:11:21",
+    "header_sha256": "489f07528a641d7d3e06cfa39e236edd323133ca3f649cd62587c380c38501e9",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:52Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-17-000961",
+    "api_day_et": "2017-04-18",
+    "api_utc": "2017-04-18T17:26:11Z",
+    "filing_date": "2017-04-17",
+    "header_et": "2017-04-18T13:26:11",
+    "header_sha256": "3626966b7ce2ae60be66a2602735a7441092717ce8175a59f67135323a490a83",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:53Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-17-001880",
+    "api_day_et": "2017-07-28",
+    "api_utc": "2017-07-28T13:54:30Z",
+    "filing_date": "2017-07-27",
+    "header_et": "2017-07-28T09:54:30",
+    "header_sha256": "328722d686a2561500d1025e6e44ca5217ea51374f88dba668066bc2aca85d9d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:53Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-17-002196",
+    "api_day_et": "2017-08-23",
+    "api_utc": "2017-08-23T14:42:08Z",
+    "filing_date": "2017-08-22",
+    "header_et": "2017-08-23T10:42:08",
+    "header_sha256": "1b0d3ba5de55526b901d601f3f405ec0d86bae6be99df98461da9dc1e8effb03",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-17-002462",
+    "api_day_et": "2017-09-25",
+    "api_utc": "2017-09-25T12:17:33Z",
+    "filing_date": "2017-09-22",
+    "header_et": "2017-09-25T08:17:33",
+    "header_sha256": "9e1c9e8a30e7102602da805199983bdeadb379d714d469c82ab25db69594d76c",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-18-000906",
+    "api_day_et": "2018-04-05",
+    "api_utc": "2018-04-05T11:38:54Z",
+    "filing_date": "2018-04-03",
+    "header_et": "2018-04-05T07:38:54",
+    "header_sha256": "e305f5e252e57749e40fa4758d2371deb396fdcea2e3defbcf71384aae083ac5",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-18-000945",
+    "api_day_et": "2018-04-09",
+    "api_utc": "2018-04-09T12:55:43Z",
+    "filing_date": "2018-04-06",
+    "header_et": "2018-04-09T08:55:43",
+    "header_sha256": "989681e5473b663d7cb53beb4a06bd0c99886bb40a30930e3543b177776ef4c2",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-19-000194",
+    "api_day_et": "2019-01-28",
+    "api_utc": "2019-01-28T17:08:11Z",
+    "filing_date": "2019-01-25",
+    "header_et": "2019-01-28T12:08:11",
+    "header_sha256": "c3bdaee28d772fede5f6aa84ca6f487eca5d5a8544ea17e6039c4f8dcb70d426",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:54Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-19-000198",
+    "api_day_et": "2019-01-28",
+    "api_utc": "2019-01-28T17:16:42Z",
+    "filing_date": "2019-01-25",
+    "header_et": "2019-01-28T12:16:42",
+    "header_sha256": "9290d6d7e160d75d7331899ae6eb5e72061a2dabeec0f8e9d0f5e8fdf6aabd3d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-19-000200",
+    "api_day_et": "2019-01-28",
+    "api_utc": "2019-01-28T13:52:09Z",
+    "filing_date": "2019-01-25",
+    "header_et": "2019-01-28T08:52:09",
+    "header_sha256": "324d5701172be0876add9f8cca8f872eceeec62aeeeab8855f8ac3e656392925",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-19-003142",
+    "api_day_et": "2019-10-03",
+    "api_utc": "2019-10-03T17:57:50Z",
+    "filing_date": "2019-10-02",
+    "header_et": "2019-10-03T13:57:50",
+    "header_sha256": "52ede320d981b4f79f912bf1ce138bb9fa22b9db246591ef5cb4042561084b58",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-20-000676",
+    "api_day_et": "2020-03-04",
+    "api_utc": "2020-03-04T14:55:37Z",
+    "filing_date": "2020-03-03",
+    "header_et": "2020-03-04T09:55:37",
+    "header_sha256": "ddba5c9f0766c6d484fedddf3c0a5c8ba33628843068ad3fa019aea6c8533e90",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:55Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-21-003074",
+    "api_day_et": "2021-07-26",
+    "api_utc": "2021-07-26T13:59:04Z",
+    "filing_date": "2021-07-23",
+    "header_et": "2021-07-26T09:59:04",
+    "header_sha256": "0171ceebae5d6f3fa68f385da0b93b5d0affbdd3448abea7914c03ff79a55094",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-21-003075",
+    "api_day_et": "2021-07-28",
+    "api_utc": "2021-07-28T14:47:44Z",
+    "filing_date": "2021-07-23",
+    "header_et": "2021-07-28T10:47:44",
+    "header_sha256": "bb91489b3ade33cc74fda094c26c1064f37d40a91fd6571bf21c3fd91c7d5363",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-21-003144",
+    "api_day_et": "2021-07-29",
+    "api_utc": "2021-07-29T14:34:23Z",
+    "filing_date": "2021-07-28",
+    "header_et": "2021-07-29T10:34:23",
+    "header_sha256": "9ba7476789c9dacb9f9af37709e7915d5c89672bdb2258dfb6dec667cca127df",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:56Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001683168-23-001719",
+    "api_day_et": "2023-03-28",
+    "api_utc": "2023-03-28T14:18:26Z",
+    "filing_date": "2023-03-24",
+    "header_et": "2023-03-28T10:18:26",
+    "header_sha256": "ece72f2432095ffea586497aeedab4862f022fb5ba9a1854239615ef10ba7fa3",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001688016-19-000051",
+    "api_day_et": "2019-09-05",
+    "api_utc": "2019-09-05T15:01:29Z",
+    "filing_date": "2019-09-04",
+    "header_et": "2019-09-05T11:01:29",
+    "header_sha256": "05ae59bea1dc8aa9a847ca6f57fca0e13b479f012d808d422148eb9998bbc501",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001707451-18-000011",
+    "api_day_et": "2018-04-05",
+    "api_utc": "2018-04-05T11:38:28Z",
+    "filing_date": "2018-04-03",
+    "header_et": "2018-04-05T07:38:28",
+    "header_sha256": "0bfec92b8cd7faec812e6cb9ecfeb97ae6c4425a7daea5c97e966ba200bf4cf1",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:57Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001707451-18-000020",
+    "api_day_et": "2018-06-13",
+    "api_utc": "2018-06-13T14:59:31Z",
+    "filing_date": "2018-06-12",
+    "header_et": "2018-06-13T10:59:31",
+    "header_sha256": "bb560ec6cfd77cc8c137242616861ffa4914a88df5ce7b17b7619d0faf9031af",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001707451-18-000039",
+    "api_day_et": "2018-09-05",
+    "api_utc": "2018-09-05T16:18:46Z",
+    "filing_date": "2018-09-04",
+    "header_et": "2018-09-05T12:18:46",
+    "header_sha256": "f654f56fb3b8988c4bb9a49010dc7c93cc59db67da4557fb8144a56a0439825d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001707451-18-000046",
+    "api_day_et": "2018-10-30",
+    "api_utc": "2018-10-30T19:35:44Z",
+    "filing_date": "2018-10-29",
+    "header_et": "2018-10-30T15:35:44",
+    "header_sha256": "92c23fd1f63021a806ebd7de14d4564f10dcb4f80b5fa19dc04e9be11b8e2274",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:58Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001721868-21-000761",
+    "api_day_et": "2021-11-10",
+    "api_utc": "2021-11-10T14:03:51Z",
+    "filing_date": "2021-11-09",
+    "header_et": "2021-11-10T09:03:51",
+    "header_sha256": "cb3617b6934642739560ead213bb754b2e555ebd6fc3088bb46e5e0873bbf611",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001721868-22-000059",
+    "api_day_et": "2022-05-17",
+    "api_utc": "2022-05-17T14:21:03Z",
+    "filing_date": "2022-01-19",
+    "header_et": "2022-05-17T10:21:03",
+    "header_sha256": "f499cfedeabde4a3e240a6c5e47a08753e6a19e0b7791ced50e600472a5dab9d",
+    "match": true,
+    "requested_at": "2026-12-11T06:01:59Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001760319-19-000021",
+    "api_day_et": "2019-10-25",
+    "api_utc": "2019-10-25T15:27:51Z",
+    "filing_date": "2019-10-24",
+    "header_et": "2019-10-25T11:27:51",
+    "header_sha256": "056a9a7d2e27da805fb82c8d322c59afece6573becbf2f954f057e5ac13b11cb",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001804585-23-000007",
+    "api_day_et": "2023-04-10",
+    "api_utc": "2023-04-10T15:57:36Z",
+    "filing_date": "2023-04-07",
+    "header_et": "2023-04-10T11:57:36",
+    "header_sha256": "9acbb82a3723b6d1a22335b9c5bdcd37dfcb3972a99fee04744835feca1a6943",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:00Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001829126-25-005926",
+    "api_day_et": "2025-08-08",
+    "api_utc": "2025-08-08T13:44:25Z",
+    "filing_date": "2025-08-07",
+    "header_et": "2025-08-08T09:44:25",
+    "header_sha256": "355ec65327817cf5e7045c35cc8f8cfd5ac2635b15b9324a479ae837e8b83efa",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001903596-22-000297",
+    "api_day_et": "2022-05-17",
+    "api_utc": "2022-05-17T14:15:17Z",
+    "filing_date": "2022-05-16",
+    "header_et": "2022-05-17T10:15:17",
+    "header_sha256": "969e075039a38b7f68d2853282ecd737051dde3e42a526ce7b0e79d92484bc23",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001903596-22-000298",
+    "api_day_et": "2022-05-17",
+    "api_utc": "2022-05-17T14:15:42Z",
+    "filing_date": "2022-05-16",
+    "header_et": "2022-05-17T10:15:42",
+    "header_sha256": "adc9b0364d274112e6acd9b24e0568534c5ccbcff5d112b109ccb683bd36abed",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001903596-22-000424",
+    "api_day_et": "2022-07-12",
+    "api_utc": "2022-07-12T13:55:58Z",
+    "filing_date": "2022-07-07",
+    "header_et": "2022-07-12T09:55:58",
+    "header_sha256": "27e9aba9b15fcbc54a37ae7d53f179fc833129509687cd14c03f325f6c30cb75",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:01Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001903596-22-000679",
+    "api_day_et": "2022-10-26",
+    "api_utc": "2022-10-26T16:26:11Z",
+    "filing_date": "2022-10-25",
+    "header_et": "2022-10-26T12:26:11",
+    "header_sha256": "ca8759e0326069ce637396bd398988688c494e5ee1990d00a3eaccee689b8cda",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:03Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   },
+   {
+    "accession": "0001903596-25-000560",
+    "api_day_et": "2025-12-16",
+    "api_utc": "2025-12-16T14:58:31Z",
+    "filing_date": "2025-11-28",
+    "header_et": "2025-12-16T09:58:31",
+    "header_sha256": "139a924462a5ed3ba28a5fa0f2b3c51fbae97a76f4f27d6e2ac60ed235a77c0d",
+    "match": true,
+    "requested_at": "2026-12-11T06:02:04Z",
+    "why": [
+     "filing_date_before_acceptance_day"
+    ]
+   }
+  ],
+  "rows_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
+  "selected": 419
+ },
+ "reads": "acceptance instants, filing dates, forms and item numbers only; no price, return or outcome",
+ "schema": "d0-g2-edge-checks/1",
+ "started_at": "2026-12-11T05:58:55Z"
+}

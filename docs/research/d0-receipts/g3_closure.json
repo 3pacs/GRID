@@ -1,0 +1,55 @@
+{
+ "closed_at": "2026-12-11",
+ "closed_by": "Claude (research owner)",
+ "closes": "A liquid-equity universe whose liquidity measure is point-in-time (the 60 sessions ending the session before acceptance; identity uses later data, see does_not) now exists for every D1 event (contract section 5.1): the reviewed, hash-pinned builder analysis/d1_universe.py (module sha256 4ef3ac45..., merged in #1620 at 7305013c after 17 independent reviews) ran once, from a clean clone at that commit, on the G2 acceptance rows, a read-only security_master export and the Tiingo small-cap store (price vintage 2026-11-19). Of 417,870 D1 events (8-K, Item 2.02 or 1.01/2.01/1.02, accepted 2012-2025), 95,578 are members (trailing 60-session median dollar volume at or above $20M, ending the session before acceptance), 209,431 are below the floor and the rest are refused with a named reason. Every row says why; the counts are in the receipt. The build wrote no close, volume, return or outcome.",
+ "does_not": [
+  "admit either input: tiingo.eod_incl_delisted and universe.liquid_us_equity_pit stay CANDIDATE_UNREVIEWED; both were retrieved or built in 2026, so their clock 4 applies and is unqualified, and historical use stays PROXY / DIAGNOSTIC_ONLY",
+  "close G15 or open the D1 holdout: the build read holdout close x volume only inside the sealed builder (owner decision 2026-12-11), and nothing from it but membership, the median dollar volume and exclusion reasons was written; no return, outcome or price is in any receipt",
+  "cover every listed company: the store holds only Tiingo's included companies (common shares of US companies, permanent id prefix US, not depositary receipts, funds, preferreds, units, warrants or blank-check shells). Of 16,471 included companies, 6,895 have no price file (268 of them still active) and 105 more have one with no traded day, so 7,000 have no panel file. NO_PRICE_FILE_AT_A refuses 52,593 events, 16.2 % of development events and 8.8 % of holdout events, falling from 7,445 in 2012 to 1,596 in 2025. For 7,434 of them, at least one ticker the refused CIKs ever held names an included company with no panel file (no price file, or one with no traded day) and none names an included company with a panel file (matched by ticker string, without dates; tickers that name a non-included company or none in the store are ignored). That count is neither a bound nor an attribution: ticker reuse can move it either way, and no receipt shows the causes of the other 45,159. Refusals are most frequent in the early development years; where would-be members fall among them is unknown",
+  "say which refused events would have been members: refused events have no dollar volume, so the exclusion share among would-be members is unknown. Refused (any status other than MEMBER or BELOW_FLOOR): 33.1 % of development events and 20.6 % of holdout events",
+  "rest identity on data as of each event: security_master is the 2026-12-11 table state (built from filings, with silent holdings kept open 400 days past the last filing), and a price file's owner is the entity holding its ticker on the file's last traded day, which can be after acceptance. These link identity, not liquidity; the receipt counts the residuals: 86 member events resolve to a file whose ticker the entity began claiming within 30 days of the file's end (the acquirer-adopts-target shape), and 2,051 member events have another entity holding the file's ticker on the session before acceptance",
+  "resolve dual-class issuers: an entity with owned files under two tickers is refused (MULTIPLE_SHARE_CLASSES, 1,151 events, 62-110 a year)",
+  "measure close availability by the deadline D, or check Tiingo's bars against another source",
+  "settle whether universe refusals count as exclusions under contract section 5.4 rule 1 (HOLD when exclusions exceed 10 % in either cell): refusals are 33.1 % of development and 20.6 % of holdout events, so if they count no D1 cell can reach GO on this universe; this is to be ruled before any look",
+  "rule on the identity look-ahead: the identity rules use data after the decision cutoff (the 2026-12-11 security_master state; a file's owner fixed on its last traded day), which contract sections 5.1 and 7.7 bar from admission; admission of universe.liquid_us_equity_pit needs the reviewer's ruling on this and on refusals that may track survivorship, besides clock 4"
+ ],
+ "evidence": [
+  {
+   "path": "docs/research/d0-receipts/g3_universe.result.json",
+   "sha256": "d9c7d365893c981ea41b512989b37298c411707d4ef79105fb2d1b41d751c905"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_universe_summary.result.json",
+   "sha256": "09f38987a6d02dad85d50b32f1555ab9ab2079ca88979d34009b4804c5065ebe"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_tiingo_store.result.json",
+   "sha256": "6c8e2a34b927bb7c5398e97803e845f37097bd2d39c116e132baf5f90fb4cd74"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_universe_run.sh",
+   "sha256": "2ad8bbb23f8a31bfe4cec7412aa0d9231068300c0088d1471b5848f4b210e4b1"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_universe_receipt.py",
+   "sha256": "0f08295e4bd6d8303f005ca5886ba6a64511f8b5b9226855ad153dd847a5fc71"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_security_master_export.py",
+   "sha256": "c651c2e4c7a5d53735d16706620fef07e26c291764182a2857d028cae4df4e33"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_tiingo_store_build.sh",
+   "sha256": "156a1d6910cead1096356388b69a3c37cc887c4ad33c324c039a20398c3f4648"
+  },
+  {
+   "path": "docs/research/d0-receipts/g3_security_master_export.result.json",
+   "sha256": "e4e350cba4a2e1a5b3f0aabab66caddb66f443e365306e9435258f16a0c5060e"
+  }
+ ],
+ "gap": "G3",
+ "gap_text": "no point-in-time liquid-equity universe",
+ "issue": "https://github.com/3pacs/GRID/issues/1129",
+ "schema": "d0-gap-closure/1",
+ "state": "CLOSED"
+}

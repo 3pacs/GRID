@@ -15,6 +15,9 @@ Usage:
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
 
 from loguru import logger as log
 from sqlalchemy import text
@@ -141,16 +144,84 @@ def _upsert_connection(conn, actor_a: str, actor_b: str, relationship: str, stre
     """), {"a": actor_a, "b": actor_b, "rel": relationship, "s": strength})
 
 
+# wealth_flows has no unique key, and every run reads all of signal_data
+# again, so a plain INSERT wrote each flow once more per run: by 2026-12-11
+# about 20-30k copies a day, with 99,515 distinct flows among 1.65M rows.
+# A flow is the same flow when these five values match (the natural key
+# intelligence.wealth_tracker.persist_wealth_flows also uses). The keys
+# already stored are read once per run (about 2 s on griddb) and checked in
+# memory: a per-row lookup would walk the from_actor index, and one actor
+# (us_government) has over 170k rows.
+#
+# This stops a run from writing again what an earlier, finished run stored
+# (sequential runs: the daily Hermes job). It is not an exactly-once
+# guarantee: two runs that overlap can each load the keys before the other
+# inserts, and both write the same flow. Only a unique key on wealth_flows
+# closes that, and adding one (with the cleanup of stored copies) is a
+# separately reviewed database change. Readers collapse copies either way
+# (intelligence.wealth_tracker.read_flows).
+_existing_flows: set[tuple[Any, ...]] | None = None
+
+
+def _amount_key(value: Any) -> Decimal:
+    """The stored NUMERIC an amount becomes (psycopg2 sends repr(float))."""
+    if isinstance(value, float):
+        return Decimal(repr(value))
+    return Decimal(value)
+
+
+def _flow_day(value: Any) -> date | None:
+    """A flow date as a date (signal_date may come back as a datetime)."""
+    if value is None or (isinstance(value, date) and not isinstance(value, datetime)):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    return date.fromisoformat(str(value)[:10])
+
+
+def _flow_key(from_actor: Any, to_entity: Any, amount: Any, day: date | None,
+              implication: Any) -> tuple[Any, ...]:
+    return (from_actor, to_entity, None if amount is None else _amount_key(amount),
+            day, implication)
+
+
+def _load_existing_flows(conn) -> set[tuple[Any, ...]]:
+    rows = conn.execute(text("""
+        SELECT DISTINCT from_actor, to_entity, amount_estimate, flow_date, implication
+        FROM wealth_flows
+    """)).fetchall()
+    return {_flow_key(r[0], r[1], r[2], _flow_day(r[3]), r[4]) for r in rows}
+
+
 def _upsert_flow(conn, from_actor: str, to_entity: str, amount: float,
-                 confidence: str, flow_date, implication: str):
-    """Insert a wealth flow."""
+                 confidence: str, flow_date, implication: str) -> bool:
+    """Write a wealth flow unless it is stored already. True when written.
+
+    Skips a flow already stored under the same natural key (by this run or
+    an earlier one; an overlapping run can still write it too, see above),
+    and a flow
+    dated after today: a reader of "recent flows" would otherwise serve it
+    before it happened (docs GRID-FUTURE-DATED-ROWS-20260927; gov-contract
+    signals carry quarter and performance dates up to months ahead).
+    """
+    global _existing_flows
+    day = _flow_day(flow_date)
+    if day is not None and day > date.today():
+        return False
+    if _existing_flows is None:
+        _existing_flows = _load_existing_flows(conn)
+    key = _flow_key(from_actor, to_entity, amount, day, implication)
+    if key in _existing_flows:
+        return False
     conn.execute(text("""
         INSERT INTO wealth_flows (from_actor, to_entity, amount_estimate, confidence, flow_date, implication)
         VALUES (:fa, :te, :amt, :conf, :fd, :imp)
     """), {
         "fa": from_actor, "te": to_entity, "amt": amount,
-        "conf": confidence, "fd": flow_date, "imp": implication,
+        "conf": confidence, "fd": day, "imp": implication,
     })
+    _existing_flows.add(key)
+    return True
 
 
 def enrich_insider_connections(engine) -> dict:
@@ -194,9 +265,9 @@ def enrich_insider_connections(engine) -> dict:
             if magnitude and float(magnitude) > 0:
                 is_buy = "buy" in (direction or "").lower()
                 imp = f"Insider {'bought' if is_buy else 'sold'} ${float(magnitude):,.0f} of {ticker}"
-                _upsert_flow(conn, actor_id, corp_id, float(magnitude),
-                             confidence or "derived", signal_date, imp)
-                stats["flows"] += 1
+                if _upsert_flow(conn, actor_id, corp_id, float(magnitude),
+                                confidence or "derived", signal_date, imp):
+                    stats["flows"] += 1
 
             insider_tickers[actor_id].add(ticker)
             ticker_insiders[ticker].add(actor_id)
@@ -259,9 +330,9 @@ def enrich_congressional_connections(engine) -> dict:
             if magnitude and float(magnitude) > 0:
                 is_buy = "buy" in (direction or "").lower() or "purchase" in (direction or "").lower()
                 imp = f"Congress member {'bought' if is_buy else 'sold'} ${float(magnitude):,.0f} of {ticker}"
-                _upsert_flow(conn, actor_id, corp_id, float(magnitude),
-                             confidence or "derived", signal_date, imp)
-                stats["flows"] += 1
+                if _upsert_flow(conn, actor_id, corp_id, float(magnitude),
+                                confidence or "derived", signal_date, imp):
+                    stats["flows"] += 1
 
             congress_tickers[actor_id].add(ticker)
             ticker_congress[ticker].add(actor_id)
@@ -348,10 +419,10 @@ def enrich_gov_contracts(engine) -> dict:
                 stats["connections"] += 1
 
             if amount > 0:
-                _upsert_flow(conn, "us_government", corp_id, amount,
-                             "confirmed", signal_date,
-                             f"Gov contract ${amount:,.0f} to {ticker}")
-                stats["flows"] += 1
+                if _upsert_flow(conn, "us_government", corp_id, amount,
+                                "confirmed", signal_date,
+                                f"Gov contract ${amount:,.0f} to {ticker}"):
+                    stats["flows"] += 1
 
         # Companies sharing the same agency → co_contractor
         co = 0
@@ -513,10 +584,10 @@ def enrich_fara_foreign_lobbying(engine) -> dict:
             except (ValueError, TypeError):
                 amount = 0
             if amount > 0 and principal:
-                _upsert_flow(conn, principal_id if principal else lobby_id, lobby_id,
-                             amount, "confirmed", signal_date,
-                             f"Foreign lobbying ${amount:,.0f} from {principal or 'unknown'}")
-                stats["flows"] += 1
+                if _upsert_flow(conn, principal_id if principal else lobby_id, lobby_id,
+                                amount, "confirmed", signal_date,
+                                f"Foreign lobbying ${amount:,.0f} from {principal or 'unknown'}"):
+                    stats["flows"] += 1
 
         log.info("FARA enrichment: {s}", s=stats)
     return stats
@@ -608,9 +679,9 @@ def enrich_institutional_flows(engine) -> dict:
             if amount > 0:
                 is_buy = "buy" in (direction or "").lower() or "increase" in (direction or "").lower()
                 imp = f"Fund {'increased' if is_buy else 'decreased'} position ${amount:,.0f} in {ticker}"
-                _upsert_flow(conn, fund_id, corp_id, amount,
-                             confidence or "derived", signal_date, imp)
-                stats["flows"] += 1
+                if _upsert_flow(conn, fund_id, corp_id, amount,
+                                confidence or "derived", signal_date, imp):
+                    stats["flows"] += 1
 
             fund_tickers[fund_id].add(ticker)
 
@@ -687,7 +758,11 @@ def enrich_congress_insider_overlap(engine) -> dict:
 
 
 def main():
+    global _existing_flows
     engine = get_db_engine()
+    # Hermes calls main() daily in one long-lived process: read the stored
+    # flow keys afresh each run, not from yesterday's set.
+    _existing_flows = None
 
     log.info("=== Starting FULL connection enrichment from signal_data ===")
 

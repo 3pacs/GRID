@@ -1,0 +1,19 @@
+# TEMPLATE — NOT INSTALLED. See grid-gex-levels-read-receipt.service.template.
+# Two minutes before the paper log's pre-open, which the trial's cron line starts at 08:45 New
+# York. In New York time, so the slot does not move with daylight saving. The runner opens its
+# bracket only before 08:44:30, so a late start is a logged refusal, never a receipt.
+# No catch-up after downtime: a receipt cannot be written after the read it brackets.
+# deploy-sync: managed  (deploys reinstall this unit when the template changes; see deploy/systemd/README.md)
+
+[Unit]
+Description=Run the GRID GEX-levels v1 read receipt two minutes before the paper log's pre-open
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:43:00 America/New_York
+Persistent=false
+RandomizedDelaySec=0
+AccuracySec=1s
+Unit=grid-gex-levels-read-receipt.service
+
+[Install]
+WantedBy=timers.target

@@ -124,6 +124,7 @@ def grid_briefing() -> dict[str, Any]:
         "top_signals": [],
         "active_predictions": [],
         "notable_flows": [],
+        "flow_trends": None,
         "summary_stats": {},
     }
 
@@ -213,28 +214,28 @@ def grid_briefing() -> dict[str, Any]:
         except Exception as exc:
             log.debug("MCP briefing: active predictions query failed: {e}", e=str(exc))
 
-        # Notable wealth flows (last 7 days)
+        # Notable wealth flows (last 7 days): distinct flows, none dated
+        # after today, with names, kind and side, plus the 7-day trend
+        # against the 7 days before (intelligence.wealth_tracker).
         try:
-            rows = conn.execute(
-                text(
-                    "SELECT flow_date, from_actor, to_entity, amount_estimate, "
-                    "confidence, implication "
-                    "FROM wealth_flows "
-                    "WHERE flow_date >= :cutoff "
-                    "ORDER BY amount_estimate DESC NULLS LAST "
-                    "LIMIT 10"
-                ),
-                {"cutoff": week_ago},
-            ).fetchall()
-            for r in rows:
+            from intelligence.wealth_tracker import flow_trends, read_flows
+
+            recent = read_flows(conn, days=7, limit=10, today=today)
+            for f in recent["flows"]:
                 brief["notable_flows"].append({
-                    "date": _iso(r[0]),
-                    "from": r[1],
-                    "to": r[2],
-                    "amount_estimate": _safe_float(r[3]),
-                    "confidence": r[4] or "estimated",
-                    "implication": r[5],
+                    "date": f["date"],
+                    "kind": f["kind"],
+                    "side": f["side"],
+                    "from": f["from"],
+                    "from_name": f["from_name"],
+                    "to": f["to"],
+                    "to_name": f["to_name"],
+                    "amount_estimate": f["amount_usd"],
+                    "volume": f["volume"],
+                    "confidence": f["confidence"] or "estimated",
+                    "implication": f["implication"],
                 })
+            brief["flow_trends"] = flow_trends(conn, days=7, top=3, today=today)
         except Exception as exc:
             log.debug("MCP briefing: notable flows query failed: {e}", e=str(exc))
 
@@ -683,28 +684,27 @@ def grid_actor(name: str) -> dict[str, Any]:
         except Exception as exc:
             log.debug("MCP actor: identity query failed for {n}: {e}", n=name, e=str(exc))
 
-        # Wealth flows
+        # Wealth flows: stored by actor id, so resolve the name (or id)
+        # first; distinct flows, newest first, none dated after today.
         try:
-            rows = conn.execute(
-                text(
-                    "SELECT flow_date, from_actor, to_entity, amount_estimate, "
-                    "confidence, implication "
-                    "FROM wealth_flows "
-                    "WHERE UPPER(from_actor) = UPPER(:n) "
-                    "   OR UPPER(to_entity) = UPPER(:n) "
-                    "ORDER BY flow_date DESC "
-                    "LIMIT 50"
-                ),
-                {"n": name},
-            ).fetchall()
-            for r in rows:
+            from intelligence.wealth_tracker import read_flows, resolve_actor_ids
+
+            ids = resolve_actor_ids(conn, name)
+            flows = read_flows(conn, days=None, actor_ids=ids, limit=50, order="recent")
+            dossier["actor_ids"] = ids
+            for f in flows["flows"]:
                 dossier["wealth_flows"].append({
-                    "date": _iso(r[0]),
-                    "from": r[1],
-                    "to": r[2],
-                    "amount_estimate": _safe_float(r[3]),
-                    "confidence": r[4] or "estimated",
-                    "implication": r[5],
+                    "date": f["date"],
+                    "kind": f["kind"],
+                    "side": f["side"],
+                    "from": f["from"],
+                    "from_name": f["from_name"],
+                    "to": f["to"],
+                    "to_name": f["to_name"],
+                    "amount_estimate": f["amount_usd"],
+                    "volume": f["volume"],
+                    "confidence": f["confidence"] or "estimated",
+                    "implication": f["implication"],
                 })
         except Exception as exc:
             log.debug("MCP actor: wealth flows query failed for {n}: {e}", n=name, e=str(exc))

@@ -67,6 +67,15 @@ Rule:
   concrete action. A verdict='high' with ticket=None is still a high-
   conviction signal, but it failed generator preconditions (e.g.
   missing current_price).
+
+Ranking-only calls (GRID #1423)
+-------------------------------
+
+A caller with no point-in-time price (the universe ranker and its weekly
+sweep) passes ``attempt_ticket=False``. The ticket stage is then not run
+at all: ``trade_ticket`` is None, nothing is added to ``stage_errors``,
+and ``ticket_not_attempted`` carries ``TICKET_NOT_ATTEMPTED_RANKING_ONLY``.
+The verdict is computed exactly as for any other call.
 """
 
 from __future__ import annotations
@@ -83,6 +92,12 @@ from sqlalchemy.engine import Engine
 
 
 _VERDICT_ORDER: tuple[str, ...] = ("no_trade", "low", "medium", "high")
+
+# Why the ticket stage was not run on a call with ``attempt_ticket=False``
+# (GRID #1423). A skip is not a stage error: the caller chose not to ticket.
+TICKET_NOT_ATTEMPTED_RANKING_ONLY: str = (
+    "ranking_only: the caller supplies no point-in-time price, so the ticket stage is not run"
+)
 
 
 def _downgrade_verdict(verdict: str) -> str:
@@ -184,6 +199,9 @@ class DecisionResponse:
     unified_verdict: str                # no_trade / low / medium / high
     verdict_reasons: list[str]
     stage_errors: dict[str, str] = field(default_factory=dict)
+    # None when the ticket stage ran (its refusal, if any, is in
+    # stage_errors["trade_ticket"]); otherwise why it was not run (#1423).
+    ticket_not_attempted: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         def _ser(obj: Any) -> Any:
@@ -208,6 +226,7 @@ class DecisionResponse:
             "unified_verdict": self.unified_verdict,
             "verdict_reasons": list(self.verdict_reasons),
             "stage_errors": dict(self.stage_errors),
+            "ticket_not_attempted": self.ticket_not_attempted,
         }
 
 
@@ -382,12 +401,18 @@ def should_i_trade(
     horizon_days: int = 7,
     instrument: str = "equity",
     llm_client: Any = None,
+    attempt_ticket: bool = True,
 ) -> DecisionResponse:
     """Run the full confidence stack for ``ticker`` and return a
     unified decision response.
 
     Any single stage failing degrades that stage to None but never
     raises — the operator always gets a response, even if partial.
+
+    ``attempt_ticket=False`` (GRID #1423) is for ranking-only callers that
+    have no point-in-time price: the ticket stage is not run and records
+    no stage error; ``ticket_not_attempted`` says why. The verdict is the
+    same either way.
     """
     stage_errors: dict[str, str] = {}
 
@@ -430,16 +455,21 @@ def should_i_trade(
         unified_verdict = "no_trade"
         reasons.append("required check failed: " + ", ".join(sorted(required_errors)))
 
-    ticket, err = _run_trade_ticket(
-        provenance_report,
-        account_size_usd=account_size_usd,
-        current_price=current_price,
-        vol_30d=vol_30d,
-        instrument=instrument,
-        unified_verdict=unified_verdict,
-    )
-    if err:
-        stage_errors["trade_ticket"] = err
+    ticket: Any | None = None
+    ticket_not_attempted: str | None = None
+    if attempt_ticket:
+        ticket, err = _run_trade_ticket(
+            provenance_report,
+            account_size_usd=account_size_usd,
+            current_price=current_price,
+            vol_30d=vol_30d,
+            instrument=instrument,
+            unified_verdict=unified_verdict,
+        )
+        if err:
+            stage_errors["trade_ticket"] = err
+    else:
+        ticket_not_attempted = TICKET_NOT_ATTEMPTED_RANKING_ONLY
 
     return DecisionResponse(
         ticker=ticker.upper(),
@@ -454,4 +484,5 @@ def should_i_trade(
         unified_verdict=unified_verdict,
         verdict_reasons=reasons,
         stage_errors=stage_errors,
+        ticket_not_attempted=ticket_not_attempted,
     )

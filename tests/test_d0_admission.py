@@ -119,6 +119,9 @@ def _build(root: Path, hid: str, n: int) -> dict:
             g["closure"] = _closure(root, g["id"], **extra)
             if g["id"] == "G15":
                 g15_sha = g["closure"]["evidence"]["sha256"]
+        elif "closure" in g:  # a committed closure of another gap is checked too: its evidence travels with the world
+            ev = g["closure"]["evidence"]["path"]
+            _write(root, ev, (M.REPO / ev).read_bytes())
     h = next(h for h in m["hypotheses"] if h["id"] == hid)
     h.update(status="ADMITTED", required_inputs=list(spec["required_inputs"]),
              blocking_gaps=list(spec["blocking_gaps"]),

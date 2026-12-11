@@ -1,0 +1,15 @@
+{
+ "count_command": "python3 -c '\nimport json,collections\nc=collections.Counter()\nfor l in open(EXPORT):\n    r=json.loads(l); c[(r[\"t\"], r.get(\"id_scheme\"))]+=1\nprint(c)\n'",
+ "count_command_note": "EXPORT stands for the export file's path, which is private and not recorded. The counts were written into this receipt in #1635; the command that took them was added after the fact, in #1636, from the record of the session that ran it.",
+ "file_sha256": "4623bb29a4d2da283c48ec993d13a54c88d3383758d5d258b7f63eb76fc70d8a",
+ "measured": "counted from the export file on 2026-12-11 after the run (the export script's own printed counts were not kept), by the command in count_command; file mtime as written_at_utc",
+ "rows": {
+  "security_identifiers_cik": 22401,
+  "security_identifiers_ticker": 33826,
+  "security_master": 22401
+ },
+ "schema": "g3-identity-export-counts/1",
+ "script": "docs/research/d0-receipts/g3_security_master_export.py",
+ "script_sha256": "c651c2e4c7a5d53735d16706620fef07e26c291764182a2857d028cae4df4e33",
+ "written_at_utc": "2026-12-11T06:44:44Z"
+}

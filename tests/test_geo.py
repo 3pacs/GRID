@@ -7,6 +7,7 @@ import inspect
 import json
 from unittest.mock import MagicMock
 
+import pytest
 
 from api.routers.geo import FINANCIAL_CENTERS, _extract_geo
 
@@ -111,6 +112,32 @@ class TestExtractGeo:
         result = _extract_geo(meta, "")
         assert result is None
 
+    def test_zero_coordinates_are_a_real_position(self):
+        assert _extract_geo({"lat": 0, "lng": 0}, "") == {"lat": 0.0, "lng": 0.0}
+        assert _extract_geo({"lat": "0", "lng": 12.5}, "") == {"lat": 0.0, "lng": 12.5}
+
+    def test_coordinate_bounds_are_inclusive(self):
+        assert _extract_geo({"lat": 90, "lng": -180}, "") == {"lat": 90.0, "lng": -180.0}
+        assert _extract_geo({"lat": "-90", "lng": "180"}, "") == {"lat": -90.0, "lng": 180.0}
+
+    @pytest.mark.parametrize(
+        ("lat", "lng"),
+        [
+            ("NaN", "12"), ("12", "nan"), ("Infinity", "1"), ("1", "-inf"),
+            (float("nan"), 1), (1, float("inf")),
+            (90.0001, 10), (10, -180.5), ("91", "10"), pytest.param(10**400, 10, id="huge-int"),
+            (True, "7"), ("7", False), ([1], 2), ({"v": 1}, 2), (None, 2), ("", "1"),
+        ],
+    )
+    def test_unusable_direct_coordinates_place_nothing(self, lat, lng):
+        assert _extract_geo({"lat": lat, "lng": lng}, "") is None
+
+    def test_unusable_direct_coordinates_fall_back_to_the_country(self):
+        us = {"lat": FINANCIAL_CENTERS["US"]["lat"], "lng": FINANCIAL_CENTERS["US"]["lng"]}
+        for lat, lng in [("NaN", "1"), (95, 0), (True, 1)]:
+            assert _extract_geo({"lat": lat, "lng": lng, "country": "US"}, "") == us
+        assert _extract_geo({"lat": "Infinity", "lng": 1}, "Federal Reserve Board") == us
+
     def test_lowercase_country_code(self):
         meta = {"jurisdiction": "uk"}
         result = _extract_geo(meta, "")
@@ -166,6 +193,7 @@ def _make_mock_result(rows):
     """Create a mock result object that returns the given rows via .mappings().all()."""
     mock_mappings = MagicMock()
     mock_mappings.all.return_value = rows
+    mock_mappings.__iter__.return_value = iter(rows)
     mock_result = MagicMock()
     mock_result.mappings.return_value = mock_mappings
     return mock_result
@@ -275,17 +303,22 @@ class TestGeoActorsEndpoint:
     def test_actors_returns_structure(self):
         engine, conn = _make_mock_engine()
 
-        conn.execute.return_value = _make_mock_result([
-            {
-                "id": 1,
-                "name": "Federal Reserve",
-                "category": "sovereign",
-                "tier": 1,
-                "influence_score": 0.95,
-                "net_worth_estimate": None,
-                "metadata": json.dumps({"jurisdiction": "US"}),
-            }
-        ])
+        # Percent branch: nothing; 0-1 branch: one row.
+        conn.execute.side_effect = [
+            _make_mock_result([]),
+            _make_mock_result([
+                {
+                    "id": 1,
+                    "name": "Federal Reserve",
+                    "category": "sovereign",
+                    "tier": 1,
+                    "influence_score": 0.95,
+                    "influence_01": 0.95,
+                    "net_worth_estimate": None,
+                    "metadata": json.dumps({"jurisdiction": "US"}),
+                }
+            ]),
+        ]
 
         from api.routers.geo import get_geo_actors
 
@@ -323,6 +356,7 @@ class TestGeoActorsEndpoint:
                 "category": None,
                 "tier": None,
                 "influence_score": 0.5,
+                "influence_01": 0.5,
                 "net_worth_estimate": None,
                 "metadata": None,
             }
@@ -336,6 +370,163 @@ class TestGeoActorsEndpoint:
 
         # No geo for "Mystery Corp" with no metadata -> filtered out
         assert result["count"] == 0
+
+
+class TestGeoActorsPlaceableBinds:
+    """The SQL placeable test is bound from the constants _extract_geo uses."""
+
+    def test_binds_come_from_financial_centers_and_name_hints(self):
+        from api.routers.geo import FINANCIAL_CENTERS, NAME_HINTS, _locatable_params
+
+        params = _locatable_params()
+        assert params["center_codes"] == list(FINANCIAL_CENTERS)
+        fragments = [x for patterns, _ in NAME_HINTS for x in patterns]
+        assert params["name_like"] == [f"%{x}%" for x in fragments]
+        # A LIKE wildcard in a fragment would match more than _extract_geo's "in".
+        assert not any(c in x for x in fragments for c in "%_\\")
+        assert all(x == x.lower() for x in fragments)
+
+    def test_name_hints_place_like_before(self):
+        from api.routers.geo import FINANCIAL_CENTERS, _extract_geo
+
+        for name, code in [
+            ("Federal Reserve Board", "US"), ("Bank of England", "UK"),
+            ("Bank of Japan", "JP"), ("PBOC", "CN"), ("ECB", "DE"),
+        ]:
+            fc = FINANCIAL_CENTERS[code]
+            assert _extract_geo(None, name) == {"lat": fc["lat"], "lng": fc["lng"]}
+        assert _extract_geo(None, "Nobody In Particular") is None
+
+
+class TestGeoActorsInfluenceScale:
+    """/api/v1/geo/actors reads influence_score on one 0-1 scale.
+
+    These pin the queries' shape; tests/test_geo_actors_pg.py proves their
+    behaviour on PostgreSQL (NULL, NaN, infinities, mixed scales, LIMIT).
+    """
+
+    def test_returns_the_selected_0_1_value(self):
+        from decimal import Decimal
+
+        engine, conn = _make_mock_engine()
+        conn.execute.side_effect = [
+            _make_mock_result([{
+                "id": 7,
+                "name": "Percent Actor",
+                "category": "billionaire",
+                "tier": "regional",
+                "influence_score": Decimal("55"),
+                "influence_01": Decimal("0.55"),
+                "net_worth_estimate": None,
+                "metadata": json.dumps({"jurisdiction": "US"}),
+            }]),
+            _make_mock_result([]),
+        ]
+
+        from api.routers.geo import get_geo_actors
+
+        result = _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=100, engine=engine, _=None)
+        )
+
+        assert result["actors"][0]["influence"] == 0.55
+        assert isinstance(result["actors"][0]["influence"], float)
+
+    def _calls(self, conn):
+        return [
+            (" ".join(str(c[0][0]).split()), c[0][0].compile().params)
+            for c in conn.execute.call_args_list
+        ]
+
+    def test_two_index_ordered_branches_read_from_a_stream(self):
+        from decimal import Decimal
+
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([])
+
+        from api.routers.geo import _FETCH, _MAX_SCAN, get_geo_actors
+
+        result = _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=100, engine=engine, _=None)
+        )
+        assert result == {"actors": [], "count": 0, "truncated": False}
+
+        (pct_sql, pct), (frac_sql, frac) = self._calls(conn)
+        # Percent branch: finite scores above 1, scaled and capped at 1.
+        assert "LEAST(influence_score / 100.0, 1) AS influence_01" in pct_sql
+        assert "influence_score > 1 AND influence_score < 'Infinity'" in pct_sql
+        assert "influence_score >= :min_pct" in pct_sql
+        assert pct["min_pct"] == Decimal("30.0")
+        # 0-1 branch, above the floor the percent rows set (none here).
+        assert "influence_score <= 1 AND influence_score >= :min_inf" in frac_sql
+        assert "influence_score > :above" in frac_sql
+        assert frac["min_inf"] == Decimal("0.3")
+        assert frac["above"] == Decimal(-1)
+        for sql, params in ((pct_sql, pct), (frac_sql, frac)):
+            # Each reads idx_actors_influence in order, bounded, from a stream.
+            assert sql.endswith("ORDER BY influence_score DESC LIMIT :max_scan")
+            assert params["max_scan"] == _MAX_SCAN
+            assert "(:cat IS NULL OR category = :cat)" in sql
+            assert params["cat"] is None
+            # The prefilter tests each country key on its own.
+            assert sql.count("= ANY(:center_codes)") == 3
+            assert "lower(name) LIKE ANY(:name_like)" in sql
+        for call in conn.execute.call_args_list:
+            opts = call[0][0].get_execution_options()
+            assert opts["stream_results"] is True
+            assert opts["yield_per"] == _FETCH
+
+    def test_unplaced_rows_never_take_a_slot_and_the_read_stops_when_settled(self):
+        from decimal import Decimal
+
+        from api.routers.geo import get_geo_actors
+
+        def row(i, score, meta, pct=False):
+            v = Decimal(score)
+            return {
+                "id": i, "name": f"a{i}", "category": None, "tier": None,
+                "influence_score": v, "influence_01": min(v / 100, Decimal(1)) if pct else v,
+                "net_worth_estimate": None, "metadata": meta,
+            }
+
+        bad = json.dumps({"lat": "bad", "lng": "12"})
+        us = json.dumps({"jurisdiction": "US"})
+        engine, conn = _make_mock_engine()
+        frac_rows = [row(9, "0.99", bad), row(7, "0.90", us), row(6, "0.80", us), row(5, "0.70", us)]
+        frac_result = _make_mock_result(frac_rows)
+        frac_iter = iter(frac_rows)
+        frac_result.mappings.return_value.__iter__.return_value = frac_iter
+        conn.execute.side_effect = [
+            _make_mock_result([row(20, "95", bad, pct=True), row(21, "85", us, pct=True)]),
+            frac_result,
+        ]
+
+        result = _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=3, engine=engine, _=None)
+        )
+
+        # 0.95 (bad) and 0.99 (bad) take no slot; 0.85 percent, then 0.90 and
+        # 0.80 fill three, so the 0.70 row is never needed.
+        assert [a["id"] for a in result["actors"]] == [7, 21, 6]
+        assert result["truncated"] is False
+        assert next(frac_iter)["id"] == 5  # left unread
+        frac_result.close.assert_called_once()
+
+    def test_category_filters_both_branches(self):
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([])
+
+        from api.routers.geo import get_geo_actors
+
+        _resolve_endpoint_result(
+            get_geo_actors(min_influence=0, category="billionaire", limit=50, engine=engine, _=None)
+        )
+
+        calls = self._calls(conn)
+        assert len(calls) == 2
+        for sql, params in calls:
+            assert "(:cat IS NULL OR category = :cat)" in sql
+            assert params["cat"] == "billionaire"
 
 
 class TestSignalDensityEndpoint:

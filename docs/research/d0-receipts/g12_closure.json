@@ -1,0 +1,32 @@
+{
+ "closed_at": "2026-12-11",
+ "closed_by": "Claude (research owner)",
+ "closes": "G12 asked that forced_flow_monitor stop ignoring exchange holidays and stop using a hard-coded 2026 FOMC list before any v2 of the forced-flow family. Both are fixed in intelligence/forced_flow_monitor.py (receipts below). Trading days, holidays and early closes now come from the pinned XNYS Session manifests (analysis.factory_session_calendar PRESCREEN_PINS + PINS through ingestion.market_calendar.SessionManifest, 2018-04-02 to 2027-12-31), never weekday arithmetic. The lookahead is 10 Sessions. Monthly and quarterly OPEX fall on the third Friday, or the Session before it when that Friday is closed. The JHEQX roll is the quarter month's last Session. Early closes in the window are listed, and an event on one carries its 13:00 close. FOMC statement days come from config/econ_release_dates.json (version econ-release-dates/1, generated 2026-11-13T04:12:15Z, sha256 fed7698d061c5fe504a57efc601e9966f3e7e567095b5c8d7e2d1fbbfcffc6a3 at closure), built by scripts/build_econ_release_dates.py from the Federal Reserve's FOMC calendar pages, statement day = last day of a scheduled meeting. It covers 2010-01-01 to 2027-11-17. A window that reaches outside either source raises CalendarCoverageError, never an empty answer. Tests cover a holiday (Thanksgiving 2026: the 12-09 FOMC is Session 10, not weekday 11), OPEX moved by Juneteenth 2027 and Good Friday 2025, an early close (2026-11-27), a year boundary (2026-12-28 to 2027-01-20) and windows past the FOMC table and past the manifests. The runway test in tests/test_session_manifest.py runs the monitor on each of the next 90 days, so it fails about 90 days before the FOMC table or the manifests run out.",
+ "does_not": [
+  "admit anything: the forced-flow family is not in v1, no hypothesis or input changes status, and config/econ_release_dates.json is not a registered D0 input",
+  "certify product-expiration or roll schedules against an exchange or issuer source: OPEX (third Friday, or the Session before a closed one) and the JHEQX roll (last Session of Mar/Jun/Sep/Dec) are calendar rules on the pinned manifests, as #1141 noted",
+  "give a point-in-time FOMC schedule: the file lists meetings as they happened (the cancelled 2020-03-18 meeting is absent, unscheduled meetings are never listed), so a historical replay sees the realized schedule, not the one known on the day; a v2 that replays history must date each meeting's first publication",
+  "extend coverage: the monitor refuses windows past 2027-11-17 (FOMC) or 2027-12-31 (XNYS) until the file is regenerated and the next manifest is pinned; the runway test is the reminder",
+  "change scoring: early closes are reported, not scored; the five thresholds and the alert rule are unchanged",
+  "fix other modules' calendars: intelligence/catalyst_aggregator.py keeps its own hard-coded 2026 FOMC list; it is outside G12 and is not read by forced_flow_monitor"
+ ],
+ "evidence": [
+  {
+   "path": "intelligence/forced_flow_monitor.py",
+   "sha256": "88dd4998809dea7be7f160da11da4f14cc41970827a77ec6ac578b729b600dba"
+  },
+  {
+   "path": "tests/test_forced_flow_monitor.py",
+   "sha256": "2043c37b107c935caa6729fdd1e5ace9256eabe9d15c91ee184acfeaa2cc6225"
+  },
+  {
+   "path": "tests/test_session_manifest.py",
+   "sha256": "da9afcda582b13476c399512ccbd2164227701b7c0382079a82a0892a02548b1"
+  }
+ ],
+ "gap": "G12",
+ "gap_text": "forced_flow_monitor ignores holidays; FOMC dates hard-coded for 2026",
+ "issue": "https://github.com/3pacs/GRID/issues/1129",
+ "schema": "d0-gap-closure/1",
+ "state": "CLOSED"
+}

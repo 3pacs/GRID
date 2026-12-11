@@ -402,6 +402,38 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_hermes_health_stale_sources_pg.py -q -rA
 
+      # /api/v1/geo/actors on PostgreSQL numeric (GRID #1610): influence_score
+      # holds 0-1 and percent rows, and NULL, NaN and +/-Infinity are valid
+      # numerics (NaN sorts above every number). Proves the route's threshold,
+      # ranking, LIMIT and returned 0-1 value on a real database. Fails instead
+      # of skipping when REQUIRE_GEO_ACTORS_PG=1.
+      - name: Geo actors influence PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_GEO_ACTORS_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_geo_actors_pg.py -q -rA
+
+      # How agents read wealth_flows (intelligence.wealth_tracker.read_flows /
+      # flow_trends: distinct flows only, none dated after today, names from
+      # actor ids, window-over-window trends, dark-pool volume apart from
+      # dollars, actor lookup by id in any case or by name) and that its
+      # writers (scripts/enrich_connections.py,
+      # intelligence/actors/trial_bridge.py) skip rows stored by an earlier
+      # completed run. The table has no unique key, so overlapping runs can
+      # still both insert. Fails instead of skipping when
+      # REQUIRE_WEALTH_FLOWS_PG=1.
+      - name: Wealth flows reader and writers PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_WEALTH_FLOWS_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_wealth_flows_reader_pg.py -q -rA
+
       # scripts/hermes_fixers.py::diagnose_and_fix_pulls's failed-pull query
       # (window functions, = ANY(array) binds, JSONB text). The file is
       # opt-in and bound to an isolated target, so it never ran and its

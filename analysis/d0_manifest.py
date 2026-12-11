@@ -122,6 +122,7 @@ def validate(manifest: dict[str, Any], repo_root: Path = REPO) -> list[str]:
     errs += d0_admission.frozen_spec_errors()
     errs += d0_admission.frozen_drift_errors(manifest)
     errs += d0_admission.admission_errors(manifest, repo_root=repo_root)
+    errs += d0_admission.recorded_closure_errors(manifest, repo_root=repo_root)
     return errs
 
 
