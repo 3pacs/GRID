@@ -39,6 +39,19 @@ Design rules
 * Pure helpers (composite_score, classify_regime_signature,
   detect_sector_concentration, rank_tickers, build_narrative) take no
   engine and have no I/O so they're trivially unit-testable.
+
+Ranking only (GRID #1423)
+-------------------------
+
+The ranker has no point-in-time price for any ticker, so it never issues a
+ticket. Every ``should_i_trade`` call passes ``attempt_ticket=False``: the
+ticket stage is not run and records no stage error (before 2026-12-11 every
+ticker of every sweep logged a ``trade_ticket`` error for the missing
+price). ``has_ticket`` is therefore always False, the report's
+``ticket_stage`` and the persisted ``verdict_counts`` say
+``not_attempted_ranking_only``, and the narrative says the sweep ranks
+only. A ticket needs the single-ticker conviction route with an
+operator-supplied price.
 """
 
 from __future__ import annotations
@@ -82,6 +95,10 @@ MAX_PARALLEL_WORKERS: int = 8
 
 _VERDICT_ORDER: tuple[str, ...] = ("no_trade", "low", "medium", "high")
 _RANKABLE_VERDICTS: frozenset[str] = frozenset({"high", "medium"})
+
+# The ranker never attempts the ticket stage (GRID #1423); recorded on the
+# report and in the persisted ``verdict_counts``.
+TICKET_STAGE_RANKING_ONLY: str = "not_attempted_ranking_only"
 
 
 # ── Universe constants ────────────────────────────────────────────────────
@@ -238,6 +255,8 @@ class UniverseRankingReport:
     # Verdict histogram + degraded-stage tally for the whole sweep
     # (``verdict_counts``). Persisted so an empty ``top_k`` is explainable.
     verdict_counts: dict[str, Any] = field(default_factory=dict)
+    # The ranker never runs the ticket stage (GRID #1423).
+    ticket_stage: str = TICKET_STAGE_RANKING_ONLY
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -255,6 +274,7 @@ class UniverseRankingReport:
             "narrative": self.narrative,
             "generated_at": self.generated_at,
             "verdict_counts": dict(self.verdict_counts),
+            "ticket_stage": self.ticket_stage,
         }
 
 
@@ -360,6 +380,9 @@ def verdict_counts(rankings: Sequence[TickerRanking]) -> dict[str, Any]:
             stages[stage] = stages.get(stage, 0) + 1
     counts["stage_errors"] = dict(sorted(stages.items()))
     counts["rankable"] = sum(counts.get(v, 0) for v in _RANKABLE_VERDICTS)
+    # Persisted with the histogram, so a stored sweep says it never ticketed
+    # by design rather than by error (GRID #1423).
+    counts["ticket_stage"] = TICKET_STAGE_RANKING_ONLY
     return counts
 
 
@@ -382,6 +405,9 @@ def rank_tickers(
         key=lambda r: (-r.composite_score, -r.aggregate_conviction, r.ticker),
     )
     return filtered[:k]
+
+
+_RANKING_ONLY_NOTE: str = " Ranking only: the sweep issues no tickets (no point-in-time price)."
 
 
 def build_narrative(report: "UniverseRankingReport") -> str:
@@ -414,6 +440,7 @@ def build_narrative(report: "UniverseRankingReport") -> str:
             f"{report.tickers_succeeded}/{report.tickers_attempted} "
             f"tickers scored, regime={report.regime_signature}, "
             f"no high/medium verdicts found — stand down.{detail}"
+            f"{_RANKING_ONLY_NOTE}"
         )
 
     top_mentions = ", ".join(
@@ -431,6 +458,7 @@ def build_narrative(report: "UniverseRankingReport") -> str:
         f"{report.tickers_succeeded}/{report.tickers_attempted} scored, "
         f"regime={report.regime_signature}, "
         f"top: {top_mentions}.{alert_tail}"
+        f"{_RANKING_ONLY_NOTE}"
     )
 
 
@@ -526,11 +554,14 @@ def _run_one_ticker(
         )
 
     try:
+        # Ranking only (GRID #1423): no point-in-time price, so the ticket
+        # stage is not run and records no stage error.
         response = should_i_trade(
             engine,
             ticker,
             account_size_usd=account_size_usd,
             horizon_days=horizon_days,
+            attempt_ticket=False,
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(
@@ -808,6 +839,7 @@ def _with_narrative(report: UniverseRankingReport) -> UniverseRankingReport:
         generated_at=report.generated_at,
         horizon_days=report.horizon_days,
         verdict_counts=report.verdict_counts,
+        ticket_stage=report.ticket_stage,
     )
 
 
