@@ -13,9 +13,10 @@ reviewer's HOLDs 6033027329 on `393cde73`, 6033670709 on `4aa18aee`, 6033699395 
 
 This is the §6.3 adoption commit. Only the title and this status paragraph differ from revision 7: from §1 to the end
 the text is byte-identical to `cbc734ee`, and `tests/test_m2_outcome_lineage_map.py` pins both that and this file's
-sha256. Any later edit is a new version, never a re-pin. From this commit, evaluation runs under this protocol may
-start (§6.4); each enters at S0 under its own registration. Adoption itself adds no research job, production scoring
-or learning, evaluation run, DDL, historical rewrite, promotion or trading action. The D0 contract
+sha256. Any later edit is a new version, never a re-pin. Once this commit is on main, evaluation runs under this
+protocol may start (§6.4); each goes through the §3 stages in order and registers at S1 before it reads any data.
+Adoption itself adds no research job, production scoring or learning, evaluation run, DDL, historical rewrite,
+promotion or trading action. The D0 contract
 ([#1129](https://github.com/3pacs/GRID/issues/1129)) is the first application of this protocol. Where D0 already
 fixes a rule, this document cites it and does not restate or amend it.
 

@@ -49,7 +49,7 @@ def doc() -> str:
 
 # §6.3 adoption pins (2026-12-11). Any later edit to the protocol is a new version
 # with a new file name and its own review, never a re-pin of these values.
-ADOPTED_FILE_SHA256 = "cee27c5a7c8e54719fbef782836bdeb9c3b3910f443f0a3e92f193aaccc4e2d9"
+ADOPTED_FILE_SHA256 = "79dc0bddf2b0022320bbfb5f3bd894312fcdc99913e06c8701f7cdbea760c405"
 # sha256 of the text from "## 1. What already exists" to the end, as reviewed at cbc734ee.
 REVISION_7_TEXT_SHA256 = "4ce37df5a616a11aa285d63f480610475b35d1f4b4893ecb24b6941335d2532e"
 # sha256 of the companion at cbc734ee without "status" (and without the later "adoption"),
@@ -69,12 +69,13 @@ def test_status_is_adopted_and_authorises_no_job(lineage: dict, doc: str) -> Non
     assert lineage["authorises"] == []
     assert lineage["revision"] == 7
     assert lineage["document"] == str(DOC_PATH.relative_to(ROOT))
-    adoption = lineage["adoption"]
-    assert adoption["adopted_on"] == "2026-12-11"
-    assert adoption["research_owner"] == "Claude"
-    assert adoption["reviewer_pass"] == {"review": "6034359855", "head": "cbc734ee"}
-    assert adoption["decision"].startswith("https://github.com/3pacs/GRID/issues/960#issuecomment-")
-    assert adoption["reviewed_text_from"] == REVIEWED_TEXT_START
+    assert lineage["adoption"] == {
+        "adopted_on": "2026-12-11",
+        "decision": "https://github.com/3pacs/GRID/issues/960#issuecomment-7531556855",
+        "research_owner": "Claude",
+        "reviewer_pass": {"review": "6034359855", "head": "cbc734ee"},
+        "reviewed_text_from": REVIEWED_TEXT_START,
+    }
     assert doc.splitlines()[0].endswith("v0 (adopted)")
     assert "**Status: ADOPTED v0, revision 7, 2026-12-11.**" in doc
     assert "DRAFT v0" not in doc and "draft, unreviewed" not in doc
