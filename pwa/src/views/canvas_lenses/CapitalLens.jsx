@@ -14,7 +14,7 @@ import { sankey as d3Sankey, sankeyLinkHorizontal } from 'd3-sankey';
 import { AlertTriangle } from 'lucide-react';
 import { colors, tokens } from '../../styles/shared.js';
 import { api } from '../../api.js';
-import { finiteNumberOrNull } from '../../utils/numbers.js';
+import { fractionOrNull, priceOrNull, strikeText } from '../../utils/numbers.js';
 
 const MONO = colors.mono;
 const SANS = colors.sans;
@@ -204,13 +204,15 @@ function buildSankey(period, actorLabel, width, height) {
 // ── Component ─────────────────────────────────────────────────
 // ── Ticket card: LEVER/CONDITION/THESIS/INVALIDATION trade ticket ────
 // A ticket field that is missing or not a number is not reported; never 0, $0.00 or NaN (#959).
+// A ticket price outside (0, 1e9] reads n/a, not $0.00 or $1e+308 (#1583).
 export function ticketMoney(value) {
-    const n = finiteNumberOrNull(value);
+    const n = priceOrNull(value);
     return n === null ? 'n/a' : '$' + n.toFixed(2);
 }
 export function ticketKellyConfText(kelly, confidence, kellyBasis) {
-    const k = finiteNumberOrNull(kelly);
-    const c = finiteNumberOrNull(confidence);
+    // A fraction outside [0, 1] is not reported, not scaled to "Infinity%" (#1583).
+    const k = fractionOrNull(kelly);
+    const c = fractionOrNull(confidence);
     const kellyText = k === null
         ? 'Kelly not reported'
         : 'Kelly ' + (k * 100).toFixed(1) + '%' + (kellyBasis === 'default_no_history' ? ' (default, no history)' : '');
@@ -221,13 +223,13 @@ export function ticketKellyConfText(kelly, confidence, kellyBasis) {
 export function TicketCard({ ticket }) {
     const parsed = parseThesis(ticket.thesis) || {};
     const dir = ticket.direction || 'short';
-    const kelly = finiteNumberOrNull(ticket.kelly_size) ?? 0;   // bar width only; the label says not reported
+    const kelly = fractionOrNull(ticket.kelly_size) ?? 0;   // bar width only; the label says not reported
     const instrument = (ticket.instrument || '').toUpperCase();
     return (
         <div style={S.ticketCard(dir)}>
             <div style={S.ticketTop}>
                 <div style={S.ticketTicker}>
-                    {String(ticket.ticker || '').toUpperCase()} {instrument} ${ticket.strike}
+                    {String(ticket.ticker || '').toUpperCase()} {instrument} {strikeText(ticket.strike)}
                 </div>
                 <div style={S.ticketDirBadge(dir)}>{dir.toUpperCase()}</div>
             </div>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { finiteNumberOrNull } from '../utils/numbers.js';
+import { finiteNumberOrNull, fractionOrNull, priceOrNull, strikeText, MAX_DISPLAY_PRICE } from '../utils/numbers.js';
 import { TicketCard, ticketMoney, ticketKellyConfText } from '../views/canvas_lenses/CapitalLens.jsx';
 import { ticketKellyText, ticketConfidenceTier } from '../views/SectorDive.jsx';
 
@@ -23,7 +23,9 @@ describe('ticket fields are values or not reported', () => {
         expect(ticketMoney(null)).toBe('n/a');
         expect(ticketMoney('')).toBe('n/a');
         expect(ticketMoney(NaN)).toBe('n/a');
-        expect(ticketMoney(0)).toBe('$0.00');          // a stated 0 is a value
+        // #1583: 0 is not a ticket price (the pricing helper's "cannot price" value; the producer and
+        // the API now refuse it), so it reads n/a like any other non-price.
+        expect(ticketMoney(0)).toBe('n/a');
         expect(ticketMoney(1.234)).toBe('$1.23');
     });
 
@@ -43,7 +45,9 @@ describe('ticket fields are values or not reported', () => {
         expect(text).toContain('Kelly not reported');
         expect(text).toContain('conf not reported');
         expect(text).not.toMatch(/Kelly 0\.0%|conf 0%|NaN|\$0\.00/);
-        expect(text.match(/n\/a/g).length).toBe(4);
+        // four prices plus the header's missing strike (#1583: it used to read "$undefined").
+        expect(text.match(/n\/a/g).length).toBe(5);
+        expect(text).not.toContain('undefined');
     });
 
     it('a rendered ticket with a no-history default says so', () => {
@@ -62,5 +66,62 @@ describe('ticket fields are values or not reported', () => {
         expect(ticketKellyText(0.05)).toBe('kelly 5.0%');
         expect(ticketKellyText(undefined, 'default_no_history')).toBe('kelly not reported');
         expect(ticketConfidenceTier(null)).toBe('unknown');
+    });
+});
+
+// #1583: the boundary cases from the #1485 review. The API bounds these fields too
+// (api/routers/trade_tickets.py), but the page does not rely on it.
+describe('ticket fields out of range read as not reported', () => {
+    it('a string that underflows to zero is not a stated zero', () => {
+        expect(finiteNumberOrNull('1e-999')).toBeNull();
+        expect(finiteNumberOrNull('-0.5e-400')).toBeNull();
+        expect(finiteNumberOrNull('0e-999')).toBe(0);
+        expect(finiteNumberOrNull('0.000')).toBe(0);
+        expect(finiteNumberOrNull('1e999')).toBeNull();
+        expect(finiteNumberOrNull('5e-3')).toBe(0.005);
+    });
+
+    it('fractionOrNull keeps [0, 1] and refuses the rest', () => {
+        for (const v of [1e308, -0.01, 1.01, '1e-999', NaN, null, 'x']) expect(fractionOrNull(v)).toBeNull();
+        expect(fractionOrNull(0)).toBe(0);
+        expect(fractionOrNull(1)).toBe(1);
+        expect(fractionOrNull('0.05')).toBe(0.05);
+    });
+
+    it('priceOrNull keeps (0, 1e9] and refuses the rest', () => {
+        for (const v of [0, -1, 1e308, MAX_DISPLAY_PRICE * 2, '1e-999', NaN, null]) expect(priceOrNull(v)).toBeNull();
+        expect(priceOrNull(180)).toBe(180);
+        expect(priceOrNull(MAX_DISPLAY_PRICE)).toBe(MAX_DISPLAY_PRICE);
+    });
+
+    it('Sector Dive feed never shows Infinity% or an underflowed 0.0%', () => {
+        expect(ticketKellyText(1e308)).toBe('kelly not reported');
+        expect(ticketKellyText('1e-999')).toBe('kelly not reported');
+        expect(ticketKellyText(1.5)).toBe('kelly not reported');
+        expect(ticketKellyText(0)).toBe('kelly 0.0%');
+        expect(ticketConfidenceTier(1e308)).toBe('unknown');
+        expect(ticketConfidenceTier(-0.2)).toBe('unknown');
+        expect(ticketConfidenceTier('1e-999')).toBe('unknown');
+        expect(ticketConfidenceTier(0.7)).toBe('derived');
+        expect(strikeText(180)).toBe('$180');
+        expect(strikeText(1e308)).toBe('strike n/a');
+        expect(strikeText(null)).toBe('strike n/a');
+    });
+
+    it('Capital lens text and card never show Infinity, exponent prices or a made-up zero', () => {
+        expect(ticketKellyConfText(1e308, 1e308)).toBe('Kelly not reported · conf not reported');
+        expect(ticketKellyConfText('1e-999', '1e-999')).toBe('Kelly not reported · conf not reported');
+        expect(ticketMoney(1e308)).toBe('n/a');
+        expect(ticketMoney(0)).toBe('n/a');
+        const { container } = render(<TicketCard ticket={{
+            ticker: 'acme', direction: 'short', instrument: 'put', expiry: '2026-12-18', thesis: '',
+            strike: 1e308, entry_premium: 1e308, target_premium: '1e-999', stop_premium: -1,
+            invalidation_price: 99, kelly_size: 1e308, confidence: 1e308,
+        }} />);
+        const text = container.textContent;
+        expect(text).not.toMatch(/Infinity|e\+|NaN|\$0\.00/);
+        expect(text).toContain('strike n/a');
+        expect(text).toContain('Kelly not reported · conf not reported');
+        expect(text).toContain('$99.00');
     });
 });
