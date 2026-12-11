@@ -938,6 +938,133 @@ Check it took: `systemctl show grid-options-closing.service -p DropInPaths` no
 longer names the file, or `systemctl is-enabled grid-options-closing.timer`
 says `disabled`.
 
+## `grid-gex-levels-read-receipt.{service,timer}` (templates, not installed)
+
+One read-only run each weekday morning that writes a decision-time read receipt
+for the GEX-levels v1 paper log's pre-open (`scripts/run_gex_levels_read_receipt.py`).
+The receipt says which version of SPY's `options_daily_signals` row the pre-open
+read and which capture batch wrote it. With it a report can call a session's
+input near-close (the batch's writer is `options_closing`) or other; without it
+the session stays unknown. The standard is in
+`docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("What counts as a
+link").
+
+**What it does not touch.** The trial's pinned code, its cron line, its log and
+its registration are not changed, and the runner never takes the trial's lock.
+It reads four fields of the pre-open's new log line (`kind`, `session_date`,
+`run_at`, `chain.snap_date`) and nothing else from the log. From the database it
+reads version ids, a write time and batch metadata in a read-only transaction:
+no price and no chain value. It requests nothing from any provider, so it needs
+no schwab-mode setting and no drop-in.
+
+**How the read is bracketed.** The trial's cron line starts the pre-open at
+08:45 New York. The timer fires at 08:43. The runner reads the row's version,
+waits for the pre-open's one new log line, and reads the version again. The
+record's own start time must fall between the two reads. The row's version is
+its `xmin` (the id of the transaction that wrote it): the same `xmin` before and
+after means no other version was committed in between, so the pre-open read
+exactly that one. The puller registers a batch and writes the row in one
+transaction, so the batch with the same `xmin` is the batch that wrote it.
+
+**Outcomes.** One line is appended to
+`/data/grid/paper_log/gex_levels_v1_read_receipts/read_receipts.jsonl` for every
+bracket that opened: `LINKED` (the only status that gives a label), or the
+reason it could not link (`CHANGED`, `NO_BATCH`, `AMBIGUOUS_BATCH`,
+`INCONSISTENT`, `NO_ROW`, `ROW_HAS_NO_SPOT`, `NO_REFERENCE_ROW`,
+`NO_PREOPEN_RECORD`, `NOT_BRACKETED`). The file is an append-only hash chain, in
+its own directory beside the trial's, outside the vault mirror. A session whose
+pre-open ran without this runner has no receipt and stays unknown: nothing is
+filled in afterwards, and no earlier session is relabelled.
+
+**Not wired into any report.** Nothing reads the receipts yet. A report that
+wants the split calls `session_labels()` on the verified file and reports every
+session it does not name as unknown.
+
+### Install (owner decision)
+
+Check what the runner sees first. This opens no bracket and writes nothing:
+
+```bash
+cd /data/grid_v4/grid_release
+sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
+  /data/grid_v4/grid_venv-314/bin/python scripts/run_gex_levels_read_receipt.py --check'
+# GEX_LEVELS_READ_RECEIPT {"latest_row": {"batches_sharing_its_transaction": 1, ...}, "paper_log_present": true, "rows": N, "status": "CHECKED", ...}
+```
+
+`paper_log_present` must be true and `rows` above zero. `batches_sharing_its_transaction`
+is 1 on a normal day; 0 means the latest row was last written by something that
+registered no batch, which is worth understanding before going on.
+
+Then install the units:
+
+```bash
+sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.service.template \
+    /etc/systemd/system/grid-gex-levels-read-receipt.service
+sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.timer.template \
+    /etc/systemd/system/grid-gex-levels-read-receipt.timer
+sudo systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/grid-gex-levels-read-receipt.service /etc/systemd/system/grid-gex-levels-read-receipt.timer
+```
+
+Prove the installed unit runs and refuses before the timer is enabled. A hand
+start inside the opening window (a weekday 08:30:00 to 08:44:30 New York) would
+open a real bracket and write a receipt, and a second receipt for a session
+makes that session unknown. So the block below starts the unit only well away
+from the window, and it says STOP unless exactly one fresh record is the
+expected refusal. Paste as one block. (The verdict is on its own line after the
+parentheses on purpose: joined to them with `&&`, the shell would ignore
+`set -e` inside and start the unit regardless.)
+
+```bash
+(
+  set -eu
+  hhmm=$(TZ=America/New_York date +%H%M)
+  [ "$hhmm" -lt 0815 ] || [ "$hhmm" -gt 0900 ]                      # well away from the opening window
+  [ "$(systemctl is-active grid-gex-levels-read-receipt.timer || true)" = inactive ]
+  [ "$(systemctl is-enabled grid-gex-levels-read-receipt.timer || true)" = disabled ]
+  cursor=$(sudo journalctl -n 1 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')
+  [ -n "$cursor" ]                                                  # no cursor, no start
+  sudo systemctl start grid-gex-levels-read-receipt.service
+  sudo journalctl --sync
+  fresh=$(sudo journalctl -u grid-gex-levels-read-receipt.service --after-cursor="$cursor" -o cat --no-pager \
+    | grep '^GEX_LEVELS_READ_RECEIPT ' || true)
+  printf '%s\n' "$fresh"
+  [ "$(printf '%s\n' "$fresh" | grep -c '^GEX_LEVELS_READ_RECEIPT ')" = 1 ]  # exactly one fresh record
+  printf '%s\n' "$fresh" | grep -q '"status": "REFUSED"'
+  printf '%s\n' "$fresh" | grep -Eq '"reason": "(outside the opening window|not a weekday in New York)'
+)
+[ $? -eq 0 ] && echo "PROVED: the installed unit runs and refuses outside its window" || echo "STOP: leave the timer disabled"
+```
+
+Only after `PROVED`, enable:
+
+```bash
+sudo systemctl enable --now grid-gex-levels-read-receipt.timer
+systemctl list-timers grid-gex-levels-read-receipt.timer    # NEXT: a weekday 08:43 New York
+```
+
+No other service is restarted, and nothing the trial runs is changed.
+
+First-run check, after an 08:45 New York pre-open:
+
+```bash
+sudo journalctl -u grid-gex-levels-read-receipt.service --since today -o cat --no-pager | grep '^GEX_LEVELS_READ_RECEIPT '
+# GEX_LEVELS_READ_RECEIPT {"input": "near_close" | "other" | "unknown", "reason": "...", "session_date": "...", "status": "..."}
+sudo -u grid /data/grid_v4/grid_venv-314/bin/python /data/grid_v4/grid_release/scripts/run_gex_levels_read_receipt.py --verify
+# GEX_LEVELS_READ_RECEIPT {"lines": N, "sessions": {...}, "status": "VERIFIED", ...}
+```
+
+`near_close` is expected only on a morning after the closing capture wrote the
+previous session's row last. `other` after a session whose last capture was an
+earlier one is as true an answer. `unknown` with its reason is the answer
+whenever the read could not be proved.
+
+Roll back: `sudo systemctl disable --now grid-gex-levels-read-receipt.timer`.
+The trial is unaffected either way. Never delete or edit `read_receipts.jsonl`:
+it is the only evidence of what each pre-open read, and a later session cannot
+be given a receipt after the fact. From the day the timer is off, sessions are
+unknown again.
+
 ## `GRID_ORACLE_SCHWAB=private-use` (grid-hermes; off until set)
 
 Owner decision 2026-11-23: the Oracle forecast engine counts as private use and

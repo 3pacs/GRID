@@ -222,3 +222,60 @@ stays on the input it has now.
   that the sessions count toward the one 60. How the input is reported is
   Codex's wording above, which the owner's ruling leaves room for.
   No historical recomputation, as Codex also said.
+
+## The decision-time read receipt (built 2026-12-11; not installed)
+
+The owner asked for the receipt on 2026-12-11 ("build the decision-time
+receipt"), after the closing capture was installed and its timer enabled that
+morning (06:08Z, by the owner). This section says what was built. It changes
+nothing above: the standard is still Codex's two paragraphs, and every session
+is still reported as unknown until a receipt for that session exists.
+
+- **What it is.** `scripts/run_gex_levels_read_receipt.py`, with
+  `grid-gex-levels-read-receipt` unit templates (`deploy/systemd/README.md`).
+  One read-only run each weekday at 08:43 New York, two minutes before the
+  trial's cron line starts the pre-open.
+- **What it does not touch.** The pinned code (`07e1fc16`), the cron line, the
+  log, the vault mirror and the registration. It never takes the trial's lock.
+  From the pre-open's new log line it takes `kind`, `session_date`, `run_at` and
+  `chain.snap_date` and nothing else; from the database, version ids, a write
+  time and batch metadata. No price, level or outcome is read or stored.
+- **How it identifies the reference row.** The pinned engine reads one row:
+  `options_daily_signals` for SPY and the chain's day (`_get_spot`). The runner
+  reads that row's version before the pre-open starts and again after its
+  record is written. The version is the row's `xmin`, the id of the transaction
+  that wrote it. Any write of the row, even one that changes no value, gives it
+  a new `xmin`. So the same `xmin` in both reads means no other version was
+  committed in between, and the pre-open, whose own `run_at` must fall between
+  the two reads, read that version.
+- **How it names the attributable batch.** The puller registers a capture batch
+  and writes the daily row in one transaction, so that batch's `xmin` is the
+  row's. Batches cannot be updated or deleted. The receipt names the batch of
+  SPY and that day whose `xmin` equals the row's. On 2026-12-11 this held for
+  each of the seven SPY rows from 2026-12-02 to 12-10: exactly one batch shared
+  the row's transaction, and the row's own `wing_iv_metadata` named the same
+  batch (metadata read read-only; no price read). That is a check of the
+  mechanism, not a receipt for those sessions: no bracket was open when their
+  pre-opens ran, so they stay unknown.
+- **The label.** Only a receipt with status `LINKED` gives one: near-close when
+  the linked batch's writer is `options_closing`, other for any other writer.
+  Every other status is unknown with its reason: the row was written between
+  the two reads (`CHANGED`), the version was written by something that
+  registered no batch (`NO_BATCH`), and so on (the runner's docstring lists
+  them). A session with no receipt, or with two, is unknown.
+- **The two worked examples above, by this runner.** *A positive receipt*: the
+  version is the same in both reads and `B7` shares its transaction: `LINKED`,
+  near-close. *A same-spot overwrite*: `A3` wrote the version the pre-open
+  read, `B9` writes the row afterwards with the same spot. If `B9`'s write lands
+  inside the bracket the two reads differ: `CHANGED`, unknown. If it lands after
+  the bracket closed, the receipt already names `A3`: other, which is what the
+  pre-open read. What the row holds at reporting does not enter into it.
+  `tests/test_gex_levels_read_receipt.py` runs both.
+- **Nothing is filled in afterwards.** A session whose pre-open ran without the
+  runner has no receipt and stays unknown. The 55 pre-opens recorded to 2026-12-10, and
+  every session until the units are installed, are unknown.
+- **Not done here.** Nothing is installed by the merge; installing the timer is
+  the owner's step. No report reads the receipts yet: wiring the near-close,
+  other and unknown counts into the daily facts file is a separate change.
+- **Still recorded here when it happens.** The first session date written by
+  `options_closing`, and the first session with a `LINKED` receipt.
