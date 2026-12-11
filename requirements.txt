@@ -26,7 +26,7 @@ beautifulsoup4>=4.14.3
 # 6.1.0/6.2.0 raised on a fresh process's first fund import or Filing.obj().
 # deploy/python314/constraints-3.14.txt pins the exact version; bump both together.
 edgartools>=4.6.3; python_version < "3.11"
-edgartools>=6.3.0; python_version >= "3.11"
+edgartools>=6.5.0; python_version >= "3.11"
 # strategy.portfolio_workbook_plan imports openpyxl at module load (Workbook,
 # load_workbook, styles), and pandas .to_excel/.read_excel paths in
 # ingestion/altdata (aaii_sentiment, nyfed_gscpi) + ingestion/trade (wiod)
