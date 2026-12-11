@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -783,6 +784,20 @@ def test_the_summary_counts_and_the_file_on_disk(tmp_path):
     assert summary["members"] == sum(r["member"] for r in rows.values())
     assert summary["universe_jsonl_sha256"] == hashlib.sha256((w["out"] / "universe.jsonl").read_bytes()).hexdigest()
     assert sorted(p.name for p in w["out"].iterdir()) == ["summary.json", "universe.jsonl"]
+    repo = Path(D.__file__).resolve().parents[1]
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()  # noqa: E731
+    assert summary["code"] == {
+        "module_sha256": sha(D.__file__), "dependencies_sha256": {d: sha(repo / d) for d in D.DEPENDENCIES},
+        "revision": subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                   check=True).stdout.strip()}
+    _, _, export = U.current_panel(w["data_dir"])
+    assert {k: summary["inputs"][k] for k in ("events_sha256", "identifiers_sha256", "meta_sha256", "panel_generation")} == {
+        "events_sha256": sha(w["events"]), "identifiers_sha256": sha(w["identifiers"]), "meta_sha256": sha(w["meta"]),
+        "panel_generation": export["generation"]}
+    assert (summary["rule"]["window_sessions"], summary["rule"]["first_day"], summary["rule"]["last_day"]) == (
+        60, "2012-01-01", "2025-12-31")
+    assert {a: r["ciks"] for a, r in rows.items() if len(r["ciks"]) > 1} == {
+        "0000000100-16-000001": ["100", "200"], "0000000100-16-000002": ["100", "300"]}
     assert summary["inputs"]["store_pull"] == {k: v for k, v in U.fetch_state(w["data_dir"]).items() if k != "schema"}
     assert summary["by_family_window_status"] == {
         "D1-F1/development": {"AMBIGUOUS_CO_REGISTRANTS": 1, "AMBIGUOUS_PRICE_FILE": 1, "FILE_NOT_OWNED": 1, "MEMBER": 5,
@@ -797,3 +812,36 @@ def test_a_file_that_first_trades_on_the_acceptance_day_is_not_a_candidate(tmp_p
                 [sm(5700), si(5700, "IPO9", "2015-06-01")],
                 [event("0000005700-15-000001", [5700], at_et("2015-06-10", 8, 0))])
     assert rows["0000005700-15-000001"]["status"] == "NO_PRICE_FILE_AT_A"
+
+
+def test_the_widened_set_includes_open_ended_rows(tmp_path):
+    """X's own file is under its open-ended ticker T9, which a second company also holds as primary, so it has no
+    owner. A stray NR9 row makes X the owner of NR9's file. The widened set must keep the open-ended T9 row, so the
+    unowned T9 file trading on the session before refuses the event rather than resolving to NR9's file."""
+    rows = _one(tmp_path, {90: ("t9", bars(ALL, 50.0, 500_000)), 91: ("nr9", bars(ALL, 10.0, 100_000))},
+                [sm(9000), si(9000, "XA9", "2010-01-01", "2016-12-31"), si(9000, "T9", "2017-01-01"),
+                 si(9000, "NR9", "2025-07-01"), sm(9001), si(9001, "ZQ9", "2010-01-01"), si(9001, "T9", "2024-01-01")],
+                [event("0000009000-15-000001", [9000], at_et("2015-06-10", 16, 30))])
+    assert rows["0000009000-15-000001"]["status"] == "CONFLICTING_PRICE_FILES"
+
+
+def test_schema_calendar_and_a_row_skipped_for_two_reasons(tmp_path):
+    """A non-D1 8-K outside the windows is counted once, as no_d1_family (the family is read first)."""
+    events = [*EVENTS, event("0000000100-11-000777", [100], at_et("2011-06-10", 16, 30), items=["8.01"])]
+    base, _ = run(world(tmp_path / "a"))
+    summary, _ = run(world(tmp_path / "b", events=events))
+    assert summary["schema"] == "d1-universe/1"
+    assert summary["calendar"] == D.Calendar().version and D.CALENDAR[0][1] in summary["calendar"]
+    assert summary["rows_skipped"] == {**base["rows_skipped"], "no_d1_family": base["rows_skipped"]["no_d1_family"] + 1}
+
+
+def test_the_command_line_prints_counts_only(tmp_path, capsys):
+    w = world(tmp_path)
+    args = ["build", "--events", str(w["events"]), "--identifiers", str(w["identifiers"]), "--meta", str(w["meta"]),
+            "--data-dir", str(w["data_dir"]), "--out", str(w["out"])]
+    assert D.main(args) == 0
+    printed = json.loads(capsys.readouterr().out)
+    summary = json.loads((w["out"] / "summary.json").read_text())
+    assert printed == {k: summary[k] for k in ("events", "members", "by_status")}
+    assert D.main(args) == 1  # the output exists now
+    assert capsys.readouterr().err.startswith("ERROR: ")

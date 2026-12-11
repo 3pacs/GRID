@@ -491,8 +491,8 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
                  "last_day": LAST_DAY, "dollar_volume": "raw close x raw volume per window session; a zero-volume bar = 0; a session with no bar (MISSING_BAR) or a bar with volume and no positive close (BAD_BAR) refuses the event",
                  "session_before": "last regular session whose actual close is strictly before acceptance",
                  "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
-                             "the panel file under a ticker the entity ever held, traded on the session before "
-                             "acceptance, whose one owner on its last traded day is that entity (primary rows first); "
+                             "the panel file under a ticker the entity ever held, whose traded life (first to last bar) "
+                             "contains the session before acceptance, whose one owner on its last traded day is that entity (primary rows first); "
                              "refused if a file under a checked ticker trades then and has no owner, or an owner holding no ticker at acceptance; checked tickers: held on the session before or on the acceptance date, widened to every ticker held on or after the session before when no owned file is under any of them",
                  "co_registrants": "every filer CIK that resolves must name the same file, and none may be CONFLICTING_PRICE_FILES, MULTIPLE_SHARE_CLASSES or AMBIGUOUS_PRICE_FILE",
                  "events": "8-K (8-K/A skipped and counted) with Item 2.02 (D1-F1) or else 1.01/2.01/1.02 (D1-F2), "
