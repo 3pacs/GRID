@@ -46,13 +46,32 @@ def _finite_in_range(value: Any, low: float, high: float) -> float | None:
     return float(value) if low <= value <= high else None
 
 
-def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
-    """A copy of ``ticket`` whose confidence and kelly size are real values or absent (#959).
+# Prices on a ticket: a finite number above 0 and below this, else None (#1583). The bound is far
+# above any real price; it keeps a value such as 1e308 from reaching the page, where it renders as
+# exponent text.
+MAX_TICKET_PRICE = 1e9
+_PRICE_FIELDS = ("strike", "entry_premium", "target_premium", "stop_premium",
+                 "invalidation_price", "underlying_price")
+_DEALER_LEVEL_FIELDS = ("gamma_wall", "max_pain", "flip_level", "put_wall", "call_wall")
 
-    The route returns plain dicts, so nothing bounded these fields: a NaN/Infinity accuracy (not valid
-    JSON, so the response would 500) or an out-of-range number reached the page as a number. A
-    confidence outside [0, 1] or a kelly size outside [0, MAX_KELLY_PER_TICKET] (or not a finite
-    number) becomes None, which the page shows as not reported. A measured 0 is kept.
+
+def _finite_price(value: Any) -> float | None:
+    """``value`` as a float when it is a finite number in (0, MAX_TICKET_PRICE], else None."""
+    f = _finite_in_range(value, 0.0, MAX_TICKET_PRICE)
+    return f if f is not None and f > 0 else None
+
+
+def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``ticket`` whose numeric fields are real values in range, or None (#959, #1583).
+
+    The route returns plain dicts, so nothing bounded these fields: a NaN/Infinity value (not valid
+    JSON, so the response would 500) or an out-of-range number reached the page as a number.
+
+    * ``confidence`` outside [0, 1] or ``kelly_size`` outside [0, MAX_KELLY_PER_TICKET] (or not a
+      finite number) becomes None, which the page shows as not reported. A measured 0 is kept.
+    * Prices (``_PRICE_FIELDS`` and the dealer levels) must be finite and in (0, MAX_TICKET_PRICE];
+      anything else, including 0, becomes None: a $0.00 strike, premium or level is not a price.
+    * ``margin_impact_pct`` must be a finite number, ``dte`` a whole number of days >= 0.
     """
     cleaned = dict(ticket)
     # Only fields the ticket carries are checked; an absent key stays absent (the page reads it as
@@ -61,6 +80,21 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
         cleaned["confidence"] = _finite_in_range(cleaned["confidence"], 0.0, 1.0)
     if "kelly_size" in cleaned:
         cleaned["kelly_size"] = _finite_in_range(cleaned["kelly_size"], 0.0, float(MAX_KELLY_PER_TICKET))
+    for key in _PRICE_FIELDS:
+        if key in cleaned:
+            cleaned[key] = _finite_price(cleaned[key])
+    if "margin_impact_pct" in cleaned:
+        cleaned["margin_impact_pct"] = _finite_in_range(cleaned["margin_impact_pct"], -1e6, 1e6)
+    if "dte" in cleaned:
+        dte = cleaned["dte"]
+        cleaned["dte"] = dte if isinstance(dte, int) and not isinstance(dte, bool) and 0 <= dte <= 36500 else None
+    ctx = cleaned.get("dealer_gamma_context")
+    if isinstance(ctx, dict):
+        ctx = dict(ctx)
+        for key in _DEALER_LEVEL_FIELDS:
+            if key in ctx:
+                ctx[key] = _finite_price(ctx[key])
+        cleaned["dealer_gamma_context"] = ctx
     return cleaned
 
 

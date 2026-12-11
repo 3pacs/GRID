@@ -373,6 +373,8 @@ def get_top_conviction(
 
     Wraps ``intelligence.universe_ranker.rank_universe``. Returns a
     fully-serialized ``UniverseRankingReport.to_dict()`` payload.
+    Ranking only (GRID #1423): no ticket is attempted for any ticker; a
+    ticket needs ``/ticker/{ticker}`` with an operator-supplied price.
     """
     universe_upper = (universe or "").strip().upper()
     if universe_upper not in _ALLOWED_UNIVERSES:
