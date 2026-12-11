@@ -207,8 +207,9 @@ def _generate(engine, n: int, days: int) -> Any:
         if excluded:
             return {
                 "text": (
-                    f"{excluded} post-mortems in the last {days} days have no return in a "
-                    "known unit and were left out; nothing to synthesize."
+                    f"{excluded} post-mortems in the last {days} days have no usable return "
+                    "(none in a known unit, or an exact 0 on a prediction, which is not "
+                    "a measurement) and were left out; nothing to synthesize."
                 ),
                 "count": 0,
                 "label": None,

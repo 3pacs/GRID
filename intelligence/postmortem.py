@@ -336,17 +336,19 @@ def stored_return_fraction(record: dict[str, Any]) -> float | None:
     measurement and returns None (#1583). Measured read-only on 2026-12-11:
     2,264 prediction rows hold an exact 0 (2,259 unmarked, 5 marked
     ``fraction``) for 1,013 predictions. Every one copies an
-    ``oracle_predictions.pnl_pct`` of exactly 0 (none NULL), but the 0 is a
-    stale price, not a flat market: all 1,013 have ``actual_move_pct`` 0,
-    990 have ``actual_price`` equal to ``entry_price`` exactly, the same
-    entry price repeats across dozens of predictions of a ticker (PFE at
-    27.22, 73 times), 963 were created in the week of 2026-04-13, and none
-    has a row in ``oracle_prediction_rescores``. The scorer took the latest
-    price at or before expiry with no age limit and rounded to 2 decimals,
-    so a ticker whose price stopped updating scored exactly 0. A real 0.00%
-    move cannot be told apart from that, so an exact 0 on a prediction row is
-    left out of every average (``excluded``). Trade rows held no stored 0;
-    a trade row's 0 is kept. Storage is not touched.
+    ``oracle_predictions.pnl_pct`` of exactly 0 (none NULL). All 1,013 have
+    ``actual_move_pct`` 0; 990 carry the stale-price signature
+    (``actual_price`` equal to ``entry_price`` exactly; the same entry price
+    repeats across dozens of predictions of a ticker, PFE at 27.22 73 times);
+    the other 23 are unexplained. 963 were created in the week of 2026-04-13
+    and none has a row in ``oracle_prediction_rescores``. The scorer of that
+    time took the latest price at or before expiry with no age limit and
+    rounded to 2 decimals, so a ticker whose price stopped updating scored
+    exactly 0. A real 0.00% move cannot be told apart from that at 2
+    decimals, so the rule is not limited to those rows: from now on any exact
+    0 on a prediction row, including one the current grader writes, is left
+    out of every average (``excluded``), the cautious direction. Trade rows
+    held no stored 0; a trade row's 0 is kept. Storage is not touched.
     """
     full = record.get("full_analysis") or {}
     if not isinstance(full, dict):
@@ -384,7 +386,7 @@ class HydratedPostmortems:
 
     postmortems: list["PostMortem"]
     included: list[dict[str, Any]]    # the records behind ``postmortems``, same order
-    excluded: int                     # records left out: no known unit for the return
+    excluded: int                     # records left out: no usable return (see stored_return_fraction)
 
 
 def postmortems_from_records(
@@ -393,8 +395,9 @@ def postmortems_from_records(
     """Hydrate ``PostMortem`` objects from ``load_postmortems`` records.
 
     ``actual_return`` is always a fraction (``stored_return_fraction``). A
-    record with no analysis blob is skipped; one with no return that can be
-    put in a known unit is left out and counted in ``excluded``, so a mixed
+    record with no analysis blob is skipped; one with no usable return (none
+    in a known unit, or an exact 0 on a prediction row: ``stored_return_fraction``)
+    is left out and counted in ``excluded``, so a mixed
     history cannot reach an average. ``limit`` stops after that many included
     records, taking records in order, so an excluded row does not shrink the
     window. For a pre-fix prediction row (no unit marker, ``prediction_id``
