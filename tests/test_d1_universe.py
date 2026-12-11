@@ -607,3 +607,22 @@ def test_a_stray_row_starting_on_the_acceptance_date_is_checked(tmp_path):
                  event("0000004900-15-000002", [4900], at_et("2015-06-05", 9, 0))])
     assert rows["0000004900-15-000001"]["status"] == "CONFLICTING_PRICE_FILES"
     assert (rows["0000004900-15-000002"]["status"], rows["0000004900-15-000002"]["perma"]) == ("MEMBER", perma(54))
+
+
+def test_widening_is_triggered_by_the_owned_files_and_starts_at_the_session_before(tmp_path):
+    """V: probe A plus ordinary reuse of X's old ticker by a listed company. The widening is triggered because no
+    owned file is under a checked ticker; a reused candidate under one must not suppress it. W: X's row ends on the
+    session before (Friday); its next row starts after it; a stray makes X own NR6. The widened set starts on the
+    session before, so the unowned file under the ticker ending that Friday is seen."""
+    files = {56: ("xb5", bars(ALL)), 57: ("nr5", bars(ALL)), 58: ("xa5", bars(ALL)),
+             59: ("w1", bars(ALL)), 60: ("nr6", bars(ALL))}
+    ident = [sm(5000), si(5000, "XA5", "2010-01-01", "2016-12-31"), si(5000, "XB5", "2017-01-01", "2025-06-30"),
+             si(5000, "NR5", "2025-07-01"),
+             sm(5001), si(5001, "ZZ5", "2010-01-01", "2017-06-30"), si(5001, "XA5", "2017-07-01"),
+             sm(5100), si(5100, "W1", "2010-01-01", "2015-06-05"), si(5100, "W2", "2015-06-06", "2025-06-30"),
+             si(5100, "NR6", "2025-07-01")]
+    rows = _one(tmp_path, files, ident,
+                [event("0000005000-15-000001", [5000], at_et("2015-06-10", 16, 30)),
+                 event("0000005100-15-000001", [5100], at_et("2015-06-08", 9, 0))])
+    assert {a: r["status"] for a, r in rows.items()} == {
+        "0000005000-15-000001": "CONFLICTING_PRICE_FILES", "0000005100-15-000001": "CONFLICTING_PRICE_FILES"}
