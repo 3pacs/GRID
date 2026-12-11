@@ -99,3 +99,20 @@ directory alongside the old one — then edit the two cron lines in place to
 point at the new `<new-sha>` path (`cd`, `PYTHONPATH`) rather than
 re-appending a duplicate block. The JSONL log is untouched either way; its
 per-record `code_sha` will simply show the new commit from that point on.
+
+## Reading `status` from a newer checkout
+
+`status` only reads the log, so it does not have to run from the pinned
+tree, and a fix to its wording does not touch the pin or the cron lines.
+The pinned tree (`07e1fc16`) keeps the `status` it was archived with; to get
+the current one, run it from any checkout of main that has it, against the
+same log directory:
+
+```bash
+cd <checkout of main> && PYTHONPATH=. <venv python> -m paper_log.gex_levels status --log-dir /data/grid/paper_log/gex_levels_v1
+```
+
+From 2026-12-11 `status` judges the stop rule once, at the 30th session, and
+prints the owner's rulings from `docs/paper_log/gex-levels-v1-owner-rulings.json`
+in the checkout it runs from. If that file is missing or malformed it says the
+record could not be read and shows no ruling.
