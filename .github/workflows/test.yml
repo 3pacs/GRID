@@ -416,6 +416,21 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_geo_actors_pg.py -q -rA
 
+      # How agents read wealth_flows (intelligence.wealth_tracker.read_flows /
+      # flow_trends: distinct flows only, none dated after today, names from
+      # actor ids, window-over-window trends) and that its writers
+      # (scripts/enrich_connections.py, intelligence/actors/trial_bridge.py)
+      # write each flow once however often they run. The table has no unique
+      # key. Fails instead of skipping when REQUIRE_WEALTH_FLOWS_PG=1.
+      - name: Wealth flows reader and writers PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_WEALTH_FLOWS_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_wealth_flows_reader_pg.py -q -rA
+
       # scripts/hermes_fixers.py::diagnose_and_fix_pulls's failed-pull query
       # (window functions, = ANY(array) binds, JSONB text). The file is
       # opt-in and bound to an isolated target, so it never ran and its

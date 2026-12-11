@@ -412,22 +412,38 @@ def _record_trial_wealth_flows(conn, cur) -> int:
         # Rough cost estimate: ~$50K per enrolled patient for Phase 2/3
         estimated_cost = enrollment * 50_000
 
+        trial_id = f"trial_{row['nct_id']}"
+        implication = f"Clinical trial capital deployment — {name} investing ~${estimated_cost/1e6:.1f}M"
         try:
+            # wealth_flows has no unique key, so ON CONFLICT DO NOTHING never
+            # fired and every run wrote each trial again (251,315 rows for
+            # 3,919 trials on 2026-12-11). Write it only when the same flow
+            # is not stored yet; to_entity (one trial) keeps the check small.
             flow_cur.execute("""
                 INSERT INTO wealth_flows (
                     from_actor, to_entity, amount_estimate,
                     confidence, evidence, implication
-                ) VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT DO NOTHING
+                )
+                SELECT %s, %s, %s::numeric, %s, %s::jsonb, %s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM wealth_flows
+                    WHERE to_entity = %s AND from_actor = %s
+                      AND amount_estimate = %s::numeric
+                      AND flow_date IS NULL AND implication = %s
+                )
             """, (
                 actor_id,
-                f"trial_{row['nct_id']}",
+                trial_id,
                 estimated_cost,
                 "estimated",
                 json.dumps([f"CT.gov enrollment: {enrollment} patients"]),
-                f"Clinical trial capital deployment — {name} investing ~${estimated_cost/1e6:.1f}M",
+                implication,
+                trial_id,
+                actor_id,
+                estimated_cost,
+                implication,
             ))
-            count += 1
+            count += flow_cur.rowcount
         except Exception:
             conn.rollback()
 

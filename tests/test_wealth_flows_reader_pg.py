@@ -1,0 +1,390 @@
+"""PostgreSQL contract for how agents read wealth_flows, and for its writers.
+
+intelligence.wealth_tracker.read_flows / flow_trends are the agent read path
+(MCP briefing, actor dossier, /api/v1/mcp/wealth-flows). They must count
+distinct flows only, never a flow dated after ``today``, name both ends from
+actor ids, and give each flow a kind and side. The writers
+(scripts/enrich_connections.py::_upsert_flow and
+intelligence/actors/trial_bridge.py::_record_trial_wealth_flows) must write
+each flow once, however often they run.
+
+The test creates and drops its own schema in the disposable database named by
+GRID_TEST_DB_URL; it skips without one, and fails instead when
+REQUIRE_WEALTH_FLOWS_PG=1 (CI).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine.url import make_url
+
+pytestmark = pytest.mark.xdist_group("postgres")
+
+_TEST_DB_URL = os.environ.get("GRID_TEST_DB_URL")
+_REQUIRED = os.environ.get("REQUIRE_WEALTH_FLOWS_PG") == "1"
+
+if not _TEST_DB_URL and not _REQUIRED:
+    pytestmark = [pytestmark, pytest.mark.skip(reason="requires GRID_TEST_DB_URL (a disposable database)")]
+
+TODAY = date(2026, 12, 11)
+
+ACTORS = [
+    ("us_government", "US Federal Government"),
+    ("ins_jane_doe", "Jane Doe"),
+    ("ins_john_roe", "John Roe"),
+    ("pol_sam_hill", "Sam Hill"),
+    ("corp_LMT", "LOCKHEED MARTIN CORP"),
+    ("corp_ACME", "ACME Inc"),
+    ("corp_BETA", "Beta Corp"),
+]
+
+
+@pytest.fixture
+def engine():
+    if not _TEST_DB_URL:
+        pytest.fail("REQUIRE_WEALTH_FLOWS_PG=1 but GRID_TEST_DB_URL is not set")
+    parsed = make_url(_TEST_DB_URL)
+    if parsed.host not in {"localhost", "127.0.0.1"} or "test" not in (parsed.database or ""):
+        pytest.fail("wealth-flows contract needs a local disposable test database")
+    schema = f"wealth_flows_{uuid.uuid4().hex[:12]}"
+    admin = create_engine(_TEST_DB_URL)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    eng = create_engine(_TEST_DB_URL, connect_args={"options": f"-csearch_path={schema}"})
+    with eng.begin() as conn:
+        # As in schema.sql (and griddb): no unique key on wealth_flows.
+        conn.execute(text("CREATE TABLE actors (id TEXT PRIMARY KEY, name TEXT NOT NULL)"))
+        conn.execute(text("""
+            CREATE TABLE wealth_flows (
+                id SERIAL PRIMARY KEY,
+                from_actor TEXT REFERENCES actors(id),
+                to_entity TEXT NOT NULL,
+                amount_estimate NUMERIC,
+                confidence TEXT DEFAULT 'inferred',
+                evidence JSONB DEFAULT '[]',
+                flow_date DATE,
+                implication TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """))
+        conn.execute(text("""
+            CREATE TABLE trial_cache (
+                nct_id TEXT PRIMARY KEY,
+                raw_json JSONB NOT NULL,
+                parsed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '24 hours'
+            )
+        """))
+        for actor_id, name in ACTORS:
+            conn.execute(text("INSERT INTO actors VALUES (:i, :n)"), {"i": actor_id, "n": name})
+    try:
+        yield eng
+    finally:
+        eng.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _flow(conn, frm, to, amount, day, implication, copies=1, confidence="derived"):
+    for _ in range(copies):
+        conn.execute(
+            text(
+                "INSERT INTO wealth_flows (from_actor, to_entity, amount_estimate, confidence, "
+                "flow_date, implication) VALUES (:f, :t, :a, :c, :d, :i)"
+            ),
+            {"f": frm, "t": to, "a": amount, "c": confidence, "d": day, "i": implication},
+        )
+
+
+def _days_ago(n: int) -> date:
+    return TODAY - timedelta(days=n)
+
+
+@pytest.fixture
+def seeded(engine):
+    with engine.begin() as conn:
+        # Current 7-day window: TODAY-6 .. TODAY.
+        _flow(conn, "us_government", "corp_LMT", Decimal("15578682243.1"), _days_ago(5),
+              "Gov contract $15,578,682,243 to LMT", copies=5, confidence="confirmed")
+        _flow(conn, "ins_jane_doe", "corp_ACME", 1000, _days_ago(1),
+              "Insider sold $1,000 of ACME", copies=3)
+        _flow(conn, "ins_jane_doe", "corp_ACME", 2000, _days_ago(2),
+              "Insider sold $2,000 of ACME")
+        _flow(conn, "ins_john_roe", "corp_BETA", 500, _days_ago(3),
+              "Insider bought $500 of BETA", copies=2)
+        _flow(conn, "pol_sam_hill", "corp_ACME", Decimal("8000.5"), _days_ago(4),
+              "Congress member sold $8,000 of ACME", copies=4)
+        # Previous window: TODAY-13 .. TODAY-7.
+        _flow(conn, "ins_jane_doe", "corp_ACME", 4000, _days_ago(9),
+              "Insider sold $4,000 of ACME", copies=6)
+        # Older than both windows.
+        _flow(conn, "ins_jane_doe", "corp_BETA", 9000, _days_ago(40),
+              "Insider sold $9,000 of BETA")
+        # Dated after TODAY: a gov-contract quarter date.
+        _flow(conn, "us_government", "corp_ACME", Decimal("13833474143.72"), date(2026, 12, 31),
+              "Gov contract $13,833,474,144 to ACME", copies=5, confidence="confirmed")
+        # Undated (clinical trials).
+        _flow(conn, "ins_john_roe", "trial_NCT1", 500000, None,
+              "Clinical trial capital deployment — X investing ~$0.5M", copies=3)
+    return engine
+
+
+# ── read_flows ───────────────────────────────────────────────────────────
+
+
+def test_read_flows_collapses_copies_and_leaves_out_future_flows(seeded):
+    from intelligence.wealth_tracker import read_flows
+
+    with seeded.connect() as conn:
+        out = read_flows(conn, days=7, limit=10, today=TODAY)
+
+    assert out["as_of"] == "2026-12-11" and out["start"] == "2026-12-05"
+    assert out["distinct_flows"] == 5
+    assert out["count"] == 5
+    assert out["rows_read"] == 5 + 3 + 1 + 2 + 4
+    assert out["future_dated_flows"] == 1
+    top = out["flows"][0]
+    assert top == {
+        "date": _days_ago(5).isoformat(),
+        "kind": "gov_contract",
+        "side": None,
+        "from": "us_government",
+        "from_name": "US Federal Government",
+        "to": "corp_LMT",
+        "to_name": "LOCKHEED MARTIN CORP",
+        "amount_usd": 15578682243.1,
+        "confidence": "confirmed",
+        "implication": "Gov contract $15,578,682,243 to LMT",
+    }
+    assert [f["amount_usd"] for f in out["flows"]] == [15578682243.1, 8000.5, 2000, 1000, 500]
+    assert all(f["date"] <= "2026-12-11" for f in out["flows"])
+
+
+def test_read_flows_kinds_and_sides(seeded):
+    from intelligence.wealth_tracker import read_flows
+
+    with seeded.connect() as conn:
+        out = read_flows(conn, days=7, limit=10, today=TODAY)
+
+    kinds = {(f["to"], f["amount_usd"]): (f["kind"], f["side"]) for f in out["flows"]}
+    assert kinds[("corp_ACME", 1000)] == ("insider", "sell")
+    assert kinds[("corp_BETA", 500)] == ("insider", "buy")
+    assert kinds[("corp_ACME", 8000.5)] == ("congress", "sell")
+    assert kinds[("corp_LMT", 15578682243.1)] == ("gov_contract", None)
+
+
+def test_read_flows_recent_order_limit_and_no_lower_bound(seeded):
+    from intelligence.wealth_tracker import read_flows
+
+    with seeded.connect() as conn:
+        recent = read_flows(conn, days=None, limit=3, order="recent", today=TODAY)
+
+    assert recent["start"] is None
+    assert [f["date"] for f in recent["flows"]] == [
+        _days_ago(1).isoformat(), _days_ago(2).isoformat(), _days_ago(3).isoformat()
+    ]
+    # Every dated past flow, once each; the undated trial flow is never in a window.
+    assert recent["distinct_flows"] == 7
+    assert recent["future_dated_flows"] == 1
+
+
+def test_read_flows_for_an_actor_matches_either_end(seeded):
+    from intelligence.wealth_tracker import read_flows, resolve_actor_ids
+
+    with seeded.connect() as conn:
+        by_name = resolve_actor_ids(conn, "acme inc")
+        by_id = resolve_actor_ids(conn, "corp_ACME")
+        nobody = resolve_actor_ids(conn, "Nobody")
+        out = read_flows(conn, days=30, actor_ids=by_name, limit=10, order="recent", today=TODAY)
+        none = read_flows(conn, days=30, actor_ids=nobody, today=TODAY)
+
+    assert by_name == by_id == ["corp_ACME"]
+    assert nobody == []
+    assert {f["to"] for f in out["flows"]} == {"corp_ACME"}
+    assert out["distinct_flows"] == 4
+    assert out["future_dated_flows"] == 1
+    assert none["flows"] == [] and none["distinct_flows"] == 0
+
+
+def test_read_flows_rejects_an_unknown_order(seeded):
+    from intelligence.wealth_tracker import read_flows
+
+    with seeded.connect() as conn, pytest.raises(ValueError):
+        read_flows(conn, order="biggest", today=TODAY)
+
+
+# ── flow_trends ──────────────────────────────────────────────────────────
+
+
+def _trend(out, kind, side):
+    [entry] = [t for t in out["trends"] if t["kind"] == kind and t["side"] == side]
+    return entry
+
+
+def test_flow_trends_compares_distinct_flows_window_over_window(seeded):
+    from intelligence.wealth_tracker import flow_trends
+
+    with seeded.connect() as conn:
+        out = flow_trends(conn, days=7, top=2, today=TODAY)
+
+    assert out["current"] == {"start": "2026-12-05", "end": "2026-12-11"}
+    assert out["previous"] == {"start": "2026-11-28", "end": "2026-12-04"}
+    assert "insider" in out["kinds"]
+
+    sells = _trend(out, "insider", "sell")
+    assert sells["current"] == {"flows": 2, "amount_usd": 3000.0, "senders": 1, "receivers": 1}
+    assert sells["previous"] == {"flows": 1, "amount_usd": 4000.0, "senders": 1, "receivers": 1}
+    assert sells["change_pct"] == {"flows": 100.0, "amount_usd": -25.0}
+    assert sells["top_receivers"] == [
+        {"id": "corp_ACME", "name": "ACME Inc", "flows": 2, "amount_usd": 3000.0}
+    ]
+    assert sells["last_flow_date"] == _days_ago(1).isoformat()
+    assert sum(w["flows"] for w in sells["weekly"]) == 2
+
+    gov = _trend(out, "gov_contract", None)
+    assert gov["current"]["flows"] == 1
+    assert gov["current"]["amount_usd"] == 15578682243.1
+    assert gov["previous"]["flows"] == 0
+    assert gov["change_pct"] == {"flows": None, "amount_usd": None}
+    assert gov["future_dated_flows"] == 1
+    assert gov["last_flow_date"] == _days_ago(5).isoformat()
+
+    # Largest current amount first.
+    assert out["trends"][0]["kind"] == "gov_contract"
+
+
+def test_flow_trends_reports_a_kind_with_no_current_flows(seeded):
+    from intelligence.wealth_tracker import flow_trends
+
+    with seeded.connect() as conn:
+        out = flow_trends(conn, days=3, today=TODAY)
+
+    # Gov contract last arrived 5 days ago: listed with zero current flows and
+    # its last date, so a reader can tell "quiet" from "missing".
+    gov = _trend(out, "gov_contract", None)
+    assert gov["current"]["flows"] == 0
+    assert gov["last_flow_date"] == _days_ago(5).isoformat()
+
+
+def test_flow_trends_for_no_actor_ids_is_empty(seeded):
+    from intelligence.wealth_tracker import flow_trends
+
+    with seeded.connect() as conn:
+        out = flow_trends(conn, days=7, actor_ids=[], today=TODAY)
+    assert out["trends"] == []
+
+
+# ── writers ──────────────────────────────────────────────────────────────
+
+
+def _count(engine, where="TRUE"):
+    with engine.connect() as conn:
+        return conn.execute(text(f"SELECT count(*) FROM wealth_flows WHERE {where}")).scalar()  # nosec B608
+
+
+@pytest.fixture
+def enrich(monkeypatch):
+    import scripts.enrich_connections as ec
+
+    monkeypatch.setattr(ec, "_existing_flows", None)
+    return ec
+
+
+def test_upsert_flow_writes_each_flow_once_across_runs(engine, enrich):
+    day = date.today() - timedelta(days=3)
+    flows = [
+        ("us_government", "corp_LMT", 15578682243.1, day, "Gov contract $15,578,682,243 to LMT"),
+        ("pol_sam_hill", "corp_ACME", 8000.5, datetime.combine(day, datetime.min.time()),
+         "Congress member sold $8,000 of ACME"),
+        ("ins_jane_doe", "corp_ACME", 1e16, day, "Insider sold $1e16 of ACME"),
+        ("ins_jane_doe", "corp_ACME", 1000.0, None, "Insider sold $1,000 of ACME"),
+    ]
+    for _run in range(2):
+        enrich._existing_flows = None  # a new run reads the stored keys again
+        with engine.begin() as conn:
+            written = [enrich._upsert_flow(conn, f, t, a, "derived", d, i) for f, t, a, d, i in flows]
+            # The same flow again in the same run.
+            again = [enrich._upsert_flow(conn, f, t, a, "derived", d, i) for f, t, a, d, i in flows]
+        assert written == ([True] * 4 if _run == 0 else [False] * 4)
+        assert again == [False] * 4
+    assert _count(engine) == 4
+
+
+def test_upsert_flow_skips_a_flow_dated_after_today(engine, enrich):
+    with engine.begin() as conn:
+        assert enrich._upsert_flow(
+            conn, "us_government", "corp_ACME", 5.0, "confirmed",
+            date.today() + timedelta(days=1), "Gov contract $5 to ACME",
+        ) is False
+        assert enrich._upsert_flow(
+            conn, "us_government", "corp_ACME", 5.0, "confirmed",
+            date.today(), "Gov contract $5 to ACME",
+        ) is True
+    assert _count(engine) == 1
+
+
+def test_upsert_flow_sees_flows_another_writer_stored(engine, enrich):
+    day = date.today() - timedelta(days=1)
+    with engine.begin() as conn:
+        _flow(conn, "pol_sam_hill", "corp_ACME", Decimal("8000.5"), day,
+              "Congress member sold $8,000 of ACME", copies=3)
+    with engine.begin() as conn:
+        assert enrich._upsert_flow(
+            conn, "pol_sam_hill", "corp_ACME", 8000.5, "derived", day,
+            "Congress member sold $8,000 of ACME",
+        ) is False
+        # A different amount is a different flow.
+        assert enrich._upsert_flow(
+            conn, "pol_sam_hill", "corp_ACME", 8000.25, "derived", day,
+            "Congress member sold $8,000 of ACME",
+        ) is True
+    assert _count(engine) == 4
+
+
+def test_trial_flows_are_written_once_per_trial(engine):
+    import psycopg2
+    import psycopg2.extras
+
+    from intelligence.actors.trial_bridge import _record_trial_wealth_flows, _sponsor_actor_id
+
+    def trial(nct, sponsor, enrollment, cls="INDUSTRY"):
+        return {"protocolSection": {
+            "sponsorCollaboratorsModule": {"leadSponsor": {"name": sponsor, "class": cls}},
+            "designModule": {"enrollmentInfo": {"count": enrollment}},
+        }}
+
+    with engine.begin() as conn:
+        for name in ("AstraZeneca", "Pfizer"):
+            conn.execute(text("INSERT INTO actors VALUES (:i, :n)"),
+                         {"i": _sponsor_actor_id(name), "n": name})
+        for nct, raw in {
+            "NCT1": trial("NCT1", "AstraZeneca", 120),
+            "NCT2": trial("NCT2", "Pfizer", 40),
+            "NCT3": trial("NCT3", "Pfizer", 5),  # too small: skipped
+            "NCT4": trial("NCT4", "A University", 300, cls="OTHER"),  # not industry
+        }.items():
+            conn.execute(text("INSERT INTO trial_cache (nct_id, raw_json) VALUES (:n, CAST(:r AS jsonb))"),
+                         {"n": nct, "r": json.dumps(raw)})
+        schema = conn.execute(text("SELECT current_schema()")).scalar()
+
+    pg = psycopg2.connect(_TEST_DB_URL, options=f"-csearch_path={schema}")
+    try:
+        counts = []
+        for _run in range(3):
+            cur = pg.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            counts.append(_record_trial_wealth_flows(pg, cur))
+            cur.close()
+    finally:
+        pg.close()
+
+    assert counts == [2, 0, 0]
+    assert _count(engine) == 2
+    assert _count(engine, "to_entity = 'trial_NCT1' AND amount_estimate = 6000000") == 1

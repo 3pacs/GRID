@@ -360,53 +360,44 @@ def mcp_signal_sources(
 
 @router.get("/wealth-flows")
 def mcp_wealth_flows(
-    actor: str = Query(default="", description="Actor name (empty = all recent)"),
+    actor: str = Query(default="", description="Actor id or name (empty = all recent)"),
     lookback_days: int = Query(default=30, ge=1, le=365),
     limit: int = Query(default=20, ge=1, le=100),
     _token: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    """Recent wealth flows between actors/entities."""
+    """Recent wealth flows and their trend, for agents.
+
+    Distinct flows only (stored copies collapsed), none dated after today,
+    with both ends named and each flow's kind and side. ``trend`` compares
+    the last ``lookback_days`` with the ``lookback_days`` before, per kind
+    and side (intelligence.wealth_tracker.flow_trends). With ``actor``,
+    flows are newest first; without, largest first.
+    """
+    from intelligence.wealth_tracker import flow_trends, read_flows, resolve_actor_ids
+
     engine = get_db_engine()
-    params: dict[str, Any] = {
-        "cutoff": date.today() - timedelta(days=lookback_days),
-        "lim": limit,
-    }
-
-    if actor:
-        params["actor"] = actor
-        query = text(
-            "SELECT flow_date, from_actor, to_entity, amount_estimate, "
-            "confidence, implication "
-            "FROM wealth_flows "
-            "WHERE (UPPER(from_actor) = UPPER(:actor) "
-            "   OR UPPER(to_entity) = UPPER(:actor)) "
-            "  AND flow_date >= :cutoff "
-            "ORDER BY flow_date DESC LIMIT :lim"
-        )
-    else:
-        query = text(
-            "SELECT flow_date, from_actor, to_entity, amount_estimate, "
-            "confidence, implication "
-            "FROM wealth_flows "
-            "WHERE flow_date >= :cutoff "
-            "ORDER BY amount_estimate DESC NULLS LAST LIMIT :lim"
-        )
-
     with engine.connect() as conn:
-        rows = conn.execute(query, params).fetchall()
+        actor_ids = resolve_actor_ids(conn, actor) if actor else None
+        flows = read_flows(
+            conn,
+            days=lookback_days,
+            actor_ids=actor_ids,
+            limit=limit,
+            order="recent" if actor else "amount",
+        )
+        trend = flow_trends(conn, days=lookback_days, actor_ids=actor_ids)
 
-    flows = []
-    for r in rows:
-        flows.append({
-            "date": _safe_iso(r[0]),
-            "from": r[1],
-            "to": r[2],
-            "amount_usd": _safe_float(r[3]),
-            "confidence": r[4],
-            "implication": r[5],
-        })
-
-    return {"ok": True, "flows": flows, "count": len(flows)}
+    return {
+        "ok": True,
+        "as_of": flows["as_of"],
+        "actor_ids": actor_ids,
+        "flows": flows["flows"],
+        "count": flows["count"],
+        "distinct_flows": flows["distinct_flows"],
+        "rows_read": flows["rows_read"],
+        "future_dated_flows": flows["future_dated_flows"],
+        "trend": trend,
+    }
 
 
 # ── 8. Regime State ──────────────────────────────────────────────────────
