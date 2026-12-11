@@ -91,7 +91,9 @@ window, a duplicate or non-session date, a missing or non-finite `close`, `adjCl
 `splitFactor`, a session of the volatility window, after P₋₁ or day 0 with no row (`required_sessions`), or a
 permanent id other than the request's (`payload_errors`). `generation_file_errors` checks a file's bytes against the generation's
 manifest, and the manifest against the pinned sha256, before any line is read; nothing in this module makes a caller run it first, so the D1 look gate must call
-it before `file_input_rows` on every file and test that order. `snapshot_digest` does not itself run `payload_errors`: the look gate must digest only requests that passed,
+it before `file_input_rows` on every file and test that order. It must also check that the manifest's own
+generation id is `GENERATION`: `generation_file_errors` checks only the manifest's hash, and the module does not
+tie the two constants together. `snapshot_digest` does not itself run `payload_errors`: the look gate must digest only requests that passed,
 and say how refused requests are recorded. It computes C₀ / P₋₁ only
 from rows with no errors (`day0_ratio`), keeps only the canonical fields (`canonical_payload`: date,
 `close`, `adjClose`, `divCash`, `splitFactor`, dates as `YYYY-MM-DD`) and identifies a look's input rows
@@ -189,16 +191,18 @@ vendor, not a historical audit.
    `close` is that official closing-auction print is **assumed, not measured** here: the receipts compare
    Tiingo with itself over time, not with an exchange record.
 2. **The value read today equals the value available by D, except for measured revisions.** For the
-   named generation (retrieved 2026-11-19/20), C₀ / P₋₁ and the volatility returns equal the numbers an observer at D could have
+   named generation (last bar 2026-11-19; the store reference's load check ran on 2026-11-20; when each file
+   was retrieved is not receipted), C₀ / P₋₁ and the volatility returns equal the numbers an observer at D could have
    computed from the public prints, adjusted for the actions known by day 0, unless the vendor revised a
    close. The rate and size of such revisions are measured (§3) and published with every judged look.
 
-Scope: exchange-listed US common stocks with an official closing auction, the D1 universe (§5.1). FX
+Scope (the exception's own): exchange-listed US common stocks with an official closing auction. Whether that
+is the whole D1 universe of contract §5.1 ("US-listed") is a reading left open in §4; G3 has no venue rule (§2.8). FX
 pairs, futures and OTC securities are outside it. Measured in 2026 (§3): of 79,867 stored exchange-listed
 closes re-read today, 3 differ, all one ticker (SGML, a reused ticker served another company's prices in one
 vendor episode, since corrected); every other revision found in §3.1–§3.4 fell on OTC securities or FX pairs.
-The check of the named generation (§3.6) adds two exchange-listed differences: KPTI (one rounding) and SUPN
-(37 keys pulled after D, attributed by inference to a ticker reuse).
+The check of the named generation (§3.6) adds two differences on names Tiingo lists today on an exchange: KPTI (0.0601 against 0.06, read as a rounding; Tiingo's venue today is NASDAQ, not a point-in-time venue, and the generation's KPTI file has only 4 bars, 2026-11-05 .. 11-10, `g15_context.result.json`),
+and SUPN (37 keys pulled after D, attributed by inference to a ticker reuse).
 
 Once qualified, this exception is the route §5.1 names for the price inputs: a historical D1 run may
 use C₀, P₋₁ and the volatility window for direction, eligibility, strength and quintile as **price
@@ -315,7 +319,7 @@ revision 8's signing (2026-12-08) or revision 7's (2026-11-26), no date read her
 revision 6's (2026-11-14), obs_dates 2026-11-16 .. 11-25 are. Only prices were read on those dates, with no
 D1 event and no outcome; they are evidence about the vendor, not forward D1 observations. In §3.1–§3.4
 every difference found is dated on or before 2026-09-24. In §3.6, differences fall as late as 2026-11-17
-(CSBB, an OTC name), which is inside the forward period on the revision-6 reading.
+(CSBB, PINK/OTCD by Tiingo's venue today, not point-in-time), which is inside the forward period on the revision-6 reading.
 
 The revision tests are the fresh re-reads (§3.1, §3.2): GRID's stored value against what Tiingo serves
 today. GRID's store alone (§3.4) cannot show a vendor correction unless GRID happened to pull the key
@@ -463,8 +467,7 @@ Two checks of generation `g-55610e7331c3126c`, on its 2026 rows only (2026-01-01
 before 2026 is parsed: such lines are skipped on their first ten characters. No D1 event, acceptance,
 universe row or outcome is read, and nothing is written into the store.
 
-**(a) The generation's own adjustment** (`g15_vintage_ratio_check.py`, run 2026-12-11; the start and end times are from the session's console, not a
-retained file).
+**(a) The generation's own adjustment** (`g15_vintage_ratio_check.py`, run 2026-12-11; its start and end times are not retained).
 Every one of the 9,471 price files was re-hashed against `panel-manifest.json` (sha256 `6bc80fe5…6625ea`):
 0 mismatches. 5,578 files have 2026 rows (1,150,804 rows, none blank). For each pair of consecutive rows the
 adjusted ratio `adjClose_s / adjClose_{s−1}` is compared with what the as-traded closes give:
@@ -499,7 +502,7 @@ row: excluded and counted). 2,726 tickers, 455,894 session keys compared; equal 
 The value GRID held **at D** equals the generation's close on 55,061 of 55,066 same-evening keys
 (99.991 %). The 5 that differ are on four companies (DYNR, FNMA, FMCC, CSBB; up to 6.6 %) whose listing
 venue Tiingo gives today as PINK or OTCD (`g15_context.result.json`; that is today's venue, not a
-point-in-time one). Of the 38 after-D differences, 1 is KPTI (0.0601 against 0.06, a rounding) and **37 are
+point-in-time one). Of the 38 after-D differences, 1 is KPTI (0.0601 against 0.06, read as a rounding; Tiingo's venue today is NASDAQ, not a point-in-time venue, and the generation's KPTI file has only 4 bars, 2026-11-05 .. 11-10, `g15_context.result.json`) and **37 are
 SUPN**:
 
 - SUPN (Supernus Pharmaceuticals, permanent id US000000002711, last traded day 2026-11-04), 2026-09-10 ..
@@ -523,7 +526,7 @@ needs 2026-11-11 or earlier); the receipt's docstring calls it the store's rule,
 store receipt (`g3_tiingo_store.result.json`) and the coverage manifest record 670 ended in 2026; how much of
 the difference is this one session is not measured. 87 of
 them were held by GRID under their ticker, and 52 for at least one of their last 40 traded days (1,639 keys).
-Only SUPN (37 keys) and KPTI (1 rounding) differ there.
+Only SUPN (37 keys) and KPTI (1 key, read as a rounding) differ there.
 
 The run read 457,038 keys. A first run 15 minutes earlier read 456,815 keys with the same disagreements (that count is from the
 session's console, not a retained file): GRID's
@@ -541,7 +544,7 @@ store's own tickers.
 `g15_vintage_vs_held.result.json`; `g15_supn_reread.py` → `g15_supn_reread.result.json`; `g15_context.py` →
 `g15_context.result.json` (its `asked_at` is 2026-12-11 20:43:54Z) and `g15_context.sql` →
 `g15_context.result.tsv` (run the same evening; its time is not retained), both after
-the review of #1645). The sha256 of every one of these files is in the draft closure's `retained_evidence`;
+the review of #1645. The sha256 of every one of these files is in the draft closure's `retained_evidence`;
 the result files do not carry their scripts' hashes themselves. Every run was made from a temporary
 directory on the store's host, removed afterwards with its intermediate files (the runner's `batch.*`
 series lists included); nothing was written into the store.
@@ -549,7 +552,7 @@ series lists included); nothing was written into the store.
 What (a) and (b) show: the generation's adjusted ratios are its as-traded ratios except on action days, and
 its 2026 closes equal GRID's held closes on 455,851 of 455,894 keys. Of the keys GRID held at D (same
 evening), 55,061 of 55,066 agree; the other 5 are on names Tiingo lists today as PINK/OTCD (today's venue,
-not point-in-time). The after-D differences are KPTI (one rounding) and SUPN (37 keys; attributed, by
+not point-in-time). The after-D differences are KPTI (one key, read as a rounding) and SUPN (37 keys; attributed, by
 inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)). They do not show anything about the generation's 2012–2025 rows (§2.8).
 
 ## 4. What closing G15 needs
@@ -583,7 +586,12 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
      judged historical D1 result". This draft reads §5.1 as the exception to §5.4 for the price inputs only.
      If the reviewer reads §5.4 as barring any judged historical result whose price clocks stay unknown, a
      qualified G15 cannot produce a §5.4 verdict, and only a contract revision (owner-signed, on the
-     operator's word) could change that; this draft does not decide it.
+     operator's word) could change that; this draft does not decide it;
+   - the same question under contract §8: admission needs a first-availability receipt and, where clock 4
+     applies, a durable-visibility status other than `UNPROVEN`, and §5.1 says a result on
+     `PROXY_EOD_BY_DEADLINE` "cannot satisfy" any admission (§8). This exception establishes neither clock 2
+     nor clock 4 for historical closes, so the reviewer rules whether a qualified G15 result can be admitted
+     under §8 or stays a §5.4 verdict only; this draft does not decide it.
 4. **Open before qualification (revision 2 does not settle these):**
    - **OTC members (scope).** The exception covers exchange-listed closes (§2.4); the G3 universe can hold
      companies that traded OTC at the event, and no point-in-time venue source exists in GRID (§2.8). Either
@@ -593,7 +601,7 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
      owner's proposal, and any change to §5.1 itself is a contract revision on the operator's word.
    - **Last bars of ended companies.** Report-only in this draft (§2.7, §2.8: an input exclusion would select
      on the company's future end). The reviewer may require an exclusion instead.
-   - **The two rulings in step 3.**
+   - **The rulings in step 3** (§5.4 and §8 beside §5.1).
 5. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
    `tiingo.eod_incl_delisted` (as a volume and universe input) and `universe.liquid_us_equity_pit`, and
    the open rulings on universe refusals under §5.4 rule 1 and on the identity rules' use of later data
