@@ -70,6 +70,14 @@ DEFAULT_CONFIDENCE_NO_HISTORY: float = 0.55
 # confidence; the no-history default is a sizing policy, never a measurement.
 CONFIDENCE_BASIS_BACKTEST = "backtest_accuracy"
 CONFIDENCE_BASIS_DEFAULT = "default_no_history"
+
+# Premiums are priced from the ATM implied vol of the latest options_daily_signals row. When that
+# IV is NULL the premium is priced at this default and the ticket still issues, flagged by
+# ``iv_basis`` (owner's ruling on #1583, 2026-12-11: "flag the no-IV tickets instead of refusing
+# them"). The default and the pricing are unchanged; only the label is new.
+DEFAULT_IV_ATM: float = 0.30
+IV_BASIS_MEASURED = "measured"
+IV_BASIS_DEFAULT = "default_0.30"
 JOURNAL_BASIS_UNKNOWN = "unknown"
 
 
@@ -215,7 +223,8 @@ def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
         "max_pain": float(row[3]) if row[3] is not None else None,
         "iv_skew": float(row[4]) if row[4] is not None else None,
         "spot_price": spot,
-        "iv_atm": float(row[6]) if row[6] is not None else 0.30,
+        # None when the row has no IV: the ticket builder prices it at DEFAULT_IV_ATM and says so.
+        "iv_atm": float(row[6]) if row[6] is not None else None,
         "near_expiry": row[7],
     }
 
@@ -439,8 +448,14 @@ def _build_single_ticket(
         return None, "spot price not a finite positive number"
     # A stored IV that is not a finite positive number (NaN, infinite, 0, negative) is refused: it
     # cannot price a premium. Before #1583 a stored 0 was silently priced at the 0.30 default. A
-    # missing IV (None) still gets that default from _load_options_signal.
-    iv_atm = _finite_float(signal.get("iv_atm") if signal.get("iv_atm") is not None else 0.30)
+    # missing IV (NULL) is priced at DEFAULT_IV_ATM and the ticket says so in ``iv_basis``.
+    raw_iv = signal.get("iv_atm")
+    if raw_iv is None:
+        iv_atm: float | None = DEFAULT_IV_ATM
+        iv_basis = IV_BASIS_DEFAULT
+    else:
+        iv_atm = _finite_float(raw_iv)
+        iv_basis = IV_BASIS_MEASURED
     if iv_atm is None or iv_atm <= 0:
         return None, "iv_atm not a finite positive number"
     max_pain = _finite_float(signal.get("max_pain"))
@@ -506,6 +521,9 @@ def _build_single_ticket(
         "kelly_size": kelly,
         "invalidation_price": invalidation_price,
         "underlying_price": round(spot, 2),
+        # The IV the premiums were priced at, and whether it was measured or the default.
+        "iv_atm": round(iv_atm, 4),
+        "iv_basis": iv_basis,
         "dealer_gamma_context": {
             "gamma_wall": gamma_ctx.get("gamma_wall") if gamma_ctx else None,
             "max_pain": max_pain,
@@ -612,6 +630,10 @@ def write_ticket_to_journal(
         "dealer_gamma_context": ticket.get("dealer_gamma_context"),
         "confidence_basis": confidence_basis,
         "kelly_basis": kelly_basis,
+        # Whether the premiums were priced on a measured IV or the default (#1583). Older rows have
+        # no such key: read them as unknown, not measured.
+        "iv_basis": ticket.get("iv_basis") or JOURNAL_BASIS_UNKNOWN,
+        "iv_atm": ticket.get("iv_atm"),
     }
 
     try:
