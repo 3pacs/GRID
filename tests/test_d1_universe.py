@@ -3,7 +3,9 @@ acceptance, raw dollar volume, the $20M floor, and outputs that carry no price. 
 is read here."""
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -237,11 +239,12 @@ def test_raw_close_and_raw_volume_not_the_adjusted_columns(tmp_path):
     assert rows["0000000100-15-000001"]["median_dollar_volume"] == 25_000_000.0
 
 
-def test_a_bar_with_volume_and_no_close_refuses_the_event(tmp_path):
+@pytest.mark.parametrize("close", ["", "-50.0"])
+def test_a_bar_with_volume_and_no_close_or_a_negative_one_refuses_the_event(tmp_path, close):
     raw = bars(ALL, 50.0, 500_000).decode().splitlines()
     i = next(n for n, ln in enumerate(raw) if ln.startswith("2015-05-01"))
     f = raw[i].split(",")
-    f[1] = ""
+    f[1] = close
     raw[i] = ",".join(f)
     files = {**FILES, 1: ("aaa", ("\n".join(raw) + "\n").encode())}
     _, rows = run(world(tmp_path, files=files))
@@ -722,3 +725,75 @@ def test_the_median_keeps_cents_and_the_floor_is_exact(tmp_path):
         "MEMBER", 20_009_979.99)
     assert (rows["0000000200-15-000001"]["status"], rows["0000000200-15-000001"]["median_dollar_volume"]) == (
         "BELOW_FLOOR", 19_999_999.5)
+
+
+ITEMS_8K = ["1.01", "1.02", "1.03", "1.04", "1.05", "2.01", "2.02", "2.03", "2.04", "2.05", "2.06", "3.01", "3.02",
+            "3.03", "4.01", "4.02", "5.01", "5.02", "5.03", "5.04", "5.05", "5.06", "5.07", "5.08", "6.01", "6.02",
+            "6.03", "6.04", "6.05", "7.01", "8.01", "9.01"]
+
+
+def test_the_families_are_exactly_the_contract_items():
+    want = {"2.02": "D1-F1", "1.01": "D1-F2", "2.01": "D1-F2", "1.02": "D1-F2"}
+    assert {i: D.family_of([i]) for i in ITEMS_8K} == {i: want.get(i) for i in ITEMS_8K}
+    for other in ITEMS_8K:
+        assert D.family_of([other, "2.02"]) == "D1-F1"
+        assert D.family_of([other, "1.01"]) == ("D1-F1" if other == "2.02" else "D1-F2")
+    assert D.family_of([]) is None and D.family_of(None) is None
+
+
+def test_the_acceptance_second_counts():
+    """16:00:05 ET is after the 16:00:00 close: the session before is that day, not the one before it."""
+    events = [event("0000000100-15-000077", [100], "2015-06-10T20:00:05.000Z"),
+              event("0000000100-15-000078", [100], "2015-06-10T20:00:00.000Z")]
+    got = {e.accession: CAL.days[CAL.session_before(e.acceptance)] for e in _events(events)}
+    assert got == {"0000000100-15-000077": "2015-06-10", "0000000100-15-000078": "2015-06-09"}
+
+
+def _events(evs: list[dict]) -> list:
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "e.jsonl"
+        f.write_text("".join(json.dumps(e) + "\n" for e in evs))
+        return D.load_events(f)[0]
+
+
+def test_candidates_and_owners_when_acceptance_falls_after_the_session_before(tmp_path):
+    """Accepted Monday 09:00; the session before is Friday 2015-06-05. A second share class whose file ends on that
+    Friday is still a candidate. Z's rows end that Friday and X takes Z's ticker on Saturday: Z's file is
+    unexplained, because Z holds no ticker on the acceptance date."""
+    files = {69: ("own8", bars(ALL)), 70: ("sc8", bars(sessions(START, "2015-06-05"))),
+             71: ("tt8", bars(ALL)), 72: ("tt8", bars(sessions(START, "2015-06-05")))}
+    ident = [sm(5500), si(5500, "OWN8", "2010-01-01"), si(5500, "SC8", "2010-01-01", primary=False),
+             sm(5600), si(5600, "XO8", "2010-01-01", "2015-06-05"), si(5600, "TT8", "2015-06-06"),
+             sm(5601), si(5601, "TT8", "2010-01-01", "2015-06-05")]
+    rows = _one(tmp_path, files, ident, [event(f"000000{c}-15-000001", [c], at_et("2015-06-08", 9, 0))
+                                         for c in (5500, 5600)])
+    assert {a: r["status"] for a, r in rows.items()} == {
+        "0000005500-15-000001": "MULTIPLE_SHARE_CLASSES", "0000005600-15-000001": "CONFLICTING_PRICE_FILES"}
+
+
+def test_the_summary_counts_and_the_file_on_disk(tmp_path):
+    w = world(tmp_path)
+    summary, rows = run(w)
+    assert json.loads((w["out"] / "summary.json").read_text()) == summary
+    assert summary["inputs"]["panel_price_files"] == len(FILES)
+    cells = Counter((r["family"] + "/" + r["window"], r["status"]) for r in rows.values())
+    assert {(c, st): n for c, sts in summary["by_family_window_status"].items() for st, n in sts.items()} == dict(cells)
+    assert summary["by_status"] == dict(Counter(r["status"] for r in rows.values()))
+    assert summary["members"] == sum(r["member"] for r in rows.values())
+    assert summary["universe_jsonl_sha256"] == hashlib.sha256((w["out"] / "universe.jsonl").read_bytes()).hexdigest()
+    assert sorted(p.name for p in w["out"].iterdir()) == ["summary.json", "universe.jsonl"]
+    assert summary["inputs"]["store_pull"] == {k: v for k, v in U.fetch_state(w["data_dir"]).items() if k != "schema"}
+    assert summary["by_family_window_status"] == {
+        "D1-F1/development": {"AMBIGUOUS_CO_REGISTRANTS": 1, "AMBIGUOUS_PRICE_FILE": 1, "FILE_NOT_OWNED": 1, "MEMBER": 5,
+                              "NO_PRICE_FILE_AT_A": 1, "NO_SECURITY_MASTER": 1, "NO_TICKER_AT_A": 1},
+        "D1-F2/development": {"BELOW_FLOOR": 1},
+        "D1-F1/holdout": {"INSUFFICIENT_HISTORY": 1, "MEMBER": 1}}
+
+
+def test_a_file_that_first_trades_on_the_acceptance_day_is_not_a_candidate(tmp_path):
+    """An IPO-day 8-K at 08:00: the session before is the day before the listing, so there is no price file."""
+    rows = _one(tmp_path, {73: ("ipo9", bars(sessions("2015-06-10", VINTAGE)))},
+                [sm(5700), si(5700, "IPO9", "2015-06-01")],
+                [event("0000005700-15-000001", [5700], at_et("2015-06-10", 8, 0))])
+    assert rows["0000005700-15-000001"]["status"] == "NO_PRICE_FILE_AT_A"
