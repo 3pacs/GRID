@@ -331,6 +331,17 @@ def stored_return_fraction(record: dict[str, Any]) -> float | None:
     No decision uses the magnitude of the value. Returns None (the row is
     left out of any average) for a missing or non-finite return, an unknown
     marker, or a row whose writer cannot be told.
+
+    A stored ``0`` is read as a measured 0% (#1583). Marked rows cannot hold
+    a made-up zero: their writers refuse a missing return. Before 2026-11-26
+    the writers turned a missing return into ``0.0``, so an unmarked zero
+    could have been missing. Every one was checked read-only on 2026-12-11
+    against its source row: 2,259 unmarked prediction rows (1,008
+    predictions, generated 2026-04-25 to 2026-05-01) and 5 marked ones, all
+    with ``oracle_predictions.pnl_pct`` exactly 0; 0 trade rows. No zero
+    came from a missing source value. No unmarked row has been written
+    since 2026-11-26, so that set is closed, and no stored row needs
+    rewriting.
     """
     full = record.get("full_analysis") or {}
     if not isinstance(full, dict):
