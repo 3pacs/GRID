@@ -16,7 +16,8 @@ never from these input rows.
 This module is pure. It reads no database, provider, clock, file or outcome and runs no look. It gives:
 
 * :func:`input_request`: the one request an event's inputs may use: the 61-close volatility window
-  ending at P-1 (``d1_ranking.VOL_RETURNS`` + 1 closes) through day 0, by permanent id. Day 0 must be the
+  ending at P-1 (``d1_ranking.VOL_RETURNS`` + 1 closes) through day 0, by permanent id, so the rows are the
+  window and every session after P-1 through day 0 (one or two), nothing later. Day 0 must be the
   first or second session after P-1, the only two cases §5.1 produces (an acceptance in the five minutes
   before a close skips one session). :meth:`InputRequest.params` is the same request against Tiingo's
   prices endpoint, for the required re-read (exception §2.7);
@@ -27,7 +28,9 @@ This module is pure. It reads no database, provider, clock, file or outcome and 
   unparsed, and a line with no readable date is kept so that it is refused;
 * :func:`payload_errors`: why rows may not be used as that event's input (a date after day 0 or before
   the window, a duplicate or non-session date, a missing or non-finite price or action field, rows for
-  another permanent id, a session of the volatility window or day 0 with no row);
+  another permanent id, a session of :func:`required_sessions` with no row);
+* :func:`required_sessions`: the sessions an event's rows must cover: the window, then every session after
+  P-1 through day 0 (the session §5.1 skips, when day 0 is the second session after P-1, is required too);
 * :func:`canonical_payload`: the rows an input record keeps: only :data:`PAYLOAD_FIELDS`, in date order,
   dates as ``YYYY-MM-DD``;
 * :func:`snapshot_digest`: the identity of a look's input rows: sha256 over the generation and every
@@ -201,11 +204,27 @@ def payload_errors(req: InputRequest, payload: Iterable[Mapping[str, Any]], perm
                 errs.append(f"row {n}: {field} is missing, non-finite or not positive")
         if not (_finite(row.get("divCash")) and row.get("divCash") >= 0):
             errs.append(f"row {n}: divCash is missing, non-finite or negative")
-    window = S._sessions_ending(req.p_prev, VOL_CLOSES, cal)
-    for key in [*window, req.day0]:
+    for key in required_sessions(req, cal):
         if key not in seen:
             errs.append(f"payload has no row for {key}")
     return errs
+
+
+def required_sessions(req: InputRequest, calendar: S.Calendar | None = None) -> list[date]:
+    """The sessions ``req``'s rows must cover: the volatility window ending at P-1, then every session after
+    P-1 through day 0 (day 0 alone, or the skipped session and day 0, §5.1). All are at or before O.
+
+    The skipped session's close is not used by the ranking, but its row is kept so that its ``divCash`` and
+    ``splitFactor`` count toward the ex-dates between P-1 and day 0 (exception §2.7), and so that a look's
+    input rows, and :func:`snapshot_digest`, do not depend on whether a caller kept it.
+    """
+    cal = calendar or S.RegularCalendar()
+    keys = list(S._sessions_ending(req.p_prev, VOL_CLOSES, cal))
+    d = S.next_session(req.p_prev, cal)
+    while d <= req.day0:
+        keys.append(d)
+        d = S.next_session(d, cal)
+    return keys
 
 
 def generation_file_errors(manifest_bytes: bytes, rel_path: str, file_bytes: bytes) -> list[str]:

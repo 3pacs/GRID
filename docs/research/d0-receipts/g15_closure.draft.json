@@ -11,7 +11,7 @@
  "design": "docs/research/d0-g15-price-exception-v0.md",
  "exception": "price_only",
  "source": "Tiingo end-of-day prices (/tiingo/daily/<permaTicker>/prices) through GRID's existing key, as held in the research owner's Tiingo small-cap store, manifest input tiingo.eod_incl_delisted (registered with G3, 2026-12-11)",
- "source_version": "the sealed panel generation g-55610e7331c3126c of that store (panel-manifest.json sha256 6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea, 9,471 price files, every file's size and sha256 listed): one pull, one request per included company by Tiingo permanent id, startDate 2009-01-02 and no endDate (the store predates the end-date rule; bind-existing later recorded start 2009-01-02, the store's last bar 2026-11-19 as its vintage and the company list sha256 a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138 in fetch-state.json, asking Tiingo nothing; when each request was made is not receipted); files cut to each company's traded life, read-only, content-addressed (analysis/d1_price_snapshot.py GENERATION and PANEL_MANIFEST_SHA256; generation_file_errors checks a file against them before it is read). Each event reads only its own request from its company's file: the 61-close volatility window ending at P-1, then day 0, nothing later (file_input_rows parses no other line), so no price after an event's own day 0 is in that event's input rows; the rule is per request, not per store, and every outcome is computed only from a separately identified outcome read, never from the input rows. A look's input rows are identified by the generation and the sha256 of every request's canonical rows (snapshot_digest). Development rows (2012-2018) are read as D1 inputs only after G15 is CLOSED; holdout rows (2019-2025) only inside a look the D1 look gate opened. GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
+ "source_version": "the sealed panel generation g-55610e7331c3126c of that store (panel-manifest.json sha256 6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea, 9,471 price files, every file's size and sha256 listed): one pull as docs/reference/SMALLCAP_UNIVERSE.md records the store (no request log retained), one request per included company by Tiingo permanent id, startDate 2009-01-02 and no endDate (the store predates the end-date rule; bind-existing later recorded start 2009-01-02, the store's last bar 2026-11-19 as its vintage and the company list sha256 a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138 in fetch-state.json, asking Tiingo nothing; when each request was made is not receipted); files cut to each company's traded life, read-only, content-addressed (analysis/d1_price_snapshot.py GENERATION and PANEL_MANIFEST_SHA256; generation_file_errors checks a file against them before it is read). Each event reads only its own request from its company's file: the 61-close volatility window ending at P-1, then every session after P-1 through day 0 (the session skipped when day 0 is the second session after P-1 is required too; required_sessions), nothing later (file_input_rows parses no other line; the D1 look gate must call generation_file_errors first), so no price after an event's own day 0 is in that event's input rows; the rule is per request, not per store, and every outcome is computed only from a separately identified outcome read, never from the input rows. A look's input rows are identified by the generation and the sha256 of every request's canonical rows (snapshot_digest). Development rows (2012-2018) are read as D1 inputs only after G15 is CLOSED; holdout rows (2019-2025) only inside a look the D1 look gate opened. GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version",
  "price_basis": "Tiingo adjClose from one company's file in that generation, used only as within-file ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; on an ex-date the ratio is the vendor's own adjustment for that action (not claimed as total return); a judged D1 look takes its price inputs only from this generation, never from the contract 7.7 repaired panel",
  "scope": "exchange-listed US common stocks with an official closing auction (the D1 universe, contract 5.1); FX pairs, futures and OTC securities excluded; the named generation also holds OTC-traded US common shares, and no point-in-time listing venue is named yet (design doc 4, open before qualification)",
  "argued_not_receipted": [
@@ -103,9 +103,9 @@
    "no_action_pairs_before_a_later_2026_split_within_1e-12": 38420,
    "split_days": 385,
    "split_days_within_1e-12": 378,
-   "dividend_days": 6114,
-   "dividend_days_within_1e-3": 5960,
-   "dividend_days_beyond_1e-2": 23
+   "dividend_pairs_compared": 6114,
+   "dividend_pairs_within_1e-3": 5960,
+   "dividend_pairs_beyond_1e-2": 23
   },
   "vintage_vs_held": {
    "generation": "g-55610e7331c3126c",
@@ -196,15 +196,15 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "ebe2f160b6d383c495f52796438700f8ee2d8873560980b09c69e4c95f5b1890"
+   "sha256": "79d453232990bb630feb0f49d7f1b160285cb04d969aec919f785914d6040c34"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
-   "sha256": "e7e34c6c79692d7d27f20e709903b55389159369bb08d334b3773117f52d743f"
+   "sha256": "bae6b072ef18586960625c66585c9bf32f2cc1cd5035828181cf09dfc721be8d"
   },
   {
    "path": "tests/test_d1_price_snapshot.py",
-   "sha256": "546c8f0de606dc783667dd450ec072b094f3a5e966519889091282035f03232b"
+   "sha256": "412575f8dd703bd2e6c84dd711cdbb7a8bc7f10275fa733d3e1282a8e073ed79"
   },
   {
    "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",

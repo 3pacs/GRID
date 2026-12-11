@@ -296,3 +296,23 @@ def test_generation_file_errors_checks_the_pin_and_the_file(monkeypatch: pytest.
         "prices/US000000000042.csv: sha256 differs from the manifest"]
     assert P.generation_file_errors(mbytes, "prices/US000000000099.csv", body) == [
         "the named generation's manifest does not list prices/US000000000099.csv"]
+
+
+def test_the_skipped_session_before_a_second_session_day0_is_required() -> None:
+    # Review N1 on #1645 at 46cb564e: when day 0 is the second session after P-1, the session in between
+    # (before O, not used by the ranking) must be in the rows, so the rows and the digest cannot depend on
+    # whether a caller kept it, and its divCash/splitFactor count toward the §2.7 ex-date report.
+    req2 = P.input_request("US000000000042", "ABC", PREV, date(2015, 3, 11))
+    skipped = date(2015, 3, 10)
+    assert P.required_sessions(req2) == [*_sessions(req2.start, PREV), skipped, date(2015, 3, 11)]
+    full = _payload(req2)
+    assert P.payload_errors(req2, full, "US000000000042") == []
+    without = [r for r in full if r["date"][:10] != skipped.isoformat()]
+    assert P.payload_errors(req2, without, "US000000000042") == ["payload has no row for 2015-03-10"]
+    rows = P.file_input_rows(req2, _file_text(req2, end=date(2015, 3, 20)))
+    assert [r["date"][:10] for r in rows][-2:] == ["2015-03-10", "2015-03-11"]
+    assert P.payload_errors(req2, rows, "US000000000042") == []
+
+
+def test_required_sessions_for_a_first_session_day0_is_window_then_day0(req: P.InputRequest) -> None:
+    assert P.required_sessions(req) == [*_sessions(req.start, PREV), DAY0]

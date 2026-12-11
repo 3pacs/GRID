@@ -5,7 +5,7 @@
 | Gap | G15, contract `d0-contract-v0` revision 8, §5.1 and §9 (issue #1129) |
 | Status | **DRAFT, revision 2 (2026-12-11).** Proposed by the research owner. Not qualified, not CLOSED. Only the reviewer qualifies it (`qualified_by: reviewer`, `FROZEN_SPEC['g15_closure']` in `analysis/d0_admission.py`). Revision 2 names the version as the sealed Tiingo store registered with G3 (§2.2) and adds two checks of that version (§3.6) |
 | Research owner | Claude |
-| Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed by such sessions on #1584 and #1587 |
+| Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed on #1584 and #1587 by fresh-Claude reviews that recorded no session id and called themselves source reviews; they do not meet §10.7 for qualification |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
 | Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
 | Does not change | the pinned contract body, `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
@@ -39,13 +39,14 @@ the version has to be one retrieval that is kept and cannot change. **The versio
 generation `g-55610e7331c3126c` of the research owner's Tiingo small-cap store**
 (`analysis/smallcap_universe.py`, `docs/reference/SMALLCAP_UNIVERSE.md`):
 
-- **One pull.** One request per included company, **by Tiingo's permanent id** (`permaTicker`), with
+- **One pull** (as `docs/reference/SMALLCAP_UNIVERSE.md` records the store; no request log is retained, and
+  the file times below are consistent with one run but are not a receipt of it). One request per included company, **by Tiingo's permanent id** (`permaTicker`), with
   `startDate` 2009-01-02 and **no `endDate`**: the store predates the builder's end-date rule
   (`docs/reference/SMALLCAP_UNIVERSE.md`, "The store … predates these fixes"). `bind-existing` later wrote
   `fetch-state.json` with start 2009-01-02, the company list's sha256 `a44c63ce…8b8138`, and as "vintage"
   the last bar on disk, 2026-11-19; it checked every file and asked Tiingo nothing. So "vintage 2026-11-19"
   is the store's last bar, not a date sent in the requests. The price files on disk carry modification times
-  from 2026-11-20 02:06Z to 06:30Z. Those times are the file system's report; when each request was made is
+  from 2026-11-20 02:06Z to 06:30Z (read 2026-12-11, not in a retained file). Those times are the file system's report; when each request was made is
   not receipted.
 - **One adjustment basis per file.** Each company's file is one response, so every `adjClose` in it
   carries the adjustment as of that pull. A ratio of two rows from one file is a within-series ratio.
@@ -68,8 +69,11 @@ sha256 identify them, and `analysis/d1_price_snapshot.py` pins both (`GENERATION
 
 **Each event reads only its own request.** The store holds every company's whole history, outcome days
 included, so the fence is in the read, not in the file. An event's input rows are its company's rows
-from the 61 closes of the volatility window ending at P₋₁, then day 0, and nothing later. Day 0 is the
-first or second session after P₋₁, the only two cases §5.1 produces. So **no price after an event's own
+from the 61 closes of the volatility window ending at P₋₁, then every session after P₋₁ through day 0, and
+nothing later. Day 0 is the first or second session after P₋₁, the only two cases §5.1 produces; when it is
+the second, the session in between (before O) is required too. Its close is not used by the ranking; its row
+is kept so its `divCash` and `splitFactor` count toward the ex-dates between P₋₁ and day 0 (§2.7), and so a
+look's rows and digest cannot depend on whether a caller kept it. So **no price after an event's own
 day 0 is in that event's input rows**: not its entry open, not its +5 or +20 session close, nothing the
 contract treats as that event's outcome (§2.2 of the contract).
 
@@ -79,14 +83,15 @@ window, because those dates are in its past. **Every outcome is computed only fr
 outcome read, never from the input rows**, and the look must enforce that when it is built (the D1 look
 gate's own test, not this module's).
 
-`analysis/d1_price_snapshot.py` builds the request (`input_request`: the window, then day 0; refused when
-day 0 is not the first or second session after P₋₁) and reads it (`file_input_rows`: from a price file's
+`analysis/d1_price_snapshot.py` builds the request (`input_request`: the window, then every session through day 0; refused
+when day 0 is not the first or second session after P₋₁) and reads it (`file_input_rows`: from a price file's
 text, only lines dated inside the request are parsed; every line before the window or after day 0 is
 skipped on its first ten characters, unparsed). It refuses rows holding a date after day 0 or before the
 window, a duplicate or non-session date, a missing or non-finite `close`, `adjClose`, `divCash` or
-`splitFactor`, a session of the volatility window or day 0 with no row, or a permanent id other than the
-request's (`payload_errors`). `generation_file_errors` checks a file's bytes against the generation's
-manifest, and the manifest against the pinned sha256, before any line is read. It computes C₀ / P₋₁ only
+`splitFactor`, a session of the volatility window, after P₋₁ or day 0 with no row (`required_sessions`), or a
+permanent id other than the request's (`payload_errors`). `generation_file_errors` checks a file's bytes against the generation's
+manifest, and the manifest against the pinned sha256, before any line is read; nothing in this module makes a caller run it first, so the D1 look gate must call
+it before `file_input_rows` on every file and test that order. It computes C₀ / P₋₁ only
 from rows with no errors (`day0_ratio`), keeps only the canonical fields (`canonical_payload`: date,
 `close`, `adjClose`, `divCash`, `splitFactor`, dates as `YYYY-MM-DD`) and identifies a look's input rows
 by the generation and the sha256 of every request's canonical rows (`snapshot_digest`).
@@ -160,8 +165,8 @@ within 1e-12.
 **Action days.** When day 0 (or a session of the volatility window) is itself an ex-date, the adjusted
 ratio is Tiingo's own adjustment for that action. For splits it is the as-traded ratio times the split
 factor (378 of 385 split days in §3.6 within 1e-12; the other 7 within 1.9 %). For cash dividends Tiingo's
-factor is close to, but not always, C / (P − dividend): of 6,114 dividend ex-dates in the generation's
-2026 rows, 5,960 agree within 0.1 % and 23 differ by more than 1 %, the largest by 97 %. In 20 of those 23
+factor is close to, but not always, C / (P − dividend): of 6,114 dividend pairs compared in the generation's
+2026 rows (an ex-date row with a usable previous row whose close exceeds the dividend), 5,960 agree within 0.1 % and 23 differ by more than 1 %, the largest by 97 %. In 20 of those 23
 the dividend is at least 10 % of the previous close (up to 98 %); in the other 3 it is 1.1–6.2 %
 (`g15_context.result.json`, §3.6). The exception takes the vendor's adjusted ratio as the
 basis on those days too; it does not claim that ratio is a total-return measure. Every judged look
@@ -190,7 +195,9 @@ vendor, not a historical audit.
 Scope: exchange-listed US common stocks with an official closing auction, the D1 universe (§5.1). FX
 pairs, futures and OTC securities are outside it. Measured in 2026 (§3): of 79,867 stored exchange-listed
 closes re-read today, 3 differ, all one ticker (SGML, a reused ticker served another company's prices in one
-vendor episode, since corrected); every other revision found fell on OTC securities or FX pairs.
+vendor episode, since corrected); every other revision found in §3.1–§3.4 fell on OTC securities or FX pairs.
+The check of the named generation (§3.6) adds two exchange-listed differences: KPTI (one rounding) and SUPN
+(37 keys pulled after D, attributed by inference to a ticker reuse).
 
 Once qualified, this exception is the route §5.1 names for the price inputs: a historical D1 run may
 use C₀, P₋₁ and the volatility window for direction, eligibility, strength and quintile as **price
@@ -510,7 +517,8 @@ SUPN**:
 them were held by GRID under their ticker, and 52 for at least one of their last 40 traded days (1,639 keys).
 Only SUPN (37 keys) and KPTI (1 rounding) differ there.
 
-The run read 457,038 keys. A first run 15 minutes earlier read 456,815 keys with the same disagreements: GRID's
+The run read 457,038 keys. A first run 15 minutes earlier read 456,815 keys with the same disagreements (that count is from the
+session's console, not a retained file): GRID's
 store is live, so that count is an observation of the time it ran (§8 of the contract), and only the second run
 is retained. A first form of the query, by obs_date month, hit its 600 s statement timeout on January under a
 load average of 27, and no output was kept; the SQL file records both.
@@ -530,8 +538,10 @@ directory on the store's host, removed afterwards with its intermediate files (t
 series lists included); nothing was written into the store.
 
 What (a) and (b) show: the generation's adjusted ratios are its as-traded ratios except on action days, and
-its 2026 closes are the closes GRID held at D, apart from OTC revisions and one ticker reuse that the
-permanent-id key handles. They do not show anything about the generation's 2012–2025 rows (§2.8).
+its 2026 closes equal GRID's held closes on 455,851 of 455,894 keys. Of the keys GRID held at D (same
+evening), 55,061 of 55,066 agree; the other 5 are on names Tiingo lists today as PINK/OTCD (today's venue,
+not point-in-time). The after-D differences are KPTI (one rounding) and SUPN (37 keys; attributed, by
+inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)). They do not show anything about the generation's 2012–2025 rows (§2.8).
 
 ## 4. What closing G15 needs
 
