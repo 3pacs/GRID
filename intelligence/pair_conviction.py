@@ -575,6 +575,7 @@ def _run_leg(
             engine,
             ticker,
             account_size_usd=float(account_size_usd),
+            caller="pair_conviction",
         )
     except Exception as exc:  # noqa: BLE001
         base["error"] = f"should_i_trade raised: {exc}"

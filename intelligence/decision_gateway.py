@@ -80,6 +80,7 @@ The verdict is computed exactly as for any other call.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -177,6 +178,12 @@ def combine_verdict(
     return verdict, reasons
 
 
+def required_stage_error_reason(stages: Any) -> str:
+    """The reason recorded when a required stage failed (verdict no_trade).
+    Shared with the replay (``intelligence.gateway_decision_record``)."""
+    return "required check failed: " + ", ".join(sorted(stages))
+
+
 # ── Response dataclass ────────────────────────────────────────────────────
 
 
@@ -202,6 +209,10 @@ class DecisionResponse:
     # None when the ticket stage ran (its refusal, if any, is in
     # stage_errors["trade_ticket"]); otherwise why it was not run (#1423).
     ticket_not_attempted: str | None = None
+    # The insert-only gateway_decision_records row for this decision
+    # (GRID #1422), or why none was written.
+    decision_record_id: int | None = None
+    decision_record_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         def _ser(obj: Any) -> Any:
@@ -227,6 +238,8 @@ class DecisionResponse:
             "verdict_reasons": list(self.verdict_reasons),
             "stage_errors": dict(self.stage_errors),
             "ticket_not_attempted": self.ticket_not_attempted,
+            "decision_record_id": self.decision_record_id,
+            "decision_record_error": self.decision_record_error,
         }
 
 
@@ -402,6 +415,9 @@ def should_i_trade(
     instrument: str = "equity",
     llm_client: Any = None,
     attempt_ticket: bool = True,
+    caller: str = "unspecified",
+    price_source: str | None = None,
+    record_decision: bool = True,
 ) -> DecisionResponse:
     """Run the full confidence stack for ``ticker`` and return a
     unified decision response.
@@ -413,6 +429,14 @@ def should_i_trade(
     have no point-in-time price: the ticket stage is not run and records
     no stage error; ``ticket_not_attempted`` says why. The verdict is the
     same either way.
+
+    Every decision is recorded (GRID #1422) in the insert-only
+    ``gateway_decision_records`` table: the prediction, the price and its
+    ``price_source``, the values the verdict rule took, the provenance
+    report with its scorecards and layers, and the outcome, labelled with
+    ``caller``. ``decision_record_id`` is the row; a failed write never
+    changes the decision and is reported in ``decision_record_error``.
+    ``record_decision=False`` is for tests and offline studies only.
     """
     stage_errors: dict[str, str] = {}
 
@@ -453,7 +477,7 @@ def should_i_trade(
     required_errors = {k: v for k, v in stage_errors.items() if k != "red_team"}
     if required_errors:
         unified_verdict = "no_trade"
-        reasons.append("required check failed: " + ", ".join(sorted(required_errors)))
+        reasons.append(required_stage_error_reason(required_errors))
 
     ticket: Any | None = None
     ticket_not_attempted: str | None = None
@@ -471,7 +495,7 @@ def should_i_trade(
     else:
         ticket_not_attempted = TICKET_NOT_ATTEMPTED_RANKING_ONLY
 
-    return DecisionResponse(
+    response = DecisionResponse(
         ticker=ticker.upper(),
         generated_at=datetime.now(timezone.utc).isoformat(),
         horizon_days=horizon_days,
@@ -485,4 +509,37 @@ def should_i_trade(
         verdict_reasons=reasons,
         stage_errors=stage_errors,
         ticket_not_attempted=ticket_not_attempted,
+    )
+    if not record_decision:
+        return response
+    return _record(
+        engine,
+        response,
+        caller=caller,
+        instrument=instrument,
+        account_size_usd=account_size_usd,
+        vol_30d=vol_30d,
+        current_price=current_price,
+        price_source=price_source,
+        red_team_risk=red_team_risk,
+        pattern_confidence=pattern_confidence,
+        stress_label=stress_label,
+        stress_score=stress_score,
+        required_errors=required_errors,
+    )
+
+
+def _record(engine: Engine, response: DecisionResponse, **inputs: Any) -> DecisionResponse:
+    """Write the decision record (GRID #1422); never raises, never changes
+    the decision."""
+    try:
+        from intelligence.gateway_decision_record import build_record, persist_decision_record
+
+        record = build_record(response, **inputs)
+        record_id, error = persist_decision_record(engine, record)
+    except Exception as exc:  # noqa: BLE001
+        record_id, error = None, f"decision record failed: {type(exc).__name__}: {exc}"
+        log.warning("decision_gateway: {e}", e=error)
+    return dataclasses.replace(
+        response, decision_record_id=record_id, decision_record_error=error,
     )

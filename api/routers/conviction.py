@@ -322,6 +322,8 @@ def get_ticker_conviction(
             vol_30d=vol_30d,
             horizon_days=horizon_days,
             instrument=instrument,
+            caller="api_conviction_ticker",
+            price_source="operator_query_parameter",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug("conviction /ticker/{t}: should_i_trade raised: {e}", t=symbol, e=exc)
@@ -563,6 +565,7 @@ def get_ticker_narrative(
             symbol,
             account_size_usd=account_size_usd,
             horizon_days=horizon_days,
+            caller="api_conviction_narrative",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(

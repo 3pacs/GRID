@@ -388,6 +388,19 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_journal_contagion_exclusion_pg.py -q -rA
 
+      # Gateway decision records (GRID #1422): the migration's insert-only
+      # table on real PostgreSQL. A real offline gateway decision is written,
+      # read back and replayed; UPDATE/DELETE/TRUNCATE and inconsistent rows
+      # are refused. Fails instead of skipping when REQUIRE_GATEWAY_RECORD_PG=1.
+      - name: Gateway decision records PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_GATEWAY_RECORD_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_gateway_decision_records_pg.py -q -rA
+
       # scripts/hermes_health.py::check_db_health's stale_sources feeds the
       # db.stale_sources alert and Hermes's stale-refresh. It reads through a
       # PostgreSQL-only LATERAL join and savepoints, so these tests skip in

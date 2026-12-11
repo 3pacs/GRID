@@ -562,6 +562,7 @@ def _run_one_ticker(
             account_size_usd=account_size_usd,
             horizon_days=horizon_days,
             attempt_ticket=False,
+            caller="universe_ranker",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(
