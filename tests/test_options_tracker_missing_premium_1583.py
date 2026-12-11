@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import types
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -86,6 +86,7 @@ class _Conn:
 
     def execute(self, stmt: Any, params: dict | None = None) -> _Result:
         sql = str(stmt)
+        self.engine.sqls.append(sql)
         if sql.lstrip().upper().startswith("UPDATE"):
             self.engine.updates.append(dict(params or {}))
             return _Result([])
@@ -102,6 +103,7 @@ class _Engine:
     def __init__(self, rows: list[tuple]) -> None:
         self.rows = rows
         self.updates: list[dict] = []
+        self.sqls: list[str] = []
 
     def begin(self) -> _Conn:
         return _Conn(self)
@@ -352,3 +354,35 @@ def test_report_best_and_worst_signal_are_measured_ones(monkeypatch: pytest.Monk
     assert "Best signal:     pcr" in report and "Worst signal:    iv_skew" in report
     assert "Signal 'iv_skew' is a net detractor" in report
     assert "gamma_squeeze' is" not in report
+
+
+def test_writer_scores_only_expiries_before_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On the expiry day the newest price can be the previous session or an intraday
+    # capture, and a scored row is never revisited: same rule as the digest (expiry < as_of).
+    engine = _Engine([])
+    ot.score_expired_recommendations(engine)
+    select = next(s for s in engine.sqls if "FROM options_recommendations" in s)
+    assert "expiry < :today" in select and "expiry <= :today" not in select
+
+
+def test_raw_series_price_read_takes_the_latest_vintage(monkeypatch: pytest.MonkeyPatch) -> None:
+    import inspect
+    src = inspect.getsource(ot._get_price_at_date)
+    assert "ORDER BY obs_date DESC, pull_timestamp DESC" in src
+
+
+def test_trace_evolver_average_pnl_is_unknown_not_zero() -> None:
+    from unittest.mock import MagicMock
+
+    from oracle.trace_evolver import TraceAnalyzer
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [("m1", 0, 2, 0, 2, None), ("m2", 1, 1, 0, 2, -1.5)]
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = conn
+    analyzer = TraceAnalyzer.__new__(TraceAnalyzer)
+    analyzer.engine = engine
+    out = analyzer._load_scoring_data(datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert out["m1"]["avg_pnl"] is None and out["m2"]["avg_pnl"] == -1.5
+    sql = str(conn.execute.call_args[0][0])
+    assert "ELSE 0" not in sql and "AVG(pnl_pct)" in sql

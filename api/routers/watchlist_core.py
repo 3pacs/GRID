@@ -41,16 +41,18 @@ def _read_portfolio_options_pnl(engine) -> dict:
                     COUNT(*) FILTER (WHERE outcome = 'LOSS') AS losses,
                     COUNT(*) FILTER (WHERE outcome = 'EXPIRED') AS expired,
                     COUNT(*) FILTER (WHERE outcome IS NULL AND expiry > CURRENT_DATE) AS open,
-                    COALESCE(SUM(actual_return) FILTER (WHERE outcome IS NOT NULL), 0) AS total_return
+                    SUM(actual_return) FILTER (WHERE outcome IS NOT NULL) AS total_return
                 FROM options_recommendations
             """)).fetchone()
+        # With no scored return the total is unknown, not 0 (#1583): SUM over no rows is NULL.
+        total_return = None if stats[5] is None else round(float(stats[5]), 2)
         return {
             "status": "available",
             "total_recommendations": stats[0],
             "wins": stats[1],
             "losses": stats[2] + stats[3],
             "open": stats[4],
-            "total_return": round(float(stats[5]), 2),
+            "total_return": total_return,
         }
     except Exception as exc:
         log.warning("Portfolio options read failed: {error_type}", error_type=type(exc).__name__)
