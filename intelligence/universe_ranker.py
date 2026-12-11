@@ -527,6 +527,7 @@ def _run_one_ticker(
     *,
     account_size_usd: float,
     horizon_days: int = DEFAULT_HORIZON_DAYS,
+    caller: str = "universe_ranker",
 ) -> TickerRanking:
     """Call ``should_i_trade`` for a single ticker defensively.
 
@@ -562,6 +563,7 @@ def _run_one_ticker(
             account_size_usd=account_size_usd,
             horizon_days=horizon_days,
             attempt_ticket=False,
+            caller=caller,
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(
@@ -687,6 +689,7 @@ def rank_universe(
     top_k: int = DEFAULT_TOP_K,
     parallel: bool = False,
     horizon_days: int = DEFAULT_HORIZON_DAYS,
+    caller: str = "universe_ranker",
 ) -> UniverseRankingReport:
     """Run ``should_i_trade`` across a ticker universe and rank by
     composite score.
@@ -695,6 +698,10 @@ def rank_universe(
     call and recorded on the report; the weekly long-horizon sweep in
     ``intelligence/scheduler.py`` runs this at 90 days so multi-month
     verdicts are persisted in ``universe_ranking_history``.
+
+    ``caller`` labels each decision record (GRID #1422): the weekly sweep
+    keeps the default ``universe_ranker``; ``GET /conviction/top`` passes
+    its own label.
 
     Sequential by default; ``parallel=True`` fans out over a
     ``ThreadPoolExecutor`` with at most ``MAX_PARALLEL_WORKERS`` workers
@@ -735,6 +742,7 @@ def rank_universe(
                         t,
                         account_size_usd=account_size_usd,
                         horizon_days=horizon_days,
+                        caller=caller,
                     ): t
                     for t in tickers
                 }
@@ -763,6 +771,7 @@ def rank_universe(
                         engine, t,
                         account_size_usd=account_size_usd,
                         horizon_days=horizon_days,
+                        caller=caller,
                     )
                 )
     except Exception as exc:  # noqa: BLE001

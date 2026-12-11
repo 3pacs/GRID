@@ -749,6 +749,12 @@ _PINNED_IMPORTS: frozenset[tuple[str, str, str]] = frozenset(
         ("api/routers/conviction.py", "intelligence.pair_conviction", "generate_pair_ticket"),
         ("api/routers/conviction.py", "intelligence.pair_conviction", "scan_candidate_pairs"),
         ("intelligence/decision_gateway.py", "trading.trade_ticket_generator", "generate_ticket"),
+        # GRID #1422: the decision-record replay re-applies the pure verdict
+        # and required-stage rules to a stored record; it builds no report and
+        # no ticket.
+        ("intelligence/gateway_decision_record.py", "intelligence.decision_gateway", "combine_verdict"),
+        ("intelligence/gateway_decision_record.py", "intelligence.decision_gateway", "required_stage_error_reason"),
+        ("intelligence/gateway_decision_record.py", "intelligence.decision_gateway", "required_stage_errors"),
         ("intelligence/pair_conviction.py", "intelligence.decision_gateway", "should_i_trade"),
         ("intelligence/universe_ranker.py", "intelligence.decision_gateway", "should_i_trade"),
         ("scripts/call_a_trade.py", "trading.trade_ticket_generator", "generate_ticket"),
