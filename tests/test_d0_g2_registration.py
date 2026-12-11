@@ -230,6 +230,31 @@ def test_the_end_of_window_shortfall_is_measured(edges: dict) -> None:
     assert end["by_acceptance_day_et"] == dict(sorted(Counter(r["header_et"][:10] for r in early).items()))
 
 
+def test_the_edge_receipt_says_what_the_manifest_and_closure_say(edges: dict, entry: dict, manifest: dict) -> None:
+    """#1619 review note 1: the headline claims (every odd-date row matches; 2 end-of-window rows, neither
+    in a D1 family) are held to the receipt's own rows, so a receipt that says otherwise cannot be re-pinned
+    under the same words."""
+    odd, end = edges["odd_date_rows"], edges["end_of_holdout_window"]
+    assert odd["mismatched_or_unreadable"] == 0 and odd["matched"] == odd["selected"] == len(odd["results"])
+    assert all(r["match"] is True and "error" not in r for r in odd["results"])
+    assert end["headers_unreadable"] == 0 and end["unreadable"] == []
+    early = end["accepted_by_2025_12_31"]
+    for r in early:  # the family is recomputed from the items, not trusted
+        d1 = "F1" if "2.02" in r["items"] else "F2" if set(r["items"]) & {"1.01", "2.01", "1.02"} else "other"
+        assert r["family"] == d1 == "other", r["accession"]
+        assert r["form"] == "8-K" and r["header_et"][:10] == "2025-12-31"
+    assert end["by_family"] == ({"other": len(early)} if early else {})
+
+    closure = next(g for g in manifest["gaps"] if g["id"] == "G2")["closure"]
+    closes = json.loads((ROOT / closure["evidence"]["path"]).read_text(encoding="utf-8"))["closes"]
+    said = json.dumps(entry) + " " + closes
+    n = odd["selected"]
+    assert f"({n} rows, 2026-12-11), 0 mismatches (edge receipt)" in said
+    assert f"all {n} rows filed before their acceptance day or accepted outside both windows match" in said
+    assert f"all {n} rows filed before their acceptance day or accepted outside both windows re-read" in closes
+    assert f"lists {len(early)} such accessions, neither in a D1 family (edge receipt)" in said and len(early) == 2
+
+
 def test_public_receipts_carry_no_private_location() -> None:
     for p in REC.glob("g2_*"):
         text = p.read_text(encoding="utf-8")
