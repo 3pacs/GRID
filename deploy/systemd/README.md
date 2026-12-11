@@ -663,6 +663,15 @@ line and touches no provider, database or lock: not in schwab mode
 (`GRID_OPTIONS_PRIMARY_PROVIDER=schwab`, `GRID_OPTIONS_SCHWAB_READERS=admin-only`
 and the selector); not a session day; outside the closing window.
 
+**Where schwab mode comes from.** Not from `.env`. grid-svr sets the options
+provider per unit, by a drop-in: `grid-scheduler` and `grid-hermes` each carry
+`zz-options-provider-schwab.conf` with those two settings. This unit loads only
+`.env`, so it needs the same drop-in
+(`deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf`).
+Without it every firing is refused as "not in schwab mode" and nothing is ever
+captured. The install steps first written here left it out; the owner's first
+dry check on grid-svr found it on 2026-12-11, before anything was installed.
+
 **Request time is not source time.** Two more checks stand between a request and
 a published batch:
 
@@ -793,29 +802,56 @@ capture is activated"). The ruling installs nothing.
 
 ### Still owed before any install
 
-- Codex's check of this head.
-- The merge: the coordinator's ACK and the owner's word.
+- The drop-in and the corrected steps below, checked by Codex and merged. The
+  steps install the drop-in from the release on grid-svr, so the release has to
+  carry it first.
 
 ### Install (owner decision)
 
-Check the refusal first. Outside the closing window this touches nothing:
+Check the refusal first, with the two settings the drop-in will supply. Outside
+the closing windows (12:52 to 12:58 and 15:52 to 15:58 New York) this touches
+nothing:
 
 ```bash
 cd /data/grid_v4/grid_release
 sudo -u grid sh -c 'set -a; . /home/grid/grid_v4/grid_repo/.env; set +a; \
+  GRID_OPTIONS_PRIMARY_PROVIDER=schwab GRID_OPTIONS_SCHWAB_READERS=admin-only \
   /data/grid_v4/grid_venv-314/bin/python scripts/run_options_closing.py'
 # OPTIONS_CLOSING {"reason": "outside the closing window (...)", "status": "REFUSED"}
 ```
 
-Then install and enable:
+A reason that begins "not in schwab mode" here means something other than those
+two settings is missing: stop and find out what. Without the two settings on the
+line the same command says "not in schwab mode: GRID_OPTIONS_PRIMARY_PROVIDER is
+not schwab"; that is the state of a unit installed without its drop-in.
+
+Then install the units and the drop-in:
 
 ```bash
 sudo install -m 0644 deploy/systemd/grid-options-closing.service.template \
     /etc/systemd/system/grid-options-closing.service
 sudo install -m 0644 deploy/systemd/grid-options-closing.timer.template \
     /etc/systemd/system/grid-options-closing.timer
+sudo install -d -m 0755 /etc/systemd/system/grid-options-closing.service.d
+sudo install -m 0644 deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf \
+    /etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf
 sudo systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/grid-options-closing.service /etc/systemd/system/grid-options-closing.timer
+systemctl show grid-options-closing.service -p DropInPaths   # names zz-options-provider-schwab.conf
+```
+
+Prove the installed unit is in schwab mode before the timer is enabled. Started
+by hand outside the closing windows it refuses and touches nothing:
+
+```bash
+sudo systemctl start grid-options-closing.service
+journalctl -u grid-options-closing.service -n 5 --no-pager | grep OPTIONS_CLOSING
+# must say "outside the closing window". "not in schwab mode" means the drop-in is not in effect: do not enable.
+```
+
+Only then enable:
+
+```bash
 sudo systemctl enable --now grid-options-closing.timer
 systemctl list-timers grid-options-closing.timer        # NEXT: a weekday 12:54 or 15:54 New York
 ```
@@ -842,6 +878,15 @@ sudo systemctl disable --now grid-options-closing.timer
 
 Nothing else changes: the batches it wrote stay, and the next session's last
 capture is again whichever writer ran last.
+
+If schwab mode itself is switched off on the server (the drop-ins on
+`grid-scheduler` and `grid-hermes` removed), remove this unit's drop-in too, or
+disable the timer. With its drop-in gone the unit refuses at every firing:
+
+```bash
+sudo rm /etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf
+sudo systemctl daemon-reload
+```
 
 ## `GRID_ORACLE_SCHWAB=private-use` (grid-hermes; off until set)
 

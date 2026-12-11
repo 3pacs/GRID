@@ -616,6 +616,88 @@ def test_the_timer_calendars_parse() -> None:
         assert f"Normalized form: {spec}" in done.stdout
 
 
+# ── schwab mode reaches the unit through its own drop-in ─────────────────
+#
+# grid-svr sets the options provider per unit, not in ``.env``: grid-scheduler
+# and grid-hermes each carry ``zz-options-provider-schwab.conf``. The closing
+# unit loads only ``.env``. Installed without the same drop-in it is refused as
+# "not in schwab mode" at every firing and captures nothing, which is what the
+# owner's first dry check on the server showed (2026-12-11). These tests hold
+# the drop-in, what it does to the runner, and its place in the install note.
+
+DROP_IN = "grid-options-closing.service.d/zz-options-provider-schwab.conf"
+SCHWAB_MODE = [("Environment", "GRID_OPTIONS_PRIMARY_PROVIDER=schwab"),
+               ("Environment", "GRID_OPTIONS_SCHWAB_READERS=admin-only")]
+
+
+def _closing_install_note() -> str:
+    readme = (SYSTEMD / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("## `grid-options-closing.{service,timer}`"):readme.index("## `GRID_ORACLE_SCHWAB")]
+    return section[section.index("### Install (owner decision)"):section.index("### Roll back")]
+
+
+def test_the_drop_in_sets_schwab_mode_and_nothing_else() -> None:
+    assert _unit(DROP_IN) == SCHWAB_MODE
+    sections = [line.strip() for line in (SYSTEMD / DROP_IN).read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith("[")]
+    assert sections == ["[Service]"]
+
+
+def test_the_base_unit_does_not_set_schwab_mode_itself() -> None:
+    # Were the mode written into the unit, switching schwab mode off on the server
+    # (removing the drop-ins) would leave this one unit still calling Schwab.
+    text = (SYSTEMD / "grid-options-closing.service.template").read_text(encoding="utf-8")
+    assert not any("GRID_OPTIONS_" in value for _key, value in _unit("grid-options-closing.service.template"))
+    assert DROP_IN in text                                                    # and its header names the drop-in
+
+
+def test_without_the_drop_in_the_runner_is_refused_and_with_it_only_the_window_is_left(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    moment = _ny(FULL_DAY, 10, 0)                                             # a session day, hours before the window
+    for key in ("GRID_OPTIONS_PRIMARY_PROVIDER", "GRID_OPTIONS_SCHWAB_READERS"):
+        monkeypatch.delenv(key, raising=False)                                # a unit with .env alone
+    assert roc.refusal(moment) == "not in schwab mode: GRID_OPTIONS_PRIMARY_PROVIDER is not schwab"
+    for _key, assignment in _unit(DROP_IN):                                   # what the drop-in adds
+        name, _, value = assignment.partition("=")
+        monkeypatch.setenv(name, value)
+    reason = roc.refusal(moment)
+    assert reason is not None and reason.startswith("outside the closing window")
+    assert roc.refusal(_ny(FULL_DAY, 15, 54)) is None                         # and at the firing, nothing refuses
+
+
+def test_each_setting_of_the_drop_in_is_needed(monkeypatch: pytest.MonkeyPatch) -> None:
+    moment = _ny(FULL_DAY, 15, 54)
+    for missing in ("GRID_OPTIONS_PRIMARY_PROVIDER", "GRID_OPTIONS_SCHWAB_READERS"):
+        for _key, assignment in _unit(DROP_IN):
+            name, _, value = assignment.partition("=")
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(missing)
+        reason = roc.refusal(moment)
+        assert reason is not None and reason.startswith("not in schwab mode") and missing in reason
+
+
+def test_the_install_note_puts_the_drop_in_in_place_and_proves_it_before_the_timer_is_enabled() -> None:
+    note = _closing_install_note()
+    installed = "/etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf"
+    order = [note.index("deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf"),
+             note.index(installed),
+             note.index("sudo systemctl daemon-reload"),
+             note.index("sudo systemctl start grid-options-closing.service"),
+             note.index('must say "outside the closing window"'),
+             note.index("sudo systemctl enable --now grid-options-closing.timer")]
+    assert order == sorted(order) and len(set(order)) == len(order)
+    assert note.count("systemctl enable") == 1                                # one place enables it, the last
+    assert "sudo install -d -m 0755 /etc/systemd/system/grid-options-closing.service.d" in note
+
+
+def test_the_dry_check_in_the_install_note_supplies_what_the_drop_in_supplies() -> None:
+    note = _closing_install_note()
+    dry = note[:note.index("Then install the units and the drop-in")]
+    for _key, assignment in _unit(DROP_IN):
+        assert assignment in dry
+    assert "scripts/run_options_closing.py" in dry and '"outside the closing window' in dry
+
+
 # ── Who can read what the closing capture writes ─────────────────────────
 #
 # The capture overwrites SPY's ``options_daily_signals`` row, spot included,

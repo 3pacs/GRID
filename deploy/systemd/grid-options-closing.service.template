@@ -5,7 +5,10 @@
 # line. Install steps: deploy/systemd/README.md ("grid-options-closing").
 #   sudo install -m 0644 deploy/systemd/grid-options-closing.service.template /etc/systemd/system/grid-options-closing.service
 #   sudo install -m 0644 deploy/systemd/grid-options-closing.timer.template   /etc/systemd/system/grid-options-closing.timer
+#   sudo install -d -m 0755 /etc/systemd/system/grid-options-closing.service.d
+#   sudo install -m 0644 deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf /etc/systemd/system/grid-options-closing.service.d/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now grid-options-closing.timer
+# The drop-in is what puts this unit in schwab mode on grid-svr; without it every firing is REFUSED.
 # deploy-sync: managed  (deploys reinstall this unit when the template changes; see deploy/systemd/README.md)
 
 [Unit]
