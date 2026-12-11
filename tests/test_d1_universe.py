@@ -845,3 +845,29 @@ def test_the_command_line_prints_counts_only(tmp_path, capsys):
     assert printed == {k: summary[k] for k in ("events", "members", "by_status")}
     assert D.main(args) == 1  # the output exists now
     assert capsys.readouterr().err.startswith("ERROR: ")
+
+
+def test_non_primary_rows_are_checked_tickers_too(tmp_path):
+    """The identifier builder marks every claimant but the winner of a contested ticker non-primary. Such rows still
+    name tickers the entity held, so an unowned file under one of them refuses the event: held on the session before
+    (P2), in the widened set (P3), or on the acceptance date only (P4)."""
+    p2 = _one(tmp_path / "p2", {82: ("tx", bars(ALL, 50.0, 500_000)), 83: ("px", bars(sessions(START, "2016-01-29"), 10.0, 100_000))},
+              [sm(8200), si(8200, "TX", "2010-01-01", "2013-12-31"),
+               si(8200, "TX", "2014-01-01", "2015-06-07", primary=False), si(8200, "PX", "2015-06-08", "2016-07-11"),
+               sm(8201), si(8201, "YY2", "2010-01-01"), si(8201, "TX", "2014-01-01", "2016-06-30")],
+              [event("0000008200-15-000001", [8200], at_et("2015-06-08", 9, 0))])
+    p3 = _one(tmp_path / "p3", {84: ("t3", bars(ALL, 50.0, 500_000)), 85: ("nr3", bars(ALL, 10.0, 100_000))},
+              [sm(8400), si(8400, "XA3", "2010-01-01", "2016-12-31"),
+               si(8400, "T3", "2017-01-01", "2024-12-31", primary=False), si(8400, "NR3", "2025-01-01"),
+               sm(8401), si(8401, "YY3", "2010-01-01"), si(8401, "T3", "2016-01-01", "2024-12-31")],
+              [event("0000008400-15-000001", [8400], at_et("2015-06-10", 16, 30))])
+    p4 = _one(tmp_path / "p4", {86: ("own4", bars(ALL)), 87: ("stz4", bars(ALL))},
+              [sm(8600), si(8600, "OWN4", "2010-01-01"), si(8600, "STZ4", "2015-06-08", "2015-06-14", primary=False),
+               sm(8601), si(8601, "YY4", "2010-01-01"), si(8601, "STZ4", "2015-06-01", "2015-06-30")],
+              [event("0000008600-15-000001", [8600], at_et("2015-06-08", 9, 0))])
+    assert [r["status"] for rows in (p2, p3, p4) for r in rows.values()] == ["CONFLICTING_PRICE_FILES"] * 3
+
+
+def test_the_dependency_list():
+    assert D.DEPENDENCIES == ("analysis/smallcap_universe.py", "analysis/cross_section_factory.py",
+                              "intelligence/people_events_pipeline/rules.py")
