@@ -370,8 +370,10 @@ def mcp_wealth_flows(
     Distinct flows only (stored copies collapsed), none dated after today,
     with both ends named and each flow's kind and side. ``trend`` compares
     the last ``lookback_days`` with the ``lookback_days`` before, per kind
-    and side (intelligence.wealth_tracker.flow_trends). With ``actor``,
-    flows are newest first; without, largest first.
+    and side (intelligence.wealth_tracker.flow_trends). With ``actor`` (an
+    id in any case, or a display name), flows are newest first; without,
+    largest dollar amount first, and ``volume_flows`` counts the dark-pool
+    (volume, not dollars) flows that order leaves out.
     """
     from intelligence.wealth_tracker import flow_trends, read_flows, resolve_actor_ids
 
@@ -394,6 +396,7 @@ def mcp_wealth_flows(
         "flows": flows["flows"],
         "count": flows["count"],
         "distinct_flows": flows["distinct_flows"],
+        "volume_flows": flows["volume_flows"],
         "rows_read": flows["rows_read"],
         "future_dated_flows": flows["future_dated_flows"],
         "trend": trend,

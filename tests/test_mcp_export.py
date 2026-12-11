@@ -439,7 +439,7 @@ class TestMCPWealthFlows:
     def _flows(flows, **extra):
         return {"as_of": "2026-12-11", "start": "2026-11-12", "flows": flows,
                 "count": len(flows), "distinct_flows": len(flows), "rows_read": 9,
-                "future_dated_flows": 1, **extra}
+                "volume_flows": 2, "future_dated_flows": 1, **extra}
 
     @patch("intelligence.wealth_tracker.flow_trends")
     @patch("intelligence.wealth_tracker.read_flows")
@@ -460,6 +460,7 @@ class TestMCPWealthFlows:
         assert data["count"] == 1
         assert data["flows"][0]["to_name"] == "LOCKHEED MARTIN CORP"
         assert data["future_dated_flows"] == 1
+        assert data["volume_flows"] == 2
         assert data["trend"] == {"trends": []}
         assert data["actor_ids"] is None
         resolve.assert_not_called()

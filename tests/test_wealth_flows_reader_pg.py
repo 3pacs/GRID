@@ -340,6 +340,80 @@ def test_dark_pool_trend_sums_volume_not_money(dark):
     assert "dark_pool" in out["note"] and "dollar rankings" in out["kinds"]["dark_pool"]
 
 
+# ── actor lookup: id in any case, unregistered ends, display name (Codex) ──
+
+
+def test_resolve_actor_ids_matches_ids_in_any_case_and_unregistered_ends(seeded):
+    from intelligence.wealth_tracker import resolve_actor_ids
+
+    with seeded.begin() as conn:
+        # A flow end with no actors row (as 3,692 to_entity values on griddb),
+        # and a second stored spelling of a registered id (griddb has both
+        # corp_LMT and corp_lmt).
+        _flow(conn, "ins_jane_doe", "corp_ZETA", 700, _days_ago(1), "Insider sold $700 of ZETA")
+        _flow(conn, "ins_jane_doe", "corp_lmt", 600, _days_ago(2), "Insider sold $600 of LMT")
+    with seeded.connect() as conn:
+        assert resolve_actor_ids(conn, "CORP_ACME") == ["corp_ACME"]          # id, other case
+        assert resolve_actor_ids(conn, "corp_zeta") == ["corp_ZETA"]          # stored end, no actors row
+        assert resolve_actor_ids(conn, "acme inc") == ["corp_ACME"]           # display name
+        assert resolve_actor_ids(conn, "Lockheed Martin Corp") == ["corp_LMT"]
+        assert resolve_actor_ids(conn, "CORP_LMT") == ["corp_LMT", "corp_lmt"]  # every stored spelling
+        assert resolve_actor_ids(conn, "US_GOVERNMENT") == ["us_government"]  # a sender, by id
+        assert resolve_actor_ids(conn, "Nobody") == []
+
+
+@pytest.fixture
+def rest(engine, monkeypatch):
+    """The REST endpoint on the disposable schema, flows dated from the real today."""
+    from api.routers import mcp_export
+
+    today = date.today()
+    with engine.begin() as conn:
+        _flow(conn, "ins_jane_doe", "corp_ACME", 1000, today - timedelta(days=1), "Insider sold $1,000 of ACME", copies=2)
+        _flow(conn, "ins_jane_doe", "corp_ZETA", 700, today - timedelta(days=2), "Insider sold $700 of ZETA")
+        _flow(conn, "ins_john_roe", "corp_BETA", 500, today - timedelta(days=3), "Insider bought $500 of BETA")
+        conn.execute(text("INSERT INTO actors VALUES ('dark_pool_anonymous', 'Dark pool (anonymous)')"))
+        _flow(conn, "dark_pool_anonymous", "SPY", 5_000_000, today - timedelta(days=1), "Dark pool BLOCK signal in SPY")
+    monkeypatch.setattr(mcp_export, "get_db_engine", lambda: engine)
+
+    def call(actor=""):
+        return mcp_export.mcp_wealth_flows(actor=actor, lookback_days=30, limit=20, _token="test")
+    return call
+
+
+def test_rest_wealth_flows_respects_each_actor_filter(rest):
+    def ends(out):
+        return {(f["from"], f["to"]) for f in out["flows"]}
+
+    def trend_receivers(out):
+        return {r["id"] for t in out["trend"]["trends"] for r in t["top_receivers"]}
+
+    upper = rest("CORP_ACME")
+    assert upper["actor_ids"] == ["corp_ACME"]
+    assert ends(upper) == {("ins_jane_doe", "corp_ACME")} and upper["rows_read"] == 2
+    assert trend_receivers(upper) == {"corp_ACME"}
+
+    unregistered = rest("corp_zeta")
+    assert unregistered["actor_ids"] == ["corp_ZETA"]
+    assert ends(unregistered) == {("ins_jane_doe", "corp_ZETA")}
+    assert trend_receivers(unregistered) == {"corp_ZETA"}
+
+    by_name = rest("Jane Doe")
+    assert by_name["actor_ids"] == ["ins_jane_doe"]
+    assert ends(by_name) == {("ins_jane_doe", "corp_ACME"), ("ins_jane_doe", "corp_ZETA")}
+    assert trend_receivers(by_name) == {"corp_ACME", "corp_ZETA"}
+
+    nobody = rest("Nobody")
+    assert nobody["actor_ids"] == [] and nobody["flows"] == [] and nobody["distinct_flows"] == 0
+    assert nobody["trend"]["trends"] == []
+
+    # No actor: dollar order leaves the dark-pool flow out and says so.
+    everyone = rest()
+    assert everyone["actor_ids"] is None
+    assert [f["kind"] for f in everyone["flows"]] == ["insider", "insider", "insider"]
+    assert everyone["distinct_flows"] == 4 and everyone["volume_flows"] == 1
+
+
 # ── writers ──────────────────────────────────────────────────────────────
 
 

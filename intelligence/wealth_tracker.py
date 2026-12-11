@@ -438,15 +438,27 @@ def _pct_change(current: float, previous: float) -> float | None:
 
 
 def resolve_actor_ids(conn: Any, name: str) -> list[str]:
-    """Actor ids for an id or a name (any case). wealth_flows stores ids."""
+    """The stored actor ids an id (any case) or a display name (any case) names.
+
+    wealth_flows stores ids, and a flow end need not have an actors row
+    (tickers, trials, unregistered entities), so ids come from the actors
+    table (id or name) and from the two flow columns themselves, each
+    matched case-insensitively and returned as stored. The flow-column
+    match reads the table (there is no lower() index); the readers then
+    filter on the exact stored ids, which use the indexes. At most 50 ids,
+    in byte order (COLLATE "C"), the same on every server.
+    """
     rows = conn.execute(
         text(
-            "SELECT id FROM actors WHERE id = :n OR lower(name) = lower(:n) "
-            "ORDER BY id LIMIT 50"
+            "SELECT id FROM ("
+            "SELECT id FROM actors WHERE lower(id) = lower(:n) OR lower(name) = lower(:n) "
+            "UNION SELECT from_actor FROM wealth_flows WHERE lower(from_actor) = lower(:n) "
+            "UNION SELECT to_entity FROM wealth_flows WHERE lower(to_entity) = lower(:n)"
+            ") u ORDER BY id COLLATE \"C\" LIMIT 50"
         ),
         {"n": name},
     ).fetchall()
-    return [r[0] for r in rows]
+    return [r[0] for r in rows if r[0] is not None]
 
 
 def _actor_names(conn: Any, ids: set[str]) -> dict[str, str]:
