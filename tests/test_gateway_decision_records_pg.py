@@ -336,6 +336,34 @@ def test_downgrade_refuses_while_records_exist(scratch: Engine, monkeypatch: pyt
         assert conn.execute(text("SELECT count(*) FROM gateway_decision_records")).scalar_one() == 1
 
 
+def test_downgrade_refuses_when_an_insert_commits_while_it_waits(scratch: Engine) -> None:
+    """An insert in flight when the downgrade starts commits first and is
+    counted: the downgrade takes the table lock before it counts."""
+    import threading
+    import time
+
+    outcome: dict[str, Any] = {}
+
+    def downgrade() -> None:
+        try:
+            _run(scratch, "downgrade")
+            outcome["result"] = "dropped"
+        except Exception as exc:  # noqa: BLE001
+            outcome["result"] = str(exc)
+
+    with scratch.connect() as writer:
+        tx = writer.begin()
+        writer.execute(text(_INSERT_ROW), _row())
+        worker = threading.Thread(target=downgrade)
+        worker.start()
+        time.sleep(1.0)  # the downgrade is now waiting on the writer's lock
+        tx.commit()
+    worker.join(timeout=30)
+    assert "downgrade refused" in outcome.get("result", ""), outcome
+    with scratch.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM gateway_decision_records")).scalar_one() == 1
+
+
 def test_downgrade_drops_an_empty_table(scratch: Engine) -> None:
     _run(scratch, "downgrade")
     with scratch.connect() as conn:

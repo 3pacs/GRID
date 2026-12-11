@@ -119,7 +119,9 @@ def test_record_of_a_real_decision_holds_every_gateway_input(captured: list[dict
     assert stamped and all(c["scorecard"]["last_updated"] for c in stamped)
 
     adjusters = record["adjusters"]
-    assert adjusters["values"]["confidence_bucket_multiplier"] == report.confidence_bucket_multiplier
+    assert set(adjusters["values"]) == set(gdr._ADJUSTER_FIELDS)
+    for name in gdr._ADJUSTER_FIELDS:
+        assert adjusters["values"][name] == _round_trip({"v": getattr(report, name, None)})["v"], name
     assert adjusters["layer_coverage"] == {k: v for k, v in report.layer_coverage.items()}
     assert adjusters["advisory_layers"] == report.advisory_layers
 
@@ -355,6 +357,19 @@ def test_a_builder_crash_is_reported_not_raised(monkeypatch: pytest.MonkeyPatch)
     assert resp.decision_record_error == "decision record failed: ValueError"
 
 
+def test_a_ranking_only_call_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    """The sweep and /conviction/top call with attempt_ticket=False; those
+    decisions are recorded too, with why no ticket was attempted."""
+    _stub_gateway(monkeypatch)
+    resp = dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0, attempt_ticket=False)
+    assert resp.decision_record_id == 7
+    (record,) = captured
+    assert record["outcome"]["ticket_not_attempted"] == dg.TICKET_NOT_ATTEMPTED_RANKING_ONLY
+    assert record["outcome"]["ticket_issued"] is False and "trade_ticket" not in record["outcome"]["stage_errors"]
+
+
 def test_record_decision_false_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
 ) -> None:
@@ -372,9 +387,9 @@ def test_persist_binds_typed_columns_and_the_record_hash() -> None:
     engine.begin.return_value = conn
     record = {
         "schema": gdr.RECORD_SCHEMA, "ticker": "NVDA", "horizon_days": 90, "caller": "universe_ranker",
-        "generated_at": "2026-12-11T20:00:00+00:00",
+        "called_at": "2026-12-11T19:59:58+00:00", "generated_at": "2026-12-11T20:00:00+00:00",
         "decision_clock": {"status": "aware", "as_of_utc": "2026-12-11T19:59:00+00:00"},
-        "price": None, "provenance": {"verdict": "low"},
+        "price": None, "provenance": {"verdict": "high"},
         "outcome": {"unified_verdict": "low", "ticket_issued": False,
                     "ticket_not_attempted": dg.TICKET_NOT_ATTEMPTED_RANKING_ONLY},
     }
@@ -386,7 +401,10 @@ def test_persist_binds_typed_columns_and_the_record_hash() -> None:
     assert params["record_sha256"] == gdr.record_sha256(record)
     assert json.loads(params["record"]) == record
     assert params["decision_as_of"] == "2026-12-11T19:59:00+00:00"
-    assert params["unified_verdict"] == "low" and params["provenance_verdict"] == "low"
+    assert params["unified_verdict"] == "low" and params["provenance_verdict"] == "high"
+    assert params["generated_at"] == "2026-12-11T20:00:00+00:00"  # not called_at
+    assert params["ticker"] == "NVDA" and params["horizon_days"] == 90 and params["caller"] == "universe_ranker"
+    assert params["schema_version"] == gdr.RECORD_SCHEMA and params["ticket_issued"] is False
     assert params["price_used"] is None and params["price_source"] is None
     assert params["ticket_not_attempted"] == dg.TICKET_NOT_ATTEMPTED_RANKING_ONLY
 

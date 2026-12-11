@@ -41,9 +41,10 @@ The grant narrows ``grid`` only where another role owns the table; where the
 migration runs as ``grid`` (the owner holds every privilege), insert-only
 rests on the triggers.
 
-downgrade() drops the table and its function. It is for a database where the
-table is still empty; it discards records otherwise, so it is never run on
-production without the owner's word.
+downgrade() drops the table and its function only while the table is empty.
+It first takes an ACCESS EXCLUSIVE lock, so an insert still in flight
+commits (and is counted) before the check; if any record exists it refuses,
+so a downgrade never deletes a stored decision.
 """
 
 import sqlalchemy as sa
@@ -130,6 +131,9 @@ def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
     bind = op.get_bind()
     if bind.execute(sa.text("SELECT to_regclass('gateway_decision_records')")).scalar() is not None:
+        # Lock first: a COUNT alone cannot see an insert that has not yet
+        # committed, and DROP would then wait for it and drop it.
+        op.execute("LOCK TABLE gateway_decision_records IN ACCESS EXCLUSIVE MODE")
         rows = bind.execute(sa.text("SELECT COUNT(*) FROM gateway_decision_records")).scalar()
         if rows:
             # The triggers stop TRUNCATE but not DROP: refuse here, so a
