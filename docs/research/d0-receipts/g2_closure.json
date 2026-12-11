@@ -1,0 +1,42 @@
+{
+ "closed_at": "2026-12-11",
+ "closed_by": "Claude (research owner)",
+ "closes": "EDGAR acceptance-datetime history now exists for the contract's D1 windows: every 8-K and 8-K/A filed 2012-2025 was planned from the SEC form indexes (2012 Q2-Q4 rebuilt from the daily indexes) and 1,012,647 of 1,012,665 carry an acceptance instant; 18 are listed as having no surviving public filing; 0 conflicted, 0 record problems; 200 sampled filing headers re-read with 0 mismatches. Free, read-only SEC EDGAR; files only, no database write.",
+ "does_not": [
+  "qualify clock 4 (or clock 3) of sec.edgar.8k_acceptance for historical decisions: the rows were retrieved in 2026, so the input stays CANDIDATE_UNREVIEWED and historical use stays PROXY / DIAGNOSTIC_ONLY (contract section 5.1)",
+  "close G3 (point-in-time universe), G15 (price-only exception) or any other gap",
+  "read any price, return or outcome, or open the D1 holdout (counts of accessions by item and window only)",
+  "register the superseded 2026-12-09 output, which missed 2012 Q2-Q4"
+ ],
+ "evidence": [
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance.result.json",
+   "sha256": "936cc4b2b8316cdcd0acefe726972cfcdb64b008031bf8d79573470455beae49"
+  },
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance_verify.result.json",
+   "sha256": "32705848dad08695d2baefdb2407e71990338ac4aa4568f0d7ab61efdd780c87"
+  },
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance_missing.result.json",
+   "sha256": "93ca92f27c4e2a58c710868f3a74d9f8b1136a5452d079eb4edee6726b5638de"
+  },
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance_run.sh",
+   "sha256": "993b7a51d946bfdbf1372b3059dd54a2d2de0ae012d580c4eb8a11bd39449528"
+  },
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance_receipt.py",
+   "sha256": "286e4530cab811e922b6a68c4039de1412b2abe9ccbc02e26347fd96e6a533e3"
+  },
+  {
+   "path": "docs/research/d0-receipts/g2_edgar_acceptance_missing.py",
+   "sha256": "d44c1da6572be4a33e87d626114f6824646dd7d159a51c57f13f6fcb20f339d2"
+  }
+ ],
+ "gap": "G2",
+ "gap_text": "no EDGAR acceptance-datetime history before 2026-02-19",
+ "issue": "https://github.com/3pacs/GRID/issues/1129",
+ "schema": "d0-gap-closure/1",
+ "state": "CLOSED"
+}
