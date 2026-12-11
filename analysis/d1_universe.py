@@ -39,19 +39,23 @@ Rules, in order, per event (``status`` names the first that fails):
    ``security_master``'s (``normalize_ticker``), is one the CIK has ever held, and whose traded life contains ``s``.
    Tiingo's list carries a company's ticker as of its last traded day, so a CIK's later ticker can name its earlier
    life.
-4. **Ticker reuse, resolved by CIK** (``FILE_OF_ANOTHER_CIK``, ``AMBIGUOUS_PRICE_FILE``): a candidate is this CIK's
-   file only if this CIK owns the file's ticker on the file's last traded day (``Identity.owner_at``): the one
-   entity holding it that day, or among several the one primary holder; with nobody holding it that day, the
-   entity whose holding ended last before it. Any tie leaves no owner. Candidates owned by another CIK, or by no
-   one, are refused. Exactly one owned candidate resolves.
+4. **Ticker reuse, resolved by CIK** (``FILE_NOT_OWNED``, ``MULTIPLE_SHARE_CLASSES``, ``AMBIGUOUS_PRICE_FILE``): a
+   candidate is this CIK's file only if this CIK is the file's one owner (``Identity.owner_of``). The claimants are
+   the entities with a row for the file's ticker that overlaps the file's traded life and does not end more than
+   ``GRACE_DAYS`` before the file's last traded day (the bound ``scripts/build_security_master_all_issuers.py``
+   closes a silent holding with). If any claimant's row is primary, only primary claimants count. Exactly one
+   claimant owns the file; none, or more than one, leaves it with no owner. Candidates this CIK does not own are
+   refused. Exactly one owned candidate resolves; owned candidates under different tickers are
+   ``MULTIPLE_SHARE_CLASSES``, under one ticker ``AMBIGUOUS_PRICE_FILE``.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
-   company, and none of them may be ambiguous; otherwise the event is refused. With none resolving, the status is
+   company, and none of them may be ambiguous (``MULTIPLE_SHARE_CLASSES``, ``AMBIGUOUS_PRICE_FILE``); otherwise the
+   event is refused. A co-registrant that does not resolve for another reason does not block the event. With none resolving, the status is
    the furthest rule any CIK reached.
 6. **History** (``INSUFFICIENT_HISTORY``): the company's first traded day must be on or before the window's first
    session.
 7. **Dollar volume** (``MISSING_BAR``, ``BAD_BAR``): per window session, raw close x raw volume from the bar that
    day; a bar with zero volume counts 0 (an observed day without a trade). Missing is not zero (section 7 rule 4):
-   a window session with no bar refuses the event, and so does a bar with volume but no close.
+   a window session with no bar refuses the event, and so does a bar with volume and no positive close.
 8. **Floor**: the median of the 60 values (the mean of the middle two) at or above ``FLOOR_USD`` is ``MEMBER``,
    below it ``BELOW_FLOOR``.
 
@@ -72,7 +76,7 @@ import sys
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -91,8 +95,11 @@ F2_ITEMS = frozenset({"1.01", "2.01", "1.02"})
 CALENDAR = (("vs1-xnys-2007-11-01-2026-06-30.json",
              "9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac"),)
 #: The furthest rule reached, for an accession whose CIKs all fail to resolve.
-_REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "FILE_OF_ANOTHER_CIK",
-          "AMBIGUOUS_PRICE_FILE")
+_REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "FILE_NOT_OWNED",
+          "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
+_AMBIGUOUS = ("MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
+#: A holding row can own a price file only if it ends no more than this many days before the file's last traded day.
+GRACE_DAYS = 400
 STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR",
             "MEMBER")
 #: Code the result depends on beyond this module; their sha256s go into the summary.
@@ -201,21 +208,18 @@ class Identity:
         if not self.entity_of_cik:
             raise UniverseBuildError("no security_master row with a CIK")
 
-    def owner_at(self, ticker: str, day: str) -> str | None:
-        """The entity that owns ``ticker`` on ``day``: the one holding it that day, or among several the one primary
-        holder; with nobody holding it that day, the entity whose holding ended last before it. None on any tie."""
-        rows = self.holders.get(ticker, [])
-        holding = {e for e, r in rows if r.holds(day)}
-        if len(holding) > 1:
-            holding = {e for e, r in rows if r.holds(day) and r.primary}
-            return next(iter(holding)) if len(holding) == 1 else None
-        if holding:
-            return next(iter(holding))
-        ended = [(r.valid_to, e) for e, r in rows if r.valid_to is not None and r.valid_to < day]
-        if not ended:
-            return None
-        last = max(v for v, _ in ended)
-        who = {e for v, e in ended if v == last}
+    def owner_of(self, ticker: str, first: str, last: str) -> str | None:
+        """The one entity that owns the price file traded under ``ticker`` from ``first`` to ``last``, or None.
+
+        Claimants hold a row for ``ticker`` that overlaps ``first`` .. ``last`` and ends no more than ``GRACE_DAYS``
+        before ``last``. If any claimant's row is primary, only primary claimants count. One claimant owns the
+        file; none, or several, leave it with no owner."""
+        floor = (date.fromisoformat(last) - timedelta(days=GRACE_DAYS)).isoformat()
+        rows = [(e, r) for e, r in self.holders.get(ticker, [])
+                if r.valid_from <= last and (r.valid_to is None or r.valid_to >= max(first, floor))]
+        if any(r.primary for _, r in rows):
+            rows = [(e, r) for e, r in rows if r.primary]
+        who = {e for e, _ in rows}
         return next(iter(who)) if len(who) == 1 else None
 
 
@@ -265,7 +269,8 @@ def dollar_volumes(raw: bytes) -> dict[str, float | None]:
         if volume == 0:
             out[day] = 0.0
         else:
-            out[day] = float(close_field) * volume if close_field else None
+            close = float(close_field) if close_field else 0.0
+            out[day] = close * volume if close > 0 else None
     return out
 
 
@@ -342,9 +347,11 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
                    key=lambda pf: pf.perma)
     if not cands:
         return "NO_PRICE_FILE_AT_A", None
-    owned = [pf for pf in cands if ident.owner_at(pf.ticker, pf.last) == entity]
+    owned = [pf for pf in cands if ident.owner_of(pf.ticker, pf.first, pf.last) == entity]
     if not owned:
-        return "FILE_OF_ANOTHER_CIK", None
+        return "FILE_NOT_OWNED", None
+    if len({pf.ticker for pf in owned}) > 1:
+        return "MULTIPLE_SHARE_CLASSES", None
     if len(owned) > 1:
         return "AMBIGUOUS_PRICE_FILE", None
     return "RESOLVED", owned[0]
@@ -378,7 +385,7 @@ def build_rows(events: list[Event], ident: Identity, files: list[PriceFile], cal
         if not permas:
             row["status"] = max(reasons.values(), key=_REACH.index)
             continue
-        if len(permas) > 1 or "AMBIGUOUS_PRICE_FILE" in reasons.values():
+        if len(permas) > 1 or any(v in _AMBIGUOUS for v in reasons.values()):
             row["status"] = "AMBIGUOUS_CO_REGISTRANTS"
             continue
         pf = next(iter(chosen.values()))
@@ -454,7 +461,7 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
     summary = {
         "schema": SCHEMA,
         "rule": {"floor_usd": FLOOR_USD, "window_sessions": WINDOW_SESSIONS, "first_day": FIRST_DAY,
-                 "last_day": LAST_DAY, "dollar_volume": "raw close x raw volume; no bar or zero volume = 0",
+                 "last_day": LAST_DAY, "dollar_volume": "raw close x raw volume per window session; a zero-volume bar = 0; a session with no bar (MISSING_BAR) or a bar with volume and no positive close (BAD_BAR) refuses the event",
                  "session_before": "last regular session whose actual close is strictly before acceptance"},
         "code": {"module_sha256": _sha(Path(__file__)), "revision": _code_revision(),
                  "dependencies_sha256": {d: _sha(repo / d) for d in DEPENDENCIES}},
