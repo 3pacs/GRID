@@ -1061,6 +1061,8 @@ class OptionsPuller(BasePuller):
         should_continue: Callable[[], bool] | None = None,
         capture_source: str = DEFAULT_CAPTURE_SOURCE,
         deadline_at: float | None = None,
+        source_gate: Callable[[Any, datetime], str | None] | None = None,
+        publish_gate: Callable[[Any, str, str], str | None] | None = None,
     ) -> OptionsPullResults:
         """Pull options chains for all tickers and compute signals.
 
@@ -1085,6 +1087,24 @@ class OptionsPuller(BasePuller):
                 run's Yahoo request budget is sized to the time left
                 (``options_schwab.yahoo_budget_for_window``). Ignored on every
                 other path.
+            source_gate: A writer's own admission rule for what the provider
+                returned. Called once per ticker with the first response's
+                ``quote`` and the time it was received, after the header spot
+                is validated and before anything is registered or published.
+                A returned reason makes the ticker SKIPPED with that reason
+                and nothing is written, so the day's earlier capture stays
+                the latest. None (the default) changes nothing for any other
+                writer. ``scripts/run_options_closing.py`` uses it to refuse
+                a stale, delayed or undated source.
+            publish_gate: A writer's own admission rule for the day as it
+                stands in the database. Called once per ticker inside the
+                write transaction with ``(conn, ticker, snap_date)``, under
+                the ticker and day's advisory lock and before the first
+                insert. A returned reason makes the ticker SKIPPED with that
+                reason and the transaction writes nothing. None (the default)
+                changes nothing for any other writer.
+                ``scripts/run_options_closing.py`` uses it to refuse to be the
+                first Schwab batch of a ticker's day.
 
         Schwab mode, full default universe only: the Yahoo-served names start
         after the last one the previous run of this writer finished, wrapping
@@ -1267,6 +1287,10 @@ class OptionsPuller(BasePuller):
                 # Only non-default writers pass a label; the default call
                 # shape stays what existing wrappers and doubles expect.
                 ticker_kwargs["capture_source"] = capture_source
+            if source_gate is not None:
+                ticker_kwargs["source_gate"] = source_gate
+            if publish_gate is not None:
+                ticker_kwargs["publish_gate"] = publish_gate
             limited_before = getattr(self._yahoo, "yahoo_rate_limited", False)
             result = self._pull_ticker(ticker, today_str, **ticker_kwargs)
             if in_tail and not limited_before and getattr(self._yahoo, "yahoo_rate_limited", False):
@@ -1374,6 +1398,8 @@ class OptionsPuller(BasePuller):
         self, ticker: str, today_str: str, *, max_expirations: int = MAX_EXPIRATIONS,
         should_continue: Callable[[], bool] | None = None,
         capture_source: str = DEFAULT_CAPTURE_SOURCE,
+        source_gate: Callable[[Any, datetime], str | None] | None = None,
+        publish_gate: Callable[[Any, str, str], str | None] | None = None,
     ) -> dict[str, Any]:
         """Pull options chain for a single ticker and compute signals."""
         try:
@@ -1420,6 +1446,14 @@ class OptionsPuller(BasePuller):
                     or not math.isfinite(spot_price) or spot_price <= 0):
                 return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0,
                         "reason": "no dated regular-market price"}
+            if source_gate is not None:
+                # The writer's own rule on what was returned (pull_all's
+                # docstring). Nothing has been registered or published yet,
+                # so a refusal leaves every earlier capture as it was.
+                refused = source_gate(quote, _utc_now())
+                if refused is not None:
+                    return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0,
+                            "reason": str(refused), "provider": spot_provider, "source_refused": True}
 
             expirations = first.get("expirations", [])
             if not expirations:
@@ -1590,6 +1624,16 @@ class OptionsPuller(BasePuller):
                 # capture that commits after a newer one is still kept, but
                 # it does not overwrite the newer batch's daily signals.
                 is_latest = not (latest and latest[0] is not None and latest[0] > capture_ordinal)
+                if publish_gate is not None:
+                    # The writer's own rule on the day as it stands (pull_all's
+                    # docstring). Asked under this ticker and day's advisory
+                    # lock and before the first insert, so the answer cannot
+                    # change before the batch is registered, and a refusal
+                    # commits a transaction that wrote nothing.
+                    refused = publish_gate(conn, ticker, today_str)
+                    if refused is not None:
+                        return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0,
+                                "reason": str(refused), "provider": spot_provider, "publish_refused": True}
 
                 # One row per contract per batch. A provider page that repeats
                 # a contract keeps its first quote; the unique batch key then

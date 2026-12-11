@@ -1,0 +1,690 @@
+"""Schwab mode: one capture of SPY's chain in the last minutes of the regular session.
+
+Pins (2026-12-08):
+
+* ``scripts/run_options_closing.py`` runs only in schwab mode, on a session day,
+  inside the closing window of that day's own cash close (full day or half day),
+  and touches no provider, database or lock otherwise;
+* a run is one subset ``pull_all`` for the closing tickers under its own writer
+  label: one Schwab call, no Yahoo name, no cursor, no catalog publication, and
+  the dedicated-timer hand-off never applies to it;
+* the shared-ledger hold and the owner's writer policy stop it like any
+  secondary writer, with exit 0;
+* request time is not source time (review of 2026-12-09): the window is
+  checked again at the request boundary and on the response, and a stale,
+  delayed or undated source is refused before anything is registered, so the
+  day's earlier capture stays the latest;
+* the unit and timer templates are what the install note says.
+
+Offline: every client is a stand-in; every state file is under tmp_path.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from ingestion import options, options_schwab
+from ingestion.market_calendar import is_market_open, market_close_time
+from scripts import run_options_closing as roc
+from tests.test_options_dedicated_timer import SYSTEMD, _schwab_env, _seconds, _setup, _unit
+from tests import test_options_schwab_provider as provider_tests
+from tests.test_options_schwab_provider import SESSION_NOW, _body
+
+NY = ZoneInfo("America/New_York")
+FULL_DAY = date(2026, 11, 5)       # a Thursday; SESSION_NOW's day (the stand-in chain is dated to it)
+HALF_DAY = date(2026, 11, 27)      # the Friday after Thanksgiving: 13:00 close
+HOLIDAY = date(2026, 11, 26)       # Thanksgiving
+SATURDAY = date(2026, 11, 7)
+
+
+def _ny(day: date, hour: int, minute: int, second: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=NY).astimezone(timezone.utc)
+
+
+IN_WINDOW = _ny(FULL_DAY, 15, 54)
+
+
+def _ms(moment: datetime) -> int:
+    return int(moment.timestamp() * 1000)
+
+
+def _fresh(received: datetime = IN_WINDOW, age: float = 2.0, **over: Any) -> dict[str, Any]:
+    """The stand-in chain with its underlying's last trade ``age`` seconds before ``received``."""
+    body = _body(**over)
+    if isinstance(body.get("underlying"), dict):
+        traded = _ms(received - timedelta(seconds=age))
+        body["underlying"] = {**body["underlying"], "tradeTime": traded, "quoteTime": traded + 500}
+    return body
+
+
+def _quote(body: dict[str, Any], day: date = FULL_DAY) -> Any:
+    """What the real Schwab conversion hands the puller for ``body``."""
+    return options_schwab.schwab_chain_pages([body], "KO", day)["quote"]
+
+
+@pytest.fixture(autouse=True)
+def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(options, "_utc_now", lambda: IN_WINDOW)              # the puller's clock, 15:54 New York
+    monkeypatch.setattr(provider_tests, "SESSION_NOW", IN_WINDOW)            # the stand-in database's clock too
+    monkeypatch.setenv("GRID_OPTIONS_YAHOO_HOLD_FILE", str(tmp_path / "hold.json"))
+    monkeypatch.setenv("GRID_OPTIONS_CLOSING_LOCK_FILE", str(tmp_path / "closing.lock"))
+    monkeypatch.setenv("GRID_OPTIONS_TAIL_CURSOR_DIR", str(tmp_path))
+    monkeypatch.delenv("GRID_OPTIONS_AUTOMATIC_WRITER_POLICY", raising=False)
+    monkeypatch.setattr(options_schwab.time, "sleep", lambda _s: None)
+
+
+def _main(capsys: pytest.CaptureFixture[str], moment: datetime = IN_WINDOW,
+          engine: Any = None) -> tuple[int, dict[str, Any]]:
+    rc = roc.main([], engine=engine if engine is not None else object(), now=lambda: moment)
+    line = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("OPTIONS_CLOSING ")][-1]
+    return rc, json.loads(line.removeprefix("OPTIONS_CLOSING "))
+
+
+def _no_writer(monkeypatch: pytest.MonkeyPatch, why: str) -> None:
+    monkeypatch.setattr(options, "OptionsPuller", lambda **_kw: pytest.fail(why))
+
+
+# ── the fixture days are what the tests say they are ─────────────────────
+
+
+def test_the_calendar_days_used_here() -> None:
+    assert is_market_open(FULL_DAY) and market_close_time(FULL_DAY).hour == 16
+    assert is_market_open(HALF_DAY) and market_close_time(HALF_DAY).hour == 13
+    assert not is_market_open(HOLIDAY) and not is_market_open(SATURDAY)
+    assert SESSION_NOW.astimezone(NY).date() == FULL_DAY
+
+
+# ── refusals: nothing is touched ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("env", [
+    {"GRID_OPTIONS_PRIMARY_PROVIDER": None},
+    {"GRID_OPTIONS_PRIMARY_PROVIDER": "cboe"},
+    {"GRID_OPTIONS_PRIMARY_PROVIDER": "yahoo"},
+    {"GRID_OPTIONS_SCHWAB_READERS": None},
+    {"GRID_OPTIONS_SCHWAB_READERS": "everyone"},
+], ids=lambda e: ",".join(f"{k.removeprefix('GRID_OPTIONS_')}={v}" for k, v in e.items()))
+def test_the_runner_refuses_outside_schwab_mode(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                                                tmp_path: Path, env: dict) -> None:
+    _schwab_env(monkeypatch)
+    for key, value in env.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    _no_writer(monkeypatch, "no writer outside schwab mode")
+    rc, out = _main(capsys)
+    assert rc == 0 and out["status"] == "REFUSED" and out["reason"].startswith("not in schwab mode")
+    assert not (tmp_path / "closing.lock").exists()                           # no lock, no state touched
+
+
+def test_the_selector_must_confirm_schwab(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    monkeypatch.setattr(options, "options_primary_provider", lambda: "cboe")
+    _no_writer(monkeypatch, "selector said cboe")
+    rc, out = _main(capsys)
+    assert (rc, out["reason"]) == (0, "not in schwab mode: the provider selector did not choose schwab")
+
+
+def test_the_dedicated_timer_flag_is_not_needed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _schwab_env(monkeypatch, flag=None)
+    assert roc.refusal(IN_WINDOW) is None
+
+
+@pytest.mark.parametrize(("moment", "reason"), [
+    (_ny(FULL_DAY, 15, 51, 59), "outside the closing window"),     # one second early
+    (_ny(FULL_DAY, 15, 58, 1), "outside the closing window"),      # one second late
+    (_ny(FULL_DAY, 15, 2), "outside the closing window"),          # the daily scheduler's winter slot
+    (_ny(FULL_DAY, 12, 54), "outside the closing window"),         # the half-day firing on a full day
+    (_ny(FULL_DAY, 16, 0, 1), "outside the closing window"),       # after the close
+    (_ny(HALF_DAY, 15, 54), "outside the closing window"),         # the full-day firing on a half day
+    (_ny(HOLIDAY, 15, 54), "not a session day"),
+    (_ny(SATURDAY, 15, 54), "not a session day"),
+], ids=["early", "late", "15:02", "12:54-full-day", "post-close", "15:54-half-day", "holiday", "saturday"])
+def test_the_runner_refuses_outside_the_closing_window(monkeypatch: pytest.MonkeyPatch,
+                                                       capsys: pytest.CaptureFixture[str], tmp_path: Path,
+                                                       moment: datetime, reason: str) -> None:
+    _schwab_env(monkeypatch)
+    _no_writer(monkeypatch, "outside the window")
+    rc, out = _main(capsys, moment)
+    assert rc == 0 and out["status"] == "REFUSED" and out["reason"].startswith(reason)
+    assert not (tmp_path / "closing.lock").exists()
+
+
+@pytest.mark.parametrize("moment", [
+    _ny(FULL_DAY, 15, 52), _ny(FULL_DAY, 15, 54), _ny(FULL_DAY, 15, 58),
+    _ny(HALF_DAY, 12, 52), _ny(HALF_DAY, 12, 54), _ny(HALF_DAY, 12, 58),
+], ids=["15:52", "15:54", "15:58", "half-12:52", "half-12:54", "half-12:58"])
+def test_the_window_is_eight_to_two_minutes_before_that_days_close(monkeypatch: pytest.MonkeyPatch,
+                                                                   moment: datetime) -> None:
+    _schwab_env(monkeypatch)
+    assert roc.refusal(moment) is None
+    opens, shuts = roc.window(moment)
+    close = options_schwab.regular_session(moment.astimezone(NY).date())[1]
+    assert (close - opens, close - shuts) == (timedelta(minutes=8), timedelta(minutes=2))
+    assert not options_schwab.schwab_post_session(shuts)                      # the window ends inside the session
+
+
+def test_the_window_follows_daylight_saving() -> None:
+    summer = _ny(date(2026, 7, 6), 15, 54)                                    # 19:54Z in July
+    assert summer.hour == 19 and IN_WINDOW.hour == 20
+    opens, shuts = roc.window(summer)
+    assert opens <= summer <= shuts
+
+
+def test_every_closing_ticker_is_a_schwab_core_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert roc.CLOSING_TICKERS == ("SPY",)
+    assert set(roc.CLOSING_TICKERS) <= set(options.EQUITY_TICKERS)
+    _schwab_env(monkeypatch)
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("SPY", "ACIU"))               # a Yahoo-served name
+    assert roc.refusal(IN_WINDOW) == "a closing ticker is not a Schwab core name"
+
+
+def test_a_second_run_while_one_holds_the_lock_does_nothing(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    _schwab_env(monkeypatch)
+    _no_writer(monkeypatch, "lock is held")
+    held = roc._acquire(tmp_path / "closing.lock")
+    assert held is not None
+    try:
+        rc, out = _main(capsys)
+    finally:
+        roc._release(held)
+    assert (rc, out["status"], out["reason"]) == (0, "REFUSED", "another closing run holds the lock")
+    assert oct((tmp_path / "closing.lock").stat().st_mode & 0o777) == "0o600"
+
+
+# ── the run ──────────────────────────────────────────────────────────────
+
+
+def test_the_call_is_one_subset_pull_under_its_own_writer(monkeypatch: pytest.MonkeyPatch,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    class Puller:
+        def __init__(self, db_engine: Any) -> None:
+            seen["engine"] = db_engine
+
+        def pull_all(self, **kwargs: Any) -> options.OptionsPullResults:
+            seen.update(kwargs)
+            return options.OptionsPullResults([{"ticker": "SPY", "status": "FAILED", "rows_inserted": 0,
+                                                "error": "x"}], full_universe=False)
+
+    monkeypatch.setattr(options, "OptionsPuller", Puller)
+    engine = object()
+    rc, out = _main(capsys, engine=engine)
+    assert seen == {"engine": engine, "tickers": ["SPY"], "capture_source": "options_closing",
+                    "source_gate": roc.source_refusal, "publish_gate": roc.first_schwab_batch_refusal}
+    assert rc == 1 and out["status"] == "FAILED"                              # the unit shows red
+    assert out["writer"] == "options_closing" and out["tickers"] == ["SPY"]
+    assert out["items"] == [{"ticker": "SPY", "status": "FAILED", "reason": None, "provider": None,
+                             "rows_inserted": 0}]
+
+
+def test_a_run_is_one_schwab_call_and_nothing_else(monkeypatch: pytest.MonkeyPatch,
+                                                   capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    _schwab_env(monkeypatch, flag="1")                                        # even with the dedicated timer declared
+    env = _setup(monkeypatch, _fresh())                                       # core = ["KO"], a Yahoo tail exists
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    rc, out = _main(capsys)
+    assert rc == 0 and out["status"] != "FAILED", out
+    assert [item["status"] for item in out["items"]] == ["SUCCESS"]
+    assert out["items"][0]["rows_inserted"] > 0
+    assert [symbol for symbol, _params in env.market.calls] == ["KO"]          # one Schwab call
+    assert env.yahoo.calls == []                                              # no Yahoo name
+    assert env.catalyst_calls == []                                           # an explicit list: no universe read
+    assert env.writers == ["options_closing"]                                 # its own per-writer Schwab gap
+    assert env.published == []                                                # a subset never publishes freshness
+    assert not options_schwab.tail_cursor_file("options_closing").exists()    # no cursor
+    assert options.dedicated_timer_handoff("options_closing") is None         # never handed off
+
+
+def test_a_ledger_hold_skips_the_capture_and_exits_zero(monkeypatch: pytest.MonkeyPatch,
+                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _setup(monkeypatch, block="schwab_capture_hold")
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    rc, out = _main(capsys)
+    assert rc == 0, out
+    assert env.market.calls == [] and env.yahoo.calls == []                   # nothing requested
+    assert [(item["status"], item["reason"]) for item in out["items"]] == [("SKIPPED", "schwab_capture_hold")]
+
+
+# ── the owner's writer policy ────────────────────────────────────────────
+
+
+def test_policy_unset_lets_it_run_and_passes_no_writer(monkeypatch: pytest.MonkeyPatch,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _setup(monkeypatch, _fresh())
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    calls: list[dict[str, Any]] = []
+    real = options.automatic_options_capture_guard
+
+    def guard(engine: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return real(engine, **kwargs)
+
+    monkeypatch.setattr(options, "automatic_options_capture_guard", guard)
+    rc, _out = _main(capsys)
+    assert rc == 0 and calls == [{}] and len(env.market.calls) == 1            # judged as a secondary writer
+
+
+@pytest.mark.parametrize(("policy", "reason"), [
+    ("daily_scheduler", "writer policy: daily_scheduler_owns_options"),
+    ("typo", "writer policy: invalid_options_writer_policy"),
+])
+def test_a_refusing_policy_stops_it(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                                    policy: str, reason: str) -> None:
+    _schwab_env(monkeypatch)
+    monkeypatch.setenv("GRID_OPTIONS_AUTOMATIC_WRITER_POLICY", policy)
+    _no_writer(monkeypatch, "the policy refused")
+
+    class Engine:
+        def connect(self) -> Any:
+            raise RuntimeError("observation unavailable")                     # a failed look never grants permission
+
+    rc, out = _main(capsys, engine=Engine())
+    assert (rc, out["status"], out["reason"]) == (0, "REFUSED", reason)
+
+
+# ── request time is not source time ──────────────────────────────────────
+
+# What the day already holds: the afternoon's Schwab capture.
+EARLIER = {"batch_id": "the 14:23 capture", "source": "options_dedicated", "spot_provider": "schwab"}
+# Or, on a day Schwab was not the afternoon's provider, a capture ordinary readers can see.
+YAHOO_EARLIER = {"batch_id": "the 14:23 capture", "source": "options_smart", "spot_provider": "yahoo"}
+DAY_QUESTION = "schwab_pb.snap_date = :snap_date"
+
+
+def _answer_from_batches(monkeypatch: pytest.MonkeyPatch, db: Any) -> list[str]:
+    """The fake database answers "is a Schwab batch registered today" from the batches it holds.
+
+    Returns the statements it was sent, in order.
+    """
+    asked: list[str] = []
+    real = db.execute
+
+    def execute(statement: Any, params: dict | None = None) -> Any:
+        sql = str(statement)
+        asked.append(sql)
+        if DAY_QUESTION in sql:
+            hit = any(batch.get("spot_provider") == "schwab" for batch in db.batches)
+            return provider_tests._Result((1,) if hit else None)
+        return real(statement, params)
+
+    monkeypatch.setattr(db, "execute", execute)
+    return asked
+
+
+def _day(monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]], *answers: Any) -> Any:
+    env = _setup(monkeypatch, *answers)
+    monkeypatch.setattr(roc, "CLOSING_TICKERS", ("KO",))
+    env.puller.engine.batches.extend(dict(batch) for batch in held)
+    env.asked = _answer_from_batches(monkeypatch, env.puller.engine)
+    return env
+
+
+def _seeded(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> Any:
+    return _day(monkeypatch, [EARLIER], *answers)
+
+
+def _untouched(env: Any) -> bool:
+    db = env.puller.engine
+    return db.batches == [EARLIER] and db.rows == [] and db.signals == [] and env.published == []
+
+
+def test_the_diagnostic_labels_each_time_with_its_own_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    _schwab_env(monkeypatch)
+    want = ("outside the closing window (15:52:00 to 15:58:00 New York, 20:52:00Z to 20:58:00Z; now 21:05:00Z)")
+    late = _ny(FULL_DAY, 16, 5)
+    assert roc.refusal(late) == want
+    assert roc.refusal(late.astimezone(NY)) == want                           # a New York-zoned clock: same text
+    assert roc.refusal(_ny(HALF_DAY, 13, 5)) == (
+        "outside the closing window (12:52:00 to 12:58:00 New York, 17:52:00Z to 17:58:00Z; now 18:05:00Z)")
+
+
+def test_a_start_that_outlasts_the_window_requests_nothing(monkeypatch: pytest.MonkeyPatch,
+                                                           capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """In the window when it starts; the policy read returns after the window shut. Nothing is requested."""
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh(_ny(FULL_DAY, 15, 58, 30)))             # a chain that would itself pass
+    clock = {"now": _ny(FULL_DAY, 15, 57, 50)}
+    monkeypatch.setattr(options, "_utc_now", lambda: clock["now"])
+
+    def slow_guard(_engine: Any, **_kw: Any) -> None:
+        clock["now"] = _ny(FULL_DAY, 15, 58, 30)                              # 40 s spent on the lock, engine and policy
+        return None
+
+    monkeypatch.setattr(options, "automatic_options_capture_guard", slow_guard)
+    rc = roc.main([], engine=object(), now=lambda: clock["now"])
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                      if ln.startswith("OPTIONS_CLOSING ")][-1].removeprefix("OPTIONS_CLOSING "))
+    assert (rc, out["status"]) == (0, "REFUSED")
+    assert out["reason"].startswith("at the request boundary: outside the closing window")
+    assert env.market.calls == [] and env.writers == []                       # no request, no gap consumed
+    assert _untouched(env)                                                    # the earlier capture is still the latest
+    assert roc._acquire(tmp_path / "closing.lock") is not None                # and the lock was given back
+
+
+@pytest.mark.parametrize(("over", "age", "received", "reason"), [
+    ({}, 2.0, IN_WINDOW, None),
+    ({}, 30.0, IN_WINDOW, None),                                              # exactly the bound
+    ({}, -5.0, IN_WINDOW, None),                                              # the provider's clock 5 s ahead
+    ({}, 30.5, IN_WINDOW, "closing_source_stale"),
+    ({}, 900.0, IN_WINDOW, "closing_source_stale"),                           # a 15-minute delayed feed, unflagged
+    ({}, 24 * 3600.0, IN_WINDOW, "closing_source_undated"),                   # yesterday's trade
+    ({}, -5.5, IN_WINDOW, "closing_source_ahead_of_clock"),
+    ({"isDelayed": True}, 2.0, IN_WINDOW, "closing_source_delayed"),
+    ({}, 2.0, _ny(FULL_DAY, 15, 51, 59), "closing_response_outside_window"),
+    ({}, 2.0, _ny(FULL_DAY, 15, 58, 1), "closing_response_outside_window"),   # the response came back late
+    ({}, 2.0, _ny(FULL_DAY, 16, 0, 1), "closing_response_outside_window"),
+], ids=["fresh", "30s", "5s-ahead", "30.5s", "15min", "yesterday", "5.5s-ahead", "isDelayed", "early", "late", "closed"])
+def test_the_source_rule(over: dict[str, Any], age: float, received: datetime, reason: str | None) -> None:
+    assert roc.source_refusal(_quote(_fresh(received, age, **over)), received) == reason
+
+
+def test_the_source_rule_refuses_what_it_cannot_read() -> None:
+    good = _quote(_fresh())
+    assert roc.source_refusal(good, IN_WINDOW) is None
+    delayed_underlying = _fresh()
+    delayed_underlying["underlying"]["delayed"] = True
+    assert roc.source_refusal(_quote(delayed_underlying), IN_WINDOW) == "closing_source_delayed"
+    no_time = _fresh()
+    no_time["underlying"]["tradeTime"] = None
+    assert roc.source_refusal(_quote(no_time), IN_WINDOW) == "closing_source_undated"
+    for broken, reason in [
+        (None, "closing_source_not_schwab"), ("quote", "closing_source_not_schwab"),
+        ({"regularMarketPrice": 70.2, "regularMarketTime": IN_WINDOW.timestamp()}, "closing_source_not_schwab"),  # Yahoo's shape
+        ({**good, "clockMetadata": {**good["clockMetadata"], "provider": "cboe"}}, "closing_source_not_schwab"),
+        ({**good, "clockMetadata": {k: v for k, v in good["clockMetadata"].items() if k != "provider_delayed"}},
+         "closing_source_delayed"),                                           # no flag is not "not delayed"
+        ({**good, "clockMetadata": {**good["clockMetadata"], "provider_delayed": None}}, "closing_source_delayed"),
+        ({**good, "clockMetadata": {**good["clockMetadata"], "underlying_trade_in_regular_session": False}},
+         "closing_source_undated"),
+        ({**good, "regularMarketTime": None}, "closing_source_undated"),
+        ({**good, "regularMarketTime": True}, "closing_source_undated"),
+        ({**good, "regularMarketTime": float("nan")}, "closing_source_undated"),
+        ({**good, "regularMarketTime": "1794000000"}, "closing_source_undated"),
+        ({**good, "regularMarketTime": 1e300}, "closing_source_undated"),
+    ]:
+        assert roc.source_refusal(broken, IN_WINDOW) == reason, broken
+
+
+def test_the_bounds_are_the_measured_ones() -> None:
+    assert (roc.MAX_SOURCE_AGE, roc.MAX_SOURCE_AHEAD) == (timedelta(seconds=30), timedelta(seconds=5))
+
+
+@pytest.mark.parametrize(("body", "reason"), [
+    (_fresh(age=31.0), "closing_source_stale"),
+    (_fresh(age=1800.0), "closing_source_stale"),                             # the 15:24 trade the puller alone admits
+    (_fresh(isDelayed=True), "closing_source_delayed"),
+    ({**_fresh(), "underlying": {**_fresh()["underlying"], "tradeTime": None}}, "closing_source_undated"),
+], ids=["stale", "half-hour-old", "delayed", "missing-time"])
+def test_a_refused_source_publishes_nothing_and_keeps_the_earlier_capture(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], body: dict[str, Any], reason: str) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, body)
+    rc, out = _main(capsys)
+    assert rc == 0, out
+    assert [(item["status"], item["reason"], item["rows_inserted"]) for item in out["items"]] == [("SKIPPED", reason, 0)]
+    assert out["source_refused"] == [reason] and out["status"] == "SKIPPED"
+    assert len(env.market.calls) == 1                                         # it was asked, once
+    assert _untouched(env)                                                    # nothing registered, nothing published
+
+
+def test_the_puller_alone_would_have_published_that_stale_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control: the same half-hour-old chain, pulled with no gate, is registered. The gate is what stops it."""
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh(age=1800.0))
+    results = env.puller.pull_all(tickers=["KO"], capture_source="options_closing")
+    assert [r["status"] for r in results] == ["SUCCESS"]
+    assert [b["source"] for b in env.puller.engine.batches] == ["options_dedicated", "options_closing"]
+
+
+def test_a_fresh_source_is_published_under_the_closing_label(monkeypatch: pytest.MonkeyPatch,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, out = _main(capsys)
+    assert rc == 0 and out["source_refused"] == [] and [i["status"] for i in out["items"]] == ["SUCCESS"], out
+    db = env.puller.engine
+    assert [b["source"] for b in db.batches] == ["options_dedicated", "options_closing"]
+    assert db.batches[1]["spot_market_at"] == IN_WINDOW - timedelta(seconds=2)  # the source's time, not the request's
+    assert json.loads(db.batches[1]["clock_metadata"])["provider_delayed"] is False
+    assert db.rows and db.signals
+
+
+def test_a_response_that_arrives_after_the_window_is_not_published(monkeypatch: pytest.MonkeyPatch,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """Requested inside the window; the provider answers after it shut. The chain itself is fresh."""
+    _schwab_env(monkeypatch)
+    late = _ny(FULL_DAY, 15, 58, 20)
+    env = _seeded(monkeypatch, _fresh(late))
+    clock = {"now": _ny(FULL_DAY, 15, 57, 55)}
+    monkeypatch.setattr(options, "_utc_now", lambda: clock["now"])
+    real = env.market.option_chain
+
+    def slow_chain(symbol: str, **params: Any) -> Any:
+        clock["now"] = late
+        return real(symbol, **params)
+
+    monkeypatch.setattr(env.market, "option_chain", slow_chain)
+    rc = roc.main([], engine=object(), now=lambda: clock["now"])
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                      if ln.startswith("OPTIONS_CLOSING ")][-1].removeprefix("OPTIONS_CLOSING "))
+    assert rc == 0 and out["source_refused"] == ["closing_response_outside_window"], out
+    assert _untouched(env)
+
+
+def test_no_other_writer_is_given_a_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    _schwab_env(monkeypatch)
+    env = _setup(monkeypatch, _fresh(), _fresh())
+    seen: list[dict[str, Any]] = []
+    real = env.puller._pull_ticker
+
+    def recorder(ticker: str, today: str, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        return real(ticker, today, **kwargs)
+
+    monkeypatch.setattr(env.puller, "_pull_ticker", recorder)
+    env.puller.pull_all(tickers=["KO"], capture_source="gem_daily")
+    env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal,
+                        publish_gate=roc.first_schwab_batch_refusal)
+    assert "source_gate" not in seen[0] and seen[1]["source_gate"] is roc.source_refusal
+    assert "publish_gate" not in seen[0] and seen[1]["publish_gate"] is roc.first_schwab_batch_refusal
+
+
+# ── it is never the day's first Schwab batch ─────────────────────────────
+#
+# A day with a Schwab batch is hidden from ordinary readers. On a day that has
+# none, this capture would be the batch that hides it: a row they could read
+# would vanish, and their queries would answer from an older date.
+
+@pytest.mark.parametrize("held", [[YAHOO_EARLIER], []], ids=["another provider's capture", "no capture at all"])
+def test_it_will_not_be_the_days_first_schwab_batch(monkeypatch: pytest.MonkeyPatch,
+                                                    capsys: pytest.CaptureFixture[str],
+                                                    held: list[dict[str, Any]]) -> None:
+    _schwab_env(monkeypatch)
+    env = _day(monkeypatch, held, _fresh())
+    rc, out = _main(capsys)
+    db = env.puller.engine
+    assert rc == 0 and out["publish_refused"] == [roc.FIRST_SCHWAB_BATCH] and out["source_refused"] == [], out
+    assert out["items"] == [{"ticker": "KO", "status": "SKIPPED", "reason": roc.FIRST_SCHWAB_BATCH,
+                             "provider": "schwab", "rows_inserted": 0}]
+    assert db.batches == held and db.rows == [] and db.signals == [] and env.published == []
+    assert not any("INSERT INTO" in sql for sql in env.asked)                  # the transaction wrote nothing
+    assert [symbol for symbol, _params in env.market.calls] == ["KO"]          # the one call was made, then refused
+
+
+def test_the_puller_alone_would_have_been_that_first_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The control: the same day, pulled with no publish gate, gets its first Schwab batch."""
+    _schwab_env(monkeypatch)
+    env = _day(monkeypatch, [YAHOO_EARLIER], _fresh())
+    results = env.puller.pull_all(tickers=["KO"], capture_source="options_closing", source_gate=roc.source_refusal)
+    assert [r["status"] for r in results] == ["SUCCESS"]
+    assert [b["spot_provider"] for b in env.puller.engine.batches] == ["yahoo", "schwab"]
+
+
+def test_the_day_is_asked_under_its_lock_and_before_the_first_insert(monkeypatch: pytest.MonkeyPatch,
+                                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, out = _main(capsys)
+    assert rc == 0 and out["publish_refused"] == [] and [i["status"] for i in out["items"]] == ["SUCCESS"], out
+    where = {name: next(i for i, sql in enumerate(env.asked) if marker in sql) for name, marker in (
+        ("lock", "pg_advisory_xact_lock"), ("question", DAY_QUESTION), ("insert", "INSERT INTO"))}
+    assert where["lock"] < where["question"] < where["insert"], where
+    assert sum(DAY_QUESTION in sql for sql in env.asked) == 1
+
+
+def test_the_question_is_the_readers_own_predicate() -> None:
+    from store import options_provenance as provenance
+
+    sent: list[tuple[Any, dict[str, Any]]] = []
+
+    class Conn:
+        def __init__(self, row: Any) -> None:
+            self.row = row
+
+        def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+            sent.append((statement, params))
+            return provider_tests._Result(self.row)
+
+    assert provenance.schwab_batch_on_day(Conn((1,)), "SPY", "2026-12-08") is True
+    assert provenance.schwab_batch_on_day(Conn(None), "SPY", "2026-12-08") is False
+    statement, params = sent[0]
+    assert provenance._SCHWAB_BATCH in str(statement) and provenance._SCHWAB_BATCH in provenance.VISIBLE_DAILY_SIGNALS
+    assert "schwab_pb.ticker = :ticker AND schwab_pb.snap_date = :snap_date" in str(statement)
+    assert statement.compile().params["schwab_from"] == provenance.SCHWAB_POSSIBLE_FROM.isoformat()
+    assert params == {"ticker": "SPY", "snap_date": "2026-12-08"}
+    assert roc.first_schwab_batch_refusal(Conn((1,)), "SPY", "2026-12-08") is None
+    assert roc.first_schwab_batch_refusal(Conn(None), "SPY", "2026-12-08") == roc.FIRST_SCHWAB_BATCH
+
+
+# ── the unit templates ───────────────────────────────────────────────────
+
+
+def test_the_service_template_is_a_bounded_unprivileged_oneshot() -> None:
+    text = (SYSTEMD / "grid-options-closing.service.template").read_text(encoding="utf-8")
+    unit = dict(_unit("grid-options-closing.service.template"))
+    assert unit["Type"] == "oneshot" and unit["User"] == "grid"
+    assert unit["WorkingDirectory"] == "/data/grid_v4/grid_release"
+    assert unit["EnvironmentFile"] == "/home/grid/grid_v4/grid_repo/.env"
+    assert unit["ExecStart"] == ("/data/grid_v4/grid_venv-314/bin/python "
+                                 "/data/grid_v4/grid_release/scripts/run_options_closing.py")
+    assert "RuntimeMaxSec" not in unit
+    assert unit["NoNewPrivileges"] == "yes" and unit["KillMode"] == "control-group"
+    keys = [k for k, _v in _unit("grid-options-closing.service.template")]
+    assert not {"ExecStartPre", "ExecStartPost", "ExecStopPost", "ExecStop", "PermissionsStartOnly",
+                "Group", "SupplementaryGroups", "AmbientCapabilities"} & set(keys)
+    assert not unit["ExecStart"].startswith(("+", "!", "-", "@", ":"))
+    assert "# deploy-sync: managed" in text
+    assert "TEMPLATE — NOT INSTALLED" in text.splitlines()[0]
+
+
+def test_the_timer_fires_inside_the_window_of_each_close_and_the_unit_ends_before_it() -> None:
+    pairs = _unit("grid-options-closing.timer.template")
+    calendars = [v for k, v in pairs if k == "OnCalendar"]
+    assert calendars == ["Mon..Fri *-*-* 15:54:00 America/New_York", "Mon..Fri *-*-* 12:54:00 America/New_York"]
+    timeout = timedelta(seconds=_seconds(dict(_unit("grid-options-closing.service.template"))["TimeoutStartSec"]))
+    for spec, day in zip(calendars, (FULL_DAY, HALF_DAY), strict=True):
+        hour, minute = (int(x) for x in spec.split()[2].split(":")[:2])
+        fires = _ny(day, hour, minute)
+        opens, shuts = roc.window(fires)
+        assert opens < fires < shuts                                          # with room on both sides
+        assert fires + timeout < options_schwab.regular_session(day)[1]       # a stuck run is dead by the close
+    timer = dict(pairs)
+    assert timer["Persistent"] == "false" and timer["Unit"] == "grid-options-closing.service"
+    assert timer["RandomizedDelaySec"] == "0" and timer["WantedBy"] == "timers.target"
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="systemd-analyze not installed")
+def test_the_timer_calendars_parse() -> None:
+    for spec in ("Mon..Fri *-*-* 15:54:00 America/New_York", "Mon..Fri *-*-* 12:54:00 America/New_York"):
+        done = subprocess.run(["systemd-analyze", "calendar", spec], capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0, done.stderr
+        assert f"Normalized form: {spec}" in done.stdout
+
+
+# ── Who can read what the closing capture writes ─────────────────────────
+#
+# The capture overwrites SPY's ``options_daily_signals`` row, spot included,
+# at about 15:54 New York. That is not the official close. Eight functions use
+# the row's spot as a close, a settlement or an outcome price. They read the
+# table through ``VISIBLE_DAILY_SIGNALS`` with no Schwab flag, and a day with a
+# Schwab batch is hidden there, so they cannot see the row this writer leaves.
+# These tests hold the three links of that chain: the closing batch is a
+# Schwab batch; a Schwab batch hides the day; each of the eight reads only the
+# filtered relation. A reader that starts to read the table raw, or to ask for
+# Schwab days, fails here and has to be looked at again.
+
+CLOSE_PRICE_READERS = (
+    ("trading/options_tracker.py", "_get_price_at_date"),
+    ("trading/options_tracker.py", "_settlement_spot"),
+    ("intelligence/trust_scorer.py", "_get_price_near_date"),
+    ("intelligence/thesis_tracker.py", "_get_spy_price_near"),
+    ("intelligence/earnings_intel.py", "_get_price_near"),
+    ("intelligence/pattern_engine.py", "_get_price_after"),
+    ("intelligence/event_sequence.py", "_get_price_series"),
+    ("intelligence/forensics.py", "_get_price_moves"),
+)
+
+
+def _function_source(path: str, name: str) -> str:
+    import ast
+
+    text = (Path(roc.__file__).resolve().parent.parent / path).read_text()
+    found = [node for node in ast.walk(ast.parse(text))
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    assert len(found) == 1, (path, name, len(found))
+    return ast.get_source_segment(text, found[0]) or ""
+
+
+def _reads_the_signals_only_filtered(source: str) -> bool:
+    import re
+
+    raw = re.search(r"(?:FROM|JOIN)\s+options_daily_signals\b", source, re.IGNORECASE)
+    return "VISIBLE_DAILY_SIGNALS" in source and raw is None and "include_schwab" not in source
+
+
+def test_the_closing_batch_is_registered_as_a_schwab_batch(monkeypatch: pytest.MonkeyPatch,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh())
+    rc, _out = _main(capsys)
+    batch = env.puller.engine.batches[1]
+    assert rc == 0 and batch["source"] == "options_closing"
+    assert batch["spot_provider"] == "schwab" and json.loads(batch["clock_metadata"])["provider"] == "schwab"
+
+
+def test_a_schwab_batch_hides_that_days_signal_row_from_ordinary_readers() -> None:
+    from store import options_provenance as provenance
+
+    relation = provenance.VISIBLE_DAILY_SIGNALS
+    assert "NOT EXISTS (SELECT 1 FROM options_capture_batches schwab_pb" in relation
+    assert "schwab_pb.ticker = schwab_v.ticker AND schwab_pb.snap_date = schwab_v.signal_date" in relation
+    assert "COALESCE(schwab_pb.spot_provider, '') = 'schwab'" in relation
+    assert provenance.visible_sql("SELECT 1").text == "SELECT 1"  # no flag: nothing is widened
+
+
+@pytest.mark.parametrize(("path", "name"), CLOSE_PRICE_READERS)
+def test_a_reader_that_prices_a_close_cannot_see_a_schwab_day(path: str, name: str) -> None:
+    assert _reads_the_signals_only_filtered(_function_source(path, name)), (path, name)
+
+
+def test_the_reader_check_catches_a_raw_read_and_a_schwab_flag() -> None:
+    filtered = 'conn.execute(visible_sql("SELECT spot_price FROM " + VISIBLE_DAILY_SIGNALS + " ods"))'
+    assert _reads_the_signals_only_filtered(filtered)
+    assert not _reads_the_signals_only_filtered('conn.execute(text("SELECT spot_price FROM options_daily_signals"))')
+    assert not _reads_the_signals_only_filtered(filtered.replace("))", "), include_schwab=True)"))
+    assert not _reads_the_signals_only_filtered('text("SELECT 1 FROM " + VISIBLE_DAILY_SIGNALS + " v JOIN options_daily_signals o ON TRUE")')

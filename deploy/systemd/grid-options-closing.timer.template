@@ -1,0 +1,22 @@
+# TEMPLATE — NOT INSTALLED. See grid-options-closing.service.template.
+# Six minutes before each of the two NYSE cash closes, in New York time so the slot does not move
+# with daylight saving: 15:54 (16:00 close) and 12:54 (13:00 close on the three half days). The
+# runner reads the NYSE calendar and runs only inside the closing window of that day's own close,
+# so the 12:54 firing is a logged refusal on a full day, the 15:54 firing is one on a half day,
+# and both are on a holiday.
+# No catch-up after downtime: a late run would start outside the window and be refused anyway.
+# deploy-sync: managed  (deploys reinstall this unit when the template changes; see deploy/systemd/README.md)
+
+[Unit]
+Description=Run the GRID schwab-mode closing capture of SPY six minutes before the cash close
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:54:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 12:54:00 America/New_York
+Persistent=false
+RandomizedDelaySec=0
+AccuracySec=1s
+Unit=grid-options-closing.service
+
+[Install]
+WantedBy=timers.target
