@@ -1,8 +1,13 @@
 """Readers that price a close: the price is the session's own, or nothing.
 
-Eight readers had the defect below. Seven are changed and held to the rule
-here. The eighth, ``intelligence/thesis_tracker.py::_get_spy_price_near``, is
-not: its file is hash-frozen (``.github/workflows/oct25-native-compatibility.yml``)
+Eight readers had the defect below. Six are changed and held to the rule
+here. ``trading/options_tracker.py::_get_price_at_date`` was settled on main
+instead (#1660, #1583): a recommendation settles on the expiry session's
+settled close, and that reader is only the labelled fallback after the grace
+(``tests/test_options_settle_close_1583.py``); section 1 records that the
+fallback still reads the days before. The eighth,
+``intelligence/thesis_tracker.py::_get_spy_price_near``, is not changed: its
+file is hash-frozen (``.github/workflows/oct25-native-compatibility.yml``)
 and its scoring is held by ``THESIS_SCORING_HELD``. Section 4 records that it
 still behaves the old way.
 
@@ -171,7 +176,7 @@ OLD_RANGE = (
 
 
 def test_control_the_old_statement_priced_a_hidden_day_at_an_earlier_day(hidden):
-    """``_get_price_at_date``, ``_get_price_near_date`` and ``_get_price_near`` ran this; ``_get_spy_price_near`` still does."""
+    """``_get_price_near_date`` and ``_get_price_near`` ran this; ``_get_spy_price_near`` still does."""
     with hidden.connect() as conn:
         for day in (MON, TUE):
             assert tuple(conn.execute(visible_sql(OLD_ON_OR_BEFORE), {"t": "SPY", "d": day}).fetchone()) == (590.0, THU)
@@ -255,72 +260,17 @@ def test_session_closes_sees_nothing_pulled_after_the_instant_asked(db):
 
 
 # ── 1. trading/options_tracker.py::_get_price_at_date ───────────────────────
+#
+# Not changed here. #1660 (#1583) settles a recommendation on the expiry
+# session's settled close (``_settled_close_at_expiry``) and keeps this reader
+# as the labelled fallback, used only when no close exists after the grace.
+# tests/test_options_settle_close_1583.py covers both. The control below
+# records what the fallback still does on a day these readers cannot see.
 
-def test_recommendation_price_hidden_day_does_not_fall_back(hidden, no_network):
-    assert options_tracker._get_price_at_date(hidden, "SPY", MON) is None
-    assert no_network == [("SPY", MON)]                                        # the last leg is asked for Monday only
-
-
-def test_recommendation_price_uses_the_real_close(hidden, no_network):
-    close(hidden, "SPY", MON, 600.25)
-    assert options_tracker._get_price_at_date(hidden, "SPY", MON) == 600.25
-    signal(hidden, "SPY", WED, 610.0)                                          # a day the reader can see
-    close(hidden, "SPY", WED, 611.5)
-    assert options_tracker._get_price_at_date(hidden, "SPY", WED) == 611.5     # the close, not the capture
+def test_control_the_labelled_fallback_can_still_take_an_earlier_day(hidden, no_network):
+    """Monday is hidden: the fallback answers with Thursday's capture, and says which leg it was."""
+    assert options_tracker._get_price_at_date(hidden, "SPY", MON) == (590.0, options_tracker.SETTLE_BASIS_CAPTURE)
     assert no_network == []
-
-
-def test_recommendation_price_uses_the_days_own_capture(hidden, no_network):
-    signal(hidden, "SPY", WED, 610.0)
-    assert options_tracker._get_price_at_date(hidden, "SPY", WED) == 610.0
-
-
-def test_recommendation_price_no_row_is_unavailable(db, no_network):
-    assert options_tracker._get_price_at_date(db, "SPY", MON) is None
-
-
-def test_recommendation_price_own_raw_row_only(db, no_network):
-    close(db, "ZZZ", FRI, 10.0, source="yfinance")                             # Friday's Yahoo row
-    assert options_tracker._get_price_at_date(db, "ZZZ", MON) is None          # does not answer for Monday
-    assert options_tracker._get_price_at_date(db, "ZZZ", FRI) == 10.0
-
-
-def test_recommendation_price_holiday_expiry_settles_on_the_session_before(db, no_network):
-    close(db, "SPY", WED, 611.5)
-    assert options_tracker._get_price_at_date(db, "SPY", THANKSGIVING) == 611.5
-
-
-def test_recommendation_price_open_session_has_no_close(db, no_network):
-    ahead = datetime.now(UTC).date() + timedelta(days=7)                       # its session cannot have closed
-    signal(db, "SPY", prices.session_on_or_before(ahead), 999.0)
-    assert options_tracker._get_price_at_date(db, "SPY", ahead) is None
-    assert no_network == []                                                    # not even asked
-
-
-def test_live_fetch_returns_the_days_own_bar_only(monkeypatch):
-    frame = pd.DataFrame({"Close": [180.0, 190.0]}, index=pd.to_datetime(["2026-03-10", "2026-03-12"]))
-    monkeypatch.setattr("yfinance.download", lambda *a, **k: frame)
-    assert options_tracker._fetch_yfinance_price("AAPL", date(2026, 3, 11)) is None   # neither neighbour
-    assert options_tracker._fetch_yfinance_price("AAPL", date(2026, 3, 12)) == 190.0
-
-
-def test_expired_recommendation_waits_for_its_own_day(hidden, no_network):
-    """Before: scored on Thursday's 590 (a 595 call expires worthless). Now: unscored until Monday has a price."""
-    with hidden.begin() as conn:
-        conn.execute(text(
-            "INSERT INTO options_recommendations (id, ticker, direction, strike, expiry, entry_price) "
-            "VALUES (1, 'SPY', 'CALL', 595, :e, 2.0)"), {"e": MON})
-    assert options_tracker.score_expired_recommendations(hidden)["scored"] == 0
-    with hidden.connect() as conn:
-        assert conn.execute(text("SELECT outcome FROM options_recommendations WHERE id = 1")).scalar() is None
-
-    close(hidden, "SPY", MON, 600.0)
-    summary = options_tracker.score_expired_recommendations(hidden)
-    assert (summary["scored"], summary["wins"]) == (1, 1)
-    with hidden.connect() as conn:
-        outcome, ret = conn.execute(text(
-            "SELECT outcome, actual_return FROM options_recommendations WHERE id = 1")).fetchone()
-    assert outcome == "WIN" and ret == pytest.approx(1.5)                      # (600 - 595 - 2) / 2
 
 
 # ── 2. trading/options_tracker.py::_settlement_spot ─────────────────────────
@@ -620,9 +570,8 @@ def test_forensics_series_no_rows_is_empty_and_raw_rows_are_the_last_resort(db):
 
 # ── The readers keep to the filtered relation, and to one day ───────────────
 
-# (path, function, prices one day?). The seven changed readers.
+# (path, function, prices one day?). The six changed readers.
 READERS = (
-    ("trading/options_tracker.py", "_get_price_at_date", True),
     ("trading/options_tracker.py", "_settlement_spot", True),
     ("intelligence/trust_scorer.py", "_get_price_near_date", True),
     ("intelligence/earnings_intel.py", "_get_price_near", True),
@@ -631,6 +580,7 @@ READERS = (
     ("intelligence/forensics.py", "_get_price_moves", False),
 )
 FROZEN_READER = ("intelligence/thesis_tracker.py", "_get_spy_price_near")
+SETTLED_ON_MAIN_READER = ("trading/options_tracker.py", "_get_price_at_date")     # #1660: the labelled fallback
 
 
 def _function_source(path: str, name: str) -> str:
@@ -641,9 +591,9 @@ def _function_source(path: str, name: str) -> str:
     return ast.get_source_segment(source, found[0]) or ""
 
 
-@pytest.mark.parametrize(("path", "name"), [r[:2] for r in READERS] + [FROZEN_READER])
+@pytest.mark.parametrize(("path", "name"), [r[:2] for r in READERS] + [FROZEN_READER, SETTLED_ON_MAIN_READER])
 def test_reader_reads_only_the_filtered_relation(path: str, name: str):
-    """All eight, the frozen one included: the checks tests/test_options_closing_capture.py (#1589) makes."""
+    """All eight, the frozen one and main's fallback included: the checks tests/test_options_closing_capture.py (#1589) makes."""
     source = _function_source(path, name)
     assert "VISIBLE_DAILY_SIGNALS" in source
     assert re.search(r"(?:FROM|JOIN)\s+options_daily_signals\b", source, re.IGNORECASE) is None

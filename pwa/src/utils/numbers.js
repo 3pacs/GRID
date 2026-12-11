@@ -41,3 +41,13 @@ export function strikeText(value) {
     const n = priceOrNull(value);
     return n === null ? 'strike n/a' : '$' + n;
 }
+
+// Where a ticket's premiums got their implied vol (#1583): a measured IV, or the 0.30 default when
+// the latest options row had none. A basis the API did not state is unknown, never "measured".
+export const IV_BASIS_MEASURED = 'measured';
+export const IV_BASIS_DEFAULT = 'default_0.30';
+export function ivBasisText(basis) {
+    if (basis === IV_BASIS_MEASURED) return 'IV measured';
+    if (basis === IV_BASIS_DEFAULT) return 'IV default 0.30 (no measured IV)';
+    return 'IV basis unknown';
+}

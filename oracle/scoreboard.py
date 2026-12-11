@@ -98,9 +98,11 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
         # of silently dropping them from the operator's lifecycle totals.
         "other": total - scored - active - awaiting_score - unscorable,
         "lifecycle_as_of": today.isoformat(),
+        # The mean signed return per scored prediction, or None with nothing scored. The legacy
+        # ``avg_pnl`` key that stated 0.0 with nothing scored was removed (owner's ruling on #1583,
+        # 2026-12-11: "remove the legacy avg_pnl field").
         "mean_signed_return_pct": round(avg_pnl, 2) if avg_pnl is not None else None,
         "accuracy": _prediction_accuracy(hits, misses, partials),
-        "avg_pnl": round(avg_pnl, 2) if avg_pnl is not None else 0.0,
         "total_pnl": round(total_pnl, 2),
     }
 

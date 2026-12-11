@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -148,9 +149,11 @@ def test_empty_table_is_zero_and_missing_table_is_unavailable(isolated_watchlist
             assert empty.status_code == 200
             assert empty.json()["positions"] == []
             assert empty.json()["total_value"] == 0
-            assert empty.json()["options_pnl"] == {
+            empty_pnl = dict(empty.json()["options_pnl"])
+            assert empty_pnl.pop("market_date")              # the New York date the counts split on
+            assert empty_pnl == {
                 "status": "available", "total_recommendations": 0,
-                "wins": 0, "losses": 0, "open": 0, "total_return": None,
+                "wins": 0, "losses": 0, "open": 0, "awaiting_settlement": 0, "total_return": None,
             }
             assert len(statements) == 2
             assert all(s.upper().startswith("SELECT") for s in statements)
@@ -165,6 +168,17 @@ def test_empty_table_is_zero_and_missing_table_is_unavailable(isolated_watchlist
         unscored = _get_portfolio().json()["options_pnl"]
         assert unscored["total_recommendations"] == 1 and unscored["open"] == 1
         assert unscored["total_return"] is None
+        # Open through the expiry date, awaiting settlement after it: on its expiry day a
+        # recommendation is open, never in neither count (#1583).
+        today = date.fromisoformat(unscored["market_date"])
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO options_recommendations (outcome, expiry, actual_return)"
+                " VALUES (NULL, :today, NULL), (NULL, :yesterday, NULL)"
+            ), {"today": today, "yesterday": today - timedelta(days=1)})
+        split = _get_portfolio().json()["options_pnl"]
+        assert (split["open"], split["awaiting_settlement"]) == (2, 1)
+        assert split["open"] + split["awaiting_settlement"] == split["total_recommendations"]
         init.assert_not_called()
         fetch.assert_not_called()
 
@@ -185,7 +199,8 @@ def test_cache_miss_keeps_quote_fetch_and_process_local_cache(isolated_watchlist
     assert response.json()["positions"][0]["price"] == 42.0
     assert response.json()["options_pnl"] == {
         "status": "unavailable", "total_recommendations": None,
-        "wins": None, "losses": None, "open": None, "total_return": None,
+        "wins": None, "losses": None, "open": None, "awaiting_settlement": None,
+        "total_return": None,
     }
     fetch.assert_called_once_with(["AAA"])
     cache.set.assert_called_once_with("prices", prices)

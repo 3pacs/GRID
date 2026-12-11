@@ -27,6 +27,8 @@ from loguru import logger as log
 from api.auth import require_auth
 from api.dependencies import get_db_engine
 from trading.contagion_to_ticket import (
+    IV_BASIS_DEFAULT,
+    IV_BASIS_MEASURED,
     generate_tickets_for_prediction,
     generate_tickets_for_recent_predictions,
 )
@@ -53,6 +55,9 @@ MAX_TICKET_PRICE = 1e9
 _PRICE_FIELDS = ("strike", "entry_premium", "target_premium", "stop_premium",
                  "invalidation_price", "underlying_price")
 _DEALER_LEVEL_FIELDS = ("gamma_wall", "max_pain", "flip_level", "put_wall", "call_wall")
+# An implied vol is a fraction (0.30 = 30%); above 10 (1,000%) it is not a usable value.
+MAX_TICKET_IV = 10.0
+_IV_BASES = (IV_BASIS_MEASURED, IV_BASIS_DEFAULT)
 
 
 def _finite_price(value: Any) -> float | None:
@@ -72,6 +77,8 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
     * Prices (``_PRICE_FIELDS`` and the dealer levels) must be finite and in (0, MAX_TICKET_PRICE];
       anything else, including 0, becomes None: a $0.00 strike, premium or level is not a price.
     * ``margin_impact_pct`` must be a finite number within +/-1e6, ``dte`` whole days in [0, 36500].
+    * ``iv_atm`` must be finite and in (0, MAX_TICKET_IV]; ``iv_basis`` must be ``measured`` or
+      ``default_0.30``. Anything else becomes None, which the page shows as an unknown IV basis.
     """
     cleaned = dict(ticket)
     # Only fields the ticket carries are checked; an absent key stays absent (the page reads it as
@@ -85,6 +92,11 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
             cleaned[key] = _finite_price(cleaned[key])
     if "margin_impact_pct" in cleaned:
         cleaned["margin_impact_pct"] = _finite_in_range(cleaned["margin_impact_pct"], -1e6, 1e6)
+    if "iv_atm" in cleaned:
+        iv = _finite_in_range(cleaned["iv_atm"], 0.0, MAX_TICKET_IV)
+        cleaned["iv_atm"] = iv if iv is not None and iv > 0 else None
+    if "iv_basis" in cleaned:
+        cleaned["iv_basis"] = cleaned["iv_basis"] if cleaned["iv_basis"] in _IV_BASES else None
     if "dte" in cleaned:
         dte = cleaned["dte"]
         cleaned["dte"] = dte if isinstance(dte, int) and not isinstance(dte, bool) and 0 <= dte <= 36500 else None

@@ -45,7 +45,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from loguru import logger as log
-from sqlalchemy import inspect, text
+from sqlalchemy import bindparam, inspect, text
 from sqlalchemy.engine import Engine
 
 from ingestion.market_calendar import is_market_open, market_close_time
@@ -89,6 +89,8 @@ __all__ = [
     "session_settled_utc",
     "settled_closes",
     "settled_path",
+    "ExpiryClose",
+    "expiry_close",
     "verdict_for",
     "yf_symbol",
 ]
@@ -882,6 +884,71 @@ def realize(
     )
 
 
+@dataclass(frozen=True)
+class ExpiryClose:
+    """The settled close an instrument expiring on ``expiry`` settles on, or why there is none.
+
+    ``status`` is one of STATUS_VERDICT (``price`` is set), STATUS_PENDING or
+    STATUS_NO_DATA (``reason`` names why), exactly as :func:`realize` decides
+    for a prediction created at ``created_at`` with that expiry.
+    ``split_since_basis`` (No data ``no_price`` only) says whether a split
+    known at ``now`` falls after the basis date and on or before the session:
+    a price read outside this rule would then be on the wrong share basis.
+    """
+
+    status: str
+    session_date: date | None = None
+    price: float | None = None
+    split_factor: float | None = None
+    reason: str | None = None
+    split_since_basis: bool = False
+
+
+def expiry_close(
+    market: SettledMarket, ticker: str, expiry: Any, *, created_at: Any, now: datetime,
+    rule: GradingRule | str, grace_days: int = 4,
+) -> ExpiryClose:
+    """The expiry session's Settled close, as :func:`realize` chooses it, without a verdict.
+
+    For readers that settle something other than an oracle prediction (an
+    option's intrinsic value) on the same close: the same session choice,
+    creation boundary, admissible vintages, rule, grace and final refusals as
+    :func:`realize`; the price is put on the share basis of ``created_at``'s
+    New York date. ``rule`` is named by the caller (no default). Read errors
+    propagate.
+    """
+    known_at = _clock(now)
+    rule = _rule(rule)
+    expiry = _as_date(expiry)
+    session = expiry_session_date(ticker, expiry, lookback_days=rule.session_lookback_days)
+    if session is None:
+        return ExpiryClose(STATUS_NO_DATA, reason=REASON_NO_PRICE)
+    created = _as_utc(created_at)
+    if created is not None and created >= session_close_utc(ticker, session):
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=REASON_NO_SESSION)
+    vintages = _admissible(
+        market.close_vintages(ticker, start=session, end=session, known_at=known_at,
+                              settled_after=_settled_after(ticker)),
+        ticker, start=session, end=min(session, expiry), known_at=known_at,
+    )
+    splits = _lazy_splits(market, ticker, known_at)
+    basis_date = _created_basis_date(created_at)
+    choice = _choose(vintages, ticker, session, rule, basis_date=basis_date, splits=splits)
+    if choice.close is not None:
+        price, factor = close_in_entry_basis(choice.close, basis_date, splits())
+        return ExpiryClose(STATUS_VERDICT, session_date=session, price=price, split_factor=factor)
+    if choice.reason in (REASON_SOURCES_DISAGREE, REASON_SPLIT_CONTRADICTS_NON_SPLITTING):
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=choice.reason)
+    if known_at < session_settled_utc(ticker, session) + timedelta(days=grace_days):
+        return ExpiryClose(STATUS_PENDING, session_date=session)
+    if choice.reason == REASON_SPLIT_BASIS_UNCORROBORATED:
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=choice.reason)
+    split_since = basis_date is not None and any(
+        basis_date < e.effective_date <= session for e in splits())
+    return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=REASON_NO_PRICE,
+                       split_since_basis=split_since)
+
+
 # ── Live grading ────────────────────────────────────────────────────────────
 
 _PENDING_DUE_SQL = """
@@ -1155,6 +1222,24 @@ _RESCORE_CANDIDATES_SQL = """
     ORDER BY p.expiry, p.id
     LIMIT :limit
 """
+# The same candidates, limited to an explicit list of prediction ids (an
+# expanding IN, so it binds the same way on PostgreSQL and SQLite).
+_RESCORE_CANDIDATES_BY_ID_SQL = """
+    SELECT p.id, p.ticker, p.direction, p.entry_price, p.expiry, p.created_at,
+           p.expected_move_pct, p.null_write_policy, p.model_name, p.confidence,
+           p.verdict, p.score_notes
+    FROM oracle_predictions p
+    WHERE p.verdict IN ('hit', 'partial', 'miss', 'no_data')
+      AND p.id IN :ids
+      AND (:expiry_from IS NULL OR p.expiry >= :expiry_from)
+      AND (:expiry_to IS NULL OR p.expiry <= :expiry_to)
+      AND (:after_expiry IS NULL OR p.expiry > :after_expiry
+           OR (p.expiry = :after_expiry AND p.id > :after_id))
+    ORDER BY p.expiry, p.id
+    LIMIT :limit
+"""
+# More ids than this go in a script's own batches, not one IN list.
+MAX_RESCORE_IDS = 50_000
 
 # Needs migration op_rescores_no_data_20261203 (status / reason / evidence).
 _RESCORE_INSERT_SQL = """
@@ -1258,6 +1343,7 @@ def rescore_predictions(
     apply: bool = False,
     chunk_size: int = 5000,
     market_factory: Callable[[Any], SettledMarket] | None = None,
+    prediction_ids: Sequence[str] | None = None,
 ) -> RescoreRun:
     """Re-grade already graded predictions under ``rule``; project or append.
 
@@ -1272,8 +1358,27 @@ def rescore_predictions(
     migration ``op_rescores_no_data_20261203`` leaves (every column,
     constraint and append-only trigger, :mod:`evaluation.rescore_table`);
     otherwise the run raises before writing.
+
+    ``prediction_ids`` limits the candidates to those ids (still only graded
+    rows, still inside any expiry bounds). An id that is not a graded
+    prediction is not a candidate and is not counted; the caller compares
+    the counts with its own list. An empty list, or more than
+    :data:`MAX_RESCORE_IDS` ids, is refused.
     """
     rule = _rule(rule)
+    ids: list[str] | None = None
+    if prediction_ids is not None:
+        if isinstance(prediction_ids, str):
+            raise ValueError("prediction_ids must be a sequence of ids, not one string")
+        ids = sorted({str(i) for i in prediction_ids})
+        if not ids:
+            raise ValueError("prediction_ids is empty: nothing to rescore")
+        if len(ids) > MAX_RESCORE_IDS:
+            raise ValueError(f"prediction_ids has {len(ids)} ids; at most {MAX_RESCORE_IDS}")
+    candidates = (
+        text(_RESCORE_CANDIDATES_SQL) if ids is None
+        else text(_RESCORE_CANDIDATES_BY_ID_SQL).bindparams(bindparam("ids", expanding=True))
+    )
     known_at = _clock(now if now is not None else datetime.now(timezone.utc))
     if not isinstance(grace_days, int) or grace_days < 0:
         raise ValueError("grace_days must be a non-negative integer")
@@ -1297,10 +1402,13 @@ def rescore_predictions(
                    if has_table else set())
         inserts: list[dict[str, Any]] = []
         while True:
-            rows = conn.execute(text(_RESCORE_CANDIDATES_SQL), {
+            params: dict[str, Any] = {
                 "expiry_from": expiry_from, "expiry_to": expiry_to, "limit": int(chunk_size),
                 "after_expiry": cursor[0], "after_id": cursor[1],
-            }).fetchall()
+            }
+            if ids is not None:
+                params["ids"] = ids
+            rows = conn.execute(candidates, params).fetchall()
             predictions = [_prediction(r[:10]) for r in rows]
             todo = [(p, r) for p, r in zip(predictions, rows) if p.id not in already]
             run.counts["already_rescored"] += len(predictions) - len(todo)

@@ -369,8 +369,11 @@ class CompletedCloseAccessor:
 # verdicts the trust scorer stored from 2026-11-23, 26,344 were priced that
 # way on the evaluation leg (16,945 of them on a hidden ticker-day).
 #
-# Seven of the eight now share the rule below. ``_get_spy_price_near`` does
-# not: ``intelligence/thesis_tracker.py`` is hash-frozen
+# Six of the eight now share the rule below. ``_get_price_at_date`` does not:
+# a recommendation settles on the expiry session's settled close
+# (``evaluation.realized_outcomes.expiry_close``, #1583), and that reader is
+# only its labelled fallback after the grace. ``_get_spy_price_near`` does
+# not either: ``intelligence/thesis_tracker.py`` is hash-frozen
 # (``.github/workflows/oct25-native-compatibility.yml``), so it keeps the old
 # statement; its scoring is held by ``THESIS_SCORING_HELD``.
 #

@@ -75,6 +75,7 @@ def test_scored_outcomes_and_returns() -> None:
 class _Result:
     def __init__(self, rows: list[tuple]) -> None:
         self._rows = rows
+        self.rowcount = 1
 
     def fetchall(self) -> list[tuple]:
         return self._rows
@@ -114,16 +115,24 @@ class _Engine:
 
 def _rec(rec_id: int, direction: Any = "CALL", strike: Any = 100.0, entry: Any = 2.0,
          ticker: str = "SPY") -> tuple:
-    return (rec_id, ticker, direction, strike, EXPIRY, entry, None, None)
+    return (rec_id, ticker, direction, strike, EXPIRY, entry, None, None, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_settled_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These writer tests exercise the fallback chain: no settled close, grace over.
+    from evaluation.realized_outcomes import ExpiryClose
+    monkeypatch.setattr(ot, "_settled_close_at_expiry",
+                        lambda *a: ExpiryClose("no_data", reason="no_price"))
 
 
 def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> None:
     prices = {"SPY": 105.0, "NOPX": None}
     price_reads: list[str] = []
 
-    def fake_price(engine: Any, ticker: str, d: date) -> float | None:
+    def fake_price(engine: Any, ticker: str, d: date) -> tuple[float, str] | None:
         price_reads.append(ticker)
-        return prices[ticker]
+        return None if prices[ticker] is None else (prices[ticker], ot.SETTLE_BASIS_CAPTURE)
 
     monkeypatch.setattr(ot, "_get_price_at_date", fake_price)
     engine = _Engine([
@@ -140,6 +149,7 @@ def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.Mo
     assert [u["id"] for u in engine.updates] == [1]
     assert engine.updates[0]["outcome"] == "WIN"
     assert engine.updates[0]["actual_return"] == pytest.approx(1.5)
+    assert engine.updates[0]["settle_basis"] == ot.SETTLE_BASIS_CAPTURE
     assert summary["scored"] == 1 and summary["wins"] == 1
     assert summary["losses"] == 0 and summary["expired"] == 0
     assert summary["unpriced"] == 5
@@ -154,7 +164,7 @@ def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.Mo
 
 
 def test_writer_never_writes_a_zero_return(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: 90.0)
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: (90.0, ot.SETTLE_BASIS_RAW_CLOSE))
     engine = _Engine([_rec(i, entry=e) for i, e in enumerate([None, 0, -1, float("inf")])])
     summary = ot.score_expired_recommendations(engine)
     assert engine.updates == []
@@ -311,35 +321,15 @@ class _PriceConn:
         return None
 
 
-def test_price_reads_are_bounded_to_the_expiry_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#1583 bounded these reads to the settle gap. Since the close-pricing
-    readers change (2026-12-09) the bound is one session: the expiry's own.
-    A ticker whose data stopped earlier still never settles at its old price."""
-    asked: list[date] = []
-
-    def no_close(conn: Any, ticker: str, session: date, **kw: Any) -> None:
-        asked.append(session)
-
-    monkeypatch.setattr(ot, "session_close", no_close)
-    monkeypatch.setattr(ot, "_fetch_yfinance_price", lambda t, d: asked.append(d))
-
+def test_price_reads_are_bounded_to_the_settle_gap(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _PriceConn([None, None])
     engine = types.SimpleNamespace(connect=lambda: conn)
-    d = date(2026, 4, 17)                      # a Friday, an open session
+    monkeypatch.setattr(ot, "_fetch_yfinance_price", lambda t, d: None)
+    d = date(2026, 4, 17)
     assert ot._get_price_at_date(engine, "PFE", d) is None
+    lo = d - timedelta(days=ot._SETTLE_MAX_GAP_DAYS)
+    assert [p["lo"] for p in conn.params] == [lo, lo]
     assert [p["d"] for p in conn.params] == [d, d]
-    assert all("lo" not in p for p in conn.params)   # no lookback window at all
-    assert asked == [d, d]
-
-    # An expiry dated on a Saturday names the Friday session, and nothing older.
-    asked.clear()
-    conn = _PriceConn([None, None])
-    engine = types.SimpleNamespace(connect=lambda: conn)
-    saturday = date(2026, 4, 18)
-    assert d >= saturday - timedelta(days=ot._SETTLE_MAX_GAP_DAYS)
-    assert ot._get_price_at_date(engine, "PFE", saturday) is None
-    assert [p["d"] for p in conn.params] == [d, d]
-    assert asked == [d, d]
 
 
 def _frame(days: list[str], closes: list[float]) -> Any:
@@ -347,20 +337,15 @@ def _frame(days: list[str], closes: list[float]) -> Any:
     return pd.DataFrame({"Close": closes}, index=pd.DatetimeIndex(pd.to_datetime(days)))
 
 
-def test_yfinance_fallback_never_uses_a_close_from_another_day() -> None:
+def test_yfinance_fallback_never_uses_a_close_after_or_long_before_expiry() -> None:
     from unittest.mock import patch
     expiry = date(2026, 4, 17)
     with patch("yfinance.download", return_value=_frame(["2026-04-20", "2026-04-21"], [30.0, 31.0])):
         assert ot._fetch_yfinance_price("PFE", expiry) is None          # only post-expiry closes
     with patch("yfinance.download", return_value=_frame(["2026-04-10"], [27.22])):
         assert ot._fetch_yfinance_price("PFE", expiry) is None          # older than the gap
-    # The day before was the #1583 answer here. Since the close-pricing readers
-    # change it is not: the day before's close is not the expiry's.
     with patch("yfinance.download", return_value=_frame(["2026-04-16", "2026-04-20"], [28.0, 30.0])):
-        assert ot._fetch_yfinance_price("PFE", expiry) is None
-    with patch("yfinance.download",
-               return_value=_frame(["2026-04-16", "2026-04-17", "2026-04-20"], [28.0, 28.5, 30.0])):
-        assert ot._fetch_yfinance_price("PFE", expiry) == pytest.approx(28.5)
+        assert ot._fetch_yfinance_price("PFE", expiry) == pytest.approx(28.0)
 
 
 def test_report_best_and_worst_signal_are_measured_ones(monkeypatch: pytest.MonkeyPatch) -> None:
