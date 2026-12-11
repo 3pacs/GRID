@@ -147,7 +147,12 @@ def score_option_at_expiry(
 
 
 def score_expired_recommendations(engine: Engine) -> dict[str, Any]:
-    """Score all recommendations whose expiry has passed but outcome is NULL.
+    """Score all recommendations whose expiry day is over but outcome is NULL.
+
+    Only expiries before today are scored (#1583): on the expiry day itself
+    the newest price can be the previous session or an intraday capture, and
+    a scored row is never revisited. Same rule as the digest scorer
+    (``expiry < as_of``).
 
     For each expired recommendation:
       - Look up the expiry session's own closing price
@@ -184,7 +189,7 @@ def score_expired_recommendations(engine: Engine) -> dict[str, Any]:
             SELECT id, ticker, direction, strike, expiry,
                    entry_price, target_price, stop_loss
             FROM options_recommendations
-            WHERE expiry <= :today AND outcome IS NULL
+            WHERE expiry < :today AND outcome IS NULL
             ORDER BY expiry
         """), {"today": today}).fetchall()
 
@@ -719,7 +724,7 @@ def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> float 
         row = conn.execute(text("""
             SELECT value FROM raw_series
             WHERE series_id = :sid AND obs_date = :d AND pull_status = 'SUCCESS'
-            ORDER BY pull_timestamp DESC LIMIT 1
+            ORDER BY obs_date DESC, pull_timestamp DESC LIMIT 1
         """), {"sid": f"YF:{ticker}:close", "d": session}).fetchone()
         if row:
             return float(row[0])
