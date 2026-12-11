@@ -596,3 +596,14 @@ def test_the_conflict_guard_reads_tickers_held_on_or_after_the_session_before(tm
 def test_year_counts_go_by_the_new_york_acceptance_year(tmp_path):
     summary, _ = run(world(tmp_path, events=[event("0000000100-18-000009", [100], at_et("2018-12-31", 22, 0))]))
     assert summary["by_acceptance_year_status"] == {"2018": {"MEMBER": 1}}
+
+
+def test_a_stray_row_starting_on_the_acceptance_date_is_checked(tmp_path):
+    """Accepted Monday 09:00 (the session before is Friday). A stray naming STZ starts that Monday and ends a week
+    later; the STZ file is a company's with no ticker rows. Held on A's date, so the event is refused."""
+    rows = _one(tmp_path, {54: ("own2", bars(ALL)), 55: ("stz", bars(ALL))},
+                [sm(4900), si(4900, "OWN2", "2010-01-01"), si(4900, "STZ", "2015-06-08", "2015-06-14")],
+                [event("0000004900-15-000001", [4900], at_et("2015-06-08", 9, 0)),
+                 event("0000004900-15-000002", [4900], at_et("2015-06-05", 9, 0))])
+    assert rows["0000004900-15-000001"]["status"] == "CONFLICTING_PRICE_FILES"
+    assert (rows["0000004900-15-000002"]["status"], rows["0000004900-15-000002"]["perma"]) == ("MEMBER", perma(54))

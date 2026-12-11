@@ -55,13 +55,14 @@ Rules, in order, per event (``status`` names the first that fails):
    a renamed company's file), they widen to every ticker the CIK held on or after ``s``, so the CIK's own unowned
    file under a later ticker is seen too. A candidate owned by a company that was itself listed at A is
    ordinary ticker reuse (a later holder renamed into the ticker, an acquirer adopting a target's ticker) and does
-   not block the event. Candidates this CIK does not own are
-   refused. Exactly one owned candidate resolves; owned candidates under different tickers are
+   not block the event. Candidates this CIK does not own are not used; with no owned candidate the status is
+   ``FILE_NOT_OWNED``. Exactly one owned candidate resolves; owned candidates under different tickers are
    ``MULTIPLE_SHARE_CLASSES``, under one ticker ``AMBIGUOUS_PRICE_FILE``.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
-   company, and none of them may be ambiguous (``MULTIPLE_SHARE_CLASSES``, ``AMBIGUOUS_PRICE_FILE``); otherwise the
-   event is refused. A co-registrant that does not resolve for another reason does not block the event. With none resolving, the status is
-   the furthest rule any CIK reached.
+   company, and none of them may be ambiguous or conflicting (``CONFLICTING_PRICE_FILES``,
+   ``MULTIPLE_SHARE_CLASSES``, ``AMBIGUOUS_PRICE_FILE``); otherwise the event is refused. A co-registrant that does
+   not resolve for another reason does not block the event. With none resolving, the status is the furthest rule
+   any CIK reached.
 6. **History** (``INSUFFICIENT_HISTORY``): the company's first traded day must be on or before the window's first
    session.
 7. **Dollar volume** (``MISSING_BAR``, ``BAD_BAR``): per window session, raw close x raw volume from the bar that
@@ -491,7 +492,7 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
                  "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
                              "the panel file under a ticker the entity ever held, traded on the session before "
                              "acceptance, whose one owner on its last traded day is that entity (primary rows first); "
-                             "refused if a file under a checked ticker trades then and has no owner, or an owner holding no ticker at acceptance; checked tickers: held on the session before or on the acceptance date, widened to every ticker held on or after the session before when the owned file is under none of them",
+                             "refused if a file under a checked ticker trades then and has no owner, or an owner holding no ticker at acceptance; checked tickers: held on the session before or on the acceptance date, widened to every ticker held on or after the session before when no owned file is under any of them",
                  "co_registrants": "every filer CIK that resolves must name the same file, and none may be ambiguous",
                  "events": "8-K (8-K/A skipped and counted) with Item 2.02 (D1-F1) or else 1.01/2.01/1.02 (D1-F2), "
                            "accepted 2012-01-01..2025-12-31 New York date; one event per accession"},
