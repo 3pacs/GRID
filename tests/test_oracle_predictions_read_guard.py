@@ -47,7 +47,7 @@ _RAW_READ = re.compile(
 # 6027282293).
 ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
     "oracle/engine.py": (1, "the writer: dedup of its own rows"),
-    "evaluation/realized_outcomes.py": (2, "the grader: writes outcomes back onto the same rows, appends rescores"),
+    "evaluation/realized_outcomes.py": (3, "the grader: writes outcomes back onto the same rows, appends rescores (by range or by id list)"),
     "oracle/trace_evolver.py": (3, "weight evolution inside the Oracle; stores weights, not predictions"),
     "oracle/model_evolver.py": (1, "model evolution inside the Oracle; stores models, not predictions"),
     "oracle/publish.py": (1, "reads back the AstroGrid row it just inserted (never Schwab-built)"),
@@ -60,6 +60,7 @@ ALLOWED_RAW_READS: dict[str, tuple[int, str]] = {
     "scripts/walk_forward_profitability.py": (3, "operator-run offline walk-forward report"),
     "scripts/walk_forward_validate.py": (2, "operator-run offline walk-forward report"),
     "scripts/realized_outcome_parity.py": (1, "operator-run READ ONLY grading parity report; not served or stored"),
+    "scripts/rescore_stale_zero_misses.py": (2, "operator-run #1583 rescore: checks and fingerprints the rows it must leave unchanged; stores only exploratory rescores, serves nothing"),
 }
 
 
