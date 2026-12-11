@@ -1,0 +1,224 @@
+"""G3 registration (GRID#1129): the sealed universe run, its two inputs and the typed G3 closure.
+
+These tests read committed files only (no network, no database, no price file). They hold the manifest entries for
+``tiingo.eod_incl_delisted`` and ``universe.liquid_us_equity_pit`` to their receipts, check that the receipts agree
+with each other and with the G2 rows the run read, that the run was the pinned builder at the merged commit, that
+no receipt carries a price-derived value beyond membership counts, and that the G3 closure verifies while both
+inputs stay below ADMITTED.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from analysis import d0_admission as A
+from analysis import d0_manifest as M
+from analysis import d1_universe as D
+
+ROOT = Path(__file__).resolve().parents[1]
+REC = ROOT / "docs" / "research" / "d0-receipts"
+TIINGO, UNIVERSE = "tiingo.eod_incl_delisted", "universe.liquid_us_equity_pit"
+RUN_REVISION = "7305013cb2dbc69bd09210e280d823c3ab7098e3"
+PINNED_MODULE = "4ef3ac453b4f70ec42978697d058236a899c5d7b2ec7015c7ee8ba1951b6b8e5"
+
+
+def _json(name: str) -> dict:
+    return json.loads((REC / name).read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def manifest() -> dict:
+    return json.loads((ROOT / M.MANIFEST_PATH).read_text(encoding="utf-8"))
+
+
+def _entry(manifest: dict, iid: str) -> dict:
+    hits = [i for i in manifest["inputs"] if i["id"] == iid]
+    assert len(hits) == 1
+    return hits[0]
+
+
+@pytest.fixture(scope="module")
+def receipt() -> dict:
+    return _json("g3_universe.result.json")
+
+
+@pytest.fixture(scope="module")
+def summary() -> dict:
+    return _json("g3_universe_summary.result.json")
+
+
+@pytest.fixture(scope="module")
+def store() -> dict:
+    return _json("g3_tiingo_store.result.json")
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_manifest_validates(manifest: dict) -> None:
+    assert M.validate(manifest, repo_root=ROOT) == []
+
+
+@pytest.mark.parametrize("iid", [TIINGO, UNIVERSE])
+def test_inputs_are_the_frozen_d1_inputs_and_stay_unreviewed(manifest: dict, iid: str) -> None:
+    for hid in ("D1-F1", "D1-F2"):
+        assert iid in A.FROZEN_SPEC["hypotheses"][hid]["required_inputs"]
+        assert "G3" in A.FROZEN_SPEC["hypotheses"][hid]["blocking_gaps"]  # the frozen spec is untouched
+    e = _entry(manifest, iid)
+    assert e["track"] == "D1" and e["admission_status"] == "CANDIDATE_UNREVIEWED"
+
+
+@pytest.mark.parametrize("iid", [TIINGO, UNIVERSE])
+def test_only_admission_first_availability_and_clock4_remain(manifest: dict, iid: str) -> None:
+    assert A.input_errors(_entry(manifest, iid), ROOT) == [
+        f"{iid}: required input is not ADMITTED",
+        f"{iid}: first-availability receipt: not a file receipt (needs {{path, sha256}}; a string is not a receipt)",
+        f"{iid}: durable visibility applies but is not qualified"]
+
+
+def test_every_receipt_verifies(manifest: dict) -> None:
+    u = _entry(manifest, UNIVERSE)["receipts"]
+    assert A.file_receipt_errors({"path": u["detail_snapshot"], "sha256": u["detail_receipt_sha256"]}, ROOT, "d") == []
+    assert u["receipt_script_sha256"] == _sha(REC / "g3_universe_receipt.py")
+    assert u["identity_export_script_sha256"] == _sha(REC / "g3_security_master_export.py")
+    for iid in (TIINGO, UNIVERSE):
+        rec = _entry(manifest, iid)["receipts"]
+        assert A.query_receipt_errors(rec, ROOT, iid) == []
+        assert (ROOT / rec["exclusions"]).is_file()
+
+
+def test_g3_closure_verifies(manifest: dict) -> None:
+    gap = next(g for g in manifest["gaps"] if g["id"] == "G3")
+    day = date(2026, 12, 11)
+    sha, errs = A.gap_closure_errors("G3", gap, ROOT, admitted_on=day, today=day)
+    assert errs == [] and sha == gap["closure"]["evidence"]["sha256"]
+    body = json.loads((ROOT / gap["closure"]["evidence"]["path"]).read_text(encoding="utf-8"))
+    for n, rec in enumerate(body["evidence"]):
+        assert A.file_receipt_errors(rec, ROOT, f"evidence[{n}]") == []
+    assert body["gap_text"] == gap["text"]
+
+
+def test_the_run_was_the_pinned_builder_at_the_merged_commit(receipt: dict, summary: dict) -> None:
+    assert summary["code"]["module_sha256"] == receipt["run"]["module_sha256"] == PINNED_MODULE
+    assert summary["code"]["revision"] == receipt["run"]["revision"] == RUN_REVISION
+    assert _sha(ROOT / "analysis" / "d1_universe.py") == PINNED_MODULE  # the module is unchanged since the run
+    run = (REC / "g3_universe_run.sh").read_text(encoding="utf-8")
+    assert f"REV={RUN_REVISION}" in run and f"PIN={PINNED_MODULE}" in run
+    assert receipt["run"]["summary_sha256"] == _sha(REC / "g3_universe_summary.result.json")
+    assert receipt["run"]["universe_jsonl_sha256"] == summary["universe_jsonl_sha256"]
+    assert summary["schema"] == D.SCHEMA and summary["calendar"] == f"pinned XNYS: {D.CALENDAR[0][1]}"
+    assert summary["rule"]["floor_usd"] == D.FLOOR_USD and summary["rule"]["window_sessions"] == D.WINDOW_SESSIONS
+
+
+def test_the_run_read_the_registered_g2_rows(summary: dict, manifest: dict) -> None:
+    g2 = _json("g2_edgar_acceptance.result.json")
+    assert summary["inputs"]["events_sha256"] == g2["reconciliation"]["rows_sha256"]
+    assert summary["inputs"]["events_sha256"] == _entry(manifest, "sec.edgar.8k_acceptance")["coverage"]["rows_sha256"]
+    # every accepted G2 row is an event or a counted skip
+    assert summary["events"] + sum(summary["rows_skipped"].values()) == g2["reconciliation"]["accepted"]
+    fam = g2["rows"]["by_family_and_window"]
+    d1_rows = sum(n for k, n in fam.items() if k.startswith("D1-"))
+    assert summary["events"] + summary["rows_skipped"]["form_8k_a"] >= d1_rows > summary["events"]
+
+
+def test_counts_agree_across_receipts(receipt: dict, summary: dict, manifest: dict, store: dict) -> None:
+    for k in ("events", "members", "by_status"):
+        assert receipt[k] == summary[k]
+    assert sum(receipt["by_status"].values()) == receipt["events"]
+    assert receipt["by_status"]["MEMBER"] == receipt["members"]
+    assert set(receipt["by_status"]) <= set(D.STATUSES)
+    cells = summary["by_family_window_status"]
+    assert sum(sum(v.values()) for v in cells.values()) == receipt["events"]
+    years = receipt["by_acceptance_year_family_status"]
+    assert sorted(years) == [str(y) for y in range(2012, 2026)]
+    assert sum(n for y in years.values() for f in y.values() for n in f.values()) == receipt["events"]
+    for w, row in receipt["by_window_status"].items():
+        total = sum(row.values())
+        for st, n in row.items():
+            assert receipt["share_of_window_events"][w][st] == round(n / total, 6)
+    assert sum(receipt["per_cik_reasons"].values()) >= receipt["events"]
+    ident = receipt["identity"]
+    assert ident["resolved_events"] <= receipt["per_cik_reasons"]["RESOLVED"]  # co-registrants resolve per CIK
+    resolved = sum(n for st, n in receipt["by_status"].items()
+                   if st in ("MEMBER", "BELOW_FLOOR", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR"))
+    assert ident["resolved_events"] == resolved
+    for key in ("acquirer_residual_ticker_not_held_at_a_by_status",):
+        split = ident["acquirer_residual_by_status_and_claim_start"]
+        for st, n in ident[key].items():
+            assert sum(split[st].values()) == n
+    for st, n in ident["acquirer_residual_nor_on_s_by_status"].items():
+        assert n <= ident["acquirer_residual_ticker_not_held_at_a_by_status"][st]
+    for st, n in ident["stale_tail_other_holder_on_s_by_status"].items():
+        assert n <= ident["stale_tail_other_holder_during_file_life_by_status"][st]
+    # the store and the run agree on the panel
+    assert receipt["inputs"]["companies_with_price_files"] == summary["inputs"]["panel_price_files"]
+    assert summary["inputs"]["panel_price_files"] == store["included_with_prices"] - store["included_with_prices_never_traded"]
+    assert summary["inputs"]["panel_generation"] == store["generation"]
+    assert summary["inputs"]["store_pull"]["vintage"] == store["fetch"]["vintage"] == "2026-11-19"
+    assert summary["inputs"]["identifiers_sha256"] == receipt["inputs"]["identifiers_sha256"]
+    t = _entry(manifest, TIINGO)
+    assert t["coverage"]["price_vintage"] == "2026-11-19" and "2026-11-19" in t["provider"]
+    assert t["coverage"]["company_list_sha256"] == summary["inputs"]["meta_sha256"]
+    assert t["coverage"]["included_without_price_files"] == store["included_without_prices"]
+    u = _entry(manifest, UNIVERSE)
+    for k in ("events", "members", "by_status"):
+        assert u["coverage"][k] == receipt[k]
+    assert u["coverage"]["universe_jsonl_sha256"] == summary["universe_jsonl_sha256"]
+    assert u["coverage"]["rows_skipped"] == summary["rows_skipped"]
+    for cell, v in u["coverage"]["by_family_and_window"].items():
+        assert v["events"] == sum(cells[cell].values()) and v["MEMBER"] == cells[cell].get("MEMBER", 0)
+
+
+def test_d1_status_drops_g3_and_names_the_three_unqualified_clocks(manifest: dict) -> None:
+    status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
+    assert status["D1-F1"] == status["D1-F2"] == (
+        "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and "
+        "universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified")
+
+
+_PRICE_KEY = re.compile(r"close|volume|return|outcome|dollar|price_level|median", re.I)
+
+
+def _keys(obj: object) -> list[str]:
+    if isinstance(obj, dict):
+        return [k for k in obj] + [k2 for v in obj.values() for k2 in _keys(v)]
+    if isinstance(obj, list):
+        return [k for v in obj for k in _keys(v)]
+    return []
+
+
+def test_no_receipt_carries_a_price_derived_value(receipt: dict, summary: dict, store: dict) -> None:
+    assert [k for k in _keys(receipt) if _PRICE_KEY.search(k)] == []
+    assert [k for k in _keys(store) if _PRICE_KEY.search(k)] == []
+    # the summary's only such key is the rule's own description of the measure
+    assert [k for k in _keys(summary) if _PRICE_KEY.search(k)] == ["dollar_volume"]
+    assert isinstance(summary["rule"]["dollar_volume"], str)
+    assert "no price file" in receipt["reads"]
+
+
+def test_the_closure_states_the_receipts_numbers(receipt: dict, store: dict) -> None:
+    body = _json("g3_closure.json")
+    text = body["closes"] + " ".join(body["does_not"])
+    ident = receipt["identity"]
+    sw = receipt["share_of_window_events"]
+    assert f"{receipt['events']:,}" in text and f"{receipt['members']:,}" in text
+    assert f"{receipt['by_status']['BELOW_FLOOR']:,}" in text
+    assert f"{store['included']:,} included companies, {store['included_without_prices']:,}" in text
+    assert f"{sw['development']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of development" in text
+    assert f"{sw['holdout']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of holdout" in text
+    refused = {w: (1 - sw[w]["MEMBER"] - sw[w]["BELOW_FLOOR"]) * 100 for w in sw}
+    assert f"{refused['development']:.1f} % of development events and {refused['holdout']:.1f} % of holdout" in text
+    assert f"{ident['acquirer_residual_by_status_and_claim_start']['MEMBER']['claim_began_0_30_days_before_file_end']} member events" in text
+    assert f"{ident['stale_tail_other_holder_on_s_by_status']['MEMBER']:,} member events" in text
+    assert f"{receipt['by_status']['MULTIPLE_SHARE_CLASSES']:,} events" in text
+    years = receipt["store_limited_by_year"]
+    assert f"from {years['2012']['NO_PRICE_FILE_AT_A']:,} in 2012 to {years['2025']['NO_PRICE_FILE_AT_A']:,} in 2025" in text
+    msc = receipt["multiple_share_classes_by_year"].values()
+    assert f"{min(msc)}-{max(msc)} a year" in text
