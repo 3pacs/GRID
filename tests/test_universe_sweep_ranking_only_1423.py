@@ -20,6 +20,7 @@ output. These tests pin:
 """
 from __future__ import annotations
 
+import importlib
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -122,7 +123,12 @@ def _record_gateway(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             trade_ticket=None, stage_errors=errors,
         )
 
-    monkeypatch.setattr(dg, "should_i_trade", fake_should_i_trade)
+    # Patch the module the ranker's late import will load *now*: another test
+    # file (test_pair_conviction.py) swaps ``intelligence.decision_gateway``
+    # in sys.modules and pops it, so the object imported at the top of this
+    # file can be a stale copy by the time this runs.
+    current = importlib.import_module("intelligence.decision_gateway")
+    monkeypatch.setattr(current, "should_i_trade", fake_should_i_trade)
     monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: "tech")
     return seen
 
