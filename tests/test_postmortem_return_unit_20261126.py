@@ -390,4 +390,4 @@ def test_window_where_every_row_is_ineligible_says_so(monkeypatch):
     out = pml._generate(MagicMock(), n=5, days=30)
     assert out["count"] == 0 and out["label"] is None
     assert out["excluded_unknown_return"] == 2
-    assert "2 post-mortems" in out["text"] and "no return in a known unit" in out["text"]
+    assert "2 post-mortems" in out["text"] and "no usable return" in out["text"]

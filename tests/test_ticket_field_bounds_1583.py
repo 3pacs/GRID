@@ -2,8 +2,9 @@
 
 Domain (``trading/contagion_to_ticket._build_single_ticket``): a ticket whose
 margin, spot, IV, strike or premium is not a finite usable number is refused
-with a reason, never built with a NaN, a direction read off NaN, or a $0.00
-price. API (``api/routers/trade_tickets._validated_ticket``): every numeric
+with a reason, never built with a direction read off NaN or a $0.00 price;
+non-finite dealer levels and max pain are dropped to None. The signal and
+dealer loaders are stubbed here. API (``api/routers/trade_tickets._validated_ticket``): every numeric
 field leaves the route in range or as None, so the response is valid JSON and
 no out-of-range number reaches the page.
 """
@@ -67,15 +68,48 @@ def test_a_spot_that_is_not_a_price_is_refused(spot: Any) -> None:
     assert ticket is None and why == "spot price not a finite positive number"
 
 
-def test_a_non_finite_iv_is_refused() -> None:
-    ticket, why = _build(iv_atm=float("nan"))
-    assert ticket is None and why == "iv_atm not a finite number"
+@pytest.mark.parametrize("iv", [float("nan"), float("inf"), 0.0, -0.2])
+def test_an_iv_that_cannot_price_is_refused_by_name(iv: float) -> None:
+    # A stored IV of 0 was priced at the 0.30 default before #1583 (``iv or 0.30``); it is now refused.
+    ticket, why = _build(iv_atm=iv)
+    assert ticket is None and why == "iv_atm not a finite positive number"
 
 
-def test_a_zero_iv_is_refused_not_a_zero_premium() -> None:
-    # estimate_premium returns (0.0, 0.0, 0.0) for an IV of 0: that is not a price.
-    ticket, why = _build(iv_atm=0.0)
-    assert ticket is None and why == "entry_premium not a finite positive price"
+@pytest.mark.parametrize("margin", [1e300, -1e300, 10.5])
+def test_a_huge_margin_is_refused_not_a_500(margin: float) -> None:
+    ticket, why = _build(margin=margin)
+    assert ticket is None and why.startswith("margin_impact out of range")
+
+
+def _build_with_ctx(ctx: dict, margin: float = 0.03) -> tuple[dict | None, str | None]:
+    victim = {"id": "aapl", "tier": 1, "margin_impact_pct": margin, "path": ["tsmc", "aapl"]}
+    with patch.object(ctt, "_load_options_signal", return_value=_signal()), \
+         patch.object(ctt, "_load_dealer_context", return_value=ctx):
+        return ctt._build_single_ticket(MagicMock(), _prediction(), victim, 0.6, 10)
+
+
+def test_non_finite_dealer_levels_are_dropped_and_the_ticket_is_strict_json() -> None:
+    nan = float("nan")
+    ticket, why = _build_with_ctx({"gamma_wall": nan, "put_wall": nan, "call_wall": float("inf"),
+                                   "flip_level": float("-inf"), "regime": "SHORT_GAMMA", "spot": nan})
+    assert why is None
+    ctx = ticket["dealer_gamma_context"]
+    assert [ctx[k] for k in ("gamma_wall", "put_wall", "call_wall", "flip_level")] == [None] * 4
+    assert ctx["regime"] == "SHORT_GAMMA"
+    # An infinite call wall is absent: the long ticket falls back to the next level (max pain 178),
+    # not to strike 0 and a refused ticket.
+    assert ticket["direction"] == "long" and ticket["strike"] == pytest.approx(178.0)
+    json.dumps(ticket, allow_nan=False)
+
+
+def test_a_non_finite_magnitude_reads_na_in_the_thesis() -> None:
+    victim = {"id": "aapl", "tier": 1, "margin_impact_pct": -0.023, "path": ["tsmc", "aapl"]}
+    pred = _prediction()
+    pred.magnitude = float("nan")
+    with patch.object(ctt, "_load_options_signal", return_value=_signal()), \
+         patch.object(ctt, "_load_dealer_context", return_value=None):
+        ticket, why = ctt._build_single_ticket(MagicMock(), pred, victim, 0.6, 10)
+    assert why is None and "magnitude n/a" in ticket["thesis"] and "nan" not in ticket["thesis"]
 
 
 def test_a_non_finite_max_pain_is_dropped_not_used() -> None:
