@@ -196,15 +196,15 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "79d453232990bb630feb0f49d7f1b160285cb04d969aec919f785914d6040c34"
+   "sha256": "6d1f1c319032049aed3c9b428cce3195913869232c2a830283b900a1c2b02645"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
-   "sha256": "bae6b072ef18586960625c66585c9bf32f2cc1cd5035828181cf09dfc721be8d"
+   "sha256": "8557655d7edbaf60583c63de3302224473980293360a7fc2a6bb9f420088a535"
   },
   {
    "path": "tests/test_d1_price_snapshot.py",
-   "sha256": "412575f8dd703bd2e6c84dd711cdbb7a8bc7f10275fa733d3e1282a8e073ed79"
+   "sha256": "0597b90d6b5c7fbeec03c83e8c4688df63a67d7421c74f2baa46f7c856f39d4e"
   },
   {
    "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
