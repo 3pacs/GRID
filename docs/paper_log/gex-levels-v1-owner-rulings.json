@@ -1,0 +1,29 @@
+{
+  "schema": "paper-log-owner-rulings/1",
+  "trial": "gex_levels_v1",
+  "about": "The owner's rulings on GEX-levels v1, in his words, for `python -m paper_log.gex_levels status` to print. The note named below is the record of why each was asked and what it decides; this file only repeats its dates and quoted words, and a test holds the two together. Add a ruling to the note first, then here. Not part of the registration or the pinned code.",
+  "note": "gex-levels-v1-note-20261208-ref-mismatch.md",
+  "rulings": [
+    {
+      "date": "2026-12-08",
+      "ruled_by": "Anik",
+      "question": "Whether v1 keeps running to 60 valid sessions, the exclusion rate having passed 10% after the 30th session.",
+      "words": "Yes, keep v1",
+      "note_section": "Decision"
+    },
+    {
+      "date": "2026-12-09",
+      "ruled_by": "Anik",
+      "question": "Whether v1 starts the near-close capture or keeps the afternoon input.",
+      "words": "Start near-close",
+      "note_section": "When the closing capture is activated (the owner's ruling, 2026-12-09)"
+    },
+    {
+      "date": "2026-12-09",
+      "ruled_by": "Anik",
+      "question": "Whether sessions under the new input count toward v1's 60 valid sessions or start their own count.",
+      "words": "Count toward the 60",
+      "note_section": "When the closing capture is activated (the owner's ruling, 2026-12-09)"
+    }
+  ]
+}

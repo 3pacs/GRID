@@ -12,7 +12,7 @@ updates:
     # CI installs it there in "Python floor qualification" (latest-allowed
     # py3.10.12) and "G3 G5 ... Python3.10.12" (oct25-native-compatibility).
     # These releases require Python >=3.11, so a floor raised onto them can
-    # never pass CI (#1445, #1446, #1549, #1591, #1594, #1597; #1443
+    # never pass CI (#1445, #1446, #1549, #1591, #1594, #1597, #1614; #1443
     # earlier). Production installs newer versions through
     # deploy/python314/constraints-3.14.txt, which Dependabot does not manage.
     # Remove an entry when CI drops 3.10.12.
@@ -36,6 +36,8 @@ updates:
         versions: [">=0.55"]     # 0.55.0+ requires Python >=3.11; last 3.10 release 0.54.0
       - dependency-name: "langfuse"
         versions: [">=5"]        # 5.x requires Python >=3.11; last 3.10 release 4.18.0
+      - dependency-name: "pyarrow"
+        versions: [">=26"]       # 26.0.0+ requires Python >=3.11; last 3.10 release 25.0.1
 
   - package-ecosystem: npm
     directory: /pwa

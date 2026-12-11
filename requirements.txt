@@ -4,7 +4,7 @@
 # ============================================================
 
 # Database
-psycopg2-binary>=2.9.12
+psycopg2-binary>=2.9.13
 asyncpg>=0.32.0  # LISTEN only: cross-process contract events → SSE (events/bus.py); the sync engine stays psycopg2
 # 2.1 changes postgresql:// to psycopg v3; GRID uses psycopg2 throughout.
 sqlalchemy>=2.0.0,<2.1
@@ -69,7 +69,7 @@ openai>=3.13.0
 langfuse>=4.15.2
 
 # International data
-akshare>=1.14.0
+akshare>=1.18.88
 dbnomics>=0.2.6
 eurostat>=1.1.1
 requests-cache>=1.3.3
