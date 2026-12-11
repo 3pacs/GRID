@@ -942,19 +942,21 @@ says `disabled`.
 
 One read-only run each weekday morning that writes a decision-time read receipt
 for the GEX-levels v1 paper log's pre-open (`scripts/run_gex_levels_read_receipt.py`).
-The receipt says which version of SPY's `options_daily_signals` row the pre-open
-read and which capture batch wrote it. With it a report can call a session's
-input near-close (the batch's writer is `options_closing`) or other; without it
-the session stays unknown. The standard is in
+The receipt says whether the pre-open measured a reference at all, which version
+of SPY's `options_daily_signals` row stood while it ran, and which capture batch
+wrote that version. With it a report can call a session's input near-close (the
+batch's writer is `options_closing`) or other; without it the session stays
+unknown. The standard is in
 `docs/paper_log/gex-levels-v1-note-20261208-ref-mismatch.md` ("What counts as a
 link").
 
 **What it does not touch.** The trial's pinned code, its cron line, its log and
 its registration are not changed, and the runner never takes the trial's lock.
-It reads four fields of the pre-open's new log line (`kind`, `session_date`,
-`run_at`, `chain.snap_date`) and nothing else from the log. From the database it
-reads version ids, a write time and batch metadata in a read-only transaction:
-no price and no chain value. It requests nothing from any provider, so it needs
+From the pre-open's new log line it keeps `session_date`, `run_at`,
+`chain.snap_date`, `code_sha`, the two exclusion fields and one yes/no (did the
+engine produce a measured reference); no level, price or outcome. From the
+database it reads version ids, a write time and batch metadata in a read-only
+transaction: no price and no chain value is stored. It requests nothing from any provider, so it needs
 no schwab-mode setting and no drop-in.
 
 **How the read is bracketed.** The trial's cron line starts the pre-open at
@@ -962,23 +964,43 @@ no schwab-mode setting and no drop-in.
 waits for the pre-open's one new log line, and reads the version again. The
 record's own start time must fall between the two reads. The row's version is
 its `xmin` (the id of the transaction that wrote it): the same `xmin` before and
-after means no other version was committed in between, so the pre-open read
-exactly that one. The puller registers a batch and writes the row in one
-transaction, so the batch with the same `xmin` is the batch that wrote it.
+after means no other version was committed in between. The puller registers a
+batch and writes the row in one transaction, so the batch with the same `xmin`
+is the batch that wrote it. That is evidence for this write path as it is now,
+not a general lineage key.
+
+**Whether the pre-open read anything.** A stable row proves nothing if the
+pre-open stopped before its engine ran. The pinned pre-open records its chain
+and then returns at the stale-chain gate without calling the engine, and the
+engine can fail before it has a spot. So the runner takes one yes/no from the
+record: yes only when the pinned release (`07e1fc16`) wrote it, its exit is not
+one that comes before the reference (`market_closed`, `late_preopen`,
+`no_chain`, `stale_chain`, `engine_unavailable`), and its engine result is
+available with a finite reference above zero. `ref_mismatch` and
+`data_unavailable` come after the reference and do not undo the read. Anything
+missing or unrecognised is a no (`NO_MEASURED_REFERENCE`).
 
 **Outcomes.** One line is appended to
 `/data/grid/paper_log/gex_levels_v1_read_receipts/read_receipts.jsonl` for every
 bracket that opened: `LINKED` (the only status that gives a label), or the
 reason it could not link (`CHANGED`, `NO_BATCH`, `AMBIGUOUS_BATCH`,
 `INCONSISTENT`, `NO_ROW`, `ROW_HAS_NO_SPOT`, `NO_REFERENCE_ROW`,
-`NO_PREOPEN_RECORD`, `NOT_BRACKETED`). The file is an append-only hash chain, in
+`NO_MEASURED_REFERENCE`, `NO_PREOPEN_RECORD`, `NOT_BRACKETED`). The file is an append-only hash chain, in
 its own directory beside the trial's, outside the vault mirror. A session whose
 pre-open ran without this runner has no receipt and stays unknown: nothing is
 filled in afterwards, and no earlier session is relabelled.
 
+**The label a report may use.** `session_labels(receipts, paper_log)` and
+nothing else. A session is near-close or other only when it has exactly one
+receipt, the receipt is `LINKED`, and the receipt's pre-open line (offset and
+SHA-256) is the line the trial itself uses for that session in the log as it is
+at reporting: the last `preopen` line for the date, the pinned release's own
+rule. A later pre-open line for the same date, a changed or unreadable log, no
+receipt or two receipts all give unknown.
+
 **Not wired into any report.** Nothing reads the receipts yet. A report that
-wants the split calls `session_labels()` on the verified file and reports every
-session it does not name as unknown.
+wants the split calls `session_labels()` and reports every session it does not
+name as unknown.
 
 ### Install (owner decision)
 

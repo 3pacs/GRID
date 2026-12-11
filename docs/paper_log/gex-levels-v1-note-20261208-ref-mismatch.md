@@ -237,21 +237,37 @@ is still reported as unknown until a receipt for that session exists.
   trial's cron line starts the pre-open.
 - **What it does not touch.** The pinned code (`07e1fc16`), the cron line, the
   log, the vault mirror and the registration. It never takes the trial's lock.
-  From the pre-open's new log line it takes `kind`, `session_date`, `run_at` and
-  `chain.snap_date` and nothing else; from the database, version ids, a write
-  time and batch metadata. No price, level or outcome is read or stored.
+  From the pre-open's new log line it keeps `session_date`, `run_at`,
+  `chain.snap_date`, `code_sha`, the two exclusion fields and one yes/no (below);
+  from the database, version ids, a write time and batch metadata. No price,
+  level or outcome is stored.
 - **How it identifies the reference row.** The pinned engine reads one row:
   `options_daily_signals` for SPY and the chain's day (`_get_spot`). The runner
   reads that row's version before the pre-open starts and again after its
   record is written. The version is the row's `xmin`, the id of the transaction
   that wrote it. Any write of the row, even one that changes no value, gives it
   a new `xmin`. So the same `xmin` in both reads means no other version was
-  committed in between, and the pre-open, whose own `run_at` must fall between
-  the two reads, read that version.
+  committed in between. The pre-open's own `run_at` must fall between the two
+  reads. That says what the row was while the pre-open ran. Whether the
+  pre-open read it is the next point.
+- **How it knows the pre-open read a reference at all** (Codex's hold of
+  2026-12-11 on the first draft, which linked on the row and batch alone). The
+  pinned pre-open records its chain before its stale-chain gate and returns
+  there without calling the engine; the engine can also fail before it has a
+  spot. The log already holds one such record (a `stale_chain` exclusion with a
+  chain and no engine result). So the runner takes one yes/no from the record:
+  yes only when the pinned release wrote it, its exit is not one that comes
+  before the reference (`market_closed`, `late_preopen`, `no_chain`,
+  `stale_chain`, `engine_unavailable`), and its engine result is available with
+  a finite reference above zero. `ref_mismatch` and `data_unavailable` come
+  after the reference and do not undo the read. Anything missing or
+  unrecognised is a no, and the receipt's status is `NO_MEASURED_REFERENCE`.
+  The reference itself is never copied.
 - **How it names the attributable batch.** The puller registers a capture batch
   and writes the daily row in one transaction, so that batch's `xmin` is the
   row's. Batches cannot be updated or deleted. The receipt names the batch of
-  SPY and that day whose `xmin` equals the row's. On 2026-12-11 this held for
+  SPY and that day whose `xmin` equals the row's. This is evidence for the
+  puller's write path as it is now, not a general lineage key. On 2026-12-11 this held for
   each of the seven SPY rows from 2026-12-02 to 12-10: exactly one batch shared
   the row's transaction, and the row's own `wing_iv_metadata` named the same
   batch (metadata read read-only; no price read). That is a check of the
@@ -263,6 +279,14 @@ is still reported as unknown until a receipt for that session exists.
   the two reads (`CHANGED`), the version was written by something that
   registered no batch (`NO_BATCH`), and so on (the runner's docstring lists
   them). A session with no receipt, or with two, is unknown.
+- **The label holds only for the line the trial uses.** The pinned release
+  pairs a session with the last pre-open line for its date. If a second
+  pre-open line for a session is appended later, the trial uses that one, and
+  the earlier receipt no longer describes the trial's record. So a report must
+  check, each time, that the receipt's line (its offset and SHA-256) is still
+  the last pre-open line for that date in the log. If it is not, or the log
+  cannot be read, the session is unknown. `session_labels()` does this and is
+  the only label a report may use.
 - **The two worked examples above, by this runner.** *A positive receipt*: the
   version is the same in both reads and `B7` shares its transaction: `LINKED`,
   near-close. *A same-spot overwrite*: `A3` wrote the version the pre-open

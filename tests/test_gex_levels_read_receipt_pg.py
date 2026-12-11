@@ -204,6 +204,13 @@ def test_a_row_without_a_spot_says_so_and_only_spy_is_read(engine) -> None:
     assert list(shown) == [CHAIN_DAY.isoformat()] and shown[CHAIN_DAY.isoformat()]["has_spot"] is False
 
 
+@pytest.mark.parametrize("spot, usable", [(600.0, True), (0.0, False), (-1.0, False), (None, False)])
+def test_has_spot_means_a_spot_the_pinned_engine_would_take(engine, spot, usable) -> None:
+    # The pinned _get_spot skips a zero and falls back to another source; the engine rejects one below zero.
+    _capture(engine, "options_closing", 1, spot=spot)
+    assert _shown(engine)["has_spot"] is usable
+
+
 def test_the_snapshot_cannot_write(engine) -> None:
     _capture(engine, "options_closing", 1)
     seen: list[str] = []
@@ -262,7 +269,9 @@ class _Morning:
             if self.during is not None:
                 self.during()
             record = {"kind": "preopen", "session_date": SESSION.isoformat(), "run_at": self.now.isoformat(),
-                      "chain": {"snap_date": CHAIN_DAY.isoformat(), "created_at": self.now.isoformat()}}
+                      "chain": {"snap_date": CHAIN_DAY.isoformat(), "created_at": self.now.isoformat()},
+                      "code_sha": rr.PINNED_CODE_SHA, "excluded": False, "exclusion_reason": None,
+                      "engine": {"available": True, "spot": 601.25, "regime": "LONG_GAMMA"}}
             with open(self.log, "ab") as stream:
                 stream.write((json.dumps(record) + "\n").encode())
 
@@ -276,7 +285,7 @@ def test_a_whole_bracket_links_the_closing_capture_and_reports_near_close(engine
     assert (report["status"], report["input"]) == ("LINKED", "near_close")
     receipt, = rr.read_receipts(morning.receipts)
     assert [b["capture_batch_id"] for b in receipt["batches"]] == [closing]
-    assert rr.session_labels(morning.receipts) == {SESSION.isoformat(): "near_close"}
+    assert rr.session_labels(morning.receipts, morning.log) == {SESSION.isoformat(): "near_close"}
 
 
 def test_a_whole_bracket_with_a_write_at_the_wrong_moment_is_unknown(engine, tmp_path, monkeypatch, capsys) -> None:

@@ -28,7 +28,21 @@ its record being written, before snapshot 2. The row's version is its
 ``xmin`` (the id of the transaction that wrote it) and ``ctid``. An update
 always makes a new version with a new ``xmin``, and transaction ids are never
 reused inside a day, so the same version in both snapshots means no other
-version was committed in between: the pre-open read exactly that version.
+version was committed in between. A stable version says what the row was
+while the pre-open ran. It does not say the pre-open read it; that comes from
+the record itself (next paragraph).
+
+Whether the pre-open read a reference at all. The pinned pre-open
+(``paper_log/gex_levels/preopen.py`` at ``07e1fc16``) records its chain before
+its stale-chain gate and returns there without calling the engine, and the
+engine can fail before it has a spot. So the runner derives one yes/no from
+the new line, ``reference_measured``: yes only when the line was written by
+the pinned release, its exit is not one of those that come before the
+reference (``market_closed``, ``late_preopen``, ``no_chain``, ``stale_chain``,
+``engine_unavailable``), and its engine result is available and carries a
+finite reference above zero. An exclusion that comes after the reference
+(``ref_mismatch``, ``data_unavailable``) does not undo the read. A missing,
+odd or unrecognised field is a no. The reference itself is never copied.
 
 How the version is tied to a batch. The puller registers a capture batch and
 writes the daily row in one transaction (``ingestion/options.py``), so the
@@ -37,13 +51,17 @@ deleted (``options_append_only_20260930``). The receipt names the batch of the
 row's ticker and day whose ``xmin`` equals the row's. A row last written by
 anything that registered no batch (a repair, a digest's spot update) has none,
 and the receipt says so. The row's own ``wing_iv_metadata.capture_batch_id``
-must not contradict the batch found.
+must not contradict the batch found. This holds for the puller's write path as
+it is at this commit and is evidence for that path only; it is not a general
+lineage key.
 
-What is read. From the log: ``kind``, ``session_date``, ``run_at`` and
-``chain.snap_date`` of the new line, nothing else (no level, price or
-outcome). From the database, in a read-only transaction: version ids, the
-row's write time, whether it has a spot, and the batch's id, writer, provider,
-ordinal and completion time. No price and no chain value is read or stored.
+What is read. From the new log line: ``kind``, ``session_date``, ``run_at``,
+``chain.snap_date``, ``code_sha``, ``excluded``, ``exclusion_reason`` and the
+yes/no above; nothing else is kept (no level, price or outcome). From the
+database, in a read-only transaction: version ids, the row's write time,
+whether it has a spot the pinned engine would take (present and above zero),
+and the batch's id, writer, provider, ordinal and completion time. No price
+and no chain value is stored.
 
 Statuses (one receipt line each; only ``LINKED`` gives a label):
 ``LINKED`` (the version was the same in both snapshots and exactly one batch
@@ -51,10 +69,18 @@ shares its transaction), ``CHANGED`` (the row was written between the
 snapshots), ``NO_BATCH``, ``AMBIGUOUS_BATCH``, ``INCONSISTENT`` (the row names
 a different batch), ``NO_ROW``, ``ROW_HAS_NO_SPOT`` (the pinned engine then
 takes its spot elsewhere), ``NO_REFERENCE_ROW`` (the pre-open selected no
-chain), ``NO_PREOPEN_RECORD`` and ``NOT_BRACKETED``. ``label`` turns a receipt
-into ``near_close``, ``other`` or ``unknown``; a session with no receipt, or
-more than one, is unknown (``session_labels``). Nothing is ever filled in
-afterwards: a session whose pre-open ran without this runner stays unknown.
+chain), ``NO_MEASURED_REFERENCE`` (the record does not show that the engine
+produced a reference), ``NO_PREOPEN_RECORD`` and ``NOT_BRACKETED``.
+
+The label. ``session_labels`` is the only function a report may use. A session
+is ``near_close`` or ``other`` only when it has exactly one receipt, that
+receipt is ``LINKED``, and the receipt's pre-open line (offset and SHA-256) is
+the line the trial itself uses for that session today: the last ``preopen``
+line for the date (pinned ``postclose._find_latest_preopen`` and
+``reading.load_session_pairs``). A later pre-open line for the same date, a
+changed or unreadable log, no receipt or two receipts all give ``unknown``.
+Nothing is ever filled in afterwards: a session whose pre-open ran without
+this runner stays unknown.
 
 The receipts file is its own append-only, hash-chained JSON-lines file
 (``prev_sha256`` is the SHA-256 of the previous line), outside the trial's log
@@ -74,6 +100,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import sys
 import time as _time
@@ -103,10 +130,20 @@ RECEIPTS_DEFAULT = "/data/grid/paper_log/gex_levels_v1_read_receipts/read_receip
 
 LINKED = "LINKED"
 
+# The attestation below is an argument about one piece of code: the trial's pinned release.
+PINNED_CODE_SHA = "07e1fc162e9f1cf9e28eaa104ac7f461a90a75dd"
+# The pinned pre-open's exclusions (paper_log/gex_levels/preopen.py and config.py at that commit).
+# These return before the engine has produced a measured reference ...
+EXITS_BEFORE_REFERENCE = frozenset({"market_closed", "late_preopen", "no_chain", "stale_chain", "engine_unavailable"})
+# ... and these come after it, so they do not undo the read.
+EXITS_AFTER_REFERENCE = frozenset({"data_unavailable", "ref_mismatch"})
+
 # One statement, so the row and its batches come from one snapshot of the database.
 _SNAPSHOT_SQL = (
     "SELECT ods.signal_date, ods.xmin::text AS xid, ods.ctid::text AS ctid, ods.created_at,"
-    " (ods.spot_price IS NOT NULL) AS has_spot,"
+    # The pinned _get_spot takes the row's spot only when it is present and not zero, and the engine
+    # rejects one below zero. So "a spot the engine would take" is: above zero. A yes/no, never the value.
+    " COALESCE(ods.spot_price > 0, false) AS has_spot,"
     " ods.wing_iv_metadata->>'capture_batch_id' AS named_batch,"
     " COALESCE((SELECT json_agg(json_build_object("
     "'capture_batch_id', b.capture_batch_id::text, 'capture_source', b.capture_source,"
@@ -179,11 +216,53 @@ def read_snapshot(engine: Any, since: date) -> dict[str, dict[str, Any]]:
     return out
 
 
+def attest_reference(record: Mapping[str, Any]) -> tuple[bool, str]:
+    """Does this pre-open line show that the pinned engine produced a measured reference? (yes/no, why).
+
+    Checked against the pinned release's own flow, not assumed: the chain is recorded before the
+    stale-chain gate, and ``engine`` is recorded before the availability gate. Anything missing,
+    odd or unrecognised is a no. The reference itself is looked at only to see that it is a finite
+    number above zero; it is never returned.
+    """
+    if record.get("code_sha") != PINNED_CODE_SHA:
+        return False, "the record was not written by the pinned release, whose exits this check knows"
+    excluded, reason = record.get("excluded"), record.get("exclusion_reason")
+    if excluded is True:
+        if reason in EXITS_BEFORE_REFERENCE:
+            return False, f"the pre-open stopped at {reason}, before the engine produced a reference"
+        if reason not in EXITS_AFTER_REFERENCE:
+            return False, "the pre-open's exclusion is not one this check knows"
+    elif excluded is not False or reason is not None:
+        return False, "the record's exclusion fields are not the pinned shape"
+    chain = record.get("chain")
+    if not isinstance(chain, dict) or not isinstance(chain.get("snap_date"), str) or not chain["snap_date"]:
+        return False, "the record names no chain day"
+    engine = record.get("engine")
+    if not isinstance(engine, dict) or engine.get("available") is not True:
+        return False, "the record does not show an available engine result"
+    reference = engine.get("spot")
+    if (isinstance(reference, bool) or not isinstance(reference, (int, float))
+            or not math.isfinite(reference) or reference <= 0):
+        return False, "the engine result carries no measured reference"
+    if not isinstance(engine.get("regime"), str) or not engine["regime"]:
+        return False, "the engine result is not the pinned success shape"
+    return True, "the engine result is available and carries a measured reference"
+
+
+def _exit_name(value: Any) -> str | None:
+    """The record's exclusion name if it is one of the pinned ones; never free text."""
+    if value is None:
+        return None
+    known = isinstance(value, str) and value in EXITS_BEFORE_REFERENCE | EXITS_AFTER_REFERENCE
+    return value if known else "unrecognised"
+
+
 def new_preopen_lines(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
     """The ``preopen`` records in the complete lines after ``offset``, and how many complete lines did not parse.
 
-    Only ``kind``, ``session_date``, ``run_at`` and ``chain.snap_date`` are taken from a line, with
-    the line's own offset and SHA-256 so a receipt points at one exact record without copying it.
+    Kept from a line: ``session_date``, ``run_at``, ``chain.snap_date``, ``code_sha``, ``excluded``,
+    the exclusion's name, and the yes/no of ``attest_reference`` with its reason; plus the line's own
+    offset and SHA-256, so a receipt points at one exact record without copying it.
     """
     with open(path, "rb") as stream:
         stream.seek(offset)
@@ -201,12 +280,46 @@ def new_preopen_lines(path: Path, offset: int) -> tuple[list[dict[str, Any]], in
         if not isinstance(record, dict) or record.get("kind") != "preopen":
             continue
         chain = record.get("chain")
+        measured, note = attest_reference(record)
         found.append({
             "session_date": record.get("session_date"), "run_at": record.get("run_at"),
             "chain_snap_date": chain.get("snap_date") if isinstance(chain, dict) else None,
+            "code_sha": record.get("code_sha") if isinstance(record.get("code_sha"), str) else None,
+            "excluded": record.get("excluded") if isinstance(record.get("excluded"), bool) else None,
+            "exclusion_reason": _exit_name(record.get("exclusion_reason")),
+            "reference_measured": measured, "reference_note": note,
             "log_offset": start, "line_sha256": hashlib.sha256(raw).hexdigest(),
         })
     return found, unparsed
+
+
+def effective_preopen_lines(path: Path) -> dict[str, dict[str, Any]] | None:
+    """session_date -> the offset and SHA-256 of the pre-open line the trial uses for that session.
+
+    The trial's own rule, in the pinned release: the last ``preopen`` line for a date wins
+    (``postclose._find_latest_preopen``, ``reading.load_session_pairs``). None when the log is
+    missing or a complete line does not parse: then no session can be given a label. An unfinished
+    last line is not a record yet.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    lines: dict[str, dict[str, Any]] = {}
+    position = 0
+    for raw in data.split(b"\n")[:-1]:
+        start, position = position, position + len(raw) + 1
+        if not raw.strip():
+            continue                                  # the pinned reader skips empty lines too
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            return None
+        if isinstance(record, dict) and record.get("kind") == "preopen" and isinstance(record.get("session_date"), str):
+            day = record["session_date"]
+            lines[day] = {"log_offset": start, "line_sha256": hashlib.sha256(raw).hexdigest(),
+                          "preopen_lines": lines.get(day, {}).get("preopen_lines", 0) + 1}
+    return lines
 
 
 def _parse_clock(value: Any) -> datetime | None:
@@ -241,6 +354,10 @@ def judge(*, session_date: str, opened_at: datetime, closed_at: datetime,
     day = record.get("chain_snap_date")
     if not isinstance(day, str) or not day:
         return "NO_REFERENCE_ROW", "the pre-open selected no chain, so it read no reference row", None, None
+    if record.get("reference_measured") is not True:
+        # A stable row and a matching batch say nothing if the pre-open never got as far as reading.
+        return ("NO_MEASURED_REFERENCE",
+                str(record.get("reference_note") or "the record does not show a measured reference"), None, None)
     first, second = before.get(day), after.get(day)
     if first is None and second is None:
         return "NO_ROW", "no daily row exists for the chain's day", None, None
@@ -256,13 +373,20 @@ def judge(*, session_date: str, opened_at: datetime, closed_at: datetime,
     named = first.get("named_batch")
     if named is not None and named != batches[0]["capture_batch_id"]:
         return "INCONSISTENT", "the row names a different batch from the one sharing its transaction", first, second
-    return LINKED, "one row version in both snapshots, written in one transaction with one batch", first, second
+    return (LINKED, "the pre-open measured a reference; one row version in both snapshots, written in one"
+                    " transaction with one batch", first, second)
 
 
 def label(receipt: Mapping[str, Any]) -> str:
-    """``near_close``, ``other`` or ``unknown`` for one receipt. Only a LINKED receipt gives a label."""
-    batches = receipt.get("batches")
+    """``near_close``, ``other`` or ``unknown`` for one receipt taken alone.
+
+    Not enough for a report: the receipt must also be the session's only one and point at the line
+    the trial uses for that session. Reports use ``session_labels``.
+    """
+    batches, preopen = receipt.get("batches"), receipt.get("preopen")
     if receipt.get("status") != LINKED or not isinstance(batches, list) or len(batches) != 1:
+        return "unknown"
+    if not isinstance(preopen, Mapping) or preopen.get("reference_measured") is not True:
         return "unknown"
     source = batches[0].get("capture_source") if isinstance(batches[0], Mapping) else None
     if not isinstance(source, str) or not source:
@@ -291,13 +415,44 @@ def read_receipts(path: Path) -> list[dict[str, Any]]:
     return receipts
 
 
-def session_labels(path: Path) -> dict[str, str]:
-    """session_date -> label, from a verified receipts file. Two receipts for one session make it unknown."""
-    seen: dict[str, list[str]] = {}
+def session_inputs(path: Path, paper_log: Path) -> dict[str, dict[str, str]]:
+    """session_date -> {"input": label, "why": reason}, from a verified receipts file and the paper log.
+
+    A label other than unknown needs all of: one receipt for the session; that receipt ``LINKED``
+    with one named writer; and its pre-open line (offset and SHA-256) equal to the line the trial
+    uses for that session in the log as it is now. A session with no receipt is not in the result:
+    the caller reports it unknown.
+    """
+    seen: dict[str, list[dict[str, Any]]] = {}
     for receipt in read_receipts(path):
         if isinstance(receipt.get("session_date"), str):
-            seen.setdefault(receipt["session_date"], []).append(label(receipt))
-    return {day: labels[0] if len(labels) == 1 else "unknown" for day, labels in seen.items()}
+            seen.setdefault(receipt["session_date"], []).append(receipt)
+    effective = effective_preopen_lines(paper_log)
+    out: dict[str, dict[str, str]] = {}
+    for day, receipts in seen.items():
+        receipt = receipts[0]
+        preopen = receipt.get("preopen")
+        current = None if effective is None else effective.get(day)
+        if len(receipts) != 1:
+            verdict, why = "unknown", f"{len(receipts)} receipts for this session"
+        elif label(receipt) == "unknown":
+            verdict, why = "unknown", f"{receipt.get('status')}: {receipt.get('reason')}"
+        elif effective is None:
+            verdict, why = "unknown", "the paper log is missing or has a line that does not parse"
+        elif current is None:
+            verdict, why = "unknown", "the paper log has no pre-open line for this session"
+        elif (preopen.get("log_offset"), preopen.get("line_sha256")) != (current["log_offset"], current["line_sha256"]):
+            verdict, why = "unknown", ("the receipt's pre-open line is not the one the trial uses for this session"
+                                       " (a later line replaced it, or the log changed)")
+        else:
+            verdict, why = label(receipt), "one LINKED receipt for the session's effective pre-open line"
+        out[day] = {"input": verdict, "why": why}
+    return out
+
+
+def session_labels(path: Path, paper_log: Path) -> dict[str, str]:
+    """session_date -> ``near_close``, ``other`` or ``unknown``. The only label a report may use."""
+    return {day: found["input"] for day, found in session_inputs(path, paper_log).items()}
 
 
 def append_receipt(path: Path, receipt: dict[str, Any]) -> dict[str, Any]:
@@ -341,9 +496,10 @@ def _verify(path: Path) -> int:
         _report({"status": "BROKEN", "reason": str(exc), "receipts": str(path)})
         return 1
     counts: dict[str, int] = {}
-    for day_label in session_labels(path).values():
+    for day_label in session_labels(path, log_path()).values():
         counts[day_label] = counts.get(day_label, 0) + 1
-    _report({"status": "VERIFIED", "receipts": str(path), "lines": len(receipts), "sessions": counts})
+    _report({"status": "VERIFIED", "receipts": str(path), "lines": len(receipts), "sessions": counts,
+             "paper_log_readable": effective_preopen_lines(log_path()) is not None})
     return 0
 
 
@@ -445,7 +601,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             if failure is not None and after is None and status == "NOT_BRACKETED":
                 reason = f"{reason} ({failure})"
         written = append_receipt(receipts, {
-            "kind": "read_receipt", "receipt_version": 1, "ticker": TICKER,
+            "kind": "read_receipt", "receipt_version": 2, "ticker": TICKER,
             "session_date": session_day.isoformat(), "status": status, "reason": reason,
             "bracket": {"opened_at": opened_at.isoformat(), "closed_at": closed_at.isoformat(),
                         "log_offset": offset},
@@ -457,8 +613,11 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             "writer_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "written_at": clock().isoformat(),
         })
+        # The label as a report would see it now, not the receipt's own: a second receipt for the
+        # session, or a line that is no longer the session's effective one, already makes it unknown.
+        shown = session_inputs(receipts, paper_log).get(written["session_date"], {})
         _report({"status": status, "reason": reason, "session_date": written["session_date"],
-                 "input": label(written)})
+                 "input": shown.get("input", "unknown")})
         return 0
     finally:
         try:

@@ -72,7 +72,7 @@ ALLOWED_RAW_READS: dict[str, int] = {
     "scripts/checks/cboe_clock_pg.py": 4,
     # Read receipt for the GEX-levels v1 paper log: one statement over the daily
     # row and the batches sharing its transaction. It selects version ids (xmin,
-    # ctid), the row's write time, whether a spot exists, and a batch's id,
+    # ctid), the row's write time, whether a spot above zero exists, and a batch's id,
     # writer, provider, ordinal and completion time. No price, IV, OI or chain
     # value is selected, so none can leave; the receipts file is local to
     # grid-svr and is not served or mirrored

@@ -5,15 +5,21 @@ Pins (2026-12-11):
 * ``scripts/run_gex_levels_read_receipt.py`` opens a bracket only on a weekday
   between 08:30:00 and 08:44:30 New York, and otherwise touches nothing;
 * a receipt is LINKED only when one pre-open record was written inside the
-  bracket, its own start time is inside the bracket, the reference row's
-  version is the same in both snapshots, and exactly one batch shares that
-  version's transaction; every other sequence gets its own status and the
-  label unknown;
+  bracket, its own start time is inside the bracket, the record shows that the
+  pinned engine produced a measured reference, the reference row's version is
+  the same in both snapshots, and exactly one batch shares that version's
+  transaction; every other sequence gets its own status and the label unknown;
+* a pre-open that stopped before the reference (a stale chain, an engine that
+  had no spot) is never linked, however well the row and batch match; an
+  exclusion after the reference (``ref_mismatch``) does not undo the read;
+* a session's label holds only while the receipt's line is the pre-open line
+  the trial itself uses for that session (the last one for the date);
 * the label is the linked batch's writer: ``options_closing`` is near-close,
   anything else is other; nothing is inferred from a date or a schedule;
 * the trial's note's two worked examples come out as the note says;
-* from the paper log only ``kind``, ``session_date``, ``run_at`` and
-  ``chain.snap_date`` are taken; the SQL selects no price or chain value;
+* from a pre-open line only ``session_date``, ``run_at``, ``chain.snap_date``,
+  ``code_sha``, the exclusion fields and one yes/no are kept, never a level,
+  price or outcome; the SQL selects no price or chain value;
 * the receipts file is an append-only hash chain that refuses to grow once
   broken, and it is never inside the trial's log directory;
 * the unit and timer templates are what the install note says.
@@ -63,14 +69,39 @@ def _row(xid: str, batches: list[dict[str, Any]], *, named: str | None = "same",
             "has_spot": has_spot, "named_batch": named, "batches": batches}
 
 
-def _preopen_line(*, run_at: datetime, session: date = SESSION, chain_day: str | None = CHAIN_DAY) -> bytes:
-    """A pre-open record shaped like the pinned code's, with values a receipt must never copy."""
-    record = {"chain": {"created_at": "2026-12-11T20:54:03+00:00", "snap_date": chain_day} if chain_day else None,
-              "code_sha": "07e1fc16", "engine": {"spot": 123.45, "regime": "SECRET"}, "excluded": False,
-              "exclusion_reason": None, "kind": "preopen", "levels": {"real": {"gamma_flip": 999.9}},
-              "p0": {"price": 678.9}, "ref_mismatch_pct": 0.0011, "run_at": run_at.isoformat(),
-              "session_date": session.isoformat(), "vix_prev_close": 17.7}
-    return (json.dumps(record, sort_keys=True) + "\n").encode()
+PINNED = "07e1fc162e9f1cf9e28eaa104ac7f461a90a75dd"
+# The pinned adapter's two result shapes (engine_adapter.LevelsResult minus ``raw``), with values a
+# receipt must never copy.
+ENGINE_OK = {"available": True, "unavailable_reason": None, "spot": 123.45, "spot_source": "SOURCE-TEXT",
+             "gamma_flip": 999.9, "gamma_flip_crossings": 1, "engine_put_wall": 555.5, "engine_call_wall": 777.7,
+             "gex_aggregate": 4242.42, "gex_normalized": 0.4242, "regime": "SECRET"}
+ENGINE_DOWN = {"available": False, "unavailable_reason": "no measured spot price for SPY", "spot": None,
+               "spot_source": None, "gamma_flip": None, "gamma_flip_crossings": None, "engine_put_wall": None,
+               "engine_call_wall": None, "gex_aggregate": None, "gex_normalized": None, "regime": None}
+_UNSET: Any = object()
+
+
+def _preopen_record(*, run_at: datetime, session: date = SESSION, chain_day: str | None = CHAIN_DAY,
+                    exit: str | None = None, engine: Any = _UNSET, **over: Any) -> dict[str, Any]:
+    """A pre-open record as the pinned release writes it at each of its exits (preopen.run_preopen)."""
+    before_chain = exit in ("market_closed", "late_preopen", "no_chain") or chain_day is None
+    if engine is _UNSET:
+        engine = None if before_chain or exit == "stale_chain" else (
+            ENGINE_DOWN if exit == "engine_unavailable" else ENGINE_OK)
+    done = exit is None and not before_chain
+    record = {"chain": None if before_chain else {"created_at": "2026-12-11T20:54:03+00:00", "snap_date": chain_day},
+              "code_sha": PINNED, "engine": engine, "excluded": exit is not None, "exclusion_reason": exit,
+              "kind": "preopen", "levels": {"real": {"gamma_flip": 999.9}} if done else None,
+              "p0": {"price": 678.9} if exit in (None, "ref_mismatch") and not before_chain else None,
+              "ref_mismatch_pct": 0.0011 if exit in (None, "ref_mismatch") and not before_chain else None,
+              "run_at": run_at.isoformat(), "session_date": session.isoformat(),
+              "vix_prev_close": {"price": 17.7} if exit in (None, "ref_mismatch") and not before_chain else None}
+    record.update(over)
+    return record
+
+
+def _preopen_line(**how: Any) -> bytes:
+    return (json.dumps(_preopen_record(**how), sort_keys=True) + "\n").encode()
 
 
 class _World:
@@ -217,8 +248,8 @@ def test_what_the_row_holds_at_reporting_does_not_enter_into_it(world: _World,
     row = _row("900", [_batch(B7, "options_closing")])
     _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
     world.run(capsys)
-    # Nothing but the receipts file is consulted for the label: no database, no clock.
-    assert rr.session_labels(world.receipts) == {SESSION.isoformat(): "near_close"}
+    # Only the receipts file and the paper log are consulted for the label: no database, no clock.
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
 
 
 # ── every other sequence is unknown ─────────────────────────────────────────
@@ -348,14 +379,25 @@ def test_a_failed_opening_snapshot_writes_nothing(world: _World, capsys: pytest.
 
 # ── the label, and nothing inferred ─────────────────────────────────────────
 
+_READ = {"preopen": {"reference_measured": True}}
+
+
 @pytest.mark.parametrize("receipt, expected", [
-    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")]}, "near_close"),
-    ({"status": "LINKED", "batches": [_batch(A3, "oracle_forward")]}, "other"),
-    ({"status": "CHANGED", "batches": [_batch(B7, "options_closing")]}, "unknown"),
-    ({"status": "LINKED", "batches": []}, "unknown"),
-    ({"status": "LINKED", "batches": [_batch(B7, "options_closing"), _batch(B9, "options_closing")]}, "unknown"),
-    ({"status": "LINKED", "batches": [{"capture_batch_id": B7, "capture_source": None}]}, "unknown"),
-    ({"status": "LINKED"}, "unknown"),
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")], **_READ}, "near_close"),
+    ({"status": "LINKED", "batches": [_batch(A3, "oracle_forward")], **_READ}, "other"),
+    ({"status": "CHANGED", "batches": [_batch(B7, "options_closing")], **_READ}, "unknown"),
+    ({"status": "LINKED", "batches": [], **_READ}, "unknown"),
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing"), _batch(B9, "options_closing")], **_READ},
+     "unknown"),
+    ({"status": "LINKED", "batches": [{"capture_batch_id": B7, "capture_source": None}], **_READ}, "unknown"),
+    ({"status": "LINKED", **_READ}, "unknown"),
+    # A receipt that does not itself say the reference was measured gives no label, whatever its status.
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")]}, "unknown"),
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")], "preopen": None}, "unknown"),
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")], "preopen": {"reference_measured": "yes"}},
+     "unknown"),
+    ({"status": "LINKED", "batches": [_batch(B7, "options_closing")], "preopen": {"reference_measured": False}},
+     "unknown"),
     ({}, "unknown"),
 ])
 def test_only_a_linked_receipt_with_one_named_writer_gives_a_label(receipt: dict[str, Any], expected: str) -> None:
@@ -368,29 +410,213 @@ def test_the_near_close_writer_is_the_closing_captures_own_label() -> None:
     assert rr.NEAR_CLOSE_SOURCE == roc.CLOSING_CAPTURE_SOURCE
 
 
+def _log_with(tmp_path: Path, *lines: bytes) -> tuple[Path, list[dict[str, Any]]]:
+    """A paper log holding ``lines``, and where each one sits (offset and SHA-256)."""
+    log = tmp_path / "log" / "gex_levels_v1.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    log.write_bytes(b"".join(lines))
+    where, offset = [], 0
+    for line in lines:
+        where.append({"log_offset": offset, "line_sha256": hashlib.sha256(line[:-1]).hexdigest()})
+        offset += len(line)
+    return log, where
+
+
+def _linked(day: str, where: dict[str, Any], source: str = "options_closing") -> dict[str, Any]:
+    return {"session_date": day, "status": "LINKED", "batches": [_batch(B7, source)],
+            "preopen": dict(where, reference_measured=True)}
+
+
 def test_a_session_without_a_receipt_has_no_label_and_two_receipts_make_it_unknown(tmp_path: Path) -> None:
     path = tmp_path / "r" / "read_receipts.jsonl"
-    linked = {"session_date": "2026-12-14", "status": "LINKED", "batches": [_batch(B7, "options_closing")]}
-    rr.append_receipt(path, linked)
-    rr.append_receipt(path, dict(linked, session_date="2026-12-15"))
-    rr.append_receipt(path, dict(linked, session_date="2026-12-15"))
-    labels = rr.session_labels(path)
+    log, (mon, tue) = _log_with(tmp_path, _preopen_line(run_at=_ny(SESSION, 8, 45)),
+                                _preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
+    rr.append_receipt(path, _linked("2026-12-14", mon))
+    rr.append_receipt(path, _linked("2026-12-15", tue))
+    rr.append_receipt(path, _linked("2026-12-15", tue))
+    labels = rr.session_labels(path, log)
     assert labels == {"2026-12-14": "near_close", "2026-12-15": "unknown"}
     assert "2026-12-11" not in labels          # no receipt: the caller reports unknown, never a guess
+    assert rr.session_inputs(path, log)["2026-12-15"]["why"] == "2 receipts for this session"
+
+
+# ── the label holds only for the line the trial itself uses ─────────────────
+
+def test_a_receipt_followed_by_a_newer_preopen_line_for_the_session_is_unknown(world: _World,
+                                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    _code, report, (receipt,) = world.run(capsys)
+    assert (report["status"], report["input"]) == ("LINKED", "near_close")
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
+    # A second pre-open for the same session is appended later (a re-run). The pinned release now pairs
+    # the session with that line (postclose._find_latest_preopen: the last one wins), not the receipt's.
+    world.now = _ny(SESSION, 9, 5)
+    world.preopen_runs()
+    found = rr.session_inputs(world.receipts, world.log)[SESSION.isoformat()]
+    assert found["input"] == "unknown" and "not the one the trial uses" in found["why"]
+    assert rr.label(receipt) == "near_close"            # the receipt alone still looks fine: never use it alone
+    effective = rr.effective_preopen_lines(world.log)[SESSION.isoformat()]
+    assert effective["preopen_lines"] == 2 and effective["log_offset"] > receipt["preopen"]["log_offset"]
+    assert rr.main(["--verify"]) == 0
+    assert json.loads(capsys.readouterr().out.split(" ", 1)[1])["sessions"] == {"unknown": 1}
+
+
+def test_a_later_line_for_another_session_or_another_kind_changes_nothing(world: _World,
+                                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    world.run(capsys)
+    with open(world.log, "ab") as stream:
+        stream.write(b'{"kind": "postclose", "session_date": "' + SESSION.isoformat().encode() + b'"}\n')
+        stream.write(_preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15)))
+        stream.write(b'{"kind": "preopen", "session_date": "' + SESSION.isoformat().encode())   # unfinished
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "near_close"}
+
+
+@pytest.mark.parametrize("damage", ["missing", "unparsable", "rewritten", "session_line_gone"])
+def test_a_log_that_no_longer_holds_the_receipts_line_gives_no_label(world: _World, capsys: pytest.CaptureFixture[str],
+                                                                     damage: str) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    world.run(capsys)
+    data = world.log.read_bytes()
+    if damage == "missing":
+        world.log.unlink()
+    elif damage == "unparsable":
+        world.log.write_bytes(data + b"{not json}\n")
+    elif damage == "rewritten":                        # same length, same place, one character changed
+        world.log.write_bytes(data.replace(b'"SECRET"', b'"SECRES"'))
+    else:
+        world.log.write_bytes(data.split(b"\n")[0] + b"\n")
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "unknown"}
+
+
+def test_the_effective_line_is_the_last_preopen_line_for_each_date(tmp_path: Path) -> None:
+    first = _preopen_line(run_at=_ny(SESSION, 8, 45))
+    other = _preopen_line(run_at=_ny(date(2026, 12, 15), 8, 45), session=date(2026, 12, 15))
+    again = _preopen_line(run_at=_ny(SESSION, 9, 1))
+    log, where = _log_with(tmp_path, first, b"\n", other, b'{"kind": "postclose", "session_date": "2026-12-14"}\n', again)
+    lines = rr.effective_preopen_lines(log)
+    assert lines == {"2026-12-14": dict(where[4], preopen_lines=2), "2026-12-15": dict(where[2], preopen_lines=1)}
+    # The same rule as the pinned release's own readers, quoted so a change of rule there is noticed here.
+    assert "last ``preopen`` line for a date wins" in rr.effective_preopen_lines.__doc__
+    assert rr.effective_preopen_lines(tmp_path / "absent.jsonl") is None
+
+
+# ── did the pre-open read a reference at all? ───────────────────────────────
+
+@pytest.mark.parametrize("exit, measured", [
+    (None, True),                       # the four shapes in the live log on 2026-12-11: 43 of these,
+    ("ref_mismatch", True),             # 10 of these (excluded after the reference was measured),
+    ("stale_chain", False),             # 1 of these (chain recorded, engine never called),
+    ("market_closed", False),           # 1 of these; the rest are the pinned release's other exits
+    ("data_unavailable", True),
+    ("engine_unavailable", False),
+    ("no_chain", False),
+    ("late_preopen", False),
+])
+def test_each_exit_of_the_pinned_preopen_is_before_or_after_the_reference(exit: str | None, measured: bool) -> None:
+    record = _preopen_record(run_at=_ny(SESSION, 8, 45), exit=exit)
+    assert rr.attest_reference(record)[0] is measured
+    assert (exit in rr.EXITS_BEFORE_REFERENCE, exit in rr.EXITS_AFTER_REFERENCE) == (
+        exit is not None and not measured, exit is not None and measured)
+
+
+def test_a_stale_chain_with_a_matching_row_and_batch_is_not_linked(world: _World,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    # The pinned pre-open records its chain, then stops at the stale-chain gate without calling the engine.
+    # The row for that chain's day is stable and was written with one closing batch: everything else matches.
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, exit="stale_chain")
+    code, report, (receipt,) = world.run(capsys)
+    assert (code, report["status"], report["input"]) == (0, "NO_MEASURED_REFERENCE", "unknown")
+    assert "stale_chain" in report["reason"] and receipt["preopen"]["chain_snap_date"] == CHAIN_DAY
+    assert receipt["preopen"]["reference_measured"] is False and receipt["batches"] == [] and receipt["row"] is None
+    assert rr.label(receipt) == "unknown"
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "unknown"}
+
+
+def test_an_engine_that_failed_before_its_spot_is_not_linked(world: _World, capsys: pytest.CaptureFixture[str]) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, exit="engine_unavailable")
+    _code, report, (receipt,) = world.run(capsys)
+    assert (report["status"], report["input"]) == ("NO_MEASURED_REFERENCE", "unknown")
+    assert "engine_unavailable" in report["reason"] and receipt["preopen"]["exclusion_reason"] == "engine_unavailable"
+
+
+@pytest.mark.parametrize("exit", ["ref_mismatch", "data_unavailable"])
+def test_an_exclusion_after_the_reference_does_not_undo_the_read(world: _World, capsys: pytest.CaptureFixture[str],
+                                                                 exit: str) -> None:
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, exit=exit)
+    _code, report, (receipt,) = world.run(capsys)
+    assert (report["status"], report["input"]) == ("LINKED", "near_close")
+    assert (receipt["preopen"]["excluded"], receipt["preopen"]["exclusion_reason"]) == (True, exit)
+    assert receipt["preopen"]["reference_measured"] is True
+
+
+@pytest.mark.parametrize("name, over", [
+    ("another release wrote the record", {"code_sha": "0" * 40}),
+    ("a short code id", {"code_sha": "07e1fc16"}),
+    ("no code id", {"code_sha": None}),
+    ("the engine result is missing", {"engine": None}),
+    ("the engine result is not a mapping", {"engine": "available"}),
+    ("availability is not a plain yes", {"engine": dict(ENGINE_OK, available="true")}),
+    ("availability is absent", {"engine": {k: v for k, v in ENGINE_OK.items() if k != "available"}}),
+    ("available, but no reference", {"engine": dict(ENGINE_OK, spot=None)}),
+    ("the reference is text", {"engine": dict(ENGINE_OK, spot="123.45")}),
+    ("the reference is a yes/no", {"engine": dict(ENGINE_OK, spot=True)}),
+    ("the reference is zero", {"engine": dict(ENGINE_OK, spot=0.0)}),
+    ("the reference is below zero", {"engine": dict(ENGINE_OK, spot=-1.0)}),
+    ("the reference is not a number", {"engine": dict(ENGINE_OK, spot=float("nan"))}),
+    ("the reference is infinite", {"engine": dict(ENGINE_OK, spot=float("inf"))}),
+    ("no regime, so not the pinned success shape", {"engine": dict(ENGINE_OK, regime=None)}),
+    ("the excluded flag is missing", {"excluded": None}),
+    ("the excluded flag is text", {"excluded": "false"}),
+    ("not excluded, yet a reason is given", {"exclusion_reason": "ref_mismatch"}),
+    ("excluded with no reason", {"excluded": True}),
+    ("excluded for a reason this check does not know", {"excluded": True, "exclusion_reason": "something_new"}),
+    ("an exit before the reference, even with a full engine result",
+     {"excluded": True, "exclusion_reason": "stale_chain"}),
+])
+def test_a_missing_or_uncertain_flag_is_not_a_read(world: _World, capsys: pytest.CaptureFixture[str],
+                                                   name: str, over: dict[str, Any]) -> None:
+    assert rr.attest_reference(_preopen_record(run_at=_ny(SESSION, 8, 45), **over))[0] is False, name
+    row = _row("900", [_batch(B7, "options_closing")])
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, **over)
+    _code, report, (receipt,) = world.run(capsys)
+    assert (report["status"], report["input"]) == ("NO_MEASURED_REFERENCE", "unknown"), name
+    assert receipt["preopen"]["exclusion_reason"] in (None, "ref_mismatch", "stale_chain", "unrecognised")
+
+
+def test_the_attestation_is_about_the_pinned_release_and_its_named_exits() -> None:
+    assert rr.PINNED_CODE_SHA == PINNED and len(PINNED) == 40
+    # The pinned config's nine exclusions: seven belong to the pre-open, two to the post-close.
+    assert rr.EXITS_BEFORE_REFERENCE | rr.EXITS_AFTER_REFERENCE == {
+        "market_closed", "late_preopen", "no_chain", "stale_chain", "engine_unavailable", "data_unavailable",
+        "ref_mismatch"}
+    assert not rr.EXITS_BEFORE_REFERENCE & rr.EXITS_AFTER_REFERENCE
 
 
 # ── what is read, and what is kept ──────────────────────────────────────────
 
-def test_only_four_fields_of_the_preopen_record_reach_the_receipt(world: _World,
-                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("exit", [None, "ref_mismatch", "engine_unavailable"])
+def test_no_level_price_or_outcome_of_the_preopen_record_reaches_the_receipt(world: _World,
+                                                                             capsys: pytest.CaptureFixture[str],
+                                                                             exit: str | None) -> None:
     row = _row("900", [_batch(B7, "options_closing")])
-    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
+    _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)}, exit=exit)
     world.run(capsys)
     text = world.receipts.read_text()
     receipt = json.loads(text)
-    assert set(receipt["preopen"]) == {"session_date", "run_at", "chain_snap_date", "log_offset", "line_sha256"}
-    for kept_out in ("123.45", "678.9", "999.9", "17.7", "0.0011", "SECRET", "gamma_flip", '"levels"', '"p0"',
-                     '"engine"', '"excluded"', '"vix_prev_close"', '"ref_mismatch_pct"'):
+    assert set(receipt["preopen"]) == {"session_date", "run_at", "chain_snap_date", "code_sha", "excluded",
+                                       "exclusion_reason", "reference_measured", "reference_note", "log_offset",
+                                       "line_sha256"}
+    assert receipt["preopen"]["code_sha"] == PINNED and isinstance(receipt["preopen"]["reference_measured"], bool)
+    for kept_out in ("123.45", "678.9", "999.9", "17.7", "0.0011", "555.5", "777.7", "4242", "SECRET", "SOURCE-TEXT",
+                     "no measured spot price", "gamma_flip", '"levels"', '"p0"', '"engine"', '"spot"', '"regime"',
+                     '"unavailable_reason"', '"vix_prev_close"', '"ref_mismatch_pct"'):
         assert kept_out not in text
     # The receipt points at the exact record without copying it.
     data = world.log.read_bytes()
@@ -406,7 +632,8 @@ def test_the_snapshot_selects_no_price_and_no_chain_value() -> None:
                    "clock_metadata", "provider_regular_market_at", "b.spot_price", "ods.*", "b.*", " * "):
         assert column not in selected
     # The spot appears once, as a yes/no; the wing metadata appears once, for the batch id it names.
-    assert re.findall(r"spot_price[^,]*", selected) == ["spot_price IS NOT NULL) AS has_spot"]
+    assert re.findall(r"spot_price[^,]*", selected) == ["spot_price > 0"]
+    assert "COALESCE(ods.spot_price > 0, false) AS has_spot" in selected
     assert re.findall(r"wing_iv_metadata[^,]*", selected) == ["wing_iv_metadata->>'capture_batch_id' AS named_batch"]
     assert "b.xmin::text = ods.xmin::text" in rr._SNAPSHOT_SQL
     assert "b.ticker = ods.ticker AND b.snap_date = ods.signal_date" in rr._SNAPSHOT_SQL
@@ -487,7 +714,7 @@ def test_the_receipts_file_is_a_hash_chain_outside_the_trials_log_directory(worl
     assert first["prev_sha256"] is None and second["prev_sha256"] == hashlib.sha256(lines[0]).hexdigest()
     assert first["writer_sha256"] == hashlib.sha256(Path(rr.__file__).read_bytes()).hexdigest()
     # Two receipts for one session: neither is trusted.
-    assert rr.session_labels(world.receipts) == {SESSION.isoformat(): "unknown"}
+    assert rr.session_labels(world.receipts, world.log) == {SESSION.isoformat(): "unknown"}
     assert rr.main(["--verify"]) == 0
     assert '"status": "VERIFIED"' in capsys.readouterr().out
 
@@ -507,7 +734,7 @@ def test_a_broken_receipts_file_is_refused_and_never_appended_to(world: _World, 
         broken = lines[0] + b"\n" + lines[1]
     world.receipts.write_bytes(broken)
     with pytest.raises(ValueError):
-        rr.session_labels(world.receipts)
+        rr.session_labels(world.receipts, world.log)
     assert rr.main(["--verify"]) == 1 and '"status": "BROKEN"' in capsys.readouterr().out
     row = _row("900", [_batch(B7, "options_closing")])
     _morning(world, {CHAIN_DAY: row}, {CHAIN_DAY: dict(row)})
