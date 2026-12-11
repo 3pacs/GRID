@@ -58,6 +58,12 @@ from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 # ── Contagion-specific tunables ────────────────────────────────────────────
 
 MIN_ABS_MARGIN_IMPACT: float = 0.01
+# A margin impact is a fraction (-0.023 = -2.3%). Beyond +/-10 (1,000%) it is not a usable input: a
+# huge finite value made pick_expiry overflow and the whole route return 500 (#1583).
+MAX_ABS_MARGIN_IMPACT: float = 10.0
+# Dealer-context levels read as prices: finite, else None (an infinite call wall must not pick the
+# strike, and a NaN level must not reach the journal's JSON).
+_DEALER_LEVEL_KEYS = ("gamma_wall", "put_wall", "call_wall", "flip_level", "spot")
 DEFAULT_CONFIDENCE_NO_HISTORY: float = 0.55
 
 # Where a ticket's confidence and kelly size come from (#959). Only a measured backtest accuracy is a
@@ -358,11 +364,12 @@ def _build_thesis(
     path = victim.get("path") or []
     chain_descr = " → ".join(path) if path else f"{prediction.shock_node} → {ticker}"
     price_move_pct = abs(margin_pct) * 2.0
-    magnitude_pct = prediction.magnitude * 100.0
+    magnitude = _finite_float(prediction.magnitude)
+    magnitude_txt = "n/a" if magnitude is None else f"{magnitude * 100.0:.0f}%"
 
     return (
         f"LEVER: {prediction.shock_node} {shock_type_h} "
-        f"(magnitude {magnitude_pct:.0f}%, shock_node={prediction.shock_node}). "
+        f"(magnitude {magnitude_txt}, shock_node={prediction.shock_node}). "
         f"CONDITION: {ticker} exposed via supply chain "
         f"({chain_descr}). "
         f"THESIS: {margin_pct:+.1f}% margin hit translates to "
@@ -384,6 +391,18 @@ def _finite_float(value: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _finite_dealer_context(ctx: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A copy of ``ctx`` whose price levels are finite positive numbers or None."""
+    if not isinstance(ctx, dict):
+        return None
+    out = dict(ctx)
+    for key in _DEALER_LEVEL_KEYS:
+        if key in out:
+            f = _finite_float(out[key])
+            out[key] = f if f is not None and f > 0 else None
+    return out
+
+
 def _build_single_ticket(
     engine: Engine,
     prediction: ContagionRow,
@@ -402,6 +421,8 @@ def _build_single_ticket(
     margin = _finite_float(victim.get("margin_impact_pct"))
     if margin is None:
         return None, "margin_impact not a finite number"
+    if abs(margin) > MAX_ABS_MARGIN_IMPACT:
+        return None, f"margin_impact out of range ({margin:.4g})"
     if abs(margin) < MIN_ABS_MARGIN_IMPACT:
         return None, f"margin_impact too small ({margin:.4f})"
 
@@ -411,15 +432,17 @@ def _build_single_ticket(
 
     # GEX-7: unified dealer-context loader — crypto goes through dealer_flow,
     # equity through dealer_gamma. Schema is identical so no downstream change.
-    gamma_ctx = _load_dealer_context(engine, ticker)
+    gamma_ctx = _finite_dealer_context(_load_dealer_context(engine, ticker))
 
     spot = _finite_float(signal.get("spot_price"))
     if spot is None or spot <= 0:
         return None, "spot price not a finite positive number"
-    # A stored IV that is NaN or infinite is refused. A missing IV keeps the 0.30 pricing default.
+    # A stored IV that is not a finite positive number (NaN, infinite, 0, negative) is refused: it
+    # cannot price a premium. Before #1583 a stored 0 was silently priced at the 0.30 default. A
+    # missing IV (None) still gets that default from _load_options_signal.
     iv_atm = _finite_float(signal.get("iv_atm") if signal.get("iv_atm") is not None else 0.30)
-    if iv_atm is None:
-        return None, "iv_atm not a finite number"
+    if iv_atm is None or iv_atm <= 0:
+        return None, "iv_atm not a finite positive number"
     max_pain = _finite_float(signal.get("max_pain"))
 
     direction = "short" if margin < 0 else "long"
