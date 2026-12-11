@@ -181,7 +181,8 @@ def test_d1_status_names_the_unqualified_clock_not_g2(manifest: dict) -> None:
     status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
     assert status["D1-F1"] == status["D1-F2"]
     blocked = status["D1-F1"].split(";")[0]
-    assert blocked.startswith("BLOCKED:") and "G2" not in blocked.split(",") + blocked.split(" ")
+    assert blocked.startswith("BLOCKED:")
+    assert "G2" not in [g.strip() for g in blocked.removeprefix("BLOCKED:").split(",")]
     assert "sec.edgar.8k_acceptance" in status["D1-F1"] and "clock 4 (durable visibility) unqualified" in status["D1-F1"]
 
 

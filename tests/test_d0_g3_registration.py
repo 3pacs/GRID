@@ -222,3 +222,53 @@ def test_the_closure_states_the_receipts_numbers(receipt: dict, store: dict) -> 
     assert f"from {years['2012']['NO_PRICE_FILE_AT_A']:,} in 2012 to {years['2025']['NO_PRICE_FILE_AT_A']:,} in 2025" in text
     msc = receipt["multiple_share_classes_by_year"].values()
     assert f"{min(msc)}-{max(msc)} a year" in text
+
+
+def test_no_price_refusals_are_attributed_only_as_far_as_measured(receipt: dict, store: dict, manifest: dict) -> None:
+    """#1635 review 1: the receipt measures a lower bound of no-price refusals explained by unpriced companies."""
+    measured = sum(receipt["coverage"]["no_price_file_and_only_unpriced_companies_under_the_ciks_tickers_by_year"].values())
+    assert measured < receipt["by_status"]["NO_PRICE_FILE_AT_A"]
+    no_panel = store["included_without_prices"] + store["included_with_prices_never_traded"]
+    body = _json("g3_closure.json")
+    t = _entry(manifest, TIINGO)["missingness"]
+    for text in (" ".join(body["does_not"]), t):
+        assert f"at least {measured:,} of" in text and "lower bound" in text
+        assert f"{receipt['by_status']['NO_PRICE_FILE_AT_A']:,}" in text
+        assert f"{no_panel:,} have no panel file" in text
+        assert "because Tiingo" not in text  # no causal claim beyond the measured bound
+    assert f"at least {measured:,} of the {receipt['by_status']['NO_PRICE_FILE_AT_A']:,}" in _entry(manifest, UNIVERSE)["notes"]
+
+
+def test_the_universe_notes_state_the_receipts_numbers(receipt: dict) -> None:
+    from analysis.d0_manifest import MANIFEST_PATH
+    m = json.loads((ROOT / MANIFEST_PATH).read_text(encoding="utf-8"))
+    notes = _entry(m, UNIVERSE)["notes"]
+    ident = receipt["identity"]
+    split = ident["acquirer_residual_by_status_and_claim_start"]["MEMBER"]
+    assert f"{ident['acquirer_residual_ticker_not_held_at_a_by_status']['MEMBER']:,} member events" in notes
+    assert f"{split['claim_began_over_400_days_before']:,} by a claim begun more than 400 days" in notes
+    assert f"{split['claim_began_31_400_days_before']:,} by one begun 31-400 days" in notes
+    assert f"{split['claim_began_0_30_days_before_file_end']} by one begun within 30 days" in notes
+    assert f"{ident['stale_tail_other_holder_on_s_by_status']['MEMBER']:,} member events have another entity" in notes
+    assert f"{ident['resolved_events_with_overlapping_rows_on_s_or_a_by_status']['MEMBER']:,} member events belong" in notes
+
+
+def test_the_closure_leaves_the_exclusion_rule_and_identity_look_ahead_open(manifest: dict) -> None:
+    """#1635 review notes 2 and 3: neither is settled by closing G3."""
+    does_not = " ".join(_json("g3_closure.json")["does_not"])
+    assert "section 5.4 rule 1" in does_not and "ruled before any look" in does_not
+    assert "identity look-ahead" in does_not and "5.1 and 7.7" in does_not
+    assert "ruling on the identity rules' use of later data" in \
+        _entry(manifest, UNIVERSE)["clocks"]["durable_visibility"]["reason"]
+
+
+def test_the_identity_export_is_the_one_the_run_read(summary: dict, manifest: dict) -> None:
+    exp = _json("g3_security_master_export.result.json")
+    assert exp["file_sha256"] == summary["inputs"]["identifiers_sha256"]
+    assert exp["script_sha256"] == _sha(REC / "g3_security_master_export.py")
+    u = _entry(manifest, UNIVERSE)["receipts"]
+    assert A.file_receipt_errors({"path": u["identity_export_snapshot"], "sha256": u["identity_export_receipt_sha256"]},
+                                 ROOT, "export") == []
+    rows = exp["rows"]
+    assert (f"{rows['security_master']:,} security_master rows, {rows['security_identifiers_cik']:,} CIK and "
+            f"{rows['security_identifiers_ticker']:,} ticker identifier rows") in u["source_version"]
