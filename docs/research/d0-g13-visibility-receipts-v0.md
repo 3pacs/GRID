@@ -174,9 +174,14 @@ A `BEFORE INSERT ... FOR EACH ROW` trigger, `people_event_receipt_fill`, does al
 Guards follow the house pattern: `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` refuse (as on
 `people_event_revisions`), and the runtime role gets `SELECT, INSERT` only, so append-only is also a
 privilege. The same migration should also:
+- switch the three existing people_events triggers to `ENABLE ALWAYS` (`ALTER TABLE people_events ENABLE
+  ALWAYS TRIGGER people_events_guard_trg`, and likewise `people_events_revision_trg` and
+  `people_events_version_floor_trg`; today they are plain `ENABLE`, which step 2 would refuse), and create
+  the receipt triggers `ENABLE ALWAYS`;
 - refuse a caller-supplied `people_events.ingested_at` that is not `now()`;
-- refuse a direct INSERT into `people_event_revisions` (`pg_trigger_depth() = 0`, as
-  `market_state_daily_revisions` does). Today the runtime role may insert revisions, and a forged one with a
+- refuse a direct INSERT into `people_event_revisions`: a `BEFORE INSERT` trigger on it that raises when
+  `pg_trigger_depth() < 2` (inside that trigger the depth is 1 for a direct INSERT and 2 when the insert
+  comes from `people_events_revision_trg`), as `market_state_daily_revisions` does. Today the runtime role may insert revisions, and a forged one with a
   future `recorded_at` would leave its key permanently unreceiptable: closed, but a denial of service.
 
 As §4 shows, a forged write clock cannot create look-ahead; it can only make strict replay less exact.
@@ -338,7 +343,7 @@ snapshot fell inside [a, b]. For every recorded observation and every receipt se
 
 | # | Case | Pass condition |
 |---|---|---|
-| P1 | Receipt in the same transaction as its write: a plain insert and UPDATE; the write inside a `SAVEPOINT` (released and not released); SQLAlchemy `begin_nested()`; a PL/pgSQL `BEGIN … EXCEPTION` block; a data-modifying CTE in the receipt statement | every variant refused (step 4 and the first-write trigger, each tested alone with the other disabled in the scratch schema) |
+| P1 | Receipt in the same transaction as its write: a plain insert and UPDATE; the write inside a `SAVEPOINT` (released and not released); SQLAlchemy `begin_nested()`; a PL/pgSQL `BEGIN … EXCEPTION` block; a write inside the receipt statement itself (a data-modifying CTE, a volatile function in its `SELECT`) | step 4 alone refuses every variant. The first-write trigger alone refuses every write made by an earlier statement, but not one made inside the receipt statement (it fires before those run): tested with step 4 disabled in the scratch schema, those variants are expected to pass it, which is why step 4 is the guard soundness rests on |
 | P2 | Receipt while a writer transaction holds an uncommitted insert/update for the key (READ COMMITTED, REPEATABLE READ, SERIALIZABLE) | receipt shows the pre-write state; after the writer commits, a new receipt shows the new state; canary holds |
 | P3 | Writer `supersede` paused before commit; receipts taken before, during and after | no receipt ever shows two current versions or the new row without the old row's end; replay never returns two |
 | P4 | `tighten_known_at` committed after a receipt | replay at any C before the tightening's receipt never uses the earlier `known_at`; strict is `AMBIGUOUS` from the write's start to its receipt |
@@ -353,7 +358,7 @@ snapshot fell inside [a, b]. For every recorded observation and every receipt se
 | P13 | `VACUUM FREEZE` of people_events between writes and receipts | receipts unaffected (frozen `xmin`s are not in progress); the 2^32 alias case is a known false refusal, not tested |
 | P14 | Throughput: one 20,000-key chunk receipted | timing recorded; budget set by the owner before activation |
 | P15 | Receipt for a key with a `KEY_VERSION` bump in flight | old and new namespaces receipted independently; neither replay mixes them |
-| P16 | Direct INSERT into `people_event_revisions` by the runtime role | refused (`pg_trigger_depth() = 0`) |
+| P16 | Direct INSERT into `people_event_revisions` by the runtime role; a revision written by `people_events_revision_trg` | direct INSERT refused (`pg_trigger_depth() < 2`); trigger-written revision accepted |
 
 **Failure rule.** Any canary violation fails the suite, whatever the other cases do.
 

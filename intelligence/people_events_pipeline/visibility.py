@@ -142,7 +142,12 @@ class Write:
 
 @dataclass(frozen=True)
 class ReceiptBatch:
-    """One visibility receipt for one key, as the database would store it."""
+    """One visibility receipt for one key, as the database would store it.
+
+    The database stores ``states``, not a hash. ``key_state_sha256`` is the hash cited for this receipt (in a
+    manifest or coverage receipt); ``visible_at`` checks it against ``states``, so the check means something
+    only when the hash comes from such a citation rather than being recomputed from the same states.
+    """
 
     receipt_id: int
     producer_version: str
