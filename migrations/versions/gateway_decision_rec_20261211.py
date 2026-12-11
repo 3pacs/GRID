@@ -16,8 +16,9 @@ gateway verdict, a provenance report or a vote weight).
 What upgrade() does
 -------------------
 Creates ``gateway_decision_records``. Each row is one gateway decision:
-typed columns for the ticker, horizon, caller, the gateway's decision instant
-(``generated_at``), the prediction's ``as_of`` when it is a timezone-aware
+typed columns for the ticker, horizon, caller, the wall clock when the
+response was assembled (``generated_at``; not the decision clock), the
+decision clock: the prediction's ``as_of`` when it is a timezone-aware
 instant (``decision_as_of``, else NULL with the refusal code in
 ``decision_clock_status``), the unified and provenance verdicts, whether a
 ticket was issued, the price and its source; and ``record``, the full JSON
@@ -27,7 +28,7 @@ record's canonical JSON and is UNIQUE.
 
 ``recorded_at`` defaults to ``clock_timestamp()``, the insert statement's
 clock. It is not a commit time and is not a visibility witness (M2 protocol
-§2.2).
+§2.2). The BIGSERIAL ``id`` is sequence order, not commit order.
 
 The table is insert-only: UPDATE, DELETE and TRUNCATE raise
 (``grid_reject_gateway_decision_record_mutation``), in line with the
@@ -36,6 +37,9 @@ row.
 
 GRANT footer per ``migrations/_TEMPLATE.sql``: ``grid`` gets SELECT, INSERT on
 the table and USAGE, SELECT on its id sequence (no UPDATE or DELETE grant).
+The grant narrows ``grid`` only where another role owns the table; where the
+migration runs as ``grid`` (the owner holds every privilege), insert-only
+rests on the triggers.
 
 downgrade() drops the table and its function. It is for a database where the
 table is still empty; it discards records otherwise, so it is never run on

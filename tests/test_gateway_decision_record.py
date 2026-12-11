@@ -90,11 +90,14 @@ def test_record_of_a_real_decision_holds_every_gateway_input(captured: list[dict
     assert clock["status"] == "aware" and clock["refusal"] is None
     assert clock["as_of_utc"] == resp.provenance_report.decision_clock
 
+    # The price arrived with the call: on entry, before any stage ran, not
+    # when the response was assembled.
     assert record["price"] == {
         "value": witness._PRICE,
         "source": gdr.PRICE_SOURCE_CALLER_UNNAMED,
-        "received_with_call_at": resp.generated_at,
+        "received_with_call_at": record["called_at"],
     }
+    assert record["called_at"] <= record["generated_at"]
     assert record["red_team"]["risk"] == 0.2
     assert record["pattern"]["confidence"] == 0.0
     assert record["stress"]["label"] == resp.stress_report.robustness_label
@@ -150,7 +153,35 @@ def test_replay_reproduces_both_verdicts_from_the_stored_record(
     assert replay.ticket_issued is (resp.trade_ticket is not None)
     assert replay.ticket_note == gdr.TICKET_REPLAY_NOTE
     assert replay.record_sha256 == gdr.record_sha256(record)
+    assert replay.record_sha256_source == "recomputed"
+    assert replay.required_stages_match is True
+    assert replay.replayed_required_stages == record["outcome"]["required_errors"]
+    assert replay.chained_unified_verdict == resp.unified_verdict
+    assert replay.chained_unified_matches is True
     json.dumps(replay.to_dict())
+
+
+def test_a_real_records_only_opaque_value_is_the_witness_pattern_stub(
+    captured: list[dict[str, Any]],
+) -> None:
+    """Every real stage report is stored field by field. The witness's pattern
+    report is a stub object (not a dataclass), the one opaque value."""
+    witness._gateway(receipts=True)
+    (record,) = captured
+    opaque: list[str] = []
+
+    def walk(node: Any, path: str) -> None:
+        if isinstance(node, dict):
+            if "unserializable" in node:
+                opaque.append(path)
+            for k, v in node.items():
+                walk(v, f"{path}.{k}" if path else k)
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, f"{path}[{i}]")
+
+    walk(record, "")
+    assert opaque == ["pattern.report"]
 
 
 def test_contract_run_records_its_ticket_and_eligible_evidence(captured: list[dict[str, Any]]) -> None:
@@ -174,10 +205,58 @@ def test_replay_reports_a_changed_rule_and_never_edits_the_record(captured: list
     replay = gdr.replay_record(stored)
     assert replay.replayed_provenance_verdict == "no_trade"
     assert replay.provenance_matches is False
-    # the unified replay is built on the stored provenance verdict, so it still matches
+    # the unified replay is built on the stored provenance verdict, so it still
+    # matches; the chained replay (from the replayed provenance) shows the change
     assert replay.unified_matches is True
+    assert replay.chained_unified_verdict == "no_trade"
+    assert replay.chained_unified_matches is False
     stored["provenance"]["verdict_inputs"]["aggregate_conviction"] = before["provenance"]["verdict_inputs"]["aggregate_conviction"]
     assert stored == before
+
+
+def test_replay_applies_the_high_band_coverage_gate(captured: list[dict[str, Any]]) -> None:
+    """In the 0.55-0.85 confidence band a stored record is HIGH only with layer
+    and evidence coverage; the replay must apply the gate from the stored
+    layer counts, not assume full coverage."""
+    witness._gateway(receipts=True)
+    (record,) = captured
+    stored = _round_trip(record)
+    inputs = stored["provenance"]["verdict_inputs"]
+    inputs.update(aggregate_conviction=0.8, confidence=0.7, evidence_coverage=0.6,
+                  eligible_directional_evidence=1, layers_present=5, layers_total=5)
+    stored["provenance"]["verdict"] = "high"
+    assert gdr.replay_record(stored).replayed_provenance_verdict == "high"
+    inputs["layers_present"] = 1  # 1 of 5 layers: below the 0.6 coverage floor
+    replay = gdr.replay_record(stored)
+    assert replay.replayed_provenance_verdict == "low"
+    assert replay.provenance_matches is False
+    inputs.update(layers_present=5, evidence_coverage=0.2)  # below the 0.5 evidence floor
+    assert gdr.replay_record(stored).replayed_provenance_verdict == "low"
+
+
+def test_replay_rederives_the_required_stages_from_stage_errors(captured: list[dict[str, Any]]) -> None:
+    """The replay derives the required stages from the stored ``stage_errors``
+    with the current rule (advisory red team and the post-verdict ticket
+    stage excluded), and says when that differs from the stored set."""
+    witness._gateway()
+    (record,) = captured
+    stored = _round_trip(record)
+    assert "trade_ticket" in stored["outcome"]["stage_errors"]
+    stored["outcome"]["stage_errors"]["red_team"] = "llm offline"
+    replay = gdr.replay_record(stored)
+    assert replay.required_stages_match is True and replay.replayed_required_stages == []
+    stored["outcome"]["stage_errors"]["pattern_library"] = "pattern lookup failed"
+    replay = gdr.replay_record(stored)
+    assert replay.replayed_required_stages == ["pattern_library"]
+    assert replay.stored_required_stages == []
+    assert replay.required_stages_match is False
+    assert replay.replayed_unified_verdict == "no_trade" and replay.unified_matches is False
+
+
+def test_replay_uses_the_stored_hash_when_given() -> None:
+    record = {"provenance": {}, "outcome": {"unified_verdict": "no_trade"}}
+    replay = gdr.replay_record(record, stored_sha256="f" * 64)
+    assert replay.record_sha256 == "f" * 64 and replay.record_sha256_source == "stored_column"
 
 
 # ── failures and odd values replay exactly ───────────────────────────────
@@ -272,7 +351,8 @@ def test_a_builder_crash_is_reported_not_raised(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(gdr, "build_record", boom)
     resp = dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0)
     assert resp.unified_verdict == "medium"
-    assert resp.decision_record_error == "decision record failed: ValueError: bad"
+    # Only the exception type reaches the API payload.
+    assert resp.decision_record_error == "decision record failed: ValueError"
 
 
 def test_record_decision_false_writes_nothing(
@@ -309,6 +389,20 @@ def test_persist_binds_typed_columns_and_the_record_hash() -> None:
     assert params["unified_verdict"] == "low" and params["provenance_verdict"] == "low"
     assert params["price_used"] is None and params["price_source"] is None
     assert params["ticket_not_attempted"] == dg.TICKET_NOT_ATTEMPTED_RANKING_ONLY
+
+
+@pytest.mark.parametrize("field,value", [
+    ("unified", "maybe"), ("provenance", "strong"),
+])
+def test_persist_refuses_an_unknown_verdict_instead_of_coercing(field: str, value: str) -> None:
+    engine = MagicMock()
+    record = {
+        "schema": gdr.RECORD_SCHEMA, "ticker": "NVDA", "decision_clock": {"status": "no_prediction"},
+        "provenance": {"verdict": value if field == "provenance" else "low"},
+        "outcome": {"unified_verdict": value if field == "unified" else "low"},
+    }
+    assert gdr.persist_decision_record(engine, record) == (None, "record refused: ValueError")
+    engine.begin.assert_not_called()
 
 
 # ── insert-only and labelled callers ─────────────────────────────────────

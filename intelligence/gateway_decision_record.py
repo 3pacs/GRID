@@ -17,11 +17,18 @@ The record (``RECORD_SCHEMA``, JSON)
 * ``decision_clock``: the prediction's ``as_of`` as given, and the UTC instant
   when it is an explicit, timezone-aware instant (``status = "aware"``);
   otherwise the refusal code from ``parse_decision_instant``.
+* ``called_at``: the wall clock on entry to ``should_i_trade``, when the call
+  and any caller-supplied price arrived. ``generated_at``: the wall clock
+  when the response was assembled, after every stage ran. Neither is the
+  decision clock; that is ``decision_clock`` (the prediction's ``as_of``).
 * ``prediction``: every field of the ``EnsemblePrediction`` (confidence,
   direction, ``as_of``, the head ``model_votes`` with their weights, the
-  Shapley top contributor and share, ...).
-* ``price``: the price handed to the ticket stage, its source and the instant
-  the gateway received it, or null.
+  Shapley top contributor and share, ...). ``model_votes`` is what the
+  ensemble returns: already cut to the 10 heaviest heads upstream, with no
+  signal family per vote. The signal families behind the verdict are in the
+  provenance evidence rows and their receipts.
+* ``price``: the price handed to the ticket stage, its source and
+  ``received_with_call_at`` (= ``called_at``), or null.
 * ``red_team`` / ``pattern`` / ``stress``: the exact values the verdict rule
   took (risk, confidence, label, score) and each stage's full report.
 * ``provenance``: the full report (signal evidence with each scorecard and its
@@ -45,8 +52,13 @@ of the canonical JSON of the record and is UNIQUE.
 
 ``recorded_at`` is the insert statement's clock (``clock_timestamp()``). It is
 not a commit time and does not show when the row became visible to a reader
-(M2 protocol §2.2 on ``ingested_at``); ``generated_at`` is the gateway's own
-decision instant.
+(M2 protocol §2.2 on ``ingested_at``). The ``id`` (BIGSERIAL) is sequence
+order, not commit order: do not use it as a "seen up to" cursor. The
+decision clock is ``decision_as_of``; ``generated_at`` is response assembly.
+
+Insert-only rests on the triggers. The migration grants the ``grid`` role
+SELECT and INSERT only, but that narrows nothing when ``grid`` owns the table
+(as when alembic runs as ``grid``): an owner holds every privilege.
 
 Replay
 ------
@@ -58,9 +70,17 @@ the current rules, and labels the result ``mode="replay_from_stored_record"``,
 1. the provenance verdict, from ``verdict_inputs`` through
    ``signal_provenance._verdict_from_aggregate`` (the rule
    ``decide_verdict`` applies);
-2. the unified verdict, from that provenance verdict and the stored pattern
-   and stress values through ``decision_gateway.combine_verdict``, then the
-   required-stage rule.
+2. the unified verdict, from the *stored* provenance verdict and the stored
+   pattern and stress values through ``decision_gateway.combine_verdict``,
+   then the required-stage rule. The required stages are re-derived from the
+   stored ``stage_errors`` with ``decision_gateway.required_stage_errors``
+   and compared with the stored set (``required_stages_match``);
+3. the chained unified verdict: step 2 started from the *replayed*
+   provenance verdict (``chained_unified_verdict``).
+
+Steps 1 and 2 are independent, so a provenance rule change shows in
+``provenance_matches`` and the chained verdict, not in ``unified_matches``;
+a gateway rule change shows in ``unified_matches``.
 
 It never calls the live provenance builder (which refuses a decision clock
 more than an hour old by design) and never re-derives a ticket: ticket
@@ -88,6 +108,7 @@ from typing import Any, Mapping
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DataError, IntegrityError, ProgrammingError
 
 RECORD_SCHEMA: str = "gateway-decision-record/1"
 TABLE: str = "gateway_decision_records"
@@ -274,6 +295,7 @@ def build_record(
     response: Any,
     *,
     caller: str,
+    called_at: str | None = None,
     instrument: str,
     account_size_usd: float,
     vol_30d: float | None,
@@ -295,12 +317,13 @@ def build_record(
         price = {
             "value": current_price,
             "source": price_source or PRICE_SOURCE_CALLER_UNNAMED,
-            "received_with_call_at": generated_at,
+            "received_with_call_at": called_at,
         }
     record = {
         "schema": RECORD_SCHEMA,
         "ticker": getattr(response, "ticker", None),
         "horizon_days": getattr(response, "horizon_days", None),
+        "called_at": called_at,
         "generated_at": generated_at,
         "caller": caller or CALLER_UNSPECIFIED,
         "instrument": instrument,
@@ -371,6 +394,10 @@ def _insert_params(record: Mapping[str, Any]) -> dict[str, Any]:
     price_value = _decode_number(price.get("value")) if price else None
     if isinstance(price_value, float) and not math.isfinite(price_value):
         price_value = None
+    if unified not in _VERDICTS:
+        raise ValueError(f"unknown unified verdict {unified!r}")
+    if provenance_verdict is not None and provenance_verdict not in _VERDICTS:
+        raise ValueError(f"unknown provenance verdict {provenance_verdict!r}")
     return {
         "schema_version": record.get("schema"),
         "record_sha256": record_sha256(record),
@@ -380,8 +407,8 @@ def _insert_params(record: Mapping[str, Any]) -> dict[str, Any]:
         "generated_at": record.get("generated_at"),
         "decision_as_of": clock.get("as_of_utc"),
         "decision_clock_status": clock.get("status"),
-        "unified_verdict": unified if unified in _VERDICTS else "no_trade",
-        "provenance_verdict": provenance_verdict if provenance_verdict in _VERDICTS else None,
+        "unified_verdict": unified,
+        "provenance_verdict": provenance_verdict,
         "ticket_issued": bool(outcome.get("ticket_issued")),
         "ticket_not_attempted": outcome.get("ticket_not_attempted"),
         "price_used": price_value if isinstance(price_value, (int, float)) and not isinstance(price_value, bool) else None,
@@ -397,7 +424,9 @@ def persist_decision_record(engine: Engine, record: Mapping[str, Any]) -> tuple[
     try:
         params = _insert_params(record)
     except Exception as exc:  # noqa: BLE001
-        return None, f"record not serializable: {exc}"
+        # A record the typed columns cannot hold is a writer bug.
+        log.error("gateway_decision_record: record refused: {t}: {e}", t=type(exc).__name__, e=str(exc)[:300])
+        return None, f"record refused: {type(exc).__name__}"
     try:
         with engine.begin() as conn:
             row = conn.execute(_INSERT, params).first()
@@ -416,31 +445,45 @@ def persist_decision_record(engine: Engine, record: Mapping[str, Any]) -> tuple[
                 )
                 _warned_missing_table = True
             return None, "gateway_decision_records table missing"
-        log.warning("gateway_decision_record: insert failed: {e}", e=message[:300])
+        if isinstance(exc, (IntegrityError, ProgrammingError, DataError)):
+            # A CHECK violation, bad SQL or a missing privilege: an application
+            # or deploy bug, not a transient fault.
+            log.error("gateway_decision_record: insert failed: {e}", e=message[:300])
+        else:
+            log.warning("gateway_decision_record: insert failed: {e}", e=message[:300])
         return None, f"insert failed: {type(exc).__name__}"
 
 
 # ── Reading and replay ────────────────────────────────────────────────────
 
 
-def load_decision_record(engine: Engine, record_id: int) -> dict[str, Any] | None:
-    """The stored record JSON for ``record_id``, or None."""
+def _load_row(engine: Engine, record_id: int) -> tuple[dict[str, Any], str] | None:
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT record FROM gateway_decision_records WHERE id = :id"),
+            text("SELECT record, record_sha256 FROM gateway_decision_records WHERE id = :id"),
             {"id": int(record_id)},
         ).first()
     if row is None:
         return None
     value = row[0]
-    return json.loads(value) if isinstance(value, str) else dict(value)
+    return (json.loads(value) if isinstance(value, str) else dict(value)), str(row[1])
+
+
+def load_decision_record(engine: Engine, record_id: int) -> dict[str, Any] | None:
+    """The stored record JSON for ``record_id``, or None. JSONB may rewrite
+    some numbers (``1e+16`` reads back as ``10000000000000000``), so the
+    canonical hash of what is read back can differ from the stored
+    ``record_sha256``; the stored column is the record's identity."""
+    loaded = _load_row(engine, record_id)
+    return None if loaded is None else loaded[0]
 
 
 @dataclasses.dataclass(frozen=True)
 class DecisionReplay:
     """A replay of one stored decision. Never a live decision."""
 
-    record_sha256: str
+    record_sha256: str                  # the stored column when read from the table
+    record_sha256_source: str           # "stored_column" | "recomputed"
     stored_provenance_verdict: str | None
     replayed_provenance_verdict: str | None
     provenance_matches: bool | None     # None: the record has no verdict inputs
@@ -450,6 +493,11 @@ class DecisionReplay:
     stored_reasons: list[str]
     replayed_reasons: list[str]
     reasons_match: bool
+    stored_required_stages: list[str]
+    replayed_required_stages: list[str]
+    required_stages_match: bool
+    chained_unified_verdict: str | None  # step 2 from the replayed provenance verdict
+    chained_unified_matches: bool | None  # None: the record has no verdict inputs
     ticket_issued: bool
     ticket_note: str = TICKET_REPLAY_NOTE
     mode: str = REPLAY_MODE
@@ -477,33 +525,43 @@ def _replay_provenance_verdict(inputs: Any) -> str | None:
     )
 
 
-def replay_record(record: Mapping[str, Any]) -> DecisionReplay:
-    """Recompute the provenance and unified verdicts from a stored record
-    (see the module docstring). Pure: no I/O, no live builder."""
+def _replay_unified(record: Mapping[str, Any], base: str | None, required: list[str]) -> tuple[str, list[str]]:
     from intelligence.decision_gateway import combine_verdict, required_stage_error_reason
+
+    verdict, reasons = combine_verdict(
+        base or "no_trade",
+        _decode_number((record.get("pattern") or {}).get("confidence")),
+        (record.get("stress") or {}).get("label"),
+        _decode_number((record.get("stress") or {}).get("score")),
+        _decode_number((record.get("red_team") or {}).get("risk")),
+    )
+    if required:
+        verdict = "no_trade"
+        reasons.append(required_stage_error_reason(required))
+    return verdict, reasons
+
+
+def replay_record(record: Mapping[str, Any], *, stored_sha256: str | None = None) -> DecisionReplay:
+    """Recompute the provenance and unified verdicts from a stored record
+    (see the module docstring). Pure: no I/O, no live builder.
+    ``stored_sha256`` is the table's ``record_sha256`` for the row."""
+    from intelligence.decision_gateway import required_stage_errors
 
     provenance = record.get("provenance") or {}
     outcome = record.get("outcome") or {}
     stored_prov = provenance.get("verdict")
     replayed_prov = _replay_provenance_verdict(provenance.get("verdict_inputs"))
 
-    base = stored_prov or "no_trade"
-    verdict, reasons = combine_verdict(
-        base,
-        _decode_number((record.get("pattern") or {}).get("confidence")),
-        (record.get("stress") or {}).get("label"),
-        _decode_number((record.get("stress") or {}).get("score")),
-        _decode_number((record.get("red_team") or {}).get("risk")),
-    )
-    required = list(outcome.get("required_errors") or [])
-    if required:
-        verdict = "no_trade"
-        reasons.append(required_stage_error_reason(required))
+    stored_required = sorted(outcome.get("required_errors") or [])
+    required = sorted(required_stage_errors(dict(outcome.get("stage_errors") or {})))
+    verdict, reasons = _replay_unified(record, stored_prov, required)
+    chained = None if replayed_prov is None else _replay_unified(record, replayed_prov, required)[0]
 
     stored_reasons = list(outcome.get("verdict_reasons") or [])
     stored_unified = outcome.get("unified_verdict")
     return DecisionReplay(
-        record_sha256=record_sha256(record),
+        record_sha256=stored_sha256 or record_sha256(record),
+        record_sha256_source="stored_column" if stored_sha256 else "recomputed",
         stored_provenance_verdict=stored_prov,
         replayed_provenance_verdict=replayed_prov,
         provenance_matches=None if replayed_prov is None else replayed_prov == stored_prov,
@@ -513,13 +571,21 @@ def replay_record(record: Mapping[str, Any]) -> DecisionReplay:
         stored_reasons=stored_reasons,
         replayed_reasons=reasons,
         reasons_match=reasons == stored_reasons,
+        stored_required_stages=stored_required,
+        replayed_required_stages=required,
+        required_stages_match=required == stored_required,
+        chained_unified_verdict=chained,
+        chained_unified_matches=None if chained is None else chained == stored_unified,
         ticket_issued=bool(outcome.get("ticket_issued")),
     )
 
 
 def replay_stored_decision(engine: Engine, record_id: int) -> DecisionReplay | None:
-    record = load_decision_record(engine, record_id)
-    return None if record is None else replay_record(record)
+    loaded = _load_row(engine, record_id)
+    if loaded is None:
+        return None
+    record, sha = loaded
+    return replay_record(record, stored_sha256=sha)
 
 
 def main(argv: list[str] | None = None) -> int:

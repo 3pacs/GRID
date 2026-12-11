@@ -84,7 +84,7 @@ import dataclasses
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from loguru import logger as log
 from sqlalchemy.engine import Engine
@@ -176,6 +176,23 @@ def combine_verdict(
         else:
             reasons.append("all conviction layers align with provenance verdict")
     return verdict, reasons
+
+
+#: Stages whose failure is recorded but never vetoes the verdict.
+ADVISORY_STAGES: frozenset[str] = frozenset({"red_team"})
+#: Stages that run after the verdict is decided; their errors never feed it.
+POST_VERDICT_STAGES: frozenset[str] = frozenset({"trade_ticket"})
+
+
+def required_stage_errors(stage_errors: Mapping[str, str]) -> dict[str, str]:
+    """The stage errors that force ``no_trade``: every stage that is neither
+    advisory nor run after the verdict. Shared with the replay
+    (``intelligence.gateway_decision_record``), which re-derives the set from
+    a record's stored ``stage_errors``."""
+    return {
+        k: v for k, v in stage_errors.items()
+        if k not in ADVISORY_STAGES and k not in POST_VERDICT_STAGES
+    }
 
 
 def required_stage_error_reason(stages: Any) -> str:
@@ -438,6 +455,9 @@ def should_i_trade(
     changes the decision and is reported in ``decision_record_error``.
     ``record_decision=False`` is for tests and offline studies only.
     """
+    # When the call (and any caller-supplied price) arrived: the record's
+    # ``called_at``. Not the decision clock (the prediction's ``as_of``).
+    called_at = datetime.now(timezone.utc).isoformat()
     stage_errors: dict[str, str] = {}
 
     prediction, err = _run_prediction(engine, ticker, horizon_days)
@@ -474,7 +494,7 @@ def should_i_trade(
     # stage_errors for visibility, but never vetoes a quantitative verdict.
     # An LLM-derived layer may affect conviction only after it passes the
     # same out-of-sample gate as quantitative layers.
-    required_errors = {k: v for k, v in stage_errors.items() if k != "red_team"}
+    required_errors = required_stage_errors(stage_errors)
     if required_errors:
         unified_verdict = "no_trade"
         reasons.append(required_stage_error_reason(required_errors))
@@ -497,6 +517,8 @@ def should_i_trade(
 
     response = DecisionResponse(
         ticker=ticker.upper(),
+        # Wall clock when the response is assembled, after every stage ran.
+        # Not the decision clock: that is the prediction's ``as_of``.
         generated_at=datetime.now(timezone.utc).isoformat(),
         horizon_days=horizon_days,
         prediction=prediction,
@@ -516,6 +538,7 @@ def should_i_trade(
         engine,
         response,
         caller=caller,
+        called_at=called_at,
         instrument=instrument,
         account_size_usd=account_size_usd,
         vol_30d=vol_30d,
@@ -538,8 +561,10 @@ def _record(engine: Engine, response: DecisionResponse, **inputs: Any) -> Decisi
         record = build_record(response, **inputs)
         record_id, error = persist_decision_record(engine, record)
     except Exception as exc:  # noqa: BLE001
-        record_id, error = None, f"decision record failed: {type(exc).__name__}: {exc}"
-        log.warning("decision_gateway: {e}", e=error)
+        # A builder crash is an application bug: log it in full, but put only
+        # the exception type in the response (it reaches the API payload).
+        record_id, error = None, f"decision record failed: {type(exc).__name__}"
+        log.error("decision_gateway: decision record failed: {t}: {e}", t=type(exc).__name__, e=str(exc)[:300])
     return dataclasses.replace(
         response, decision_record_id=record_id, decision_record_error=error,
     )

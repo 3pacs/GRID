@@ -15,7 +15,10 @@ skipping. Proves, against a real database:
 * the typed-column checks refuse an unknown verdict, a timezone status that
   disagrees with ``decision_as_of``, a malformed hash, and a ticket that is
   both issued and not attempted;
-* the grid role gets SELECT and INSERT only (when the role exists);
+* the grid role is granted SELECT and INSERT; where another role owns the
+  table it holds no UPDATE, DELETE or TRUNCATE either (an owner or a
+  superuser holds every privilege, so there insert-only rests on the
+  triggers alone);
 * downgrade on an empty table drops it.
 """
 
@@ -125,6 +128,8 @@ def test_a_real_decision_is_stored_read_back_and_replays(
 
     replay = gdr.replay_stored_decision(scratch, resp.decision_record_id)
     assert replay is not None and replay.live is False and replay.mode == gdr.REPLAY_MODE
+    assert replay.record_sha256 == row.record_sha256 and replay.record_sha256_source == "stored_column"
+    assert replay.required_stages_match is True and replay.chained_unified_matches is True
     assert replay.provenance_matches is True and replay.unified_matches is True
     assert replay.reasons_match is True
     assert replay.ticket_issued is (resp.trade_ticket is not None)
@@ -216,18 +221,25 @@ def test_a_consistent_row_is_accepted(scratch: Engine) -> None:
         ))
 
 
-def test_grid_role_gets_select_and_insert_only(scratch: Engine) -> None:
+def test_grid_role_is_granted_select_and_insert(scratch: Engine) -> None:
     with scratch.connect() as conn:
-        has_grid = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'grid'")).first() is not None
-        if not has_grid:
+        grid_super = conn.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname = 'grid'")).first()
+        if grid_super is None:
             pytest.skip("no grid role in this database")
+        owner = conn.execute(text(
+            "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'gateway_decision_records'::regclass"
+        )).scalar_one()
         privileges = {
             p: conn.execute(
                 text("SELECT has_table_privilege('grid', 'gateway_decision_records', :p)"), {"p": p}
             ).scalar_one()
-            for p in ("SELECT", "INSERT")
+            for p in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
         }
-    assert privileges == {"SELECT": True, "INSERT": True}
+    assert privileges["SELECT"] and privileges["INSERT"]
+    if owner != "grid" and not grid_super[0]:
+        # The grant narrows grid only where another role owns the table (and
+        # grid is no superuser, which holds every privilege).
+        assert not (privileges["UPDATE"] or privileges["DELETE"] or privileges["TRUNCATE"])
 
 
 def test_downgrade_drops_an_empty_table(scratch: Engine) -> None:
