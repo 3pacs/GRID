@@ -109,10 +109,14 @@ the current one, run it from any checkout of main that has it, against the
 same log directory:
 
 ```bash
-cd <checkout of main> && PYTHONPATH=. <venv python> -m paper_log.gex_levels status --log-dir /data/grid/paper_log/gex_levels_v1
+cd <checkout of main> && PYTHONPATH=. <venv python> -B -m paper_log.gex_levels status --log-dir /data/grid/paper_log/gex_levels_v1
 ```
+
+`-B` keeps the read from writing `__pycache__` into the checkout. Check the
+`--log-dir` path before running: a mistyped one is created as an empty
+directory and reported as an empty log.
 
 From 2026-12-11 `status` judges the stop rule once, at the 30th session, and
 prints the owner's rulings from `docs/paper_log/gex-levels-v1-owner-rulings.json`
-in the checkout it runs from. If that file is missing or malformed it says the
+in the checkout it runs from, each with the question it answered. If that file is missing or malformed it says the
 record could not be read and shows no ruling.

@@ -211,8 +211,10 @@ def _stop_review_advisory(
 
 def _owner_ruling_lines(rulings_path: Path) -> list[str]:
     """The owner's rulings, as the tracked record gives them: date, who,
-    and the quoted words. If the record is missing or cannot be read as
-    what it should be, say so and show no ruling. Never a default."""
+    the quoted words and, under each, the question the words answered
+    (quoted words alone can read as an instruction: "Start near-close").
+    If the record is missing or cannot be read as what it should be, say
+    so and show no ruling. Never a default."""
     try:
         rulings = _read_owner_rulings(rulings_path)
     except (OSError, ValueError, TypeError) as exc:
@@ -223,13 +225,20 @@ def _owner_ruling_lines(rulings_path: Path) -> list[str]:
         return [unread]
     if not rulings:
         return [f"no owner ruling on record ({rulings_path.name})."]
-    lines = [f'owner ruling on record, {d} ({who}): "{words}"' for d, who, words in rulings]
-    lines.append(f"rulings read from docs/paper_log/{rulings_path.name}")
+    lines: list[str] = []
+    for d, who, words, question in rulings:
+        lines.append(f'owner ruling on record, {d} ({who}): "{words}"')
+        lines.append(f"  asked: {question}")
+    lines.append(
+        f"rulings read from docs/paper_log/{rulings_path.name}. They record what was "
+        "asked and answered on those dates; printing them installs nothing and asks "
+        "for nothing."
+    )
     return lines
 
 
-def _read_owner_rulings(rulings_path: Path) -> list[tuple[str, str, str]]:
-    """`(date, ruled_by, words)` per ruling, in file order. Raises
+def _read_owner_rulings(rulings_path: Path) -> list[tuple[str, str, str, str]]:
+    """`(date, ruled_by, words, question)` per ruling, in file order. Raises
     `OSError`, `ValueError` or `TypeError` on anything short of a well-formed record."""
     try:
         raw = json.loads(rulings_path.read_text(encoding="utf-8"))
@@ -247,19 +256,19 @@ def _read_owner_rulings(rulings_path: Path) -> list[tuple[str, str, str]]:
     if not isinstance(entries, list):
         raise TypeError("rulings is not a list")
 
-    out: list[tuple[str, str, str]] = []
+    out: list[tuple[str, str, str, str]] = []
     for i, entry in enumerate(entries, start=1):
         if not isinstance(entry, dict):
             raise TypeError(f"ruling {i} is not an object")
-        values = [entry.get(k) for k in ("date", "ruled_by", "words")]
+        values = [entry.get(k) for k in ("date", "ruled_by", "words", "question")]
         if not all(isinstance(v, str) and v.strip() for v in values):
-            raise ValueError(f"ruling {i} lacks a date, ruled_by or words")
-        d, who, words = (v.strip() for v in values)
+            raise ValueError(f"ruling {i} lacks a date, ruled_by, words or question")
+        d, who, words, question = (v.strip() for v in values)
         try:
             date.fromisoformat(d)
         except ValueError as exc:
             raise ValueError(f"ruling {i} has a date that is not YYYY-MM-DD") from exc
-        out.append((d, who, words))
+        out.append((d, who, words, question))
     return out
 
 

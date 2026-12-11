@@ -7,6 +7,7 @@ hard to catch a regression, not just confirm the happy path.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -225,6 +226,31 @@ def test_stop_rule_met_at_session_30_stays_met_whatever_comes_after(tmp_path: Pa
     assert "4/70" in format_status(report)
 
 
+@pytest.mark.parametrize(("n_excluded", "met"), [(3, False), (4, True)])
+def test_stop_rule_needs_more_than_ten_percent_not_ten_percent(
+    tmp_path: Path, n_excluded: int, met: bool
+) -> None:
+    # "more than 10%": 3 of 30 is exactly 10.0% and does not meet the rule;
+    # 4 of 30 does.
+    store = PaperLogStore(tmp_path)
+    for i in range(30):
+        d = date(2026, 1, 1) + _d(i)
+        if i < n_excluded:
+            store.append(_preopen(d, excluded=True, reason="stale_chain"))
+        else:
+            store.append(_preopen(d))
+            store.append(_postclose(d))
+
+    report = compute_status(tmp_path, rulings_path=RULINGS)
+    assert (report.stop_review_advisory is not None) is met
+    text = format_status(report)
+    assert f"{n_excluded}/30 sessions excluded" in text
+    if not met:
+        assert "(10.0%)" in text
+        assert "not met" in text
+        assert "ADVISORY" not in text
+
+
 def test_session_30_is_by_session_date_not_by_write_order(tmp_path: Path) -> None:
     store = PaperLogStore(tmp_path)
     # Five excluded sessions written first but dated last: they are
@@ -278,6 +304,30 @@ def test_owner_ruling_on_record_is_printed_with_date_and_words(tmp_path: Path) -
     assert "gex-levels-v1-owner-rulings.json" in text
 
 
+def test_each_ruling_is_printed_with_the_question_it_answered(tmp_path: Path) -> None:
+    store = PaperLogStore(tmp_path)
+    _write_live_shape(store)
+
+    lines = format_status(compute_status(tmp_path, rulings_path=RULINGS)).splitlines()
+    record = json.loads(RULINGS.read_text(encoding="utf-8"))
+    for ruling in record["rulings"]:
+        at = next(i for i, line in enumerate(lines) if f'"{ruling["words"]}"' in line)
+        assert lines[at + 1].strip() == f"asked: {ruling['question']}"
+    assert any("installs nothing" in line for line in lines)
+
+
+def test_ruling_met_case_shows_the_question_beside_the_words(tmp_path: Path) -> None:
+    # If the rule were met, "Yes, keep v1" would print near the ADVISORY.
+    # Its question says what it was an answer to.
+    store = PaperLogStore(tmp_path)
+    for i in range(30):
+        store.append(_preopen(date(2026, 1, 1) + _d(i), excluded=i < 4, reason="stale_chain" if i < 4 else None))
+
+    text = format_status(compute_status(tmp_path, rulings_path=RULINGS))
+    assert "ADVISORY" in text
+    assert "asked: Whether v1 keeps running to 60 valid sessions" in text
+
+
 def test_default_rulings_path_is_the_tracked_record(tmp_path: Path) -> None:
     store = PaperLogStore(tmp_path)
     _write_live_shape(store)
@@ -309,6 +359,8 @@ def test_missing_ruling_record_fails_closed(tmp_path: Path) -> None:
                 "rulings": [{"date": "08/12/2026", "ruled_by": "Anik", "words": "Yes, keep v1"}]}),
     json.dumps({"schema": "paper-log-owner-rulings/1", "trial": "gex_levels_v1",
                 "rulings": [{"date": "2026-12-08", "ruled_by": "Anik", "words": "  "}]}),
+    json.dumps({"schema": "paper-log-owner-rulings/1", "trial": "gex_levels_v1",
+                "rulings": [{"date": "2026-12-08", "ruled_by": "Anik", "words": "Yes, keep v1"}]}),
 ])
 def test_unreadable_ruling_record_fails_closed(tmp_path: Path, body: str) -> None:
     store = PaperLogStore(tmp_path / "log")
@@ -334,14 +386,25 @@ def test_empty_ruling_record_says_none_on_record(tmp_path: Path) -> None:
     assert "no owner ruling on record" in text
 
 
+def _date_written_before(note: str, words: str) -> str:
+    """The last date the note gives before the quoted words: the date that
+    goes with them, not any date found somewhere in the note."""
+    quoted = f'"{words}"'
+    assert note.count(quoted) == 1
+    return re.findall(r"\d{4}-\d{2}-\d{2}", note[: note.index(quoted)])[-1]
+
+
 def test_tracked_rulings_quote_the_note_word_for_word() -> None:
     record = json.loads(RULINGS.read_text(encoding="utf-8"))
     note = " ".join(NOTE.read_text(encoding="utf-8").split())
     assert record["note"] == NOTE.name
     assert len(record["rulings"]) == 3
     for ruling in record["rulings"]:
-        assert f'"{ruling["words"]}"' in note
-        assert ruling["date"] in note
+        assert _date_written_before(note, ruling["words"]) == ruling["date"]
+    # Both dates are in the note, so "the date appears somewhere" would
+    # pass a ruling filed under the other one. This check does not.
+    assert _date_written_before(note, "Yes, keep v1") != "2026-12-09"
+    assert _date_written_before(note, "Start near-close") != "2026-12-08"
 
 
 def test_stop_rule_text_is_the_registration_word_for_word() -> None:
