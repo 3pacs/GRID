@@ -282,6 +282,7 @@ class TestGeoActorsEndpoint:
                 "category": "sovereign",
                 "tier": 1,
                 "influence_score": 0.95,
+                "influence_01": 0.95,
                 "net_worth_estimate": None,
                 "metadata": json.dumps({"jurisdiction": "US"}),
             }
@@ -323,6 +324,7 @@ class TestGeoActorsEndpoint:
                 "category": None,
                 "tier": None,
                 "influence_score": 0.5,
+                "influence_01": 0.5,
                 "net_worth_estimate": None,
                 "metadata": None,
             }
@@ -336,6 +338,84 @@ class TestGeoActorsEndpoint:
 
         # No geo for "Mystery Corp" with no metadata -> filtered out
         assert result["count"] == 0
+
+
+class TestGeoActorsInfluenceScale:
+    """/api/v1/geo/actors reads influence_score on one 0-1 scale.
+
+    These pin the query's shape; tests/test_geo_actors_pg.py proves its
+    behaviour on PostgreSQL (NULL, NaN, infinities, mixed scales, LIMIT).
+    """
+
+    def _sql(self, conn):
+        return " ".join(str(conn.execute.call_args[0][0]).split())
+
+    def test_returns_the_selected_0_1_value(self):
+        from decimal import Decimal
+
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([{
+            "id": 7,
+            "name": "Percent Actor",
+            "category": "billionaire",
+            "tier": "regional",
+            "influence_01": Decimal("0.55"),
+            "net_worth_estimate": None,
+            "metadata": json.dumps({"jurisdiction": "US"}),
+        }])
+
+        from api.routers.geo import get_geo_actors
+
+        result = _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=100, engine=engine, _=None)
+        )
+
+        assert result["actors"][0]["influence"] == 0.55
+        assert isinstance(result["actors"][0]["influence"], float)
+
+    def test_two_index_ordered_branches_ranked_by_influence_01(self):
+        from decimal import Decimal
+
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([])
+
+        from api.routers.geo import get_geo_actors
+
+        _resolve_endpoint_result(
+            get_geo_actors(min_influence=0.3, category=None, limit=100, engine=engine, _=None)
+        )
+
+        sql = self._sql(conn)
+        # Percent branch: finite scores above 1, scaled and capped at 1.
+        assert "LEAST(influence_score / 100.0, 1) AS influence_01" in sql
+        assert "influence_score > 1 AND influence_score < 'Infinity'" in sql
+        assert "influence_score >= :min_pct" in sql
+        # 0-1 branch.
+        assert "influence_score <= 1 AND influence_score >= :min_inf" in sql
+        # Each branch walks idx_actors_influence and stops at LIMIT.
+        assert sql.count("ORDER BY influence_score DESC LIMIT :lim") == 2
+        assert sql.endswith("ORDER BY influence_01 DESC LIMIT :lim")
+        assert sql.count("(:cat IS NULL OR category = :cat)") == 2
+
+        params = conn.execute.call_args[0][0].compile().params
+        assert params["cat"] is None
+        assert params["min_inf"] == Decimal("0.3")
+        assert params["min_pct"] == Decimal("30.0")
+        assert params["lim"] == 100
+
+    def test_category_filters_both_branches(self):
+        engine, conn = _make_mock_engine()
+        conn.execute.return_value = _make_mock_result([])
+
+        from api.routers.geo import get_geo_actors
+
+        _resolve_endpoint_result(
+            get_geo_actors(min_influence=0, category="billionaire", limit=50, engine=engine, _=None)
+        )
+
+        sql = self._sql(conn)
+        assert sql.count("(:cat IS NULL OR category = :cat)") == 2
+        assert conn.execute.call_args[0][0].compile().params["cat"] == "billionaire"
 
 
 class TestSignalDensityEndpoint:

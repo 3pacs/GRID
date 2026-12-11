@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -185,18 +186,51 @@ def get_geo_actors(
     actors: list[dict[str, Any]] = []
 
     with engine.connect() as conn:
+        # influence_score is stored on two scales: almost every row is 0-1, but
+        # one import (2026-07-12) wrote tier defaults as percents (35-95). The
+        # map ranks, filters and shows one 0-1 value, influence_01:
+        #   - 0 <= score <= 1: the score itself;
+        #   - 1 < score < Infinity: score / 100, at most 1.
+        # NULL, NaN, +/-Infinity and negative scores are not returned (the old
+        # predicate already dropped NULL and, at min_influence > 0, negatives).
+        # Each branch is ordered on the raw column, so it reads the top of
+        # idx_actors_influence (influence_score DESC) and stops at LIMIT; only
+        # the at most 2 x limit candidates are re-sorted by influence_01.
+        # PostgreSQL sorts NaN above Infinity, so "< 'Infinity'" drops both.
+        # One static statement. psycopg2 inlines the binds, so the planner
+        # folds "(:cat IS NULL OR ...)" away and each branch keeps its index.
         query = """
-            SELECT id, name, category, tier, influence_score, net_worth_estimate, metadata
-            FROM actors
-            WHERE influence_score >= :min_inf
+            SELECT id, name, category, tier, influence_01, net_worth_estimate, metadata
+            FROM (
+                (SELECT id, name, category, tier, net_worth_estimate, metadata,
+                        LEAST(influence_score / 100.0, 1) AS influence_01
+                 FROM actors
+                 WHERE influence_score > 1 AND influence_score < 'Infinity'
+                   AND influence_score >= :min_pct
+                   AND (:cat IS NULL OR category = :cat)
+                 ORDER BY influence_score DESC
+                 LIMIT :lim)
+                UNION ALL
+                (SELECT id, name, category, tier, net_worth_estimate, metadata,
+                        influence_score AS influence_01
+                 FROM actors
+                 WHERE influence_score <= 1 AND influence_score >= :min_inf
+                   AND (:cat IS NULL OR category = :cat)
+                 ORDER BY influence_score DESC
+                 LIMIT :lim)
+            ) ranked
+            ORDER BY influence_01 DESC
+            LIMIT :lim
         """
-        params: dict[str, Any] = {"min_inf": min_influence, "lim": limit}
-
-        if category:
-            query += " AND category = :cat"
-            params["cat"] = category
-
-        query += " ORDER BY influence_score DESC NULLS LAST LIMIT :lim"
+        # Decimal, not float: 0.55 * 100.0 is 55.00000000000001, which would
+        # drop a stored NUMERIC 55 at the exact threshold while 0.55 passes.
+        threshold = Decimal(str(min_influence))
+        params: dict[str, Any] = {
+            "min_inf": threshold,
+            "min_pct": threshold * 100,
+            "cat": category or None,
+            "lim": limit,
+        }
 
         rows = conn.execute(text(query).bindparams(**params)).mappings().all()
 
@@ -210,7 +244,7 @@ def get_geo_actors(
                     "lng": geo["lng"],
                     "category": r.get("category"),
                     "tier": r.get("tier"),
-                    "influence": r.get("influence_score", 0),
+                    "influence": float(r["influence_01"]),
                     "net_worth": r.get("net_worth_estimate"),
                 })
 
