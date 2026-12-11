@@ -288,7 +288,7 @@ def test_build_is_written_once_outside_the_repository(tmp_path, monkeypatch):
 
 def test_inputs_it_cannot_read_are_refused(tmp_path):
     w = world(tmp_path, events=[*EVENTS, EVENTS[0]])
-    with pytest.raises(D.UniverseBuildError, match="repeated"):
+    with pytest.raises(D.UniverseBuildError, match=f"line {len(EVENTS) + 1}: accession .* repeated"):
         D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
     w2 = world(tmp_path / "b", ident=[*IDENT, {**sm(100), "entity_id": "sm_other"}])
     with pytest.raises(D.UniverseBuildError, match="two entities"):
@@ -628,3 +628,67 @@ def test_widening_is_triggered_by_the_owned_files_and_starts_at_the_session_befo
                  event("0000005100-15-000001", [5100], at_et("2015-06-08", 9, 0))])
     assert {a: r["status"] for a, r in rows.items()} == {
         "0000005000-15-000001": "CONFLICTING_PRICE_FILES", "0000005100-15-000001": "CONFLICTING_PRICE_FILES"}
+
+
+def test_every_boundary_from_both_sides(tmp_path):
+    """The floor just under $20M; the first window day (New York date 2012-01-01) and the day before; the
+    development cutoff (2018-12-31 vs 2019-01-02); the last window day and the day after."""
+    files = {**FILES, 2: ("bbb", bars(ALL, 40.0, 499_999))}  # 19,999,960 a day
+    evs = [event("0000000200-15-000001", [200], at_et("2015-06-10", 16, 30), items=["1.01"]),
+           event("0000000100-12-000001", [100], at_et("2012-01-01", 10, 0)),
+           event("0000000100-12-000002", [100], at_et("2012-01-03", 16, 30)),
+           event("0000000100-11-000002", [100], at_et("2011-12-31", 23, 59)),
+           event("0000000100-18-000002", [100], at_et("2018-12-31", 16, 30)),
+           event("0000000100-19-000002", [100], at_et("2019-01-02", 16, 30)),
+           event("0000000100-25-000002", [100], at_et("2025-12-31", 16, 30)),
+           event("0000000100-26-000002", [100], at_et("2026-01-01", 0, 1))]
+    summary, rows = run(world(tmp_path, files=files, events=evs))
+    assert summary["rule"]["floor_usd"] == 20_000_000.0
+    assert (rows["0000000200-15-000001"]["status"], rows["0000000200-15-000001"]["median_dollar_volume"]) == (
+        "BELOW_FLOOR", 19_999_960.0)
+    assert {a: (r["window"], r["status"]) for a, r in rows.items() if a != "0000000200-15-000001"} == {
+        "0000000100-12-000001": ("development", "MEMBER"), "0000000100-12-000002": ("development", "MEMBER"),
+        "0000000100-18-000002": ("development", "MEMBER"), "0000000100-19-000002": ("holdout", "MEMBER"),
+        "0000000100-25-000002": ("holdout", "MEMBER")}
+    assert summary["rows_skipped"] == {"outside_windows": 2}
+
+
+def test_only_8k_and_8k_a_forms_are_accepted(tmp_path):
+    w = world(tmp_path, events=[EVENTS[0], {**event("0000000100-15-000099", [100], at_et("2015-06-11", 10, 0)), "form": "10-K"}])
+    with pytest.raises(D.UniverseBuildError, match="is not 8-K or 8-K/A"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    assert not w["out"].exists()
+
+
+def test_sweep_gaps(tmp_path):
+    """Gaps an automatic mutant sweep found: the window's first session in the output; a close under $1; a
+    non-UTC acceptance; identifier rows of another scheme; the first/last-day reader; identifier line numbers."""
+    files = {**FILES, 2: ("bbb", bars(ALL, 0.5, 50_000_000))}  # $0.50 x 50M shares = $25M a day
+    _, rows = run(world(tmp_path, files=files))
+    r = rows["0000000100-15-000001"]
+    w = CAL.window(CAL.days.index(r["session_before"]))
+    assert (r["window_first"], r["session_before"]) == (w[0], w[-1]) and len(w) == 60
+    assert (rows["0000000200-15-000001"]["status"], rows["0000000200-15-000001"]["median_dollar_volume"]) == (
+        "MEMBER", 25_000_000.0)
+
+    w2 = world(tmp_path / "b", events=[{**EVENTS[0], "acceptance_utc": "2015-06-10T16:30:00-04:00"}])
+    with pytest.raises(D.UniverseBuildError, match="not a UTC instant"):
+        D.build(w2["events"], w2["identifiers"], w2["meta"], w2["data_dir"], w2["out"])
+
+    cik_row = {"t": "si", "entity_id": "sm_0000000100", "id_scheme": "cik", "id_value": "BBB",
+               "valid_from": "2010-01-01", "valid_to": None, "is_primary": True}
+    _, rows3 = run(world(tmp_path / "c", ident=[*IDENT, cik_row]))
+    assert rows3["0000000200-15-000001"]["status"] == "BELOW_FLOOR"  # BBB stays 200's alone
+
+    header = U.PRICE_HEADER
+    one = header + b"\n2015-06-10T00:00:00.000Z,1,1,1,1,1,1,1,1,1,1,0.0,1.0\n"
+    assert D._first_last_day(one) == ("2015-06-10", "2015-06-10")
+    with pytest.raises(D.UniverseBuildError, match="at least one row"):
+        D._first_last_day(header + b"\n")
+    with pytest.raises(D.UniverseBuildError, match="at least one row"):
+        D._first_last_day(b"date,close\n2015-06-10T00:00:00.000Z,1\n")
+
+    p = tmp_path / "ids.jsonl"
+    p.write_text(json.dumps(sm(1)) + "\n" + json.dumps(si(1, "AA", "2010-1-1")) + "\n")
+    with pytest.raises(D.UniverseBuildError, match="^line 2:"):
+        D.Identity(p)
