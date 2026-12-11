@@ -75,6 +75,7 @@ def test_scored_outcomes_and_returns() -> None:
 class _Result:
     def __init__(self, rows: list[tuple]) -> None:
         self._rows = rows
+        self.rowcount = 1
 
     def fetchall(self) -> list[tuple]:
         return self._rows
@@ -114,16 +115,22 @@ class _Engine:
 
 def _rec(rec_id: int, direction: Any = "CALL", strike: Any = 100.0, entry: Any = 2.0,
          ticker: str = "SPY") -> tuple:
-    return (rec_id, ticker, direction, strike, EXPIRY, entry, None, None)
+    return (rec_id, ticker, direction, strike, EXPIRY, entry, None, None, None)
+
+
+@pytest.fixture(autouse=True)
+def _no_settled_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These writer tests exercise the fallback chain: no settled close, grace over.
+    monkeypatch.setattr(ot, "_settled_close_at_expiry", lambda *a: (None, False))
 
 
 def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.MonkeyPatch) -> None:
     prices = {"SPY": 105.0, "NOPX": None}
     price_reads: list[str] = []
 
-    def fake_price(engine: Any, ticker: str, d: date) -> float | None:
+    def fake_price(engine: Any, ticker: str, d: date) -> tuple[float, str] | None:
         price_reads.append(ticker)
-        return prices[ticker]
+        return None if prices[ticker] is None else (prices[ticker], ot.SETTLE_BASIS_CAPTURE)
 
     monkeypatch.setattr(ot, "_get_price_at_date", fake_price)
     engine = _Engine([
@@ -140,6 +147,7 @@ def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.Mo
     assert [u["id"] for u in engine.updates] == [1]
     assert engine.updates[0]["outcome"] == "WIN"
     assert engine.updates[0]["actual_return"] == pytest.approx(1.5)
+    assert engine.updates[0]["settle_basis"] == ot.SETTLE_BASIS_CAPTURE
     assert summary["scored"] == 1 and summary["wins"] == 1
     assert summary["losses"] == 0 and summary["expired"] == 0
     assert summary["unpriced"] == 5
@@ -154,7 +162,7 @@ def test_writer_leaves_unpriced_rows_null_and_counts_them(monkeypatch: pytest.Mo
 
 
 def test_writer_never_writes_a_zero_return(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: 90.0)
+    monkeypatch.setattr(ot, "_get_price_at_date", lambda *a: (90.0, ot.SETTLE_BASIS_RAW_CLOSE))
     engine = _Engine([_rec(i, entry=e) for i, e in enumerate([None, 0, -1, float("inf")])])
     summary = ot.score_expired_recommendations(engine)
     assert engine.updates == []
