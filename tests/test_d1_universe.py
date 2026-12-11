@@ -1,0 +1,281 @@
+"""D1 point-in-time liquid universe (G3, GRID#1129): identity by CIK at the event date, the 60 sessions before
+acceptance, raw dollar volume, the $20M floor, and outputs that carry no price. Synthetic stores only: no real price
+is read here."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from analysis import d1_universe as D
+from analysis import smallcap_universe as U
+
+ET = ZoneInfo("America/New_York")
+HEADER = U.PRICE_HEADER.decode()
+START, VINTAGE = "2011-01-03", "2025-12-31"
+CAL = D.Calendar()
+
+
+def perma(n: int) -> str:
+    return f"US{n:012d}"
+
+
+def sessions(first: str, last: str) -> list[str]:
+    return [d for d in CAL.days if first <= d <= last]
+
+
+def bars(days: list[str], close: float | str = 50.0, volume: int | dict = 500_000) -> bytes:
+    lines = [HEADER]
+    for d in days:
+        v = volume.get(d, 500_000) if isinstance(volume, dict) else volume
+        c = close
+        lines.append(f"{d}T00:00:00.000Z,{c},{c or 1},{c or 1},{c or 1},{v},{c or 1},{c or 1},{c or 1},{c or 1},{v},0.0,1.0")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def at_et(day: str, hh: int, mm: int = 0) -> str:
+    a = datetime.fromisoformat(day).replace(hour=hh, minute=mm, tzinfo=ET).astimezone(timezone.utc)
+    return a.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def sm(cik: int) -> dict:
+    return {"t": "sm", "cik": cik, "entity_id": f"sm_{cik:010d}", "name": f"CO {cik}"}
+
+
+def si(cik: int, ticker: str, start: str, end: str | None = None, primary: bool = True) -> dict:
+    return {"t": "si", "entity_id": f"sm_{cik:010d}", "id_scheme": "ticker", "id_value": ticker,
+            "valid_from": start, "valid_to": end, "is_primary": primary}
+
+
+def event(acc: str, ciks: list[int], when: str, items: list[str] = ("2.02",)) -> dict:
+    return {"accession": acc, "ciks": [f"{c:010d}" for c in ciks], "acceptance_utc": when, "items": list(items),
+            "filing_date": when[:10], "form": "8-K"}
+
+
+ALL = sessions(START, VINTAGE)
+EARLY = sessions(START, "2014-12-31")
+LATE = sessions("2017-01-03", VINTAGE)
+
+#: perma number -> (Tiingo ticker, bars)
+FILES = {
+    1: ("aaa", bars(ALL, 50.0, 500_000)),          # 25M a day: member
+    2: ("bbb", bars(ALL, 10.0, 100_000)),          # 1M a day: below the floor
+    6: ("eee", bars(EARLY, 40.0, 1_000_000)),      # EEE's first holder, ended 2014
+    7: ("eee", bars(LATE, 30.0, 1_000_000)),       # EEE reused from 2017 by another company
+    8: ("ggg", bars(ALL, 40.0, 1_000_000)),        # FFF until 2015, then renamed GGG (Tiingo lists the latest)
+    9: ("hhh", bars(ALL, 40.0, 1_000_000)),
+    10: ("iii", bars(ALL, 40.0, 1_000_000)),       # two files under one ticker, both trading
+    11: ("iii", bars(ALL, 40.0, 1_000_000)),
+    12: ("jjj", bars(sessions("2020-05-01", VINTAGE), 40.0, 1_000_000)),  # listed shortly before its event
+}
+IDENT = [
+    sm(100), si(100, "AAA", "2010-01-01"),
+    sm(200), si(200, "BBB", "2010-01-01"),
+    sm(400), si(400, "CCC", "2021-01-01"),
+    sm(500), si(500, "DDD", "2010-01-01"),
+    sm(600), si(600, "EEE", "2010-01-01", "2014-12-31"),
+    sm(700), si(700, "EEE", "2017-01-01"),
+    sm(800), si(800, "FFF", "2010-01-01", "2015-12-31"), si(800, "GGG", "2016-01-01"),
+    sm(900), si(900, "HHH", "2010-01-01", primary=False),
+    sm(901), si(901, "HHH", "2010-01-01"),
+    sm(1000), si(1000, "III", "2010-01-01"),
+    sm(1100), si(1100, "JJJ", "2020-01-01"),
+]
+EVENTS = [
+    event("0000000100-15-000001", [100], at_et("2015-06-10", 16, 30)),
+    event("0000000200-15-000001", [200], at_et("2015-06-10", 16, 30), items=["1.01"]),
+    event("0000000300-15-000001", [300], at_et("2015-06-10", 16, 30)),
+    event("0000000400-15-000001", [400], at_et("2015-06-10", 16, 30)),
+    event("0000000500-15-000001", [500], at_et("2015-06-10", 16, 30)),
+    event("0000000600-13-000001", [600], at_et("2013-03-05", 9, 0)),
+    event("0000000700-20-000001", [700], at_et("2020-03-05", 9, 0)),
+    event("0000000800-13-000001", [800], at_et("2013-03-05", 9, 0)),
+    event("0000000900-15-000001", [900], at_et("2015-06-10", 16, 30)),
+    event("0000000901-15-000001", [901], at_et("2015-06-10", 16, 30)),
+    event("0000001000-15-000001", [1000], at_et("2015-06-10", 16, 30)),
+    event("0000001100-20-000001", [1100], at_et("2020-06-10", 16, 30)),
+    event("0000000100-16-000001", [100, 200], at_et("2016-06-10", 16, 30)),    # two companies: refused
+    event("0000000100-16-000002", [100, 300], at_et("2016-06-10", 16, 30)),    # one resolves
+    event("0000000100-16-000003", [100], at_et("2016-06-10", 16, 30), items=["8.01"]),       # not a D1 family
+    event("0000000100-11-000001", [100], at_et("2011-12-30", 18, 0)),          # accepted before the windows
+    event("0000000100-26-000001", [100], at_et("2026-01-02", 9, 0)),           # accepted after them
+]
+
+
+def world(tmp_path: Path, files: dict = FILES, ident: list = IDENT, events: list = EVENTS) -> dict:
+    rows = [{"permaTicker": perma(n), "ticker": t, "name": f"Company {n} Inc", "isActive": True, "isADR": False}
+            for n, (t, _) in files.items()]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    meta = tmp_path / "meta.json"
+    meta.write_text(json.dumps(rows))
+    store = tmp_path / "store"
+    (store / "prices").mkdir(parents=True)
+    for n, (_, raw) in files.items():
+        (store / "prices" / f"{perma(n)}.csv").write_bytes(raw)
+    U.bind_existing(meta, store, start=START, vintage=VINTAGE)
+    U.build(meta, store)
+    ev = tmp_path / "acceptance_8k.jsonl"
+    ev.write_text("".join(json.dumps(e) + "\n" for e in events))
+    ids = tmp_path / "security_master.jsonl"
+    ids.write_text("".join(json.dumps(r) + "\n" for r in ident))
+    return {"events": ev, "identifiers": ids, "meta": meta, "data_dir": store, "out": tmp_path / "out"}
+
+
+def run(w: dict) -> tuple[dict, dict[str, dict]]:
+    summary = D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    rows = [json.loads(ln) for ln in (w["out"] / "universe.jsonl").read_text().splitlines()]
+    return summary, {r["accession"]: r for r in rows}
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    return run(world(tmp_path_factory.mktemp("u")))
+
+
+def test_each_rule_gives_its_status(built):
+    _, rows = built
+    want = {
+        "0000000100-15-000001": ("MEMBER", perma(1)),
+        "0000000200-15-000001": ("BELOW_FLOOR", perma(2)),
+        "0000000300-15-000001": ("NO_SECURITY_MASTER", None),
+        "0000000400-15-000001": ("NO_TICKER_AT_A", None),
+        "0000000500-15-000001": ("NO_PRICE_FILE_AT_A", None),
+        "0000000600-13-000001": ("MEMBER", perma(6)),
+        "0000000700-20-000001": ("MEMBER", perma(7)),
+        "0000000800-13-000001": ("MEMBER", perma(8)),
+        "0000000900-15-000001": ("TICKER_HELD_BY_OTHER", None),
+        "0000000901-15-000001": ("MEMBER", perma(9)),
+        "0000001000-15-000001": ("AMBIGUOUS_PRICE_FILE", None),
+        "0000001100-20-000001": ("INSUFFICIENT_HISTORY", perma(12)),
+        "0000000100-16-000001": ("AMBIGUOUS_CO_REGISTRANTS", None),
+        "0000000100-16-000002": ("MEMBER", perma(1)),
+    }
+    assert {a: (r["status"], r["perma"]) for a, r in rows.items()} == want
+
+
+def test_values_and_membership(built):
+    _, rows = built
+    assert rows["0000000100-15-000001"]["median_dollar_volume"] == 25_000_000.0
+    assert rows["0000000200-15-000001"]["median_dollar_volume"] == 1_000_000.0
+    assert rows["0000000200-15-000001"]["member"] is False and rows["0000000100-15-000001"]["member"] is True
+    assert rows["0000000100-16-000002"]["resolved_ciks"] == ["100"]
+    assert rows["0000000100-16-000002"]["reasons"] == {"100": "RESOLVED", "300": "NO_SECURITY_MASTER"}
+    assert all(r["median_dollar_volume"] is None for r in rows.values() if r["status"] not in ("MEMBER", "BELOW_FLOOR"))
+
+
+def test_only_d1_families_inside_the_windows_are_events(built):
+    summary, rows = built
+    assert "0000000100-16-000003" not in rows  # Item 8.01 alone
+    assert "0000000100-11-000001" not in rows and "0000000100-26-000001" not in rows
+    assert rows["0000000200-15-000001"]["family"] == "D1-F2" and rows["0000000100-15-000001"]["family"] == "D1-F1"
+    assert {r["window"] for a, r in rows.items() if a.split("-")[1] in ("13", "15", "16")} == {"development"}
+    assert rows["0000000700-20-000001"]["window"] == "holdout"
+    assert summary["events"] == len(rows) == 14 and summary["members"] == 6
+    assert sum(summary["by_status"].values()) == 14
+
+
+def test_outputs_carry_no_price_volume_or_return(built, tmp_path):
+    summary, rows = built
+    keys = {"accession", "acceptance_utc", "family", "window", "session_before", "window_first", "ciks", "reasons",
+            "perma", "resolved_ciks", "median_dollar_volume", "member", "status"}
+    assert all(set(r) == keys for r in rows.values())
+    text = json.dumps(summary)
+    for word in ("close", "return", "outcome"):
+        assert f'"{word}' not in text
+
+
+def test_the_session_before_acceptance_uses_actual_closes():
+    def s(day, hh, mm=0):
+        return CAL.days[CAL.session_before(datetime.fromisoformat(day).replace(hour=hh, minute=mm, tzinfo=ET))]
+    assert s("2015-06-10", 15, 59) == "2015-06-09"  # before the close: the previous session
+    assert s("2015-06-10", 16, 0) == "2015-06-09"   # at the close: not strictly after it
+    assert s("2015-06-10", 16, 1) == "2015-06-10"
+    assert s("2019-07-03", 13, 30) == "2019-07-03"  # an early close at 13:00
+    assert s("2019-07-03", 12, 59) == "2019-07-02"
+    assert s("2015-06-13", 12, 0) == "2015-06-12"   # a Saturday
+    w = CAL.window(CAL.days.index("2015-06-09"))
+    assert len(w) == 60 and w[-1] == "2015-06-09" and w == sessions(w[0], "2015-06-09")
+
+
+def test_no_bar_after_the_session_before_acceptance_enters(tmp_path):
+    """A volume spike on the acceptance day itself and after it changes nothing."""
+    spike = {d: 50_000_000 for d in sessions("2015-06-10", VINTAGE)}
+    files = {**FILES, 1: ("aaa", bars(ALL, 50.0, spike))}
+    _, rows = run(world(tmp_path, files=files))
+    assert rows["0000000100-15-000001"]["median_dollar_volume"] == 25_000_000.0
+    assert rows["0000000100-15-000001"]["session_before"] == "2015-06-10"  # accepted 16:30, after that close
+
+
+def test_missing_sessions_count_as_zero_and_the_floor_is_inclusive(tmp_path):
+    every_other = [d for i, d in enumerate(ALL) if i % 2 == 0]
+    files = {**FILES, 1: ("aaa", bars(every_other, 80.0, 500_000)),   # 40M on half the days, 0 on the rest
+             2: ("bbb", bars(ALL, 40.0, 500_000))}                     # exactly 20M
+    _, rows = run(world(tmp_path, files=files))
+    r1 = rows["0000000100-15-000001"]
+    assert r1["median_dollar_volume"] == 20_000_000.0 and r1["member"] is True  # mean of the middle two (0, 40M)
+    assert rows["0000000200-15-000001"]["status"] == "MEMBER"
+
+
+def test_raw_close_and_raw_volume_not_the_adjusted_columns(tmp_path):
+    """Adjusted columns are back-adjusted with later corporate actions (contract section 7.7)."""
+    raw = bars(ALL, 50.0, 500_000).decode().splitlines()
+    out = [raw[0]]
+    for ln in raw[1:]:
+        f = ln.split(",")
+        f[6:10] = ["5.0"] * 4   # adjusted prices a tenth of the raw ones
+        f[10] = "5000000"       # adjusted volume ten times the raw one
+        out.append(",".join(f))
+    files = {**FILES, 1: ("aaa", ("\n".join(out) + "\n").encode())}
+    _, rows = run(world(tmp_path, files=files))
+    assert rows["0000000100-15-000001"]["median_dollar_volume"] == 25_000_000.0
+
+
+def test_a_bar_with_volume_and_no_close_refuses_the_event(tmp_path):
+    raw = bars(ALL, 50.0, 500_000).decode().splitlines()
+    i = next(n for n, ln in enumerate(raw) if ln.startswith("2015-05-01"))
+    f = raw[i].split(",")
+    f[1] = ""
+    raw[i] = ",".join(f)
+    files = {**FILES, 1: ("aaa", ("\n".join(raw) + "\n").encode())}
+    _, rows = run(world(tmp_path, files=files))
+    assert rows["0000000100-15-000001"]["status"] == "BAD_BAR"
+    assert rows["0000000100-16-000002"]["status"] == "MEMBER"  # a window without that day is fine
+
+
+def test_build_is_written_once_outside_the_repository(tmp_path):
+    w = world(tmp_path)
+    summary, _ = run(w)
+    assert summary["universe_jsonl_sha256"] == D._sha(w["out"] / "universe.jsonl")
+    assert summary["inputs"]["events_sha256"] == D._sha(w["events"])
+    assert summary["calendar"].startswith("pinned XNYS: 9b8f0079")
+    with pytest.raises(D.UniverseBuildError, match="written once"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    inside = Path(D.__file__).resolve().parents[1] / "d1-universe-test-out"
+    with pytest.raises(D.UniverseBuildError, match="inside the repository"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], inside)
+    assert not inside.exists()
+    assert D.main(["build", "--events", str(w["events"]), "--identifiers", str(w["identifiers"]), "--meta",
+                   str(w["meta"]), "--data-dir", str(w["data_dir"]), "--out", str(w["out"])]) == 1
+
+
+def test_inputs_it_cannot_read_are_refused(tmp_path):
+    w = world(tmp_path, events=[*EVENTS, EVENTS[0]])
+    with pytest.raises(D.UniverseBuildError, match="repeated"):
+        D.build(w["events"], w["identifiers"], w["meta"], w["data_dir"], w["out"])
+    w2 = world(tmp_path / "b", ident=[*IDENT, {**sm(100), "entity_id": "sm_other"}])
+    with pytest.raises(D.UniverseBuildError, match="two entities"):
+        D.build(w2["events"], w2["identifiers"], w2["meta"], w2["data_dir"], w2["out"])
+    assert not w["out"].exists() and not w2["out"].exists()
+
+
+def test_windows_go_by_the_new_york_acceptance_date(tmp_path):
+    """22:00 ET on 2018-12-31 is 2019-01-01 in UTC: still development. 21:00 ET on 2025-12-31 is still holdout."""
+    evs = [event("0000000100-18-000009", [100], at_et("2018-12-31", 22, 0)),
+           event("0000000100-25-000009", [100], at_et("2025-12-31", 21, 0)),
+           event("0000000100-11-000009", [100], at_et("2011-12-31", 21, 0))]  # 2012-01-01 UTC, 2011 in New York
+    _, rows = run(world(tmp_path, events=evs))
+    assert {a: (r["window"], r["status"]) for a, r in rows.items()} == {
+        "0000000100-18-000009": ("development", "MEMBER"), "0000000100-25-000009": ("holdout", "MEMBER")}
