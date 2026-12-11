@@ -368,13 +368,16 @@ def test_the_panel_file_wording_and_the_tiingo_shares(manifest: dict, receipt: d
             f"{sw['holdout']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of holdout events)") in t
 
 
-def test_the_closure_says_the_panel_file_set_is_tied_by_count(store: dict, summary: dict) -> None:
+def test_the_closure_says_the_panel_file_set_is_tied_by_count(receipt: dict, store: dict, summary: dict) -> None:
     """#1637 review note 4: the receipt checks the panel-file count against the run, not the set."""
     text = " ".join(_json("g3_closure.json")["does_not"])
+    measured = f"{sum(receipt['coverage']['no_price_file_and_only_unpriced_companies_under_the_ciks_tickers_by_year'].values()):,}"
     n = store["included"] - store["included_without_prices"] - store["included_with_prices_never_traded"]
     assert n == summary["inputs"]["panel_price_files"]
     assert (f"the {n:,} included companies with a traded day equal the run's {n:,} panel price files, "
             "but the two sets were not compared") in text
+    # #1657 review note 1: the bound/attribution caveat names the 7,434, not the 9,471 sentence before it
+    assert f"{measured} is neither a bound nor an attribution" in text and "That count is neither" not in text
 
 
 def test_the_early_years_sentence_is_what_the_receipt_shows(receipt: dict) -> None:

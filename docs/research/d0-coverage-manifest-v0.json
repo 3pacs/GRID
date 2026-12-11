@@ -1384,7 +1384,7 @@
         "closed_at": "2026-12-11",
         "evidence": {
           "path": "docs/research/d0-receipts/g3_closure.json",
-          "sha256": "b6acbe97c451ece8aa8320b6cb2d06615845424b011b3cb95068f1c21a6b7318"
+          "sha256": "910bc62cfc9b3430db2d2c80403751748b145e67eb385906da1fca86b2f239c0"
         }
       }
     },
