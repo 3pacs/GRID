@@ -48,9 +48,12 @@ Rules, in order, per event (``status`` names the first that fails):
    issuer filing no Form 3/4/5, say) owns no file. Another CIK can take such a file only if that CIK's own row for
    the file's ticker holds it on the file's last day: a stale tail of up to 400 days, or a stray filing. That
    residual is measurable from the outputs and the identity export, without prices.
-   **Conflict** (``CONFLICTING_PRICE_FILES``): when this CIK owns a candidate, but another candidate under a ticker
-   it held at A, trading on ``s``, is unexplained (it has no owner, or its owner held no ticker at A), the inputs
-   contradict each other and the event is refused. A candidate owned by a company that was itself listed at A is
+   **Conflict** (``CONFLICTING_PRICE_FILES``): when this CIK owns a candidate, but another candidate trading on ``s``
+   under one of the CIK's checked tickers is unexplained (it has no owner, or its owner held no ticker at A), the
+   inputs contradict each other and the event is refused. The checked tickers are those the CIK held on ``s`` or on
+   A's date. When no owned candidate is under one of those (the owned file carries a later ticker, as Tiingo labels
+   a renamed company's file), they widen to every ticker the CIK held on or after ``s``, so the CIK's own unowned
+   file under a later ticker is seen too. A candidate owned by a company that was itself listed at A is
    ordinary ticker reuse (a later holder renamed into the ticker, an acquirer adopting a target's ticker) and does
    not block the event. Candidates this CIK does not own are
    refused. Exactly one owned candidate resolves; owned candidates under different tickers are
@@ -363,9 +366,11 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
     owned = [pf for pf in cands if ident.owner_of(pf.ticker, pf.last) == entity]
     if not owned:
         return "FILE_NOT_OWNED", None
-    held_at_a = {r.ticker for r in rows if r.holds(day_a)}
+    checked = {r.ticker for r in rows if r.holds(s) or r.holds(day_a)}
+    if not any(pf.ticker in checked for pf in owned):
+        checked = {r.ticker for r in rows if r.valid_to is None or r.valid_to >= s}
     for pf in cands:
-        if pf in owned or pf.ticker not in held_at_a:
+        if pf in owned or pf.ticker not in checked:
             continue
         other = ident.owner_of(pf.ticker, pf.last)
         if other is None or not any(r.holds(day_a) for r in ident.tickers.get(other, [])):
@@ -486,7 +491,7 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
                  "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
                              "the panel file under a ticker the entity ever held, traded on the session before "
                              "acceptance, whose one owner on its last traded day is that entity (primary rows first); "
-                             "refused if a file under a ticker held at acceptance trades then and has no owner, or an owner holding no ticker at acceptance",
+                             "refused if a file under a checked ticker trades then and has no owner, or an owner holding no ticker at acceptance; checked tickers: held on the session before or on the acceptance date, widened to every ticker held on or after the session before when the owned file is under none of them",
                  "co_registrants": "every filer CIK that resolves must name the same file, and none may be ambiguous",
                  "events": "8-K (8-K/A skipped and counted) with Item 2.02 (D1-F1) or else 1.01/2.01/1.02 (D1-F2), "
                            "accepted 2012-01-01..2025-12-31 New York date; one event per accession"},

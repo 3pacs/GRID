@@ -571,3 +571,28 @@ def test_ordinary_ticker_reuse_is_not_a_conflict(tmp_path):
         "0000003800-15-000001": ("MEMBER", perma(37)), "0000003900-15-000001": ("MEMBER", perma(39)),
         "0000004001-16-000001": ("MEMBER", perma(41)), "0000004200-15-000001": ("MEMBER", perma(43)),
         "0000004500-24-000001": ("CONFLICTING_PRICE_FILES", None)}
+
+
+def test_the_conflict_guard_reads_tickers_held_on_or_after_the_session_before(tmp_path):
+    """A: X held XA, then XB until a stray naming NR2; its own file is labelled xb and unowned. An event while X held
+    XA is still refused. C: X's row ends on the Sunday before a Monday 09:00 acceptance, a stray starts that Monday.
+    S: two share classes owned plus an unexplained file: the conflict is reported first."""
+    files = {47: ("xb", bars(ALL)), 48: ("nr2", bars(ALL)), 49: ("yrl", bars(ALL)), 50: ("ynw", bars(ALL)),
+             51: ("sca", bars(ALL)), 52: ("scb", bars(ALL)), 53: ("scc", bars(ALL))}
+    ident = [sm(4600), si(4600, "XA", "2010-01-01", "2016-12-31"), si(4600, "XB", "2017-01-01", "2025-06-30"),
+             si(4600, "NR2", "2025-07-01"),
+             sm(4700), si(4700, "YRL", "2010-01-01", "2015-06-07"), si(4700, "YNW", "2015-06-08"),
+             sm(4800), si(4800, "SCA", "2010-01-01"), si(4800, "SCB", "2010-01-01", primary=False),
+             si(4800, "SCC", "2010-01-01", "2020-12-31")]
+    evs = [event("0000004600-15-000001", [4600], at_et("2015-06-10", 16, 30)),
+           event("0000004600-20-000001", [4600], at_et("2020-06-10", 16, 30)),
+           event("0000004700-15-000001", [4700], at_et("2015-06-08", 9, 0)),
+           event("0000004700-15-000002", [4700], at_et("2015-06-05", 9, 0)),
+           event("0000004800-15-000001", [4800], at_et("2015-06-10", 16, 30))]
+    rows = _one(tmp_path, files, ident, evs)
+    assert {a: r["status"] for a, r in rows.items()} == {a["accession"]: "CONFLICTING_PRICE_FILES" for a in evs}
+
+
+def test_year_counts_go_by_the_new_york_acceptance_year(tmp_path):
+    summary, _ = run(world(tmp_path, events=[event("0000000100-18-000009", [100], at_et("2018-12-31", 22, 0))]))
+    assert summary["by_acceptance_year_status"] == {"2018": {"MEMBER": 1}}
