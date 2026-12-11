@@ -871,3 +871,91 @@ def test_non_primary_rows_are_checked_tickers_too(tmp_path):
 def test_the_dependency_list():
     assert D.DEPENDENCIES == ("analysis/smallcap_universe.py", "analysis/cross_section_factory.py",
                               "intelligence/people_events_pipeline/rules.py")
+
+
+_DAYS = {"thu": "2015-06-04", "fri": "2015-06-05", "sat": "2015-06-06", "mon": "2015-06-08", "tue": "2015-06-09"}
+_MON_0900 = at_et("2015-06-08", 9, 0)  # the session before is Friday 2015-06-05
+
+
+def test_the_narrow_checked_set_over_every_row_shape(tmp_path):
+    """X owns its file under an open OWN row. A second row of X names SZ, whose file belongs to a company with no
+    rows. Every start and end around the session before (Friday) and the acceptance date (Monday), open or closed,
+    primary or not, with SZ's file trading throughout or ending on Friday. When X's row holds the file's last day the
+    file is X's, checked or not (MULTIPLE_SHARE_CLASSES). Otherwise a row held on either day is checked and the file
+    is unexplained (CONFLICTING_PRICE_FILES), and a row held on neither is not checked (MEMBER)."""
+    keys = list(_DAYS)
+    shapes = [(a, b) for i, a in enumerate(keys) for b in [*keys[i:], None]]
+    files, ident, events, want = {}, [], [], {}
+    for n, ((start, end), primary, ends_friday) in enumerate(
+            (sh, p, f) for sh in shapes for p in (True, False) for f in (False, True)):
+        cik, own, sz = 30000 + n, f"OW{n}", f"SZ{n}"
+        sz_days = sessions(START, _DAYS["fri"]) if ends_friday else ALL
+        files[1000 + 2 * n] = (own.lower(), bars(ALL))
+        files[1001 + 2 * n] = (sz.lower(), bars(sz_days, 10.0, 100_000))
+        ident += [sm(cik), si(cik, own, "2010-01-01"),
+                  si(cik, sz, _DAYS[start], _DAYS[end] if end else None, primary=primary)]
+        acc = f"{cik:010d}-15-000001"
+        events.append(event(acc, [cik], _MON_0900))
+        holds = lambda d: _DAYS[start] <= d and (end is None or d <= _DAYS[end])  # noqa: E731
+        last = sz_days[-1]
+        if holds(last):
+            want[acc] = "MULTIPLE_SHARE_CLASSES"
+        elif holds(_DAYS["fri"]) or holds(_DAYS["mon"]):
+            want[acc] = "CONFLICTING_PRICE_FILES"
+        else:
+            want[acc] = "MEMBER"
+    rows = _one(tmp_path, files, ident, events)
+    assert {a: r["status"] for a, r in rows.items()} == want
+    assert set(want.values()) == {"MEMBER", "MULTIPLE_SHARE_CLASSES", "CONFLICTING_PRICE_FILES"}
+
+
+def test_the_widened_checked_set_over_every_row_shape(tmp_path):
+    """X holds XA (no file) at acceptance and owns another company's $1M file through a later stray NR row, so the
+    set is widened. A row of X under T, whose $25M file is owned by Y (who holds no ticker at acceptance) or by
+    no one, is checked when it is open or ends on or after the session before (CONFLICTING_PRICE_FILES), and not
+    when it ended earlier (BELOW_FLOOR on NR's file). Starts before, between and after the two days; primary or not."""
+    shapes = [("2012-01-01", "2014-12-31"), ("2012-01-01", _DAYS["thu"]), ("2012-01-01", _DAYS["fri"]),
+              (_DAYS["sat"], "2015-06-07"), (_DAYS["mon"], _DAYS["mon"]), (_DAYS["tue"], "2015-12-31"),
+              ("2017-01-01", "2020-01-01"), ("2020-01-02", None), (_DAYS["sat"], None)]
+    files, ident, events, want = {}, [], [], {}
+    for n, ((start, end), primary) in enumerate((sh, p) for sh in shapes for p in (True, False)):
+        cik, t, nr = 31000 + n, f"TW{n}", f"NR{n}"
+        files[2000 + 2 * n] = (t.lower(), bars(ALL))
+        files[2001 + 2 * n] = (nr.lower(), bars(ALL, 10.0, 100_000))
+        ident += [sm(cik), si(cik, f"XA{n}", "2010-01-01", "2016-12-31"), si(cik, nr, "2025-07-01"),
+                  si(cik, t, start, end, primary=primary), sm(cik + 500), si(cik + 500, t, "2019-01-02")]
+        acc = f"{cik:010d}-15-000001"
+        events.append(event(acc, [cik], _MON_0900))
+        want[acc] = "CONFLICTING_PRICE_FILES" if end is None or end >= _DAYS["fri"] else "BELOW_FLOOR"
+    rows = _one(tmp_path, files, ident, events)
+    assert {a: r["status"] for a, r in rows.items()} == want
+    assert {r["perma"] for r in rows.values() if r["status"] == "BELOW_FLOOR"} <= {perma(2001 + 2 * n) for n in range(len(shapes) * 2)}
+
+
+def test_the_fifteenth_reviews_probes(tmp_path):
+    """The seven shapes of the fifteenth review, as written there; each refuses the event."""
+    cases = {
+        "S1": ({205: ("own23", bars(ALL)), 206: ("stz23", bars(ALL, 10.0, 100_000))},
+               [sm(20300), si(20300, "OWN23", "2010-01-01"), si(20300, "STZ23", "2015-06-05", "2015-06-07")], 20300, _MON_0900),
+        "S2": ({207: ("own24", bars(ALL)), 208: ("stz24", bars(ALL, 10.0, 100_000))},
+               [sm(20400), si(20400, "OWN24", "2010-01-01"), si(20400, "STZ24", "2015-06-01", "2015-06-05")], 20400, _MON_0900),
+        "S3": ({209: ("own25", bars(ALL)), 210: ("stz25", bars(ALL, 10.0, 100_000))},
+               [sm(20500), si(20500, "OWN25", "2010-01-01"), si(20500, "STZ25", "2015-06-08", "2015-06-08")], 20500, _MON_0900),
+        "K1": ({201: ("own21", bars(ALL)), 202: ("stz21", bars(sessions(START, "2015-06-05"), 10.0, 100_000))},
+               [sm(20100), si(20100, "OWN21", "2010-01-01"), si(20100, "STZ21", "2015-06-08")], 20100, _MON_0900),
+        "K2": ({203: ("own22", bars(ALL)), 204: ("stz22", bars(sessions(START, "2015-06-05"), 10.0, 100_000))},
+               [sm(20200), si(20200, "OWN22", "2010-01-01"), si(20200, "STZ22", "2015-06-08", primary=False),
+                sm(20201), si(20201, "STZ22", "2015-06-08")], 20200, _MON_0900),
+        "W3": ({221: ("t28", bars(ALL)), 222: ("lw28", bars(sessions(START, "2019-06-28"), 10.0, 100_000))},
+               [sm(22100), si(22100, "XA28", "2010-01-01", "2016-12-31"), si(22100, "LW28", "2017-01-01", "2020-01-01"),
+                si(22100, "T28", "2020-01-02", primary=False), sm(22101), si(22101, "T28", "2019-01-02")],
+               22100, at_et("2015-06-10", 16, 30)),
+        "GF": ({231: ("g31", bars(ALL)), 232: ("nr31", bars(ALL, 10.0, 100_000))},
+               [sm(23100), si(23100, "XA31", "2010-01-01", "2016-12-31"), si(23100, "G31", "2015-04-03", "2015-04-05"),
+                si(23100, "NR31", "2025-07-01")], 23100, at_et("2015-04-06", 9, 0)),
+    }
+    files = {k: v for f, _, _, _ in cases.values() for k, v in f.items()}
+    ident = [r for _, i, _, _ in cases.values() for r in i]
+    events = [event(f"{c:010d}-15-000001", [c], when) for _, _, c, when in cases.values()]
+    rows = _one(tmp_path, files, ident, events)
+    assert {a: r["status"] for a, r in rows.items()} == {e["accession"]: "CONFLICTING_PRICE_FILES" for e in events}
