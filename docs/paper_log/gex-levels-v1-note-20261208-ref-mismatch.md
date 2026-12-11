@@ -222,3 +222,93 @@ stays on the input it has now.
   that the sessions count toward the one 60. How the input is reported is
   Codex's wording above, which the owner's ruling leaves room for.
   No historical recomputation, as Codex also said.
+
+## The decision-time read receipt (built 2026-12-11; not installed)
+
+The owner asked for the receipt on 2026-12-11 ("build the decision-time
+receipt"), after the closing capture was installed and its timer enabled that
+morning (06:08Z, by the owner). This section says what was built. It changes
+nothing above: the standard is still Codex's two paragraphs, and every session
+is still reported as unknown until a receipt for that session exists.
+
+- **What it is.** `scripts/run_gex_levels_read_receipt.py`, with
+  `grid-gex-levels-read-receipt` unit templates (`deploy/systemd/README.md`).
+  One read-only run each weekday at 08:43 New York, two minutes before the
+  trial's cron line starts the pre-open.
+- **What it does not touch.** The pinned code (`07e1fc16`), the cron line, the
+  log, the vault mirror and the registration. It never takes the trial's lock.
+  From the pre-open's new log line it keeps `session_date`, `run_at`,
+  `chain.snap_date`, `code_sha`, the two exclusion fields and one yes/no (below);
+  from the database, version ids, a write time and batch metadata. No price,
+  level or outcome is stored.
+- **How it identifies the reference row.** The pinned engine reads one row:
+  `options_daily_signals` for SPY and the chain's day (`_get_spot`). The runner
+  reads that row's version before the pre-open starts and again after its
+  record is written. The version is the row's `xmin`, the id of the transaction
+  that wrote it. Any write of the row, even one that changes no value, gives it
+  a new `xmin`. So the same `xmin` in both reads means no other version was
+  committed in between. The pre-open's own `run_at` must fall between the two
+  reads. That says what the row was while the pre-open ran. Whether the
+  pre-open read it is the next point.
+- **How it knows the pre-open read a reference at all** (Codex's hold of
+  2026-12-11 on the first draft, which linked on the row and batch alone). The
+  pinned pre-open records its chain before its stale-chain gate and returns
+  there without calling the engine; the engine can also fail before it has a
+  spot. The log already holds one such record (a `stale_chain` exclusion with a
+  chain and no engine result). So the runner takes one yes/no from the record:
+  yes only when the pinned release wrote it, its exit is not one that comes
+  before the reference (`market_closed`, `late_preopen`, `no_chain`,
+  `stale_chain`, `engine_unavailable`), and its engine result is available with
+  a finite reference above zero. `ref_mismatch` and `data_unavailable` come
+  after the reference and do not undo the read. Anything missing or
+  unrecognised is a no, and the receipt's status is `NO_MEASURED_REFERENCE`.
+  The reference itself is never copied.
+- **How it names the attributable batch.** The puller registers a capture batch
+  and writes the daily row in one transaction, so that batch's `xmin` is the
+  row's. Batches cannot be updated or deleted. The receipt names the batch of
+  SPY and that day whose `xmin` equals the row's. This is evidence for the
+  puller's write path as it is now, not a general lineage key. On 2026-12-11 this held for
+  each of the seven SPY rows from 2026-12-02 to 12-10: exactly one batch shared
+  the row's transaction, and the row's own `wing_iv_metadata` named the same
+  batch (metadata read read-only; no price read). That is a check of the
+  mechanism, not a receipt for those sessions: no bracket was open when their
+  pre-opens ran, so they stay unknown.
+- **The label.** Only a receipt with status `LINKED` gives one: near-close when
+  the linked batch's writer is `options_closing`, other for any other writer.
+  Every other status is unknown with its reason: the row was written between
+  the two reads (`CHANGED`), the version was written by something that
+  registered no batch (`NO_BATCH`), and so on (the runner's docstring lists
+  them). A session with no receipt, or with two, is unknown.
+- **The label holds only for the line the trial uses.** The pinned release
+  pairs a session with the last pre-open line for its date. If a second
+  pre-open line for a session is appended later, the trial uses that one, and
+  the earlier receipt no longer describes the trial's record. So a report must
+  check, each time, that the receipt's line (its offset and SHA-256) is still
+  the last pre-open line for that date in the log. If it is not, or the log
+  cannot be read, the session is unknown. `session_labels()` does this and is
+  the only label a report may use.
+- **The label holds only while the whole log verifies.** A line can sit where
+  it sat and hash as it hashed while an older line of the log has been changed.
+  So the same single read of the log that finds each session's line is first
+  verified the way the pinned release verifies its own log
+  (`storage.verify_chain`): the first record carries the registration's
+  SHA-256, and every record carries the SHA-256 of the line before it. If any
+  record fails, or the log ends in an unfinished line, every session is
+  unknown until the log verifies again. The check has not been run on the live
+  log; `--check` and `--verify` print its yes/no at install.
+- **The two worked examples above, by this runner.** *A positive receipt*: the
+  version is the same in both reads and `B7` shares its transaction: `LINKED`,
+  near-close. *A same-spot overwrite*: `A3` wrote the version the pre-open
+  read, `B9` writes the row afterwards with the same spot. If `B9`'s write lands
+  inside the bracket the two reads differ: `CHANGED`, unknown. If it lands after
+  the bracket closed, the receipt already names `A3`: other, which is what the
+  pre-open read. What the row holds at reporting does not enter into it.
+  `tests/test_gex_levels_read_receipt.py` runs both.
+- **Nothing is filled in afterwards.** A session whose pre-open ran without the
+  runner has no receipt and stays unknown. The 55 pre-opens recorded to 2026-12-10, and
+  every session until the units are installed, are unknown.
+- **Not done here.** Nothing is installed by the merge; installing the timer is
+  the owner's step. No report reads the receipts yet: wiring the near-close,
+  other and unknown counts into the daily facts file is a separate change.
+- **Still recorded here when it happens.** The first session date written by
+  `options_closing`, and the first session with a `LINKED` receipt.
