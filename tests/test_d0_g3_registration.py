@@ -213,12 +213,15 @@ def test_no_receipt_carries_a_price_derived_value(receipt: dict, summary: dict, 
     export = _json("g3_security_master_export.result.json")
     for body in (receipt, store, export):
         assert [k for k in _keys(body) if _PRICE_KEY.search(k)] == []
-    # #1636 review note 3: values too, not only key names. Every number is an integer count, except the window
-    # shares (fractions of events) and, in the summary, the rule's floor.
-    for body in (receipt, store, export, summary):
+    # #1636 review note 3: values too, not only key names. Every number is an integer (a type check: it does not
+    # prove the integer is a count), except, in the receipt only, the window shares (fractions of events) and, in
+    # the summary only, the rule's floor (#1637 review note 2).
+    allowed = {"receipt": lambda path, v: path.startswith("/share_of_window_events/") and 0 <= v <= 1,
+               "summary": lambda path, v: path == "/rule/floor_usd"}
+    for name, body in (("receipt", receipt), ("store", store), ("export", export), ("summary", summary)):
         for path, v in _numbers(body):
             if isinstance(v, float):
-                assert path.startswith("/share_of_window_events/") and 0 <= v <= 1 or path == "/rule/floor_usd", path
+                assert name in allowed and allowed[name](path, v), (name, path)
     # the summary's only such key is the rule's own description of the measure
     assert [k for k in _keys(summary) if _PRICE_KEY.search(k)] == ["dollar_volume"]
     assert isinstance(summary["rule"]["dollar_volume"], str)
@@ -333,13 +336,18 @@ def test_the_dependencies_are_the_ones_at_the_run_revision(summary: dict) -> Non
 def test_the_pinned_dependency_hashes_match_git_history() -> None:
     """Where the checkout has the run revision (not a shallow CI clone), DEPENDENCIES_AT_RUN is checked against it."""
     import subprocess
+    # #1637 review note 5: skip only when the revision itself is absent; a missing path at a present revision fails.
     try:
-        for rel, want in DEPENDENCIES_AT_RUN.items():
-            blob = subprocess.run(["git", "-C", str(ROOT), "show", f"{RUN_REVISION}:{rel}"],  # nosec B603 B607
-                                  capture_output=True, check=True).stdout
-            assert hashlib.sha256(blob).hexdigest() == want, rel
-    except (OSError, subprocess.CalledProcessError):
+        present = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{RUN_REVISION}^{{commit}}"],  # nosec B603 B607
+                                 capture_output=True, check=False).returncode == 0
+    except OSError:
+        present = False
+    if not present:
         pytest.skip("run revision not in this checkout's history")
+    for rel, want in DEPENDENCIES_AT_RUN.items():
+        blob = subprocess.run(["git", "-C", str(ROOT), "show", f"{RUN_REVISION}:{rel}"],  # nosec B603 B607
+                              capture_output=True, check=True).stdout
+        assert hashlib.sha256(blob).hexdigest() == want, rel
 
 
 def test_the_panel_file_wording_and_the_tiingo_shares(manifest: dict, receipt: dict) -> None:
@@ -351,10 +359,22 @@ def test_the_panel_file_wording_and_the_tiingo_shares(manifest: dict, receipt: d
         sentence = text[text.index(measured):]
         sentence = sentence[:min(i for i in (sentence.find(". "), sentence.find(";", 200), len(sentence)) if i > 0)]
         assert "no panel file" in sentence and "no price file and" not in sentence and "priced one" not in sentence
+        # #1637 review notes 1 and 3: both clauses, in all three texts
+        assert "no panel file (no price file, or one with no traded day)" in sentence
+        assert "with a panel file" in sentence and "with a price file" not in sentence
     sw = receipt["share_of_window_events"]
     t = _entry(manifest, TIINGO)["missingness"]
     assert (f"({sw['development']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of development events, "
             f"{sw['holdout']['NO_PRICE_FILE_AT_A'] * 100:.1f} % of holdout events)") in t
+
+
+def test_the_closure_says_the_panel_file_set_is_tied_by_count(store: dict, summary: dict) -> None:
+    """#1637 review note 4: the receipt checks the panel-file count against the run, not the set."""
+    text = " ".join(_json("g3_closure.json")["does_not"])
+    n = store["included"] - store["included_without_prices"] - store["included_with_prices_never_traded"]
+    assert n == summary["inputs"]["panel_price_files"]
+    assert (f"the {n:,} included companies with a traded day equal the run's {n:,} panel price files, "
+            "but the two sets were not compared") in text
 
 
 def test_the_early_years_sentence_is_what_the_receipt_shows(receipt: dict) -> None:
