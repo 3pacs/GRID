@@ -2,7 +2,7 @@
  "missing": 18,
  "missing_jsonl_sha256": "222e9a1460376810ef825c60c5f31edd52d70c4287da4107c36f7809754f5d68",
  "resolutions": {
-  "no_surviving_public_filing": 18
+  "not_found_under_listed_filers": 18
  },
  "results": [
   {
@@ -11,21 +11,21 @@
     {
      "cik": "1071992",
      "kind": "header",
-     "requested_at": "2026-12-11T03:46:56Z",
+     "requested_at": "2026-12-11T06:03:32Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1071992/000089882212000541/0000898822-12-000541.hdr.sgml"
     },
     {
      "cik": "1071992",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:46:57Z",
+     "requested_at": "2026-12-11T06:03:34Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1071992/000089882212000541/0000898822-12-000541.txt"
     },
     {
      "cik": "1071992",
      "kind": "index",
-     "requested_at": "2026-12-11T03:46:57Z",
+     "requested_at": "2026-12-11T06:03:34Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1071992/000089882212000541/0000898822-12-000541-index.htm"
     }
@@ -38,7 +38,7 @@
     "filed": "2012-10-05",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0000927089-12-000051",
@@ -46,21 +46,21 @@
     {
      "cik": "1490906",
      "kind": "header",
-     "requested_at": "2026-12-11T03:46:57Z",
+     "requested_at": "2026-12-11T06:03:34Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1490906/000092708912000051/0000927089-12-000051.hdr.sgml"
     },
     {
      "cik": "1490906",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:46:57Z",
+     "requested_at": "2026-12-11T06:03:36Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1490906/000092708912000051/0000927089-12-000051.txt"
     },
     {
      "cik": "1490906",
      "kind": "index",
-     "requested_at": "2026-12-11T03:46:58Z",
+     "requested_at": "2026-12-11T06:03:36Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1490906/000092708912000051/0000927089-12-000051-index.htm"
     }
@@ -73,7 +73,7 @@
     "filed": "2012-05-01",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001002014-12-000190",
@@ -81,21 +81,21 @@
     {
      "cik": "1130808",
      "kind": "header",
-     "requested_at": "2026-12-11T03:46:58Z",
+     "requested_at": "2026-12-11T06:03:36Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1130808/000100201412000190/0001002014-12-000190.hdr.sgml"
     },
     {
      "cik": "1130808",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:46:58Z",
+     "requested_at": "2026-12-11T06:03:38Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1130808/000100201412000190/0001002014-12-000190.txt"
     },
     {
      "cik": "1130808",
      "kind": "index",
-     "requested_at": "2026-12-11T03:46:58Z",
+     "requested_at": "2026-12-11T06:03:38Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1130808/000100201412000190/0001002014-12-000190-index.htm"
     }
@@ -108,7 +108,7 @@
     "filed": "2012-04-02",
     "form": "8-K/A"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001013762-12-002127",
@@ -116,21 +116,21 @@
     {
      "cik": "852766",
      "kind": "header",
-     "requested_at": "2026-12-11T03:46:59Z",
+     "requested_at": "2026-12-11T06:03:38Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/852766/000101376212002127/0001013762-12-002127.hdr.sgml"
     },
     {
      "cik": "852766",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:46:59Z",
+     "requested_at": "2026-12-11T06:03:38Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/852766/000101376212002127/0001013762-12-002127.txt"
     },
     {
      "cik": "852766",
      "kind": "index",
-     "requested_at": "2026-12-11T03:46:59Z",
+     "requested_at": "2026-12-11T06:03:39Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/852766/000101376212002127/0001013762-12-002127-index.htm"
     }
@@ -143,7 +143,7 @@
     "filed": "2012-11-15",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001014897-12-000313",
@@ -151,21 +151,21 @@
     {
      "cik": "1043825",
      "kind": "header",
-     "requested_at": "2026-12-11T03:46:59Z",
+     "requested_at": "2026-12-11T06:03:39Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1043825/000101489712000313/0001014897-12-000313.hdr.sgml"
     },
     {
      "cik": "1043825",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:00Z",
+     "requested_at": "2026-12-11T06:03:39Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1043825/000101489712000313/0001014897-12-000313.txt"
     },
     {
      "cik": "1043825",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:00Z",
+     "requested_at": "2026-12-11T06:03:39Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1043825/000101489712000313/0001014897-12-000313-index.htm"
     }
@@ -178,7 +178,7 @@
     "filed": "2012-09-18",
     "form": "8-K/A"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001019687-12-003632",
@@ -186,21 +186,21 @@
     {
      "cik": "1270200",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:00Z",
+     "requested_at": "2026-12-11T06:03:40Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1270200/000101968712003632/0001019687-12-003632.hdr.sgml"
     },
     {
      "cik": "1270200",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:00Z",
+     "requested_at": "2026-12-11T06:03:40Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1270200/000101968712003632/0001019687-12-003632.txt"
     },
     {
      "cik": "1270200",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:01Z",
+     "requested_at": "2026-12-11T06:03:40Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1270200/000101968712003632/0001019687-12-003632-index.htm"
     }
@@ -213,7 +213,7 @@
     "filed": "2012-10-10",
     "form": "8-K/A"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001095435-12-000056",
@@ -221,21 +221,21 @@
     {
      "cik": "1095435",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:01Z",
+     "requested_at": "2026-12-11T06:03:41Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1095435/000109543512000056/0001095435-12-000056.hdr.sgml"
     },
     {
      "cik": "1095435",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:01Z",
+     "requested_at": "2026-12-11T06:03:42Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1095435/000109543512000056/0001095435-12-000056.txt"
     },
     {
      "cik": "1095435",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:02Z",
+     "requested_at": "2026-12-11T06:03:43Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1095435/000109543512000056/0001095435-12-000056-index.htm"
     }
@@ -248,7 +248,7 @@
     "filed": "2012-10-29",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001104659-12-077980",
@@ -256,21 +256,21 @@
     {
      "cik": "1096481",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:02Z",
+     "requested_at": "2026-12-11T06:03:43Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1096481/000110465912077980/0001104659-12-077980.hdr.sgml"
     },
     {
      "cik": "1096481",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:02Z",
+     "requested_at": "2026-12-11T06:03:44Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1096481/000110465912077980/0001104659-12-077980.txt"
     },
     {
      "cik": "1096481",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:02Z",
+     "requested_at": "2026-12-11T06:03:44Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1096481/000110465912077980/0001104659-12-077980-index.htm"
     }
@@ -283,7 +283,7 @@
     "filed": "2012-11-15",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001188112-12-002570",
@@ -291,21 +291,21 @@
     {
      "cik": "1273801",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:03Z",
+     "requested_at": "2026-12-11T06:03:45Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1273801/000118811212002570/0001188112-12-002570.hdr.sgml"
     },
     {
      "cik": "1273801",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:03Z",
+     "requested_at": "2026-12-11T06:03:45Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1273801/000118811212002570/0001188112-12-002570.txt"
     },
     {
      "cik": "1273801",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:03Z",
+     "requested_at": "2026-12-11T06:03:47Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1273801/000118811212002570/0001188112-12-002570-index.htm"
     }
@@ -318,7 +318,7 @@
     "filed": "2012-08-14",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001193125-12-329153",
@@ -326,21 +326,21 @@
     {
      "cik": "1314152",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:04Z",
+     "requested_at": "2026-12-11T06:03:47Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1314152/000119312512329153/0001193125-12-329153.hdr.sgml"
     },
     {
      "cik": "1314152",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:04Z",
+     "requested_at": "2026-12-11T06:03:51Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1314152/000119312512329153/0001193125-12-329153.txt"
     },
     {
      "cik": "1314152",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:04Z",
+     "requested_at": "2026-12-11T06:03:54Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1314152/000119312512329153/0001193125-12-329153-index.htm"
     }
@@ -353,7 +353,7 @@
     "filed": "2012-08-01",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001193125-12-471000",
@@ -361,21 +361,21 @@
     {
      "cik": "1502756",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:05Z",
+     "requested_at": "2026-12-11T06:03:54Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1502756/000119312512471000/0001193125-12-471000.hdr.sgml"
     },
     {
      "cik": "1502756",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:05Z",
+     "requested_at": "2026-12-11T06:03:54Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1502756/000119312512471000/0001193125-12-471000.txt"
     },
     {
      "cik": "1502756",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:05Z",
+     "requested_at": "2026-12-11T06:03:54Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1502756/000119312512471000/0001193125-12-471000-index.htm"
     }
@@ -388,7 +388,7 @@
     "filed": "2012-11-15",
     "form": "8-K/A"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001193125-12-471027",
@@ -396,21 +396,21 @@
     {
      "cik": "1449732",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:06Z",
+     "requested_at": "2026-12-11T06:03:55Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1449732/000119312512471027/0001193125-12-471027.hdr.sgml"
     },
     {
      "cik": "1449732",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:06Z",
+     "requested_at": "2026-12-11T06:03:55Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1449732/000119312512471027/0001193125-12-471027.txt"
     },
     {
      "cik": "1449732",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:06Z",
+     "requested_at": "2026-12-11T06:03:55Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1449732/000119312512471027/0001193125-12-471027-index.htm"
     }
@@ -423,7 +423,7 @@
     "filed": "2012-11-15",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001193125-12-471056",
@@ -431,21 +431,21 @@
     {
      "cik": "1472787",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:06Z",
+     "requested_at": "2026-12-11T06:03:55Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1472787/000119312512471056/0001193125-12-471056.hdr.sgml"
     },
     {
      "cik": "1472787",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:07Z",
+     "requested_at": "2026-12-11T06:03:56Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1472787/000119312512471056/0001193125-12-471056.txt"
     },
     {
      "cik": "1472787",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:08Z",
+     "requested_at": "2026-12-11T06:03:56Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1472787/000119312512471056/0001193125-12-471056-index.htm"
     }
@@ -458,7 +458,7 @@
     "filed": "2012-11-15",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001264931-12-000801",
@@ -466,21 +466,21 @@
     {
      "cik": "1106848",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:08Z",
+     "requested_at": "2026-12-11T06:03:56Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1106848/000126493112000801/0001264931-12-000801.hdr.sgml"
     },
     {
      "cik": "1106848",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:09Z",
+     "requested_at": "2026-12-11T06:03:57Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1106848/000126493112000801/0001264931-12-000801.txt"
     },
     {
      "cik": "1106848",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:12Z",
+     "requested_at": "2026-12-11T06:03:57Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1106848/000126493112000801/0001264931-12-000801-index.htm"
     }
@@ -493,7 +493,7 @@
     "filed": "2012-11-15",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001437749-12-003264",
@@ -501,21 +501,21 @@
     {
      "cik": "700841",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:12Z",
+     "requested_at": "2026-12-11T06:03:57Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/700841/000143774912003264/0001437749-12-003264.hdr.sgml"
     },
     {
      "cik": "700841",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:12Z",
+     "requested_at": "2026-12-11T06:03:58Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/700841/000143774912003264/0001437749-12-003264.txt"
     },
     {
      "cik": "700841",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:12Z",
+     "requested_at": "2026-12-11T06:03:59Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/700841/000143774912003264/0001437749-12-003264-index.htm"
     }
@@ -528,7 +528,7 @@
     "filed": "2012-04-03",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001437749-12-006092",
@@ -536,21 +536,21 @@
     {
      "cik": "82473",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:12Z",
+     "requested_at": "2026-12-11T06:03:59Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/82473/000143774912006092/0001437749-12-006092.hdr.sgml"
     },
     {
      "cik": "82473",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:13Z",
+     "requested_at": "2026-12-11T06:04:00Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/82473/000143774912006092/0001437749-12-006092.txt"
     },
     {
      "cik": "82473",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:13Z",
+     "requested_at": "2026-12-11T06:04:02Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/82473/000143774912006092/0001437749-12-006092-index.htm"
     }
@@ -563,7 +563,7 @@
     "filed": "2012-06-13",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001471242-12-001055",
@@ -571,21 +571,21 @@
     {
      "cik": "1504912",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:13Z",
+     "requested_at": "2026-12-11T06:04:02Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001055/0001471242-12-001055.hdr.sgml"
     },
     {
      "cik": "1504912",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:13Z",
+     "requested_at": "2026-12-11T06:04:02Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001055/0001471242-12-001055.txt"
     },
     {
      "cik": "1504912",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:13Z",
+     "requested_at": "2026-12-11T06:04:04Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001055/0001471242-12-001055-index.htm"
     }
@@ -598,7 +598,7 @@
     "filed": "2012-08-10",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   },
   {
    "accession": "0001471242-12-001056",
@@ -606,21 +606,21 @@
     {
      "cik": "1504912",
      "kind": "header",
-     "requested_at": "2026-12-11T03:47:14Z",
+     "requested_at": "2026-12-11T06:04:04Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001056/0001471242-12-001056.hdr.sgml"
     },
     {
      "cik": "1504912",
      "kind": "submission",
-     "requested_at": "2026-12-11T03:47:14Z",
+     "requested_at": "2026-12-11T06:04:04Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001056/0001471242-12-001056.txt"
     },
     {
      "cik": "1504912",
      "kind": "index",
-     "requested_at": "2026-12-11T03:47:14Z",
+     "requested_at": "2026-12-11T06:04:05Z",
      "status": "not_found",
      "url": "https://www.sec.gov/Archives/edgar/data/1504912/000147124212001056/0001471242-12-001056-index.htm"
     }
@@ -633,7 +633,7 @@
     "filed": "2012-08-10",
     "form": "8-K"
    },
-   "resolution": "no_surviving_public_filing"
+   "resolution": "not_found_under_listed_filers"
   }
  ],
  "schema": "d0-g2-missing-resolution/1",

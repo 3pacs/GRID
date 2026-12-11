@@ -24,7 +24,10 @@ ET = ZoneInfo("America/New_York")
 MODULE = Path("ingestion/edgar_acceptance_backfill.py")
 FILES = ("plan.jsonl", "plan.summary.json", "acceptance_8k.jsonl", "reconciliation.json", "missing.jsonl",
          "conflicts.jsonl", "problems.jsonl", "verify.json", "code_revision.txt",
-         "raw/submissions.manifest.jsonl")
+         "raw/submissions.manifest.jsonl", "run.sh", "run.log")
+JOB_SCRIPT = ("run.sh is the copy of the job that ran; it names private locations, so the repository keeps "
+              "g2_edgar_acceptance_run.sh, the same job with those locations as arguments. run.log is its "
+              "stdout and stderr; the stage summaries below are read from it.")
 DEV = ("2012-01-01", "2018-12-31")
 HOLDOUT = ("2019-01-01", "2025-12-31")
 F1_ITEMS = {"2.02"}
@@ -91,6 +94,7 @@ def main(out: Path) -> dict:
         "code_revision": (out / "code_revision.txt").read_text(encoding="utf-8").strip(),
         "module": {"path": str(MODULE), "sha256": hashlib.sha256(MODULE.read_bytes()).hexdigest()},
         "query": "docs/research/d0-receipts/g2_edgar_acceptance_run.sh",
+        "job_script": JOB_SCRIPT,
         "stages": stages,
         "files": files,
         "reconciliation": json.loads((out / "reconciliation.json").read_text(encoding="utf-8")),

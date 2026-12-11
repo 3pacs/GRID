@@ -213,7 +213,10 @@ def parse_form_idx(text: str) -> list[Planned]:
             raise BackfillError(f"unreadable accession in index row: {ln!r}")
         if len(filed) == 8:
             filed = f"{filed[:4]}-{filed[4:6]}-{filed[6:]}"
-        date.fromisoformat(filed)  # raises on a bad date
+        try:
+            date.fromisoformat(filed)
+        except ValueError as e:
+            raise BackfillError(f"bad filing date in 8-K index row: {ln!r}") from e
         out.append(Planned(acc, (cik.zfill(10),), form, filed))
     return out
 
