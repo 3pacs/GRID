@@ -10,7 +10,7 @@ import * as d3 from 'd3';
 import { api } from '../api.js';
 import { buildRouteHash, parseHashRoute } from '../routing.js';
 import { colors, tokens, shared } from '../styles/shared.js';
-import { finiteNumberOrNull } from '../utils/numbers.js';
+import { finiteNumberOrNull, fractionOrNull, strikeText } from '../utils/numbers.js';
 import ActorProfileDrawer from '../components/ActorProfileDrawer.jsx';
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -1562,17 +1562,17 @@ export function featureSnapshotNotice(snapshot) {
 
 // ── Intelligence Feed (unified timeline) ─────────────────────────────
 // A trade ticket that states no kelly size is not a 0.0% bet, and one that states no
-// confidence is not "inferred" (#959): anything that is not a number reads as not reported
-// (finiteNumberOrNull: utils/numbers.js, never `Number()` on an unchecked shape).
+// confidence is not "inferred" (#959): anything that is not a fraction in [0, 1] reads as not
+// reported (fractionOrNull: utils/numbers.js, never `Number()` on an unchecked shape; #1583).
 export { finiteNumberOrNull };
 export function ticketKellyText(kelly, basis) {
-    const n = finiteNumberOrNull(kelly);
+    const n = fractionOrNull(kelly);
     if (n === null) return 'kelly not reported';
     // With no measured accuracy the size is a policy default, not a measurement.
     return `kelly ${(n * 100).toFixed(1)}%${basis === 'default_no_history' ? ' (default, no history)' : ''}`;
 }
 export function ticketConfidenceTier(confidence) {
-    const n = finiteNumberOrNull(confidence);
+    const n = fractionOrNull(confidence);
     if (n === null) return 'unknown';
     return n >= 0.6 ? 'derived' : 'inferred';
 }
@@ -1588,7 +1588,7 @@ export function IntelligenceFeed({ insider, congress, convergence, levers, trade
                 source: 'ticket',
                 ticker: tk.toUpperCase(),
                 actor: String(t.shock_node || 'contagion').toUpperCase(),
-                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} $${t.strike} exp ${t.expiry} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}`,
+                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}`,
                 date: t.generated_at,
                 confidence: ticketConfidenceTier(t.confidence),
             });
