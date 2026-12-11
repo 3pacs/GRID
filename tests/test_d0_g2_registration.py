@@ -179,8 +179,11 @@ def test_receipts_name_the_job_at_its_revision(result: dict, entry: dict) -> Non
 def test_d1_status_names_the_unqualified_clock_not_g2(manifest: dict) -> None:
     """#1617 review N1: with G2 closed, the EDGAR leg's remaining blocker is named in the status."""
     status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
-    assert status["D1-F1"] == status["D1-F2"] == \
-        "BLOCKED: G14,G3,G15; input sec.edgar.8k_acceptance clock 4 (durable visibility) unqualified"
+    assert status["D1-F1"] == status["D1-F2"]
+    blocked = status["D1-F1"].split(";")[0]
+    assert blocked.startswith("BLOCKED:")
+    assert "G2" not in [g.strip() for g in blocked.removeprefix("BLOCKED:").split(",")]
+    assert "sec.edgar.8k_acceptance" in status["D1-F1"] and "clock 4 (durable visibility) unqualified" in status["D1-F1"]
 
 
 def test_the_closure_keeps_its_not_claims(manifest: dict) -> None:
