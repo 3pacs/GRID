@@ -17,8 +17,9 @@ before it runs on real data.
 Inputs, all files (no database, no network):
 
 * ``--events``: the G2 rows (``acceptance_8k.jsonl``, schema ``edgar-acceptance-8k/1``): accession, filer CIKs,
-  acceptance instant (UTC), items. The D1 events are the accessions accepted 2012-01-01 .. 2025-12-31 (New York
-  date) in family D1-F1 (any Item 2.02) or D1-F2 (else any of 1.01, 2.01, 1.02), one event per accession.
+  acceptance instant (UTC), form, items. The D1 events are the 8-K accessions accepted 2012-01-01 .. 2025-12-31
+  (New York date) in family D1-F1 (any Item 2.02) or D1-F2 (else any of 1.01, 2.01, 1.02), one event per accession.
+  An 8-K/A amends an earlier report and is not an event; such rows are skipped and counted.
 * ``--identifiers``: ``security_master`` and ``security_identifiers`` rows as JSON lines, ``{"t": "sm", ...}`` and
   ``{"t": "si", ...}`` (the shape ``scripts/build_security_master_all_issuers.py`` writes and the tables hold).
 * ``--meta`` and ``--data-dir``: the small-cap store (``analysis/smallcap_universe.py``): Tiingo's company list and
@@ -34,18 +35,23 @@ Rules, in order, per event (``status`` names the first that fails):
 2. **Security** (``NO_SECURITY_MASTER``, ``NO_TICKER_AT_A``): each filer CIK of the accession is looked up in
    ``security_master``. Its tickers held at A are the ``security_identifiers`` ticker rows whose validity contains
    A's New York date. A CIK with none held at A does not resolve.
-3. **Price file** (``NO_PRICE_FILE_AT_A``, ``AMBIGUOUS_PRICE_FILE``): candidates are the panel companies whose
-   Tiingo ticker, folded like ``security_master``'s (``normalize_ticker``), is one the CIK has ever held, and whose
-   traded life contains ``s``. Tiingo's list carries a company's latest ticker, so a CIK's later ticker can name its
-   earlier life; the life check keeps a ticker's other holders out. Exactly one candidate resolves.
-4. **Ticker reuse** (``TICKER_HELD_BY_OTHER``): when another CIK holds the candidate's ticker at A as the primary
-   holder (``is_primary``) and this CIK does not hold it at A as primary, the match is refused.
+3. **Price file** (``NO_PRICE_FILE_AT_A``): candidates are the panel companies whose Tiingo ticker, folded like
+   ``security_master``'s (``normalize_ticker``), is one the CIK has ever held, and whose traded life contains ``s``.
+   Tiingo's list carries a company's ticker as of its last traded day, so a CIK's later ticker can name its earlier
+   life.
+4. **Ticker reuse, resolved by CIK** (``FILE_OF_ANOTHER_CIK``, ``AMBIGUOUS_PRICE_FILE``): a candidate is this CIK's
+   file only if this CIK owns the file's ticker on the file's last traded day (``Identity.owner_at``): the one
+   entity holding it that day, or among several the one primary holder; with nobody holding it that day, the
+   entity whose holding ended last before it. Any tie leaves no owner. Candidates owned by another CIK, or by no
+   one, are refused. Exactly one owned candidate resolves.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
-   company; otherwise the event is refused. With none resolving, the status is the furthest rule any CIK reached.
+   company, and none of them may be ambiguous; otherwise the event is refused. With none resolving, the status is
+   the furthest rule any CIK reached.
 6. **History** (``INSUFFICIENT_HISTORY``): the company's first traded day must be on or before the window's first
    session.
-7. **Dollar volume** (``BAD_BAR``): per window session, raw close x raw volume from the bar that day; a session
-   with no bar, or a bar with zero volume, counts 0 (no trade). A bar with volume but no close refuses the event.
+7. **Dollar volume** (``MISSING_BAR``, ``BAD_BAR``): per window session, raw close x raw volume from the bar that
+   day; a bar with zero volume counts 0 (an observed day without a trade). Missing is not zero (section 7 rule 4):
+   a window session with no bar refuses the event, and so does a bar with volume but no close.
 8. **Floor**: the median of the 60 values (the mean of the middle two) at or above ``FLOOR_USD`` is ``MEMBER``,
    below it ``BELOW_FLOOR``.
 
@@ -60,7 +66,6 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
 import statistics
 import subprocess
 import sys
@@ -86,9 +91,12 @@ F2_ITEMS = frozenset({"1.01", "2.01", "1.02"})
 CALENDAR = (("vs1-xnys-2007-11-01-2026-06-30.json",
              "9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac"),)
 #: The furthest rule reached, for an accession whose CIKs all fail to resolve.
-_REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "TICKER_HELD_BY_OTHER",
+_REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "FILE_OF_ANOTHER_CIK",
           "AMBIGUOUS_PRICE_FILE")
-STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "BAD_BAR", "BELOW_FLOOR", "MEMBER")
+STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR",
+            "MEMBER")
+#: Code the result depends on beyond this module; their sha256s go into the summary.
+DEPENDENCIES = ("analysis/smallcap_universe.py", "intelligence/people_events_pipeline/rules.py")
 OUTPUT = ("universe.jsonl", "summary.json")
 
 
@@ -119,9 +127,10 @@ def _utc(value: str) -> datetime:
     return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
 
 
-def load_events(path: Path) -> list[Event]:
-    """The D1 events among the G2 rows: families F1/F2, accepted inside the two contract windows (New York date)."""
-    out, seen = [], set()
+def load_events(path: Path) -> tuple[list[Event], dict[str, int]]:
+    """The D1 events among the G2 rows, and counts of the rows skipped: 8-K/A amendments, no D1 family, accepted
+    outside the two contract windows (New York date)."""
+    out, seen, skipped = [], set(), Counter()
     with Path(path).open(encoding="utf-8") as f:
         for n, line in enumerate(f, start=1):
             r = json.loads(line)
@@ -129,16 +138,25 @@ def load_events(path: Path) -> list[Event]:
             if acc in seen:
                 raise UniverseBuildError(f"line {n}: accession {acc} repeated")
             seen.add(acc)
+            if r.get("form") not in ("8-K", "8-K/A"):
+                raise UniverseBuildError(f"line {n}: form {r.get('form')!r} is not 8-K or 8-K/A")
+            if r["form"] == "8-K/A":
+                skipped["form_8k_a"] += 1
+                continue
             fam = family_of(r.get("items"))
             a = _utc(r["acceptance_utc"])
             day = a.astimezone(ET).date().isoformat()
-            if fam is None or not FIRST_DAY <= day <= LAST_DAY:
+            if fam is None:
+                skipped["no_d1_family"] += 1
+                continue
+            if not FIRST_DAY <= day <= LAST_DAY:
+                skipped["outside_windows"] += 1
                 continue
             ciks = tuple(sorted({int(c) for c in r["ciks"]}))
             if not ciks:
                 raise UniverseBuildError(f"line {n}: accession {acc} has no filer CIK")
             out.append(Event(acc, ciks, a, fam, "development" if day <= DEV[1] else "holdout"))
-    return sorted(out, key=lambda e: e.accession)
+    return sorted(out, key=lambda e: e.accession), dict(sorted(skipped.items()))
 
 
 # ------------------------------------------------------------------------------------------------ identity
@@ -183,8 +201,22 @@ class Identity:
         if not self.entity_of_cik:
             raise UniverseBuildError("no security_master row with a CIK")
 
-    def primary_holders(self, ticker: str, day: str) -> set[str]:
-        return {e for e, row in self.holders.get(ticker, []) if row.primary and row.holds(day)}
+    def owner_at(self, ticker: str, day: str) -> str | None:
+        """The entity that owns ``ticker`` on ``day``: the one holding it that day, or among several the one primary
+        holder; with nobody holding it that day, the entity whose holding ended last before it. None on any tie."""
+        rows = self.holders.get(ticker, [])
+        holding = {e for e, r in rows if r.holds(day)}
+        if len(holding) > 1:
+            holding = {e for e, r in rows if r.holds(day) and r.primary}
+            return next(iter(holding)) if len(holding) == 1 else None
+        if holding:
+            return next(iter(holding))
+        ended = [(r.valid_to, e) for e, r in rows if r.valid_to is not None and r.valid_to < day]
+        if not ended:
+            return None
+        last = max(v for v, _ in ended)
+        who = {e for v, e in ended if v == last}
+        return next(iter(who)) if len(who) == 1 else None
 
 
 # ------------------------------------------------------------------------------------------------ prices
@@ -238,11 +270,13 @@ def dollar_volumes(raw: bytes) -> dict[str, float | None]:
 
 
 def window_values(bars: dict[str, float | None], window: list[str]) -> list[float] | str:
-    """The 60 values of one event's window, or ``"BAD_BAR"``. Only the window's own days are looked up, and the
-    window ends on the session before acceptance, so no bar after that session enters an event."""
+    """The 60 values of one event's window, or ``"MISSING_BAR"`` / ``"BAD_BAR"``. Only the window's own days are
+    looked up, and the window ends on the session before acceptance, so no bar after that session enters an event."""
     vals = []
     for day in window:
-        v = bars.get(day, 0.0)  # a session with no bar: no trade
+        if day not in bars:
+            return "MISSING_BAR"  # missing is not zero (contract section 7 rule 4)
+        v = bars[day]
         if v is None:
             return "BAD_BAR"
         vals.append(v)
@@ -308,14 +342,12 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
                    key=lambda pf: pf.perma)
     if not cands:
         return "NO_PRICE_FILE_AT_A", None
-    if len(cands) > 1:
+    owned = [pf for pf in cands if ident.owner_at(pf.ticker, pf.last) == entity]
+    if not owned:
+        return "FILE_OF_ANOTHER_CIK", None
+    if len(owned) > 1:
         return "AMBIGUOUS_PRICE_FILE", None
-    pf = cands[0]
-    others = ident.primary_holders(pf.ticker, day_a) - {entity}
-    mine = any(r.ticker == pf.ticker and r.primary and r.holds(day_a) for r in rows)
-    if others and not mine:
-        return "TICKER_HELD_BY_OTHER", None
-    return "RESOLVED", pf
+    return "RESOLVED", owned[0]
 
 
 def build_rows(events: list[Event], ident: Identity, files: list[PriceFile], cal: Calendar) -> list[dict]:
@@ -346,7 +378,7 @@ def build_rows(events: list[Event], ident: Identity, files: list[PriceFile], cal
         if not permas:
             row["status"] = max(reasons.values(), key=_REACH.index)
             continue
-        if len(permas) > 1:
+        if len(permas) > 1 or "AMBIGUOUS_PRICE_FILE" in reasons.values():
             row["status"] = "AMBIGUOUS_CO_REGISTRANTS"
             continue
         pf = next(iter(chosen.values()))
@@ -376,9 +408,16 @@ def summarize(rows: list[dict]) -> dict:
     cells: dict[str, dict[str, int]] = defaultdict(dict)
     for (w, f, st), n in sorted(by.items()):
         cells[f"{f}/{w}"][st] = n
+    years: dict[str, dict[str, int]] = defaultdict(dict)
+    for (y, st), n in sorted(Counter((_et_year(r["acceptance_utc"]), r["status"]) for r in rows).items()):
+        years[y][st] = n
     return {"events": len(rows), "members": sum(r["member"] for r in rows),
             "by_status": dict(sorted(Counter(r["status"] for r in rows).items())),
-            "by_family_window_status": dict(cells)}
+            "by_family_window_status": dict(cells), "by_acceptance_year_status": dict(years)}
+
+
+def _et_year(acceptance_utc: str) -> str:
+    return str(_utc(acceptance_utc).astimezone(ET).year)
 
 
 def _sha(path: Path) -> str:
@@ -399,13 +438,14 @@ def _code_revision() -> str | None:
 
 def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out: Path) -> dict:
     """Write ``universe.jsonl`` and ``summary.json`` into ``out``, which must not exist. Returns the summary."""
-    out = Path(out).absolute()
+    out = Path(out).resolve()
     repo = Path(__file__).resolve().parents[1]
-    if out.exists():
-        raise UniverseBuildError(f"{out} exists; a build is written once")
+    tmp = out.with_name("." + out.name + ".part")
+    if out.exists() or tmp.exists():
+        raise UniverseBuildError(f"{out} (or its .part) exists; a build is written once")
     if repo == out or repo in out.parents:
         raise UniverseBuildError("the output directory is inside the repository")
-    events = load_events(events_path)
+    events, skipped = load_events(events_path)
     ident = Identity(identifiers)
     files, panel_files, export = load_price_files(meta, data_dir)
     cal = Calendar()
@@ -416,25 +456,26 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
         "rule": {"floor_usd": FLOOR_USD, "window_sessions": WINDOW_SESSIONS, "first_day": FIRST_DAY,
                  "last_day": LAST_DAY, "dollar_volume": "raw close x raw volume; no bar or zero volume = 0",
                  "session_before": "last regular session whose actual close is strictly before acceptance"},
-        "code": {"module_sha256": _sha(Path(__file__)), "revision": _code_revision()},
+        "code": {"module_sha256": _sha(Path(__file__)), "revision": _code_revision(),
+                 "dependencies_sha256": {d: _sha(repo / d) for d in DEPENDENCIES}},
         "calendar": cal.version,
         "inputs": {"events_sha256": _sha(events_path), "identifiers_sha256": _sha(identifiers),
                    "meta_sha256": _sha(meta), "panel_generation": export["generation"],
+                   "store_pull": {k: v for k, v in U.fetch_state(data_dir).items() if k != "schema"},
                    "panel_price_files": sum(1 for n in panel_files if n.startswith("prices/"))},
+        "rows_skipped": skipped,
         "universe_jsonl_sha256": hashlib.sha256(body).hexdigest(),
         "writes": "per event: membership, the 60-session median dollar volume and exclusion reasons; no close, "
                   "volume, return or outcome",
         **summarize(rows),
     }
-    tmp = out.with_name("." + out.name + ".part")
-    if tmp.exists():
-        shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
     (tmp / "universe.jsonl").write_bytes(body)
     (tmp / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     for p in tmp.iterdir():
         os.chmod(p, 0o444)
     os.replace(tmp, out)
+    os.chmod(out, 0o555)
     return summary
 
 
