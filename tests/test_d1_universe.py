@@ -524,8 +524,10 @@ def test_a_file_whose_traded_life_ended_before_the_window_is_not_a_candidate(tmp
 def test_item_1_02_alone_is_f2_and_tiingo_tickers_are_folded(tmp_path):
     rows = _one(tmp_path, {34: ("brk-b", bars(ALL))}, [sm(3400), si(3400, "BRK.B", "2010-01-01")],
                 [event("0000000100-15-000012", [100], at_et("2015-06-10", 16, 30), items=["1.02"]),
+                 event("0000000100-15-000013", [100], at_et("2015-06-10", 16, 30), items=["2.01"]),
+                 event("0000000100-15-000014", [100], at_et("2015-06-10", 16, 30), items=["1.01", "7.01"]),
                  event("0000003400-15-000001", [3400], at_et("2015-06-10", 16, 30))])
-    assert rows["0000000100-15-000012"]["family"] == "D1-F2"
+    assert {rows[a]["family"] for a in ("0000000100-15-000012", "0000000100-15-000013", "0000000100-15-000014")} == {"D1-F2"}
     assert (rows["0000003400-15-000001"]["status"], rows["0000003400-15-000001"]["perma"]) == ("MEMBER", perma(34))
 
 

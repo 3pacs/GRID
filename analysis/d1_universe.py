@@ -114,7 +114,8 @@ _AMBIGUOUS = ("CONFLICTING_PRICE_FILES", "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PR
 STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR",
             "MEMBER")
 #: Code the result depends on beyond this module; their sha256s go into the summary.
-DEPENDENCIES = ("analysis/smallcap_universe.py", "intelligence/people_events_pipeline/rules.py")
+DEPENDENCIES = ("analysis/smallcap_universe.py", "analysis/cross_section_factory.py",
+                "intelligence/people_events_pipeline/rules.py")
 OUTPUT = ("universe.jsonl", "summary.json")
 
 
