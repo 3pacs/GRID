@@ -692,3 +692,33 @@ def test_sweep_gaps(tmp_path):
     p.write_text(json.dumps(sm(1)) + "\n" + json.dumps(si(1, "AA", "2010-1-1")) + "\n")
     with pytest.raises(D.UniverseBuildError, match="^line 2:"):
         D.Identity(p)
+
+
+def test_the_resolved_file_is_the_owned_one_and_candidates_start_on_the_session_before(tmp_path):
+    """R1 with the other company's file on the lower perma: the event keeps its own file and value. A second share
+    class first trading on the session before acceptance is a candidate (MULTIPLE_SHARE_CLASSES), and so is an
+    unexplained stray-ticker file first trading that day (CONFLICTING_PRICE_FILES)."""
+    s_day = "2015-06-10"  # accepted 16:30 that day: the session before is the same day
+    files = {63: ("old6", bars(ALL, 10.0, 100_000)), 64: ("old6", bars(sessions(START, "2016-12-30"))),
+             65: ("sc1", bars(ALL)), 66: ("sc2", bars(sessions(s_day, VINTAGE))),
+             67: ("own7", bars(ALL)), 68: ("sty7", bars(sessions(s_day, "2016-06-30")))}
+    ident = [sm(5200), si(5200, "OLD6", "2010-01-01", "2016-12-31"),
+             sm(5201), si(5201, "ZZ6", "2010-01-01", "2017-06-30"), si(5201, "OLD6", "2017-07-01"),
+             sm(5300), si(5300, "SC1", "2010-01-01"), si(5300, "SC2", "2010-01-01", primary=False),
+             sm(5400), si(5400, "OWN7", "2010-01-01"), si(5400, "STY7", "2015-06-01", "2015-06-30")]
+    rows = _one(tmp_path, files, ident,
+                [event(f"000000{c}-15-000001", [c], at_et(s_day, 16, 30)) for c in (5200, 5300, 5400)])
+    assert {a: (r["status"], r["perma"], r["median_dollar_volume"]) for a, r in rows.items()} == {
+        "0000005200-15-000001": ("MEMBER", perma(64), 25_000_000.0),
+        "0000005300-15-000001": ("MULTIPLE_SHARE_CLASSES", None, None),
+        "0000005400-15-000001": ("CONFLICTING_PRICE_FILES", None, None)}
+
+
+def test_the_median_keeps_cents_and_the_floor_is_exact(tmp_path):
+    files = {**FILES, 1: ("aaa", bars(ALL, 20.01, 999_999)),   # 20,009,979.99 a day
+             2: ("bbb", bars(ALL, 0.5, 39_999_999))}           # 19,999,999.50 a day
+    _, rows = run(world(tmp_path, files=files))
+    assert (rows["0000000100-15-000001"]["status"], rows["0000000100-15-000001"]["median_dollar_volume"]) == (
+        "MEMBER", 20_009_979.99)
+    assert (rows["0000000200-15-000001"]["status"], rows["0000000200-15-000001"]["median_dollar_volume"]) == (
+        "BELOW_FLOOR", 19_999_999.5)
