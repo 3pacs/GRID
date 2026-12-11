@@ -19,7 +19,11 @@ skipping. Proves, against a real database:
   table it holds no UPDATE, DELETE or TRUNCATE either (an owner or a
   superuser holds every privilege, so there insert-only rests on the
   triggers alone);
-* downgrade on an empty table drops it.
+* the grant gives ``grid`` SELECT and INSERT only, read from the table's
+  ACL with the migration run as a separate owner role (so neither
+  ownership nor superuser status masks the grant);
+* the replay reports the stored hash even where JSONB rewrites a number;
+* downgrade on an empty table drops it, and refuses while rows exist.
 """
 
 from __future__ import annotations
@@ -66,13 +70,15 @@ def scratch() -> Iterator[Engine]:
         admin.dispose()
 
 
-def _run(engine: Engine, fn_name: str) -> None:
+def _run(engine: Engine, fn_name: str, *, role: str | None = None) -> None:
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
 
     migration = importlib.import_module(_MIGRATION)
     with engine.connect() as conn:
         trans = conn.begin()
+        if role is not None:
+            conn.execute(text(f'SET LOCAL ROLE "{role}"'))  # test-only role name, generated here
         try:
             real_op = migration.op
             migration.op = Operations(MigrationContext.configure(conn))
@@ -240,6 +246,94 @@ def test_grid_role_is_granted_select_and_insert(scratch: Engine) -> None:
         # The grant narrows grid only where another role owns the table (and
         # grid is no superuser, which holds every privilege).
         assert not (privileges["UPDATE"] or privileges["DELETE"] or privileges["TRUNCATE"])
+
+
+def test_the_grant_gives_grid_select_and_insert_only_under_another_owner() -> None:
+    """Run the migration as a throwaway owner role and read the grid grants
+    from the table's ACL: the footer grants SELECT and INSERT, nothing else."""
+    url = os.environ.get("GRID_TEST_DB_URL")
+    if not url:
+        if os.environ.get("REQUIRE_GATEWAY_RECORD_PG") == "1":
+            pytest.fail("GRID_TEST_DB_URL is required for the gateway decision record PostgreSQL proof")
+        pytest.skip("GRID_TEST_DB_URL is not configured")
+    admin = create_engine(url, pool_pre_ping=True)
+    with admin.connect() as conn:
+        me = conn.execute(text(
+            "SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user"
+        )).scalar_one()
+        has_grid = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'grid'")).first() is not None
+    if not has_grid:
+        if os.environ.get("REQUIRE_GATEWAY_RECORD_PG") == "1":
+            pytest.fail("the grid role is required for the grant proof")
+        pytest.skip("no grid role in this database")
+    if not me:
+        if os.environ.get("REQUIRE_GATEWAY_RECORD_PG") == "1":
+            pytest.fail("the grant proof needs a connection that may create roles")
+        pytest.skip("this connection may not create roles")
+    suffix = uuid4().hex[:12]
+    schema, owner = f"gdr_acl_{suffix}", f"gdr_owner_{suffix}"
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE ROLE "{owner}" NOLOGIN'))
+        conn.execute(text(f'GRANT "{owner}" TO current_user'))
+        conn.execute(text(f'CREATE SCHEMA "{schema}" AUTHORIZATION "{owner}"'))
+    engine = create_engine(admin.url.update_query_dict({"options": f"-csearch_path={schema}"}))
+    try:
+        _run(engine, "upgrade", role=owner)
+        with engine.connect() as conn:
+            table_owner = conn.execute(text(
+                "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'gateway_decision_records'::regclass"
+            )).scalar_one()
+            granted = {
+                r[0] for r in conn.execute(text(
+                    "SELECT a.privilege_type FROM pg_class c, aclexplode(c.relacl) a "
+                    "WHERE c.oid = 'gateway_decision_records'::regclass AND a.grantee = 'grid'::regrole"
+                ))
+            }
+            seq_granted = {
+                r[0] for r in conn.execute(text(
+                    "SELECT a.privilege_type FROM pg_class c, aclexplode(c.relacl) a "
+                    "WHERE c.oid = 'gateway_decision_records_id_seq'::regclass AND a.grantee = 'grid'::regrole"
+                ))
+            }
+        assert table_owner == owner
+        assert granted == {"SELECT", "INSERT"}
+        assert seq_granted == {"USAGE", "SELECT"}
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            conn.execute(text(f'DROP OWNED BY "{owner}"'))
+            conn.execute(text(f'DROP ROLE IF EXISTS "{owner}"'))
+        admin.dispose()
+
+
+def test_replay_reports_the_stored_hash_when_jsonb_rewrites_a_number(
+    scratch: Engine, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setattr(gdr, "persist_decision_record", lambda _e, record: (captured.append(record) or (1, None)))
+    witness._gateway()
+    monkeypatch.undo()
+    record = dict(captured[0])
+    record["account_size_usd"] = 1e16  # JSONB reads this back as an integer
+    rid, err = gdr.persist_decision_record(scratch, record)
+    assert err is None and rid is not None
+    stored_sha = gdr.record_sha256(record)
+    read_back = gdr.load_decision_record(scratch, rid)
+    assert read_back is not None
+    assert gdr.record_sha256(read_back) != stored_sha  # JSONB changed the bytes, not the value
+    replay = gdr.replay_stored_decision(scratch, rid)
+    assert replay is not None
+    assert replay.record_sha256 == stored_sha and replay.record_sha256_source == "stored_column"
+
+
+def test_downgrade_refuses_while_records_exist(scratch: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    resp = _decide(monkeypatch, scratch, receipts=False)
+    assert resp.decision_record_id is not None
+    with pytest.raises(RuntimeError, match="downgrade refused"):
+        _run(scratch, "downgrade")
+    with scratch.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM gateway_decision_records")).scalar_one() == 1
 
 
 def test_downgrade_drops_an_empty_table(scratch: Engine) -> None:

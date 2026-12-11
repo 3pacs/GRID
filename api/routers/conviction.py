@@ -395,6 +395,7 @@ def get_top_conviction(
             account_size_usd=account_size_usd,
             top_k=k,
             parallel=parallel,
+            caller="api_conviction_top",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug("conviction /top: rank_universe raised: {e}", e=exc)

@@ -405,6 +405,55 @@ def test_persist_refuses_an_unknown_verdict_instead_of_coercing(field: str, valu
     engine.begin.assert_not_called()
 
 
+def test_the_gateway_passes_its_caller_and_price_source_into_the_record(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    _stub_gateway(monkeypatch)
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0, current_price=12.5,
+                      caller="some_caller", price_source="some_source")
+    (record,) = captured
+    assert record["caller"] == "some_caller"
+    assert record["price"]["value"] == 12.5 and record["price"]["source"] == "some_source"
+
+
+def test_called_at_is_taken_on_entry_not_when_the_response_is_built(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    from datetime import datetime as real_datetime, timezone as tz
+
+    stamps = [real_datetime(2026, 12, 11, 20, 0, 0, tzinfo=tz.utc),
+              real_datetime(2026, 12, 11, 20, 0, 9, tzinfo=tz.utc)]
+    calls: list[int] = []
+
+    class _Clock(real_datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
+            calls.append(1)
+            return stamps[min(len(calls), len(stamps)) - 1]
+
+    _stub_gateway(monkeypatch)
+    monkeypatch.setattr(dg, "datetime", _Clock)
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0, current_price=12.5)
+    (record,) = captured
+    assert record["called_at"] == stamps[0].isoformat()
+    assert record["price"]["received_with_call_at"] == stamps[0].isoformat()
+    assert record["generated_at"] == stamps[1].isoformat()
+
+
+def test_verdict_inputs_are_stored_unrounded() -> None:
+    report = SimpleNamespace(
+        aggregate_conviction=0.123456789012345, confidence=0.678901234567891,
+        layers_present=3, layers_total=7, layers_advisory=1, evidence_coverage=0.555555555555557,
+        signal_evidence=[], direction="bullish", decision_clock="2026-12-11T20:00:00+00:00",
+        ticker="NVDA", actionable=False, basis=None, verdict="low", verdict_reason="x",
+    )
+    inputs = json.loads(gdr.canonical_json({"i": gdr._verdict_inputs(report)}))["i"]
+    assert inputs["aggregate_conviction"] == 0.123456789012345
+    assert inputs["confidence"] == 0.678901234567891
+    assert inputs["evidence_coverage"] == 0.555555555555557
+    assert (inputs["layers_present"], inputs["layers_total"], inputs["layers_advisory"]) == (3, 7, 1)
+
+
 # ── insert-only and labelled callers ─────────────────────────────────────
 
 
@@ -424,22 +473,71 @@ def test_the_writer_has_no_update_or_delete_path() -> None:
         assert "UPDATE " not in q and "DELETE " not in q and "TRUNCATE" not in q and "MERGE " not in q, q
 
 
+def _calls(rel: str, name: str) -> list[tuple[int, dict[str, ast.expr]]]:
+    tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
+    return [
+        (node.lineno, {k.arg: k.value for k in node.keywords})
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == name
+    ]
+
+
+def _caller_default(rel: str, function: str) -> Any:
+    tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == function:
+            for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                if arg.arg == "caller":
+                    return default.value  # type: ignore[union-attr]
+    raise AssertionError(f"{rel}::{function} has no caller keyword")
+
+
 def test_every_production_caller_labels_its_decisions() -> None:
     """Each production ``should_i_trade`` call names its caller."""
     expected = {
-        "intelligence/universe_ranker.py": {gdr.CALLER_UNIVERSE_RANKER},
         "api/routers/conviction.py": {gdr.CALLER_API_TICKER, gdr.CALLER_API_NARRATIVE},
         "intelligence/pair_conviction.py": {gdr.CALLER_PAIR_CONVICTION},
     }
     for rel, callers in expected.items():
-        tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
         found = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "should_i_trade":
-                kw = {k.arg: k.value for k in node.keywords}
-                assert "caller" in kw, f"{rel}:{node.lineno} calls should_i_trade without caller="
-                found.add(kw["caller"].value)
+        for lineno, kw in _calls(rel, "should_i_trade"):
+            assert "caller" in kw, f"{rel}:{lineno} calls should_i_trade without caller="
+            found.add(kw["caller"].value)  # type: ignore[attr-defined]
         assert found == callers, rel
+    # The ranker passes its own caller through; the weekly sweep keeps the
+    # default label and GET /conviction/top names itself.
+    ((_, kw),) = _calls("intelligence/universe_ranker.py", "should_i_trade")
+    assert isinstance(kw["caller"], ast.Name) and kw["caller"].id == "caller"
+    for function in ("rank_universe", "_run_one_ticker"):
+        assert _caller_default("intelligence/universe_ranker.py", function) == gdr.CALLER_UNIVERSE_RANKER
+    for lineno, kw in _calls("intelligence/universe_ranker.py", "_run_one_ticker"):
+        assert isinstance(kw.get("caller"), ast.Name), f"universe_ranker.py:{lineno} drops caller"
+    ((_, kw),) = _calls("api/routers/conviction.py", "rank_universe")
+    assert kw["caller"].value == gdr.CALLER_API_TOP  # type: ignore[attr-defined]
+    ((_, kw),) = _calls("intelligence/scheduler.py", "rank_universe")
+    assert "caller" not in kw
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_rank_universe_passes_its_caller_to_every_decision(
+    monkeypatch: pytest.MonkeyPatch, parallel: bool,
+) -> None:
+    import importlib
+
+    from intelligence import universe_ranker as ur
+
+    seen: list[str] = []
+
+    def fake(engine: Any, ticker: str, **kw: Any) -> Any:
+        seen.append(kw["caller"])
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(importlib.import_module("intelligence.decision_gateway"), "should_i_trade", fake)
+    ur.rank_universe(MagicMock(), ["AAA", "BBB"], parallel=parallel, caller=gdr.CALLER_API_TOP)
+    assert seen == [gdr.CALLER_API_TOP] * 2
+    seen.clear()
+    ur.rank_universe(MagicMock(), ["AAA", "BBB"], parallel=parallel)
+    assert seen == [gdr.CALLER_UNIVERSE_RANKER] * 2
 
 
 def test_the_ticker_route_records_its_price_source() -> None:

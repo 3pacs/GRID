@@ -46,6 +46,7 @@ table is still empty; it discards records otherwise, so it is never run on
 production without the owner's word.
 """
 
+import sqlalchemy as sa
 from alembic import op
 
 revision = "gateway_decision_rec_20261211"
@@ -127,5 +128,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
+    bind = op.get_bind()
+    if bind.execute(sa.text("SELECT to_regclass('gateway_decision_records')")).scalar() is not None:
+        rows = bind.execute(sa.text("SELECT COUNT(*) FROM gateway_decision_records")).scalar()
+        if rows:
+            # The triggers stop TRUNCATE but not DROP: refuse here, so a
+            # downgrade can never delete stored decisions.
+            raise RuntimeError(
+                f"downgrade refused: gateway_decision_records holds {rows} decision records; "
+                "they are insert-only and are never deleted"
+            )
     op.execute("DROP TABLE IF EXISTS gateway_decision_records")
     op.execute("DROP FUNCTION IF EXISTS grid_reject_gateway_decision_record_mutation()")

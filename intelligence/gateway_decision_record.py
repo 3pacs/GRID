@@ -117,6 +117,7 @@ REPLAY_MODE: str = "replay_from_stored_record"
 # Callers, as labelled in the record.
 CALLER_UNSPECIFIED: str = "unspecified"
 CALLER_UNIVERSE_RANKER: str = "universe_ranker"
+CALLER_API_TOP: str = "api_conviction_top"
 CALLER_API_TICKER: str = "api_conviction_ticker"
 CALLER_API_NARRATIVE: str = "api_conviction_narrative"
 CALLER_PAIR_CONVICTION: str = "pair_conviction"
