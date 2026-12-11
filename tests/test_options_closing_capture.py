@@ -616,6 +616,199 @@ def test_the_timer_calendars_parse() -> None:
         assert f"Normalized form: {spec}" in done.stdout
 
 
+# ── schwab mode reaches the unit through its own drop-in ─────────────────
+#
+# grid-svr sets the options provider per unit, not in ``.env``: grid-scheduler
+# and grid-hermes each carry ``zz-options-provider-schwab.conf``. The closing
+# unit loads only ``.env``. Installed without the same drop-in it is refused as
+# "not in schwab mode" at every firing and captures nothing, which is what the
+# owner's first dry check on the server showed (2026-12-11). These tests hold
+# the drop-in, what it does to the runner, and its place in the install note.
+
+DROP_IN = "grid-options-closing.service.d/zz-options-provider-schwab.conf"
+SCHWAB_MODE = [("Environment", "GRID_OPTIONS_PRIMARY_PROVIDER=schwab"),
+               ("Environment", "GRID_OPTIONS_SCHWAB_READERS=admin-only")]
+
+
+def _closing_install_note() -> str:
+    readme = (SYSTEMD / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("## `grid-options-closing.{service,timer}`"):readme.index("## `GRID_ORACLE_SCHWAB")]
+    return section[section.index("### Install (owner decision)"):section.index("### Roll back")]
+
+
+def test_the_drop_in_sets_schwab_mode_and_nothing_else() -> None:
+    assert _unit(DROP_IN) == SCHWAB_MODE
+    sections = [line.strip() for line in (SYSTEMD / DROP_IN).read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith("[")]
+    assert sections == ["[Service]"]
+
+
+def test_the_base_unit_does_not_set_schwab_mode_itself() -> None:
+    # Were the mode written into the unit, switching schwab mode off on the server
+    # (removing the drop-ins) would leave this one unit still calling Schwab.
+    text = (SYSTEMD / "grid-options-closing.service.template").read_text(encoding="utf-8")
+    assert not any("GRID_OPTIONS_" in value for _key, value in _unit("grid-options-closing.service.template"))
+    assert DROP_IN in text                                                    # and its header names the drop-in
+
+
+def test_without_the_drop_in_the_runner_is_refused_and_with_it_only_the_window_is_left(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    moment = _ny(FULL_DAY, 10, 0)                                             # a session day, hours before the window
+    for key in ("GRID_OPTIONS_PRIMARY_PROVIDER", "GRID_OPTIONS_SCHWAB_READERS"):
+        monkeypatch.delenv(key, raising=False)                                # a unit with .env alone
+    assert roc.refusal(moment) == "not in schwab mode: GRID_OPTIONS_PRIMARY_PROVIDER is not schwab"
+    for _key, assignment in _unit(DROP_IN):                                   # what the drop-in adds
+        name, _, value = assignment.partition("=")
+        monkeypatch.setenv(name, value)
+    reason = roc.refusal(moment)
+    assert reason is not None and reason.startswith("outside the closing window")
+    assert roc.refusal(_ny(FULL_DAY, 15, 54)) is None                         # and at the firing, nothing refuses
+
+
+def test_each_setting_of_the_drop_in_is_needed(monkeypatch: pytest.MonkeyPatch) -> None:
+    moment = _ny(FULL_DAY, 15, 54)
+    for missing in ("GRID_OPTIONS_PRIMARY_PROVIDER", "GRID_OPTIONS_SCHWAB_READERS"):
+        for _key, assignment in _unit(DROP_IN):
+            name, _, value = assignment.partition("=")
+            monkeypatch.setenv(name, value)
+        monkeypatch.delenv(missing)
+        reason = roc.refusal(moment)
+        assert reason is not None and reason.startswith("not in schwab mode") and missing in reason
+
+
+def test_the_install_note_puts_the_drop_in_in_place_and_proves_it_before_the_timer_is_enabled() -> None:
+    note = _closing_install_note()
+    installed = "/etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf"
+    order = [note.index("deploy/systemd/grid-options-closing.service.d/zz-options-provider-schwab.conf"),
+             note.index(installed),
+             note.index("sudo systemctl daemon-reload"),
+             note.index("sudo systemctl start grid-options-closing.service"),
+             note.index('echo "PROVED: the installed unit is in schwab mode"'),
+             note.index("Only after `PROVED`, enable:"),
+             note.index("sudo systemctl enable --now grid-options-closing.timer")]
+    assert order == sorted(order) and len(set(order)) == len(order)
+    assert note.count("systemctl enable") == 1                                # one place enables it, the last
+    assert "sudo install -d -m 0755 /etc/systemd/system/grid-options-closing.service.d" in note
+
+
+def test_the_dry_check_in_the_install_note_supplies_what_the_drop_in_supplies() -> None:
+    note = _closing_install_note()
+    dry = note[:note.index("Then install the units and the drop-in")]
+    for _key, assignment in _unit(DROP_IN):
+        assert assignment in dry
+    assert "scripts/run_options_closing.py" in dry and '"outside the closing window' in dry
+
+
+# The proof that the installed unit is in schwab mode (Codex's hold of 2026-12-11):
+# a ``journalctl -n 5 | grep`` could accept an older refusal, and a hand start
+# inside a closing window is a real request. The block in the install note is
+# run here against stand-ins for systemctl, journalctl, sudo and date.
+
+EXPECTED_RECORD = ('OPTIONS_CLOSING {"reason": "outside the closing window (15:52:00 to 15:58:00 New York, '
+                   '20:52:00Z to 20:58:00Z; now 13:31:37Z)", "status": "REFUSED"}')
+NOT_SCHWAB_RECORD = ('OPTIONS_CLOSING {"reason": "not in schwab mode: GRID_OPTIONS_PRIMARY_PROVIDER is not schwab", '
+                     '"status": "REFUSED"}')
+NOT_A_SESSION_RECORD = 'OPTIONS_CLOSING {"reason": "not a session day (2026-12-12)", "status": "REFUSED"}'
+INSTALLED_DROP_IN = "/etc/systemd/system/grid-options-closing.service.d/zz-options-provider-schwab.conf"
+
+_STUBS = {
+    "sudo": 'exec "$@"\n',
+    "date": '[ "${TZ:-}" = America/New_York ] && [ "$1" = +%H ] && echo "$NY_HOUR" || echo 23\n',
+    "systemctl": (
+        'echo "systemctl $*" >> "$CALLS"\n'
+        'case "$1" in\n'
+        '  is-active)  echo "$TIMER_ACTIVE";  [ "$TIMER_ACTIVE" = active ] ;;\n'
+        '  is-enabled) echo "$TIMER_ENABLED"; [ "$TIMER_ENABLED" = enabled ] ;;\n'
+        '  show)       echo "DropInPaths=$DROP_INS" ;;\n'
+        '  start)      cp "$AFTER_START" "$JOURNAL_NEW" ;;\n'
+        'esac\n'),
+    "journalctl": (
+        'case " $* " in\n'
+        '  *" --show-cursor "*) echo "Dec 11 some earlier line"; [ -n "$CURSOR" ] && echo "-- cursor: $CURSOR" ;;\n'
+        '  *" --sync "*) : ;;\n'
+        '  *" -u grid-options-closing.service "*)\n'
+        '      case " $* " in *" --after-cursor=$CURSOR "*) : ;; *) cat "$JOURNAL_OLD" ;; esac\n'   # unscoped: the old lines too
+        '      cat "$JOURNAL_NEW" 2>/dev/null ;;\n'
+        'esac\n'
+        'exit 0\n'),
+}
+
+
+def _proof_block() -> str:
+    note = _closing_install_note()
+    start = note.index("```bash\n", note.index("Paste as one block.")) + len("```bash\n")
+    return note[start:note.index("```", start)]
+
+
+def _run_proof(tmp_path: Path, *, fresh: list[str], hour: str = "08", active: str = "inactive",
+               enabled: str = "disabled", drop_ins: str = INSTALLED_DROP_IN, cursor: str = "s=abc;i=1") -> tuple[str, bool]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in _STUBS.items():
+        stub = bin_dir / name
+        stub.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+        stub.chmod(0o755)
+    (tmp_path / "old").write_text(EXPECTED_RECORD + "\n", encoding="utf-8")   # yesterday's refusal, already in the journal
+    (tmp_path / "after").write_text("".join(line + "\n" for line in fresh), encoding="utf-8")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "CALLS": str(tmp_path / "calls"), "NY_HOUR": hour,
+           "TIMER_ACTIVE": active, "TIMER_ENABLED": enabled, "DROP_INS": drop_ins, "CURSOR": cursor,
+           "JOURNAL_OLD": str(tmp_path / "old"), "JOURNAL_NEW": str(tmp_path / "new"),
+           "AFTER_START": str(tmp_path / "after")}
+    done = subprocess.run(["bash", "-c", _proof_block()], env=env, capture_output=True, text=True, timeout=30)
+    calls = (tmp_path / "calls").read_text(encoding="utf-8") if (tmp_path / "calls").exists() else ""
+    return done.stdout.strip().splitlines()[-1], "systemctl start grid-options-closing.service" in calls
+
+
+def test_the_proof_passes_on_exactly_one_fresh_refusal_for_the_window(tmp_path: Path) -> None:
+    verdict, started = _run_proof(tmp_path, fresh=["2026-12-11 08:31:37 | INFO | options-closing: outside the closing window",
+                                                   EXPECTED_RECORD])
+    assert verdict == "PROVED: the installed unit is in schwab mode" and started
+
+
+@pytest.mark.parametrize("fresh", [
+    [],                                              # nothing fresh: yesterday's refusal must not stand in for it
+    [EXPECTED_RECORD, EXPECTED_RECORD],              # a duplicate
+    [NOT_SCHWAB_RECORD],                             # the drop-in is not in effect
+    [NOT_A_SESSION_RECORD],                          # a non-session day
+    ['OPTIONS_CLOSING {"status": "OK", "tickers": ["SPY"]}'],   # it ran: this was inside a window
+], ids=["empty", "duplicate", "not-schwab", "non-session", "ran"])
+def test_the_proof_stops_on_an_empty_stale_duplicate_or_different_record(tmp_path: Path, fresh: list[str]) -> None:
+    verdict, started = _run_proof(tmp_path, fresh=fresh)
+    assert verdict == "STOP: leave the timer disabled" and started
+
+
+@pytest.mark.parametrize("state", [
+    {"hour": "12"}, {"hour": "15"},                  # noon New York or later: a window may be open
+    {"active": "active"}, {"enabled": "enabled"},    # the timer must still be off
+    {"drop_ins": "/etc/systemd/system/grid-options-closing.service.d/other.conf"}, {"drop_ins": ""},
+    {"cursor": ""},                                  # no journal cursor: fail closed
+], ids=lambda s: ",".join(f"{k}={v or 'none'}" for k, v in s.items()))
+def test_the_proof_does_not_start_the_unit_unless_every_precondition_holds(tmp_path: Path, state: dict) -> None:
+    verdict, started = _run_proof(tmp_path, fresh=[EXPECTED_RECORD], **state)
+    assert verdict == "STOP: leave the timer disabled" and not started
+
+
+def test_the_proof_reads_only_this_unit_after_its_own_cursor() -> None:
+    block = _proof_block()
+    assert 'journalctl -u grid-options-closing.service --after-cursor="$cursor"' in block
+    assert "journalctl -n 5" not in _closing_install_note()                   # the unbounded read is gone
+    assert block.index("--show-cursor") < block.index("systemctl start") < block.index("--after-cursor")
+    assert "\n)\n[ $? -eq 0 ] &&" in block                                    # joined with && the shell would ignore set -e
+
+
+def test_the_install_note_says_when_the_proof_may_be_run_and_that_mode_off_needs_this_unit_too() -> None:
+    note = " ".join(_closing_install_note().replace("\n> ", "\n").split())  # the quoted block, unwrapped
+    assert "use a trading day before noon New York time" in note
+    assert "Do not run this test on a non-session day or in the eligible capture window." in note
+    assert "Require exactly one fresh record" in note and "Leave the timer disabled." in note
+    readme = (SYSTEMD / "README.md").read_text(encoding="utf-8")
+    section = " ".join(readme[readme.index("## `grid-options-closing.{service,timer}`"):
+                              readme.index("## `GRID_ORACLE_SCHWAB")].split())
+    assert "Switching schwab mode off on the server does not reach this unit by itself." in section
+    assert "is a required step of the mode-off runbook" in section
+    assert "required step of the mode-off runbook" in " ".join((SYSTEMD / DROP_IN).read_text(encoding="utf-8").split())
+
+
 # ── Who can read what the closing capture writes ─────────────────────────
 #
 # The capture overwrites SPY's ``options_daily_signals`` row, spot included,
