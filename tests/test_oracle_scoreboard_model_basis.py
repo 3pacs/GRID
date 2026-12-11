@@ -148,16 +148,30 @@ def test_shared_scoreboard_overall_has_no_avg_pnl() -> None:
 
 
 def test_no_reader_asks_the_overall_line_for_avg_pnl() -> None:
+    """Python: no bracket or .get() read of ``avg_pnl`` from an ``overall`` dict. Frontends: the
+    string ``avg_pnl`` appears nowhere, so no attribute, optional-chaining or destructuring read can
+    hide (the per-ticker ``avg_pnl`` is a backend field no frontend reads today)."""
     import pathlib
     import re
 
     repo = pathlib.Path(__file__).resolve().parent.parent
+    skip = {"node_modules", "venv", "tests", "__tests__", "docs", "dist", "pwa_dist"}
+
+    def _files(root: pathlib.Path, suffixes: tuple[str, ...]):
+        for path in root.rglob("*"):
+            rel = path.relative_to(repo).parts
+            if path.suffix not in suffixes or not path.is_file():
+                continue
+            if any(part.startswith(".") for part in rel) or set(rel) & skip:
+                continue
+            yield path
+
     pattern = re.compile(r"""overall["']?\]?\s*(\[\s*["']avg_pnl["']\s*\]|\.get\(\s*["']avg_pnl["'])""")
-    hits = []
-    for path in list(repo.rglob("*.py")) + list((repo / "pwa" / "src").rglob("*.js*")):
-        parts = set(path.relative_to(repo).parts)
-        if parts & {"node_modules", ".venv", "venv", "tests", "__tests__", "docs"}:
-            continue
-        if pattern.search(path.read_text(encoding="utf-8", errors="ignore")):
-            hits.append(str(path.relative_to(repo)))
-    assert hits == []
+    py_hits = [str(p.relative_to(repo)) for p in _files(repo, (".py",))
+               if pattern.search(p.read_text(encoding="utf-8", errors="ignore"))]
+    assert py_hits == []
+    frontends = [repo / "pwa" / "src", repo / "astrogrid_web"]
+    js_hits = [str(p.relative_to(repo)) for root in frontends if root.exists()
+               for p in _files(root, (".js", ".jsx", ".ts", ".tsx", ".mjs", ".html"))
+               if "avg_pnl" in p.read_text(encoding="utf-8", errors="ignore")]
+    assert js_hits == []
