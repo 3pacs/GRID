@@ -1,6 +1,7 @@
 {
+ "count_command": "python3 -c '\nimport json,collections\nc=collections.Counter()\nfor l in open(EXPORT):\n    r=json.loads(l); c[(r[\"t\"], r.get(\"id_scheme\"))]+=1\nprint(c)\n'",
  "file_sha256": "4623bb29a4d2da283c48ec993d13a54c88d3383758d5d258b7f63eb76fc70d8a",
- "measured": "counted from the export file on 2026-12-11 after the run (the export script's own printed counts were not kept); file mtime as written_at_utc",
+ "measured": "counted from the export file on 2026-12-11 after the run (the export script's own printed counts were not kept), by the command in count_command; file mtime as written_at_utc",
  "rows": {
   "security_identifiers_cik": 22401,
   "security_identifiers_ticker": 33826,
