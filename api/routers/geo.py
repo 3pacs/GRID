@@ -43,6 +43,84 @@ FINANCIAL_CENTERS: dict[str, dict[str, Any]] = {
 }
 
 
+# Name fragments that place an actor at a financial center when its metadata
+# does not, checked in this order. /actors filters on these in SQL too
+# (_ACTORS_SQL, via _locatable_params), so the two cannot drift apart.
+NAME_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("federal reserve", "fed ", "treasury", "sec ", "congress"), "US"),
+    (("bank of england", "boe", "ftse"), "UK"),
+    (("bank of japan", "boj", "nikkei"), "JP"),
+    (("pboc", "china", "shanghai"), "CN"),
+    (("ecb", "european central"), "DE"),
+)
+
+# /actors: the top :lim placeable actors by influence_01 (see get_geo_actors).
+# "Placeable" mirrors _extract_geo: string metadata, lat+lng, a jurisdiction /
+# country / headquarters_country whose first two letters are a FINANCIAL_CENTERS
+# key, or a NAME_HINTS fragment in the name. It may admit a row _extract_geo
+# then drops (e.g. a lat of 0), never the reverse for string-valued keys, so
+# _extract_geo stays the final word. Written as one literal (no string
+# building); the same predicate appears in both branches.
+_ACTORS_SQL = """
+    WITH pct AS (
+        SELECT id, name, category, tier, net_worth_estimate, metadata,
+               LEAST(influence_score / 100.0, 1) AS influence_01
+        FROM actors
+        WHERE influence_score > 1 AND influence_score < 'Infinity'
+          AND influence_score >= :min_pct
+          AND (:cat IS NULL OR category = :cat)
+          AND (jsonb_typeof(metadata) = 'string'
+               OR (NULLIF(metadata->>'lat', '') IS NOT NULL
+                   AND NULLIF(metadata->>'lng', '') IS NOT NULL)
+               OR upper(left(COALESCE(NULLIF(metadata->>'jurisdiction', ''),
+                                      NULLIF(metadata->>'country', ''),
+                                      NULLIF(metadata->>'headquarters_country', '')),
+                             2)) = ANY(:center_codes)
+               OR lower(name) LIKE ANY(:name_like))
+        ORDER BY influence_score DESC
+        LIMIT :lim
+    ),
+    cut AS (
+        SELECT COALESCE(
+            (SELECT min(influence_01) FROM pct HAVING count(*) >= :lim),
+            :min_inf
+        ) AS v
+    ),
+    frac AS (
+        SELECT id, name, category, tier, net_worth_estimate, metadata,
+               influence_score AS influence_01
+        FROM actors
+        WHERE influence_score <= 1
+          AND influence_score >= :min_inf
+          AND influence_score >= (SELECT v FROM cut)
+          AND (:cat IS NULL OR category = :cat)
+          AND (jsonb_typeof(metadata) = 'string'
+               OR (NULLIF(metadata->>'lat', '') IS NOT NULL
+                   AND NULLIF(metadata->>'lng', '') IS NOT NULL)
+               OR upper(left(COALESCE(NULLIF(metadata->>'jurisdiction', ''),
+                                      NULLIF(metadata->>'country', ''),
+                                      NULLIF(metadata->>'headquarters_country', '')),
+                             2)) = ANY(:center_codes)
+               OR lower(name) LIKE ANY(:name_like))
+        ORDER BY influence_score DESC
+        LIMIT :lim
+    )
+    SELECT id, name, category, tier, influence_01, net_worth_estimate, metadata
+    FROM (SELECT * FROM pct UNION ALL SELECT * FROM frac) ranked
+    ORDER BY influence_01 DESC
+    LIMIT :lim
+"""
+
+
+def _locatable_params() -> dict[str, list[str]]:
+    """Binds for _ACTORS_SQL's placeable test, from FINANCIAL_CENTERS and NAME_HINTS."""
+    fragments = [x for patterns, _ in NAME_HINTS for x in patterns]
+    return {
+        "center_codes": list(FINANCIAL_CENTERS),
+        "name_like": [f"%{x}%" for x in fragments],
+    }
+
+
 def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
     """Extract geographic coordinates from actor metadata or infer from name/jurisdiction."""
     if metadata:
@@ -74,21 +152,10 @@ def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
 
     # Infer from common names/patterns
     name_lower = (name or "").lower()
-    if any(x in name_lower for x in ["federal reserve", "fed ", "treasury", "sec ", "congress"]):
-        fc = FINANCIAL_CENTERS["US"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["bank of england", "boe", "ftse"]):
-        fc = FINANCIAL_CENTERS["UK"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["bank of japan", "boj", "nikkei"]):
-        fc = FINANCIAL_CENTERS["JP"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["pboc", "china", "shanghai"]):
-        fc = FINANCIAL_CENTERS["CN"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["ecb", "european central"]):
-        fc = FINANCIAL_CENTERS["DE"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
+    for patterns, code in NAME_HINTS:
+        if any(x in name_lower for x in patterns):
+            fc = FINANCIAL_CENTERS[code]
+            return {"lat": fc["lat"], "lng": fc["lng"]}
 
     return None
 
@@ -193,35 +260,17 @@ def get_geo_actors(
         #   - 1 < score < Infinity: score / 100, at most 1.
         # NULL, NaN, +/-Infinity and negative scores are not returned (the old
         # predicate already dropped NULL and, at min_influence > 0, negatives).
-        # Each branch is ordered on the raw column, so it reads the top of
-        # idx_actors_influence (influence_score DESC) and stops at LIMIT; only
-        # the at most 2 x limit candidates are re-sorted by influence_01.
         # PostgreSQL sorts NaN above Infinity, so "< 'Infinity'" drops both.
-        # One static statement. psycopg2 inlines the binds, so the planner
-        # folds "(:cat IS NULL OR ...)" away and each branch keeps its index.
-        query = """
-            SELECT id, name, category, tier, influence_01, net_worth_estimate, metadata
-            FROM (
-                (SELECT id, name, category, tier, net_worth_estimate, metadata,
-                        LEAST(influence_score / 100.0, 1) AS influence_01
-                 FROM actors
-                 WHERE influence_score > 1 AND influence_score < 'Infinity'
-                   AND influence_score >= :min_pct
-                   AND (:cat IS NULL OR category = :cat)
-                 ORDER BY influence_score DESC
-                 LIMIT :lim)
-                UNION ALL
-                (SELECT id, name, category, tier, net_worth_estimate, metadata,
-                        influence_score AS influence_01
-                 FROM actors
-                 WHERE influence_score <= 1 AND influence_score >= :min_inf
-                   AND (:cat IS NULL OR category = :cat)
-                 ORDER BY influence_score DESC
-                 LIMIT :lim)
-            ) ranked
-            ORDER BY influence_01 DESC
-            LIMIT :lim
-        """
+        #
+        # Only actors the map can place count toward LIMIT (_ACTORS_SQL);
+        # otherwise the top rows are mostly unplaceable and the map shows a
+        # handful. Placeable 0-1 rows are sparse (about 5,300 of 2 million at
+        # 0.3 on 2026-12-11), so a filtered walk of the whole 0-1 range is
+        # slow. Instead the percent rows go first: they are few and almost
+        # all placeable. If they fill LIMIT, the lowest of them is a floor
+        # no 0-1 row below can beat, and the 0-1 branch only walks
+        # idx_actors_influence down to that floor. The answer is the same
+        # top LIMIT by influence_01 either way.
         # Decimal, not float: 0.55 * 100.0 is 55.00000000000001, which would
         # drop a stored NUMERIC 55 at the exact threshold while 0.55 passes.
         threshold = Decimal(str(min_influence))
@@ -230,9 +279,10 @@ def get_geo_actors(
             "min_pct": threshold * 100,
             "cat": category or None,
             "lim": limit,
+            **_locatable_params(),
         }
 
-        rows = conn.execute(text(query).bindparams(**params)).mappings().all()
+        rows = conn.execute(text(_ACTORS_SQL).bindparams(**params)).mappings().all()
 
         for r in rows:
             geo = _extract_geo(r.get("metadata"), r.get("name", ""))

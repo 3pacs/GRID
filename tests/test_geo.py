@@ -340,6 +340,32 @@ class TestGeoActorsEndpoint:
         assert result["count"] == 0
 
 
+class TestGeoActorsPlaceableBinds:
+    """The SQL placeable test is bound from the constants _extract_geo uses."""
+
+    def test_binds_come_from_financial_centers_and_name_hints(self):
+        from api.routers.geo import FINANCIAL_CENTERS, NAME_HINTS, _locatable_params
+
+        params = _locatable_params()
+        assert params["center_codes"] == list(FINANCIAL_CENTERS)
+        fragments = [x for patterns, _ in NAME_HINTS for x in patterns]
+        assert params["name_like"] == [f"%{x}%" for x in fragments]
+        # A LIKE wildcard in a fragment would match more than _extract_geo's "in".
+        assert not any(c in x for x in fragments for c in "%_\\")
+        assert all(x == x.lower() for x in fragments)
+
+    def test_name_hints_place_like_before(self):
+        from api.routers.geo import FINANCIAL_CENTERS, _extract_geo
+
+        for name, code in [
+            ("Federal Reserve Board", "US"), ("Bank of England", "UK"),
+            ("Bank of Japan", "JP"), ("PBOC", "CN"), ("ECB", "DE"),
+        ]:
+            fc = FINANCIAL_CENTERS[code]
+            assert _extract_geo(None, name) == {"lat": fc["lat"], "lng": fc["lng"]}
+        assert _extract_geo(None, "Nobody In Particular") is None
+
+
 class TestGeoActorsInfluenceScale:
     """/api/v1/geo/actors reads influence_score on one 0-1 scale.
 
@@ -396,6 +422,11 @@ class TestGeoActorsInfluenceScale:
         assert sql.count("ORDER BY influence_score DESC LIMIT :lim") == 2
         assert sql.endswith("ORDER BY influence_01 DESC LIMIT :lim")
         assert sql.count("(:cat IS NULL OR category = :cat)") == 2
+        # Only placeable actors count toward LIMIT, in both branches, and the
+        # 0-1 branch stops at the floor the percent rows set.
+        assert sql.count("= ANY(:center_codes)") == 2
+        assert sql.count("lower(name) LIKE ANY(:name_like)") == 2
+        assert "influence_score >= (SELECT v FROM cut)" in sql
 
         params = conn.execute.call_args[0][0].compile().params
         assert params["cat"] is None

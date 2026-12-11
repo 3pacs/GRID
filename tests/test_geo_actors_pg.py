@@ -159,3 +159,77 @@ def test_threshold_is_inclusive_on_both_scales_at_an_exact_value(actors_engine):
     assert "frac_055" not in got
     assert "pct_55" not in got
     assert got == {"pct_150": 1.0, "one": 1.0, "pct_95": 0.95}
+
+
+# --- only placeable actors count toward LIMIT (GRID follow-up to #1610) ---
+
+# name -> (influence_score, metadata or None, name override). None metadata
+# means {} (nothing to place by), so only the name can place it.
+EXTRA = {
+    "unplaced_099": ("0.99", {}, "Nobody In Particular"),
+    "named_fed_097": ("0.97", {}, "Fed Reserve Desk"),
+    "pct_unknown_country_99": ("99", {"country": "XX"}, None),
+    "panama_jurisdiction_060": ("0.6", {"jurisdiction": "Panama"}, None),
+    "unplaced_pct_80": ("80", {}, "Some Holding"),
+}
+
+
+def _add_extra(engine):
+    with engine.begin() as conn:
+        for key, (score, meta, name) in EXTRA.items():
+            conn.execute(
+                text(
+                    "INSERT INTO actors (name, category, tier, influence_score, metadata)"
+                    " VALUES (:name, 'extra', 'regional', CAST(:score AS NUMERIC), CAST(:meta AS JSONB))"
+                ),
+                {"name": name or key, "score": score, "meta": json.dumps(meta)},
+            )
+
+
+def _oracle(engine, min_influence, category, limit):
+    """Brute force: every row, _extract_geo, one 0-1 value, top `limit`."""
+    from decimal import Decimal
+
+    from api.routers.geo import _extract_geo
+
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT name, category, influence_score, metadata FROM actors")).mappings().all()
+    out = []
+    for r in rows:
+        s = r["influence_score"]
+        if s is None or not s.is_finite() or s < 0:
+            continue
+        v = min(s / 100, Decimal(1)) if s > 1 else s
+        if v < Decimal(str(min_influence)) or (category and r["category"] != category):
+            continue
+        if _extract_geo(r["metadata"], r["name"]):
+            out.append(float(v))
+    return sorted(out, reverse=True)[:limit]
+
+
+@pytest.mark.parametrize(
+    ("min_influence", "category", "limit"),
+    [(0.3, None, 3), (0.3, None, 4), (0.3, None, 6), (0.3, None, 100), (0.0, None, 2),
+     (0.55, None, 100), (0.3, "extra", 100), (0.3, "billionaire", 2)],
+)
+def test_returns_the_top_placeable_actors_like_a_full_scan(actors_engine, min_influence, category, limit):
+    _add_extra(actors_engine)
+    from api.routers.geo import get_geo_actors
+
+    result = _resolve(get_geo_actors(
+        min_influence=min_influence, category=category, limit=limit, engine=actors_engine, _=None,
+    ))
+    got = sorted((a["influence"] for a in result["actors"]), reverse=True)
+    assert got == _oracle(actors_engine, min_influence, category, limit)
+
+
+def test_unplaceable_actors_do_not_take_a_slot(actors_engine):
+    _add_extra(actors_engine)
+    got = _actors(actors_engine, min_influence=0.3, limit=3)
+    # Raw order would offer 0.99 "Nobody" and the 99 / 80 percent rows first;
+    # none can be placed, so none of them fills a slot.
+    assert set(got) == {"pct_150", "one", "Fed Reserve Desk"}
+    assert got["Fed Reserve Desk"] == 0.97
+
+    got = _actors(actors_engine, min_influence=0.3, category="extra", limit=100)
+    assert got == {"Fed Reserve Desk": 0.97, "panama_jurisdiction_060": 0.6}
