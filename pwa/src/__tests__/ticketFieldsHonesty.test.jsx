@@ -1,9 +1,9 @@
 import React from 'react';
 import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { finiteNumberOrNull, fractionOrNull, priceOrNull, strikeText, MAX_DISPLAY_PRICE } from '../utils/numbers.js';
+import { finiteNumberOrNull, fractionOrNull, priceOrNull, strikeText, ivBasisText, MAX_DISPLAY_PRICE } from '../utils/numbers.js';
 import { TicketCard, ticketMoney, ticketKellyConfText } from '../views/canvas_lenses/CapitalLens.jsx';
-import { ticketKellyText, ticketConfidenceTier } from '../views/SectorDive.jsx';
+import { IntelligenceFeed, ticketKellyText, ticketConfidenceTier } from '../views/SectorDive.jsx';
 
 vi.mock('../api.js', () => ({ api: { getRecentTradeTickets: vi.fn(), getActorCapitalFlows: vi.fn() } }));
 
@@ -123,5 +123,50 @@ describe('ticket fields out of range read as not reported', () => {
         expect(text).toContain('strike n/a');
         expect(text).toContain('Kelly not reported · conf not reported');
         expect(text).toContain('$99.00');
+    });
+});
+
+// #1583 decision 2: a ticket priced on the default IV still issues and says so on the page.
+describe('a ticket priced on the default IV is flagged', () => {
+    const base = {
+        ticker: 'acme', direction: 'short', instrument: 'put', expiry: '2026-12-18', thesis: '',
+        strike: 98, entry_premium: 1.5, target_premium: 3, stop_premium: 0.75, invalidation_price: 99,
+        kelly_size: 0.05, confidence: 0.6, kelly_basis: 'backtest_accuracy',
+    };
+
+    it('ivBasisText names the default and never calls an unstated basis measured', () => {
+        expect(ivBasisText('default_0.30')).toBe('IV default 0.30 (no measured IV)');
+        expect(ivBasisText('measured')).toBe('IV measured');
+        for (const v of [undefined, null, '', 'guessed', 0.3]) expect(ivBasisText(v)).toBe('IV basis unknown');
+    });
+
+    it('the Capital lens card shows the default IV on a default ticket', () => {
+        const { getByTestId } = render(<TicketCard ticket={{ ...base, iv_atm: 0.3, iv_basis: 'default_0.30' }} />);
+        expect(getByTestId('ticket-iv-basis').textContent).toBe('IV default 0.30 (no measured IV)');
+    });
+
+    it('the Capital lens card shows no flag on a measured ticket', () => {
+        const { queryByTestId, container } = render(<TicketCard ticket={{ ...base, iv_atm: 0.45, iv_basis: 'measured' }} />);
+        expect(queryByTestId('ticket-iv-basis')).toBeNull();
+        expect(container.textContent).not.toContain('IV default');
+    });
+
+    it('the Capital lens card says unknown when the basis is missing', () => {
+        const { getByTestId } = render(<TicketCard ticket={base} />);
+        expect(getByTestId('ticket-iv-basis').textContent).toBe('IV basis unknown');
+    });
+
+    it('the Sector Dive feed row flags the default IV and not a measured one', () => {
+        const feed = (tickets) => render(
+            <IntelligenceFeed insider={[]} congress={[]} convergence={[]} levers={[]}
+                tradeTickets={tickets} sectorTickers={new Set(['acme', 'bolt'])} />,
+        ).container.textContent;
+        const text = feed([
+            { ...base, iv_basis: 'default_0.30', generated_at: '2026-12-11T12:00:00Z' },
+            { ...base, ticker: 'bolt', iv_basis: 'measured', generated_at: '2026-12-11T11:00:00Z' },
+        ]);
+        expect(text).toContain('kelly 5.0% · IV default 0.30 (no measured IV)');
+        expect(text.match(/IV default 0\.30/g).length).toBe(1);
+        expect(text).not.toContain('IV measured');
     });
 });

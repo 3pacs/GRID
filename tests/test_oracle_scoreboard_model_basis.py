@@ -94,6 +94,7 @@ def test_lifecycle_partitions_all_kept_rows_including_unknown_statuses() -> None
     assert sum(result[k] for k in ("active", "awaiting_score", "unscorable", "scored", "other")) == result["total_predictions"] == 10
     assert result["pending"] == 4
     assert result["mean_signed_return_pct"] == 3.0
+    assert "avg_pnl" not in result      # the legacy key is gone (#1583 decision 3)
     assert result["accuracy"] == 0.5
     assert result["lifecycle_as_of"] == today.isoformat()
 
@@ -105,6 +106,8 @@ def test_mean_return_is_unavailable_without_measured_outcomes() -> None:
         c.execute(text("INSERT INTO oracle_predictions (id, verdict, dedup_keep) VALUES ('p', 'no_data', TRUE)"))
     result = sb._fetch_overall_stats(eng)
     assert result["mean_signed_return_pct"] is None
+    # Nothing scored is not a stated 0.0 return: the legacy avg_pnl that said 0.0 is gone.
+    assert "avg_pnl" not in result
     assert result["unscorable"] == result["total_predictions"] == 1
 
 
@@ -123,3 +126,52 @@ def test_recording_cohorts_do_not_turn_legacy_wins_into_prospective_results():
     }
     assert cohorts["legacy"]["scored"] == 3
     assert cohorts["oracle_external_v2"]["total"] == 1
+
+
+# ── #1583 decision 3: the legacy overall ``avg_pnl`` is gone ─────────────
+
+
+def test_rollup_overall_has_no_avg_pnl_and_ticker_rows_keep_their_own() -> None:
+    rollup = sb.build_oracle_ticker_rollup(_engine())
+    overall = rollup["overall"]
+    assert "avg_pnl" not in overall
+    assert overall["mean_signed_return_pct"] == round((2.0 - 1.5 + 0.5) / 3, 2)
+    # The per-ticker rows' avg_pnl is a different field (None when nothing is scored); it stays.
+    rows = {r["ticker"]: r for r in rollup["by_ticker"]}
+    assert rows["AAPL"]["avg_pnl"] == 0.25 and rows["TSLA"]["avg_pnl"] is None
+
+
+def test_shared_scoreboard_overall_has_no_avg_pnl() -> None:
+    board = sb.build_oracle_scoreboard(_engine())
+    assert "avg_pnl" not in board["overall"]
+    assert board["overall"]["mean_signed_return_pct"] == 0.33
+
+
+def test_no_reader_asks_the_overall_line_for_avg_pnl() -> None:
+    """Python: no bracket or .get() read of ``avg_pnl`` from an ``overall`` dict. Frontends: the
+    string ``avg_pnl`` appears nowhere, so no attribute, optional-chaining or destructuring read can
+    hide (the per-ticker ``avg_pnl`` is a backend field no frontend reads today)."""
+    import pathlib
+    import re
+
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    skip = {"node_modules", "venv", "tests", "__tests__", "docs", "dist", "pwa_dist"}
+
+    def _files(root: pathlib.Path, suffixes: tuple[str, ...]):
+        for path in root.rglob("*"):
+            rel = path.relative_to(repo).parts
+            if path.suffix not in suffixes or not path.is_file():
+                continue
+            if any(part.startswith(".") for part in rel) or set(rel) & skip:
+                continue
+            yield path
+
+    pattern = re.compile(r"""overall["']?\]?\s*(\[\s*["']avg_pnl["']\s*\]|\.get\(\s*["']avg_pnl["'])""")
+    py_hits = [str(p.relative_to(repo)) for p in _files(repo, (".py",))
+               if pattern.search(p.read_text(encoding="utf-8", errors="ignore"))]
+    assert py_hits == []
+    frontends = [repo / "pwa" / "src", repo / "astrogrid_web"]
+    js_hits = [str(p.relative_to(repo)) for root in frontends if root.exists()
+               for p in _files(root, (".js", ".jsx", ".ts", ".tsx", ".mjs", ".html"))
+               if "avg_pnl" in p.read_text(encoding="utf-8", errors="ignore")]
+    assert js_hits == []

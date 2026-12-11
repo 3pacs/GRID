@@ -14,7 +14,7 @@ import { sankey as d3Sankey, sankeyLinkHorizontal } from 'd3-sankey';
 import { AlertTriangle } from 'lucide-react';
 import { colors, tokens } from '../../styles/shared.js';
 import { api } from '../../api.js';
-import { fractionOrNull, priceOrNull, strikeText } from '../../utils/numbers.js';
+import { IV_BASIS_MEASURED, fractionOrNull, ivBasisText, priceOrNull, strikeText } from '../../utils/numbers.js';
 
 const MONO = colors.mono;
 const SANS = colors.sans;
@@ -135,6 +135,7 @@ const S = {
     ticketMeta: { display: 'flex', gap: '4px' },
     ticketMetaK: { color: colors.textMuted },
     ticketMetaV: { color: colors.text },
+    ivBasisNote: { fontSize: '10px', fontWeight: 700, color: colors.yellow, fontFamily: MONO },
     lcti: { display: 'flex', flexDirection: 'column', gap: '4px' },
     lctiRow: { fontSize: '10px', color: colors.textDim, fontFamily: SANS, lineHeight: 1.4 },
     lctiLabel: { fontWeight: 700, color: colors.accentLight, fontFamily: MONO, marginRight: '4px' },
@@ -255,6 +256,10 @@ export function TicketCard({ ticket }) {
                     <span style={S.ticketMetaV}>{ticketMoney(ticket.invalidation_price)}</span>
                 </div>
             </div>
+            {ticket.iv_basis !== IV_BASIS_MEASURED && (
+                // Priced on the default IV (or a basis the API did not state): said on the card (#1583).
+                <div style={S.ivBasisNote} data-testid="ticket-iv-basis">{ivBasisText(ticket.iv_basis)}</div>
+            )}
             <div style={S.lcti}>
                 {parsed.lever && (
                     <div style={S.lctiRow}><span style={S.lctiLabel}>LEVER</span>{parsed.lever}</div>
