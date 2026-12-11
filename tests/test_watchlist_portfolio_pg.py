@@ -150,12 +150,21 @@ def test_empty_table_is_zero_and_missing_table_is_unavailable(isolated_watchlist
             assert empty.json()["total_value"] == 0
             assert empty.json()["options_pnl"] == {
                 "status": "available", "total_recommendations": 0,
-                "wins": 0, "losses": 0, "open": 0, "total_return": 0.0,
+                "wins": 0, "losses": 0, "open": 0, "total_return": None,
             }
             assert len(statements) == 2
             assert all(s.upper().startswith("SELECT") for s in statements)
         finally:
             event.remove(engine, "before_cursor_execute", recorder)
+        # Recommendations but none scored: the total return is unknown, not +0% (#1583).
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO options_recommendations (outcome, expiry, actual_return)"
+                " VALUES (NULL, CURRENT_DATE + 30, NULL)"
+            ))
+        unscored = _get_portfolio().json()["options_pnl"]
+        assert unscored["total_recommendations"] == 1 and unscored["open"] == 1
+        assert unscored["total_return"] is None
         init.assert_not_called()
         fetch.assert_not_called()
 
