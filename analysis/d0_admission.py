@@ -820,6 +820,24 @@ def identity_errors(manifest: dict[str, Any]) -> list[str]:
     return errs
 
 
+def recorded_closure_errors(manifest: dict[str, Any], repo_root: Path = M.REPO,
+                            today: date | None = None) -> list[str]:
+    """Every gap that records a typed closure must verify as committed, admitted or not (#1617 review N7).
+
+    :func:`admission_errors` checks a closure only for a hypothesis being ADMITTED, against its admission
+    date. A closure is a claim in its own right as soon as it is committed: a broken receipt, a wrong gap or
+    a date in the future must fail the manifest check now, not at the first admission.
+    """
+    today = today or _today()
+    errs: list[str] = []
+    for gap in manifest.get("gaps") or []:
+        if isinstance(gap, dict) and "closure" in gap:
+            gid = str(gap.get("id"))
+            _sha, gerrs = gap_closure_errors(gid, gap, repo_root, admitted_on=today, today=today)
+            errs += [f"recorded closure of {gid}: {e}" for e in gerrs]
+    return errs
+
+
 def admission_errors(manifest: dict[str, Any], repo_root: Path = M.REPO, today: date | None = None,
                      accepted: bool | None = None) -> list[str]:
     """Why any ADMITTED label in the manifest is not authenticated (empty = none, or all verified)."""

@@ -833,7 +833,7 @@
       "basis": "n/a",
       "clocks": {
         "observation": "the 8-K's reported event; Item numbers from the submissions record",
-        "first_availability": "EDGAR acceptance datetime, the SEC-public proxy (contract section 2.1), from the submissions record; checked against the filing header's ACCEPTANCE-DATETIME on a seeded sample of 200 accessions, 0 mismatches",
+        "first_availability": "EDGAR acceptance datetime, the SEC-public proxy (contract section 2.1), from the submissions record; checked against the filing header's ACCEPTANCE-DATETIME on a seeded sample of 200 accessions, 0 mismatches, and on every row filed before its acceptance day or accepted outside both contract windows (419 rows, 2026-12-11), 0 mismatches (edge receipt)",
         "first_availability_receipt": {
           "path": "docs/research/d0-receipts/g2_edgar_acceptance_verify.result.json",
           "sha256": "32705848dad08695d2baefdb2407e71990338ac4aa4568f0d7ab61efdd780c87"
@@ -845,13 +845,14 @@
           "reason": "The rows were retrieved in December 2026, so for any historical decision this input's clocks 3 and 4 fall after the deadline D. The acceptance instant itself is EDGAR's (clock 2), but nothing held shows GRID could see it at the historical time. Historical use stays PROXY / DIAGNOSTIC_ONLY (contract section 5.1) until the reviewer qualifies this clock or a contract revision says how; until then the input cannot be ADMITTED.",
           "receipt": {
             "path": "docs/research/d0-receipts/g2_edgar_acceptance.result.json",
-            "sha256": "936cc4b2b8316cdcd0acefe726972cfcdb64b008031bf8d79573470455beae49"
+            "sha256": "281c66585e491e3e2e69f187bd5d638318b32961425b1fc5be05ee10576a82af"
           }
         }
       },
       "coverage": {
         "start": "2012-01-01",
         "end": "2025-12-31",
+        "end_basis": "the plan selects by filing date (2012-01-01..2025-12-31); the section 5.2 windows run by acceptance date, so an 8-K accepted after the filing cut-off on 2025-12-31 carries filing date 2026-01-02 and is not in the rows. The 2026-01-02 daily form index lists 2 such accessions, neither in a D1 family (edge receipt). At the start, 6 rows accepted on 2011-12-30 after the cut-off are in the rows and counted outside both windows.",
         "planned_accessions": 1012665,
         "accepted": 1012647,
         "missing": 18,
@@ -874,25 +875,29 @@
         "rows_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
         "measured": "2026-12-10 job run at 54b98d77 (windows by filing date); receipt generated 2026-12-11 (windows by acceptance date in New York time, contract section 5.2); accessions counted by item, no price read"
       },
-      "missingness": "measured 2026-12-10/11: 18 of 1,012,665 planned 8-K/8-K/A accessions (0.0018 %) have no acceptance instant. All were filed 2012-04-02..2012-11-15 and are listed in the SEC daily indexes, but no filing header, complete submission or index page exists under the listed filer, and the filer's history does not hold them (receipt). They are excluded and listed, never dropped. 0 conflicted, 0 record problems.",
+      "missingness": "measured 2026-12-10/11: 18 of 1,012,665 planned 8-K/8-K/A accessions (0.0018 %) have no acceptance instant. All were filed 2012-04-02..2012-11-15 and are listed in the SEC daily indexes, but no filing header, complete submission or index page answers under any filer the index lists for them, and those filers' histories do not hold them (receipt). Other registrants were not searched. They are excluded and listed, never dropped. 0 conflicted, 0 record problems.",
       "latency": "historical backfill; forward dissemination delay after acceptance not measured here",
       "entitlement": "public, free (SEC fair access)",
       "storage_limits": "files outside griddb, kept by the research owner outside the repository and named by sha256 in the receipt; no table, no DDL",
       "admission_status": "CANDIDATE_UNREVIEWED",
       "blocked_hypotheses": [],
-      "notes": "Closes gap G2 (typed closure). The 2026-12-09 output missed 2012 Q2-Q4 (empty quarterly indexes; fixed by #1604) and is not registered. Measured, not examined further: 66,184 rows carry a filing date after the acceptance day in New York time (after-hours acceptances dated the next business day); 413 carry a filing date before it; 7 rows fall outside both contract windows by acceptance date (6 accepted in 2011, 1 in 2026). 20,534 rows were accepted from more than one co-registrant source with no disagreement.",
+      "notes": "Closes gap G2 (typed closure). The 2026-12-09 output missed 2012 Q2-Q4 (empty quarterly indexes; fixed by #1604) and is not registered. Measured, not examined further: 66,184 rows carry a filing date after the acceptance day in New York time (after-hours acceptances dated the next business day); 413 carry a filing date before it; 7 rows fall outside both contract windows by acceptance date (6 accepted in 2011, 1 in 2026). 20,534 rows were accepted from more than one co-registrant source with no disagreement. Re-read from their filing headers on 2026-12-11: all 419 rows filed before their acceptance day or accepted outside both windows match the submissions record (edge receipt).",
       "receipts": {
         "query": "docs/research/d0-receipts/g2_edgar_acceptance_run.sh",
-        "query_sha256": "993b7a51d946bfdbf1372b3059dd54a2d2de0ae012d580c4eb8a11bd39449528",
+        "query_sha256": "6ee9566aa0a56b2321b5ee11ba33ed98e3062e1925740586e284cd8a3bc19deb",
         "snapshot": "docs/research/d0-receipts/g2_edgar_acceptance.result.json",
-        "receipt_sha256": "936cc4b2b8316cdcd0acefe726972cfcdb64b008031bf8d79573470455beae49",
+        "receipt_sha256": "281c66585e491e3e2e69f187bd5d638318b32961425b1fc5be05ee10576a82af",
         "source_version": "SEC EDGAR as served 2026-12-09..10; job ingestion/edgar_acceptance_backfill.py at 54b98d77 (module sha256 dce2ca813763a5a98be724b73de0823948596b1d30c5c0732ad5564bcf9a3f5f); receipt script g2_edgar_acceptance_receipt.py",
-        "receipt_script_sha256": "286e4530cab811e922b6a68c4039de1412b2abe9ccbc02e26347fd96e6a533e3",
+        "receipt_script_sha256": "b87fe0ae40fd443c2d5159e707653c3e846c3c9f4b976fdb34c85359d81dacd6",
         "exclusions": "docs/research/d0-receipts/g2_edgar_acceptance_missing.result.json",
         "detail_query": "docs/research/d0-receipts/g2_edgar_acceptance_missing.py",
-        "detail_query_sha256": "d44c1da6572be4a33e87d626114f6824646dd7d159a51c57f13f6fcb20f339d2",
+        "detail_query_sha256": "9588c5c9af1f389a2136b7a2a695bd9d5f97f5d3c2f2bc2893e70d7369b0dedf",
         "detail_snapshot": "docs/research/d0-receipts/g2_edgar_acceptance_missing.result.json",
-        "detail_receipt_sha256": "93ca92f27c4e2a58c710868f3a74d9f8b1136a5452d079eb4edee6726b5638de"
+        "detail_receipt_sha256": "ec677887ef037e65531ad99c842b0be2bbbbb69295497931bd4608de0b77b8b3",
+        "edge_query": "docs/research/d0-receipts/g2_edgar_acceptance_edges.py",
+        "edge_query_sha256": "c1114fe1b4343e010b935808c12becb12ab031baeccc61b2e8553caef0ab8d06",
+        "edge_snapshot": "docs/research/d0-receipts/g2_edgar_acceptance_edges.result.json",
+        "edge_receipt_sha256": "0af5aaa4827cf0299021875eed9ce6dacbe9ee732b80b13a865f0da0bd486d81"
       }
     },
     {
@@ -1126,7 +1131,7 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G3,G15"
+      "status": "BLOCKED: G14,G3,G15; input sec.edgar.8k_acceptance clock 4 (durable visibility) unqualified"
     },
     {
       "id": "D1-F2",
@@ -1145,7 +1150,7 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G3,G15"
+      "status": "BLOCKED: G14,G3,G15; input sec.edgar.8k_acceptance clock 4 (durable visibility) unqualified"
     },
     {
       "id": "D1-F3",
@@ -1231,7 +1236,7 @@
         "closed_at": "2026-12-11",
         "evidence": {
           "path": "docs/research/d0-receipts/g2_closure.json",
-          "sha256": "acc62a92ab5681df90754e8e6effed4d12e5aa7e53c72f2f3f07cbd996042e39"
+          "sha256": "471d7930c69bf9b6f762be16b50b1976f38e63cab3e2922c2fd76f45c8a58e75"
         }
       }
     },

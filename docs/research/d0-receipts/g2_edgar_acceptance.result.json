@@ -46,14 +46,25 @@
    "lines": 30,
    "sha256": "4c43c58caefec4cfe613107056e8ea7613918e6b0775dea729cda96205472615"
   },
+  "run.log": {
+   "bytes": 855,
+   "lines": 13,
+   "sha256": "5223995ee8f5f3b1d359bd2d250df8c13aad040f5c89b4240a3f6346b83a6671"
+  },
+  "run.sh": {
+   "bytes": 657,
+   "lines": 14,
+   "sha256": "5ecb16163ae27486e36a446d2975f3b741b6a2911a5b6e984b5c01d417d3e9fa"
+  },
   "verify.json": {
    "bytes": 29107,
    "lines": 1214,
    "sha256": "32705848dad08695d2baefdb2407e71990338ac4aa4568f0d7ab61efdd780c87"
   }
  },
- "generated_at": "2026-12-11T03:46:49Z",
+ "generated_at": "2026-12-11T05:59:39Z",
  "input_id": "sec.edgar.8k_acceptance",
+ "job_script": "run.sh is the copy of the job that ran; it names private locations, so the repository keeps g2_edgar_acceptance_run.sh, the same job with those locations as arguments. run.log is its stdout and stderr; the stage summaries below are read from it.",
  "module": {
   "path": "ingestion/edgar_acceptance_backfill.py",
   "sha256": "dce2ca813763a5a98be724b73de0823948596b1d30c5c0732ad5564bcf9a3f5f"

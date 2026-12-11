@@ -5,6 +5,10 @@ locations are requested: the filing header (``.hdr.sgml``), the complete submiss
 filing index page (``-index.htm``). Free, read-only SEC EDGAR through the job's own fetcher (identity,
 rate limit and 403 stop). Prints one JSON object. Only response status and content hashes are recorded.
 
+Scope of the result: ``not_found_under_listed_filers`` means none of those three paths answers under any
+CIK the index lists for the accession, and (from the job's own extract) no listed filer's submissions
+history holds it. It does not search other registrants, so it does not prove the filing was never public.
+
 Usage, from the repository root:
     python -B docs/research/d0-receipts/g2_edgar_acceptance_missing.py <out-dir> > g2_edgar_acceptance_missing.result.json
 """
@@ -59,7 +63,7 @@ def main(out: Path) -> dict:
                 checks.append(rec)
         found = [c for c in checks if c["status"] == "found"]
         results.append({"accession": acc, "plan": p, "checks": checks,
-                        "resolution": "found_in_archive" if found else "no_surviving_public_filing"})
+                        "resolution": "found_in_archive" if found else "not_found_under_listed_filers"})
     return {
         "schema": "d0-g2-missing-resolution/1",
         "missing_jsonl_sha256": hashlib.sha256(missing_bytes).hexdigest(),

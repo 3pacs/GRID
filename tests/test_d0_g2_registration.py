@@ -7,19 +7,23 @@ and check that the G2 closure verifies while the input stays below ADMITTED.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
-from datetime import date
+from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from analysis import d0_admission as A
 from analysis import d0_manifest as M
+from ingestion import edgar_acceptance_backfill as B
 
 ROOT = Path(__file__).resolve().parents[1]
 REC = ROOT / "docs" / "research" / "d0-receipts"
 INPUT_ID = "sec.edgar.8k_acceptance"
+RUN_REVISION = "54b98d772b4cc4be89f8b84f4fc0c48b71028b6a"
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +53,21 @@ def verify() -> dict:
     return json.loads((REC / "g2_edgar_acceptance_verify.result.json").read_text(encoding="utf-8"))
 
 
+@pytest.fixture(scope="module")
+def edges() -> dict:
+    return json.loads((REC / "g2_edgar_acceptance_edges.result.json").read_text(encoding="utf-8"))
+
+
+def _stage(result: dict, key: str) -> dict:
+    hits = [s for s in result["stages"] if key in s]
+    assert len(hits) == 1
+    return hits[0]
+
+
+def _match(header_et: str, api_utc: str) -> bool:
+    return B._header_matches(datetime.fromisoformat(header_et), B._parse_accept(api_utc))
+
+
 def _sha(rel: str) -> str:
     return hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
 
@@ -71,7 +90,8 @@ def test_every_receipt_verifies_and_only_admission_and_clock4_remain(entry: dict
     rec = entry["receipts"]
     for path_key, sha_key in (("query", "query_sha256"), ("snapshot", "receipt_sha256"),
                               ("detail_query", "detail_query_sha256"),
-                              ("detail_snapshot", "detail_receipt_sha256")):
+                              ("detail_snapshot", "detail_receipt_sha256"),
+                              ("edge_query", "edge_query_sha256"), ("edge_snapshot", "edge_receipt_sha256")):
         assert A.file_receipt_errors({"path": rec[path_key], "sha256": rec[sha_key]}, ROOT, path_key) == []
     assert rec["receipt_script_sha256"] == _sha("docs/research/d0-receipts/g2_edgar_acceptance_receipt.py")
     assert rec["exclusions"] == rec["detail_snapshot"]
@@ -112,13 +132,23 @@ def test_counts_agree_across_receipts(entry: dict, result: dict, verify: dict) -
     assert sum(rows["by_contract_window"].values()) == rec["accepted"]
     assert sum(rows["by_family"].values()) == rec["accepted"]
     assert sum(rows["by_form"].values()) == rec["accepted"]
+    assert sum(rows["by_acceptance_year_et"].values()) == rec["accepted"]
     assert cov["by_contract_window"] == rows["by_contract_window"]
     assert cov["by_family_and_window"] == rows["by_family_and_window"]
+    plan = _stage(result, "planned_ciks")
+    assert cov["filers"] == plan["planned_ciks"] and plan["planned_accessions"] == rec["planned"]
+    first, last = plan["window"]
+    assert (cov["start"], cov["end"]) == (f"{first}-01-01", f"{last}-12-31")
+    assert "by filing date" in cov["end_basis"]  # #1617 review N3: the plan's end is by filing date
 
 
-def test_verify_sample_found_no_mismatch(verify: dict) -> None:
-    assert verify["achieved_sample"] == verify["requested_sample"] == len(verify["results"]) == 200
+def test_verify_sample_found_no_mismatch(verify: dict, result: dict) -> None:
+    assert verify["achieved_sample"] == verify["requested_sample"] == verify["sampled"] == len(verify["results"]) == 200
+    assert len({r["accession"] for r in verify["results"]}) == 200
     assert verify["mismatches"] == 0 and all(r["match"] is True for r in verify["results"])
+    for r in verify["results"]:  # the flag is recomputed from the two clocks, not trusted
+        assert _match(r["header_et"], r["api_utc"]) is True
+    assert _stage(result, "mismatches") == {"mismatches": verify["mismatches"], "sampled": verify["sampled"]}
 
 
 def test_every_missing_accession_was_checked_and_none_survives(result: dict, missing: dict) -> None:
@@ -129,20 +159,75 @@ def test_every_missing_accession_was_checked_and_none_survives(result: dict, mis
         want = {(str(int(c)), k) for c in r["plan"]["ciks"] for k in ("header", "submission", "index")}
         assert kinds == want
         assert all(c["status"] == "not_found" for c in r["checks"])
-        assert r["resolution"] == "no_surviving_public_filing"
+        assert r["resolution"] == "not_found_under_listed_filers"
+    recount = Counter(f"{c['kind']}/{c['status']}" for r in missing["results"] for c in r["checks"])
+    assert missing["statuses"] == dict(sorted(recount.items()))
+    assert missing["resolutions"] == dict(Counter(r["resolution"] for r in missing["results"]))
 
 
 def test_receipts_name_the_job_at_its_revision(result: dict, entry: dict) -> None:
-    assert result["code_revision"].startswith("54b98d77")
+    assert result["code_revision"] == RUN_REVISION
+    assert {"run.sh", "run.log", "code_revision.txt"} <= set(result["files"])
     assert result["module"]["sha256"] in entry["receipts"]["source_version"]
     run = (REC / "g2_edgar_acceptance_run.sh").read_text(encoding="utf-8")
     assert "for stage in plan fetch extract verify" in run
     assert "-m ingestion.edgar_acceptance_backfill" in run
+    assert 'rev-parse HEAD > "$OUT/code_revision.txt"' in run  # #1617 review N6: the job records its revision
+    assert 'exec >> "$OUT/run.log" 2>&1' in run  # and its log
 
 
-def test_d1_status_no_longer_names_g2(manifest: dict) -> None:
+def test_d1_status_names_the_unqualified_clock_not_g2(manifest: dict) -> None:
+    """#1617 review N1: with G2 closed, the EDGAR leg's remaining blocker is named in the status."""
     status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
-    assert status["D1-F1"] == status["D1-F2"] == "BLOCKED: G14,G3,G15"
+    assert status["D1-F1"] == status["D1-F2"] == \
+        "BLOCKED: G14,G3,G15; input sec.edgar.8k_acceptance clock 4 (durable visibility) unqualified"
+
+
+def test_the_closure_keeps_its_not_claims(manifest: dict) -> None:
+    gap = next(g for g in manifest["gaps"] if g["id"] == "G2")
+    body = json.loads((ROOT / gap["closure"]["evidence"]["path"]).read_text(encoding="utf-8"))
+    does_not = " | ".join(body["does_not"])
+    for needle in ("qualify clock 4", "close G3", "read any price", "superseded 2026-12-09",
+                   "listed filers", "accepted on 2025-12-31"):
+        assert needle in does_not, needle
+    assert "no surviving public filing" not in body["closes"]  # #1617 review N4: scoped to the listed filers
+
+
+def test_a_recorded_closure_is_checked_even_when_nothing_is_admitted(manifest: dict) -> None:
+    """#1617 review N7: a closure dated in the future fails the manifest check now, not at first admission."""
+    m = copy.deepcopy(manifest)
+    gap = next(g for g in m["gaps"] if g["id"] == "G2")
+    gap["closure"]["closed_at"] = "2999-01-01"
+    errs = M.validate(m, repo_root=ROOT)
+    assert any(e.startswith("recorded closure of G2:") and "in the future" in e for e in errs)
+    gap["closure"]["evidence"]["sha256"] = "0" * 64
+    assert any(e.startswith("recorded closure of G2:") for e in M.validate(m, repo_root=ROOT))
+
+
+def test_every_odd_date_row_was_reread_from_its_header(edges: dict, result: dict) -> None:
+    """#1617 review N2: rows filed before their acceptance day, or accepted outside both windows."""
+    odd = edges["odd_date_rows"]
+    assert odd["rows_sha256"] == result["reconciliation"]["rows_sha256"]
+    assert odd["reasons"]["filing_date_before_acceptance_day"] == result["rows"]["filing_date_before_acceptance_day_et"]
+    assert odd["reasons"]["acceptance_day_outside_windows"] == result["rows"]["by_contract_window"]["outside"]
+    assert odd["selected"] == len(odd["results"]) == len({r["accession"] for r in odd["results"]})
+    assert odd["matched"] + odd["mismatched_or_unreadable"] == odd["selected"]
+    for r in odd["results"]:
+        if "error" not in r:  # the flag is recomputed from the two clocks, not trusted
+            assert _match(r["header_et"], r["api_utc"]) is r["match"]
+        assert r["filing_date"] < r["api_day_et"] or "acceptance_day_outside_windows" in r["why"]
+    assert odd["matched"] == sum(1 for r in odd["results"] if r["match"] is True)
+
+
+def test_the_end_of_window_shortfall_is_measured(edges: dict) -> None:
+    """#1617 review N3: 8-Ks accepted by 2025-12-31 but filed 2026-01-02 are counted, not added."""
+    end = edges["end_of_holdout_window"]
+    early = end["accepted_by_2025_12_31"]
+    assert end["accepted_on_or_before_2025_12_31_et"] == len(early)
+    assert end["headers_read"] + end["headers_unreadable"] == end["daily_index"]["accessions_8k"]
+    assert all(r["filing_date"] == "2026-01-02" and r["header_et"][:10] <= "2025-12-31" for r in early)
+    assert end["by_family"] == dict(sorted(Counter(r["family"] for r in early).items()))
+    assert end["by_acceptance_day_et"] == dict(sorted(Counter(r["header_et"][:10] for r in early).items()))
 
 
 def test_public_receipts_carry_no_private_location() -> None:
