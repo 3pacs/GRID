@@ -161,6 +161,7 @@ def test_read_flows_collapses_copies_and_leaves_out_future_flows(seeded):
         "to": "corp_LMT",
         "to_name": "LOCKHEED MARTIN CORP",
         "amount_usd": 15578682243.1,
+        "volume": None,
         "confidence": "confirmed",
         "implication": "Gov contract $15,578,682,243 to LMT",
     }
@@ -240,11 +241,11 @@ def test_flow_trends_compares_distinct_flows_window_over_window(seeded):
     assert "insider" in out["kinds"]
 
     sells = _trend(out, "insider", "sell")
-    assert sells["current"] == {"flows": 2, "amount_usd": 3000.0, "senders": 1, "receivers": 1}
-    assert sells["previous"] == {"flows": 1, "amount_usd": 4000.0, "senders": 1, "receivers": 1}
-    assert sells["change_pct"] == {"flows": 100.0, "amount_usd": -25.0}
+    assert sells["current"] == {"flows": 2, "amount_usd": 3000.0, "volume": None, "senders": 1, "receivers": 1}
+    assert sells["previous"] == {"flows": 1, "amount_usd": 4000.0, "volume": None, "senders": 1, "receivers": 1}
+    assert sells["change_pct"] == {"flows": 100.0, "amount_usd": -25.0, "volume": None}
     assert sells["top_receivers"] == [
-        {"id": "corp_ACME", "name": "ACME Inc", "flows": 2, "amount_usd": 3000.0}
+        {"id": "corp_ACME", "name": "ACME Inc", "flows": 2, "amount_usd": 3000.0, "volume": None}
     ]
     assert sells["last_flow_date"] == _days_ago(1).isoformat()
     assert sum(w["flows"] for w in sells["weekly"]) == 2
@@ -253,7 +254,7 @@ def test_flow_trends_compares_distinct_flows_window_over_window(seeded):
     assert gov["current"]["flows"] == 1
     assert gov["current"]["amount_usd"] == 15578682243.1
     assert gov["previous"]["flows"] == 0
-    assert gov["change_pct"] == {"flows": None, "amount_usd": None}
+    assert gov["change_pct"] == {"flows": None, "amount_usd": None, "volume": None}
     assert gov["future_dated_flows"] == 1
     assert gov["last_flow_date"] == _days_ago(5).isoformat()
 
@@ -282,6 +283,63 @@ def test_flow_trends_for_no_actor_ids_is_empty(seeded):
     assert out["trends"] == []
 
 
+# ── dark pool: volume, never dollars (Codex review of c09b3ff7) ─────────
+
+
+@pytest.fixture
+def dark(engine):
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO actors VALUES ('dark_pool_anonymous', 'Dark pool (anonymous)')"))
+        _flow(conn, "dark_pool_anonymous", "SPY", 5_000_000, _days_ago(1),
+              "Dark pool BLOCK signal in SPY", copies=2)
+        _flow(conn, "dark_pool_anonymous", "QQQ", 3_000_000, _days_ago(9),
+              "Dark pool BLOCK signal in QQQ")
+        _flow(conn, "ins_jane_doe", "corp_ACME", 1_000_000, _days_ago(2),
+              "Insider sold $1,000,000 of ACME")
+    return engine
+
+
+def test_dark_pool_volume_is_never_ranked_as_dollars(dark):
+    from intelligence.wealth_tracker import read_flows
+
+    with dark.connect() as conn:
+        by_amount = read_flows(conn, days=7, limit=1, today=TODAY)
+        recent = read_flows(conn, days=7, limit=10, order="recent", today=TODAY)
+        only_dark = read_flows(conn, days=7, actor_ids=["dark_pool_anonymous"], limit=5, today=TODAY)
+
+    # A 5M volume print does not outrank a $1M insider trade in the dollar list.
+    assert [(f["kind"], f["amount_usd"]) for f in by_amount["flows"]] == [("insider", 1_000_000.0)]
+    assert by_amount["distinct_flows"] == 2 and by_amount["volume_flows"] == 1
+    assert by_amount["rows_read"] == 3
+    # Recent order keeps it, with null dollars and its volume.
+    [dp] = [f for f in recent["flows"] if f["kind"] == "dark_pool"]
+    assert dp["amount_usd"] is None and dp["volume"] == 5_000_000.0
+    assert dp["date"] == _days_ago(1).isoformat() and recent["flows"][0] is dp
+    [ins] = [f for f in recent["flows"] if f["kind"] == "insider"]
+    assert ins["volume"] is None
+    # Dollar order with only volume flows picks none but still counts them.
+    assert only_dark["flows"] == [] and only_dark["distinct_flows"] == 1 and only_dark["volume_flows"] == 1
+
+
+def test_dark_pool_trend_sums_volume_not_money(dark):
+    from intelligence.wealth_tracker import flow_trends
+
+    with dark.connect() as conn:
+        out = flow_trends(conn, days=7, top=3, today=TODAY)
+
+    dp = _trend(out, "dark_pool", None)
+    assert dp["current"] == {"flows": 1, "amount_usd": None, "volume": 5_000_000.0, "senders": 1, "receivers": 1}
+    assert dp["previous"] == {"flows": 1, "amount_usd": None, "volume": 3_000_000.0, "senders": 1, "receivers": 1}
+    assert dp["change_pct"] == {"flows": 0.0, "amount_usd": None, "volume": 66.7}
+    assert dp["top_receivers"] == [{"id": "SPY", "name": None, "flows": 1, "amount_usd": None, "volume": 5_000_000.0}]
+    assert all(w["amount_usd"] is None and w["volume"] for w in dp["weekly"])
+    ins = _trend(out, "insider", "sell")
+    assert ins["current"]["amount_usd"] == 1_000_000.0 and ins["current"]["volume"] is None
+    # Volume kinds rank after every dollar kind, however large.
+    assert out["trends"][-1]["kind"] == "dark_pool"
+    assert "dark_pool" in out["note"] and "dollar rankings" in out["kinds"]["dark_pool"]
+
+
 # ── writers ──────────────────────────────────────────────────────────────
 
 
@@ -298,7 +356,7 @@ def enrich(monkeypatch):
     return ec
 
 
-def test_upsert_flow_writes_each_flow_once_across_runs(engine, enrich):
+def test_upsert_flow_writes_each_flow_once_across_sequential_runs(engine, enrich):
     day = date.today() - timedelta(days=3)
     flows = [
         ("us_government", "corp_LMT", 15578682243.1, day, "Gov contract $15,578,682,243 to LMT"),
@@ -349,7 +407,7 @@ def test_upsert_flow_sees_flows_another_writer_stored(engine, enrich):
     assert _count(engine) == 4
 
 
-def test_trial_flows_are_written_once_per_trial(engine):
+def test_trial_flows_are_written_once_per_trial_across_sequential_runs(engine):
     import psycopg2
     import psycopg2.extras
 

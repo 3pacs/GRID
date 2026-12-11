@@ -419,6 +419,9 @@ def _record_trial_wealth_flows(conn, cur) -> int:
             # fired and every run wrote each trial again (251,315 rows for
             # 3,919 trials on 2026-12-11). Write it only when the same flow
             # is not stored yet; to_entity (one trial) keeps the check small.
+            # Not exactly-once: two overlapping transactions can both see no
+            # row and both insert. Only a unique key closes that (a separate,
+            # reviewed database change); readers collapse copies meanwhile.
             flow_cur.execute("""
                 INSERT INTO wealth_flows (
                     from_actor, to_entity, amount_estimate,

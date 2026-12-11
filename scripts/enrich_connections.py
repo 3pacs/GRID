@@ -152,6 +152,14 @@ def _upsert_connection(conn, actor_a: str, actor_b: str, relationship: str, stre
 # already stored are read once per run (about 2 s on griddb) and checked in
 # memory: a per-row lookup would walk the from_actor index, and one actor
 # (us_government) has over 170k rows.
+#
+# This stops a run from writing again what an earlier, finished run stored
+# (sequential runs: the daily Hermes job). It is not an exactly-once
+# guarantee: two runs that overlap can each load the keys before the other
+# inserts, and both write the same flow. Only a unique key on wealth_flows
+# closes that, and adding one (with the cleanup of stored copies) is a
+# separately reviewed database change. Readers collapse copies either way
+# (intelligence.wealth_tracker.read_flows).
 _existing_flows: set[tuple[Any, ...]] | None = None
 
 
@@ -187,9 +195,11 @@ def _load_existing_flows(conn) -> set[tuple[Any, ...]]:
 
 def _upsert_flow(conn, from_actor: str, to_entity: str, amount: float,
                  confidence: str, flow_date, implication: str) -> bool:
-    """Write a wealth flow once. True when a row was written.
+    """Write a wealth flow unless it is stored already. True when written.
 
-    Skips a flow already stored under the same natural key, and a flow
+    Skips a flow already stored under the same natural key (by this run or
+    an earlier one; an overlapping run can still write it too, see above),
+    and a flow
     dated after today: a reader of "recent flows" would otherwise serve it
     before it happened (docs GRID-FUTURE-DATED-ROWS-20260927; gov-contract
     signals carry quarter and performance dates up to months ahead).

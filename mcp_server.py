@@ -231,6 +231,7 @@ def grid_briefing() -> dict[str, Any]:
                     "to": f["to"],
                     "to_name": f["to_name"],
                     "amount_estimate": f["amount_usd"],
+                    "volume": f["volume"],
                     "confidence": f["confidence"] or "estimated",
                     "implication": f["implication"],
                 })
@@ -701,6 +702,7 @@ def grid_actor(name: str) -> dict[str, Any]:
                     "to": f["to"],
                     "to_name": f["to_name"],
                     "amount_estimate": f["amount_usd"],
+                    "volume": f["volume"],
                     "confidence": f["confidence"] or "estimated",
                     "implication": f["implication"],
                 })

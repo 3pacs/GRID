@@ -331,7 +331,12 @@ FLOW_KINDS: dict[str, str] = {
     ),
     "fund_13f": "A fund's 13F position change in the company. Amount is the reported value change.",
     "foreign_lobbying": "A FARA-registered foreign principal's lobbying payment.",
-    "dark_pool": "A FINRA ATS (dark pool) volume signal; amount is a volume measure, not dollars.",
+    "dark_pool": (
+        "A FINRA ATS (dark pool) volume signal. Its value is a volume as the "
+        "source reported it (the unit is not stated; do not read it as dollars "
+        "or assume shares), given as `volume` with amount_usd null. Left out of "
+        "dollar rankings and dollar totals; its trends count flows and sum volume."
+    ),
     "clinical_trial": (
         "Estimated trial spend by an industry sponsor (enrollment x $50k). "
         "Undated, so never inside a date window."
@@ -354,6 +359,12 @@ _KIND_SQL = """
         ELSE 'other'
     END
 """
+# Kinds whose stored amount_estimate is not dollars (track_wealth_migration
+# stores a dark-pool signal's volume there). Readers give it as ``volume``,
+# never as ``amount_usd``, and rank and total it apart from dollars.
+VOLUME_KINDS = frozenset({"dark_pool"})
+_USD_SQL = "CASE WHEN implication LIKE 'Dark pool %' THEN NULL ELSE amount_estimate END"
+_VOLUME_SQL = "CASE WHEN implication LIKE 'Dark pool %' THEN amount_estimate END"
 _SIDE_SQL = """
     CASE
         WHEN implication LIKE 'Insider sold %' OR implication LIKE 'Congress member sold %'
@@ -381,7 +392,11 @@ _DISTINCT_FLOWS_SQL = (
     + _KIND_SQL
     + " AS kind, "
     + _SIDE_SQL
-    + """ AS side
+    + " AS side, "
+    + _USD_SQL
+    + " AS amount_usd, "
+    + _VOLUME_SQL
+    + """ AS volume
     FROM wealth_flows
     """
     + _FLOW_FILTER_SQL
@@ -462,9 +477,12 @@ def read_flows(
 ) -> dict[str, Any]:
     """Distinct flows of the last ``days`` days (all dates when None).
 
-    ``order`` is "amount" (largest first) or "recent" (newest first).
+    ``order`` is "amount" (largest dollar amount first; flows of a
+    VOLUME_KINDS kind are not dollars and are left out, counted in
+    ``volume_flows``) or "recent" (newest first, every kind).
     ``actor_ids`` keeps only flows from or to those ids; an empty list
-    matches nothing. Returns the flows with names, kind and side, plus how
+    matches nothing. Returns the flows with names, kind, side, amount_usd
+    (null for a volume kind) and volume (null for a dollar kind), plus how
     many distinct flows and stored rows the window held and how many flows
     are dated after ``today``.
     """
@@ -476,23 +494,27 @@ def read_flows(
         "as_of": today.isoformat(),
         "start": start and start.isoformat(),
         "flows": [], "count": 0, "distinct_flows": 0, "rows_read": 0,
-        "future_dated_flows": 0,
+        "volume_flows": 0, "future_dated_flows": 0,
     }
     if actor_ids is not None and not actor_ids:
         return result
     params = {"today": today, "start": start, "limit": limit, **_actor_params(actor_ids)}
-    # Two literal statements, not one built from ``order``.
+    # Two literal statements, not one built from ``order``. The window's
+    # counts come from ``c``, so they hold even when no flow is picked.
+    counts = ("WITH g AS (" + _DISTINCT_FLOWS_SQL + "), "
+              "c AS (SELECT count(*) AS distinct_flows, coalesce(sum(copies), 0) AS rows_read, "
+              "count(*) FILTER (WHERE kind = 'dark_pool') AS volume_flows FROM g) "
+              "SELECT c.distinct_flows, c.rows_read, c.volume_flows, p.* FROM c LEFT JOIN LATERAL (")
     if order == "amount":
-        sql = ("SELECT g.*, count(*) OVER () AS distinct_flows, sum(copies) OVER () AS rows_read "
-               "FROM (" + _DISTINCT_FLOWS_SQL + ") g "
-               "ORDER BY amount_estimate DESC NULLS LAST, flow_date DESC, from_actor, to_entity "
-               "LIMIT :limit")
+        sql = (counts + "SELECT * FROM g WHERE kind <> 'dark_pool' "
+               "ORDER BY amount_usd DESC NULLS LAST, flow_date DESC, from_actor, to_entity "
+               "LIMIT :limit) p ON TRUE")
     else:
-        sql = ("SELECT g.*, count(*) OVER () AS distinct_flows, sum(copies) OVER () AS rows_read "
-               "FROM (" + _DISTINCT_FLOWS_SQL + ") g "
-               "ORDER BY flow_date DESC, amount_estimate DESC NULLS LAST, from_actor, to_entity "
-               "LIMIT :limit")
-    picked = conn.execute(text(sql), params).mappings().all()
+        sql = (counts + "SELECT * FROM g "
+               "ORDER BY flow_date DESC, amount_usd DESC NULLS LAST, volume DESC NULLS LAST, "
+               "from_actor, to_entity LIMIT :limit) p ON TRUE")
+    rows = conn.execute(text(sql), params).mappings().all()
+    picked = [r for r in rows if r["to_entity"] is not None]   # to_entity is NOT NULL; null = no flow picked
     future = conn.execute(text(_FUTURE_FLOWS_SQL), params).mappings().all()
 
     names = _actor_names(conn, {r["from_actor"] for r in picked} | {r["to_entity"] for r in picked})
@@ -505,16 +527,18 @@ def read_flows(
             "from_name": names.get(r["from_actor"]),
             "to": r["to_entity"],
             "to_name": names.get(r["to_entity"]),
-            "amount_usd": _as_float(r["amount_estimate"]),
+            "amount_usd": _as_float(r["amount_usd"]),
+            "volume": _as_float(r["volume"]),
             "confidence": r["confidence"],
             "implication": r["implication"],
         }
         for r in picked
     ]
     result["count"] = len(picked)
-    if picked:
-        result["distinct_flows"] = int(picked[0]["distinct_flows"])
-        result["rows_read"] = int(picked[0]["rows_read"])
+    if rows:
+        result["distinct_flows"] = int(rows[0]["distinct_flows"])
+        result["rows_read"] = int(rows[0]["rows_read"])
+        result["volume_flows"] = int(rows[0]["volume_flows"])
     result["future_dated_flows"] = sum(int(r["flows"]) for r in future)
     return result
 
@@ -531,7 +555,8 @@ def flow_trends(
 
     Each entry has distinct flow counts and dollar sums for both windows and
     their change, weekly figures for the current window, the top ``top``
-    receiving entities by amount, the last flow date of that kind (looking
+    receiving entities by amount (a VOLUME_KINDS kind carries volume sums
+    instead, amount_usd null, and ranks by volume after every dollar kind), the last flow date of that kind (looking
     back at least _LAST_SEEN_DAYS, to tell a quiet kind from a stopped
     source) and how many of its flows are dated after ``today``.
     """
@@ -550,7 +575,9 @@ def flow_trends(
             "Counts are distinct flows: stored copies are collapsed and flows "
             "dated after as_of are left out (see future_dated_flows). Weeks "
             "start on Monday; the first and last weeks can be partial. "
-            "last_flow_date is null when a kind has no flow since last_flow_since."
+            "last_flow_date is null when a kind has no flow since last_flow_since. "
+            "dark_pool figures are volume, not dollars: amount_usd is null, volume "
+            "carries them, and they rank after every dollar kind."
         ),
         "kinds": FLOW_KINDS,
         "trends": [],
@@ -564,7 +591,7 @@ def flow_trends(
         text(
             "WITH f AS (" + _DISTINCT_FLOWS_SQL + """),
             x AS (
-                SELECT kind, side, from_actor, to_entity, amount_estimate,
+                SELECT kind, side, from_actor, to_entity, amount_usd, volume,
                        flow_date >= :cur_start AS is_current,
                        date_trunc('week', flow_date)::date AS week_start
                 FROM f
@@ -572,7 +599,7 @@ def flow_trends(
             SELECT kind, side, is_current, week_start, to_entity,
                    GROUPING(week_start) = 0 AS by_week,
                    GROUPING(to_entity) = 0 AS by_receiver,
-                   count(*) AS flows, sum(amount_estimate) AS amount,
+                   count(*) AS flows, sum(amount_usd) AS amount, sum(volume) AS volume,
                    count(DISTINCT from_actor) AS senders,
                    count(DISTINCT to_entity) AS receivers
             FROM x
@@ -602,12 +629,18 @@ def flow_trends(
 
     groups: dict[tuple[str, Any], dict[str, Any]] = {}
 
+    def sums(kind: str, r: Any) -> dict[str, Any]:
+        """Dollars for a dollar kind, volume for a VOLUME_KINDS kind; never both."""
+        if kind in VOLUME_KINDS:
+            return {"amount_usd": None, "volume": float((r and r["volume"]) or 0)}
+        return {"amount_usd": float((r and r["amount"]) or 0), "volume": None}
+
     def group(kind: str, side: Any) -> dict[str, Any]:
-        empty = {"flows": 0, "amount_usd": 0.0, "senders": 0, "receivers": 0}
+        empty = {"flows": 0, **sums(kind, None), "senders": 0, "receivers": 0}
         return groups.setdefault((kind, side), {
             "kind": kind, "side": side,
             "current": dict(empty), "previous": dict(empty),
-            "change_pct": {"flows": None, "amount_usd": None},
+            "change_pct": {"flows": None, "amount_usd": None, "volume": None},
             "weekly": [], "top_receivers": [],
             "last_flow_date": None, "future_dated_flows": 0,
         })
@@ -620,7 +653,7 @@ def flow_trends(
                 g["weekly"].append({
                     "week_start": r["week_start"].isoformat(),
                     "flows": int(r["flows"]),
-                    "amount_usd": float(r["amount"] or 0),
+                    **sums(r["kind"], r),
                 })
         elif r["by_receiver"]:
             if r["is_current"]:
@@ -628,19 +661,22 @@ def flow_trends(
         else:
             g["current" if r["is_current"] else "previous"] = {
                 "flows": int(r["flows"]),
-                "amount_usd": float(r["amount"] or 0),
+                **sums(r["kind"], r),
                 "senders": int(r["senders"]),
                 "receivers": int(r["receivers"]),
             }
+    def size(r: Any) -> float:
+        return float((r["volume"] if r["kind"] in VOLUME_KINDS else r["amount"]) or 0)
+
     top_rows = {
-        key: sorted(rows, key=lambda r: (-(r["amount"] or 0), r["to_entity"]))[:top]
+        key: sorted(rows, key=lambda r: (-size(r), r["to_entity"]))[:top]
         for key, rows in receivers.items()
     }
     names = _actor_names(conn, {r["to_entity"] for rows in top_rows.values() for r in rows})
     for key, rows in top_rows.items():
         groups[key]["top_receivers"] = [
             {"id": r["to_entity"], "name": names.get(r["to_entity"]),
-             "flows": int(r["flows"]), "amount_usd": float(r["amount"] or 0)}
+             "flows": int(r["flows"]), **sums(r["kind"], r)}
             for r in rows
         ]
     for r in last_seen:
@@ -649,11 +685,14 @@ def flow_trends(
         group(r["kind"], r["side"])["future_dated_flows"] = int(r["flows"])
     for g in groups.values():
         g["weekly"].sort(key=lambda w: w["week_start"])
-        for key in ("flows", "amount_usd"):
-            g["change_pct"][key] = _pct_change(g["current"][key], g["previous"][key])
+        for key in ("flows", "amount_usd", "volume"):
+            if g["current"][key] is not None:
+                g["change_pct"][key] = _pct_change(g["current"][key], g["previous"][key])
 
     result["trends"] = sorted(
         groups.values(),
-        key=lambda g: (-g["current"]["amount_usd"], g["kind"], g["side"] or ""),
+        key=lambda g: (g["kind"] in VOLUME_KINDS,
+                       -(g["current"]["amount_usd"] or g["current"]["volume"] or 0),
+                       g["kind"], g["side"] or ""),
     )
     return result
