@@ -1401,19 +1401,151 @@ def test_a_checkout_git_refuses_says_why(world):
 
 
 def test_subprocess_only_ever_runs_git():
-    """subprocess is allowed for the ledger anchor only: one call site, in ``_git``, whose argv starts with git."""
+    """subprocess is allowed for the ledger anchor only: imported once under its own name, never aliased or
+    imported from, and called at exactly one site anywhere in the module, ``_git``'s ``subprocess.run`` whose
+    argv starts with git (notes A6 on #1605 and on #1607: module-level calls and aliases are covered)."""
     tree = ast.parse(Path(G.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                assert not (a.name == "subprocess" and a.asname), f"subprocess imported as {a.asname}"
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "subprocess", "names imported from subprocess"
+            assert all(a.name != "subprocess" for a in node.names)
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def enclosing(node):
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return node.name
+        return None
+
     calls = []
-    for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Call):
-                continue
-            f = node.func
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "subprocess":
-                calls.append((fn.name, f.attr, node))
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "os":
-                assert not re.match(r"(system|popen|exec|spawn|posix_spawn|fork)", f.attr), f"os.{f.attr} in {fn.name}"
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        base = node.func.value
+        if isinstance(base, ast.Name) and base.id == "subprocess":
+            calls.append((enclosing(node), node.func.attr, node))
+        if isinstance(base, ast.Name) and base.id == "os":
+            assert not re.match(r"(system|popen|exec|spawn|posix_spawn|fork)", node.func.attr), f"os.{node.func.attr}"
+    for node in ast.walk(tree):  # subprocess never passed around or rebound as a value
+        if isinstance(node, ast.Name) and node.id == "subprocess" and not isinstance(parents.get(node), ast.Attribute):
+            raise AssertionError(f"bare subprocess reference at line {node.lineno}")
     assert [(name, attr) for name, attr, _ in calls] == [("_git", "run")]
     argv = calls[0][2].args[0]
     assert isinstance(argv, ast.List) and isinstance(argv.elts[0], ast.Constant) and argv.elts[0].value == "git"
     assert "shell" not in {k.arg for k in calls[0][2].keywords}
+
+
+# ---- review notes on #1607 ----
+
+def _within(seconds, fn):
+    """Run ``fn`` on a thread; fail, never hang, if it does not return in time."""
+    out: list = []
+    t = threading.Thread(target=lambda: out.append(fn()), daemon=True)
+    t.start()
+    t.join(seconds)
+    assert out, f"did not return within {seconds}s (blocked)"
+    return out[0]
+
+
+def test_a_fifo_at_the_place_path_is_refused_not_waited_on(world):
+    """N1: opening the place never blocks."""
+    G.PLACE_FILE.unlink()
+    os.mkfifo(G.PLACE_FILE, 0o600)
+    res, sentinel = _within(10, lambda: _look(world))
+    _denied(res, sentinel, "not a regular file")
+    assert len(_lines(world)) == 1
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o644, 0o400])
+def test_the_place_file_must_be_private(world, mode):
+    """N4: the token is readable by its owner only; 0400 is fine."""
+    G.PLACE_FILE.chmod(mode)
+    res, sentinel = _look(world)
+    if mode & 0o077:
+        _denied(res, sentinel, "private to it")
+    else:
+        assert res.status == G.READ
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o707, 0o777])
+def test_the_place_directory_must_not_be_shared(world, mode):
+    G.PLACE_FILE.parent.chmod(mode)
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "place directory must be owned by this user")
+
+
+def test_a_hard_linked_place_file_is_refused(world):
+    os.link(G.PLACE_FILE, G.PLACE_FILE.with_name("second-name"))
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "hard link")
+
+
+def test_a_place_file_or_directory_owned_by_another_user_is_refused(world, monkeypatch):
+    real_uid, real_fstat = os.getuid(), os.fstat
+
+    def other_owner(fd):
+        st = list(real_fstat(fd))
+        st[4] = real_uid + 1  # st_uid of the file only; its directory stays ours
+        return os.stat_result(st)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(G.os, "fstat", other_owner)
+        assert "the place file must be owned by this user" in G.local_place()[1]
+        res, sentinel = _look(world)
+        _denied(res, sentinel, "the place file must be owned by this user")
+    with monkeypatch.context() as mp:
+        mp.setattr(G.os, "getuid", lambda: real_uid + 1)
+        assert "the place directory must be owned by this user" in G.local_place()[1]
+
+
+def test_a_user_with_no_password_entry_has_no_place(world, monkeypatch):
+    """N7: no KeyError at import; no place, so no look."""
+    def missing(uid):
+        raise KeyError(uid)
+
+    monkeypatch.setattr(G.pwd, "getpwuid", missing)
+    assert G._default_place_file() is None
+    monkeypatch.setattr(G, "PLACE_FILE", None)
+    assert "no home directory" in G.local_place()[1] and "no home directory" in G.init_place()[1]
+    res, sentinel = _look(world)
+    _denied(res, sentinel, "no home directory")
+
+
+def test_registering_the_raw_token_instead_of_its_digest_is_refused(bare):
+    """N5: the raw token is 64 hex too; registered, it would never open."""
+    token = G.PLACE_FILE.read_text().strip()
+    res = _register(bare, place=token)
+    assert res.status == G.DENIED and "raw place token" in res.errors[0]
+    assert not _ledger(bare).exists()
+    assert _register(bare).status == G.REGISTERED  # the digest itself is fine
+
+
+def test_reordering_required_inputs_or_gaps_keeps_the_basis(d1world):
+    """N2: order means nothing to the verifier, so it does not cost a registered look."""
+    assert _register(d1world, D1, "+5").status == G.REGISTERED
+    m = copy.deepcopy(d1world["m"])
+    row = next(h for h in m["hypotheses"] if h["id"] == D1)
+    assert len(row["required_inputs"]) > 1 and len(row["blocking_gaps"]) > 1
+    row["required_inputs"].reverse()
+    row["blocking_gaps"].reverse()
+    assert G.basis_sha256(m, D1) == G.basis_sha256(d1world["m"], D1)
+    _resign(d1world, m)
+    assert A.admission_errors(m, repo_root=d1world["root"], today=TODAY) == []
+    res, sentinel = _look(d1world, manifest=m, hypothesis=D1, cell="+5")
+    assert res.status == G.READ and len(sentinel.requests) == 1
+
+
+def test_a_blocking_gap_entry_is_part_of_the_basis(d1world):
+    """M-survivor on #1607: a gap entry the admission rests on changes the basis; another gap does not."""
+    m = d1world["m"]
+    row = next(h for h in m["hypotheses"] if h["id"] == D1)
+    want = G.basis_sha256(m, D1)
+    for gid, changes in (("G2", True), ("G15", True), ("G1", False)):
+        assert (gid in row["blocking_gaps"]) is changes
+        m2 = copy.deepcopy(m)
+        next(g for g in m2["gaps"] if g["id"] == gid)["text"] = "edited"
+        assert (G.basis_sha256(m2, D1) != want) is changes, gid

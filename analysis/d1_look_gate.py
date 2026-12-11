@@ -132,7 +132,15 @@ COMMITTED_ROOT = Path(__file__).resolve().parents[1]
 #: The one file that names this host's reading place (review note N1 on #1602). It lives outside every
 #: checkout, under the home directory of the user the process runs as (from the password database, not
 #: ``$HOME``), so a second copy of the tree on the same or another host does not carry it.
-PLACE_FILE = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config" / "grid" / "d1-look-place"
+def _default_place_file() -> Path | None:
+    try:
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:  # a uid with no password entry has no home to hold a place (review note N7 on #1607)
+        return None
+    return Path(home) / ".config" / "grid" / "d1-look-place"
+
+
+PLACE_FILE: Path | None = _default_place_file()
 
 #: Passed in place of a reader when a look is being registered, not made.
 _NO_READER: Any = object()
@@ -200,11 +208,22 @@ def admission_basis(manifest: Mapping[str, Any], hypothesis: str) -> dict[str, A
     manifest does not hold exactly one row for it.
 
     The signatures are not part of it: they sign the whole manifest, so they are re-verified at the look
-    instead. An edit elsewhere in the manifest, re-signed, leaves the basis unchanged (review note N3)."""
+    instead. An edit elsewhere in the manifest, re-signed, leaves the basis unchanged (review note N3).
+
+    ``required_inputs`` and ``blocking_gaps`` are sorted: their order means nothing to the verifier, so a
+    reordering must not cost a registered look (note N2 on #1607).
+
+    The basis is the evidence, not the rules. The hypothesis's frozen spec entry and the contract body are
+    bound by the signed admission statement (``frozen_spec_sha256``, ``contract_body_sha256``); changing
+    either is a reviewed contract revision that forces both principals to sign again. A registered look
+    whose evidence is unchanged then opens under the revised rules; that is intended (note N3 on #1607)."""
     rows = [h for h in manifest.get("hypotheses") or [] if isinstance(h, dict) and h.get("id") == hypothesis]
     if len(rows) != 1:
         return None
     row = {k: v for k, v in rows[0].items() if k != "admission"}
+    for field in ("required_inputs", "blocking_gaps"):
+        if isinstance(row.get(field), list) and all(isinstance(x, str) for x in row[field]):
+            row[field] = sorted(row[field])
     want_inputs, want_gaps = row.get("required_inputs") or [], row.get("blocking_gaps") or []
     inputs = [i for i in manifest.get("inputs") or [] if isinstance(i, dict) and i.get("id") in want_inputs]
     gaps = [g for g in manifest.get("gaps") or [] if isinstance(g, dict) and g.get("id") in want_gaps]
@@ -226,18 +245,29 @@ def _place_token(raw: bytes) -> str | None:
     return text if is_sha256(text) else None
 
 
-def local_place() -> tuple[str | None, str | None]:
-    """sha256 of this host's place token: ``(digest, None)``, or ``(None, reason)``.
+def _read_place_token() -> tuple[str | None, str | None]:
+    """This host's place token: ``(token, None)``, or ``(None, reason)``.
 
-    The token is 64 lowercase hex characters in :data:`PLACE_FILE`: a regular file reached without a
-    symlink, owned by this user and writable by no one else. The ledger records only its sha256, so the
-    public ledger names no host."""
+    The token is 64 lowercase hex characters in :data:`PLACE_FILE`: one regular file (no hard link),
+    reached without a symlink, owned by this user and readable or writable by no one else, in a
+    directory owned by this user that no one else can write. That is what ``place init`` creates.
+    Opening never blocks: a FIFO at the path is refused, not waited on (note N1 on #1607)."""
     path = PLACE_FILE
     where = "look place"
+    if path is None:
+        return None, f"{where}: this user has no home directory in the password database"
     if path.parent.is_symlink() or path.parent.parent.is_symlink():  # .config/grid: the home itself may be one
         return None, f"{where}: a directory on the way to the place file is a symlink"
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        dst = os.stat(path.parent)
+    except FileNotFoundError:
+        return None, f"{where}: this host has no place file (python -m analysis.d1_look_gate place init)"
+    except OSError as exc:
+        return None, f"{where}: the place directory cannot be read ({type(exc).__name__})"
+    if dst.st_uid != os.getuid() or dst.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return None, f"{where}: the place directory must be owned by this user and writable by no one else"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return None, f"{where}: this host has no place file (python -m analysis.d1_look_gate place init)"
     except OSError as exc:
@@ -246,8 +276,10 @@ def local_place() -> tuple[str | None, str | None]:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None, f"{where}: the place file is not a regular file"
-        if st.st_uid != os.getuid() or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            return None, f"{where}: the place file must be owned by this user and writable by no one else"
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return None, f"{where}: the place file must be owned by this user and private to it (mode 0600)"
+        if st.st_nlink != 1:
+            return None, f"{where}: the place file has another name (a hard link)"
         raw = os.read(fd, 129)
     except OSError as exc:
         return None, f"{where}: the place file cannot be read ({type(exc).__name__})"
@@ -256,12 +288,21 @@ def local_place() -> tuple[str | None, str | None]:
     token = _place_token(raw)
     if token is None:
         return None, f"{where}: the place file does not hold one 64-character lowercase hex token"
-    return hashlib.sha256(token.encode("ascii")).hexdigest(), None
+    return token, None
+
+
+def local_place() -> tuple[str | None, str | None]:
+    """sha256 of this host's place token: ``(digest, None)``, or ``(None, reason)``. The ledger records
+    only this digest, so the public ledger names no host."""
+    token, why = _read_place_token()
+    return (None, why) if token is None else (hashlib.sha256(token.encode("ascii")).hexdigest(), None)
 
 
 def init_place() -> tuple[str | None, str | None]:
     """Create this host's place token once; refuse if one exists. Returns its sha256 or the reason."""
     path = PLACE_FILE
+    if path is None:
+        return None, "look place: this user has no home directory in the password database"
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -647,6 +688,9 @@ def _register_look(manifest: Mapping[str, Any], hypothesis: str, cell: str | Non
         return _deny(hypothesis, cell, errs)
     if not is_sha256(place):
         why_not = f"{hypothesis}: place must be the sha256 that `place show` prints on the host that will open the look"
+        return _deny(hypothesis, cell, [why_not])
+    if place == _read_place_token()[0]:  # the raw token is 64 hex too; registered, it would never open (N5 on #1607)
+        why_not = f"{hypothesis}: place is this host's raw place token, not its sha256; pass what `place show` prints"
         return _deny(hypothesis, cell, [why_not])
     on = today or A._today()
     when = A.parse_date(look_date)
