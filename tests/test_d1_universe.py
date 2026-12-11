@@ -461,11 +461,13 @@ def test_an_old_holder_does_not_take_a_later_company_s_file(tmp_path):
                  event("0000002500-20-000001", [2500], at_et("2020-06-10", 16, 30)),
                  event("0000003000-14-000001", [3000], at_et("2014-06-10", 16, 30)),
                  event("0000003100-14-000001", [3100], at_et("2014-06-10", 16, 30)),
-                 event("0000003200-15-000001", [3200], at_et("2015-06-05", 16, 30))])
+                 event("0000003200-15-000001", [3200], at_et("2015-06-05", 16, 30)),   # during the stray row
+                 event("0000003200-15-000002", [3200], at_et("2015-05-29", 16, 30))])  # before it
     assert {a: (r["status"], r["perma"]) for a, r in rows.items()} == {
         "0000002300-13-000001": ("FILE_NOT_OWNED", None), "0000002400-15-000001": ("FILE_NOT_OWNED", None),
         "0000002500-20-000001": ("FILE_NOT_OWNED", None), "0000003000-14-000001": ("FILE_NOT_OWNED", None),
-        "0000003100-14-000001": ("FILE_NOT_OWNED", None), "0000003200-15-000001": ("MEMBER", perma(32))}
+        "0000003100-14-000001": ("FILE_NOT_OWNED", None),
+        "0000003200-15-000001": ("CONFLICTING_PRICE_FILES", None), "0000003200-15-000002": ("MEMBER", perma(32))}
 
 
 def test_two_share_classes_are_counted_apart_from_other_ambiguity(tmp_path):
@@ -525,3 +527,15 @@ def test_item_1_02_alone_is_f2_and_tiingo_tickers_are_folded(tmp_path):
                  event("0000003400-15-000001", [3400], at_et("2015-06-10", 16, 30))])
     assert rows["0000000100-15-000012"]["family"] == "D1-F2"
     assert (rows["0000003400-15-000001"]["status"], rows["0000003400-15-000001"]["perma"]) == ("MEMBER", perma(34))
+
+
+def test_a_stray_row_that_cuts_the_cik_s_own_file_short_refuses_the_event(tmp_path):
+    """X held XRL until a stray filing named NRW (the identifier builder ends XRL the day before). X's own file is
+    unowned on its last day, and X owns NRW, another company's file whose owner has no ticker rows."""
+    rows = _one(tmp_path, {35: ("xrl", bars(ALL)), 36: ("nrw", bars(ALL))},
+                [sm(3500), si(3500, "XRL", "2010-01-01", "2025-06-30"), si(3500, "NRW", "2025-07-01")],
+                [event("0000003500-24-000001", [3500], at_et("2024-06-10", 16, 30)),
+                 event("0000003500-24-000002", [3500, 100], at_et("2024-06-10", 16, 30))])
+    assert rows["0000003500-24-000001"]["status"] == "CONFLICTING_PRICE_FILES"
+    assert rows["0000003500-24-000001"]["perma"] is None
+    assert rows["0000003500-24-000002"]["status"] == "AMBIGUOUS_CO_REGISTRANTS"

@@ -45,7 +45,11 @@ Rules, in order, per event (``status`` names the first that fails):
    is primary, only primary claimants count; exactly one claimant owns the file, and none or several leave it with
    no owner. There is no grace after a row ends: ``scripts/build_security_master_all_issuers.py`` already keeps a
    silent holding open 400 days past its last filing. A company with no ticker rows at all (a foreign private
-   issuer filing no Form 3/4/5, say) can therefore own no file, and no other CIK can take its file either. Candidates this CIK does not own are
+   issuer filing no Form 3/4/5, say) owns no file. Another CIK can take such a file only if that CIK's own row for
+   the file's ticker holds it on the file's last day: a stale tail of up to 400 days, or a stray filing. That
+   residual is measurable from the outputs and the identity export, without prices.
+   **Conflict** (``CONFLICTING_PRICE_FILES``): when this CIK owns a candidate, but a candidate under a ticker it
+   held at A, trading on ``s``, is not its own, the inputs contradict each other and the event is refused. Candidates this CIK does not own are
    refused. Exactly one owned candidate resolves; owned candidates under different tickers are
    ``MULTIPLE_SHARE_CLASSES``, under one ticker ``AMBIGUOUS_PRICE_FILE``.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
@@ -98,8 +102,8 @@ CALENDAR = (("vs1-xnys-2007-11-01-2026-06-30.json",
              "9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac"),)
 #: The furthest rule reached, for an accession whose CIKs all fail to resolve.
 _REACH = ("NO_SECURITY_MASTER", "NO_TICKER_AT_A", "NO_PRICE_FILE_AT_A", "FILE_NOT_OWNED",
-          "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
-_AMBIGUOUS = ("MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
+          "CONFLICTING_PRICE_FILES", "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
+_AMBIGUOUS = ("CONFLICTING_PRICE_FILES", "MULTIPLE_SHARE_CLASSES", "AMBIGUOUS_PRICE_FILE")
 STATUSES = (*_REACH, "AMBIGUOUS_CO_REGISTRANTS", "INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR",
             "MEMBER")
 #: Code the result depends on beyond this module; their sha256s go into the summary.
@@ -356,6 +360,9 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
     owned = [pf for pf in cands if ident.owner_of(pf.ticker, pf.last) == entity]
     if not owned:
         return "FILE_NOT_OWNED", None
+    held_at_a = {r.ticker for r in rows if r.holds(day_a)}
+    if any(pf.ticker in held_at_a for pf in cands if pf not in owned):
+        return "CONFLICTING_PRICE_FILES", None
     if len({pf.ticker for pf in owned}) > 1:
         return "MULTIPLE_SHARE_CLASSES", None
     if len(owned) > 1:
@@ -471,7 +478,11 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
                  "session_before": "last regular session whose actual close is strictly before acceptance",
                  "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
                              "the panel file under a ticker the entity ever held, traded on the session before "
-                             "acceptance, whose one owner on its last traded day is that entity (primary rows first)"},
+                             "acceptance, whose one owner on its last traded day is that entity (primary rows first); "
+                             "refused if a file under a ticker held at acceptance trades then and is not the entity's",
+                 "co_registrants": "every filer CIK that resolves must name the same file, and none may be ambiguous",
+                 "events": "8-K (8-K/A skipped and counted) with Item 2.02 (D1-F1) or else 1.01/2.01/1.02 (D1-F2), "
+                           "accepted 2012-01-01..2025-12-31 New York date; one event per accession"},
         "code": {"module_sha256": _sha(Path(__file__)), "revision": _code_revision(),
                  "dependencies_sha256": {d: _sha(repo / d) for d in DEPENDENCIES}},
         "calendar": cal.version,
