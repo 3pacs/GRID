@@ -7,6 +7,7 @@ import inspect
 import json
 from unittest.mock import MagicMock
 
+import pytest
 
 from api.routers.geo import FINANCIAL_CENTERS, _extract_geo
 
@@ -110,6 +111,32 @@ class TestExtractGeo:
         meta = {"lat": "not_a_number", "lng": "bad"}
         result = _extract_geo(meta, "")
         assert result is None
+
+    def test_zero_coordinates_are_a_real_position(self):
+        assert _extract_geo({"lat": 0, "lng": 0}, "") == {"lat": 0.0, "lng": 0.0}
+        assert _extract_geo({"lat": "0", "lng": 12.5}, "") == {"lat": 0.0, "lng": 12.5}
+
+    def test_coordinate_bounds_are_inclusive(self):
+        assert _extract_geo({"lat": 90, "lng": -180}, "") == {"lat": 90.0, "lng": -180.0}
+        assert _extract_geo({"lat": "-90", "lng": "180"}, "") == {"lat": -90.0, "lng": 180.0}
+
+    @pytest.mark.parametrize(
+        ("lat", "lng"),
+        [
+            ("NaN", "12"), ("12", "nan"), ("Infinity", "1"), ("1", "-inf"),
+            (float("nan"), 1), (1, float("inf")),
+            (90.0001, 10), (10, -180.5), ("91", "10"), pytest.param(10**400, 10, id="huge-int"),
+            (True, "7"), ("7", False), ([1], 2), ({"v": 1}, 2), (None, 2), ("", "1"),
+        ],
+    )
+    def test_unusable_direct_coordinates_place_nothing(self, lat, lng):
+        assert _extract_geo({"lat": lat, "lng": lng}, "") is None
+
+    def test_unusable_direct_coordinates_fall_back_to_the_country(self):
+        us = {"lat": FINANCIAL_CENTERS["US"]["lat"], "lng": FINANCIAL_CENTERS["US"]["lng"]}
+        for lat, lng in [("NaN", "1"), (95, 0), (True, 1)]:
+            assert _extract_geo({"lat": lat, "lng": lng, "country": "US"}, "") == us
+        assert _extract_geo({"lat": "Infinity", "lng": 1}, "Federal Reserve Board") == us
 
     def test_lowercase_country_code(self):
         meta = {"jurisdiction": "uk"}

@@ -186,6 +186,13 @@ EXTRA = {
     "encoded_dict_frac_041": ("0.41", '{"jurisdiction": "HK"}', None),
     "encoded_coords_pct_40": ("40", '{"lat": 10.5, "lng": 20.25}', None),
     "true_coords_frac_039": ("0.39", {"lat": True, "lng": "7"}, None),
+    # Direct coordinates _extract_geo rejects (non-finite, out of range), with
+    # and without a country to fall back to; and a real 0,0 position.
+    "nan_coords_pct_93": ("93", {"lat": "NaN", "lng": "12"}, None),
+    "inf_coords_frac_092": ("0.92", {"lat": "Infinity", "lng": "-Infinity"}, None),
+    "out_of_range_frac_091": ("0.91", {"lat": 91, "lng": 0}, None),
+    "nan_coords_with_country_034": ("0.34", {"lat": "nan", "lng": "1", "country": "CH"}, None),
+    "zero_zero_033": ("0.33", {"lat": 0, "lng": 0}, None),
     "long_s_country_038": ("0.38", {"country": "\u017fa"}, None),
     "kelvin_name_037": ("0.37", {}, "Ni\u212a\u212aei 225 Desk"),
     "dotless_i_country_036": ("0.36", {"country": "\u0131n"}, None),
@@ -295,11 +302,14 @@ def test_falsey_earlier_country_key_falls_back_like_extract_geo(actors_engine):
         "falsey_empty_list_then_country_42",
         "encoded_dict_frac_041",
         "encoded_coords_pct_40",
-        "true_coords_frac_039",
+        "nan_coords_with_country_034",
+        "zero_zero_033",
     } <= names
     for skipped in (
         "bad_coords_pct_98", "bad_coords_frac_096", "junk_string_pct_97",
         "junk_string_frac_095", "earlier_unknown_key_pct_96", "earlier_unknown_key_frac_094",
+        "true_coords_frac_039", "nan_coords_pct_93", "inf_coords_frac_092",
+        "out_of_range_frac_091",
     ):
         assert skipped not in names
 
@@ -360,3 +370,49 @@ def test_reads_through_a_large_tied_score(actors_engine, monkeypatch, limit):
     assert set(names) <= placeable
     assert all(v == 0.5 for _, v in got)
     assert result["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    "bad_meta",
+    [
+        {"lat": "NaN", "lng": "12"},
+        {"lat": "Infinity", "lng": "1"},
+        {"lat": "12", "lng": "-Infinity"},
+        {"lat": 91, "lng": 0},
+        {"lat": 0, "lng": 180.5},
+        {"lat": True, "lng": 7},
+    ],
+    ids=["nan", "inf", "neg-inf", "lat-91", "lng-180.5", "bool"],
+)
+def test_unusable_coordinates_cannot_take_the_only_slot(actors_engine, bad_meta):
+    # Codex's second case: limit 1, a higher-ranked actor whose only location
+    # is an unusable coordinate pair, above a lower actor at a real position.
+    _add_extra(
+        actors_engine,
+        {"bad_99": ("99", bad_meta, None), "valid_080": ("0.8", {"lat": 0, "lng": -180}, None)},
+        category="coords",
+    )
+    result, got = _ranked(actors_engine, min_influence=0.3, category="coords", limit=1)
+    assert got == [("valid_080", 0.8)]
+    assert (result["actors"][0]["lat"], result["actors"][0]["lng"]) == (0.0, -180.0)
+
+
+def test_unusable_coordinates_fall_back_to_the_country(actors_engine):
+    from api.routers.geo import FINANCIAL_CENTERS
+
+    _add_extra(
+        actors_engine,
+        {"nan_with_country_99": ("99", {"lat": "NaN", "lng": "1", "jurisdiction": "SG"}, None)},
+        category="fallback",
+    )
+    result, got = _ranked(actors_engine, min_influence=0.3, category="fallback", limit=1)
+    assert got == [("nan_with_country_99", 0.99)]
+    sg = FINANCIAL_CENTERS["SG"]
+    assert (result["actors"][0]["lat"], result["actors"][0]["lng"]) == (sg["lat"], sg["lng"])
+
+
+def test_response_is_strict_json(actors_engine):
+    _add_extra(actors_engine)
+    result, _ = _ranked(actors_engine, min_influence=0.0, limit=1000)
+    assert result["count"] > 0
+    json.dumps(result, allow_nan=False, default=str)

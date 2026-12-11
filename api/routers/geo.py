@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 from decimal import Decimal
 from typing import Any
 
@@ -68,9 +69,9 @@ NAME_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
 #     key, so testing each key on its own also keeps a row whose earlier key
 #     is null, false, 0 or "";
 #   - a NAME_HINTS fragment in the lower-cased name.
-# A row the prefilter keeps but _extract_geo cannot place (a bad coordinate,
-# an earlier unknown country, junk in an encoded string) is skipped and does
-# not take a slot. Both queries are literals (no string building), with the
+# A row the prefilter keeps but _extract_geo cannot place (a bad, non-finite
+# or out-of-range coordinate, an earlier unknown country, junk in an encoded
+# string) is skipped and does not take a slot. Both queries are literals (no string building), with the
 # prefilter written out in each. Ordering by score alone lets the index scan
 # stop as soon as the cursor stops; LIMIT :max_scan bounds the work and keeps
 # the planner on that index (an id tiebreak made PostgreSQL read every row of
@@ -173,6 +174,24 @@ def _walk_placed(
         result.close()
 
 
+def _coordinate(value: Any, bound: float) -> float | None:
+    """A finite number in [-bound, bound], or None.
+
+    Accepts an int, float or numeric string (0 included); rejects booleans,
+    "NaN", "Infinity" and anything out of range, which would otherwise put an
+    actor off the map or break strict JSON.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(number) or not -bound <= number <= bound:
+        return None
+    return number
+
+
 def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
     """Extract geographic coordinates from actor metadata or infer from name/jurisdiction."""
     if metadata:
@@ -183,12 +202,12 @@ def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
                 metadata = {}
 
         if isinstance(metadata, dict):
-            # Direct coordinates
-            if metadata.get("lat") and metadata.get("lng"):
-                try:
-                    return {"lat": float(metadata["lat"]), "lng": float(metadata["lng"])}
-                except (ValueError, TypeError):
-                    pass
+            # Direct coordinates, only when both are real map positions;
+            # otherwise fall through to the country and name inference.
+            lat = _coordinate(metadata.get("lat"), 90)
+            lng = _coordinate(metadata.get("lng"), 180)
+            if lat is not None and lng is not None:
+                return {"lat": lat, "lng": lng}
 
             # Jurisdiction/country code
             country = (
