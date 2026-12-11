@@ -151,7 +151,9 @@ def score_expired_recommendations(engine: Engine) -> dict[str, Any]:
 
     A recommendation that cannot be priced (``score_option_at_expiry``
     UNPRICED) is not written: ``outcome`` and ``actual_return`` stay NULL.
-    It is counted in ``unpriced`` and ``unpriced_reasons``.
+    It is counted in ``unpriced`` and ``unpriced_reasons``. Those counts are
+    the rows still unpriced on this run, not new ones: an unpriced row is
+    counted again on every run until it can be scored.
 
     Returns:
         dict with keys: scored, wins, losses, expired, total_pnl, unpriced,
@@ -402,8 +404,10 @@ def generate_improvement_report(engine: Engine) -> str:
 
     # Signal scores for the report
     signal_scores = compute_signal_scores(engine)
-    best_signal = next(iter(signal_scores), "N/A") if signal_scores else "N/A"
-    worst_signal = list(signal_scores.keys())[-1] if signal_scores else "N/A"
+    # Best/worst only among signals with a measured contribution (ranked order).
+    measured = [n for n, s in signal_scores.items() if s.get("contribution") is not None]
+    best_signal = measured[0] if measured else "N/A"
+    worst_signal = measured[-1] if measured else "N/A"
 
     # Per-direction breakdown
     call_wins = sum(1 for r in rows if r[1] == "CALL" and r[6] == "WIN")
@@ -461,15 +465,11 @@ def generate_improvement_report(engine: Engine) -> str:
         lines.append("  [!] Win rate below 40% — consider raising min_score threshold.")
     if expired > total * 0.3:
         lines.append("  [!] >30% expired worthless — strikes may be too far OTM.")
-    if signal_scores:
-        top_sig = next(iter(signal_scores))
-        top_data = signal_scores[top_sig]
-        if top_data["contribution"] is not None and top_data["contribution"] > 0.05:
-            lines.append(f"  [+] Signal '{top_sig}' is a strong winner — increase its weight.")
-        bot_sig = list(signal_scores.keys())[-1]
-        bot_data = signal_scores[bot_sig]
-        if bot_data["contribution"] is not None and bot_data["contribution"] < -0.02:
-            lines.append(f"  [-] Signal '{bot_sig}' is a net detractor — reduce its weight.")
+    if measured:
+        if signal_scores[best_signal]["contribution"] > 0.05:
+            lines.append(f"  [+] Signal '{best_signal}' is a strong winner — increase its weight.")
+        if signal_scores[worst_signal]["contribution"] < -0.02:
+            lines.append(f"  [-] Signal '{worst_signal}' is a net detractor — reduce its weight.")
     if call_total > 0 and put_total > 0:
         call_wr = call_wins / call_total
         put_wr = put_wins / put_total
@@ -661,32 +661,39 @@ def _signal_line(scores: dict[str, Any]) -> str:
 
 
 def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> float | None:
-    """Get the closing price for a ticker at or near a specific date.
+    """Get the closing price for a ticker at or shortly before a specific date.
 
     Checks (in order):
       1. options_daily_signals.spot_price
       2. raw_series with YF close data
       3. Live yfinance fetch (last resort)
 
+    Each source is bounded to [target_date - _SETTLE_MAX_GAP_DAYS, target_date]
+    (#1583): a ticker whose data stopped weeks earlier would otherwise
+    "settle" at its old price, which scores a stale price as a real outcome.
+
     Returns:
         float price or None if unavailable.
     """
+    lo = target_date - timedelta(days=_SETTLE_MAX_GAP_DAYS)
     with engine.connect() as conn:
         # 1. Try options_daily_signals
         row = conn.execute(visible_sql("""
             SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
+            WHERE ticker = :t AND signal_date <= :d AND signal_date >= :lo
+              AND spot_price > 0
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "d": target_date}).fetchone()
+        """), {"t": ticker, "d": target_date, "lo": lo}).fetchone()
         if row:
             return float(row[0])
 
         # 2. Try raw_series (yfinance close)
         row = conn.execute(text("""
             SELECT value FROM raw_series
-            WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
+            WHERE series_id = :sid AND obs_date <= :d AND obs_date >= :lo
+              AND pull_status = 'SUCCESS'
             ORDER BY obs_date DESC LIMIT 1
-        """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
+        """), {"sid": f"YF:{ticker}:close", "d": target_date, "lo": lo}).fetchone()
         if row:
             return float(row[0])
 
@@ -717,10 +724,13 @@ def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
         )
         if df.empty:
             return None
-        # Get the closest date <= target_date
-        valid = df[df.index.date <= target_date]  # type: ignore[union-attr]
+        # The closest date <= target_date, within the settle gap. Nothing after
+        # target_date is used: a post-expiry close is not the expiry price (#1583).
+        dates = df.index.date  # type: ignore[union-attr]
+        lo = target_date - timedelta(days=_SETTLE_MAX_GAP_DAYS)
+        valid = df[(dates <= target_date) & (dates >= lo)]
         if valid.empty:
-            valid = df  # take whatever we have
+            return None
         close_col = "Close"
         if close_col not in valid.columns:
             return None

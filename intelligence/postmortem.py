@@ -332,16 +332,21 @@ def stored_return_fraction(record: dict[str, Any]) -> float | None:
     left out of any average) for a missing or non-finite return, an unknown
     marker, or a row whose writer cannot be told.
 
-    A stored ``0`` is read as a measured 0% (#1583). Marked rows cannot hold
-    a made-up zero: their writers refuse a missing return. Before 2026-11-26
-    the writers turned a missing return into ``0.0``, so an unmarked zero
-    could have been missing. Every one was checked read-only on 2026-12-11
-    against its source row: 2,259 unmarked prediction rows (1,008
-    predictions, generated 2026-04-25 to 2026-05-01) and 5 marked ones, all
-    with ``oracle_predictions.pnl_pct`` exactly 0; 0 trade rows. No zero
-    came from a missing source value. No unmarked row has been written
-    since 2026-11-26, so that set is closed, and no stored row needs
-    rewriting.
+    A prediction row whose stored return is exactly ``0`` is not a
+    measurement and returns None (#1583). Measured read-only on 2026-12-11:
+    2,264 prediction rows hold an exact 0 (2,259 unmarked, 5 marked
+    ``fraction``) for 1,013 predictions. Every one copies an
+    ``oracle_predictions.pnl_pct`` of exactly 0 (none NULL), but the 0 is a
+    stale price, not a flat market: all 1,013 have ``actual_move_pct`` 0,
+    990 have ``actual_price`` equal to ``entry_price`` exactly, the same
+    entry price repeats across dozens of predictions of a ticker (PFE at
+    27.22, 73 times), 963 were created in the week of 2026-04-13, and none
+    has a row in ``oracle_prediction_rescores``. The scorer took the latest
+    price at or before expiry with no age limit and rounded to 2 decimals,
+    so a ticker whose price stopped updating scored exactly 0. A real 0.00%
+    move cannot be told apart from that, so an exact 0 on a prediction row is
+    left out of every average (``excluded``). Trade rows held no stored 0;
+    a trade row's 0 is kept. Storage is not touched.
     """
     full = record.get("full_analysis") or {}
     if not isinstance(full, dict):
@@ -352,6 +357,8 @@ def stored_return_fraction(record: dict[str, Any]) -> float | None:
         return None
     if not math.isfinite(value):
         return None
+    if value == 0 and record.get("prediction_id") is not None:
+        return None  # a stale price scored as 0%, not a measured return: see above
     unit = full.get("actual_return_unit")
     if unit == RETURN_UNIT_FRACTION:
         return value

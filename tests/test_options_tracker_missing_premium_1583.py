@@ -15,6 +15,7 @@ The DB is a scripted fake: it answers the SELECT and records every UPDATE.
 from __future__ import annotations
 
 import math
+import types
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -263,16 +264,91 @@ def test_digest_scorer_refuses_non_finite_mark() -> None:
     {"prediction_id": "p", "full_analysis": {"actual_return": 0}},                 # unmarked
     {"prediction_id": "p", "full_analysis": {"actual_return": 0.0,
                                              "actual_return_unit": "fraction"}},    # marked
-    {"trade_id": 3, "full_analysis": {"actual_return": 0.0}},
+    {"prediction_id": "p", "full_analysis": {"actual_return": -0.0,
+                                             "actual_return_unit": "percent_points"}},
 ])
-def test_stored_postmortem_zero_reads_as_measured_zero(record: dict) -> None:
-    # Every stored zero was checked against an exact source zero on 2026-12-11
-    # (see stored_return_fraction); the reader keeps it as a measured 0%.
+def test_stored_prediction_zero_is_not_a_measurement(record: dict) -> None:
+    # Measured 2026-12-11: every stored prediction zero is a stale price scored
+    # as 0% (see stored_return_fraction), so it is left out, not averaged.
+    from intelligence.postmortem import postmortems_from_records, stored_return_fraction
+    assert stored_return_fraction(record) is None
+    hydrated = postmortems_from_records([record])
+    assert hydrated.postmortems == [] and hydrated.excluded == 1
+
+
+def test_stored_trade_zero_and_small_prediction_returns_are_kept() -> None:
     from intelligence.postmortem import stored_return_fraction
-    assert stored_return_fraction(record) == 0.0
+    assert stored_return_fraction({"trade_id": 3, "full_analysis": {"actual_return": 0.0}}) == 0.0
+    small = {"prediction_id": "p", "full_analysis": {"actual_return": 0.0001,
+                                                     "actual_return_unit": "fraction"}}
+    assert stored_return_fraction(small) == pytest.approx(0.0001)
 
 
 def test_stored_postmortem_missing_return_stays_missing() -> None:
     from intelligence.postmortem import stored_return_fraction
     assert stored_return_fraction({"prediction_id": "p", "full_analysis": {}}) is None
     assert stored_return_fraction({"trade_id": 3, "full_analysis": {"actual_return": None}}) is None
+
+
+# ── stale prices are missing prices (#1583 review) ─────────────────────────
+
+class _PriceConn:
+    def __init__(self, answers: list[Any]) -> None:
+        self.answers = answers
+        self.params: list[dict] = []
+
+    def execute(self, stmt: Any, params: dict | None = None) -> Any:
+        self.params.append(dict(params or {}))
+        ans = self.answers.pop(0)
+        return types.SimpleNamespace(fetchone=lambda: ans)
+
+    def __enter__(self) -> "_PriceConn":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+
+def test_price_reads_are_bounded_to_the_settle_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _PriceConn([None, None])
+    engine = types.SimpleNamespace(connect=lambda: conn)
+    monkeypatch.setattr(ot, "_fetch_yfinance_price", lambda t, d: None)
+    d = date(2026, 4, 17)
+    assert ot._get_price_at_date(engine, "PFE", d) is None
+    lo = d - timedelta(days=ot._SETTLE_MAX_GAP_DAYS)
+    assert [p["lo"] for p in conn.params] == [lo, lo]
+    assert [p["d"] for p in conn.params] == [d, d]
+
+
+def _frame(days: list[str], closes: list[float]) -> Any:
+    import pandas as pd
+    return pd.DataFrame({"Close": closes}, index=pd.DatetimeIndex(pd.to_datetime(days)))
+
+
+def test_yfinance_fallback_never_uses_a_close_after_or_long_before_expiry() -> None:
+    from unittest.mock import patch
+    expiry = date(2026, 4, 17)
+    with patch("yfinance.download", return_value=_frame(["2026-04-20", "2026-04-21"], [30.0, 31.0])):
+        assert ot._fetch_yfinance_price("PFE", expiry) is None          # only post-expiry closes
+    with patch("yfinance.download", return_value=_frame(["2026-04-10"], [27.22])):
+        assert ot._fetch_yfinance_price("PFE", expiry) is None          # older than the gap
+    with patch("yfinance.download", return_value=_frame(["2026-04-16", "2026-04-20"], [28.0, 30.0])):
+        assert ot._fetch_yfinance_price("PFE", expiry) == pytest.approx(28.0)
+
+
+def test_report_best_and_worst_signal_are_measured_ones(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [("SPY", "CALL", 100.0, EXPIRY, 2.0, None, "WIN", 0.4, 0.6, None, None)]
+    scores = {
+        "pcr": {"win_rate": 0.5, "avg_return": 0.1, "count": 6, "contribution": 0.2,
+                "winners": 3, "losers": 3, "unpriced": 0},
+        "iv_skew": {"win_rate": 0.5, "avg_return": -0.1, "count": 6, "contribution": -0.3,
+                    "winners": 3, "losers": 3, "unpriced": 0},
+        "gamma_squeeze": {"win_rate": None, "avg_return": None, "count": 0, "contribution": None,
+                          "winners": 0, "losers": 0, "unpriced": 0},
+    }
+    monkeypatch.setattr(ot, "compute_signal_scores", lambda e: scores)
+    monkeypatch.setattr(ot, "_get_llm_improvement_analysis", lambda *a: None)
+    report = ot.generate_improvement_report(_Engine(rows))
+    assert "Best signal:     pcr" in report and "Worst signal:    iv_skew" in report
+    assert "Signal 'iv_skew' is a net detractor" in report
+    assert "gamma_squeeze' is" not in report
