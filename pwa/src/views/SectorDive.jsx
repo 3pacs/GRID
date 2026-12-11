@@ -1588,7 +1588,7 @@ export function IntelligenceFeed({ insider, congress, convergence, levers, trade
                 source: 'ticket',
                 ticker: tk.toUpperCase(),
                 actor: String(t.shock_node || 'contagion').toUpperCase(),
-                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}`,
+                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry || 'n/a'} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}`,
                 date: t.generated_at,
                 confidence: ticketConfidenceTier(t.confidence),
             });

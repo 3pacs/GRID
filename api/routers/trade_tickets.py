@@ -71,7 +71,7 @@ def _validated_ticket(ticket: dict[str, Any]) -> dict[str, Any]:
       finite number) becomes None, which the page shows as not reported. A measured 0 is kept.
     * Prices (``_PRICE_FIELDS`` and the dealer levels) must be finite and in (0, MAX_TICKET_PRICE];
       anything else, including 0, becomes None: a $0.00 strike, premium or level is not a price.
-    * ``margin_impact_pct`` must be a finite number, ``dte`` a whole number of days >= 0.
+    * ``margin_impact_pct`` must be a finite number within +/-1e6, ``dte`` whole days in [0, 36500].
     """
     cleaned = dict(ticket)
     # Only fields the ticket carries are checked; an absent key stays absent (the page reads it as
