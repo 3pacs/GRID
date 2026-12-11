@@ -957,7 +957,7 @@
         "company_list_sha256": "a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138",
         "measured": "store build 2026-11-21 (code 7c998c7a); counts of companies and dates only, no price read for this registration"
       },
-      "missingness": "measured 2026-11-21 and 2026-12-11: 6,895 of 16,471 included companies have no price file (268 of them active), and 105 more have one with no traded day, so 7,000 have no panel file. In the G3 run, NO_PRICE_FILE_AT_A refuses 52,593 events (16.2 % of development events, 8.8 % of holdout events); for at least 7,434 of them every ticker the CIK held names only included companies with no price file (a lower bound), and the rest are unattributed by any receipt. 10 price files carry a blank price (2,238 rows). In the G3 run, 1,842 events were refused because a window session had no bar (MISSING_BAR) and none for an unusable bar (BAD_BAR).",
+      "missingness": "measured 2026-11-21 and 2026-12-11: 6,895 of 16,471 included companies have no price file (268 of them active), and 105 more have one with no traded day, so 7,000 have no panel file. In the G3 run, NO_PRICE_FILE_AT_A refuses 52,593 events (16.2 % of development events, 8.8 % of holdout events); for 7,434 of them at least one ticker the refused CIKs ever held names an included company with no price file and none names a priced one (by ticker string, without dates); that count is neither a bound nor an attribution, and no receipt shows the causes of the other 45,159. 10 price files carry a blank price (2,238 rows). In the G3 run, 1,842 events were refused because a window session had no bar (MISSING_BAR) and none for an unusable bar (BAD_BAR).",
       "latency": "historical; Tiingo's end-of-day publication time is not measured here (G15)",
       "entitlement": "Tiingo (existing key, within plan)",
       "storage_limits": "files outside griddb in the research owner's store, named by sha256 in the receipts; no table, no DDL",
@@ -1054,7 +1054,7 @@
       "storage_limits": "files outside griddb, kept by the research owner outside the repository and named by sha256 in the receipts; no table, no DDL",
       "admission_status": "CANDIDATE_UNREVIEWED",
       "blocked_hypotheses": [],
-      "notes": "Closes gap G3 (typed closure). The builder was reviewed and hash-pinned before it read any real data (owner decision 2026-12-11, #1129: a sealed build may read 2012-2025 close x volume, holdout included, and writes only membership, the median dollar volume and exclusion reasons). Identity disclosures, counted in the receipt: security_master is today's state, so an entity's tickers and validity come from filings that may postdate the event, and a file's owner is fixed on its last traded day; 6,391 member events resolve to a file whose ticker the entity did not hold at acceptance (4,709 by a claim begun more than 400 days before the file's end and 1,596 by one begun 31-400 days before, the shape of a later rename, and 86 by one begun within 30 days of the file's end, the shape of an acquirer adopting a target's ticker; the split takes the latest-starting claim that holds on the file's last day, which errs toward the acquirer shape); 2,051 member events have another entity also holding the file's ticker on the session before acceptance; 3,605 member events belong to an entity with overlapping ticker rows on that day or the acceptance date. No-price refusals fall from 7,445 in 2012 to 1,596 in 2025; at least 7,434 of the 52,593 are measured as companies with no price file (a lower bound), the rest unattributed.",
+      "notes": "Closes gap G3 (typed closure). The builder was reviewed and hash-pinned before it read any real data (owner decision 2026-12-11, #1129: a sealed build may read 2012-2025 close x volume, holdout included, and writes only membership, the median dollar volume and exclusion reasons). Identity disclosures, counted in the receipt: security_master is today's state, so an entity's tickers and validity come from filings that may postdate the event, and a file's owner is fixed on its last traded day; 6,391 member events resolve to a file whose ticker the entity did not hold at acceptance (4,709 by a claim begun more than 400 days before the file's end and 1,596 by one begun 31-400 days before, the shape of a later rename, and 86 by one begun within 30 days of the file's end, the shape of an acquirer adopting a target's ticker; the split takes the latest-starting claim that holds on the file's last day, which errs toward the acquirer shape); 2,051 member events have another entity also holding the file's ticker on the session before acceptance; 3,605 member events belong to an entity with overlapping ticker rows on that day or the acceptance date. No-price refusals fall from 7,445 in 2012 to 1,596 in 2025; for 7,434 of the 52,593 the refused CIKs' tickers name an unpriced included company and no priced one (by ticker string, without dates; neither a bound nor an attribution), and no receipt shows the causes of the rest.",
       "receipts": {
         "query": "docs/research/d0-receipts/g3_universe_run.sh",
         "query_sha256": "2ad8bbb23f8a31bfe4cec7412aa0d9231068300c0088d1471b5848f4b210e4b1",
@@ -1067,7 +1067,7 @@
         "detail_snapshot": "docs/research/d0-receipts/g3_universe_summary.result.json",
         "detail_receipt_sha256": "09f38987a6d02dad85d50b32f1555ab9ab2079ca88979d34009b4804c5065ebe",
         "identity_export_snapshot": "docs/research/d0-receipts/g3_security_master_export.result.json",
-        "identity_export_receipt_sha256": "89a486bff72fee78671294cf172bd7cc2321e087e790fe4f19e1a4a697ca8f0b"
+        "identity_export_receipt_sha256": "0752365fa3d7a05a172b09d397f1f3d04bf77df2680bca15901e8bafc8c23b82"
       }
     },
     {
@@ -1266,7 +1266,7 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified"
+      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead"
     },
     {
       "id": "D1-F2",
@@ -1285,7 +1285,7 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified"
+      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead"
     },
     {
       "id": "D1-F3",
@@ -1384,7 +1384,7 @@
         "closed_at": "2026-12-11",
         "evidence": {
           "path": "docs/research/d0-receipts/g3_closure.json",
-          "sha256": "00df85b4a8ebf8ad02dc36afb1fb284d0368c77a15290fb2df67d7dc32c03b5c"
+          "sha256": "48c2cc607d711d10f0ac9b888b69902f4869da27d6db6d84989b7e6b39f17589"
         }
       }
     },

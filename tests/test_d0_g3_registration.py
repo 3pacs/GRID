@@ -180,7 +180,8 @@ def test_d1_status_drops_g3_and_names_the_three_unqualified_clocks(manifest: dic
     status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
     assert status["D1-F1"] == status["D1-F2"] == (
         "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and "
-        "universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified")
+        "universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; "
+        "not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead")
 
 
 _PRICE_KEY = re.compile(r"close|volume|return|outcome|dollar|price_level|median", re.I)
@@ -225,18 +226,23 @@ def test_the_closure_states_the_receipts_numbers(receipt: dict, store: dict) -> 
 
 
 def test_no_price_refusals_are_attributed_only_as_far_as_measured(receipt: dict, store: dict, manifest: dict) -> None:
-    """#1635 review 1: the receipt measures a lower bound of no-price refusals explained by unpriced companies."""
+    """#1635 reviews 1 and 2: the receipt's count is described as computed, and as neither a bound nor a cause."""
     measured = sum(receipt["coverage"]["no_price_file_and_only_unpriced_companies_under_the_ciks_tickers_by_year"].values())
-    assert measured < receipt["by_status"]["NO_PRICE_FILE_AT_A"]
+    refused = receipt["by_status"]["NO_PRICE_FILE_AT_A"]
+    assert measured < refused
     no_panel = store["included_without_prices"] + store["included_with_prices_never_traded"]
     body = _json("g3_closure.json")
     t = _entry(manifest, TIINGO)["missingness"]
+    u = _entry(manifest, UNIVERSE)["notes"]
+    for text in (" ".join(body["does_not"]), t, u):
+        assert f"{measured:,} of" in text and "neither a bound nor an attribution" in text
+        assert "by ticker string, without dates" in text
+        assert f"{refused:,}" in text
+        assert "lower bound" not in text and f"at least {measured:,}" not in text
+        assert "because Tiingo" not in text and "undercounted" not in text  # no claim beyond what is measured
     for text in (" ".join(body["does_not"]), t):
-        assert f"at least {measured:,} of" in text and "lower bound" in text
-        assert f"{receipt['by_status']['NO_PRICE_FILE_AT_A']:,}" in text
         assert f"{no_panel:,} have no panel file" in text
-        assert "because Tiingo" not in text  # no causal claim beyond the measured bound
-    assert f"at least {measured:,} of the {receipt['by_status']['NO_PRICE_FILE_AT_A']:,}" in _entry(manifest, UNIVERSE)["notes"]
+        assert f"other {refused - measured:,}" in text
 
 
 def test_the_universe_notes_state_the_receipts_numbers(receipt: dict) -> None:
@@ -272,3 +278,26 @@ def test_the_identity_export_is_the_one_the_run_read(summary: dict, manifest: di
     rows = exp["rows"]
     assert (f"{rows['security_master']:,} security_master rows, {rows['security_identifiers_cik']:,} CIK and "
             f"{rows['security_identifiers_ticker']:,} ticker identifier rows") in u["source_version"]
+
+
+def test_the_tiingo_and_universe_text_states_the_store_and_status_numbers(manifest: dict, store: dict,
+                                                                          receipt: dict) -> None:
+    """#1635 review 2 note 4: the remaining figures in the entries' text are tied to the receipts."""
+    t = _entry(manifest, TIINGO)
+    assert f"{store['price_files_cut']:,} files cut, {store['rows_cut_outside_traded_life']:,} rows" in t["notes"]
+    assert f"({store['included_active_without_prices']} of them active)" in t["missingness"]
+    assert f"{store['price_files_with_a_blank_price']} price files carry a blank price " \
+           f"({store['rows_with_a_blank_price']:,} rows)" in t["missingness"]
+    assert f"{receipt['by_status']['MISSING_BAR']:,} events were refused" in t["missingness"]
+    assert "BAD_BAR" not in receipt["by_status"]
+    miss = _entry(manifest, UNIVERSE)["missingness"]
+    names = {"NO_PRICE_FILE_AT_A": "no price file at acceptance", "NO_TICKER_AT_A": "no ticker held at acceptance",
+             "FILE_NOT_OWNED": "file owned by no one or another entity", "NO_SECURITY_MASTER": "CIK not in security_master",
+             "INSUFFICIENT_HISTORY": "too little history", "MISSING_BAR": "missing bar",
+             "MULTIPLE_SHARE_CLASSES": "dual class", "CONFLICTING_PRICE_FILES": "conflicting files",
+             "AMBIGUOUS_PRICE_FILE": "ambiguous file", "AMBIGUOUS_CO_REGISTRANTS": "co-registrants disagree"}
+    refused = {st: n for st, n in receipt["by_status"].items() if st not in ("MEMBER", "BELOW_FLOOR")}
+    assert set(refused) == set(names)
+    for st, n in refused.items():
+        assert f"{names[st]} {n:,}" in miss
+    assert f"{sum(refused.values()):,} are refused" in miss and f"{receipt['events']:,} D1 events" in miss
