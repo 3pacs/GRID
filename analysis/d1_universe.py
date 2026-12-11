@@ -48,8 +48,11 @@ Rules, in order, per event (``status`` names the first that fails):
    issuer filing no Form 3/4/5, say) owns no file. Another CIK can take such a file only if that CIK's own row for
    the file's ticker holds it on the file's last day: a stale tail of up to 400 days, or a stray filing. That
    residual is measurable from the outputs and the identity export, without prices.
-   **Conflict** (``CONFLICTING_PRICE_FILES``): when this CIK owns a candidate, but a candidate under a ticker it
-   held at A, trading on ``s``, is not its own, the inputs contradict each other and the event is refused. Candidates this CIK does not own are
+   **Conflict** (``CONFLICTING_PRICE_FILES``): when this CIK owns a candidate, but another candidate under a ticker
+   it held at A, trading on ``s``, is unexplained (it has no owner, or its owner held no ticker at A), the inputs
+   contradict each other and the event is refused. A candidate owned by a company that was itself listed at A is
+   ordinary ticker reuse (a later holder renamed into the ticker, an acquirer adopting a target's ticker) and does
+   not block the event. Candidates this CIK does not own are
    refused. Exactly one owned candidate resolves; owned candidates under different tickers are
    ``MULTIPLE_SHARE_CLASSES``, under one ticker ``AMBIGUOUS_PRICE_FILE``.
 5. **Co-registrants** (``AMBIGUOUS_CO_REGISTRANTS``): the accession's CIKs that resolve must all name the same
@@ -361,8 +364,12 @@ def _resolve_cik(cik: int, day_a: str, s: str, ident: Identity, by_ticker: dict[
     if not owned:
         return "FILE_NOT_OWNED", None
     held_at_a = {r.ticker for r in rows if r.holds(day_a)}
-    if any(pf.ticker in held_at_a for pf in cands if pf not in owned):
-        return "CONFLICTING_PRICE_FILES", None
+    for pf in cands:
+        if pf in owned or pf.ticker not in held_at_a:
+            continue
+        other = ident.owner_of(pf.ticker, pf.last)
+        if other is None or not any(r.holds(day_a) for r in ident.tickers.get(other, [])):
+            return "CONFLICTING_PRICE_FILES", None
     if len({pf.ticker for pf in owned}) > 1:
         return "MULTIPLE_SHARE_CLASSES", None
     if len(owned) > 1:
@@ -479,7 +486,7 @@ def build(events_path: Path, identifiers: Path, meta: Path, data_dir: Path, out:
                  "identity": "filer CIK -> security_master entity holding a ticker on the acceptance date (New York) -> "
                              "the panel file under a ticker the entity ever held, traded on the session before "
                              "acceptance, whose one owner on its last traded day is that entity (primary rows first); "
-                             "refused if a file under a ticker held at acceptance trades then and is not the entity's",
+                             "refused if a file under a ticker held at acceptance trades then and has no owner, or an owner holding no ticker at acceptance",
                  "co_registrants": "every filer CIK that resolves must name the same file, and none may be ambiguous",
                  "events": "8-K (8-K/A skipped and counted) with Item 2.02 (D1-F1) or else 1.01/2.01/1.02 (D1-F2), "
                            "accepted 2012-01-01..2025-12-31 New York date; one event per accession"},

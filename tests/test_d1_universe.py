@@ -539,3 +539,35 @@ def test_a_stray_row_that_cuts_the_cik_s_own_file_short_refuses_the_event(tmp_pa
     assert rows["0000003500-24-000001"]["status"] == "CONFLICTING_PRICE_FILES"
     assert rows["0000003500-24-000001"]["perma"] is None
     assert rows["0000003500-24-000002"]["status"] == "AMBIGUOUS_CO_REGISTRANTS"
+
+
+def test_ordinary_ticker_reuse_is_not_a_conflict(tmp_path):
+    """R1: a listed company later renames into the old holder's ticker. R2: a company renames away, then a listed
+    company takes its old ticker. R3: an acquirer adopts its target's ticker. B: the later company's rows start on
+    the acceptance date itself (held at A, not on the session before). Q: the other file's only owner is a stray
+    row of a company holding no ticker at A: refused."""
+    files = {37: ("old1", bars(sessions(START, "2016-12-30"))), 38: ("old1", bars(ALL)),
+             39: ("newn", bars(ALL)), 40: ("oldn", bars(ALL)),
+             41: ("tgt", bars(sessions(START, "2016-06-30"))), 42: ("tgt", bars(ALL)),
+             43: ("bnd", bars(sessions(START, "2015-12-31"))), 44: ("bnd", bars(ALL)),
+             45: ("qrl", bars(ALL)), 46: ("qnw", bars(ALL))}
+    ident = [sm(3800), si(3800, "OLD1", "2010-01-01", "2016-12-31"),
+             sm(3801), si(3801, "ZZ1", "2010-01-01", "2017-06-30"), si(3801, "OLD1", "2017-07-01"),
+             sm(3900), si(3900, "OLDN", "2010-01-01", "2015-12-31"), si(3900, "NEWN", "2016-01-01"),
+             sm(3901), si(3901, "ZQ", "2010-01-01", "2017-12-31"), si(3901, "OLDN", "2018-01-01"),
+             sm(4000), si(4000, "ACQ", "2010-01-01", "2016-06-30"), si(4000, "TGT", "2016-07-01"),
+             sm(4001), si(4001, "TGT", "2010-01-01", "2016-06-30"),
+             sm(4200), si(4200, "BND", "2010-01-01", "2015-12-31"),
+             sm(4201), si(4201, "ZB1", "2015-06-08", "2016-12-31"), si(4201, "BND", "2017-01-01"),
+             sm(4500), si(4500, "QRL", "2010-01-01", "2025-06-30"), si(4500, "QNW", "2025-07-01"),
+             sm(4501), si(4501, "QRL", "2025-12-01")]
+    evs = [event("0000003800-15-000001", [3800], at_et("2015-06-10", 16, 30)),
+           event("0000003900-15-000001", [3900], at_et("2015-06-10", 16, 30)),
+           event("0000004001-16-000001", [4001], at_et("2016-03-01", 16, 30), items=["1.01"]),
+           event("0000004200-15-000001", [4200], at_et("2015-06-08", 9, 0)),
+           event("0000004500-24-000001", [4500], at_et("2024-06-10", 16, 30))]
+    rows = _one(tmp_path, files, ident, evs)
+    assert {a: (r["status"], r["perma"]) for a, r in rows.items()} == {
+        "0000003800-15-000001": ("MEMBER", perma(37)), "0000003900-15-000001": ("MEMBER", perma(39)),
+        "0000004001-16-000001": ("MEMBER", perma(41)), "0000004200-15-000001": ("MEMBER", perma(43)),
+        "0000004500-24-000001": ("CONFLICTING_PRICE_FILES", None)}
