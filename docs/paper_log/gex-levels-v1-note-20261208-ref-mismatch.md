@@ -312,3 +312,19 @@ is still reported as unknown until a receipt for that session exists.
   other and unknown counts into the daily facts file is a separate change.
 - **Still recorded here when it happens.** The first session date written by
   `options_closing`, and the first session with a `LINKED` receipt.
+
+## The closing capture's first scheduled run (2026-12-11)
+
+The capture's timer fired at 20:54:00Z and the run was SKIPPED
+(`schwab_recent_rate_limit`, no rows, exit 0): another Schwab client had been
+refused at 20:45:15Z, and the shared ledger holds every writer for ten minutes
+after a 429. So no session has been written by `options_closing` yet. The day's
+afternoon capture stayed the last one, and the pre-open of 2026-12-14 reads a
+chain that is not a near-close capture.
+
+The runner was changed the same day to wait for a hold that ends inside its
+window (`scripts/run_options_closing.py`, "Waiting out the ledger's 429 hold").
+That changes when its one request is sent. It does not change what any reader
+does, and it touches nothing in the registration, the pinned code or the log.
+The first session date written by `options_closing` is still to be recorded
+here.

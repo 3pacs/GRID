@@ -696,10 +696,29 @@ session and only records the delayed flag.
 
 **What it honours.** Its own writer label, so its own 45-minute Schwab gap, and
 the shared call ledger: after any client's 429 in the last 10 minutes the core
-is not requested and the run reports SPY as SKIPPED. The cash-close cut-off and
-the regular-session dating of the spot apply as for every schwab-mode writer. A
-held or failed run leaves the day's earlier capture as the last one, which is
-the state before this unit existed. Exit 1 only when the run is FAILED.
+is not requested. The cash-close cut-off and the regular-session dating of the
+spot apply as for every schwab-mode writer. A held or failed run leaves the
+day's earlier capture as the last one, which is the state before this unit
+existed. Exit 1 only when the run is FAILED.
+
+**A hold that ends inside the window is waited out (2026-12-11).** The first
+real run was skipped: gex-watch's quote leg was refused at 20:45:15Z, the hold
+stood through 20:55:15Z, the runner asked once at 20:54:02Z and gave up with
+four minutes of window left. On the eight sessions 2026-12-02 to 12-11 a 429
+fell in the ten minutes before 15:54 New York on six, five of them between
+20:45:02Z and 20:46:30Z. The runner now reads when the hold ends and, if that
+leaves the request at least 30 seconds before the window shuts (so by 15:57:30),
+sleeps until 2 seconds after it, holding its own lock, and then goes on through
+every check it made before: the writer policy, the request boundary, and the
+puller's own read of the ledger immediately before the request. Nothing is
+requested while a hold stands and the hold is not shortened. A hold that ends
+later is a SKIPPED run as before, and so is one a 429 extends during the wait
+(the hold is longer than the window). On those six sessions the wait reaches
+five. A run that met a hold adds `hold_wait` to its JSON line: `outcome`
+(`ended`, `outlasts_window`, `window_shut` or `still_held`), `waited_seconds`,
+`reads` and `hold_through`; a run that met none reports exactly as before. The
+installed units do not change: the latest waited start plus the slowest
+measured capture ends well inside `TimeoutStartSec`.
 
 **Writer policy.** The runner calls `automatic_options_capture_guard(engine)`
 with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead.
@@ -707,7 +726,7 @@ with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead
 
 **Shared allowance.** The Schwab app's per-minute allowance is shared with the
 live quote recorder (gex-watch). This unit adds one call a session, at 15:54 New
-York.
+York, or after a waited hold no later than 15:57:30.
 
 ### Who reads what this writes (reviewed 2026-12-09)
 
