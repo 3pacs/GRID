@@ -73,6 +73,15 @@ def test_the_signed_file_is_the_draft_applied_with_the_recorded_fills_and_is_pin
                     "{OPERATOR_SIG_SHA256}": "71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7"}
 
 
+def test_the_at_signing_records_name_revision_9():
+    # the #1688 review: nothing else asserted these, and the revision 8 history test only checks ">= 8"
+    manifest = json.loads((ROOT / M.MANIFEST_PATH).read_text(encoding="utf-8"))
+    assert manifest["revision"] == 9 and manifest["revised_at"] == manifest["signed_at"] == "2026-12-12"
+    assert manifest["research_owner"]["signature"]["revision"] == 9
+    closure = json.loads((ROOT / "docs/research/d0-receipts/g15_closure.draft.json").read_text(encoding="utf-8"))
+    assert closure["contract_revision"] == 9
+
+
 def test_the_signed_draft_and_statement_are_unchanged():
     # editing either would break the sha256 chain the signature covers; the applied record says it is applied
     assert DRAFT["status"] == "DRAFT_UNSIGNED"

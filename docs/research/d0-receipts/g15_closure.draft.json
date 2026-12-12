@@ -848,7 +848,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "f86cfdf66b7f7e60255c40844dbeb7146b183ff49db60abebfa8bc76cd6803db"
+   "sha256": "c747e334bd7510ce53108345e529debd2fcf38d7826455cef02bd478ff2ef784"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
