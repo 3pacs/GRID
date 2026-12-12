@@ -160,12 +160,13 @@ def test_the_venue_rule_names_four_sources_and_keeps_proof_with_the_8k_cover():
     assert '"Yes, add 10-K covers"' in s10_8
     assert "10-K (or 10-KT) cover page from 2010" in s10_8 and "10-K/A or 10-KT/A is never read" in s10_8
     assert "A 10-K cover never proves a company unlisted by itself." in s10_8
-    assert "makes the status unknown; it never makes it listed" in s10_8
+    assert "makes the status unknown; it never makes it listed, except that the one-exchange rule" in s10_8
+    assert "A registration of the common class adds its exchange, also when the status was unknown." in s10_8
     assert "only two are read in each stretch: the first 8-K cover and the first 10-K or 10-KT cover; later covers" in s10_8
     # the code breaks only a cover that would read as listed and speaks of a delisting (review of #1673)
     assert "shows the common class on an exchange and also speaks of a delisting" in s10_8
     assert "An 8-K cover that cannot be read, or has no 12(b) table, leaves the status as it was." in s10_8
     # what the code does, said in the text (second review of #1673): the one-exchange rule's conditions, the class order
-    assert "there are none, a class title cannot be read, or no row reads as common" in s10_8
+    assert "a class title cannot be read, or no row reads as common" in s10_8
     assert "decided in this order: (b); identity look-ahead (rule 5), which is (a); below the floor; read; any other (a)" in s10_8
     assert "lower bound" not in s10_8
