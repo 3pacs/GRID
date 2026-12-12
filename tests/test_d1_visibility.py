@@ -173,6 +173,8 @@ def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
     ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": "3674"}), ValueError),
     ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": "367", "0000000002": None}), ValueError),
     ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": 3674, "0000000002": None}), ValueError),
+    ("d1_edgar_filings", dict(FILING, items=[2.02]), ValueError),
+    ("d1_edgar_filings", dict(FILING, filer_ciks=[1234567890, "0000000002"]), ValueError),
 ])
 def test_the_row_hash_refuses_bad_input(store, row_, exc) -> None:
     with pytest.raises(exc):

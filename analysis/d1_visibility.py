@@ -118,6 +118,13 @@ def row_sha256(store: str, row: Mapping[str, Any]) -> str:
     for c in CONTENT_COLUMNS[store]:
         if c in _NUMERIC and isinstance(row[c], bool):
             raise TypeError(f"{c}: a boolean is not a number")
+    if store == "d1_edgar_filings":  # raw types, before canonical numbers (a str subclass) could pass for text
+        for c in ("filer_ciks", "items"):
+            if row[c] is not None and not all(type(v) is str for v in row[c]):
+                raise ValueError(f"{c} must hold strings")
+        if not isinstance(row["filer_sic"], Mapping) or not all(
+                v is None or type(v) is str for v in row["filer_sic"].values()):
+            raise ValueError("filer_sic values must be strings or null")
     if store == "d1_edgar_filings" and not isinstance(row["acceptance_utc"], datetime):
         raise TypeError("acceptance_utc must be a timezone-aware datetime")
     if store == "d1_price_bars" and (not isinstance(row["session_date"], date)

@@ -8,13 +8,19 @@
 -- Unqualified names: the tables resolve through search_path, so the same text builds in any schema.
 -- Every store is insert-only and every row is immutable, so a receipt binds row versions by id alone.
 
--- Name resolution is pinned: see "Pinned search_path" after the last function.
+-- Name resolution is pinned. Each function is created with SET search_path = pg_catalog, pg_temp: no user
+-- schema is searched inside a trigger, so no function or operator planted in any schema, even one matching the
+-- exact argument types, can stand in for a built-in. pg_temp is never searched for functions or operators, and
+-- the only relations the functions read are named with their schema (the stores through TG_TABLE_SCHEMA,
+-- the catalogs as pg_catalog.*). The pin is part of each CREATE FUNCTION, so it involves no function call that a
+-- planted object could intercept while this file is applied. The caller's own search_path is never changed.
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Shared guards
 -- ---------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION d1_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION d1_reject_mutation() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     RAISE EXCEPTION '% is insert-only: % refused (a stored D1 input or receipt is never changed)',
         TG_TABLE_NAME, TG_OP USING ERRCODE = 'restrict_violation';
@@ -22,7 +28,8 @@ END
 $$;
 
 -- stored_at is the pre-commit write clock the replay rule relies on: the transaction start, never a caller's value.
-CREATE FUNCTION d1_stamp_stored_at() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION d1_stamp_stored_at() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF NEW.stored_at IS DISTINCT FROM transaction_timestamp() THEN
         RAISE EXCEPTION '%.stored_at is set by the database (transaction start); a caller value is refused',
@@ -159,7 +166,8 @@ CREATE TABLE d1_visibility_receipts (
 CREATE INDEX ON d1_visibility_receipts (store, key, visible_by);
 
 -- The receipt statement must be its transaction's first write, so a receipt cannot see its own transaction's rows.
-CREATE FUNCTION d1_receipt_first_write() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION d1_receipt_first_write() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
         RAISE EXCEPTION 'a D1 visibility receipt must be its transaction''s first write'
@@ -169,7 +177,8 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION d1_receipt_fill() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION d1_receipt_fill() RETURNS trigger LANGUAGE plpgsql
+    SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     ids        BIGINT[];
     xmins      BIGINT[];
@@ -209,6 +218,13 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_inherits
                 WHERE inhparent = to_regclass(quote_ident(TG_TABLE_SCHEMA) || '.' || quote_ident(NEW.store))) THEN
         RAISE EXCEPTION '% has a child table', NEW.store USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    --    Row-level security could hide a stored row from the read; a store with it enabled is refused.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                WHERE oid = to_regclass(quote_ident(TG_TABLE_SCHEMA) || '.' || quote_ident(NEW.store))
+                  AND (relrowsecurity OR relforcerowsecurity)) THEN
+        RAISE EXCEPTION '% has row-level security enabled', NEW.store
+            USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 
     -- 3. The key in its one canonical form, split into the store's key columns so the unique index serves the
@@ -288,24 +304,13 @@ ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_no_truncate;
 
 -- ---------------------------------------------------------------------------------------------------------
--- Pinned search_path. Each function resolves names in pg_catalog and then pg_temp only. No user schema is
--- searched, so no function or operator planted in any schema, even one matching the exact argument types, can
--- stand in for a built-in inside a trigger. pg_temp is never searched for functions or operators, and the
--- functions name no relation outside pg_catalog without its schema: the stores are read through
--- TG_TABLE_SCHEMA. Set after creation, by name, so the caller's own search_path is never changed.
+-- No PUBLIC EXECUTE on the four functions (they run only as triggers).
 -- ---------------------------------------------------------------------------------------------------------
 
-DO $$
-DECLARE
-    fn TEXT;
-BEGIN
-    FOREACH fn IN ARRAY ARRAY['d1_reject_mutation', 'd1_stamp_stored_at', 'd1_receipt_first_write', 'd1_receipt_fill']
-    LOOP
-        EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = pg_catalog, pg_temp', current_schema(), fn);
-        EXECUTE format('REVOKE ALL ON FUNCTION %I.%I() FROM PUBLIC', current_schema(), fn);
-    END LOOP;
-END
-$$;
+REVOKE ALL ON FUNCTION d1_reject_mutation() FROM PUBLIC;
+REVOKE ALL ON FUNCTION d1_stamp_stored_at() FROM PUBLIC;
+REVOKE ALL ON FUNCTION d1_receipt_first_write() FROM PUBLIC;
+REVOKE ALL ON FUNCTION d1_receipt_fill() FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Grants (house GRANT footer). The migration runs as the runtime role, which then owns these tables, so

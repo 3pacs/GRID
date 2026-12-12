@@ -430,3 +430,23 @@ def test_a_store_with_a_child_table_is_refused(db: Engine) -> None:
         conn.execute(text("CREATE TABLE d1_price_bars_child () INHERITS (d1_price_bars)"))
     _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
              {"k": KEY}, needle="has a child table")
+
+
+def test_every_function_is_pinned_and_not_executable_by_public(db: Engine) -> None:
+    with db.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT p.proname, p.proconfig, has_function_privilege('public', p.oid, 'EXECUTE') AS pub "
+            "FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace ORDER BY 1")).all()
+    assert [r.proname for r in rows] == ["d1_receipt_fill", "d1_receipt_first_write", "d1_reject_mutation",
+                                         "d1_stamp_stored_at"]
+    for r in rows:
+        assert r.proconfig == ["search_path=pg_catalog, pg_temp"], r.proname
+        assert r.pub is False, r.proname
+
+
+def test_a_store_with_row_level_security_is_refused(db: Engine) -> None:
+    with db.begin() as conn:
+        _bar(conn)
+        conn.execute(text("ALTER TABLE d1_price_bars ENABLE ROW LEVEL SECURITY"))
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+             {"k": KEY}, needle="row-level security")
