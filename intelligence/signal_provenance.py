@@ -706,8 +706,9 @@ def _verdict_from_aggregate(
       - aggregate conviction < 0.3 → no_trade
       - aggregate conviction < 0.7 OR raw confidence < 0.55 → low
       - 0.55 <= confidence <= 0.85 (CALIBRATED zone) → high
-      - confidence > 0.85 (SATURATED zone) → medium
-      - otherwise → medium
+      - confidence > 0.85 (SATURATED zone) → low, reason code
+        ``confidence_saturated_band`` (GRID #1421; Anik, 2026-12-11,
+        option A). A confidence that is not a number is LOW too.
 
     Two interacting issues drove this gate:
 
@@ -734,6 +735,12 @@ def _verdict_from_aggregate(
        previously discovering sharpe = +2.01 alpha under the MEDIUM label.
 
     See PR #192 (HIGH on confidence alone) + this PR (tighten upper bound).
+
+    The saturated band used to fall through to MEDIUM with no coverage
+    floor, so the worst-performing cohort could still ticket on a MEDIUM
+    verdict. Re-measured 2026-12-11 (#1421): 678 scored predictions above
+    0.85 hit 16.8 % strict (Wilson 95 % [14.2, 19.8]) against 52.6 % for the
+    3,199 in 0.55-0.85. It is now LOW whatever the coverage.
 
     3. Coverage gate (2026-09-10). HIGH additionally requires that enough of
        the adjuster layers actually computed a value
@@ -762,14 +769,21 @@ def _verdict_from_aggregate(
         return "low"
     if conviction < 0.7 or confidence < 0.55:
         return "low"
-    if 0.55 <= confidence <= 0.85:
+    if 0.55 <= confidence <= SATURATED_CONFIDENCE_ABOVE:
         if (
             layer_coverage_ratio < MIN_LAYER_COVERAGE_FOR_HIGH
             or evidence_coverage < MIN_EVIDENCE_COVERAGE_FOR_HIGH
         ):
             return "low"
         return "high"
-    return "medium"
+    # Saturated band (> 0.85) and a non-number confidence: LOW (GRID #1421).
+    return "low"
+
+
+#: Confidence above this is the saturated band, verdict LOW (GRID #1421).
+SATURATED_CONFIDENCE_ABOVE: float = 0.85
+#: Reason code for the saturated band.
+CONFIDENCE_SATURATED_BAND: str = "confidence_saturated_band"
 
 
 def _verdict_reason(
@@ -799,8 +813,11 @@ def _verdict_reason(
         return f"aggregate conviction {conviction:.2f} < 0.70"
     if confidence < 0.55:
         return f"confidence {confidence:.2f} < 0.55"
-    if confidence > 0.85:
-        return f"confidence {confidence:.2f} in the saturated > 0.85 zone"
+    if not confidence <= SATURATED_CONFIDENCE_ABOVE:  # also a NaN confidence
+        return (
+            f"{CONFIDENCE_SATURATED_BAND}: confidence {confidence:.2f} is above "
+            f"{SATURATED_CONFIDENCE_ABOVE:.2f}, the saturated band (GRID #1421)"
+        )
     if layer_coverage_ratio < MIN_LAYER_COVERAGE_FOR_HIGH:
         advisory_note = (
             f"; {layers_advisory} advisory, not fenced to the decision clock"

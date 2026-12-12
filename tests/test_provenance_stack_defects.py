@@ -1592,6 +1592,27 @@ def _receipts(
     return {f: _receipt(f, call, ticker=ticker, clock=clock) for f in families}
 
 
+# GRID #1421 (Anik, 2026-12-11, option A): confidence above 0.85 is LOW, so
+# only the calibrated band (0.55-0.85) can reach HIGH, and HIGH needs 60 %
+# layer coverage. Production fences only ``fudge_alerts``, so a contract run
+# that must ticket reads at this confidence with every adjuster layer
+# clock-fenced and neutral (``fenced=True``). Like the receipts, both are
+# contract fixtures, never live.
+_CONTRACT_CONFIDENCE = 0.80
+_FENCED_LAYER_VALUE = 1.0
+
+
+def _patch_layers(stack: ExitStack, fenced: bool) -> None:
+    """The adjuster reads: production's fence (the unfenced layers say
+    ``_UNFENCED_LAYER_VALUE`` and are advisory), or, for a contract run,
+    every layer fenced and neutral."""
+    if fenced:
+        _fence_every_layer(stack)
+        _patch_all_non_fudge_adapters(stack, value=_FENCED_LAYER_VALUE)
+    else:
+        _patch_all_non_fudge_adapters(stack, value=_UNFENCED_LAYER_VALUE)
+
+
 def _inject_receipts(stack: ExitStack, receipts: dict[str, Any] | None) -> None:
     """CONTRACT FIXTURE: hand the live builder test-constructed receipts.
 
@@ -1656,6 +1677,7 @@ def _gateway_decision(
     cards: dict[str, SignalScorecard] | None = None,
     contributions: dict[str, float] | None = None,
     receipts: dict[str, Any] | None = None,
+    fenced: bool = False,
 ) -> dg.DecisionResponse:
     """Run ``should_i_trade`` as production calls it, stubbing only the reads.
 
@@ -1666,7 +1688,8 @@ def _gateway_decision(
     alert rows. Real: the gateway, ``build_provenance_report`` with its clock
     and fence, the counterfactual stress test and the ticket generator, given
     a fresh circuit breaker so no other test's breaker state can reach it.
-    ``receipts`` makes it a contract test (``_inject_receipts``).
+    ``receipts`` makes it a contract test (``_inject_receipts``); ``fenced``
+    is the contract layer fixture (``_patch_layers``).
     """
     pred = _prediction(
         ticker=ticker,
@@ -1674,7 +1697,7 @@ def _gateway_decision(
         signal_contributions=dict(contributions or _ZERO_EVIDENCE_CONTRIBUTIONS),
     )
     pred.as_of = _ZERO_EVIDENCE_CLOCK
-    return _run_gateway(pred, cards=cards, receipts=receipts)
+    return _run_gateway(pred, cards=cards, receipts=receipts, fenced=fenced)
 
 
 def _run_gateway(
@@ -1684,6 +1707,7 @@ def _run_gateway(
     receipts: dict[str, Any] | None = None,
     engine: Any = None,
     flat_cards: dict[str, SignalScorecard] | None = None,
+    fenced: bool = False,
 ) -> dg.DecisionResponse:
     """``_gateway_decision``'s body for a caller-built live prediction."""
     ticker = pred.ticker
@@ -1697,7 +1721,7 @@ def _run_gateway(
     if engine is None:
         engine = _late_or_unstamped_fudge_engine() if ticker == "XOM" else MagicMock()
     with ExitStack() as stack:
-        _patch_all_non_fudge_adapters(stack, value=_UNFENCED_LAYER_VALUE)
+        _patch_layers(stack, fenced)
         _inject_receipts(stack, receipts)
         stack.enter_context(patch.object(sp, "_utc_now", lambda: _LIVE_NOW))
         _patch_calibration_tables(
@@ -1927,15 +1951,17 @@ def _live_report(
     cards: dict[str, SignalScorecard],
     contributions: dict[str, float] | None = None,
     receipts: dict[str, Any] | None = None,
+    fenced: bool = False,
 ) -> sp.TradeProvenanceReport:
-    """``build_provenance_report`` on the zero-evidence fixture's clock."""
+    """``build_provenance_report`` on the zero-evidence fixture's clock;
+    ``fenced`` as in ``_run_gateway``."""
     pred = _prediction(
         ticker="NVDA",
         confidence=confidence,
         signal_contributions=dict(contributions or _ZERO_EVIDENCE_CONTRIBUTIONS),
     )
     pred.as_of = _ZERO_EVIDENCE_CLOCK
-    return _build_live(pred, cards=cards, receipts=receipts)
+    return _build_live(pred, cards=cards, receipts=receipts, fenced=fenced)
 
 
 def _build_live(
@@ -1944,11 +1970,13 @@ def _build_live(
     cards: dict[str, SignalScorecard],
     receipts: dict[str, Any] | None = None,
     engine: Any = None,
+    fenced: bool = False,
 ) -> sp.TradeProvenanceReport:
     """``build_provenance_report`` on a caller-built live prediction;
-    ``receipts`` makes it a contract test (``_inject_receipts``)."""
+    ``receipts`` makes it a contract test (``_inject_receipts``); ``fenced``
+    as in ``_run_gateway``."""
     with ExitStack() as stack:
-        _patch_all_non_fudge_adapters(stack, value=_UNFENCED_LAYER_VALUE)
+        _patch_layers(stack, fenced)
         _inject_receipts(stack, receipts)
         stack.enter_context(patch.object(sp, "_utc_now", lambda: _LIVE_NOW))
         _patch_calibration_tables(stack, regime_cards=cards, flat_cards={})
@@ -2037,7 +2065,7 @@ class TestEvidenceFloor:
         assert sp.MIN_ELIGIBLE_DIRECTIONAL_EVIDENCE == 1
         assert sp.DIRECTION_SUPPORTING_CLASSIFICATIONS == frozenset({"strong", "neutral"})
 
-    @pytest.mark.parametrize("confidence", [0.8501, 0.92], ids=["just-above-0.85", "above-0.85"])
+    @pytest.mark.parametrize("confidence", [0.72, _CONTRACT_CONFIDENCE, 0.85])
     def test_one_eligible_card_in_the_direction_still_gives_a_ticket(
         self, confidence: float
     ) -> None:
@@ -2046,20 +2074,40 @@ class TestEvidenceFloor:
         live = _gateway_decision(confidence=confidence, cards=cards)
         assert _outcome(live) == ("low", "low", False)
         assert _eligible_count(live.provenance_report) == 0
-        # Contract: the same card with a complete, agreeing receipt.
+        # Contract: the same card with a complete, agreeing receipt, in the
+        # calibrated band, on fenced layers.
         resp = _gateway_decision(
-            confidence=confidence, cards=cards, receipts=_receipts("jodi_oil")
+            confidence=confidence, cards=cards, receipts=_receipts("jodi_oil"), fenced=True
         )
         prov = resp.provenance_report
         assert _evidence_rows(prov)["jodi_oil"]["classification"] == "strong"
         assert prov.aggregate_conviction == pytest.approx(0.5 * 1.3 + 0.3 + 0.2)
-        assert _outcome(resp) == ("medium", "medium", True)
-        assert "saturated" in prov.verdict_reason
-        assert resp.stress_report.robustness_label == "robust"
-        assert resp.trade_ticket.verdict == "medium"
+        assert _outcome(resp) == ("high", "high", True)
+        assert prov.verdict_reason.startswith("high:")
+        assert resp.trade_ticket.verdict == "high"
         assert resp.trade_ticket.direction == "bullish"
         assert resp.stage_errors == {}
         assert _eligible_count(prov) == 1
+
+    @pytest.mark.parametrize("fenced", [False, True], ids=["advisory-layers", "fenced-layers"])
+    @pytest.mark.parametrize("confidence", [0.8501, 0.92], ids=["just-above-0.85", "above-0.85"])
+    def test_one_eligible_card_above_085_gives_no_ticket(
+        self, confidence: float, fenced: bool
+    ) -> None:
+        # GRID #1421 (Anik, 2026-12-11, option A). Contract: the same card and
+        # receipt that ticket in the calibrated band; above 0.85 the call is
+        # LOW, even with every layer fenced (full layer coverage).
+        resp = _gateway_decision(
+            confidence=confidence,
+            cards=_cards_with(jodi_oil=_fenced_card("jodi_oil", 1.3)),
+            receipts=_receipts("jodi_oil"),
+            fenced=fenced,
+        )
+        prov = resp.provenance_report
+        assert _eligible_count(prov) == 1
+        assert _outcome(resp) == ("low", "low", False)
+        assert prov.verdict_reason.startswith(sp.CONFIDENCE_SATURATED_BAND)
+        assert resp.stage_errors["trade_ticket"] == "verdict=low below ticket threshold"
 
     @pytest.mark.parametrize(
         ("weight", "classification"),
@@ -2108,8 +2156,9 @@ class TestEvidenceFloor:
             # 0.85 is the calibrated zone, where HIGH needs layer coverage
             # that only advisory layers could supply: LOW, as before.
             pytest.param(1, 0.85, ("low", "low", False), id="1-eligible-at-0.85"),
-            pytest.param(1, 0.8501, ("medium", "medium", True), id="1-eligible-at-0.8501"),
-            pytest.param(2, 0.8501, ("medium", "medium", True), id="2-eligible-at-0.8501"),
+            # Above 0.85 is LOW whatever the evidence (GRID #1421).
+            pytest.param(1, 0.8501, ("low", "low", False), id="1-eligible-at-0.8501"),
+            pytest.param(2, 0.8501, ("low", "low", False), id="2-eligible-at-0.8501"),
         ],
     )
     def test_exact_threshold(
@@ -2133,6 +2182,36 @@ class TestEvidenceFloor:
             assert resp.provenance_report.verdict_reason.startswith(
                 sp.NO_ELIGIBLE_DIRECTIONAL_EVIDENCE
             )
+        elif confidence > 0.85:
+            assert resp.provenance_report.verdict_reason.startswith(
+                sp.CONFIDENCE_SATURATED_BAND
+            )
+
+    @pytest.mark.parametrize(
+        ("eligible", "expected"),
+        [
+            pytest.param(0, ("low", "low", False), id="0-eligible"),
+            pytest.param(1, ("high", "high", True), id="1-eligible"),
+            pytest.param(2, ("high", "medium", True), id="2-eligible"),
+        ],
+    )
+    def test_exact_threshold_in_the_calibrated_band_on_fenced_layers(
+        self, eligible: int, expected: tuple[str, str, bool]
+    ) -> None:
+        # Contract: receipts on every family and every layer fenced, at 0.85
+        # (the top of the calibrated band): one eligible row is the floor.
+        extra = {
+            "jodi_oil": _fenced_card("jodi_oil", 1.3),
+            "pcr": _fenced_card("pcr", 1.2),
+        }
+        resp = _gateway_decision(
+            confidence=0.85,
+            cards=_cards_with(**dict(list(extra.items())[:eligible])),
+            receipts=_receipts(*_ZERO_EVIDENCE_CONTRIBUTIONS),
+            fenced=True,
+        )
+        assert _outcome(resp) == expected
+        assert _eligible_count(resp.provenance_report) == eligible
 
     def test_stress_imports_the_shared_policy(self) -> None:
         assert cs.decide_verdict is sp.decide_verdict
@@ -2190,25 +2269,33 @@ class TestEvidenceFloor:
         # perturbed, it turns weak or anti-predictive, and the call loses its
         # only eligible row even though conviction stays at or above 0.80.
         card = _fenced_card("jodi_oil", 0.75, running_brier=0.15)
-        # Contract: jodi_oil carries a complete, agreeing receipt.
+        # Since GRID #1421 only the calibrated band tickets, where HIGH needs
+        # half the weight on calibrated cards: pcr carries a calibrated card
+        # with no receipt, so it covers weight but is not eligible.
+        pcr = _fenced_card("pcr", 1.0, running_brier=0.12)
+        # Contract: jodi_oil alone carries a complete, agreeing receipt.
         report = _live_report(
-            confidence=0.92,
-            cards={"jodi_oil": card},
+            confidence=_CONTRACT_CONFIDENCE,
+            cards={"jodi_oil": card, "pcr": pcr},
             contributions={"jodi_oil": 0.2, "pcr": 0.5, "ghost_signal": 0.3},
             receipts=_receipts("jodi_oil"),
+            fenced=True,
         )
-        assert report.aggregate_conviction == pytest.approx(0.2 * 0.75 + 0.8)
-        assert report.verdict == "medium"
+        assert report.aggregate_conviction == pytest.approx(0.2 * 0.75 + 0.5 * 1.0 + 0.3)
+        assert report.evidence_coverage == pytest.approx(0.7)
+        assert _evidence_rows(report)["pcr"]["receipt"] is None
+        assert report.verdict == "high"
+        assert _eligible_count(report) == 1
 
         stress = cs.run_stress_test(report)
         broken = [p for p in stress.perturbations if p.signal_source == "jodi_oil"]
         assert [p.sigma for p in broken] == [-2.0, -1.0, 1.0]
         for p in broken:
+            # Conviction, confidence and both coverages would still allow
+            # HIGH: the evidence floor is what breaks the call.
             assert p.new_aggregate_conviction >= 0.8 - 1e-9
             assert (p.new_verdict, p.verdict_changed) == ("low", True)
-        assert stress.break_count == 3
         assert stress.robustness_label == "fragile"
-        assert _eligible_count(report) == 1
 
     def test_ticket_generator_refuses_a_medium_report_without_eligible_evidence(self) -> None:
         zero = _live_report(confidence=0.92, cards=_zero_evidence_cards())
@@ -2217,9 +2304,10 @@ class TestEvidenceFloor:
         )
         # Contract: the same card with a complete, agreeing receipt.
         one = _live_report(
-            confidence=0.92,
+            confidence=_CONTRACT_CONFIDENCE,
             cards=_cards_with(jodi_oil=_fenced_card("jodi_oil", 1.3)),
             receipts=_receipts("jodi_oil"),
+            fenced=True,
         )
         # Forced to MEDIUM, as a report from another path could arrive.
         assert _ticket(replace(zero, verdict="medium")) is None
@@ -2229,9 +2317,10 @@ class TestEvidenceFloor:
     def test_ticket_generator_rechecks_each_card_against_the_report_clock(self) -> None:
         # Contract: jodi_oil carries a complete, agreeing receipt.
         report = _live_report(
-            confidence=0.92,
+            confidence=_CONTRACT_CONFIDENCE,
             cards=_cards_with(jodi_oil=_fenced_card("jodi_oil", 1.3)),
             receipts=_receipts("jodi_oil"),
+            fenced=True,
         )
         late = [
             replace(
@@ -2371,17 +2460,24 @@ class TestCodexHold6032982233SignedInput:
             live = _run_gateway(_signed_prediction(call=call, votes=votes), cards=_strong_jodi())
             assert _outcome(live) == ("low", "low", False), call
             assert _eligible_count(live.provenance_report) == 0, call
-        # Contract: the same card with a receipt signed ``sign``.
+        # Contract: the same card with a receipt signed ``sign``, in the
+        # calibrated band on fenced layers (GRID #1421).
         receipt = {"jodi_oil": _receipt("jodi_oil", sign)}
         match = _run_gateway(
-            _signed_prediction(call=sign, votes=votes), cards=_strong_jodi(), receipts=receipt
+            _signed_prediction(call=sign, votes=votes, confidence=_CONTRACT_CONFIDENCE),
+            cards=_strong_jodi(),
+            receipts=receipt,
+            fenced=True,
         )
         against = _run_gateway(
-            _signed_prediction(call=other, votes=votes), cards=_strong_jodi(), receipts=receipt
+            _signed_prediction(call=other, votes=votes, confidence=_CONTRACT_CONFIDENCE),
+            cards=_strong_jodi(),
+            receipts=receipt,
+            fenced=True,
         )
 
         # Only the call the receipt agrees with qualifies...
-        assert _outcome(match) == ("medium", "medium", True)
+        assert _outcome(match)[::2] == ("high", True)
         assert match.trade_ticket.direction == sign
         assert _outcome(against) == ("low", "low", False)
         assert against.provenance_report.verdict_reason.startswith(
@@ -2487,7 +2583,9 @@ class TestCodexHold6032982233SignedInput:
             assert _outcome(contract) == ("low", "low", False)
             assert _eligible_count(contract.provenance_report) == 0
 
-    def _positive_control(self, receipts: dict[str, Any] | None) -> dg.DecisionResponse:
+    def _positive_control(
+        self, receipts: dict[str, Any] | None, *, fenced: bool = False
+    ) -> dg.DecisionResponse:
         return _run_gateway(
             _signed_prediction(
                 call="bullish",
@@ -2498,9 +2596,11 @@ class TestCodexHold6032982233SignedInput:
                     # A neutral vote on the family does not unsign it.
                     _vote("head_b", "neutral", ["jodi_oil"], weight=0.1),
                 ],
+                confidence=_CONTRACT_CONFIDENCE if fenced else 0.92,
             ),
             cards=_strong_jodi(),
             receipts=receipts,
+            fenced=fenced,
         )
 
     def test_positive_control_matching_sign_gives_no_ticket_live(self) -> None:
@@ -2515,11 +2615,12 @@ class TestCodexHold6032982233SignedInput:
             sp.NO_ELIGIBLE_DIRECTIONAL_EVIDENCE
         )
 
-    def test_positive_control_matching_sign_gives_a_robust_ticket(self) -> None:
-        # Contract: the same prediction with a complete, agreeing receipt.
-        resp = self._positive_control(_receipts("jodi_oil"))
+    def test_positive_control_matching_sign_gives_a_ticket_and_the_floor_holds(self) -> None:
+        # Contract: the same prediction with a complete, agreeing receipt, in
+        # the calibrated band on fenced layers (GRID #1421).
+        resp = self._positive_control(_receipts("jodi_oil"), fenced=True)
         prov = resp.provenance_report
-        assert _outcome(resp) == ("medium", "medium", True)
+        assert _outcome(resp) == ("high", "high", True)
         assert resp.stage_errors == {}
         assert sp.actionable_refusal_reason(prov, now=_LIVE_NOW) is None
         jodi = _evidence_rows(prov)["jodi_oil"]["signed_input"]
@@ -2532,25 +2633,44 @@ class TestCodexHold6032982233SignedInput:
         swapped = cs._swap_signal_evidence(prov.signal_evidence, idx, 0.6)
         assert swapped[idx].signed_input == prov.signal_evidence[idx].signed_input
         assert swapped[idx].receipt == prov.signal_evidence[idx].receipt is not None
-        assert resp.stress_report.robustness_label == "robust"
-        assert resp.stress_report.break_count == 0
+        # The floor holds at every sigma: no perturbation reaches LOW. A HIGH
+        # call (the only band that tickets since GRID #1421) is read as
+        # MEDIUM by stress when its perturbed conviction is under the 1.15
+        # support floor, so the card's perturbations count as breaks; the
+        # rows without a card do not move.
+        for pert in resp.stress_report.perturbations:
+            if pert.signal_source == "jodi_oil":
+                assert pert.new_aggregate_conviction < cs.HIGH_STRESS_CONVICTION_FLOOR
+                assert (pert.new_verdict, pert.verdict_changed) == ("medium", True)
+            else:
+                assert (pert.new_verdict, pert.verdict_changed) == ("high", False)
+        assert resp.stress_report.robustness_label == "fragile"
         assert resp.stress_report.live_parity is True
 
     def test_an_input_from_another_ticker_or_decision_is_refused(self) -> None:
         # Contract: each report carries a receipt for its own ticker.
         nvda = _build_live(
-            _signed_prediction(call="bullish", votes=[_vote("head_a", "bullish", ["jodi_oil"])]),
+            _signed_prediction(
+                call="bullish",
+                votes=[_vote("head_a", "bullish", ["jodi_oil"])],
+                confidence=_CONTRACT_CONFIDENCE,
+            ),
             cards=_strong_jodi(),
             receipts=_receipts("jodi_oil"),
+            fenced=True,
         )
         amd = _build_live(
             _signed_prediction(
-                call="bullish", votes=[_vote("head_a", "bullish", ["jodi_oil"])], ticker="AMD"
+                call="bullish",
+                votes=[_vote("head_a", "bullish", ["jodi_oil"])],
+                ticker="AMD",
+                confidence=_CONTRACT_CONFIDENCE,
             ),
             cards=_strong_jodi(),
             receipts=_receipts("jodi_oil", ticker="AMD"),
+            fenced=True,
         )
-        assert nvda.verdict == amd.verdict == "medium"
+        assert nvda.verdict == amd.verdict == "high"
         assert _ticket(nvda) is not None
 
         cases = {
@@ -2672,11 +2792,16 @@ def _ticketable_report() -> sp.TradeProvenanceReport:
     """CONTRACT FIXTURE: a live-built report that tickets because its one
     row carries a test-constructed receipt (live rows have none)."""
     report = _build_live(
-        _signed_prediction(call="bullish", votes=[_vote("head_a", "bullish", ["jodi_oil"])]),
+        _signed_prediction(
+            call="bullish",
+            votes=[_vote("head_a", "bullish", ["jodi_oil"])],
+            confidence=_CONTRACT_CONFIDENCE,
+        ),
         cards=_strong_jodi(),
         receipts=_receipts("jodi_oil"),
+        fenced=True,
     )
-    assert report.verdict == "medium"
+    assert report.verdict == "high"
     assert _ticket(report) is not None
     return report
 
@@ -2740,14 +2865,14 @@ class TestCodexHold6032982233DecisionInstant:
             ),
         ],
     )
-    def test_a_constructed_medium_report_without_a_valid_instant_gets_no_ticket(
+    def test_a_constructed_ticketable_report_without_a_valid_instant_gets_no_ticket(
         self, clock: Any, card_stamp: datetime, code: str
     ) -> None:
         report = _ticketable_report()
         forged = replace(
             report, decision_clock=clock, signal_evidence=_restamp(report, card_stamp)
         )
-        assert forged.verdict == "medium"
+        assert forged.verdict == "high"
         assert _ticket(forged) is None
         reason = sp.actionable_refusal_reason(forged, now=_LIVE_NOW)
         assert reason is not None and reason.startswith(code)
@@ -2941,6 +3066,7 @@ def _ensemble_prediction(
     *,
     ticker: str = "NVDA",
     as_of: datetime = _SIGNED_CLOCK,
+    confidence: float = 0.95,
 ) -> Any:
     """The real ``EnsemblePredictor.predict`` over synthetic heads.
 
@@ -2964,7 +3090,7 @@ def _ensemble_prediction(
         return SimpleNamespace(
             direction=direction,
             strength=0.8,
-            confidence=0.95,
+            confidence=confidence,
             coherence=1.0,
             signal_count=len(signals),
         )
@@ -3020,10 +3146,12 @@ _EXACT_CASES = (
 )
 
 
-def _exact_case(case: str) -> tuple[Any, dict[str, list[str]], str]:
+def _exact_case(
+    case: str, *, confidence: float = 0.95
+) -> tuple[Any, dict[str, list[str]], str]:
     """``(prediction, oracle_models map, family)`` for one exact-ensemble
     case; ``family`` holds the strong fenced card and is the one the
-    aggregate head vote signs bullish."""
+    aggregate head vote signs bullish. ``confidence`` is each head's."""
     # Codex's example is a vol+macro head. ``vol`` carries a 0.30 production
     # weight override (intelligence.signal_weight_overrides), which would
     # hold conviction under 0.70 on its own, so the card family is credit.
@@ -3031,30 +3159,36 @@ def _exact_case(case: str) -> tuple[Any, dict[str, list[str]], str]:
     if case == "unconsumed-family":
         # A credit+macro head bullish from macro alone: it read no credit input.
         heads = [("credit_macro", 0.6, [("macro", "bullish", 2.0), ("macro", "bullish", 1.0)])]
-        return _ensemble_prediction(heads), credit_macro, "credit"
+        return _ensemble_prediction(heads, confidence=confidence), credit_macro, "credit"
     if case == "opposite-family":
         # The same head read a bearish credit input, outweighed by macro.
         heads = [("credit_macro", 0.6, [("credit", "bearish", 1.0), ("macro", "bullish", 3.0)])]
-        return _ensemble_prediction(heads), credit_macro, "credit"
+        return _ensemble_prediction(heads, confidence=confidence), credit_macro, "credit"
     if case == "truncated-dissenting-head":
         # Ten flows heads bullish; an eleventh, the lightest, read a bearish
         # flows input. model_votes keeps the top ten, so it is not there.
         heads = [(f"flows_{i:02d}", 0.6, [("flows", "bullish", 1.0)]) for i in range(10)]
         heads.append(("flows_dissent", 0.05, [("flows", "bearish", 1.0)]))
-        return _ensemble_prediction(heads), {name: ["flows"] for name, _r, _i in heads}, "flows"
+        return _ensemble_prediction(heads, confidence=confidence), {name: ["flows"] for name, _r, _i in heads}, "flows"
     if case == "aggregate-head-vote-alone":
         # One head on one family that it read, bullish: the aggregate is
         # right here, and is still only an aggregate.
         heads = [("credit_only", 0.6, [("credit", "bullish", 1.0)])]
-        return _ensemble_prediction(heads), {"credit_only": ["credit"]}, "credit"
+        return _ensemble_prediction(heads, confidence=confidence), {"credit_only": ["credit"]}, "credit"
     raise AssertionError(case)
 
 
 def _exact_gateway(
-    case: str, receipts: dict[str, Any] | None = None
+    case: str, receipts: dict[str, Any] | None = None, *, contract_band: bool = False
 ) -> tuple[Any, str, dg.DecisionResponse]:
-    """Run ``should_i_trade`` on an exact-ensemble case's prediction."""
-    pred, families, family = _exact_case(case)
+    """Run ``should_i_trade`` on an exact-ensemble case's prediction.
+
+    ``contract_band`` reads the heads at ``_CONTRACT_CONFIDENCE`` with every
+    layer fenced, the contract fixture that can ticket since GRID #1421.
+    """
+    pred, families, family = _exact_case(
+        case, confidence=_CONTRACT_CONFIDENCE if contract_band else 0.95
+    )
     # predict() leaves the regime blank here, so the card is the flat one.
     resp = _run_gateway(
         pred,
@@ -3062,6 +3196,7 @@ def _exact_gateway(
         flat_cards={family: _fenced_card(family, 1.3)},
         receipts=receipts,
         engine=_oracle_models_engine(families),
+        fenced=contract_band,
     )
     return pred, family, resp
 
@@ -3187,27 +3322,43 @@ class TestCodexHold6033471347SignedFamilyReceipts:
 
     def test_a_complete_agreeing_receipt_passes_the_floor_contract(self) -> None:
         # Contract, not live: once an engine change exports receipts, a
-        # complete, agreeing receipt behind a fenced strong card at
-        # confidence above 0.85 tickets; an incomplete one does not.
-        pred, _, family = _exact_case("aggregate-head-vote-alone")
+        # complete, agreeing receipt behind a fenced strong card in the
+        # calibrated band, on fenced layers, tickets; an incomplete one does
+        # not; and above 0.85 the complete one does not either (GRID #1421).
+        pred, _, family = _exact_case(
+            "aggregate-head-vote-alone", confidence=_CONTRACT_CONFIDENCE
+        )
         receipt = _receipt(
             family,
             clock=_SIGNED_CLOCK,
             heads=(("credit_only", "bullish"),),
             consumed=("credit:obs-1",),
         )
-        assert pred.confidence > 0.85
-        _, _, resp = _exact_gateway("aggregate-head-vote-alone", {family: receipt})
-        assert _outcome(resp) == ("medium", "medium", True)
+        assert 0.55 <= pred.confidence <= 0.85
+        _, _, resp = _exact_gateway(
+            "aggregate-head-vote-alone", {family: receipt}, contract_band=True
+        )
+        assert _outcome(resp)[::2] == ("high", True)
         assert resp.trade_ticket.direction == "bullish"
         assert resp.stage_errors == {}
         assert _eligible_count(resp.provenance_report) == 1
         assert sp.actionable_refusal_reason(resp.provenance_report, now=_LIVE_NOW) is None
 
         incomplete = replace(receipt, complete_contributing_set=False)
-        _, _, refused = _exact_gateway("aggregate-head-vote-alone", {family: incomplete})
+        _, _, refused = _exact_gateway(
+            "aggregate-head-vote-alone", {family: incomplete}, contract_band=True
+        )
         assert _outcome(refused) == ("low", "low", False)
         assert _eligible_count(refused.provenance_report) == 0
+
+        saturated_pred, _, _ = _exact_case("aggregate-head-vote-alone")
+        assert saturated_pred.confidence > 0.85
+        _, _, saturated = _exact_gateway("aggregate-head-vote-alone", {family: receipt})
+        assert _eligible_count(saturated.provenance_report) == 1
+        assert _outcome(saturated) == ("low", "low", False)
+        assert saturated.provenance_report.verdict_reason.startswith(
+            sp.CONFIDENCE_SATURATED_BAND
+        )
 
     def test_a_dissenting_head_beyond_the_top_ten_vetoes_contract(self) -> None:
         # Disagreement is judged over the complete contributing set: the
@@ -3223,15 +3374,19 @@ class TestCodexHold6033471347SignedFamilyReceipts:
             ),
         }
         for name, receipt in cases.items():
-            _, _, resp = _exact_gateway("truncated-dissenting-head", {"flows": receipt})
+            _, _, resp = _exact_gateway(
+                "truncated-dissenting-head", {"flows": receipt}, contract_band=True
+            )
             assert _outcome(resp) == ("low", "low", False), name
             assert _eligible_count(resp.provenance_report) == 0, name
         # Control: the complete set, every head agreeing, would ticket.
         agreeing = _receipt(
             "flows", clock=_SIGNED_CLOCK, heads=top_ten + (("flows_dissent", "bullish"),)
         )
-        _, _, resp = _exact_gateway("truncated-dissenting-head", {"flows": agreeing})
-        assert _outcome(resp) == ("medium", "medium", True)
+        _, _, resp = _exact_gateway(
+            "truncated-dissenting-head", {"flows": agreeing}, contract_band=True
+        )
+        assert _outcome(resp)[::2] == ("high", True)
 
     def test_production_builds_no_receipt(self) -> None:
         pred, _, _ = _exact_case("aggregate-head-vote-alone")
@@ -3298,14 +3453,19 @@ class TestCodexHold6033471347SignedFamilyReceipts:
         # Contract: built 59 minutes after its decision (inside the builder's
         # live window), the report has one minute left to issue.
         clock = _LIVE_NOW - timedelta(minutes=59)
-        pred = _signed_prediction(call="bullish", votes=[_vote("head_a", "bullish", ["jodi_oil"])])
+        pred = _signed_prediction(
+            call="bullish",
+            votes=[_vote("head_a", "bullish", ["jodi_oil"])],
+            confidence=_CONTRACT_CONFIDENCE,
+        )
         pred.as_of = clock
         report = _build_live(
             pred,
             cards={"jodi_oil": _card_at("jodi_oil", 1.3, clock - timedelta(days=1))},
             receipts=_receipts("jodi_oil", clock=clock),
+            fenced=True,
         )
-        assert report.verdict == "medium"
+        assert report.verdict == "high"
         assert _ticket_at(report, _LIVE_NOW + timedelta(minutes=1)) is not None
         assert _ticket_at(report, _LIVE_NOW + timedelta(minutes=1, seconds=1)) is None
         late = sp.actionable_refusal_reason(report, now=_LIVE_NOW + timedelta(minutes=2))
