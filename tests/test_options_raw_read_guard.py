@@ -78,6 +78,12 @@ ALLOWED_RAW_READS: dict[str, int] = {
     # grid-svr and is not served or mirrored
     # (tests/test_gex_levels_read_receipt.py pins the selected columns).
     "scripts/run_gex_levels_read_receipt.py": 2,
+    # #1583 settle_basis backfill (operator-run, once): rebuilds the old tracker's unfiltered reads
+    # of options_daily_signals and options_capture_batches. Both reads select the visibility rule
+    # (SIGNAL_ROW_IS_SCHWAB, _SCHWAB_BATCH) beside the spot. A Schwab-derived row or batch never
+    # prices a row: it is "unknown" with no price, so no Schwab value reaches the summary or the
+    # evidence file (tests/test_backfill_settle_basis_1583.py).
+    "scripts/backfill_settle_basis_1583.py": 2,
 }
 
 
