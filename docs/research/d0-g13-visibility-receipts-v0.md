@@ -425,6 +425,10 @@ clock-4 state.
   against-column of option B applies as written: no path to a judged historical D1 result through clock 4.
 - It is not one of G13's open items. G13's open items are the §6 closure criterion and the owner's
   confirmation of it.
+- `grid.people_events.form4` gets no status line. Its clock 4 is still the bare text `UNPROVEN (…)` that
+  predates the `{state, reason, receipt}` block, and its clock 4 is G13's own subject: forward receipts. Its
+  history is in the same position as the three inputs above (§8, first paragraph). Moving it to a typed block
+  is a separate manifest change.
 - `analysis/d0_manifest.validate` enforces this through `clock4_status_line_errors`. It refuses:
   - a missing status line on a listed input;
   - other wording, or the word "unmeasured";

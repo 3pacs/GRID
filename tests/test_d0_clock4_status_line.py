@@ -8,7 +8,6 @@ qualifies nothing.
 
 from __future__ import annotations
 
-import copy
 import json
 
 import pytest
@@ -47,17 +46,13 @@ def test_clock4_is_absent_from_the_gap_list():
         text = gap["text"].lower()
         assert "after the fact" not in text and "retrieved after" not in text, gap["id"]
         assert "status line" not in text, gap["id"]
-    for hyp in m["hypotheses"]:
-        assert not set(hyp.get("blocking_gaps") or []) - set(GAP_IDS_AT_RULING), hyp["id"]
+    for hid, spec in A.FROZEN_SPEC["hypotheses"].items():
+        assert set(spec["blocking_gaps"]) <= set(GAP_IDS_AT_RULING), hid
 
 
 def test_the_gap_count_is_unchanged_by_the_status_line():
     m = _manifest()
     assert [g["id"] for g in m["gaps"]] == GAP_IDS_AT_RULING
-    stripped = copy.deepcopy(m)
-    for iid in M.CLOCK4_AFTER_THE_FACT_INPUTS:
-        del _vis(stripped, iid)["status_line"]
-    assert [g["id"] for g in stripped["gaps"]] == [g["id"] for g in m["gaps"]]
     for hid in ("D1-F1", "D1-F2"):
         assert A.FROZEN_SPEC["hypotheses"][hid]["blocking_gaps"] == ["G15", "G2", "G3"]
 
@@ -84,6 +79,8 @@ def test_a_status_line_qualifies_nothing():
     (lambda m: _vis(m, "tiingo.eod_incl_delisted").pop("status_line"), "needs a status line"),
     (lambda m: _vis(m, "sec.edgar.8k_acceptance").update(status_line="clock 4 unproven"), "must begin"),
     (lambda m: _vis(m, "sec.edgar.8k_acceptance").update(status_line=None), "must begin"),
+    (lambda m: _vis(m, "sec.edgar.8k_acceptance").update(status_line="clock 4: no receipt shows"), "must begin"),
+    (lambda m: _vis(m, "sec.edgar.8k_acceptance").update(status_line="clock 4: no receipt shows   "), "must begin"),
     (lambda m: _vis(m, "universe.liquid_us_equity_pit").update(
         status_line="clock 4: no receipt shows it; visibility unmeasured"), "never 'unmeasured'"),
     (lambda m: _vis(m, "universe.liquid_us_equity_pit").update(state="qualified"), "only accompanies"),
@@ -96,3 +93,32 @@ def test_the_ruling_is_enforced_by_the_validator(mutate, expected):
     errs = M.clock4_status_line_errors(m)
     assert any(expected in e for e in errs), errs
     assert any(expected in e for e in M.validate(m))
+
+
+def _dup(m: dict, iid: str, **overrides) -> None:
+    entry = json.loads(json.dumps(next(i for i in m["inputs"] if i["id"] == iid)))
+    entry.update(overrides)
+    m["inputs"].append(entry)
+
+
+@pytest.mark.parametrize("mutate, expected", [
+    (lambda m: _dup(m, "tiingo.eod_incl_delisted", clocks={}), "appears more than once"),
+    (lambda m: _dup(m, "tiingo.eod_incl_delisted", clocks=[1]), "appears more than once"),
+    (lambda m: _dup(m, "tiingo.eod_incl_delisted", id=None), "without a string id"),
+    (lambda m: _dup(m, "tiingo.eod_incl_delisted", id=7), "without a string id"),
+    (lambda m: m["inputs"].append({"clocks": {"durable_visibility": {"status_line": "x"}}}), "without a string id"),
+    (lambda m: _vis(m, "universe.liquid_us_equity_pit").update(status_line=["clock 4"]), "must begin"),
+])
+def test_malformed_manifests_are_refused_never_raised(mutate, expected):
+    m = _manifest()
+    mutate(m)
+    M.clock4_status_line_errors(m)  # never raises
+    errs = M.validate(m)
+    assert any(expected in e for e in errs), errs
+
+
+def test_a_duplicate_entry_is_checked_on_its_own():
+    m = _manifest()
+    _dup(m, "tiingo.eod_incl_delisted", clocks={"durable_visibility": {"state": "qualified", "status_line": "x"}})
+    errs = M.clock4_status_line_errors(m)
+    assert any("must begin" in e for e in errs) and any("only accompanies" in e for e in errs), errs

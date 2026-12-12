@@ -121,36 +121,50 @@ _UNMEASURED_RE = re.compile(r"\bun-?measured\b|\bnot measured\b", re.I)
 _AFTER_THE_FACT_RE = re.compile(r"after[- ]the[- ]fact|retrieved after", re.I)
 
 
-def clock4_status_lines(manifest: dict[str, Any]) -> dict[str, str]:
-    """``{input id: status line}`` for every input whose durable-visibility block carries one."""
-    out: dict[str, str] = {}
-    for inp in manifest.get("inputs") or []:
-        if not isinstance(inp, dict):
+def _clock4_blocks(manifest: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """``(input id, durable-visibility block)`` per well-formed input entry, in manifest order.
+
+    Entries without a string id, a ``clocks`` mapping or a ``durable_visibility`` mapping are skipped:
+    ``d0_admission.structure_errors`` and ``identity_errors`` refuse those. Nothing here raises.
+    """
+    out: list[tuple[str, dict[str, Any]]] = []
+    inputs = manifest.get("inputs") if isinstance(manifest, dict) else None
+    for inp in inputs if isinstance(inputs, list) else []:
+        if not (isinstance(inp, dict) and isinstance(inp.get("id"), str)):
             continue
-        clocks = inp.get("clocks") if isinstance(inp.get("clocks"), dict) else {}
-        vis = clocks.get("durable_visibility")
-        if isinstance(vis, dict) and "status_line" in vis:
-            out[str(inp.get("id"))] = vis["status_line"]
+        clocks = inp.get("clocks")
+        vis = clocks.get("durable_visibility") if isinstance(clocks, dict) else None
+        out.append((inp["id"], vis if isinstance(vis, dict) else {}))
     return out
 
 
+def clock4_status_lines(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``{input id: status line}`` for every input whose durable-visibility block carries one."""
+    return {iid: vis["status_line"] for iid, vis in _clock4_blocks(manifest) if "status_line" in vis}
+
+
 def clock4_status_line_errors(manifest: dict[str, Any]) -> list[str]:
-    """Why the manifest does not report after-the-fact clock 4 as the owner ruled (a status line, not a gap)."""
+    """Why the manifest does not report after-the-fact clock 4 as the owner ruled (a status line, not a gap).
+
+    Each input entry is checked on its own, so a duplicate entry is checked too. Never raises.
+    """
     errs: list[str] = []
-    lines = clock4_status_lines(manifest)
-    by_id = {inp.get("id"): inp for inp in manifest.get("inputs") or [] if isinstance(inp, dict)}
-    for iid in CLOCK4_AFTER_THE_FACT_INPUTS:
-        if iid in by_id and iid not in lines:
-            errs.append(f"{iid}: retrieved after the fact, so clock 4 needs a status line (owner ruling 2026-12-11)")
-    for iid, line in lines.items():
-        clocks = by_id[iid].get("clocks") or {}
-        if not (isinstance(line, str) and line.startswith(CLOCK4_STATUS_PREFIX)):
-            errs.append(f"{iid}: clock-4 status line must begin {CLOCK4_STATUS_PREFIX!r}")
+    for iid, vis in _clock4_blocks(manifest):
+        if "status_line" not in vis:
+            if iid in CLOCK4_AFTER_THE_FACT_INPUTS:
+                errs.append(f"{iid}: retrieved after the fact, so clock 4 needs a status line "
+                            "(owner ruling 2026-12-11)")
+            continue
+        line = vis["status_line"]
+        if not (isinstance(line, str) and line.startswith(CLOCK4_STATUS_PREFIX + " ")
+                and line[len(CLOCK4_STATUS_PREFIX):].strip()):
+            errs.append(f"{iid}: clock-4 status line must begin {CLOCK4_STATUS_PREFIX!r} and say what it shows")
         elif _UNMEASURED_RE.search(line):
             errs.append(f"{iid}: clock-4 status line says what no receipt shows, never 'unmeasured'")
-        if clocks["durable_visibility"].get("state") != "applicable":
+        if vis.get("state") != "applicable":
             errs.append(f"{iid}: a clock-4 status line only accompanies an applicable, unqualified clock")
-    for gap in manifest.get("gaps") or []:
+    gaps = manifest.get("gaps") if isinstance(manifest, dict) else None
+    for gap in gaps if isinstance(gaps, list) else []:
         if isinstance(gap, dict) and _AFTER_THE_FACT_RE.search(str(gap.get("text") or "")):
             errs.append(f"gap {gap.get('id')}: clock 4 for inputs retrieved after the fact is a status line, "
                         "not a gap (owner ruling 2026-12-11)")
