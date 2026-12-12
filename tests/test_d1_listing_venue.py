@@ -425,3 +425,53 @@ def test_form25_for_another_class_is_not_a_break_even_without_a_readable_exchang
             "in its charter, and name of Exchange where security is listed) (Address of Issuer's principal executive "
             "offices) Series L Preferred Stock, $0.001 par value (Description of class of securities) Please place")
     assert V.parse_form25(T0, page).kind == "NONE"
+
+
+# ------------------------------------------------- review of #1671: proof of "not listed" and the label fix
+
+def test_form25_class_written_after_its_label_is_read():
+    page = ("NOTIFICATION OF REMOVAL Commission File Number 001-16197 ACME FINANCIAL CORP (Exact Name of Registrant as "
+            "Specified in Charter) THE AMERICAN STOCK EXCHANGE (Name of Exchange Where Security is Listed and/or "
+            "Registered) 158 Route 206 (Address, including zip code, and telephone number, including area code, of "
+            "Issuer's Principal Executive Offices) Description of class of securities: Common Stock, no par value "
+            "Explanatory Note: This document supersedes the Form 25 filed in error. Please place an X in the box")
+    ev = V.parse_form25(T0, page)
+    assert (ev.kind, ev.exchanges) == ("REM", frozenset({"NYSE American"}))
+
+
+def test_cover_reasons_separate_proof_from_a_misread():
+    none = V.parse_8k_cover(T0, _COVER.format(rows="None"))
+    otc = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock ACME OTC Markets"))
+    misread = V.parse_8k_cover(T0, _COVER.format(rows="Shares of Beneficial Interest ACME New York Stock Exchange"))
+    assert (none.kind, none.reason) == ("COVER", V.COVER_NONE)
+    assert (otc.kind, otc.reason) == ("COVER", V.COVER_OTC_ONLY)
+    assert misread.kind == "COVER" and misread.reason not in V.PROOF_REASONS and not misread.exchanges
+
+
+def _at(day: str) -> datetime:
+    return datetime.fromisoformat(day).replace(hour=16, tzinfo=timezone.utc)
+
+
+def test_proof_not_listed_needs_a_cover_saying_none_or_otc_as_the_last_state_moving_filing():
+    reg = V.Evidence(_at("2010-01-04"), "REG", frozenset({"NYSE"}))
+    rem = V.Evidence(_at("2015-01-05"), "REM", frozenset({"NYSE"}))
+    none = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), V.COVER_NONE)
+    misread = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), "8-K: no class read as common")
+    late_reg = V.Evidence(_at("2020-01-06"), "REG", frozenset({"Nasdaq"}))
+    skip = V.Evidence(_at("2019-07-01"), "NONE", reason="8-K: no 12(b) cover table")
+    assert V.status_at([reg, rem], _at("2016-01-04"))[0] == V.NOT_LISTED
+    assert V.proof_not_listed([reg, rem], _at("2016-01-04")) is None          # emptied by a removal: not proof
+    assert V.proof_not_listed([reg, rem, none, skip], _at("2019-08-01")) == V.COVER_NONE
+    assert V.proof_not_listed([reg, rem, none], _at("2019-06-03")) is None    # accepted at the instant: not before
+    assert V.proof_not_listed([reg, misread], _at("2019-08-01")) is None
+    assert V.proof_not_listed([none, late_reg], _at("2020-02-03")) is None    # a later registration wins
+    assert V.proof_not_listed([], _at("2020-02-03")) is None
+
+
+def test_a_transfer_with_the_form_25_first_is_refused_in_between_not_listed():
+    reg = V.Evidence(_at("2010-01-04"), "REG", frozenset({"NYSE"}))
+    rem = V.Evidence(_at("2016-06-10"), "REM", frozenset({"NYSE"}))
+    new = V.Evidence(_at("2016-06-20"), "REG", frozenset({"Nasdaq"}))
+    assert V.status_at([reg, rem, new], _at("2016-06-15"))[0] == V.NOT_LISTED
+    assert V.status_at([reg, rem, new], _at("2016-06-21"))[0] == V.LISTED
+    assert V.proof_not_listed([reg, rem, new], _at("2016-06-15")) is None

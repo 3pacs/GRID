@@ -44,8 +44,8 @@ def row(acc: str, ciks: list[int], day: str, status: str, perma_n: int | None = 
             "median_dollar_volume": 1.0 if linked else None, "member": status == "MEMBER"}
 
 
-def ev(day: str, kind: str, *ex: str) -> V.Evidence:
-    return V.Evidence(datetime.fromisoformat(day).replace(hour=16, tzinfo=timezone.utc), kind, frozenset(ex))
+def ev(day: str, kind: str, *ex: str, reason: str = "") -> V.Evidence:
+    return V.Evidence(datetime.fromisoformat(day).replace(hour=16, tzinfo=timezone.utc), kind, frozenset(ex), reason)
 
 
 IDENT = [
@@ -57,18 +57,28 @@ IDENT = [
     sm(6), si(6, "SHR", "2008-01-01", "2016-12-31"),         # SHR held by 6 until 2016 ...
     sm(7), si(7, "SHR", "2017-01-01"),                       # ... then by 7; the file is labelled SHR, owner 7
     sm(8), si(8, "BBB", "2008-01-01"), si(8, "BBX", "2008-01-01"),  # a second ticker with its own file: a second class at A
+    sm(11), si(11, "UUU", "2008-01-01"),                     # emptied by a removal only
+    sm(13), si(13, "TTT", "2008-01-01"),                     # exchange transfer, Form 25 first
+    sm(14), si(14, "DDD", "2008-01-01"),                     # its ticker is also an ADR's (not included) file
 ]
 #: perma number -> Tiingo ticker (as of the company's last traded day)
-META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX"}
+META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX", 11: "UUU",
+        13: "TTT", 14: "DDD", 140: "DDD"}
+ADR = {140}
 VENUE = {
     1: [ev("2005-03-01", "REG", "NYSE")],
     2: [ev("2005-03-01", "REG", "Nasdaq")],
     3: [ev("2005-03-01", "REG", "Nasdaq")],
-    4: [ev("2005-03-01", "REG", "NYSE"), ev("2010-06-01", "REM", "NYSE")],  # delisted to OTC in 2010
+    4: [ev("2005-03-01", "REG", "NYSE"), ev("2010-06-01", "REM", "NYSE"),   # delisted to OTC in 2010 ...
+        ev("2015-01-05", "COVER", reason=V.COVER_OTC_ONLY)],                 # ... a cover shows it on OTC only
     6: [ev("2005-03-01", "REG", "NYSE")],
     8: [ev("2005-03-01", "REG", "NYSE")],
-    9: [ev("2015-06-01", "COVER")],                                          # shell: cover shows no 12(b) class
+    9: [ev("2015-06-01", "COVER", reason=V.COVER_NONE)],                     # shell: cover says None
     10: [ev("2005-03-01", "REG", "NYSE"), ev("2015-06-01", "REM", "NYSE")],  # delisted 2 weeks before its event
+    11: [ev("2005-03-01", "REG", "NYSE"), ev("2010-06-01", "REM", "NYSE")],  # a regional listing removed, say
+    12: [ev("2015-06-01", "COVER", reason="8-K: no class read as common")],  # a title misread as another class
+    13: [ev("2005-03-01", "REG", "NYSE"), ev("2016-06-10", "REM", "NYSE"), ev("2016-06-20", "REG", "Nasdaq")],
+    14: [ev("2005-03-01", "REG", "NYSE")],
 }
 
 
@@ -79,7 +89,7 @@ def world(tmp_path: Path, rows: list[dict]) -> dict:
     paths["universe"].write_text("".join(json.dumps(r) + "\n" for r in rows))
     paths["identifiers"].write_text("".join(json.dumps(r) + "\n" for r in IDENT))
     paths["meta"].write_text(json.dumps([{"permaTicker": perma(n), "ticker": t, "name": f"Company {n} Inc",
-                                          "isActive": True, "isADR": False} for n, t in META.items()]))
+                                          "isActive": True, "isADR": n in ADR} for n, t in META.items()]))
     with gzip.open(paths["venue"], "wt") as fh:
         for cik, evs in sorted(VENUE.items()):
             fh.write(json.dumps({"cik": cik, "evidence": [V.evidence_to_json(e) for e in evs]}) + "\n")
@@ -107,14 +117,30 @@ def test_a_member_with_no_venue_evidence_is_excluded_never_assumed_listed(tmp_pa
     assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_UNKNOWN")
 
 
-def test_an_otc_member_proven_unlisted_is_outside_not_excluded(tmp_path):
+def test_an_otc_member_proven_unlisted_by_a_cover_is_outside_not_excluded(tmp_path):
     c = one(tmp_path, row("a4", [4], "2016-06-15", "MEMBER", 4))
-    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A by REM")
+    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", f"NOT_LISTED_AT_A: {V.COVER_OTC_ONLY}")
 
 
-def test_a_refusal_with_a_cover_showing_no_listed_class_is_kind_b(tmp_path):
+def test_a_refusal_with_a_cover_saying_none_is_kind_b(tmp_path):
     c = one(tmp_path, row("a9", [9], "2016-06-15", "NO_SECURITY_MASTER"))
-    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A by COVER")
+    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", f"NOT_LISTED_AT_A: {V.COVER_NONE}")
+
+
+def test_a_state_emptied_by_a_removal_is_not_proof(tmp_path):
+    # the set may never have held a listing made before EDGAR: missing data, kind (a)
+    c = one(tmp_path, row("a11", [11], "2016-06-15", "MEMBER", 11))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_NOT_LISTED")
+
+
+def test_a_cover_with_no_row_read_as_common_is_not_proof(tmp_path):
+    c = one(tmp_path, row("a12", [12], "2016-06-15", "NO_SECURITY_MASTER"))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "NO_SECURITY_MASTER")
+
+
+def test_a_transfer_whose_form_25_comes_first_is_kind_a_not_outside(tmp_path):
+    c = one(tmp_path, row("a13", [13], "2016-06-15", "MEMBER", 13))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_NOT_LISTED")
 
 
 def test_a_refusal_with_no_evidence_either_way_is_kind_a(tmp_path):
@@ -128,9 +154,30 @@ def test_kind_b_needs_every_filer_not_listed(tmp_path):
     assert (c["class"], c["reason"]) == ("EXCLUDED", "NO_TICKER_AT_A")
 
 
-def test_a_removal_inside_the_request_but_before_a_is_outside_at_the_event(tmp_path):
+def test_a_removal_before_a_leaves_a_refusal_kind_a(tmp_path):
     c = one(tmp_path, row("a10", [10], "2015-06-15", "NO_PRICE_FILE_AT_A"))
-    assert c["class"] == "OUTSIDE_NOT_LISTED"
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "NO_PRICE_FILE_AT_A")
+
+
+def test_a_ticker_shared_with_a_company_outside_the_included_list_is_reused(tmp_path):
+    c = one(tmp_path, row("a14", [14], "2016-06-15", "MEMBER", 14))
+    assert (c["class"], c["checks"]) == ("EXCLUDED", ["REUSED_TICKER"])
+
+
+def test_classes_jsonl_holds_development_events_only(tmp_path):
+    _, classes = run(tmp_path, [row("d1", [1], "2016-06-15", "MEMBER", 1),
+                                row("h1", [1], "2020-06-15", "MEMBER", 1, window="holdout")])
+    assert set(classes) == {"d1"}
+
+
+def test_over_ten_percent_is_exact_not_rounded():
+    rows = [R.parse_row(json.dumps(row(f"r{i}", [1], "2016-06-15", "MEMBER", 1))) for i in range(10_001)]
+    excl = R.Decision("EXCLUDED", "VENUE_UNKNOWN")
+    read = R.Decision("READ", "MEMBER")
+    at = R.summarize(rows[:10_000], [excl] * 1_000 + [read] * 9_000)["D1-F1/development"]
+    assert at["rule1_over_10_percent"] is False                     # exactly 10 %: not over
+    over = R.summarize(rows, [excl] * 1_001 + [read] * 9_000)["D1-F1/development"]
+    assert over["rule1_over_10_percent"] is True and round(over["rule1_exclusion_rate"], 4) == 0.1001
 
 
 def test_a_removal_after_the_event_never_changes_it(tmp_path):

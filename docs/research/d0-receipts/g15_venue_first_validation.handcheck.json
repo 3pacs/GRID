@@ -654,7 +654,7 @@
    "verdict": "AGREE"
   }
  ],
- "sample": "validation_sample of g15_venue.result.json (seed 20261213, up to 6 per form and kind, drawn after the parser fixes; the parser was not changed after this check). The 25-NSE BREAK group has no documents left after the earlier samples.",
+ "sample": "first_validation_sample of g15_venue.result.json (seed 20261213, up to 6 per form and kind). Drawn after the first two audit samples' fixes and hand-checked as the validation sample of #1671's first head (aa31a1a3); its one WRONG reading, and the review of #1671, led to further fixes, so it is now a third audit sample. The verdicts are of the parser at code_revision; the documents are the same in the later run.",
  "schema": "g15-venue-handcheck/1",
  "venue_evidence_sha256": "ec00e4c20a128994610f7615b2c0e512a208349bdc7f4e385509efd20bd40032",
  "verdicts": {

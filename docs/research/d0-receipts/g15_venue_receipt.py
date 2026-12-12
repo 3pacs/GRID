@@ -41,10 +41,13 @@ from analysis import d1_universe as U  # noqa: E402
 G2_ACCEPTANCE_SHA256 = "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3"  # g2_edgar_acceptance.result.json
 REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility window ending at P-1
 # Seeded samples of parsed documents per (form, kind), each excluding the documents of the samples before it. The
-# first two were hand-checked against the documents and used to find parser defects (fixed before this run; the
-# design doc lists them). The last is drawn after the fixes and hand-checked without changing the parser, so its
-# agreement is not tuned to it.
-SAMPLES = (("audit_sample", 20261211, 12), ("second_audit_sample", 20261212, 6), ("validation_sample", 20261213, 6))
+# first three were hand-checked against the documents and used to find parser defects (fixed before this run; the
+# design doc lists them; the third was meant as the validation sample until it found a misread, and the review of
+# #1671 found more). The last is drawn after every fix and hand-checked without changing the parser, so its agreement
+# is not tuned to it. It also splits 8-K covers by reading (listed / says none / OTC only / no class read as common),
+# because two of those readings are what proves a company was not listed (contract revision 9 draft, 10.8 rule 4).
+SAMPLES = (("audit_sample", 20261211, 12, False), ("second_audit_sample", 20261212, 6, False),
+           ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True))
 # Companies the G15 draft names (security_master CIKs for the tickers SUPN, KPTI, FNMA, FMCC, CSBB, DYNR): their
 # listing evidence is printed whole, so the draft's venue statements about them rest on filings, not on Tiingo's
 # venue today.
@@ -139,11 +142,13 @@ def main(out: Path, acceptance: Path) -> dict:
             st = {d.status for d in ds}
             multi[(e.window, "any_listed" if V.LISTED in st else "none_listed",
                    "all_listed" if st == {V.LISTED} else "not_all_listed")] += 1
-    by_kind = collections.defaultdict(list)
-    for p in parsed:
-        by_kind[(p["form"].split("/")[0], p["kind"])].append(p)
-
-    def sample(seed: int, n: int, exclude: set) -> dict[str, list[dict]]:
+    def sample(seed: int, n: int, exclude: set, by_cover_reading: bool) -> dict[str, list[dict]]:
+        by_kind = collections.defaultdict(list)
+        for p in parsed:
+            k = p["kind"]
+            if by_cover_reading and k == "COVER":
+                k += " " + ("listed" if p["exchanges"] else p["reason"].removeprefix("8-K: "))
+            by_kind[(p["form"].split("/")[0], k)].append(p)
         rng = random.Random(seed)
         out = {}
         for (f, k), v in sorted(by_kind.items()):
@@ -152,8 +157,8 @@ def main(out: Path, acceptance: Path) -> dict:
         return out
 
     samples, seen = {}, set()
-    for name, seed, n in SAMPLES:
-        docs_ = sample(seed, n, seen)
+    for name, seed, n, by_cover in SAMPLES:
+        docs_ = sample(seed, n, seen, by_cover)
         seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
         samples[name] = {"seed": seed, "per_kind": n, "excludes": "the documents of the samples before it",
                          "documents": docs_}

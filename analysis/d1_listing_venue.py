@@ -277,6 +277,10 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
             return Evidence(accepted, "BREAK", reason="Form 25: no exchange label")
         top = re.search(r"commission\s+file\s+number|notification\s+of\s+removal", text[: lab_x.start()], re.I)
         where = text[top.end() if top else 0: lab_x.start()]
+        rest = text[lab_x.end():]
+        lab_n = re.search(r"\(\s*name\s+of\s+(?:the\s+)?exchange", rest[:400], re.I)
+        if lab_n and not exchanges_in(where):  # the exchange on a line of its own, above "(Name of Exchange ...)"
+            where = rest[rest.find(")") + 1: lab_n.start()]
         if lab_c and lab_c.start() > lab_x.start():
             before = text[: lab_c.start()]
             title = before[before.rfind(")") + 1:]
@@ -286,6 +290,9 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
             if not m:
                 return Evidence(accepted, "BREAK", reason="Form 25: no class label")
             title = m.group(1)
+        # a class written after its label ("Description of class of securities: Common Stock"): drop the label
+        title = re.sub(r"^\W*(?:description\s+of\s+)?class(?:es)?\s+of\s+securit(?:y|ies)\s*:?", "", title.strip(),
+                       flags=re.I)
     common = classify_title(title)
     if common is not True and title and names_common_class(title):
         common = True  # a description listing several classes, common stock among them
@@ -296,6 +303,11 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
         return Evidence(accepted, "BREAK", reason="Form 25: class or exchange unreadable")
     return Evidence(accepted, "REM", frozenset(names))
 
+
+COVER_NONE = "8-K: cover says none"
+COVER_OTC_ONLY = "8-K: common class on an OTC venue only"
+#: The cover readings that prove a company had no exchange-listed common equity (``proof_not_listed``).
+PROOF_REASONS = (COVER_NONE, COVER_OTC_ONLY)
 
 _COVER_HEAD = r"securities\s+registered\s+(?:or\s+to\s+be\s+registered\s+)?pursuant\s+to\s+section\s+12\s*\(\s*b\s*\)"
 _COVER_END = (r"indicate\s+by\s+check\s+mark", r"check\s+the\s+appropriate\s+box", r"emerging\s+growth\s+company",
@@ -311,13 +323,21 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     if seg is None:
         return Evidence(accepted, "NONE", reason="8-K: no 12(b) cover table")
     if _NONE.match(seg):
-        return Evidence(accepted, "COVER", frozenset(), reason="8-K: cover says none")
+        return Evidence(accepted, "COVER", frozenset(), reason=COVER_NONE)
     rows = table_rows(seg)
     if not rows:
         return Evidence(accepted, "NONE", reason="8-K: cover table unreadable")
     if any(r.common is None for r in rows):
         return Evidence(accepted, "NONE", reason="8-K: a cover title is unreadable")
-    return Evidence(accepted, "COVER", frozenset(r.exchange for r in rows if r.common and r.exchange != OTC))
+    common = [r for r in rows if r.common]
+    listed = frozenset(r.exchange for r in common if r.exchange != OTC)
+    if listed:
+        return Evidence(accepted, "COVER", listed)
+    if common:
+        return Evidence(accepted, "COVER", frozenset(), reason=COVER_OTC_ONLY)
+    # Rows, none read as common. Not proof of anything: a title of listed common equity can be read as another class
+    # ("Common Stock and associated Preferred Stock Purchase Rights", "Shares of Beneficial Interest").
+    return Evidence(accepted, "COVER", frozenset(), reason="8-K: no class read as common")
 
 
 # ---------------------------------------------------------------------------------------------- the rule
@@ -401,9 +421,9 @@ def venue_status(evidence: Iterable[Evidence], window_start: datetime, acceptanc
 
 def status_at(evidence: Iterable[Evidence], at: datetime) -> tuple[str, str]:
     """``(status, last)``: one company's listing status from the filings accepted strictly before ``at``, and the kind
-    of the last filing that moved the state (``""`` when none did). Used to prove a company was **not** listed at an
-    event (``NOT_LISTED`` needs a filing that empties the state: a removal, or a cover showing no exchange-listed
-    common class); no evidence is ``UNKNOWN``, never ``NOT_LISTED``."""
+    of the last filing that moved the state (``""`` when none did). No evidence is ``UNKNOWN``, never ``NOT_LISTED``.
+    ``NOT_LISTED`` here leans toward "not listed" (safe when it refuses a close); it is not proof that a company was
+    unlisted. For that, see ``proof_not_listed``."""
     a = _utc(at)
     state: frozenset[str] | None = _STATE_UNKNOWN
     last = ""
@@ -411,6 +431,26 @@ def status_at(evidence: Iterable[Evidence], at: datetime) -> tuple[str, str]:
         if ev.kind != "NONE":
             state, last = _step(state, ev), ev.kind
     return _status(state), last
+
+
+def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
+    """The reason a company provably had no exchange-listed common equity at ``at``, or ``None``.
+
+    Stricter than ``status_at(...) == NOT_LISTED``. That status leans toward "not listed" because, for reading a
+    close, not listed means refused. Here "not listed" takes an event out of the universe, so only a positive
+    statement counts: the last filing accepted before ``at`` that moved the state is an 8-K cover whose 12(b) table
+    says "None" or shows the common class only on an OTC venue (:data:`PROOF_REASONS`). An emptied state after a
+    removal is not proof: the set may never have held the company's main listing (a listing made before EDGAR has no
+    8-A12B), and in an exchange transfer the old exchange's Form 25 is often accepted before the new exchange's
+    8-A12B. A cover with no row read as common is not proof either."""
+    a = _utc(at)
+    last: Evidence | None = None
+    for ev in sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted)):
+        if ev.kind != "NONE":
+            last = ev
+    if last is not None and last.kind == "COVER" and not last.exchanges and last.reason in PROOF_REASONS:
+        return last.reason
+    return None
 
 
 def evidence_to_json(ev: Evidence) -> dict:

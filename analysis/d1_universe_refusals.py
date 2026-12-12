@@ -17,21 +17,24 @@ The operator ruled on 2026-12-11 on #1129 ("Yes, all three"):
 This module is the one sealed, pinned measurement of both. Each event of the sealed G3 run gets one class, decided
 in this order:
 
-1. ``OUTSIDE_NOT_LISTED`` (kind b): for **every** filer CIK, the venue rule's state at the acceptance, from filings
-   accepted strictly before it, is not listed (``analysis.d1_listing_venue.status_at``: a removal, or an 8-K cover
-   showing no exchange-listed common class, emptied the state). An unknown state is never (b).
+1. ``OUTSIDE_NOT_LISTED`` (kind b): for **every** filer CIK, the last listing filing accepted strictly before the
+   acceptance that moved the venue state is an 8-K cover whose 12(b) table says "None" or shows the common class
+   only on an OTC venue (``analysis.d1_listing_venue.proof_not_listed``). A state emptied by a removal is not (b):
+   the state may never have held a listing made before EDGAR, and in an exchange transfer the old exchange's
+   Form 25 often comes before the new exchange's 8-A12B. Neither is a cover with no row read as common. An unknown
+   or merely emptied state is (a), never (b).
 2. ``EXCLUDED`` with reason ``IDENTITY_LOOK_AHEAD`` (kind a): G3 linked the event to a price file, and for some
    filer CIK whose link resolved, the link fails one of these checks made with facts dated at the acceptance:
    * ``LATER_TICKER``: the file's ticker (Tiingo labels a file with its company's ticker on the last traded day) is
      not one the CIK's entity held on the session before acceptance or on the acceptance date;
    * ``OWNER_NOT_AT_A``: on the acceptance date the CIK's entity is not the file's one owner (``Identity.owner_of``
      on that date, where G3 used the file's last traded day);
-   * ``REUSED_TICKER``: another included company in the company list carries the same ticker, so which file was the
-     company's at the event was settled by traded lives and owners on later last traded days;
-   * ``OTHER_FILE_UNEXPLAINED_AT_A``: another included company's file carries another ticker the entity held then,
-     and on the acceptance date that ticker has no other owner holding a ticker at the time.
-   Traded lives would need price files, which this module never opens, so the last two checks take every included
-   company carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep;
+   * ``REUSED_TICKER``: another company in the company list (included or not) carries the same ticker, so which file
+     was the company's at the event was settled by traded lives and owners on later last traded days;
+   * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
+     held then, and on the acceptance date that ticker has no other owner holding a ticker at the time.
+   Traded lives would need price files, which this module never opens, so the last two checks take every company
+   in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep;
    they never pass one it would refuse.
 3. ``OUTSIDE_BELOW_FLOOR``: G3 measured the median dollar volume below the floor. Not an exclusion.
 4. ``READ``: G3 ``MEMBER`` and, for every CIK whose link resolved, the venue rule shows the company listed through
@@ -53,8 +56,9 @@ Inputs, all files (no database, no network), each checked against its sha256 pin
 * The XNYS session manifest pinned in ``analysis.d1_universe.CALENDAR``.
 
 No price file, price, volume, return or outcome is read. The output is counts per family and window, a class per
-event (``classes.jsonl``: accession, family, window, class, reason, look-ahead checks; no value derived from a
-price), and seeded audit samples drawn from the development window only.
+**development** event (``classes.jsonl``: accession, family, window, class, reason, look-ahead checks; no value
+derived from a price; the holdout is reported as counts only), and seeded audit samples drawn from the development
+window only.
 """
 
 from __future__ import annotations
@@ -82,7 +86,7 @@ from intelligence.people_events_pipeline.rules import normalize_ticker
 SCHEMA = "d1-universe-refusals/1"
 #: The sealed G3 run's universe.jsonl (docs/research/d0-receipts/g3_universe_summary.result.json).
 G3_UNIVERSE_SHA256 = "247f5fab05859d18723699e69bd40f7c802892ba64e223d45cd140231c3cae9a"
-#: The security_master export and the company list that run read (same file).
+#: The security_master export that run read, and the company list (Tiingo meta) it read.
 IDENTIFIERS_SHA256 = "4623bb29a4d2da283c48ec993d13a54c88d3383758d5d258b7f63eb76fc70d8a"
 META_SHA256 = "a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138"
 #: venue_evidence.jsonl.gz as docs/research/d0-receipts/g15_venue.result.json records it.
@@ -131,20 +135,23 @@ def parse_row(line: str) -> Row:
 
 @dataclass
 class Labels:
-    """Included companies of the company list: each permanent id's folded ticker, and the ids under each ticker."""
+    """Every company of the company list (included or not): each permanent id's folded ticker, the ids under each
+    ticker, and which ids are included (G3 links events only to included companies)."""
 
     of_perma: dict[str, str] = field(default_factory=dict)
     permas: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
+    included: set[str] = field(default_factory=set)
 
     @classmethod
     def from_companies(cls, companies: Iterable[U.Company]) -> Labels:
         out = cls()
         for c in companies:
+            t = normalize_ticker(c.ticker) or ""
+            out.of_perma[c.perma] = t
+            if t:
+                out.permas[t].append(c.perma)
             if c.included:
-                t = normalize_ticker(c.ticker) or ""
-                out.of_perma[c.perma] = t
-                if t:
-                    out.permas[t].append(c.perma)
+                out.included.add(c.perma)
         return out
 
 
@@ -152,7 +159,7 @@ def look_ahead(row: Row, ident: G3.Identity, labels: Labels) -> list[str]:
     """The look-ahead checks the event's link fails (empty: the link holds on facts dated at the acceptance)."""
     if row.perma is None:
         return []
-    if row.perma not in labels.of_perma:
+    if row.perma not in labels.included:
         raise RefusalMeasureError(f"{row.accession}: {row.perma} is not an included company in the company list")
     label = labels.of_perma[row.perma]
     day_a = row.acceptance.astimezone(G3.ET).date().isoformat()
@@ -197,9 +204,9 @@ class Decision:
 def decide(row: Row, ident: G3.Identity, labels: Labels, venue: dict[int, list[V.Evidence]],
            cal: G3.Calendar) -> Decision:
     """One event's class (module docstring, steps 1 to 5)."""
-    at_a = [V.status_at(venue.get(c, []), row.acceptance) for c in row.ciks]
-    if at_a and all(st == V.NOT_LISTED for st, _ in at_a):
-        return Decision("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A by " + "/".join(sorted({k for _, k in at_a})))
+    proofs = [V.proof_not_listed(venue.get(c, []), row.acceptance) for c in row.ciks]
+    if proofs and all(proofs):
+        return Decision("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A: " + " / ".join(sorted(set(proofs))))
     checks = tuple(look_ahead(row, ident, labels))
     if checks:
         return Decision("EXCLUDED", "IDENTITY_LOOK_AHEAD", checks)
@@ -236,10 +243,10 @@ def summarize(rows: list[Row], decisions: list[Decision]) -> dict[str, Any]:
     for key in sorted(cells):
         c = cells[key]
         eligible = c["READ"] + c["EXCLUDED"]
-        rate = round(c["EXCLUDED"] / eligible, 4) if eligible else None
+        over = None if not eligible else c["EXCLUDED"] * 10 > eligible  # exact: more than 10 % of eligible events
         out[key] = {**{k: (dict(sorted(v.items())) if isinstance(v, Counter) else v) for k, v in c.items()},
-                    "eligible": eligible, "rule1_exclusion_rate": rate,
-                    "rule1_over_10_percent": None if rate is None else rate > 0.10}
+                    "eligible": eligible, "rule1_exclusion_rate": round(c["EXCLUDED"] / eligible, 6) if eligible else None,
+                    "rule1_over_10_percent": over}
     return out
 
 
@@ -316,13 +323,14 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
     decisions = [decide(r, ident, labels, venue, cal) for r in rows]
     body = b"".join((json.dumps({"accession": r.accession, "family": r.family, "window": r.window, "class": d.cls,
                                  "reason": d.reason, "checks": list(d.checks)}, sort_keys=True) + "\n").encode()
-                    for r, d in zip(rows, decisions))
+                    for r, d in zip(rows, decisions) if r.window == "development")
     summary = {
         "schema": SCHEMA,
         "ruling": "operator 2026-12-11 on #1129, 'Yes, all three': (a) missing data counts as a section 5.4 rule 1 "
                   "exclusion; (b) provably not a member is outside the universe; no evidence either way is (a); an "
                   "identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold",
-        "rule": {"order": "OUTSIDE_NOT_LISTED (every filer CIK not listed at A by filings before A), then "
+        "rule": {"order": "OUTSIDE_NOT_LISTED (for every filer CIK, the last state-moving filing before A is an 8-K cover "
+                          "saying None or showing the common only on an OTC venue), then "
                           "IDENTITY_LOOK_AHEAD, then OUTSIDE_BELOW_FLOOR, then READ (G3 MEMBER listed through the "
                           "61-close request), else EXCLUDED with the venue or G3 reason",
                  "rate": "rule1_exclusion_rate = EXCLUDED / (READ + EXCLUDED) per family and window",
@@ -337,6 +345,7 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
         "events": len(rows),
         "by_class": dict(sorted(Counter(d.cls for d in decisions).items())),
         "cells": summarize(rows, decisions),
+        "classes_jsonl": "development events only (the holdout is counts only)",
         "classes_jsonl_sha256": hashlib.sha256(body).hexdigest(),
         "audit_development_only": {"seed": AUDIT_SEED, "per_pool": AUDIT_N, "samples": audit(rows, decisions, labels)},
     }
