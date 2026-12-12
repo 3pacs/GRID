@@ -79,7 +79,7 @@ class RegimeClassification:
             'historical_frequency': round(self.historical_frequency, 4),
             'avg_duration_days': round(self.avg_duration_days, 1) if self.avg_duration_days else None,
             'transition_probabilities': {k: round(v, 3) for k, v in self.transition_probabilities.items()},
-            'input_basis': INPUT_BASIS_RECORD if self.market_state is not None else INPUT_BASIS_VECTOR,
+            'input_basis': _input_basis(self.market_state),
             'market_state': self.market_state,
         }
 
@@ -88,19 +88,36 @@ class RegimeClassification:
 
 INPUT_BASIS_VECTOR = 'state_vector'
 INPUT_BASIS_RECORD = 'market_state_record+state_vector'
+# The record was asked for and none of its inputs could be used: the covered
+# inputs are missing, and only the state vector's other axes were read.
+INPUT_BASIS_RECORD_MISSING = 'state_vector (market-state inputs missing)'
 MARKET_STATE_SOURCE = 'market_state_daily'
 # The record variables the classifier reads, by what they stand for.
 MARKET_STATE_VARIABLES: tuple[str, ...] = (
     'vix', 'vix_term', 'hy_spread', 'ig_spread', 'yield_curve', 'spy_vs_50d', 'spy_vs_200d',
 )
-# A record this many calendar days older than the decision date is not used:
-# its "ok" statuses were judged against its own session, not the decision's.
-# Four days spans a weekend plus one market holiday.
-MAX_RECORD_AGE_DAYS = 4
-# Cut-offs on the record's robust z, at its own label bands
+# A record more than this many NYSE sessions behind the decision date is not
+# used: its "ok" statuses were judged against its own session, not the
+# decision's. Two is what the writer's schedule gives on every day: session
+# D's record is written on the evening of the next weekday, so until that
+# evening the newest row is two sessions back (measured by replaying the
+# schedule on the pinned calendar, 2019 to 2027; a calendar-day limit of 4
+# fails on 80 days around holidays). One missed nightly run therefore leaves
+# the inputs missing until the writer catches up. Sessions are counted on the
+# record's own pinned XNYS calendar (market_state.sessions_after).
+MAX_RECORD_AGE_SESSIONS = 2
+# Cut-offs on the record's robust z, at its own label bands. Only the z
+# cut-offs: the percentile cuts and the score cuts that pick a label are
+# carried over from the state-vector rules.
 # (trailing-robust/1: normal below 1, above/below from 1, high/low from 2).
 Z_AWAY = 1.0
 Z_FAR = 2.0
+
+
+def _input_basis(market_state: dict[str, Any] | None) -> str:
+    if market_state is None:
+        return INPUT_BASIS_VECTOR
+    return INPUT_BASIS_RECORD if market_state.get('inputs_used') else INPUT_BASIS_RECORD_MISSING
 
 
 def _finite(raw: Any) -> float | None:
@@ -136,12 +153,16 @@ class MarketStateInputs:
                        problem=getattr(read, 'problem', None) or 'no market-state record was written by the decision time')
         base = {'decision_date': decision_date, 'row_date': rec.session, 'computed_at': rec.computed_at,
                 'rule': rec.rule, 'from_archive': rec.from_archive}
-        age = (decision_date - rec.session).days
-        if age < 0:
+        if rec.session > decision_date:
             return cls(**base, problem=f'record for {rec.session} is after the decision date {decision_date}')
-        if age > MAX_RECORD_AGE_DAYS:
-            return cls(**base, problem=(f'record for {rec.session} is {age} days older than the decision date '
-                                        f'{decision_date} (limit {MAX_RECORD_AGE_DAYS})'))
+        try:
+            from intelligence.regime.market_state import sessions_after
+            age, _lower_bound = sessions_after(rec.session, decision_date)
+        except Exception as exc:  # noqa: BLE001 -- a date outside the pinned calendar: the age is unknown
+            return cls(**base, problem=f'record age not countable ({type(exc).__name__}): {exc}')
+        if age > MAX_RECORD_AGE_SESSIONS:
+            return cls(**base, problem=(f'record for {rec.session} is {age} sessions behind the decision date '
+                                        f'{decision_date} (limit {MAX_RECORD_AGE_SESSIONS})'))
         variables = rec.record.get('variables')
         if not isinstance(variables, dict):
             return cls(**base, problem='record has no variables')
@@ -188,7 +209,8 @@ class MarketStateInputs:
             'rule': self.rule,
             'from_archive': self.from_archive,
             'problem': self.problem,
-            'max_record_age_days': MAX_RECORD_AGE_DAYS,
+            'max_record_age_sessions': MAX_RECORD_AGE_SESSIONS,
+            'inputs_used': sum(1 for name in MARKET_STATE_VARIABLES if self._usable(name) is not None),
             'inputs': inputs,
         }
 

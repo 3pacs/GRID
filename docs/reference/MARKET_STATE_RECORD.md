@@ -147,15 +147,19 @@ and curve inputs from this record: `intelligence/regime/classifier.py`, `classif
 It is the first consumer that decides something from `market_state_daily`.
 
 - **Row.** The newest session on or before the state vector's date whose version had been written by the decision
-  time (now), read through `read_decision_record`. A row more than 4 calendar days older than that date is not
-  used: its `ok` statuses were judged against its own session.
+  time (now), read through `read_decision_record`. A row more than 2 NYSE sessions behind that date is not used: its
+  `ok` statuses were judged against its own session. Two is what the write schedule gives every day (session D's
+  record is written on the evening of the next weekday), counted on the pinned XNYS calendar, so it holds across
+  weekends and holidays. One missed nightly run leaves the inputs missing until the writer catches up.
 - **Inputs.** `vix`, `vix_term`, `hy_spread`, `ig_spread`, `yield_curve`, `spy_vs_50d`, `spy_vs_200d`. An input is
   used only when its status is `ok` and its value is a finite number. `stale`, `no_baseline`, `unavailable` and
   absent inputs are missing. A missing input is never replaced by the state vector's version of it.
-- **Rules.** Cut-offs sit on this record's own label bands (robust z of 1 and 2). Inversion is the sign of the
+- **Rules.** The z cut-offs sit on this record's own label bands (robust z of 1 and 2); the percentile cuts and
+  the score cuts that pick a label are carried over from the old rules. Inversion is the sign of the
   10y−2y spread; steep is a positive spread at least 1 z above its trailing normal. Trend is SPY against both
   averages on the day, and needs both distances. VIX above VIX3M counts toward stress.
-- **Payload.** `regime.input_basis` is `market_state_record+state_vector`, and `regime.market_state` names the row's
+- **Payload.** `regime.input_basis` is `market_state_record+state_vector` when at least one record input was used,
+  and `state_vector (market-state inputs missing)` when none was. In both cases `regime.market_state` names the row's
   date, `computed_at`, rule and, for each input, its source, status, observation date and whether it was used.
 - **Not changed.** Monetary policy, the unemployment and production parts of the cycle, RSI and data credibility
   still read the state vector. `/regime/history` and the transition analysis classify stored state vectors alone

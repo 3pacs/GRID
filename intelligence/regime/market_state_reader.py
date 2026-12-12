@@ -81,7 +81,8 @@ def _stored_date(raw: Any) -> date:
 def read_decision_record(engine: Engine, *, on_or_before: date, known_at: datetime) -> DecisionRead:
     """The newest session on or before ``on_or_before`` whose record version stood at ``known_at``.
 
-    ``known_at`` must be timezone-aware. Read-only (a READ ONLY transaction on PostgreSQL). Never raises: a failed
+    ``known_at`` must be timezone-aware; a naive clock raises ``ValueError`` before any read. Read-only (a READ ONLY
+    transaction on PostgreSQL). Otherwise it never raises: a failed
     read returns a :class:`DecisionRead` with the problem named and no record, so a caller treats every input as
     missing.
     """

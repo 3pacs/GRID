@@ -73,6 +73,9 @@ def _drivers(result: C.RegimeClassification) -> set[str]:
     return {d for label in result.labels for d in label.drivers}
 
 
+_REAL_CLASSIFY = C.classify_regime
+
+
 # ── 1. The 2026-11-19 regression fixture ─────────────────────────────────
 
 
@@ -126,6 +129,9 @@ def test_an_input_that_is_not_ok_is_missing_and_the_state_vector_is_not_used_ins
 def test_absent_readings_are_missing():
     result = C.classify_regime(_sv(LOUD_SV), market_state=_inputs({}))
     assert _axis(result, "stress_level").label == "unknown"
+    assert set(_axis(result, "risk_appetite").drivers) <= {"oversold_rsi", "overbought_rsi"}
+    assert not _drivers(result) & {"inverted_curve", "steep_curve"}
+    assert result.to_dict()["input_basis"] == "state_vector (market-state inputs missing)"
     served = result.to_dict()["market_state"]["inputs"]
     assert {entry["status"] for entry in served.values()} == {"absent"}
 
@@ -197,6 +203,40 @@ def test_vix_term_fires_only_above_one(term, fires):
     assert ("vix_above_vix3m" in _drivers(C.classify_regime(_sv(), market_state=ms))) is fires
 
 
+@pytest.mark.parametrize("z, driver", [(1.0, "wide_hy_spread"), (0.999, None), (-0.999, None), (-1.0, "tight_hy_spread")])
+def test_hy_risk_cut_offs_and_signs(z, driver):
+    risk = _axis(C.classify_regime(_sv(), market_state=_inputs(hy_spread={"robust_z": z})), "risk_appetite")
+    assert ({"wide_hy_spread", "tight_hy_spread"} & set(risk.drivers)) == ({driver} if driver else set())
+
+
+@pytest.mark.parametrize("z, driver", [(2.0, "hy_blowout"), (1.0, "hy_wide"), (0.5, None), (-1.0, "hy_compressed")])
+def test_hy_stress_cut_offs(z, driver):
+    stress = _axis(C.classify_regime(_sv(), market_state=_inputs(hy_spread={"robust_z": z})), "stress_level")
+    assert ({"hy_blowout", "hy_wide", "hy_compressed"} & set(stress.drivers)) == ({driver} if driver else set())
+
+
+@pytest.mark.parametrize("pct, driver", [(0.29, "vix_low_percentile"), (0.3, None), (0.7, None), (0.71, "vix_high_percentile")])
+def test_the_vix_percentile_counts_toward_risk_appetite(pct, driver):
+    risk = _axis(C.classify_regime(_sv(), market_state=_inputs(vix={"percentile": pct})), "risk_appetite")
+    assert ({"vix_low_percentile", "vix_high_percentile"} & set(risk.drivers)) == ({driver} if driver else set())
+
+
+def _only(**readings) -> C.MarketStateInputs:
+    return _inputs({name: {"status": "ok", "obs_date": "2026-11-18", **r} for name, r in readings.items()})
+
+
+@pytest.mark.parametrize("readings, label, confidence", [
+    # one input scoring +0.5: above the 0.4 cut
+    ({"vix": {"value": 20.0, "robust_z": 1.5}}, "stress", 0.5),
+    # two inputs scoring 0.5 + 0.3 = 0.8 over 2 = 0.4: not above the cut
+    ({"vix": {"value": 20.0, "robust_z": 1.5}, "ig_spread": {"value": 1.0, "robust_z": 1.5}}, "normal", 0.4),
+    ({"vix": {"value": 12.0, "robust_z": -1.5}}, "complacency", 1.0),
+])
+def test_the_stress_label_cut_is_0_4(readings, label, confidence):
+    stress = _axis(C.classify_regime(_sv(), market_state=_only(**readings)), "stress_level")
+    assert (stress.label, stress.confidence) == (label, pytest.approx(confidence))
+
+
 # ── Row age ──────────────────────────────────────────────────────────────
 
 
@@ -208,14 +248,65 @@ def _read(session: date, variables: dict | None = None, problem: str | None = No
         record={"variables": MS_20261119 if variables is None else variables}, from_archive=False, superseded_at=None))
 
 
-@pytest.mark.parametrize("age, used", [(0, True), (1, True), (4, True), (5, False), (30, False)])
-def test_a_row_too_old_for_the_decision_date_is_not_used(age, used):
-    ms = C.MarketStateInputs.from_read(_read(DAY - timedelta(days=age)), DAY)
+# 2026-11-19 is a Thursday. Sessions behind it: 11-18 one, 11-17 two, 11-16 three.
+@pytest.mark.parametrize("row, sessions, used", [
+    (date(2026, 11, 19), 0, True), (date(2026, 11, 18), 1, True), (date(2026, 11, 17), 2, True),
+    (date(2026, 11, 16), 3, False), (date(2026, 10, 19), 23, False),
+])
+def test_a_row_too_many_sessions_behind_the_decision_date_is_not_used(row, sessions, used):
+    ms = C.MarketStateInputs.from_read(_read(row), DAY)
     assert (ms.value("vix") is not None) is used
     assert (ms.problem is None) is used
-    assert ms.row_date == DAY - timedelta(days=age)        # the row is still named
+    assert ms.row_date == row                                # the row is still named
+    assert ms.to_dict()["max_record_age_sessions"] == 2
     if not used:
-        assert f"{age} days older" in ms.problem
+        assert ms.problem == f"record for {row} is {sessions} sessions behind the decision date {DAY} (limit 2)"
+
+
+def _newest_written_row(day: date, days: tuple[date, ...]) -> date:
+    """The newest row the writer has stored before its evening run on ``day``: the timer runs on weekdays and
+    targets the last session before the run's own day."""
+    run = day - timedelta(days=1)
+    while run.weekday() >= 5:
+        run -= timedelta(days=1)
+    return max(d for d in days[-400:] if d < run) if days[-1] < run else max(d for d in days if d < run)
+
+
+def test_the_limit_admits_the_newest_row_on_every_day_of_the_write_schedule():
+    """Replay of the schedule on the pinned calendar, weekends and every holiday of 2026-2027 included."""
+    _, _, days, _ = MS.xnys_sessions()
+    day, worst, checked = date(2026, 1, 5), 0, 0
+    while day <= date(2027, 12, 31):
+        row = _newest_written_row(day, days)
+        ms = C.MarketStateInputs.from_read(_read(row), day)
+        assert ms.problem is None, (day, row, ms.problem)
+        worst = max(worst, MS.sessions_after(row, day)[0])
+        checked += 1
+        day += timedelta(days=1)
+    assert worst == C.MAX_RECORD_AGE_SESSIONS == 2 and checked == 726
+
+
+@pytest.mark.parametrize("day", [date(2026, 12, 29), date(2027, 1, 5), date(2027, 1, 20), date(2027, 11, 29)])
+def test_days_after_a_holiday_keep_their_inputs(day):
+    """Four of the days the first review of #1679 found dropped under a 4-calendar-day limit."""
+    _, _, days, _ = MS.xnys_sessions()
+    row = _newest_written_row(day, days)
+    assert (day - row).days == 5
+    result = C.classify_regime(_sv(day=day), market_state=C.MarketStateInputs.from_read(_read(row), day))
+    assert _axis(result, "stress_level").label == "stress"
+
+
+def test_one_missed_nightly_run_leaves_the_inputs_missing():
+    _, _, days, _ = MS.xnys_sessions()
+    day = date(2026, 12, 9)                                   # a Wednesday with no holiday near
+    stale_row = max(d for d in days if d < _newest_written_row(day, days))
+    ms = C.MarketStateInputs.from_read(_read(stale_row), day)
+    assert "3 sessions behind" in ms.problem and ms.readings == {}
+
+
+def test_a_decision_date_outside_the_pinned_calendar_is_a_named_problem():
+    ms = C.MarketStateInputs.from_read(_read(date(2028, 1, 3)), date(2028, 1, 4))
+    assert ms.readings == {} and ms.problem.startswith("record age not countable (ValueError)")
 
 
 def test_a_row_after_the_decision_date_is_not_used():
@@ -251,6 +342,7 @@ def test_only_the_classifier_variables_are_kept_from_a_row():
 def test_the_payload_names_the_row_date_and_each_input_source():
     payload = C.classify_regime(_sv(), market_state=_inputs()).to_dict()
     assert payload["input_basis"] == "market_state_record+state_vector"
+    assert payload["market_state"]["inputs_used"] == 7
     block = payload["market_state"]
     assert block["source"] == "market_state_daily"
     assert (block["decision_date"], block["row_date"], block["rule"]) == ("2026-11-19", "2026-11-19", "market-state/1")
@@ -270,6 +362,15 @@ def test_history_classification_keeps_the_market_state_block():
 
     result = C.classify_regime_with_history(_NoHistory(), _sv())
     assert result.market_state is None
+
+
+def test_classification_with_history_keeps_the_market_state_block(monkeypatch):
+    history = [_sv(day=DAY - timedelta(days=i)) for i in range(60, 0, -1)]
+    monkeypatch.setattr(C, "load_cached_vectors", lambda engine: history)
+    monkeypatch.setattr(C, "classify_regime", lambda sv, market_state=None: _REAL_CLASSIFY(sv, _inputs()))
+    result = C.classify_regime_with_history(object(), _sv())
+    assert result.market_state is not None and result.market_state["row_date"] == "2026-11-19"
+    assert result.historical_frequency == 1.0
 
 
 # ── 3. The as-of read ────────────────────────────────────────────────────
@@ -327,6 +428,42 @@ def test_a_replaced_version_is_read_from_the_archive_while_it_stood(tmp_path):
     assert before.record.superseded_at == datetime(2026, 11, 25, 4, 0, tzinfo=UTC)
     after = R.read_decision_record(eng, on_or_before=DAY, known_at=datetime(2026, 11, 25, 4, 0, tzinfo=UTC))
     assert after.record.from_archive is False and after.record.record["tag"] == "revised"
+
+
+@pytest.mark.parametrize("known_at, session", [
+    ("2026-11-20T23:14:59+00:00", "2026-11-18"), ("2026-11-20T23:15:00+00:00", "2026-11-19"),
+    ("2026-11-19T23:14:59+00:00", None),
+])
+def test_without_the_archive_table_the_time_predicate_still_holds(tmp_path, known_at, session):
+    eng = _engine(tmp_path, ROWS)
+    with eng.begin() as c:
+        c.execute(text("DROP TABLE market_state_daily_revisions"))
+    read = R.read_decision_record(eng, on_or_before=DAY, known_at=datetime.fromisoformat(known_at))
+    assert read.problem is None
+    assert (read.record.session.isoformat() if read.record else None) == session
+
+
+def test_a_failing_archive_read_falls_back_to_the_current_table(tmp_path):
+    eng = _engine(tmp_path, ROWS)
+    with eng.begin() as c:
+        c.execute(text("DROP TABLE market_state_daily_revisions"))
+        c.execute(text("CREATE TABLE market_state_daily_revisions (id INTEGER PRIMARY KEY)"))
+    read = R.read_decision_record(eng, on_or_before=DAY, known_at=datetime(2026, 11, 20, 23, 14, 59, tzinfo=UTC))
+    assert read.record.session == date(2026, 11, 18) and read.archive_checked is False
+
+
+def test_a_version_is_not_read_from_the_archive_at_the_instant_it_was_superseded(tmp_path):
+    eng = _engine(tmp_path, {"2026-11-19": "2026-11-20 23:15:00"})
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO market_state_daily_revisions (as_of_date, rule, record, computed_at, "
+                       "computed_at_by_trigger, superseded_at, superseded_by_xid, operation, reason, run_tag, attributed) "
+                       "SELECT as_of_date, rule, record, computed_at, 1, '2026-11-25 04:00:00', '1', 'DELETE', "
+                       "'test', 'test-run', TRUE FROM market_state_daily"))
+        c.execute(text("DELETE FROM market_state_daily"))
+    at = R.read_decision_record(eng, on_or_before=DAY, known_at=datetime(2026, 11, 25, 4, 0, tzinfo=UTC))
+    assert at.record is None
+    just_before = R.read_decision_record(eng, on_or_before=DAY, known_at=datetime(2026, 11, 25, 3, 59, 59, tzinfo=UTC))
+    assert just_before.record.from_archive is True
 
 
 def test_the_read_needs_an_aware_clock_and_names_a_failed_read(tmp_path):
