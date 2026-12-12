@@ -3,56 +3,56 @@
   "documents": {
    "25 BREAK": [
     {
-     "accession": "0001615774-19-003769",
-     "cik": "0000225211",
+     "accession": "0001193125-20-182493",
+     "cik": "0000315858",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001214659-18-006436",
-     "cik": "0000714310",
+     "accession": "0000899681-12-000091",
+     "cik": "0000752642",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001140361-23-059730",
-     "cik": "0000795212",
+     "accession": "0001104659-24-001449",
+     "cik": "0000819913",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001171843-14-002956",
-     "cik": "0000887151",
+     "accession": "0001104659-10-064820",
+     "cik": "0000896264",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: no class label"
+    },
+    {
+     "accession": "0001193125-07-058271",
+     "cik": "0001011835",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001504412-13-000252",
-     "cik": "0001065189",
+     "accession": "0001683168-24-008896",
+     "cik": "0001013706",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001193125-08-035360",
-     "cik": "0001287808",
-     "exchanges": [],
-     "form": "25",
-     "kind": "BREAK",
-     "reason": "Form 25: class or exchange unreadable"
-    },
-    {
-     "accession": "0001193125-08-260351",
-     "cik": "0001308161",
+     "accession": "0001078099-20-000063",
+     "cik": "0001078099",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
@@ -67,24 +67,24 @@
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001104659-22-108351",
-     "cik": "0001415995",
+     "accession": "0000910472-12-003057",
+     "cik": "0001358656",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001104659-23-034129",
-     "cik": "0001831359",
+     "accession": "0001379246-14-000058",
+     "cik": "0001379246",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001829126-24-002782",
-     "cik": "0001860514",
+     "accession": "0001398344-23-019349",
+     "cik": "0001495584",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
@@ -100,6 +100,14 @@
     }
    ],
    "25 NONE": [
+    {
+     "accession": "0001157523-08-008404",
+     "cik": "0000085608",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
     {
      "accession": "0000200155-15-000015",
      "cik": "0000200155",
@@ -125,40 +133,32 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001193125-19-013758",
-     "cik": "0000936402",
+     "accession": "0001193125-08-196052",
+     "cik": "0001137789",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001104659-15-008119",
-     "cik": "0001022225",
+     "accession": "0000950123-10-108686",
+     "cik": "0001223389",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001571049-16-016254",
-     "cik": "0001129633",
+     "accession": "0001104659-07-047936",
+     "cik": "0001278027",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001276187-26-000058",
-     "cik": "0001276187",
-     "exchanges": [],
-     "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
-    },
-    {
-     "accession": "0001445546-17-003709",
-     "cik": "0001329377",
+     "accession": "0001193125-08-246384",
+     "cik": "0001330568",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
@@ -173,15 +173,15 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001140361-20-030092",
-     "cik": "0001490349",
+     "accession": "0000897069-07-001878",
+     "cik": "0001353616",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001193125-17-162046",
+     "accession": "0001193125-18-177067",
      "cik": "0001503123",
      "exchanges": [],
      "form": "25",
@@ -189,8 +189,8 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001013762-23-003977",
-     "cik": "0001848948",
+     "accession": "0001213900-23-060281",
+     "cik": "0001882198",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
@@ -199,8 +199,28 @@
    ],
    "25 REM": [
     {
-     "accession": "0001193125-15-390779",
-     "cik": "0000068505",
+     "accession": "0001144204-08-007389",
+     "cik": "0000826683",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0000950134-08-016283",
+     "cik": "0000866368",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-06-077643",
+     "cik": "0000884269",
      "exchanges": [
       "NYSE Chicago"
      ],
@@ -209,18 +229,8 @@
      "reason": ""
     },
     {
-     "accession": "0001104659-24-123086",
-     "cik": "0000827871",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001355856-07-000042",
-     "cik": "0000874292",
+     "accession": "0001144204-08-049778",
+     "cik": "0000934306",
      "exchanges": [
       "NYSE American"
      ],
@@ -229,8 +239,8 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-12-351908",
-     "cik": "0000885978",
+     "accession": "0000898822-10-000335",
+     "cik": "0001060749",
      "exchanges": [
       "Nasdaq"
      ],
@@ -239,8 +249,18 @@
      "reason": ""
     },
     {
-     "accession": "0001144204-11-040939",
-     "cik": "0000937136",
+     "accession": "0001140361-26-033184",
+     "cik": "0001130713",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001144204-16-128760",
+     "cik": "0001138776",
      "exchanges": [
       "NYSE American"
      ],
@@ -249,18 +269,8 @@
      "reason": ""
     },
     {
-     "accession": "0001067419-06-000058",
-     "cik": "0001067419",
-     "exchanges": [
-      "NYSE Arca"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001138817-15-000070",
-     "cik": "0001138817",
+     "accession": "0001104659-09-070715",
+     "cik": "0001325281",
      "exchanges": [
       "Nasdaq"
      ],
@@ -269,8 +279,18 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-16-419947",
-     "cik": "0001140536",
+     "accession": "0001104659-16-156772",
+     "cik": "0001361248",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-18-202549",
+     "cik": "0001581164",
      "exchanges": [
       "NYSE"
      ],
@@ -279,18 +299,8 @@
      "reason": ""
     },
     {
-     "accession": "0000950133-09-000022",
-     "cik": "0001157408",
-     "exchanges": [
-      "NYSE Arca"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001193125-15-418356",
-     "cik": "0001328300",
+     "accession": "0001104659-23-091059",
+     "cik": "0001734875",
      "exchanges": [
       "Nasdaq"
      ],
@@ -299,20 +309,10 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-13-289328",
-     "cik": "0001341439",
+     "accession": "0001193125-25-100448",
+     "cik": "0001796129",
      "exchanges": [
       "Nasdaq"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001104659-21-095409",
-     "cik": "0001811210",
-     "exchanges": [
-      "NYSE"
      ],
      "form": "25",
      "kind": "REM",
@@ -355,6 +355,14 @@
      "reason": "Form 25: not a common class"
     },
     {
+     "accession": "0000876661-08-000293",
+     "cik": "0001059556",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
      "accession": "0000876661-14-000454",
      "cik": "0001311486",
      "exchanges": [],
@@ -371,16 +379,8 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000876661-14-000007",
-     "cik": "0001481506",
-     "exchanges": [],
-     "form": "25-NSE",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
-    },
-    {
-     "accession": "0000876661-24-000860",
-     "cik": "0001521332",
+     "accession": "0001143313-16-000090",
+     "cik": "0001410056",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
@@ -389,14 +389,6 @@
     {
      "accession": "0000876661-21-001202",
      "cik": "0001571283",
-     "exchanges": [],
-     "form": "25-NSE",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
-    },
-    {
-     "accession": "0000876661-21-000085",
-     "cik": "0001674101",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
@@ -413,6 +405,14 @@
     {
      "accession": "0001354457-21-001497",
      "cik": "0001804591",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0000876661-23-000062",
+     "cik": "0001805087",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
@@ -469,16 +469,6 @@
      "reason": ""
     },
     {
-     "accession": "0000876661-26-000573",
-     "cik": "0001127703",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "25-NSE",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
      "accession": "0000876661-17-000568",
      "cik": "0001254595",
      "exchanges": [
@@ -499,10 +489,10 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-12-000200",
-     "cik": "0001385830",
+     "accession": "0000876661-12-000041",
+     "cik": "0001339553",
      "exchanges": [
-      "Nasdaq"
+      "NYSE"
      ],
      "form": "25-NSE",
      "kind": "REM",
@@ -519,10 +509,20 @@
      "reason": ""
     },
     {
-     "accession": "0000876661-23-000197",
-     "cik": "0001713952",
+     "accession": "0001354457-20-000530",
+     "cik": "0001510487",
      "exchanges": [
-      "NYSE"
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-22-000328",
+     "cik": "0001651431",
+     "exchanges": [
+      "Nasdaq"
      ],
      "form": "25-NSE",
      "kind": "REM",
@@ -559,6 +559,14 @@
      "reason": "8-A12B: no exchange named"
     },
     {
+     "accession": "0000701347-08-000093",
+     "cik": "0000701347",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "BREAK",
+     "reason": "8-A12B: a class title is unreadable"
+    },
+    {
      "accession": "0000867665-08-000057",
      "cik": "0000867665",
      "exchanges": [],
@@ -583,12 +591,20 @@
      "reason": "8-A12B: no 12(b) table"
     },
     {
-     "accession": "0001193125-03-090643",
-     "cik": "0001227654",
+     "accession": "0000928385-01-502339",
+     "cik": "0001157647",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
-     "reason": "8-A12B: a class title is unreadable"
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0001156214-02-000042",
+     "cik": "0001165639",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
     },
     {
      "accession": "0000950134-05-013564",
@@ -597,14 +613,6 @@
      "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: a class title is unreadable"
-    },
-    {
-     "accession": "0001004878-11-000253",
-     "cik": "0001413507",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
     },
     {
      "accession": "0001144204-11-020787",
@@ -631,14 +639,6 @@
      "reason": "8-A12B: no exchange named"
     },
     {
-     "accession": "0001144204-15-037630",
-     "cik": "0001537511",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
-    },
-    {
      "accession": "0001104659-20-050231",
      "cik": "0001800347",
      "exchanges": [],
@@ -649,18 +649,26 @@
    ],
    "8-A12B NONE": [
     {
-     "accession": "0000062996-95-000027",
-     "cik": "0000062996",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
      "accession": "0000787250-97-000011",
      "cik": "0000787250",
      "exchanges": [],
      "form": "8-A12B/A",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001193125-12-420044",
+     "cik": "0000808450",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0000950123-06-006970",
+     "cik": "0000820081",
+     "exchanges": [],
+     "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
@@ -673,40 +681,8 @@
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001193125-21-211770",
-     "cik": "0000864270",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
-     "accession": "0001193125-13-315597",
-     "cik": "0000882184",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
      "accession": "0001193125-09-206277",
      "cik": "0001090116",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
-     "accession": "0001193125-19-238275",
-     "cik": "0001411494",
-     "exchanges": [],
-     "form": "8-A12B/A",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
-     "accession": "0001414040-14-000028",
-     "cik": "0001414040",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
@@ -729,10 +705,26 @@
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001104659-12-014697",
-     "cik": "0001506307",
+     "accession": "0001193125-16-714201",
+     "cik": "0001521332",
      "exchanges": [],
-     "form": "8-A12B/A",
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0000894189-17-004653",
+     "cik": "0001540305",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001193125-24-067458",
+     "cik": "0001605803",
+     "exchanges": [],
+     "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
@@ -743,9 +735,27 @@
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001104659-21-102745",
+     "cik": "0001847090",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
     }
    ],
    "8-A12B REG": [
+    {
+     "accession": "0001171843-08-000203",
+     "cik": "0000095574",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
     {
      "accession": "0001193125-10-211416",
      "cik": "0000755003",
@@ -757,18 +767,18 @@
      "reason": ""
     },
     {
-     "accession": "0001615774-14-000341",
-     "cik": "0001266806",
+     "accession": "0001213900-20-043974",
+     "cik": "0001178727",
      "exchanges": [
       "Nasdaq"
      ],
-     "form": "8-A12B",
+     "form": "8-A12B/A",
      "kind": "REG",
      "reason": ""
     },
     {
-     "accession": "0001144204-14-050006",
-     "cik": "0001279704",
+     "accession": "0001193125-17-341019",
+     "cik": "0001576942",
      "exchanges": [
       "Nasdaq"
      ],
@@ -797,26 +807,6 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-21-113272",
-     "cik": "0001823593",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0000950103-20-023411",
-     "cik": "0001828817",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
      "accession": "0001213900-21-015048",
      "cik": "0001840292",
      "exchanges": [
@@ -827,12 +817,12 @@
      "reason": ""
     },
     {
-     "accession": "0001213900-24-008819",
-     "cik": "0001849221",
+     "accession": "0001193125-21-202641",
+     "cik": "0001842718",
      "exchanges": [
-      "NYSE American"
+      "Nasdaq"
      ],
-     "form": "8-A12B/A",
+     "form": "8-A12B",
      "kind": "REG",
      "reason": ""
     },
@@ -857,8 +847,18 @@
      "reason": ""
     },
     {
-     "accession": "0001213900-25-003176",
-     "cik": "0002030482",
+     "accession": "0001493152-24-005143",
+     "cik": "0001971532",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-25-321208",
+     "cik": "0002046386",
      "exchanges": [
       "Nasdaq"
      ],
@@ -869,8 +869,8 @@
    ],
    "8-K COVER": [
     {
-     "accession": "0001193125-19-173035",
-     "cik": "0000049826",
+     "accession": "0000892712-21-000314",
+     "cik": "0000007789",
      "exchanges": [
       "NYSE"
      ],
@@ -894,11 +894,21 @@
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001213900-19-026825",
+     "cik": "0001106644",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
      "reason": ""
     },
     {
-     "accession": "0001193125-19-168235",
-     "cik": "0001111335",
+     "accession": "0001104659-24-097147",
+     "cik": "0001410428",
      "exchanges": [
       "Nasdaq"
      ],
@@ -937,16 +947,6 @@
      "reason": ""
     },
     {
-     "accession": "0001104659-19-030405",
-     "cik": "0001701114",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-K",
-     "kind": "COVER",
-     "reason": ""
-    },
-    {
      "accession": "0001888524-21-000143",
      "cik": "0001746406",
      "exchanges": [],
@@ -965,16 +965,16 @@
      "reason": ""
     },
     {
-     "accession": "0001104659-21-053684",
-     "cik": "0001853902",
+     "accession": "0001193125-21-069077",
+     "cik": "0001845709",
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
      "reason": "8-K: cover says none"
     },
     {
-     "accession": "0001477932-24-007318",
-     "cik": "0001989788",
+     "accession": "0001104659-21-053684",
+     "cik": "0001853902",
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
@@ -982,14 +982,6 @@
     }
    ],
    "8-K NONE": [
-    {
-     "accession": "0001206774-19-001652",
-     "cik": "0000009984",
-     "exchanges": [],
-     "form": "8-K",
-     "kind": "NONE",
-     "reason": "8-K: no 12(b) cover table"
-    },
     {
      "accession": "0000719733-19-000026",
      "cik": "0000719733",
@@ -1001,14 +993,6 @@
     {
      "accession": "0001477932-19-003886",
      "cik": "0001106645",
-     "exchanges": [],
-     "form": "8-K",
-     "kind": "NONE",
-     "reason": "8-K: no 12(b) cover table"
-    },
-    {
-     "accession": "0001121781-19-000061",
-     "cik": "0001111741",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
@@ -1031,8 +1015,16 @@
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001373715-19-000114",
-     "cik": "0001373715",
+     "accession": "0001628280-19-007035",
+     "cik": "0001409493",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001412270-19-000024",
+     "cik": "0001412270",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
@@ -1045,6 +1037,14 @@
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001213900-19-007687",
+     "cik": "0001487718",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: cover table unreadable"
     },
     {
      "accession": "0001477932-19-003139",
@@ -1071,12 +1071,12 @@
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001558370-25-009219",
-     "cik": "0002074320",
+     "accession": "0001539497-25-003254",
+     "cik": "0002098810",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
-     "reason": "8-K: cover table unreadable"
+     "reason": "8-K: no 12(b) cover table"
     }
    ]
   },
@@ -1283,14 +1283,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 207,
+    "n": 209,
     "status": "NOT_LISTED",
     "window": "development",
     "year": 2012
    },
    {
     "family": "D1-F2",
-    "n": 10038,
+    "n": 10036,
     "status": "UNKNOWN",
     "window": "development",
     "year": 2012
@@ -1741,19 +1741,19 @@
     "window": "development"
    },
    {
-    "n": 602,
+    "n": 603,
     "reason": "REM inside the window",
     "status": "NOT_LISTED",
     "window": "development"
    },
    {
-    "n": 1747,
+    "n": 1748,
     "reason": "not listed at the window start",
     "status": "NOT_LISTED",
     "window": "development"
    },
    {
-    "n": 107,
+    "n": 106,
     "reason": "BREAK inside the window",
     "status": "UNKNOWN",
     "window": "development"
@@ -1765,7 +1765,7 @@
     "window": "development"
    },
    {
-    "n": 28842,
+    "n": 28841,
     "reason": "listing state unknown at the window start",
     "status": "UNKNOWN",
     "window": "development"
@@ -1885,7 +1885,7 @@
    {
     "form": "25",
     "kind": "BREAK",
-    "n": 156,
+    "n": 146,
     "reason": "Form 25: class or exchange unreadable"
    },
    {
@@ -1903,13 +1903,13 @@
    {
     "form": "25",
     "kind": "NONE",
-    "n": 339,
+    "n": 338,
     "reason": "Form 25: not a common class"
    },
    {
     "form": "25",
     "kind": "REM",
-    "n": 1130,
+    "n": 1141,
     "reason": ""
    },
    {
@@ -1993,14 +1993,26 @@
    {
     "form": "8-K",
     "kind": "COVER",
-    "n": 10678,
+    "n": 9533,
     "reason": ""
+   },
+   {
+    "form": "8-K",
+    "kind": "COVER",
+    "n": 326,
+    "reason": "8-K: common class on an OTC venue only"
    },
    {
     "form": "8-K",
     "kind": "COVER",
     "n": 2800,
     "reason": "8-K: cover says none"
+   },
+   {
+    "form": "8-K",
+    "kind": "COVER",
+    "n": 819,
+    "reason": "8-K: no class read as common"
    },
    {
     "form": "8-K",
@@ -2034,10 +2046,564 @@
    }
   ]
  },
+ "first_validation_sample": {
+  "documents": {
+   "25 BREAK": [
+    {
+     "accession": "0001213900-23-032778",
+     "cik": "0001107796",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: class or exchange unreadable"
+    },
+    {
+     "accession": "0001144204-06-014764",
+     "cik": "0001140028",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: class or exchange unreadable"
+    },
+    {
+     "accession": "0001144204-08-055033",
+     "cik": "0001342287",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: no exchange label"
+    },
+    {
+     "accession": "0001144204-17-056336",
+     "cik": "0001611988",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: class or exchange unreadable"
+    },
+    {
+     "accession": "0001654954-23-013831",
+     "cik": "0001707925",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: class or exchange unreadable"
+    },
+    {
+     "accession": "0001193125-23-130128",
+     "cik": "0001862463",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: class or exchange unreadable"
+    }
+   ],
+   "25 NONE": [
+    {
+     "accession": "0000950129-08-001770",
+     "cik": "0000050104",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001193125-19-288425",
+     "cik": "0000789019",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001104659-21-098905",
+     "cik": "0001029831",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001336047-18-000046",
+     "cik": "0001336047",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0000891804-07-003450",
+     "cik": "0001365662",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001193125-22-023442",
+     "cik": "0001708646",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    }
+   ],
+   "25 REM": [
+    {
+     "accession": "0000009389-11-000040",
+     "cik": "0000009389",
+     "exchanges": [
+      "NYSE Chicago"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0000086759-07-000005",
+     "cik": "0000069422",
+     "exchanges": [
+      "NYSE Arca"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-18-036411",
+     "cik": "0000077476",
+     "exchanges": [
+      "NYSE Chicago"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-18-289670",
+     "cik": "0000733269",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-17-366127",
+     "cik": "0000770460",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0000944480-18-000021",
+     "cik": "0000944480",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    }
+   ],
+   "25-NSE BREAK": [],
+   "25-NSE NONE": [
+    {
+     "accession": "0001143313-08-000111",
+     "cik": "0000040730",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0000876661-06-000599",
+     "cik": "0000073960",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0000876661-16-001099",
+     "cik": "0000773840",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0000876661-21-001165",
+     "cik": "0001209028",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001354457-26-000978",
+     "cik": "0001419554",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001354457-26-000283",
+     "cik": "0001836875",
+     "exchanges": [],
+     "form": "25-NSE",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    }
+   ],
+   "25-NSE REM": [
+    {
+     "accession": "0001354457-12-000061",
+     "cik": "0000032878",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-14-000087",
+     "cik": "0000778972",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-14-000104",
+     "cik": "0001399521",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0000876661-15-000298",
+     "cik": "0001561680",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "25-NSE/A",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-23-000263",
+     "cik": "0001839341",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-24-000094",
+     "cik": "0001856948",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    }
+   ],
+   "8-A12B BREAK": [
+    {
+     "accession": "0000026172-94-000001",
+     "cik": "0000026172",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "BREAK",
+     "reason": "8-A12B: no 12(b) table"
+    },
+    {
+     "accession": "0001193125-23-029127",
+     "cik": "0000820318",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: a class title is unreadable"
+    },
+    {
+     "accession": "0001477932-19-003911",
+     "cik": "0000860543",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0000869187-98-000016",
+     "cik": "0000869187",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0000950136-04-000191",
+     "cik": "0001267097",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: a class title is unreadable"
+    },
+    {
+     "accession": "0001262463-14-000367",
+     "cik": "0001576575",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    }
+   ],
+   "8-A12B NONE": [
+    {
+     "accession": "0001193125-25-044877",
+     "cik": "0000079879",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0000950134-03-005758",
+     "cik": "0000737758",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001193125-13-097743",
+     "cik": "0001043000",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001104659-19-033919",
+     "cik": "0001171759",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001104659-17-061564",
+     "cik": "0001273685",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001193125-12-027426",
+     "cik": "0001416995",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    }
+   ],
+   "8-A12B REG": [
+    {
+     "accession": "0001104659-21-128972",
+     "cik": "0000061398",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-07-166863",
+     "cik": "0000772320",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-06-194354",
+     "cik": "0001323854",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001433642-17-000028",
+     "cik": "0001433642",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-21-013444",
+     "cik": "0001837607",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0000950103-21-011196",
+     "cik": "0001845550",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    }
+   ],
+   "8-K COVER": [
+    {
+     "accession": "0000921895-21-001121",
+     "cik": "0000922612",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001628280-25-055221",
+     "cik": "0001253689",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-23-210803",
+     "cik": "0001435049",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001493152-25-004089",
+     "cik": "0001752036",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-21-043930",
+     "cik": "0001793659",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-22-272254",
+     "cik": "0001946521",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    }
+   ],
+   "8-K NONE": [
+    {
+     "accession": "0000008947-19-000060",
+     "cik": "0000008947",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001157523-19-001278",
+     "cik": "0000019584",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001104659-21-123645",
+     "cik": "0000724445",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: cover table unreadable"
+    },
+    {
+     "accession": "0001193125-19-136808",
+     "cik": "0000819220",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001493152-19-006299",
+     "cik": "0001362703",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    },
+    {
+     "accession": "0001591763-19-000037",
+     "cik": "0001591763",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "NONE",
+     "reason": "8-K: no 12(b) cover table"
+    }
+   ]
+  },
+  "excludes": "the documents of the samples before it",
+  "per_kind": 6,
+  "seed": 20261213
+ },
  "inputs": {
   "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
   "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
-  "code_revision": "7ff336304f4c3eda714863d041998cee3bbfd198",
+  "code_revision": "025c97b28a881390fb557a6ea145b650a674e961",
   "raw_manifest_sha256": "bf1acbd98673670302fa0e6cebff9911cdb60b2ecacdc774e9d71d97471e8fe4",
   "venue_filings_sha256": "12e55e70c1711fd1da42484e451e18cd7a957b3207cfda767d713d259775e1e6"
  },
@@ -2047,7 +2613,7 @@
     "accepted": "2019-07-23T13:49:56Z",
     "exchanges": [],
     "kind": "COVER",
-    "reason": ""
+    "reason": "8-K: common class on an OTC venue only"
    }
   ],
   "DYNR (CIK 1111741)": [],
@@ -2174,48 +2740,48 @@
   "documents": {
    "25 BREAK": [
     {
-     "accession": "0001104659-06-083298",
-     "cik": "0000217346",
+     "accession": "0001104659-12-074247",
+     "cik": "0000313478",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001104659-19-039866",
-     "cik": "0000826326",
+     "accession": "0001193125-22-233208",
+     "cik": "0000862692",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: no exchange label"
+    },
+    {
+     "accession": "0000950153-06-001859",
+     "cik": "0001092796",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001193805-22-001307",
-     "cik": "0001060349",
+     "accession": "0001094392-13-000046",
+     "cik": "0001094392",
+     "exchanges": [],
+     "form": "25",
+     "kind": "BREAK",
+     "reason": "Form 25: no class label"
+    },
+    {
+     "accession": "0001193125-19-034081",
+     "cik": "0001129542",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001753926-23-001574",
-     "cik": "0001075706",
-     "exchanges": [],
-     "form": "25",
-     "kind": "BREAK",
-     "reason": "Form 25: class or exchange unreadable"
-    },
-    {
-     "accession": "0001437749-22-020784",
-     "cik": "0001087456",
-     "exchanges": [],
-     "form": "25",
-     "kind": "BREAK",
-     "reason": "Form 25: class or exchange unreadable"
-    },
-    {
-     "accession": "0001398344-23-019349",
-     "cik": "0001495584",
+     "accession": "0001437749-25-027672",
+     "cik": "0001642122",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
@@ -2232,23 +2798,31 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001193125-20-327646",
-     "cik": "0000318154",
+     "accession": "0001193125-19-074874",
+     "cik": "0000320193",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000794367-14-000170",
-     "cik": "0000794367",
+     "accession": "0001193125-23-188094",
+     "cik": "0000798354",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001572661-20-000170",
+     "accession": "0001193125-16-648756",
+     "cik": "0001377013",
+     "exchanges": [],
+     "form": "25",
+     "kind": "NONE",
+     "reason": "Form 25: not a common class"
+    },
+    {
+     "accession": "0001572661-26-000019",
      "cik": "0001572661",
      "exchanges": [],
      "form": "25",
@@ -2256,16 +2830,8 @@
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001104659-20-084635",
-     "cik": "0001772757",
-     "exchanges": [],
-     "form": "25",
-     "kind": "NONE",
-     "reason": "Form 25: not a common class"
-    },
-    {
-     "accession": "0002089661-26-000070",
-     "cik": "0002089661",
+     "accession": "0001829126-22-020184",
+     "cik": "0001800392",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
@@ -2274,38 +2840,18 @@
    ],
    "25 REM": [
     {
-     "accession": "0001193125-18-216193",
-     "cik": "0001024725",
+     "accession": "0001193125-10-291548",
+     "cik": "0000723612",
      "exchanges": [
-      "NYSE Chicago"
+      "NYSE"
      ],
      "form": "25",
      "kind": "REM",
      "reason": ""
     },
     {
-     "accession": "0001628280-25-014047",
-     "cik": "0001162461",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001104659-10-052139",
-     "cik": "0001396440",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0001341004-09-001118",
-     "cik": "0001410240",
+     "accession": "0001019687-07-004474",
+     "cik": "0001023459",
      "exchanges": [
       "NYSE American"
      ],
@@ -2314,8 +2860,8 @@
      "reason": ""
     },
     {
-     "accession": "0001104659-23-091059",
-     "cik": "0001734875",
+     "accession": "0001140361-10-030257",
+     "cik": "0001156041",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2324,10 +2870,30 @@
      "reason": ""
     },
     {
-     "accession": "0000943374-24-000404",
-     "cik": "0001823365",
+     "accession": "0001402829-09-000018",
+     "cik": "0001402829",
      "exchanges": [
       "Nasdaq"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-21-269534",
+     "cik": "0001719489",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-22-307317",
+     "cik": "0001818201",
+     "exchanges": [
+      "NYSE"
      ],
      "form": "25",
      "kind": "REM",
@@ -2337,16 +2903,16 @@
    "25-NSE BREAK": [],
    "25-NSE NONE": [
     {
-     "accession": "0000876661-23-000907",
-     "cik": "0000310764",
+     "accession": "0000876661-21-000368",
+     "cik": "0001169770",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000876661-18-000997",
-     "cik": "0001169770",
+     "accession": "0000876661-11-000493",
+     "cik": "0001403853",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
@@ -2407,8 +2973,8 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-11-000247",
-     "cik": "0001347022",
+     "accession": "0001354457-24-000072",
+     "cik": "0001025561",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2417,8 +2983,8 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-25-000602",
-     "cik": "0001382821",
+     "accession": "0001354457-11-000247",
+     "cik": "0001347022",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2457,40 +3023,40 @@
      "reason": "8-A12B: a class title is unreadable"
     },
     {
-     "accession": "0001477932-19-003911",
-     "cik": "0000860543",
+     "accession": "0001144204-07-030903",
+     "cik": "0000864509",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: no exchange named"
     },
     {
-     "accession": "0000869187-98-000016",
-     "cik": "0000869187",
+     "accession": "0000876343-09-000070",
+     "cik": "0000876343",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: a class title is unreadable"
+    },
+    {
+     "accession": "0001156214-02-000029",
+     "cik": "0001158780",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: no exchange named"
     },
     {
-     "accession": "0000944209-96-000647",
-     "cik": "0001009925",
+     "accession": "0001185185-09-000369",
+     "cik": "0001419275",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: no exchange named"
     },
     {
-     "accession": "0001078782-09-000917",
-     "cik": "0001400732",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
-    },
-    {
-     "accession": "0001437749-12-012575",
-     "cik": "0001529516",
+     "accession": "0001144204-15-037630",
+     "cik": "0001537511",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
@@ -2507,40 +3073,40 @@
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001047469-98-005448",
-     "cik": "0000071180",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
-     "accession": "0001193125-21-150172",
-     "cik": "0000800240",
+     "accession": "0000007332-99-000013",
+     "cik": "0000007332",
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001193125-24-099263",
-     "cik": "0001347178",
+     "accession": "0001193125-20-280666",
+     "cik": "0000070858",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001384072-14-000062",
-     "cik": "0001384072",
+     "accession": "0000912057-97-011385",
+     "cik": "0000071180",
+     "exchanges": [],
+     "form": "8-A12B/A",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0001193125-21-323205",
+     "cik": "0000080424",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0000894189-20-008967",
-     "cik": "0001683471",
+     "accession": "0001193125-13-373655",
+     "cik": "0000831001",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
@@ -2549,50 +3115,10 @@
    ],
    "8-A12B REG": [
     {
-     "accession": "0001193125-26-263043",
-     "cik": "0000035527",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0000950135-04-000006",
-     "cik": "0000884847",
-     "exchanges": [
-      "NYSE American"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0000908184-96-000074",
-     "cik": "0000916530",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0001051512-05-000020",
+     "accession": "0001104659-08-058415",
      "cik": "0001051512",
      "exchanges": [
-      "NYSE American"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0001288795-04-000004",
-     "cik": "0001288795",
-     "exchanges": [
-      "NYSE American"
+      "NYSE"
      ],
      "form": "8-A12B",
      "kind": "REG",
@@ -2601,6 +3127,46 @@
     {
      "accession": "0001104659-10-022076",
      "cik": "0001455863",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001553350-23-000164",
+     "cik": "0001476963",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "8-A12B/A",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-17-082988",
+     "cik": "0001688568",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001140361-21-006131",
+     "cik": "0001838821",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001213900-21-011540",
+     "cik": "0001840225",
      "exchanges": [
       "NYSE"
      ],
@@ -2621,8 +3187,28 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-21-273012",
-     "cik": "0001574596",
+     "accession": "0001104659-23-076113",
+     "cik": "0001687187",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-19-263787",
+     "cik": "0001703647",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001628280-24-047276",
+     "cik": "0001830214",
      "exchanges": [
       "NYSE"
      ],
@@ -2631,8 +3217,8 @@
      "reason": ""
     },
     {
-     "accession": "0001493152-21-003029",
-     "cik": "0001812727",
+     "accession": "0001104659-21-064666",
+     "cik": "0001849380",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2641,26 +3227,8 @@
      "reason": ""
     },
     {
-     "accession": "0001104659-21-135129",
-     "cik": "0001849294",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "8-K",
-     "kind": "COVER",
-     "reason": ""
-    },
-    {
-     "accession": "0001193125-23-011965",
-     "cik": "0001950741",
-     "exchanges": [],
-     "form": "8-K",
-     "kind": "COVER",
-     "reason": "8-K: cover says none"
-    },
-    {
-     "accession": "0001193125-23-291763",
-     "cik": "0001959604",
+     "accession": "0001539497-23-000303",
+     "cik": "0001957662",
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
@@ -2669,48 +3237,48 @@
    ],
    "8-K NONE": [
     {
-     "accession": "0000102752-19-000034",
-     "cik": "0000102752",
+     "accession": "0001398344-21-019703",
+     "cik": "0000102426",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001401708-19-000130",
-     "cik": "0001401708",
+     "accession": "0001493152-19-006356",
+     "cik": "0000891532",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001615774-20-005278",
-     "cik": "0001610940",
+     "accession": "0001193125-20-001482",
+     "cik": "0001170300",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001627452-20-000003",
-     "cik": "0001627452",
+     "accession": "0001437749-24-014791",
+     "cik": "0001401395",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001493152-19-010222",
-     "cik": "0001645155",
+     "accession": "0001144204-19-023872",
+     "cik": "0001404079",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: cover table unreadable"
     },
     {
-     "accession": "0000950170-24-117462",
-     "cik": "0001850079",
+     "accession": "0001493152-19-010222",
+     "cik": "0001645155",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
@@ -2726,48 +3294,48 @@
   "documents": {
    "25 BREAK": [
     {
-     "accession": "0001078099-20-000063",
-     "cik": "0001078099",
+     "accession": "0000950152-08-010742",
+     "cik": "0000069499",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0000950153-06-001859",
-     "cik": "0001092796",
+     "accession": "0000921895-09-000008",
+     "cik": "0000089270",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001239819-25-000016",
-     "cik": "0001239819",
+     "accession": "0001615774-19-003769",
+     "cik": "0000225211",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001494448-17-000008",
-     "cik": "0001494448",
+     "accession": "0001167219-11-000032",
+     "cik": "0001075607",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001683168-25-005327",
-     "cik": "0001524872",
+     "accession": "0001144204-08-044338",
+     "cik": "0001239188",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
      "reason": "Form 25: class or exchange unreadable"
     },
     {
-     "accession": "0001193125-21-301958",
-     "cik": "0001742089",
+     "accession": "0001193125-07-268983",
+     "cik": "0001332174",
      "exchanges": [],
      "form": "25",
      "kind": "BREAK",
@@ -2776,48 +3344,48 @@
    ],
    "25 NONE": [
     {
-     "accession": "0000950129-08-001770",
-     "cik": "0000050104",
+     "accession": "0001193125-19-326206",
+     "cik": "0000109380",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000773141-24-000032",
-     "cik": "0000773141",
+     "accession": "0001193125-16-510531",
+     "cik": "0000355777",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000914317-08-002192",
-     "cik": "0001050743",
+     "accession": "0001104659-17-040971",
+     "cik": "0000889936",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001193125-08-246384",
-     "cik": "0001330568",
+     "accession": "0001144204-08-066249",
+     "cik": "0001327068",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001193125-24-223698",
-     "cik": "0001364742",
+     "accession": "0001104659-25-102828",
+     "cik": "0001621227",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000894189-25-008942",
-     "cik": "0001683471",
+     "accession": "0001104659-17-071143",
+     "cik": "0001647088",
      "exchanges": [],
      "form": "25",
      "kind": "NONE",
@@ -2826,18 +3394,8 @@
    ],
    "25 REM": [
     {
-     "accession": "0000009389-11-000040",
-     "cik": "0000009389",
-     "exchanges": [
-      "NYSE Chicago"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0000072207-19-000097",
-     "cik": "0000072207",
+     "accession": "0000950142-11-002088",
+     "cik": "0000030697",
      "exchanges": [
       "NYSE"
      ],
@@ -2846,18 +3404,8 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-13-360824",
-     "cik": "0000090896",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "25",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0000950134-07-006078",
-     "cik": "0000744825",
+     "accession": "0001072613-07-000089",
+     "cik": "0000045876",
      "exchanges": [
       "NYSE Arca"
      ],
@@ -2876,10 +3424,30 @@
      "reason": ""
     },
     {
-     "accession": "0000947559-24-000038",
-     "cik": "0000947559",
+     "accession": "0000950123-20-003841",
+     "cik": "0000783005",
      "exchanges": [
       "Nasdaq"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-20-104403",
+     "cik": "0001496099",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "25",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-24-003358",
+     "cik": "0001843973",
+     "exchanges": [
+      "NYSE"
      ],
      "form": "25",
      "kind": "REM",
@@ -2889,48 +3457,48 @@
    "25-NSE BREAK": [],
    "25-NSE NONE": [
     {
-     "accession": "0001143313-08-000111",
-     "cik": "0000040730",
+     "accession": "0000876661-08-000207",
+     "cik": "0000038984",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000876661-06-000599",
-     "cik": "0000073960",
+     "accession": "0000876661-18-001132",
+     "cik": "0000072971",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000876661-18-000197",
-     "cik": "0000773840",
+     "accession": "0000876661-09-000419",
+     "cik": "0000354964",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0000876661-21-001165",
-     "cik": "0001209028",
+     "accession": "0000876661-06-000497",
+     "cik": "0000884887",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001143313-11-000094",
-     "cik": "0001419428",
+     "accession": "0000876661-14-000246",
+     "cik": "0000897424",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
      "reason": "Form 25: not a common class"
     },
     {
-     "accession": "0001354457-26-000283",
-     "cik": "0001836875",
+     "accession": "0000876661-13-000133",
+     "cik": "0000899689",
      "exchanges": [],
      "form": "25-NSE",
      "kind": "NONE",
@@ -2939,8 +3507,8 @@
    ],
    "25-NSE REM": [
     {
-     "accession": "0001354457-12-000061",
-     "cik": "0000032878",
+     "accession": "0001354457-12-000163",
+     "cik": "0000739944",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2949,8 +3517,8 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-14-000087",
-     "cik": "0000778972",
+     "accession": "0001354457-25-000931",
+     "cik": "0000877422",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2959,28 +3527,18 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-21-001513",
-     "cik": "0001399529",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "25-NSE",
-     "kind": "REM",
-     "reason": ""
-    },
-    {
-     "accession": "0000876661-15-000298",
-     "cik": "0001561680",
+     "accession": "0000876661-12-000626",
+     "cik": "0001060232",
      "exchanges": [
       "NYSE"
      ],
-     "form": "25-NSE/A",
+     "form": "25-NSE",
      "kind": "REM",
      "reason": ""
     },
     {
-     "accession": "0001354457-23-000263",
-     "cik": "0001839341",
+     "accession": "0001354457-12-000144",
+     "cik": "0001090403",
      "exchanges": [
       "Nasdaq"
      ],
@@ -2989,8 +3547,18 @@
      "reason": ""
     },
     {
-     "accession": "0001354457-24-000094",
-     "cik": "0001856948",
+     "accession": "0001354457-22-000339",
+     "cik": "0001823383",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "25-NSE",
+     "kind": "REM",
+     "reason": ""
+    },
+    {
+     "accession": "0001354457-24-000702",
+     "cik": "0001846809",
      "exchanges": [
       "Nasdaq"
      ],
@@ -3001,48 +3569,48 @@
    ],
    "8-A12B BREAK": [
     {
-     "accession": "0000026172-94-000001",
-     "cik": "0000026172",
+     "accession": "0001080602-06-000018",
+     "cik": "0001080602",
      "exchanges": [],
-     "form": "8-A12B/A",
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0001193125-06-196292",
+     "cik": "0001362004",
+     "exchanges": [],
+     "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: no 12(b) table"
     },
     {
-     "accession": "0000798359-12-000109",
-     "cik": "0000798359",
+     "accession": "0001683168-20-002874",
+     "cik": "0001560143",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0001193125-15-129347",
+     "cik": "0001595097",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "BREAK",
+     "reason": "8-A12B: no exchange named"
+    },
+    {
+     "accession": "0001193125-22-171929",
+     "cik": "0001703785",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "BREAK",
      "reason": "8-A12B: a class title is unreadable"
     },
     {
-     "accession": "0000860413-17-000045",
-     "cik": "0000860413",
-     "exchanges": [],
-     "form": "8-A12B/A",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
-    },
-    {
-     "accession": "0001144204-07-030903",
-     "cik": "0000864509",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
-    },
-    {
-     "accession": "0001156214-02-000027",
-     "cik": "0001160858",
-     "exchanges": [],
-     "form": "8-A12B",
-     "kind": "BREAK",
-     "reason": "8-A12B: no exchange named"
-    },
-    {
-     "accession": "0001262463-14-000367",
-     "cik": "0001576575",
+     "accession": "0001193125-22-089073",
+     "cik": "0001846084",
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "BREAK",
@@ -3051,48 +3619,48 @@
    ],
    "8-A12B NONE": [
     {
-     "accession": "0001193125-22-159776",
-     "cik": "0000079879",
+     "accession": "0001387131-19-006829",
+     "cik": "0000707388",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001193125-16-707460",
-     "cik": "0000737468",
+     "accession": "0000752642-11-000031",
+     "cik": "0000752642",
+     "exchanges": [],
+     "form": "8-A12B",
+     "kind": "NONE",
+     "reason": "8-A12B: no common class on an exchange"
+    },
+    {
+     "accession": "0000950129-97-001817",
+     "cik": "0000880285",
      "exchanges": [],
      "form": "8-A12B/A",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0000899078-00-000249",
-     "cik": "0001043000",
+     "accession": "0001414040-14-000028",
+     "cik": "0001414040",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001104659-11-006939",
-     "cik": "0001171759",
-     "exchanges": [],
-     "form": "8-A12B/A",
-     "kind": "NONE",
-     "reason": "8-A12B: no common class on an exchange"
-    },
-    {
-     "accession": "0001437749-13-006927",
-     "cik": "0001273685",
+     "accession": "0001193125-17-355761",
+     "cik": "0001717961",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
      "reason": "8-A12B: no common class on an exchange"
     },
     {
-     "accession": "0001193125-08-004790",
-     "cik": "0001417892",
+     "accession": "0000950170-24-024385",
+     "cik": "0001835512",
      "exchanges": [],
      "form": "8-A12B",
      "kind": "NONE",
@@ -3101,38 +3669,8 @@
    ],
    "8-A12B REG": [
     {
-     "accession": "0001104659-07-021642",
-     "cik": "0000061986",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-A12B/A",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0001193125-07-166863",
-     "cik": "0000772320",
-     "exchanges": [
-      "NYSE American"
-     ],
-     "form": "8-A12B",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0001104659-15-071093",
-     "cik": "0001324404",
-     "exchanges": [
-      "NYSE"
-     ],
-     "form": "8-A12B/A",
-     "kind": "REG",
-     "reason": ""
-    },
-    {
-     "accession": "0001144204-12-023200",
-     "cik": "0001434524",
+     "accession": "0001193125-10-054637",
+     "cik": "0000732712",
      "exchanges": [
       "Nasdaq"
      ],
@@ -3141,8 +3679,8 @@
      "reason": ""
     },
     {
-     "accession": "0001193125-21-074274",
-     "cik": "0001837739",
+     "accession": "0000950131-01-503868",
+     "cik": "0001156039",
      "exchanges": [
       "NYSE"
      ],
@@ -3151,8 +3689,38 @@
      "reason": ""
     },
     {
-     "accession": "0000950103-21-011196",
-     "cik": "0001845550",
+     "accession": "0001068800-11-000026",
+     "cik": "0001337298",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001185185-10-000417",
+     "cik": "0001418133",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-21-292187",
+     "cik": "0001782223",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-A12B",
+     "kind": "REG",
+     "reason": ""
+    },
+    {
+     "accession": "0001140361-26-028966",
+     "cik": "0002017526",
      "exchanges": [
       "Nasdaq"
      ],
@@ -3161,110 +3729,262 @@
      "reason": ""
     }
    ],
-   "8-K COVER": [
+   "8-K COVER common class on an OTC venue only": [
     {
-     "accession": "0000921895-21-001121",
-     "cik": "0000922612",
-     "exchanges": [
-      "Nasdaq"
-     ],
+     "accession": "0001178913-19-001561",
+     "cik": "0001062128",
+     "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
-     "reason": ""
+     "reason": "8-K: common class on an OTC venue only"
     },
     {
-     "accession": "0001628280-25-055221",
-     "cik": "0001253689",
-     "exchanges": [
-      "Nasdaq"
-     ],
+     "accession": "0001654954-24-001856",
+     "cik": "0001101026",
+     "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
-     "reason": ""
+     "reason": "8-K: common class on an OTC venue only"
     },
     {
-     "accession": "0001564590-19-016517",
-     "cik": "0001435049",
-     "exchanges": [
-      "Nasdaq"
-     ],
+     "accession": "0000950170-24-123722",
+     "cik": "0001445283",
+     "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
-     "reason": ""
+     "reason": "8-K: common class on an OTC venue only"
     },
     {
-     "accession": "0001193125-20-079221",
-     "cik": "0001752036",
-     "exchanges": [
-      "Nasdaq"
-     ],
+     "accession": "0001493152-20-020916",
+     "cik": "0001687919",
+     "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
-     "reason": ""
+     "reason": "8-K: common class on an OTC venue only"
     },
     {
-     "accession": "0001193125-21-002054",
-     "cik": "0001793659",
-     "exchanges": [
-      "NYSE"
-     ],
+     "accession": "0001213900-25-064707",
+     "cik": "0001883984",
+     "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
-     "reason": ""
+     "reason": "8-K: common class on an OTC venue only"
     },
     {
-     "accession": "0001539497-22-001740",
-     "cik": "0001946375",
+     "accession": "0001641172-25-016360",
+     "cik": "0001900402",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: common class on an OTC venue only"
+    }
+   ],
+   "8-K COVER cover says none": [
+    {
+     "accession": "0001654954-19-005174",
+     "cik": "0001329842",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001493152-19-011460",
+     "cik": "0001386026",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001683168-23-006148",
+     "cik": "0001594968",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001193125-21-321668",
+     "cik": "0001710916",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001104659-22-079580",
+     "cik": "0001762590",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001079973-24-001064",
+     "cik": "0001916558",
      "exchanges": [],
      "form": "8-K",
      "kind": "COVER",
      "reason": "8-K: cover says none"
     }
    ],
+   "8-K COVER listed": [
+    {
+     "accession": "0001193125-24-169166",
+     "cik": "0000315293",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-19-152567",
+     "cik": "0001070750",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001180145-19-000019",
+     "cik": "0001180145",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-19-146528",
+     "cik": "0001595893",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001144204-19-027068",
+     "cik": "0001616314",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-21-288282",
+     "cik": "0001869673",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    }
+   ],
+   "8-K COVER no class read as common": [
+    {
+     "accession": "0001104659-22-046760",
+     "cik": "0000027673",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001564590-19-022338",
+     "cik": "0000798783",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001753926-22-001291",
+     "cik": "0001266806",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001104659-19-027867",
+     "cik": "0001592057",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001193125-21-353931",
+     "cik": "0001823340",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001829126-21-013421",
+     "cik": "0001846975",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    }
+   ],
    "8-K NONE": [
     {
-     "accession": "0000008947-19-000060",
-     "cik": "0000008947",
+     "accession": "0001068238-19-000110",
+     "cik": "0001269371",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0000019612-19-000107",
-     "cik": "0000019612",
+     "accession": "0001628280-19-006340",
+     "cik": "0001375796",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001654954-19-005572",
-     "cik": "0000725363",
+     "accession": "0001423869-19-000020",
+     "cik": "0001423869",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0000891092-19-005779",
-     "cik": "0000819793",
+     "accession": "0001829126-22-003433",
+     "cik": "0001726822",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001493152-19-006299",
-     "cik": "0001362703",
+     "accession": "0001607062-20-000317",
+     "cik": "0001818674",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
      "reason": "8-K: no 12(b) cover table"
     },
     {
-     "accession": "0001640334-24-000081",
-     "cik": "0001591565",
+     "accession": "0001193125-21-265530",
+     "cik": "0001856485",
      "exchanges": [],
      "form": "8-K",
      "kind": "NONE",
@@ -3274,11 +3994,11 @@
   },
   "excludes": "the documents of the samples before it",
   "per_kind": 6,
-  "seed": 20261213
+  "seed": 20261214
  },
  "venue_evidence": {
   "ciks": 13766,
   "file": "venue_evidence.jsonl.gz (one line per CIK: its parsed evidence, in acceptance order)",
-  "sha256": "ec00e4c20a128994610f7615b2c0e512a208349bdc7f4e385509efd20bd40032"
+  "sha256": "574d35831716560a584b6ade3353c13950686c3666530d11e32808a4c9c90bd1"
  }
 }
