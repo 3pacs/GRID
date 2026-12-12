@@ -5,6 +5,21 @@ Finds historically analogous macro environments using weighted cosine
 similarity with quality adjustments — completeness penalties, staleness
 penalties, temporal diversity bonuses, and exclusion windows to prevent
 clustered matches.
+
+Like units (#1304). The stored vector mixes scales: z-scores, a 0-1
+percentile, a moving-average ratio near 1.0, raw percentage points and
+fractions. Cosine similarity on those values gives every vector a shared
+constant direction, which pushes all pairs toward "similar". So before the
+similarity every dimension is centered and scaled against the vector
+library itself (:func:`library_scale`): the mean and standard deviation of
+that dimension over the cached vectors dated on or before the query date.
+A dimension the library cannot scale does not enter the similarity. The
+scaling lives here, not in the stored vector, because the classifier reads
+several dimensions in their stored units.
+
+A dimension whose unit changed between vector versions
+(``DIM_UNIT_CHANGED_AT``) is compared only between vectors on the same side
+of the change; on the other side it is treated as missing.
 """
 
 from __future__ import annotations
@@ -21,9 +36,16 @@ from sqlalchemy.engine import Engine
 from intelligence.regime.state_vector import (
     StateVector,
     DIM_NAMES,
+    DIM_UNIT_CHANGED_AT,
     DIM_WEIGHTS,
     load_cached_vectors,
 )
+
+SCALING_METHOD = "library_zscore/1"
+# Fewest library values a dimension needs before its mean and standard
+# deviation are used. Below this the dimension is left out of the similarity.
+MIN_SCALE_OBS = 30
+_MIN_SCALE_STD = 1e-9
 
 
 @dataclass(frozen=True)
@@ -34,10 +56,12 @@ class MatchedEpisode:
     match_quality: float            # adjusted score after penalties/bonuses
     dimension_contributions: dict[str, float]  # which dims drove this match
     forward_returns: dict[str, dict[int, float]]  # ticker -> {horizon_days: return}
+    vector_version: int | None = None  # unit version of the matched stored vector
 
     def to_dict(self) -> dict[str, Any]:
         return {
             'as_of_date': self.as_of_date.isoformat(),
+            'vector_version': self.vector_version,
             'similarity_score': round(self.similarity_score, 4),
             'match_quality': round(self.match_quality, 4),
             'top_drivers': dict(sorted(
@@ -60,10 +84,15 @@ class MatchResult:
     mean_quality: float
     effective_sample_size: float     # penalized N when one period dominates
     dimension_importance: dict[str, float]  # aggregate dim importance across matches
+    # How the dimensions were put on one scale for this query: method, the
+    # library size, and which dimensions were left out and why.
+    scaling: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             'query_date': self.query_date.isoformat(),
+            'vector_version': self.query_vector.vector_version,
+            'scaling': self.scaling,
             'n_matches': len(self.episodes),
             'mean_quality': round(self.mean_quality, 4),
             'effective_sample_size': round(self.effective_sample_size, 1),
@@ -73,6 +102,86 @@ class MatchResult:
             )[:10]),
             'episodes': [e.to_dict() for e in self.episodes],
         }
+
+
+# ── Like units ───────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class LibraryScale:
+    """Per-dimension center and scale taken from the vector library.
+
+    ``center`` and ``scale`` are NaN for a dimension that cannot be scaled;
+    :meth:`apply` then returns NaN for it, so it does not enter the
+    similarity.
+    """
+    center: np.ndarray
+    scale: np.ndarray
+    counts: tuple[int, ...]
+    n_library: int
+    query_version: int
+
+    def apply(self, sv: StateVector) -> np.ndarray:
+        """``sv`` on the library's scale: (value - center) / scale, NaN where not comparable."""
+        return (_like_unit_array(sv, self.query_version) - self.center) / self.scale
+
+    @property
+    def unscaled_dimensions(self) -> list[str]:
+        return [DIM_NAMES[i] for i in range(len(DIM_NAMES)) if not np.isfinite(self.scale[i])]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            'method': SCALING_METHOD,
+            'n_library': self.n_library,
+            'min_obs': MIN_SCALE_OBS,
+            'unscaled_dimensions': self.unscaled_dimensions,
+            'version_bound_dimensions': sorted(DIM_UNIT_CHANGED_AT),
+        }
+
+
+def _same_unit(dim: str, version_a: int, version_b: int) -> bool:
+    """Whether ``dim`` holds the same unit at both vector versions."""
+    changed_at = DIM_UNIT_CHANGED_AT.get(dim)
+    if changed_at is None:
+        return True
+    return (version_a >= changed_at) == (version_b >= changed_at)
+
+
+def _like_unit_array(sv: StateVector, query_version: int) -> np.ndarray:
+    """``sv.array`` with NaN wherever its unit differs from the query's version, or the value is not finite."""
+    arr = sv.array.copy()
+    arr[~np.isfinite(arr)] = np.nan
+    for i, name in enumerate(DIM_NAMES):
+        if not _same_unit(name, sv.vector_version, query_version):
+            arr[i] = np.nan
+    return arr
+
+
+def library_scale(library: list[StateVector], query_version: int) -> LibraryScale:
+    """Mean and standard deviation of each dimension over ``library``.
+
+    The caller passes only vectors dated on or before the query date, so the
+    scale uses nothing later than the query. A dimension with fewer than
+    :data:`MIN_SCALE_OBS` like-unit values, or with no spread, gets NaN.
+    """
+    n_dims = len(DIM_NAMES)
+    center = np.full(n_dims, np.nan)
+    scale = np.full(n_dims, np.nan)
+    counts = [0] * n_dims
+    if library:
+        matrix = np.vstack([_like_unit_array(v, query_version) for v in library])
+        for i in range(n_dims):
+            col = matrix[:, i]
+            col = col[np.isfinite(col)]
+            counts[i] = int(col.size)
+            if col.size < MIN_SCALE_OBS:
+                continue
+            std = float(col.std())
+            if not np.isfinite(std) or std < _MIN_SCALE_STD:
+                continue
+            center[i] = float(col.mean())
+            scale[i] = std
+    return LibraryScale(center=center, scale=scale, counts=tuple(counts),
+                        n_library=len(library), query_version=query_version)
 
 
 # ── Similarity computation ───────────────────────────────────────────────
@@ -243,7 +352,10 @@ def find_analogous_episodes(
     log.info("Finding analogous episodes for {dt}", dt=query_vector.as_of_date)
 
     # Load historical vectors
-    candidates = load_cached_vectors(engine)
+    library = load_cached_vectors(engine)
+    # The scale uses only vectors dated on or before the query date.
+    library = [c for c in library if c.as_of_date <= query_vector.as_of_date]
+    candidates = library
     if not candidates:
         log.warning("No cached state vectors — run backfill first")
         return MatchResult(
@@ -253,7 +365,10 @@ def find_analogous_episodes(
             mean_quality=0.0,
             effective_sample_size=0.0,
             dimension_importance={},
+            scaling=library_scale([], query_vector.vector_version).to_dict(),
         )
+
+    scale = library_scale(library, query_vector.vector_version)
 
     # Filter: exclude vectors within 128 days of today (need forward returns)
     max_date = query_vector.as_of_date - timedelta(days=128)
@@ -264,13 +379,13 @@ def find_analogous_episodes(
         step = len(candidates) // max_candidates
         candidates = candidates[::step]
 
-    query_arr = query_vector.array
+    query_arr = scale.apply(query_vector)
     query_decade = query_vector.as_of_date.year // 10
 
     # Score all candidates
     scored: list[tuple[float, float, StateVector, np.ndarray]] = []
     for cand in candidates:
-        cand_arr = cand.array
+        cand_arr = scale.apply(cand)
         sim, contributions = _weighted_cosine_similarity(query_arr, cand_arr, DIM_WEIGHTS)
 
         if sim < 0.3:  # skip obviously poor matches
@@ -339,6 +454,7 @@ def find_analogous_episodes(
             match_quality=quality,
             dimension_contributions=dim_contribs,
             forward_returns=forward,
+            vector_version=cand.vector_version,
         )
         episodes.append(episode)
         agg_contributions += contribs
@@ -367,6 +483,7 @@ def find_analogous_episodes(
         mean_quality=float(mean_quality),
         effective_sample_size=float(ess),
         dimension_importance=dim_importance,
+        scaling=scale.to_dict(),
     )
 
     log.info(
