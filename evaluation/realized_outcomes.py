@@ -89,6 +89,8 @@ __all__ = [
     "session_settled_utc",
     "settled_closes",
     "settled_path",
+    "ExpiryClose",
+    "expiry_close",
     "verdict_for",
     "yf_symbol",
 ]
@@ -880,6 +882,71 @@ def realize(
         note=_verdict_note(entry, close, adjusted, move, factor, rule), evidence=choice.considered,
         close=close,
     )
+
+
+@dataclass(frozen=True)
+class ExpiryClose:
+    """The settled close an instrument expiring on ``expiry`` settles on, or why there is none.
+
+    ``status`` is one of STATUS_VERDICT (``price`` is set), STATUS_PENDING or
+    STATUS_NO_DATA (``reason`` names why), exactly as :func:`realize` decides
+    for a prediction created at ``created_at`` with that expiry.
+    ``split_since_basis`` (No data ``no_price`` only) says whether a split
+    known at ``now`` falls after the basis date and on or before the session:
+    a price read outside this rule would then be on the wrong share basis.
+    """
+
+    status: str
+    session_date: date | None = None
+    price: float | None = None
+    split_factor: float | None = None
+    reason: str | None = None
+    split_since_basis: bool = False
+
+
+def expiry_close(
+    market: SettledMarket, ticker: str, expiry: Any, *, created_at: Any, now: datetime,
+    rule: GradingRule | str, grace_days: int = 4,
+) -> ExpiryClose:
+    """The expiry session's Settled close, as :func:`realize` chooses it, without a verdict.
+
+    For readers that settle something other than an oracle prediction (an
+    option's intrinsic value) on the same close: the same session choice,
+    creation boundary, admissible vintages, rule, grace and final refusals as
+    :func:`realize`; the price is put on the share basis of ``created_at``'s
+    New York date. ``rule`` is named by the caller (no default). Read errors
+    propagate.
+    """
+    known_at = _clock(now)
+    rule = _rule(rule)
+    expiry = _as_date(expiry)
+    session = expiry_session_date(ticker, expiry, lookback_days=rule.session_lookback_days)
+    if session is None:
+        return ExpiryClose(STATUS_NO_DATA, reason=REASON_NO_PRICE)
+    created = _as_utc(created_at)
+    if created is not None and created >= session_close_utc(ticker, session):
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=REASON_NO_SESSION)
+    vintages = _admissible(
+        market.close_vintages(ticker, start=session, end=session, known_at=known_at,
+                              settled_after=_settled_after(ticker)),
+        ticker, start=session, end=min(session, expiry), known_at=known_at,
+    )
+    splits = _lazy_splits(market, ticker, known_at)
+    basis_date = _created_basis_date(created_at)
+    choice = _choose(vintages, ticker, session, rule, basis_date=basis_date, splits=splits)
+    if choice.close is not None:
+        price, factor = close_in_entry_basis(choice.close, basis_date, splits())
+        return ExpiryClose(STATUS_VERDICT, session_date=session, price=price, split_factor=factor)
+    if choice.reason in (REASON_SOURCES_DISAGREE, REASON_SPLIT_CONTRADICTS_NON_SPLITTING):
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=choice.reason)
+    if known_at < session_settled_utc(ticker, session) + timedelta(days=grace_days):
+        return ExpiryClose(STATUS_PENDING, session_date=session)
+    if choice.reason == REASON_SPLIT_BASIS_UNCORROBORATED:
+        return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=choice.reason)
+    split_since = basis_date is not None and any(
+        basis_date < e.effective_date <= session for e in splits())
+    return ExpiryClose(STATUS_NO_DATA, session_date=session, reason=REASON_NO_PRICE,
+                       split_since_basis=split_since)
 
 
 # ── Live grading ────────────────────────────────────────────────────────────
