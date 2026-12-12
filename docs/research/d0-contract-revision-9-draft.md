@@ -64,7 +64,8 @@ operator decided both:
   No evidence either way is (a), and (b) is never assumed.
 - **Ruling B.** One sealed, pinned run counts the events whose filer-to-price-file link depends on facts after the
   acceptance. Those events are excluded and counted as (a), with no separate threshold. If a cell goes over 10 %, the
-  family is HOLD, and a point-in-time identity rebuild is proposed, not built.
+  family is HOLD, and a point-in-time identity rebuild is proposed, not built. Its checks look only at the filers
+  whose link resolved; a co-registrant that did not resolve can owe that to later facts too, which goes uncounted.
 - **Ruling C (2026-12-12).** An event whose link rests on a contested (conflict-flagged) `security_master` ticker row
   is also excluded as (a): the export chose that stretch's primary holder with facts that can postdate the event. G3
   settles a file's owner on its last traded day, so the check covers any contested row, on the file's ticker or on

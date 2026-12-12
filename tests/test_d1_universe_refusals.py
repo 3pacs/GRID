@@ -271,6 +271,9 @@ def test_a_contest_on_an_unresolved_co_registrant_excludes_the_event(tmp_path):
     assert one(tmp_path / "alone", row("k2", [20], "2016-06-15", "MEMBER", 20))["class"] == "READ"
     # A co-registrant with no security_master entity is skipped (G3 stops it before any owner call).
     assert one(tmp_path / "noent", row("k3", [20, 99], "2016-06-15", "MEMBER", 20, resolved=[20]))["class"] == "READ"
+    # A resolved CIK with no entity is still an input error.
+    with pytest.raises(R.RefusalMeasureError, match="resolved CIK 99 has no security_master entity"):
+        one(tmp_path / "noent2", row("k4", [20, 99], "2016-06-15", "MEMBER", 20, resolved=[20, 99]))
 
 
 def test_an_export_without_a_conflict_flag_is_refused(tmp_path):

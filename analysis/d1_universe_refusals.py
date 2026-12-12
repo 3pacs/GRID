@@ -382,9 +382,10 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
         "ruling": "operator 2026-12-11 on #1129, 'Yes, all three': (a) missing data counts as a section 5.4 rule 1 "
                   "exclusion; (b) provably not a member is outside the universe; no evidence either way is (a); an "
                   "identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold; "
-                  "operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker, or another ticker of the "
-                  "filer's entity that carries a file, has a conflict-flagged security_master ticker row open on or "
-                  "after the session before acceptance is EXCLUDED as (a)",
+                  "operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker, or another ticker "
+                  "that carries a file and was ever held by the entity of any filer CIK (resolved or not), has a "
+                  "conflict-flagged security_master ticker row open on or after the session before acceptance is "
+                  "EXCLUDED as (a)",
         "rule": {"order": "OUTSIDE_NOT_LISTED (for every filer CIK, the last state-moving filing before A is an 8-K cover "
                           "saying None or showing the common only on an OTC venue), then "
                           "IDENTITY_LOOK_AHEAD, then OUTSIDE_BELOW_FLOOR, then READ (G3 MEMBER listed through the "
