@@ -6,8 +6,8 @@ from datetime import date
 from typing import Any
 
 from loguru import logger as log
-from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy import bindparam, inspect, text
+from sqlalchemy.engine import Connection, Engine
 from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS, include_schwab_rows
 
 # ``oracle_models`` columns the scorer and weight evolution write from every
@@ -18,6 +18,74 @@ from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS, include_schwab_
 # reach admin requests only (Codex review 6029863205). Everyone else gets the
 # public cohort's own counts and P&L, and no model-state column.
 MODEL_STATE_ADMIN_ONLY = ("weight", "sharpe", "last_updated")
+
+# ── Rescores the scoreboard reads (#1583) ───────────────────────────────────
+# Owner's ruling on #1583 (2026-12-11): "yes, have the scoreboard read the rescores". The scoreboard
+# reads a prediction's rescore in place of its stored verdict and return ONLY for the scoring
+# versions listed here; no other version is read, however recent. ``oracle_expiry_close_v3`` holds
+# the 1,013 stale-zero misses rescored under the live grading rule (scripts/rescore_stale_zero_misses.py).
+# The 11-06 versions (oracle_rescore_hindsight_v1, oracle_rescore_split_adjusted_v1) were not part
+# of the ruling and stay out. Adding a version here is an owner decision.
+#
+# Only a Verdict rescore (status 'verdict', a hit/partial/miss and a return) replaces the stored
+# outcome; a No data rescore leaves the stored row as it is. ``oracle_predictions`` is never written.
+# Every rescore is exploratory hindsight (``official`` is FALSE by a CHECK constraint on the table),
+# so every figure says how many of its scored rows read a rescore (``rescored``) and which versions
+# (``verdict_basis``): the numbers are never silently swapped.
+SCOREBOARD_RESCORE_VERSIONS: tuple[str, ...] = ("oracle_expiry_close_v3",)
+RESCORE_TABLE = "oracle_prediction_rescores"
+
+# The stored predictions (public cohort), with an allowlisted Verdict rescore in place of the stored
+# verdict and return. Within the allowlist the newest rescore of a prediction wins (the table holds
+# at most one row per prediction and version).
+_RESCORED_SOURCE = (
+    "(SELECT p.id, p.model_name, p.ticker, p.expiry, p.dedup_keep, p.recording_policy,"
+    " CASE WHEN r.prediction_id IS NULL THEN p.verdict ELSE r.verdict END AS verdict,"
+    " CASE WHEN r.prediction_id IS NULL THEN p.pnl_pct ELSE r.pnl_pct END AS pnl_pct,"
+    " CASE WHEN r.prediction_id IS NULL THEN 0 ELSE 1 END AS rescored"
+    " FROM " + VISIBLE_ORACLE_PREDICTIONS + " p"
+    " LEFT JOIN (SELECT prediction_id, verdict, pnl_pct,"
+    " ROW_NUMBER() OVER (PARTITION BY prediction_id ORDER BY rescored_at DESC, scoring_version) AS rn"
+    " FROM " + RESCORE_TABLE +
+    " WHERE scoring_version IN :rescore_versions AND status = 'verdict'"
+    " AND verdict IN ('hit', 'partial', 'miss') AND pnl_pct IS NOT NULL) r"
+    " ON r.prediction_id = p.id AND r.rn = 1)"
+)
+# The same columns when there is no rescore table (an older database): every row is as stored.
+_STORED_SOURCE = (
+    "(SELECT p.id, p.model_name, p.ticker, p.expiry, p.dedup_keep, p.recording_policy, p.verdict,"
+    " p.pnl_pct, 0 AS rescored FROM " + VISIBLE_ORACLE_PREDICTIONS + " p)"
+)
+_RESCORED_SCORED = "SUM(CASE WHEN rescored = 1 AND verdict IN ('hit','miss','partial') THEN 1 ELSE 0 END)"
+
+
+def _has_rescores(conn: Connection) -> bool:
+    try:
+        return bool(inspect(conn).has_table(RESCORE_TABLE))
+    except Exception as exc:  # noqa: BLE001 - an unreadable catalog reads as no rescores, and says so
+        log.warning("Rescore table check failed: {e}", e=str(exc))
+        return False
+
+
+def _scored_query(conn: Connection, sql: str) -> Any:
+    """``sql`` with ``{source}`` bound to the predictions as the scoreboard scores them."""
+    if _has_rescores(conn):
+        return text(sql.replace("{source}", _RESCORED_SOURCE)).bindparams(
+            bindparam("rescore_versions", value=list(SCOREBOARD_RESCORE_VERSIONS), expanding=True))
+    return text(sql.replace("{source}", _STORED_SOURCE))
+
+
+def verdict_basis(rescored: int, scored: int) -> dict[str, Any]:
+    """How a figure's scored rows were read: stored verdicts, or an allowlisted rescore for some."""
+    return {
+        "rescore_versions": list(SCOREBOARD_RESCORE_VERSIONS),
+        "rescored": rescored,
+        "stored": max(scored - rescored, 0),
+        "official": False,
+        "note": ("Scored rows read the stored verdict, except rows with a rescore under an allowlisted "
+                 "version (owner's ruling on #1583), which read the rescore. Rescores are exploratory "
+                 "hindsight, not official verdicts."),
+    }
 
 
 def _coerce_int(value: Any) -> int:
@@ -50,10 +118,7 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
     where_sql, params = _ticker_filter_sql(tickers)
     today = date.today()
     params["today"] = today
-    with engine.connect() as conn:
-        row = conn.execute(
-            text(
-                f"""
+    sql = f"""
                 SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN verdict = 'hit' THEN 1 ELSE 0 END) AS hits,
@@ -64,13 +129,13 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
                     SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS total_pnl,
                     SUM(CASE WHEN verdict = 'pending' AND expiry > :today THEN 1 ELSE 0 END) AS active,
                     SUM(CASE WHEN verdict = 'pending' AND expiry <= :today THEN 1 ELSE 0 END) AS awaiting_score,
-                    SUM(CASE WHEN verdict = 'no_data' THEN 1 ELSE 0 END) AS unscorable
-                FROM {VISIBLE_ORACLE_PREDICTIONS} oracle_predictions
+                    SUM(CASE WHEN verdict = 'no_data' THEN 1 ELSE 0 END) AS unscorable,
+                    {_RESCORED_SCORED} AS rescored
+                FROM {{source}} oracle_predictions
                 {where_sql}
                 """
-            ),
-            params,
-        ).fetchone()
+    with engine.connect() as conn:
+        row = conn.execute(_scored_query(conn, sql), params).fetchone()
 
     total = _coerce_int(row[0] if row else 0)
     hits = _coerce_int(row[1] if row else 0)
@@ -83,6 +148,7 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
     active = _coerce_int(row[7] if row else 0)
     awaiting_score = _coerce_int(row[8] if row else 0)
     unscorable = _coerce_int(row[9] if row else 0)
+    rescored = _coerce_int(row[10] if row else 0)
 
     return {
         "total_predictions": total,
@@ -104,6 +170,8 @@ def _fetch_overall_stats(engine: Engine, tickers: list[str] | None = None) -> di
         "mean_signed_return_pct": round(avg_pnl, 2) if avg_pnl is not None else None,
         "accuracy": _prediction_accuracy(hits, misses, partials),
         "total_pnl": round(total_pnl, 2),
+        # How many scored rows read an allowlisted rescore instead of the stored verdict (#1583).
+        "verdict_basis": verdict_basis(rescored, scored),
     }
 
 
@@ -115,14 +183,16 @@ _MODEL_ROWS_SQL = """
                            SUM(CASE WHEN verdict = 'miss' THEN 1 ELSE 0 END) AS misses,
                            SUM(CASE WHEN verdict = 'partial' THEN 1 ELSE 0 END) AS partials,
                            SUM(CASE WHEN verdict = 'pending' THEN 1 ELSE 0 END) AS pending,
-                           SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS pnl
-                    FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions
+                           SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS pnl,
+                           """ + _RESCORED_SCORED + """ AS rescored
+                    FROM {source} oracle_predictions
                     WHERE dedup_keep = TRUE
                     GROUP BY model_name
                 )
                 SELECT om.name, om.weight, COALESCE(s.made, 0),
                        COALESCE(s.hits, 0), COALESCE(s.misses, 0), COALESCE(s.partials, 0),
-                       COALESCE(s.pnl, 0), om.sharpe, om.description, COALESCE(s.pending, 0)
+                       COALESCE(s.pnl, 0), om.sharpe, om.description, COALESCE(s.pending, 0),
+                       COALESCE(s.rescored, 0)
                 FROM oracle_models om
                 LEFT JOIN stats s ON s.model_name = om.name
 """
@@ -146,7 +216,7 @@ def _fetch_model_rows(engine: Engine, include_schwab: Any = False) -> list[dict[
     admin = include_schwab_rows(include_schwab)
     order = " ORDER BY om.weight DESC, om.name" if admin else " ORDER BY om.name"
     with engine.connect() as conn:
-        rows = conn.execute(text(_MODEL_ROWS_SQL + order)).fetchall()
+        rows = conn.execute(_scored_query(conn, _MODEL_ROWS_SQL + order)).fetchall()
 
     models: list[dict[str, Any]] = []
     for row in rows:
@@ -169,6 +239,7 @@ def _fetch_model_rows(engine: Engine, include_schwab: Any = False) -> list[dict[
                 "description": row[8] or "",
                 "total_scored": total_scored,
                 "basis": "oracle_predictions dedup_keep",
+                "rescored": _coerce_int(row[10]),
             }
         )
     return models
@@ -190,7 +261,8 @@ def _fetch_ticker_rows(
 
     with engine.connect() as conn:
         rows = conn.execute(
-            text(
+            _scored_query(
+                conn,
                 f"""
                 SELECT ticker,
                        COUNT(*) AS total,
@@ -199,8 +271,9 @@ def _fetch_ticker_rows(
                        SUM(CASE WHEN verdict = 'partial' THEN 1 ELSE 0 END) AS partials,
                        SUM(CASE WHEN verdict = 'pending' THEN 1 ELSE 0 END) AS pending,
                        AVG(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct END) AS avg_pnl,
-                       SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS total_pnl
-                FROM {VISIBLE_ORACLE_PREDICTIONS} oracle_predictions
+                       SUM(CASE WHEN verdict IN ('hit','miss','partial') THEN pnl_pct ELSE 0 END) AS total_pnl,
+                       {_RESCORED_SCORED} AS rescored
+                FROM {{source}} oracle_predictions
                 {where_sql}
                 GROUP BY ticker
                 {order_sql}
@@ -244,6 +317,7 @@ def _fetch_ticker_rows(
             "accuracy": _prediction_accuracy(hits, misses, partials),
             "avg_pnl": round(avg_pnl, 2) if avg_pnl is not None else None,
             "total_pnl": round(_coerce_float(row[7]) or 0.0, 2),
+            "rescored": _coerce_int(row[8]),
         }
         if include_calibration:
             item["calibration"] = calibration_by_ticker.get(raw_ticker)
@@ -273,16 +347,17 @@ def build_oracle_ticker_rollup(
 def _fetch_recording_cohorts(engine: Engine) -> dict[str, dict[str, Any]]:
     """Keep newly recorded reference forecasts apart from unqualified history."""
     with engine.connect() as conn:
-        rows = conn.execute(text("""
+        rows = conn.execute(_scored_query(conn, """
             SELECT recording_policy, COUNT(*),
                    SUM(CASE WHEN verdict = 'pending' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN verdict = 'no_data' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN verdict IN ('hit', 'partial', 'miss') THEN 1 ELSE 0 END),
-                   AVG(CASE WHEN verdict IN ('hit', 'partial', 'miss') THEN pnl_pct END)
-            FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions WHERE dedup_keep = TRUE GROUP BY recording_policy
+                   AVG(CASE WHEN verdict IN ('hit', 'partial', 'miss') THEN pnl_pct END),
+                   """ + _RESCORED_SCORED + """
+            FROM {source} oracle_predictions WHERE dedup_keep = TRUE GROUP BY recording_policy
         """)).fetchall()
     cohorts = {key: {"total": 0, "pending": 0, "unscorable": 0, "scored": 0,
-                     "other": 0, "mean_signed_return_pct": None}
+                     "other": 0, "mean_signed_return_pct": None, "rescored": 0}
                for key in ("oracle_forward_v2", "oracle_external_v2", "legacy")}
     for row in rows:
         total, pending, unavailable, scored = (_coerce_int(row[i]) for i in range(1, 5))
@@ -290,6 +365,7 @@ def _fetch_recording_cohorts(engine: Engine) -> dict[str, dict[str, Any]]:
             "total": total, "pending": pending, "unscorable": unavailable, "scored": scored,
             "other": total - pending - unavailable - scored,
             "mean_signed_return_pct": _coerce_float(row[5]),
+            "rescored": _coerce_int(row[6]),
         }
     return cohorts
 
@@ -311,4 +387,6 @@ def build_oracle_scoreboard(engine: Engine, ticker_limit: int = 30, include_schw
         "by_ticker": ticker_rollup["by_ticker"],
         "calibration": calibration_data,
         "recording_cohorts": _fetch_recording_cohorts(engine),
+        # The basis of every count above (the overall line carries the same block).
+        "verdict_basis": ticker_rollup["overall"]["verdict_basis"],
     }

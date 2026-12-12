@@ -122,7 +122,7 @@ def test_recording_cohorts_do_not_turn_legacy_wins_into_prospective_results():
     cohorts = sb._fetch_recording_cohorts(eng)
     assert cohorts["oracle_forward_v2"] == {
         "total": 2, "pending": 1, "unscorable": 1, "scored": 0, "other": 0,
-        "mean_signed_return_pct": None,
+        "mean_signed_return_pct": None, "rescored": 0,
     }
     assert cohorts["legacy"]["scored"] == 3
     assert cohorts["oracle_external_v2"]["total"] == 1
