@@ -395,7 +395,7 @@ def _annual_clean(seg: str) -> str:
     return " ".join(seg.split()).strip(" :;,.")
 
 
-_IN_UNITS = re.compile(_COMMON_NOUN.pattern + r"[^.;]{0,60}?\bincluded\s+(?:as\s+(?:a\s+)?part\s+of|in)\s+the\s+units?\b",
+_IN_UNITS = re.compile(_COMMON_NOUN.pattern + r"(?:[^.;]|\.(?=\d)){0,60}?\bincluded\s+(?:as\s+(?:a\s+)?part\s+of|in)\s+the\s+units?\b",
                        re.I)
 
 

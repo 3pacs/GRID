@@ -91,10 +91,12 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
     by: dict[int, list[V.Evidence]] = collections.defaultdict(list)
     docs, kinds = collections.Counter(), collections.Counter()
     parsed: list[dict] = []
+    ignored: dict = {}
     with gzip.open(out / "venue_filings.jsonl.gz", "rt") as fh:
         for line in fh:
             r = json.loads(line)
             if "summary" in r:
+                ignored = r["summary"].get("ignored_amendments", {})
                 continue
             form, at = r["form"], _accepted(r["accepted"])
             if form in V.BREAK_FORMS:
@@ -125,6 +127,9 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
             kinds[(form.split("/")[0], ev.kind, ev.reason)] += 1
             by[int(r["cik"])].append(ev)
     summary = {"documents": {f"{f} {s}": n for (f, s), n in sorted(docs.items())},
+               # the operator's condition: a 10-K/A counts only if shown to state the 12(b) classes as of its own
+               # acceptance; nothing shows that, so none is read, and the record says which (stage 1 counts them)
+               "annual_amendments_not_read": dict(sorted(ignored.items())),
                "evidence": [{"form": f, "kind": k, "reason": why, "n": n} for (f, k, why), n in sorted(kinds.items())]}
     return by, summary, parsed
 

@@ -761,6 +761,8 @@ def test_10k_one_exchange_rule_does_not_count_a_spac_class_included_in_the_units
     ev = V.parse_10k_cover(T0, _K.format(rows=spac))
     assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), "10-K: no class read as common")
     assert V.parse_8k_cover(T0, _COVER.format(rows=spac)).exchanges == frozenset()  # as the 8-K reader reads it
+    par = spac.replace("Class A ordinary shares included", "Class A ordinary shares, par value $0.0001 per share, included")
+    assert V.parse_10k_cover(T0, _K.format(rows=par)).reason == "10-K: no class read as common"  # a decimal par value
     own_row = ("Units, each consisting of one share of Class A common stock and one-third of one warrant MBAC.U New York "
                "Stock Exchange Class A Common Stock, par value $0.0001 per share MBAC New York Stock Exchange")
     assert V.parse_10k_cover(T0, _K.format(rows=own_row)).exchanges == frozenset({"NYSE"})
