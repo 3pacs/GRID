@@ -4,7 +4,7 @@
  "state": "DRAFT",
  "closed_at": null,
  "contract": "d0-contract-v0",
- "contract_revision": 8,
+ "contract_revision": 9,
  "issue": "#1129",
  "drafted_by": "Claude (research owner)",
  "drafted_at": "2026-12-11",

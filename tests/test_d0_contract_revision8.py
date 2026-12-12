@@ -1,4 +1,6 @@
-"""The signed D0 contract revision 8 (independent reviewer = an independent Claude reviewer session).
+"""D0 contract revision 8 (independent reviewer = an independent Claude reviewer session), signed 2026-12-08 and
+superseded by revision 9 (2026-12-12). History: these tests read the revision 8 file rebuilt from the signed file
+(tests/_d0_contract_history.py), whose body hashes to the revision 8 pin.
 
 Revision 8 was drafted as ten anchored replacements against the pinned revision 7 body, reviewed
 (ACCEPT at eb8babcb) and applied at signing on 2026-12-08. These tests rebuild the revision 7 body by
@@ -15,9 +17,10 @@ from pathlib import Path
 
 from analysis import d0_admission as A
 from analysis import d0_manifest as M
+from tests._d0_contract_history import REVISION_8_BODY_SHA256, revision_8_file
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE = (ROOT / M.CONTRACT_PATH).read_text(encoding="utf-8").replace("\r\n", "\n")
+FILE = revision_8_file()
 DRAFT = json.loads((ROOT / "docs/research/d0-contract-revision-8-draft.json").read_text(encoding="utf-8"))
 REVISION_7_BODY_SHA256 = "9bcb00213bc2bfef0f0dcfecc3e0bcc3ef698a1f84ef8a6ab203bde2ff899665"
 FILL = DRAFT["filled_at_signing"]
@@ -42,7 +45,7 @@ BASE = _rebuild_revision_7()
 
 
 def applied() -> str:
-    """The signed file (kept as a function so the structural checks read as before)."""
+    """The revision 8 file (kept as a function so the structural checks read as before)."""
     return FILE
 
 
@@ -53,8 +56,8 @@ def between(text: str, start: str, end: str) -> str:
 def test_the_signed_body_is_revision_8_pinned_and_rebuilds_to_the_revision_7_pin():
     assert DRAFT["base_revision"] == 7 and DRAFT["status"].startswith("APPLIED")
     assert DRAFT["base_body_sha256"] == REVISION_7_BODY_SHA256 == M.body_sha256(M.contract_body(BASE))
-    assert M.body_sha256(M.contract_body(FILE)) == M.D0_CONTRACT_BODY_SHA256 != REVISION_7_BODY_SHA256
-    assert "**revision 8**" in M.contract_body(FILE) and M.D0_CONTRACT_BODY_SHA256 not in FILE
+    assert M.body_sha256(M.contract_body(FILE)) == REVISION_8_BODY_SHA256 != REVISION_7_BODY_SHA256
+    assert "**revision 8**" in M.contract_body(FILE) and REVISION_8_BODY_SHA256 not in FILE
     assert FILL == {"{SIGNED_AT}": "2026-12-08", "{OPERATOR_GO}": "Yes, both", "{REVIEWED_HEAD}": "eb8babcb"}
 
 
@@ -164,8 +167,10 @@ def test_the_manifest_names_the_new_reviewer_and_keeps_codex_as_history():
     assert r["agent"] == "Claude (independent reviewer session)" and r["named_at"] == "2026-12-08"
     assert r["contract_revision"] == 8 and r["signed"] is False
     assert [h["agent"] for h in r["history"]] == ["Codex"] and r["history"][0]["first_pass"]["verdict"] == "REQUEST_CHANGES"
-    assert m["revision"] == 8 and m["contract_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
-    assert m["research_owner"]["signature"]["revision"] == 8 and m["research_owner"]["signature"]["admits_nothing"] is True
+    assert m["revision"] >= 8 and m["contract_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
+    sigs = [m["research_owner"]["signature"], *m["research_owner"].get("signature_history", [])]
+    eight = [g for g in sigs if g["revision"] == 8]
+    assert len(eight) == 1 and eight[0]["date"] == "2026-12-08" and eight[0]["admits_nothing"] is True
 
 
 def test_a_signed_reviewer_object_must_carry_a_session_id():

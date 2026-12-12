@@ -1,9 +1,12 @@
-"""The D0 contract revision 9 draft (the G15 route for D1 price-only closes, and the listing-venue rule).
+"""The signed D0 contract revision 9 (the G15 route for D1 price-only closes, the listing-venue rule, D1 refusals).
 
-The draft is a set of anchored replacements against the signed revision 8 body. These tests check that it applies
-mechanically, changes only the sentences it names, leaves every other rule untouched, and that the statement the
-operator signs names this exact draft. Applying it is a separate commit after the operator's signature and an
-independent reviewer's ACCEPT (contract section 10.7).
+Revision 9 was drafted as anchored replacements against the signed revision 8 body. The operator signed the
+statement naming the draft (SSH, namespace grid-d0-contract), an independent reviewer session accepted the draft at
+a2f5392f (ACCEPT_WITH_NOTES, contract section 10.7), and the research owner applied it on 2026-12-12. The draft and
+statement stay byte-for-byte as signed; ``docs/research/d0-contract-revision-9.applied.json`` records the fills.
+
+These tests verify the signature, rebuild the revision 8 body from the signed file to its pin, check that applying
+the draft with the recorded fills gives exactly the signed file, and keep every structural check of the draft.
 """
 
 from __future__ import annotations
@@ -12,20 +15,34 @@ import difflib
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from analysis import d0_admission as A
 from analysis import d0_manifest as M
+from tests._d0_contract_history import (
+    REVISION_8_BODY_SHA256,
+    REVISION_9_APPLIED,
+    SIGNED_FILE,
+    revision_8_file,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE = (ROOT / M.CONTRACT_PATH).read_text(encoding="utf-8").replace("\r\n", "\n")
+FILE = revision_8_file()  # the base the draft was written against
 DRAFT_PATH = ROOT / "docs/research/d0-contract-revision-9-draft.json"
 DRAFT = json.loads(DRAFT_PATH.read_text(encoding="utf-8"))
 STATEMENT = (ROOT / "docs/research/d0-contract-revision-9.statement").read_text(encoding="utf-8")
-FILL = {"{SIGNED_AT}": "2099-01-01", "{REVIEWED_HEAD}": "0" * 8, "{OPERATOR_SIG_SHA256}": "0" * 64}
+FILL = REVISION_9_APPLIED["filled_at_signing"]
+SIG_PATH = ROOT / "docs/research/d0-contract-revision-9.statement.sig"
+PUB_PATH = ROOT / "docs/research/d0-contract-operator.pub"
+OPERATOR_KEY_FINGERPRINT = "SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc"
+REVISION_9_BODY_SHA256 = "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"
 
 
-def applied(text: str = FILE) -> str:
+def mechanically_applied(text: str = FILE) -> str:
     for c in DRAFT["changes"]:
         assert text.count(c["anchor"]) == 1, c["section"]
         text = text.replace(c["anchor"], c["replacement"], 1)
@@ -34,15 +51,35 @@ def applied(text: str = FILE) -> str:
     return text
 
 
+def applied() -> str:
+    """The signed file (kept as a function so the structural checks of the draft read as before)."""
+    return SIGNED_FILE
+
+
 def between(text: str, start: str, end: str) -> str:
     return text[text.index(start): text.index(end)]
 
 
-def test_the_draft_is_based_on_the_pinned_revision_8_body_and_is_unsigned():
-    assert DRAFT["base_revision"] == 8
-    assert DRAFT["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256 == M.body_sha256(M.contract_body(FILE))
+def test_the_signed_file_is_the_draft_applied_with_the_recorded_fills_and_is_pinned():
+    assert DRAFT["base_revision"] == 8 and DRAFT["base_body_sha256"] == REVISION_8_BODY_SHA256
+    assert M.body_sha256(M.contract_body(FILE)) == REVISION_8_BODY_SHA256
+    assert mechanically_applied() == SIGNED_FILE
+    assert M.body_sha256(M.contract_body(SIGNED_FILE)) == M.D0_CONTRACT_BODY_SHA256 == REVISION_9_BODY_SHA256
+    assert REVISION_9_APPLIED["body_sha256"] == REVISION_9_BODY_SHA256
+    assert REVISION_9_APPLIED["base_body_sha256"] == REVISION_8_BODY_SHA256
+    assert "**revision 9 signed by the research owner 2026-12-12**" in M.contract_body(SIGNED_FILE)
+    assert M.D0_CONTRACT_BODY_SHA256 not in SIGNED_FILE
+    assert FILL == {"{SIGNED_AT}": "2026-12-12", "{REVIEWED_HEAD}": "a2f5392fca2c2efb923b5581452ece95e2782f39",
+                    "{OPERATOR_SIG_SHA256}": "71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7"}
+
+
+def test_the_signed_draft_and_statement_are_unchanged():
+    # editing either would break the sha256 chain the signature covers; the applied record says it is applied
     assert DRAFT["status"] == "DRAFT_UNSIGNED"
-    assert "**revision 8**" in M.contract_body(FILE) and "10.8" not in M.contract_body(FILE)
+    assert hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest() == REVISION_9_APPLIED["draft_sha256"] == \
+        "ef5e2b81dc72e0d82d9f4a9b9b3e3cac04908a80aac6960c3b237ba715dead94"
+    assert hashlib.sha256(SIG_PATH.read_bytes()).hexdigest() == REVISION_9_APPLIED["signature_sha256"] == \
+        FILL["{OPERATOR_SIG_SHA256}"]
 
 
 def test_the_statement_names_this_exact_draft_and_the_base_pin():
@@ -51,15 +88,43 @@ def test_the_statement_names_this_exact_draft_and_the_base_pin():
     assert lines["contract"] == "d0-contract-v0" and lines["revision"] == "9" and lines["issue"] == "#1129"
     assert lines["draft"] == "docs/research/d0-contract-revision-9-draft.json"
     assert lines["draft_sha256"] == hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
-    assert lines["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
+    assert lines["base_body_sha256"] == REVISION_8_BODY_SHA256
     assert '"go with both recommendations"' in STATEMENT and '"Yes, all three"' in STATEMENT
     assert '"Yes, exclude them"' in STATEMENT
     assert '"Yes, add 10-K covers"' in STATEMENT
     assert "qualifies nothing and admits nothing" in STATEMENT
 
 
+def test_the_operator_key_fingerprint_is_pinned():
+    pub = PUB_PATH.read_text(encoding="utf-8").split()
+    assert pub[0] == "ssh-ed25519" and len(pub) >= 2
+    import base64
+    digest = base64.b64encode(hashlib.sha256(base64.b64decode(pub[1])).digest()).decode().rstrip("=")
+    assert f"SHA256:{digest}" == OPERATOR_KEY_FINGERPRINT == REVISION_9_APPLIED["operator_key_fingerprint"]
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen is not installed")
+def test_the_statement_signature_verifies_against_the_operator_key(tmp_path: Path):
+    # a throwaway allowed-signers file in tmp_path; the repository's allowed_signers is never edited
+    signers = tmp_path / "allowed_signers"
+    signers.write_text("operator " + PUB_PATH.read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")
+    statement = (ROOT / "docs/research/d0-contract-revision-9.statement").read_bytes()
+    ok = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "operator", "-n", "grid-d0-contract",
+                         "-s", str(SIG_PATH)], input=statement, capture_output=True, check=False)
+    assert ok.returncode == 0, ok.stderr.decode()
+    assert OPERATOR_KEY_FINGERPRINT in ok.stdout.decode()
+    bad = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "operator", "-n", "grid-d0-contract",
+                          "-s", str(SIG_PATH)], input=statement + b"x", capture_output=True, check=False)
+    assert bad.returncode != 0  # the check is not vacuous: one changed byte fails it
+    wrong_ns = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "operator", "-n", "other",
+                               "-s", str(SIG_PATH)], input=statement, capture_output=True, check=False)
+    assert wrong_ns.returncode != 0
+
+
 def test_every_anchor_occurs_once_and_the_result_keeps_one_body():
     out = applied()
+    for c in DRAFT["changes"]:
+        assert FILE.count(c["anchor"]) == 1, c["section"]
     assert out.count("<!-- D0-CONTRACT-BODY-BEGIN -->") == 1 and out.count("<!-- D0-CONTRACT-BODY-END -->") == 1
     assert not re.search(r"\{(SIGNED_AT|REVIEWED_HEAD|OPERATOR_SIG_SHA256)\}", out)
     assert set(FILL) == set(DRAFT["placeholders"])

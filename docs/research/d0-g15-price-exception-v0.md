@@ -968,6 +968,11 @@ covers after a removal. These six draw from the three v0 sources only, so they a
      Only then does the research owner apply the draft and re-pin the body hash. Until it is applied, a
      qualified G15 would still face §5.4 and §8 as written.
 
+     **Applied 2026-12-12.** The operator signed the statement, an independent reviewer session accepted the draft
+     at `a2f5392f` (ACCEPT_WITH_NOTES), and the research owner applied it. The fills and pins are recorded in
+     `docs/research/d0-contract-revision-9.applied.json`, and the signed revision's test is
+     `tests/test_d0_contract_revision9.py`. The G15 closure draft now names contract revision 9.
+
      Even after it is applied, the admission code (`d0_admission.input_errors`, the G14 verifier) needs its own
      reviewed change to recognise a price input read under the exception. Until then no D1 price input is
      `ADMITTED`.
