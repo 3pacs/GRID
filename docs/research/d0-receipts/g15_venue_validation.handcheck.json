@@ -913,6 +913,13 @@
    "verdict": "CONSERVATIVE"
   }
  ],
+ "final_parser": {
+  "note": "After this check, an empty 12(b) cover table was split out of \"says none\" as its own reading, which proves nothing (second review of #1671). Two documents of this sample are empty tables; under the final parser they read as \"8-K: cover table empty\". So 10 of the 12 proving-reading documents here are still proving readings, all AGREE",
+  "now_cover_table_empty": [
+   "0001104659-22-079580",
+   "0001079973-24-001064"
+  ]
+ },
  "proof_readings": {
   "agree": 12,
   "documents": 12,
@@ -923,7 +930,7 @@
  "venue_evidence_sha256": "574d35831716560a584b6ade3353c13950686c3666530d11e32808a4c9c90bd1",
  "verdicts": {
   "AGREE": "the reading matches the document",
-  "CONSERVATIVE": "the reading leans toward refusal though a reading that keeps the company existed: unreadable, a missed registration, or no class read as common. It never proves a company was not listed (only a cover saying None or showing the common on OTC only does)",
+  "CONSERVATIVE": "the reading leans toward refusal though a reading that keeps the company existed: unreadable, a missed registration, or no class read as common. By itself it never proves a company was not listed: only a cover saying None or showing the common on OTC only does, and any later listing filing, however read, voids that proof",
   "WRONG": "the reading can keep a company listed, or prove it was not listed, when the document says otherwise"
  }
 }

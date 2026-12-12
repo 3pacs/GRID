@@ -824,7 +824,7 @@
      "window": "holdout"
     }
    ],
-   "venue_evidence_sha256": "574d35831716560a584b6ade3353c13950686c3666530d11e32808a4c9c90bd1",
+   "venue_evidence_sha256": "50ce0edde3b45257493d2478ca1118799f62cef5162dee979ca157e9d3739cc6",
    "validation_handcheck": {
     "AGREE": 63,
     "CONSERVATIVE": 15,
@@ -841,7 +841,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "8f9761348f4cfcb4575f147290ab441a8422e8342f5013a23e0b4f0b879dd935"
+   "sha256": "9cc0c75e3a3320b29cbc31db65b5bc4f8274e19458cf6e57aa77852853a7a544"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -957,11 +957,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "42fca1fc5519eb52584d43b9dfcfc621b2a92dcc795bddb1e16708a68487d0e1"
+   "sha256": "7eb8c7b1f63c14f6e771ed89de35f9a51e92fc86065a4c27d6231e17883636a1"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "a84871b14f634caea10701a7ebab16aaea800b2a39435524d1d3ae4c2d4dbfb6"
+   "sha256": "cf34d44f12543d50bb9aebee91e61f35bf71f1c75e658d1d19ae96a8aaa0bb85"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -973,27 +973,31 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_receipt.py",
-   "sha256": "888a83027f7424a5a76c5cbdcfbe8ecff40c161d7b010cd451ca23be8dd9009c"
+   "sha256": "009496316935050712a350153e9c705b3e90cf982ff045fd8eea712970481dcb"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "eebb6b4e4b8fd5babc71e2f995a6fb01336a460d0d2150ed92f4d39733ddf4ef"
+   "sha256": "5dd9ca593fb2147cc440bae705e83a634f86c14ee4fc59081fe28cf73497c659"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
-   "sha256": "e131cafd1bfba893fb05a7eaad15a472cc80196b8f0a251243b8f99e03d89bf3"
+   "sha256": "8f03051999731561a517ce02dc056dad5be9b53e877ad9a229d7c1addea7e1ab"
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "6126c9d705f7c64c5dc281508b81921ce315f046b2a1ac451f58d43489437a0c"
+   "sha256": "e412d167823eed8a73660bd8bf3411b365fb075eb56b870d708989cebca640c6"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "861b2d1d25b3365eac5f52d8a3b7d1a66450c75e9994fcde8f3794c8824e3704"
+   "sha256": "96c64f7dc9ed4daefbd792b335fe09801493bcc8ad9a61035d5151e0ebe47db1"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",
    "sha256": "dd156fac058bd25848c299d06788844fa86c7a138c3ad2b33006655df76c9cce"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_proof.handcheck.json",
+   "sha256": "506e1dc5bec45bab8a7cead1000a94aa73dc94085b410c81dff83435c7854956"
   }
  ],
  "qualified": false,
