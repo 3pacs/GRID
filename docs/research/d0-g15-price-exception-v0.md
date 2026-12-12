@@ -362,7 +362,10 @@ rule (#1671) read three sources; v1 adds the 10-K cover, as below.
   - a table laid out by column or naming its exchange in a sentence ("Each class is registered on the New York
     Stock Exchange"). When such a table names a common class and exactly one venue, and that venue is an exchange,
     the common class is read as on it. A SPAC's "Class A shares included as part of the units" does not count as a
-    common class here, as the row reader does not count it.
+    common class here, as the row reader does not count it. In code the rule is tried whenever the rows give no
+    listing: there are none, a class title cannot be read, or no row reads as common. Of its 511 readings, 363
+    come from tables whose rows read cleanly with none as common, and 148 from tables with a title it cannot read
+    (second review of #1673). Without the rule these would be not listed and breaks.
 
 Three registration-change forms that the rule does not parse are breaks: 10-12B, 8-K12B and 15-12B. So are a
 listing filing whose table cannot be read and a paper or missing document. After a break, the state is unknown
