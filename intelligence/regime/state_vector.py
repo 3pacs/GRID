@@ -55,6 +55,7 @@ State vectors are cached in the `regime_state_vectors` table.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
@@ -129,6 +130,25 @@ STATE_DIMENSIONS: list[DimensionSpec] = [
 
 DIM_NAMES = [d.name for d in STATE_DIMENSIONS]
 DIM_WEIGHTS = np.array([d.weight for d in STATE_DIMENSIONS], dtype=np.float64)
+
+# Version of the stored vector's units. A reader that compares vectors (the
+# analog matcher) must not compare a dimension across a version that changed
+# its unit.
+#   1: ``breakeven_5y`` is the raw T5YIE percentage (the T5YIE stats lookup
+#      always missed, because ``DERIVED:`` series were skipped). Rows written
+#      before the version key existed are version 1.
+#   2: ``breakeven_5y`` is z-scored against T5YIE's own point-in-time mean
+#      and standard deviation, like the other level dimensions (#1304).
+VECTOR_VERSION = 2
+LEGACY_VECTOR_VERSION = 1
+# Dimension -> the version at which its unit changed. A vector at or above
+# that version holds a different unit from one below it.
+DIM_UNIT_CHANGED_AT: dict[str, int] = {'breakeven_5y': 2}
+# Series that feed a DERIVED: dimension and are z-scored like a plain level.
+_DERIVED_NORM_SERIES: tuple[str, ...] = ('T5YIE',)
+# A standard deviation at or below this is no spread (a constant series'
+# float std is ~1e-16, not 0), so no z-score is formed from it.
+_MIN_NORM_STD = 1e-9
 
 
 # ── Publication lags (modeled availability) ──────────────────────────────
@@ -315,6 +335,11 @@ class StateVector:
     # _fill_vix_trailing_gap). Cached rows written before this field existed
     # read back as None.
     vix_basis: str | None = None
+    # Unit version of ``values`` (see VECTOR_VERSION). A freshly computed
+    # vector carries the current version; a cached row carries the version it
+    # was written at, and a row written before the key existed reads back as
+    # LEGACY_VECTOR_VERSION.
+    vector_version: int = VECTOR_VERSION
 
     @property
     def array(self) -> np.ndarray:
@@ -334,6 +359,7 @@ class StateVector:
             'stale_dimensions': list(self.stale_dimensions),
             'price_basis': self.price_basis,
             'vix_basis': self.vix_basis,
+            'vector_version': self.vector_version,
             'cached': self.cached,
         }
 
@@ -830,6 +856,11 @@ def _get_normalization_stats(
         series_stats = _series_norm_stats(reader, dim.series_id)
         if series_stats is not None:
             stats[dim.series_id] = series_stats
+    for series_id in _DERIVED_NORM_SERIES:
+        if series_id not in stats:
+            series_stats = _series_norm_stats(reader, series_id)
+            if series_stats is not None:
+                stats[series_id] = series_stats
     return stats
 
 
@@ -919,6 +950,7 @@ def compute_state_vector(engine: Engine, as_of: date | None = None) -> StateVect
         price_basis=price_basis,
         cached=False,
         vix_basis=vix_basis,
+        vector_version=VECTOR_VERSION,
     )
 
 
@@ -943,7 +975,11 @@ def _compute_dimension(
             return None
         val = float(series.iloc[-1])
         stats = norm_stats.get('T5YIE')
-        return _zscore_normalize(val, stats[0], stats[1]) if stats else val
+        # Version 2: a z-score or nothing. Without usable stats the raw
+        # percentage would be stored among z-scores, so the value is missing.
+        if not stats or not math.isfinite(stats[1]) or stats[1] <= _MIN_NORM_STD:
+            return None
+        return _zscore_normalize(val, stats[0], stats[1])
 
     if dim.series_id == 'DERIVED:SPY_MA_RATIO':
         return _ma_ratio(spy_prices, 50, 200)
@@ -1074,6 +1110,7 @@ def cache_state_vector(engine: Engine, sv: StateVector) -> None:
         dim_dict["__price_basis__"] = sv.price_basis
     if sv.vix_basis is not None:
         dim_dict["__vix_basis__"] = sv.vix_basis
+    dim_dict["__vector_version__"] = sv.vector_version
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -1098,6 +1135,14 @@ def cache_state_vector(engine: Engine, sv: StateVector) -> None:
 MIN_CACHE_COMPLETENESS = 0.4
 
 
+def _stored_vector_version(vec_dict: dict) -> int:
+    """The unit version a cached row was written at; rows without the key are version 1."""
+    raw = vec_dict.get("__vector_version__")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= LEGACY_VECTOR_VERSION:
+        return raw
+    return LEGACY_VECTOR_VERSION
+
+
 def _row_to_state_vector(row: tuple, *, cached: bool) -> StateVector:
     dt, vec_json, comp, stale = row
     vec_dict = vec_json if isinstance(vec_json, dict) else json.loads(vec_json)
@@ -1110,6 +1155,7 @@ def _row_to_state_vector(row: tuple, *, cached: bool) -> StateVector:
         price_basis=vec_dict.get("__price_basis__"),
         cached=cached,
         vix_basis=vec_dict.get("__vix_basis__"),
+        vector_version=_stored_vector_version(vec_dict),
     )
 
 
