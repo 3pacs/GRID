@@ -23,7 +23,8 @@ FILE = (ROOT / M.CONTRACT_PATH).read_text(encoding="utf-8").replace("\r\n", "\n"
 R9_APPLIED = json.loads((ROOT / "docs/research/d0-contract-revision-9.applied.json").read_text(encoding="utf-8"))
 DRAFT_PATH = ROOT / "docs/research/d0-contract-revision-10-draft.json"
 DRAFT = json.loads(DRAFT_PATH.read_text(encoding="utf-8"))
-STATEMENT = (ROOT / "docs/research/d0-contract-revision-10.statement").read_text(encoding="utf-8")
+STATEMENT_PATH = ROOT / "docs/research/d0-contract-revision-10.statement"
+STATEMENT = STATEMENT_PATH.read_text(encoding="utf-8")
 FILL = {"{SIGNED_AT}": "2099-06-30", "{REVIEWED_HEAD}": "1" * 8, "{OPERATOR_SIG_SHA256}": "1" * 64}
 
 
@@ -369,7 +370,22 @@ BINDING = (
     ("The day-0 move C₀ / P₋₁ − 1, the 60-session volatility, the strengths given to `analysis/d1_ranking.py` and "
      "rule 6's zero-move test all use these adjusted closes, for the burn-in's breakpoints and every window event "
      "alike. Liquidity is each session's raw close times its raw volume."),
-    "(C₀ = P₋₁ on rule 5's adjusted closes)",
+    "(C₀ = P₋₁ on rule 5's adjusted closes, the move rounded to 10 decimal places)",
+    # the fifth review of #1689: revision 9's rule 4 on the forward window
+    ("**Order.** Each event gets one class, in this order: (b); below the floor, measured only on bars available by "
+     "D (rule 3); not eligible (rule 6's zero move); read; any other event is input-excluded: (a), late, unknown "
+     "availability, revised, missing input, or a missing or unmapped SIC, each counted by kind. An event whose floor "
+     "cannot be measured on bars available by D is input-excluded, not below the floor."),
+    ("**Denominator.** A cell's eligible events are its read events plus its input-excluded events. Rule 2's "
+     "window-open test and the cell's input and outcome 10 % tests (§5.3, counted separately) use that denominator. "
+     "The declare-all baseline is the cell's read events."),
+    ("**Per cell.** Each cell counts over its own look's events (rule 7). Rule 4's sentence that a family's input "
+     "exclusions are the same in both of its horizon cells does not apply forward."),
+    ('Forward, "the event\'s price request" is the input bars read by D: from the first bar of the 60-session '
+     "volatility window through day 0."),
+    ("A version change takes effect on the first session its version runs; that session may begin a span but not "
+     "continue one."),
+    "A capture that stores only some bars has run; a bar it did not store is missing (rule 8).",
     "still makes the event `EXCLUDED_INPUT`; §5.1 says nothing of a zero move.",
     ("An event's +h exit session is day +h, so the +5 horizon runs from the entry open on day +1 to the close of "
      "day +5. A horizon is matured once the first scheduled price capture after 20:00 ET on its exit session has run "
@@ -427,7 +443,7 @@ def test_the_new_gap_rows_are_exact() -> None:
 
 # The whole binding text of the draft: every anchored change, §10.9 included. Any edit to it, however small, must
 # be made here too, on purpose. The semantic pins above say what each sentence means; this says nothing else moved.
-CHANGES_SHA256 = "84100c580320636db48b869b58dff3cb0e6ba502c6ab26d26d4b7bc1f53bcaed"
+CHANGES_SHA256 = "2cf5499b39cc5827af33c3e73b0d1b156b58f502b795d070c9079b2f6b85b153"
 
 
 def test_the_whole_binding_text_is_pinned() -> None:
@@ -462,6 +478,8 @@ def test_the_sic_table_is_pinned_row_for_row_in_order() -> None:
 
 def test_the_statement_is_pinned_line_for_line() -> None:
     draft_sha = hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
+    raw = STATEMENT_PATH.read_bytes()  # the operator signs bytes: LF line ends, one final newline
+    assert b"\r" not in raw and raw.endswith(b"\n") and not raw.endswith(b"\n\n")
     assert STATEMENT.splitlines() == [
         "grid-d0-contract-statement/1",
         "contract: d0-contract-v0",

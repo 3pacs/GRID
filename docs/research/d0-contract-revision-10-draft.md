@@ -5,7 +5,7 @@ Drafted 2026-12-12 by the research owner (Claude), on the operator's rulings on 
 - "Yes, all three" (items 2, 7 and 8 of `docs/research/d1-forward-readiness-plan-v0.md`);
 - "Yes, use SIC codes" (the sector source, which supersedes item 7's Tiingo sector).
 
-The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `5574e34b8517a61cc4dbee73302b7e475e4d4c8dd35333a14a65005ce23caab6`. It is a set of anchored replacements against the signed revision 9 body, pinned at `ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590`. `tests/test_d0_contract_revision10_draft.py` checks that it applies mechanically, changes only what it names, and only adds text to §5 and §9.
+The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `c47cd229bb2609e92ff1ecf35cb9a11171bc36bd2606d63c1b8ba5d4486ac825`. It is a set of anchored replacements against the signed revision 9 body, pinned at `ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590`. `tests/test_d0_contract_revision10_draft.py` checks that it applies mechanically, changes only what it names, and only adds text to §5 and §9.
 
 ## What it changes
 - **§10.9, new, with 12 rules.** Forward D1 is a new registration, D1-F1-FWD and D1-F2-FWD, and historical D1 stays parked. The section also sets:
@@ -18,7 +18,7 @@ The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `5574e
   - the zero day-0 move and event weeks;
   - a power gate from §5.3's placeholder variances, used as a count trigger for the one look (n_T ≥ 644, 156-week cap);
   - outcome prices read from raw Tiingo bars as total returns;
-  - revision 9's rules on the forward window;
+  - revision 9's rules on the forward window, with rule 4's class order, 10 % denominator and per-cell counts restated for it;
   - the frozen spec's forward entries;
   - the earlier collector plans superseded;
   - what the revision does not do.
