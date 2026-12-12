@@ -27,6 +27,7 @@ import numpy as np
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.prices import session_close, session_has_closed, session_on_or_before
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -757,20 +758,36 @@ def _get_congressional_signal(conn, ticker: str) -> str:
 
 
 def _get_price_near(conn, ticker: str, target_date: date) -> float | None:
-    """Get price at or near a specific date."""
+    """Close of the session ``target_date`` names, or ``None``.
+
+    The session is the latest NYSE session on or before ``target_date``; it
+    must have closed, and no earlier session stands in for it
+    (``evaluation.prices``, "One session's close"). Its completed close
+    first, then its own options_daily_signals row (an intraday capture),
+    then its own raw_series row. A reaction with either side unavailable is
+    left unscored by the callers.
+    """
+    session = session_on_or_before(target_date)
+    if session is None or not session_has_closed(session):
+        return None
+
+    close = session_close(conn, ticker, session)
+    if close is not None:
+        return close
+
     row = conn.execute(visible_sql("""
         SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-        WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
-        ORDER BY signal_date DESC LIMIT 1
-    """), {"t": ticker, "d": target_date}).fetchone()
+        WHERE ticker = :t AND signal_date = :d AND spot_price > 0
+        LIMIT 1
+    """), {"t": ticker, "d": session}).fetchone()
     if row:
         return float(row[0])
 
     row = conn.execute(text("""
         SELECT value FROM raw_series
-        WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
-        ORDER BY obs_date DESC LIMIT 1
-    """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
+        WHERE series_id = :sid AND obs_date = :d AND pull_status = 'SUCCESS'
+        ORDER BY pull_timestamp DESC LIMIT 1
+    """), {"sid": f"YF:{ticker}:close", "d": session}).fetchone()
     return float(row[0]) if row else None
 
 

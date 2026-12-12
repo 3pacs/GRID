@@ -30,7 +30,6 @@ from intelligence import trust_scorer
 from intelligence.trust_scorer import (
     EVALUATION_WINDOWS,
     MOVE_THRESHOLD_PCT,
-    PRICE_LOOKBACK_DAYS,
     _get_price_near_date,
     score_pending_signals,
 )
@@ -433,9 +432,13 @@ def test_rows_inside_their_window_are_left_alone(prices):
 
 
 def test_price_lookup_sql_is_pit_bounded(monkeypatch):
-    """Same lookup the insider rule uses: ``obs_date <= target`` and
-    ``pull_timestamp <= as_of`` on raw_series, ``signal_date <= target`` on
-    options_daily_signals, all as bound parameters."""
+    """Same lookup the insider rule uses. Every read is for the one session
+    the target date names (2026-09-01 is a Tuesday, closed by ``as_of``):
+    the completed close, that day's own options_daily_signals row, then
+    raw_series bounded to that session and to ``pull_timestamp <= as_of``.
+    All values are bound parameters. Before 2026-12-09 the options read was
+    ``signal_date <= target`` and the raw read went 45 days back
+    (tests/test_close_readers_own_day.py)."""
     monkeypatch.setattr(trust_scorer, "_fetch_yfinance_price", lambda ticker, d: None)
     conn = _ScorerConn()
     target = date(2026, 9, 1)
@@ -446,20 +449,28 @@ def test_price_lookup_sql_is_pit_bounded(monkeypatch):
     assert price is None  # stub has no closes; yfinance fallback stubbed out
     opts = [(sql, p) for sql, p in conn.calls if "FROM options_daily_signals" in sql]
     assert len(opts) == 1
-    assert "signal_date <= :d" in opts[0][0]
+    assert "signal_date = :d" in opts[0][0] and "signal_date <=" not in opts[0][0]
     assert opts[0][1] == {"t": "AAPL", "d": target}
 
-    raw = [(sql, p) for sql, p in conn.calls if "FROM raw_series" in sql]
+    # The completed close is asked first, through store.observations.
+    completed = [p for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" in sql]
+    assert completed and all(
+        p["sid"] == "YF:AAPL:close" and p["start"] == p["as_of"] == target and p["as_of_ts"] == as_of
+        for p in completed
+    )
+
+    raw = [(sql, p) for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" not in sql]
     assert len(raw) == 1
     sql, params = raw[0]
     assert "obs_date <= :d" in sql
+    assert "obs_date >= :lo" in sql
     assert "pull_timestamp <= :as_of" in sql
     assert "pull_status = 'SUCCESS'" in sql
     assert "ORDER BY obs_date DESC, pull_timestamp DESC" in sql
     assert params == {
         "sid": "YF:AAPL:close",
         "d": target,
-        "lo": target - timedelta(days=PRICE_LOOKBACK_DAYS),
+        "lo": target,
         "as_of": as_of,
     }
     # No value is ever interpolated into the statement text.
@@ -474,7 +485,7 @@ def test_price_lookup_defaults_as_of_to_now(monkeypatch):
 
     _get_price_near_date(_engine_for(conn), "AAPL", date(2026, 9, 1))
 
-    raw = [p for sql, p in conn.calls if "FROM raw_series" in sql]
+    raw = [p for sql, p in conn.calls if "FROM raw_series" in sql and "source_catalog" not in sql]
     assert len(raw) == 1
     assert raw[0]["as_of"].tzinfo is not None
     assert before <= raw[0]["as_of"] <= datetime.now(timezone.utc)

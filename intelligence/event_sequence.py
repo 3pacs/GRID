@@ -32,6 +32,7 @@ from typing import Any
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.prices import session_closes
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -240,25 +241,48 @@ def _get_price_series(
 ) -> list[tuple[datetime, float]]:
     """Fetch daily close prices for lead-time computation.
 
+    One price per session, each the session's own: its completed close when
+    one is on record (``evaluation.prices.session_closes``), else its own
+    options_daily_signals row (an intraday capture). A session with neither
+    is absent from the series; no other day fills it. raw_series YF closes
+    are read only when neither source has any row in the window.
+
     Returns list of (datetime, price) sorted chronologically.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days + 10)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days + 10)
     prices: list[tuple[datetime, float]] = []
 
+    def _day(value: Any) -> date:
+        if isinstance(value, datetime):
+            return value.date()
+        return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
     with engine.connect() as conn:
-        # Try options_daily_signals first (has spot_price)
+        by_day: dict[date, float] = dict(
+            session_closes(conn, ticker, start=cutoff.date(), end=now.date(), as_of_ts=now)
+        )
+        closes = len(by_day)
+
+        # The session's own options capture where no completed close is on record
         rows = conn.execute(visible_sql("""
             SELECT signal_date, spot_price
             FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
             WHERE ticker = :t AND signal_date >= :c AND spot_price > 0
             ORDER BY signal_date
         """), {"t": ticker, "c": cutoff.date()}).fetchall()
+        for r in rows:
+            by_day.setdefault(_day(r[0]), float(r[1]))
 
-        if rows:
-            for r in rows:
-                dt = datetime(r[0].year, r[0].month, r[0].day, tzinfo=timezone.utc) if isinstance(r[0], date) else r[0]
-                prices.append((dt, float(r[1])))
-            return prices
+        if by_day:
+            log.debug(
+                "{t} price series: {c} completed closes, {s} own-day options captures",
+                t=ticker, c=closes, s=len(by_day) - closes,
+            )
+            return [
+                (datetime(d.year, d.month, d.day, tzinfo=timezone.utc), price)
+                for d, price in sorted(by_day.items())
+            ]
 
         # Fallback: raw_series YF close
         rows = conn.execute(text("""
