@@ -23,16 +23,16 @@ The operator's ruling lets D1 go first with its own stores and receipts, built o
 Three new tables hold every forward-D1 input GRID stores. Each is **insert-only and immutable**: UPDATE, DELETE and TRUNCATE are refused by triggers set `ENABLE ALWAYS`. A changed value is a new row, never an edit. Each row carries:
 - `retrieved_at` (clock 3), the caller's record of when the response arrived;
 - `stored_at`, the transaction start, stamped by the database. A caller's value is refused, and so is a `retrieved_at` after `stored_at`;
-- `row_sha256`, a hash of the row's canonical content written by its producer, which readers recompute;
+- `row_sha256`, the hash of the row's version, written by its producer and recomputed by readers (for a snapshot, `body_sha256` plays this part). `analysis/d1_visibility.row_sha256` fixes it: only the columns in `CONTENT_COLUMNS` (a filing's form, filer CIKs, acceptance instant, Items and 12(b) table; a bar's raw open, close, volume, dividend and split factor), numbers in their shortest exact decimal form, instants in UTC, CIKs and Items sorted, compact JSON. Observation metadata never makes a new version: retrieval and store clocks, producer, run, source URL, response bytes, request ticker;
 - `producer_version` and `run_id`.
 
 | Store | Key (one receipt per key) | Holds | Written by |
 |---|---|---|---|
 | `d1_edgar_filings` | accession | One row per distinct observation of an EDGAR filing: form, filer CIKs, acceptance instant (clock 2), Items for an 8-K, the 12(b) cover table for an 8-K or 10-K cover, source URL, hash of the bytes fetched. It covers the 8-Ks of D1-F1 and D1-F2 and the forms the venue rule reads (8-A12B, Form 25 and 25-NSE, 10-12B, 8-K12B, 15-12B, 10-K and 10-KT covers, and their amendments). | the forward EDGAR collector (plan item 4) |
-| `d1_price_bars` | permanent id and session date | One row per distinct observation of a Tiingo daily bar by permanent id: close, volume, adjusted open and close, dividend, split factor, response hash. A revised bar is a second version of its key. | the price capture (plan item 5) |
-| `d1_snapshots` | kind and session date | One snapshot per kind per session, taken before D. `security_master`: the `security_master` and `security_identifiers` rows the universe run reads for that day's filers. `company_list`: Tiingo's company list (permanent id, ticker, flags, sector, industry), the sector source the operator chose (plan item 7). The body is gzip of canonical JSON; `body_sha256` hashes the JSON. | the universe-and-identity run (plan item 6) |
+| `d1_price_bars` | permanent id and session date | One row per distinct version of a Tiingo daily bar by permanent id: the raw open, close, volume, dividend and split factor, and the response hash. Adjusted prices are not stored: Tiingo restates a past bar's adjusted prices after every later dividend or split, which would make false revisions. They are derived at read time from the raw fields. A changed raw value is a second version of its key. | the price capture (plan item 5) |
+| `d1_snapshots` | kind and session date | One snapshot per kind per session, taken before D. `security_master`: the `security_master` and `security_identifiers` rows the universe run reads for that day's filers. `company_list`: Tiingo's company list (permanent id, ticker, active and depositary-receipt flags), which links tickers to permanent ids. On GRID's Tiingo plan it carries no sector outside the Dow 30 (`docs/reference/SMALLCAP_UNIVERSE.md`), so the sector source is set in revision 10. The body is gzip of canonical JSON; `body_sha256` hashes the JSON. | the universe-and-identity run (plan item 6) |
 
-An identical re-observation is the same version: the unique constraint drops it. Two different observations of one key are two versions, and the reader sees both.
+An identical re-observation is the same version. The unique constraint refuses it, so producers insert with `ON CONFLICT DO NOTHING`. Two different versions of one key are two rows, and the reader sees both. A snapshot retaken with other content is a second version too, so a retake before D excludes that day's events as revised: it is a repair, and it is counted.
 
 **Outcome prices are not inputs.** The day +1 open and the +5 and +20 closes are outcome-clock observations (§2.2), read under the outcome contract after each horizon matures. They need no clock-4 receipt. Revision 10 names the outcome contract.
 
@@ -53,8 +53,8 @@ This is G13's mechanism (G13 design §3), with one simplification. A `people_eve
 The fill trigger (`d1_receipt_fill`, `BEFORE INSERT ... FOR EACH ROW`), in order:
 1. refuses caller values in the evidence fields;
 2. refuses a store outside the three, before any catalog lookup, and refuses unless the store's three guards (`_insert_only`, `_no_truncate`, `_stamp`) are present and `ENABLE ALWAYS`;
-3. reads every row of the key in one statement, which is one snapshot;
-4. refuses a key with no rows, and any seen row still in progress. Within a snapshot, a visible row still in progress can only be this transaction's own, a subtransaction included. The check extends each `xmin` with the current epoch, as G13's step 4 does;
+3. refuses a price or snapshot key not in its one canonical form, `<id>|YYYY-MM-DD`, and splits it into the store's key columns, so the unique index serves the read. It then reads every row of the key in one statement, which is one snapshot;
+4. refuses a key with no rows, and any seen row still in progress. Within a snapshot, a visible row still in progress can only be this transaction's own, a subtransaction or the receipt statement itself included. Each 32-bit `xmin` is widened to 64 bits by its signed 32-bit distance from the current xid. A subtransaction's xid is larger than its parent's, so widening by "same epoch unless larger", as G13 §3.4 step 4 words it, would miss it: the first review of this design reproduced a receipt accepted before its row committed. G13 carries the same wording and needs the same fix;
 5. stamps `snapshot_not_before = transaction_timestamp()`, then `visible_by = clock_timestamp()`, `receipt_xid` and `seen_row_ids`;
 6. refuses if a seen row was stored after `visible_by`, which would mean the server clock stepped back.
 
@@ -109,7 +109,7 @@ On a session day (times ET):
 | D (20:00) | cutoff | |
 | after D | the universe and decision run replays every input at C = D, and writes the decision log | the calculation (clock 5) may come later; only inputs proven visible by D are used |
 
-A filing stored after the snapshot but before D has no identity snapshot. Its event is excluded and counted.
+A filing stored after the snapshot but before D has no identity rows stored by D. Its event is `EXCLUDED_LATE_INPUT`, counted.
 
 **Seeding before the window is sound.** A receipt needs only to be before D. Earlier listing filings, which the venue rule reads back to EDGAR's start, and the warm-up bars of each 60-session window can be loaded and receipted once before the window opens. Their receipts then precede every forward D. The burn-in (plan item 9) is still needed to compute the breakpoints and to measure exclusions.
 
@@ -125,15 +125,18 @@ A filing stored after the snapshot but before D has no identity snapshot. Its ev
 - this document;
 - the DDL sketch;
 - the pure replay rule;
-- 18 pure tests;
-- 8 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 25 pure tests;
+- 13 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
-- insert-only, also under `session_replication_role = replica`;
+- insert-only on all four tables, also under `session_replication_role = replica`;
 - the database-stamped `stored_at`;
-- the receipt's refusals (caller evidence, not the first write, no rows, an unknown store, a guard not `ENABLE ALWAYS`);
-- that a temporary table named like a store does not shadow it inside the receipt;
-- one snapshot per kind and session;
+- the receipt's refusals: caller evidence, not the first write, no rows, an unknown store, a non-canonical key, a guard not `ENABLE ALWAYS`;
+- that a write in the receipt statement or a subtransaction is refused, and step 4 alone refuses a subtransaction's row when the first-write trigger is off. Both fail under the old widening;
+- that a concurrent uncommitted row is not seen, and makes the strict replay `AMBIGUOUS` once it commits;
+- a receipt under REPEATABLE READ;
+- that a temporary table named like a store does not shadow it inside the receipt (it fails without the search_path pin);
+- a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
 **Does not ship, each a separate approval or PR:**
@@ -150,23 +153,26 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 When the migration PR is ready, the approval it needs is:
 
 > **Approve merging the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` on every push deploy, so this one approval covers both the merge and the DDL. The migration is `docs/research/d1-forward-receipts-ddl-v0.sql` as reviewed, as one alembic revision. It:
-> 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, with their sequences, unique constraints and three indexes. The runtime role `grid` gets `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences, and nothing else;
+> 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, with their primary keys and sequences, unique constraints and three indexes. The tables are owned by the role that runs the migration. deploy.yml runs alembic with the runtime's database URL, so that is the runtime role `grid`. `grid` is also granted `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences;
 > 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to the stores' schema, `pg_catalog` and then `pg_temp`;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger, function or role.
 >
-> It writes no row, produces no receipt, changes no writer and starts nothing. Its downgrade drops the four tables only while all are empty.
+> It writes no row, produces no receipt, changes no writer and starts nothing. Its downgrade locks the four tables, refuses unless all are empty, then drops them and the four functions.
 
 **Before asking for that approval, the PR would:**
 - pass an independent fresh-Claude review at its head sha;
 - pass the migration-replay CI job;
 - run `tests/test_d1_visibility_receipts_pg.py` on the migration itself, on PostgreSQL 14 and 15, in the CI step that fails when the tests skip.
 
-The tables are new, so the deploy role owns them and no ownership check on an existing table is needed. Where the runtime role is also the owner, insert-only rests on the triggers rather than on the grant, as for `gateway_decision_records`.
+- report, in the PR, the role that owns the new tables after the migration replay (a deploy-role ownership check).
+
+**Ownership and what it means.** The runtime role owns the tables, so insert-only rests on the triggers, not on the grant, as for `gateway_decision_records`. The owner can disable a trigger, write around it and enable it again. The receipt's step 2 sees only the triggers' state at receipt time. So the receipts are evidence that a writer following the reviewed code path wrote what they show. They are not evidence against the runtime role acting deliberately (section 8). A separate owning role would close that gap. It is a role change, so it is not part of this ask.
 
 ## 8. Trust boundary and limits
 
-- **Receipts are evidence against the runtime role, not the database owner.** A superuser or the tables' owner can disable triggers or write around them. Step 2 sees only the triggers' state at receipt time, not their history.
+- **Receipts bind the reviewed code path, not the runtime role.** The runtime role owns the tables (section 7). It, any superuser, and anything that runs as it can disable a trigger, write around it and re-enable it. Step 2 sees only the triggers' state at receipt time, not their history. Each producer's qualification (§10.7) checks that it never alters a trigger or table, and that every write goes through the stores' insert path.
 - **`retrieved_at` is the producer's claim.** The database bounds it by `stored_at` but cannot check it. Clock 4 rests on database clocks only.
 - **A receipt proves visibility, not correctness.** Whether a bar or a filing is right is the producer's and the reviewer's question. Two versions of one key exclude the event; they are never resolved.
+- **A withdrawal is not represented.** Contract §2.1 asks receipts to cover retractions. A forward D1 row is an observation, never retracted, and the stores have no withdrawal row. If a source withdraws a filing or a bar before D, the stores still show it. That limit is stated, not solved. The decision is made at D from what was observed.
 - **Nothing here covers history.** Rows retrieved after the fact for historical sessions keep their clock-4 status line (G13 design §8.1). Historical D1 stays parked.

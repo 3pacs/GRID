@@ -124,3 +124,43 @@ def test_the_sketch_is_not_a_migration_and_names_no_host() -> None:
     bad = re.compile(r"grid-svr|gridz4|/data/|/home/|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
     for text_ in (DESIGN, SQL):
         assert not bad.search(text_)
+
+
+def test_a_duplicate_row_id_fails_closed() -> None:
+    v = V.visible_at([rc(1, 5, {1})], [row(1, 1), row(1, 1)], D, accepted_producers=P)
+    assert v.status == V.INCONSISTENT and "more than once" in v.reason
+
+
+BAR = {"perma_ticker": "US000000000038", "request_ticker": "ABC", "session_date": datetime(2027, 3, 1).date(),
+       "open": 10.5, "close": "10.50", "volume": 1000, "div_cash": 0, "split_factor": 1.0,
+       "retrieved_at": T0, "producer_version": "capture-v1", "run_id": "r1"}
+
+
+def test_the_row_hash_ignores_metadata_and_number_formatting() -> None:
+    from decimal import Decimal
+
+    h = V.row_sha256("d1_price_bars", BAR)
+    same = dict(BAR, open=Decimal("10.500"), close=10.5, volume="1000", div_cash="0.00", split_factor=1,
+                request_ticker="XYZ", retrieved_at=D, producer_version="capture-v2", run_id="r9")
+    assert V.row_sha256("d1_price_bars", same) == h
+    assert V.row_sha256("d1_price_bars", dict(BAR, close=10.51)) != h  # a real revision
+    assert V.row_sha256("d1_price_bars", dict(BAR, div_cash=0.25)) != h
+
+
+def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
+    f = {"accession": "0000320193-27-000010", "form": "8-K", "filer_ciks": ["0000000002", "0000000001"],
+         "acceptance_utc": T0, "items": ["9.01", "2.02"], "cover_12b": {"rows": [["Common", "AAPL", "Nasdaq"]]},
+         "body_sha256": "a" * 64, "source_url": "u"}
+    h = V.row_sha256("d1_edgar_filings", f)
+    assert V.row_sha256("d1_edgar_filings", dict(f, filer_ciks=["0000000001", "0000000002"], items=["2.02", "9.01"],
+                                                 body_sha256="b" * 64, source_url="v")) == h
+    assert V.row_sha256("d1_edgar_filings", dict(f, items=["2.02"])) != h
+
+
+@pytest.mark.parametrize(("store", "row_", "exc"), [
+    ("d1_snapshots", {}, ValueError), ("d1_price_bars", {"close": 1}, ValueError),
+    ("d1_price_bars", dict(BAR, close=float("nan")), ValueError), ("d1_price_bars", dict(BAR, close=True), TypeError),
+])
+def test_the_row_hash_refuses_bad_input(store, row_, exc) -> None:
+    with pytest.raises(exc):
+        V.row_sha256(store, row_)

@@ -57,14 +57,15 @@ CREATE TABLE d1_edgar_filings (
     stored_at        TIMESTAMPTZ NOT NULL DEFAULT transaction_timestamp(),
     producer_version TEXT NOT NULL,
     run_id           TEXT NOT NULL,
-    UNIQUE (accession, row_sha256)                  -- an identical re-observation is the same version
+    UNIQUE (accession, row_sha256)                  -- an identical re-observation is refused: producers insert ON CONFLICT DO NOTHING
 );
 CREATE INDEX ON d1_edgar_filings (acceptance_utc);
 CREATE INDEX ON d1_edgar_filings USING gin (filer_ciks);
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Store 2: Tiingo daily bars by permanent id. Key: perma_ticker || '|' || session_date (YYYY-MM-DD).
--- The fields are Tiingo's, as analysis/d1_price_snapshot.py reads them, plus the raw volume for liquidity.
+-- The raw fields only (open, close, volume, dividend, split factor). Adjusted prices are derived from these at
+-- read time, never stored: Tiingo restates past adjusted prices after each dividend or split.
 -- ---------------------------------------------------------------------------------------------------------
 
 CREATE TABLE d1_price_bars (
@@ -75,8 +76,6 @@ CREATE TABLE d1_price_bars (
     open             NUMERIC,
     close            NUMERIC NOT NULL,
     volume           NUMERIC NOT NULL,
-    adj_open         NUMERIC,
-    adj_close        NUMERIC NOT NULL,
     div_cash         NUMERIC NOT NULL,
     split_factor     NUMERIC NOT NULL,
     response_sha256  TEXT NOT NULL CHECK (response_sha256 ~ '^[0-9a-f]{64}$'),
@@ -89,10 +88,10 @@ CREATE TABLE d1_price_bars (
 );
 
 -- ---------------------------------------------------------------------------------------------------------
--- Store 3: daily snapshots. Key: kind || '|' || session_date. One per kind per session.
+-- Store 3: daily snapshots. Key: kind || '|' || session_date. One per kind per session, normally.
 --   security_master: the security_master and security_identifiers rows the universe run reads for the day's
 --                    filers, taken before D;
---   company_list:    Tiingo's company list (permanent id, ticker, flags, sector, industry), taken before D.
+--   company_list:    Tiingo's company list (permanent id, ticker, active and depositary-receipt flags), taken before D.
 -- body is gzip of the canonical JSON; body_sha256 hashes the uncompressed canonical JSON.
 -- ---------------------------------------------------------------------------------------------------------
 
@@ -108,7 +107,7 @@ CREATE TABLE d1_snapshots (
     stored_at           TIMESTAMPTZ NOT NULL DEFAULT transaction_timestamp(),
     producer_version    TEXT NOT NULL,
     run_id              TEXT NOT NULL,
-    UNIQUE (kind, session_date)
+    UNIQUE (kind, session_date, body_sha256)    -- a retaken snapshot with other content is a second version
 );
 
 -- Guards on the three stores, all ENABLE ALWAYS so session_replication_role = replica cannot skip them.
@@ -177,12 +176,14 @@ DECLARE
     xmins      BIGINT[];
     max_stored TIMESTAMPTZ;
     cur        NUMERIC;
-    epoch      NUMERIC;
     low        NUMERIC;
+    dist       NUMERIC;
     x          BIGINT;
     full_xid   NUMERIC;
     guards     TEXT[];
     n_always   INTEGER;
+    k_part     TEXT;
+    k_date     DATE;
 BEGIN
     -- 1. Evidence fields are the database's.
     IF NEW.receipt_xid IS NOT NULL OR NEW.snapshot_not_before IS NOT NULL OR NEW.visible_by IS NOT NULL
@@ -204,31 +205,44 @@ BEGIN
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 
-    -- 3. Every row of the key, in one statement (one snapshot).
+    -- 3. The key in its one canonical form, split into the store's key columns so the unique index serves the
+    --    read; then every row of the key, in one statement (one snapshot).
+    IF NEW.store <> 'd1_edgar_filings' THEN
+        IF NEW.key !~ '^[^|]+[|][0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+            RAISE EXCEPTION 'key % is not <id>|YYYY-MM-DD', NEW.key USING ERRCODE = 'check_violation';
+        END IF;
+        k_part := split_part(NEW.key, '|', 1);
+        k_date := split_part(NEW.key, '|', 2)::date;
+        IF k_part || '|' || to_char(k_date, 'YYYY-MM-DD') IS DISTINCT FROM NEW.key THEN
+            RAISE EXCEPTION 'key % is not canonical', NEW.key USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
     IF NEW.store = 'd1_edgar_filings' THEN
         SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
           INTO ids, xmins, max_stored FROM d1_edgar_filings WHERE accession = NEW.key;
     ELSIF NEW.store = 'd1_price_bars' THEN
         SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
-          INTO ids, xmins, max_stored FROM d1_price_bars
-         WHERE perma_ticker || '|' || to_char(session_date, 'YYYY-MM-DD') = NEW.key;
+          INTO ids, xmins, max_stored FROM d1_price_bars WHERE perma_ticker = k_part AND session_date = k_date;
     ELSE
         SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
-          INTO ids, xmins, max_stored FROM d1_snapshots
-         WHERE kind || '|' || to_char(session_date, 'YYYY-MM-DD') = NEW.key;
+          INTO ids, xmins, max_stored FROM d1_snapshots WHERE kind = k_part AND session_date = k_date;
     END IF;
 
     -- 4. A key with no rows has nothing to receipt; a seen row still in progress can only be this
-    --    transaction's own (a subtransaction included), so it is refused.
+    --    transaction's own (a subtransaction included, also one written by the receipt statement itself), so
+    --    it is refused.
     IF ids IS NULL THEN
         RAISE EXCEPTION 'no % row for key %', NEW.store, NEW.key USING ERRCODE = 'no_data_found';
     END IF;
+    -- Each 32-bit xmin is widened to 64 bits by its signed 32-bit distance from the current xid, so an xid newer
+    --    than the current one (a subtransaction's) widens correctly. Normal xids start at 3.
     cur := pg_current_xact_id()::text::numeric;
-    epoch := floor(cur / 4294967296);
-    low := cur - epoch * 4294967296;
+    low := cur - floor(cur / 4294967296) * 4294967296;
     FOREACH x IN ARRAY xmins LOOP
-        full_xid := CASE WHEN x > low THEN (epoch - 1) * 4294967296 + x ELSE epoch * 4294967296 + x END;
-        IF full_xid >= 0 AND pg_xact_status(full_xid::text::xid8) = 'in progress' THEN
+        dist := x - low;
+        dist := dist - floor((dist + 2147483648) / 4294967296) * 4294967296;
+        full_xid := cur + dist;
+        IF full_xid >= 3 AND pg_xact_status(full_xid::text::xid8) = 'in progress' THEN
             RAISE EXCEPTION 'a seen % row of key % is still in progress', NEW.store, NEW.key
                 USING ERRCODE = 'object_not_in_prerequisite_state';
         END IF;
@@ -263,8 +277,8 @@ ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_no_truncate;
 
 -- ---------------------------------------------------------------------------------------------------------
--- Grants (house GRANT footer): the runtime role reads and inserts, nothing else. Where the role owns the
--- tables, insert-only rests on the triggers above, as for gateway_decision_records.
+-- Grants (house GRANT footer). The migration runs as the runtime role, which then owns these tables, so
+-- insert-only rests on the triggers above, not on this grant, as for gateway_decision_records (design section 7).
 -- ---------------------------------------------------------------------------------------------------------
 
 DO $$

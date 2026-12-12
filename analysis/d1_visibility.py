@@ -30,10 +30,14 @@ write clocks say. Strict mode is also exact, because a row cannot commit before 
 
 from __future__ import annotations
 
+import hashlib
 import itertools
-from collections.abc import Iterable
+import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
 
 VISIBLE = "VISIBLE"
 NOT_VISIBLE = "NOT_VISIBLE"
@@ -53,6 +57,62 @@ SELECTION_STATUS = {
 }
 
 
+#: The columns that make a row's version, per store. A row's ``row_sha256`` (for a snapshot, its ``body_sha256``)
+#: hashes these and nothing else: observation metadata (retrieval and store clocks, producer, run, source URL,
+#: response bytes, request ticker) never makes a second version. Prices are the raw fields; adjusted prices are
+#: derived at read time, because Tiingo restates past adjusted prices after each dividend or split.
+CONTENT_COLUMNS: dict[str, tuple[str, ...]] = {
+    "d1_edgar_filings": ("accession", "form", "filer_ciks", "acceptance_utc", "items", "cover_12b"),
+    "d1_price_bars": ("perma_ticker", "session_date", "open", "close", "volume", "div_cash", "split_factor"),
+}
+
+
+_NUMERIC = frozenset({"open", "close", "volume", "div_cash", "split_factor"})
+
+
+def _canon(value: Any, what: str) -> Any:
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        raise TypeError(f"{what}: a boolean is not a stored content type")
+    if isinstance(value, int | float | Decimal):
+        d = Decimal(str(value))
+        if not d.is_finite():
+            raise ValueError(f"{what}: not a finite number")
+        text = format(d.normalize(), "f")
+        return "0" if text in ("-0", "0") else text
+    if isinstance(value, datetime):
+        return _utc(value, what).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {str(k): _canon(v, f"{what}.{k}") for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_canon(v, f"{what}[]") for v in value]
+    raise TypeError(f"{what}: unsupported type {type(value).__name__}")
+
+
+def row_sha256(store: str, row: Mapping[str, Any]) -> str:
+    """The canonical version hash of one stored row (``CONTENT_COLUMNS``).
+
+    Canonical form: numbers as their shortest exact decimal text, dates ``YYYY-MM-DD``, instants in UTC with
+    microseconds and ``Z``, filer CIKs and 8-K Items sorted, keys sorted, compact JSON, ASCII. A producer writes
+    this hash and a reader recomputes it; a mismatch is ``INCONSISTENT``.
+    """
+    if store not in CONTENT_COLUMNS:
+        raise ValueError(f"no row hash for store {store!r} (a snapshot's version is its body_sha256)")
+    missing = [c for c in CONTENT_COLUMNS[store] if c not in row]
+    if missing:
+        raise ValueError(f"{store} row lacks {missing}")
+    content = {c: _canon(Decimal(row[c]) if c in _NUMERIC and isinstance(row[c], str) else row[c], c)
+               for c in CONTENT_COLUMNS[store]}
+    for c in ("filer_ciks", "items"):
+        if content.get(c) is not None:
+            content[c] = sorted(content[c])
+    blob = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(blob.encode("ascii")).hexdigest()
+
+
 def _utc(value: datetime, what: str) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError(f"{what} must be a timezone-aware datetime")
@@ -68,7 +128,7 @@ class StoredRow:
     key: str
     row_id: int
     stored_at: datetime
-    content_ok: bool = True
+    content_ok: bool = True  # row_sha256 (a snapshot: body_sha256) recomputed from the stored content matches
 
 
 @dataclass(frozen=True)
@@ -135,8 +195,11 @@ def visible_at(receipts: Iterable[Receipt], rows: Iterable[StoredRow], as_of: da
     as_of = _utc(as_of, "as_of")
     accepted = frozenset(accepted_producers)
     receipts = [r for r in receipts if r.producer_version in accepted]
-    by_id = {r.row_id: r for r in rows}
+    row_list = list(rows)
+    by_id = {r.row_id: r for r in row_list}
     errs = _errors(receipts, by_id)
+    if len(by_id) != len(row_list):
+        errs.insert(0, "a row id appears more than once in the key's rows")
     if errs:
         return Visibility(INCONSISTENT, reason="; ".join(errs))
     stored = sorted(i for i, r in by_id.items() if _utc(r.stored_at, f"row {i} stored_at") <= as_of)

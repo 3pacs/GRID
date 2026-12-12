@@ -71,10 +71,17 @@ def db():
 
 def _bar(conn, close: float = 10.0, sha: str = H) -> int:
     return conn.execute(text(
-        "INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, adj_close, div_cash, "
+        "INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
         "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
-        "('US000000000038', 'ABC', DATE '2027-03-01', :c, 1000, :c, 0, 1, :h, :s, now(), 'capture-v1', 'r1') "
+        "('US000000000038', 'ABC', DATE '2027-03-01', :c, 1000, 0, 1, :h, :s, now(), 'capture-v1', 'r1') "
         "RETURNING row_id"), {"c": close, "h": H, "s": sha}).scalar_one()
+
+
+_SNAP = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
+         "retrieved_at, producer_version, run_id) VALUES ('company_list', :d, :h, '\\x00', :b, 0, now(), 'p', 'r')")
+_FILING = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, source_url, body_sha256, "
+           "row_sha256, retrieved_at, producer_version, run_id) VALUES ('0000320193-27-000010', '8-K', "
+           "ARRAY['0000320193'], now(), ARRAY['2.02'], 'u', :h, :h, now(), 'collector-v1', 'r1')")
 
 
 def _receipt(conn, store: str = "d1_price_bars", key: str = KEY) -> dict:
@@ -98,7 +105,10 @@ def test_stores_and_receipts_are_insert_only_even_as_replica(db: Engine) -> None
         superuser = conn.execute(text("SELECT current_setting('is_superuser')")).scalar_one() == "on"
     if os.environ.get(_REQUIRE_ENV) == "1":
         assert superuser, "the CI contract step must prove the replica case"
-    for table in ("d1_price_bars", "d1_visibility_receipts"):
+    with db.begin() as conn:
+        conn.execute(text(_SNAP), {"d": date(2027, 3, 1), "h": H, "b": H})
+        conn.execute(text(_FILING), {"h": H})
+    for table in ("d1_edgar_filings", "d1_price_bars", "d1_snapshots", "d1_visibility_receipts"):
         _refused(db, f"UPDATE {table} SET run_id = 'x'", needle="insert-only")
         _refused(db, f"DELETE FROM {table}", needle="insert-only")
         _refused(db, f"TRUNCATE {table}", needle="insert-only")
@@ -185,15 +195,18 @@ def test_the_replay_over_stored_rows(db: Engine) -> None:
     assert r2["seen_row_ids"] == [first, second]
 
 
-def test_snapshots_are_one_per_kind_and_session(db: Engine) -> None:
-    sql = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
-           "retrieved_at, producer_version, run_id) VALUES ('company_list', :d, :h, '\\x00', :h, 0, now(), 'p', 'r')")
+def test_a_retaken_snapshot_is_a_second_version(db: Engine) -> None:
     with db.begin() as conn:
-        conn.execute(text(sql), {"d": date(2027, 3, 1), "h": H})
-    _refused(db, sql, {"d": date(2027, 3, 1), "h": H}, needle="d1_snapshots_kind_session_date_key")
+        conn.execute(text(_SNAP), {"d": date(2027, 3, 1), "h": H, "b": H})
+    _refused(db, _SNAP, {"d": date(2027, 3, 1), "h": H, "b": H}, needle="d1_snapshots_kind_session_date_body_sha256_key")
+    with db.begin() as conn:
+        conn.execute(text(_SNAP), {"d": date(2027, 3, 1), "h": H, "b": "b" * 64})
     with db.begin() as conn:
         r = _receipt(conn, "d1_snapshots", "company_list|2027-03-01")
-    assert len(r["seen_row_ids"]) == 1
+    assert len(r["seen_row_ids"]) == 2  # two versions: the replay reads a revision
+    with db.begin() as conn:
+        assert len(_receipt(conn, "d1_snapshots", "company_list|2027-03-01")["seen_row_ids"]) == 2
+
 
 
 def test_a_temporary_table_cannot_shadow_a_store_in_the_receipt(db: Engine) -> None:
@@ -211,3 +224,77 @@ def test_a_temporary_table_cannot_shadow_a_store_in_the_receipt(db: Engine) -> N
         r = _receipt(conn)
         conn.commit()
     assert r["seen_row_ids"] == [real]
+
+
+def test_a_write_in_the_receipt_statement_or_a_subtransaction_is_refused(db: Engine) -> None:
+    with db.begin() as conn:
+        _bar(conn)
+    cte = ("WITH w AS (INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
+           "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
+           "('US000000000038', 'ABC', DATE '2027-03-01', 9, 1, 0, 1, :h, :s, now(), 'p', 'r') RETURNING 1) "
+           "INSERT INTO d1_visibility_receipts (store, key, producer_version) SELECT 'd1_price_bars', :k, 'p' FROM w")
+    for prefix in ("", "SAVEPOINT s1; ", "SAVEPOINT s1; SAVEPOINT s2; "):
+        with pytest.raises(DBAPIError) as exc, db.begin() as conn:
+            conn.execute(text(prefix + cte), {"h": H, "s": "d" * 64, "k": KEY})
+        assert "still in progress" in str(exc.value) or "first write" in str(exc.value), prefix
+    # a subtransaction's write, released, then the receipt in a later statement
+    with pytest.raises(DBAPIError) as exc, db.begin() as conn:
+        conn.execute(text("SAVEPOINT s1"))
+        _bar(conn, close=12.0, sha="e" * 64)
+        conn.execute(text("RELEASE SAVEPOINT s1"))
+        _receipt(conn)
+    assert "first write" in str(exc.value)
+    with db.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM d1_visibility_receipts")).scalar_one() == 0
+
+
+def test_the_in_progress_check_catches_a_subtransaction_xid(db: Engine) -> None:
+    """Step 4 on its own: a seen row written by a subtransaction of the receipt's transaction is refused.
+
+    The first-write trigger is switched off for this test only (as the owner), so the receipt statement can
+    follow the subtransaction's write; step 4 must then refuse it by itself.
+    """
+    with db.begin() as conn:
+        conn.execute(text("ALTER TABLE d1_visibility_receipts DISABLE TRIGGER d1_receipt_first_write"))
+    for prefix in ("", "SAVEPOINT s1"):
+        with pytest.raises(DBAPIError) as exc, db.begin() as conn:
+            if prefix:
+                conn.execute(text(prefix))
+            _bar(conn, close=13.0, sha="f" * 64)
+            _receipt(conn)
+        assert "still in progress" in str(exc.value), prefix
+
+
+def test_a_concurrent_uncommitted_row_is_not_seen_and_then_makes_the_replay_ambiguous(db: Engine) -> None:
+    with db.begin() as conn:
+        first = _bar(conn)
+    writer = db.connect()
+    try:
+        writer.begin()
+        late = _bar(writer, close=10.25, sha="9" * 64)  # stored_at = its transaction start, before the receipt
+        with db.begin() as conn:
+            r = _receipt(conn)
+        assert r["seen_row_ids"] == [first]
+        writer.commit()
+    finally:
+        writer.close()
+    v = _replay(db, r["visible_by"])
+    assert v.status == V.AMBIGUOUS and str(late) in v.reason
+    assert _replay(db, r["visible_by"], strict=False).row_ids == (first,)
+
+
+def test_a_repeatable_read_receipt_sees_the_committed_rows(db: Engine) -> None:
+    with db.begin() as conn:
+        first = _bar(conn)
+    with db.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
+        r = _receipt(conn)
+        conn.commit()
+    assert r["seen_row_ids"] == [first]
+
+
+def test_a_non_canonical_key_is_refused(db: Engine) -> None:
+    with db.begin() as conn:
+        _bar(conn)
+    for bad in ("US000000000038|2027-3-1", "US000000000038|2027-02-30", "US000000000038", "|2027-03-01"):
+        _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+                 {"k": bad})
