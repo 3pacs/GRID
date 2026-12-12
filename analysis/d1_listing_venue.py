@@ -346,11 +346,50 @@ def parse_10k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     return _parse_cover(accepted, raw, "10-K")
 
 
+#: 10-K headings also say "registered under Section 12(b)" (older small-company covers).
+_ANNUAL_HEAD = (r"securities\s+registered\s+(?:or\s+to\s+be\s+registered\s+)?(?:pursuant\s+to|under)\s+section\s+"
+                r"12\s*\(\s*b\s*\)")
+#: A 10-K cover whose 12(b) heading did not survive rendering still has the table's own labels.
+_ANNUAL_LABEL_HEAD = (r"title\s+of\s+(?:each\s+)?class\W+(?:trading\s+symbol\(?s?\)?\W+)?name\s+of\s+(?:each\s+)?"
+                      r"exchange\s+on\s+which\s+registered")
+
+
+def _annual_segment(text: str) -> str | None:
+    seg = _table(text, _ANNUAL_HEAD, _COVER_END)
+    if seg is not None:
+        return _annual_clean(seg)
+    first_check = re.search(r"indicate\s+by\s+check\s+mark", text, re.I)
+    label = re.search(_ANNUAL_LABEL_HEAD, text, re.I)
+    if label is None or first_check is None or label.start() > first_check.start():
+        return None  # only the cover's own table, before its first check box
+    seg = _table(text, _ANNUAL_LABEL_HEAD, _COVER_END)
+    return None if seg is None else _annual_clean(seg)
+
+
+def _annual_clean(seg: str) -> str:
+    """Zero-width characters and the label variants older 10-K covers use ("(Title of each class)", "Title of each
+    share"), which the shared label list does not remove."""
+    seg = re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", " ", seg)
+    seg = re.sub(r"\(?\s*title\s+of\s+(?:each\s+)?(?:class|share)(?:es|s)?\s*\)?", " ", seg, flags=re.I)
+    return " ".join(seg.split()).strip(" :;,.")
+
+
+def _one_exchange_listing(seg: str) -> frozenset[str] | None:
+    """A 10-K table laid out by column (every title, then every exchange) or with the exchange in a sentence ("These
+    securities are registered on the New York Stock Exchange"): the rows cannot be paired, but when the table names
+    a common class and exactly one venue, an exchange, the common class is on it."""
+    names = {n for _, _, n in exchanges_in(seg)}
+    if len(names) == 1 and OTC not in names and names_common_class(seg) and not _DELISTING.search(seg):
+        return frozenset(names)
+    return None
+
+
 def _parse_cover(accepted: datetime, raw: bytes | str, label: str) -> Evidence:
     def why(reason: str) -> str:
         return f"{label}: {reason.split(': ', 1)[1]}"
 
-    seg = _table(to_text(raw), _COVER_HEAD, _COVER_END)
+    text = to_text(raw)
+    seg = _annual_segment(text) if label == "10-K" else _table(text, _COVER_HEAD, _COVER_END)
     if seg is None:
         return Evidence(accepted, "NONE", reason=f"{label}: no 12(b) cover table")
     if _NONE.match(seg):
@@ -361,6 +400,10 @@ def _parse_cover(accepted: datetime, raw: bytes | str, label: str) -> Evidence:
             return Evidence(accepted, "COVER", frozenset(), reason=why(COVER_NONE))
         return Evidence(accepted, "COVER", frozenset(), reason=why(COVER_EMPTY))
     rows = table_rows(seg)
+    one = _one_exchange_listing(seg) if label == "10-K" else None
+    if not rows or any(r.common is None for r in rows) or not any(r.common for r in rows):
+        if one:
+            return Evidence(accepted, "COVER", one, reason=f"{label}: one exchange, common class named")
     if not rows:
         return Evidence(accepted, "NONE", reason=f"{label}: cover table unreadable")
     if any(r.common is None for r in rows):

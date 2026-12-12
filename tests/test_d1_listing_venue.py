@@ -671,3 +671,42 @@ def test_an_otc_common_row_beside_an_exchange_row_is_a_break():
     ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock LONE Nasdaq Global Select Market * The common stock "
                                                   "began trading on the Pink Open Market"))
     assert ev.kind == "BREAK"
+
+
+def test_10k_heading_and_label_variants():
+    under = ("Securities registered under Section 12(b) of the Exchange Act: Title of each class Name of each exchange on "
+             "which registered Common Stock, par value $.025 New York Stock Exchange Securities registered under Section "
+             "12(g) of the Exchange Act: None Indicate by check mark if the registrant is a well-known seasoned issuer")
+    assert V.parse_10k_cover(T0, under).exchanges == frozenset({"NYSE"})
+    lost_heading = ("telephone number 212-438-1000 Title of each class Name of exchange on which registered Common Stock "
+                    "— $1 par value New York Stock Exchange Securities registered pursuant to Section 12(g) of the Act: "
+                    "None Indicate by check mark if the Registrant is a well-known seasoned issuer")
+    assert V.parse_10k_cover(T0, lost_heading).exchanges == frozenset({"NYSE"})
+    later_table = ("FORM 10-K Indicate by check mark whether ... Title of each class Name of each exchange on which "
+                   "registered Common Stock New York Stock Exchange")
+    assert V.parse_10k_cover(T0, later_table).reason == "10-K: no 12(b) cover table"
+    for rows in ("None ​", "(Title of each class) None", "Title of each share None None"):
+        assert V.parse_10k_cover(T0, _K.format(rows=rows)).reason == "10-K: cover says none", rows
+    # the 8-K reader is unchanged: no "under" heading, no zero-width clean-up
+    assert V.parse_8k_cover(T0, under).reason == "8-K: no 12(b) cover table"
+
+
+def test_10k_column_layout_or_sentence_with_one_exchange_reads_the_common_class_on_it():
+    for rows in ("Common Stock, $1.00 Par Value Series B Participating Cumulative Preferred Stock Purchase Rights "
+                 "New York Stock Exchange New York Stock Exchange",
+                 "Each class is registered on the New York Stock Exchange: Common Stock ($.30 par value) Preferred Stock",
+                 "Common Stock, par value $1-2/3 Warrants to purchase shares of Common Stock New York Stock Exchange "
+                 "(NYSE) NYSE"):
+        ev = V.parse_10k_cover(T0, _K.format(rows=rows))
+        assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"NYSE"})), rows
+    # two venues, no common class, OTC, or a delisting: not read this way
+    for rows in ("Common Stock Preferred Stock New York Stock Exchange NYSE American",
+                 "7.75% Notes due 2030 New York Stock Exchange 6.10% Notes due 2044 New York Stock Exchange",
+                 "Common Stock Warrants OTC Pink OTC Pink",
+                 "Common Stock Warrants New York Stock Exchange (the NYSE suspended trading and filed a Form 25)"):
+        ev = V.parse_10k_cover(T0, _K.format(rows=rows))
+        assert not (ev.kind == "COVER" and ev.exchanges), rows
+    # the 8-K reader keeps its own rule
+    col = ("Common Stock, $1.00 Par Value Series B Participating Cumulative Preferred Stock Purchase Rights "
+           "New York Stock Exchange New York Stock Exchange")
+    assert V.parse_8k_cover(T0, _COVER.format(rows=col)).kind == "NONE"
