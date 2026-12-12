@@ -507,3 +507,44 @@ def test_an_empty_cover_table_reads_as_not_listed_but_proves_nothing():
 def test_evidence_json_keeps_form_and_accession():
     ev = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), V.COVER_NONE, form="8-K", accession="0000000001-19-000001")
     assert V.evidence_from_json(V.evidence_to_json(ev)) == ev
+
+
+# ------------------------------------------------- third review of #1671: a stale cover after a registration
+
+def _e(day: str, kind: str, *ex: str, form: str, reason: str = "", acc: str = "") -> V.Evidence:
+    return V.Evidence(_at(day), kind, frozenset(ex), reason, form=form, accession=acc or f"{form}-{day}")
+
+
+def test_a_none_cover_after_an_open_8a12b_is_not_proof():
+    reg = _e("2021-01-25", "REG", "Nasdaq", form="8-A12B")
+    stale = _e("2021-01-28", "COVER", reason=V.COVER_NONE, form="8-K")
+    assert V.status_at([reg, stale], _at("2023-01-03"))[0] == V.NOT_LISTED  # the conservative G15 read stays
+    assert V.proof_not_listed([reg, stale], _at("2023-01-03")) is None
+    assert V.open_registrations([reg]) == ["8-A12B-2021-01-25"]
+    # closed by its exchange's removal, the cover proves again
+    rem = _e("2022-03-01", "REM", "Nasdaq", form="25-NSE")
+    late = _e("2022-06-01", "COVER", reason=V.COVER_NONE, form="8-K")
+    assert V.proof_not_listed([reg, rem, late], _at("2023-01-03")) == V.COVER_NONE
+
+
+def test_a_listed_state_before_the_cover_is_not_proof_and_a_removal_elsewhere_does_not_close_it():
+    # REG A, REM B, then a None cover (a shape found in the receipt): A's registration is still open
+    evs = [_e("2010-01-04", "REG", "NYSE", form="8-A12B"), _e("2015-01-05", "REM", "Nasdaq", form="25-NSE"),
+           _e("2020-01-06", "COVER", reason=V.COVER_NONE, form="8-K")]
+    assert V.proof_not_listed(evs, _at("2021-01-04")) is None
+    # a cover naming an exchange, then a None cover: the state before it is LISTED
+    evs = [_e("2019-06-03", "COVER", "NYSE", form="8-K"), _e("2019-09-03", "COVER", reason=V.COVER_NONE, form="8-K")]
+    assert V.proof_not_listed(evs, _at("2021-01-04")) is None
+
+
+def test_an_8a12b_read_any_other_way_stays_open_until_any_removal_or_a_15_12b():
+    misread = _e("2018-01-04", "NONE", reason="8-A12B: no common class on an exchange", form="8-A12B")
+    cover = _e("2020-01-06", "COVER", reason=V.COVER_OTC_ONLY, form="8-K")
+    assert V.proof_not_listed([misread, cover], _at("2021-01-04")) is None
+    rem = _e("2019-01-04", "REM", "NYSE American", form="25-NSE")
+    assert V.proof_not_listed([misread, rem, cover], _at("2021-01-04")) == V.COVER_OTC_ONLY
+    dereg = _e("2019-01-04", "BREAK", form="15-12B")
+    assert V.proof_not_listed([misread, dereg, cover], _at("2021-01-04")) == V.COVER_OTC_ONLY
+    # a REG with no form still opens a registration
+    formless = V.Evidence(_at("2018-01-04"), "REG", frozenset({"NYSE"}))
+    assert V.proof_not_listed([formless, cover], _at("2021-01-04")) is None

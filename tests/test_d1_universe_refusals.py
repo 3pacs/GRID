@@ -32,8 +32,9 @@ def si(cik: int, ticker: str, start: str, end: str | None = None, primary: bool 
 
 
 def row(acc: str, ciks: list[int], day: str, status: str, perma_n: int | None = None,
-        resolved: list[int] | None = None, window: str = "development", family: str = "D1-F1") -> dict:
-    a = datetime.fromisoformat(day).replace(hour=17, tzinfo=ET).astimezone(timezone.utc)
+        resolved: list[int] | None = None, window: str = "development", family: str = "D1-F1",
+        hour: int = 17) -> dict:
+    a = datetime.fromisoformat(day).replace(hour=hour, tzinfo=ET).astimezone(timezone.utc)
     i = CAL.session_before(a)
     linked = status in R.LINKED
     return {"accession": acc, "acceptance_utc": a.strftime("%Y-%m-%dT%H:%M:%SZ"), "family": family,
@@ -60,10 +61,11 @@ IDENT = [
     sm(11), si(11, "UUU", "2008-01-01"),                     # emptied by a removal only
     sm(13), si(13, "TTT", "2008-01-01"),                     # exchange transfer, Form 25 first
     sm(14), si(14, "DDD", "2008-01-01"),                     # its ticker is also an ADR's (not included) file
+    sm(15), si(15, "EEE", "2008-01-01", "2016-06-14"), si(15, "FFF", "2016-06-15"),  # new ticker from the open of 06-15
 ]
 #: perma number -> Tiingo ticker (as of the company's last traded day)
 META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX", 11: "UUU",
-        13: "TTT", 14: "DDD", 140: "DDD"}
+        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF"}
 ADR = {140}
 VENUE = {
     1: [ev("2005-03-01", "REG", "NYSE")],
@@ -79,6 +81,7 @@ VENUE = {
     12: [ev("2015-06-01", "COVER", reason="8-K: no class read as common")],  # a title misread as another class
     13: [ev("2005-03-01", "REG", "NYSE"), ev("2016-06-10", "REM", "NYSE"), ev("2016-06-20", "REG", "Nasdaq")],
     14: [ev("2005-03-01", "REG", "NYSE")],
+    15: [ev("2005-03-01", "REG", "NYSE")],
 }
 
 
@@ -278,3 +281,10 @@ def test_the_venue_pin_is_the_receipted_venue_evidence():
 def test_a_member_with_no_resolved_cik_is_venue_unknown(tmp_path):
     c = one(tmp_path, row("a0", [1], "2016-06-15", "MEMBER", 1, resolved=[]))
     assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_UNKNOWN")
+
+
+def test_a_ticker_taking_effect_at_the_open_after_an_early_morning_acceptance_is_a_later_fact(tmp_path):
+    early = one(tmp_path / "e", row("a15", [15], "2016-06-15", "MEMBER", 15, hour=8))
+    assert (early["class"], early["reason"], early["checks"]) == ("EXCLUDED", "IDENTITY_LOOK_AHEAD",
+                                                                  ["LATER_TICKER", "OWNER_NOT_AT_A"])
+    assert one(tmp_path / "l", row("a16", [15], "2016-06-16", "MEMBER", 15, hour=8))["class"] == "READ"

@@ -455,15 +455,54 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     After the proving cover, **any** listing or registration-change filing voids the proof, whatever it was read as.
     An 8-A12B read as NONE ("Common Stock and associated Preferred Stock Purchase Rights" read as rights) may be the
     company's uplisting, and the rule reads only one cover per stretch, so nothing else would catch it. Only an 8-K
-    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over."""
+    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over.
+
+    **Before** the proving cover, the company must have no open 12(b) registration (third review of #1671). A cover
+    filed between a company's 8-A12B and its first day of trading often still says "None", and the rule reads only
+    one cover per stretch, so such a cover would otherwise prove years of "not listed". No proof when, from the
+    filings accepted before the cover:
+    * the venue state is LISTED; or
+    * an 8-A12B is still open. An 8-A12B read as REG opens its exchanges, and each closes only on a later removal
+      read as REM from that exchange. An 8-A12B read any other way (NONE, BREAK: it may be a misread common
+      registration) closes only on a later removal read as REM from any exchange. A 15-12B (deregistration)
+      closes every open registration."""
     a = _utc(at)
-    last: Evidence | None = None
-    for ev in sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted)):
+    before = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
+    last: int | None = None
+    for i, ev in enumerate(before):
         if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS):
-            last = ev
-    if last is not None and last.kind == "COVER" and not last.exchanges and last.reason in PROOF_REASONS:
-        return last.reason
-    return None
+            last = i
+    if last is None:
+        return None
+    cover = before[last]
+    if not (cover.kind == "COVER" and not cover.exchanges and cover.reason in PROOF_REASONS):
+        return None
+    prior = before[:last]
+    if status_at(prior, cover.accepted)[0] == LISTED or open_registrations(prior):
+        return None
+    return cover.reason
+
+
+def open_registrations(evidence: Iterable[Evidence]) -> list[str]:
+    """The 8-A12B registrations not yet closed by the end of ``evidence`` (accession, or ``?`` with no accession;
+    the rule is in ``proof_not_listed``). Evidence read as REG opens a registration whatever its form."""
+    open_: list[tuple[str, frozenset[str] | None]] = []  # (accession, exchanges; None: unknown which)
+    for ev in sorted(evidence, key=lambda e: _utc(e.accepted)):
+        form = ev.form.split("/")[0]
+        if form == "8-A12B" or ev.kind == "REG":
+            open_.append((ev.accession or "?", ev.exchanges if ev.kind == "REG" else None))
+        elif form == "15-12B":
+            open_ = []
+        elif ev.kind == "REM":
+            kept = []
+            for acc, ex in open_:
+                if ex is None:
+                    continue  # unknown which exchange: any common removal closes it
+                ex = ex - ev.exchanges
+                if ex:
+                    kept.append((acc, ex))
+            open_ = kept
+    return [acc for acc, _ in open_]
 
 
 def evidence_to_json(ev: Evidence) -> dict:

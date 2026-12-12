@@ -24,15 +24,17 @@ in this order:
    Form 25 often comes before the new exchange's 8-A12B. Neither is a cover with no row read as common. An unknown
    or merely emptied state is (a), never (b).
 2. ``EXCLUDED`` with reason ``IDENTITY_LOOK_AHEAD`` (kind a): G3 linked the event to a price file, and for some
-   filer CIK whose link resolved, the link fails one of these checks made with facts dated at the acceptance:
+   filer CIK whose link resolved, the link fails one of these checks. Each is made with security_master facts
+   dated on the session before acceptance, the last day whose facts are wholly known at A (a ticker that takes
+   effect at the open after an early-morning acceptance is a later fact):
    * ``LATER_TICKER``: the file's ticker (Tiingo labels a file with its company's ticker on the last traded day) is
-     not one the CIK's entity held on the session before acceptance or on the acceptance date;
-   * ``OWNER_NOT_AT_A``: on the acceptance date the CIK's entity is not the file's one owner (``Identity.owner_of``
-     on that date, where G3 used the file's last traded day);
+     not one the CIK's entity held on the session before acceptance;
+   * ``OWNER_NOT_AT_A``: on that session the CIK's entity is not the file's one owner (``Identity.owner_of`` on that
+     date, where G3 used the file's last traded day);
    * ``REUSED_TICKER``: another company in the company list (included or not) carries the same ticker, so which file
      was the company's at the event was settled by traded lives and owners on later last traded days;
    * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
-     held then, and on the acceptance date that ticker has no other owner holding a ticker at the time.
+     held then, and on that session that ticker has no other owner holding a ticker at the time.
    Traded lives would need price files, which this module never opens, so the last two checks take every company
    in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep;
    they never pass one it would refuse.
@@ -162,25 +164,26 @@ def look_ahead(row: Row, ident: G3.Identity, labels: Labels) -> list[str]:
     if row.perma not in labels.included:
         raise RefusalMeasureError(f"{row.accession}: {row.perma} is not an included company in the company list")
     label = labels.of_perma[row.perma]
-    day_a = row.acceptance.astimezone(G3.ET).date().isoformat()
     s = row.session_before
     failed: set[str] = set()
     for cik in row.resolved_ciks:
         entity = ident.entity_of_cik.get(cik)
         if entity is None:
             raise RefusalMeasureError(f"{row.accession}: resolved CIK {cik} has no security_master entity")
-        held = {r.ticker for r in ident.tickers.get(entity, []) if r.holds(s) or r.holds(day_a)}
+        # Facts are taken on the session before acceptance, not on the acceptance date: a ticker or owner that
+        # takes effect at the open after an early-morning acceptance is a later fact (third review of #1671).
+        held = {r.ticker for r in ident.tickers.get(entity, []) if r.holds(s)}
         if label not in held:
             failed.add("LATER_TICKER")
-        if ident.owner_of(label, day_a) != entity:
+        if ident.owner_of(label, s) != entity:
             failed.add("OWNER_NOT_AT_A")
         if len(labels.permas.get(label, [])) > 1:
             failed.add("REUSED_TICKER")
         for t in sorted(held - {label}):
             if not labels.permas.get(t):
                 continue
-            owner = ident.owner_of(t, day_a)
-            if owner is None or owner == entity or not any(r.holds(day_a) for r in ident.tickers.get(owner, [])):
+            owner = ident.owner_of(t, s)
+            if owner is None or owner == entity or not any(r.holds(s) for r in ident.tickers.get(owner, [])):
                 failed.add("OTHER_FILE_UNEXPLAINED_AT_A")
     return [c for c in LOOK_AHEAD_CHECKS if c in failed]
 
