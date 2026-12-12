@@ -86,7 +86,7 @@ tqdm>=4.70.1
 tenacity>=8.2.0
 websockets>=16.1.1
 pyarrow>=25.0.1
-polars>=1.40.1
+polars>=2.2.0
 
 # ML model training
 # XGBoost 3.4.1 requires Python >=3.12; retain the compatible baseline
