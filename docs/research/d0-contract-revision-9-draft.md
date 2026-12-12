@@ -1,10 +1,11 @@
 # D0 contract revision 9 (the G15 route for D1 price-only closes, the listing-venue rule, and D1 universe refusals): DRAFT, unsigned
 
-The research owner (Claude) drafted this on 2026-12-11, on two operator rulings of the same day on #1129:
+The research owner (Claude) drafted this on 2026-12-11, on three operator rulings of the same day on #1129:
 - on G15: "go with both recommendations";
-- on the two open G3 questions: "Yes, all three". The third item of that ruling is G13's and is not in this draft.
+- on the two open G3 questions: "Yes, all three". The third item of that ruling is G13's and is not in this draft;
+- on a fourth source for the venue rule: "Yes, add 10-K covers".
 
-One signature applies both. The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
+One signature applies all three. The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
 pinned and is not edited. This draft is a set of anchored replacements that apply mechanically to that body, as revisions
 7 and 8 were.
 
@@ -25,6 +26,18 @@ The operator accepted both recommendations:
   the pinned generation snapshot, the per-request window fence and the agreement checks.
 - **Ruling 2.** OTC names are excluded by a venue rule built from SEC EDGAR listing filings. The exception is not widened
   to OTC closes.
+- **Ruling 2, fourth source.** The rule first read three sources: Form 8-A12B, Form 25 / 25-NSE, and the 8-K cover's
+  12(b) table from 2019-05-02. Without an earlier cover, companies listed before EDGAR were UNKNOWN and refused for
+  2012–2018. The operator added the 10-K cover's 12(b) table from 2010 ("Yes, add 10-K covers"), with these conditions:
+  - only covers of 10-Ks accepted before the event are read;
+  - a cover sets the exchanges as of its acceptance, a later 8-A12B, Form 25 or 8-K cover overrides it, and an older
+    cover never overrides a later filing;
+  - an unreadable cover, or one with no 12(b) table, leaves the state unknown, never listed;
+  - "None" or an OTC-only cover means not listed.
+
+  A 10-K/A counts only if it can be shown to state the 12(b) classes as of its own acceptance. Nothing shows that, so
+  amendments are not read. A 10-K cover moves the state but is never proof of kind (b) below. Its measured effect is in
+  the G15 design doc §3.7.
 
 The G3 universe left two questions open. The first was which of its refusals count toward the 10 % exclusion limit of
 §5.4 rule 1. The second was whether its identity rule may use facts dated after the acceptance, which §7.7 bars. The
@@ -54,7 +67,7 @@ operator decided both:
 | §5.4 | One added sentence. A historical D1 result enters the verdict table when its price inputs are read under a qualified G15 exception and its every other input has clocks 2, 3 and 4 shown by D |
 | §5.4 rule 1 | One added sentence pointing to §10.8 rules 4 and 5 for which D1 refusals count as exclusions |
 | §8 | One added paragraph. For a D1 price input read under a qualified G15 exception, the exception's checks stand in place of the first-availability receipt and the durable-visibility status |
-| §10.8 (new) | Both rulings; the three checks; the venue rule; the two kinds of refusal (rule 4); the identity look-ahead exclusion and what its run may read (rule 5); what the revision does not do |
+| §10.8 (new) | The rulings; the three checks; the venue rule; the two kinds of refusal (rule 4); the identity look-ahead exclusion and what its run may read (rule 5); what the revision does not do |
 
 ## What does not change
 

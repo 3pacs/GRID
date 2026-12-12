@@ -710,3 +710,18 @@ def test_10k_column_layout_or_sentence_with_one_exchange_reads_the_common_class_
     col = ("Common Stock, $1.00 Par Value Series B Participating Cumulative Preferred Stock Purchase Rights "
            "New York Stock Exchange New York Stock Exchange")
     assert V.parse_8k_cover(T0, _COVER.format(rows=col)).kind == "NONE"
+
+
+def test_10k_table_ends_at_every_12g_heading_variant_and_drops_split_labels():
+    for tail in ("Securities registered under Section 12(g) of the Act: Common Stock",
+                 "Securities registered pursuant to 12(g) of the Act: Common Stock",
+                 "Securities to be registered pursuant to Section 12(g) of the Act: Common Stock"):
+        doc = ("Securities registered under Section 12(b) of the Exchange Act: None " + tail +
+               " Indicate by check mark if the registrant is a well-known seasoned issuer")
+        assert V.parse_10k_cover(T0, doc).reason == "10-K: cover says none", tail
+    for rows in ("Title of each class – None Name of each exchange on which registered – Not applicable",
+                 "Securities registered pursuant to Section 12(b) of the Act: Title of each class - Name of each exchange "
+                 "on which registered None", "which registered None None"):
+        assert V.parse_10k_cover(T0, _K.format(rows=rows)).reason == "10-K: cover says none", rows
+    # common stock under 12(b) with no exchange named stays unreadable: the exchange is not known
+    assert V.parse_10k_cover(T0, _K.format(rows="Common Stock, $0.001 par value")).kind == "NONE"

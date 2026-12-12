@@ -354,15 +354,19 @@ _ANNUAL_LABEL_HEAD = (r"title\s+of\s+(?:each\s+)?class\W+(?:trading\s+symbol\(?s
                       r"exchange\s+on\s+which\s+registered")
 
 
+#: 10-K tables also end at "registered under Section 12(g)" or "registered pursuant to 12(g)".
+_ANNUAL_END = _COVER_END + (r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+(?:section\s+)?12\s*\(\s*g",)
+
+
 def _annual_segment(text: str) -> str | None:
-    seg = _table(text, _ANNUAL_HEAD, _COVER_END)
+    seg = _table(text, _ANNUAL_HEAD, _ANNUAL_END)
     if seg is not None:
         return _annual_clean(seg)
     first_check = re.search(r"indicate\s+by\s+check\s+mark", text, re.I)
     label = re.search(_ANNUAL_LABEL_HEAD, text, re.I)
     if label is None or first_check is None or label.start() > first_check.start():
         return None  # only the cover's own table, before its first check box
-    seg = _table(text, _ANNUAL_LABEL_HEAD, _COVER_END)
+    seg = _table(text, _ANNUAL_LABEL_HEAD, _ANNUAL_END)
     return None if seg is None else _annual_clean(seg)
 
 
@@ -371,6 +375,9 @@ def _annual_clean(seg: str) -> str:
     share"), which the shared label list does not remove."""
     seg = re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", " ", seg)
     seg = re.sub(r"\(?\s*title\s+of\s+(?:each\s+)?(?:class|share)(?:es|s)?\s*\)?", " ", seg, flags=re.I)
+    seg = re.sub(r"(?:^|\s)[\u2013\u2014-]+(?=\s)", " ", seg)  # "Title of each class \u2013 None"
+    seg = re.sub(_ANNUAL_HEAD + r"(?:\s+of\s+the\s+(?:exchange\s+)?act)?\s*:?", " ", seg, flags=re.I)  # heading twice
+    seg = re.sub(r"\b(?:on\s+)?which\s+registered\b", " ", seg, flags=re.I)  # a label split across lines
     return " ".join(seg.split()).strip(" :;,.")
 
 
