@@ -147,10 +147,14 @@ def test_the_row_hash_ignores_metadata_and_number_formatting() -> None:
     assert V.row_sha256("d1_price_bars", dict(BAR, div_cash=0.25)) != h
 
 
+FILING = {"accession": "0000320193-27-000010", "form": "8-K", "filer_ciks": ["0000000002", "0000000001"],
+          "acceptance_utc": T0, "items": ["9.01", "2.02"],
+          "cover_12b": {"rows": [["Common", "AAPL", "Nasdaq"]], "none": False}, "body_sha256": "a" * 64,
+          "source_url": "u"}
+
+
 def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
-    f = {"accession": "0000320193-27-000010", "form": "8-K", "filer_ciks": ["0000000002", "0000000001"],
-         "acceptance_utc": T0, "items": ["9.01", "2.02"], "cover_12b": {"rows": [["Common", "AAPL", "Nasdaq"]]},
-         "body_sha256": "a" * 64, "source_url": "u"}
+    f = FILING
     h = V.row_sha256("d1_edgar_filings", f)
     assert V.row_sha256("d1_edgar_filings", dict(f, filer_ciks=["0000000001", "0000000002"], items=["2.02", "9.01"],
                                                  body_sha256="b" * 64, source_url="v")) == h
@@ -160,7 +164,22 @@ def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
 @pytest.mark.parametrize(("store", "row_", "exc"), [
     ("d1_snapshots", {}, ValueError), ("d1_price_bars", {"close": 1}, ValueError),
     ("d1_price_bars", dict(BAR, close=float("nan")), ValueError), ("d1_price_bars", dict(BAR, close=True), TypeError),
+    ("d1_edgar_filings", dict(FILING, filer_ciks=["320193"]), ValueError),
+    ("d1_edgar_filings", dict(FILING, items=["Item 2.02"]), ValueError),
+    ("d1_edgar_filings", dict(FILING, filer_ciks=[]), ValueError),
 ])
 def test_the_row_hash_refuses_bad_input(store, row_, exc) -> None:
     with pytest.raises(exc):
         V.row_sha256(store, row_)
+
+
+def test_a_snapshot_body_is_canonical_whatever_the_read_order() -> None:
+    recs = [{"t": "sm", "cik": "0000320193", "entity_id": 7, "active": True, "valid_from": datetime(2020, 1, 2).date()},
+            {"t": "si", "entity_id": 7, "ticker": "AAPL", "valid_to": None, "weight": 1.50}]
+    h = V.snapshot_body_sha256(recs)
+    assert V.snapshot_body_sha256([dict(reversed(list(r.items()))) for r in reversed(recs)]) == h
+    assert V.snapshot_body_sha256(recs + [recs[0]]) == h  # a retry that read a row twice
+    assert V.snapshot_body_sha256([recs[0], dict(recs[1], weight="1.5")]) != h  # a string is not a number
+    assert V.snapshot_body_sha256([recs[0], dict(recs[1], weight=1.5)]) == h
+    assert V.snapshot_body_sha256([recs[0], dict(recs[1], ticker="AAPL.X")]) != h
+    assert V.snapshot_body(recs).startswith(b"[{") and V.snapshot_body([]) == b"[]"

@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -68,19 +69,23 @@ CONTENT_COLUMNS: dict[str, tuple[str, ...]] = {
 
 
 _NUMERIC = frozenset({"open", "close", "volume", "div_cash", "split_factor"})
+_CIK = re.compile(r"[0-9]{10}")
+_ITEM = re.compile(r"[0-9]{1,2}\.[0-9]{2}")
+
+
+class _Num(str):
+    """A number in canonical decimal text; written unquoted, so it never equals a string of the same text."""
 
 
 def _canon(value: Any, what: str) -> Any:
-    if value is None or isinstance(value, str):
+    if value is None or isinstance(value, str | bool):
         return value
-    if isinstance(value, bool):
-        raise TypeError(f"{what}: a boolean is not a stored content type")
     if isinstance(value, int | float | Decimal):
         d = Decimal(str(value))
         if not d.is_finite():
             raise ValueError(f"{what}: not a finite number")
         text = format(d.normalize(), "f")
-        return "0" if text in ("-0", "0") else text
+        return _Num("0" if text in ("-0", "0") else text)
     if isinstance(value, datetime):
         return _utc(value, what).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     if isinstance(value, date):
@@ -96,7 +101,8 @@ def row_sha256(store: str, row: Mapping[str, Any]) -> str:
     """The canonical version hash of one stored row (``CONTENT_COLUMNS``).
 
     Canonical form: numbers as their shortest exact decimal text, dates ``YYYY-MM-DD``, instants in UTC with
-    microseconds and ``Z``, filer CIKs and 8-K Items sorted, keys sorted, compact JSON, ASCII. A producer writes
+    microseconds and ``Z``, filer CIKs (ten digits, zero-padded) and 8-K Items (``2.02``) checked, deduplicated
+    and sorted, booleans and nulls kept, keys sorted, compact JSON, ASCII. A producer writes
     this hash and a reader recomputes it; a mismatch is ``INCONSISTENT``.
     """
     if store not in CONTENT_COLUMNS:
@@ -104,13 +110,51 @@ def row_sha256(store: str, row: Mapping[str, Any]) -> str:
     missing = [c for c in CONTENT_COLUMNS[store] if c not in row]
     if missing:
         raise ValueError(f"{store} row lacks {missing}")
+    for c in CONTENT_COLUMNS[store]:
+        if c in _NUMERIC and isinstance(row[c], bool):
+            raise TypeError(f"{c}: a boolean is not a number")
     content = {c: _canon(Decimal(row[c]) if c in _NUMERIC and isinstance(row[c], str) else row[c], c)
                for c in CONTENT_COLUMNS[store]}
-    for c in ("filer_ciks", "items"):
-        if content.get(c) is not None:
-            content[c] = sorted(content[c])
-    blob = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(blob.encode("ascii")).hexdigest()
+    if store == "d1_edgar_filings":
+        ciks, items = content["filer_ciks"], content["items"]
+        if not ciks or not all(isinstance(c, str) and _CIK.fullmatch(c) for c in ciks):
+            raise ValueError("filer_ciks must be ten-digit zero-padded CIK strings")
+        if items is not None and not all(isinstance(i, str) and _ITEM.fullmatch(i) for i in items):
+            raise ValueError("items must be EDGAR item numbers such as '2.02'")
+        content["filer_ciks"] = sorted(set(ciks))
+        content["items"] = None if items is None else sorted(set(items))
+    return _sha(content)
+
+
+def snapshot_body(records: Iterable[Mapping[str, Any]]) -> bytes:
+    """The canonical uncompressed body of a ``d1_snapshots`` row; its sha256 is the snapshot's ``body_sha256``.
+
+    Each record is put in the canonical form ``row_sha256`` uses (numbers, dates, instants; booleans and nulls
+    kept); a record is compact JSON with sorted keys; identical records count once; the records are sorted by
+    that text and written as one JSON array. So the order a producer read them in, and a retry that read the same
+    rows, never change the hash: only a changed record makes a second version.
+    """
+    texts = sorted({_dump(_canon(dict(r), "record")) for r in records})
+    return ("[" + ",".join(texts) + "]").encode("ascii")
+
+
+def snapshot_body_sha256(records: Iterable[Mapping[str, Any]]) -> str:
+    return hashlib.sha256(snapshot_body(records)).hexdigest()
+
+
+def _dump(value: Any) -> str:
+    """Compact JSON, keys sorted, ASCII; canonical numbers unquoted."""
+    if isinstance(value, _Num):
+        return str.__str__(value)
+    if isinstance(value, dict):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=True) + ":" + _dump(value[k]) for k in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_dump(v) for v in value) + "]"
+    return json.dumps(value, ensure_ascii=True)
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(_dump(value).encode("ascii")).hexdigest()
 
 
 def _utc(value: datetime, what: str) -> datetime:

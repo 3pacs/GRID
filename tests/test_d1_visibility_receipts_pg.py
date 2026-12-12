@@ -218,6 +218,12 @@ def test_a_temporary_table_cannot_shadow_a_store_in_the_receipt(db: Engine) -> N
         conn.execute(text("CREATE TEMP TABLE d1_price_bars (row_id BIGINT, perma_ticker TEXT, session_date DATE, "
                           "stored_at TIMESTAMPTZ)"))
         conn.execute(text("INSERT INTO d1_price_bars VALUES (424242, 'US000000000038', DATE '2027-03-01', now())"))
+        for name, when in (("insert_only", "BEFORE UPDATE OR DELETE"), ("no_truncate", "BEFORE TRUNCATE"),
+                           ("stamp", "BEFORE INSERT")):
+            each = "STATEMENT" if name == "no_truncate" else "ROW"
+            conn.execute(text(f"CREATE TRIGGER d1_price_bars_{name} {when} ON pg_temp.d1_price_bars "
+                              f'FOR EACH {each} EXECUTE FUNCTION "{schema}".d1_reject_mutation()'))
+            conn.execute(text(f"ALTER TABLE pg_temp.d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_{name}"))
         conn.commit()
         assert conn.execute(text("SELECT row_id FROM d1_price_bars")).scalar_one() == 424242  # the shadow is live
         conn.commit()
@@ -296,5 +302,34 @@ def test_a_non_canonical_key_is_refused(db: Engine) -> None:
     with db.begin() as conn:
         _bar(conn)
     for bad in ("US000000000038|2027-3-1", "US000000000038|2027-02-30", "US000000000038", "|2027-03-01"):
-        _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
-                 {"k": bad})
+        msg = _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) "
+                           "VALUES ('d1_price_bars', :k, 'p')", {"k": bad})
+        assert any(m in msg for m in ("is not <id>|YYYY-MM-DD", "is not canonical", "out of range")), bad
+
+
+def test_a_function_in_the_stores_schema_cannot_shadow_a_builtin(db: Engine) -> None:
+    """pg_catalog comes first in the pinned path, so a planted clock_timestamp() cannot back-date visible_by."""
+    with db.begin() as conn:
+        rid = _bar(conn)
+        for fn in ("clock_timestamp", "transaction_timestamp"):
+            conn.execute(text(f"CREATE FUNCTION {fn}() RETURNS timestamptz LANGUAGE sql "
+                              "AS $f$ SELECT TIMESTAMPTZ '2000-01-01 00:00:00+00' $f$"))
+        stored = conn.execute(text("SELECT stored_at FROM d1_price_bars WHERE row_id = :i"), {"i": rid}).scalar_one()
+    with db.begin() as conn:
+        r = _receipt(conn)
+    assert r["seen_row_ids"] == [rid] and r["visible_by"] >= stored and r["snapshot_not_before"].year > 2000
+
+
+def test_a_row_stored_after_the_receipt_clock_is_refused(db: Engine) -> None:
+    """Step 6: a seen row whose stored_at is later than visible_by (here forged by the owner with the stamp
+    trigger off) means the clock stepped back, and the receipt is refused."""
+    with db.begin() as conn:
+        conn.execute(text("ALTER TABLE d1_price_bars DISABLE TRIGGER d1_price_bars_stamp"))
+        conn.execute(text(
+            "INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
+            "split_factor, response_sha256, row_sha256, retrieved_at, stored_at, producer_version, run_id) VALUES "
+            "('US000000000038', 'ABC', DATE '2027-03-01', 1, 1, 0, 1, :h, :h, now(), now() + interval '1 day', "
+            "'p', 'r')"), {"h": H})
+        conn.execute(text("ALTER TABLE d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_stamp"))
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+             {"k": KEY}, needle="clock stepped back")

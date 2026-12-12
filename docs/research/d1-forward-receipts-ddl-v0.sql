@@ -8,16 +8,13 @@
 -- Unqualified names: the tables resolve through search_path, so the same text builds in any schema.
 -- Every store is insert-only and every row is immutable, so a receipt binds row versions by id alone.
 
--- Name resolution is pinned. Every function below is created with SET search_path FROM CURRENT, and the current
--- path is set here to the schema being built, then pg_catalog, then pg_temp last. So a temporary table named like
--- a store cannot shadow it inside a trigger (pg_temp is otherwise searched first).
-SELECT set_config('search_path', quote_ident(current_schema()) || ', pg_catalog, pg_temp', false);
+-- Name resolution is pinned: see "Pinned search_path" after the last function.
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Shared guards
 -- ---------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION d1_reject_mutation() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE FUNCTION d1_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION '% is insert-only: % refused (a stored D1 input or receipt is never changed)',
         TG_TABLE_NAME, TG_OP USING ERRCODE = 'restrict_violation';
@@ -25,7 +22,7 @@ END
 $$;
 
 -- stored_at is the pre-commit write clock the replay rule relies on: the transaction start, never a caller's value.
-CREATE FUNCTION d1_stamp_stored_at() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE FUNCTION d1_stamp_stored_at() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.stored_at IS DISTINCT FROM transaction_timestamp() THEN
         RAISE EXCEPTION '%.stored_at is set by the database (transaction start); a caller value is refused',
@@ -160,7 +157,7 @@ CREATE TABLE d1_visibility_receipts (
 CREATE INDEX ON d1_visibility_receipts (store, key, visible_by);
 
 -- The receipt statement must be its transaction's first write, so a receipt cannot see its own transaction's rows.
-CREATE FUNCTION d1_receipt_first_write() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE FUNCTION d1_receipt_first_write() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
         RAISE EXCEPTION 'a D1 visibility receipt must be its transaction''s first write'
@@ -170,7 +167,7 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION d1_receipt_fill() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+CREATE FUNCTION d1_receipt_fill() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     ids        BIGINT[];
     xmins      BIGINT[];
@@ -275,6 +272,25 @@ ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_receipt_first_write;
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_receipt_fill;
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_insert_only;
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_no_truncate;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Pinned search_path. Each function resolves names in pg_catalog first, then the stores' schema, then pg_temp
+-- last. So no function in the stores' schema can shadow a built-in (clock_timestamp, pg_xact_status, an
+-- operator) inside a trigger, and no temporary table named like a store can shadow the store (pg_temp is
+-- otherwise searched first). Set after creation, by name, so the caller's own search_path is never changed.
+-- ---------------------------------------------------------------------------------------------------------
+
+DO $$
+DECLARE
+    fn TEXT;
+BEGIN
+    FOREACH fn IN ARRAY ARRAY['d1_reject_mutation', 'd1_stamp_stored_at', 'd1_receipt_first_write', 'd1_receipt_fill']
+    LOOP
+        EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = pg_catalog, %I, pg_temp',
+                       current_schema(), fn, current_schema());
+    END LOOP;
+END
+$$;
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Grants (house GRANT footer). The migration runs as the runtime role, which then owns these tables, so
