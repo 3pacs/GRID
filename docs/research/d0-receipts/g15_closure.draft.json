@@ -992,11 +992,11 @@
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "4566e2dbcb3f6ee8a16e14645d91853e48e4a1f89d55dca133545bed8eecd7e0"
+   "sha256": "99ff5f90f87e44505d87da2c96a659bdeba827466504b9566dbfcca5eafbb657"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "ddaa0b8e1ab745f889b918d7fb6722c15cb7a48c823dd85d6e3ea3b1ca8bbd92"
+   "sha256": "6f6b12be02f67e9343eded5b6431745cc12da5d2ecaf25f08ec66e3441337563"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",

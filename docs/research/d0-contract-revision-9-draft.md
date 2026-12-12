@@ -1,11 +1,13 @@
 # D0 contract revision 9 (the G15 route for D1 price-only closes, the listing-venue rule, and D1 universe refusals): DRAFT, unsigned
 
-The research owner (Claude) drafted this on 2026-12-11, on three operator rulings of the same day on #1129:
+The research owner (Claude) drafted this on 2026-12-11, on four operator rulings on #1129 (three of that day, one of
+2026-12-12):
 - on G15: "go with both recommendations";
 - on the two open G3 questions: "Yes, all three". The third item of that ruling is G13's and is not in this draft;
-- on a fourth source for the venue rule: "Yes, add 10-K covers".
+- on a fourth source for the venue rule: "Yes, add 10-K covers";
+- on 2026-12-12, on events whose ticker is on a contested `security_master` row: "Yes, exclude them".
 
-One signature applies all three. The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
+One signature applies all four. The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
 pinned and is not edited. This draft is a set of anchored replacements that apply mechanically to that body, as revisions
 7 and 8 were.
 
@@ -63,6 +65,10 @@ operator decided both:
 - **Ruling B.** One sealed, pinned run counts the events whose filer-to-price-file link depends on facts after the
   acceptance. Those events are excluded and counted as (a), with no separate threshold. If a cell goes over 10 %, the
   family is HOLD, and a point-in-time identity rebuild is proposed, not built.
+- **Ruling C (2026-12-12).** An event whose price file's ticker is on a contested (conflict-flagged) `security_master`
+  ticker row on the session before acceptance is also excluded as (a): the export chose that stretch's primary holder
+  with facts that can postdate the event. Ticker windows not split by silences stay disclosed: links that rest on them
+  can still go uncounted.
 
 ## What changes in the contract
 

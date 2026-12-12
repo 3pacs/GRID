@@ -26,9 +26,10 @@ def sm(cik: int) -> dict:
     return {"t": "sm", "cik": cik, "entity_id": f"sm_{cik:010d}", "name": f"CO {cik}"}
 
 
-def si(cik: int, ticker: str, start: str, end: str | None = None, primary: bool = True) -> dict:
+def si(cik: int, ticker: str, start: str, end: str | None = None, primary: bool = True,
+       contested: bool = False) -> dict:
     return {"t": "si", "entity_id": f"sm_{cik:010d}", "id_scheme": "ticker", "id_value": ticker,
-            "valid_from": start, "valid_to": end, "is_primary": primary}
+            "valid_from": start, "valid_to": end, "is_primary": primary, "conflict_flag": contested}
 
 
 def row(acc: str, ciks: list[int], day: str, status: str, perma_n: int | None = None,
@@ -62,10 +63,14 @@ IDENT = [
     sm(13), si(13, "TTT", "2008-01-01"),                     # exchange transfer, Form 25 first
     sm(14), si(14, "DDD", "2008-01-01"),                     # its ticker is also an ADR's (not included) file
     sm(15), si(15, "EEE", "2008-01-01", "2016-06-14"), si(15, "FFF", "2016-06-15"),  # new ticker from the open of 06-15
+    # CCC contested by 16 and 17 through 2016 (the export made 16 primary); 16 alone before and after
+    sm(16), si(16, "CCC", "2008-01-01", "2015-12-31"), si(16, "CCC", "2016-01-01", "2016-12-31", contested=True),
+    si(16, "CCC", "2017-01-01"),
+    sm(17), si(17, "CCC", "2015-06-01", "2016-12-31", primary=False, contested=True),
 ]
 #: perma number -> Tiingo ticker (as of the company's last traded day)
 META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX", 11: "UUU",
-        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF"}
+        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF", 16: "CCC"}
 ADR = {140}
 VENUE = {
     1: [ev("2005-03-01", "REG", "NYSE")],
@@ -82,6 +87,7 @@ VENUE = {
     13: [ev("2005-03-01", "REG", "NYSE"), ev("2016-06-10", "REM", "NYSE"), ev("2016-06-20", "REG", "Nasdaq")],
     14: [ev("2005-03-01", "REG", "NYSE")],
     15: [ev("2005-03-01", "REG", "NYSE")],
+    16: [ev("2005-03-01", "REG", "NYSE")],
 }
 
 
@@ -215,6 +221,32 @@ def test_an_owner_settled_only_on_a_later_last_day_is_identity_look_ahead(tmp_pa
 def test_another_file_under_a_ticker_held_then_with_no_owner_is_identity_look_ahead(tmp_path):
     c = one(tmp_path, row("a8", [8], "2016-06-15", "MEMBER", 8))
     assert c["checks"] == ["OTHER_FILE_UNEXPLAINED_AT_A"]
+
+
+def test_a_file_whose_ticker_is_on_a_contested_row_at_a_is_excluded_as_kind_a(tmp_path):
+    # Operator ruling 2026-12-12 on #1129, "Yes, exclude them": the primary holder of a contested stretch was chosen
+    # with facts that can postdate the event, so the event is (a) even though 16 holds CCC and owns it at A.
+    c = one(tmp_path, row("c1", [16], "2016-06-15", "MEMBER", 16))
+    assert (c["class"], c["reason"], c["checks"]) == ("EXCLUDED", "IDENTITY_LOOK_AHEAD", ["CONTESTED_TICKER_ROW"])
+    assert one(tmp_path / "before", row("c0", [16], "2014-06-16", "MEMBER", 16))["class"] == "READ"
+    assert one(tmp_path / "after", row("c2", [16], "2018-06-15", "MEMBER", 16))["class"] == "READ"
+    # The flag is read on the session before acceptance: an acceptance before the open of 2017-01-03 is still
+    # on the contested row (its session before is 2016-12-30).
+    early = one(tmp_path / "edge", row("c3", [16], "2017-01-03", "MEMBER", 16, hour=7))
+    assert early["checks"] == ["CONTESTED_TICKER_ROW"]
+    # Below the floor it is (a) too, like every identity look-ahead.
+    assert one(tmp_path / "floor", row("c4", [16], "2016-06-15", "BELOW_FLOOR", 16))["class"] == "EXCLUDED"
+
+
+def test_an_export_without_a_conflict_flag_is_refused(tmp_path):
+    w = world(tmp_path / "in", [row("a1", [1], "2016-06-15", "MEMBER", 1)])
+    lines = [json.loads(ln) for ln in w["identifiers"].read_text().splitlines()]
+    for r in lines:
+        r.pop("conflict_flag", None)
+    w["identifiers"].write_text("".join(json.dumps(r) + "\n" for r in lines))
+    pins = (w["pins"][0], hashlib.sha256(w["identifiers"].read_bytes()).hexdigest(), *w["pins"][2:])
+    with pytest.raises(R.RefusalMeasureError, match="conflict_flag"):
+        R.measure(w["universe"], w["identifiers"], w["meta"], w["venue"], tmp_path / "out", pins=pins)
 
 
 def test_summary_rates_count_only_kind_a_over_read_plus_a(tmp_path):

@@ -5,7 +5,8 @@ issue: #1129
 operator ruling (G15), 2026-12-11: "go with both recommendations"
 operator ruling (G3 refusals and identity look-ahead), 2026-12-11: "Yes, all three"
 operator ruling (G15 venue sources), 2026-12-11: "Yes, add 10-K covers"
+operator ruling (G3 contested ticker rows), 2026-12-12: "Yes, exclude them"
 base_body_sha256: d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054
 draft: docs/research/d0-contract-revision-9-draft.json
-draft_sha256: 4566e2dbcb3f6ee8a16e14645d91853e48e4a1f89d55dca133545bed8eecd7e0
+draft_sha256: 99ff5f90f87e44505d87da2c96a659bdeba827466504b9566dbfcca5eafbb657
 The operator approves applying this draft to the contract body and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing.
