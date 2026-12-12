@@ -160,3 +160,4 @@ def test_the_venue_rule_names_four_sources_and_keeps_proof_with_the_8k_cover():
     assert '"Yes, add 10-K covers"' in s10_8
     assert "10-K (or 10-KT) cover page from 2010" in s10_8 and "10-K/A or 10-KT/A is never read" in s10_8
     assert "A 10-K cover never proves a company unlisted by itself." in s10_8
+    assert "makes the status unknown; it never makes it listed" in s10_8

@@ -36,8 +36,9 @@ The operator accepted both recommendations:
   - "None" or an OTC-only cover means not listed.
 
   A 10-K/A counts only if it can be shown to state the 12(b) classes as of its own acceptance. Nothing shows that, so
-  amendments are not read. A 10-K cover moves the state but is never proof of kind (b) below. Its measured effect is in
-  the G15 design doc §3.7.
+  amendments are not read. A 10-K cover moves the state but is never proof of kind (b) below. A later 10-K cover voids
+  an 8-K proof unless it says the same ("None", or the common over the counter only). Its measured effect is in the
+  G15 design doc §3.7.
 
 The G3 universe left two questions open. The first was which of its refusals count toward the 10 % exclusion limit of
 §5.4 rule 1. The second was whether its identity rule may use facts dated after the acceptance, which §7.7 bars. The
