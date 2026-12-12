@@ -37,8 +37,10 @@ in this order:
    * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
      held then, and on that session that ticker has no other owner holding a ticker at the time.
    Traded lives would need price files, which this module never opens, so the last two checks take every company
-   in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep;
-   they never pass one it would refuse.
+   in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep.
+   They take ``security_master`` as exported, and its ticker validity was itself built with facts that can postdate
+   the acceptance (the primary holder in a contested stretch; ticker windows not split by silences), so the count
+   is a lower bound on links that rest on later facts (fifth review of #1671; revision 9 rule 5 says so).
 3. ``OUTSIDE_BELOW_FLOOR``: G3 measured the median dollar volume below the floor. Not an exclusion.
 4. ``READ``: G3 ``MEMBER`` and, for every CIK whose link resolved, the venue rule shows the company listed through
    the event's price request (``venue_status``; the request is the 61 closes ending at the session before
@@ -93,7 +95,7 @@ G3_UNIVERSE_SHA256 = "247f5fab05859d18723699e69bd40f7c802892ba64e223d45cd140231c
 IDENTIFIERS_SHA256 = "4623bb29a4d2da283c48ec993d13a54c88d3383758d5d258b7f63eb76fc70d8a"
 META_SHA256 = "a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138"
 #: venue_evidence.jsonl.gz as docs/research/d0-receipts/g15_venue.result.json records it.
-VENUE_EVIDENCE_SHA256 = "50ce0edde3b45257493d2478ca1118799f62cef5162dee979ca157e9d3739cc6"
+VENUE_EVIDENCE_SHA256 = "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5"
 REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the G15 price request ends at the session before A
 LINKED = ("INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR", "MEMBER")  # G3 statuses with a perma
 LOOK_AHEAD_CHECKS = ("LATER_TICKER", "OWNER_NOT_AT_A", "REUSED_TICKER", "OTHER_FILE_UNEXPLAINED_AT_A")

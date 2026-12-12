@@ -454,11 +454,12 @@
    "0000950170-23-033505",
    "0001493152-23-045829"
   ],
-  "note": "Third and fourth reviews of #1671: a cover is not proof when, before it, the venue state is LISTED or a 12(b) registration (8-A12B, 10-12B, 8-K12B) is still open at the cover (analysis/d1_listing_venue.open_registrations; a removal counts from 10 days after filing, a 15-12B from 90). Under that rule these 5 of the 40 prove nothing; 0001493152-23-045829 was filed the same day as its company's Nasdaq 8-A12B"
+  "note": "Third and fourth reviews of #1671: a cover is not proof when, before it, the venue state is LISTED or a 12(b) registration (8-A12B, 10-12B, 8-K12B) is still open at the cover (analysis/d1_listing_venue.open_registrations; a removal counts from 10 days after filing, a 15-12B from 90). Under that rule these 5 of the 40 prove nothing; 0001493152-23-045829 was filed the same day as its company's Nasdaq 8-A12B. Re-checked against the final evidence after the fifth review of #1671: the list is unchanged"
  },
  "sample": "proof_sample of g15_venue.result.json (seed 20261215, 20 per proving cover reading: says \"None\", and common on an OTC venue only; drawn after every fix, excluding all earlier samples; the parser was not changed after this check)",
  "schema": "g15-venue-handcheck/1",
  "venue_evidence_sha256": "50ce0edde3b45257493d2478ca1118799f62cef5162dee979ca157e9d3739cc6",
+ "venue_evidence_sha256_final": "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5",
  "verdicts": {
   "AGREE": "the cover's 12(b) table says \"None\" / \"N/A\" / \"Not applicable\", or shows the common class only on an over-the-counter venue, as read. This checks the reading only: whether the cover proves a company unlisted also needs nothing listed or registered open before it (final_rule)",
   "WRONG": "the table names an exchange for the common class, or is empty or unreadable, though read as a proving reading"

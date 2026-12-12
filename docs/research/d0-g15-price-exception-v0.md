@@ -7,7 +7,7 @@
 | Research owner | Claude |
 | Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed on #1584 and #1587 by fresh-Claude reviews that recorded no session id and called themselves source reviews; they do not meet §10.7 for qualification |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
-| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py`, `g15_venue.result.json` and the hand checks `g15_venue_first_validation.handcheck.json`, `g15_venue_validation.handcheck.json` and `g15_venue_proof.handcheck.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
+| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py`, `g15_venue.result.json` and the hand checks `g15_venue_first_validation.handcheck.json`, `g15_venue_validation.handcheck.json`, `g15_venue_proof.handcheck.json` and `g15_venue_after_removal.handcheck.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
 | Does not change | the pinned contract body (revision 9 is a draft, `docs/research/d0-contract-revision-9-draft.json`, applied only after the operator signs its statement and an independent reviewer accepts it), `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
 
 ## 1. The gap
@@ -381,7 +381,9 @@ development window, and it is reported, not argued away.
 
 1. **Suspension before removal.** An exchange can suspend trading, so the stock trades OTC, before the Form 25-NSE
    is filed. Between suspension and filing, the rule still says LISTED. **This one leans the other way.** Item
-   3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured.
+   3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured. An 8-K
+   cover whose table speaks of a delisting or suspension ("filed a Form 25 to delist", "began trading on the OTC")
+   is now a break, not a listing (fifth review of #1671): 104 covers.
 2. **Class reading is textual.** A common-stock row is recognised by its title. A title wrapped around the
    exchange column is handled only at the end of a table. Because rights trade with the common stock on the same
    exchange, reading a rights row as common would name an exchange the common stock is on.
@@ -390,13 +392,18 @@ development window, and it is reported, not argued away.
    of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`).
 4. **Exchange names by city.** Older tables name exchanges by city ("New York", "Pacific"). These are read only
    inside a 12(b) table, and only when no full name is found there.
-5. **Annual-report covers are not read.** The 10-K cover has listed the 12(b) classes and exchanges since long
-   before 2019, and would cover most UNKNOWN events in 2012–2018. It is not one of the three sources the ruling
-   names, so adding it is the operator's decision (§4).
+5. **Annual-report covers are not read here.** The 10-K cover has listed the 12(b) classes and exchanges since long
+   before 2019, and would cover most UNKNOWN events in 2012–2018. The operator ruled on 2026-12-11 to add it as a
+   fourth source ("Yes, add 10-K covers"). It comes in a follow-up PR with its own receipt and hand check; this
+   revision implements the three sources.
 6. **Misreads.** The hand checks (§3.7) found readings that can keep a company listed: Form 25 descriptions listing
-   several classes, and a class written after its label. All are fixed, and the final validation sample found none
-   in that direction. That sample bounds the rate only loosely (0 of 78 documents), so **this limit also leans the
-   other way**, at a rate not measured beyond the sample. Misreads toward refusal remain, and are counted (§3.7).
+   several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
+   after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
+   the delisting exchange. All are fixed. A cover may no longer re-list an exchange a removal dropped unless a new
+   8-A12B on it came in between (the state becomes unknown), and a cover that speaks of a delisting is a break. A
+   sample of 30 first covers after a removal then found none in that direction. The samples bound the rate only
+   loosely (0 of 78, 0 of 30), so **this limit also leans the other way**, at a rate not measured beyond them.
+   Misreads toward refusal remain, and are counted (§3.7).
 
 **Reported with every look:** the counts of events refused by venue status and reason.
 
@@ -414,7 +421,7 @@ count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, 
     review of #1671);
   - one read as REG closes on a removal from its exchange; one whose exchange is not read closes on any removal;
   - a removal counts only from 10 days after it was filed, when a Form 25 takes effect, so a cover filed in between
-    proves nothing;
+    proves nothing, whether the listing was known from a registration or from an earlier cover;
   - a 15-12B closes every open registration, whatever class it names, but only from 90 days after it was filed.
     That a company deregistering a class under 12(b) has ended its exchange registration is an assumption; the
     15-12B's class is not read.
@@ -694,7 +701,7 @@ Receipt: `docs/research/d0-receipts/g15_venue.result.json`, from three stages, a
   rule at every D1 event.
 
 No price, volume, universe row or outcome is read. The run's code revision, input hashes and the pinned calendar are
-in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `50ce0edd…9cc6`, 13,766
+in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `b5415938…55a5`, 13,766
 CIKs), the input of the G3 refusal measurement (contract revision 9 draft, §10.8 rules 4 and 5).
 
 **Documents read:** 12,740 8-A12B and 2,099 8-A12B/A; 1,624 Form 25 and 10 25/A; 9,407 25-NSE and 164 25-NSE/A;
@@ -702,7 +709,8 @@ CIKs), the input of the G3 refusal measurement (contract revision 9 draft, §10.
 Each of those is a break. Stage 1 read all 19,437 of G2's stored EDGAR histories. G2's manifest lists 19,437, all
 `OK` (checked read-only on 2026-12-11), so no older page of a filer's history is missing (review of #1671, note 11).
 
-**Cover readings:** 9,533 covers name an exchange for the common class. 2,252 say "None" (or "N/A", "Not applicable")
+**Cover readings:** 9,429 covers name an exchange for the common class, and 104 more would but speak of a delisting
+(a break). 2,252 say "None" (or "N/A", "Not applicable")
 and 326 show the common only over the counter. These two are the readings that prove a company unlisted (§2.9).
 Two more readings are not listed but prove nothing: 548 empty tables (labels only, or the heading straight before
 the next section) and 819 tables with rows but none read as common. 2,842 more have no readable table and leave the
@@ -712,12 +720,12 @@ state as it was. Each evidence line keeps its form and accession, so every readi
 registered open before it, no listing filing of any kind after it: `proven_not_listed_at_acceptance`). All are in
 the holdout, because covers are read from 2019-05-02 and these are counts only:
 - 8,078 single-filer events by a "None" cover;
-- 1,323 by an OTC-only cover;
+- 1,310 by an OTC-only cover;
 - 529 co-registrant events.
 
-The stale-cover rule moved 2,145 single-filer events (1,809 and 336) back to kind (a): 1,860 after the third review
-of #1671, 285 more after the fourth. Of the 2,578 proving covers in the evidence, 258 follow a listed state or a
-registration still open at the cover and prove nothing.
+The stale-cover rule moved 2,158 single-filer events (1,809 and 349) back to kind (a): 1,860 after the third review
+of #1671, 285 after the fourth, 13 after the fifth. Of the 2,578 proving covers in the evidence, 266 follow a listed
+state or a registration still open at the cover (or a removal not yet in effect) and prove nothing.
 
 These are the candidates for kind (b). The G3 measurement decides each against the universe.
 
@@ -728,15 +736,16 @@ separately):
 |---|---|---:|---:|---:|
 | development 2012–2018 | D1-F1 | 39,390 | 84,309 | 846 |
 | development 2012–2018 | D1-F2 | 21,724 | 61,148 | 1,505 |
-| holdout 2019–2025 | D1-F1 | 95,189 | 19,037 | 7,788 |
-| holdout 2019–2025 | D1-F2 | 48,691 | 16,510 | 12,514 |
+| holdout 2019–2025 | D1-F1 | 93,278 | 20,958 | 7,778 |
+| holdout 2019–2025 | D1-F2 | 47,566 | 17,657 | 12,492 |
 
 These are counts of event membership only. No holdout price, return or outcome was read to make them.
 
 - **Development.** Of the 145,457 UNKNOWN events, 116,500 have no listing evidence before the window. These are
   mostly companies that listed before EDGAR and never filed an 8-A12B on it, so they wait for their first 2019
   cover (§2.9). Every LISTED development event rests on an 8-A12B.
-- **Holdout.** 125,112 LISTED events rest on a cover and 18,768 on an 8-A12B.
+- **Holdout.** 122,079 LISTED events rest on a cover and 18,765 on an 8-A12B. The fifth review's fixes moved 3,036
+  holdout events from LISTED to refused (3,068 more UNKNOWN, 32 fewer NOT_LISTED); development is unchanged.
 - Most NOT_LISTED events are companies whose first cover shows no exchange-listed common class: OTC, or no 12(b)
   class at all.
 
@@ -790,6 +799,9 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
   - All 12 documents in the two proving cover readings (says "None"; common on OTC only) agree. The second review of
     #1671 then split empty tables out of "says none". Two of those 12 are empty tables, and they no longer prove
     anything (`final_parser` in the file). The other 10 are still proving readings.
+- **After-removal sample.** 30 of the first 8-K covers each company filed after a removal, any reading, drawn after
+  the fifth review's fixes and hand-checked with the parser frozen: `g15_venue_after_removal.handcheck.json`. **28
+  agree, 2 conservative** (a SPAC's common read as another class), **none wrong.**
 - **Proof sample.** 40 more proving covers, 20 per reading, drawn after the last fix and hand-checked with the parser
   frozen: `g15_venue_proof.handcheck.json`. **40 of 40 read as written:** each table says "None", "N/A" or "Not
   applicable", or shows the common class only on an OTC venue. Reading the table is not the whole proof. One of the
@@ -854,10 +866,9 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
 5. **Open before qualification:**
    - **Last bars of ended companies.** These are report-only in this draft (§2.7, §2.8), because an input
      exclusion would select on the company's future end. **The reviewer** may require an exclusion instead.
-   - **Annual-report covers.** The ruling names three sources, and with them most 2012–2018 events of companies
-     listed before EDGAR are UNKNOWN and refused (§3.7). Adding the 10-K cover's 12(b) table as a fourth source
-     would cover most of them. That is a change to the ruling, so it is **the operator's** decision. Until then
-     those events stay refused.
+   - **Annual-report covers.** With three sources most 2012–2018 events of companies listed before EDGAR are
+     UNKNOWN and refused (§3.7). The operator ruled on 2026-12-11 to add the 10-K cover's 12(b) table as a fourth
+     source. It comes in a follow-up PR, with its own receipt, hand check and revision 9 amendment.
    - **The venue rule's limits** (§2.9). The reviewer checks the rule, its hand-checked samples and the validation
      result (§3.7). Two limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1), and misreads
      at a rate the validation sample bounds only loosely (limit 6). **The reviewer** decides whether they are acceptable as

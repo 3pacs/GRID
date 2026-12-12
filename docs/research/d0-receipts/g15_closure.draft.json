@@ -493,7 +493,7 @@
     },
     {
      "family": "D1-F1",
-     "n": 8900,
+     "n": 8838,
      "status": "LISTED",
      "window": "holdout",
      "year": 2019
@@ -507,77 +507,77 @@
     },
     {
      "family": "D1-F1",
-     "n": 7231,
+     "n": 7293,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F1",
-     "n": 13420,
+     "n": 13173,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 1268,
+     "n": 1267,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 2524,
+     "n": 2772,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 14254,
+     "n": 13971,
      "status": "LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 1300,
+     "n": 1298,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 2425,
+     "n": 2710,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 15298,
+     "n": 15017,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 1223,
+     "n": 1220,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 1923,
+     "n": 2207,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 15004,
+     "n": 14684,
      "status": "LISTED",
      "window": "holdout",
      "year": 2023
@@ -591,140 +591,140 @@
     },
     {
      "family": "D1-F1",
-     "n": 1745,
+     "n": 2065,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F1",
-     "n": 14375,
+     "n": 14018,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 1140,
+     "n": 1138,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 1665,
+     "n": 2024,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 13938,
+     "n": 13577,
      "status": "LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F1",
-     "n": 1130,
+     "n": 1128,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F1",
-     "n": 1524,
+     "n": 1887,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 4621,
+     "n": 4593,
      "status": "LISTED",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 791,
+     "n": 790,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 5010,
+     "n": 5039,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2019
     },
     {
      "family": "D1-F2",
-     "n": 6948,
+     "n": 6782,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 1833,
+     "n": 1829,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 2490,
+     "n": 2660,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 7582,
+     "n": 7409,
      "status": "LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 2216,
+     "n": 2213,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 3200,
+     "n": 3376,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F2",
-     "n": 6681,
+     "n": 6574,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 1832,
+     "n": 1831,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 1780,
+     "n": 1888,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 7395,
+     "n": 7221,
      "status": "LISTED",
      "window": "holdout",
      "year": 2023
@@ -738,49 +738,49 @@
     },
     {
      "family": "D1-F2",
-     "n": 1426,
+     "n": 1600,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F2",
-     "n": 7678,
+     "n": 7416,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 1964,
+     "n": 1960,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 1281,
+     "n": 1547,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 7786,
+     "n": 7571,
      "status": "LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 1840,
+     "n": 1831,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 1323,
+     "n": 1547,
      "status": "UNKNOWN",
      "window": "holdout",
      "year": 2025
@@ -808,23 +808,23 @@
     {
      "all": "all_listed",
      "any": "any_listed",
-     "n": 1710,
+     "n": 1479,
      "window": "holdout"
     },
     {
      "all": "not_all_listed",
      "any": "any_listed",
-     "n": 630,
+     "n": 821,
      "window": "holdout"
     },
     {
      "all": "not_all_listed",
      "any": "none_listed",
-     "n": 1914,
+     "n": 1954,
      "window": "holdout"
     }
    ],
-   "venue_evidence_sha256": "50ce0edde3b45257493d2478ca1118799f62cef5162dee979ca157e9d3739cc6",
+   "venue_evidence_sha256": "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5",
    "validation_handcheck": {
     "AGREE": 63,
     "CONSERVATIVE": 15,
@@ -841,7 +841,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "780c205051ecd26e8a265ca884c8789ca5087b89dd44f29620018a1fa1555265"
+   "sha256": "4b5ea2688ed6ab66c078a2c7edc9dabe2ff210969a36169f689c7b4421f2461c"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -957,11 +957,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "ea7243965cbea98e07fe5abfb9b46f561b82f1358c0a2e28f8976f8e4a839f0c"
+   "sha256": "586b269c302f48376ebcfe963964639a5b685bea30c8819c9cb6106e3c4a8cb3"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "70155fa8097d3c44bf2aa06765e6664ac18946e00528e642fcf42bcfe8dd33af"
+   "sha256": "526126e656d438c2ffb7ffa8d909caacefba71d8acd09406b3ff5ff93bef34d6"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -973,23 +973,23 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_receipt.py",
-   "sha256": "009496316935050712a350153e9c705b3e90cf982ff045fd8eea712970481dcb"
+   "sha256": "fa246d1c21b8c4f63ee89989f548d1e0c374eb43f1ee4cbd07cf7e449290fc42"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "c3f18ae54b4dd9772198dc1aee7c95513d6c61b49f7401100dc78bb60aed6b3d"
+   "sha256": "f9011c42cf06bd9bc79a72de197a0ca6387b43b2b6e814fc5b5e5e29431e7ae9"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
-   "sha256": "279013b313b3f0b58bd2a682b893021f575cd99a01e3734848e7feee9b0b7509"
+   "sha256": "d134aefe7b2aee715a5c4ea833c6b085221df91d7a85d8a8051141bfe6876a54"
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "dd9004762100a1f15d388b4cc6bee2632d434e662fb668b2a7b09f62dc726506"
+   "sha256": "b393766a15a11f7f27f43bc5fe41c35368f93d2cf9bbee0a443251b0fd6ecb0c"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "309f53314db98ce55655240e56c4ace8653244b25b8404fad81966fdb9cd716f"
+   "sha256": "c5695a35942fc0a1af8fa575524a18cc03c1a2d7baac43b3ddbae87502545c4e"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",
@@ -997,7 +997,11 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_proof.handcheck.json",
-   "sha256": "98b09744bb7c0fd9ffc0e333ce2f05e4e3dbb7a575c4a8934a4210770ea7a752"
+   "sha256": "21b61e15058148df98b3a0201fa5f0a98dde3618c787e6bc2192b33acc50876c"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_after_removal.handcheck.json",
+   "sha256": "2e4e22d7f3d32ad7e9511e7e79aab38d831da6ac181902d3bb02e69fbc9fa7e7"
   }
  ],
  "qualified": false,

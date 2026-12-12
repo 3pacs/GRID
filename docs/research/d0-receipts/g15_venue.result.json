@@ -1,4 +1,289 @@
 {
+ "after_removal_sample": {
+  "documents": {
+   "8-K first cover after a removal": [
+    {
+     "accession": "0001104659-19-026418",
+     "cik": "0000066740",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-19-027496",
+     "cik": "0000077360",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-24-122113",
+     "cik": "0000101778",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0000950170-24-104387",
+     "cik": "0000811240",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0000883948-23-000014",
+     "cik": "0000883948",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001157523-19-001556",
+     "cik": "0000931015",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-24-015453",
+     "cik": "0001050606",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: common class on an OTC venue only"
+    },
+    {
+     "accession": "0001275477-19-000074",
+     "cik": "0001275477",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001193125-21-347986",
+     "cik": "0001323648",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001437749-24-000820",
+     "cik": "0001368148",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover table empty"
+    },
+    {
+     "accession": "0001384072-19-000040",
+     "cik": "0001384072",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001411342-19-000119",
+     "cik": "0001411342",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-21-141653",
+     "cik": "0001419600",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-20-038710",
+     "cik": "0001461993",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: common class on an OTC venue only"
+    },
+    {
+     "accession": "0001193125-19-136285",
+     "cik": "0001494904",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-22-266814",
+     "cik": "0001524223",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001144204-19-025011",
+     "cik": "0001563665",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001193125-20-024352",
+     "cik": "0001578620",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-22-250701",
+     "cik": "0001593034",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001493152-24-043229",
+     "cik": "0001642375",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-25-090232",
+     "cik": "0001722964",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-21-013501",
+     "cik": "0001723089",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001104659-23-090580",
+     "cik": "0001772028",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover table empty"
+    },
+    {
+     "accession": "0001193125-21-211067",
+     "cik": "0001809104",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001213900-22-078781",
+     "cik": "0001820160",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001193125-24-144026",
+     "cik": "0001836176",
+     "exchanges": [
+      "NYSE"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001193125-22-301015",
+     "cik": "0001837067",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: no class read as common"
+    },
+    {
+     "accession": "0001213900-25-089535",
+     "cik": "0001849737",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover says none"
+    },
+    {
+     "accession": "0001683168-24-007770",
+     "cik": "0001854583",
+     "exchanges": [],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": "8-K: cover table empty"
+    },
+    {
+     "accession": "0001140361-25-018514",
+     "cik": "0001860782",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "8-K",
+     "kind": "COVER",
+     "reason": ""
+    }
+   ]
+  },
+  "excludes": "the documents of the samples before it",
+  "per_kind": 30,
+  "seed": 20261216
+ },
  "audit_sample": {
   "documents": {
    "25 BREAK": [
@@ -1109,19 +1394,19 @@
    {
     "all": "all_listed",
     "any": "any_listed",
-    "n": 1710,
+    "n": 1479,
     "window": "holdout"
    },
    {
     "all": "not_all_listed",
     "any": "any_listed",
-    "n": 630,
+    "n": 821,
     "window": "holdout"
    },
    {
     "all": "not_all_listed",
     "any": "none_listed",
-    "n": 1914,
+    "n": 1954,
     "window": "holdout"
    }
   ],
@@ -1129,7 +1414,7 @@
   "proven_not_listed_at_acceptance": [
    {
     "co_registrant": false,
-    "n": 1323,
+    "n": 1310,
     "reason": "8-K: common class on an OTC venue only",
     "window": "holdout"
    },
@@ -1443,7 +1728,7 @@
    },
    {
     "family": "D1-F1",
-    "n": 8900,
+    "n": 8838,
     "status": "LISTED",
     "window": "holdout",
     "year": 2019
@@ -1457,77 +1742,77 @@
    },
    {
     "family": "D1-F1",
-    "n": 7231,
+    "n": 7293,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F1",
-    "n": 13420,
+    "n": 13173,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 1268,
+    "n": 1267,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 2524,
+    "n": 2772,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 14254,
+    "n": 13971,
     "status": "LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 1300,
+    "n": 1298,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 2425,
+    "n": 2710,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 15298,
+    "n": 15017,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 1223,
+    "n": 1220,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 1923,
+    "n": 2207,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 15004,
+    "n": 14684,
     "status": "LISTED",
     "window": "holdout",
     "year": 2023
@@ -1541,140 +1826,140 @@
    },
    {
     "family": "D1-F1",
-    "n": 1745,
+    "n": 2065,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F1",
-    "n": 14375,
+    "n": 14018,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 1140,
+    "n": 1138,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 1665,
+    "n": 2024,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 13938,
+    "n": 13577,
     "status": "LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F1",
-    "n": 1130,
+    "n": 1128,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F1",
-    "n": 1524,
+    "n": 1887,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 4621,
+    "n": 4593,
     "status": "LISTED",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 791,
+    "n": 790,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 5010,
+    "n": 5039,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2019
    },
    {
     "family": "D1-F2",
-    "n": 6948,
+    "n": 6782,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 1833,
+    "n": 1829,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 2490,
+    "n": 2660,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 7582,
+    "n": 7409,
     "status": "LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 2216,
+    "n": 2213,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 3200,
+    "n": 3376,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F2",
-    "n": 6681,
+    "n": 6574,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 1832,
+    "n": 1831,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 1780,
+    "n": 1888,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 7395,
+    "n": 7221,
     "status": "LISTED",
     "window": "holdout",
     "year": 2023
@@ -1688,49 +1973,49 @@
    },
    {
     "family": "D1-F2",
-    "n": 1426,
+    "n": 1600,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F2",
-    "n": 7678,
+    "n": 7416,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 1964,
+    "n": 1960,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 1281,
+    "n": 1547,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 7786,
+    "n": 7571,
     "status": "LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 1840,
+    "n": 1831,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 1323,
+    "n": 1547,
     "status": "UNKNOWN",
     "window": "holdout",
     "year": 2025
@@ -1744,12 +2029,12 @@
    },
    {
     "basis": "COVER",
-    "n": 125112,
+    "n": 122079,
     "window": "holdout"
    },
    {
     "basis": "REG",
-    "n": 18768,
+    "n": 18765,
     "window": "holdout"
    }
   ],
@@ -1797,19 +2082,19 @@
     "window": "development"
    },
    {
-    "n": 143880,
+    "n": 140844,
     "reason": "listed through the window",
     "status": "LISTED",
     "window": "holdout"
    },
    {
-    "n": 93,
+    "n": 90,
     "reason": "COVER inside the window",
     "status": "NOT_LISTED",
     "window": "holdout"
    },
    {
-    "n": 1349,
+    "n": 1320,
     "reason": "REM inside the window",
     "status": "NOT_LISTED",
     "window": "holdout"
@@ -1821,19 +2106,25 @@
     "window": "holdout"
    },
    {
-    "n": 221,
+    "n": 208,
     "reason": "BREAK inside the window",
     "status": "UNKNOWN",
     "window": "holdout"
    },
    {
-    "n": 44,
+    "n": 11,
+    "reason": "COVER inside the window",
+    "status": "UNKNOWN",
+    "window": "holdout"
+   },
+   {
+    "n": 40,
     "reason": "REM inside the window",
     "status": "UNKNOWN",
     "window": "holdout"
    },
    {
-    "n": 7888,
+    "n": 10962,
     "reason": "listing state unknown at the window start",
     "status": "UNKNOWN",
     "window": "holdout"
@@ -2012,8 +2303,14 @@
    },
    {
     "form": "8-K",
+    "kind": "BREAK",
+    "n": 104,
+    "reason": "8-K: cover table speaks of a delisting"
+   },
+   {
+    "form": "8-K",
     "kind": "COVER",
-    "n": 9533,
+    "n": 9429,
     "reason": ""
    },
    {
@@ -2629,7 +2926,7 @@
  "inputs": {
   "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
   "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
-  "code_revision": "4c88a938ff8974b1c27f3eafac0a45426d538244",
+  "code_revision": "8a495d6dd3df3d710c185012a55a43cbf7f5ca09",
   "raw_manifest_sha256": "bf1acbd98673670302fa0e6cebff9911cdb60b2ecacdc774e9d71d97471e8fe4",
   "venue_filings_sha256": "12e55e70c1711fd1da42484e451e18cd7a957b3207cfda767d713d259775e1e6"
  },
@@ -4356,6 +4653,6 @@
  "venue_evidence": {
   "ciks": 13766,
   "file": "venue_evidence.jsonl.gz (one line per CIK: its parsed evidence, in acceptance order)",
-  "sha256": "50ce0edde3b45257493d2478ca1118799f62cef5162dee979ca157e9d3739cc6"
+  "sha256": "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5"
  }
 }

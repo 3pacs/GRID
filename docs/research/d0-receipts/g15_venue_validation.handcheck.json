@@ -926,7 +926,7 @@
    "0001213900-25-064707",
    "0001641172-25-016360"
   ],
-  "note": "Under the stale-cover rule of the third and fourth reviews of #1671 (see the proof hand check), these 3 of the 10 remaining proving covers prove nothing. Their readings are unchanged"
+  "note": "Under the stale-cover rule of the third and fourth reviews of #1671 (see the proof hand check), these 3 of the 10 remaining proving covers prove nothing. Their readings are unchanged. Re-checked against the final evidence after the fifth review of #1671: the list is unchanged"
  },
  "proof_readings": {
   "agree": 12,
@@ -936,6 +936,7 @@
  "sample": "validation_sample of g15_venue.result.json (seed 20261214, up to 6 per form and kind, 8-K covers split by reading; drawn after every fix, including those from the review of #1671; the parser was not changed after this check). The 25-NSE BREAK group has no documents left after the earlier samples.",
  "schema": "g15-venue-handcheck/1",
  "venue_evidence_sha256": "574d35831716560a584b6ade3353c13950686c3666530d11e32808a4c9c90bd1",
+ "venue_evidence_sha256_final": "b5415938e415704e1753d551d8ad1923f50aebeb60a73a5cf57cca9f517555a5",
  "verdicts": {
   "AGREE": "the reading matches the document",
   "CONSERVATIVE": "the reading leans toward refusal though a reading that keeps the company existed: unreadable, a missed registration, or no class read as common. By itself it never proves a company was not listed: only a cover saying None or showing the common on OTC only does, and any later listing filing, however read, voids that proof",
