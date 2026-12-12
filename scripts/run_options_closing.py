@@ -36,8 +36,9 @@ to 15:58 New York, or 12:52 to 12:58 on a half day), one
 SPY. It is a subset writer, like GEM and the oracle forward pass: no Yahoo
 name, no tail cursor, no catalog publication, no hand-off. Everything
 ``pull_all`` enforces in schwab mode still applies: the shared call ledger's
-429 hold, this writer's own 45-minute gap, the cash-close cut-off, the
-regular-session dating of the spot, the provenance labels.
+429 hold (which this runner waits out when it ends inside the window, below),
+this writer's own 45-minute gap, the cash-close cut-off, the regular-session
+dating of the spot, the provenance labels.
 
 It is never the first Schwab batch of SPY's day (``first_schwab_batch_refusal``):
 a day with a Schwab batch is hidden from ordinary readers, so on a day that has
@@ -61,10 +62,39 @@ and a published batch (review of 2026-12-09):
 A refusal by either is made before anything is registered: the ticker is
 SKIPPED with the reason and no batch, row or signal is written.
 
+Waiting out the ledger's 429 hold (2026-12-11). After any client's 429 the
+shared ledger holds every Schwab writer for ``RATE_LIMIT_HOLD_SECONDS`` (10
+minutes), and this runner used to ask once, at 15:54:02, and give up. Its first
+real run did exactly that: gex-watch's quote leg had been refused at 20:45:15Z,
+so the hold stood through 20:55:15Z, 73 seconds after the timer fired, and SPY
+was SKIPPED with four minutes of window left. On the eight sessions 2026-12-02
+to 12-11 a 429 fell in the ten minutes before 15:54 on six, five of them
+between 20:45:02Z and 20:46:30Z. So the runner now waits (``await_rate_limit_hold``):
+with the lock in hand and before the engine, it reads when the hold ends and,
+if that is at least ``LAST_START_BEFORE_SHUT`` before the window shuts, sleeps
+until ``HOLD_RELEASE_MARGIN`` after it and reads again (a 429 logged meanwhile
+moves the end). On those six sessions that reaches five; the sixth (a 429 at
+20:50:00Z) outlasts the window and is SKIPPED as before.
+
+The hold itself is untouched: nothing is requested while it stands, it is not
+shortened, and the puller still asks ``schwab_capture_hold`` immediately before
+the request, so the wait can only delay this runner's one call. Every check
+that used to run after the lock (writer policy, the request boundary, the
+response's own clock) runs after the wait, unchanged. The wait reads the ledger
+and the clock only: no request, no database, no write.
+
+The 30 seconds are a limit on the start, not only on the plan. A run that
+waited is asked again at the request boundary, of the same reading of the clock
+as the boundary's own check (``late_start_after_wait``): if the sleep overran,
+or the engine or the policy read took the run past ``LAST_START_BEFORE_SHUT``
+before the window shuts, nothing is requested and the run is REFUSED with one
+fixed reason, its ``hold_wait`` kept. A run that never waited is not asked: it
+may still start up to the window's end, as before.
+
 It does not capture after the close and does not change what any reader does.
-A run the ledger holds, one a check above refuses, or one that fails, leaves
-the day's earlier capture as the last one, which is the state before this
-runner existed.
+A run the ledger holds past the window, one a check above refuses, or one that
+fails, leaves the day's earlier capture as the last one, which is the state
+before this runner existed.
 
 Refusals before any request, all exit 0 with one ``OPTIONS_CLOSING`` JSON line
 and no provider touched. The first three also touch no database or lock: not
@@ -90,6 +120,7 @@ import json
 import math
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -117,6 +148,20 @@ MAX_SOURCE_AGE = timedelta(seconds=30)
 MAX_SOURCE_AHEAD = timedelta(seconds=5)     # clock skew between this host and the provider
 SOURCE_PROVIDER = "schwab"
 LOCK_FILE_DEFAULT = "~/.local/state/grid/options_closing.lock"
+# Waiting out the shared ledger's 429 hold (docstring). The puller's own check holds while
+# t_429 >= now - RATE_LIMIT_HOLD_SECONDS, so it is free strictly after the end this runner reads;
+# the margin covers that boundary and the time from this read to the puller's.
+HOLD_RELEASE_MARGIN = timedelta(seconds=2)
+# No wait that would start the request later than this before the window shuts. A Schwab SPY batch
+# took up to 20.6 s from start to completion (above), and the response must be received inside the
+# window (source_refusal), so a later start would spend the call on a response that is refused.
+# The unit's TimeoutStartSec (5 minutes from 15:54:00) ends the run at 15:59:00; the latest start a
+# wait can produce is 15:57:30. It bounds the plan (await_rate_limit_hold) and, for a run that
+# waited, the moment of the request itself (late_start_after_wait).
+LAST_START_BEFORE_SHUT = timedelta(seconds=30)
+# Each read either returns or sleeps to a hold's end, so more reads than this means 429s kept
+# arriving. The run then goes on unwaited and the puller's own check skips it.
+MAX_HOLD_READS = 6
 
 
 def lock_file() -> Path:
@@ -217,6 +262,79 @@ def _report(payload: dict[str, Any]) -> None:
     print("OPTIONS_CLOSING " + json.dumps(payload, sort_keys=True, default=str), flush=True)
 
 
+def await_rate_limit_hold(now: Callable[[], datetime], sleep: Callable[[float], None],
+                          hold_until: Callable[[float], float | None] | None = None) -> dict[str, Any]:
+    """Wait, inside the closing window only, for the shared ledger's 429 hold to end. Says what happened.
+
+    ``outcome`` is one of:
+
+    * ``none``: no hold stood at the first read; nothing was waited for;
+    * ``ended``: a hold stood, the runner slept past its end, and the next read found none;
+    * ``outlasts_window``: the hold ends later than ``LAST_START_BEFORE_SHUT`` before the window shuts,
+      so there was no wait (or no further wait) and the puller will skip the capture;
+    * ``window_shut``: the clock was outside the window at a read (the request boundary refuses next);
+    * ``still_held``: ``MAX_HOLD_READS`` reads each found a hold.
+
+    Whatever the outcome the caller goes on to the same checks as before, and the puller asks the
+    ledger again before any request: this function decides nothing and requests nothing. ``waits`` is
+    how many times it slept (a run with any is held to ``late_start_after_wait`` at the request
+    boundary); ``waited_seconds`` is the clock's own difference; ``hold_through`` is the last end read
+    (UTC), or None.
+    """
+    from ingestion import options_schwab
+
+    read_end = hold_until if hold_until is not None else options_schwab.schwab_rate_limit_hold_until
+    started = now()
+    through: datetime | None = None
+    reads = waits = 0
+
+    def result(outcome: str, moment: datetime) -> dict[str, Any]:
+        return {"outcome": outcome, "reads": reads, "waits": waits,
+                "waited_seconds": round(max(0.0, (moment - started).total_seconds()), 1),
+                "hold_through": through.strftime("%Y-%m-%dT%H:%M:%SZ") if through is not None else None}
+
+    while reads < MAX_HOLD_READS:
+        moment = now()
+        span = window(moment)
+        if span is None or not span[0] <= moment <= span[1]:
+            return result("window_shut", moment)
+        reads += 1
+        end = read_end(moment.timestamp())
+        if end is None:
+            return result("none" if through is None else "ended", moment)
+        if isinstance(end, bool) or not isinstance(end, (int, float)) or not math.isfinite(end):
+            return result("outlasts_window", moment)       # an end that cannot be read is not waited for
+        try:
+            through = datetime.fromtimestamp(end, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return result("outlasts_window", moment)
+        resume = through + HOLD_RELEASE_MARGIN
+        if resume > span[1] - LAST_START_BEFORE_SHUT:
+            return result("outlasts_window", moment)
+        # A hold that stands ends at or after this moment, so the pause is at least the margin.
+        waits += 1
+        sleep(max((resume - moment).total_seconds(), HOLD_RELEASE_MARGIN.total_seconds()))
+    return result("still_held", now())
+
+
+LATE_START_AFTER_WAIT = "after a waited hold, later than the last start a wait may produce"
+
+
+def late_start_after_wait(moment: datetime) -> str | None:
+    """Why a run that waited must not send its request at ``moment``, or None.
+
+    ``await_rate_limit_hold`` plans a start no later than ``LAST_START_BEFORE_SHUT`` before the window
+    shuts. A plan is not a start: the sleep can overrun and the engine and the policy read take time.
+    So the limit is asked again at the request boundary, of the moment the boundary itself read. The
+    reason is one fixed text. A run that never waited is not asked: it may start up to the window's end,
+    as it always could.
+    """
+    span = window(moment)
+    if span is None or moment > span[1] - LAST_START_BEFORE_SHUT:
+        return LATE_START_AFTER_WAIT
+    return None
+
+
 FIRST_SCHWAB_BATCH = "closing_would_be_the_days_first_schwab_batch"
 
 
@@ -238,7 +356,8 @@ def first_schwab_batch_refusal(conn: Any, ticker: str, snap_date: str) -> str | 
 
 
 def main(argv: list[str] | None = None, *, engine: Any = None,
-         now: Callable[[], datetime] | None = None) -> int:
+         now: Callable[[], datetime] | None = None,
+         sleep: Callable[[float], None] | None = None) -> int:
     argparse.ArgumentParser(description=__doc__.split("\n\n")[0]).parse_args(argv)
 
     from config import log
@@ -257,6 +376,13 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
         _report({"status": "REFUSED", "reason": "another closing run holds the lock"})
         return 0
     try:
+        # Before the engine: the wait reads the ledger and the clock only, and every check below
+        # (policy, request boundary, the puller's own ledger read) then runs after it, as before.
+        waited = await_rate_limit_hold(now or options._utc_now, sleep or time.sleep)
+        held = {} if waited["outcome"] == "none" else {"hold_wait": waited}
+        if held:
+            log.info("options-closing: the shared ledger's 429 hold: {o} after {s} s (through {t})",
+                     o=waited["outcome"], s=waited["waited_seconds"], t=waited["hold_through"])
         if engine is None:
             from db import get_engine
 
@@ -266,14 +392,20 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
         if guarded is not None:
             log.info("options-closing: writer policy refused the run ({why})", why=guarded.get("reason"))
             _report({"status": "REFUSED", "reason": f"writer policy: {guarded.get('reason')}",
-                     "policy_result": guarded})
+                     "policy_result": guarded, **held})
             return 0
         # The request boundary: the lock, the engine and the policy read took time. The clock is read again
         # and every refusal re-applied, so a slow start cannot send a request after the window shut.
-        why = refusal((now or options._utc_now)())
+        boundary = (now or options._utc_now)()
+        why = refusal(boundary)
+        if why is None and waited["waits"]:
+            # A run that waited is held to the wait's own limit at the moment it would send, on the
+            # same reading of the clock: the plan was a start by then, and a late wake or a slow
+            # engine or policy read must not turn it into a later one (review of 2026-12-11).
+            why = late_start_after_wait(boundary)
         if why is not None:
             log.info("options-closing: {why} at the request boundary; nothing requested", why=why)
-            _report({"status": "REFUSED", "reason": f"at the request boundary: {why}"})
+            _report({"status": "REFUSED", "reason": f"at the request boundary: {why}", **held})
             return 0
         log.info("options-closing: {t} in the closing window, writer {w}",
                  t=",".join(CLOSING_TICKERS), w=CLOSING_CAPTURE_SOURCE)
@@ -296,6 +428,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
                            for item in results],
                  "source_refused": refused,
                  "publish_refused": unpublished,
+                 **held,
                  **summary})
         return 1 if summary["status"] == "FAILED" else 0
     finally:
