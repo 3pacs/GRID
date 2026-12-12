@@ -1,0 +1,317 @@
+"""Backfill ``options_recommendations.settle_basis`` on the rows scored before it existed (GRID #1583).
+
+Owner's ruling on #1583 (2026-12-12): "yes, backfill settle_basis on the 778 rows". Of those 778
+rows, 771 were scored by the old tracker and 7 are still open; the live tracker writes the basis
+of the open rows when it settles them, so this script touches scored rows only.
+
+Each row's basis is derived from evidence. The old scorer (``trading/options_tracker.py`` from
+2026-03-27 until the #1660 rewrite) priced an expired recommendation on the first leg of a fixed
+chain that had a price at the moment it ran (``closed_at``):
+
+1. ``options_daily_signals``: the row with the newest ``signal_date <= expiry`` and
+   ``spot_price > 0``;
+2. ``raw_series`` ``YF:{ticker}:close``: the newest ``obs_date <= expiry`` with
+   ``pull_status = 'SUCCESS'``;
+3. a live yfinance download.
+
+The script rebuilds, from what is stored, which leg had a price at ``closed_at`` and on which
+session. It then checks that the price reproduces the stored outcome and return with the old
+formula. A row gets a basis only when both hold:
+
+- ``legacy_options_capture``: a daily-signals row existed at ``closed_at``. Proof: its
+  ``created_at`` is at or before ``closed_at``. No newer row can have existed: each newer row's
+  ``created_at`` is a first-insert time after ``closed_at``. ``created_at`` was a first-insert time
+  until it became the revision clock on 2026-11-22. Also, a spot recorded for that session must
+  reproduce the stored return: the stored spot, or a capture batch registered by ``closed_at``.
+- ``legacy_raw_close``: no daily-signals row existed (shown as above), and a ``YF:{ticker}:close``
+  pull at or before ``closed_at`` reproduces the stored return on the newest such session.
+- ``unknown``: anything else. Examples: a newer capture whose existence at ``closed_at`` cannot be
+  decided, a spot that does not reproduce the stored return, a pull later quarantined, or no
+  stored price at all (the yfinance leg, whose price was never stored, cannot be shown).
+
+``options_recommendations`` is mutable: the tracker UPDATEs it, and it has no trigger and no
+append-only rule. So the script UPDATEs ``settle_basis`` alone, ``WHERE id = :id AND settle_basis
+IS NULL AND outcome IS NOT NULL``. Everything is written in one transaction. Before it commits, the
+script checks the counts and a sha256 over every other column of every row of the table. A
+mismatch rolls the transaction back.
+
+Dry run (READ ONLY) unless ``--apply``. ``--expect`` is the number of scored rows without a basis
+(771 on 2026-12-12). Prints one JSON summary; ``--evidence FILE`` writes the per-row evidence.
+Exit codes: 0 done; 4 wrong count; 3 another column changed (rolled back); 6 short write.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+from collections import Counter
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+if __name__ == "__main__" and importlib.util.find_spec("config") is None:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Connection, Engine
+
+BASIS_CAPTURE = "legacy_options_capture"
+BASIS_RAW_CLOSE = "legacy_raw_close"
+BASIS_UNKNOWN = "unknown"
+LEGACY_BASES = (BASIS_CAPTURE, BASIS_RAW_CLOSE, BASIS_UNKNOWN)
+
+# Before this instant options_daily_signals.created_at was the row's first-insert time; from it
+# (commit 0400e9ec0, deployed later) an upsert that changes a value moves created_at forward. A
+# created_at before it is therefore when the row first existed.
+SIGNALS_REVISION_CLOCK_FROM = datetime(2026, 11, 22, 11, 54, 29, tzinfo=timezone.utc)
+
+_SCORED_SQL = text(
+    "SELECT id, ticker, direction, strike, entry_price, expiry, outcome, actual_return, closed_at "
+    "FROM options_recommendations WHERE settle_basis IS NULL AND outcome IS NOT NULL ORDER BY id"
+)
+_SIGNALS_SQL = text(
+    "SELECT signal_date, spot_price, created_at FROM options_daily_signals "
+    "WHERE ticker = :t AND signal_date <= :e ORDER BY signal_date DESC"
+)
+_BATCHES_SQL = text(
+    "SELECT snap_date, spot_price, registered_at FROM options_capture_batches "
+    "WHERE ticker = :t AND snap_date = :d ORDER BY registered_at"
+)
+_RAW_SQL = text(
+    "SELECT obs_date, value, pull_timestamp, pull_status FROM raw_series "
+    "WHERE series_id = :sid AND obs_date <= :e AND obs_date >= :lo "
+    "AND pull_status IN ('SUCCESS', 'QUARANTINED') "
+    "ORDER BY obs_date DESC, pull_timestamp"
+)
+# The values this backfill writes (alembic opt_rec_basis_legacy_20261212 allows them).
+# The live tracker's values (settled_close, options_capture, raw_close_window, yfinance_download)
+# mean the #1660 chain: a settled close first, then fallbacks bounded to the settle gap. The old
+# chain had no such bound, so its rows get their own values.
+
+# The YF close leg is read over this many days before the expiry; a row whose newest pull is older
+# than that is ``unknown`` rather than read over the table's whole history.
+RAW_LOOKBACK_DAYS = 30
+
+_UPDATE_SQL = text(
+    "UPDATE options_recommendations SET settle_basis = :basis "
+    "WHERE id = :id AND settle_basis IS NULL AND outcome IS NOT NULL"
+)
+
+
+@dataclass(frozen=True)
+class Evidence:
+    id: int
+    basis: str
+    session: str | None       # the session date of the price that settled the row
+    price: float | None       # that price, when a stored price reproduces the stored return
+    proof: str                # which stored price reproduced it, or why the basis is unknown
+    captured_by: str | None = None   # the price was stored at or before this instant (closed_at)
+    captured_from: str | None = None  # ... and at or after this one (the capture row's first insert)
+
+
+def _utc(ts: Any) -> datetime | None:
+    if ts is None:
+        return None
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+
+
+def _day(d: Any) -> date:
+    return d if isinstance(d, date) and not isinstance(d, datetime) else date.fromisoformat(str(d)[:10])
+
+
+def old_score(direction: str, strike: Any, entry: Any, price: float) -> tuple[str, float]:
+    """The old tracker's outcome and return (``round(.., 6)``) for a settle ``price``."""
+    strike_f, entry_f = float(strike) if strike else 0.0, float(entry)
+    if direction == "CALL":
+        intrinsic = max(0.0, price - strike_f)
+    elif direction == "PUT":
+        intrinsic = max(0.0, strike_f - price)
+    else:
+        intrinsic = 0.0
+    ret = (intrinsic - entry_f) / entry_f
+    outcome = "EXPIRED" if intrinsic <= 0 else ("WIN" if ret > 0 else "LOSS")
+    return outcome, round(ret, 6)
+
+
+def _reproduces(rec: dict[str, Any], price: Any) -> bool:
+    if price is None or not float(price) > 0:
+        return False
+    outcome, ret = old_score(rec["direction"], rec["strike"], rec["entry_price"], float(price))
+    return outcome == rec["outcome"] and abs(ret - float(rec["actual_return"])) <= 5e-7
+
+
+def classify(rec: dict[str, Any], signals: list[tuple], batches_for: Any, raw_for: Any) -> Evidence:
+    """The basis of one scored row from the stored evidence.
+
+    ``signals``: ``(signal_date, spot_price, created_at)`` for the ticker, ``signal_date <=
+    expiry``, newest first. ``batches_for(session)``: ``(snap_date, spot_price, registered_at)``
+    capture batches of that session. ``raw_for()``: ``(obs_date, value, pull_timestamp,
+    pull_status)`` for ``YF:{ticker}:close`` within RAW_LOOKBACK_DAYS up to the expiry, newest first
+    (read only when no daily-signals row existed).
+    """
+    rid, closed = int(rec["id"]), _utc(rec["closed_at"])
+    if closed is None or rec["actual_return"] is None or not rec["entry_price"] or float(rec["entry_price"]) <= 0:
+        return Evidence(rid, BASIS_UNKNOWN, None, None, "no closed_at, return or entry premium stored")
+
+    # Leg 1: the newest daily-signals row that existed at closed_at.
+    for session, spot, created in signals:
+        created = _utc(created)
+        if created is not None and created <= closed:
+            if spot is None or not float(spot) > 0:
+                # The old leg skipped a row without a positive spot, but that spot may have been
+                # overwritten since: which row it read cannot be shown.
+                return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
+                                "the newest capture at closed_at has no positive spot now")
+            window = {"captured_by": closed.isoformat(), "captured_from": created.isoformat()}
+            if _reproduces(rec, spot):
+                return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(spot), "stored daily-signals spot",
+                                **window)
+            seen = [b for b in batches_for(_day(session)) if _utc(b[2]) is not None and _utc(b[2]) <= closed]
+            for snap, bspot, _reg in reversed(seen):   # the latest batch registered by closed_at first
+                if _reproduces(rec, bspot):
+                    return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(bspot),
+                                    "capture batch registered by closed_at", **window)
+            return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
+                            "a capture existed at closed_at, but no recorded spot of it reproduces the return",
+                            **window)
+        if created is not None and created < SIGNALS_REVISION_CLOCK_FROM:
+            continue    # first inserted after closed_at: it did not exist then
+        return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
+                        "whether a newer capture existed at closed_at cannot be shown")
+
+    # Leg 2: no daily-signals row existed, so the old chain read the newest YF close pulled by then.
+    pulled = [r for r in raw_for() if _utc(r[2]) is not None and _utc(r[2]) <= closed]
+    if not pulled:
+        return Evidence(rid, BASIS_UNKNOWN, None, None,
+                        f"no stored price at closed_at within {RAW_LOOKBACK_DAYS} days of the expiry "
+                        "(the yfinance leg's price was never stored)")
+    session = _day(pulled[0][0])
+    vintages = [r for r in pulled if _day(r[0]) == session]
+    if any(r[3] != "SUCCESS" for r in vintages):
+        return Evidence(rid, BASIS_UNKNOWN, str(session), None,
+                        "a pull of that session was quarantined since: what the old reader saw cannot be shown")
+    values = sorted({float(r[1]) for r in vintages})
+    if len(values) > 1:   # the old read had no tie-break between vintages
+        return Evidence(rid, BASIS_UNKNOWN, str(session), None,
+                        "the YF close pulls of that session differ: which one the old reader took cannot be shown")
+    if _reproduces(rec, values[0]):
+        return Evidence(rid, BASIS_RAW_CLOSE, str(session), values[0], "YF close pulled by closed_at",
+                        captured_by=closed.isoformat())
+    return Evidence(rid, BASIS_UNKNOWN, str(session), None, "the YF close of that session does not reproduce the return")
+
+
+def derive(conn: Connection) -> list[Evidence]:
+    """Evidence for every scored row without a basis (reads only)."""
+    out: list[Evidence] = []
+    recs = [dict(r._mapping) for r in conn.execute(_SCORED_SQL)]
+    for rec in recs:
+        t, e = rec["ticker"], rec["expiry"]
+        signals = [tuple(r) for r in conn.execute(_SIGNALS_SQL, {"t": t, "e": e})]
+
+        def batches_for(session: date, _t: str = t) -> list[tuple]:
+            return [tuple(r) for r in conn.execute(_BATCHES_SQL, {"t": _t, "d": session})]
+
+        expiry = _day(e)
+
+        def raw_for(_t: str = t, _e: date = expiry) -> list[tuple]:
+            return [tuple(r) for r in conn.execute(
+                _RAW_SQL, {"sid": f"YF:{_t}:close", "e": _e, "lo": _e - timedelta(days=RAW_LOOKBACK_DAYS)})]
+
+        out.append(classify(rec, signals, batches_for, raw_for))
+    return out
+
+
+def table_fingerprint(conn: Connection) -> dict[str, Any]:
+    """Count and sha256 over every column of every row except ``settle_basis``, ordered by id."""
+    result = conn.execute(text("SELECT * FROM options_recommendations ORDER BY id"))
+    cols = [c for c in result.keys() if c != "settle_basis"]
+    digest, n = hashlib.sha256(), 0
+    for row in result:
+        m = row._mapping
+        digest.update(json.dumps({c: m[c] for c in cols}, default=str, sort_keys=True).encode() + b"\n")
+        n += 1
+    return {"rows": n, "sha256": digest.hexdigest()}
+
+
+def basis_counts(conn: Connection) -> dict[str, int]:
+    rows = conn.execute(text("SELECT COALESCE(settle_basis, 'NULL'), outcome IS NULL, COUNT(*) "
+                             "FROM options_recommendations GROUP BY 1, 2"))
+    return {f"{b}{' (open)' if is_open else ''}": int(n) for b, is_open, n in rows}
+
+
+def run(engine: Engine, *, expect: int, apply: bool) -> tuple[dict[str, Any], list[Evidence], int]:
+    """Return (summary, evidence, exit code)."""
+    pg = engine.dialect.name == "postgresql"
+    with engine.connect() as conn:
+        if pg:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+        evidence = derive(conn)
+        before = table_fingerprint(conn)
+        counts_before = basis_counts(conn)
+        conn.rollback()
+    summary: dict[str, Any] = {
+        "scored_without_basis": len(evidence), "expected": expect, "apply": apply,
+        "by_basis": dict(Counter(e.basis for e in evidence)),
+        "unknown_reasons": dict(Counter(e.proof for e in evidence if e.basis == BASIS_UNKNOWN)),
+        "proof": dict(Counter(e.proof for e in evidence if e.basis != BASIS_UNKNOWN)),
+        "table_before": before, "basis_counts_before": counts_before,
+    }
+    if len(evidence) != expect:
+        summary["refused"] = f"{len(evidence)} scored rows without a basis, expected {expect}; nothing written"
+        return summary, evidence, 4
+    if not apply:
+        return summary, evidence, 0
+
+    with engine.connect() as conn:
+        with conn.begin() as tx:
+            if pg:
+                conn.execute(text("LOCK TABLE options_recommendations IN SHARE ROW EXCLUSIVE MODE"))
+            if table_fingerprint(conn) != before:
+                tx.rollback()
+                summary["error"] = "options_recommendations changed since the dry read; nothing written"
+                return summary, evidence, 3
+            written = sum(conn.execute(_UPDATE_SQL, {"basis": e.basis, "id": e.id}).rowcount
+                          for e in evidence)
+            after = table_fingerprint(conn)
+            with_basis = conn.execute(text(
+                "SELECT COUNT(*) FROM options_recommendations "
+                "WHERE outcome IS NOT NULL AND settle_basis IS NOT NULL")).scalar()
+            summary.update(written=written, table_after=after)
+            if after != before:
+                tx.rollback()
+                summary["error"] = "another column changed; rolled back"
+                return summary, evidence, 3
+            if written != expect:
+                tx.rollback()
+                summary["error"] = f"{written} rows written, expected {expect}; rolled back"
+                return summary, evidence, 6
+        summary["basis_counts_after"] = basis_counts(conn)
+        summary["scored_with_basis"] = int(with_basis or 0)
+    return summary, evidence, 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--expect", type=int, required=True,
+                    help="Refuse unless exactly this many scored rows lack a basis (#1583: 771).")
+    ap.add_argument("--apply", action="store_true", help="Write the basis. Without it: a READ ONLY dry run.")
+    ap.add_argument("--evidence", help="Write the per-row evidence as JSON to this file.")
+    args = ap.parse_args(argv)
+    from config import settings
+
+    summary, evidence, code = run(create_engine(settings.DB_URL), expect=args.expect, apply=args.apply)
+    if args.evidence:
+        with open(args.evidence, "w", encoding="utf-8") as fh:
+            json.dump([asdict(e) for e in evidence], fh, indent=1)
+    print(json.dumps(summary, indent=2, default=str, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

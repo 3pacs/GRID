@@ -16,8 +16,9 @@ not.
 The scorer now settles on that settled close. Only when there is simply no
 close after the grace period (not a close the grader refused, and no split
 since the recommendation was generated) does it fall back to the old chain.
-Which price it used is written in ``settle_basis``. Rows scored before this column existed keep
-NULL: their basis is unknown, and they are never rewritten.
+Which price it used is written in ``settle_basis``. Rows scored before this column existed kept
+NULL here. The owner later ruled to backfill them from evidence (#1583, 2026-12-12): see
+``opt_rec_basis_legacy_20261212``.
 
 What upgrade() does
 -------------------
