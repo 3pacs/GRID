@@ -415,6 +415,16 @@ _ALPHA_SQL = text(
     " WHERE computed_at <= :as_of ORDER BY as_of DESC, computed_at DESC LIMIT 40")
 
 
+def _rescore_clause(basis: Any) -> str:
+    """Name the scored rows that read an allowlisted rescore instead of their stored verdict (#1583)."""
+    rescored = int((basis or {}).get("rescored") or 0) if isinstance(basis, dict) else 0
+    if not rescored:
+        return ""
+    versions = ", ".join(basis.get("rescore_versions") or []) or "an allowlisted version"
+    return (f" Of the scored, {rescored} read a rescore ({versions}) instead of the stored verdict "
+            "(owner's ruling on #1583); rescores are exploratory hindsight, not official verdicts.")
+
+
 def _scoreboard(engine: Any) -> dict:
     from oracle.scoreboard import build_oracle_scoreboard
 
@@ -453,7 +463,8 @@ def oracle_track_record(engine: Any, as_of: datetime, *,
                      f"hit rate {float(overall.get('accuracy') or 0) * 100:.1f}% (hits plus half of partials) on "
                      f"{scored} scored predictions ({overall.get('hits')} hit, {overall.get('misses')} miss, "
                      f"{overall.get('partials')} partial); mean signed return {overall.get('mean_signed_return_pct')}% "
-                     f"per scored prediction; {overall.get('pending')} pending, {overall.get('unscorable')} unscorable.")
+                     f"per scored prediction; {overall.get('pending')} pending, {overall.get('unscorable')} unscorable."
+                     + _rescore_clause(overall.get("verdict_basis")))
     else:
         lines.append("- No scored predictions in the public cohort: no hit rate is stated.")
     n30 = sum(int(r[1]) for r in recent)
