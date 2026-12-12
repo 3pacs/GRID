@@ -405,7 +405,10 @@ events before that are UNKNOWN and refused, however large the company. The count
    is filed. Between suspension and filing, the rule still says LISTED. **This one leans the other way.** Item
    3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured. An 8-K
    cover whose table speaks of a delisting or suspension ("filed a Form 25 to delist", "began trading on the OTC")
-   is now a break, not a listing (fifth review of #1671): 105 covers. Two rules added with the 10-K source apply to
+   is now a break, not a listing (fifth review of #1671): 105 covers. This applies only to a cover that would read
+   as listed. A cover that shows the common only over the counter and speaks of a delisting reads as OTC only (not
+   listed). 16 8-K covers do, and they prove kind (b) for 21 holdout events; 10 10-K covers do too (review of
+   #1673). Two rules added with the 10-K source apply to
    8-K covers too: a common class shown on an exchange and on an OTC venue is a break (sixth review of #1671), and
    "Pink Open Market" and "not currently listed" are delisting text. Of v0's 8-K readings only one changed: an 8-K
    cover of 2020 (accession 0001193125-20-293233) read as Nasdaq in v0 is now a break, by "Pink Open Market". A
@@ -432,7 +435,8 @@ events before that are UNKNOWN and refused, however large the company. The count
    several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
    after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
    the delisting exchange. All are fixed. A cover may no longer re-list an exchange a removal dropped unless a new
-   8-A12B on it came in between (the state becomes unknown), and a cover that speaks of a delisting is a break. A
+   8-A12B (or 8-A12B/A) on it came in between (the state becomes unknown), and a cover that would read as listed
+   but speaks of a delisting is a break. A
    sample of 30 first covers after a removal then found none in that direction. The 10-K audit found unreadable
    "None" tables that would have kept an earlier listing; an unreadable 10-K cover is now a break. The samples bound
    the rate only loosely (0 of 78, 0 of 30, and 1 of 96 10-K covers, a subsidiary under limit 3), so **this limit also leans the other way**, at a

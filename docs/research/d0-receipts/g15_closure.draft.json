@@ -848,7 +848,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "a1c3af9370c39e0a0867771c52c6acd9329a1d12faa9867dfc4b4c9106bd7f91"
+   "sha256": "a9a7b8f6d82008d20163b535f52d45e8ffecd7cd88576d8411893ee4b2b7a7f3"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -992,11 +992,11 @@
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "e8cbd6cce84e406f3d9164ce75d44ba97168677354b34a8a2f7bf12906203221"
+   "sha256": "850f99e083d6f7362cc3740c1b96a70f7717b37c32cca1e16155c8b81075abdc"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "c7946f852b83dce8385a0922b551ed4c44762d32607998a3c95ea6a50fcf11de"
+   "sha256": "6fbe6a248af06024f226500cba0e5241f8ca9bb6bc8f11e607e575bade49ec37"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",

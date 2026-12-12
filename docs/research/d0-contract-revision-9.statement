@@ -7,5 +7,5 @@ operator ruling (G3 refusals and identity look-ahead), 2026-12-11: "Yes, all thr
 operator ruling (G15 venue sources), 2026-12-11: "Yes, add 10-K covers"
 base_body_sha256: d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054
 draft: docs/research/d0-contract-revision-9-draft.json
-draft_sha256: e8cbd6cce84e406f3d9164ce75d44ba97168677354b34a8a2f7bf12906203221
+draft_sha256: 850f99e083d6f7362cc3740c1b96a70f7717b37c32cca1e16155c8b81075abdc
 The operator approves applying this draft to the contract body and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing.
