@@ -362,7 +362,10 @@ rule (#1671) read three sources; v1 adds the 10-K cover, as below.
   - a table laid out by column or naming its exchange in a sentence ("Each class is registered on the New York
     Stock Exchange"). When such a table names a common class and exactly one venue, and that venue is an exchange,
     the common class is read as on it. A SPAC's "Class A shares included as part of the units" does not count as a
-    common class here, as the row reader does not count it.
+    common class here, as the row reader does not count it. In code the rule is tried whenever the rows give no
+    listing: there are none, a class title cannot be read, or no row reads as common. Of its 511 readings, 363
+    come from tables whose rows read cleanly with none as common, and 148 from tables with a title it cannot read
+    (second review of #1673). Without the rule these would be not listed and breaks.
 
 Three registration-change forms that the rule does not parse are breaks: 10-12B, 8-K12B and 15-12B. So are a
 listing filing whose table cannot be read and a paper or missing document. After a break, the state is unknown
@@ -405,7 +408,10 @@ events before that are UNKNOWN and refused, however large the company. The count
    is filed. Between suspension and filing, the rule still says LISTED. **This one leans the other way.** Item
    3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured. An 8-K
    cover whose table speaks of a delisting or suspension ("filed a Form 25 to delist", "began trading on the OTC")
-   is now a break, not a listing (fifth review of #1671): 105 covers. Two rules added with the 10-K source apply to
+   is now a break, not a listing (fifth review of #1671): 105 covers. This applies only to a cover that would read
+   as listed. A cover that shows the common only over the counter and speaks of a delisting reads as OTC only (not
+   listed). 16 8-K covers do, and they prove kind (b) for 21 holdout events; 10 10-K covers do too (review of
+   #1673). Two rules added with the 10-K source apply to
    8-K covers too: a common class shown on an exchange and on an OTC venue is a break (sixth review of #1671), and
    "Pink Open Market" and "not currently listed" are delisting text. Of v0's 8-K readings only one changed: an 8-K
    cover of 2020 (accession 0001193125-20-293233) read as Nasdaq in v0 is now a break, by "Pink Open Market". A
@@ -424,12 +430,16 @@ events before that are UNKNOWN and refused, however large the company. The count
 5. **One annual cover per stretch.** A 10-K cover read in 2010 sets the state until the next listing filing, which
    may be years later. This is the same assumption as for 8-K covers: every removal files a Form 25 under the
    company's CIK. Removals before 2005 were filed on paper. A company delisted before 2005 shows that on its first
-   10-K cover from 2010, which is read.
+   10-K cover from 2010, which is read. Because only the first cover of each kind is read in a stretch, a later 8-K
+   cover cannot override the stretch's 10-K cover when the 8-K came first (second review of #1672). Where that 10-K
+   is a break, the state stays unknown to the stretch's end: 143 stretches, in 20 of which the 8-K had shown the
+   company listed. **This leans toward refusal.**
 6. **Misreads.** The hand checks (§3.7) found readings that can keep a company listed: Form 25 descriptions listing
    several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
    after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
    the delisting exchange. All are fixed. A cover may no longer re-list an exchange a removal dropped unless a new
-   8-A12B on it came in between (the state becomes unknown), and a cover that speaks of a delisting is a break. A
+   8-A12B (or 8-A12B/A) on it came in between (the state becomes unknown), and a cover that would read as listed
+   but speaks of a delisting is a break. A
    sample of 30 first covers after a removal then found none in that direction. The 10-K audit found unreadable
    "None" tables that would have kept an earlier listing; an unreadable 10-K cover is now a break. The samples bound
    the rate only loosely (0 of 78, 0 of 30, and 1 of 96 10-K covers, a subsidiary under limit 3), so **this limit also leans the other way**, at a
@@ -899,8 +909,12 @@ covers after a removal. These six draw from the three v0 sources only, so they a
   under the 12(g) heading (a listed company read as not listed or unknown), two exchanges in a column layout, and
   "None" tables behind unknown labels (read as breaks). 11 of the 96 were also in the first run's audit sample,
   because that sample was drawn from another run. On the other 85: 67 agree, 17 conservative, 1 wrong. No other 10-K
-  reading in the sample names an exchange the filer's common is not on. The review of #1672 hand-checked 61 more
-  10-K covers of its own draw and found the same kind only: three co-registrant subsidiaries.
+  reading in the sample names an exchange the filer's common is not on. The two reviews of #1672 hand-checked 61
+  and 43 more 10-K covers of their own draws and found the same kind only: five co-registrant subsidiaries. The
+  second also found two conservative kinds: a table whose labels print under the values, with its heading lost,
+  reads as empty (5 of the 157 empty readings; DigitalGlobe, a NYSE company, read as not listed), and a footnote
+  about leaving one exchange breaks a cover whose common stays on another (Caterpillar). The "20 documents" moved
+  by the late fix are 21 (CIK, accession) pairs: one joint 10-KT came back under another CIK.
 
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
   For the 50 proving readings it is about 7 %, and for 1 wrong in the 96 10-K covers about 5.7 %. These measure the reader, not events, and the reviewer weighs them.
