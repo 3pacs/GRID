@@ -101,6 +101,23 @@ class _NoChain:
 NO_CHAIN = _NoChain()
 
 
+class OptionsRequestWithheld(Exception):
+    """A provider's client held back a request it was about to send. Nothing was asked.
+
+    Raised by the Schwab client (``ingestion/options_schwab.py``) when, at the
+    moment a ``/chains`` request would go out, the caller's latest send time
+    has passed, the busy part of the clock ends after it, or the shared call
+    ledger shows a rate-limit hold. No request was made and none is counted.
+    The ticker is SKIPPED with ``reason`` and no later Schwab name is
+    requested in this run. Not a refusal by the provider and not a failure.
+    """
+
+    def __init__(self, provider: str, reason: str) -> None:
+        self.provider = provider
+        self.reason = reason
+        super().__init__(f"{provider} request withheld ({reason})")
+
+
 class OptionsSourceAccessDenied(Exception):
     """The options source refused us; not a diagnosis of optionability.
 
@@ -1063,6 +1080,7 @@ class OptionsPuller(BasePuller):
         deadline_at: float | None = None,
         source_gate: Callable[[Any, datetime], str | None] | None = None,
         publish_gate: Callable[[Any, str, str], str | None] | None = None,
+        latest_send: datetime | None = None,
     ) -> OptionsPullResults:
         """Pull options chains for all tickers and compute signals.
 
@@ -1205,6 +1223,7 @@ class OptionsPuller(BasePuller):
                 YAHOO_MAX_EXPIRATIONS,
                 SchwabFirstOptionsClient,
                 TailCursor,
+                regular_session,
                 schwab_core_block,
                 schwab_post_session,
                 yahoo_budget_for_window,
@@ -1229,7 +1248,14 @@ class OptionsPuller(BasePuller):
                 if tail_block is not None:
                     log.info("Options pull: Yahoo names not requested ({why})", why=tail_block)
             tail_expirations = min(max_expirations, YAHOO_MAX_EXPIRATIONS)
-            self._yahoo = SchwabFirstOptionsClient(writer=capture_source)
+            # The latest moment a Schwab request may leave: the cash close, or the caller's own
+            # earlier limit. The client may hold a request back to stay out of the busy part of
+            # the clock (``chains_busy_wait``), so it asks this of the clock it reads immediately
+            # before each request, not of the moment this run began.
+            send_by = regular_session(now.astimezone(_EQUITY_TZ).date())[1]
+            if latest_send is not None:
+                send_by = min(send_by, latest_send)
+            self._yahoo = SchwabFirstOptionsClient(writer=capture_source, latest_send=send_by.timestamp())
             if full_universe:
                 # ``catalyst_options_universe`` orders by ticker, so without this
                 # every budget-limited run re-read the same early names and the
@@ -1295,6 +1321,13 @@ class OptionsPuller(BasePuller):
             result = self._pull_ticker(ticker, today_str, **ticker_kwargs)
             if in_tail and not limited_before and getattr(self._yahoo, "yahoo_rate_limited", False):
                 result["rate_limited"] = "yahoo rate limited (HTTP 429)"
+            if result.get("request_withheld"):
+                # The Schwab client sent nothing for this name: no later Schwab name is asked
+                # either. They are SKIPPED with the same reason, as when the hold stood at the
+                # start of the run; the Yahoo names go on.
+                core_block = str(result["reason"])
+                log.info("Options pull: Schwab request withheld ({why}); no later Schwab name is asked",
+                         why=core_block)
             results.append(result)
             if cursor is not None:
                 cursor.record(ticker, result, tail=in_tail)
@@ -1821,6 +1854,9 @@ class OptionsPuller(BasePuller):
                 },
             }
 
+        except OptionsRequestWithheld as exc:
+            return {"ticker": ticker, "status": "SKIPPED", "rows_inserted": 0, "reason": exc.reason,
+                    "provider": exc.provider, "request_withheld": True}
         except OptionsSourceAccessDenied as exc:
             log.warning("{t}: {e}; options run stopped", t=ticker, e=exc)
             return {"ticker": ticker, "status": "FAILED", "rows_inserted": 0,

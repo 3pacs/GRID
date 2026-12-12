@@ -91,6 +91,7 @@ def _client(*answers: Any, **kw: Any) -> tuple[options_schwab.SchwabOptionsClien
     clock = iter(range(10_000))
     kw.setdefault("sleep", sleeps.append)
     kw.setdefault("monotonic", lambda: float(next(clock)))
+    kw.setdefault("hold_until", lambda _epoch: None)        # no stand-in reads a call ledger unless a test hands it one
     return _SCHWAB_CLIENT(market, **kw), market, sleeps
 
 
@@ -862,3 +863,296 @@ def test_a_429_on_the_last_name_shows_in_the_run_summary(monkeypatch: pytest.Mon
     assert results.summary["status"] == "PARTIAL"
     assert results.summary["error"].endswith("1 tickers not captured (NUOX); yahoo rate limited (HTTP 429)")
     assert (tmp_path / "hold.json").exists()
+
+
+# ── /chains requests stay out of the busy part of the clock (2026-12-12) ──
+
+
+def _at(minute: int, second: float) -> float:
+    """A moment of 2026-12-11, 15:``minute``:``second`` New York (20:xx UTC)."""
+    return datetime(2026, 12, 11, 20, minute, tzinfo=timezone.utc).timestamp() + second
+
+
+class _Wall:
+    """A wall clock that only the client's own sleep moves; ``late`` seconds are added to the first sleep."""
+
+    def __init__(self, start: float, late: float = 0.0, during: Any = None) -> None:
+        self.now, self.late, self.during = start, late, during
+        self.sleeps: list[float] = []
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if self.during is not None:
+            self.during()
+        self.now += seconds + self.late
+        self.late = 0.0
+
+
+def _clocked(wall: _Wall, *answers: Any, **kw: Any) -> tuple[options_schwab.SchwabOptionsClient, _Market]:
+    kw.setdefault("max_expirations", 2)
+    client, market, _sleeps = _client(*answers, clock=wall, sleep=wall.sleep, **kw)
+    return client, market
+
+
+def _withheld(client: options_schwab.SchwabOptionsClient, ticker: str = "KO") -> str:
+    with pytest.raises(options.OptionsRequestWithheld) as caught:
+        client.get_options(ticker)
+    assert caught.value.provider == "schwab"
+    assert not isinstance(caught.value, options.OptionsSourceAccessDenied)    # not a refusal by the provider
+    return caught.value.reason
+
+
+@pytest.mark.parametrize(("minute", "second", "wait"), [
+    (54, 0.0, 15.0), (54, 2.0, 13.0), (54, 14.75, 0.25), (54, 15.0, 0.0), (54, 30.0, 0.0), (54, 59.75, 0.0),
+    (55, 0.0, 40.0), (55, 15.0, 25.0), (55, 39.5, 0.5), (55, 40.0, 0.0), (55, 59.0, 0.0),
+    (0, 0.0, 40.0), (30, 10.0, 30.0), (45, 15.0, 25.0), (1, 0.0, 15.0), (59, 14.0, 1.0),
+])
+def test_the_busy_part_is_the_first_15_s_of_a_minute_and_the_first_40_s_of_a_five_minute_mark(
+        minute: int, second: float, wait: float) -> None:
+    assert options_schwab.chains_busy_wait(_at(minute, second)) == wait
+
+
+def test_one_busy_wait_always_ends_outside_the_busy_part_and_inside_its_own_minute() -> None:
+    start, busy = _at(50, 0.0), 0
+    for tick in range(10 * 60 * 4):                                           # ten minutes, every quarter second
+        moment = start + tick / 4
+        wait = options_schwab.chains_busy_wait(moment)
+        assert 0.0 <= wait <= options_schwab.CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK
+        assert options_schwab.chains_busy_wait(moment + wait) == 0.0
+        assert (moment + wait) // 60 == moment // 60
+        busy += wait > 0
+    assert busy / (10 * 60 * 4) == pytest.approx(1 / 3, abs=0.001)            # 40 s + 4 x 15 s of every 300 s
+
+
+@pytest.mark.parametrize("moment", [float("nan"), float("inf"), float("-inf"), None, "0", True], ids=repr)
+def test_a_time_that_cannot_be_read_waits_for_nothing(moment: Any) -> None:
+    assert options_schwab.chains_busy_wait(moment) == 0.0
+
+
+def test_the_pacing_does_not_touch_the_hold_the_gap_or_the_spacing() -> None:
+    assert options_schwab.MIN_REQUEST_INTERVAL_SECONDS == 2.0
+    assert options_schwab.MIN_RUN_GAP_SECONDS == 45 * 60
+    assert (options_schwab.CHAINS_BUSY_SECONDS, options_schwab.CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK) == (15.0, 40.0)
+
+
+def test_a_request_due_in_the_busy_part_is_sent_when_it_has_passed() -> None:
+    wall = _Wall(_at(55, 3.0))
+    client, market = _clocked(wall, _body())
+    assert client.get_options("KO")
+    assert wall.sleeps == [37.0] and wall.now == _at(55, 40.0)
+    assert len(market.calls) == 1 and client.requests_made == 1
+
+
+def test_a_request_outside_the_busy_part_is_sent_at_once() -> None:
+    wall = _Wall(_at(54, 15.0))
+    client, market = _clocked(wall, _body())
+    assert client.get_options("KO")
+    assert wall.sleeps == [] and wall.reads == 1 and len(market.calls) == 1
+
+
+def test_every_request_is_paced_after_its_spacing() -> None:
+    """The first page goes at 15:54:59.5. The second is due a second on, at 15:55:00.5: it waits out the mark."""
+    wall = _Wall(_at(54, 59.5))
+    client, market = _clocked(wall, _body(), _body(expiries=(date(2027, 1, 15),)),
+                            max_expirations=options.MAX_EXPIRATIONS)
+    assert len(client.get_options("KO")["expirations"]) == 3 and len(market.calls) == 2
+    spacing = options_schwab.MIN_REQUEST_INTERVAL_SECONDS - 1.0               # the fake monotonic clock, as above
+    assert wall.sleeps == [spacing, 39.5] and wall.now == _at(55, 40.0)
+    assert client.requests_made == 2
+
+
+def test_a_client_given_no_clock_reads_the_modules_wall_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert options_schwab.chains_busy_wait(options_schwab._wall_clock()) == 0.0   # tests/conftest.py pins it outside
+    client, _market, sleeps = _client(_body(), max_expirations=2)
+    assert client.get_options("KO") and sleeps == []
+    monkeypatch.setattr(options_schwab, "_wall_clock", lambda: _at(10, 0.0))      # never leaves the busy part
+    client, market, sleeps = _client(_body(), max_expirations=2)
+    assert client.get_options("KO")
+    # Held back MAX_BUSY_WAITS times and no more: the clock alone never withholds a request.
+    assert sleeps == [40.0] * options_schwab.MAX_BUSY_WAITS and len(market.calls) == 1
+
+
+def test_a_refused_request_after_a_wait_was_still_only_one_request() -> None:
+    """The wait changes when a request is sent, never how many: a 429 after it stops the run as before."""
+    wall = _Wall(_at(0, 1.0))
+    client, market = _clocked(wall, _error(schwab_market.SchwabTransientError, 429))
+    with pytest.raises(options.OptionsSourceStopped):
+        client.get_options("KO")
+    assert wall.sleeps == [39.0] and len(market.calls) == 1 and client.requests_made == 1
+
+
+# The request is cleared again at the moment it is sent: the latest send time, then a fresh ledger read.
+
+
+def _nothing_sent(client: options_schwab.SchwabOptionsClient, market: _Market) -> bool:
+    return market.calls == [] and client.requests_made == 0
+
+
+@pytest.mark.parametrize(("second", "latest", "slept"), [
+    (0.0, 14.999, None), (0.0, 15.0, 15.0), (5.0, 14.0, None), (5.0, 60.0, 10.0),
+], ids=["ends-1ms-late", "ends-on-the-limit", "ends-1s-late", "ends-in-time"])
+def test_a_busy_part_that_ends_after_the_latest_send_is_not_waited_for(
+        second: float, latest: float, slept: float | None) -> None:
+    wall = _Wall(_at(57, second))
+    client, market = _clocked(wall, _body(), latest_send=_at(57, latest))
+    if slept is None:
+        assert _withheld(client) == "schwab_busy_clock_ends_after_latest_send"
+        assert wall.sleeps == [] and _nothing_sent(client, market)            # not waited for, not sent, not counted
+    else:
+        assert client.get_options("KO")
+        assert wall.sleeps == [slept] and len(market.calls) == 1
+
+
+def test_the_window_end_itself_is_in_a_busy_part_and_sends_nothing() -> None:
+    """15:58:00 exactly: allowed by the window, and second 0 of a minute. The wait would end at 15:58:15."""
+    wall = _Wall(_at(58, 0.0))
+    client, market = _clocked(wall, _body(), latest_send=_at(58, 0.0))
+    assert _withheld(client) == "schwab_busy_clock_ends_after_latest_send"
+    assert wall.sleeps == [] and _nothing_sent(client, market)
+
+
+@pytest.mark.parametrize("late", [0.001, 5.0, 60.0], ids=["1ms", "5s", "60s"])
+def test_a_sleep_that_overruns_the_latest_send_sends_nothing(late: float) -> None:
+    wall = _Wall(_at(57, 5.0), late=late)
+    client, market = _clocked(wall, _body(), latest_send=_at(57, 15.0))         # the wait was planned to end on the limit
+    assert _withheld(client) == "schwab_latest_send_passed"
+    assert wall.sleeps == [10.0] and _nothing_sent(client, market)
+
+
+def test_a_sleep_that_wakes_on_time_sends() -> None:
+    wall = _Wall(_at(57, 5.0))
+    client, market = _clocked(wall, _body(), latest_send=_at(57, 15.0))
+    assert client.get_options("KO") and wall.now == _at(57, 15.0) and len(market.calls) == 1
+
+
+@pytest.mark.parametrize(("now", "sent"), [
+    (_at(57, 30.0), True), (_at(57, 30.001), False), (_at(58, 20.0), False), (float("nan"), False),
+    (float("inf"), False),
+], ids=["on-the-limit", "1ms-late", "50s-late", "nan", "inf"])
+def test_outside_the_busy_part_the_latest_send_is_asked_of_the_clock_just_read(now: float, sent: bool) -> None:
+    wall = _Wall(now)
+    client, market = _clocked(wall, _body(), latest_send=_at(57, 30.0))
+    if sent:
+        assert client.get_options("KO") and len(market.calls) == 1
+    else:
+        assert _withheld(client) == "schwab_latest_send_passed"               # late, or a clock that cannot be compared
+        assert _nothing_sent(client, market)
+    assert wall.sleeps == []
+
+
+def test_a_client_given_no_latest_send_is_held_to_none() -> None:
+    wall = _Wall(_at(59, 59.0))
+    client, market = _clocked(wall, _body())
+    assert client.latest_send is None and client.get_options("KO") and len(market.calls) == 1
+
+
+def test_a_hold_that_stands_when_the_request_would_go_sends_nothing() -> None:
+    asked: list[float] = []
+    wall = _Wall(_at(55, 2.0))
+    client, market = _clocked(wall, _body(), hold_until=lambda epoch: asked.append(epoch) or _at(59, 0.0))
+    assert _withheld(client) == "schwab_recent_rate_limit"
+    assert asked == [_at(55, 40.0)]                                           # asked once, of the reading after the wait
+    assert wall.sleeps == [38.0] and _nothing_sent(client, market)
+
+
+def _ledger_read(ledger: Path) -> Any:
+    return lambda epoch: options_schwab.schwab_rate_limit_hold_until(epoch, usage_dir=ledger)
+
+
+def test_a_429_logged_during_the_wait_sends_nothing(tmp_path: Path) -> None:
+    """Free when the wait began at 15:55:02. Another client is refused at 15:55:20. At 15:55:40 nothing is sent."""
+    ledger = tmp_path / "usage"
+    wall = _Wall(_at(55, 2.0), during=lambda: schwab_usage.record(
+        ledger, "gex-watch/quote", "GET", "/chains", 429, _at(55, 20.0)))
+    read = _ledger_read(ledger)
+    assert read(_at(55, 2.0)) is None
+    client, market = _clocked(wall, _body(), hold_until=read)
+    assert _withheld(client) == "schwab_recent_rate_limit"
+    assert wall.sleeps == [38.0] and wall.now == _at(55, 40.0) and _nothing_sent(client, market)
+
+
+def test_a_hold_that_has_ended_when_the_request_would_go_does_not_stop_it(tmp_path: Path) -> None:
+    ledger = tmp_path / "usage"
+    over = _at(55, 40.0) - options_schwab.RATE_LIMIT_HOLD_SECONDS
+    schwab_usage.record(ledger, "gex-watch/quote", "GET", "/chains", 429, over - 0.001)
+    wall = _Wall(_at(55, 2.0))
+    assert _ledger_read(ledger)(_at(55, 2.0)) is not None                     # held when the wait began
+    client, market = _clocked(wall, _body(), hold_until=_ledger_read(ledger))
+    assert client.get_options("KO") and len(market.calls) == 1                # and free at the reading it was sent by
+
+
+def test_the_ledger_read_is_the_modules_own_unless_one_is_handed_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", lambda *a, **kw: asked.append((a, kw)) or 1.0)
+    client, market, sleeps = _client(_body(), max_expirations=2, hold_until=None)
+    assert _withheld(client) == "schwab_recent_rate_limit"
+    assert asked == [((45.0,), {})] and sleeps == [] and _nothing_sent(client, market)
+
+
+def test_a_later_page_is_cleared_like_the_first_and_a_chain_is_never_published_in_part() -> None:
+    """Page one is sent. A hold appears before page two: it is not sent, and the ticker has no chain."""
+    answers = iter([None, _at(59, 0.0)])
+    wall = _Wall(_at(56, 20.0))
+    client, market = _clocked(wall, _body(), _body(expiries=(date(2027, 1, 15),)),
+                            max_expirations=options.MAX_EXPIRATIONS, hold_until=lambda _epoch: next(answers))
+    assert _withheld(client) == "schwab_recent_rate_limit"
+    assert len(market.calls) == 1 and client.requests_made == 1              # the second page was never counted
+    with pytest.raises(options.OptionsRequestWithheld):
+        client.get_options("KO", NOV06)                                       # page one is not served on its own
+
+
+def test_a_client_that_withheld_a_request_sends_nothing_more() -> None:
+    wall = _Wall(_at(58, 30.0))
+    client, market = _clocked(wall, _body(), _body("PEP"), latest_send=_at(58, 0.0))
+    assert _withheld(client) == "schwab_latest_send_passed"
+    reads = wall.reads
+    wall.now = _at(54, 30.0)                                                  # even if the clock came back
+    for ticker, expiry in (("PEP", None), ("KO", None), ("KO", NOV06)):
+        with pytest.raises(options.OptionsRequestWithheld):
+            client.get_options(ticker, expiry)
+    assert wall.reads == reads and _nothing_sent(client, market)
+
+
+def test_the_first_client_hands_the_latest_send_to_whichever_client_serves_the_core() -> None:
+    schwab = _client()[0]
+    assert schwab.latest_send is None
+    assert options_schwab.SchwabFirstOptionsClient(schwab).schwab.latest_send is None
+    assert options_schwab.SchwabFirstOptionsClient(schwab, latest_send=123.0).schwab.latest_send == 123.0
+    assert options_schwab.SchwabFirstOptionsClient(schwab).schwab.latest_send == 123.0   # None leaves a limit as it is
+
+
+CASH_CLOSE = datetime(2026, 11, 5, 21, 0, tzinfo=timezone.utc)                # SESSION_NOW's day, 16:00 New York
+
+
+@pytest.mark.parametrize(("asked", "given"), [
+    (None, CASH_CLOSE), (CASH_CLOSE - timedelta(minutes=2), CASH_CLOSE - timedelta(minutes=2)),
+    (CASH_CLOSE + timedelta(minutes=5), CASH_CLOSE),
+], ids=["none: the cash close", "earlier: the caller's", "later: the cash close"])
+def test_the_puller_gives_the_client_the_cash_close_or_the_callers_earlier_limit(
+        monkeypatch: pytest.MonkeyPatch, asked: datetime | None, given: datetime) -> None:
+    kw = {} if asked is None else {"latest_send": asked}
+    _puller_, market, _yahoo, results = _schwab_run(monkeypatch, ["KO"], [], _body(), tickers=["KO"], **kw)
+    assert [r["status"] for r in results] == ["SUCCESS"] and len(market.calls) == 1
+    assert options_schwab.SchwabOptionsClient().latest_send == given.timestamp()   # the run's stand-in client
+
+
+def test_a_withheld_request_skips_the_later_schwab_names_and_the_yahoo_names_go_on(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """KO is sent at 15:59:58. PEP would go after the cash close: nothing is sent for it, nor for PG."""
+    readings = iter([CASH_CLOSE.timestamp() - 2.0, CASH_CLOSE.timestamp() + 0.5])
+    monkeypatch.setattr(options_schwab, "_wall_clock", lambda: next(readings))
+    _puller_, market, yahoo, results = _schwab_run(
+        monkeypatch, ["KO", "PEP", "PG"], ["OLMA"], _body(), _body("PEP"), _body("PG"))
+    assert results[0]["status"] == "SUCCESS"
+    assert results[1] == {"ticker": "PEP", "status": "SKIPPED", "rows_inserted": 0, "provider": "schwab",
+                          "reason": "schwab_latest_send_passed", "request_withheld": True}
+    assert results[2] == {"ticker": "PG", "status": "SKIPPED", "rows_inserted": 0, "provider": "schwab",
+                          "reason": "schwab_latest_send_passed"}
+    assert [symbol for symbol, _params in market.calls] == ["KO"]             # one request in the whole run
+    assert results[3]["ticker"] == "OLMA" and {t for t, _e in yahoo.calls} == {"OLMA"}   # the Yahoo name is still read
+    assert all(r.get("status") != "FAILED" for r in results[:3])              # withheld is not a failure

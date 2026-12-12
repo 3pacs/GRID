@@ -154,6 +154,21 @@ TAIL_CURSOR_DIR_DEFAULT = "~/.local/state/grid"
 TAIL_CURSOR_VERSION = 1
 MIN_REQUEST_INTERVAL_SECONDS = 2.0
 RATE_LIMIT_HOLD_SECONDS = 600
+# When a /chains request is sent (2026-12-12). The shared call ledger for 2026-12-01 to 12-11 (nine sessions)
+# holds 224 refused calls, every one a GET /chains. 219 of them fell in the first 15 s of a minute or the first
+# 40 s of a minute divisible by five: 1.31% of the /chains calls sent there were refused, against 0.013% (5 of
+# 38,864) everywhere else. So this client holds a request back until that part of the clock has passed. That
+# Schwab sheds /chains load at the marks scheduled clients fire on is inferred from timing; Schwab does not
+# document it. This changes when a request is sent, never whether one may be: the hold, the per-writer gap, the
+# spacing and the no-retry rule are untouched, and a wait is never a reason to send later than the caller allows
+# (``SchwabOptionsClient._clear_to_send``).
+CHAINS_BUSY_SECONDS = 15.0
+CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK = 40.0
+MAX_BUSY_WAITS = 2
+# Reasons a request was held back at the moment it would have been sent (``OptionsRequestWithheld``).
+WITHHELD_BUSY_PAST_LATEST_SEND = "schwab_busy_clock_ends_after_latest_send"
+WITHHELD_LATEST_SEND_PASSED = "schwab_latest_send_passed"
+WITHHELD_RATE_LIMIT_HOLD = "schwab_recent_rate_limit"
 MIN_RUN_GAP_SECONDS = 45 * 60
 # (first day, last day) offsets from today's New York date, inclusive.
 WINDOWS_DAYS: tuple[tuple[int, int], ...] = ((0, 41), (42, 400))
@@ -365,6 +380,26 @@ def schwab_capture_hold(
     if any(client == mine and t >= now - MIN_RUN_GAP_SECONDS for t, client, _p, _w, _s in rows):
         return "schwab_recent_capture"
     return None
+
+
+def _wall_clock() -> float:
+    """The clock a request is sent by. One place, so tests never pace by the second they happen to run in."""
+    return time.time()
+
+
+def chains_busy_wait(epoch: float) -> float:
+    """Seconds until the busy part of the clock that ``epoch`` falls in has passed; 0.0 outside it. Pure.
+
+    Busy: the first ``CHAINS_BUSY_SECONDS`` of every minute, and the first
+    ``CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK`` of a minute divisible by five. One wait always ends
+    outside the busy part and inside the same minute. A time that is not finite waits for nothing.
+    """
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch):
+        return 0.0
+    into = epoch % 300.0
+    second = into % 60.0
+    busy = CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK if into < 60.0 else CHAINS_BUSY_SECONDS
+    return busy - second if second < busy else 0.0
 
 
 def schwab_post_session(now: datetime | None = None) -> bool:
@@ -662,6 +697,12 @@ class SchwabOptionsClient:
     ``get_options(ticker)`` downloads the ticker's nearest expiries (one or
     two paced requests) and returns the nearest expiry page;
     ``get_options(ticker, expiry_ts)`` is served from that download.
+
+    Every request is cleared at the moment it would be sent (``_clear_to_send``):
+    held back while the clock is in its busy part, then sent only if the clock
+    is not past ``latest_send`` and the shared ledger shows no rate-limit hold.
+    A request that is not cleared is not sent and not counted, and the client
+    sends nothing more (``OptionsRequestWithheld``).
     """
 
     provider = PROVIDER
@@ -674,14 +715,23 @@ class SchwabOptionsClient:
         monotonic: Callable[[], float] = time.monotonic,
         max_expirations: int = _options.MAX_EXPIRATIONS,
         writer: str | None = None,
+        clock: Callable[[], float] | None = None,
+        latest_send: float | None = None,
+        hold_until: Callable[[float], float | None] | None = None,
     ) -> None:
         self._market = market
         self.client_name = writer_client(writer)
         self._sleep = sleep
         self._monotonic = monotonic
         self._max_expirations = max_expirations
+        self._clock = clock
+        # Epoch seconds after which no request may leave, or None. The puller sets it: the cash
+        # close, or a caller's earlier limit (``OptionsPuller.pull_all(latest_send=...)``).
+        self.latest_send = latest_send
+        self._hold_until = hold_until
         self._last_request: float | None = None
         self._stopped: _options.OptionsSourceStopped | None = None
+        self._withheld: _options.OptionsRequestWithheld | None = None
         self._ticker: str | None = None
         self._chain: dict[str, Any] | None = None
         self.last_no_chain = False
@@ -697,11 +747,54 @@ class SchwabOptionsClient:
         self._stopped = _options.OptionsSourceStopped(PROVIDER, status or 0, why)
         return self._stopped
 
+    def _withhold(self, reason: str) -> _options.OptionsRequestWithheld:
+        self._withheld = _options.OptionsRequestWithheld(PROVIDER, reason)
+        log.info("Schwab options: request withheld ({why}); nothing sent", why=reason)
+        return self._withheld
+
+    def _clear_to_send(self) -> None:
+        """Stay out of the busy part of the clock, then ask the clock and the ledger. Sends nothing.
+
+        Called for every request, after the spacing, as the last thing before it is sent. Raises
+        ``OptionsRequestWithheld`` when the request must not go:
+
+        * the busy part ends after ``latest_send``: not waited for, since the wait could only
+          produce a request that is too late;
+        * after any wait, the clock just read is past ``latest_send`` (a sleep that overran), or
+          cannot be compared with it;
+        * a fresh read of the shared ledger at that same reading shows a rate-limit hold: any
+          client's 429, one logged during the wait included.
+
+        The ledger read is the rate-limit hold only. The writer's own 45-minute gap is asked once,
+        before the run's first request (``schwab_core_block``): a second page of the same chain
+        is inside that gap by construction. After ``MAX_BUSY_WAITS`` waits a request is not held
+        back again for the clock alone; the two checks above still decide.
+        """
+        read = self._clock if self._clock is not None else _wall_clock
+        latest = self.latest_send
+        moment = read()
+        for _ in range(MAX_BUSY_WAITS):
+            if latest is not None and not moment <= latest:
+                break                                   # too late already: the check below says so
+            busy = chains_busy_wait(moment)
+            if busy <= 0:
+                break
+            if latest is not None and not moment + busy <= latest:
+                raise self._withhold(WITHHELD_BUSY_PAST_LATEST_SEND)
+            self._sleep(busy)
+            moment = read()
+        if latest is not None and not moment <= latest:
+            raise self._withhold(WITHHELD_LATEST_SEND_PASSED)
+        held = self._hold_until if self._hold_until is not None else schwab_rate_limit_hold_until
+        if held(moment) is not None:
+            raise self._withhold(WITHHELD_RATE_LIMIT_HOLD)
+
     def _request(self, symbol: str, first_day: date, last_day: date) -> Any:
         if self._last_request is not None:
             wait = MIN_REQUEST_INTERVAL_SECONDS - (self._monotonic() - self._last_request)
             if wait > 0:
                 self._sleep(wait)
+        self._clear_to_send()       # may raise OptionsRequestWithheld: nothing sent, nothing counted
         self._last_request = self._monotonic()
         self.requests_made += 1
         try:
@@ -734,6 +827,8 @@ class SchwabOptionsClient:
         self.last_no_chain = False
         if self._stopped is not None:
             raise self._stopped
+        if self._withheld is not None:
+            raise self._withheld
         if expiry_ts is not None:
             if self._ticker != ticker or self._chain is None:
                 return None
@@ -793,8 +888,12 @@ class SchwabFirstOptionsClient:
         sleep: Callable[[float], None] | None = None,
         monotonic: Callable[[], float] | None = None,
         now: Callable[[], float] | None = None,
+        latest_send: float | None = None,
     ) -> None:
         self.schwab = schwab if schwab is not None else SchwabOptionsClient(writer=writer)
+        if latest_send is not None:
+            # Set on whichever client serves the core, a caller's own included.
+            self.schwab.latest_send = latest_send
         self._yahoo: Any = None
         self._active: Any = self.schwab
         self._sleep = sleep if sleep is not None else time.sleep
