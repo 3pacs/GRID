@@ -79,9 +79,10 @@ def _bar(conn, close: float = 10.0, sha: str = H) -> int:
 
 _SNAP = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
          "retrieved_at, producer_version, run_id) VALUES ('company_list', :d, :h, '\\x00', :b, 0, now(), 'p', 'r')")
-_FILING = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, source_url, body_sha256, "
-           "row_sha256, retrieved_at, producer_version, run_id) VALUES ('0000320193-27-000010', '8-K', "
-           "ARRAY['0000320193'], now(), ARRAY['2.02'], 'u', :h, :h, now(), 'collector-v1', 'r1')")
+_FILING = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, filer_sic, source_url, "
+           "body_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES ('0000320193-27-000010', '8-K', "
+           "ARRAY['0000320193'], now(), ARRAY['2.02'], jsonb_build_object('0000320193', '3571'), 'u', :h, :h, now(), "
+           "'collector-v1', 'r1')")
 
 
 def _receipt(conn, store: str = "d1_price_bars", key: str = KEY) -> dict:
@@ -389,9 +390,10 @@ def test_a_receipt_sees_only_its_own_key_in_every_store(db: Engine) -> None:
     bar = ("INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
            "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
            "(:p, 'ABC', :d, 1, 1, 0, 1, :h, :h, now(), 'p', 'r') RETURNING row_id")
-    filing = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, source_url, "
-              "body_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES (:a, '8-K', "
-              "ARRAY['0000320193'], now(), ARRAY['2.02'], 'u', :h, :s, now(), 'p', 'r') RETURNING row_id")
+    filing = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, filer_sic, "
+              "source_url, body_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES (:a, '8-K', "
+              "ARRAY['0000320193'], now(), ARRAY['2.02'], jsonb_build_object('0000320193', '3571'), 'u', :h, :s, "
+              "now(), 'p', 'r') RETURNING row_id")
     snap = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
             "retrieved_at, producer_version, run_id) VALUES (:k, :d, :h, '\\x00', :b, 0, now(), 'p', 'r') "
             "RETURNING row_id")

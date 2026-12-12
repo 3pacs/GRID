@@ -47,6 +47,8 @@ CREATE TABLE d1_edgar_filings (
     acceptance_utc   TIMESTAMPTZ NOT NULL,          -- EDGAR's acceptance instant (clock 2)
     items            TEXT[],                        -- 8-K Items as EDGAR lists them; NULL for other forms
     cover_12b        JSONB,                         -- the 12(b) table read from an 8-K or 10-K cover, else NULL
+    filer_sic        JSONB NOT NULL CHECK (jsonb_typeof(filer_sic) = 'object'),  -- each filer CIK -> its header SIC
+                                                    -- ("STANDARD INDUSTRIAL CLASSIFICATION", four digits) or null
     source_url       TEXT NOT NULL,
     body_sha256      TEXT NOT NULL CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),   -- bytes fetched
     row_sha256       TEXT NOT NULL CHECK (row_sha256 ~ '^[0-9a-f]{64}$'),    -- canonical content, reader-checked

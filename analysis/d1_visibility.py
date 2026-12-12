@@ -63,7 +63,7 @@ SELECTION_STATUS = {
 #: response bytes, request ticker) never makes a second version. Prices are the raw fields; adjusted prices are
 #: derived at read time, because Tiingo restates past adjusted prices after each dividend or split.
 CONTENT_COLUMNS: dict[str, tuple[str, ...]] = {
-    "d1_edgar_filings": ("accession", "form", "filer_ciks", "acceptance_utc", "items", "cover_12b"),
+    "d1_edgar_filings": ("accession", "form", "filer_ciks", "acceptance_utc", "items", "cover_12b", "filer_sic"),
     "d1_price_bars": ("perma_ticker", "session_date", "open", "close", "volume", "div_cash", "split_factor"),
 }
 
@@ -71,6 +71,7 @@ CONTENT_COLUMNS: dict[str, tuple[str, ...]] = {
 _NUMERIC = frozenset({"open", "close", "volume", "div_cash", "split_factor"})
 _CIK = re.compile(r"[0-9]{10}")
 _ITEM = re.compile(r"[0-9]{1,2}\.[0-9]{2}")
+_SIC = re.compile(r"[0-9]{4}")
 
 
 class _Num(str):
@@ -130,6 +131,10 @@ def row_sha256(store: str, row: Mapping[str, Any]) -> str:
             raise ValueError("filer_ciks must be ten-digit zero-padded CIK strings")
         if items is not None and not all(isinstance(i, str) and _ITEM.fullmatch(i) for i in items):
             raise ValueError("items must be EDGAR item numbers such as '2.02'")
+        sic = content["filer_sic"]
+        if not isinstance(sic, dict) or set(sic) != set(ciks) or not all(
+                v is None or (type(v) is str and _SIC.fullmatch(v)) for v in sic.values()):
+            raise ValueError("filer_sic must map every filer CIK to a four-digit SIC string or null")
         content["filer_ciks"] = sorted(set(ciks))
         content["items"] = None if items is None else sorted(set(items))
     return _sha(content)

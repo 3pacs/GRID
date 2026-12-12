@@ -150,7 +150,7 @@ def test_the_row_hash_ignores_metadata_and_number_formatting() -> None:
 FILING = {"accession": "0000320193-27-000010", "form": "8-K", "filer_ciks": ["0000000002", "0000000001"],
           "acceptance_utc": T0, "items": ["9.01", "2.02"],
           "cover_12b": {"rows": [["Common", "AAPL", "Nasdaq"]], "none": False}, "body_sha256": "a" * 64,
-          "source_url": "u"}
+          "filer_sic": {"0000000001": "3674", "0000000002": None}, "source_url": "u"}
 
 
 def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
@@ -159,6 +159,7 @@ def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
     assert V.row_sha256("d1_edgar_filings", dict(f, filer_ciks=["0000000001", "0000000002"], items=["2.02", "9.01"],
                                                  body_sha256="b" * 64, source_url="v")) == h
     assert V.row_sha256("d1_edgar_filings", dict(f, items=["2.02"])) != h
+    assert V.row_sha256("d1_edgar_filings", dict(f, filer_sic={"0000000001": "3672", "0000000002": None})) != h
 
 
 @pytest.mark.parametrize(("store", "row_", "exc"), [
@@ -169,6 +170,9 @@ def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
     ("d1_edgar_filings", dict(FILING, filer_ciks=[]), ValueError),
     ("d1_edgar_filings", dict(FILING, acceptance_utc="2027-03-01T21:00:00Z"), TypeError),
     ("d1_edgar_filings", dict(FILING, cover_12b={1: "x"}), TypeError),
+    ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": "3674"}), ValueError),
+    ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": "367", "0000000002": None}), ValueError),
+    ("d1_edgar_filings", dict(FILING, filer_sic={"0000000001": 3674, "0000000002": None}), ValueError),
 ])
 def test_the_row_hash_refuses_bad_input(store, row_, exc) -> None:
     with pytest.raises(exc):
