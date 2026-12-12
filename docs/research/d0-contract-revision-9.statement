@@ -8,5 +8,5 @@ operator ruling (G15 venue sources), 2026-12-11: "Yes, add 10-K covers"
 operator ruling (G3 contested ticker rows), 2026-12-12: "Yes, exclude them"
 base_body_sha256: d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054
 draft: docs/research/d0-contract-revision-9-draft.json
-draft_sha256: 064c5d56ccb026a8201585db5ae6293f80b0aaaf17f058a34d60b4982cf5d51c
+draft_sha256: ef5e2b81dc72e0d82d9f4a9b9b3e3cac04908a80aac6960c3b237ba715dead94
 The operator approves applying this draft to the contract body and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing.
