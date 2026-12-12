@@ -695,8 +695,8 @@ flagged delayed. Without this rule the puller admits any trade of the same
 session and only records the delayed flag.
 
 **What it honours.** Its own writer label, so its own 45-minute Schwab gap, and
-the shared call ledger: after any client's 429 in the last 10 minutes the core
-is not requested. The cash-close cut-off and the regular-session dating of the
+the shared call ledger: after any client's 429 in the last 2 minutes (10 until
+2026-12-12) the core is not requested. The cash-close cut-off and the regular-session dating of the
 spot apply as for every schwab-mode writer. A held or failed run leaves the
 day's earlier capture as the last one, which is the state before this unit
 existed. Exit 1 only when the run is FAILED.
@@ -711,20 +711,36 @@ leaves the request at least 30 seconds before the window shuts (so by 15:57:30),
 sleeps until 2 seconds after it, holding its own lock, and then goes on through
 every check it made before: the writer policy, the request boundary, and the
 puller's own read of the ledger immediately before the request. Nothing is
-requested while a hold stands and the hold is not shortened. A hold that ends
-later is a SKIPPED run as before, and so is one a 429 extends during the wait
-(the hold is longer than the window). The 30 seconds bound the start itself:
+requested while a hold stands. A hold that ends later is a SKIPPED run as
+before. The 30 seconds bound the start itself:
 a run that waited and reaches the request boundary later than 15:57:30 (the
 sleep overran, or the engine or the policy read was slow) requests nothing and
 is REFUSED with the reason `at the request boundary: after a waited hold, later
 than the last start a wait may produce`. A run that never waited may start up
-to the window's end, as before. On those six sessions the wait reaches
-five. A run that met a hold adds `hold_wait` to its JSON line: `outcome`
+to the window's end, as before. Under the 10-minute hold of that day the wait
+reached five of those six sessions. A run that met a hold adds `hold_wait` to its JSON line: `outcome`
 (`ended`, `outlasts_window`, `window_shut` or `still_held`), `waits`,
 `waited_seconds`, `reads` and `hold_through`; a run that met none reports
 exactly as before. The
 installed units do not change: the latest waited start plus the slowest
 measured capture ends well inside `TimeoutStartSec`.
+
+**The hold is 2 minutes (2026-12-12, the owner's ruling).** The shared call
+ledger for 2026-12-01 to 12-11 holds 224 refusals, every one a `GET /chains`.
+They do not follow this app's call volume (a median of 25 calls in the minute
+before one, against a provider throttle of 120). They follow the clock: 219
+fell in the first 15 seconds of a minute or the first 40 seconds of a minute
+divisible by five, and the next `/chains` call by any client was accepted
+within 25 seconds every time. At 600 seconds the hold stood for 122 to 211 of
+each session's 390 minutes, and 108 of the 224 refusals fell inside an earlier
+one's hold, because gex-watch and the gamma recorder, which drew 209 of them,
+do not ask it. The review preferred to keep 10 minutes; the owner decided for
+2 ("Yes, cut to 2"). `RATE_LIMIT_HOLD_SECONDS` in `ingestion/options_schwab.py`
+is 120, for every schwab-mode options writer. Under it none of the six sessions
+above holds the 15:54 run; a hold from a refusal after 15:52 ends by 15:56:02
+and is waited out, and a 429 logged during the wait is waited out too while the
+start still fits. Not changed: the 45-minute per-writer gap, the 2-second
+spacing, no retry after a refusal, and when a request is sent.
 
 **Writer policy.** The runner calls `automatic_options_capture_guard(engine)`
 with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead.

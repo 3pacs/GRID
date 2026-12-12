@@ -153,7 +153,21 @@ YAHOO_HOLD_FILE_DEFAULT = "~/.local/state/grid/options_yahoo_hold.json"
 TAIL_CURSOR_DIR_DEFAULT = "~/.local/state/grid"
 TAIL_CURSOR_VERSION = 1
 MIN_REQUEST_INTERVAL_SECONDS = 2.0
-RATE_LIMIT_HOLD_SECONDS = 600
+# 2 minutes since 2026-12-12, by the owner's ruling of that day ("Yes, cut to 2"); 10 before. What the shared call
+# ledger showed for 2026-12-01 to 12-11 (nine sessions): 224 refused calls, every one a GET /chains, none on /quotes or
+# /pricehistory, drawn by all five clients that ask for chains. They do not follow this app's volume: the whole app had
+# made a median of 25 calls in the 60 s before one (the gex-watch leg puts the provider's throttle at 120 a minute).
+# They follow the clock: 219 of the 224 fell in the first 15 s of a minute or the first 40 s of a minute divisible by
+# five. Each was over at once: the next /chains call by any client was accepted within 12 s at the median and 25 s at
+# the most, and at least 126 were accepted in the ten minutes after every one. At 10 minutes the hold stood for 122 to
+# 211 of each session's 390 minutes (it skipped the first closing capture, 2026-12-11), and 108 of the 224 refusals
+# fell inside an earlier one's hold, because the clients that drew them (gex-watch 189, the gamma recorder 20) never
+# ask it. The refusal rate of /chains requests sent after a refusal was 6.7 times the overall rate in the first 15 s,
+# about 2.5 times to 60 s, 1.7 times to 120 s and 1.1 times from 120 to 180 s, with no trend after. That a 429 here is
+# Schwab shedding /chains load at the marks scheduled clients fire on is inferred from timing; Schwab does not document
+# it. The review's position (lane codex-alien, DEC12-0110) was to keep 10 minutes: accepted traffic from other clients
+# is not evidence that a shorter hold is safe. The owner decided for 2.
+RATE_LIMIT_HOLD_SECONDS = 120
 MIN_RUN_GAP_SECONDS = 45 * 60
 # (first day, last day) offsets from today's New York date, inclusive.
 WINDOWS_DAYS: tuple[tuple[int, int], ...] = ((0, 41), (42, 400))
