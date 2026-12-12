@@ -254,7 +254,7 @@ def test_served_result_carries_the_vector_version_and_the_scaling():
     assert payload["vector_version"] == VECTOR_VERSION
     assert payload["scaling"] == {
         "method": "library_zscore/1", "n_library": 400, "min_obs": em.MIN_SCALE_OBS,
-        "unscaled_dimensions": [], "version_bound_dimensions": ["breakeven_5y"],
+        "unscaled_dimensions": [], "uncompared_dimensions": [], "version_bound_dimensions": ["breakeven_5y"],
     }
     by_date = {v.as_of_date: v.vector_version for v in old + new}
     assert payload["episodes"]
@@ -264,12 +264,72 @@ def test_served_result_carries_the_vector_version_and_the_scaling():
     json.dumps(payload)
 
 
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_the_result_carries_the_query_vectors_own_version(version):
+    assert _find(_library(), _query(version=version)).to_dict()["vector_version"] == version
+
+
+def test_a_scaled_dimension_no_candidate_shares_is_reported_as_uncompared():
+    """Recent version-2 rows give ``breakeven_5y`` a scale, but every candidate (128+ days old) is version 1."""
+    old = _library(400, seed=1, version=1)
+    recent = [_vector(QUERY_DATE - timedelta(days=i + 1), _OFFSETS + _SPREADS * 0.1 * (i % 9), version=2)
+              for i in range(40)]
+    result = _find(old + recent, _query())
+    assert result.scaling["unscaled_dimensions"] == []
+    assert result.scaling["uncompared_dimensions"] == ["breakeven_5y"]
+    assert result.episodes and {e.vector_version for e in result.episodes} == {1}
+
+
+def test_same_version_candidates_leave_nothing_uncompared():
+    assert _find(_library(), _query()).scaling["uncompared_dimensions"] == []
+
+
+def test_a_dimension_the_query_lacks_is_uncompared():
+    query = _query()
+    query = _vector(query.as_of_date, [None if j == 2 else x for j, x in enumerate(query.values)])
+    assert _find(_library(), query).scaling["uncompared_dimensions"] == [DIM_NAMES[2]]
+
+
+def test_candidates_all_inside_the_128_day_cap_leave_every_dimension_uncompared():
+    recent = _library(60, end=QUERY_DATE - timedelta(days=1))
+    recent = [v for v in recent if v.as_of_date > QUERY_DATE - timedelta(days=128)]
+    result = _find(recent, _query())
+    assert result.episodes == [] and result.scaling["uncompared_dimensions"] == list(DIM_NAMES)
+
+
+def test_a_library_under_the_minimum_count_returns_no_matches_and_says_why():
+    small = _library(em.MIN_SCALE_OBS - 1)
+    result = _find(small, _query())
+    assert result.episodes == []
+    assert result.scaling["unscaled_dimensions"] == list(DIM_NAMES)
+    assert result.scaling["uncompared_dimensions"] == list(DIM_NAMES)
+
+
 def test_no_library_still_reports_its_scaling():
     payload = _find([], _query()).to_dict()
     assert payload["n_matches"] == 0
     assert payload["vector_version"] == VECTOR_VERSION
     assert payload["scaling"]["n_library"] == 0
     assert payload["scaling"]["unscaled_dimensions"] == list(DIM_NAMES)
+    assert payload["scaling"]["uncompared_dimensions"] == list(DIM_NAMES)
+
+
+def test_a_freshly_computed_vector_is_labelled_with_the_current_version(monkeypatch):
+    class _Empty(sv_mod._AsOfReader):
+        def __init__(self, *_a, **_k):
+            self.engine = None
+
+        def window(self, *_a, **_k):
+            return sv_mod.pd.Series(dtype=float)
+
+        def full(self, *_a, **_k):
+            return sv_mod.pd.Series(dtype=float)
+
+    monkeypatch.setattr(sv_mod, "_AsOfReader", _Empty)
+    monkeypatch.setattr(sv_mod, "_resolve_vix_series", lambda r: None)
+    monkeypatch.setattr(sv_mod, "_fetch_spy_prices", lambda e, a: (sv_mod.pd.Series(dtype=float), None))
+    monkeypatch.setattr(sv_mod, "VECTOR_VERSION", 7)
+    assert sv_mod.compute_state_vector(None, date(2026, 1, 5)).vector_version == 7
 
 
 # ── 3. The stored vector ─────────────────────────────────────────────────

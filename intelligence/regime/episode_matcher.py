@@ -128,12 +128,20 @@ class LibraryScale:
     def unscaled_dimensions(self) -> list[str]:
         return [DIM_NAMES[i] for i in range(len(DIM_NAMES)) if not np.isfinite(self.scale[i])]
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, uncompared_dimensions: list[str] | None = None) -> dict[str, Any]:
+        """``uncompared_dimensions``: the dimensions no evaluated candidate shared with the query.
+
+        A dimension can have a scale and still be compared with nothing: the
+        scale comes from the whole library, while candidates are at least 128
+        days older than the query. With no candidates evaluated, every
+        dimension is uncompared.
+        """
         return {
             'method': SCALING_METHOD,
             'n_library': self.n_library,
             'min_obs': MIN_SCALE_OBS,
             'unscaled_dimensions': self.unscaled_dimensions,
+            'uncompared_dimensions': list(DIM_NAMES) if uncompared_dimensions is None else uncompared_dimensions,
             'version_bound_dimensions': sorted(DIM_UNIT_CHANGED_AT),
         }
 
@@ -384,8 +392,11 @@ def find_analogous_episodes(
 
     # Score all candidates
     scored: list[tuple[float, float, StateVector, np.ndarray]] = []
+    # Per dimension: how many evaluated candidates shared a value with the query.
+    shared_counts = np.zeros(len(DIM_NAMES), dtype=int)
     for cand in candidates:
         cand_arr = scale.apply(cand)
+        shared_counts += (np.isfinite(query_arr) & np.isfinite(cand_arr)).astype(int)
         sim, contributions = _weighted_cosine_similarity(query_arr, cand_arr, DIM_WEIGHTS)
 
         if sim < 0.3:  # skip obviously poor matches
@@ -483,7 +494,7 @@ def find_analogous_episodes(
         mean_quality=float(mean_quality),
         effective_sample_size=float(ess),
         dimension_importance=dim_importance,
-        scaling=scale.to_dict(),
+        scaling=scale.to_dict([DIM_NAMES[i] for i in range(len(DIM_NAMES)) if shared_counts[i] == 0]),
     )
 
     log.info(
