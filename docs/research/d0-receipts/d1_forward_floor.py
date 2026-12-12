@@ -17,7 +17,7 @@ The model, fixed here:
 * weeks: the 34 complete weeks from 2026-04-13 (the first week with steady rows) to 2026-11-30, in order;
 * ``scale``: ``collector`` uses each week's stored count as is; ``full`` multiplies it by the ratio of the
   full-universe yearly read count to the collector's yearly count, so the 2026 seasonality is kept;
-* ``q``: the share of read events in the top quintile. 0.2 if the development breakpoints split forward
+* ``q``: the share of read events in the top quintile. 0.2 if the frozen breakpoints split forward
   events as they split the events they were computed on; 0.1 as a pessimistic case;
 * ``top_per_week``: mean top-quintile events per week; ``weeks_to_200_avg`` = 200 / that, rounded;
   ``weeks_to_200_worst_start``: the most weeks needed over every starting week of the cycle;
