@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from loguru import logger as log
@@ -21,19 +21,36 @@ MODEL_STATE_ADMIN_ONLY = ("weight", "sharpe", "last_updated")
 
 # ── Rescores the scoreboard reads (#1583) ───────────────────────────────────
 # Owner's ruling on #1583 (2026-12-11): "yes, have the scoreboard read the rescores". The scoreboard
-# reads a prediction's rescore in place of its stored verdict and return ONLY for the scoring
-# versions listed here; no other version is read, however recent. ``oracle_expiry_close_v3`` holds
-# the 1,013 stale-zero misses rescored under the live grading rule (scripts/rescore_stale_zero_misses.py).
-# The 11-06 versions (oracle_rescore_hindsight_v1, oracle_rescore_split_adjusted_v1) were not part
-# of the ruling and stay out. Adding a version here is an owner decision.
+# reads a prediction's rescore in place of its stored verdict and return ONLY for the batches listed
+# here: a scoring version AND the last instant its rows were written by. A version name alone is
+# not enough: ``oracle_expiry_close_v3`` is the live rule's name, and a later live-rule rescore run
+# writes more rows under it. The one batch is the 1,013 stale-zero misses that
+# scripts/rescore_stale_zero_misses.py appended once at 2026-12-11 22:17:32 UTC (measured read-only:
+# the only oracle_expiry_close_v3 rows). The 11-06 versions (oracle_rescore_hindsight_v1,
+# oracle_rescore_split_adjusted_v1) were not part of the ruling and stay out. Adding a batch, or
+# moving a cutoff, is an owner decision.
 #
-# Only a Verdict rescore (status 'verdict', a hit/partial/miss and a return) replaces the stored
-# outcome; a No data rescore leaves the stored row as it is. ``oracle_predictions`` is never written.
+# Only a Verdict rescore (status 'verdict', a hit/partial/miss and a return) of a stored hit, partial
+# or miss replaces the stored outcome; a No data rescore, or a rescore of a pending or No data row,
+# leaves the stored row as it is. ``oracle_predictions`` is never written.
 # Every rescore is exploratory hindsight (``official`` is FALSE by a CHECK constraint on the table),
 # so every figure says how many of its scored rows read a rescore (``rescored``) and which versions
 # (``verdict_basis``): the numbers are never silently swapped.
-SCOREBOARD_RESCORE_VERSIONS: tuple[str, ...] = ("oracle_expiry_close_v3",)
+SCOREBOARD_RESCORE_BATCHES: tuple[tuple[str, datetime], ...] = (
+    ("oracle_expiry_close_v3", datetime(2026, 12, 11, 23, 59, 59, tzinfo=UTC)),
+)
+SCOREBOARD_RESCORE_VERSIONS: tuple[str, ...] = tuple(v for v, _ in SCOREBOARD_RESCORE_BATCHES)
 RESCORE_TABLE = "oracle_prediction_rescores"
+
+
+def _batch_filter() -> tuple[str, dict[str, Any]]:
+    """``(version = :v0 AND rescored_at <= :t0) OR ...`` for the allowlisted batches, bound."""
+    clauses, params = [], {}
+    for i, (version, written_by) in enumerate(SCOREBOARD_RESCORE_BATCHES):
+        clauses.append(f"(scoring_version = :rescore_v{i} AND rescored_at <= :rescore_t{i})")
+        params[f"rescore_v{i}"], params[f"rescore_t{i}"] = version, written_by
+    return ("(" + " OR ".join(clauses) + ")" if clauses else "FALSE"), params
+
 
 # The stored predictions (public cohort), with an allowlisted Verdict rescore in place of the stored
 # verdict and return. Within the allowlist the newest rescore of a prediction wins (the table holds
@@ -47,9 +64,9 @@ _RESCORED_SOURCE = (
     " LEFT JOIN (SELECT prediction_id, verdict, pnl_pct,"
     " ROW_NUMBER() OVER (PARTITION BY prediction_id ORDER BY rescored_at DESC, scoring_version) AS rn"
     " FROM " + RESCORE_TABLE +
-    " WHERE scoring_version IN :rescore_versions AND status = 'verdict'"
+    " WHERE <batches> AND status = 'verdict'"
     " AND verdict IN ('hit', 'partial', 'miss') AND pnl_pct IS NOT NULL) r"
-    " ON r.prediction_id = p.id AND r.rn = 1)"
+    " ON r.prediction_id = p.id AND r.rn = 1 AND p.verdict IN ('hit', 'partial', 'miss'))"
 )
 # The same columns when there is no rescore table (an older database): every row is as stored.
 _STORED_SOURCE = (
@@ -60,8 +77,10 @@ _RESCORED_SCORED = "SUM(CASE WHEN rescored = 1 AND verdict IN ('hit','miss','par
 
 
 def _has_rescores(conn: Connection) -> bool:
+    # On its own connection: a failed catalog read must not abort the caller's transaction.
     try:
-        return bool(inspect(conn).has_table(RESCORE_TABLE))
+        with conn.engine.connect() as probe:
+            return bool(inspect(probe).has_table(RESCORE_TABLE))
     except Exception as exc:  # noqa: BLE001 - an unreadable catalog reads as no rescores, and says so
         log.warning("Rescore table check failed: {e}", e=str(exc))
         return False
@@ -70,8 +89,9 @@ def _has_rescores(conn: Connection) -> bool:
 def _scored_query(conn: Connection, sql: str) -> Any:
     """``sql`` with ``{source}`` bound to the predictions as the scoreboard scores them."""
     if _has_rescores(conn):
-        return text(sql.replace("{source}", _RESCORED_SOURCE)).bindparams(
-            bindparam("rescore_versions", value=list(SCOREBOARD_RESCORE_VERSIONS), expanding=True))
+        where, params = _batch_filter()
+        return text(sql.replace("{source}", _RESCORED_SOURCE.replace("<batches>", where))).bindparams(
+            *(bindparam(k, value=v) for k, v in params.items()))
     return text(sql.replace("{source}", _STORED_SOURCE))
 
 
@@ -79,6 +99,8 @@ def verdict_basis(rescored: int, scored: int) -> dict[str, Any]:
     """How a figure's scored rows were read: stored verdicts, or an allowlisted rescore for some."""
     return {
         "rescore_versions": list(SCOREBOARD_RESCORE_VERSIONS),
+        "rescore_batches": [{"scoring_version": v, "written_by": t.isoformat()}
+                            for v, t in SCOREBOARD_RESCORE_BATCHES],
         "rescored": rescored,
         "stored": max(scored - rescored, 0),
         "official": False,
@@ -387,6 +409,7 @@ def build_oracle_scoreboard(engine: Engine, ticker_limit: int = 30, include_schw
         "by_ticker": ticker_rollup["by_ticker"],
         "calibration": calibration_data,
         "recording_cohorts": _fetch_recording_cohorts(engine),
-        # The basis of every count above (the overall line carries the same block).
+        # The basis of the overall, model, ticker and cohort counts (the overall line carries the same
+        # block). ``calibration`` is not on it: it reads stored verdicts.
         "verdict_basis": ticker_rollup["overall"]["verdict_basis"],
     }

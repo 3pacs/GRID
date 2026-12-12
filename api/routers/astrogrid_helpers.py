@@ -2032,6 +2032,7 @@ def _build_scorecard_evaluation(
                 "accuracy": item["accuracy"],
                 "avg_pnl": item["avg_pnl"],
                 "total_pnl": item["total_pnl"],
+                "rescored": item.get("rescored", 0),
                 "calibration": item.get("calibration"),
             }
             for item in rollup["by_ticker"]
