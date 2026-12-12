@@ -1084,9 +1084,12 @@ CREATE TABLE IF NOT EXISTS options_recommendations (
     outcome         TEXT,           -- WIN/LOSS/EXPIRED/OPEN
     actual_return   NUMERIC,
     closed_at       TIMESTAMPTZ,
-    -- GRID#1583: the price the outcome settled on (alembic opt_rec_settle_basis_20261211)
+    -- GRID#1583: the price the outcome settled on (alembic opt_rec_settle_basis_20261211). The
+    -- legacy values are the old tracker's rows, backfilled from evidence
+    -- (alembic opt_rec_basis_legacy_20261212, scripts/backfill_settle_basis_1583.py).
     settle_basis    TEXT CHECK (settle_basis IS NULL OR settle_basis IN
-                        ('settled_close', 'options_capture', 'raw_close_window', 'yfinance_download'))
+                        ('settled_close', 'options_capture', 'raw_close_window', 'yfinance_download',
+                         'legacy_options_capture', 'legacy_raw_close', 'unknown'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_options_rec_ticker
