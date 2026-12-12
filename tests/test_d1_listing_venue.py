@@ -572,3 +572,43 @@ def test_a_removal_counts_from_ten_days_after_filing_and_a_deregistration_from_n
     soon, late = (_e(d, "COVER", reason=V.COVER_OTC_ONLY, form="8-K") for d in ("2020-03-02", "2020-04-06"))
     assert V.proof_not_listed([reg, dereg, soon], _at("2021-01-04")) is None
     assert V.proof_not_listed([reg, dereg, late], _at("2021-01-04")) == V.COVER_OTC_ONLY
+
+
+# ------------------------------------------------- fifth review of #1671: a delisting footnote is not a listing
+
+_CHK = ("Common stock, par value $0.01 per share CHKAQ* N/A* * On July 20, 2020, the New York Stock Exchange (“NYSE”) "
+        "filed a Form 25 with the Securities and Exchange Commission to delist the Company’s common stock from NYSE.")
+_INTQ = ("Common Shares, nominal value $0.01 per share INTEQ (1) OTC Pink Marketplace (1) (1) On May 20, 2020, the New "
+         "York Stock Exchange filed a Form 25 to delist the common stock from the New York Stock Exchange. The Common "
+         "Stock began trading on the OTC Pink Marketplace on May 19, 2020.")
+
+
+def test_a_cover_whose_footnote_speaks_of_a_delisting_is_not_a_listing():
+    for rows in (_CHK, _INTQ):
+        ev = V.parse_8k_cover(T0, _COVER.format(rows=rows))
+        assert (ev.kind, ev.exchanges, ev.reason) == ("BREAK", frozenset(), V.COVER_DELISTING), rows[:20]
+    plain = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock CHK New York Stock Exchange"))
+    assert (plain.kind, plain.exchanges) == ("COVER", frozenset({"NYSE"}))
+
+
+def test_a_cover_may_not_relist_an_exchange_a_removal_dropped_without_a_new_registration():
+    reg = _e("2010-01-04", "REG", "NYSE", form="8-A12B")
+    rem = _e("2020-07-20", "REM", "NYSE", form="25-NSE")
+    relist = _e("2020-09-15", "COVER", "NYSE", form="8-K")
+    assert V.status_at([reg, rem, relist], _at("2021-01-04"))[0] == V.UNKNOWN
+    w, a = _at("2020-10-01"), _at("2021-01-04")
+    assert V.venue_status([reg, rem, relist], w, a).status == V.UNKNOWN
+    # a new 8-A12B on that exchange re-lists it, and a cover naming another exchange is read as usual
+    again = _e("2020-08-03", "REG", "NYSE", form="8-A12B")
+    assert V.status_at([reg, rem, again, relist], _at("2021-01-04"))[0] == V.LISTED
+    moved = _e("2020-09-15", "COVER", "Nasdaq", form="8-K")
+    assert V.status_at([reg, rem, moved], _at("2021-01-04"))[0] == V.LISTED
+
+
+def test_a_none_cover_within_ten_days_of_a_removal_of_a_cover_known_listing_is_not_proof():
+    listed = _e("2019-06-03", "COVER", "NYSE", form="8-K")
+    rem = _e("2020-01-06", "REM", "NYSE", form="25-NSE")
+    inside = _e("2020-01-14", "COVER", reason=V.COVER_NONE, form="8-K")
+    after = _e("2020-01-17", "COVER", reason=V.COVER_NONE, form="8-K")
+    assert V.proof_not_listed([listed, rem, inside], _at("2021-01-04")) is None
+    assert V.proof_not_listed([listed, rem, after], _at("2021-01-04")) == V.COVER_NONE

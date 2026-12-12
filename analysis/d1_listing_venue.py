@@ -309,6 +309,11 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
 COVER_NONE = "8-K: cover says none"
 COVER_OTC_ONLY = "8-K: common class on an OTC venue only"
 COVER_EMPTY = "8-K: cover table empty"
+COVER_DELISTING = "8-K: cover table speaks of a delisting"
+_DELISTING = re.compile(
+    r"delist|suspen(?:d|sion)|form\s+25\b|removed?\s+from\s+listing|remove\s+the\s+\w+(?:\s+\w+)?\s+from\s+listing"
+    r"|ceased?\s+(?:to\s+)?trad|no\s+longer\s+(?:be\s+)?(?:listed|trad)|began\s+trading\s+(?:exclusively\s+)?(?:on|in)\s+the\s+"
+    r"(?:otc|over)|quoted\s+on\s+the\s+otc|traded\s+(?:on|in)\s+the\s+(?:otc|over)", re.I)
 #: The cover readings that prove a company had no exchange-listed common equity (``proof_not_listed``).
 PROOF_REASONS = (COVER_NONE, COVER_OTC_ONLY)
 
@@ -339,6 +344,10 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
         return Evidence(accepted, "NONE", reason="8-K: a cover title is unreadable")
     common = [r for r in rows if r.common]
     listed = frozenset(r.exchange for r in common if r.exchange != OTC)
+    if listed and _DELISTING.search(seg):
+        # A footnote in the table ("the NYSE suspended trading in the common stock and filed a Form 25") reads as a
+        # common row on that exchange. A cover that speaks of delisting is not a listing (fifth review of #1671).
+        return Evidence(accepted, "BREAK", reason=COVER_DELISTING)
     if listed:
         return Evidence(accepted, "COVER", listed)
     if common:
@@ -353,22 +362,42 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
 _STATE_UNKNOWN = None  # the exchange set is not known
 
 
-def _step(state: frozenset[str] | None, ev: Evidence) -> frozenset[str] | None:
-    if ev.kind == "NONE":
-        return state
-    if ev.kind == "BREAK":
-        return _STATE_UNKNOWN
-    if ev.kind == "COVER":
-        return ev.exchanges
-    if ev.kind == "REG":
-        return (state or frozenset()) | ev.exchanges
-    if ev.kind == "REM":
-        # Removal from an exchange the known set holds: drop it. Removal while the set is unknown, or from an
-        # exchange the set does not hold, means the set was incomplete: unknown.
-        if state is _STATE_UNKNOWN or not ev.exchanges <= state:
+class _Fold:
+    """The venue state while filings are read in order: the exchange set (``None``: unknown) and the exchanges a
+    removal dropped that no registration has added back since. A cover may not re-list a dropped exchange: a cover
+    that names one (a footnote about the delisting read as a row, say) makes the state unknown (fifth review of
+    #1671). Only a new 8-A12B on that exchange re-lists it."""
+
+    __slots__ = ("state", "dropped")
+
+    def __init__(self) -> None:
+        self.state: frozenset[str] | None = _STATE_UNKNOWN
+        self.dropped: frozenset[str] = frozenset()
+
+    def step(self, ev: Evidence) -> None:
+        self.state = self._next(ev)
+
+    def _next(self, ev: Evidence) -> frozenset[str] | None:
+        state = self.state
+        if ev.kind == "NONE":
+            return state
+        if ev.kind == "BREAK":
             return _STATE_UNKNOWN
-        return state - ev.exchanges
-    raise ValueError(f"unknown evidence kind {ev.kind!r}")
+        if ev.kind == "COVER":
+            if ev.exchanges & self.dropped:
+                return _STATE_UNKNOWN
+            return ev.exchanges
+        if ev.kind == "REG":
+            self.dropped -= ev.exchanges
+            return (state or frozenset()) | ev.exchanges
+        if ev.kind == "REM":
+            self.dropped |= ev.exchanges
+            # Removal from an exchange the known set holds: drop it. Removal while the set is unknown, or from an
+            # exchange the set does not hold, means the set was incomplete: unknown.
+            if state is _STATE_UNKNOWN or not ev.exchanges <= state:
+                return _STATE_UNKNOWN
+            return state - ev.exchanges
+        raise ValueError(f"unknown evidence kind {ev.kind!r}")
 
 
 def _status(state: frozenset[str] | None) -> str:
@@ -404,22 +433,26 @@ def venue_status(evidence: Iterable[Evidence], window_start: datetime, acceptanc
     if w > a:
         raise ValueError("window_start is after the acceptance")
     known = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
-    state: frozenset[str] | None = _STATE_UNKNOWN
+    fold = _Fold()
     used, basis, i = 0, "", 0
     while i < len(known) and _utc(known[i].accepted) < w:
         ev = known[i]
-        before, state = state, _step(state, ev)
+        before = fold.state
+        fold.step(ev)
+        state = fold.state
         used += ev.kind != "NONE"
         if _status(state) == LISTED and (_status(before) != LISTED or ev.kind in ("REG", "COVER")):
             basis = ev.kind
         i += 1
+    state = fold.state
     if _status(state) != LISTED:
         why = ("no listing evidence before the window" if used == 0 else
                "not listed at the window start" if _status(state) == NOT_LISTED else
                "listing state unknown at the window start")
         return VenueDecision(_status(state), why, used)
     for ev in known[i:]:
-        state = _step(state, ev)
+        fold.step(ev)
+        state = fold.state
         used += ev.kind != "NONE"
         if _status(state) != LISTED:
             return VenueDecision(_status(state), f"{ev.kind} inside the window ({ev.reason or 'listing change'})",
@@ -433,12 +466,13 @@ def status_at(evidence: Iterable[Evidence], at: datetime) -> tuple[str, str]:
     ``NOT_LISTED`` here leans toward "not listed" (safe when it refuses a close); it is not proof that a company was
     unlisted. For that, see ``proof_not_listed``."""
     a = _utc(at)
-    state: frozenset[str] | None = _STATE_UNKNOWN
+    fold = _Fold()
     last = ""
     for ev in sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted)):
         if ev.kind != "NONE":
-            state, last = _step(state, ev), ev.kind
-    return _status(state), last
+            fold.step(ev)
+            last = ev.kind
+    return _status(fold.state), last
 
 
 def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
@@ -475,7 +509,9 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     if not (cover.kind == "COVER" and not cover.exchanges and cover.reason in PROOF_REASONS):
         return None
     prior = before[:last]
-    if status_at(prior, cover.accepted)[0] == LISTED or open_registrations(prior, cover.accepted):
+    # A removal takes effect 10 days after filing: before then the company may still be listed (fifth review of #1671).
+    effective = [e for e in prior if not (e.kind == "REM" and _utc(e.accepted) + REMOVAL_EFFECT > _utc(cover.accepted))]
+    if status_at(effective, cover.accepted)[0] == LISTED or open_registrations(prior, cover.accepted):
         return None
     return cover.reason
 

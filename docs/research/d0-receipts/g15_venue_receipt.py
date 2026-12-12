@@ -52,7 +52,11 @@ REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility win
 # drawn; they are pooled with it for the draw, so that sample's documents are unchanged.
 SAMPLES = (("audit_sample", 20261211, 12, False), ("second_audit_sample", 20261212, 6, False),
            ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True),
-           ("proof_sample", 20261215, 20, True))
+           ("proof_sample", 20261215, 20, True), ("after_removal_sample", 20261216, 30, True))
+# The fifth review of #1671 found covers right after a Form 25 whose delisting footnote read as a listing; random
+# samples by kind barely reach them. The last sample draws 30 of the first 8-K covers each company filed after a
+# removal, any reading. Covers that speak of a delisting were readings "listed" before that fix: they are pooled with
+# them for the earlier draws, so those samples' documents are unchanged.
 PROOF_GROUPS = ("8-K COVER cover says none", "8-K COVER common class on an OTC venue only")
 # Companies the G15 draft names (security_master CIKs for the tickers SUPN, KPTI, FNMA, FMCC, CSBB, DYNR): their
 # listing evidence is printed whole, so the draft's venue statements about them rest on filings, not on Tiingo's
@@ -153,13 +157,16 @@ def main(out: Path, acceptance: Path) -> dict:
         proofs = [V.proof_not_listed(by.get(cik, []), e.acceptance) for cik in e.ciks]
         if proofs and all(proofs):
             proven[(e.window, len(e.ciks) > 1, " / ".join(sorted(set(proofs))))] += 1
+    assert all(len(c) == 10 for c, _ in ((p["cik"], 0) for p in parsed[:1])), "parsed CIKs are 10-digit strings"
 
     def sample(seed: int, n: int, exclude: set, by_cover_reading: bool, proof_only: bool) -> dict[str, list[dict]]:
         by_kind = collections.defaultdict(list)
         for p in parsed:
             k = p["kind"]
+            if p["reason"] == V.COVER_DELISTING:  # read as listed when the earlier samples were drawn
+                k = "COVER"
             if by_cover_reading and k == "COVER":
-                reading = "listed" if p["exchanges"] else p["reason"]
+                reading = "listed" if p["exchanges"] or p["reason"] == V.COVER_DELISTING else p["reason"]
                 if reading in (V.COVER_NONE, V.COVER_EMPTY):  # pooled as drawn before the split (see SAMPLES)
                     reading = V.COVER_NONE if p["reason"] == V.COVER_NONE or not proof_only else reading
                 k += " " + reading.removeprefix("8-K: ")
@@ -173,9 +180,27 @@ def main(out: Path, acceptance: Path) -> dict:
             out[f"{f} {k}"] = sorted(rng.sample(pool, min(n, len(pool))), key=lambda p: (p["cik"], p["accession"]))
         return out
 
+    after_removal: set[tuple[str, str]] = set()  # the first 8-K cover a company filed after each removal
+    for cik, evs in by.items():
+        waiting = False
+        for ev in sorted(evs, key=lambda x: x.accepted):
+            if ev.kind == "REM":
+                waiting = True
+            elif waiting and ev.form in V.COVER_FORMS and ev.kind != "NONE":
+                after_removal.add((f"{cik:010d}", ev.accession))
+                waiting = False
+
+    def sample_after_removal(seed: int, n: int, exclude: set) -> dict[str, list[dict]]:
+        pool = [p for p in parsed if (p["cik"], p["accession"]) in after_removal
+                and (p["cik"], p["accession"]) not in exclude]
+        rng = random.Random(seed)
+        return {"8-K first cover after a removal": sorted(rng.sample(pool, min(n, len(pool))),
+                                                          key=lambda p: (p["cik"], p["accession"]))}
+
     samples, seen = {}, set()
     for name, seed, n, by_cover in SAMPLES:
-        docs_ = sample(seed, n, seen, by_cover, name == "proof_sample")
+        docs_ = (sample_after_removal(seed, n, seen) if name == "after_removal_sample" else
+                 sample(seed, n, seen, by_cover, name == "proof_sample"))
         seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
         samples[name] = {"seed": seed, "per_kind": n, "excludes": "the documents of the samples before it",
                          "documents": docs_}
