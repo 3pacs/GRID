@@ -21,6 +21,8 @@ on:
       - "docs/research/d1-forward-receipts-ddl-v0.sql"
       - "tests/test_d1_visibility_receipts_pg.py"
       - "analysis/d1_visibility.py"
+      - "migrations/**"
+      - "schema.sql"
       - ".github/workflows/d1-receipts-pg14.yml"
   workflow_dispatch:
 

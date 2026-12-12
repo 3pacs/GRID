@@ -59,6 +59,13 @@ def db():
         # the D1 writer role the operator creates in production (design section 7); here a NOLOGIN stand-in
         conn.execute(text("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer') "
                           "THEN CREATE ROLE grid_d1_writer NOLOGIN; END IF; END $$"))
+        # step A (design section 7) on this test database: PostgreSQL 14's public lets PUBLIC create, which the
+        # precheck refuses anywhere in the database. Restored at teardown, so the database is left as found.
+        public_create = conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'public' "
+            "AND a.grantee = 0 AND a.privilege_type = 'CREATE')")).scalar_one()
+        if public_create:
+            conn.execute(text("REVOKE CREATE ON SCHEMA public FROM PUBLIC"))
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
         conn.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO grid_d1_writer'))
     engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
@@ -69,6 +76,8 @@ def db():
         engine.dispose()
         with admin.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            if public_create:
+                conn.execute(text("GRANT CREATE ON SCHEMA public TO PUBLIC"))
         admin.dispose()
 
 
@@ -665,7 +674,36 @@ _PLANTS = {
     "trigger_public": ("CREATE TABLE {p}.owned_elsewhere (x pg_catalog.int4)",
                        "GRANT TRIGGER ON {p}.owned_elsewhere TO PUBLIC", "held by PUBLIC"),
     "secdef_unpinned": (("CREATE FUNCTION {p}.definer() RETURNS pg_catalog.int4 LANGUAGE sql SECURITY DEFINER "
-                        "AS 'SELECT 1'"), "SELECT 1", "unpinned SECURITY DEFINER"),
+                        "AS 'SELECT 1'"), "SELECT 1", "SECURITY DEFINER not pinned to pg_catalog, pg_temp"),
+    # the first review of #1690: a pin without pg_temp searches the caller's temporary schema first for tables, and
+    # any other setting is not a pin; objects another role owns anywhere in the database, and roles that are members
+    # of a trusted role. "off_" plants sit in a schema that is NOT on the build path.
+    "secdef_pin_without_temp": (("CREATE FUNCTION {p}.definer() RETURNS pg_catalog.int4 LANGUAGE sql SECURITY DEFINER "
+                                 "SET search_path = pg_catalog, public AS 'SELECT 1'"), "SELECT 1",
+                                "SECURITY DEFINER not pinned to pg_catalog, pg_temp"),
+    "secdef_other_setting": (("CREATE FUNCTION {p}.definer() RETURNS pg_catalog.int4 LANGUAGE sql SECURITY DEFINER "
+                              "SET work_mem = '64kB' AS 'SELECT 1'"), "SELECT 1",
+                             "SECURITY DEFINER not pinned to pg_catalog, pg_temp"),
+    "off_secdef": (("CREATE FUNCTION {p}.definer() RETURNS pg_catalog.int4 LANGUAGE sql SECURITY DEFINER "
+                    "AS 'SELECT 1'"), "SELECT 1", "SECURITY DEFINER not pinned to pg_catalog, pg_temp"),
+    "off_trigger": ("CREATE TABLE {p}.owned_elsewhere (x pg_catalog.int4)",
+                    "GRANT TRIGGER ON {p}.owned_elsewhere TO {r}", "TRIGGER on "),
+    "off_view": ("CREATE VIEW {p}.v AS SELECT 1 AS x", "ALTER VIEW {p}.v OWNER TO {r}", "relation "),
+    "off_function": ("CREATE FUNCTION {p}.f() RETURNS pg_catalog.int4 LANGUAGE sql AS $f$ SELECT 1 $f$",
+                     "ALTER FUNCTION {p}.f() OWNER TO {r}", "function "),
+    "off_operator": (("CREATE FUNCTION {p}.eq(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool LANGUAGE sql "
+                      "AS $f$ SELECT true $f$; CREATE OPERATOR {p}.= (LEFTARG = pg_catalog.text, "
+                      "RIGHTARG = pg_catalog.text, FUNCTION = {p}.eq)"),
+                     "ALTER OPERATOR {p}.= (pg_catalog.text, pg_catalog.text) OWNER TO {r}", "operator "),
+    "off_type": ("CREATE DOMAIN {p}.d AS pg_catalog.int4", "ALTER DOMAIN {p}.d OWNER TO {r}", "type "),
+    "off_schema_owner": ("SELECT 1", "ALTER SCHEMA {p} OWNER TO {r}", "schema "),
+    "off_schema_create": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO {r}", "CREATE on schema "),
+    "member_of_trusted": ("SELECT 1", "GRANT {u} TO {r}", "membership in "),
+    # the cast's target type alone
+    "cast_target": (("CREATE TYPE {p}.h AS ENUM ('a'); CREATE FUNCTION {p}.int_h(x pg_catalog.int4) RETURNS {p}.h "
+                     "LANGUAGE sql AS $f$ SELECT 'a'::{p}.h $f$; CREATE CAST (pg_catalog.int4 AS {p}.h) WITH FUNCTION "
+                     "{p}.int_h(pg_catalog.int4)"),
+                    "ALTER TYPE {p}.h OWNER TO {r}", "cast "),
     "default_writer_sequence": ("SELECT 1", ("ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON SEQUENCES TO "
                                 "grid_d1_writer"), "more than USAGE, SELECT on a D1 sequence"),
     "default_writer_update": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON TABLES TO grid_d1_writer",
@@ -689,11 +727,11 @@ def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
             cur.execute(f'CREATE ROLE "{role}" NOLOGIN')
             cur.execute(f'CREATE SCHEMA "{plant}"; CREATE SCHEMA "{target}"')
             cur.execute(create.format(p=f'"{plant}"'))
-            cur.execute("SELECT current_database()")
-            dbname = cur.fetchone()[0]
-            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"', d=f'"{dbname}"', t=f'"{target}"'))
+            cur.execute("SELECT current_database(), current_user")
+            dbname, user = cur.fetchone()
+            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"', d=f'"{dbname}"', t=f'"{target}"', u=f'"{user}"'))
             raw.commit()
-            path = f'"{target}"' if kind.startswith("cast") else f'"{target}", "{plant}"'
+            path = f'"{target}"' if kind.startswith(("cast", "off_")) else f'"{target}", "{plant}"'
             cur.execute(f"SET search_path = {path}")
             err = ""
             try:
@@ -841,7 +879,8 @@ def test_the_build_refuses_a_writer_role_that_is_missing_or_trusted(db: Engine, 
     setup, undo, needle = {
         "missing": ("ALTER ROLE grid_d1_writer RENAME TO grid_d1_writer_away",
                     "ALTER ROLE grid_d1_writer_away RENAME TO grid_d1_writer", "does not exist: the operator creates it"),
-        "member_of_owner": (f'GRANT "{me}" TO grid_d1_writer', f'REVOKE "{me}" FROM grid_d1_writer', "must be untrusted"),
+        "member_of_owner": (f'GRANT "{me}" TO grid_d1_writer', f'REVOKE "{me}" FROM grid_d1_writer',
+                            f"must be untrusted|membership in {me} held by grid_d1_writer"),
         "superuser": ("ALTER ROLE grid_d1_writer SUPERUSER", "ALTER ROLE grid_d1_writer NOSUPERUSER", "must be untrusted"),
         "createrole": ("ALTER ROLE grid_d1_writer CREATEROLE", "ALTER ROLE grid_d1_writer NOCREATEROLE",
                        "must be untrusted|CREATEROLE held by grid_d1_writer"),

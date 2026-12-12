@@ -75,29 +75,36 @@ DDL = r"""-- Forward-D1 stores and durable-visibility receipts: the DDL, v0 (#11
 -- ---------------------------------------------------------------------------------------------------------
 -- Build-time precheck (design section 8, threat model). The file is applied by a trusted role: the deploy
 -- role or a superuser. Before it creates anything, and again after, it refuses to go on unless
---   * no schema on the applying session's search_path (pg_catalog excepted) is owned by, or grants CREATE to,
---     PUBLIC or any role other than the applying role and superusers, and neither is the database (a role that
+--   * no schema of the database (other sessions' temporary schemas and pg_catalog excepted; the applying
+--     session's search_path is checked whatever it names) is owned by, or grants CREATE to, PUBLIC or any role
+--     other than the applying role and superusers, and neither is the database (a role that
 --     can create schemas could create one named like the owner, which "$user" puts first on its path): a role that can create on the owner's path
 --     can plant an object later that runs as the owner (an exact-type operator such as =(varchar, varchar),
 --     which pg_catalog does not have, wins even with pg_catalog first), so it is refused outright;
---   * every function, operator, type and relation in those schemas, and every cast, is owned by the applying
---     role or a superuser (casts are in no schema: each counts through its function and its two types);
+--   * every schema of the database, and every function, operator, type and relation in it, is owned by the
+--     applying role or a superuser, and no other role or PUBLIC holds CREATE on any schema; only other sessions'
+--     temporary schemas are left out. Every cast counts too (casts are in no schema: each counts through its
+--     function and its two types). An object another role owns runs that role's code as whoever uses it: a view
+--     calling its owner's function runs that function as the reader, the owner of the D1 tables included;
+--   * no untrusted role is a member of a trusted role (a member can act as that role);
 --   * no untrusted role can become the owner or read its password verifier: none holds CREATEROLE or
 --     REPLICATION, or is a member of a predefined role that runs programs or reads or writes files as the server,
 --     or reads or writes every table (pg_execute_server_program, pg_read_server_files, pg_write_server_files,
 --     pg_read_all_data, pg_write_all_data);
 --   * no untrusted role or PUBLIC holds TRIGGER on any relation a trusted role owns, in any schema: a trigger
 --     runs as whoever writes the table, the owner included;
---   * no function a trusted role owns is SECURITY DEFINER without a pinned search_path, outside pg_catalog and
---     information_schema: its caller chooses the path it runs with;
+--   * every SECURITY DEFINER function a trusted role owns, outside pg_catalog and information_schema, pins
+--     search_path to exactly pg_catalog, pg_temp: unpinned, its caller chooses the path it runs with, and a pin
+--     that does not name pg_temp searches the caller's temporary schema first for tables;
 --   * the transaction is READ COMMITTED, so the second check sees what was committed while the file ran, and
 --     both checks run in the same transaction, so a refusal at the end rolls back everything.
 -- Planted objects are the class reviews three, six and seven each found one member of, and review eight found
 -- the later-planting route; this refuses the class before it can bind, and the qualified names below keep a
 -- planted name from binding even so. The check runs inside the file's transaction, so a refusal at the end rolls
 -- back everything the file made. It is a temporary function, pinned like the others, given the caller's path as
--- an argument (inside it the path is its own), and dropped at the end of the file. The schema rule protects the
--- owner only on this path and only now; design section 8 makes it a standing condition of the deployment.
+-- an argument (inside it the path is its own), and dropped at the end of the file. These rules protect the owner only
+-- now; design section 8 makes them a standing condition of the deployment. The end check refuses unless it runs
+-- in the start check's transaction; alembic applies the file as one, so a refusal leaves nothing behind.
 -- ---------------------------------------------------------------------------------------------------------
 
 CREATE FUNCTION pg_temp.d1_build_precheck(searched pg_catalog.name[], at_end pg_catalog.bool) RETURNS void
@@ -128,9 +135,11 @@ BEGIN
          WHERE r.rolname OPERATOR(pg_catalog.=) 'pg_database_owner'::pg_catalog.name
            AND d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
            AND d.datdba IN (SELECT oid FROM trusted_roles)
-    ), on_path AS (
+    ), scanned AS (
+        -- the caller's path, and every other schema of the database but other sessions' temporary ones: an
+        -- object another role owns anywhere runs its owner's code as whoever uses it (a view, a default, a trigger)
         SELECT n.oid FROM pg_catalog.pg_namespace n
-         WHERE n.nspname OPERATOR(pg_catalog.=) ANY (searched)
+         WHERE (n.nspname OPERATOR(pg_catalog.=) ANY (searched) OR NOT pg_catalog.pg_is_other_temp_schema(n.oid))
            AND n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'::pg_catalog.name
     ), found AS (
         -- a role that can grant itself any role, or run programs or write files as the server, can become the owner
@@ -147,6 +156,14 @@ BEGIN
                    'pg_write_server_files', 'pg_read_all_data', 'pg_write_all_data']::pg_catalog.name[])
            AND m.oid NOT IN (SELECT oid FROM trusted)
         UNION ALL
+        -- a member of a trusted role can act as that role
+        SELECT 'membership in ' OPERATOR(pg_catalog.||) g.rolname::pg_catalog.text OPERATOR(pg_catalog.||) ' held by '
+               OPERATOR(pg_catalog.||) m.rolname::pg_catalog.text
+          FROM pg_catalog.pg_auth_members a
+          JOIN pg_catalog.pg_roles g ON g.oid OPERATOR(pg_catalog.=) a.roleid
+          JOIN pg_catalog.pg_roles m ON m.oid OPERATOR(pg_catalog.=) a.member
+         WHERE g.oid IN (SELECT oid FROM trusted) AND m.oid NOT IN (SELECT oid FROM trusted)
+        UNION ALL
         -- replication reads every data file, the owner's password verifier included
         SELECT 'REPLICATION held by ' OPERATOR(pg_catalog.||) r.rolname::pg_catalog.text
           FROM pg_catalog.pg_roles r
@@ -160,26 +177,28 @@ BEGIN
          WHERE c.relowner IN (SELECT oid FROM trusted) AND a.privilege_type OPERATOR(pg_catalog.=) 'TRIGGER'
            AND a.grantee NOT IN (SELECT oid FROM trusted)
         UNION ALL
-        -- a SECURITY DEFINER function runs with its caller's search_path unless it pins its own
-        SELECT 'unpinned SECURITY DEFINER ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text
+        -- a SECURITY DEFINER function runs with its caller's search_path unless it pins its own, and a pin that
+        -- does not name pg_temp searches the caller's temporary schema first for tables
+        SELECT 'SECURITY DEFINER not pinned to pg_catalog, pg_temp: ' OPERATOR(pg_catalog.||)
+               p.oid::pg_catalog.regprocedure::pg_catalog.text
           FROM pg_catalog.pg_proc p
          WHERE p.prosecdef AND p.proowner IN (SELECT oid FROM trusted)
            AND p.pronamespace NOT IN (SELECT oid FROM pg_catalog.pg_namespace
                                        WHERE nspname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog',
                                              'information_schema']::pg_catalog.name[]))
-           AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) cfg
-                            WHERE cfg OPERATOR(pg_catalog.~~) 'search\_path=%')
+           AND NOT COALESCE('search_path=pg_catalog, pg_temp'::pg_catalog.text OPERATOR(pg_catalog.=)
+                            ANY (p.proconfig), false)
         UNION ALL
         SELECT 'schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||) ' owned by '
                OPERATOR(pg_catalog.||) n.nspowner::pg_catalog.regrole::pg_catalog.text AS what
           FROM pg_catalog.pg_namespace n
-         WHERE n.oid IN (SELECT oid FROM on_path) AND n.nspowner NOT IN (SELECT oid FROM trusted)
+         WHERE n.oid IN (SELECT oid FROM scanned) AND n.nspowner NOT IN (SELECT oid FROM trusted)
         UNION ALL
         SELECT 'CREATE on schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||)
                ' held by ' OPERATOR(pg_catalog.||) CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid
                    THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::pg_catalog.text END
           FROM pg_catalog.pg_namespace n, LATERAL pg_catalog.aclexplode(n.nspacl) a
-         WHERE n.oid IN (SELECT oid FROM on_path) AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE'
+         WHERE n.oid IN (SELECT oid FROM scanned) AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE'
            AND a.grantee NOT IN (SELECT oid FROM trusted)
         UNION ALL
         -- a role that can create schemas could create one named like the owner ("$user", first on its path)
@@ -196,19 +215,19 @@ BEGIN
         UNION ALL
         SELECT 'relation ' OPERATOR(pg_catalog.||) c.oid::pg_catalog.regclass::pg_catalog.text
           FROM pg_catalog.pg_class c
-         WHERE c.relnamespace IN (SELECT oid FROM on_path) AND c.relowner NOT IN (SELECT oid FROM trusted)
+         WHERE c.relnamespace IN (SELECT oid FROM scanned) AND c.relowner NOT IN (SELECT oid FROM trusted)
         UNION ALL
         SELECT 'function ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text AS what
           FROM pg_catalog.pg_proc p
-         WHERE p.pronamespace IN (SELECT oid FROM on_path) AND p.proowner NOT IN (SELECT oid FROM trusted)
+         WHERE p.pronamespace IN (SELECT oid FROM scanned) AND p.proowner NOT IN (SELECT oid FROM trusted)
         UNION ALL
         SELECT 'operator ' OPERATOR(pg_catalog.||) o.oid::pg_catalog.regoperator::pg_catalog.text
           FROM pg_catalog.pg_operator o
-         WHERE o.oprnamespace IN (SELECT oid FROM on_path) AND o.oprowner NOT IN (SELECT oid FROM trusted)
+         WHERE o.oprnamespace IN (SELECT oid FROM scanned) AND o.oprowner NOT IN (SELECT oid FROM trusted)
         UNION ALL
         SELECT 'type ' OPERATOR(pg_catalog.||) t.oid::pg_catalog.regtype::pg_catalog.text
           FROM pg_catalog.pg_type t
-         WHERE t.typnamespace IN (SELECT oid FROM on_path) AND t.typowner NOT IN (SELECT oid FROM trusted)
+         WHERE t.typnamespace IN (SELECT oid FROM scanned) AND t.typowner NOT IN (SELECT oid FROM trusted)
         UNION ALL
         -- casts are not in a schema: every cast counts, through its function and its two types
         SELECT 'cast ' OPERATOR(pg_catalog.||) c.castsource::pg_catalog.regtype::pg_catalog.text
