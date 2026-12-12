@@ -40,9 +40,11 @@ The operator accepted both recommendations:
   an 8-K proof unless it says the same ("None", or the common over the counter only). Its measured effect is in the
   G15 design doc §3.7.
 
-  Only two covers are read in each stretch between two listing, removal or registration-change filings: the first
-  8-K cover and the first 10-K or 10-KT cover. So a later 8-K cover overrides a 10-K cover only when it is the
-  stretch's first 8-K; a cover not read overrides nothing. This leans toward refusal (G15 design doc §2.9, limit 5).
+  Listing, removal and registration-change filings (amendments included) split each company's filings into stretches:
+  before the first, between two, and after the last. Only two covers are read in each stretch: the first 8-K cover
+  and the first 10-K or 10-KT cover. So a later 8-K cover overrides a 10-K cover only when it is the stretch's first
+  8-K; a cover not read overrides nothing. Where the unread cover would have refused the company, this leans toward
+  a wrong listing, as in limit 1; where it would have listed it, toward refusal (G15 design doc §2.9, limits 1 and 5).
 
 The G3 universe left two questions open. The first was which of its refusals count toward the 10 % exclusion limit of
 §5.4 rule 1. The second was whether its identity rule may use facts dated after the acceptance, which §7.7 bars. The

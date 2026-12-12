@@ -365,7 +365,8 @@ rule (#1671) read three sources; v1 adds the 10-K cover, as below.
     common class here, as the row reader does not count it. In code the rule is tried whenever the rows give no
     listing: there are none, a class title cannot be read, or no row reads as common. Of its 511 readings, 363
     come from tables whose rows read cleanly with none as common, and 148 from tables with a title it cannot read
-    (second review of #1673). Without the rule these would be not listed and breaks.
+    (second review of #1673). Without the rule these would be not listed and breaks. A table with no rows names no
+    venue, so the rule never applies to one.
 
 Three registration-change forms that the rule does not parse are breaks: 10-12B, 8-K12B and 15-12B. So are a
 listing filing whose table cannot be read and a paper or missing document. After a break, the state is unknown
@@ -410,8 +411,8 @@ events before that are UNKNOWN and refused, however large the company. The count
    cover whose table speaks of a delisting or suspension ("filed a Form 25 to delist", "began trading on the OTC")
    is now a break, not a listing (fifth review of #1671): 105 covers. This applies only to a cover that would read
    as listed. A cover that shows the common only over the counter and speaks of a delisting reads as OTC only (not
-   listed). 16 8-K covers do, and they prove kind (b) for 21 holdout events; 10 10-K covers do too (review of
-   #1673). Two rules added with the 10-K source apply to
+   listed). 16 8-K covers do, and they prove kind (b) for 21 holdout events. 10 10-K covers read the same way;
+   they prove nothing and void no proof (reviews of #1673). Two rules added with the 10-K source apply to
    8-K covers too: a common class shown on an exchange and on an OTC venue is a break (sixth review of #1671), and
    "Pink Open Market" and "not currently listed" are delisting text. Of v0's 8-K readings only one changed: an 8-K
    cover of 2020 (accession 0001193125-20-293233) read as Nasdaq in v0 is now a break, by "Pink Open Market". A
@@ -433,7 +434,9 @@ events before that are UNKNOWN and refused, however large the company. The count
    10-K cover from 2010, which is read. Because only the first cover of each kind is read in a stretch, a later 8-K
    cover cannot override the stretch's 10-K cover when the 8-K came first (second review of #1672). Where that 10-K
    is a break, the state stays unknown to the stretch's end: 143 stretches, in 20 of which the 8-K had shown the
-   company listed. **This leans toward refusal.**
+   company listed. That case leans toward refusal. Not reading later covers also cuts the other way: a later cover
+   that would show the company gone from its exchange, where no Form 25 is on EDGAR, is not read, and the state
+   stays listed. **That case leans toward a wrong LISTED**, like limit 1 (third review of #1673).
 6. **Misreads.** The hand checks (§3.7) found readings that can keep a company listed: Form 25 descriptions listing
    several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
    after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
@@ -976,7 +979,7 @@ covers after a removal. These six draw from the three v0 sources only, so they a
    - **Annual-report covers. Decided by the operator** ("Yes, add 10-K covers"): the 10-K cover's 12(b) table is a
      fourth source from 2010 (§2.9), with its receipt and hand checks (§3.7). It is in the revision 9 draft.
    - **The venue rule's limits** (§2.9). The reviewer checks the rule, its hand-checked samples and the validation
-     result (§3.7). Four limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1), a
+     result (§3.7). Five limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1), later covers not read (limit 5), a
      subsidiary read on its parent's row (limit 3), a registration counted before the first trade (limit 7), and misreads
      at a rate the validation sample bounds only loosely (limit 6). **The reviewer** decides whether they are acceptable as
      reported or need a further source or check.
