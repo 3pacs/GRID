@@ -126,7 +126,7 @@ def test_section_10_9_carries_the_rulings_and_the_seven_review_notes() -> None:
                  "C₀ = P₋₁", "**not eligible**", "Monday-to-Sunday calendar week, US Eastern, that contains the event's day 0",
                  "σ = 4 % at +5 and 8 % at +20", "design effect is an assumed 2.5", "n_T ≥ 644",
                  "counts only, never an outcome", "156 weeks", "conservative if exclusions stay at most 10 %",
-                 "Adjusted prices are never read", "total return from the entry open to the exit close", "never re-read to replace", "`e2-stream-v1`", "seed 20261107",
+                 "Adjusted prices are never read", "total return from the entry open to the exit close", "never re-read to replace it", "`e2-stream-v1`", "seed 20261107",
                  "insider-buyer and supply-chain", "Rule 5 (identity look-ahead)** does not arise forward",
                  "Rule 1 (the G15 route)** does not apply forward",
                  "`sec.edgar.8k_forward`, `tiingo.eod_forward_capture` and `universe.d1_forward_snapshot`",
@@ -138,12 +138,12 @@ def test_section_10_9_carries_the_rulings_and_the_seven_review_notes() -> None:
                  "no 2019–2025 D1 price or outcome is read", "It is counted and reported",
                  "Each family's window opens on its own conditions", "**final span**",
                  "both use exactly this span", "a new final span is counted from the fix",
-                 "This overrides §5.1, which makes the family HOLD", "This is a relaxation",
+                 "This overrides §5.1, which makes the family HOLD", "Not counting a zero move as an exclusion is a relaxation",
                  "report the count of zero moves", "The assumed paired effect (top quintile minus declare-all)",
                  "the gate is a planning count, not a bound",
                  "for the stock, its sector ETF and SPY alike",
                  "counts only if its ex-date is after the entry session and on or before the exit session",
-                 "If a run fails to store them, the next scheduled run reads them"):
+                 "If a run fails to store a bar, each later scheduled run tries again"):
         assert must in s, must
     assert len(DRAFT["review_notes_carried"]) == 7
 
@@ -172,6 +172,11 @@ def test_the_power_count_is_the_stated_arithmetic() -> None:
         assert math.ceil(deff * (1 - share_f) * (z * sigma / effect) ** 2) == n_t
     for per_year, weeks in ((int(f1.replace(",", "")), w1), (int(f2.replace(",", "")), w2)):
         assert math.ceil(n_t / (per_year * share_f) * 52) == weeks
+    # the pessimistic case: a top-quintile share of 0.1 takes D1-F2 past the 156-week limit
+    low, n_low, w_low = _num(r"At a top-quintile share of ([\d.]+), the readiness plan's pessimistic case, the count is "
+                             r"n_T ≥ (\d+) and D1-F2 needs about (\d+) weeks, past the 156-week limit")
+    assert math.ceil(deff * (1 - float(low)) * (z * s20 / e20) ** 2) == int(n_low)
+    assert round(int(n_low) / (int(f2.replace(",", "")) * float(low)) * 52) == int(w_low) > 156
 
 
 def _sic_table() -> list[tuple[list[tuple[int, int]], str]]:
@@ -187,6 +192,8 @@ def _sic_table() -> list[tuple[list[tuple[int, int]], str]]:
 
 
 def sic_etf(code: int) -> str | None:
+    """The table as the text says it is read: top to bottom, the first matching row wins."""
+    assert "The first matching row wins, read top to bottom" in section_10_9()
     for spans, etf in _sic_table():
         if any(lo <= code <= hi for lo, hi in spans):
             return etf
@@ -202,7 +209,7 @@ def test_the_sic_table_maps_known_codes_and_leaves_9000_unmapped() -> None:
              3721: "XLI", 3812: "XLI", 4512: "XLI", 4953: "XLI", 7389: "XLI", 4813: "XLC", 2711: "XLC", 7812: "XLC",
              1040: "XLB", 2821: "XLB", 3312: "XLB", 9995: None, 6770: "XLF",
              # the five carve-outs (first review of #1689, R4)
-             6324: "XLV", 1531: "XLY", 3021: "XLY", 7311: "XLC", 5171: "XLE", 5172: "XLE", 5170: "XLP", 6321: "XLF"}
+             6324: "XLV", 1520: "XLY", 1522: "XLY", 1523: "XLI", 1531: "XLY", 3021: "XLY", 7311: "XLC", 5171: "XLE", 5172: "XLE", 5170: "XLP", 6321: "XLF"}
     for code, etf in cases.items():
         assert sic_etf(code) == etf, code
     # the unmapped codes the text states are exactly the codes the table leaves unmapped
@@ -221,7 +228,8 @@ def test_the_accepted_mismatches_are_named_and_map_as_stated() -> None:
     s = section_10_9()
     assert "**Known mismatches, accepted.**" in s
     for code, etf, held in ((7370, "XLK", "XLC"), (7389, "XLI", "XLF"), (3829, "XLK", "XLV"), (4700, "XLI", "XLY"),
-                            (7990, "XLY", "XLC"), (5912, "XLP", "XLV")):
+                            (7990, "XLY", "XLC"), (5912, "XLP", "XLV"), (3841, "XLV", "XLI"), (2840, "XLP", "XLB"),
+                            (7320, "XLI", "XLF")):
         assert sic_etf(code) == etf, code
         assert f"({code}, {etf}; " in s and held in s, code
     assert sic_etf(3600) == sic_etf(3670) == "XLK" and "(3600 and 3670, XLK; XLI)" in s
@@ -265,3 +273,101 @@ def test_rules_are_numbered_once_and_the_sector_ruling_is_carried() -> None:
     assert "`d1_edgar_filings.filer_sic`" in s109
     assert "PENDING RULING" not in s109 and "{SECTOR_RULING}" not in s109
     assert any("G16 and G17 as open gaps" in item for item in DRAFT["at_signing_not_in_this_draft"])
+
+
+# Pinned after the second review of #1689 (R3): every binding number and sentence of §10.9, word for word. A change
+# to any of them must fail a test other than the statement's draft sha256.
+BINDING = (
+    # rule 1
+    "A forward event is never read under G15 (revision 9's rule 1 is historical only).",
+    # rule 2
+    "The burn-in runs at least 61 sessions.",
+    "A family's **final span** is the last 61 sessions of its burn-in in which no producer version changed.",
+    ("The window opens for a family only if its input exclusions over its final span are at most 10 % of its eligible "
+    "events in that span."),
+    "is sealed at the end of the first session at which a final span meets this limit and rule 5's conditions.",
+    "**W₀** is the first session after the family's window-open receipt is published.",
+    "It reads no outcome and publishes no outcome",
+    # rule 3
+    ("It is available by D only if the strict replay of its durable-visibility receipts at C = D shows exactly one "
+    "version. Clocks 2 and 3 must also be at or before D."),
+    "`UNPROVEN`, `AMBIGUOUS` or `INCONSISTENT` → `EXCLUDED_UNKNOWN_AVAILABILITY`",
+    "**One limit.** §5.3's 10 % applies to all input exclusions of a cell together",
+    # rule 4
+    "The first matching row wins, read top to bottom",
+    "changes only by a later signed revision",
+    # rule 5
+    "So the ranking order is strength, then liquidity, then accession.",
+    ("If fewer than 100 of the family's events in its final span are read, or strict breakpoints do not exist, the "
+    "window does not open for that family and its burn-in continues."),
+    # rule 6
+    "it is not an exclusion under §5.4 rule 1, because nothing is missing",
+    ("A cell's **event weeks** are the distinct event weeks of its matured top-quintile events; events outside the top "
+    "quintile do not count toward the 60."),
+    # rule 7
+    ("A cell is read once, at the first session on which its matured counts meet all three: at least 200 top-quintile "
+    "events, at least 60 distinct event weeks of those top-quintile events (rule 6), and power at least 0.5 as above."),
+    "The owner registers this trigger for each cell before W₀.",
+    ("If a cell's trigger is not met within 156 weeks after W₀, the cell is STOP_UNDERPOWERED and its family is HOLD "
+    "under §5.4 rule 2."),
+    # rule 8
+    ("A horizon's outcome uses every session from the entry session (day +1) through its exit session, for the event's "
+    "Tiingo permanent id, its sector ETF (rule 4) and SPY: open, close, dividend and split factor."),
+    ("A counted split scales the prices before its ex-date. A counted cash dividend is reinvested at the close of its "
+    "ex-date."),
+    "Each bar used is the first version stored for its key in `d1_price_bars`, whichever run stored it",
+    ("The first scheduled price capture after 20:00 ET on the horizon's last session stores every bar of the span not "
+    "yet stored"),
+    "until the session of the cell's look. A horizon with any bar of its span still not stored then is `UNAVAILABLE`.",
+    ("A company that stops trading before its exit session is `UNAVAILABLE`. These are reported apart from other "
+    "outcome exclusions, by cause"),
+    "They never decide an event's selection, direction or bucket.",
+    ("top quintile minus declare-all, net of 10 bp per side, a block bootstrap by event week (rule 6) and issuer (CIK), "
+    "B 10 000, seed 20261107"),
+    # rule 9
+    "(a) counts toward rule 3's limit; (b) is outside the universe.",
+    "An event whose filer has no linked security in that snapshot is (a).",
+    # rule 10
+    "`window`: `{\"forward_from\": W₀}`, from the window-open receipt;",
+    "`scope`: `forward_from`;",
+    "`judged_historical_d1`: false;",
+    "`blocking_gaps`: G16 and G17.\n",
+    "D1-F1 and D1-F2 are left as they are.",
+)
+
+
+def test_every_binding_number_and_sentence_is_pinned() -> None:
+    s = section_10_9()
+    for must in BINDING:
+        assert s.count(must) == 1, must
+
+
+RULE_TOPICS = {2: "Burn-in, then the window", 3: "Inputs, receipts and exclusions", 4: "Sector (closes the sector gap",
+               5: "Tier and breakpoints", 6: "Zero day-0 move and event weeks", 7: "Power gate and the one look",
+               8: "Outcome prices", 9: "Revision 9's rules on the forward window"}
+POINTERS = {"§5.1 outcome": {4}, "§5.1 variants": {6}, "§5.1 ranking bucket": {5}, "§5.2 forward": {2},
+            "§5.3 floor": {6}, "§5.3 power gate": {7}, "§5.3 exclusions": {3, 8}, "§5.4 rule 1": {9},
+            "§9 gaps G16 and G17": {2, 4}}
+
+
+def test_every_pointer_outside_10_9_lands_on_its_topic() -> None:
+    s = section_10_9()
+    for n, topic in RULE_TOPICS.items():
+        assert f"\n{n}. **{topic}" in s, n
+    found = {}
+    for c in DRAFT["changes"]:
+        if c["section"] == "§10.9 (new)":
+            continue
+        refs = {int(x) for x in re.findall(r"§10\.9 rule (\d+)", c["replacement"])}
+        if refs:
+            found[c["section"]] = refs
+    assert found == POINTERS
+
+
+def test_the_new_gap_rows_are_exact() -> None:
+    applied = rev10()
+    assert ("| G16 | No forward D1 inputs with durable visibility: no forward stores, no receipt tables, no producers "
+            "| every forward D1 admission (D1-F1-FWD, D1-F2-FWD) |") in applied
+    assert ("| G17 | No sector as of A for the D1 universe (`analysis/sector_map` is current and curated, not dated) "
+            "| every forward D1 outcome |") in applied
+    assert "closed when the collector that stores it is qualified |" in applied
