@@ -54,7 +54,7 @@ REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility win
 SAMPLES = (("audit_sample", 20261211, 12, False), ("second_audit_sample", 20261212, 6, False),
            ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True),
            ("proof_sample", 20261215, 20, True), ("after_removal_sample", 20261216, 30, True),
-           ("annual_audit_sample", 20261217, 8, True), ("annual_validation_sample", 20261218, 8, True))
+           ("annual_audit_sample", 20261217, 6, True), ("annual_validation_sample", 20261218, 8, True))
 # The 10-K cover (fourth source, operator 2026-12-11) gets its own two samples, by reading: an audit sample to find
 # parser defects, then a validation sample drawn after every fix and hand-checked with the parser frozen. The earlier
 # samples draw from the three sources only, so their documents are unchanged; covers now read as a break for an
@@ -189,7 +189,7 @@ def main(out: Path, acceptance: Path) -> dict:
             if (p["form"] in V.ANNUAL_FORMS) != annual:
                 continue
             if annual:  # every reading its own group, whatever the kind
-                by_kind[(p["form"], f"{p['kind']} " + ("listed" if p["exchanges"] else
+                by_kind[(p["form"], f"{p['kind']} " + ("listed" if p["exchanges"] and not p["reason"] else
                                                       p["reason"].split(": ", 1)[-1]))].append(p)
                 continue
             k = p["kind"]

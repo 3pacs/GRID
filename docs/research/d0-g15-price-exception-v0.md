@@ -405,7 +405,8 @@ events before that are UNKNOWN and refused, however large the company. The count
    exchange, reading a rights row as common would name an exchange the common stock is on.
 3. **Co-registrant covers.** A cover filed jointly by a parent and its subsidiaries lists every registrant's
    classes. A subsidiary CIK can be read as listed on its parent's row. Such subsidiaries rarely have a price file
-   of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`).
+   of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`). 10-K covers of utility and
+   bank holding groups are often joint too, so this applies to them as well.
 4. **Exchange names by city.** Older tables name exchanges by city ("New York", "Pacific"). These are read only
    inside a 12(b) table, and only when no full name is found there.
 5. **One annual cover per stretch.** A 10-K cover read in 2010 sets the state until the next listing filing, which
