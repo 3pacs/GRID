@@ -13,6 +13,9 @@ The operator ruled on 2026-12-11 on #1129 ("Yes, all three"):
   evidence either way is (a); (b) is never assumed.
 * **Ruling B (identity look-ahead, section 7.7).** An event whose filer-to-price-file link depends on facts dated
   after the acceptance is EXCLUDED and counted as (a). There is no separate threshold.
+* **Ruling C (contested ticker rows, operator 2026-12-12, "Yes, exclude them").** An event whose link rests on a
+  conflict-flagged ``security_master`` ticker row (two companies claimed the ticker over overlapping windows, and
+  the export chose the primary holder with facts that can postdate the event) is EXCLUDED as (a).
 
 This module is the one sealed, pinned measurement of both. Each event of the sealed G3 run gets one class, decided
 in this order:
@@ -35,12 +38,22 @@ in this order:
    * ``REUSED_TICKER``: another company in the company list (included or not) carries the same ticker, so which file
      was the company's at the event was settled by traded lives and owners on later last traded days;
    * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
-     held then, and on that session that ticker has no other owner holding a ticker at the time.
+     held then, and on that session that ticker has no other owner holding a ticker at the time;
+   * ``CONTESTED_TICKER_ROW`` (ruling C): the file's ticker, or any other ticker that the entity of any filer CIK
+     (resolved or not: a co-registrant's own result decides whether the event links) ever held and that carries a
+     file in the company list, has a ``security_master`` ticker row with ``conflict_flag`` true that is
+     open on or after that session. G3 settles a file's owner on the file's last traded day (``owner_of(ticker,
+     last)``), for the linked file and for every rival file under the entity's tickers, and that day is never
+     before the session. A contest after the session can therefore decide the link (first review of #1676). Every
+     claimant's covering row carries the flag, so a flagged row of any holder counts. This leans toward (a).
    Traded lives would need price files, which this module never opens, so the last two checks take every company
    in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep.
-   They take ``security_master`` as exported, and its ticker validity was itself built with facts that can postdate
-   the acceptance (the primary holder in a contested stretch; ticker windows not split by silences), so the count
-   is a lower bound on links that rest on later facts (fifth review of #1671; revision 9 rule 5 says so).
+   The other four checks look only at the CIKs whose link resolved; an unresolved co-registrant's own result can
+   also rest on later facts, and that goes uncounted.
+   They take ``security_master`` as exported. Links through a contested row are excluded by
+   ``CONTESTED_TICKER_ROW``, but ticker windows are still not split by silences: a window can run on past the last
+   filing that showed the ticker, and links resting on that stay uncounted (fifth review of #1671; revision 9 rule
+   5 says so; the remedy, a point-in-time identity rebuild, is proposed only).
 3. ``OUTSIDE_BELOW_FLOOR``: G3 measured the median dollar volume below the floor. Not an exclusion.
 4. ``READ``: G3 ``MEMBER`` and, for every CIK whose link resolved, the venue rule shows the company listed through
    the event's price request (``venue_status``; the request is the 61 closes ending at the session before
@@ -88,7 +101,7 @@ from analysis import d1_universe as G3
 from analysis import smallcap_universe as U
 from intelligence.people_events_pipeline.rules import normalize_ticker
 
-SCHEMA = "d1-universe-refusals/1"
+SCHEMA = "d1-universe-refusals/2"  # /2 adds ruling C (CONTESTED_TICKER_ROW); /1 is the first run (#1674)
 #: The sealed G3 run's universe.jsonl (docs/research/d0-receipts/g3_universe_summary.result.json).
 G3_UNIVERSE_SHA256 = "247f5fab05859d18723699e69bd40f7c802892ba64e223d45cd140231c3cae9a"
 #: The security_master export that run read, and the company list (Tiingo meta) it read.
@@ -98,7 +111,8 @@ META_SHA256 = "a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138"
 VENUE_EVIDENCE_SHA256 = "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
 REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the G15 price request ends at the session before A
 LINKED = ("INSUFFICIENT_HISTORY", "MISSING_BAR", "BAD_BAR", "BELOW_FLOOR", "MEMBER")  # G3 statuses with a perma
-LOOK_AHEAD_CHECKS = ("LATER_TICKER", "OWNER_NOT_AT_A", "REUSED_TICKER", "OTHER_FILE_UNEXPLAINED_AT_A")
+LOOK_AHEAD_CHECKS = ("LATER_TICKER", "OWNER_NOT_AT_A", "REUSED_TICKER", "OTHER_FILE_UNEXPLAINED_AT_A",
+                     "CONTESTED_TICKER_ROW")
 CLASSES = ("READ", "EXCLUDED", "OUTSIDE_NOT_LISTED", "OUTSIDE_BELOW_FLOOR")
 AUDIT_SEED, AUDIT_N = 20261211, 15
 DEPENDENCIES = ("analysis/d1_listing_venue.py", "analysis/d1_universe.py", "analysis/smallcap_universe.py",
@@ -160,7 +174,27 @@ class Labels:
         return out
 
 
-def look_ahead(row: Row, ident: G3.Identity, labels: Labels) -> list[str]:
+def load_contested(path: Path) -> dict[str, list[tuple[str, str | None]]]:
+    """Folded ticker -> the windows of its ``security_master`` ticker rows with ``conflict_flag`` true.
+
+    Every ticker row must carry a bool ``conflict_flag``; an export without one cannot be read by ruling C."""
+    out: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+    with Path(path).open(encoding="utf-8") as f:
+        for n, line in enumerate(f, start=1):
+            r = json.loads(line)
+            if r.get("t") != "si" or r.get("id_scheme") != "ticker":
+                continue
+            flag = r.get("conflict_flag")
+            if not isinstance(flag, bool):
+                raise RefusalMeasureError(f"identifiers line {n}: ticker row needs a bool conflict_flag")
+            folded = normalize_ticker(r["id_value"])
+            if flag and folded is not None:
+                out[folded].append((r["valid_from"], r.get("valid_to")))
+    return dict(out)
+
+
+def look_ahead(row: Row, ident: G3.Identity, labels: Labels,
+               contested: dict[str, list[tuple[str, str | None]]]) -> list[str]:
     """The look-ahead checks the event's link fails (empty: the link holds on facts dated at the acceptance)."""
     if row.perma is None:
         return []
@@ -169,6 +203,17 @@ def look_ahead(row: Row, ident: G3.Identity, labels: Labels) -> list[str]:
     label = labels.of_perma[row.perma]
     s = row.session_before
     failed: set[str] = set()
+    # Ruling C: G3 settles owners on each candidate file's last traded day, which is never before s, for the
+    # file's ticker and every ticker the entity ever held that has a file (first review of #1676). It does so for
+    # every filer CIK with an entity, resolved or not: a co-registrant's own result decides whether the event links
+    # (AMBIGUOUS_CO_REGISTRANTS), so its contested rows count too (second review of #1676).
+    settled = {label}
+    for cik in row.ciks:
+        entity = ident.entity_of_cik.get(cik)
+        if entity is not None:
+            settled |= {r.ticker for r in ident.tickers.get(entity, []) if labels.permas.get(r.ticker)}
+    if any(end is None or end >= s for t in settled for _, end in contested.get(t, [])):
+        failed.add("CONTESTED_TICKER_ROW")
     for cik in row.resolved_ciks:
         entity = ident.entity_of_cik.get(cik)
         if entity is None:
@@ -208,12 +253,12 @@ class Decision:
 
 
 def decide(row: Row, ident: G3.Identity, labels: Labels, venue: dict[int, list[V.Evidence]],
-           cal: G3.Calendar) -> Decision:
+           cal: G3.Calendar, contested: dict[str, list[tuple[str, str | None]]]) -> Decision:
     """One event's class (module docstring, steps 1 to 5)."""
     proofs = [V.proof_not_listed(venue.get(c, []), row.acceptance) for c in row.ciks]
     if proofs and all(proofs):
         return Decision("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A: " + " / ".join(sorted(set(proofs))))
-    checks = tuple(look_ahead(row, ident, labels))
+    checks = tuple(look_ahead(row, ident, labels, contested))
     if checks:
         return Decision("EXCLUDED", "IDENTITY_LOOK_AHEAD", checks)
     if row.status == "BELOW_FLOOR":
@@ -323,10 +368,12 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
     with _checked(universe, pu, "universe.jsonl").open(encoding="utf-8") as fh:
         rows = [parse_row(line) for line in fh]
     ident = G3.Identity(_checked(identifiers, pi, "identifiers"))
+    contested = load_contested(identifiers)
+    _checked(identifiers, pi, "identifiers")  # read three times; still the pinned bytes after the last read
     labels = Labels.from_companies(U.load_companies(_checked(meta, pm, "company list")))
     venue = load_venue(_checked(venue_path, pv, "venue evidence"))
     cal = G3.Calendar()
-    decisions = [decide(r, ident, labels, venue, cal) for r in rows]
+    decisions = [decide(r, ident, labels, venue, cal, contested) for r in rows]
     body = b"".join((json.dumps({"accession": r.accession, "family": r.family, "window": r.window, "class": d.cls,
                                  "reason": d.reason, "checks": list(d.checks)}, sort_keys=True) + "\n").encode()
                     for r, d in zip(rows, decisions) if r.window == "development")
@@ -334,7 +381,11 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
         "schema": SCHEMA,
         "ruling": "operator 2026-12-11 on #1129, 'Yes, all three': (a) missing data counts as a section 5.4 rule 1 "
                   "exclusion; (b) provably not a member is outside the universe; no evidence either way is (a); an "
-                  "identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold",
+                  "identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold; "
+                  "operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker, or another ticker "
+                  "that carries a file and was ever held by the entity of any filer CIK (resolved or not), has a "
+                  "conflict-flagged security_master ticker row open on or after the session before acceptance is "
+                  "EXCLUDED as (a)",
         "rule": {"order": "OUTSIDE_NOT_LISTED (for every filer CIK, the last state-moving filing before A is an 8-K cover "
                           "saying None or showing the common only on an OTC venue), then "
                           "IDENTITY_LOOK_AHEAD, then OUTSIDE_BELOW_FLOOR, then READ (G3 MEMBER listed through the "
