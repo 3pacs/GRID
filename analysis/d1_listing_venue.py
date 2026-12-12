@@ -30,6 +30,7 @@ anything.
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import re
 from dataclasses import dataclass
@@ -342,10 +343,18 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
 def parse_10k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     """A 10-K's (or 10-KT's) cover table, read as an 8-K cover is (operator, 2026-12-11: "Yes, add 10-K covers").
     Its readings carry the prefix ``10-K:``, so none is in :data:`PROOF_REASONS`: a 10-K cover moves the venue state
-    but never proves a company unlisted (kind (b) stays with the 8-K cover, as the G3 ruling was drafted)."""
-    return _parse_cover(accepted, raw, "10-K")
+    but never proves a company unlisted (kind (b) stays with the 8-K cover, as the G3 ruling was drafted).
+
+    The operator's ruling: "an unreadable cover or one with no 12(b) table leaves the state UNKNOWN, never listed".
+    So every reading that is not a cover (an 8-K's ``NONE``) is a ``BREAK`` here: the state becomes unknown, and a
+    listing known from earlier filings does not carry past a 10-K whose table cannot be read. A hand check found
+    unreadable tables that say "None" in a form the reader does not know ("Nil", a label split across lines)."""
+    ev = _parse_cover(accepted, raw, "10-K")
+    return dataclasses.replace(ev, kind="BREAK") if ev.kind == "NONE" else ev
 
 
+#: A 10-K 12(b) table longer than this (characters) has no end marker the reader knows and is not read.
+ANNUAL_TABLE_MAX = 15000
 #: 10-K headings also say "registered under Section 12(b)" (older small-company covers).
 _ANNUAL_HEAD = (r"securities\s+registered\s+(?:or\s+to\s+be\s+registered\s+)?(?:pursuant\s+to|under)\s+section\s+"
                 r"12\s*\(\s*b\s*\)")
@@ -355,7 +364,8 @@ _ANNUAL_LABEL_HEAD = (r"title\s+of\s+(?:each\s+)?class\W+(?:trading\s+symbol\(?s
 
 
 #: 10-K tables also end at "registered under Section 12(g)" or "registered pursuant to 12(g)".
-_ANNUAL_END = _COVER_END + (r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+(?:section\s+)?12\s*\(\s*g",)
+_ANNUAL_END = _COVER_END + (r"aggregate\s+market\s+value", r"documents\s+incorporated\s+by\s+reference",
+                            r"\bpart\s+i\b", r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+(?:section\s+)?12\s*\(\s*g",)
 
 
 def _annual_segment(text: str) -> str | None:
@@ -381,12 +391,18 @@ def _annual_clean(seg: str) -> str:
     return " ".join(seg.split()).strip(" :;,.")
 
 
+_IN_UNITS = re.compile(_COMMON_NOUN.pattern + r"[^.;]{0,60}?\bincluded\s+(?:as\s+(?:a\s+)?part\s+of|in)\s+the\s+units?\b",
+                       re.I)
+
+
 def _one_exchange_listing(seg: str) -> frozenset[str] | None:
     """A 10-K table laid out by column (every title, then every exchange) or with the exchange in a sentence ("These
     securities are registered on the New York Stock Exchange"): the rows cannot be paired, but when the table names
-    a common class and exactly one venue, an exchange, the common class is on it."""
+    a common class and exactly one venue, an exchange, the common class is on it. A SPAC's "Class A shares included
+    as part of the units" is not counted as a common class here, as the row reader does not count it."""
     names = {n for _, _, n in exchanges_in(seg)}
-    if len(names) == 1 and OTC not in names and names_common_class(seg) and not _DELISTING.search(seg):
+    own = _IN_UNITS.sub(" ", seg)
+    if len(names) == 1 and OTC not in names and names_common_class(own) and not _DELISTING.search(seg):
         return frozenset(names)
     return None
 
@@ -399,6 +415,8 @@ def _parse_cover(accepted: datetime, raw: bytes | str, label: str) -> Evidence:
     seg = _annual_segment(text) if label == "10-K" else _table(text, _COVER_HEAD, _COVER_END)
     if seg is None:
         return Evidence(accepted, "NONE", reason=f"{label}: no 12(b) cover table")
+    if label == "10-K" and len(seg) > ANNUAL_TABLE_MAX:  # no end marker: the "table" runs into the report
+        return Evidence(accepted, "NONE", reason=f"{label}: cover table has no end")
     if _NONE.match(seg):
         # Only an explicit "None" / "N/A" / "Not applicable" is a statement. An empty table (labels only, or the
         # heading straight before the next section) still reads as not listed, but it proves nothing: absence of
@@ -565,7 +583,8 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     After the proving cover, **any** listing or registration-change filing voids the proof, whatever it was read as.
     An 8-A12B read as NONE ("Common Stock and associated Preferred Stock Purchase Rights" read as rights) may be the
     company's uplisting, and the rule reads only one cover per stretch, so nothing else would catch it. Only an 8-K
-    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over.
+    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over, and
+    neither is a 10-K cover of any reading (an unreadable one is a break).
 
     **Before** the proving cover, the company must have no open 12(b) registration (third review of #1671). A cover
     filed between a company's 8-A12B and its first day of trading often still says "None", and the rule reads only
@@ -577,7 +596,7 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     before = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
     last: int | None = None
     for i, ev in enumerate(before):
-        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS + ANNUAL_FORMS):
+        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS):
             last = i
     if last is None:
         return None

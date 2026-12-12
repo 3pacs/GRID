@@ -107,7 +107,7 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
                     raise SystemExit(f"{r['cik']} {r['accession']}: planned but never read")
                 docs[(form, m["status"])] += 1
                 if m["status"] != "OK":
-                    ev = V.Evidence(at, "NONE" if form in V.COVER_FORMS + V.ANNUAL_FORMS else "BREAK",
+                    ev = V.Evidence(at, "NONE" if form in V.COVER_FORMS else "BREAK",
                                     reason=f"{form}: document {m['status'].lower()}")
                 else:
                     raw = gzip.decompress((out / "raw" / r["cik"] / f"{r['accession']}.gz").read_bytes())
@@ -141,14 +141,15 @@ def main(out: Path, acceptance: Path) -> dict:
     multi = collections.Counter()
     proven = collections.Counter()  # events every filer of which is proven unlisted at the acceptance (10.8 rule 4)
     moved = collections.Counter()  # single-filer events: (window, family, status with three sources, with four)
-    strict_lost = collections.Counter()  # LISTED single-filer events a silent 10-K cover would refuse if it broke
-    strict_by: dict[str, list] = {}
+    lax_listed = collections.Counter()  # refused single-filer events a silent 10-K cover alone keeps from LISTED
+    lax_by: dict[str, list] = {}
+    loud = ("10-K: cover table speaks of a delisting", "10-K: common class on an exchange and an OTC venue")
 
-    def silent_as_break(cik: str) -> list:
-        if cik not in strict_by:
-            strict_by[cik] = [dataclasses.replace(x, kind="BREAK") if x.form in V.ANNUAL_FORMS and x.kind == "NONE"
-                              else x for x in by.get(cik, [])]
-        return strict_by[cik]
+    def silent_as_none(cik: str) -> list:
+        if cik not in lax_by:
+            lax_by[cik] = [dataclasses.replace(x, kind="NONE") if x.form in V.ANNUAL_FORMS and x.kind == "BREAK"
+                           and x.reason not in loud else x for x in by.get(cik, [])]
+        return lax_by[cik]
     ciks_seen, ciks_with_evidence = set(), set()
     for e in events:
         i = cal.session_before(e.acceptance)
@@ -165,10 +166,10 @@ def main(out: Path, acceptance: Path) -> dict:
             d = ds[0]
             three = V.venue_status([x for x in by.get(e.ciks[0], []) if x.form not in V.ANNUAL_FORMS], w, e.acceptance)
             moved[(e.window, e.family, three.status, d.status)] += 1
-            if d.status == V.LISTED:  # if a silent 10-K cover made the state unknown, instead of leaving it as it was
-                strict = V.venue_status(silent_as_break(e.ciks[0]), w, e.acceptance)
-                if strict.status != V.LISTED:
-                    strict_lost[(e.window, e.family)] += 1
+            if d.status != V.LISTED:  # if a silent 10-K cover left the state as it was, instead of breaking it
+                lax = V.venue_status(silent_as_none(e.ciks[0]), w, e.acceptance)
+                if lax.status == V.LISTED:
+                    lax_listed[(e.window, e.family)] += 1
             single[(e.window, e.family, year, d.status)] += 1
             reasons[(e.window, d.status, d.reason.split(" (")[0])] += 1
             if d.status == V.LISTED:
@@ -266,8 +267,8 @@ def main(out: Path, acceptance: Path) -> dict:
                    "single_filer_three_to_four_sources": [
                        {"window": w, "family": f, "three_sources": a, "four_sources": b, "n": n}
                        for (w, f, a, b), n in sorted(moved.items())],
-                   "listed_refused_if_a_silent_10k_cover_broke": [
-                       {"window": w, "family": f, "n": n} for (w, f), n in sorted(strict_lost.items())],
+                   "refused_only_because_a_silent_10k_cover_breaks": [
+                       {"window": w, "family": f, "n": n} for (w, f), n in sorted(lax_listed.items())],
                    "proven_not_listed_at_acceptance": [
                        {"window": w, "co_registrant": m, "reason": r, "n": n} for (w, m, r), n in sorted(proven.items())]},
         "named_companies": {f"{tk} (CIK {cik})": [
