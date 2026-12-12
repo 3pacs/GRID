@@ -142,11 +142,17 @@ def table_rows(segment: str) -> list[ClassRow]:
         if title or rows == []:
             rows.append(ClassRow(title, classify_title(title), name))
         elif rows:  # two exchanges after one title ("NYSE and NYSE Chicago"): the same class on both
-            rows.append(ClassRow(rows[-1].title, rows[-1].common, name))
+            prev = rows[-1]
+            if _NOT_COMMON.search(prev.title) and names_common_class(prev.title):
+                # a table laid out by column (every title, then every symbol, then every exchange): which class is
+                # on which exchange cannot be read
+                rows[-1] = prev = ClassRow(prev.title, None, prev.exchange)
+            rows.append(ClassRow(prev.title, prev.common, name))
         pos = end
     tail = segment[pos:].strip(" ,;:.")
-    if rows and tail and rows[-1].common and _NOT_COMMON.search(tail):
-        # a title wrapped around the exchange column ("Common Stock Purchase | NYSE | Rights"): not common
+    if rows and tail and rows[-1].common and _NOT_COMMON.search(tail) and len(tail.split()) <= 3:
+        # a title wrapped around the exchange column ("Common Stock Purchase | NYSE | Rights"): not common. A longer
+        # tail is a row of its own with no exchange (warrants listed nowhere), not a wrapped title.
         rows[-1] = ClassRow(f"{rows[-1].title} {tail}", False, rows[-1].exchange)
     return rows
 
@@ -168,7 +174,7 @@ class Evidence:
 
 _LABELS = re.compile(
     r"title\s+of\s+(?:each\s+)?class(?:\s+of\s+securities)?|\(\s*title\s+of\s+class\s*\)|"
-    r"trading\s+symbols?\s*(?:\(\s*s\s*\))?|"
+    r"(?:trading|ticker)\s+symbols?\s*(?:\(\s*s\s*\))?|of\s+the\s+securities\s+exchange\s+act\s+of\s+1934\s*:?|"
     r"name\s+of\s+(?:each\s+)?exchange\s+on\s+which\s+(?:it\s+is\s+|each\s+class\s+is\s+(?:to\s+be\s+)?)?registered|"
     r"name\s+of\s+(?:each\s+)?exchange(?:\s+on)?|(?:on\s+)?which\s+each\s+class\s+is\s+to\s+be\s+registered|"
     r"each\s+class\s+is\s+to\s+be\s+registered|to\s+be\s+so\s+registered|^\s*of\s+the\s+(?:exchange\s+)?act\s*:?",
@@ -190,8 +196,11 @@ def _table(text: str, head: str, ends: Iterable[str]) -> str | None:
     return " ".join(seg.split()).strip(" :;,.")
 
 
-_8A_HEAD = r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*b\s*\)"
-_8A_END = (r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*g", r"if\s+this\s+form\s+relates",
+_8A_HEAD = r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+section\s+12\s*\(\s*b\s*\)"
+#: Some filings put the table straight after the address, with no 12(b) heading: its column label starts it.
+_8A_HEAD_BARE = r"title\s+of\s+each\s+class"
+_12G = r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+section\s+12\s*\(\s*g"
+_8A_END = (_12G, r"if\s+this\s+form\s+relates",
            r"securities\s+act\s+registration\s+(?:statement\s+)?file\s+number", r"\bitem\s+1\b")
 
 
@@ -201,11 +210,20 @@ def parse_8a12b(accepted: datetime, raw: bytes | str) -> Evidence:
     text = to_text(raw)
     seg = _table(text, _8A_HEAD, _8A_END)
     if seg is None:
-        if re.search(r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*g", text, re.I):
+        g = re.search(_12G, text, re.I)
+        bare = re.search(_8A_HEAD_BARE, text, re.I)
+        if bare and not (g and g.start() < bare.start()):
+            seg = _table(text, _8A_HEAD_BARE, _8A_END)
+        elif g:
             return Evidence(accepted, "NONE", reason="8-A12B: a 12(g) registration only")
+    if seg is None:
         return Evidence(accepted, "BREAK", reason="8-A12B: no 12(b) table")
+    if _NONE.match(seg):
+        return Evidence(accepted, "NONE", reason="8-A12B: its 12(b) table says none")
     rows = table_rows(seg)
     if not rows:
+        if classify_title(seg) is False:
+            return Evidence(accepted, "NONE", reason="8-A12B: no common class on an exchange")
         return Evidence(accepted, "BREAK", reason="8-A12B: no exchange named")
     if any(r.common is None for r in rows):
         return Evidence(accepted, "BREAK", reason="8-A12B: a class title is unreadable")
@@ -213,6 +231,29 @@ def parse_8a12b(accepted: datetime, raw: bytes | str) -> Evidence:
     if not common:
         return Evidence(accepted, "NONE", reason="8-A12B: no common class on an exchange")
     return Evidence(accepted, "REG", common)
+
+
+_COMMON_NOUN = re.compile(r"\b(?:class\s+[a-z]\s+)?(?:common\s+(?:stock|shares?)|ordinary\s+shares?)\b(?!\s+purchase\b)", re.I)
+_COMPONENT = frozenset({"of", "for", "into", "purchase", "representing", "underlying", "consisting", "to", "per",
+                        "exchangeable", "convertible"})
+
+
+def names_common_class(title: str) -> bool:
+    """Whether a description listing several classes names common (or ordinary) stock as a class of its own.
+
+    A removal notice can list every class it removes in one description: "Common Stock, $0.0001 par value Warrants to
+    purchase common stock". ``classify_title`` reads such a description as warrants. Here a mention of common stock
+    is a class of its own unless one of the two words before it makes it a part of another class ("one share of
+    common stock", "warrants to purchase common stock", "convertible into ..."), or "purchase" follows it ("Common
+    Stock Purchase Rights"). "Shares of common stock" at the very start is the class itself."""
+    for m in _COMMON_NOUN.finditer(title):
+        before = title[: m.start()]
+        if re.fullmatch(r"\W*shares?\s+of\s*", before, re.I):
+            return True
+        words = re.findall(r"[a-z]+", before.lower())[-2:]
+        if not _COMPONENT.intersection(words):
+            return True
+    return False
 
 
 def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
@@ -227,7 +268,7 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
         title, where = html.unescape(cls.group(1)), html.unescape(exch.group(1))
     else:
         text = to_text(t)
-        lab_x = re.search(r"\(\s*exact\s+name\s+of\s+issuer", text, re.I)
+        lab_x = re.search(r"\(\s*exact\s+name\s+of\s+(?:issuer|registrant)", text, re.I)
         lab_c = re.search(r"\(\s*description\s+of\s+class\s+of\s+securities\s*\)", text, re.I)
         if not lab_x:
             return Evidence(accepted, "BREAK", reason="Form 25: no exchange label")
@@ -243,6 +284,8 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
                 return Evidence(accepted, "BREAK", reason="Form 25: no class label")
             title = m.group(1)
     common = classify_title(title)
+    if common is not True and title and names_common_class(title):
+        common = True  # a description listing several classes, common stock among them
     names = {n for _, _, n in exchanges_in(where)}
     if common is None or len(names) != 1 or OTC in names:
         return Evidence(accepted, "BREAK", reason="Form 25: class or exchange unreadable")

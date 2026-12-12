@@ -328,3 +328,86 @@ def test_evidence_json_round_trip_and_refusals():
         V.evidence_from_json({"accepted": "2015-03-02T21:05:07Z", "kind": "LISTED"})
     with pytest.raises(ValueError):
         V.evidence_from_json({"accepted": "2015-03-02", "kind": "REG"})
+
+
+# ------------------------------------------------- defects found by the hand-checked audit sample (2026-12-12)
+
+_8A_PLAIN = ("FORM 8-A FOR REGISTRATION OF CERTAIN CLASSES OF SECURITIES PURSUANT TO SECTION 12(b) OR (g) ACME, INC. "
+             "(Exact name of registrant) (Address of principal executive offices) {head} Title of each class to be so "
+             "registered Name of each exchange on which each class is to be registered {rows} If this form relates to "
+             "the registration of a class of securities pursuant to Section 12(b) of the Exchange Act")
+
+
+@pytest.mark.parametrize("head", ["Securities registered pursuant to Section 12(b) of the Act:",
+                                  "Securities to be registered under Section 12(b) of the Act:", ""])
+def test_8a12b_heading_variants_and_a_table_with_no_heading(head):
+    ev = V.parse_8a12b(T0, _8A_PLAIN.format(head=head, rows="Common Stock, $.01 Par Value New York Stock Exchange"))
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"NYSE"}))
+
+
+def test_8a12b_debt_or_preferred_under_a_heading_variant_is_not_a_break():
+    ev = V.parse_8a12b(T0, _8A_PLAIN.format(head="Securities registered pursuant to Section 12(b) of the Act:",
+                                            rows="7.125% Series H Cumulative Redeemable Preferred Stock New York Stock Exchange"))
+    assert ev.kind == "NONE"
+
+
+def test_8a12b_rights_with_no_exchange_named_or_a_table_saying_none_is_not_a_break():
+    page = ("Securities to be registered pursuant to Section 12(b) of the Act: {x} If this form relates to the "
+            "registration of a class of securities pursuant to Section 12(b)")
+    assert V.parse_8a12b(T0, page.format(x="Preferred Share Purchase Rights")).kind == "NONE"
+    assert V.parse_8a12b(T0, page.format(x="None")).kind == "NONE"
+
+
+def test_form25_description_listing_several_classes_removes_the_common():
+    page = ("NOTIFICATION OF REMOVAL FROM LISTING Commission File Number 001-39204 ACME, INC. New York Stock Exchange "
+            "(Exact name of Issuer as specified in its charter, and name of Exchange where security is listed and/or "
+            "registered) (Address, including zip code, and telephone number, including area code, of Issuer's principal "
+            "executive offices) {c} (Description of class of securities) Please place an X in the box")
+    for c in ("Common Stock, $0.0001 par value Warrants to purchase common stock",
+              "Units, each consisting of one share of Class A Common Stock and one redeemable warrant Class A Common "
+              "Stock, par value $0.0001 per share Redeemable warrants, each exercisable for one share of Class A Common Stock",
+              "Common Stock, $0.0001 par value per share; Warrants, exercisable for Common Stock; and Units"):
+        ev = V.parse_form25(T0, page.format(c=c))
+        assert (ev.kind, ev.exchanges) == ("REM", frozenset({"NYSE"})), c
+    assert V.parse_form25(T0, page.format(c="Warrants, each to purchase one share of common stock")).kind == "NONE"
+    ev = V.parse_form25(T0, _25NSE.format(x="Nasdaq Stock Market LLC", c="Common Stock, Depositary Shares"))
+    assert ev.kind == "REM"
+
+
+def test_form25_with_a_registrant_label_is_read():
+    page = ("NOTIFICATION OF REMOVAL FROM LISTING Commission File Number: 000-51904 HOME CO. The NASDAQ Global Select "
+            "Market (Exact name of registrant as specified in its charter, and name of Exchange where security is "
+            "listed) (Address of Issuer's principal executive offices) Common Stock, par value $0.01 per share "
+            "(Description of class of securities) Please place an X")
+    assert V.parse_form25(T0, page).exchanges == frozenset({"Nasdaq"})
+
+
+@pytest.mark.parametrize("title, expect", [
+    ("Common Stock Purchase Rights", False), ("Warrants to purchase common stock", False),
+    ("Shares of common stock", True), ("Series A Common Stock & Series B Common Stock", True),
+    ("Depositary Shares each representing one ordinary share", False),
+    ("Units, each consisting of one share of common stock and one warrant Common Stock, par value", True)])
+def test_names_common_class(title, expect):
+    assert V.names_common_class(title) is expect
+
+
+def test_cover_laid_out_by_column_is_unreadable_not_unlisted():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock, without par value Series A Preferred Stock, without "
+                                                 "par value MBIN MBINP NASDAQ NASDAQ"))
+    assert ev.kind == "NONE"
+
+
+def test_cover_row_with_no_exchange_after_the_common_row_is_not_a_wrapped_title():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Units, each consisting of one share of Class A Common Stock and "
+                                                 "one-third of one Redeemable Warrant ACII.U The New York Stock Exchange "
+                                                 "Class A Common Stock, par value $0.0001 per share ACII The New York Stock "
+                                                 "Exchange Warrants, each exercisable for one share of Class A Common "
+                                                 "Stock for $11.50 per share NONE"))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"NYSE"}))
+
+
+def test_cover_none_under_label_variants():
+    page = ("Securities registered pursuant to Section 12(b) of the Securities Exchange Act of 1934: Title of each class "
+            "Ticker symbol(s) Name of each exchange on which registered {x} Indicate by check mark")
+    for x in ("None None None", "N/A N/A N/A"):
+        assert V.parse_8k_cover(T0, page.format(x=x)).reason == "8-K: cover says none", x
