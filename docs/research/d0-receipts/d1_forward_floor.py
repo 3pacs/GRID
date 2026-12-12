@@ -18,7 +18,7 @@ The model, fixed here:
 * ``scale``: ``collector`` uses each week's stored count as is; ``full`` multiplies it by the ratio of the
   full-universe yearly read count to the collector's yearly count, so the 2026 seasonality is kept;
 * ``q``: the share of read events in the top quintile. 0.2 if the development breakpoints split forward
-  events as they split development events; 0.1 as a pessimistic case;
+  events as they split the events they were computed on; 0.1 as a pessimistic case;
 * ``top_per_week``: mean top-quintile events per week; ``weeks_to_200_avg`` = 200 / that, rounded;
   ``weeks_to_200_worst_start``: the most weeks needed over every starting week of the cycle;
 * ``qualifying_week_share``: the mean over weeks of 1 - (1 - q) ** n, the chance a week of n read events has

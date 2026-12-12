@@ -2,7 +2,7 @@
 
 Read-only and counts only. One griddb session under ``SET TRANSACTION READ ONLY`` reads the
 ``earnings_events`` 8-K rows that the existing SEC collector wrote (filing dates from 2026-02-19). It reads
-no price, volume, return or outcome, and no D1 holdout data: every row is a 2026 filing.
+no price, volume, return or outcome, and no D1 holdout data: the query keeps only filings dated 2026-01-01 or later.
 
 Each accession is counted once (its first stored row). Its family follows contract §5.1: Item 2.02 makes it
 D1-F1; otherwise any of Items 1.01, 2.01 or 1.02 makes it D1-F2; anything else is ``other``. The output gives:
@@ -30,7 +30,8 @@ FAMILY = (
 )
 BASE = (
     "SELECT DISTINCT ON (accession) accession, cik, filing_date, created_at, " + FAMILY + " AS fam "
-    "FROM earnings_events WHERE event_type = '8-K' ORDER BY accession, created_at"
+    "FROM earnings_events WHERE event_type = '8-K' AND filing_date >= DATE '2026-01-01' "
+    "ORDER BY accession, created_at"
 )
 QUERIES = {
     "weekly": "SELECT to_char(date_trunc('week', filing_date), 'YYYY-MM-DD') AS week, fam, count(*), "
@@ -51,7 +52,7 @@ def main() -> None:
     started = datetime.now(timezone.utc)  # noqa: UP017 -- the server interpreter is 3.10
     out: dict = {"schema": "d1-forward-counts/1", "query_sha256": QUERY_SHA256,
                  "reads": "earnings_events 8-K rows only (accession, cik, filing_date, created_at, items); "
-                          "no price, volume, return or outcome; no D1 holdout data",
+                          "no price, volume, return or outcome; filing dates from 2026-01-01 only, so no D1 holdout data",
                  "measured_at": started.strftime("%Y-%m-%dT%H:%M:%SZ")}
     with get_engine().connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))

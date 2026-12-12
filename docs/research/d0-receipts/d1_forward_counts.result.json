@@ -1,8 +1,8 @@
 {
  "schema": "d1-forward-counts/1",
- "query_sha256": "992a797826257cc4d6dda0165b6fa73292cbece51a1329fdf6f959f303659e23",
- "reads": "earnings_events 8-K rows only (accession, cik, filing_date, created_at, items); no price, volume, return or outcome; no D1 holdout data",
- "measured_at": "2026-12-12T16:15:47Z",
+ "query_sha256": "9d51056ee492f6e9ac304a3d75ae4c89b0c894aa9c03be95009b59bba1dbb097",
+ "reads": "earnings_events 8-K rows only (accession, cik, filing_date, created_at, items); no price, volume, return or outcome; filing dates from 2026-01-01 only, so no D1 holdout data",
+ "measured_at": "2026-12-12T16:33:48Z",
  "weekly": [
   [
    "2026-02-16",

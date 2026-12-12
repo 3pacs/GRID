@@ -64,6 +64,8 @@ def test_the_counts_receipt_came_from_the_committed_read_only_query() -> None:
     assert 'SET TRANSACTION READ ONLY' in src
     assert not re.search(r"\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b", " ".join(mod.QUERIES.values()))
     assert all("earnings_events" in q for q in mod.QUERIES.values())
+    assert "filing_date >= DATE '2026-01-01'" in mod.BASE  # no D1 holdout row can be counted
+    assert min(t[3] for t in COUNTS["totals"]) >= "2026-01-01"
 
 
 def test_the_counts_add_up_and_none_was_stored_on_its_filing_date() -> None:
@@ -78,6 +80,9 @@ def test_the_counts_add_up_and_none_was_stored_on_its_filing_date() -> None:
     assert "stored 1,735 D1-F1 accessions" in PLAN and "610 D1-F2 accessions" in PLAN
     assert "1,517 were stored the next day" in PLAN and "828 were stored 2 to 82 days later" in PLAN
     assert max(lag for f, lag, _ in COUNTS["retrieval_lag_days"] if f != "other") == 82
+    hours = dict(COUNTS["stored_hour_utc"])
+    assert (hours[6], hours[21] + hours[23], sum(hours.values()) - hours[6] - hours[21] - hours[23]) == (1856, 459, 30)
+    assert "1,856 were stored at 06:00, 459 at 21:00 or 23:00, and 30 at other hours" in PLAN
 
 
 def _keys(obj: object) -> list[str]:
@@ -121,9 +126,27 @@ def test_the_floor_receipt_is_the_estimators_output_and_the_plans_table() -> Non
 def test_the_approvals_are_listed_in_order() -> None:
     section = PLAN.split("## 6. Approvals Anik must give, in order", 1)[1].split("\n## ", 1)[0]
     items = re.findall(r"^(\d+)\. ", section, flags=re.MULTILINE)
-    assert items == [str(n) for n in range(1, 10)]
-    assert "1. Sign contract revision 9" in section and "9. Sign contract revision 10" in section
+    assert items == [str(n) for n in range(1, 11)]
+    assert "1. Sign contract revision 9" in section and "10. Sign contract revision 10" in section
     assert "ef5e2b81" in section and "7651609970" in section
+    assert "may go ahead of G15" in section and "DDL" in section
+    assert "the independent reviewer qualifies each receipt producer" in PLAN
+
+
+def test_the_plans_g13_and_frozen_spec_claims_match_the_repository() -> None:
+    from analysis import d0_admission as A
+
+    g13 = (ROOT / "docs/research/d0-g13-visibility-receipts-v0.md").read_text(encoding="utf-8")
+    assert "CREATE TABLE people_event_visibility_receipts" in g13 and "G13 is sequenced after G15" in g13
+    assert "sequenced after G15" in next(g["status"] for g in MANIFEST["gaps"] if g["id"] == "G13")
+    assert "covers `people_events` only" in PLAN and "sequence G13 after G15" in PLAN
+    for fam in ("D1-F1", "D1-F2"):
+        spec = A.FROZEN_SPEC["hypotheses"][fam]
+        assert spec["scope"] == "holdout" and spec["judged_historical_d1"] is True
+        assert "G15" in spec["blocking_gaps"]
+        assert spec["required_inputs"] == ["sec.edgar.8k_acceptance", "tiingo.eod_incl_delisted",
+                                           "universe.liquid_us_equity_pit"]
+    assert "`scope: forward_from`" in PLAN and "`judged_historical_d1: false`" in PLAN
 
 
 def test_the_plan_builds_nothing_and_reads_no_holdout() -> None:
