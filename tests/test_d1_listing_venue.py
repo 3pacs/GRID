@@ -520,7 +520,7 @@ def test_a_none_cover_after_an_open_8a12b_is_not_proof():
     stale = _e("2021-01-28", "COVER", reason=V.COVER_NONE, form="8-K")
     assert V.status_at([reg, stale], _at("2023-01-03"))[0] == V.NOT_LISTED  # the conservative G15 read stays
     assert V.proof_not_listed([reg, stale], _at("2023-01-03")) is None
-    assert V.open_registrations([reg]) == ["8-A12B-2021-01-25"]
+    assert V.open_registrations([reg], _at("2021-01-26")) == ["8-A12B-2021-01-25"]
     # closed by its exchange's removal, the cover proves again
     rem = _e("2022-03-01", "REM", "Nasdaq", form="25-NSE")
     late = _e("2022-06-01", "COVER", reason=V.COVER_NONE, form="8-K")
@@ -548,3 +548,27 @@ def test_an_8a12b_read_any_other_way_stays_open_until_any_removal_or_a_15_12b():
     # a REG with no form still opens a registration
     formless = V.Evidence(_at("2018-01-04"), "REG", frozenset({"NYSE"}))
     assert V.proof_not_listed([formless, cover], _at("2021-01-04")) is None
+
+
+# ------------------------------------------------- fourth review of #1671: other registrations, effective dates
+
+def test_a_form_10_or_8k12b_registration_keeps_a_later_none_cover_from_proving():
+    cover = _e("2025-02-03", "COVER", reason=V.COVER_NONE, form="8-K")
+    for form in ("10-12B", "10-12B/A", "8-K12B", "8-K12B/A"):
+        reg = _e("2024-12-02", "BREAK", form=form)
+        assert V.proof_not_listed([reg, cover], _at("2025-06-02")) is None, form
+        assert V.open_registrations([reg], _at("2025-02-03")) == [f"{form}-2024-12-02"]
+        rem = _e("2025-01-06", "REM", "Nasdaq", form="25-NSE")  # any removal closes a registration of unknown venue
+        assert V.proof_not_listed([reg, rem, cover], _at("2025-06-02")) == V.COVER_NONE, form
+
+
+def test_a_removal_counts_from_ten_days_after_filing_and_a_deregistration_from_ninety():
+    reg = _e("2015-01-05", "REG", "NYSE", form="8-A12B")
+    rem = _e("2020-01-06", "REM", "NYSE", form="25-NSE")
+    inside, after = (_e(d, "COVER", reason=V.COVER_NONE, form="8-K") for d in ("2020-01-14", "2020-01-17"))
+    assert V.proof_not_listed([reg, rem, inside], _at("2021-01-04")) is None
+    assert V.proof_not_listed([reg, rem, after], _at("2021-01-04")) == V.COVER_NONE
+    dereg = _e("2020-01-06", "BREAK", form="15-12B")
+    soon, late = (_e(d, "COVER", reason=V.COVER_OTC_ONLY, form="8-K") for d in ("2020-03-02", "2020-04-06"))
+    assert V.proof_not_listed([reg, dereg, soon], _at("2021-01-04")) is None
+    assert V.proof_not_listed([reg, dereg, late], _at("2021-01-04")) == V.COVER_OTC_ONLY

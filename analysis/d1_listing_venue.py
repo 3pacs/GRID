@@ -33,7 +33,7 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
 RULE_VERSION = "d1-g15-venue-rule-v0"
@@ -462,10 +462,7 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     one cover per stretch, so such a cover would otherwise prove years of "not listed". No proof when, from the
     filings accepted before the cover:
     * the venue state is LISTED; or
-    * an 8-A12B is still open. An 8-A12B read as REG opens its exchanges, and each closes only on a later removal
-      read as REM from that exchange. An 8-A12B read any other way (NONE, BREAK: it may be a misread common
-      registration) closes only on a later removal read as REM from any exchange. A 15-12B (deregistration)
-      closes every open registration."""
+    * a 12(b) registration (8-A12B, Form 10, 8-K12B) is still open at the cover (``open_registrations``)."""
     a = _utc(at)
     before = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
     last: int | None = None
@@ -478,22 +475,40 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     if not (cover.kind == "COVER" and not cover.exchanges and cover.reason in PROOF_REASONS):
         return None
     prior = before[:last]
-    if status_at(prior, cover.accepted)[0] == LISTED or open_registrations(prior):
+    if status_at(prior, cover.accepted)[0] == LISTED or open_registrations(prior, cover.accepted):
         return None
     return cover.reason
 
 
-def open_registrations(evidence: Iterable[Evidence]) -> list[str]:
-    """The 8-A12B registrations not yet closed by the end of ``evidence`` (accession, or ``?`` with no accession;
-    the rule is in ``proof_not_listed``). Evidence read as REG opens a registration whatever its form."""
+#: Forms that register a class under section 12(b). A Form 10 or an 8-K12B registers a spin-off's or a successor's
+#: common on an exchange as an 8-A12B does (fourth review of #1671); their exchange is not read, so it is unknown.
+REGISTRATION_FORMS = ("8-A12B", "10-12B", "8-K12B")
+#: A Form 25 removes the class 10 days after it is filed (Rule 12d2-2(d)(1)); a cover filed in between can say "None"
+#: while the stock still trades. A Form 15 deregistration takes up to 90 days (Rule 12g-4(a)). For the proof, each
+#: closes a registration only once that time has passed: the longer reading, so the proof leans toward (a).
+REMOVAL_EFFECT = timedelta(days=10)
+DEREGISTRATION_EFFECT = timedelta(days=90)
+
+
+def open_registrations(evidence: Iterable[Evidence], at: datetime) -> list[str]:
+    """The 12(b) registrations still open at ``at`` (accession, or ``?`` with no accession; the rule is in
+    ``proof_not_listed``). An 8-A12B, Form 10 (10-12B) or 8-K12B opens one; so does any evidence read as REG. A
+    registration read as REG closes on a removal read as REM from its exchanges; one whose exchange is unknown closes
+    on any removal read as REM. A 15-12B closes every open registration, whatever class it names: a company that
+    deregisters a class under 12(b) is taken to have ended its exchange registration (the 15-12B's class is not
+    read). A removal counts only from 10 days after its acceptance, a 15-12B from 90 days."""
+    t = _utc(at)
     open_: list[tuple[str, frozenset[str] | None]] = []  # (accession, exchanges; None: unknown which)
     for ev in sorted(evidence, key=lambda e: _utc(e.accepted)):
         form = ev.form.split("/")[0]
-        if form == "8-A12B" or ev.kind == "REG":
+        if form in REGISTRATION_FORMS or ev.kind == "REG":
             open_.append((ev.accession or "?", ev.exchanges if ev.kind == "REG" else None))
         elif form == "15-12B":
-            open_ = []
+            if _utc(ev.accepted) + DEREGISTRATION_EFFECT <= t:
+                open_ = []
         elif ev.kind == "REM":
+            if _utc(ev.accepted) + REMOVAL_EFFECT > t:
+                continue
             kept = []
             for acc, ex in open_:
                 if ex is None:
