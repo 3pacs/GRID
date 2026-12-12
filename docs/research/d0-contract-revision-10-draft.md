@@ -5,7 +5,7 @@ Drafted 2026-12-12 by the research owner (Claude), on the operator's rulings on 
 - "Yes, all three" (items 2, 7 and 8 of `docs/research/d1-forward-readiness-plan-v0.md`);
 - "Yes, use SIC codes" (the sector source, which supersedes item 7's Tiingo sector).
 
-The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `675a9b5185f5e388801eaae63299af198a37440875463f9fef32e591a1ac9e7c`. It is a set of anchored replacements against the signed revision 9 body, pinned at `ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590`. `tests/test_d0_contract_revision10_draft.py` checks that it applies mechanically, changes only what it names, and only adds text to §5 and §9.
+The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `5574e34b8517a61cc4dbee73302b7e475e4d4c8dd35333a14a65005ce23caab6`. It is a set of anchored replacements against the signed revision 9 body, pinned at `ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590`. `tests/test_d0_contract_revision10_draft.py` checks that it applies mechanically, changes only what it names, and only adds text to §5 and §9.
 
 ## What it changes
 - **§10.9, new, with 12 rules.** Forward D1 is a new registration, D1-F1-FWD and D1-F2-FWD, and historical D1 stays parked. The section also sets:
@@ -14,7 +14,7 @@ The machine-readable form is `d0-contract-revision-10-draft.json`, sha256 `675a9
   - per-family burn-in, final span, window-open receipt and W₀;
   - sector from the 8-K header's SIC code, through a fixed SIC-to-Select-Sector-ETF table. Six clean code groups are carved out. The measured share that maps elsewhere (about one in five of 308 S&P 500 companies) is stated, with examples, and accepted. A missing or unmapped SIC makes the event `EXCLUDED_INPUT`, which is counted. This needs no paid upgrade and no new timer;
   - one tier, with breakpoints from burn-in strengths, and input prices from the same raw bars adjusted back from day 0 for splits and dividends;
-  - window membership by day 0, when a horizon counts as matured for the look, and when a family's verdict is taken;
+  - window and final-span membership by day 0, when a horizon counts as matured, exactly which events a look reads, and when a family's verdict is taken;
   - the zero day-0 move and event weeks;
   - a power gate from §5.3's placeholder variances, used as a count trigger for the one look (n_T ≥ 644, 156-week cap);
   - outcome prices read from raw Tiingo bars as total returns;

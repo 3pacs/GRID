@@ -286,7 +286,16 @@ BINDING = (
      "them, ending at the session being tested."),
     ("The window opens for a family only if its input exclusions over its final span are at most 10 % of its eligible "
     "events in that span."),
-    "is sealed at the end of the first session at which a final span meets this limit and rule 5's conditions.",
+    ("is sealed after D of the first session at which a final span meets this limit and rule 5's conditions, so that "
+     "session's events are decided before it is sealed."),
+    "An event is in a final span, as in a window, by its day 0.",
+    ("**What a look reads.** A cell's look reads exactly the window events whose horizon is matured at the look. Its "
+     "statistic, its declare-all baseline, its floors and its input and outcome exclusions are all counted over those "
+     "events. An event not yet matured at the look is not in the cell, and is never read later."),
+    "A scheduled capture that fails or does not run matures nothing; the next one that runs does.",
+    "If either cell stops underpowered, the family is HOLD under §5.4 rule 2 from that session.",
+    ("An outcome not yet matured is `PENDING` and outside the look (rule 7). Among the events a look reads, a horizon "
+     "with a bar still not stored is `UNAVAILABLE` and counts as an outcome exclusion."),
     "**W₀** is the first session after the family's window-open receipt is published.",
     "It reads no outcome and publishes no outcome",
     # rule 3
@@ -352,7 +361,8 @@ BINDING = (
     "from the strengths of that family's read events in its final span (rule 2).",
     "They are sealed in the window-open receipt and bind every forward event of the family.",
     ("Session u's daily return is (close_u + div_u) / (close_{u−1} / split_u) − 1, where div_u is its cash dividend "
-     "and split_u its split factor (0 and 1 when there is none), so a split or a dividend counts on its ex-date."),
+     "per share and split_u its split factor, new shares per old share (0 and 1 when there is none), so a split or a "
+     "dividend counts on its ex-date."),
     ("Each input close is adjusted back from day 0: day 0's adjusted close is its raw close C₀, and each earlier "
      "session's adjusted close is the next session's adjusted close divided by one plus that next session's daily "
      "return."),
@@ -417,7 +427,7 @@ def test_the_new_gap_rows_are_exact() -> None:
 
 # The whole binding text of the draft: every anchored change, §10.9 included. Any edit to it, however small, must
 # be made here too, on purpose. The semantic pins above say what each sentence means; this says nothing else moved.
-CHANGES_SHA256 = "405cdfbfd917db179c585597e00f2900af5c697f1bf41abebb20f496ac06df24"
+CHANGES_SHA256 = "84100c580320636db48b869b58dff3cb0e6ba502c6ab26d26d4b7bc1f53bcaed"
 
 
 def test_the_whole_binding_text_is_pinned() -> None:
