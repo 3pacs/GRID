@@ -99,6 +99,22 @@ logged during the wait moves the end and is waited out too while the start
 still fits; one that carries the end past 15:57:28 is ``outlasts_window`` and a
 SKIPPED run, as before. Nothing else in this runner changed.
 
+When the request is sent (2026-12-12). The Schwab client holds a ``/chains``
+request back while the clock is in its busy part (the first 15 seconds of a
+minute, the first 40 of a minute divisible by five; the measurements are in
+``ingestion/options_schwab.py`` beside ``CHAINS_BUSY_SECONDS``). So the 15:54:02
+run sends at 15:54:15, and a run released by a hold at 15:55:17 sends at
+15:55:40. This runner hands the client the limit its boundary applied
+(``latest_send``: before the window's end, or by ``LAST_START_BEFORE_SHUT``
+before it for a run that waited), and the client asks it again of the clock,
+read last, after a fresh read of the ledger. A busy part that ends after the
+limit is not waited for; a sleep that overran, a ledger read that took the
+clock past the limit or into a busy part, or a 429 logged meanwhile, sends
+nothing. Each is a SKIPPED run with the reason in ``request_withheld``, no
+request made. The boundary at exactly 15:58:00 is one of them: its request
+used to be sent, and its response, arriving after the window, was refused by
+``source_refusal``.
+
 It does not capture after the close and does not change what any reader does.
 A run the ledger holds past the window, one a check above refuses, or one that
 fails, leaves the day's earlier capture as the last one, which is the state
@@ -417,13 +433,24 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             return 0
         log.info("options-closing: {t} in the closing window, writer {w}",
                  t=",".join(CLOSING_TICKERS), w=CLOSING_CAPTURE_SOURCE)
+        # The limit the boundary just applied, handed to the client that sends: it may hold the
+        # request back for the busy part of the clock, and asks this again of the clock it reads
+        # immediately before sending. A run that waited for a hold keeps the wait's own limit.
+        shuts = window(boundary)[1]
         results = options.OptionsPuller(db_engine=engine).pull_all(
             tickers=list(CLOSING_TICKERS),
             capture_source=CLOSING_CAPTURE_SOURCE,
             source_gate=source_refusal,
             publish_gate=first_schwab_batch_refusal,
+            latest_send=shuts - LAST_START_BEFORE_SHUT if waited["waits"] else shuts,
+            # The window's end is itself too late to send; the last start after a wait is not.
+            latest_send_exclusive=not waited["waits"],
         )
         summary = results.summary
+        withheld = sorted({str(item.get("reason")) for item in results if item.get("request_withheld")})
+        if withheld:
+            log.info("options-closing: request withheld at the moment of sending ({why}); nothing requested",
+                     why=", ".join(withheld))
         refused = sorted({str(item.get("reason")) for item in results if item.get("source_refused")})
         if refused:
             log.warning("options-closing: source refused ({why}); nothing published, the earlier capture stays",
@@ -436,6 +463,7 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
                            for item in results],
                  "source_refused": refused,
                  "publish_refused": unpublished,
+                 "request_withheld": withheld,
                  **held,
                  **summary})
         return 1 if summary["status"] == "FAILED" else 0

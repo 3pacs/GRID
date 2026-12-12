@@ -228,7 +228,9 @@ def test_the_call_is_one_subset_pull_under_its_own_writer(monkeypatch: pytest.Mo
     engine = object()
     rc, out = _main(capsys, engine=engine)
     assert seen == {"engine": engine, "tickers": ["SPY"], "capture_source": "options_closing",
-                    "source_gate": roc.source_refusal, "publish_gate": roc.first_schwab_batch_refusal}
+                    "source_gate": roc.source_refusal, "publish_gate": roc.first_schwab_batch_refusal,
+                    "latest_send": _ny(FULL_DAY, 15, 58),                     # the window's end, for a run that did not
+                    "latest_send_exclusive": True}                            # wait: a request must leave before it
     assert rc == 1 and out["status"] == "FAILED"                              # the unit shows red
     assert out["writer"] == "options_closing" and out["tickers"] == ["SPY"]
     assert out["items"] == [{"ticker": "SPY", "status": "FAILED", "reason": None, "provider": None,
@@ -1069,6 +1071,248 @@ def test_the_latest_waited_start_fits_the_window_and_the_units_time_limit() -> N
     timeout = timedelta(seconds=_seconds(dict(_unit("grid-options-closing.service.template"))["TimeoutStartSec"]))
     assert latest + 3 * slowest_measured < fires + timeout                    # and the unit does not end it first
     assert timedelta(0) < roc.HOLD_RELEASE_MARGIN < roc.LAST_START_BEFORE_SHUT
+
+
+# ── the request is cleared again at the moment it is sent (2026-12-12) ───
+#
+# The Schwab client holds a /chains request back while the clock is in its busy part
+# (ingestion/options_schwab.chains_busy_wait). So the limit the boundary applied goes with the request: the client
+# asks it again of the clock it reads immediately before sending, with a fresh read of the ledger.
+
+SHUTS = _ny(FULL_DAY, 15, 58)
+
+
+class _Sender:
+    """Make ``_setup``'s stand-in Schwab client send by ``clock``: its wall clock, its sleep and its ledger read."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, clock: _Clock, *, ledger: Path | None = None,
+                 late: float = 0.0, during: Any = None) -> None:
+        self.client = options_schwab.SchwabOptionsClient()                    # the stand-in every run is handed
+        self.clock, self.late, self.during = clock, late, during
+        self.sleeps: list[float] = []
+        monkeypatch.setattr(options_schwab, "_wall_clock", lambda: clock.now.timestamp())
+        monkeypatch.setattr(self.client, "_sleep", self.sleep)
+        if ledger is not None:
+            monkeypatch.setattr(self.client, "_hold_until", _ledger(ledger))
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if self.during is not None:
+            self.during()
+        self.clock.now += timedelta(seconds=seconds + self.late)
+        self.late = 0.0
+
+
+def _sending_at(monkeypatch: pytest.MonkeyPatch, started: datetime, sent: datetime) -> tuple[Any, _Clock]:
+    """A run whose clock starts at ``started``, on a day with an earlier Schwab batch, and a chain fresh at ``sent``."""
+    _schwab_env(monkeypatch)
+    env = _seeded(monkeypatch, _fresh(sent))
+    clock = _Clock(started)
+    monkeypatch.setattr(options, "_utc_now", clock)
+    monkeypatch.setattr(provider_tests, "SESSION_NOW", sent)
+    return env, clock
+
+
+def _skipped_with_nothing_sent(env: Any, sender: _Sender, rc: int, out: dict[str, Any], reason: str) -> bool:
+    assert (rc, out["status"]) == (0, "SKIPPED"), out
+    assert [(item["status"], item["reason"]) for item in out["items"]] == [("SKIPPED", reason)]
+    assert out["request_withheld"] == [reason]
+    assert env.market.calls == [] and sender.client.requests_made == 0        # no network call, none counted
+    return _untouched(env)
+
+
+@pytest.mark.parametrize(("started", "slept", "sent"), [
+    (FIRED, [13.0], _ny(FULL_DAY, 15, 54, 15)),                               # the timer's own run: 15:54:02
+    (_ny(FULL_DAY, 15, 55, 17), [23.0], _ny(FULL_DAY, 15, 55, 40)),           # a five-minute mark
+    (_ny(FULL_DAY, 15, 56, 30), [], _ny(FULL_DAY, 15, 56, 30)),               # outside the busy part: at once
+    (_ny(FULL_DAY, 15, 57, 59), [], _ny(FULL_DAY, 15, 57, 59)),               # the last second of the window
+], ids=["15:54:02", "15:55:17", "15:56:30", "15:57:59"])
+def test_a_run_in_the_window_is_sent_outside_the_busy_part_and_makes_its_one_call(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        started: datetime, slept: list[float], sent: datetime) -> None:
+    env, clock = _sending_at(monkeypatch, started, sent)
+    sender = _Sender(monkeypatch, clock)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert sender.sleeps == slept and clock.now == sent and clock.sleeps == []
+    assert [symbol for symbol, _params in env.market.calls] == ["KO"] and sender.client.requests_made == 1
+    assert sender.client.latest_send == SHUTS.timestamp()                     # the window's end went with the request
+    assert out["request_withheld"] == [] and "hold_wait" not in out
+    assert [b["source"] for b in env.puller.engine.batches] == ["options_dedicated", "options_closing"]
+
+
+def test_a_run_at_the_windows_last_instant_sends_nothing(monkeypatch: pytest.MonkeyPatch,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """15:58:00 exactly passes the window's own check. A request must leave before the window's end."""
+    env, clock = _sending_at(monkeypatch, SHUTS, SHUTS)
+    sender = _Sender(monkeypatch, clock)
+    assert roc.refusal(SHUTS) is None
+    rc, out = _run(capsys, clock)
+    assert sender.client.latest_send == SHUTS.timestamp() and sender.client.latest_send_exclusive is True
+    assert _skipped_with_nothing_sent(env, sender, rc, out, "schwab_latest_send_passed")
+    assert sender.sleeps == [] and clock.now == SHUTS                         # and it did not wait to find that out
+
+
+def test_a_run_half_a_second_before_the_windows_end_still_sends(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """15:57:59.5 is before the end and outside the busy part: sent at once. At the end itself it is not (above)."""
+    env, clock = _sending_at(monkeypatch, SHUTS - timedelta(seconds=0.5), SHUTS - timedelta(seconds=0.5))
+    sender = _Sender(monkeypatch, clock)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert sender.sleeps == [] and len(env.market.calls) == 1
+
+
+@pytest.mark.parametrize("late", [50.001, 60.0], ids=["1ms-past-the-window", "10s-past"])
+def test_a_senders_sleep_that_overruns_the_window_sends_nothing(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], late: float) -> None:
+    """15:57:05, a wait of 10 s planned to end at 15:57:15. The sleep overruns past 15:58:00."""
+    env, clock = _sending_at(monkeypatch, _ny(FULL_DAY, 15, 57, 5), SHUTS)
+    sender = _Sender(monkeypatch, clock, late=late)
+    rc, out = _run(capsys, clock)
+    assert sender.sleeps == [10.0] and clock.now > SHUTS
+    assert _skipped_with_nothing_sent(env, sender, rc, out, "schwab_latest_send_passed")
+
+
+def test_a_sleep_that_overruns_inside_the_window_still_sends(monkeypatch: pytest.MonkeyPatch,
+                                                             capsys: pytest.CaptureFixture[str]) -> None:
+    woke = _ny(FULL_DAY, 15, 57, 55)
+    env, clock = _sending_at(monkeypatch, _ny(FULL_DAY, 15, 57, 5), woke)
+    sender = _Sender(monkeypatch, clock, late=40.0)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert sender.sleeps == [10.0] and clock.now == woke and len(env.market.calls) == 1
+
+
+def test_a_waited_run_keeps_the_waits_own_limit_at_the_moment_it_sends(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """A hold through 15:57:01 is waited out; the run resumes at 15:57:03 and is held back to 15:57:15.
+
+    That sleep overruns to 15:57:35: inside the window, and later than the last start a wait may produce.
+    """
+    ledger = tmp_path / "usage"
+    refused_at = _ny(FULL_DAY, 15, 57, 1) - HOLD
+    _refused(ledger, refused_at)
+    env, clock = _sending_at(monkeypatch, max(FIRED, refused_at + timedelta(seconds=1)), LAST_START)
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger, late=20.0)
+    rc, out = _run(capsys, clock)
+    assert out["hold_wait"]["outcome"] == "ended" and out["hold_wait"]["waits"] == 1
+    assert sender.client.latest_send == LAST_START.timestamp()                # 15:57:30, not the window's end
+    assert sender.client.latest_send_exclusive is False                       # and 15:57:30 itself may still send
+    assert sender.sleeps == [12.0] and clock.now == _ny(FULL_DAY, 15, 57, 35) and roc.refusal(clock.now) is None
+    assert _skipped_with_nothing_sent(env, sender, rc, out, "schwab_latest_send_passed")
+
+
+def test_that_waited_run_sends_when_its_sleep_wakes_on_time(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    ledger = tmp_path / "usage"
+    refused_at = _ny(FULL_DAY, 15, 57, 1) - HOLD
+    _refused(ledger, refused_at)
+    sent = _ny(FULL_DAY, 15, 57, 15)
+    env, clock = _sending_at(monkeypatch, max(FIRED, refused_at + timedelta(seconds=1)), sent)
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert sender.sleeps == [12.0] and clock.now == sent and len(env.market.calls) == 1
+    assert out["hold_wait"]["outcome"] == "ended" and out["request_withheld"] == []
+
+
+def test_a_429_logged_while_the_sender_waits_sends_nothing(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """Free at 15:55:02, so the runner waits for nothing. Another client is refused at 15:55:20, during the
+    sender's 38 s. At 15:55:40 the ledger is read again and nothing is sent."""
+    ledger = tmp_path / "usage"
+    env, clock = _sending_at(monkeypatch, _ny(FULL_DAY, 15, 55, 2), _ny(FULL_DAY, 15, 55, 40))
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger,
+                     during=lambda: _refused(ledger, _ny(FULL_DAY, 15, 55, 20)))
+    rc, out = _run(capsys, clock)
+    assert sender.sleeps == [38.0] and clock.now == _ny(FULL_DAY, 15, 55, 40)
+    assert "hold_wait" not in out                                             # no hold stood when the run began
+    assert _skipped_with_nothing_sent(env, sender, rc, out, "schwab_recent_rate_limit")
+
+
+def test_without_that_refusal_the_same_run_makes_its_call(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    ledger = tmp_path / "usage"
+    sent = _ny(FULL_DAY, 15, 55, 40)
+    env, clock = _sending_at(monkeypatch, _ny(FULL_DAY, 15, 55, 2), sent)
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert sender.sleeps == [38.0] and clock.now == sent and len(env.market.calls) == 1
+
+
+def test_a_slow_ledger_read_carries_a_waited_run_past_its_limit_and_nothing_is_sent(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """A hold through 15:57:13 is waited out; the run resumes at 15:57:15, outside the busy part, with 15 s to
+    spare. The sender's own ledger read returns clear at 15:57:30.1. Nothing is sent."""
+    ledger = tmp_path / "usage"
+    refused_at = _ny(FULL_DAY, 15, 57, 13) - HOLD
+    _refused(ledger, refused_at)
+    env, clock = _sending_at(monkeypatch, max(FIRED, refused_at + timedelta(seconds=1)), LAST_START)
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger)
+    real = sender.client._hold_until
+
+    def slow(epoch: float) -> float | None:
+        answer = real(epoch)
+        clock.now += timedelta(seconds=15.1)
+        return answer
+
+    monkeypatch.setattr(sender.client, "_hold_until", slow)
+    rc, out = _run(capsys, clock)
+    assert out["hold_wait"]["outcome"] == "ended" and sender.sleeps == []
+    assert clock.now == LAST_START + timedelta(seconds=0.1) and roc.refusal(clock.now) is None
+    assert _skipped_with_nothing_sent(env, sender, rc, out, "schwab_latest_send_passed")
+
+
+def test_that_run_sends_when_the_ledger_read_returns_at_the_limit(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    ledger = tmp_path / "usage"
+    refused_at = _ny(FULL_DAY, 15, 57, 13) - HOLD
+    _refused(ledger, refused_at)
+    env, clock = _sending_at(monkeypatch, max(FIRED, refused_at + timedelta(seconds=1)), LAST_START)
+    monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
+    monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
+    sender = _Sender(monkeypatch, clock, ledger=ledger)
+    real = sender.client._hold_until
+
+    def slow(epoch: float) -> float | None:
+        answer = real(epoch)
+        clock.now += timedelta(seconds=15)
+        return answer
+
+    monkeypatch.setattr(sender.client, "_hold_until", slow)
+    rc, out = _run(capsys, clock)
+    assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
+    assert clock.now == LAST_START and len(env.market.calls) == 1             # 15:57:30 itself is allowed
+
+
+def test_a_half_days_window_end_goes_with_the_request(monkeypatch: pytest.MonkeyPatch,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    _schwab_env(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    class Puller:
+        def __init__(self, db_engine: Any) -> None:
+            pass
+
+        def pull_all(self, **kwargs: Any) -> options.OptionsPullResults:
+            seen.update(kwargs)
+            return options.OptionsPullResults([], full_universe=False)
+
+    monkeypatch.setattr(options, "OptionsPuller", Puller)
+    _main(capsys, moment=_ny(HALF_DAY, 12, 54))
+    assert seen["latest_send"] == _ny(HALF_DAY, 12, 58) and seen["latest_send_exclusive"] is True
 
 
 # ── the unit templates ───────────────────────────────────────────────────
