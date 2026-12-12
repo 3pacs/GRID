@@ -20,11 +20,11 @@ The rules are written into the unsigned contract revision 9 draft, §10.8 rules 
 Its inputs are named in the receipt:
 - the sealed G3 run's event rows (`universe_sha256`). These give status, perma id and resolved CIKs, never the dollar volume.
 - the `security_master` export (`identifiers_sha256`);
-- the Tiingo company list's ids, tickers and flags (`meta_sha256`);
+- the Tiingo company list's ids, tickers, names and flags (`meta_sha256`), which give which companies are included. No end-date field is used;
 - the pinned XNYS session calendar (`calendar`);
 - the EDGAR venue evidence of #1672 (`venue_evidence_sha256`, `33f0ee85…706066`).
 
-The run read the company list and the calendar under the operator's answer recorded on #1129 (comment 7648760230). An end date or last-traded field may only exclude an event, never admit one. The run read no price file, price, volume, return or outcome. The holdout is reported as counts only, and the per-event classes file (`classes_jsonl_sha256`) covers the development window only.
+The run read the company list and the calendar under the operator's answer on #1129, as relayed by the milestones session and recorded in comment 7648760230. An end date or last-traded field may only exclude an event, never admit one. The run read no price file, price, volume, return or outcome. The holdout is reported as counts only, and the per-event classes file (`classes_jsonl_sha256`) covers the development window only.
 
 ## Result
 
@@ -51,23 +51,34 @@ Kind (b) is 9,620 holdout events. That equals #1672's count of events proven unl
 | D1-F2 holdout | 21.7 % | 23.5 % | 14.0 % | 8.9 % | 2.4 % | 2.1 % |
 
 - **Identity look-ahead** (ruling B) alone takes every cell over 10 %: 16–22 % of the eligible events. The four checks overlap. The most common are a later ticker and an owner not settled at A; a reused ticker alone accounts for 1,908–4,644 events per cell (`identity_only_reused_ticker`).
-- **Without it, every cell would still be HOLD.** Suppose every flagged link were right and G3's own statuses were kept: the events G3 calls MEMBER become read, those below the floor leave, and the rest stay (a). The rates would then be 54.1 %, 28.4 %, 78.7 % and 62.9 % (same order as the table). Most of what remains is missing data about the company at the acceptance: no price file, no `security_master` row, or no ticker.
-- **The venue rule** adds 2–4 % of (a) per cell after #1672's fourth source.
-- `security_master` is taken as exported. Its own ticker windows were built partly from later facts, so the identity count is a lower bound (revision 9 draft, §10.8 rule 5).
+- **Without it, every cell would still be HOLD.** Two ways to set the flagged events aside give a range (same cell order as the table):
+  - If every flagged event were read instead, the rates would be 45.0 / 23.8 / 68.3 / 50.8 %. That is the most removing the flag can do. Crediting the venue exclusions too gives 41.4 / 20.0 / 66.2 / 48.4 %.
+  - If every flagged link were right and G3's own statuses for those events were kept, the rates would be 54.1 / 28.4 / 78.7 / 62.9 %. Under that reading, the events G3 calls MEMBER become read, those below the floor leave, and the rest stay (a).
+  - Most of what remains is missing data about the company at the acceptance: no price file, no `security_master` row, or no ticker.
+- **The venue rule** accounts for 2–4 % of each cell's eligible events, after #1672's fourth source.
+- **The identity count can be off in both directions.** `security_master` is taken as exported, and its own ticker windows were built partly from later facts, so some look-ahead goes uncounted. In the other direction, the reused-ticker and other-file checks can flag a link that is in fact right. The flag still exceeds 10 % in every cell without the events flagged only for a reused ticker: 17.1 / 12.1 / 13.3 / 15.8 %. (The revision 9 draft's rule 5 calls the count a lower bound; that wording is corrected in its own PR.)
+- One reason column ("price file unowned, conflicting or ambiguous; several share classes") also counts the few co-registrant events that cannot be split (`AMBIGUOUS_CO_REGISTRANTS`, 1–18 per cell).
 
 ## Proposal: a point-in-time identity rebuild (not built)
 
 Ruling B asks for this proposal when a cell goes over 10 %. It is not built here, and building it would need its own ruling, review and pins.
 
 - **What it would replace.** The CIK → ticker → price-file link as of each acceptance. Today the link rests on `security_master`'s ticker windows and on Tiingo naming a file by its company's last ticker.
-- **Point-in-time sources it could use** (free, read-only, dated by acceptance):
-  - EDGAR's 12(b) tables, which carry trading symbols on 8-K covers from 2019 and on many 10-K covers;
-  - Form 8-A12B and Form 25 filings;
-  - the trading symbol tagged on the cover of inline-XBRL filings (`dei:TradingSymbol`, from 2019);
-  - the company list's ticker history, used only to exclude.
-- **What it can and cannot fix.** At most it clears the identity look-ahead share. By the bound above, the rates would stay at 28–79 %. The rebuild alone cannot lift the HOLD. The larger part is companies with no price file, `security_master` row or ticker at the acceptance. Under ruling A these are missing data, and closing them needs another price or identity source for those companies, or a ruling.
-- **For the operator to decide.** Whether to build the identity rebuild, knowing it cannot clear the HOLD alone; whether to look for a source for the missing companies; or whether D1 stays HOLD as specified.
+- **Point-in-time sources it could use** (free, read-only, dated by acceptance). Each is weaker than it may sound:
+  - EDGAR 12(b) cover tables carry trading symbols only from 2019, on 8-K and 10-K covers alike, so they do not reach the 2012–2018 development window.
+  - Inline-XBRL `dei:TradingSymbol` was phased in from 2019 to 2021. Older XBRL filings carry it only when the filer chose to.
+  - Form 8-A12B and Form 25 date a listing or removal, but generally name no ticker.
+  - The pinned company list has one ticker per company, with no history, so it can only exclude.
+
+  So the development window has little point-in-time ticker evidence. That is a reason to expect a rebuild to clear less there than in the holdout.
+- **What it can and cannot fix.** The same CIK → ticker → file link also lies behind G3's other identity refusals: no `security_master` row, no ticker at A, and a file unowned, conflicting or ambiguous, or several share classes.
+  - **If a rebuild fixed all of those**, and every such event were read, the rates would be 27.0 / 14.4 / 35.6 / 28.0 %. All four cells would still be HOLD.
+  - **D1-F1 holdout could come under 10 %** if, on top of that, about 2,600 of its 5,426 no-price-file events also turned out to be identity gaps that a rebuild closes. Nothing measured here says whether they are.
+  - So the rebuild alone lifts the HOLD in no cell, unless much of the no-price-file share is also an identity gap. The rest needs a price source for those companies, or a ruling.
+- **For the operator to decide.** Whether to build the identity rebuild, knowing its likely reach; whether to look for a source for the companies with no price file; or whether D1 stays HOLD as specified.
 
 ## Audit samples (development only)
 
-The receipt holds three seeded samples of development events, 15 each (seed 20261211, `audit_development_only`): identity look-ahead, a G3 member the venue rule shows not listed, and a G3 member whose venue is unknown. These are for the reviewer. The HOLD does not depend on them. If every identity look-ahead and venue exclusion were wrong, the rates would still be over 10 % in every cell (bound above).
+The receipt holds three seeded samples of development events, 15 each (seed 20261211, `audit_development_only`): identity look-ahead, a G3 member the venue rule shows not listed, and a G3 member whose venue is unknown. These are for the reviewer. The HOLD does not depend on them: if every identity look-ahead and venue exclusion were wrong, the rates would still be over 10 % in every cell (41.4 / 20.0 / 66.2 / 48.4 %, above).
+
+The review of #1674 read the venue samples. Most of the sampled members the venue rule shows not listed were in fact listed in those years: XRAY, DLTR, JBHT, ALKS, FHN, RIG. These are wrong refusals; they lean toward exclusion and never admit an event. They are a follow-up for the venue rule's 2012–2018 readings. The identity samples look genuine; SPGI was MHFI in 2015, and KDP was DPS in 2012.
