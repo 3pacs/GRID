@@ -753,21 +753,25 @@ every schwab-mode options writer, and it changes when a request is sent, never
 whether one may be. The hold length, the 45-minute per-writer gap, the 2-second
 spacing and no retry after a refusal are as they were.
 
-A request held back is cleared again at the moment it is sent. The client reads
-the clock and, at that reading, the ledger:
+A request held back is cleared again at the moment it is sent. After any wait
+the client reads the clock, then the ledger at that reading, then the clock once
+more as the last thing before the request:
 
 - the latest moment a request may leave goes with it: the cash close for every
-  writer, the window's end (15:58:00) for this runner, and 15:57:30 for a run
-  that waited for a hold;
+  writer, before the window's end (15:58:00) for this runner, and by 15:57:30
+  for a run that waited for a hold;
 - a busy part that ends after that moment is not waited for;
-- a sleep that overran it, or a 429 logged by any client meanwhile, sends
-  nothing.
+- a sleep that overran it, a ledger read that carried the clock past it, or a
+  429 logged by any client meanwhile, sends nothing;
+- nor does a last reading that is still in a busy part (at most two waits are
+  made).
 
 Each of those is a SKIPPED item with its reason
 (`schwab_busy_clock_ends_after_latest_send`, `schwab_latest_send_passed`,
-`schwab_recent_rate_limit`), listed in the report's `request_withheld`. No
-request was made and none is counted, and no later Schwab name is asked in that
-run. A run that reaches the boundary at exactly 15:58:00 is one of them: its
+`schwab_recent_rate_limit`, `schwab_clock_still_busy`), listed in the report's
+`request_withheld`. No request was made and none is counted, and no later
+Schwab name is asked in that run. A run whose time budget ends during a wait
+defers, as it does between tickers, with nothing sent. A run that reaches the boundary at exactly 15:58:00 is one of them: its
 request used to be sent, and its response, arriving after the window, was
 already refused. What this cannot do: gex-watch and the gamma recorder drew 209
 of the 224 refusals, they do not use this client, and each of theirs still

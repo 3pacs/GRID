@@ -105,14 +105,15 @@ minute, the first 40 of a minute divisible by five; the measurements are in
 ``ingestion/options_schwab.py`` beside ``CHAINS_BUSY_SECONDS``). So the 15:54:02
 run sends at 15:54:15, and a run released by a hold at 15:55:17 sends at
 15:55:40. This runner hands the client the limit its boundary applied
-(``latest_send``: the window's end, or ``LAST_START_BEFORE_SHUT`` before it for
-a run that waited), and the client asks it again of the clock it reads
-immediately before sending, together with a fresh read of the ledger. A busy
-part that ends after the limit is not waited for; a sleep that overran, or a
-429 logged meanwhile, sends nothing. Each is a SKIPPED run with the reason in
-``request_withheld``, no request made. The boundary at exactly 15:58:00 is one
-of them: its request used to be sent, and its response, arriving after the
-window, was refused by ``source_refusal``.
+(``latest_send``: before the window's end, or by ``LAST_START_BEFORE_SHUT``
+before it for a run that waited), and the client asks it again of the clock,
+read last, after a fresh read of the ledger. A busy part that ends after the
+limit is not waited for; a sleep that overran, a ledger read that took the
+clock past the limit or into a busy part, or a 429 logged meanwhile, sends
+nothing. Each is a SKIPPED run with the reason in ``request_withheld``, no
+request made. The boundary at exactly 15:58:00 is one of them: its request
+used to be sent, and its response, arriving after the window, was refused by
+``source_refusal``.
 
 It does not capture after the close and does not change what any reader does.
 A run the ledger holds past the window, one a check above refuses, or one that
@@ -442,6 +443,8 @@ def main(argv: list[str] | None = None, *, engine: Any = None,
             source_gate=source_refusal,
             publish_gate=first_schwab_batch_refusal,
             latest_send=shuts - LAST_START_BEFORE_SHUT if waited["waits"] else shuts,
+            # The window's end is itself too late to send; the last start after a wait is not.
+            latest_send_exclusive=not waited["waits"],
         )
         summary = results.summary
         withheld = sorted({str(item.get("reason")) for item in results if item.get("request_withheld")})

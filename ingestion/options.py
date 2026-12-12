@@ -106,8 +106,9 @@ class OptionsRequestWithheld(Exception):
 
     Raised by the Schwab client (``ingestion/options_schwab.py``) when, at the
     moment a ``/chains`` request would go out, the caller's latest send time
-    has passed, the busy part of the clock ends after it, or the shared call
-    ledger shows a rate-limit hold. No request was made and none is counted.
+    has passed, the busy part of the clock ends after it or has not been left,
+    or the shared call ledger shows a rate-limit hold. No request was made and
+    none is counted.
     The ticker is SKIPPED with ``reason`` and no later Schwab name is
     requested in this run. Not a refusal by the provider and not a failure.
     """
@@ -1081,6 +1082,7 @@ class OptionsPuller(BasePuller):
         source_gate: Callable[[Any, datetime], str | None] | None = None,
         publish_gate: Callable[[Any, str, str], str | None] | None = None,
         latest_send: datetime | None = None,
+        latest_send_exclusive: bool = False,
     ) -> OptionsPullResults:
         """Pull options chains for all tickers and compute signals.
 
@@ -1252,10 +1254,16 @@ class OptionsPuller(BasePuller):
             # earlier limit. The client may hold a request back to stay out of the busy part of
             # the clock (``chains_busy_wait``), so it asks this of the clock it reads immediately
             # before each request, not of the moment this run began.
-            send_by = regular_session(now.astimezone(_EQUITY_TZ).date())[1]
-            if latest_send is not None:
-                send_by = min(send_by, latest_send)
-            self._yahoo = SchwabFirstOptionsClient(writer=capture_source, latest_send=send_by.timestamp())
+            # ``latest_send_exclusive`` is the caller's: its limit is the end of a window, and a
+            # request at that instant is already late. The cash close itself is not late, as in
+            # ``schwab_post_session``. The run's time budget goes too: a wait can outlast it.
+            send_by, send_before = regular_session(now.astimezone(_EQUITY_TZ).date())[1], False
+            if latest_send is not None and (
+                    latest_send < send_by or (latest_send == send_by and latest_send_exclusive)):
+                send_by, send_before = latest_send, latest_send_exclusive
+            self._yahoo = SchwabFirstOptionsClient(
+                writer=capture_source, latest_send=send_by.timestamp(), latest_send_exclusive=send_before,
+                should_continue=should_continue)
             if full_universe:
                 # ``catalyst_options_universe`` orders by ticker, so without this
                 # every budget-limited run re-read the same early names and the
