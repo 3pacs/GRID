@@ -317,8 +317,8 @@ is still reported as unknown until a receipt for that session exists.
 
 The capture's timer fired at 20:54:00Z and the run was SKIPPED
 (`schwab_recent_rate_limit`, no rows, exit 0): another Schwab client had been
-refused at 20:45:15Z, and the shared ledger holds every writer for ten minutes
-after a 429. So this run published no closing capture, and no session has been
+refused at 20:45:15Z, and the shared ledger then held every writer for ten
+minutes after a 429 (two minutes since 2026-12-12). So this run published no closing capture, and no session has been
 written by `options_closing` yet. What the 2026-12-14 pre-open reads remains
 unknown until observed and linked by a decision-time receipt.
 

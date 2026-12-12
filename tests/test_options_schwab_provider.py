@@ -338,6 +338,23 @@ def test_another_4xx_through_the_real_client_fails_one_ticker_only(tmp_path: Pat
 # ── the shared call ledger holds a run back ──────────────────────────────
 
 
+def test_anyones_refusal_holds_every_writer_for_two_minutes(tmp_path: Path) -> None:
+    """Ten minutes until 2026-12-12 (the owner's ruling); the ledger's measurements are beside the constant."""
+    assert options_schwab.RATE_LIMIT_HOLD_SECONDS == 120
+    now = SESSION_NOW.timestamp()
+    for client, path in (("gex-watch/quote", "/chains"), ("record_gamma_time/gamma_board_schwab", "/chains")):
+        ledger = tmp_path / client.split("/")[0]
+        schwab_usage.record(ledger, client, "GET", path, 429, now - 120.001)
+        for writer in (None, "gem_daily", "oracle", "options_closing"):
+            assert options_schwab.schwab_capture_hold(now, writer=writer, usage_dir=ledger, configured=lambda: True) is None
+        assert options_schwab.schwab_rate_limit_hold_until(now, usage_dir=ledger) is None
+        schwab_usage.record(ledger, client, "GET", path, 429, now - 120.0)
+        for writer in (None, "gem_daily", "oracle", "options_closing"):
+            assert options_schwab.schwab_capture_hold(
+                now, writer=writer, usage_dir=ledger, configured=lambda: True) == "schwab_recent_rate_limit"
+        assert options_schwab.schwab_rate_limit_hold_until(now, usage_dir=ledger) == now
+
+
 def test_capture_hold_reads_the_shared_ledger(tmp_path: Path) -> None:
     now = SESSION_NOW.timestamp()
     def hold() -> str | None:
