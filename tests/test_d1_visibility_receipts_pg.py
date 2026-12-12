@@ -450,3 +450,51 @@ def test_a_store_with_row_level_security_is_refused(db: Engine) -> None:
         conn.execute(text("ALTER TABLE d1_price_bars ENABLE ROW LEVEL SECURITY"))
     _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
              {"k": KEY}, needle="row-level security")
+
+
+def test_build_time_expressions_depend_only_on_pg_catalog(db: Engine) -> None:
+    """Every function and operator a CHECK or DEFAULT expression uses is pg_catalog's, named explicitly, so
+    nothing planted before the file is applied binds into them."""
+    with db.begin() as conn:
+        rows = conn.execute(text("""
+            SELECT d.classid::regclass::text AS cls, d.refclassid::regclass::text AS refcls,
+                   CASE d.refclassid WHEN 'pg_proc'::regclass THEN p.pronamespace::regnamespace::text
+                                     WHEN 'pg_operator'::regclass THEN o.oprnamespace::regnamespace::text END AS ns,
+                   coalesce(p.proname, o.oprname) AS name
+              FROM pg_depend d
+              LEFT JOIN pg_constraint c ON d.classid = 'pg_constraint'::regclass AND c.oid = d.objid
+              LEFT JOIN pg_attrdef a ON d.classid = 'pg_attrdef'::regclass AND a.oid = d.objid
+              LEFT JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
+              LEFT JOIN pg_operator o ON d.refclassid = 'pg_operator'::regclass AND o.oid = d.refobjid
+             WHERE d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass)
+               AND coalesce(c.conrelid, a.adrelid) IN (SELECT oid FROM pg_class
+                                                        WHERE relnamespace = current_schema()::regnamespace)""")).all()
+    # pg_depend records no dependency on pinned (pg_catalog) objects, so any row here is a non-catalog binding
+    assert rows == [], rows
+
+
+def test_a_function_planted_before_the_build_binds_into_nothing(db: Engine) -> None:
+    """Rebuild the sketch in a fresh schema after planting exact-type look-alikes of the built-ins its CHECK and
+    DEFAULT expressions use, with the planted schema on the path; none of them is bound."""
+    with db.begin() as conn:
+        plant = conn.execute(text("SELECT current_schema()")).scalar_one()
+        conn.execute(text("CREATE FUNCTION cardinality(text[]) RETURNS integer LANGUAGE sql AS $f$ SELECT 1 $f$"))
+        conn.execute(text("CREATE FUNCTION jsonb_typeof(jsonb) RETURNS text LANGUAGE sql AS $f$ SELECT 'object' $f$"))
+        conn.execute(text("CREATE FUNCTION transaction_timestamp() RETURNS timestamptz LANGUAGE sql "
+                          "AS $f$ SELECT TIMESTAMPTZ '2000-01-01 00:00:00+00' $f$"))
+    target = f"{plant}_b"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{target}"')
+            cur.execute(f'SET search_path = "{target}", "{plant}", pg_catalog')
+            cur.execute(DDL)
+            cur.execute(
+                "SELECT count(*) FROM pg_depend d JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass "
+                "AND p.oid = d.refobjid WHERE p.pronamespace = %s::regnamespace "
+                "AND p.proname IN ('cardinality', 'jsonb_typeof', 'transaction_timestamp')", (plant,))
+            assert cur.fetchone()[0] == 0
+            cur.execute(f'DROP SCHEMA "{target}" CASCADE')
+        raw.commit()
+    finally:
+        raw.close()
