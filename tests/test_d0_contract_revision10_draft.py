@@ -229,7 +229,7 @@ def test_the_accepted_mismatches_are_named_and_map_as_stated() -> None:
     assert "**Known mismatches, accepted.**" in s
     for code, etf, held in ((7370, "XLK", "XLC"), (7389, "XLI", "XLF"), (3829, "XLK", "XLV"), (4700, "XLI", "XLY"),
                             (7990, "XLY", "XLC"), (5912, "XLP", "XLV"), (3841, "XLV", "XLI"), (2840, "XLP", "XLB"),
-                            (7320, "XLI", "XLF")):
+                            (7320, "XLI", "XLF"), (6798, "XLRE", "XLF")):
         assert sic_etf(code) == etf, code
         assert f"({code}, {etf}; " in s and held in s, code
     assert sic_etf(3600) == sic_etf(3670) == "XLK" and "(3600 and 3670, XLK; XLI)" in s
@@ -282,7 +282,8 @@ BINDING = (
     "A forward event is never read under G15 (revision 9's rule 1 is historical only).",
     # rule 2
     "The burn-in runs at least 61 sessions.",
-    "A family's **final span** is the last 61 sessions of its burn-in in which no producer version changed.",
+    ("A family's **final span** is a run of 61 consecutive burn-in sessions with no producer version change among "
+     "them, ending at the session being tested."),
     ("The window opens for a family only if its input exclusions over its final span are at most 10 % of its eligible "
     "events in that span."),
     "is sealed at the end of the first session at which a final span meets this limit and rule 5's conditions.",
@@ -332,6 +333,47 @@ BINDING = (
     "`scope`: `forward_from`;",
     "`judged_historical_d1`: false;",
     "`blocking_gaps`: G16 and G17.\n",
+    # pinned after the third review of #1689 (R1-R3 and its notes)
+    "Each must be at a producer version the independent reviewer has qualified (§10.7).",
+    "The family's forward window runs from W₀ with no end date.",
+    ("**Window membership.** An event is in the family's window if its day 0 is W₀ or later, whenever it was "
+     "accepted. An event whose day 0 is before W₀ is never in a look."),
+    "The receipt producer must be one the independent reviewer has qualified.",
+    "A bar or filing stored and receipted before D is available by D, whenever it was retrieved.",
+    "of every kind: late, unknown availability, revised, missing input, rule 9's (a).",
+    "The historical hypotheses D1-F1 and D1-F2 stay parked at HOLD. Their holdout stays unopened",
+    ("The sector of a forward event is read from the SIC code in the event's own 8-K header (EDGAR's \"STANDARD "
+     "INDUSTRIAL CLASSIFICATION\" for the filer whose security the identity run links, rule 9)."),
+    "part of the row's version, and proven by D like every input.",
+    ("A header with no SIC code for that filer, or a SIC code the table below does not map, makes the event "
+     "`EXCLUDED_INPUT`"),
+    ("The event's excess return is its return minus the return of that ETF over the same span, and SPY-relative is "
+     "reported alongside"),
+    "from the strengths of that family's read events in its final span (rule 2).",
+    "They are sealed in the window-open receipt and bind every forward event of the family.",
+    ("Session u's daily return is (close_u + div_u) / (close_{u−1} / split_u) − 1, where div_u is its cash dividend "
+     "and split_u its split factor (0 and 1 when there is none), so a split or a dividend counts on its ex-date."),
+    ("Each input close is adjusted back from day 0: day 0's adjusted close is its raw close C₀, and each earlier "
+     "session's adjusted close is the next session's adjusted close divided by one plus that next session's daily "
+     "return."),
+    ("The day-0 move C₀ / P₋₁ − 1, the 60-session volatility, the strengths given to `analysis/d1_ranking.py` and "
+     "rule 6's zero-move test all use these adjusted closes, for the burn-in's breakpoints and every window event "
+     "alike. Liquidity is each session's raw close times its raw volume."),
+    "(C₀ = P₋₁ on rule 5's adjusted closes)",
+    "still makes the event `EXCLUDED_INPUT`; §5.1 says nothing of a zero move.",
+    ("An event's +h exit session is day +h, so the +5 horizon runs from the entry open on day +1 to the close of "
+     "day +5. A horizon is matured once the first scheduled price capture after 20:00 ET on its exit session has run "
+     "(rule 8). The trigger counts only matured horizons whose outcome bars are all stored; a horizon still missing a "
+     "bar is not counted. A look is taken after the scheduled capture of its session has run."),
+    "A family's verdict under §5.4 is taken when its second cell is read or stops.",
+    ("It counts as stored once that version has its retrieval and durable-visibility receipts, and a later version "
+     "never replaces it, even when the first has none yet."),
+    "a later version is reported, not used.",
+    "The rule is reviewed code, fixed before W₀.",
+    "Other price feeds are not inputs to forward D1.",
+    "**Rule 2 (listing venue)** applies to every forward event.",
+    "adds D1-F1-FWD and D1-F2-FWD before W₀.",
+    "It admits nothing. §8 and the G14 verifier apply in full to D1-F1-FWD and D1-F2-FWD",
     "D1-F1 and D1-F2 are left as they are.",
 )
 
@@ -371,3 +413,60 @@ def test_the_new_gap_rows_are_exact() -> None:
     assert ("| G17 | No sector as of A for the D1 universe (`analysis/sector_map` is current and curated, not dated) "
             "| every forward D1 outcome |") in applied
     assert "closed when the collector that stores it is qualified |" in applied
+
+
+# The whole binding text of the draft: every anchored change, §10.9 included. Any edit to it, however small, must
+# be made here too, on purpose. The semantic pins above say what each sentence means; this says nothing else moved.
+CHANGES_SHA256 = "405cdfbfd917db179c585597e00f2900af5c697f1bf41abebb20f496ac06df24"
+
+
+def test_the_whole_binding_text_is_pinned() -> None:
+    blob = json.dumps(DRAFT["changes"], ensure_ascii=False, sort_keys=True).encode()
+    assert hashlib.sha256(blob).hexdigest() == CHANGES_SHA256
+
+
+SIC_TABLE = [
+    ("2830–2836, 3840–3851, 5122, 6324, 8000–8099, 8731", "XLV"),
+    ("2840–2844, 5331, 5400–5499, 5912", "XLP"),
+    ("3570–3579, 3661–3679, 3820–3839, 7370–7379", "XLK"),
+    ("1520–1522, 1531, 3021, 3630–3639, 3651, 3710–3716", "XLY"),
+    ("2700–2799, 4800–4899, 7311, 7800–7899", "XLC"),
+    ("1200–1399, 2900–2999, 4610–4619, 4922–4923, 5171–5172", "XLE"),
+    ("3812, 4950–4959", "XLI"),
+    ("4900–4999", "XLU"),
+    ("6500–6553, 6798", "XLRE"),
+    ("6000–6799", "XLF"),
+    ("0100–0999, 2000–2199, 5100–5199", "XLP"),
+    ("1000–1099, 1400–1499, 2400–2499, 2600–2699, 2800–2899, 3000–3099, 3200–3399", "XLB"),
+    ("3600–3699, 3800–3899", "XLK"),
+    ("2200–2399, 2500–2599, 3100–3199, 3900–3999, 5200–5999, 7000–7299, 7500–7599, 7900–7999, 8200–8299", "XLY"),
+    (("1500–1799, 3400–3569, 3580–3599, 3700–3799, 4000–4799, 5000–5099, 7300–7369, 7380–7499, 7600–7699, "
+     "8100–8199, 8300–8999"), "XLI"),
+]
+
+
+def test_the_sic_table_is_pinned_row_for_row_in_order() -> None:
+    rows = re.findall(r"^\s*\| ([0-9–, ]+) \| (XL[A-Z]+) \|$", section_10_9(), flags=re.MULTILINE)
+    assert rows == SIC_TABLE
+
+
+def test_the_statement_is_pinned_line_for_line() -> None:
+    draft_sha = hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
+    assert STATEMENT.splitlines() == [
+        "grid-d0-contract-statement/1",
+        "contract: d0-contract-v0",
+        "revision: 10",
+        "issue: #1129",
+        'operator ruling (historical D1), 2026-12-12: "Park it, go forward"',
+        'operator ruling (forward-D1 plan items 2, 7 and 8), 2026-12-12: "Yes, all three"',
+        ('operator re-ruling (forward-D1 item 7, sector source), 2026-12-12: "Yes, use SIC codes" (supersedes the '
+        "Tiingo sector ruling)"),
+        f"base_body_sha256: {M.D0_CONTRACT_BODY_SHA256}",
+        "draft: docs/research/d0-contract-revision-10-draft.json",
+        f"draft_sha256: {draft_sha}",
+        ("The operator approves applying this draft to the signed revision 9 contract body named above and pinning the "
+        "result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact "
+        "head. This signature qualifies nothing and admits nothing, and it approves no DDL, timer, collector run or "
+        "burn-in."),
+    ]
+    assert M.D0_CONTRACT_BODY_SHA256 == "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"
