@@ -56,10 +56,10 @@ COVER_FORMS = ("8-K",)
 _EXCHANGES: tuple[tuple[str, str], ...] = (
     (OTC, r"over[-\s]the[-\s]counter|\botc(?:qx|qb|\s*bb)?\b|pink\s*(?:sheets|open\s+market|market|current)|"
           r"\bpink\b|bulletin\s+board|grey\s+market"),
-    ("NYSE American", r"nyse\s*american|nyse\s*mkt|nyse\s*amex|american\s+stock\s+exchange|\bamex\b"),
-    ("NYSE Arca", r"nyse\s*arca|\barca\b|archipelago"),
-    ("NYSE Texas", r"nyse\s*texas"),
-    ("NYSE Chicago", r"nyse\s*chicago|chicago\s+stock\s+exchange"),
+    ("NYSE American", r"nyse[\s-]*american|nyse[\s-]*mkt|nyse[\s-]*amex|american\s+stock\s+exchange|\bamex\b"),
+    ("NYSE Arca", r"nyse[\s-]*arca|\barca\b|archipelago"),
+    ("NYSE Texas", r"nyse[\s-]*texas"),
+    ("NYSE Chicago", r"nyse[\s-]*chicago|chicago\s+stock\s+exchange"),
     ("NYSE", r"new\s+york\s+stock\s+exchange|\bnyse\b"),
     ("Nasdaq PHLX", r"nasdaq\s*phlx|philadelphia\s+stock\s+exchange"),
     ("Nasdaq BX", r"nasdaq\s*bx|boston\s+stock\s+exchange"),
@@ -76,7 +76,9 @@ _BARE_RE = [(name, re.compile(pat, re.I)) for name, pat in (
     ("NYSE", r"\bnew\s+york\b"), ("NYSE American", r"\bamerican\b"), ("NYSE Arca", r"\bpacific\b"),
     ("NYSE Chicago", r"\bchicago\b|\bmidwest\b"), ("Nasdaq BX", r"\bboston\b"), ("Nasdaq PHLX", r"\bphiladelphia\b"))]
 
-_COMMON = re.compile(r"\bcommon\b|\bordinary\s+shares?\b", re.I)
+# Common equity under other names: Swiss "registered shares", Canadian restricted, subordinate or multiple voting shares.
+_COMMON = re.compile(r"\bcommon\b|\bordinary\s+shares?\b|\bregistered\s+shares?\b|"
+                     r"\b(?:restricted|subordinated?|multiple|limited)\s+voting\s+shares?\b", re.I)
 _NOT_COMMON = re.compile(r"\bwarrants?\b|\brights?\b|\bnotes?\b|\bdebentures?\b|\bpreferred\b|\bpreference\b|"
                          r"\bdepositary\b|\bunits?\b|\bbonds?\b|%|\bdue\s+(?:19|20)\d\d\b", re.I)
 _NONE = re.compile(r"^(?:none|n/?a|not\s+applicable|[-–—\s.:;,*]|\(?\s*\)?)*$", re.I)
@@ -233,7 +235,8 @@ def parse_8a12b(accepted: datetime, raw: bytes | str) -> Evidence:
     return Evidence(accepted, "REG", common)
 
 
-_COMMON_NOUN = re.compile(r"\b(?:class\s+[a-z]\s+)?(?:common\s+(?:stock|shares?)|ordinary\s+shares?)\b(?!\s+purchase\b)", re.I)
+_COMMON_NOUN = re.compile(r"\b(?:class\s+[a-z]\s+)?(?:common\s+(?:stock|shares?)|ordinary\s+shares?|registered\s+shares?|"
+                          r"(?:restricted|subordinated?|multiple|limited)\s+voting\s+shares?)\b(?!\s+purchase\b)", re.I)
 _COMPONENT = frozenset({"of", "for", "into", "purchase", "representing", "underlying", "consisting", "to", "per",
                         "exchangeable", "convertible"})
 
@@ -286,11 +289,11 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
     common = classify_title(title)
     if common is not True and title and names_common_class(title):
         common = True  # a description listing several classes, common stock among them
+    if common is False:  # another class: says nothing about common stock, whatever the exchange line holds
+        return Evidence(accepted, "NONE", reason="Form 25: not a common class")
     names = {n for _, _, n in exchanges_in(where)}
     if common is None or len(names) != 1 or OTC in names:
         return Evidence(accepted, "BREAK", reason="Form 25: class or exchange unreadable")
-    if not common:
-        return Evidence(accepted, "NONE", reason="Form 25: not a common class")
     return Evidence(accepted, "REM", frozenset(names))
 
 

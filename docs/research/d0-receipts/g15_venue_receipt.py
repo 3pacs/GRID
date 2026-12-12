@@ -40,11 +40,11 @@ from analysis import d1_universe as U  # noqa: E402
 
 G2_ACCEPTANCE_SHA256 = "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3"  # g2_edgar_acceptance.result.json
 REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility window ending at P-1
-# Two seeded samples of parsed documents per (form, kind). The first was hand-checked against the documents and used
-# to find parser defects (fixed before this run; the design doc lists them). The second is drawn with another seed and
-# hand-checked after the fixes, so its agreement is not tuned to the parser.
-AUDIT_SEED, AUDIT_PER_KIND = 20261211, 12
-VALIDATION_SEED, VALIDATION_PER_KIND = 20261212, 6
+# Seeded samples of parsed documents per (form, kind), each excluding the documents of the samples before it. The
+# first two were hand-checked against the documents and used to find parser defects (fixed before this run; the
+# design doc lists them). The last is drawn after the fixes and hand-checked without changing the parser, so its
+# agreement is not tuned to it.
+SAMPLES = (("audit_sample", 20261211, 12), ("second_audit_sample", 20261212, 6), ("validation_sample", 20261213, 6))
 # Companies the G15 draft names (security_master CIKs for the tickers SUPN, KPTI, FNMA, FMCC, CSBB, DYNR): their
 # listing evidence is printed whole, so the draft's venue statements about them rest on filings, not on Tiingo's
 # venue today.
@@ -151,9 +151,12 @@ def main(out: Path, acceptance: Path) -> dict:
             out[f"{f} {k}"] = sorted(rng.sample(pool, min(n, len(pool))), key=lambda p: (p["cik"], p["accession"]))
         return out
 
-    audit = sample(AUDIT_SEED, AUDIT_PER_KIND, set())
-    seen = {(p["cik"], p["accession"]) for v in audit.values() for p in v}
-    validation = sample(VALIDATION_SEED, VALIDATION_PER_KIND, seen)
+    samples, seen = {}, set()
+    for name, seed, n in SAMPLES:
+        docs_ = sample(seed, n, seen)
+        seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
+        samples[name] = {"seed": seed, "per_kind": n, "excludes": "the documents of the samples before it",
+                         "documents": docs_}
 
     def nest(counter: collections.Counter) -> list[dict]:
         return [dict(zip(("window", "family", "year", "status"), k), n=n) for k, n in sorted(counter.items())]
@@ -186,9 +189,7 @@ def main(out: Path, acceptance: Path) -> dict:
             {"accepted": ev.accepted.strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": ev.kind, "exchanges": sorted(ev.exchanges),
              "reason": ev.reason} for ev in sorted(by.get(cik, []), key=lambda x: x.accepted) if ev.kind != "NONE"]
             for cik, tk in NAMED.items()},
-        "audit_sample": {"seed": AUDIT_SEED, "per_kind": AUDIT_PER_KIND, "documents": audit},
-        "validation_sample": {"seed": VALIDATION_SEED, "per_kind": VALIDATION_PER_KIND,
-                              "excludes": "the audit sample's documents", "documents": validation},
+        **samples,
     }
 
 

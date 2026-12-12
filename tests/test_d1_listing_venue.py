@@ -411,3 +411,17 @@ def test_cover_none_under_label_variants():
             "Ticker symbol(s) Name of each exchange on which registered {x} Indicate by check mark")
     for x in ("None None None", "N/A N/A N/A"):
         assert V.parse_8k_cover(T0, page.format(x=x)).reason == "8-K: cover says none", x
+
+
+def test_other_names_for_common_equity_and_hyphenated_exchange_names():
+    for c in ("Registered Shares", "Restricted voting shares, par value $0.001", "Subordinate Voting Shares"):
+        assert V.classify_title(c) is True, c
+        assert V.parse_form25(T0, _25NSE.format(x="New York Stock Exchange LLC", c=c)).kind == "REM", c
+    assert [n for _, _, n in V.exchanges_in("TOFUTTI BRANDS INC., NYSE-MKT")] == ["NYSE American"]
+
+
+def test_form25_for_another_class_is_not_a_break_even_without_a_readable_exchange():
+    page = ("NOTIFICATION OF REMOVAL Commission File Number: 001-13610 ACME TRUST (Exact name of Issuer as specified "
+            "in its charter, and name of Exchange where security is listed) (Address of Issuer's principal executive "
+            "offices) Series L Preferred Stock, $0.001 par value (Description of class of securities) Please place")
+    assert V.parse_form25(T0, page).kind == "NONE"
