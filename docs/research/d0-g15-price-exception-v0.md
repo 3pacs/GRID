@@ -424,7 +424,10 @@ events before that are UNKNOWN and refused, however large the company. The count
 5. **One annual cover per stretch.** A 10-K cover read in 2010 sets the state until the next listing filing, which
    may be years later. This is the same assumption as for 8-K covers: every removal files a Form 25 under the
    company's CIK. Removals before 2005 were filed on paper. A company delisted before 2005 shows that on its first
-   10-K cover from 2010, which is read.
+   10-K cover from 2010, which is read. Because only the first cover of each kind is read in a stretch, a later 8-K
+   cover cannot override the stretch's 10-K cover when the 8-K came first (second review of #1672). Where that 10-K
+   is a break, the state stays unknown to the stretch's end: 143 stretches, in 20 of which the 8-K had shown the
+   company listed. **This leans toward refusal.**
 6. **Misreads.** The hand checks (§3.7) found readings that can keep a company listed: Form 25 descriptions listing
    several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
    after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
@@ -899,8 +902,12 @@ covers after a removal. These six draw from the three v0 sources only, so they a
   under the 12(g) heading (a listed company read as not listed or unknown), two exchanges in a column layout, and
   "None" tables behind unknown labels (read as breaks). 11 of the 96 were also in the first run's audit sample,
   because that sample was drawn from another run. On the other 85: 67 agree, 17 conservative, 1 wrong. No other 10-K
-  reading in the sample names an exchange the filer's common is not on. The review of #1672 hand-checked 61 more
-  10-K covers of its own draw and found the same kind only: three co-registrant subsidiaries.
+  reading in the sample names an exchange the filer's common is not on. The two reviews of #1672 hand-checked 61
+  and 43 more 10-K covers of their own draws and found the same kind only: five co-registrant subsidiaries. The
+  second also found two conservative kinds: a table whose labels print under the values, with its heading lost,
+  reads as empty (5 of the 157 empty readings; DigitalGlobe, a NYSE company, read as not listed), and a footnote
+  about leaving one exchange breaks a cover whose common stays on another (Caterpillar). The "20 documents" moved
+  by the late fix are 21 (CIK, accession) pairs: one joint 10-KT came back under another CIK.
 
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
   For the 50 proving readings it is about 7 %, and for 1 wrong in the 96 10-K covers about 5.7 %. These measure the reader, not events, and the reviewer weighs them.
