@@ -656,12 +656,17 @@ def test_a_10k_cover_moves_the_state_and_a_later_filing_overrides_it():
     assert V.status_at([k_nyse, rem, k_again], _at("2016-01-04"))[0] == V.UNKNOWN
 
 
-def test_any_10k_cover_after_a_proving_8k_cover_voids_the_proof():
+def test_a_10k_cover_after_a_proving_8k_cover_voids_the_proof_unless_it_says_the_same():
     p = _e("2019-06-03", "COVER", reason=V.COVER_NONE, form="8-K")
-    silent = V.parse_10k_cover(_at("2020-03-02"), "ANNUAL REPORT no cover table here")
-    loud = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), "10-K: cover says none", form="10-K")
-    for later in (dataclasses.replace(silent, form="10-K"), loud):
-        assert V.proof_not_listed([p, later], _at("2021-01-04")) is None
+    silent = dataclasses.replace(V.parse_10k_cover(_at("2020-03-02"), "ANNUAL REPORT no cover table here"), form="10-K")
+    empty = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), "10-K: cover table empty", form="10-K")
+    listed = V.Evidence(_at("2020-03-02"), "COVER", frozenset({"Nasdaq"}), form="10-K")
+    for later in (silent, empty, listed):
+        assert V.proof_not_listed([p, later], _at("2021-01-04")) is None, later.reason
+    for reason in V.ANNUAL_AGREES:
+        agrees = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), reason, form="10-K")
+        assert V.proof_not_listed([p, agrees], _at("2021-01-04")) == V.COVER_NONE
+        assert V.proof_not_listed([agrees], _at("2021-01-04")) is None  # never proof by itself
 
 
 def test_a_10k_cover_that_cannot_be_read_makes_the_state_unknown():

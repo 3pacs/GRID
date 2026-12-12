@@ -340,6 +340,10 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     return _parse_cover(accepted, raw, "8-K")
 
 
+#: 10-K readings that agree with a proving 8-K cover: passed over by ``proof_not_listed``, never proof themselves.
+ANNUAL_AGREES = ("10-K: " + COVER_NONE.split(": ", 1)[1], "10-K: " + COVER_OTC_ONLY.split(": ", 1)[1])
+
+
 def parse_10k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     """A 10-K's (or 10-KT's) cover table, read as an 8-K cover is (operator, 2026-12-11: "Yes, add 10-K covers").
     Its readings carry the prefix ``10-K:``, so none is in :data:`PROOF_REASONS`: a 10-K cover moves the venue state
@@ -583,8 +587,9 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     After the proving cover, **any** listing or registration-change filing voids the proof, whatever it was read as.
     An 8-A12B read as NONE ("Common Stock and associated Preferred Stock Purchase Rights" read as rights) may be the
     company's uplisting, and the rule reads only one cover per stretch, so nothing else would catch it. Only an 8-K
-    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over, and
-    neither is a 10-K cover of any reading (an unreadable one is a break).
+    that says nothing (no readable 12(b) table) is passed over, and so is a later 10-K cover that says the same thing
+    (``ANNUAL_AGREES``: "None", or the common on an OTC venue only). A 10-K cover read any other way, or unreadable
+    (a break), voids the proof. Evidence with no ``form`` is never passed over.
 
     **Before** the proving cover, the company must have no open 12(b) registration (third review of #1671). A cover
     filed between a company's 8-A12B and its first day of trading often still says "None", and the rule reads only
@@ -596,7 +601,7 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     before = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
     last: int | None = None
     for i, ev in enumerate(before):
-        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS):
+        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS) and ev.reason not in ANNUAL_AGREES:
             last = i
     if last is None:
         return None
