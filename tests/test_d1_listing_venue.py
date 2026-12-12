@@ -6,6 +6,7 @@ filings (8-A12B tables, Form 25 and 25-NSE notices, 8-K covers), shortened.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -612,3 +613,156 @@ def test_a_none_cover_within_ten_days_of_a_removal_of_a_cover_known_listing_is_n
     after = _e("2020-01-17", "COVER", reason=V.COVER_NONE, form="8-K")
     assert V.proof_not_listed([listed, rem, inside], _at("2021-01-04")) is None
     assert V.proof_not_listed([listed, rem, after], _at("2021-01-04")) == V.COVER_NONE
+
+
+# ------------------------------------------------- the 10-K cover, a fourth source (operator, 2026-12-11)
+
+_K = ("FORM 10-K ANNUAL REPORT PURSUANT TO SECTION 13 OR 15(d) For the fiscal year ended December 31, 2013 ACME CORP "
+      "Securities registered pursuant to Section 12(b) of the Act: {rows} Securities registered pursuant to Section "
+      "12(g) of the Act: None Indicate by check mark if the registrant is a well-known seasoned issuer")
+
+
+def test_one_annual_cover_per_stretch_from_2010_and_never_an_amendment():
+    rows = [_row("10-K", "2009-03-02", "a"), _row("10-K", "2010-03-01", "b"), _row("10-K/A", "2010-04-30", "c"),
+            _row("10-K", "2011-03-01", "d"), _row("25-NSE", "2012-01-10", "e"), _row("10-K/A", "2012-03-01", "f"),
+            _row("10-KT", "2012-06-01", "g"), _row("8-K", "2019-06-03", "h"), _row("10-K", "2020-03-02", "i")]
+    assert [r["accession"] for r in V.cover_candidates(rows)] == ["b", "g", "h"]
+
+
+def test_a_10k_cover_sets_the_state_like_an_8k_cover_but_never_proves():
+    listed = V.parse_10k_cover(T0, _K.format(rows="Title of each class Name of each exchange on which registered "
+                                                   "Common Stock, $.01 par value New York Stock Exchange"))
+    assert (listed.kind, listed.exchanges) == ("COVER", frozenset({"NYSE"}))
+    none = V.parse_10k_cover(T0, _K.format(rows="None"))
+    assert (none.kind, none.exchanges, none.reason) == ("COVER", frozenset(), "10-K: cover says none")
+    otc = V.parse_10k_cover(T0, _K.format(rows="Common Stock OTC Bulletin Board"))
+    assert (otc.kind, otc.reason) == ("COVER", "10-K: common class on an OTC venue only")
+    for ev in (none, otc):
+        assert ev.reason not in V.PROOF_REASONS
+        assert V.proof_not_listed([dataclasses.replace(ev, form="10-K")], T0 + timedelta(days=30)) is None
+    assert V.parse_10k_cover(T0, "ANNUAL REPORT no cover table here").reason == "10-K: no 12(b) cover table"
+
+
+def test_a_10k_cover_moves_the_state_and_a_later_filing_overrides_it():
+    k_nyse = V.Evidence(_at("2012-03-01"), "COVER", frozenset({"NYSE"}), form="10-K", accession="k")
+    assert V.status_at([k_nyse], _at("2013-01-02"))[0] == V.LISTED
+    rem = V.Evidence(_at("2014-05-01"), "REM", frozenset({"NYSE"}), form="25-NSE")
+    assert V.status_at([k_nyse, rem], _at("2015-01-02"))[0] == V.NOT_LISTED
+    # an older 10-K cover never overrides a later filing: the fold is in acceptance order
+    k_otc = V.Evidence(_at("2011-03-01"), "COVER", frozenset(), "10-K: common class on an OTC venue only", form="10-K")
+    assert V.status_at([k_nyse, k_otc], _at("2013-01-02"))[0] == V.LISTED
+    # a 10-K naming an exchange a removal dropped cannot re-list it
+    k_again = V.Evidence(_at("2015-03-02"), "COVER", frozenset({"NYSE"}), form="10-K")
+    assert V.status_at([k_nyse, rem, k_again], _at("2016-01-04"))[0] == V.UNKNOWN
+
+
+def test_a_10k_cover_after_a_proving_8k_cover_voids_the_proof_unless_it_says_the_same():
+    p = _e("2019-06-03", "COVER", reason=V.COVER_NONE, form="8-K")
+    silent = dataclasses.replace(V.parse_10k_cover(_at("2020-03-02"), "ANNUAL REPORT no cover table here"), form="10-K")
+    empty = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), "10-K: cover table empty", form="10-K")
+    listed = V.Evidence(_at("2020-03-02"), "COVER", frozenset({"Nasdaq"}), form="10-K")
+    for later in (silent, empty, listed):
+        assert V.proof_not_listed([p, later], _at("2021-01-04")) is None, later.reason
+    for reason in V.ANNUAL_AGREES:
+        agrees = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), reason, form="10-K")
+        assert V.proof_not_listed([p, agrees], _at("2021-01-04")) == V.COVER_NONE
+        assert V.proof_not_listed([agrees], _at("2021-01-04")) is None  # never proof by itself
+
+
+def test_a_10k_cover_that_cannot_be_read_makes_the_state_unknown():
+    reg = V.Evidence(_at("2012-01-03"), "REG", frozenset({"NYSE"}), form="8-A12B")
+    for raw in ("ANNUAL REPORT no cover table here", _K.format(rows="Common Stock, $0.001 par value"),
+                _K.format(rows="Nil Nil")):
+        ev = dataclasses.replace(V.parse_10k_cover(_at("2013-03-01"), raw), form="10-K")
+        assert ev.kind == "BREAK", raw
+        assert V.status_at([reg, ev], _at("2013-06-03"))[0] == V.UNKNOWN
+    # the 8-K reader keeps NONE: an 8-K cover that cannot be read leaves the state as it was
+    assert V.parse_8k_cover(T0, "no cover here").kind == "NONE"
+
+
+def test_a_10k_table_with_no_end_is_not_read():
+    runaway = _K.format(rows="Common Stock AGNC The Nasdaq Global Select Market").replace(
+        " Securities registered pursuant to Section 12(g) of the Act: None Indicate by check mark if the registrant is "
+        "a well-known seasoned issuer", " " + "the Fed suspended the runoff of its portfolio " * 400)
+    ev = V.parse_10k_cover(T0, runaway)
+    assert (ev.kind, ev.reason) == ("BREAK", "10-K: cover table has no end")
+    ended = runaway.replace("the Fed suspended", "The aggregate market value of the voting stock held by "
+                            "non-affiliates. the Fed suspended", 1)
+    assert V.parse_10k_cover(T0, ended).exchanges == frozenset({"Nasdaq"})
+
+
+def test_an_otc_common_row_beside_an_exchange_row_is_a_break():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock LONE Nasdaq Global Select Market Common Stock LONEQ "
+                                                  "OTC Pink"))
+    assert (ev.kind, ev.reason) == ("BREAK", V.COVER_BOTH)
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock LONE Nasdaq Global Select Market * The common stock "
+                                                  "began trading on the Pink Open Market"))
+    assert ev.kind == "BREAK"
+
+
+def test_10k_heading_and_label_variants():
+    under = ("Securities registered under Section 12(b) of the Exchange Act: Title of each class Name of each exchange on "
+             "which registered Common Stock, par value $.025 New York Stock Exchange Securities registered under Section "
+             "12(g) of the Exchange Act: None Indicate by check mark if the registrant is a well-known seasoned issuer")
+    assert V.parse_10k_cover(T0, under).exchanges == frozenset({"NYSE"})
+    lost_heading = ("telephone number 212-438-1000 Title of each class Name of exchange on which registered Common Stock "
+                    "— $1 par value New York Stock Exchange Securities registered pursuant to Section 12(g) of the Act: "
+                    "None Indicate by check mark if the Registrant is a well-known seasoned issuer")
+    assert V.parse_10k_cover(T0, lost_heading).exchanges == frozenset({"NYSE"})
+    later_table = ("FORM 10-K Indicate by check mark whether ... Title of each class Name of each exchange on which "
+                   "registered Common Stock New York Stock Exchange")
+    assert V.parse_10k_cover(T0, later_table).reason == "10-K: no 12(b) cover table"
+    for rows in ("None ​", "(Title of each class) None", "Title of each share None None"):
+        assert V.parse_10k_cover(T0, _K.format(rows=rows)).reason == "10-K: cover says none", rows
+    # the 8-K reader is unchanged: no "under" heading, no zero-width clean-up
+    assert V.parse_8k_cover(T0, under).reason == "8-K: no 12(b) cover table"
+
+
+def test_10k_column_layout_or_sentence_with_one_exchange_reads_the_common_class_on_it():
+    for rows in ("Common Stock, $1.00 Par Value Series B Participating Cumulative Preferred Stock Purchase Rights "
+                 "New York Stock Exchange New York Stock Exchange",
+                 "Each class is registered on the New York Stock Exchange: Common Stock ($.30 par value) Preferred Stock",
+                 "Common Stock, par value $1-2/3 Warrants to purchase shares of Common Stock New York Stock Exchange "
+                 "(NYSE) NYSE"):
+        ev = V.parse_10k_cover(T0, _K.format(rows=rows))
+        assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"NYSE"})), rows
+    # two venues, no common class, OTC, or a delisting: not read this way
+    for rows in ("Common Stock Preferred Stock New York Stock Exchange NYSE American",
+                 "7.75% Notes due 2030 New York Stock Exchange 6.10% Notes due 2044 New York Stock Exchange",
+                 "Common Stock Warrants OTC Pink OTC Pink",
+                 "Common Stock Warrants New York Stock Exchange (the NYSE suspended trading and filed a Form 25)"):
+        ev = V.parse_10k_cover(T0, _K.format(rows=rows))
+        assert not (ev.kind == "COVER" and ev.exchanges), rows
+    # the 8-K reader keeps its own rule
+    col = ("Common Stock, $1.00 Par Value Series B Participating Cumulative Preferred Stock Purchase Rights "
+           "New York Stock Exchange New York Stock Exchange")
+    assert V.parse_8k_cover(T0, _COVER.format(rows=col)).kind == "NONE"
+
+
+def test_10k_table_ends_at_every_12g_heading_variant_and_drops_split_labels():
+    for tail in ("Securities registered under Section 12(g) of the Act: Common Stock",
+                 "Securities registered pursuant to 12(g) of the Act: Common Stock",
+                 "Securities to be registered pursuant to Section 12(g) of the Act: Common Stock"):
+        doc = ("Securities registered under Section 12(b) of the Exchange Act: None " + tail +
+               " Indicate by check mark if the registrant is a well-known seasoned issuer")
+        assert V.parse_10k_cover(T0, doc).reason == "10-K: cover says none", tail
+    for rows in ("Title of each class – None Name of each exchange on which registered – Not applicable",
+                 "Securities registered pursuant to Section 12(b) of the Act: Title of each class - Name of each exchange "
+                 "on which registered None", "which registered None None"):
+        assert V.parse_10k_cover(T0, _K.format(rows=rows)).reason == "10-K: cover says none", rows
+    # common stock under 12(b) with no exchange named stays unreadable: the exchange is not known
+    assert V.parse_10k_cover(T0, _K.format(rows="Common Stock, $0.001 par value")).kind == "BREAK"
+
+
+def test_10k_one_exchange_rule_does_not_count_a_spac_class_included_in_the_units():
+    spac = ("Units, each consisting of one Class A ordinary share and one-third of one redeemable warrant LHC.U New York "
+            "Stock Exchange Class A ordinary shares included as part of the units LHC New York Stock Exchange Redeemable "
+            "warrants included as part of the units LHCWS New York Stock Exchange")
+    ev = V.parse_10k_cover(T0, _K.format(rows=spac))
+    assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), "10-K: no class read as common")
+    assert V.parse_8k_cover(T0, _COVER.format(rows=spac)).exchanges == frozenset()  # as the 8-K reader reads it
+    par = spac.replace("Class A ordinary shares included", "Class A ordinary shares, par value $0.0001 per share, included")
+    assert V.parse_10k_cover(T0, _K.format(rows=par)).reason == "10-K: no class read as common"  # a decimal par value
+    own_row = ("Units, each consisting of one share of Class A common stock and one-third of one warrant MBAC.U New York "
+               "Stock Exchange Class A Common Stock, par value $0.0001 per share MBAC New York Stock Exchange")
+    assert V.parse_10k_cover(T0, _K.format(rows=own_row)).exchanges == frozenset({"NYSE"})

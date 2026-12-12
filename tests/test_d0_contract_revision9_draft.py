@@ -53,6 +53,7 @@ def test_the_statement_names_this_exact_draft_and_the_base_pin():
     assert lines["draft_sha256"] == hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
     assert lines["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
     assert '"go with both recommendations"' in STATEMENT and '"Yes, all three"' in STATEMENT
+    assert '"Yes, add 10-K covers"' in STATEMENT
     assert "qualifies nothing and admits nothing" in STATEMENT
 
 
@@ -152,3 +153,11 @@ def test_the_protective_sentences_survive_word_for_word():
                  "**Until the reviewer has signed the admission manifest and G14 is closed, no input may carry `ADMITTED`.**",
                  "- **Forward period:** C₀'s retrieval time and durable-visibility receipt must both be at or before D."):
         assert out.count(must) == FILE.count(must) >= 1, must
+
+
+def test_the_venue_rule_names_four_sources_and_keeps_proof_with_the_8k_cover():
+    s10_8 = between(applied(), "### 10.8 Revision 9", "<!-- D0-CONTRACT-BODY-END -->")
+    assert '"Yes, add 10-K covers"' in s10_8
+    assert "10-K (or 10-KT) cover page from 2010" in s10_8 and "10-K/A or 10-KT/A is never read" in s10_8
+    assert "A 10-K cover never proves a company unlisted by itself." in s10_8
+    assert "makes the status unknown; it never makes it listed" in s10_8

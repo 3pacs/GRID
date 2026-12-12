@@ -327,10 +327,13 @@ OTC question left open in revision 2. The exception is **not** widened to over-t
 venue rule built from SEC EDGAR listing filings excludes them. An event is read under the exception only when
 the rule shows its company's common stock registered on a US national securities exchange **throughout the
 event's price request**: from the first of the 61 window sessions through the acceptance. Every other event is
-refused and counted. The rule is `analysis/d1_listing_venue.py` (`RULE_VERSION` `d1-g15-venue-rule-v0`), tested by
+refused and counted. The rule is `analysis/d1_listing_venue.py` (`RULE_VERSION` `d1-g15-venue-rule-v1`), tested by
 `tests/test_d1_listing_venue.py`.
 
-**Evidence.** The rule reads three kinds of filing, under the company's CIK:
+The operator added a fourth source later the same day: "Yes, add 10-K covers" (relayed on #1129). Version v0 of the
+rule (#1671) read three sources; v1 adds the 10-K cover, as below.
+
+**Evidence.** The rule reads four kinds of filing, under the company's CIK:
 
 - **Form 8-A12B** (and 8-A12B/A): a class registered under Exchange Act §12(b) on a named exchange. Only rows
   whose class is common (or ordinary) stock count. A row for rights, warrants, units, notes, preferred or
@@ -340,6 +343,26 @@ refused and counted. The rule is `analysis/d1_listing_venue.py` (`RULE_VERSION` 
 - **From 2019-05-02, the 8-K cover's 12(b) table.** The table lists each class, its symbol and its exchange, or
   says "None". The cover sets the common stock's exchanges exactly, so "None", a table with no common class, or a
   common class shown on an OTC venue (OTC Pink, OTCQX, OTC Bulletin Board) all mean not listed.
+- **From 2010, the 10-K cover's 12(b) table** (10-K and 10-KT). It is read as the 8-K cover is and sets the
+  exchanges as of its acceptance. A later 8-A12B, Form 25 or 8-K cover overrides it, and an older cover never
+  overrides a later filing, because the state is folded in acceptance order. "None" or an OTC-only cover means
+  not listed. An unreadable cover, or one with no 12(b) table, makes the state unknown, as the ruling says; it is a
+  break, so a listing known from earlier filings does not carry past it. (An 8-K cover that cannot be read still
+  leaves the state as it was, as in v0. The hand check found 10-K tables that say "None" in forms the reader does
+  not know, which would otherwise keep an earlier listing.) A table that runs past 15,000 characters without an end
+  marker is not read. Amendments (10-K/A, 10-KT/A) are never read. Nothing shows that an amendment restates the
+  12(b) classes as of its own acceptance, and the operator's condition admits one only if that can be shown. A
+  10-K cover moves the state but never proves a company unlisted: kind (b) stays with the 8-K cover. Besides "None"
+  and OTC only, two more 10-K readings set the state to not listed: an empty table and a table with no row read as
+  common. The ruling names only the first two. All four are refused either way, as kind (a), and none can prove
+  kind (b), so this changes only the refusal's label. Three layouts are read for 10-K covers only:
+  - headings that say "registered under Section 12(b)";
+  - a table whose heading did not survive rendering but whose own labels ("Title of each class ... Name of each
+    exchange on which registered") come before the cover's first check box;
+  - a table laid out by column or naming its exchange in a sentence ("Each class is registered on the New York
+    Stock Exchange"). When such a table names a common class and exactly one venue, and that venue is an exchange,
+    the common class is read as on it. A SPAC's "Class A shares included as part of the units" does not count as a
+    common class here, as the row reader does not count it.
 
 Three registration-change forms that the rule does not parse are breaks: 10-12B, 8-K12B and 15-12B. So are a
 listing filing whose table cannot be read and a paper or missing document. After a break, the state is unknown
@@ -367,15 +390,14 @@ first, since it takes effect ten days after filing. Then the state is empty in b
 refused.
 
 **Which covers are read.** Between two listing or registration-change filings, a cover can only confirm or reset
-the state, so the rule reads one cover per stretch: the first 8-K filed on or after 2019-05-02. Later 8-Ks in a
-stretch are not read (`cover_candidates`). This assumes that every removal of a company's common stock from an
+the state, so the rule reads one cover of each kind per stretch: the first 8-K filed on or after 2019-05-02 and the
+first 10-K or 10-KT filed on or after 2010-01-01. Later covers in a stretch are not read (`cover_candidates`). This assumes that every removal of a company's common stock from an
 exchange files a Form 25 or 25-NSE under the company's CIK. A removal filed under another CIK, or not on EDGAR, is
 missed until the next stretch.
 
 **Unknown is refused, never assumed listed.** A company that listed before EDGAR (before the mid-1990s) and filed
-no 8-A12B on EDGAR has no listing evidence until its first cover from 2019-05-02. Its events before that are
-UNKNOWN and refused, however large the company. The count is in §3.7. This is the ruling's cost on the
-development window, and it is reported, not argued away.
+no 8-A12B on EDGAR has no listing evidence until its first cover: a 10-K from 2010 or an 8-K from 2019-05-02. Its
+events before that are UNKNOWN and refused, however large the company. The count is in §3.7.
 
 **Limits of the rule** (each leans toward refusal unless it says otherwise):
 
@@ -383,27 +405,40 @@ development window, and it is reported, not argued away.
    is filed. Between suspension and filing, the rule still says LISTED. **This one leans the other way.** Item
    3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured. An 8-K
    cover whose table speaks of a delisting or suspension ("filed a Form 25 to delist", "began trading on the OTC")
-   is now a break, not a listing (fifth review of #1671): 104 covers.
+   is now a break, not a listing (fifth review of #1671): 105 covers. Two rules added with the 10-K source apply to
+   8-K covers too: a common class shown on an exchange and on an OTC venue is a break (sixth review of #1671), and
+   "Pink Open Market" and "not currently listed" are delisting text. Of v0's 8-K readings only one changed: an 8-K
+   cover of 2020 (accession 0001193125-20-293233) read as Nasdaq in v0 is now a break, by "Pink Open Market". A
+   Form 25-NSE before it had already dropped Nasdaq, so no event moved.
 2. **Class reading is textual.** A common-stock row is recognised by its title. A title wrapped around the
    exchange column is handled only at the end of a table. Because rights trade with the common stock on the same
    exchange, reading a rights row as common would name an exchange the common stock is on.
 3. **Co-registrant covers.** A cover filed jointly by a parent and its subsidiaries lists every registrant's
    classes. A subsidiary CIK can be read as listed on its parent's row. Such subsidiaries rarely have a price file
-   of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`).
+   of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`). 10-K covers of utility and
+   bank holding groups are often joint too, so this applies to them as well, mostly through the one-exchange rule:
+   the review of #1672 counted 181 joint 10-K covers with 276 listed readings, at least 72 under a CIK other than
+   the filer's. **This one leans the other way** for a subsidiary that has a price file of its own.
 4. **Exchange names by city.** Older tables name exchanges by city ("New York", "Pacific"). These are read only
    inside a 12(b) table, and only when no full name is found there.
-5. **Annual-report covers are not read here.** The 10-K cover has listed the 12(b) classes and exchanges since long
-   before 2019, and would cover most UNKNOWN events in 2012–2018. The operator ruled on 2026-12-11 to add it as a
-   fourth source ("Yes, add 10-K covers"). It comes in a follow-up PR with its own receipt and hand check; this
-   revision implements the three sources.
+5. **One annual cover per stretch.** A 10-K cover read in 2010 sets the state until the next listing filing, which
+   may be years later. This is the same assumption as for 8-K covers: every removal files a Form 25 under the
+   company's CIK. Removals before 2005 were filed on paper. A company delisted before 2005 shows that on its first
+   10-K cover from 2010, which is read.
 6. **Misreads.** The hand checks (§3.7) found readings that can keep a company listed: Form 25 descriptions listing
    several classes, and a class written after its label. The fifth review of #1671 found another, clustered right
    after Form 25s where random samples barely reach: a cover's footnote about the delisting read as a common row on
    the delisting exchange. All are fixed. A cover may no longer re-list an exchange a removal dropped unless a new
    8-A12B on it came in between (the state becomes unknown), and a cover that speaks of a delisting is a break. A
-   sample of 30 first covers after a removal then found none in that direction. The samples bound the rate only
-   loosely (0 of 78, 0 of 30), so **this limit also leans the other way**, at a rate not measured beyond them.
-   Misreads toward refusal remain, and are counted (§3.7).
+   sample of 30 first covers after a removal then found none in that direction. The 10-K audit found unreadable
+   "None" tables that would have kept an earlier listing; an unreadable 10-K cover is now a break. The samples bound
+   the rate only loosely (0 of 78, 0 of 30, and 1 of 96 10-K covers, a subsidiary under limit 3), so **this limit also leans the other way**, at a
+   rate not measured beyond them. Misreads toward refusal remain, and are counted (§3.7).
+7. **A registration counts from its acceptance, not from the first exchange trade** (sixth review of #1671). An
+   event whose price request starts within days after the 8-A12B that made the state listed can include closes
+   from before the first exchange trade. Most such companies are new listings with no closes before listing,
+   which the universe refuses for too little history. **This one leans the other way.** The sixth review of #1671
+   counted 55, 132 and 283 events whose price request starts within 3, 7 and 14 days of such a registration.
 
 **Reported with every look:** the counts of events refused by venue status and reason.
 
@@ -412,7 +447,7 @@ count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, 
 - **Provably not a member** (outside the universe, not an exclusion). This needs proof: an 8-K cover whose 12(b)
   table explicitly says "None" (or "N/A", "Not applicable"), or shows the common class only over the counter, with
   no listing or registration-change filing of any kind accepted after it and before the acceptance, however that
-  filing was read (`proof_not_listed`). An 8-A12B read as rights could still be the company's uplisting, and only
+  filing was read, and no 10-K cover unless it says the same ("None", or OTC only) (`proof_not_listed`). An 8-A12B read as rights could still be the company's uplisting, and only
   one cover is read per stretch, so a later filing of any kind voids the proof.
 
   The cover must also not be stale. From the filings accepted before it, the venue state must not be LISTED, and no
@@ -439,7 +474,8 @@ count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, 
   - an empty table.
 
   Foreign issuers' exchange registrations (Forms 20-FR12B and 40-FR12B) are not collected. Such an issuer rarely
-  files an 8-K cover.
+  files an 8-K cover. Neither is the 8-K12G3, a successor's 12(g) registration (sixth review of #1671): it says
+  nothing about an exchange.
 - **Missing data** (counts as an exclusion): every other refusal, including a member the rule cannot show listed
   through its price request.
 
@@ -690,83 +726,123 @@ evening), 55,061 of 55,066 agree; the other 5 are on names Tiingo lists today as
 not point-in-time). The after-D differences are KPTI (one key, read as a rounding) and SUPN (37 keys; attributed, by
 inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)). They do not show anything about the generation's 2012–2025 rows (§2.8).
 
-### 3.7 Listing venue receipt (measured 2026-12-11)
+### 3.7 Listing venue receipt (measured 2026-12-11, 10-K covers added 2026-12-12)
 
-Receipt: `docs/research/d0-receipts/g15_venue.result.json`, from three stages, all free and read-only EDGAR:
+Receipt: `docs/research/d0-receipts/g15_venue.result.json`, rule `d1-g15-venue-rule-v1`, from three stages, all free
+and read-only EDGAR:
 
-- `g15_venue_filings.py` lists every G2 filer's listing, removal and registration-change filings, and its 8-Ks from
-  2019-05-02, from the EDGAR submissions index;
+- `g15_venue_filings.py` lists every G2 filer's listing, removal and registration-change filings, its 8-Ks from
+  2019-05-02 and its 10-Ks and 10-KTs from 2010, from the EDGAR submissions index;
 - `g15_venue_fetch.py` reads the documents with GRID's SEC client and User-Agent, at half the SEC's request rate;
 - `g15_venue_receipt.py` parses them, checking each document's sha256 against the fetch manifest, and applies the
-  rule at every D1 event.
+  rule at every D1 event, with the four sources and again with the three of v0.
 
 No price, volume, universe row or outcome is read. The run's code revision, input hashes and the pinned calendar are
-in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `b5415938…55a5`, 13,766
+in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `33f0ee85…706066`, 17,029
 CIKs), the input of the G3 refusal measurement (contract revision 9 draft, §10.8 rules 4 and 5).
 
 **Documents read:** 12,740 8-A12B and 2,099 8-A12B/A; 1,624 Form 25 and 10 25/A; 9,407 25-NSE and 164 25-NSE/A;
-16,320 8-K covers. Not readable: 74 8-A12B documents not found on EDGAR, and 4 8-A12B and 311 Form 25 on paper.
-Each of those is a break. Stage 1 read all 19,437 of G2's stored EDGAR histories. G2's manifest lists 19,437, all
-`OK` (checked read-only on 2026-12-11), so no older page of a filer's history is missing (review of #1671, note 11).
+16,320 8-K covers; 22,253 10-K and 45 10-KT covers (the first of each kind in each stretch, from 2010). Not
+readable: 74 8-A12B documents not found on EDGAR, and 4 8-A12B and 311 Form 25 on paper. Each of those is a break.
+Every planned 10-K cover was read (two failed once on a server error and were read on the retry). Not read, by
+the operator's condition: 19,062 10-K/A and 89 10-KT/A in the same histories. Stage 1 read all 19,437 of G2's
+stored EDGAR histories. G2's manifest lists 19,437, all `OK` (checked read-only on 2026-12-11), so no older page of
+a filer's history is missing (review of #1671, note 11).
 
-**Cover readings:** 9,429 covers name an exchange for the common class, and 104 more would but speak of a delisting
-(a break). 2,252 say "None" (or "N/A", "Not applicable")
-and 326 show the common only over the counter. These two are the readings that prove a company unlisted (§2.9).
-Two more readings are not listed but prove nothing: 548 empty tables (labels only, or the heading straight before
-the next section) and 819 tables with rows but none read as common. 2,842 more have no readable table and leave the
-state as it was. Each evidence line keeps its form and accession, so every reading can be traced to its document.
+**8-K cover readings** (one changed from v0, limit 1): 9,428 covers name an exchange for the common class, and 105 more would
+but speak of a delisting (a break). 2,252 say "None" (or "N/A", "Not applicable") and 326 show the common only over
+the counter. Only these two readings, on an 8-K cover, can prove a company unlisted, and only under the further
+conditions of §2.9. Two more readings are not listed but prove nothing: 548 empty tables (labels only, or the
+heading straight before the next section) and 819 tables with rows but none read as common. 2,842 more have no
+readable table and leave the state as it was.
 
-**Events proven unlisted at the acceptance** (`proof_not_listed` for every filer: a proving cover, nothing listed or
-registered open before it, no listing filing of any kind after it: `proven_not_listed_at_acceptance`). All are in
-the holdout, because covers are read from 2019-05-02 and these are counts only:
-- 8,078 single-filer events by a "None" cover;
-- 1,310 by an OTC-only cover;
-- 529 co-registrant events.
+**10-K cover readings** (22,298):
+- 12,164 name an exchange for the common class, 511 of them by the one-exchange rule (§2.9);
+- 7,050 say "None", 228 show the common only over the counter, 157 are empty and 1,022 have no row read as common;
+  each of these sets the state to not listed;
+- 20 are breaks for what they say: 18 speak of a delisting, and 2 show a common class on an exchange and an OTC
+  venue;
+- 1,657 are breaks because they cannot be read: 940 tables unreadable, 18 with a class title unreadable, 698 10-Ks
+  with no 12(b) table, and 1 table with no end.
 
-The stale-cover rule moved 2,158 single-filer events (1,809 and 349) back to kind (a): 1,860 after the third review
-of #1671, 285 after the fourth, 13 after the fifth. Of the 2,578 proving covers in the evidence, 266 follow a listed
-state or a registration still open at the cover (or a removal not yet in effect) and prove nothing.
+Each evidence line keeps its form and accession, so every reading can be traced to its document.
+
+**Events proven unlisted at the acceptance** (`proof_not_listed` for every filer: a proving 8-K cover, nothing
+listed or registered open before it, no listing filing of any kind after it, and no 10-K cover after it that reads
+otherwise: `proven_not_listed_at_acceptance`). All are in the holdout, because 8-K covers are read from 2019-05-02
+and these are counts only:
+- 7,827 single-filer events by a "None" cover;
+- 1,279 by an OTC-only cover;
+- 514 co-registrant events.
+
+The 10-K source moved 282 single-filer events (251 and 31) and 15 co-registrant events back to kind (a): a later
+10-K cover read some other way. Before that, the stale-cover rule had moved 2,158 single-filer events back to kind
+(a) in the reviews of #1671. Of the 2,578 proving covers in the evidence, 281 prove nothing at their own acceptance
+(266 with three sources). Each follows a listed state, or a registration still open at the cover, or a removal not
+yet in effect.
 
 These are the candidates for kind (b). The G3 measurement decides each against the universe.
 
 **Events** (single-filer D1 events; the 417,870 D1 events also include 9,219 co-registrant events, reported
-separately):
+separately). Four sources, with the three of v0 (#1671) in brackets:
 
 | Window | Family | LISTED | UNKNOWN (refused) | NOT_LISTED (refused) |
 |---|---|---:|---:|---:|
-| development 2012–2018 | D1-F1 | 39,390 | 84,309 | 846 |
-| development 2012–2018 | D1-F2 | 21,724 | 61,148 | 1,505 |
-| holdout 2019–2025 | D1-F1 | 93,278 | 20,958 | 7,778 |
-| holdout 2019–2025 | D1-F2 | 47,566 | 17,657 | 12,492 |
+| development 2012–2018 | D1-F1 | 94,416 (39,390) | 10,333 (84,309) | 19,796 (846) |
+| development 2012–2018 | D1-F2 | 43,151 (21,724) | 11,625 (61,148) | 29,601 (1,505) |
+| holdout 2019–2025 | D1-F1 | 105,245 (93,278) | 5,418 (20,958) | 11,351 (7,778) |
+| holdout 2019–2025 | D1-F2 | 51,781 (47,566) | 7,296 (17,657) | 18,638 (12,492) |
 
 These are counts of event membership only. No holdout price, return or outcome was read to make them.
 
-- **Development.** Of the 145,457 UNKNOWN events, 116,500 have no listing evidence before the window. These are
-  mostly companies that listed before EDGAR and never filed an 8-A12B on it, so they wait for their first 2019
-  cover (§2.9). Every LISTED development event rests on an 8-A12B.
-- **Holdout.** 122,079 LISTED events rest on a cover and 18,765 on an 8-A12B. The fifth review's fixes moved 3,036
-  holdout events from LISTED to refused (3,068 more UNKNOWN, 32 fewer NOT_LISTED); development is unchanged.
-- Most NOT_LISTED events are companies whose first cover shows no exchange-listed common class: OTC, or no 12(b)
+**What the fourth source moved** (`single_filer_three_to_four_sources`, three sources → four):
+
+| Window | UNKNOWN → LISTED | UNKNOWN → NOT_LISTED | LISTED → NOT_LISTED | LISTED → UNKNOWN | NOT_LISTED → LISTED | NOT_LISTED → UNKNOWN |
+|---|---:|---:|---:|---:|---:|---:|
+| development | 82,820 | 44,175 | 3,652 | 2,855 | 140 | 641 |
+| holdout | 17,266 | 10,482 | 1,478 | 1,336 | 1,730 | 511 |
+
+- **Into LISTED.** Most are companies listed before EDGAR, which no v0 source showed listed until their first 2019
+  cover. The 1,870 events from NOT_LISTED are companies that a later 10-K shows listed: an uplisting whose 8-A12B
+  came before an 8-K cover still saying "None", an exchange transfer (VEREIT and HomeTrust moved to the NYSE), or an
+  8-K table read conservatively (a SPAC's units) followed by a 10-K with a plain common row. A check of the covers
+  behind them, before the parser was frozen, found SPAC tables read by the one-exchange rule against the row
+  reader's reading; that was fixed (§2.9). The review of #1672 found the same with a decimal par value ("par value
+  $0.0001 per share, included as part of the units"); its fix moved 63 holdout events back to NOT_LISTED.
+- **Out of LISTED.** 6,507 development and 2,814 holdout events leave LISTED. A 10-K cover saying "None" after an
+  old 8-A12B (a delisting whose Form 25 is not on EDGAR, such as a removal before 2005 filed on paper) makes them
+  NOT_LISTED. An unreadable 10-K cover makes them UNKNOWN.
+- **The break rule's cost.** 2,841 development and 1,242 holdout events would be LISTED if an unreadable 10-K cover
+  left the state as it was (`refused_only_because_a_silent_10k_cover_breaks`). They are refused under the operator's
+  words.
+- **What is left refused.** In the development window, 5,304 UNKNOWN events have no listing evidence before the
+  window, against 116,500 with three sources. 16,142 more were unknown at the window start, after a break or an
+  unreadable 10-K. Of the LISTED events, 131,792 development and 155,844 holdout rest on a cover (8-K or 10-K), and
+  5,775 and 1,182 on an 8-A12B.
+- Most NOT_LISTED events are companies whose cover shows no exchange-listed common class: OTC, "None", or no 12(b)
   class at all.
 
 **Named companies** (`named_companies`, every non-NONE filing):
 
 | Company | Filings |
 |---|---|
-| SUPN | 8-A12B Nasdaq 2012-04-20; cover Nasdaq 2019-05-07; 25 from Nasdaq 2026-11-02 |
-| KPTI | 8-A12B Nasdaq 2013-11-01; cover Nasdaq 2019-05-09 |
-| FNMA, FMCC | NYSE registration 2008; break 2010 (a 25 not read as common); covers with no exchange from 2019 |
-| CSBB | cover with no exchange, 2019-07-23 |
-| DYNR | no listing evidence |
+| SUPN | 8-A12B Nasdaq 2012-04-20; 10-K cover Nasdaq 2013-03-15; 8-K cover Nasdaq 2019-05-07; 25 from Nasdaq 2026-11-02 |
+| KPTI | 8-A12B Nasdaq 2013-11-01; 10-K cover Nasdaq 2014-03-21; 8-K cover Nasdaq 2019-05-09 |
+| FNMA, FMCC | NYSE registration 2008; 10-K cover NYSE 2010-02; break 2010-06 (a 25 not read as common); 10-K cover "None" 2011-02; covers with no exchange from 2019 |
+| CSBB | 10-K cover "None" 2010-03-26; 8-K cover OTC only 2019-07-23 |
+| DYNR | 10-K with no 12(b) table, 2010-03-31 (a break); nothing else |
 
-So the rule keeps SUPN and KPTI inside their listed lives. It refuses FNMA, FMCC and CSBB from 2019 as not listed,
-and DYNR as unknown. This is the filing record behind the §2.4 statements about them; Tiingo's venue today is not
+So the rule keeps SUPN and KPTI inside their listed lives. It refuses FNMA and FMCC from February 2011 and CSBB from
+March 2010 as not listed (v0: from 2019), and DYNR as unknown. This is the filing record behind the §2.4 statements about them; Tiingo's venue today is not
 used.
 
-**Hand checks.** Parsed documents were drawn in five seeded samples, each excluding the documents of the samples before
-it. The first four are drawn per form and kind: `audit_sample` (12 each), then `second_audit_sample`,
+**Hand checks.** Parsed documents were drawn in eight seeded samples, each excluding the documents of the samples
+before it. The first four are drawn per form and kind: `audit_sample` (12 each), then `second_audit_sample`,
 `first_validation_sample` and `validation_sample` (6 each), the last of which also splits 8-K covers by reading. The
-fifth, `proof_sample`, draws 20 from each proving cover reading.
+fifth, `proof_sample`, draws 20 from each proving cover reading, and the sixth, `after_removal_sample`, 30 first
+covers after a removal. These six draw from the three v0 sources only, so they are the same documents as in #1671
+(checked: identical in both receipts). The last two are 10-K covers, drawn per form, kind and reading:
+`annual_audit_sample` (6 each) and `annual_validation_sample` (8 each).
 
 - **First three samples.** Read against the documents and used to find defects. The third was drawn as the
   validation sample for #1671's first head. Its record is `g15_venue_first_validation.handcheck.json`: 55 of 60
@@ -809,8 +885,25 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
   stale-cover rule 5 of the 40 prove nothing (`final_rule` in the file), and that one is among them. In the
   validation sample, 3 of the 10 remaining proving covers prove nothing under the rule.
 
+- **10-K audit sample.** 81 covers from the first full run, read to find defects:
+  `g15_venue_annual_audit.handcheck.json`. 66 agree, 10 conservative, and 5 missed: tables saying "None" in a form
+  the reader did not know, which the parser of that run left as unread (so an earlier listing could carry past
+  them). The check led to the break rule for unreadable 10-K covers, table end markers and a length cap (one table
+  ran into the annual report and read "suspended" as a delisting), and the SPAC fix to the one-exchange rule. The
+  final receipt draws its own audit sample from its own readings, so its documents can differ from these 81.
+- **10-K validation sample.** 96 covers, up to 8 per form, kind and reading, drawn after the parser was frozen and
+  hand-checked: `g15_venue_annual_validation.handcheck.json`. The review of #1672 led to one more fix (the SPAC rule
+  with a decimal par value). It moved 20 documents of the seeded draw; those were hand-checked at the new revision,
+  and the 76 kept read the same. **77 agree, 18 conservative, 1 wrong.** The wrong one is a utility subsidiary on a
+  joint 10-K, read as on the NYSE by its parent's common row (limit 3). The conservative ones are SPAC and ADS classes not read as common, tables rendered out of order or
+  under the 12(g) heading (a listed company read as not listed or unknown), two exchanges in a column layout, and
+  "None" tables behind unknown labels (read as breaks). 11 of the 96 were also in the first run's audit sample,
+  because that sample was drawn from another run. On the other 85: 67 agree, 17 conservative, 1 wrong. No other 10-K
+  reading in the sample names an exchange the filer's common is not on. The review of #1672 hand-checked 61 more
+  10-K covers of its own draw and found the same kind only: three co-registrant subsidiaries.
+
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
-  For the 50 proving readings it is about 7 %. These measure the reader, not events, and the reviewer weighs them.
+  For the 50 proving readings it is about 7 %, and for 1 wrong in the 96 10-K covers about 5.7 %. These measure the reader, not events, and the reviewer weighs them.
 
 ## 4. What closing G15 needs
 
@@ -866,11 +959,11 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
 5. **Open before qualification:**
    - **Last bars of ended companies.** These are report-only in this draft (§2.7, §2.8), because an input
      exclusion would select on the company's future end. **The reviewer** may require an exclusion instead.
-   - **Annual-report covers.** With three sources most 2012–2018 events of companies listed before EDGAR are
-     UNKNOWN and refused (§3.7). The operator ruled on 2026-12-11 to add the 10-K cover's 12(b) table as a fourth
-     source. It comes in a follow-up PR, with its own receipt, hand check and revision 9 amendment.
+   - **Annual-report covers. Decided by the operator** ("Yes, add 10-K covers"): the 10-K cover's 12(b) table is a
+     fourth source from 2010 (§2.9), with its receipt and hand checks (§3.7). It is in the revision 9 draft.
    - **The venue rule's limits** (§2.9). The reviewer checks the rule, its hand-checked samples and the validation
-     result (§3.7). Two limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1), and misreads
+     result (§3.7). Four limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1), a
+     subsidiary read on its parent's row (limit 3), a registration counted before the first trade (limit 7), and misreads
      at a rate the validation sample bounds only loosely (limit 6). **The reviewer** decides whether they are acceptable as
      reported or need a further source or check.
 6. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,

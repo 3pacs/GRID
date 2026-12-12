@@ -13,6 +13,10 @@
 # reads the company list and the calendar, so it will not start without the address of the #1129 comment that
 # records the operator's answer on those two inputs (the tenth argument), which it keeps with the run.
 #
+# What is checked here, and what is not (sixth review of #1671): every file the run imports is fixed by the clean
+# clone at the merged commit; the module pin is a second check on the one file that measures. The operator's answer
+# is checked for its form only. The counts PR quotes the comment, and its reviewer checks that it says what is claimed.
+#
 # Usage (the copy that runs and its receipt name the private locations; this copy takes them as arguments):
 #   g3_refusals_run.sh <run-dir> <release-checkout> <python> <merged-commit> <module-sha256> \
 #       <universe.jsonl> <identity.jsonl> <tiingo-meta.json> <venue_evidence.jsonl.gz> <operator-answer-url>

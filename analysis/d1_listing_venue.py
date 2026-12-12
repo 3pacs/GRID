@@ -30,14 +30,18 @@ anything.
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
-RULE_VERSION = "d1-g15-venue-rule-v0"
+RULE_VERSION = "d1-g15-venue-rule-v1"  # v1: the 10-K cover is a fourth source (operator, 2026-12-11)
 COVER_FROM = date(2019, 5, 2)  # the 8-K cover's 12(b) table (FAST Act modernization, effective 2019-05-02)
+#: Annual-report covers are read from 2010: the first D1 events (2012) request closes from late 2011, so a cover
+#: filed from 2010 can set the state at their window start.
+ANNUAL_FROM = date(2010, 1, 1)
 
 OTC = "OTC"  # an over-the-counter venue named where a table names exchanges: not an exchange
 
@@ -49,6 +53,10 @@ REG_FORMS = ("8-A12B", "8-A12B/A")
 REM_FORMS = ("25", "25/A", "25-NSE", "25-NSE/A")
 BREAK_FORMS = ("10-12B", "10-12B/A", "8-K12B", "8-K12B/A", "15-12B", "15-12B/A")
 COVER_FORMS = ("8-K",)
+#: The annual report (and its transition-period form, the same cover). Amendments are never read: a 10-K/A need not
+#: restate the 12(b) classes as of its own acceptance (operator's condition, 2026-12-11), so all are ignored.
+ANNUAL_FORMS = ("10-K", "10-KT")
+ANNUAL_AMENDMENTS = ("10-K/A", "10-KT/A")
 
 # Venue names, most specific first; OTC venues come first and are not exchanges. Each pattern's match is masked before the next runs, so "NYSE American"
 # never also counts as "NYSE". Nasdaq's tiers (Global Select, Global, Capital) are one exchange, The Nasdaq Stock
@@ -310,8 +318,10 @@ COVER_NONE = "8-K: cover says none"
 COVER_OTC_ONLY = "8-K: common class on an OTC venue only"
 COVER_EMPTY = "8-K: cover table empty"
 COVER_DELISTING = "8-K: cover table speaks of a delisting"
+COVER_BOTH = "8-K: common class on an exchange and an OTC venue"
 _DELISTING = re.compile(
     r"delist|suspen(?:d|sion)|form\s+25\b|removed?\s+from\s+listing|remove\s+the\s+\w+(?:\s+\w+)?\s+from\s+listing"
+    r"|pink\s+open\s+market|not\s+(?:currently\s+)?(?:be\s+)?(?:listed|trad(?:ed|ing))\s+on"
     r"|ceased?\s+(?:to\s+)?trad|no\s+longer\s+(?:be\s+)?(?:listed|trad)|began\s+trading\s+(?:exclusively\s+)?(?:on|in)\s+the\s+"
     r"(?:otc|over)|quoted\s+on\s+the\s+otc|traded\s+(?:on|in)\s+the\s+(?:otc|over)", re.I)
 #: The cover readings that prove a company had no exchange-listed common equity (``proof_not_listed``).
@@ -327,34 +337,122 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     """An 8-K's cover table (filed 2019-05-02 or later): COVER with the exchanges of its common rows (empty when the
     table says "None", lists no common class, or names only an OTC venue); NONE when no table is found or a title is
     unreadable."""
-    seg = _table(to_text(raw), _COVER_HEAD, _COVER_END)
+    return _parse_cover(accepted, raw, "8-K")
+
+
+#: 10-K readings that agree with a proving 8-K cover: passed over by ``proof_not_listed``, never proof themselves.
+ANNUAL_AGREES = ("10-K: " + COVER_NONE.split(": ", 1)[1], "10-K: " + COVER_OTC_ONLY.split(": ", 1)[1])
+
+
+def parse_10k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
+    """A 10-K's (or 10-KT's) cover table, read as an 8-K cover is (operator, 2026-12-11: "Yes, add 10-K covers").
+    Its readings carry the prefix ``10-K:``, so none is in :data:`PROOF_REASONS`: a 10-K cover moves the venue state
+    but never proves a company unlisted (kind (b) stays with the 8-K cover, as the G3 ruling was drafted).
+
+    The operator's ruling: "an unreadable cover or one with no 12(b) table leaves the state UNKNOWN, never listed".
+    So every reading that is not a cover (an 8-K's ``NONE``) is a ``BREAK`` here: the state becomes unknown, and a
+    listing known from earlier filings does not carry past a 10-K whose table cannot be read. A hand check found
+    unreadable tables that say "None" in a form the reader does not know ("Nil", a label split across lines)."""
+    ev = _parse_cover(accepted, raw, "10-K")
+    return dataclasses.replace(ev, kind="BREAK") if ev.kind == "NONE" else ev
+
+
+#: A 10-K 12(b) table longer than this (characters) has no end marker the reader knows and is not read.
+ANNUAL_TABLE_MAX = 15000
+#: 10-K headings also say "registered under Section 12(b)" (older small-company covers).
+_ANNUAL_HEAD = (r"securities\s+registered\s+(?:or\s+to\s+be\s+registered\s+)?(?:pursuant\s+to|under)\s+section\s+"
+                r"12\s*\(\s*b\s*\)")
+#: A 10-K cover whose 12(b) heading did not survive rendering still has the table's own labels.
+_ANNUAL_LABEL_HEAD = (r"title\s+of\s+(?:each\s+)?class\W+(?:trading\s+symbol\(?s?\)?\W+)?name\s+of\s+(?:each\s+)?"
+                      r"exchange\s+on\s+which\s+registered")
+
+
+#: 10-K tables also end at "registered under Section 12(g)" or "registered pursuant to 12(g)".
+_ANNUAL_END = _COVER_END + (r"aggregate\s+market\s+value", r"documents\s+incorporated\s+by\s+reference",
+                            r"\bpart\s+i\b", r"securities\s+(?:to\s+be\s+)?registered\s+(?:pursuant\s+to|under)\s+(?:section\s+)?12\s*\(\s*g",)
+
+
+def _annual_segment(text: str) -> str | None:
+    seg = _table(text, _ANNUAL_HEAD, _ANNUAL_END)
+    if seg is not None:
+        return _annual_clean(seg)
+    first_check = re.search(r"indicate\s+by\s+check\s+mark", text, re.I)
+    label = re.search(_ANNUAL_LABEL_HEAD, text, re.I)
+    if label is None or first_check is None or label.start() > first_check.start():
+        return None  # only the cover's own table, before its first check box
+    seg = _table(text, _ANNUAL_LABEL_HEAD, _ANNUAL_END)
+    return None if seg is None else _annual_clean(seg)
+
+
+def _annual_clean(seg: str) -> str:
+    """Zero-width characters and the label variants older 10-K covers use ("(Title of each class)", "Title of each
+    share"), which the shared label list does not remove."""
+    seg = re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", " ", seg)
+    seg = re.sub(r"\(?\s*title\s+of\s+(?:each\s+)?(?:class|share)(?:es|s)?\s*\)?", " ", seg, flags=re.I)
+    seg = re.sub(r"(?:^|\s)[\u2013\u2014-]+(?=\s)", " ", seg)  # "Title of each class \u2013 None"
+    seg = re.sub(_ANNUAL_HEAD + r"(?:\s+of\s+the\s+(?:exchange\s+)?act)?\s*:?", " ", seg, flags=re.I)  # heading twice
+    seg = re.sub(r"\b(?:on\s+)?which\s+registered\b", " ", seg, flags=re.I)  # a label split across lines
+    return " ".join(seg.split()).strip(" :;,.")
+
+
+_IN_UNITS = re.compile(_COMMON_NOUN.pattern + r"(?:[^.;]|\.(?=\d)){0,60}?\bincluded\s+(?:as\s+(?:a\s+)?part\s+of|in)\s+the\s+units?\b",
+                       re.I)
+
+
+def _one_exchange_listing(seg: str) -> frozenset[str] | None:
+    """A 10-K table laid out by column (every title, then every exchange) or with the exchange in a sentence ("These
+    securities are registered on the New York Stock Exchange"): the rows cannot be paired, but when the table names
+    a common class and exactly one venue, an exchange, the common class is on it. A SPAC's "Class A shares included
+    as part of the units" is not counted as a common class here, as the row reader does not count it."""
+    names = {n for _, _, n in exchanges_in(seg)}
+    own = _IN_UNITS.sub(" ", seg)
+    if len(names) == 1 and OTC not in names and names_common_class(own) and not _DELISTING.search(seg):
+        return frozenset(names)
+    return None
+
+
+def _parse_cover(accepted: datetime, raw: bytes | str, label: str) -> Evidence:
+    def why(reason: str) -> str:
+        return f"{label}: {reason.split(': ', 1)[1]}"
+
+    text = to_text(raw)
+    seg = _annual_segment(text) if label == "10-K" else _table(text, _COVER_HEAD, _COVER_END)
     if seg is None:
-        return Evidence(accepted, "NONE", reason="8-K: no 12(b) cover table")
+        return Evidence(accepted, "NONE", reason=f"{label}: no 12(b) cover table")
+    if label == "10-K" and len(seg) > ANNUAL_TABLE_MAX:  # no end marker: the "table" runs into the report
+        return Evidence(accepted, "NONE", reason=f"{label}: cover table has no end")
     if _NONE.match(seg):
         # Only an explicit "None" / "N/A" / "Not applicable" is a statement. An empty table (labels only, or the
         # heading straight before the next section) still reads as not listed, but it proves nothing: absence of
         # text may be a rendering the reader did not catch.
         if re.search(r"\bnone\b|\bn/?a\b|not\s+applicable", seg, re.I):
-            return Evidence(accepted, "COVER", frozenset(), reason=COVER_NONE)
-        return Evidence(accepted, "COVER", frozenset(), reason=COVER_EMPTY)
+            return Evidence(accepted, "COVER", frozenset(), reason=why(COVER_NONE))
+        return Evidence(accepted, "COVER", frozenset(), reason=why(COVER_EMPTY))
     rows = table_rows(seg)
+    one = _one_exchange_listing(seg) if label == "10-K" else None
+    if not rows or any(r.common is None for r in rows) or not any(r.common for r in rows):
+        if one:
+            return Evidence(accepted, "COVER", one, reason=f"{label}: one exchange, common class named")
     if not rows:
-        return Evidence(accepted, "NONE", reason="8-K: cover table unreadable")
+        return Evidence(accepted, "NONE", reason=f"{label}: cover table unreadable")
     if any(r.common is None for r in rows):
-        return Evidence(accepted, "NONE", reason="8-K: a cover title is unreadable")
+        return Evidence(accepted, "NONE", reason=f"{label}: a cover title is unreadable")
     common = [r for r in rows if r.common]
     listed = frozenset(r.exchange for r in common if r.exchange != OTC)
     if listed and _DELISTING.search(seg):
         # A footnote in the table ("the NYSE suspended trading in the common stock and filed a Form 25") reads as a
         # common row on that exchange. A cover that speaks of delisting is not a listing (fifth review of #1671).
-        return Evidence(accepted, "BREAK", reason=COVER_DELISTING)
+        return Evidence(accepted, "BREAK", reason=why(COVER_DELISTING))
+    if listed and any(r.exchange == OTC for r in common):
+        # The common class on an exchange and on an OTC venue at once: a footnote or a stale row (sixth review).
+        return Evidence(accepted, "BREAK", reason=why(COVER_BOTH))
     if listed:
         return Evidence(accepted, "COVER", listed)
     if common:
-        return Evidence(accepted, "COVER", frozenset(), reason=COVER_OTC_ONLY)
+        return Evidence(accepted, "COVER", frozenset(), reason=why(COVER_OTC_ONLY))
     # Rows, none read as common. Not proof of anything: a title of listed common equity can be read as another class
     # ("Common Stock and associated Preferred Stock Purchase Rights", "Shares of Beneficial Interest").
-    return Evidence(accepted, "COVER", frozenset(), reason="8-K: no class read as common")
+    return Evidence(accepted, "COVER", frozenset(), reason=f"{label}: no class read as common")
 
 
 # ---------------------------------------------------------------------------------------------- the rule
@@ -489,7 +587,9 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     After the proving cover, **any** listing or registration-change filing voids the proof, whatever it was read as.
     An 8-A12B read as NONE ("Common Stock and associated Preferred Stock Purchase Rights" read as rights) may be the
     company's uplisting, and the rule reads only one cover per stretch, so nothing else would catch it. Only an 8-K
-    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over.
+    that says nothing (no readable 12(b) table) is passed over, and so is a later 10-K cover that says the same thing
+    (``ANNUAL_AGREES``: "None", or the common on an OTC venue only). A 10-K cover read any other way, or unreadable
+    (a break), voids the proof. Evidence with no ``form`` is never passed over.
 
     **Before** the proving cover, the company must have no open 12(b) registration (third review of #1671). A cover
     filed between a company's 8-A12B and its first day of trading often still says "None", and the rule reads only
@@ -501,7 +601,7 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     before = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
     last: int | None = None
     for i, ev in enumerate(before):
-        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS):
+        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS) and ev.reason not in ANNUAL_AGREES:
             last = i
     if last is None:
         return None
@@ -575,21 +675,25 @@ def evidence_from_json(obj: dict) -> Evidence:
 
 
 def cover_candidates(filings: Iterable[dict]) -> list[dict]:
-    """The 8-Ks whose covers are read for one company: in every stretch between two listing or registration
-    filings (any :data:`REG_FORMS`, :data:`REM_FORMS` or :data:`BREAK_FORMS`, whatever class), the first 8-K
-    filed on or after :data:`COVER_FROM`. The state a cover sets carries forward only until the next such filing,
-    so one cover per stretch is all the rule can use; later 8-Ks in the stretch are not read.
+    """The covers read for one company: in every stretch between two listing or registration filings (any
+    :data:`REG_FORMS`, :data:`REM_FORMS` or :data:`BREAK_FORMS`, whatever class), the first 8-K filed on or after
+    :data:`COVER_FROM` and the first 10-K or 10-KT (:data:`ANNUAL_FORMS`, never an amendment) filed on or after
+    :data:`ANNUAL_FROM`. Every removal files a Form 25 under the company's CIK, so the state a cover sets carries
+    forward until the next such filing; later covers in the stretch are not read.
 
     ``filings`` are one company's rows (``form``, ``accepted``, ``filing_date``), in any order."""
     rows = sorted(filings, key=lambda r: (r["accepted"], r.get("accession", "")))
     out: list[dict] = []
-    open_stretch = True
+    open_8k = open_annual = True
     for r in rows:
         if r["form"] in REG_FORMS + REM_FORMS + BREAK_FORMS:
-            open_stretch = True
-        elif r["form"] in COVER_FORMS and r["filing_date"] >= COVER_FROM.isoformat() and open_stretch:
+            open_8k = open_annual = True
+        elif r["form"] in COVER_FORMS and r["filing_date"] >= COVER_FROM.isoformat() and open_8k:
             out.append(r)
-            open_stretch = False
+            open_8k = False
+        elif r["form"] in ANNUAL_FORMS and r["filing_date"] >= ANNUAL_FROM.isoformat() and open_annual:
+            out.append(r)
+            open_annual = False
     return out
 
 

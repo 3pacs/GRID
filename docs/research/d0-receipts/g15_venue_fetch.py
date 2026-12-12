@@ -5,7 +5,7 @@ Free, read-only SEC EDGAR through GRID's existing fetcher and identity (``ingest
 filings only: no price, return, outcome, universe or acceptance row.
 
 Input: stage 1's ``venue_filings.jsonl.gz``. Reads, per filer, every :data:`analysis.d1_listing_venue.REG_FORMS`
-and :data:`~analysis.d1_listing_venue.REM_FORMS` document and the covers ``cover_candidates`` selects. Each document is
+and :data:`~analysis.d1_listing_venue.REM_FORMS` document and the 8-K and 10-K covers ``cover_candidates`` selects. Each document is
 kept as ``raw/<cik>/<accession>.gz`` with a line in ``raw.manifest.jsonl`` (url, bytes, sha256, retrieved_at,
 status ``OK``, ``NOT_FOUND``, ``PAPER`` or ``ERROR``). Resumable: a document already read (with its file), not found
 or on paper is not read again; an ``ERROR`` (retries exhausted on a server or network error) is read again on the
