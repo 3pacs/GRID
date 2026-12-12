@@ -56,7 +56,8 @@ mismatch rolls the transaction back.
 Dry run (READ ONLY) unless ``--apply``. ``--expect`` is the number of scored rows without a basis
 (771 on 2026-12-12). Prints one JSON summary. ``--evidence FILE`` writes the per-row evidence, and
 ``--apply`` requires it.
-Exit codes: 0 done; 4 wrong count; 3 another column changed (rolled back); 6 short write.
+Exit codes: 0 done; 4 wrong count; 3 the table changed since the dry read, or another column
+changed (rolled back); 6 short write. The evidence file is written before anything is.
 """
 
 from __future__ import annotations
@@ -134,7 +135,7 @@ class Evidence:
     price: float | None       # that price, when a stored price reproduces the stored return
     proof: str                # which stored price reproduced it, or why the basis is unknown
     captured_by: str | None = None   # the price was stored at or before this instant (closed_at)
-    captured_from: str | None = None  # ... and at or after this one (the capture row's first insert)
+    captured_from: str | None = None  # the newest capture shown to exist: its created_at (written by then)
 
 
 def _utc(ts: Any) -> datetime | None:
@@ -298,13 +299,17 @@ def basis_counts(conn: Connection) -> dict[str, int]:
     return {f"{b}{' (open)' if is_open else ''}": int(n) for b, is_open, n in rows}
 
 
-def run(engine: Engine, *, expect: int, apply: bool) -> tuple[dict[str, Any], list[Evidence], int]:
+def run(engine: Engine, *, expect: int, apply: bool,
+        evidence_path: str | None = None) -> tuple[dict[str, Any], list[Evidence], int]:
     """Return (summary, evidence, exit code)."""
     pg = engine.dialect.name == "postgresql"
     with engine.connect() as conn:
         if pg:
             conn.execute(text("SET TRANSACTION READ ONLY"))
         evidence = derive(conn)
+        if evidence_path:   # kept before anything is written: a failed file write stops the run here
+            with open(evidence_path, "w", encoding="utf-8") as fh:
+                json.dump([asdict(e) for e in evidence], fh, indent=1)
         before = table_fingerprint(conn)
         counts_before = basis_counts(conn)
         conn.rollback()
@@ -362,10 +367,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--apply needs --evidence FILE: the per-row evidence is kept with the write")
     from config import settings
 
-    summary, evidence, code = run(create_engine(settings.DB_URL), expect=args.expect, apply=args.apply)
-    if args.evidence:
-        with open(args.evidence, "w", encoding="utf-8") as fh:
-            json.dump([asdict(e) for e in evidence], fh, indent=1)
+    summary, _evidence, code = run(create_engine(settings.DB_URL), expect=args.expect, apply=args.apply,
+                                   evidence_path=args.evidence)
     print(json.dumps(summary, indent=2, default=str, sort_keys=True))
     return code
 

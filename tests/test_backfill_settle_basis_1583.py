@@ -87,6 +87,37 @@ def test_no_capture_shown_to_exist_but_one_may_have_is_unknown() -> None:
     assert ev.basis == bf.BASIS_UNKNOWN and "may have" in ev.proof
 
 
+def test_a_zero_spot_never_reproduces() -> None:
+    # Old formula at spot 0: an expired call. Only the newer possible capture has it; the existing
+    # capture is in the money and does not reproduce the stored EXPIRED.
+    expired_call = rec(outcome="EXPIRED", actual_return=-1.0)
+    signals = [(date(2026, 9, 18), 0.0, LATE, False), (date(2026, 9, 17), 105.0, EARLY, False)]
+    assert bf.classify(expired_call, signals, no_batches, no_raw).basis == bf.BASIS_UNKNOWN
+
+
+def test_by_value_price_is_left_out_when_two_reproducing_values_differ() -> None:
+    signals = [(date(2026, 9, 18), 105.0, LATE, False), (date(2026, 9, 17), 90.0, EARLY, False)]
+    batches = {date(2026, 9, 18): [(date(2026, 9, 18), 105.0000001, EARLY, False)]}
+    ev = bf.classify(rec(), signals, lambda d: batches.get(d, []), no_raw)
+    assert (ev.session, ev.price) == ("2026-09-18", None)
+
+
+def test_the_evidence_file_is_written_before_the_write(tmp_path, monkeypatch) -> None:
+    eng = _db()
+    path = tmp_path / "evidence.json"
+    seen = {}
+    real = bf.table_fingerprint
+
+    def spy(conn):
+        seen.setdefault("file_before_lock", path.exists())
+        return real(conn)
+
+    monkeypatch.setattr(bf, "table_fingerprint", spy)
+    _summary, evidence, code = bf.run(eng, expect=5, apply=True, evidence_path=str(path))
+    import json
+    assert code == 0 and seen["file_before_lock"] and len(json.loads(path.read_text())) == len(evidence) == 5
+
+
 def test_a_capture_written_exactly_at_closed_at_existed() -> None:
     ev = bf.classify(rec(), [(date(2026, 9, 18), 105.0, CLOSED, False)], no_batches, no_raw)
     assert (ev.basis, ev.session) == (bf.BASIS_CAPTURE, "2026-09-18")
