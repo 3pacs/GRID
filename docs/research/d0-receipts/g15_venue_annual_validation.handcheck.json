@@ -1,21 +1,23 @@
 {
  "schema": "g15-venue-handcheck/1",
  "checked_by": "Claude session, hand-read of each 10-K cover's 12(b) table, 2026-12-12",
- "code_revision": "cf80cddf8adb58fa011a74ed9695d8696bba2f53",
- "sample": "annual_validation_sample of g15_venue.result.json (seed 20261218, up to 8 per form, kind and reading; drawn after every parser fix, excluding the documents of the earlier samples of this run; the parser was not changed after this check). The first full run's audit sample (g15_venue_annual_audit.handcheck.json) was drawn from that run, not this one, so it is not excluded: the documents in both are marked.",
- "venue_evidence_sha256": "3dd62a9d507fe355a0dd89a6434ac849b88c3b3b64045bd31a79ba632a5f879e",
+ "code_revision": "345afaa698dac0bfff06d08688512bdc20dd7968",
+ "sample": "annual_validation_sample of g15_venue.result.json (seed 20261218, up to 8 per form, kind and reading; drawn after every parser fix, excluding the documents of the earlier samples of this run; the parser was not changed after this check, except once: the SPAC rule with a decimal par value, from the review of #1672; that fix moved 20 documents of the draw, which were hand-checked at the new revision, and the 76 kept read the same). The first full run's audit sample (g15_venue_annual_audit.handcheck.json) was drawn from that run, not this one, so it is not excluded: the documents in both are marked.",
+ "venue_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066",
  "verdicts": {
   "AGREE": "the reading matches the cover's 12(b) table",
   "CONSERVATIVE": "the reading leans toward refusal (a listed company read as not listed or unknown, or a None table read as a break); never proof",
   "WRONG": "the reading names an exchange the common is not listed on, or reads a company unlisted against its table"
  },
  "counts": {
-  "AGREE": 78,
-  "CONSERVATIVE": 18
+  "AGREE": 77,
+  "CONSERVATIVE": 18,
+  "WRONG": 1
  },
  "counts_not_in_the_audit_sample": {
-  "AGREE": 68,
-  "CONSERVATIVE": 17
+  "AGREE": 67,
+  "CONSERVATIVE": 17,
+  "WRONG": 1
  },
  "documents": [
   {
@@ -794,8 +796,8 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001213900-21-018879",
-   "cik": "0001820630",
+   "accession": "0001564590-22-014490",
+   "cik": "0001820209",
    "form": "10-K",
    "group": "10-K COVER no class read as common",
    "note": "a SPAC's Class A shares 'included as part of the units', not read as common (as the row reader reads them)",
@@ -805,8 +807,8 @@
    "verdict": "CONSERVATIVE"
   },
   {
-   "accession": "0001193125-22-091741",
-   "cik": "0001841845",
+   "accession": "0001213900-22-015538",
+   "cik": "0001841137",
    "form": "10-K",
    "group": "10-K COVER no class read as common",
    "note": "a SPAC's Class A shares 'included as part of the units', not read as common (as the row reader reads them)",
@@ -816,8 +818,8 @@
    "verdict": "CONSERVATIVE"
   },
   {
-   "accession": "0001104659-22-040254",
-   "cik": "0001847090",
+   "accession": "0001213900-22-016213",
+   "cik": "0001844908",
    "form": "10-K",
    "group": "10-K COVER no class read as common",
    "note": "a SPAC's Class A shares 'included as part of the units', not read as common (as the row reader reads them)",
@@ -827,8 +829,21 @@
    "verdict": "CONSERVATIVE"
   },
   {
-   "accession": "0001445305-14-000721",
-   "cik": "0000018349",
+   "accession": "0000092122-12-000016",
+   "cik": "0000044545",
+   "form": "10-K",
+   "group": "10-K COVER one exchange, common class named",
+   "note": "co-registrant (limit 3): the subsidiary filer is read as on the NYSE by the parent's common row; the subsidiary's own common is not listed",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "10-K: one exchange, common class named",
+   "verdict": "WRONG"
+  },
+  {
+   "accession": "0000930413-17-000391",
+   "cik": "0000773840",
    "form": "10-K",
    "group": "10-K COVER one exchange, common class named",
    "note": "",
@@ -840,8 +855,8 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0000950123-10-002597",
-   "cik": "0000077597",
+   "accession": "0000950123-10-017849",
+   "cik": "0001040829",
    "form": "10-K",
    "group": "10-K COVER one exchange, common class named",
    "note": "",
@@ -853,11 +868,11 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001193125-10-042906",
-   "cik": "0000104918",
+   "accession": "0001047469-10-010012",
+   "cik": "0001137411",
    "form": "10-K",
    "group": "10-K COVER one exchange, common class named",
-   "note": "",
+   "note": "also in the annual audit sample (read before the parser was frozen)",
    "parsed_exchanges": [
     "NYSE"
    ],
@@ -866,47 +881,8 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0000815097-17-000001",
-   "cik": "0000815097",
-   "form": "10-K",
-   "group": "10-K COVER one exchange, common class named",
-   "note": "",
-   "parsed_exchanges": [
-    "NYSE"
-   ],
-   "parsed_kind": "COVER",
-   "parsed_reason": "10-K: one exchange, common class named",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001193125-16-789187",
-   "cik": "0001048268",
-   "form": "10-K",
-   "group": "10-K COVER one exchange, common class named",
-   "note": "",
-   "parsed_exchanges": [
-    "Nasdaq"
-   ],
-   "parsed_kind": "COVER",
-   "parsed_reason": "10-K: one exchange, common class named",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001140361-18-039529",
-   "cik": "0001067294",
-   "form": "10-K",
-   "group": "10-K COVER one exchange, common class named",
-   "note": "",
-   "parsed_exchanges": [
-    "Nasdaq"
-   ],
-   "parsed_kind": "COVER",
-   "parsed_reason": "10-K: one exchange, common class named",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001398432-11-000258",
-   "cik": "0001428205",
+   "accession": "0001144204-11-022988",
+   "cik": "0001281922",
    "form": "10-K",
    "group": "10-K COVER one exchange, common class named",
    "note": "",
@@ -918,21 +894,47 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001104659-21-043356",
-   "cik": "0001823884",
+   "accession": "0000950123-10-020621",
+   "cik": "0001406587",
    "form": "10-K",
    "group": "10-K COVER one exchange, common class named",
    "note": "",
    "parsed_exchanges": [
-    "Nasdaq"
+    "NYSE"
    ],
    "parsed_kind": "COVER",
    "parsed_reason": "10-K: one exchange, common class named",
    "verdict": "AGREE"
   },
   {
-   "accession": "0001628280-22-024293",
-   "cik": "0000016099",
+   "accession": "0001193125-11-085106",
+   "cik": "0001410428",
+   "form": "10-K",
+   "group": "10-K COVER one exchange, common class named",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE American"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "10-K: one exchange, common class named",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001564590-21-008920",
+   "cik": "0001786248",
+   "form": "10-K",
+   "group": "10-K COVER one exchange, common class named",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "10-K: one exchange, common class named",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000950123-10-117218",
+   "cik": "0000007951",
    "form": "10-KT",
    "group": "10-KT COVER cover says none",
    "note": "",
@@ -942,8 +944,8 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001193125-11-055153",
-   "cik": "0000709804",
+   "accession": "0000046640-14-000006",
+   "cik": "0000046640",
    "form": "10-KT",
    "group": "10-KT COVER cover says none",
    "note": "",
@@ -953,8 +955,30 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001144204-14-057428",
-   "cik": "0000750199",
+   "accession": "0000091388-14-000007",
+   "cik": "0000091388",
+   "form": "10-KT",
+   "group": "10-KT COVER cover says none",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "10-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001368775-10-000013",
+   "cik": "0000718916",
+   "form": "10-KT",
+   "group": "10-KT COVER cover says none",
+   "note": "also in the annual audit sample (read before the parser was frozen)",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "parsed_reason": "10-K: cover says none",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-11-051265",
+   "cik": "0000804269",
    "form": "10-KT",
    "group": "10-KT COVER cover says none",
    "note": "",
@@ -969,28 +993,6 @@
    "form": "10-KT",
    "group": "10-KT COVER cover says none",
    "note": "",
-   "parsed_exchanges": [],
-   "parsed_kind": "COVER",
-   "parsed_reason": "10-K: cover says none",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0000950123-11-027965",
-   "cik": "0001352801",
-   "form": "10-KT",
-   "group": "10-KT COVER cover says none",
-   "note": "",
-   "parsed_exchanges": [],
-   "parsed_kind": "COVER",
-   "parsed_reason": "10-K: cover says none",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001368775-10-000013",
-   "cik": "0001368775",
-   "form": "10-KT",
-   "group": "10-KT COVER cover says none",
-   "note": "also in the annual audit sample (read before the parser was frozen)",
    "parsed_exchanges": [],
    "parsed_kind": "COVER",
    "parsed_reason": "10-K: cover says none",
@@ -1032,6 +1034,32 @@
    "verdict": "AGREE"
   },
   {
+   "accession": "0001000096-13-000031",
+   "cik": "0000727207",
+   "form": "10-KT",
+   "group": "10-KT COVER listed",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000840715-10-000016",
+   "cik": "0000840715",
+   "form": "10-KT",
+   "group": "10-KT COVER listed",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "parsed_reason": "",
+   "verdict": "AGREE"
+  },
+  {
    "accession": "0000950123-10-024345",
    "cik": "0000859475",
    "form": "10-KT",
@@ -1045,39 +1073,13 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001047469-10-010503",
-   "cik": "0000946581",
+   "accession": "0000950123-11-008168",
+   "cik": "0001084580",
    "form": "10-KT",
    "group": "10-KT COVER listed",
    "note": "",
    "parsed_exchanges": [
-    "Nasdaq"
-   ],
-   "parsed_kind": "COVER",
-   "parsed_reason": "",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001528930-20-000020",
-   "cik": "0001528930",
-   "form": "10-KT",
-   "group": "10-KT COVER listed",
-   "note": "",
-   "parsed_exchanges": [
-    "Nasdaq"
-   ],
-   "parsed_kind": "COVER",
-   "parsed_reason": "",
-   "verdict": "AGREE"
-  },
-  {
-   "accession": "0001213900-20-007501",
-   "cik": "0001553643",
-   "form": "10-KT",
-   "group": "10-KT COVER listed",
-   "note": "",
-   "parsed_exchanges": [
-    "Nasdaq"
+    "NYSE"
    ],
    "parsed_kind": "COVER",
    "parsed_reason": "",
@@ -1097,21 +1099,21 @@
    "verdict": "AGREE"
   },
   {
-   "accession": "0001062993-23-007500",
-   "cik": "0001852353",
+   "accession": "0001144204-19-003284",
+   "cik": "0001703956",
    "form": "10-KT",
    "group": "10-KT COVER listed",
-   "note": "also in the annual audit sample (read before the parser was frozen)",
+   "note": "",
    "parsed_exchanges": [
-    "NYSE American"
+    "Nasdaq"
    ],
    "parsed_kind": "COVER",
    "parsed_reason": "",
    "verdict": "AGREE"
   },
   {
-   "accession": "0001558370-24-004176",
-   "cik": "0001964789",
+   "accession": "0001897982-22-000023",
+   "cik": "0001897982",
    "form": "10-KT",
    "group": "10-KT COVER listed",
    "note": "also in the annual audit sample (read before the parser was frozen)",

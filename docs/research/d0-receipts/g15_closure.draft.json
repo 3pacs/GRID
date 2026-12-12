@@ -514,14 +514,14 @@
     },
     {
      "family": "D1-F1",
-     "n": 14607,
+     "n": 14606,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F1",
-     "n": 1853,
+     "n": 1854,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
@@ -535,14 +535,14 @@
     },
     {
      "family": "D1-F1",
-     "n": 15218,
+     "n": 15215,
      "status": "LISTED",
      "window": "holdout",
      "year": 2021
     },
     {
      "family": "D1-F1",
-     "n": 1770,
+     "n": 1773,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2021
@@ -556,14 +556,14 @@
     },
     {
      "family": "D1-F1",
-     "n": 16227,
+     "n": 16225,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F1",
-     "n": 1549,
+     "n": 1551,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
@@ -598,14 +598,14 @@
     },
     {
      "family": "D1-F1",
-     "n": 15186,
+     "n": 15184,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F1",
-     "n": 1352,
+     "n": 1354,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
@@ -661,14 +661,14 @@
     },
     {
      "family": "D1-F2",
-     "n": 7359,
+     "n": 7357,
      "status": "LISTED",
      "window": "holdout",
      "year": 2020
     },
     {
      "family": "D1-F2",
-     "n": 2825,
+     "n": 2827,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2020
@@ -703,14 +703,14 @@
     },
     {
      "family": "D1-F2",
-     "n": 6935,
+     "n": 6927,
      "status": "LISTED",
      "window": "holdout",
      "year": 2022
     },
     {
      "family": "D1-F2",
-     "n": 2513,
+     "n": 2521,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2022
@@ -724,14 +724,14 @@
     },
     {
      "family": "D1-F2",
-     "n": 7717,
+     "n": 7692,
      "status": "LISTED",
      "window": "holdout",
      "year": 2023
     },
     {
      "family": "D1-F2",
-     "n": 2393,
+     "n": 2418,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2023
@@ -745,14 +745,14 @@
     },
     {
      "family": "D1-F2",
-     "n": 7939,
+     "n": 7923,
      "status": "LISTED",
      "window": "holdout",
      "year": 2024
     },
     {
      "family": "D1-F2",
-     "n": 2211,
+     "n": 2227,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2024
@@ -766,14 +766,14 @@
     },
     {
      "family": "D1-F2",
-     "n": 7940,
+     "n": 7936,
      "status": "LISTED",
      "window": "holdout",
      "year": 2025
     },
     {
      "family": "D1-F2",
-     "n": 2134,
+     "n": 2138,
      "status": "NOT_LISTED",
      "window": "holdout",
      "year": 2025
@@ -824,7 +824,7 @@
      "window": "holdout"
     }
    ],
-   "venue_evidence_sha256": "3dd62a9d507fe355a0dd89a6434ac849b88c3b3b64045bd31a79ba632a5f879e",
+   "venue_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066",
    "validation_handcheck": {
     "AGREE": 63,
     "CONSERVATIVE": 15,
@@ -837,8 +837,9 @@
     }
    },
    "annual_validation_handcheck": {
-    "AGREE": 78,
+    "AGREE": 77,
     "CONSERVATIVE": 18,
+    "WRONG": 1,
     "file": "g15_venue_annual_validation.handcheck.json",
     "documents": 96
    }
@@ -847,7 +848,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "10b9022cdde9705a00ebcffa3c442be9f2cb184f8473f410e5c8013e198f91e6"
+   "sha256": "da1c90be15dd4a5c19ae332d154a9bad3f6e705c3aef31576cb9c924b39b3ffa"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -963,11 +964,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "5ba5804e66b8468ae516c5af2f82396158410db45ef53053e73b3f68fb5ab9f5"
+   "sha256": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "834d40fbe344c102b912dda872eca23ba4896f7d07b0660b26ffe8c87547e62a"
+   "sha256": "3c0e544d1b3dc2fe3a02f764dbabf9856f6fbadaa1d74fa81a64f70f98a9e176"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -979,11 +980,11 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_receipt.py",
-   "sha256": "527bc6d3f456e6b166401af08884df3059208995b4b3fc71b943a35a3cb44818"
+   "sha256": "c33773c06fab413427ed8f01611c144f6b5a219f3d0f3461eaf15ed8c86a0e4a"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "f43fbf973c15d8ba3f39dcacd92851568f8851f190895fb23ff58a11a5383795"
+   "sha256": "56627473cade5de8f60d7d6ce5d44386043d99ef40e39999af5d85f227f106ac"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
@@ -1015,7 +1016,7 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_annual_validation.handcheck.json",
-   "sha256": "5f6606936d733fef50e2e96afab053a4027fc6cad6dca67b018d6f5270785421"
+   "sha256": "92e66ac5b6b70b22f41ce1b28599ab7c26f458ac57f7974c18488b75f3d52a66"
   }
  ],
  "qualified": false,

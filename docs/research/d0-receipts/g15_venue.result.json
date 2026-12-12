@@ -769,8 +769,8 @@
      "reason": "10-K: no class read as common"
     },
     {
-     "accession": "0001104659-21-043652",
-     "cik": "0001826333",
+     "accession": "0001213900-21-017267",
+     "cik": "0001825413",
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
@@ -779,8 +779,8 @@
    ],
    "10-K COVER one exchange, common class named": [
     {
-     "accession": "0000092122-10-000009",
-     "cik": "0000044545",
+     "accession": "0000034903-18-000009",
+     "cik": "0000034903",
      "exchanges": [
       "NYSE"
      ],
@@ -789,8 +789,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0000092122-19-000006",
-     "cik": "0000066904",
+     "accession": "0001145443-10-000501",
+     "cik": "0000899715",
      "exchanges": [
       "NYSE"
      ],
@@ -799,8 +799,18 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001558370-20-001660",
-     "cik": "0001419242",
+     "accession": "0001193125-10-065742",
+     "cik": "0000934936",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "10-K",
+     "kind": "COVER",
+     "reason": "10-K: one exchange, common class named"
+    },
+    {
+     "accession": "0001193805-10-000390",
+     "cik": "0001055160",
      "exchanges": [
       "NYSE"
      ],
@@ -809,8 +819,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001104659-13-013502",
-     "cik": "0001490892",
+     "accession": "0001193125-10-040804",
+     "cik": "0001335258",
      "exchanges": [
       "NYSE"
      ],
@@ -819,18 +829,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001628280-18-003890",
-     "cik": "0001534120",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "10-K",
-     "kind": "COVER",
-     "reason": "10-K: one exchange, common class named"
-    },
-    {
-     "accession": "0001558370-22-004161",
-     "cik": "0001843762",
+     "accession": "0001354488-14-000897",
+     "cik": "0001436549",
      "exchanges": [
       "Nasdaq"
      ],
@@ -885,24 +885,16 @@
    ],
    "10-KT COVER cover says none": [
     {
-     "accession": "0000091388-14-000007",
-     "cik": "0000091388",
+     "accession": "0001193125-11-055153",
+     "cik": "0000709804",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
      "reason": "10-K: cover says none"
     },
     {
-     "accession": "0001368775-10-000013",
-     "cik": "0000718916",
-     "exchanges": [],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": "10-K: cover says none"
-    },
-    {
-     "accession": "0001193125-11-051265",
-     "cik": "0000804269",
+     "accession": "0001144204-14-057428",
+     "cik": "0000750199",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
@@ -917,16 +909,24 @@
      "reason": "10-K: cover says none"
     },
     {
-     "accession": "0001079973-10-000465",
-     "cik": "0001464305",
+     "accession": "0000950123-11-027965",
+     "cik": "0001352801",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
      "reason": "10-K: cover says none"
     },
     {
-     "accession": "0001683168-21-001891",
-     "cik": "0001819663",
+     "accession": "0001368775-10-000013",
+     "cik": "0001368775",
+     "exchanges": [],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": "10-K: cover says none"
+    },
+    {
+     "accession": "0001079973-10-000465",
+     "cik": "0001464305",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
@@ -935,20 +935,10 @@
    ],
    "10-KT COVER listed": [
     {
-     "accession": "0000079958-16-000138",
-     "cik": "0000079958",
+     "accession": "0001144204-16-087869",
+     "cik": "0000724742",
      "exchanges": [
-      "NYSE"
-     ],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": ""
-    },
-    {
-     "accession": "0000840715-10-000016",
-     "cik": "0000840715",
-     "exchanges": [
-      "Nasdaq"
+      "NYSE American"
      ],
      "form": "10-KT",
      "kind": "COVER",
@@ -965,10 +955,10 @@
      "reason": ""
     },
     {
-     "accession": "0001144204-14-011781",
-     "cik": "0001433607",
+     "accession": "0001528930-20-000020",
+     "cik": "0001528930",
      "exchanges": [
-      "NYSE American"
+      "Nasdaq"
      ],
      "form": "10-KT",
      "kind": "COVER",
@@ -987,6 +977,16 @@
     {
      "accession": "0001213900-24-021553",
      "cik": "0001859199",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0001558370-24-004176",
+     "cik": "0001964789",
      "exchanges": [
       "Nasdaq"
      ],
@@ -1612,24 +1612,24 @@
      "reason": "10-K: no class read as common"
     },
     {
-     "accession": "0001213900-21-018879",
-     "cik": "0001820630",
+     "accession": "0001564590-22-014490",
+     "cik": "0001820209",
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
      "reason": "10-K: no class read as common"
     },
     {
-     "accession": "0001193125-22-091741",
-     "cik": "0001841845",
+     "accession": "0001213900-22-015538",
+     "cik": "0001841137",
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
      "reason": "10-K: no class read as common"
     },
     {
-     "accession": "0001104659-22-040254",
-     "cik": "0001847090",
+     "accession": "0001213900-22-016213",
+     "cik": "0001844908",
      "exchanges": [],
      "form": "10-K",
      "kind": "COVER",
@@ -1638,8 +1638,8 @@
    ],
    "10-K COVER one exchange, common class named": [
     {
-     "accession": "0001445305-14-000721",
-     "cik": "0000018349",
+     "accession": "0000092122-12-000016",
+     "cik": "0000044545",
      "exchanges": [
       "NYSE"
      ],
@@ -1648,8 +1648,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0000950123-10-002597",
-     "cik": "0000077597",
+     "accession": "0000930413-17-000391",
+     "cik": "0000773840",
      "exchanges": [
       "NYSE"
      ],
@@ -1658,8 +1658,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001193125-10-042906",
-     "cik": "0000104918",
+     "accession": "0000950123-10-017849",
+     "cik": "0001040829",
      "exchanges": [
       "NYSE"
      ],
@@ -1668,8 +1668,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0000815097-17-000001",
-     "cik": "0000815097",
+     "accession": "0001047469-10-010012",
+     "cik": "0001137411",
      "exchanges": [
       "NYSE"
      ],
@@ -1678,28 +1678,8 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001193125-16-789187",
-     "cik": "0001048268",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "10-K",
-     "kind": "COVER",
-     "reason": "10-K: one exchange, common class named"
-    },
-    {
-     "accession": "0001140361-18-039529",
-     "cik": "0001067294",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "10-K",
-     "kind": "COVER",
-     "reason": "10-K: one exchange, common class named"
-    },
-    {
-     "accession": "0001398432-11-000258",
-     "cik": "0001428205",
+     "accession": "0001144204-11-022988",
+     "cik": "0001281922",
      "exchanges": [
       "NYSE American"
      ],
@@ -1708,10 +1688,30 @@
      "reason": "10-K: one exchange, common class named"
     },
     {
-     "accession": "0001104659-21-043356",
-     "cik": "0001823884",
+     "accession": "0000950123-10-020621",
+     "cik": "0001406587",
      "exchanges": [
-      "Nasdaq"
+      "NYSE"
+     ],
+     "form": "10-K",
+     "kind": "COVER",
+     "reason": "10-K: one exchange, common class named"
+    },
+    {
+     "accession": "0001193125-11-085106",
+     "cik": "0001410428",
+     "exchanges": [
+      "NYSE American"
+     ],
+     "form": "10-K",
+     "kind": "COVER",
+     "reason": "10-K: one exchange, common class named"
+    },
+    {
+     "accession": "0001564590-21-008920",
+     "cik": "0001786248",
+     "exchanges": [
+      "NYSE"
      ],
      "form": "10-K",
      "kind": "COVER",
@@ -1722,24 +1722,40 @@
    "10-KT BREAK no 12(b) cover table": [],
    "10-KT COVER cover says none": [
     {
-     "accession": "0001628280-22-024293",
-     "cik": "0000016099",
+     "accession": "0000950123-10-117218",
+     "cik": "0000007951",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
      "reason": "10-K: cover says none"
     },
     {
-     "accession": "0001193125-11-055153",
-     "cik": "0000709804",
+     "accession": "0000046640-14-000006",
+     "cik": "0000046640",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
      "reason": "10-K: cover says none"
     },
     {
-     "accession": "0001144204-14-057428",
-     "cik": "0000750199",
+     "accession": "0000091388-14-000007",
+     "cik": "0000091388",
+     "exchanges": [],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": "10-K: cover says none"
+    },
+    {
+     "accession": "0001368775-10-000013",
+     "cik": "0000718916",
+     "exchanges": [],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": "10-K: cover says none"
+    },
+    {
+     "accession": "0001193125-11-051265",
+     "cik": "0000804269",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
@@ -1748,22 +1764,6 @@
     {
      "accession": "0001448788-10-000012",
      "cik": "0001093903",
-     "exchanges": [],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": "10-K: cover says none"
-    },
-    {
-     "accession": "0000950123-11-027965",
-     "cik": "0001352801",
-     "exchanges": [],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": "10-K: cover says none"
-    },
-    {
-     "accession": "0001368775-10-000013",
-     "cik": "0001368775",
      "exchanges": [],
      "form": "10-KT",
      "kind": "COVER",
@@ -1798,6 +1798,26 @@
      "reason": ""
     },
     {
+     "accession": "0001000096-13-000031",
+     "cik": "0000727207",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
+     "accession": "0000840715-10-000016",
+     "cik": "0000840715",
+     "exchanges": [
+      "Nasdaq"
+     ],
+     "form": "10-KT",
+     "kind": "COVER",
+     "reason": ""
+    },
+    {
      "accession": "0000950123-10-024345",
      "cik": "0000859475",
      "exchanges": [
@@ -1808,30 +1828,10 @@
      "reason": ""
     },
     {
-     "accession": "0001047469-10-010503",
-     "cik": "0000946581",
+     "accession": "0000950123-11-008168",
+     "cik": "0001084580",
      "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": ""
-    },
-    {
-     "accession": "0001528930-20-000020",
-     "cik": "0001528930",
-     "exchanges": [
-      "Nasdaq"
-     ],
-     "form": "10-KT",
-     "kind": "COVER",
-     "reason": ""
-    },
-    {
-     "accession": "0001213900-20-007501",
-     "cik": "0001553643",
-     "exchanges": [
-      "Nasdaq"
+      "NYSE"
      ],
      "form": "10-KT",
      "kind": "COVER",
@@ -1848,18 +1848,18 @@
      "reason": ""
     },
     {
-     "accession": "0001062993-23-007500",
-     "cik": "0001852353",
+     "accession": "0001144204-19-003284",
+     "cik": "0001703956",
      "exchanges": [
-      "NYSE American"
+      "Nasdaq"
      ],
      "form": "10-KT",
      "kind": "COVER",
      "reason": ""
     },
     {
-     "accession": "0001558370-24-004176",
-     "cik": "0001964789",
+     "accession": "0001897982-22-000023",
+     "cik": "0001897982",
      "exchanges": [
       "Nasdaq"
      ],
@@ -3362,14 +3362,14 @@
    },
    {
     "family": "D1-F1",
-    "n": 14607,
+    "n": 14606,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F1",
-    "n": 1853,
+    "n": 1854,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
@@ -3383,14 +3383,14 @@
    },
    {
     "family": "D1-F1",
-    "n": 15218,
+    "n": 15215,
     "status": "LISTED",
     "window": "holdout",
     "year": 2021
    },
    {
     "family": "D1-F1",
-    "n": 1770,
+    "n": 1773,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2021
@@ -3404,14 +3404,14 @@
    },
    {
     "family": "D1-F1",
-    "n": 16227,
+    "n": 16225,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F1",
-    "n": 1549,
+    "n": 1551,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
@@ -3446,14 +3446,14 @@
    },
    {
     "family": "D1-F1",
-    "n": 15186,
+    "n": 15184,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F1",
-    "n": 1352,
+    "n": 1354,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
@@ -3509,14 +3509,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 7359,
+    "n": 7357,
     "status": "LISTED",
     "window": "holdout",
     "year": 2020
    },
    {
     "family": "D1-F2",
-    "n": 2825,
+    "n": 2827,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2020
@@ -3551,14 +3551,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 6935,
+    "n": 6927,
     "status": "LISTED",
     "window": "holdout",
     "year": 2022
    },
    {
     "family": "D1-F2",
-    "n": 2513,
+    "n": 2521,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2022
@@ -3572,14 +3572,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 7717,
+    "n": 7692,
     "status": "LISTED",
     "window": "holdout",
     "year": 2023
    },
    {
     "family": "D1-F2",
-    "n": 2393,
+    "n": 2418,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2023
@@ -3593,14 +3593,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 7939,
+    "n": 7923,
     "status": "LISTED",
     "window": "holdout",
     "year": 2024
    },
    {
     "family": "D1-F2",
-    "n": 2211,
+    "n": 2227,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2024
@@ -3614,14 +3614,14 @@
    },
    {
     "family": "D1-F2",
-    "n": 7940,
+    "n": 7936,
     "status": "LISTED",
     "window": "holdout",
     "year": 2025
    },
    {
     "family": "D1-F2",
-    "n": 2134,
+    "n": 2138,
     "status": "NOT_LISTED",
     "window": "holdout",
     "year": 2025
@@ -3647,7 +3647,7 @@
    },
    {
     "basis": "COVER",
-    "n": 155907,
+    "n": 155844,
     "window": "holdout"
    },
    {
@@ -3712,13 +3712,13 @@
     "window": "development"
    },
    {
-    "n": 157089,
+    "n": 157026,
     "reason": "listed through the window",
     "status": "LISTED",
     "window": "holdout"
    },
    {
-    "n": 171,
+    "n": 169,
     "reason": "COVER inside the window",
     "status": "NOT_LISTED",
     "window": "holdout"
@@ -3730,7 +3730,7 @@
     "window": "holdout"
    },
    {
-    "n": 28275,
+    "n": 28340,
     "reason": "not listed at the window start",
     "status": "NOT_LISTED",
     "window": "holdout"
@@ -3917,14 +3917,14 @@
    {
     "family": "D1-F1",
     "four_sources": "LISTED",
-    "n": 822,
+    "n": 814,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F1",
     "four_sources": "NOT_LISTED",
-    "n": 6696,
+    "n": 6704,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
@@ -3980,14 +3980,14 @@
    {
     "family": "D1-F2",
     "four_sources": "LISTED",
-    "n": 971,
+    "n": 916,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
    {
     "family": "D1-F2",
     "four_sources": "NOT_LISTED",
-    "n": 11270,
+    "n": 11325,
     "three_sources": "NOT_LISTED",
     "window": "holdout"
    },
@@ -4026,6 +4026,10 @@
   }
  },
  "evidence": {
+  "annual_amendments_not_read": {
+   "10-K/A": 19062,
+   "10-KT/A": 89
+  },
   "documents": {
    "10-K OK": 22253,
    "10-KT OK": 45,
@@ -4118,13 +4122,13 @@
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 1011,
+    "n": 1021,
     "reason": "10-K: no class read as common"
    },
    {
     "form": "10-K",
     "kind": "COVER",
-    "n": 520,
+    "n": 510,
     "reason": "10-K: one exchange, common class named"
    },
    {
@@ -4920,7 +4924,7 @@
  "inputs": {
   "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
   "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
-  "code_revision": "cf80cddf8adb58fa011a74ed9695d8696bba2f53",
+  "code_revision": "345afaa698dac0bfff06d08688512bdc20dd7968",
   "raw_manifest_sha256": "ef5f8de85e0a4b7efec92724a21a016791303217c3f09b8a2e868ed6ce71e565",
   "venue_filings_sha256": "08e05c5e3560a69943c5325c2c7502052927ff2c03ca08eafe1aa6d92333b640"
  },
@@ -6717,6 +6721,6 @@
  "venue_evidence": {
   "ciks": 17029,
   "file": "venue_evidence.jsonl.gz (one line per CIK: its parsed evidence, in acceptance order)",
-  "sha256": "3dd62a9d507fe355a0dd89a6434ac849b88c3b3b64045bd31a79ba632a5f879e"
+  "sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
  }
 }
