@@ -91,7 +91,9 @@ def _canon(value: Any, what: str) -> Any:
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, Mapping):
-        return {str(k): _canon(v, f"{what}.{k}") for k, v in value.items()}
+        if not all(isinstance(k, str) for k in value):
+            raise TypeError(f"{what}: keys must be strings")
+        return {k: _canon(v, f"{what}.{k}") for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_canon(v, f"{what}[]") for v in value]
     raise TypeError(f"{what}: unsupported type {type(value).__name__}")
@@ -113,6 +115,11 @@ def row_sha256(store: str, row: Mapping[str, Any]) -> str:
     for c in CONTENT_COLUMNS[store]:
         if c in _NUMERIC and isinstance(row[c], bool):
             raise TypeError(f"{c}: a boolean is not a number")
+    if store == "d1_edgar_filings" and not isinstance(row["acceptance_utc"], datetime):
+        raise TypeError("acceptance_utc must be a timezone-aware datetime")
+    if store == "d1_price_bars" and (not isinstance(row["session_date"], date)
+                                     or isinstance(row["session_date"], datetime)):
+        raise TypeError("session_date must be a date")
     content = {c: _canon(Decimal(row[c]) if c in _NUMERIC and isinstance(row[c], str) else row[c], c)
                for c in CONTENT_COLUMNS[store]}
     if store == "d1_edgar_filings":
@@ -132,7 +139,13 @@ def snapshot_body(records: Iterable[Mapping[str, Any]]) -> bytes:
     Each record is put in the canonical form ``row_sha256`` uses (numbers, dates, instants; booleans and nulls
     kept); a record is compact JSON with sorted keys; identical records count once; the records are sorted by
     that text and written as one JSON array. So the order a producer read them in, and a retry that read the same
-    rows, never change the hash: only a changed record makes a second version.
+    rows, never change the hash: only a changed record makes a second version. ``n_records`` is the count after
+    that deduplication.
+
+    Which columns a record carries, and its record-type tag (``security_master`` rows are ``{"t": "sm", ...}`` and
+    ``{"t": "si", ...}`` as ``analysis/d1_universe.py`` reads them), are fixed by the snapshot producer's PR
+    (readiness plan item 6) and checked by the independent reviewer who qualifies it. A date or instant is written
+    as text, so within a record it equals a string of the same text: a producer writes each column with one type.
     """
     texts = sorted({_dump(_canon(dict(r), "record")) for r in records})
     return ("[" + ",".join(texts) + "]").encode("ascii")

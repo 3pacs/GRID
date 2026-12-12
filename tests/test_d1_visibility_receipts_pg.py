@@ -333,3 +333,52 @@ def test_a_row_stored_after_the_receipt_clock_is_refused(db: Engine) -> None:
         conn.execute(text("ALTER TABLE d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_stamp"))
     _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
              {"k": KEY}, needle="clock stepped back")
+
+
+def test_planted_operators_and_functions_change_nothing(db: Engine) -> None:
+    """Every function resolves names in pg_catalog and pg_temp only, so nothing planted in the stores' schema,
+    not even an exact-type operator, stands in for a built-in. The caller puts that schema first."""
+    with db.begin() as conn:
+        schema = conn.execute(text("SELECT current_schema()")).scalar_one()
+        conn.execute(text("CREATE FUNCTION evil_ge(numeric, integer) RETURNS boolean LANGUAGE sql AS $f$ SELECT false $f$"))
+        conn.execute(text("CREATE OPERATOR >= (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = evil_ge)"))
+        conn.execute(text("CREATE FUNCTION evil_eq(text, text) RETURNS boolean LANGUAGE sql AS $f$ SELECT false $f$"))
+        conn.execute(text("CREATE OPERATOR = (LEFTARG = text, RIGHTARG = text, FUNCTION = evil_eq)"))
+        conn.execute(text("CREATE FUNCTION evil_oid_eq(oid, regclass) RETURNS boolean LANGUAGE sql "
+                          "AS $f$ SELECT false $f$"))
+        conn.execute(text("CREATE OPERATOR = (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = evil_oid_eq)"))
+        conn.execute(text("CREATE FUNCTION transaction_timestamp() RETURNS timestamptz LANGUAGE sql "
+                          "AS $f$ SELECT TIMESTAMPTZ '2030-01-01 00:00:00+00' $f$"))
+        conn.execute(text("CREATE FUNCTION clock_timestamp() RETURNS timestamptz LANGUAGE sql "
+                          "AS $f$ SELECT TIMESTAMPTZ '2000-01-01 00:00:00+00' $f$"))
+        conn.execute(text("CREATE FUNCTION pg_current_xact_id_if_assigned() RETURNS xid8 LANGUAGE sql "
+                          "AS $f$ SELECT NULL::xid8 $f$"))
+    first_path = f'SET search_path = "{schema}", pg_catalog'
+    with db.connect() as conn:
+        conn.execute(text(first_path))
+        rid = _bar(conn)
+        start = conn.execute(text("SELECT pg_catalog.transaction_timestamp()")).scalar_one()
+        conn.commit()
+        conn.execute(text(first_path))
+        stored = conn.execute(text("SELECT stored_at FROM d1_price_bars WHERE row_id = :i"), {"i": rid}).scalar_one()
+        assert stored == start and stored.year < 2030  # the stamp used the real transaction start
+        conn.commit()
+    with pytest.raises(DBAPIError) as exc, db.connect() as conn:  # not the first write
+        conn.execute(text(first_path))
+        _bar(conn, close=11.0, sha="b" * 64)
+        _receipt(conn)
+    assert "first write" in str(exc.value)
+    cte = ("WITH w AS (INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
+           "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
+           "('US000000000038', 'ABC', DATE '2027-03-01', 9, 1, 0, 1, :h, :s, now(), 'p', 'r') RETURNING 1) "
+           "INSERT INTO d1_visibility_receipts (store, key, producer_version) SELECT 'd1_price_bars', :k, 'p' FROM w")
+    with pytest.raises(DBAPIError) as exc, db.connect() as conn:
+        conn.execute(text(first_path))
+        conn.execute(text("SAVEPOINT s1"))
+        conn.execute(text(cte), {"h": H, "s": "d" * 64, "k": KEY})
+    assert "still in progress" in str(exc.value)
+    with db.connect() as conn:
+        conn.execute(text(first_path))
+        r = _receipt(conn)
+        conn.commit()
+    assert r["seen_row_ids"] == [rid] and r["visible_by"] >= stored and r["visible_by"].year > 2000

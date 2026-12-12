@@ -30,7 +30,7 @@ Three new tables hold every forward-D1 input GRID stores. Each is **insert-only 
 |---|---|---|---|
 | `d1_edgar_filings` | accession | One row per distinct observation of an EDGAR filing: form, filer CIKs, acceptance instant (clock 2), Items for an 8-K, the 12(b) cover table for an 8-K or 10-K cover, source URL, hash of the bytes fetched. It covers the 8-Ks of D1-F1 and D1-F2 and the forms the venue rule reads (8-A12B, Form 25 and 25-NSE, 10-12B, 8-K12B, 15-12B, 10-K and 10-KT covers, and their amendments). | the forward EDGAR collector (plan item 4) |
 | `d1_price_bars` | permanent id and session date | One row per distinct version of a Tiingo daily bar by permanent id: the raw open, close, volume, dividend and split factor, and the response hash. Adjusted prices are not stored: Tiingo restates a past bar's adjusted prices after every later dividend or split, which would make false revisions. They are derived at read time from the raw fields. A changed raw value is a second version of its key. | the price capture (plan item 5) |
-| `d1_snapshots` | kind and session date | One snapshot per kind per session, taken before D. `security_master`: the `security_master` and `security_identifiers` rows the universe run reads for that day's filers. `company_list`: Tiingo's company list (permanent id, ticker, active and depositary-receipt flags), which links tickers to permanent ids. On GRID's Tiingo plan it carries no sector outside the Dow 30 (`docs/reference/SMALLCAP_UNIVERSE.md`), so the sector source is set in revision 10. The body is gzip of `analysis/d1_visibility.snapshot_body`: every record in the same canonical form, each record counted once, records sorted by their text, one JSON array. `body_sha256` hashes that uncompressed text. So read order and a retry that read the same rows never change it. | the universe-and-identity run (plan item 6) |
+| `d1_snapshots` | kind and session date | One snapshot per kind per session, taken before D. `security_master`: the `security_master` and `security_identifiers` rows the universe run reads for that day's filers. `company_list`: Tiingo's company list (permanent id, ticker, active and depositary-receipt flags), which links tickers to permanent ids. On GRID's Tiingo plan it carries no sector outside the Dow 30 (`docs/reference/SMALLCAP_UNIVERSE.md`), so the sector source is set in revision 10. The body is gzip of `analysis/d1_visibility.snapshot_body`: every record in the same canonical form, each record counted once, records sorted by their text, one JSON array. `body_sha256` hashes that uncompressed text. So read order and a retry that read the same rows never change it, and `n_records` counts the records after deduplication. The columns each record carries and its type tag are fixed by the snapshot producer's PR (plan item 6), and its independent reviewer checks them before the producer is qualified. | the universe-and-identity run (plan item 6) |
 
 An identical re-observation is the same version. The unique constraint refuses it, so producers insert with `ON CONFLICT DO NOTHING`. Two different versions of one key are two rows, and the reader sees both. A snapshot retaken with other content is a second version too, so a retake before D excludes that day's events as revised: it is a repair, and it is counted.
 
@@ -60,7 +60,10 @@ The fill trigger (`d1_receipt_fill`, `BEFORE INSERT ... FOR EACH ROW`), in order
 
 A statement trigger, `d1_receipt_first_write`, refuses a receipt unless it is its transaction's first write. So a receipt transaction holds one `INSERT ... SELECT` and nothing else.
 
-After creation, every function's search_path is pinned with `ALTER FUNCTION ... SET search_path = pg_catalog, <stores' schema>, pg_temp`. `pg_catalog` comes first, so no function planted in the stores' schema can shadow a built-in inside a trigger. That covers `clock_timestamp`, `transaction_timestamp`, `pg_xact_status`, `to_regclass` and the operators. The second review of this design reproduced a back-dated `visible_by` through such a function when `pg_catalog` came second. `pg_temp` comes last, so no temporary table named like a store can shadow it; by default `pg_temp` is searched first. The caller's own search_path is never changed.
+After creation, every function's search_path is pinned with `ALTER FUNCTION ... SET search_path = pg_catalog, pg_temp`. No user schema is on it. The functions read the stores by name in the receipts table's own schema (`TG_TABLE_SCHEMA`, through `format('%I…')` and bound parameters), and every other name they use is a built-in.
+- **Why no user schema.** A function or operator planted in any schema on the path wins whenever `pg_catalog` has no exact match for its argument types, even with `pg_catalog` first. Reviews two and three each back-dated a receipt this way: first with a same-named `clock_timestamp()` while `pg_catalog` came second, then with an exact-type `>=(numeric, integer)` that turned off step 4's in-progress check.
+- **Why `pg_temp` last.** PostgreSQL never searches `pg_temp` for functions or operators. Listing it last also keeps a temporary table from shadowing a store, since by default `pg_temp` is searched first.
+- The caller's own search_path is never changed.
 
 **Retiring a producer.** Receipts are never edited. If a producer version proves defective, readers drop it from the reviewer-qualified list, and its keys become `UNPROVEN` until a qualified producer receipts them again, later.
 
@@ -125,8 +128,8 @@ A filing stored after the snapshot but before D has no identity rows stored by D
 - this document;
 - the DDL sketch;
 - the pure replay rule;
-- 29 pure tests;
-- 15 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 31 pure tests;
+- 16 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
 - insert-only on all four tables, also under `session_replication_role = replica`;
@@ -136,7 +139,7 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 - that a concurrent uncommitted row is not seen, and makes the strict replay `AMBIGUOUS` once it commits;
 - a receipt under REPEATABLE READ;
 - that a temporary table named like a store, with guard-named `ENABLE ALWAYS` triggers, does not shadow it inside the receipt (it fails without the search_path pin);
-- that a `clock_timestamp()` or `transaction_timestamp()` planted in the stores' schema does not back-date a receipt;
+- that functions and exact-type operators planted in the stores' schema, with that schema first on the caller's path, change neither `stored_at`, the first-write check, step 4 nor the receipt's clocks. Each of the four functions' pins is needed: unpin any one, or put the schema back on the pin, and this test fails;
 - step 6: a seen row stored after `visible_by` is refused;
 - a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
@@ -156,7 +159,7 @@ When the migration PR is ready, the approval it needs is:
 
 > **Approve merging the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` on every push deploy, so this one approval covers both the merge and the DDL. The migration is `docs/research/d1-forward-receipts-ddl-v0.sql` as reviewed, as one alembic revision. It:
 > 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, with their primary keys and sequences, unique constraints and three indexes. The tables are owned by the role that runs the migration. deploy.yml runs alembic with the runtime's database URL, so that is the runtime role `grid`. `grid` is also granted `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences;
-> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to `pg_catalog` first, then the stores' schema, then `pg_temp`;
+> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to `pg_catalog, pg_temp`, and reads the stores through the receipts table's own schema;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger, function or role.
 >

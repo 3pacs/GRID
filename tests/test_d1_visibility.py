@@ -167,6 +167,8 @@ def test_the_filing_hash_sorts_ciks_and_items_and_ignores_the_bytes() -> None:
     ("d1_edgar_filings", dict(FILING, filer_ciks=["320193"]), ValueError),
     ("d1_edgar_filings", dict(FILING, items=["Item 2.02"]), ValueError),
     ("d1_edgar_filings", dict(FILING, filer_ciks=[]), ValueError),
+    ("d1_edgar_filings", dict(FILING, acceptance_utc="2027-03-01T21:00:00Z"), TypeError),
+    ("d1_edgar_filings", dict(FILING, cover_12b={1: "x"}), TypeError),
 ])
 def test_the_row_hash_refuses_bad_input(store, row_, exc) -> None:
     with pytest.raises(exc):

@@ -196,7 +196,8 @@ BEGIN
     END IF;
     guards := ARRAY[NEW.store || '_insert_only', NEW.store || '_no_truncate', NEW.store || '_stamp'];
     SELECT count(*) INTO n_always FROM pg_trigger
-     WHERE tgrelid = to_regclass(NEW.store) AND tgname = ANY (guards) AND tgenabled = 'A';
+     WHERE tgrelid = to_regclass(quote_ident(TG_TABLE_SCHEMA) || '.' || quote_ident(NEW.store))
+       AND tgname = ANY (guards) AND tgenabled = 'A';
     IF n_always IS DISTINCT FROM 3 THEN
         RAISE EXCEPTION 'guards of % are missing or not ENABLE ALWAYS', NEW.store
             USING ERRCODE = 'object_not_in_prerequisite_state';
@@ -214,15 +215,20 @@ BEGIN
             RAISE EXCEPTION 'key % is not canonical', NEW.key USING ERRCODE = 'check_violation';
         END IF;
     END IF;
+    --    The stores are named with the receipts table's own schema (TG_TABLE_SCHEMA), never through a search path.
     IF NEW.store = 'd1_edgar_filings' THEN
-        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
-          INTO ids, xmins, max_stored FROM d1_edgar_filings WHERE accession = NEW.key;
+        EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
+                       'max(stored_at) FROM %I.d1_edgar_filings WHERE accession = $1', TG_TABLE_SCHEMA)
+           INTO ids, xmins, max_stored USING NEW.key;
     ELSIF NEW.store = 'd1_price_bars' THEN
-        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
-          INTO ids, xmins, max_stored FROM d1_price_bars WHERE perma_ticker = k_part AND session_date = k_date;
+        EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
+                       'max(stored_at) FROM %I.d1_price_bars WHERE perma_ticker = $1 AND session_date = $2',
+                       TG_TABLE_SCHEMA)
+           INTO ids, xmins, max_stored USING k_part, k_date;
     ELSE
-        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
-          INTO ids, xmins, max_stored FROM d1_snapshots WHERE kind = k_part AND session_date = k_date;
+        EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
+                       'max(stored_at) FROM %I.d1_snapshots WHERE kind = $1 AND session_date = $2', TG_TABLE_SCHEMA)
+           INTO ids, xmins, max_stored USING k_part, k_date;
     END IF;
 
     -- 4. A key with no rows has nothing to receipt; a seen row still in progress can only be this
@@ -234,12 +240,12 @@ BEGIN
     -- Each 32-bit xmin is widened to 64 bits by its signed 32-bit distance from the current xid, so an xid newer
     --    than the current one (a subtransaction's) widens correctly. Normal xids start at 3.
     cur := pg_current_xact_id()::text::numeric;
-    low := cur - floor(cur / 4294967296) * 4294967296;
+    low := cur - floor(cur / 4294967296::numeric) * 4294967296::numeric;
     FOREACH x IN ARRAY xmins LOOP
-        dist := x - low;
-        dist := dist - floor((dist + 2147483648) / 4294967296) * 4294967296;
+        dist := x::numeric - low;
+        dist := dist - floor((dist + 2147483648::numeric) / 4294967296::numeric) * 4294967296::numeric;
         full_xid := cur + dist;
-        IF full_xid >= 3 AND pg_xact_status(full_xid::text::xid8) = 'in progress' THEN
+        IF full_xid >= 3::numeric AND pg_xact_status(full_xid::text::xid8) = 'in progress'::text THEN
             RAISE EXCEPTION 'a seen % row of key % is still in progress', NEW.store, NEW.key
                 USING ERRCODE = 'object_not_in_prerequisite_state';
         END IF;
@@ -274,10 +280,11 @@ ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_
 ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_no_truncate;
 
 -- ---------------------------------------------------------------------------------------------------------
--- Pinned search_path. Each function resolves names in pg_catalog first, then the stores' schema, then pg_temp
--- last. So no function in the stores' schema can shadow a built-in (clock_timestamp, pg_xact_status, an
--- operator) inside a trigger, and no temporary table named like a store can shadow the store (pg_temp is
--- otherwise searched first). Set after creation, by name, so the caller's own search_path is never changed.
+-- Pinned search_path. Each function resolves names in pg_catalog and then pg_temp only. No user schema is
+-- searched, so no function or operator planted in any schema, even one matching the exact argument types, can
+-- stand in for a built-in inside a trigger. pg_temp is never searched for functions or operators, and the
+-- functions name no relation outside pg_catalog without its schema: the stores are read through
+-- TG_TABLE_SCHEMA. Set after creation, by name, so the caller's own search_path is never changed.
 -- ---------------------------------------------------------------------------------------------------------
 
 DO $$
@@ -286,8 +293,7 @@ DECLARE
 BEGIN
     FOREACH fn IN ARRAY ARRAY['d1_reject_mutation', 'd1_stamp_stored_at', 'd1_receipt_first_write', 'd1_receipt_fill']
     LOOP
-        EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = pg_catalog, %I, pg_temp',
-                       current_schema(), fn, current_schema());
+        EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = pg_catalog, pg_temp', current_schema(), fn);
     END LOOP;
 END
 $$;
