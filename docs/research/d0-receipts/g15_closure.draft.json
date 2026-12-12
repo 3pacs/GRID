@@ -4,7 +4,7 @@
  "state": "DRAFT",
  "closed_at": null,
  "contract": "d0-contract-v0",
- "contract_revision": 8,
+ "contract_revision": 9,
  "issue": "#1129",
  "drafted_by": "Claude (research owner)",
  "drafted_at": "2026-12-11",
@@ -848,7 +848,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "46faa86c5a604d2efca6ee6cc93e4a60b00c5a44b6ecefc0b06a7ded92f441d4"
+   "sha256": "f86cfdf66b7f7e60255c40844dbeb7146b183ff49db60abebfa8bc76cd6803db"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
