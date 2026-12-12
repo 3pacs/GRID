@@ -195,12 +195,18 @@ BEGIN
         RAISE EXCEPTION 'unknown D1 store %', NEW.store USING ERRCODE = 'check_violation';
     END IF;
     guards := ARRAY[NEW.store || '_insert_only', NEW.store || '_no_truncate', NEW.store || '_stamp'];
-    SELECT count(*) INTO n_always FROM pg_trigger
+    SELECT count(*) INTO n_always FROM pg_catalog.pg_trigger
      WHERE tgrelid = to_regclass(quote_ident(TG_TABLE_SCHEMA) || '.' || quote_ident(NEW.store))
        AND tgname = ANY (guards) AND tgenabled = 'A';
     IF n_always IS DISTINCT FROM 3 THEN
         RAISE EXCEPTION 'guards of % are missing or not ENABLE ALWAYS', NEW.store
             USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    --    A child table (INHERITS) would carry rows past the store's guards; a store with one is refused, and the
+    --    reads below use ONLY.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_inherits
+                WHERE inhparent = to_regclass(quote_ident(TG_TABLE_SCHEMA) || '.' || quote_ident(NEW.store))) THEN
+        RAISE EXCEPTION '% has a child table', NEW.store USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 
     -- 3. The key in its one canonical form, split into the store's key columns so the unique index serves the
@@ -218,16 +224,16 @@ BEGIN
     --    The stores are named with the receipts table's own schema (TG_TABLE_SCHEMA), never through a search path.
     IF NEW.store = 'd1_edgar_filings' THEN
         EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
-                       'max(stored_at) FROM %I.d1_edgar_filings WHERE accession = $1', TG_TABLE_SCHEMA)
+                       'max(stored_at) FROM ONLY %I.d1_edgar_filings WHERE accession = $1', TG_TABLE_SCHEMA)
            INTO ids, xmins, max_stored USING NEW.key;
     ELSIF NEW.store = 'd1_price_bars' THEN
         EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
-                       'max(stored_at) FROM %I.d1_price_bars WHERE perma_ticker = $1 AND session_date = $2',
+                       'max(stored_at) FROM ONLY %I.d1_price_bars WHERE perma_ticker = $1 AND session_date = $2',
                        TG_TABLE_SCHEMA)
            INTO ids, xmins, max_stored USING k_part, k_date;
     ELSE
         EXECUTE format('SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), '
-                       'max(stored_at) FROM %I.d1_snapshots WHERE kind = $1 AND session_date = $2', TG_TABLE_SCHEMA)
+                       'max(stored_at) FROM ONLY %I.d1_snapshots WHERE kind = $1 AND session_date = $2', TG_TABLE_SCHEMA)
            INTO ids, xmins, max_stored USING k_part, k_date;
     END IF;
 
@@ -294,6 +300,7 @@ BEGIN
     FOREACH fn IN ARRAY ARRAY['d1_reject_mutation', 'd1_stamp_stored_at', 'd1_receipt_first_write', 'd1_receipt_fill']
     LOOP
         EXECUTE format('ALTER FUNCTION %I.%I() SET search_path = pg_catalog, pg_temp', current_schema(), fn);
+        EXECUTE format('REVOKE ALL ON FUNCTION %I.%I() FROM PUBLIC', current_schema(), fn);
     END LOOP;
 END
 $$;

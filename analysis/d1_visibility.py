@@ -84,8 +84,10 @@ def _canon(value: Any, what: str) -> Any:
         d = Decimal(str(value))
         if not d.is_finite():
             raise ValueError(f"{what}: not a finite number")
-        text = format(d.normalize(), "f")
-        return _Num("0" if text in ("-0", "0") else text)
+        text = format(d, "f")  # exact: Decimal.normalize() would round past 28 significant digits
+        if "." in text:
+            text = text.rstrip("0").rstrip(".")
+        return _Num("0" if text in ("-0", "0", "") else text)
     if isinstance(value, datetime):
         return _utc(value, what).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     if isinstance(value, date):

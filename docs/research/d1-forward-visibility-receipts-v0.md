@@ -42,7 +42,7 @@ An identical re-observation is the same version. The unique constraint refuses i
 
 A receipt is one append-only row of `d1_visibility_receipts` for one key of one store. The writer names only the store, the key, its producer version and its run. The database fills everything that carries evidence:
 - `seen_row_ids`: every row of the key that one snapshot saw;
-- `snapshot_not_before`: the receipt transaction's start;
+- `snapshot_not_before`: the receipt transaction's start. It is a lower bound on the snapshot only when the transaction takes its own. A transaction that imports an older snapshot (`SET TRANSACTION SNAPSHOT`) sees an earlier state. The replay rule never relies on this field, so it stays sound;
 - `visible_by`: a clock read after that snapshot;
 - `receipt_xid`.
 
@@ -52,7 +52,7 @@ This is G13's mechanism (G13 design §3), with one simplification. A `people_eve
 
 The fill trigger (`d1_receipt_fill`, `BEFORE INSERT ... FOR EACH ROW`), in order:
 1. refuses caller values in the evidence fields;
-2. refuses a store outside the three, before any catalog lookup, and refuses unless the store's three guards (`_insert_only`, `_no_truncate`, `_stamp`) are present and `ENABLE ALWAYS`;
+2. refuses a store outside the three, before any catalog lookup, and refuses unless the store's three guards (`_insert_only`, `_no_truncate`, `_stamp`) are present and `ENABLE ALWAYS`, and refuses a store that has a child table (`INHERITS`), whose rows would skip the guards. The reads below also use `ONLY`, as a second line;
 3. refuses a price or snapshot key not in its one canonical form, `<id>|YYYY-MM-DD`, and splits it into the store's key columns, so the unique index serves the read. It then reads every row of the key in one statement, which is one snapshot;
 4. refuses a key with no rows, and any seen row still in progress. Within a snapshot, a visible row still in progress can only be this transaction's own, a subtransaction or the receipt statement itself included. Each 32-bit `xmin` is widened to 64 bits by its signed 32-bit distance from the current xid. A subtransaction's xid is larger than its parent's, so widening by "same epoch unless larger", as G13 §3.4 step 4 words it, would miss it: the first review of this design reproduced a receipt accepted before its row committed. G13 carries the same wording and needs the same fix;
 5. stamps `snapshot_not_before = transaction_timestamp()`, then `visible_by = clock_timestamp()`, `receipt_xid` and `seen_row_ids`;
@@ -60,9 +60,9 @@ The fill trigger (`d1_receipt_fill`, `BEFORE INSERT ... FOR EACH ROW`), in order
 
 A statement trigger, `d1_receipt_first_write`, refuses a receipt unless it is its transaction's first write. So a receipt transaction holds one `INSERT ... SELECT` and nothing else.
 
-After creation, every function's search_path is pinned with `ALTER FUNCTION ... SET search_path = pg_catalog, pg_temp`. No user schema is on it. The functions read the stores by name in the receipts table's own schema (`TG_TABLE_SCHEMA`, through `format('%I…')` and bound parameters), and every other name they use is a built-in.
+After creation, every function's search_path is pinned with `ALTER FUNCTION ... SET search_path = pg_catalog, pg_temp`, and `EXECUTE` is revoked from `PUBLIC`. No user schema is on the path. Only `d1_receipt_fill` reads tables. It reads the stores as `ONLY <schema>.<store>`, with the receipts table's own schema (`TG_TABLE_SCHEMA`, so all four tables live in one schema) and bound parameters. It reads the catalog as `pg_catalog.pg_trigger` and `pg_catalog.pg_inherits`. Every other name the functions use is a built-in.
 - **Why no user schema.** A function or operator planted in any schema on the path wins whenever `pg_catalog` has no exact match for its argument types, even with `pg_catalog` first. Reviews two and three each back-dated a receipt this way: first with a same-named `clock_timestamp()` while `pg_catalog` came second, then with an exact-type `>=(numeric, integer)` that turned off step 4's in-progress check.
-- **Why `pg_temp` last.** PostgreSQL never searches `pg_temp` for functions or operators. Listing it last also keeps a temporary table from shadowing a store, since by default `pg_temp` is searched first.
+- **Why `pg_temp` last.** PostgreSQL never searches `pg_temp` for functions or operators, and every relation is named with its schema. So `pg_temp` on the path changes nothing, and listing it last only keeps it from being searched first, which is the default.
 - The caller's own search_path is never changed.
 
 **Retiring a producer.** Receipts are never edited. If a producer version proves defective, readers drop it from the reviewer-qualified list, and its keys become `UNPROVEN` until a qualified producer receipts them again, later.
@@ -128,8 +128,8 @@ A filing stored after the snapshot but before D has no identity rows stored by D
 - this document;
 - the DDL sketch;
 - the pure replay rule;
-- 31 pure tests;
-- 16 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 32 pure tests;
+- 18 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
 - insert-only on all four tables, also under `session_replication_role = replica`;
@@ -138,9 +138,11 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 - that a write in the receipt statement or a subtransaction is refused, and step 4 alone refuses a subtransaction's row when the first-write trigger is off. Both fail under the old widening;
 - that a concurrent uncommitted row is not seen, and makes the strict replay `AMBIGUOUS` once it commits;
 - a receipt under REPEATABLE READ;
-- that a temporary table named like a store, with guard-named `ENABLE ALWAYS` triggers, does not shadow it inside the receipt (it fails without the search_path pin);
-- that functions and exact-type operators planted in the stores' schema, with that schema first on the caller's path, change neither `stored_at`, the first-write check, step 4 nor the receipt's clocks. Each of the four functions' pins is needed: unpin any one, or put the schema back on the pin, and this test fails;
+- that a temporary table named like a store, with guard-named `ENABLE ALWAYS` triggers, does not shadow it inside the receipt. The schema-qualified reads are what protect the store here; the pin is not needed for it;
+- that functions and exact-type operators planted in the stores' schema, with that schema first on the caller's path, change neither `stored_at`, the first-write check, step 4 nor the receipt's clocks. Unpinning `d1_stamp_stored_at`, `d1_receipt_first_write` or `d1_receipt_fill`, or putting the schema back on the pin, makes this test fail. `d1_reject_mutation` calls no function and reads no table, so its pin is defence in depth and no test needs it;
 - step 6: a seen row stored after `visible_by` is refused;
+- that a receipt lists exactly the rows of its own key in every store, with neighbouring keys present: two accessions, the same permanent id on another date, another id on the same date, the other snapshot kind, and another date. Each store's read was mutation-checked (key ignored, wrong column, `OR` for `AND`), and each mutation fails this test;
+- that a store with a child table is refused;
 - a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
@@ -158,8 +160,8 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 When the migration PR is ready, the approval it needs is:
 
 > **Approve merging the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` on every push deploy, so this one approval covers both the merge and the DDL. The migration is `docs/research/d1-forward-receipts-ddl-v0.sql` as reviewed, as one alembic revision. It:
-> 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, with their primary keys and sequences, unique constraints and three indexes. The tables are owned by the role that runs the migration. deploy.yml runs alembic with the runtime's database URL, so that is the runtime role `grid`. `grid` is also granted `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences;
-> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to `pg_catalog, pg_temp`, and reads the stores through the receipts table's own schema;
+> 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, in one schema, with their primary keys and sequences, CHECK constraints (hash and accession formats, the snapshot kind, the receipt's store), unique constraints and three indexes. The tables are owned by the role that runs the migration. deploy.yml runs alembic with the runtime's database URL, so that is the runtime role `grid`. `grid` is also granted `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences;
+> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to `pg_catalog, pg_temp` and `EXECUTE` revoked from `PUBLIC`. Only `d1_receipt_fill` reads tables: the stores, as `ONLY`, in the receipts table's own schema, and two catalogs, by schema;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger, function or role.
 >
@@ -181,5 +183,7 @@ When the migration PR is ready, the approval it needs is:
 - **Step 2 checks three guards by name.** It does not notice an extra trigger on a store, or the receipts table's own triggers being switched off. Both are owner actions, inside the ownership limit above.
 - **A frozen row more than 2³¹ transactions old.** Its `xmin` still holds the raw xid after `VACUUM FREEZE`. Widened, it reads as a future xid, and `pg_xact_status` raises an error. Such a key can no longer be receipted. That fails closed, as G13 states for its own case. D1 receipts a key within its session, so it does not arise in use.
 - **A producer re-pulls a stored session's bar only to repair it.** A re-pull that returns a different raw value is a second version, and it excludes the events that read it. The price capture stores each session's bar once, and warm-up seeding loads only sessions not yet stored.
+- **A retired producer's rows.** Receipting a key again lists every row of the key, a retired producer's included. The reader must therefore check each seen row's `producer_version` against the qualified list too, not only the receipt's.
+- **Numbers.** `row_sha256` writes each number exactly as stored, with trailing zeros dropped. It never rounds.
 - **A withdrawal is not represented.** Contract §2.1 asks receipts to cover retractions. A forward D1 row is an observation, never retracted, and the stores have no withdrawal row. If a source withdraws a filing or a bar before D, the stores still show it. That limit is stated, not solved. The decision is made at D from what was observed.
 - **Nothing here covers history.** Rows retrieved after the fact for historical sessions keep their clock-4 status line (G13 design §8.1). Historical D1 stays parked.

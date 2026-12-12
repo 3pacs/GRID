@@ -382,3 +382,49 @@ def test_planted_operators_and_functions_change_nothing(db: Engine) -> None:
         r = _receipt(conn)
         conn.commit()
     assert r["seen_row_ids"] == [rid] and r["visible_by"] >= stored and r["visible_by"].year > 2000
+
+
+def test_a_receipt_sees_only_its_own_key_in_every_store(db: Engine) -> None:
+    """Neighbouring keys in every store: a receipt lists the rows of its key and no other."""
+    bar = ("INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, div_cash, "
+           "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
+           "(:p, 'ABC', :d, 1, 1, 0, 1, :h, :h, now(), 'p', 'r') RETURNING row_id")
+    filing = ("INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, source_url, "
+              "body_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES (:a, '8-K', "
+              "ARRAY['0000320193'], now(), ARRAY['2.02'], 'u', :h, :s, now(), 'p', 'r') RETURNING row_id")
+    snap = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
+            "retrieved_at, producer_version, run_id) VALUES (:k, :d, :h, '\\x00', :b, 0, now(), 'p', 'r') "
+            "RETURNING row_id")
+    d0, d1 = date(2027, 3, 1), date(2027, 3, 2)
+    with db.begin() as conn:
+        ids = {
+            "bar": conn.execute(text(bar), {"p": "US000000000038", "d": d0, "h": H}).scalar_one(),
+            "bar_other_date": conn.execute(text(bar), {"p": "US000000000038", "d": d1, "h": H}).scalar_one(),
+            "bar_other_id": conn.execute(text(bar), {"p": "US000000000039", "d": d0, "h": H}).scalar_one(),
+            "filing": conn.execute(text(filing), {"a": "0000320193-27-000010", "h": H, "s": H}).scalar_one(),
+            "filing_v2": conn.execute(text(filing), {"a": "0000320193-27-000010", "h": H, "s": "b" * 64}).scalar_one(),
+            "filing_other": conn.execute(text(filing), {"a": "0000320193-27-000011", "h": H, "s": H}).scalar_one(),
+            "snap": conn.execute(text(snap), {"k": "company_list", "d": d0, "h": H, "b": H}).scalar_one(),
+            "snap_other_kind": conn.execute(text(snap), {"k": "security_master", "d": d0, "h": H, "b": H}).scalar_one(),
+            "snap_other_date": conn.execute(text(snap), {"k": "company_list", "d": d1, "h": H, "b": H}).scalar_one(),
+        }
+    cases = [("d1_price_bars", "US000000000038|2027-03-01", [ids["bar"]]),
+             ("d1_price_bars", "US000000000038|2027-03-02", [ids["bar_other_date"]]),
+             ("d1_price_bars", "US000000000039|2027-03-01", [ids["bar_other_id"]]),
+             ("d1_edgar_filings", "0000320193-27-000010", sorted([ids["filing"], ids["filing_v2"]])),
+             ("d1_edgar_filings", "0000320193-27-000011", [ids["filing_other"]]),
+             ("d1_snapshots", "company_list|2027-03-01", [ids["snap"]]),
+             ("d1_snapshots", "security_master|2027-03-01", [ids["snap_other_kind"]]),
+             ("d1_snapshots", "company_list|2027-03-02", [ids["snap_other_date"]])]
+    for store, key, want in cases:
+        with db.begin() as conn:
+            assert _receipt(conn, store, key)["seen_row_ids"] == want, (store, key)
+
+
+def test_a_store_with_a_child_table_is_refused(db: Engine) -> None:
+    """A child table would carry rows past the guards; the receipt refuses a store that has one."""
+    with db.begin() as conn:
+        _bar(conn)
+        conn.execute(text("CREATE TABLE d1_price_bars_child () INHERITS (d1_price_bars)"))
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+             {"k": KEY}, needle="has a child table")

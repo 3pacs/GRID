@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -137,7 +138,6 @@ BAR = {"perma_ticker": "US000000000038", "request_ticker": "ABC", "session_date"
 
 
 def test_the_row_hash_ignores_metadata_and_number_formatting() -> None:
-    from decimal import Decimal
 
     h = V.row_sha256("d1_price_bars", BAR)
     same = dict(BAR, open=Decimal("10.500"), close=10.5, volume="1000", div_cash="0.00", split_factor=1,
@@ -185,3 +185,15 @@ def test_a_snapshot_body_is_canonical_whatever_the_read_order() -> None:
     assert V.snapshot_body_sha256([recs[0], dict(recs[1], weight=1.5)]) == h
     assert V.snapshot_body_sha256([recs[0], dict(recs[1], ticker="AAPL.X")]) != h
     assert V.snapshot_body(recs).startswith(b"[{") and V.snapshot_body([]) == b"[]"
+
+
+def test_numbers_are_exact_past_28_digits() -> None:
+    a = dict(BAR, close=Decimal("1.00000000000000000000000000001"))
+    b = dict(BAR, close=Decimal("1.00000000000000000000000000002"))
+    assert V.row_sha256("d1_price_bars", a) != V.row_sha256("d1_price_bars", b)
+    assert V.row_sha256("d1_price_bars", dict(BAR, close=Decimal("10.500"))) == V.row_sha256(
+        "d1_price_bars", dict(BAR, close="10.5"))
+    assert V.row_sha256("d1_price_bars", dict(BAR, volume=Decimal("1E+3"))) == V.row_sha256(
+        "d1_price_bars", dict(BAR, volume=1000))
+    assert V.row_sha256("d1_price_bars", dict(BAR, div_cash=Decimal("-0.00"))) == V.row_sha256(
+        "d1_price_bars", dict(BAR, div_cash=0))
