@@ -14,6 +14,7 @@ from analysis import d1_universe_refusals as R
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT = json.loads((ROOT / "docs/research/d0-receipts/g3_refusals.result.json").read_text())
 VENUE = json.loads((ROOT / "docs/research/d0-receipts/g15_venue.result.json").read_text())
+FIRST_RUN_MODULE_SHA256 = "2054ea67124aae752b2070d6614326ace51ae8dd562229c70d5e9df2dd8376d1"
 
 
 def test_the_run_used_the_pinned_inputs_and_the_reviewed_measurer() -> None:
@@ -26,8 +27,12 @@ def test_the_run_used_the_pinned_inputs_and_the_reviewed_measurer() -> None:
     }
     assert RECEIPT["inputs"]["venue_evidence_sha256"] == VENUE["venue_evidence"]["sha256"]
     assert RECEIPT["rule"]["venue_rule"] == V.RULE_VERSION
+    # The first run's measurer, as reviewed in #1671. The module has changed since: ruling C (contested ticker
+    # rows, operator 2026-12-12) arrived after this run's counts were read, so a second run measures it. This
+    # receipt stays on record unchanged.
+    assert RECEIPT["code"]["module_sha256"] == FIRST_RUN_MODULE_SHA256
     module = hashlib.sha256((ROOT / "analysis/d1_universe_refusals.py").read_bytes()).hexdigest()
-    assert RECEIPT["code"]["module_sha256"] == module  # the measurer has not changed since the run
+    assert module != FIRST_RUN_MODULE_SHA256
     assert RECEIPT["code"]["revision"] == "2b2b4d503dcbc5fffdcba68336dd49a74e2ba4a9"
 
 
