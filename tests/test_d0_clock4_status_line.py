@@ -67,6 +67,18 @@ def test_g13_status_does_not_count_clock4_as_open():
     assert "closure" not in g13  # G13 stays open
 
 
+def test_g13_closure_criterion_is_owner_confirmed_and_g13_stays_open():
+    """Owner 2026-12-11 on #1129: "Yes, all three" (design section 6 confirmed as written)."""
+    g13 = next(g for g in _manifest()["gaps"] if g["id"] == "G13")
+    assert 'criterion confirmed by the owner 2026-12-11 on #1129 ("Yes, all three")' in g13["status"]
+    assert "sequenced after G15" in g13["status"]
+    assert "owner's confirmation" not in g13["status"]
+    assert "closure" not in g13 and g13["status"].endswith("not closed")
+    design = (M.REPO / "docs/research/d0-g13-visibility-receipts-v0.md").read_text(encoding="utf-8")
+    assert "owner to confirm" not in design
+    assert '"Yes, all three"' in design
+
+
 def test_a_status_line_qualifies_nothing():
     m = _manifest()
     for iid in M.CLOCK4_AFTER_THE_FACT_INPUTS:
