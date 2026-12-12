@@ -194,3 +194,20 @@ def test_snapshots_are_one_per_kind_and_session(db: Engine) -> None:
     with db.begin() as conn:
         r = _receipt(conn, "d1_snapshots", "company_list|2027-03-01")
     assert len(r["seen_row_ids"]) == 1
+
+
+def test_a_temporary_table_cannot_shadow_a_store_in_the_receipt(db: Engine) -> None:
+    with db.connect() as conn:  # one session: a temp table lives only in its own session
+        schema = conn.execute(text("SELECT current_schema()")).scalar_one()
+        real = _bar(conn)
+        conn.commit()
+        conn.execute(text(f'SET search_path = pg_temp, "{schema}"'))  # the caller puts pg_temp first
+        conn.execute(text("CREATE TEMP TABLE d1_price_bars (row_id BIGINT, perma_ticker TEXT, session_date DATE, "
+                          "stored_at TIMESTAMPTZ)"))
+        conn.execute(text("INSERT INTO d1_price_bars VALUES (424242, 'US000000000038', DATE '2027-03-01', now())"))
+        conn.commit()
+        assert conn.execute(text("SELECT row_id FROM d1_price_bars")).scalar_one() == 424242  # the shadow is live
+        conn.commit()
+        r = _receipt(conn)
+        conn.commit()
+    assert r["seen_row_ids"] == [real]

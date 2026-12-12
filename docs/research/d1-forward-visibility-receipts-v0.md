@@ -60,6 +60,8 @@ The fill trigger (`d1_receipt_fill`, `BEFORE INSERT ... FOR EACH ROW`), in order
 
 A statement trigger, `d1_receipt_first_write`, refuses a receipt unless it is its transaction's first write. So a receipt transaction holds one `INSERT ... SELECT` and nothing else.
 
+Every function is created with `SET search_path FROM CURRENT`, and the path pinned is the stores' schema, then `pg_catalog`, then `pg_temp` last. A caller cannot shadow a store with a temporary table of the same name inside a trigger: by default `pg_temp` is searched first.
+
 **Retiring a producer.** Receipts are never edited. If a producer version proves defective, readers drop it from the reviewer-qualified list, and its keys become `UNPROVEN` until a qualified producer receipts them again, later.
 
 ## 4. The replay rule
@@ -124,12 +126,13 @@ A filing stored after the snapshot but before D has no identity snapshot. Its ev
 - the DDL sketch;
 - the pure replay rule;
 - 18 pure tests;
-- 7 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 8 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
 - insert-only, also under `session_replication_role = replica`;
 - the database-stamped `stored_at`;
 - the receipt's refusals (caller evidence, not the first write, no rows, an unknown store, a guard not `ENABLE ALWAYS`);
+- that a temporary table named like a store does not shadow it inside the receipt;
 - one snapshot per kind and session;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
@@ -148,7 +151,7 @@ When the migration PR is ready, the approval it needs is:
 
 > **Approve merging the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` on every push deploy, so this one approval covers both the merge and the DDL. The migration is `docs/research/d1-forward-receipts-ddl-v0.sql` as reviewed, as one alembic revision. It:
 > 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, with their sequences, unique constraints and three indexes. The runtime role `grid` gets `SELECT, INSERT` on the tables and `USAGE, SELECT` on their sequences, and nothing else;
-> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`;
+> 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each has its search_path pinned to the stores' schema, `pg_catalog` and then `pg_temp`;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger, function or role.
 >
