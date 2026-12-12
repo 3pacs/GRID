@@ -541,9 +541,11 @@ def test_objects_planted_before_the_build_bind_into_nothing_and_never_run(db: En
             assert cur.fetchone()[0] == 0, "a CHECK or DEFAULT depends on a planted object"
             cur.execute(f'SELECT what FROM "{plant}".plant_log')
             assert cur.fetchall() == [], "a planted object ran"
-            cur.execute(f'DROP SCHEMA "{target}" CASCADE')
-        raw.commit()
     finally:
+        raw.rollback()
+        with raw.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
+        raw.commit()
         raw.close()
 
 
@@ -580,6 +582,15 @@ _PLANTS = {
     "schema_owner": ("SELECT 1", "ALTER SCHEMA {p} OWNER TO {r}", "schema "),
     # a role that can create schemas could create one named like the owner, which "$user" puts first on its path
     "database_create": ("SELECT 1", "GRANT CREATE ON DATABASE {d} TO {r}", "CREATE on the database held by"),
+    # review nine: a CREATEROLE role can grant itself the owner; a server-program or file-writing role can become a
+    # superuser; a default privilege can hand another role TRIGGER on the new tables
+    "createrole": ("SELECT 1", "ALTER ROLE {r} CREATEROLE", "CREATEROLE held by"),
+    "server_program": ("SELECT 1", "GRANT pg_execute_server_program TO {r}", "membership in pg_execute_server_program"),
+    "server_files": ("SELECT 1", "GRANT pg_write_server_files TO {r}", "membership in pg_write_server_files"),
+    "default_trigger": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT TRIGGER ON TABLES TO {r}",
+                        "holds a privilege on a D1 table"),
+    "default_writer_update": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON TABLES TO grid_d1_writer",
+                              "holds more than SELECT, INSERT"),
     # a sequence has no type row; one named like a store's would take the grant meant for the real sequence
     "relation": ("CREATE SEQUENCE {p}.d1_price_bars_row_id_seq",
                  "ALTER SEQUENCE {p}.d1_price_bars_row_id_seq OWNER TO {r}", "relation "),
@@ -601,7 +612,7 @@ def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
             cur.execute(create.format(p=f'"{plant}"'))
             cur.execute("SELECT current_database()")
             dbname = cur.fetchone()[0]
-            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"', d=f'"{dbname}"'))
+            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"', d=f'"{dbname}"', t=f'"{target}"'))
             raw.commit()
             path = f'"{target}"' if kind.startswith("cast") else f'"{target}", "{plant}"'
             cur.execute(f"SET search_path = {path}")
@@ -630,7 +641,10 @@ def test_the_build_refuses_an_object_an_untrusted_role_owns_on_its_path(db: Engi
     that another role owns, and any cast with another role's function or type, stops the build before it creates
     anything."""
     err, n = _build_as_planted(db, kind, DDL)
-    assert "d1 build precheck: not owned by" in err and _PLANTS[kind][2] in err, err
+    # a default privilege is only visible once the tables exist, so the grant block refuses it, not the precheck
+    prefix = {"default_trigger": "a role other than the owner",
+              "default_writer_update": "grid_d1_writer"}.get(kind, "d1 build precheck: not owned by")
+    assert prefix in err and _PLANTS[kind][2] in err, err
     assert n == 0
 
 
@@ -710,19 +724,27 @@ def test_the_d1_writer_role_writes_and_receipts_but_cannot_rewrite(db: Engine) -
             conn.execute(text(sql))
 
 
-@pytest.mark.parametrize("misconfig", ["missing", "member_of_owner", "superuser", "createrole", "bypassrls"])
+@pytest.mark.parametrize("misconfig", ["missing", "member_of_owner", "superuser", "createrole", "bypassrls",
+                                       "member_of_plain_role", "member_of_createrole_role", "member_of_predefined_role"])
 def test_the_build_refuses_a_writer_role_that_is_missing_or_trusted(db: Engine, misconfig: str) -> None:
     with db.begin() as conn:
         base = conn.execute(text("SELECT current_schema()")).scalar_one()
         me = conn.execute(text("SELECT current_user")).scalar_one()
     setup, undo, needle = {
         "missing": ("ALTER ROLE grid_d1_writer RENAME TO grid_d1_writer_away",
-                    "ALTER ROLE grid_d1_writer_away RENAME TO grid_d1_writer", "does not exist"),
+                    "ALTER ROLE grid_d1_writer_away RENAME TO grid_d1_writer", "does not exist: the operator creates it"),
         "member_of_owner": (f'GRANT "{me}" TO grid_d1_writer', f'REVOKE "{me}" FROM grid_d1_writer', "must be untrusted"),
         "superuser": ("ALTER ROLE grid_d1_writer SUPERUSER", "ALTER ROLE grid_d1_writer NOSUPERUSER", "must be untrusted"),
         "createrole": ("ALTER ROLE grid_d1_writer CREATEROLE", "ALTER ROLE grid_d1_writer NOCREATEROLE",
-                       "must be untrusted"),
+                       "must be untrusted|CREATEROLE held by grid_d1_writer"),
         "bypassrls": ("ALTER ROLE grid_d1_writer BYPASSRLS", "ALTER ROLE grid_d1_writer NOBYPASSRLS", "must be untrusted"),
+        # any membership at all is refused: review nine reached the owner through a CREATEROLE role
+        "member_of_plain_role": ("CREATE ROLE d1_plain_group NOLOGIN; GRANT d1_plain_group TO grid_d1_writer",
+                                 "DROP ROLE d1_plain_group", "member of no role"),
+        "member_of_createrole_role": ("CREATE ROLE d1_cr_group NOLOGIN CREATEROLE; GRANT d1_cr_group TO grid_d1_writer",
+                                      "DROP ROLE d1_cr_group", "member of no role|CREATEROLE held by d1_cr_group"),
+        "member_of_predefined_role": ("GRANT pg_read_all_data TO grid_d1_writer",
+                                      "REVOKE pg_read_all_data FROM grid_d1_writer", "member of no role"),
     }[misconfig]
     target = f"{base}_w"
     raw = db.raw_connection()
@@ -737,8 +759,78 @@ def test_the_build_refuses_a_writer_role_that_is_missing_or_trusted(db: Engine, 
                     cur.execute(DDL)
                 raw.rollback()
             finally:
+                raw.rollback()
                 cur.execute(undo)
-                cur.execute(f'DROP SCHEMA "{target}" CASCADE')
+                cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
+                raw.commit()
+    finally:
+        raw.close()
+
+
+def test_the_build_refuses_a_database_owned_by_an_untrusted_role(db: Engine) -> None:
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+        dbname, me = conn.execute(text("SELECT current_database(), current_user")).one()
+    role, target = f"d1_untrusted_{uuid4().hex[:8]}", f"{base}_do"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE ROLE "{role}" NOLOGIN; CREATE SCHEMA "{target}"')
+            cur.execute(f'ALTER DATABASE "{dbname}" OWNER TO "{role}"')
+            raw.commit()
+            try:
+                cur.execute(f'SET search_path = "{target}"')
+                with pytest.raises(Exception, match="database owned by"):
+                    cur.execute(DDL)
+            finally:
+                raw.rollback()
+                cur.execute(f'ALTER DATABASE "{dbname}" OWNER TO "{me}"')
+                cur.execute(f'DROP SCHEMA "{target}" CASCADE; DROP ROLE "{role}"')
+                raw.commit()
+    finally:
+        raw.close()
+
+
+def test_a_non_superuser_owner_builds_it_and_pg_database_owner_is_trusted(db: Engine) -> None:
+    """The production shape: a non-superuser owner applies the file, in a schema owned by pg_database_owner (the
+    PostgreSQL 15 default for public) of a database the build trusts. The writer then writes and receipts as itself
+    and still cannot rewrite."""
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+    owner, target = f"d1_owner_{uuid4().hex[:8]}", f"{base}_no"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE ROLE "{owner}" NOLOGIN; CREATE SCHEMA "{target}"')
+            cur.execute(f'GRANT USAGE, CREATE ON SCHEMA "{target}" TO "{owner}"')
+            cur.execute(f'GRANT USAGE ON SCHEMA "{target}" TO grid_d1_writer')
+            raw.commit()
+            try:
+                # the owner builds; the schema belongs to pg_database_owner, trusted because the database's owner is
+                cur.execute(f'ALTER SCHEMA "{target}" OWNER TO pg_database_owner')
+                cur.execute(f'GRANT USAGE, CREATE ON SCHEMA "{target}" TO "{owner}"')
+                cur.execute(f'SET ROLE "{owner}"; SET search_path = "{target}"')
+                cur.execute(DDL)
+                raw.commit()
+                cur.execute("SELECT count(*) FROM pg_class WHERE relnamespace = %s::regnamespace AND relkind = 'r' "
+                            "AND relowner = %s::regrole", (target, owner))
+                assert cur.fetchone()[0] == 4
+                cur.execute("RESET ROLE; SET ROLE grid_d1_writer")
+                cur.execute("INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, "
+                            "div_cash, split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) "
+                            "VALUES ('US000000000038', 'ABC', DATE '2027-03-01', 1, 1, 0, 1, %(h)s, %(h)s, now(), 'p', "
+                            "'r')", {"h": H})
+                raw.commit()
+                cur.execute("INSERT INTO d1_visibility_receipts (store, key, producer_version) "
+                            "VALUES ('d1_price_bars', 'US000000000038|2027-03-01', 'p') RETURNING seen_row_ids")
+                assert cur.fetchone()[0]
+                raw.commit()
+                with pytest.raises(Exception, match="permission denied"):
+                    cur.execute("UPDATE d1_price_bars SET close = 2")
+            finally:
+                raw.rollback()
+                cur.execute("RESET ROLE")
+                cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE; DROP OWNED BY "{owner}"; DROP ROLE "{owner}"')
                 raw.commit()
     finally:
         raw.close()

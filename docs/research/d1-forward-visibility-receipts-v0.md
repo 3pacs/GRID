@@ -129,7 +129,7 @@ A filing stored after the snapshot but before D has no identity rows stored by D
 - the DDL sketch;
 - the pure replay rule;
 - 37 pure tests;
-- 42 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 52 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
 - insert-only on all four tables, also under `session_replication_role = replica`;
@@ -143,7 +143,7 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 - step 6: a seen row stored after `visible_by` is refused;
 - that a receipt lists exactly the rows of its own key in every store, with neighbouring keys present: two accessions, the same permanent id on another date, another id on the same date, the other snapshot kind, and another date. Each store's read was mutation-checked (key ignored, wrong column, `OR` for `AND`), and each mutation fails this test;
 - that a store with a child table, or with row-level security enabled, is refused;
-- the D1 writer role: `grid_d1_writer` holds exactly `SELECT, INSERT` on the four tables. Writing as it, a producer stores a bar and receipts it through the triggers, but cannot update, delete, truncate, switch a guard off or create in the schema. The build refuses a writer role that is missing, a member of the applying role, a superuser, or holding CREATEROLE or BYPASSRLS, with one test each. Granting the writer `UPDATE`, or removing either half of the writer-role check, fails these tests;
+- the D1 writer role: `grid_d1_writer` holds exactly `SELECT, INSERT` on the four tables. Writing as it, a producer stores a bar and receipts it through the triggers, but cannot update, delete, truncate, switch a guard off or create in the schema. The build refuses a writer role that is missing, a superuser, holding CREATEROLE or BYPASSRLS, or a member of any role at all (the applying role, a plain role, a CREATEROLE role, a predefined role), with one test each. Granting the writer `UPDATE`, or removing either half of the writer-role check, fails these tests;
 - that all four functions carry the pin and no `PUBLIC` `EXECUTE` (`pg_proc.proconfig` and `has_function_privilege`);
 - that nothing planted before the file is applied binds into a table or runs, even with the planted schema ahead of `pg_catalog` on the path. The planted look-alikes are domains named `text` and `timestamptz`, the operators `=(name, name)`, `~(text, text)` and `>=(int4, int4)`, and the functions `cardinality`, `jsonb_typeof` and `transaction_timestamp`, each logging when it runs. After the build and an honest write to every table, every column type is `pg_catalog`'s, no CHECK or DEFAULT depends on a planted object, and the log is empty. Unqualifying any one column type, CHECK operator or the grant block's comparison fails this test;
 - that all 13 triggers are `ENABLE ALWAYS`;
@@ -151,9 +151,13 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
   - a schema on the build path that an untrusted role owns, or that grants `CREATE` to an untrusted role or to `PUBLIC`, and `CREATE` on the database held by an untrusted role;
   - a function, operator, type or relation on the build path owned by such a role (the relation case is a sequence named like a store's);
   - a cast whose type, or whose function alone, is owned by such a role (the cast's objects sit off the path);
+  - a database owned by such a role;
+  - an untrusted role holding CREATEROLE, or a member of `pg_execute_server_program` or `pg_write_server_files`;
   - a transaction that is not READ COMMITTED.
 
-  An object handed to such a role while the file runs is caught by the check at the end, and the refusal rolls back every table the file made. The precheck is pinned and gone after the build. Removing both calls, the end call, any one branch (schema owner, schema `CREATE`, relations, the cast's type or function legs) or the isolation check, or trusting every role, each fails these tests;
+  After the grants, the build also refuses a default privilege that handed another role `TRIGGER` on the new tables, and one that handed the writer `UPDATE`. One more test builds the file as a non-superuser owner, in a schema owned by `pg_database_owner` (PostgreSQL 15's default for `public`), then writes and receipts as the writer, which still cannot update
+
+  An object handed to such a role while the file runs is caught by the check at the end, and the refusal rolls back every table the file made. The precheck is pinned and gone after the build. Removing both calls, the end call, any one branch (schema owner, schema `CREATE`, database owner, relations, the cast's type or function legs, CREATEROLE, the server roles, the trust given to `pg_database_owner`), the isolation check or either check after the grants, or trusting every role, each fails these tests;
 - a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
@@ -226,7 +230,7 @@ When the migration PR is ready, the approval it needs is:
 
 The full list is in the PR thread. Every one of them runs inside a GRID service or script, and every GRID service connects as `grid`. No file in the repository connects as any other role. `grid` keeps `CREATE` on `public` through step A's explicit grant, so each of them works as before.
 
-The roles that lose `CREATE` are the ones that held it only through `PUBLIC`: the `ocmri*` roles and `grid_sec_occ_*`. None of them owns an object in `public` today. The migration PR re-checks the owners just before the ask.
+The roles that lose `CREATE` are the ones that held it only through `PUBLIC`: the `ocmri*` roles and `grid_sec_occ_*`. None of them owns an object in `public` today. The migration PR re-checks the owners just before the ask. One more effect: `CREATE TABLE IF NOT EXISTS` needs `CREATE` on the schema even when the table exists, so a process of those roles that runs it in `public` would fail after step A. No GRID code connects as those roles; whoever runs them is told before the ask.
 
 **Before asking for that approval, the PR would:**
 - pass an independent fresh-Claude review at its head sha;
@@ -239,11 +243,12 @@ The roles that lose `CREATE` are the ones that held it only through `PUBLIC`: th
   - any function, operator, type or domain there with a `pg_catalog` name.
 
   This way a refusal is known before the approval and not found during the deploy;
-- report every role holding more than `SELECT, INSERT` on the four tables. A `TRIGGER` grant would let a role add a trigger that runs as every writer.
+- report every role holding more than `SELECT, INSERT` on the four tables. A `TRIGGER` grant would let a role add a trigger that runs as every writer;
+- report the roles holding CREATEROLE, the members of `pg_execute_server_program` and `pg_write_server_files`, and the default privileges. Read-only on 2026-12-12: only `postgres` holds CREATEROLE, neither server role has a member, and the two default-privilege entries are `postgres`'s, for objects `postgres` creates in another schema. None of them applies to what `grid` creates.
 
 **Ownership and what it means.** `grid` owns the tables, and every GRID service runs as `grid`, so every GRID service is trusted. Any of them can disable a trigger, write around it and enable it again. Step 2 of the receipt sees only the triggers' state at receipt time, so receipts do not defend against that.
 
-The producers write as `grid_d1_writer`, which owns nothing. Against it, insert-only rests on the grants and on the triggers, and it cannot alter a trigger or a table. So a receipt is evidence against the producers' role and every other role except `grid` and superusers. Against `grid` it shows only that code following the reviewed path wrote what the receipt lists (sections 8 and 9).
+The producers write as `grid_d1_writer`, which owns nothing. Against it, insert-only rests on the grants and on the triggers, and it cannot alter a trigger or a table. So, while section 8's standing condition holds, a receipt is evidence against the producers' role and every other role except `grid` and superusers. The condition matters here: a role with CREATEROLE could grant itself `grid` and so become the owner. Against `grid` it shows only that code following the reviewed path wrote what the receipt lists (sections 8 and 9).
 
 An owning role used by nothing but the D1 migration would shrink the trusted set further. It would change how GRID's migrations run, so it is not part of this ask.
 
@@ -261,7 +266,7 @@ Reviews three, six and seven each found one object that could be planted before 
 - `grid_d1_writer`, the role the D1 producers write as. Step A creates it, and the migration grants it only `SELECT, INSERT` and the sequences;
 - every other role, including `grid_sec_occ_reader`, `grid_sec_occ_writer` and the `ocmri*` roles that share griddb.
 
-**The split is real only with the writer role.** Today GRID has one role. Without `grid_d1_writer`, the untrusted writer would be `grid` itself, the owner, and the split would exist only on paper. That is why the role is part of the section 7 ask. It is also why the migration refuses a writer role that is missing, is a member of `grid`, or carries superuser, CREATEROLE or BYPASSRLS.
+**The split is real only with the writer role.** Today GRID has one role. Without `grid_d1_writer`, the untrusted writer would be `grid` itself, the owner, and the split would exist only on paper. That is why the role is part of the section 7 ask. It is also why the migration refuses a writer role that is missing, carries superuser, CREATEROLE or BYPASSRLS, or is a member of any role. Membership of any kind is refused, not only membership of `grid`: review nine reached the owner through a role the writer was a member of, which held CREATEROLE.
 
 **A standing condition of the deployment: no untrusted role can create objects on the owner's path.** A role that can create in, or owns, a schema on the search_path of a session running as the tables' owner is in effect the owner. It can plant an object that the owner's next ordinary query resolves to, and that object then runs as the owner.
 
@@ -269,7 +274,12 @@ Review eight showed this after the build. It planted an exact-type operator `=(v
 
 So the model requires that `PUBLIC` and every untrusted role:
 - hold no `CREATE` on, and own no schema on, any path the owning role uses;
-- hold no `CREATE` on the database, and do not own it. `CREATE` on the database would let a role create a schema named `grid`, which `"$user"` puts first on `grid`'s path.
+- hold no `CREATE` on the database, and do not own it. `CREATE` on the database would let a role create a schema named `grid`, which `"$user"` puts first on `grid`'s path;
+- hold no CREATEROLE. Up to PostgreSQL 15, CREATEROLE can grant membership in any role that is not a superuser, `grid` included, so its holder can become the owner. Review nine did exactly this and rewrote a receipted bar;
+- are not members of `pg_execute_server_program` or `pg_write_server_files`. Either one acts as the server's operating-system user, which can reach the database as a superuser;
+- hold no privilege on the four tables or their sequences, apart from the writer's `SELECT, INSERT`. A `TRIGGER` grant lets a role attach a trigger, possibly calling a function in its own temporary schema, that runs as every writer, the owner included.
+
+`pg_database_owner` counts as trusted when the database's owner is trusted, since that owner is its only member.
 
 These hold at build time and afterwards:
 - step A establishes the condition for `public`;
@@ -293,7 +303,10 @@ Receipts do not defend against them. Review findings that need such an actor are
     - the database, or a schema on the applying session's search_path (other than `pg_catalog`), owned by or granting `CREATE` to `PUBLIC` or a role that is neither the applying role nor a superuser;
     - a function, operator, type or relation in such a schema owned by such a role;
     - a cast whose function or either type is owned by such a role. Casts are in no schema, so every cast is checked;
+    - an untrusted role that holds CREATEROLE or is a member of `pg_execute_server_program` or `pg_write_server_files`;
     - a transaction that is not READ COMMITTED. Under REPEATABLE READ the end check would not see what was committed while the file ran.
+
+  After the grants, the file also refuses any privilege on the new tables or sequences held by a role other than the owner and the writer, or more than `SELECT, INSERT` held by the writer. Default privileges could otherwise hand them out as the tables are created.
 
   The precheck runs before the first `CREATE` and again after the last, in the same transaction, so a refusal at the end rolls back everything. The first two layers keep a planted name from binding. The precheck removes the whole class before it is reached: a look-alike placed on the path by anyone other than the deploy role.
 - **At run time: change or remove a stored row or receipt, forge a receipt's evidence, or make a receipt see rows that are not its key's committed rows.** `grid_d1_writer` holds no `UPDATE`, `DELETE`, `TRUNCATE` or `TRIGGER` grant and owns nothing, so it cannot switch a guard off. The insert-only triggers, the stamp trigger and the receipt triggers (sections 2 and 3) stop the rest. The stores are read as `ONLY` in the receipts' own schema, and a child table or row-level security on a store is refused. A test writes and receipts as the writer role and checks each refusal.
@@ -307,12 +320,21 @@ First, can `grid_d1_writer`, or any other untrusted role, holding at most `SELEC
 Second, can the file be applied without the precheck or the writer-role check refusing it, in any of these cases:
 - the standing condition is broken;
 - an untrusted object is on the build path;
+- an untrusted role can make itself the owner;
 - the writer role is trusted?
 
 **Consequences for today's deployment.**
 - **The precheck trusts the applying role.** That role is `CURRENT_USER`, which is `grid`, so the precheck accepts anything any GRID service owns.
 - **Run-time guarantees depend on the role.** Against `grid_d1_writer` and every other role, they hold through the grants and the triggers. Against `grid`, they hold only for code that follows the reviewed path.
 - **A role split alone would not close review eight's route.** That route needs only `CREATE` on the owner's path, not the owner's role. The standing condition closes it, whichever role owns the tables.
+
+**What the writer can still do with `INSERT` alone.** None of these changes what a receipt shows about a stored row, and each is in scope for the producers' qualification, not for the triggers:
+- store a fabricated first version of a key, under any `producer_version`. All three producers share the role, so the database cannot tell which producer wrote a row. A receipt proves visibility, not correctness (section 9);
+- store a second version of a key, which makes the event `EXCLUDED_REVISED_INPUT`;
+- hold a transaction open across D, so the strict replay sees `AMBIGUOUS` once it commits;
+- take sequence values, so row ids have gaps. Row ids carry no meaning.
+
+Each of these can only remove an event from a look, or put in a wrong value that a correct producer would not. One writer role per producer would let the database tell the producers apart; it is left for the producers' PRs.
 
 **Residual.** Under the standing condition no untrusted role can create on the path, so nothing can be planted while the file runs. Suppose the condition were broken during the run only:
 - the end check would refuse whatever was still present, since it reads under READ COMMITTED;

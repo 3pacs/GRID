@@ -49,14 +49,35 @@ BEGIN
         RAISE EXCEPTION 'd1 build precheck: the file must be applied under READ COMMITTED, not %',
             pg_catalog.current_setting('transaction_isolation') USING ERRCODE = '25001';
     END IF;
-    WITH trusted AS (
+    WITH trusted_roles AS (
         SELECT r.oid FROM pg_catalog.pg_roles r
          WHERE r.rolsuper OR r.rolname OPERATOR(pg_catalog.=) CURRENT_USER
+    ), trusted AS (
+        SELECT oid FROM trusted_roles
+        UNION ALL
+        -- PostgreSQL 15's public is owned by pg_database_owner, whose one member is the database's owner
+        SELECT r.oid FROM pg_catalog.pg_roles r, pg_catalog.pg_database d
+         WHERE r.rolname OPERATOR(pg_catalog.=) 'pg_database_owner'::pg_catalog.name
+           AND d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
+           AND d.datdba IN (SELECT oid FROM trusted_roles)
     ), on_path AS (
         SELECT n.oid FROM pg_catalog.pg_namespace n
          WHERE n.nspname OPERATOR(pg_catalog.=) ANY (searched)
            AND n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'::pg_catalog.name
     ), found AS (
+        -- a role that can grant itself any role, or run programs or write files as the server, can become the owner
+        SELECT 'CREATEROLE held by ' OPERATOR(pg_catalog.||) r.rolname::pg_catalog.text AS what
+          FROM pg_catalog.pg_roles r
+         WHERE r.rolcreaterole AND r.oid NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'membership in ' OPERATOR(pg_catalog.||) g.rolname::pg_catalog.text OPERATOR(pg_catalog.||) ' held by '
+               OPERATOR(pg_catalog.||) m.rolname::pg_catalog.text
+          FROM pg_catalog.pg_auth_members a
+          JOIN pg_catalog.pg_roles g ON g.oid OPERATOR(pg_catalog.=) a.roleid
+          JOIN pg_catalog.pg_roles m ON m.oid OPERATOR(pg_catalog.=) a.member
+         WHERE g.rolname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_execute_server_program', 'pg_write_server_files']::pg_catalog.name[])
+           AND m.oid NOT IN (SELECT oid FROM trusted)
+        UNION ALL
         SELECT 'schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||) ' owned by '
                OPERATOR(pg_catalog.||) n.nspowner::pg_catalog.regrole::pg_catalog.text AS what
           FROM pg_catalog.pg_namespace n
@@ -430,17 +451,45 @@ BEGIN
                     WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name) THEN
         RAISE EXCEPTION 'the D1 writer role grid_d1_writer does not exist: the operator creates it first (design section 7)';
     END IF;
+    -- untrusted means: no superuser, CREATEROLE or BYPASSRLS, and a member of no role at all, so it inherits and can
+    -- SET ROLE to nothing (membership in the owner, in a superuser or CREATEROLE role, or in a predefined role)
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles
                 WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name
                   AND (rolsuper OR rolcreaterole OR rolbypassrls))
-       OR pg_catalog.pg_has_role('grid_d1_writer'::pg_catalog.name, CURRENT_USER, 'MEMBER'::pg_catalog.text) THEN
-        RAISE EXCEPTION 'grid_d1_writer must be untrusted: no superuser, CREATEROLE or BYPASSRLS, and not a member of %',
-            CURRENT_USER;
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members a JOIN pg_catalog.pg_roles w
+                    ON w.oid OPERATOR(pg_catalog.=) a.member
+                   WHERE w.rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name) THEN
+        RAISE EXCEPTION 'grid_d1_writer must be untrusted: no superuser, CREATEROLE or BYPASSRLS, and a member of no role';
     END IF;
     EXECUTE 'GRANT SELECT, INSERT ON d1_edgar_filings, d1_price_bars, d1_snapshots, d1_visibility_receipts '
             'TO grid_d1_writer';
     EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE d1_edgar_filings_row_id_seq, d1_price_bars_row_id_seq, '
             'd1_snapshots_row_id_seq, d1_visibility_receipts_receipt_id_seq TO grid_d1_writer';
+    -- default privileges could have handed another role TRIGGER (a trigger runs as every writer, the owner
+    -- included) or more; after the grants, only the owner and the writer may hold anything here
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a
+         WHERE c.relnamespace OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_namespace
+                                                        WHERE nspname OPERATOR(pg_catalog.=) pg_catalog.current_schema())
+           AND c.relname OPERATOR(pg_catalog.=) ANY (ARRAY['d1_edgar_filings', 'd1_price_bars', 'd1_snapshots',
+               'd1_visibility_receipts', 'd1_edgar_filings_row_id_seq', 'd1_price_bars_row_id_seq',
+               'd1_snapshots_row_id_seq', 'd1_visibility_receipts_receipt_id_seq']::pg_catalog.name[])
+           AND a.grantee OPERATOR(pg_catalog.<>) c.relowner
+           AND a.grantee NOT IN (SELECT oid FROM pg_catalog.pg_roles
+                                  WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name)) THEN
+        RAISE EXCEPTION 'a role other than the owner and grid_d1_writer holds a privilege on a D1 table or sequence';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a, pg_catalog.pg_roles w
+         WHERE c.relnamespace OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_namespace
+                                                        WHERE nspname OPERATOR(pg_catalog.=) pg_catalog.current_schema())
+           AND c.relname OPERATOR(pg_catalog.=) ANY (ARRAY['d1_edgar_filings', 'd1_price_bars', 'd1_snapshots',
+               'd1_visibility_receipts']::pg_catalog.name[])
+           AND w.rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name
+           AND a.grantee OPERATOR(pg_catalog.=) w.oid
+           AND a.privilege_type OPERATOR(pg_catalog.<>) ALL (ARRAY['SELECT', 'INSERT']::pg_catalog.text[])) THEN
+        RAISE EXCEPTION 'grid_d1_writer holds more than SELECT, INSERT on a D1 table';
+    END IF;
 END
 $$;
 
