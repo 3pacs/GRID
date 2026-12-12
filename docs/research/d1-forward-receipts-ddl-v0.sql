@@ -1,9 +1,11 @@
--- Forward-D1 stores and durable-visibility receipts: DDL SKETCH v0 (#1129).
+-- Forward-D1 stores and durable-visibility receipts: the DDL, v0 (#1129).
 --
--- NOT A MIGRATION. This file is not under migrations/, nothing runs it on deploy, and it has not been applied to
--- griddb. Applying it there is DDL on production and needs the operator's approval (item 3 of the forward-D1
--- readiness plan; the exact ask is in docs/research/d1-forward-visibility-receipts-v0.md section 7).
--- tests/test_d1_visibility_receipts_pg.py builds it in a throwaway schema of a disposable PostgreSQL.
+-- The alembic revision d1_forward_receipts_20261212 applies this text byte for byte (a test checks that). Merging
+-- that revision is DDL on griddb, because deploy.yml runs alembic on every push deploy, so it needs the operator's
+-- approval first: item 3 of the forward-D1 readiness plan, with step A run before the merge (the exact ask is in
+-- docs/research/d1-forward-visibility-receipts-v0.md section 7). Until then it has not been applied to griddb.
+-- tests/test_d1_visibility_receipts_pg.py builds it, and runs the revision, in throwaway schemas of a disposable
+-- PostgreSQL.
 --
 -- Unqualified names: the tables resolve through search_path, so the same text builds in any schema.
 -- Every store is insert-only and every row is immutable, so a receipt binds row versions by id alone.
@@ -31,7 +33,16 @@
 --     which pg_catalog does not have, wins even with pg_catalog first), so it is refused outright;
 --   * every function, operator, type and relation in those schemas, and every cast, is owned by the applying
 --     role or a superuser (casts are in no schema: each counts through its function and its two types);
---   * the transaction is READ COMMITTED, so the second check sees what was committed while the file ran.
+--   * no untrusted role can become the owner or read its password verifier: none holds CREATEROLE or
+--     REPLICATION, or is a member of a predefined role that runs programs or reads or writes files as the server,
+--     or reads or writes every table (pg_execute_server_program, pg_read_server_files, pg_write_server_files,
+--     pg_read_all_data, pg_write_all_data);
+--   * no untrusted role or PUBLIC holds TRIGGER on any relation a trusted role owns, in any schema: a trigger
+--     runs as whoever writes the table, the owner included;
+--   * no function a trusted role owns is SECURITY DEFINER without a pinned search_path, outside pg_catalog and
+--     information_schema: its caller chooses the path it runs with;
+--   * the transaction is READ COMMITTED, so the second check sees what was committed while the file ran, and
+--     both checks run in the same transaction, so a refusal at the end rolls back everything.
 -- Planted objects are the class reviews three, six and seven each found one member of, and review eight found
 -- the later-planting route; this refuses the class before it can bind, and the qualified names below keep a
 -- planted name from binding even so. The check runs inside the file's transaction, so a refusal at the end rolls
@@ -40,7 +51,8 @@
 -- owner only on this path and only now; design section 8 makes it a standing condition of the deployment.
 -- ---------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION pg_temp.d1_build_precheck(searched pg_catalog.name[]) RETURNS void LANGUAGE plpgsql
+CREATE FUNCTION pg_temp.d1_build_precheck(searched pg_catalog.name[], at_end pg_catalog.bool) RETURNS void
+LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     untrusted pg_catalog.text;
@@ -48,6 +60,13 @@ BEGIN
     IF pg_catalog.current_setting('transaction_isolation') OPERATOR(pg_catalog.<>) 'read committed' THEN
         RAISE EXCEPTION 'd1 build precheck: the file must be applied under READ COMMITTED, not %',
             pg_catalog.current_setting('transaction_isolation') USING ERRCODE = '25001';
+    END IF;
+    -- one transaction: the start records its transaction id, local to the transaction; the end must see the same
+    IF NOT at_end THEN
+        PERFORM pg_catalog.set_config('d1.build_xid', pg_catalog.txid_current()::pg_catalog.text, true);
+    ELSIF COALESCE(pg_catalog.current_setting('d1.build_xid', true), '') OPERATOR(pg_catalog.<>)
+          pg_catalog.txid_current()::pg_catalog.text THEN
+        RAISE EXCEPTION 'd1 build precheck: the file must be applied in one transaction' USING ERRCODE = '25000';
     END IF;
     WITH trusted_roles AS (
         SELECT r.oid FROM pg_catalog.pg_roles r
@@ -75,8 +94,32 @@ BEGIN
           FROM pg_catalog.pg_auth_members a
           JOIN pg_catalog.pg_roles g ON g.oid OPERATOR(pg_catalog.=) a.roleid
           JOIN pg_catalog.pg_roles m ON m.oid OPERATOR(pg_catalog.=) a.member
-         WHERE g.rolname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_execute_server_program', 'pg_write_server_files']::pg_catalog.name[])
+         WHERE g.rolname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_execute_server_program', 'pg_read_server_files',
+                   'pg_write_server_files', 'pg_read_all_data', 'pg_write_all_data']::pg_catalog.name[])
            AND m.oid NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        -- replication reads every data file, the owner's password verifier included
+        SELECT 'REPLICATION held by ' OPERATOR(pg_catalog.||) r.rolname::pg_catalog.text
+          FROM pg_catalog.pg_roles r
+         WHERE r.rolreplication AND r.oid NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        -- a trigger runs as whoever writes the table: TRIGGER on a trusted role's table runs code as that role
+        SELECT 'TRIGGER on ' OPERATOR(pg_catalog.||) c.oid::pg_catalog.regclass::pg_catalog.text OPERATOR(pg_catalog.||)
+               ' held by ' OPERATOR(pg_catalog.||) CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid
+                   THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::pg_catalog.text END
+          FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a
+         WHERE c.relowner IN (SELECT oid FROM trusted) AND a.privilege_type OPERATOR(pg_catalog.=) 'TRIGGER'
+           AND a.grantee NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        -- a SECURITY DEFINER function runs with its caller's search_path unless it pins its own
+        SELECT 'unpinned SECURITY DEFINER ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text
+          FROM pg_catalog.pg_proc p
+         WHERE p.prosecdef AND p.proowner IN (SELECT oid FROM trusted)
+           AND p.pronamespace NOT IN (SELECT oid FROM pg_catalog.pg_namespace
+                                       WHERE nspname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_catalog',
+                                             'information_schema']::pg_catalog.name[]))
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(p.proconfig) cfg
+                            WHERE cfg OPERATOR(pg_catalog.~~) 'search\_path=%')
         UNION ALL
         SELECT 'schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||) ' owned by '
                OPERATOR(pg_catalog.||) n.nspowner::pg_catalog.regrole::pg_catalog.text AS what
@@ -136,7 +179,7 @@ BEGIN
 END
 $$;
 
-SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));
+SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true), false);
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Shared guards
@@ -490,6 +533,17 @@ BEGIN
            AND a.privilege_type OPERATOR(pg_catalog.<>) ALL (ARRAY['SELECT', 'INSERT']::pg_catalog.text[])) THEN
         RAISE EXCEPTION 'grid_d1_writer holds more than SELECT, INSERT on a D1 table';
     END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c, LATERAL pg_catalog.aclexplode(c.relacl) a, pg_catalog.pg_roles w
+         WHERE c.relnamespace OPERATOR(pg_catalog.=) (SELECT oid FROM pg_catalog.pg_namespace
+                                                        WHERE nspname OPERATOR(pg_catalog.=) pg_catalog.current_schema())
+           AND c.relname OPERATOR(pg_catalog.=) ANY (ARRAY['d1_edgar_filings_row_id_seq', 'd1_price_bars_row_id_seq',
+               'd1_snapshots_row_id_seq', 'd1_visibility_receipts_receipt_id_seq']::pg_catalog.name[])
+           AND w.rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name
+           AND a.grantee OPERATOR(pg_catalog.=) w.oid
+           AND a.privilege_type OPERATOR(pg_catalog.<>) ALL (ARRAY['USAGE', 'SELECT']::pg_catalog.text[])) THEN
+        RAISE EXCEPTION 'grid_d1_writer holds more than USAGE, SELECT on a D1 sequence';
+    END IF;
 END
 $$;
 
@@ -497,5 +551,5 @@ $$;
 -- The precheck again, over everything the file has made and anything planted meanwhile; then it is dropped.
 -- ---------------------------------------------------------------------------------------------------------
 
-SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));
-DROP FUNCTION pg_temp.d1_build_precheck(pg_catalog.name[]);
+SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true), true);
+DROP FUNCTION pg_temp.d1_build_precheck(pg_catalog.name[], pg_catalog.bool);

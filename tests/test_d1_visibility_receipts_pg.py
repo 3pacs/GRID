@@ -1,6 +1,8 @@
-"""Real-PostgreSQL proof of the forward-D1 DDL sketch (docs/research/d1-forward-receipts-ddl-v0.sql; #1129).
+"""Real-PostgreSQL proof of the forward-D1 DDL (docs/research/d1-forward-receipts-ddl-v0.sql; #1129) and of the
+alembic revision that applies it (migrations/versions/d1_forward_receipts_20261212.py).
 
-The sketch is not a migration. Each test builds it in a throwaway schema of the test database
+The revision's ``DDL`` is the file byte for byte. The fixture runs the revision's own ``upgrade()`` through alembic
+in a throwaway schema of the test database, and the build tests run its ``DDL``
 (``GRID_TEST_DB_URL``, local only) and drops the schema afterwards; without one the tests skip, unless
 ``REQUIRE_D1_RECEIPTS_PG=1`` (the CI contract step), which makes a skip a failure. They prove what the
 design (docs/research/d1-forward-visibility-receipts-v0.md) relies on:
@@ -16,6 +18,7 @@ design (docs/research/d1-forward-visibility-receipts-v0.md) relies on:
 
 from __future__ import annotations
 
+import importlib
 import os
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -28,7 +31,9 @@ from sqlalchemy.exc import DBAPIError
 
 from analysis import d1_visibility as V
 
-DDL = (Path(__file__).resolve().parents[1] / "docs/research/d1-forward-receipts-ddl-v0.sql").read_text(encoding="utf-8")
+MIGRATION = importlib.import_module("migrations.versions.d1_forward_receipts_20261212")
+SKETCH = (Path(__file__).resolve().parents[1] / "docs/research/d1-forward-receipts-ddl-v0.sql").read_text(encoding="utf-8")
+DDL = MIGRATION.DDL
 H = "a" * 64
 KEY = "US000000000038|2027-03-01"
 
@@ -58,19 +63,74 @@ def db():
         conn.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO grid_d1_writer'))
     engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
     try:
-        raw = engine.raw_connection()
-        try:
-            with raw.cursor() as cur:
-                cur.execute(DDL)
-            raw.commit()
-        finally:
-            raw.close()
+        _run_migration(engine, "upgrade")
         yield engine
     finally:
         engine.dispose()
         with admin.begin() as conn:
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         admin.dispose()
+
+
+def _run_migration(engine: Engine, fn_name: str) -> None:
+    """Run the revision's ``upgrade()`` or ``downgrade()`` through alembic's operations on one transaction, as
+    ``alembic upgrade head`` does on deploy."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            real_op = MIGRATION.op
+            MIGRATION.op = Operations(MigrationContext.configure(conn))
+            try:
+                getattr(MIGRATION, fn_name)()
+            finally:
+                MIGRATION.op = real_op
+            trans.commit()
+        except Exception:
+            trans.rollback()
+            raise
+
+
+def test_the_revision_applies_the_reviewed_file_byte_for_byte() -> None:
+    assert DDL == SKETCH
+    assert MIGRATION.revision == "d1_forward_receipts_20261212"
+    assert MIGRATION.down_revision == "opt_rec_basis_legacy_20261212"
+
+
+def test_the_revision_builds_owned_by_its_runner_and_downgrades_only_when_empty(db: Engine) -> None:
+    with db.begin() as conn:
+        me = conn.execute(text("SELECT current_user")).scalar_one()
+        owners = conn.execute(text(
+            "SELECT relname, pg_get_userbyid(relowner) FROM pg_class WHERE relnamespace = current_schema()::regnamespace "
+            "AND relkind = 'r' ORDER BY 1")).all()
+        assert owners == [(t, me) for t in sorted(MIGRATION.TABLES)]
+        assert conn.execute(text("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+                                 "WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal "
+                                 "AND t.tgenabled = 'A'")).scalar_one() == 13
+        _bar(conn)
+    with pytest.raises(Exception, match="d1 downgrade refused"):  # the driver's own error: the revision runs raw
+        _run_migration(db, "downgrade")
+    with db.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM d1_price_bars")).scalar_one() == 1
+    # an empty build downgrades cleanly: tables, triggers and functions gone
+    with db.begin() as conn:
+        schema = conn.execute(text("SELECT current_schema()")).scalar_one()
+        conn.execute(text(f'CREATE SCHEMA "{schema}_dn"'))
+    empty = create_engine(db.url, connect_args={"options": f"-csearch_path={schema}_dn"})
+    try:
+        _run_migration(empty, "upgrade")
+        _run_migration(empty, "downgrade")
+        with empty.begin() as conn:
+            left = conn.execute(text(
+                "SELECT (SELECT count(*) FROM pg_class WHERE relnamespace = current_schema()::regnamespace) + "
+                "(SELECT count(*) FROM pg_proc WHERE pronamespace = current_schema()::regnamespace)")).scalar_one()
+            assert left == 0
+    finally:
+        empty.dispose()
+        with db.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}_dn" CASCADE'))
 
 
 def _bar(conn, close: float = 10.0, sha: str = H) -> int:
@@ -575,6 +635,11 @@ _PLANTS = {
                        "LANGUAGE sql AS $f$ SELECT 1 $f$; CREATE CAST ({p}.f AS pg_catalog.int4) WITH FUNCTION "
                        "{p}.f_int({p}.f)"),
                       "ALTER FUNCTION {p}.f_int({p}.f) OWNER TO {r}", "cast "),
+    # and only the cast's source type: the type legs alone (#1686's tenth review found them untested)
+    "cast_type": (("CREATE TYPE {p}.g AS ENUM ('a'); CREATE FUNCTION {p}.g_int(x {p}.g) RETURNS pg_catalog.int4 "
+                   "LANGUAGE sql AS $f$ SELECT 1 $f$; CREATE CAST ({p}.g AS pg_catalog.int4) WITH FUNCTION "
+                   "{p}.g_int({p}.g)"),
+                  "ALTER TYPE {p}.g OWNER TO {r}", "cast "),
     # review eight: a role that can only create in a schema on the owner's path can plant an exact-type operator
     # (=(varchar, varchar), which pg_catalog lacks) after the build, and it runs as the owner. Refused outright.
     "schema_create": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO {r}", "CREATE on schema "),
@@ -589,6 +654,20 @@ _PLANTS = {
     "server_files": ("SELECT 1", "GRANT pg_write_server_files TO {r}", "membership in pg_write_server_files"),
     "default_trigger": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT TRIGGER ON TABLES TO {r}",
                         "holds a privilege on a D1 table"),
+    # the item 3 migration PR (#1686's tenth review): roles that can read the owner's password verifier, TRIGGER on
+    # any table a trusted role owns, an unpinned SECURITY DEFINER function, the writer's sequence privileges
+    "read_all_data": ("SELECT 1", "GRANT pg_read_all_data TO {r}", "membership in pg_read_all_data"),
+    "read_server_files": ("SELECT 1", "GRANT pg_read_server_files TO {r}", "membership in pg_read_server_files"),
+    "write_all_data": ("SELECT 1", "GRANT pg_write_all_data TO {r}", "membership in pg_write_all_data"),
+    "replication": ("SELECT 1", "ALTER ROLE {r} REPLICATION", "REPLICATION held by"),
+    "trigger_elsewhere": ("CREATE TABLE {p}.owned_elsewhere (x pg_catalog.int4)",
+                          "GRANT TRIGGER ON {p}.owned_elsewhere TO {r}", "TRIGGER on "),
+    "trigger_public": ("CREATE TABLE {p}.owned_elsewhere (x pg_catalog.int4)",
+                       "GRANT TRIGGER ON {p}.owned_elsewhere TO PUBLIC", "held by PUBLIC"),
+    "secdef_unpinned": (("CREATE FUNCTION {p}.definer() RETURNS pg_catalog.int4 LANGUAGE sql SECURITY DEFINER "
+                        "AS 'SELECT 1'"), "SELECT 1", "unpinned SECURITY DEFINER"),
+    "default_writer_sequence": ("SELECT 1", ("ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON SEQUENCES TO "
+                                "grid_d1_writer"), "more than USAGE, SELECT on a D1 sequence"),
     "default_writer_update": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON TABLES TO grid_d1_writer",
                               "holds more than SELECT, INSERT"),
     # a sequence has no type row; one named like a store's would take the grant meant for the real sequence
@@ -642,14 +721,14 @@ def test_the_build_refuses_an_object_an_untrusted_role_owns_on_its_path(db: Engi
     anything."""
     err, n = _build_as_planted(db, kind, DDL)
     # a default privilege is only visible once the tables exist, so the grant block refuses it, not the precheck
-    prefix = {"default_trigger": "a role other than the owner",
-              "default_writer_update": "grid_d1_writer"}.get(kind, "d1 build precheck: not owned by")
+    prefix = {"default_trigger": "a role other than the owner", "default_writer_update": "grid_d1_writer",
+              "default_writer_sequence": "grid_d1_writer"}.get(kind, "d1 build precheck: not owned by")
     assert prefix in err and _PLANTS[kind][2] in err, err
     assert n == 0
 
 
 def test_an_object_planted_while_the_file_runs_is_caught_at_the_end_and_nothing_is_kept(db: Engine) -> None:
-    last = "SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));\nDROP FUNCTION"
+    last = "SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true), true);\nDROP FUNCTION"
     assert DDL.count(last) == 1 and DDL.count("SELECT pg_temp.d1_build_precheck(") == 2
     mid = ('CREATE FUNCTION "{plant}".late() RETURNS pg_catalog.int4 LANGUAGE sql AS $f$ SELECT 1 $f$;\n'
            'ALTER FUNCTION "{plant}".late() OWNER TO "{role}";\n')
@@ -684,14 +763,43 @@ def test_the_build_refuses_any_isolation_but_read_committed(db: Engine) -> None:
             cur.execute(f'CREATE SCHEMA "{target}"')
             raw.commit()
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            cur.execute(f'SET search_path = "{target}"')
-            with pytest.raises(Exception, match="must be applied under READ COMMITTED"):
-                cur.execute(DDL)
-            raw.rollback()
-            cur.execute("SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = %s::regnamespace", (target,))
-            assert cur.fetchone()[0] == 0
-            cur.execute(f'DROP SCHEMA "{target}" CASCADE')
+            try:
+                cur.execute(f'SET search_path = "{target}"')
+                with pytest.raises(Exception, match="must be applied under READ COMMITTED"):
+                    cur.execute(DDL)
+                raw.rollback()
+                cur.execute("SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = %s::regnamespace",
+                            (target,))
+                assert cur.fetchone()[0] == 0
+            finally:
+                raw.rollback()
+                cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
+                raw.commit()
+    finally:
+        raw.close()
+
+
+def test_the_build_refuses_to_end_in_another_transaction(db: Engine) -> None:
+    """Both checks run in one transaction, so the end check's refusal rolls back everything. Applied statement by
+    statement (psql without one transaction), the end check refuses instead of passing over a committed start."""
+    last = "SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true), true);"
+    assert DDL.count(last) == 1
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+    target = f"{base}_tx"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{target}"')
             raw.commit()
+            try:
+                cur.execute(f'SET search_path = "{target}"')
+                with pytest.raises(Exception, match="must be applied in one transaction"):
+                    cur.execute(DDL.replace(last, "COMMIT;\nBEGIN;\n" + last))
+            finally:
+                raw.rollback()
+                cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
+                raw.commit()
     finally:
         raw.close()
 
@@ -743,8 +851,8 @@ def test_the_build_refuses_a_writer_role_that_is_missing_or_trusted(db: Engine, 
                                  "DROP ROLE d1_plain_group", "member of no role"),
         "member_of_createrole_role": ("CREATE ROLE d1_cr_group NOLOGIN CREATEROLE; GRANT d1_cr_group TO grid_d1_writer",
                                       "DROP ROLE d1_cr_group", "member of no role|CREATEROLE held by d1_cr_group"),
-        "member_of_predefined_role": ("GRANT pg_read_all_data TO grid_d1_writer",
-                                      "REVOKE pg_read_all_data FROM grid_d1_writer", "member of no role"),
+        "member_of_predefined_role": ("GRANT pg_monitor TO grid_d1_writer",
+                                      "REVOKE pg_monitor FROM grid_d1_writer", "member of no role"),
     }[misconfig]
     target = f"{base}_w"
     raw = db.raw_connection()

@@ -240,12 +240,14 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_13f_holdings_graph_pg.py -q -rA
 
-      # Forward-D1 stores and visibility receipts, DDL sketch (GRID #1129):
-      # docs/research/d1-forward-receipts-ddl-v0.sql built in a throwaway
-      # schema; insert-only (also as replica), database-stamped stored_at,
-      # receipt refusals and the replay rule over stored rows. Not a
-      # migration. The tests fail instead of skipping when
-      # REQUIRE_D1_RECEIPTS_PG=1.
+      # Forward-D1 stores and visibility receipts (GRID #1129): the alembic
+      # revision d1_forward_receipts_20261212 run through its own upgrade()
+      # in a throwaway schema, and its DDL (docs/research/
+      # d1-forward-receipts-ddl-v0.sql, byte for byte) built under every
+      # refusal; insert-only (also as replica), database-stamped stored_at,
+      # receipt refusals and the replay rule over stored rows. PostgreSQL 15
+      # here; PostgreSQL 14 in d1-receipts-pg14.yml. The tests fail instead
+      # of skipping when REQUIRE_D1_RECEIPTS_PG=1.
       - name: D1 forward receipts PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
