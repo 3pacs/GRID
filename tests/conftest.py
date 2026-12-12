@@ -256,6 +256,21 @@ def _fresh_hermes_repair_ledger(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _schwab_chains_clock_outside_the_busy_marks(monkeypatch):
+    """Give SchwabOptionsClient a wall clock outside the part where it holds a ``/chains`` request back.
+
+    The client waits out the first seconds of each minute (``ingestion/options_schwab.chains_busy_wait``). With the
+    real clock a test would sleep, or record a sleep, according to the second it happened to run in. A test of the
+    pacing passes its own ``clock``. Only when the module is already loaded, as for the repair ledger above.
+    """
+    import sys
+
+    mod = sys.modules.get("ingestion.options_schwab")
+    if mod is not None:
+        monkeypatch.setattr(mod, "_wall_clock", lambda: 45.0)  # 00:00:45 of a five-minute mark: past both busy parts
+
+
+@pytest.fixture(autouse=True)
 def _isolated_options_tail_cursor(tmp_path, monkeypatch):
     """Keep schwab-mode tail cursors (ingestion/options_schwab.py) out of the operator's state directory."""
     monkeypatch.setenv("GRID_OPTIONS_TAIL_CURSOR_DIR", str(tmp_path / "options-tail-cursor"))

@@ -236,6 +236,81 @@ def test_second_window_only_when_the_first_is_short_and_requests_are_paced() -> 
     assert sleeps == [pytest.approx(options_schwab.MIN_REQUEST_INTERVAL_SECONDS - 1.0)]
 
 
+# ── /chains requests stay out of the busy part of the clock (2026-12-12) ──
+
+
+def _at(minute: int, second: float) -> float:
+    return datetime(2026, 12, 11, 20, minute, tzinfo=timezone.utc).timestamp() + second
+
+
+@pytest.mark.parametrize(("minute", "second", "wait"), [
+    (54, 0.0, 15.0), (54, 2.0, 13.0), (54, 14.75, 0.25), (54, 15.0, 0.0), (54, 30.0, 0.0), (54, 59.75, 0.0),
+    (55, 0.0, 40.0), (55, 15.0, 25.0), (55, 39.5, 0.5), (55, 40.0, 0.0), (55, 59.0, 0.0),
+    (0, 0.0, 40.0), (30, 10.0, 30.0), (45, 15.0, 25.0), (1, 0.0, 15.0), (59, 14.0, 1.0),
+])
+def test_the_busy_part_is_the_first_15_s_of_a_minute_and_the_first_40_s_of_a_five_minute_mark(
+        minute: int, second: float, wait: float) -> None:
+    assert options_schwab.chains_busy_wait(_at(minute, second)) == wait
+
+
+def test_one_busy_wait_always_ends_outside_the_busy_part_and_inside_its_own_minute() -> None:
+    start, busy = _at(50, 0.0), 0
+    for tick in range(10 * 60 * 4):                                           # ten minutes, every quarter second
+        moment = start + tick / 4
+        wait = options_schwab.chains_busy_wait(moment)
+        assert 0.0 <= wait <= options_schwab.CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK
+        assert options_schwab.chains_busy_wait(moment + wait) == 0.0
+        assert (moment + wait) // 60 == moment // 60
+        busy += wait > 0
+    assert busy / (10 * 60 * 4) == pytest.approx(1 / 3, abs=0.001)            # 40 s + 4 x 15 s of every 300 s
+
+
+@pytest.mark.parametrize("moment", [float("nan"), float("inf"), float("-inf")], ids=repr)
+def test_a_time_that_is_not_finite_waits_for_nothing(moment: float) -> None:
+    assert options_schwab.chains_busy_wait(moment) == 0.0
+
+
+def test_a_request_due_in_the_busy_part_is_sent_when_it_has_passed() -> None:
+    client, market, sleeps = _client(_body(), max_expirations=2, clock=lambda: _at(55, 3.0))
+    assert client.get_options("KO")
+    assert sleeps == [37.0] and len(market.calls) == 1 and client.requests_made == 1
+
+
+def test_a_request_outside_the_busy_part_is_sent_at_once() -> None:
+    client, market, sleeps = _client(_body(), max_expirations=2, clock=lambda: _at(54, 15.0))
+    assert client.get_options("KO")
+    assert sleeps == [] and len(market.calls) == 1
+
+
+def test_the_clock_is_read_after_the_spacing_and_for_every_request() -> None:
+    """The first request goes at 15:54:58. The second is due two seconds on, at 15:55:00.5: it waits out the mark."""
+    readings = iter([_at(54, 58.0), _at(55, 0.5)])
+    order: list[Any] = []
+    client, market, _sleeps = _client(_body(), _body(expiries=(date(2027, 1, 15),)),
+                                      sleep=lambda seconds: order.append(seconds),
+                                      clock=lambda: order.append("clock") or next(readings))
+    assert len(client.get_options("KO")["expirations"]) == 3 and len(market.calls) == 2
+    spacing = options_schwab.MIN_REQUEST_INTERVAL_SECONDS - 1.0               # the fake monotonic clock, as above
+    assert order == ["clock", spacing, "clock", 39.5]
+
+
+def test_a_client_given_no_clock_reads_the_modules_wall_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert options_schwab.chains_busy_wait(options_schwab._wall_clock()) == 0.0   # tests/conftest.py pins it outside
+    client, _market, sleeps = _client(_body(), max_expirations=2)
+    assert client.get_options("KO") and sleeps == []
+    monkeypatch.setattr(options_schwab, "_wall_clock", lambda: _at(10, 0.0))
+    client, _market, sleeps = _client(_body(), max_expirations=2)
+    assert client.get_options("KO") and sleeps == [40.0]
+
+
+def test_a_refused_request_in_the_busy_part_was_still_only_one_request() -> None:
+    """The wait changes when a request is sent, never how many: a 429 after it stops the run as before."""
+    client, market, sleeps = _client(_error(schwab_market.SchwabTransientError, 429), clock=lambda: _at(0, 1.0))
+    with pytest.raises(options.OptionsSourceStopped):
+        client.get_options("KO")
+    assert sleeps == [39.0] and len(market.calls) == 1
+
+
 def test_brk_b_is_requested_by_its_schwab_symbol() -> None:
     client, market, _sleeps = _client(_body("BRK/B"), max_expirations=2)
     first = client.get_options("BRK-B")
@@ -336,6 +411,23 @@ def test_another_4xx_through_the_real_client_fails_one_ticker_only(tmp_path: Pat
 
 
 # ── the shared call ledger holds a run back ──────────────────────────────
+
+
+def test_anyones_refusal_holds_every_writer_for_two_minutes(tmp_path: Path) -> None:
+    """Ten minutes until 2026-12-12; the ledger's measurements are beside the constant."""
+    assert options_schwab.RATE_LIMIT_HOLD_SECONDS == 120
+    now = SESSION_NOW.timestamp()
+    for client, path in (("gex-watch/quote", "/chains"), ("record_gamma_time/gamma_board_schwab", "/chains")):
+        ledger = tmp_path / client.split("/")[0]
+        schwab_usage.record(ledger, client, "GET", path, 429, now - 120.001)
+        for writer in (None, "gem_daily", "oracle", "options_closing"):
+            assert options_schwab.schwab_capture_hold(now, writer=writer, usage_dir=ledger, configured=lambda: True) is None
+        assert options_schwab.schwab_rate_limit_hold_until(now, usage_dir=ledger) is None
+        schwab_usage.record(ledger, client, "GET", path, 429, now - 120.0)
+        for writer in (None, "gem_daily", "oracle", "options_closing"):
+            assert options_schwab.schwab_capture_hold(
+                now, writer=writer, usage_dir=ledger, configured=lambda: True) == "schwab_recent_rate_limit"
+        assert options_schwab.schwab_rate_limit_hold_until(now, usage_dir=ledger) == now
 
 
 def test_capture_hold_reads_the_shared_ledger(tmp_path: Path) -> None:

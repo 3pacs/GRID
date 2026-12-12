@@ -61,6 +61,9 @@ live quote recorder (gex-watch), whose lost minutes cost live evidence
 (``ingestion/schwab_usage.py``). So this client
 
 * spaces its requests ``MIN_REQUEST_INTERVAL_SECONDS`` apart;
+* sends none in the part of the clock where Schwab refuses ``/chains``
+  (``chains_busy_wait``: the first seconds of every minute, longer at a
+  five-minute mark); a request due then waits for that part to pass;
 * never retries: a 429, 5xx, transport or auth failure stops the whole run
   (``OptionsSourceStopped``), exactly like an access denial, and later tickers
   are not requested. That includes a 401 that survives the client's one token
@@ -153,7 +156,27 @@ YAHOO_HOLD_FILE_DEFAULT = "~/.local/state/grid/options_yahoo_hold.json"
 TAIL_CURSOR_DIR_DEFAULT = "~/.local/state/grid"
 TAIL_CURSOR_VERSION = 1
 MIN_REQUEST_INTERVAL_SECONDS = 2.0
-RATE_LIMIT_HOLD_SECONDS = 600
+# 2026-12-12: where the refusals are. The shared call ledger for 2026-12-01 to 12-11 (nine sessions) holds 224 refused
+# calls: every one a GET /chains, none on /quotes or /pricehistory, drawn by all five clients that ask for chains. They
+# do not follow this app's volume: the whole app had made a median of 25 calls in the 60 s before one (24 before an
+# ordinary gex-watch chain call; the gex-watch leg puts the provider's throttle at 120 a minute), and in the 5 s before
+# one the median count of /chains calls was zero. They follow the clock: 219 of the 224 fell in the first 15 s of a
+# minute or the first 40 s of a minute divisible by five. There 1.31% of session-hour /chains requests were refused
+# (4.3% in the first ten seconds of a five-minute mark); everywhere else, 0.013% (5 of 38,864). Each was over at once:
+# the next /chains call by any client was accepted within 12 s at the median and 25 s at the most, and at least 126
+# were accepted in the ten minutes after every one. So a 429 here reads as Schwab shedding /chains load at the marks
+# scheduled clients everywhere fire on, not as this app's allowance being spent. That is inferred from timing; Schwab
+# does not document it. Two rules follow.
+# * A request that can wait is sent outside that part of the clock (chains_busy_wait, asked by _request).
+# * The all-writer hold is 2 minutes, not 10. At 10 it stood for 122 to 211 of each session's 390 minutes (it skipped
+#   the first closing capture, 2026-12-11) and it prevented nothing: 108 of the 224 refusals fell inside an earlier
+#   one's hold, because the clients that drew them (gex-watch 189, the gamma recorder 20) never ask it. The refusal
+#   rate of /chains requests sent after a refusal was 6.7 times the overall rate in the first 15 s, about 2.5 times
+#   to 60 s, 1.7 times to 120 s and 1.1 times from 120 to 180 s, with no trend after: two minutes is where it is
+#   ordinary again.
+RATE_LIMIT_HOLD_SECONDS = 120
+CHAINS_BUSY_SECONDS = 15.0
+CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK = 40.0
 MIN_RUN_GAP_SECONDS = 45 * 60
 # (first day, last day) offsets from today's New York date, inclusive.
 WINDOWS_DAYS: tuple[tuple[int, int], ...] = ((0, 41), (42, 400))
@@ -315,6 +338,26 @@ def schwab_chain_pages(bodies: list[Any], ticker: str, today: date) -> dict[str,
             return None
     assert quote is not None
     return {"expirations": sorted(pages), "pages": pages, "quote": quote, "skipped": skipped}
+
+
+def _wall_clock() -> float:
+    return time.time()
+
+
+def chains_busy_wait(epoch: float) -> float:
+    """Seconds from ``epoch`` until the clock leaves the part where Schwab refuses ``/chains``; 0.0 outside it.
+
+    That part is the first ``CHAINS_BUSY_SECONDS`` of every minute and the first
+    ``CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK`` of a minute divisible by five (measured, above). Unix time
+    counts those minutes as every wall clock does: no UTC offset in use is anything but a multiple of 15 minutes.
+    It ends inside its own minute, so one wait of the returned length is enough. A time that is not finite waits 0.0.
+    """
+    if not math.isfinite(epoch):
+        return 0.0
+    into = epoch % 300.0
+    second = into % 60.0
+    busy = CHAINS_BUSY_SECONDS_AT_FIVE_MINUTE_MARK if into < 60.0 else CHAINS_BUSY_SECONDS
+    return busy - second if second < busy else 0.0
 
 
 def _rate_limit_hold_until(rows: Any, now: float) -> float | None:
@@ -660,7 +703,7 @@ class SchwabOptionsClient:
     """Schwab chains behind the ``YahooOptionsClient.get_options`` contract.
 
     ``get_options(ticker)`` downloads the ticker's nearest expiries (one or
-    two paced requests) and returns the nearest expiry page;
+    two paced requests, none of them sent in ``chains_busy_wait``'s part of the clock) and returns the nearest expiry page;
     ``get_options(ticker, expiry_ts)`` is served from that download.
     """
 
@@ -674,11 +717,13 @@ class SchwabOptionsClient:
         monotonic: Callable[[], float] = time.monotonic,
         max_expirations: int = _options.MAX_EXPIRATIONS,
         writer: str | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._market = market
         self.client_name = writer_client(writer)
         self._sleep = sleep
         self._monotonic = monotonic
+        self._clock = clock  # epoch seconds, for chains_busy_wait; None reads the module's wall clock at each request
         self._max_expirations = max_expirations
         self._last_request: float | None = None
         self._stopped: _options.OptionsSourceStopped | None = None
@@ -702,6 +747,11 @@ class SchwabOptionsClient:
             wait = MIN_REQUEST_INTERVAL_SECONDS - (self._monotonic() - self._last_request)
             if wait > 0:
                 self._sleep(wait)
+        # After the spacing, so the clock is read at the moment the request would go. One wait, not a loop: the
+        # busy part ends inside its own minute and the next one starts at least 20 s later.
+        busy = chains_busy_wait((self._clock or _wall_clock)())
+        if busy > 0:
+            self._sleep(busy)
         self._last_request = self._monotonic()
         self.requests_made += 1
         try:
