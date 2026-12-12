@@ -390,9 +390,13 @@ development window, and it is reported, not argued away.
    before 2019, and would cover most UNKNOWN events in 2012–2018. It is not one of the three sources the ruling
    names, so adding it is the operator's decision (§4).
 
-**Reported with every look:** the counts of events refused by venue status and reason. Venue refusals are
-universe-type refusals. Whether they count toward §5.4 rule 1's 10 % exclusion limit is the open manifest ruling
-on universe refusals (§4 step 6), not settled here.
+**Reported with every look:** the counts of events refused by venue status and reason.
+
+**How the refusals count.** The operator's G3 ruling of 2026-12-11 ("Yes, all three") settles how venue refusals
+count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, and is not yet applied.
+- A company whose state at the acceptance is not listed, after a removal or a cover showing no listed common class,
+  is provably not a member. It is outside the universe and not an exclusion.
+- A member the rule cannot show listed through its price request is missing data. That counts as an exclusion.
 
 ## 3. Retained evidence (measured 2026-12-08 and 2026-12-11, read only)
 
@@ -704,6 +708,6 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
      it is acceptable as reported or needs a further source.
 6. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
    `tiingo.eod_incl_delisted` (as a volume and universe input) and `universe.liquid_us_equity_pit`, and
-   the open rulings on universe refusals under §5.4 rule 1 and on the identity rules' use of later data
-   (manifest hypotheses D1-F1 and D1-F2). G14 admission and the operator's signature stand.
+   the G3 rulings of 2026-12-11 on universe refusals under §5.4 rule 1 and on identity look-ahead (contract
+   revision 9 draft, §10.8 rules 4 and 5; measured by `analysis/d1_universe_refusals.py` after it is reviewed). G14 admission and the operator's signature stand.
 7. Nothing in this PR does step 2. The draft's `qualified` is `false` and its state is `DRAFT`.

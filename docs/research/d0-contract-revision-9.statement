@@ -2,8 +2,9 @@ grid-d0-contract-statement/1
 contract: d0-contract-v0
 revision: 9
 issue: #1129
-operator ruling, 2026-12-11: "go with both recommendations"
+operator ruling (G15), 2026-12-11: "go with both recommendations"
+operator ruling (G3 refusals and identity look-ahead), 2026-12-11: "Yes, all three"
 base_body_sha256: d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054
 draft: docs/research/d0-contract-revision-9-draft.json
-draft_sha256: bbe584a75e910c067b23cbfe3f63a1447a71faaa56571ba21e2d3d23b8f18df2
+draft_sha256: 4beae0a8da8d006d5f36058de646e91d4c71c30600c15b60ad1a531041c5a523
 The operator approves applying this draft to the contract body and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing.

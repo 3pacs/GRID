@@ -296,3 +296,35 @@ def test_document_url():
     assert V.document_url("0001166691", "0001354457-26-000874", "xslF25X02/primary_doc.xml") == f"{base}/primary_doc.xml"
     assert V.document_url("0001166691", "0001354457-26-000874", "") == f"{base}/0001354457-26-000874.txt"
     assert V.document_url("0001166691", "9999999997-03-003913", "9999999997-03-003913.paper") is None
+
+
+# ---------------------------------------------------------------------- status at an instant (G3 ruling A, kind b)
+
+
+def test_status_at_needs_a_filing_to_prove_not_listed():
+    assert V.status_at([], A) == (V.UNKNOWN, "")
+    assert V.status_at([ev(10, "NONE")], A) == (V.UNKNOWN, "")
+    assert V.status_at([ev(10, "REG", "NYSE"), ev(50, "REM", "NYSE")], A) == (V.NOT_LISTED, "REM")
+    assert V.status_at([ev(10, "COVER")], A) == (V.NOT_LISTED, "COVER")
+
+
+def test_status_at_reads_only_filings_before_the_instant():
+    evs = [ev(10, "REG", "Nasdaq"), ev(90, "REM", "Nasdaq"), ev(120, "COVER")]
+    assert V.status_at(evs, A) == (V.LISTED, "REG")
+    assert V.status_at(evs, at(91)) == (V.NOT_LISTED, "REM")
+
+
+def test_status_at_a_removal_of_an_unknown_listing_is_unknown_not_unlisted():
+    assert V.status_at([ev(10, "REM", "NYSE")], A) == (V.UNKNOWN, "REM")
+    assert V.status_at([ev(10, "REG", "NYSE"), ev(20, "BREAK")], A) == (V.UNKNOWN, "BREAK")
+
+
+def test_evidence_json_round_trip_and_refusals():
+    e = V.Evidence(datetime(2015, 3, 2, 21, 5, 7, tzinfo=UTC), "REG", frozenset({"NYSE", "Nasdaq"}), "x")
+    assert V.evidence_to_json(e) == {"accepted": "2015-03-02T21:05:07Z", "kind": "REG",
+                                     "exchanges": ["NYSE", "Nasdaq"], "reason": "x"}
+    assert V.evidence_from_json(V.evidence_to_json(e)) == e
+    with pytest.raises(ValueError):
+        V.evidence_from_json({"accepted": "2015-03-02T21:05:07Z", "kind": "LISTED"})
+    with pytest.raises(ValueError):
+        V.evidence_from_json({"accepted": "2015-03-02", "kind": "REG"})

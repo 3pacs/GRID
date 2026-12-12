@@ -353,6 +353,34 @@ def venue_status(evidence: Iterable[Evidence], window_start: datetime, acceptanc
     return VenueDecision(LISTED, "listed through the window", used, basis)
 
 
+def status_at(evidence: Iterable[Evidence], at: datetime) -> tuple[str, str]:
+    """``(status, last)``: one company's listing status from the filings accepted strictly before ``at``, and the kind
+    of the last filing that moved the state (``""`` when none did). Used to prove a company was **not** listed at an
+    event (``NOT_LISTED`` needs a filing that empties the state: a removal, or a cover showing no exchange-listed
+    common class); no evidence is ``UNKNOWN``, never ``NOT_LISTED``."""
+    a = _utc(at)
+    state: frozenset[str] | None = _STATE_UNKNOWN
+    last = ""
+    for ev in sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted)):
+        if ev.kind != "NONE":
+            state, last = _step(state, ev), ev.kind
+    return _status(state), last
+
+
+def evidence_to_json(ev: Evidence) -> dict:
+    """One evidence item as a JSON object (the shape of ``venue_evidence.jsonl.gz``)."""
+    return {"accepted": _utc(ev.accepted).strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": ev.kind,
+            "exchanges": sorted(ev.exchanges), "reason": ev.reason}
+
+
+def evidence_from_json(obj: dict) -> Evidence:
+    """The inverse of ``evidence_to_json``. Refuses an unknown kind or a malformed instant."""
+    if obj.get("kind") not in ("REG", "REM", "COVER", "BREAK", "NONE"):
+        raise ValueError(f"unknown evidence kind {obj.get('kind')!r}")
+    at = datetime.strptime(obj["accepted"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return Evidence(at, obj["kind"], frozenset(obj.get("exchanges") or ()), obj.get("reason") or "")
+
+
 # ---------------------------------------------------------------------------------------------- which filings to read
 
 

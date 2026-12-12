@@ -1,0 +1,223 @@
+"""G3 refusal kinds and identity look-ahead (analysis/d1_universe_refusals.py; owner ruling 2026-12-11, #1129)."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from analysis import d1_listing_venue as V
+from analysis import d1_universe as G3
+from analysis import d1_universe_refusals as R
+
+ET = G3.ET
+CAL = G3.Calendar()
+
+
+def perma(n: int) -> str:
+    return f"US{n:012d}"
+
+
+def sm(cik: int) -> dict:
+    return {"t": "sm", "cik": cik, "entity_id": f"sm_{cik:010d}", "name": f"CO {cik}"}
+
+
+def si(cik: int, ticker: str, start: str, end: str | None = None, primary: bool = True) -> dict:
+    return {"t": "si", "entity_id": f"sm_{cik:010d}", "id_scheme": "ticker", "id_value": ticker,
+            "valid_from": start, "valid_to": end, "is_primary": primary}
+
+
+def row(acc: str, ciks: list[int], day: str, status: str, perma_n: int | None = None,
+        resolved: list[int] | None = None, window: str = "development", family: str = "D1-F1") -> dict:
+    a = datetime.fromisoformat(day).replace(hour=17, tzinfo=ET).astimezone(timezone.utc)
+    i = CAL.session_before(a)
+    linked = status in R.LINKED
+    return {"accession": acc, "acceptance_utc": a.strftime("%Y-%m-%dT%H:%M:%SZ"), "family": family,
+            "window": window, "session_before": CAL.days[i], "window_first": CAL.window(i)[0],
+            "ciks": [str(c) for c in ciks], "reasons": {}, "status": status,
+            "perma": perma(perma_n) if linked else None,
+            "resolved_ciks": [str(c) for c in (resolved if resolved is not None else ciks)] if linked else [],
+            "median_dollar_volume": 1.0 if linked else None, "member": status == "MEMBER"}
+
+
+def ev(day: str, kind: str, *ex: str) -> V.Evidence:
+    return V.Evidence(datetime.fromisoformat(day).replace(hour=16, tzinfo=timezone.utc), kind, frozenset(ex))
+
+
+IDENT = [
+    sm(1), si(1, "AAA", "2008-01-01"),                       # clean: AAA held throughout
+    sm(2), si(2, "OLD", "2008-01-01", "2016-12-31"), si(2, "NEW", "2017-01-01"),  # renamed after the event
+    sm(3), si(3, "RRR", "2008-01-01"),                       # RRR is also another company's later file
+    sm(4), si(4, "ZZZ", "2008-01-01"),                       # OTC company, member by dollar volume
+    sm(5), si(5, "QQQ", "2008-01-01"),                       # no venue evidence at all
+    sm(6), si(6, "SHR", "2008-01-01", "2016-12-31"),         # SHR held by 6 until 2016 ...
+    sm(7), si(7, "SHR", "2017-01-01"),                       # ... then by 7; the file is labelled SHR, owner 7
+    sm(8), si(8, "BBB", "2008-01-01"), si(8, "BBX", "2008-01-01"),  # a second ticker with its own file: a second class at A
+]
+#: perma number -> Tiingo ticker (as of the company's last traded day)
+META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX"}
+VENUE = {
+    1: [ev("2005-03-01", "REG", "NYSE")],
+    2: [ev("2005-03-01", "REG", "Nasdaq")],
+    3: [ev("2005-03-01", "REG", "Nasdaq")],
+    4: [ev("2005-03-01", "REG", "NYSE"), ev("2010-06-01", "REM", "NYSE")],  # delisted to OTC in 2010
+    6: [ev("2005-03-01", "REG", "NYSE")],
+    8: [ev("2005-03-01", "REG", "NYSE")],
+    9: [ev("2015-06-01", "COVER")],                                          # shell: cover shows no 12(b) class
+    10: [ev("2005-03-01", "REG", "NYSE"), ev("2015-06-01", "REM", "NYSE")],  # delisted 2 weeks before its event
+}
+
+
+def world(tmp_path: Path, rows: list[dict]) -> dict:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    paths = {"universe": tmp_path / "universe.jsonl", "identifiers": tmp_path / "ident.jsonl",
+             "meta": tmp_path / "meta.json", "venue": tmp_path / "venue.jsonl.gz"}
+    paths["universe"].write_text("".join(json.dumps(r) + "\n" for r in rows))
+    paths["identifiers"].write_text("".join(json.dumps(r) + "\n" for r in IDENT))
+    paths["meta"].write_text(json.dumps([{"permaTicker": perma(n), "ticker": t, "name": f"Company {n} Inc",
+                                          "isActive": True, "isADR": False} for n, t in META.items()]))
+    with gzip.open(paths["venue"], "wt") as fh:
+        for cik, evs in sorted(VENUE.items()):
+            fh.write(json.dumps({"cik": cik, "evidence": [V.evidence_to_json(e) for e in evs]}) + "\n")
+    pins = tuple(hashlib.sha256(paths[k].read_bytes()).hexdigest() for k in ("universe", "identifiers", "meta", "venue"))
+    return {**paths, "pins": pins}
+
+
+def run(tmp_path: Path, rows: list[dict]) -> tuple[dict, dict[str, dict]]:
+    w = world(tmp_path / "in", rows)
+    s = R.measure(w["universe"], w["identifiers"], w["meta"], w["venue"], tmp_path / "out", pins=w["pins"])
+    classes = {json.loads(ln)["accession"]: json.loads(ln) for ln in (tmp_path / "out" / "classes.jsonl").read_text().splitlines()}
+    return s, classes
+
+
+def one(tmp_path: Path, r: dict) -> dict:
+    return run(tmp_path, [r])[1][r["accession"]]
+
+
+def test_a_clean_listed_member_is_read(tmp_path):
+    assert one(tmp_path, row("a1", [1], "2016-06-15", "MEMBER", 1))["class"] == "READ"
+
+
+def test_a_member_with_no_venue_evidence_is_excluded_never_assumed_listed(tmp_path):
+    c = one(tmp_path, row("a5", [5], "2016-06-15", "MEMBER", 5))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_UNKNOWN")
+
+
+def test_an_otc_member_proven_unlisted_is_outside_not_excluded(tmp_path):
+    c = one(tmp_path, row("a4", [4], "2016-06-15", "MEMBER", 4))
+    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A by REM")
+
+
+def test_a_refusal_with_a_cover_showing_no_listed_class_is_kind_b(tmp_path):
+    c = one(tmp_path, row("a9", [9], "2016-06-15", "NO_SECURITY_MASTER"))
+    assert (c["class"], c["reason"]) == ("OUTSIDE_NOT_LISTED", "NOT_LISTED_AT_A by COVER")
+
+
+def test_a_refusal_with_no_evidence_either_way_is_kind_a(tmp_path):
+    for status in ("NO_PRICE_FILE_AT_A", "NO_SECURITY_MASTER", "FILE_NOT_OWNED"):
+        c = one(tmp_path / status, row("x", [99], "2016-06-15", status))
+        assert (c["class"], c["reason"]) == ("EXCLUDED", status)
+
+
+def test_kind_b_needs_every_filer_not_listed(tmp_path):
+    c = one(tmp_path, row("m", [9, 99], "2016-06-15", "NO_TICKER_AT_A"))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "NO_TICKER_AT_A")
+
+
+def test_a_removal_inside_the_request_but_before_a_is_outside_at_the_event(tmp_path):
+    c = one(tmp_path, row("a10", [10], "2015-06-15", "NO_PRICE_FILE_AT_A"))
+    assert c["class"] == "OUTSIDE_NOT_LISTED"
+
+
+def test_a_removal_after_the_event_never_changes_it(tmp_path):
+    c = one(tmp_path, row("a10e", [10], "2015-05-20", "NO_PRICE_FILE_AT_A"))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "NO_PRICE_FILE_AT_A")
+
+
+def test_below_floor_is_outside_and_not_an_exclusion(tmp_path):
+    assert one(tmp_path, row("b1", [1], "2016-06-15", "BELOW_FLOOR", 1))["class"] == "OUTSIDE_BELOW_FLOOR"
+
+
+def test_a_file_found_under_a_later_ticker_is_identity_look_ahead(tmp_path):
+    c = one(tmp_path, row("a2", [2], "2016-06-15", "MEMBER", 2))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "IDENTITY_LOOK_AHEAD")
+    assert c["checks"] == ["LATER_TICKER", "OWNER_NOT_AT_A"]
+    assert one(tmp_path / "late", row("a2b", [2], "2018-06-15", "MEMBER", 2))["class"] == "READ"
+
+
+def test_a_reused_ticker_is_identity_look_ahead_even_below_the_floor(tmp_path):
+    c = one(tmp_path, row("a3", [3], "2016-06-15", "BELOW_FLOOR", 3))
+    assert (c["class"], c["checks"]) == ("EXCLUDED", ["REUSED_TICKER"])
+
+
+def test_an_owner_settled_only_on_a_later_last_day_is_identity_look_ahead(tmp_path):
+    # G3 resolved 6's event to the SHR file; on the acceptance date 6 holds SHR, but the file's owner was decided on
+    # its last traded day (when 7 held SHR). At A the owner is 6, so the check passes; the mirror case is 7 early.
+    assert one(tmp_path, row("a6", [6], "2016-06-15", "MEMBER", 6))["class"] == "READ"
+    c = one(tmp_path / "b", row("a7", [7], "2016-06-15", "MEMBER", 6))
+    assert c["checks"][:2] == ["LATER_TICKER", "OWNER_NOT_AT_A"]
+
+
+def test_another_file_under_a_ticker_held_then_with_no_owner_is_identity_look_ahead(tmp_path):
+    c = one(tmp_path, row("a8", [8], "2016-06-15", "MEMBER", 8))
+    assert c["checks"] == ["OTHER_FILE_UNEXPLAINED_AT_A"]
+
+
+def test_summary_rates_count_only_kind_a_over_read_plus_a(tmp_path):
+    rows = [row("r1", [1], "2016-06-15", "MEMBER", 1), row("r2", [1], "2016-07-15", "MEMBER", 1),
+            row("r3", [1], "2016-08-15", "MEMBER", 1), row("x1", [5], "2016-06-15", "MEMBER", 5),
+            row("o1", [4], "2016-06-15", "MEMBER", 4), row("o2", [9], "2016-06-15", "NO_SECURITY_MASTER"),
+            row("f1", [1], "2016-06-15", "BELOW_FLOOR", 1),
+            row("h1", [1], "2020-06-15", "MEMBER", 1, window="holdout")]
+    s, _ = run(tmp_path, rows)
+    c = s["cells"]["D1-F1/development"]
+    assert (c["READ"], c["EXCLUDED"], c["OUTSIDE_NOT_LISTED"], c["OUTSIDE_BELOW_FLOOR"], c["eligible"]) == (3, 1, 2, 1, 4)
+    assert c["rule1_exclusion_rate"] == 0.25 and c["rule1_over_10_percent"] is True
+    assert s["cells"]["D1-F1/holdout"]["rule1_exclusion_rate"] == 0.0
+    assert all(i["accession"] != "h1" for pool in s["audit_development_only"]["samples"].values() for i in pool)
+
+
+def test_no_dollar_volume_reaches_the_outputs(tmp_path):
+    r = row("a1", [1], "2016-06-15", "MEMBER", 1)
+    r["median_dollar_volume"] = 987654321.5
+    run(tmp_path, [r])
+    for p in (tmp_path / "out").iterdir():
+        assert "987654321" not in p.read_text()
+        assert "median_dollar_volume" not in p.read_text()
+
+
+def test_inputs_are_checked_against_their_pins_and_the_output_is_written_once(tmp_path):
+    w = world(tmp_path / "in", [row("a1", [1], "2016-06-15", "MEMBER", 1)])
+    bad = (w["pins"][0], w["pins"][1], w["pins"][2], "0" * 64)
+    with pytest.raises(R.RefusalMeasureError, match="venue evidence"):
+        R.measure(w["universe"], w["identifiers"], w["meta"], w["venue"], tmp_path / "o", pins=bad)
+    R.measure(w["universe"], w["identifiers"], w["meta"], w["venue"], tmp_path / "o2", pins=w["pins"])
+    with pytest.raises(R.RefusalMeasureError, match="written once"):
+        R.measure(w["universe"], w["identifiers"], w["meta"], w["venue"], tmp_path / "o2", pins=w["pins"])
+
+
+def test_a_row_with_an_unknown_status_or_a_misplaced_perma_is_refused():
+    r = row("a1", [1], "2016-06-15", "MEMBER", 1)
+    with pytest.raises(R.RefusalMeasureError):
+        R.parse_row(json.dumps({**r, "status": "LISTED"}))
+    with pytest.raises(R.RefusalMeasureError):
+        R.parse_row(json.dumps({**r, "perma": None}))
+
+
+def test_the_request_start_is_the_session_before_the_g3_window():
+    r = R.parse_row(json.dumps(row("a1", [1], "2016-06-15", "MEMBER", 1)))
+    w = R.request_start(r, CAL)
+    i = CAL.days.index(r.window_first)
+    assert w.date().isoformat() == CAL.days[i - 1] and w.tzinfo is ET and w.hour == 0
+    assert w < r.acceptance - timedelta(days=80)
+
+
+def test_the_pins_are_the_sealed_g3_inputs():
+    summary = json.loads((Path(__file__).resolve().parents[1] / "docs/research/d0-receipts/g3_universe_summary.result.json").read_text())
+    assert R.G3_UNIVERSE_SHA256 == summary["universe_jsonl_sha256"]
+    assert R.IDENTIFIERS_SHA256 == summary["inputs"]["identifiers_sha256"]
+    assert R.META_SHA256 == summary["inputs"]["meta_sha256"]

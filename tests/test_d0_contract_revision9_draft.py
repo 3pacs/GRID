@@ -52,7 +52,7 @@ def test_the_statement_names_this_exact_draft_and_the_base_pin():
     assert lines["draft"] == "docs/research/d0-contract-revision-9-draft.json"
     assert lines["draft_sha256"] == hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
     assert lines["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
-    assert '"go with both recommendations"' in STATEMENT
+    assert '"go with both recommendations"' in STATEMENT and '"Yes, all three"' in STATEMENT
     assert "qualifies nothing and admits nothing" in STATEMENT
 
 
@@ -75,7 +75,8 @@ def test_section_9_and_10_to_10_7_are_byte_identical():
 
 def test_sections_5_and_8_change_only_by_the_named_sentences():
     named = {c["section"]: c for c in DRAFT["changes"]}
-    for start, end, keys in (("## 5. Track D1", "## 6. Track D2", ("§5.1 universe", "§5.1 G15 route", "§5.4 table entry")),
+    for start, end, keys in (("## 5. Track D1", "## 6. Track D2", ("§5.1 universe", "§5.1 G15 route", "§5.4 table entry",
+                                                                        "§5.4 rule 1")),
                              ("## 8. Admission manifest", "## 9. Prioritised gap list", ("§8 admission conditions",))):
         old = between(FILE, start, end)
         expect = old
@@ -102,7 +103,11 @@ def test_section_10_8_states_the_route_the_venue_rule_and_the_limits():
                  "forbidden claims bind every result", "historical windows only",
                  "The forward period keeps §5.1's retrieval and durable-visibility receipts",
                  "Form 8-A12B", "Form 25 and 25-NSE", "2019-05-02", "never assumed to be listed",
-                 "A filing accepted after the event never changes", "does not settle", "It qualifies nothing",
+                 "A filing accepted after the event never changes", "It qualifies nothing", '"Yes, all three"',
+                 "**(a) Missing data.**", "These **count** as exclusions under §5.4 rule 1",
+                 "**(b) Provably not a member.**", "An event is never assumed to be (b)",
+                 "There is no separate threshold", "point-in-time identity rebuild", "never its dollar volumes",
+                 "It reads no price file, price, return or outcome",
                  "It admits nothing", "reads no outcome and backfills no clock"):
         assert must in s, must
 
@@ -110,7 +115,7 @@ def test_section_10_8_states_the_route_the_venue_rule_and_the_limits():
 ALLOWED_CHANGED_LINE_PREFIXES = (
     "# D0 research contract", "| Version |", "| Research owner (signs) |", "**Status of every number",
     "(revisions 6 and 7, signed", "- **Universe:**", "      closed, the D1 holdout", "built on `PROXY_EOD_BY_DEADLINE`",
-    "- it has a file or query receipt.",
+    "- it has a file or query receipt.", "1. **HOLD:** the EDGAR/universe gaps",
 )
 
 
@@ -129,8 +134,8 @@ def test_a_line_diff_touches_only_the_allowed_lines_plus_the_new_text():
     assert inserts == ["For a D1 price input read under a qualified G15 exception (§10.8), the exception's checks stand "
                        "in place of the first-availability receipt and the durable-visibility status. Every other "
                        "condition above still holds.",
-                       "### 10.8 Revision 9: the G15 route for D1 price-only closes, and the listing-venue rule "
-                       "(2026-12-11)"]
+                       "### 10.8 Revision 9: the G15 route for D1 price-only closes, the listing-venue rule, and D1 "
+                       "universe refusals (2026-12-11)"]
 
 
 def test_the_frozen_admission_spec_and_signers_are_untouched_by_the_draft():

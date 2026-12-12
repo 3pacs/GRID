@@ -15,6 +15,10 @@ No price, return, volume, universe membership or outcome is read. Each event's s
 receipt does not read the universe, so it reports single-filer events by their one CIK and co-registrant events
 separately.
 
+It also writes ``OUT_DIR/venue_evidence.jsonl.gz``: every CIK's parsed evidence (acceptance instant, kind, exchanges,
+reason), the input of the G3 refusal and identity measurement (``analysis/d1_universe_refusals.py``). Its sha256 is in
+the result.
+
 Usage, from the repository root:
     python -B docs/research/d0-receipts/g15_venue_receipt.py OUT_DIR ACCEPTANCE_8K.jsonl > g15_venue.result.json
 """
@@ -141,8 +145,16 @@ def main(out: Path, acceptance: Path) -> dict:
     def nest(counter: collections.Counter) -> list[dict]:
         return [dict(zip(("window", "family", "year", "status"), k), n=n) for k, n in sorted(counter.items())]
 
+    evidence_path = out / "venue_evidence.jsonl.gz"
+    with gzip.GzipFile(evidence_path, "wb", mtime=0) as fh:
+        for cik in sorted(by):
+            fh.write((json.dumps({"cik": cik, "evidence": [V.evidence_to_json(ev) for ev in
+                                                           sorted(by[cik], key=lambda x: x.accepted)]},
+                                 sort_keys=True) + "\n").encode())
     return {
         "receipt": "g15_venue", "rule": V.RULE_VERSION,
+        "venue_evidence": {"file": "venue_evidence.jsonl.gz (one line per CIK: its parsed evidence, in acceptance order)",
+                           "sha256": _sha(evidence_path), "ciks": len(by)},
         "inputs": {"venue_filings_sha256": _sha(out / "venue_filings.jsonl.gz"),
                    "raw_manifest_sha256": _sha(out / "raw.manifest.jsonl"),
                    "acceptance_8k_sha256": G2_ACCEPTANCE_SHA256, "calendar": cal.version,

@@ -1,7 +1,10 @@
-# D0 contract revision 9 (the G15 route for D1 price-only closes, and the listing-venue rule): DRAFT, unsigned
+# D0 contract revision 9 (the G15 route for D1 price-only closes, the listing-venue rule, and D1 universe refusals): DRAFT, unsigned
 
-The research owner (Claude) drafted this on 2026-12-11, on the operator's ruling of the same day on #1129: "go with both
-recommendations". The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
+The research owner (Claude) drafted this on 2026-12-11, on two operator rulings of the same day on #1129:
+- on G15: "go with both recommendations";
+- on the two open G3 questions: "Yes, all three". The third item of that ruling is G13's and is not in this draft.
+
+One signature applies both. The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
 pinned and is not edited. This draft is a set of anchored replacements that apply mechanically to that body, as revisions
 7 and 8 were.
 
@@ -23,6 +26,20 @@ The operator accepted both recommendations:
 - **Ruling 2.** OTC names are excluded by a venue rule built from SEC EDGAR listing filings. The exception is not widened
   to OTC closes.
 
+The G3 universe left two questions open. The first was which of its refusals count toward the 10 % exclusion limit of
+§5.4 rule 1. The second was whether its identity rule may use facts dated after the acceptance, which §7.7 bars. The
+operator decided both:
+
+- **Ruling A.** Refusals split into two kinds:
+  - (a) missing data, which counts as an exclusion;
+  - (b) provably not a member, where filings before the acceptance show no exchange-listed common equity. These events
+    are outside the universe.
+
+  No evidence either way is (a), and (b) is never assumed.
+- **Ruling B.** One sealed, pinned run counts the events whose filer-to-price-file link depends on facts after the
+  acceptance. Those events are excluded and counted as (a), with no separate threshold. If a cell goes over 10 %, the
+  family is HOLD, and a point-in-time identity rebuild is proposed, not built.
+
 ## What changes in the contract
 
 | Where | Change |
@@ -31,12 +48,14 @@ The operator accepted both recommendations:
 | §5.1, universe | A historical D1 look reads only companies the G15 venue rule shows registered on a US national securities exchange through the event's price request. Every other event is refused and counted |
 | §5.1, G15 route | One added sentence. Once G15 is qualified, the prices it covers are read under it, not under `PROXY_EOD_BY_DEADLINE`. Its checks stand in place of their clock-2 and clock-4 receipts, those clocks stay unknown, and its forbidden claims bind every result |
 | §5.4 | One added sentence. A historical D1 result enters the verdict table when its price inputs are read under a qualified G15 exception and its every other input has clocks 2, 3 and 4 shown by D |
+| §5.4 rule 1 | One added sentence pointing to §10.8 rules 4 and 5 for which D1 refusals count as exclusions |
 | §8 | One added paragraph. For a D1 price input read under a qualified G15 exception, the exception's checks stand in place of the first-availability receipt and the durable-visibility status |
-| §10.8 (new) | The ruling, the three checks, the venue rule, and what the revision does not do |
+| §10.8 (new) | Both rulings; the three checks; the venue rule; the two kinds of refusal (rule 4); the identity look-ahead exclusion and what its run may read (rule 5); what the revision does not do |
 
 ## What does not change
 
-- Sections 1 to 4, 6 and 7, byte for byte.
+- Sections 1 to 4, 6 and 7, byte for byte. §7.7 already says a span the event date cannot resolve is excluded; rule 5
+  applies that to identity.
 - Every rule in §5 and §8 except the sentences named above.
 - §9 and §10 to §10.7.
 - The frozen admission spec and its pin, the typed G15 closure shape (`qualified_by: reviewer`), `VERIFIER_ACCEPTED` and
