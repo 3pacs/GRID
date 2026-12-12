@@ -1,0 +1,102 @@
+{
+ "schema": "d0-contract-revision-9-draft/1",
+ "status": "DRAFT_UNSIGNED",
+ "drafted": "2026-12-11",
+ "authority": "operator, 2026-12-11 on #1129: 'go with both recommendations' (G15) and 'Yes, all three' (G3 refusals and identity look-ahead; the third item is G13's), both relayed by the milestone session. Applying needs the operator's SSH signature of the revision 9 statement (namespace grid-d0-contract) and an ACCEPT of this draft by an independent reviewer session under section 10.7. Then the research owner applies it and pins the body hash.",
+ "base_revision": 8,
+ "base_body_sha256": "d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054",
+ "placeholders": [
+  "{SIGNED_AT}",
+  "{REVIEWED_HEAD}",
+  "{OPERATOR_SIG_SHA256}"
+ ],
+ "changes": [
+  {
+   "section": "Title",
+   "anchor": "v0 (revision 8 owner-signed 2026-12-08)",
+   "replacement": "v0 (revision 9 owner-signed {SIGNED_AT})",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version",
+   "anchor": "`d0-contract-v0`, **revision 8** (revision 8: the independent reviewer is an independent Claude reviewer session, §10.7;",
+   "replacement": "`d0-contract-v0`, **revision 9** (revision 9: a qualified G15 exception is the route for D1 price-only closes, a listing-venue rule, and how D1 universe refusals and identity look-ahead are counted, §10.8; revision 8: the independent reviewer is an independent Claude reviewer session, §10.7;",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version signature",
+   "anchor": "**revision 8 signed by the research owner 2026-12-08** (§10.7); revision 7 was signed 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), both superseded.",
+   "replacement": "**revision 9 signed by the research owner {SIGNED_AT}** (§10.8); revision 8 was signed 2026-12-08 (§10.7), revision 7 on 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), all superseded.",
+   "why": "signature record"
+  },
+  {
+   "section": "Header: research owner",
+   "anchor": "**Revision 8 signed 2026-12-08** on the operator's \"Yes, both\", after the independent reviewer's ACCEPT of the draft at `eb8babcb`.",
+   "replacement": "**Revision 8 signed 2026-12-08** on the operator's \"Yes, both\", after the independent reviewer's ACCEPT of the draft at `eb8babcb`. **Revision 9 signed {SIGNED_AT}** on the operator's SSH signature of the revision 9 statement (signature file sha256 `{OPERATOR_SIG_SHA256}`), after the independent reviewer's ACCEPT of the draft at `{REVIEWED_HEAD}`.",
+   "why": "signature record"
+  },
+  {
+   "section": "Status paragraph",
+   "anchor": "The research owner signed revision 8 of this body on 2026-12-08\n(revisions 6 and 7, signed 2026-11-14 and 2026-11-26, are superseded) and revision 8's hash is pinned",
+   "replacement": "The research owner signed revision 9 of this body on {SIGNED_AT}\n(revisions 6, 7 and 8, signed 2026-11-14, 2026-11-26 and 2026-12-08, are superseded) and revision 9's hash is pinned",
+   "why": "signature record"
+  },
+  {
+   "section": "§5.1 universe",
+   "anchor": "- **Universe:** US-listed common stocks whose",
+   "replacement": "- **Universe:** US-listed common stocks (a historical D1 look reads only companies that the G15 venue rule shows registered on a US national securities exchange through the event's price request; every other event is refused and counted, §10.8) whose",
+   "why": "ruling 2: OTC names are excluded by a venue rule, not covered"
+  },
+  {
+   "section": "§5.1 G15 route",
+   "anchor": "closed, the D1 holdout (§5.2) stays unopened.",
+   "replacement": "closed, the D1 holdout (§5.2) stays unopened. Once G15 is qualified, the price inputs it covers (P₋₁, C₀ and the volatility-window closes) are read under it and not under `PROXY_EOD_BY_DEADLINE`. For §5.4 and §8, its checks stand in place of their clock-2 and clock-4 receipts (§10.8). Their clocks 2, 3 and 4 stay unknown and are reported so, and the exception's forbidden claims bind every result built on them.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§5.4 table entry",
+   "anchor": "A result\nbuilt on `PROXY_EOD_BY_DEADLINE` (§5.1) is DIAGNOSTIC_ONLY and gets no verdict here.",
+   "replacement": "A result\nbuilt on `PROXY_EOD_BY_DEADLINE` (§5.1) is DIAGNOSTIC_ONLY and gets no verdict here. A historical D1 result enters this table when its price inputs are read under a qualified G15 exception (§10.8) and its every other input has clocks 2, 3 and 4 shown at or before D.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§5.4 rule 1",
+   "anchor": "1. **HOLD:** the EDGAR/universe gaps (G2, G3) are unresolved, or exclusions exceed 10 % in either cell.",
+   "replacement": "1. **HOLD:** the EDGAR/universe gaps (G2, G3) are unresolved, or exclusions exceed 10 % in either cell. For D1, which refused events count as exclusions, and how an identity link that depends on later facts is counted, is set in §10.8 rules 4 and 5.",
+   "why": "G3 rulings A and B"
+  },
+  {
+   "section": "§8 admission conditions",
+   "anchor": "- it has a file or query receipt.",
+   "replacement": "- it has a file or query receipt.\n\nFor a D1 price input read under a qualified G15 exception (§10.8), the exception's checks stand in place of the first-availability receipt and the durable-visibility status. Every other condition above still holds.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§10.8 (new)",
+   "anchor": "<!-- D0-CONTRACT-BODY-END -->",
+   "replacement": "### 10.8 Revision 9: the G15 route for D1 price-only closes, the listing-venue rule, and D1 universe refusals (2026-12-11)\n\nThe operator ruled twice on 2026-12-11 on #1129:\n- on the two G15 items left open after revision 2 of the G15 draft: \"go with both recommendations\";\n- on the two open G3 questions, which are G3 refusals under §5.4 rule 1 and the identity look-ahead: \"Yes, all three\". The third item of that ruling belongs to G13 and is not part of this revision.\n\nThis revision writes all four into the contract. The operator's go to apply it is the operator's SSH signature of the revision 9 statement, which names this draft by its sha256.\n\n| Change | Where |\n|---|---|\n| A qualified G15 exception's checks stand in place of the clock-2 and clock-4 receipts for the D1 price inputs it covers | §5.1, §5.4, §8 |\n| A historical D1 look reads only companies the G15 venue rule shows listed on an exchange; every other event is refused and counted | §5.1 |\n| A refused D1 event is missing data, which counts as an exclusion, or provably not a member, which is outside the universe | §5.4 rule 1 |\n| A D1 event whose identity link depends on facts after the acceptance is excluded and counted as missing data | §5.4 rule 1, §7.7 |\n\n**Rules (binding from this revision):**\n\n1. **The G15 route.** Three checks stand in place of two receipts that §5.4 and §8 require: the first-availability receipt (clock 2) and the durable-visibility status (clock 4). This applies only to the D1 price inputs P₋₁, C₀ and the volatility-window closes, read for a historical event under a qualified G15 exception. The checks:\n   - **Pinned generation snapshot.** Every value is read from the one sealed generation the exception names. That generation's manifest must hash to the pinned sha256 and carry the pinned generation id.\n   - **Per-request window fence.** An event's rows are its own window and the sessions after P₋₁ through day 0, nothing later. An event whose rows fail the fence is refused.\n   - **Agreement checks.** These are the exception's retained measurements, the re-read every judged look requires, and the lapse rule that ends the exception for new looks.\n\n   Clocks 2, 3 and 4 of those prices stay **unknown**. They are reported as unknown and never treated as timely, and no historical event is `EXCLUDED_LATE_INPUT`. The exception's forbidden claims bind every result. The route covers price values only, and the historical windows only. The forward period keeps §5.1's retrieval and durable-visibility receipts. Every other input keeps its own clocks and gaps: acceptance, volume, universe and identity.\n2. **Listing venue.** The exception covers closes of companies listed on a US national securities exchange. It does not cover over-the-counter closes.\n   - An event is read under the exception only if the G15 venue rule shows the company's common stock registered on an exchange throughout the event's price request.\n   - The rule reads only SEC EDGAR filings accepted before the event's acceptance: Form 8-A12B (registration), Form 25 and 25-NSE (removal), and the 12(b) table on the 8-K cover page from 2019-05-02. A cover may not re-list an exchange that a removal dropped unless a new 8-A12B on it came in between, and a cover whose table speaks of a delisting makes the status unknown. Forms 10-12B, 8-K12B and 15-12B (registration or deregistration whose exchange is not read) make the status unknown.\n   - A company with no such evidence at a date is unknown and is refused. It is never assumed to be listed.\n   - A filing accepted after the event never changes the event's status.\n   - Refused events are counted by reason with every look. Rule 4 says which of them count toward the exclusion limit in §5.4 rule 1.\n3. **Where the rules apply.** Rules 1 and 2 cover price inputs read under G15. Rules 4 and 5 cover the D1 universe as a whole.\n4. **D1 universe refusals and §5.4 rule 1.** A D1 event that the universe does not read is one of two kinds:\n   - **(a) Missing data.** It is unknown whether the company was a member, because data is missing. Examples:\n     - no price file at the acceptance (`NO_PRICE_FILE_AT_A`);\n     - no `security_master` row or ticker;\n     - a price file that is unowned, conflicting or ambiguous;\n     - too little history, or a missing or bad bar;\n     - a member that the venue rule (rule 2) cannot show listed through its price request.\n\n     These **count** as exclusions under §5.4 rule 1.\n   - **(b) Provably not a member.** Filings accepted before the acceptance prove that no filer of the event had exchange-listed common equity at the event. For each filer, there must be an 8-K cover accepted before the acceptance whose 12(b) table explicitly says \"None\" (or \"N/A\", \"Not applicable\") or shows the common class only on an over-the-counter venue. No listing or registration-change filing of any kind may follow it before the acceptance, however that filing was read. The cover must not be stale: from the filings before it, the venue rule must not show the filer listed, and no 12(b) registration (Form 8-A12B, 10-12B or 8-K12B) may still be open at the cover, that is, not yet closed by a removal at least 10 days old or a 15-12B at least 90 days old. A removal less than 10 days old also does not end a listing known from an earlier cover. These events are outside the universe and are **not** exclusions.\n     - A state emptied by a Form 25 or 25-NSE removal is not proof. The venue rule's state may never have held a listing made before EDGAR. In an exchange transfer, the old exchange's Form 25 often comes before the new exchange's 8-A12B.\n     - A cover with no row read as common is not proof either: a title of listed common equity can be read as another class. Nor is an empty table.\n   - No evidence either way is (a). An event is never assumed to be (b).\n   - An event whose measured median dollar volume is below the floor is outside the universe, as before. It is not an exclusion.\n   - Both counts are reported per family and window. The holdout is reported as counts only.\n   - The 10 % test of §5.4 rule 1 applies to (a), as a share of the eligible events: those read plus (a). A family's input exclusions are the same in both of its horizon cells.\n5. **Identity look-ahead (§7.7).** G3 links a filer CIK to a price file partly through facts dated after the acceptance. Tiingo names a file by its company's ticker on its last traded day, and G3 settles a file's owner on that day. The operator did not accept this as is.\n   - One sealed, pinned run counts the events whose link depends on such facts. The run is `analysis/d1_universe_refusals.py`, reviewed before it runs. An event is counted when:\n     - the file's ticker is one the filer did not hold on the session before the acceptance;\n     - the filer is not the file's one owner on that session;\n     - another company in the pinned company list (included or not) carries the same ticker;\n     - or the filer then held another ticker whose file that session does not explain.\n   - Those events are **excluded** and counted as (a) under rule 4. There is no separate threshold.\n   - The checks take `security_master` as exported. Its ticker validity was itself built from facts that can postdate the acceptance (which holder is primary in a contested stretch, ticker windows not split by silences), so the count is a lower bound on links that rest on later facts. A point-in-time identity rebuild is the remedy, as below.\n   - If this takes a cell over 10 %, the family is HOLD under §5.4 rule 1. A point-in-time identity rebuild is then the proposed follow-up, and this revision does not build it.\n   - The run reads only these inputs:\n     - the sealed G3 run's event rows (never its dollar volumes);\n     - the `security_master` export;\n     - the pinned company list's ids, tickers and flags (an end date or last traded day in it may only exclude an event, never admit one);\n     - the EDGAR listing evidence;\n     - the pinned session calendar.\n\n     It reads no price file, price, return or outcome, in the holdout or elsewhere.\n6. **What this revision does not do.**\n   - It qualifies nothing. G15 closes only when the independent reviewer qualifies it (§10.7).\n   - It admits nothing. §8 and the G14 verifier still apply in full, and the reviewer and the operator still sign each admission.\n   - It reads no outcome and backfills no clock.\n   - Apart from the sentences this revision adds to §5.1, §5.4 and §8, every rule, threshold, window, floor and horizon in sections 1 to 9 is unchanged. So are the frozen admission spec in `analysis/d0_admission.py` and the typed G15 closure shape.\n\n<!-- D0-CONTRACT-BODY-END -->",
+   "why": "records the ruling and its limits"
+  }
+ ],
+ "at_signing_not_in_this_draft": [
+  "the coverage manifest: contract_revision 9, revised_at the signing date",
+  "analysis/d0_manifest.py: D0_CONTRACT_BODY_SHA256 re-pinned to the applied body",
+  "tests: test_d0_contract_revision8.py becomes history, a revision 9 test checks the signed body, and this draft's test is retired",
+  "the G15 draft and closure evidence: contract_revision 9"
+ ],
+ "not_changed": [
+  "sections 1 to 4, 6 and 7 byte for byte",
+  "every section 5 rule except the four sentences named in changes",
+  "every section 8 rule except the one added paragraph",
+  "section 9",
+  "sections 10 to 10.7",
+  "FROZEN_SPEC and its pin",
+  "VERIFIER_ACCEPTED",
+  "allowed_signers",
+  "the typed G15 closure shape"
+ ],
+ "needed_before_any_d1_admission_not_in_this_revision": [
+  "the admission code: d0_admission.input_errors and the G14 verifier refuse an input whose durable-visibility clock applies (tiingo.eod_incl_delisted carries a clock-4 status line, which qualifies nothing). Reading the section 8 paragraph this revision adds needs a code change, reviewed on its own, that recognises a price input read under a qualified G15 exception. Until it exists, no D1 price input can be ADMITTED even after this revision is applied"
+ ],
+ "revision_of_draft": 3
+}

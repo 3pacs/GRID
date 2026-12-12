@@ -1,0 +1,665 @@
+{
+ "checked_by": "Claude session, hand-read of each document at its 12(b) table, Form 25 class and exchange lines, or 8-K cover, 2026-12-11",
+ "code_revision": "7ff336304f4c3eda714863d041998cee3bbfd198",
+ "counts": {
+  "AGREE": 55,
+  "CONSERVATIVE": 4,
+  "WRONG": 1
+ },
+ "documents": [
+  {
+   "accession": "0001078099-20-000063",
+   "cik": "0001078099",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "preferred stock purchase rights, truly not common; read as unreadable because the exchange line was not read",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0000950153-06-001859",
+   "cik": "0001092796",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001239819-25-000016",
+   "cik": "0001239819",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001494448-17-000008",
+   "cik": "0001494448",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001683168-25-005327",
+   "cik": "0001524872",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-301958",
+   "cik": "0001742089",
+   "form": "25",
+   "group": "25 BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000950129-08-001770",
+   "cik": "0000050104",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000773141-24-000032",
+   "cik": "0000773141",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000914317-08-002192",
+   "cik": "0001050743",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "a common-stock removal from the American Stock Exchange read as another class: the class follows its label (\"Description of class of securities: Common Stock\") and the reader took \"of securities\" as making it part of another class. A missed removal (non-conservative)",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "WRONG"
+  },
+  {
+   "accession": "0001193125-08-246384",
+   "cik": "0001330568",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-24-223698",
+   "cik": "0001364742",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000894189-25-008942",
+   "cik": "0001683471",
+   "form": "25",
+   "group": "25 NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000009389-11-000040",
+   "cik": "0000009389",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE Chicago"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000072207-19-000097",
+   "cik": "0000072207",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-13-360824",
+   "cik": "0000090896",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000950134-07-006078",
+   "cik": "0000744825",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE Arca"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-14-009455",
+   "cik": "0000772320",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE American"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000947559-24-000038",
+   "cik": "0000947559",
+   "form": "25",
+   "group": "25 REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001143313-08-000111",
+   "cik": "0000040730",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000876661-06-000599",
+   "cik": "0000073960",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000876661-18-000197",
+   "cik": "0000773840",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000876661-21-001165",
+   "cik": "0001209028",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001143313-11-000094",
+   "cik": "0001419428",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-26-000283",
+   "cik": "0001836875",
+   "form": "25-NSE",
+   "group": "25-NSE NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-12-000061",
+   "cik": "0000032878",
+   "form": "25-NSE",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-14-000087",
+   "cik": "0000778972",
+   "form": "25-NSE",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-21-001513",
+   "cik": "0001399529",
+   "form": "25-NSE",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000876661-15-000298",
+   "cik": "0001561680",
+   "form": "25-NSE/A",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-23-000263",
+   "cik": "0001839341",
+   "form": "25-NSE",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001354457-24-000094",
+   "cik": "0001856948",
+   "form": "25-NSE",
+   "group": "25-NSE REM",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REM",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000026172-94-000001",
+   "cik": "0000026172",
+   "form": "8-A12B/A",
+   "group": "8-A12B BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000798359-12-000109",
+   "cik": "0000798359",
+   "form": "8-A12B",
+   "group": "8-A12B BREAK",
+   "note": "a table laid out by column (common and preferred titles, then both exchanges); truly common on NYSE, read as unreadable",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0000860413-17-000045",
+   "cik": "0000860413",
+   "form": "8-A12B/A",
+   "group": "8-A12B BREAK",
+   "note": "exchange misspelt \"NASDAAQ\" on the page; truly common on Nasdaq, read as unreadable",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0001144204-07-030903",
+   "cik": "0000864509",
+   "form": "8-A12B",
+   "group": "8-A12B BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001156214-02-000027",
+   "cik": "0001160858",
+   "form": "8-A12B",
+   "group": "8-A12B BREAK",
+   "note": "\"Common None\": no exchange, so truly no 12(b) listing; read as unreadable",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "CONSERVATIVE"
+  },
+  {
+   "accession": "0001262463-14-000367",
+   "cik": "0001576575",
+   "form": "8-A12B/A",
+   "group": "8-A12B BREAK",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "BREAK",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-22-159776",
+   "cik": "0000079879",
+   "form": "8-A12B",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-16-707460",
+   "cik": "0000737468",
+   "form": "8-A12B/A",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000899078-00-000249",
+   "cik": "0001043000",
+   "form": "8-A12B",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-11-006939",
+   "cik": "0001171759",
+   "form": "8-A12B/A",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001437749-13-006927",
+   "cik": "0001273685",
+   "form": "8-A12B",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-08-004790",
+   "cik": "0001417892",
+   "form": "8-A12B",
+   "group": "8-A12B NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-07-021642",
+   "cik": "0000061986",
+   "form": "8-A12B/A",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-07-166863",
+   "cik": "0000772320",
+   "form": "8-A12B",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE American"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001104659-15-071093",
+   "cik": "0001324404",
+   "form": "8-A12B/A",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001144204-12-023200",
+   "cik": "0001434524",
+   "form": "8-A12B",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-074274",
+   "cik": "0001837739",
+   "form": "8-A12B",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000950103-21-011196",
+   "cik": "0001845550",
+   "form": "8-A12B",
+   "group": "8-A12B REG",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "REG",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000921895-21-001121",
+   "cik": "0000922612",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001628280-25-055221",
+   "cik": "0001253689",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001564590-19-016517",
+   "cik": "0001435049",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-20-079221",
+   "cik": "0001752036",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [
+    "Nasdaq"
+   ],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001193125-21-002054",
+   "cik": "0001793659",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [
+    "NYSE"
+   ],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001539497-22-001740",
+   "cik": "0001946375",
+   "form": "8-K",
+   "group": "8-K COVER",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "COVER",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000008947-19-000060",
+   "cik": "0000008947",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000019612-19-000107",
+   "cik": "0000019612",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001654954-19-005572",
+   "cik": "0000725363",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0000891092-19-005779",
+   "cik": "0000819793",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001493152-19-006299",
+   "cik": "0001362703",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  },
+  {
+   "accession": "0001640334-24-000081",
+   "cik": "0001591565",
+   "form": "8-K",
+   "group": "8-K NONE",
+   "note": "",
+   "parsed_exchanges": [],
+   "parsed_kind": "NONE",
+   "verdict": "AGREE"
+  }
+ ],
+ "sample": "first_validation_sample of g15_venue.result.json (seed 20261213, up to 6 per form and kind). Drawn after the first two audit samples' fixes and hand-checked as the validation sample of #1671's first head (aa31a1a3); its one WRONG reading, and the review of #1671, led to further fixes, so it is now a third audit sample. The verdicts are of the parser at code_revision; the documents are the same in the later run.",
+ "schema": "g15-venue-handcheck/1",
+ "venue_evidence_sha256": "ec00e4c20a128994610f7615b2c0e512a208349bdc7f4e385509efd20bd40032",
+ "verdicts": {
+  "AGREE": "the reading matches the document",
+  "CONSERVATIVE": "the document was read as unreadable (BREAK) though a reading existed: the rule then says unknown, never listed",
+  "WRONG": "the reading is wrong in a way that can keep a company listed"
+ }
+}
