@@ -105,7 +105,7 @@ def test_section_10_8_states_the_route_the_venue_rule_and_the_limits():
                  "forbidden claims bind every result", "historical windows only",
                  "The forward period keeps §5.1's retrieval and durable-visibility receipts",
                  "Form 8-A12B", "Form 25 and 25-NSE", "2019-05-02", "never assumed to be listed",
-                 "A filing accepted after the event never changes", "It qualifies nothing", '"Yes, all three"', '"Yes, exclude them"', "on a `security_master` ticker row flagged as contested",
+                 "A filing accepted after the event never changes", "It qualifies nothing", '"Yes, all three"', '"Yes, exclude them"', "the link rests on a `security_master` ticker row flagged as contested", "open on or after the session before the acceptance",
                  "**(a) Missing data.**", "These **count** as exclusions under §5.4 rule 1",
                  "**(b) Provably not a member.**", "An event is never assumed to be (b)",
                  "There is no separate threshold", "point-in-time identity rebuild", "never its dollar volumes",

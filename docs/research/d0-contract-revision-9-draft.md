@@ -65,9 +65,10 @@ operator decided both:
 - **Ruling B.** One sealed, pinned run counts the events whose filer-to-price-file link depends on facts after the
   acceptance. Those events are excluded and counted as (a), with no separate threshold. If a cell goes over 10 %, the
   family is HOLD, and a point-in-time identity rebuild is proposed, not built.
-- **Ruling C (2026-12-12).** An event whose price file's ticker is on a contested (conflict-flagged) `security_master`
-  ticker row on the session before acceptance is also excluded as (a): the export chose that stretch's primary holder
-  with facts that can postdate the event. Ticker windows not split by silences stay disclosed: links that rest on them
+- **Ruling C (2026-12-12).** An event whose link rests on a contested (conflict-flagged) `security_master` ticker row
+  is also excluded as (a): the export chose that stretch's primary holder with facts that can postdate the event. G3
+  settles a file's owner on its last traded day, so the check covers any contested row, on the file's ticker or on
+  another of the filer's tickers that has a file, open on or after the session before the acceptance. Ticker windows not split by silences stay disclosed: links that rest on them
   can still go uncounted.
 
 ## What changes in the contract

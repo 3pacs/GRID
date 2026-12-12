@@ -67,10 +67,13 @@ IDENT = [
     sm(16), si(16, "CCC", "2008-01-01", "2015-12-31"), si(16, "CCC", "2016-01-01", "2016-12-31", contested=True),
     si(16, "CCC", "2017-01-01"),
     sm(17), si(17, "CCC", "2015-06-01", "2016-12-31", primary=False, contested=True),
+    # 18 files as GGG; its old ticker HHH (with a file of its own) was contested after it gave it up
+    sm(18), si(18, "HHH", "2008-01-01", "2012-12-31"), si(18, "GGG", "2013-01-01"),
+    sm(19), si(19, "HHH", "2013-06-01", "2016-12-31", contested=True), si(18, "HHH", "2016-01-01", "2016-12-31", contested=True),
 ]
 #: perma number -> Tiingo ticker (as of the company's last traded day)
 META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX", 11: "UUU",
-        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF", 16: "CCC"}
+        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF", 16: "CCC", 18: "GGG", 190: "HHH"}
 ADR = {140}
 VENUE = {
     1: [ev("2005-03-01", "REG", "NYSE")],
@@ -88,6 +91,7 @@ VENUE = {
     14: [ev("2005-03-01", "REG", "NYSE")],
     15: [ev("2005-03-01", "REG", "NYSE")],
     16: [ev("2005-03-01", "REG", "NYSE")],
+    18: [ev("2005-03-01", "REG", "NYSE")],
 }
 
 
@@ -228,14 +232,28 @@ def test_a_file_whose_ticker_is_on_a_contested_row_at_a_is_excluded_as_kind_a(tm
     # with facts that can postdate the event, so the event is (a) even though 16 holds CCC and owns it at A.
     c = one(tmp_path, row("c1", [16], "2016-06-15", "MEMBER", 16))
     assert (c["class"], c["reason"], c["checks"]) == ("EXCLUDED", "IDENTITY_LOOK_AHEAD", ["CONTESTED_TICKER_ROW"])
-    assert one(tmp_path / "before", row("c0", [16], "2014-06-16", "MEMBER", 16))["class"] == "READ"
     assert one(tmp_path / "after", row("c2", [16], "2018-06-15", "MEMBER", 16))["class"] == "READ"
-    # The flag is read on the session before acceptance: an acceptance before the open of 2017-01-03 is still
-    # on the contested row (its session before is 2016-12-30).
+    # An acceptance before the open of 2017-01-03 is judged on 2016-12-30, still on the contested row.
     early = one(tmp_path / "edge", row("c3", [16], "2017-01-03", "MEMBER", 16, hour=7))
     assert early["checks"] == ["CONTESTED_TICKER_ROW"]
     # Below the floor it is (a) too, like every identity look-ahead.
     assert one(tmp_path / "floor", row("c4", [16], "2016-06-15", "BELOW_FLOOR", 16))["class"] == "EXCLUDED"
+
+
+def test_a_contest_after_the_event_still_excludes_it_because_g3_settles_owners_on_the_last_day(tmp_path):
+    # First review of #1676: no contest on the session before acceptance, but G3 chose the CCC file's owner on its
+    # last traded day, which can fall in the 2016 contest. The link may rest on the export's choice: (a).
+    c = one(tmp_path, row("c0", [16], "2014-06-16", "MEMBER", 16))
+    assert c["checks"] == ["CONTESTED_TICKER_ROW"]
+
+
+def test_a_contest_on_another_ticker_with_a_file_excludes_the_event(tmp_path):
+    # 18's event links to its GGG file; its old ticker HHH carries another file whose owner G3 settled on that
+    # file's last day, inside a contest. That settles whether the rival file conflicts: (a).
+    c = one(tmp_path, row("g1", [18], "2015-06-15", "MEMBER", 18))
+    assert "CONTESTED_TICKER_ROW" in c["checks"]
+    # Once every contest touching its tickers has ended before the session, the check passes.
+    assert "CONTESTED_TICKER_ROW" not in one(tmp_path / "late", row("g2", [18], "2018-06-15", "MEMBER", 18))["checks"]
 
 
 def test_an_export_without_a_conflict_flag_is_refused(tmp_path):

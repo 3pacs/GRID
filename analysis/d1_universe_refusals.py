@@ -13,8 +13,8 @@ The operator ruled on 2026-12-11 on #1129 ("Yes, all three"):
   evidence either way is (a); (b) is never assumed.
 * **Ruling B (identity look-ahead, section 7.7).** An event whose filer-to-price-file link depends on facts dated
   after the acceptance is EXCLUDED and counted as (a). There is no separate threshold.
-* **Ruling C (contested ticker rows, operator 2026-12-12, "Yes, exclude them").** An event whose price file's ticker
-  is on a conflict-flagged ``security_master`` ticker row (two companies claimed it over overlapping windows, and
+* **Ruling C (contested ticker rows, operator 2026-12-12, "Yes, exclude them").** An event whose link rests on a
+  conflict-flagged ``security_master`` ticker row (two companies claimed the ticker over overlapping windows, and
   the export chose the primary holder with facts that can postdate the event) is EXCLUDED as (a).
 
 This module is the one sealed, pinned measurement of both. Each event of the sealed G3 run gets one class, decided
@@ -39,14 +39,18 @@ in this order:
      was the company's at the event was settled by traded lives and owners on later last traded days;
    * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
      held then, and on that session that ticker has no other owner holding a ticker at the time;
-   * ``CONTESTED_TICKER_ROW`` (ruling C): on that session the file's ticker is covered by a ``security_master``
-     ticker row with ``conflict_flag`` true. Every claimant's covering row carries the flag, so any flagged row on
-     that date counts.
+   * ``CONTESTED_TICKER_ROW`` (ruling C): the file's ticker, or any other ticker the CIK's entity ever held that
+     carries a file in the company list, has a ``security_master`` ticker row with ``conflict_flag`` true that is
+     open on or after that session. G3 settles a file's owner on the file's last traded day (``owner_of(ticker,
+     last)``), for the linked file and for every rival file under the entity's tickers, and that day is never
+     before the session. A contest after the session can therefore decide the link (first review of #1676). Every
+     claimant's covering row carries the flag, so a flagged row of any holder counts. This leans toward (a).
    Traded lives would need price files, which this module never opens, so the last two checks take every company
    in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep.
-   They take ``security_master`` as exported. Contested stretches are excluded by ``CONTESTED_TICKER_ROW``, but
-   ticker windows are still not split by silences, so the count is a lower bound on links that rest on later facts
-   (fifth review of #1671; revision 9 rule 5 says so; the remedy, a point-in-time identity rebuild, is proposed only).
+   They take ``security_master`` as exported. Links through a contested row are excluded by
+   ``CONTESTED_TICKER_ROW``, but ticker windows are still not split by silences: a window can run on past the last
+   filing that showed the ticker, and links resting on that stay uncounted (fifth review of #1671; revision 9 rule
+   5 says so; the remedy, a point-in-time identity rebuild, is proposed only).
 3. ``OUTSIDE_BELOW_FLOOR``: G3 measured the median dollar volume below the floor. Not an exclusion.
 4. ``READ``: G3 ``MEMBER`` and, for every CIK whose link resolved, the venue rule shows the company listed through
    the event's price request (``venue_status``; the request is the 61 closes ending at the session before
@@ -94,7 +98,7 @@ from analysis import d1_universe as G3
 from analysis import smallcap_universe as U
 from intelligence.people_events_pipeline.rules import normalize_ticker
 
-SCHEMA = "d1-universe-refusals/1"
+SCHEMA = "d1-universe-refusals/2"  # /2 adds ruling C (CONTESTED_TICKER_ROW); /1 is the first run (#1674)
 #: The sealed G3 run's universe.jsonl (docs/research/d0-receipts/g3_universe_summary.result.json).
 G3_UNIVERSE_SHA256 = "247f5fab05859d18723699e69bd40f7c802892ba64e223d45cd140231c3cae9a"
 #: The security_master export that run read, and the company list (Tiingo meta) it read.
@@ -196,12 +200,15 @@ def look_ahead(row: Row, ident: G3.Identity, labels: Labels,
     label = labels.of_perma[row.perma]
     s = row.session_before
     failed: set[str] = set()
-    if any(start <= s and (end is None or s <= end) for start, end in contested.get(label, [])):
-        failed.add("CONTESTED_TICKER_ROW")
     for cik in row.resolved_ciks:
         entity = ident.entity_of_cik.get(cik)
         if entity is None:
             raise RefusalMeasureError(f"{row.accession}: resolved CIK {cik} has no security_master entity")
+        # Ruling C: G3 settles owners on each candidate file's last traded day, which is never before s, for the
+        # file's ticker and every ticker the entity ever held that has a file (first review of #1676).
+        settled = {label} | {r.ticker for r in ident.tickers.get(entity, []) if labels.permas.get(r.ticker)}
+        if any(end is None or end >= s for t in settled for _, end in contested.get(t, [])):
+            failed.add("CONTESTED_TICKER_ROW")
         # Facts are taken on the session before acceptance, not on the acceptance date: a ticker or owner that
         # takes effect at the open after an early-morning acceptance is a later fact (third review of #1671).
         held = {r.ticker for r in ident.tickers.get(entity, []) if r.holds(s)}
@@ -353,6 +360,7 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
         rows = [parse_row(line) for line in fh]
     ident = G3.Identity(_checked(identifiers, pi, "identifiers"))
     contested = load_contested(identifiers)
+    _checked(identifiers, pi, "identifiers")  # read three times; still the pinned bytes after the last read
     labels = Labels.from_companies(U.load_companies(_checked(meta, pm, "company list")))
     venue = load_venue(_checked(venue_path, pv, "venue evidence"))
     cal = G3.Calendar()
@@ -365,8 +373,9 @@ def measure(universe: Path, identifiers: Path, meta: Path, venue_path: Path, out
         "ruling": "operator 2026-12-11 on #1129, 'Yes, all three': (a) missing data counts as a section 5.4 rule 1 "
                   "exclusion; (b) provably not a member is outside the universe; no evidence either way is (a); an "
                   "identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold; "
-                  "operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker is on a "
-                  "conflict-flagged security_master ticker row on the session before acceptance is EXCLUDED as (a)",
+                  "operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker, or another ticker of the "
+                  "filer's entity that carries a file, has a conflict-flagged security_master ticker row open on or "
+                  "after the session before acceptance is EXCLUDED as (a)",
         "rule": {"order": "OUTSIDE_NOT_LISTED (for every filer CIK, the last state-moving filing before A is an 8-K cover "
                           "saying None or showing the common only on an OTC venue), then "
                           "IDENTITY_LOOK_AHEAD, then OUTSIDE_BELOW_FLOOR, then READ (G3 MEMBER listed through the "

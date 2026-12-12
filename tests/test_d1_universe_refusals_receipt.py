@@ -18,7 +18,7 @@ FIRST_RUN_MODULE_SHA256 = "2054ea67124aae752b2070d6614326ace51ae8dd562229c70d5e9
 
 
 def test_the_run_used_the_pinned_inputs_and_the_reviewed_measurer() -> None:
-    assert RECEIPT["schema"] == R.SCHEMA
+    assert RECEIPT["schema"] == "d1-universe-refusals/1" != R.SCHEMA
     assert RECEIPT["inputs"] == {
         "identifiers_sha256": R.IDENTIFIERS_SHA256,
         "meta_sha256": R.META_SHA256,
