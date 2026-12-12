@@ -23,13 +23,20 @@
 
 -- ---------------------------------------------------------------------------------------------------------
 -- Build-time precheck (design section 8, threat model). The file is applied by a trusted role: the deploy
--- role or a superuser. Before it creates anything, and again after, it refuses to go on unless every function,
--- operator and type in a schema on the applying session's search_path (pg_catalog excepted), and every cast,
--- is owned by the applying role or a superuser. An object an untrusted role planted on the path is the class
--- reviews three, six and seven each found one member of; this refuses the whole class before it can bind, and the
--- qualified names below keep it from binding even so. The check runs inside the file's transaction, so a refusal
--- at the end rolls back everything the file made. It is a temporary function, pinned like the others, given the
--- caller's path as an argument (inside it the path is its own), and dropped at the end of the file.
+-- role or a superuser. Before it creates anything, and again after, it refuses to go on unless
+--   * no schema on the applying session's search_path (pg_catalog excepted) is owned by, or grants CREATE to,
+--     PUBLIC or any role other than the applying role and superusers: a role that can create on the owner's path
+--     can plant an object later that runs as the owner (an exact-type operator such as =(varchar, varchar),
+--     which pg_catalog does not have, wins even with pg_catalog first), so it is refused outright;
+--   * every function, operator, type and relation in those schemas, and every cast, is owned by the applying
+--     role or a superuser (casts are in no schema: each counts through its function and its two types);
+--   * the transaction is READ COMMITTED, so the second check sees what was committed while the file ran.
+-- Planted objects are the class reviews three, six and seven each found one member of, and review eight found
+-- the later-planting route; this refuses the class before it can bind, and the qualified names below keep a
+-- planted name from binding even so. The check runs inside the file's transaction, so a refusal at the end rolls
+-- back everything the file made. It is a temporary function, pinned like the others, given the caller's path as
+-- an argument (inside it the path is its own), and dropped at the end of the file. The schema rule protects the
+-- owner only on this path and only now; design section 8 makes it a standing condition of the deployment.
 -- ---------------------------------------------------------------------------------------------------------
 
 CREATE FUNCTION pg_temp.d1_build_precheck(searched pg_catalog.name[]) RETURNS void LANGUAGE plpgsql
@@ -37,6 +44,10 @@ SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     untrusted pg_catalog.text;
 BEGIN
+    IF pg_catalog.current_setting('transaction_isolation') OPERATOR(pg_catalog.<>) 'read committed' THEN
+        RAISE EXCEPTION 'd1 build precheck: the file must be applied under READ COMMITTED, not %',
+            pg_catalog.current_setting('transaction_isolation') USING ERRCODE = '25001';
+    END IF;
     WITH trusted AS (
         SELECT r.oid FROM pg_catalog.pg_roles r
          WHERE r.rolsuper OR r.rolname OPERATOR(pg_catalog.=) CURRENT_USER
@@ -45,6 +56,22 @@ BEGIN
          WHERE n.nspname OPERATOR(pg_catalog.=) ANY (searched)
            AND n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'::pg_catalog.name
     ), found AS (
+        SELECT 'schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||) ' owned by '
+               OPERATOR(pg_catalog.||) n.nspowner::pg_catalog.regrole::pg_catalog.text AS what
+          FROM pg_catalog.pg_namespace n
+         WHERE n.oid IN (SELECT oid FROM on_path) AND n.nspowner NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'CREATE on schema ' OPERATOR(pg_catalog.||) n.nspname::pg_catalog.text OPERATOR(pg_catalog.||)
+               ' held by ' OPERATOR(pg_catalog.||) CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid
+                   THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::pg_catalog.text END
+          FROM pg_catalog.pg_namespace n, LATERAL pg_catalog.aclexplode(n.nspacl) a
+         WHERE n.oid IN (SELECT oid FROM on_path) AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE'
+           AND a.grantee NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'relation ' OPERATOR(pg_catalog.||) c.oid::pg_catalog.regclass::pg_catalog.text
+          FROM pg_catalog.pg_class c
+         WHERE c.relnamespace IN (SELECT oid FROM on_path) AND c.relowner NOT IN (SELECT oid FROM trusted)
+        UNION ALL
         SELECT 'function ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text AS what
           FROM pg_catalog.pg_proc p
          WHERE p.pronamespace IN (SELECT oid FROM on_path) AND p.proowner NOT IN (SELECT oid FROM trusted)

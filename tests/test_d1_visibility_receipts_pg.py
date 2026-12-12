@@ -564,6 +564,19 @@ _PLANTS = {
     "cast": (("CREATE TYPE {p}.e AS ENUM ('a'); CREATE FUNCTION {p}.e_int(x {p}.e) RETURNS pg_catalog.int4 "
              "LANGUAGE sql AS $f$ SELECT 1 $f$; CREATE CAST ({p}.e AS pg_catalog.int4) WITH FUNCTION {p}.e_int({p}.e)"),
              "ALTER TYPE {p}.e OWNER TO {r}; ALTER FUNCTION {p}.e_int({p}.e) OWNER TO {r}", "cast "),
+    # the cast's type and the cast are the applying role's; only the cast's function is handed to the untrusted role
+    "cast_function": (("CREATE TYPE {p}.f AS ENUM ('a'); CREATE FUNCTION {p}.f_int(x {p}.f) RETURNS pg_catalog.int4 "
+                       "LANGUAGE sql AS $f$ SELECT 1 $f$; CREATE CAST ({p}.f AS pg_catalog.int4) WITH FUNCTION "
+                       "{p}.f_int({p}.f)"),
+                      "ALTER FUNCTION {p}.f_int({p}.f) OWNER TO {r}", "cast "),
+    # review eight: a role that can only create in a schema on the owner's path can plant an exact-type operator
+    # (=(varchar, varchar), which pg_catalog lacks) after the build, and it runs as the owner. Refused outright.
+    "schema_create": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO {r}", "CREATE on schema "),
+    "schema_create_public": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO PUBLIC", "held by PUBLIC"),
+    "schema_owner": ("SELECT 1", "ALTER SCHEMA {p} OWNER TO {r}", "schema "),
+    # a sequence has no type row; one named like a store's would take the grant meant for the real sequence
+    "relation": ("CREATE SEQUENCE {p}.d1_price_bars_row_id_seq",
+                 "ALTER SEQUENCE {p}.d1_price_bars_row_id_seq OWNER TO {r}", "relation "),
 }
 
 
@@ -582,7 +595,7 @@ def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
             cur.execute(create.format(p=f'"{plant}"'))
             cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"'))
             raw.commit()
-            path = f'"{target}"' if kind == "cast" else f'"{target}", "{plant}"'
+            path = f'"{target}"' if kind.startswith("cast") else f'"{target}", "{plant}"'
             cur.execute(f"SET search_path = {path}")
             err = ""
             try:
@@ -604,8 +617,10 @@ def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
 
 @pytest.mark.parametrize("kind", sorted(_PLANTS))
 def test_the_build_refuses_an_object_an_untrusted_role_owns_on_its_path(db: Engine, kind: str) -> None:
-    """The threat model (design section 8): the role applying the file and superusers are trusted; any other role
-    owning a function, operator or type on the build path, or any cast, stops the build before it creates anything."""
+    """The threat model (design section 8): the role applying the file and superusers are trusted. A schema on the
+    build path that any other role (or PUBLIC) owns or can create in, any function, operator, type or relation there
+    that another role owns, and any cast with another role's function or type, stops the build before it creates
+    anything."""
     err, n = _build_as_planted(db, kind, DDL)
     assert "d1 build precheck: not owned by" in err and _PLANTS[kind][2] in err, err
     assert n == 0
@@ -635,3 +650,25 @@ def test_the_precheck_runs_pinned_and_is_gone_after_the_build(db: Engine) -> Non
     i = DDL.index("CREATE FUNCTION pg_temp.d1_build_precheck")
     assert DDL.index("SET search_path = pg_catalog, pg_temp", i) < DDL.index("$$", i)
     assert DDL.index("SELECT pg_temp.d1_build_precheck(") < DDL.index("CREATE FUNCTION d1_reject_mutation")
+
+
+def test_the_build_refuses_any_isolation_but_read_committed(db: Engine) -> None:
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+    target = f"{base}_rr"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{target}"')
+            raw.commit()
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cur.execute(f'SET search_path = "{target}"')
+            with pytest.raises(Exception, match="must be applied under READ COMMITTED"):
+                cur.execute(DDL)
+            raw.rollback()
+            cur.execute("SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = %s::regnamespace", (target,))
+            assert cur.fetchone()[0] == 0
+            cur.execute(f'DROP SCHEMA "{target}" CASCADE')
+            raw.commit()
+    finally:
+        raw.close()
