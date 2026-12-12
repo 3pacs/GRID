@@ -7,8 +7,9 @@ filings only: no price, return, outcome, universe or acceptance row.
 Input: stage 1's ``venue_filings.jsonl.gz``. Reads, per filer, every :data:`analysis.d1_listing_venue.REG_FORMS`
 and :data:`~analysis.d1_listing_venue.REM_FORMS` document and the covers ``cover_candidates`` selects. Each document is
 kept as ``raw/<cik>/<accession>.gz`` with a line in ``raw.manifest.jsonl`` (url, bytes, sha256, retrieved_at,
-status ``OK``, ``NOT_FOUND`` or ``PAPER``). Resumable: a document already in the manifest with a matching file is
-not read again.
+status ``OK``, ``NOT_FOUND``, ``PAPER`` or ``ERROR``). Resumable: a document already read (with its file), not found
+or on paper is not read again; an ``ERROR`` (retries exhausted on a server or network error) is read again on the
+next run, and the last manifest line for a document is its status. HTTP 403 stops the run.
 
 Usage, from the repository root:
     python -B docs/research/d0-receipts/g15_venue_fetch.py OUT_DIR
@@ -27,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path.cwd()))
 from analysis import d1_listing_venue as V  # noqa: E402
-from ingestion.edgar_acceptance_backfill import make_http_fetch  # noqa: E402
+from ingestion.edgar_acceptance_backfill import BackfillError, Blocked, make_http_fetch  # noqa: E402
 
 
 def planned(out: Path) -> list[dict]:
@@ -59,8 +60,9 @@ def main(out: Path) -> None:
         for n, r in enumerate(plan, 1):
             key = (r["cik"], r["accession"])
             path = out / "raw" / r["cik"] / f"{r['accession']}.gz"
-            if key in done and (done[key]["status"] != "OK" or path.exists()):
-                continue
+            if key in done and (done[key]["status"] in ("NOT_FOUND", "PAPER") or
+                                (done[key]["status"] == "OK" and path.exists())):
+                continue  # an ERROR is read again on the next run
             url = V.document_url(r["cik"], r["accession"], r["primary_document"])
             rec = {"cik": r["cik"], "accession": r["accession"], "form": r["form"], "url": url}
             if url is None:
@@ -70,6 +72,11 @@ def main(out: Path) -> None:
                     body = fetch(url)
                 except FileNotFoundError:
                     rec.update(status="NOT_FOUND", retrieved_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                except Blocked:
+                    raise  # HTTP 403: the SEC's fair-access block; stop, never retry around it
+                except BackfillError as e:  # retries exhausted (5xx, network): recorded, read again next run
+                    rec.update(status="ERROR", error=str(e)[-200:],
+                               retrieved_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
                 else:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     tmp = path.with_suffix(".tmp")
