@@ -686,6 +686,10 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
 
      Only then does the research owner apply the draft and re-pin the body hash. Until it is applied, a
      qualified G15 would still face §5.4 and §8 as written.
+
+     Even after it is applied, the admission code (`d0_admission.input_errors`, the G14 verifier) needs its own
+     reviewed change to recognise a price input read under the exception. Until then no D1 price input is
+     `ADMITTED`.
    - **OTC scope. Decided by the operator:** not widened. The venue rule (§2.9) refuses every event whose
      company it does not show listed. Contract revision 9 also writes this into §5.1's universe line.
 5. **Open before qualification:**

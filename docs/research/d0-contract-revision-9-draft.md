@@ -43,6 +43,14 @@ The operator accepted both recommendations:
   `allowed_signers`.
 
 No outcome has been read, no clock is backfilled, and nothing is admitted or qualified.
+
+## Still needed before any D1 admission (not in this revision)
+
+The admission code refuses an input whose durable-visibility clock applies. `d0_admission.input_errors` and the G14
+verifier do this, and `tiingo.eod_incl_delisted` carries a clock-4 status line, which qualifies nothing. Honouring the
+§8 paragraph this revision adds needs a separate code change, reviewed on its own, that recognises a price input read
+under a qualified G15 exception. Until that change exists, no D1 price input can be `ADMITTED`, even after this revision
+is applied. The draft lists this under `needed_before_any_d1_admission_not_in_this_revision`.
 `tests/test_d0_contract_revision9_draft.py` checks each of these.
 
 ## How it is applied

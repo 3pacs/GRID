@@ -89,5 +89,8 @@
   "allowed_signers",
   "the typed G15 closure shape"
  ],
- "revision_of_draft": 1
+ "needed_before_any_d1_admission_not_in_this_revision": [
+  "the admission code: d0_admission.input_errors and the G14 verifier refuse an input whose durable-visibility clock applies (tiingo.eod_incl_delisted carries a clock-4 status line, which qualifies nothing). Reading the section 8 paragraph this revision adds needs a code change, reviewed on its own, that recognises a price input read under a qualified G15 exception. Until it exists, no D1 price input can be ADMITTED even after this revision is applied"
+ ],
+ "revision_of_draft": 2
 }
