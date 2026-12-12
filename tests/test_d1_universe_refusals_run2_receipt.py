@@ -1,7 +1,8 @@
 """The second G3 refusal run's receipt (docs/research/d0-receipts/g3_refusals_run2.result.json, #1129, ruling C).
 
 It ran the measurer merged in #1676 on the first run's pinned inputs. Ruling C can only add (a) exclusions, so each
-cell's counts must move only that way from the first run, and every cell stays HOLD."""
+cell's counts must move only that way from the first run, and every cell stays HOLD. The receipt pins the measurer
+file byte for byte: any later edit to it, a comment included, fails here until a reviewed note says why."""
 
 from __future__ import annotations
 
@@ -41,6 +42,20 @@ def test_ruling_c_only_adds_kind_a_so_no_rate_falls_and_every_cell_stays_hold() 
         assert b["rule1_over_10_percent"] is True, name
         assert b["identity_checks_failed"]["CONTESTED_TICKER_ROW"] > 0, name
         assert b["excluded_by_reason"]["IDENTITY_LOOK_AHEAD"] >= a["excluded_by_reason"]["IDENTITY_LOOK_AHEAD"], name
+        for reason, n in b["excluded_by_reason"].items():  # only identity look-ahead can grow
+            if reason != "IDENTITY_LOOK_AHEAD":
+                assert n <= a["excluded_by_reason"].get(reason, 0), (name, reason)
+        for check in ("LATER_TICKER", "OWNER_NOT_AT_A", "REUSED_TICKER", "OTHER_FILE_UNEXPLAINED_AT_A"):
+            assert b["identity_checks_failed"][check] == a["identity_checks_failed"][check], (name, check)
+
+
+def test_the_development_moves_the_receipt_doc_states() -> None:
+    # d0-g3-refusals-run2-receipt.md: 4,479 from below the floor, 1,559 from read, 342 from another (a) reason.
+    dev = [k for k in RUN2["cells"] if k.endswith("/development")]
+    d = {f: sum(RUN1["cells"][k][f] - RUN2["cells"][k][f] for k in dev) for f in ("OUTSIDE_BELOW_FLOOR", "READ")}
+    grew = sum(RUN2["cells"][k]["excluded_by_reason"]["IDENTITY_LOOK_AHEAD"]
+               - RUN1["cells"][k]["excluded_by_reason"]["IDENTITY_LOOK_AHEAD"] for k in dev)
+    assert (d["OUTSIDE_BELOW_FLOOR"], d["READ"], grew - d["OUTSIDE_BELOW_FLOOR"] - d["READ"]) == (4479, 1559, 342)
 
 
 def test_the_receipt_names_no_price_input() -> None:

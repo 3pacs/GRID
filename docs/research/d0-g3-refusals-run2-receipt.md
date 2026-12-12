@@ -12,7 +12,7 @@
 
 The first run counted G3 refusals under the operator's rulings A and B of 2026-12-11. Its counts were read and merged (#1674). After that, on 2026-12-12, the operator ruled on events whose link rests on a contested `security_master` ticker row: "Yes, exclude them" (ruling C, relayed by the milestones session, #1129 comment 7650536997). The ruling asked for the rule to be fixed before any count was read. That was no longer possible, so the milestones session decided to run the measurement once more under the new rule. Contract revision 9 rule 5 cites this run.
 
-Ruling C adds one identity check, `CONTESTED_TICKER_ROW` (#1676, after three fresh reviews). An event fails it when the file's ticker, or any other ticker with a file in the company list that the entity of any filer CIK ever held, has a conflict-flagged ticker row open on or after the session before the acceptance. The event is then (a). The check can only add failures: an event can move from read or below the floor into (a), never the other way, and (b) is decided first and is untouched. So no cell's rate can fall, and the verdict could not move.
+Ruling C adds one identity check, `CONTESTED_TICKER_ROW` (#1676, after three fresh reviews). An event fails it when the file's ticker, or any other ticker with a file in the company list that the entity of any filer CIK ever held, has a conflict-flagged ticker row open on or after the session before the acceptance. The event is then (a). The check can only add failures: an event can move from read or below the floor into (a), or from another (a) reason into identity look-ahead, never the other way, and (b) is decided first and is untouched. So no cell's rate can fall, and the verdict could not move.
 
 ## What ran
 
@@ -41,7 +41,7 @@ The run read no price file, price, volume, return or outcome. The holdout is cou
 **Development events, one by one.** The two runs' per-event classes (development only) cover the same 213,887 events. Every event that changed went into (a) by identity look-ahead:
 - 4,479 from below the floor (3,112 D1-F1, 1,367 D1-F2);
 - 1,559 from read (1,170 D1-F1, 389 D1-F2);
-- 312 that were already (a) for another reason (venue unknown or not listed, too little history, a missing bar).
+- 342 that were already (a) for another reason: venue unknown 143, venue not listed 78, too little history 75, a missing bar 46.
 
 No event lost a check, and no check other than the contested row was newly failed.
 

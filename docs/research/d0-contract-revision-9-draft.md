@@ -71,7 +71,8 @@ operator decided both:
   settles a file's owner on its last traded day, so the check covers any contested row, on the file's ticker or on
   another ticker with a file held by any filer of the event (resolved or not), open on or after the session before
   the acceptance. The count under this revision is the second run (`g3_refusals_run2.result.json`, at the
-  merge commit of #1676): 70.0 / 46.2 / 85.6 / 73.6 %, every family HOLD. The first run (2b2b4d50, #1674) predates
+  merge commit of #1676): 70.0 % and 46.2 % for D1-F1 (development, holdout), 85.6 % and 73.6 % for D1-F2,
+  every family HOLD. The first run (2b2b4d50, #1674) predates
   ruling C and stays on record. Ticker windows not split by silences stay disclosed: links that rest on them
   can still go uncounted.
 
