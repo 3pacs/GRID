@@ -15,7 +15,12 @@ It is NOT a re-enable. Production builds no ``SignedFamilyReceipt``
 (B)", 2026-11-24), so every live report abstains. Nothing here changes a
 production path. Tests marked CONTRACT hand the live builder a
 test-constructed receipt, to show where the floor would open once an
-engine change exports receipts. No live path builds one.
+engine change exports receipts. No live path builds one. Since GRID #1421
+(Anik, 2026-12-11, option A: confidence above 0.85 is LOW), a contract run
+also reads at a calibrated confidence with every adjuster layer
+clock-fenced (``_CONTRACT_CONFIDENCE``, ``_FENCED_LAYER_VALUE``): only HIGH
+can ticket, HIGH needs 60 % layer coverage, and production fences only
+``fudge_alerts``. Those are contract fixtures too.
 
 Pinned composition: ``claude/fp-provenance-stack-20261122`` at merge
 ``8c9c4f97`` (tree ``4082adc0``), which is ``625b84cd`` plus origin/main
@@ -81,6 +86,14 @@ _REPO = Path(__file__).resolve().parents[1]
 _FAMILY = "credit"
 _HEADS: tuple[str, ...] = ("credit_a", "credit_b", "credit_c")
 _HEAD_CONFIDENCE = 0.92
+# CONTRACT runs (``receipts=True``) read like a decision that may ticket under
+# the verdict rule (GRID #1421, Anik 2026-12-11, option A): a confidence in
+# the calibrated 0.55-0.85 band, since above 0.85 is LOW; and every adjuster
+# layer clock-fenced and neutral, since HIGH needs 60 % layer coverage and
+# production fences only ``fudge_alerts``. Like the receipt, this is a
+# contract fixture, never live.
+_CONTRACT_CONFIDENCE = 0.80
+_FENCED_LAYER_VALUE = 1.0
 _HIT_RATE = 0.6
 _CALLS: dict[str, str] = {"NVDA": "bullish", "AMD": "bearish"}
 _STRONG_WEIGHT = 1.3
@@ -141,7 +154,7 @@ class _Clock:
         return self.decision + self.offset
 
 
-def _signal_rows(ticker: str, as_of: datetime) -> list[dict[str, Any]]:
+def _signal_rows(ticker: str, as_of: datetime, confidence: float = _HEAD_CONFIDENCE) -> list[dict[str, Any]]:
     """One ``signal_registry`` row for the family, valid a day before ``as_of``."""
     return [
         {
@@ -153,7 +166,7 @@ def _signal_rows(ticker: str, as_of: datetime) -> list[dict[str, Any]]:
             "value": 0.8,
             "strength": 0.8,
             "z_score": 2.0,
-            "confidence": _HEAD_CONFIDENCE,
+            "confidence": confidence,
             "valid_from": as_of - timedelta(days=1),
             "valid_until": None,
             "metadata": {},
@@ -171,7 +184,7 @@ def _oracle_models_engine() -> MagicMock:
     return engine
 
 
-def _patch_oracle_reads(stack: ExitStack, clock: _Clock | None) -> None:
+def _patch_oracle_reads(stack: ExitStack, clock: _Clock | None, confidence: float = _HEAD_CONFIDENCE) -> None:
     """The oracle's reads: the registry, signal rows, hit rates and context."""
     specs = [ModelSpec(name=head, signal_sources=[_FAMILY], min_signals=1) for head in _HEADS]
 
@@ -181,7 +194,7 @@ def _patch_oracle_reads(stack: ExitStack, clock: _Clock | None) -> None:
     def _signals(self: ModelFactory, name: str, as_of: datetime, ticker: str | None = None) -> Any:
         if clock is not None:
             clock.decision, clock.offset = as_of, clock.build
-        return _signal_rows(str(ticker), as_of)
+        return _signal_rows(str(ticker), as_of, confidence)
 
     stack.enter_context(patch.object(ModelFactory, "__init__", _init))
     stack.enter_context(patch.object(ModelFactory, "list_active_models", lambda self: list(specs)))
@@ -225,7 +238,7 @@ def _strong_card(stamp: datetime) -> SignalScorecard:
     )
 
 
-def _patch_provenance_reads(stack: ExitStack) -> None:
+def _patch_provenance_reads(stack: ExitStack, layer_value: float = _UNFENCED_LAYER_VALUE) -> None:
     """The scorecard tables and the eleven adjuster reads behind provenance."""
     # Scored a day before any run's decision instant, so the card is fenced.
     card = _strong_card(datetime.now(timezone.utc) - timedelta(days=1))
@@ -243,7 +256,7 @@ def _patch_provenance_reads(stack: ExitStack) -> None:
     )
 
     def fn(*_a: Any, **_k: Any) -> float:
-        return _UNFENCED_LAYER_VALUE
+        return layer_value
 
     for name in (
         "get_lift_multiplier",
@@ -271,7 +284,7 @@ def _patch_provenance_reads(stack: ExitStack) -> None:
                 n_aligned=2,
                 n_opposed=0,
                 convergence_score=0.55,
-                conviction_multiplier=_UNFENCED_LAYER_VALUE,
+                conviction_multiplier=layer_value,
                 evidence_chain=(),
                 advisory="Active convergence",
                 missing_stream_count=6,
@@ -300,13 +313,28 @@ def _contract_receipts(
 
 
 @contextmanager
-def _offline(*, receipts: bool = False, clock: _Clock | None = None) -> Iterator[MagicMock]:
+def _offline(
+    *,
+    receipts: bool = False,
+    clock: _Clock | None = None,
+    confidence: float | None = None,
+    fenced: bool | None = None,
+) -> Iterator[MagicMock]:
     """Install the offline composition; yields the engine to pass on.
 
     ``receipts=True`` makes the run a CONTRACT test (``_contract_receipts``).
+    By default a contract run also reads at ``_CONTRACT_CONFIDENCE`` with
+    every adjuster layer clock-fenced and neutral (``fenced``), so it can
+    reach HIGH; a live run reads at ``_HEAD_CONFIDENCE`` with production's
+    fence, so its unfenced layers are advisory. ``confidence`` and
+    ``fenced`` override either default.
     ``clock`` replaces the provenance wall clock (``_Clock``); without it
     every clock is the real wall clock, as in production.
     """
+    if confidence is None:
+        confidence = _CONTRACT_CONFIDENCE if receipts else _HEAD_CONFIDENCE
+    if fenced is None:
+        fenced = receipts
     engine = _oracle_models_engine()
 
     def _red_team(**kw: Any) -> llm_red_team.RedTeamReport:
@@ -323,8 +351,12 @@ def _offline(*, receipts: bool = False, clock: _Clock | None = None) -> Iterator
         return SimpleNamespace(confidence_signal=0.0)
 
     with ExitStack() as stack:
-        _patch_oracle_reads(stack, clock)
-        _patch_provenance_reads(stack)
+        _patch_oracle_reads(stack, clock, confidence)
+        _patch_provenance_reads(stack, _FENCED_LAYER_VALUE if fenced else _UNFENCED_LAYER_VALUE)
+        if fenced:
+            stack.enter_context(
+                patch.object(sp, "CLOCK_FENCED_LAYERS", frozenset(sp.CONVICTION_LAYERS))
+            )
         stack.enter_context(patch("intelligence.llm_red_team.red_team_prediction", _red_team))
         stack.enter_context(patch("intelligence.pattern_library.build_pattern_match_report", _pattern))
         stack.enter_context(patch("oracle.risk.get_global_circuit_breaker", lambda: CircuitBreaker()))
@@ -336,10 +368,15 @@ def _offline(*, receipts: bool = False, clock: _Clock | None = None) -> Iterator
 
 
 def _gateway(
-    ticker: str = "NVDA", *, receipts: bool = False, clock: _Clock | None = None
+    ticker: str = "NVDA",
+    *,
+    receipts: bool = False,
+    clock: _Clock | None = None,
+    confidence: float | None = None,
+    fenced: bool | None = None,
 ) -> dg.DecisionResponse:
     """``should_i_trade`` as the ``/conviction/ticker`` route calls it."""
-    with _offline(receipts=receipts, clock=clock) as engine:
+    with _offline(receipts=receipts, clock=clock, confidence=confidence, fenced=fenced) as engine:
         return dg.should_i_trade(
             engine, ticker, account_size_usd=_ACCOUNT, current_price=_PRICE, vol_30d=_VOL
         )
@@ -394,8 +431,14 @@ def _outcome(resp: dg.DecisionResponse) -> tuple[str, str, bool]:
 def _contract_report() -> sp.TradeProvenanceReport:
     """CONTRACT: the gateway's live report with a test-constructed receipt."""
     resp = _gateway(receipts=True)
-    assert _outcome(resp) == ("medium", "medium", True), resp.stage_errors
+    assert _outcome(resp) == _CONTRACT_OUTCOME, resp.stage_errors
     return resp.provenance_report
+
+
+# A contract run: provenance HIGH (calibrated band, full coverage, one
+# eligible receipt); the stress test finds a one-card call fragile, so the
+# unified verdict is MEDIUM; the ticket issues.
+_CONTRACT_OUTCOME = ("high", "medium", True)
 
 
 # ── (a) A strong matching vote without a true receipt gives no ticket ──────
@@ -481,15 +524,40 @@ class TestAStrongMatchingVoteWithoutReceipt:
         assert f"{_NO_RECEIPT}: 1 of 1 rows" in err and err.endswith("; no ticket")
         assert _direct(forced) is None
 
-    def test_a_contract_the_same_run_with_a_receipt_tickets(self) -> None:
-        # CONTRACT: the one difference from the live run is the receipt.
-        resp = _gateway(receipts=True)
-        assert _outcome(resp) == ("medium", "medium", True)
-        assert resp.stage_errors == {}
-        assert resp.trade_ticket.direction == "bullish"
+    def test_a_contract_the_same_run_with_a_receipt_still_gives_no_ticket(self) -> None:
+        # CONTRACT: the one difference from the live run is the receipt. At
+        # 0.92 the call is in the saturated band, LOW (GRID #1421), so even a
+        # complete receipt gives no ticket.
+        resp = _gateway(receipts=True, confidence=_HEAD_CONFIDENCE, fenced=False)
+        assert _outcome(resp) == ("low", "low", False)
         prov = resp.provenance_report
         assert prov.signal_evidence[0].receipt is not None
-        assert prov.verdict_reason == "confidence 0.92 in the saturated > 0.85 zone"
+        assert prov.verdict_reason.startswith(sp.CONFIDENCE_SATURATED_BAND)
+        assert resp.stage_errors == {"trade_ticket": "verdict=low below ticket threshold"}
+
+    def test_a_contract_above_085_is_low_even_with_full_coverage(self) -> None:
+        # CONTRACT: receipt, every layer fenced and neutral (11 of 11 present,
+        # evidence coverage 1.0): the 0.92 call is still LOW, never MEDIUM.
+        resp = _gateway(receipts=True, confidence=_HEAD_CONFIDENCE, fenced=True)
+        prov = resp.provenance_report
+        assert (prov.layers_present, prov.layers_total) == (11, 11)
+        assert prov.evidence_coverage == pytest.approx(1.0)
+        assert _outcome(resp) == ("low", "low", False)
+        assert prov.verdict_reason.startswith(sp.CONFIDENCE_SATURATED_BAND)
+
+    def test_a_contract_a_calibrated_call_on_fenced_layers_with_a_receipt_tickets(self) -> None:
+        # CONTRACT: receipt, calibrated confidence (0.80) and fenced layers.
+        resp = _gateway(receipts=True)
+        assert resp.prediction.confidence == pytest.approx(_CONTRACT_CONFIDENCE)
+        assert _outcome(resp) == _CONTRACT_OUTCOME
+        assert resp.trade_ticket.direction == "bullish"
+        assert resp.trade_ticket.verdict == "high"
+        assert set(resp.stage_errors) == set()
+        prov = resp.provenance_report
+        assert prov.signal_evidence[0].receipt is not None
+        assert (prov.layers_present, prov.layers_total) == (11, 11)
+        assert prov.verdict_reason.startswith("high:")
+        assert resp.stress_report.robustness_label == "fragile"
         assert sp.actionable_refusal_reason(prov, now=_decision(prov)) is None
 
 
@@ -577,7 +645,7 @@ class TestCFutureRefusal:
 
         # CONTRACT control: exactly the skew ahead is allowed and tickets.
         at_skew = _gateway(receipts=True, clock=_Clock(build=-skew, issue=-skew))
-        assert _outcome(at_skew) == ("medium", "medium", True)
+        assert _outcome(at_skew) == _CONTRACT_OUTCOME
 
     def test_c_contract_ticket_stage_and_generator_refuse_a_future_instant(self) -> None:
         report = _contract_report()

@@ -17,6 +17,9 @@ input carry ``ADMITTED`` only when all of these hold:
 - its durable-visibility clock is not ``UNPROVEN``, where that clock applies;
 - it has a file or query receipt.
 
+For an input retrieved after the fact, clock 4 is a status line on the input, not a gap (owner ruling
+2026-12-11 on #1129; :func:`clock4_status_line_errors`). The status line qualifies nothing.
+
 Until the reviewer signs the manifest and the verifier exists, nothing may be
 ``ADMITTED``. An input label is never a hypothesis admission.
 
@@ -106,6 +109,68 @@ def contract_pin_errors(manifest: dict[str, Any], repo_root: Path = REPO,
     return errs
 
 
+#: Owner ruling of 2026-12-11 on #1129 ("make clock 4 a status line"; G13 design section 8.1, option B):
+#: for an input retrieved after the fact, clock 4 is reported as a status line on the input itself. It is
+#: not a gap, it never enters ``gaps`` or a hypothesis's ``blocking_gaps``, and it is not one of G13's open
+#: items. A status line qualifies nothing: the clock stays ``applicable``, so the input still cannot be
+#: ADMITTED (``d0_admission.input_errors``).
+CLOCK4_AFTER_THE_FACT_INPUTS = ("sec.edgar.8k_acceptance", "tiingo.eod_incl_delisted",
+                                "universe.liquid_us_equity_pit")
+CLOCK4_STATUS_PREFIX = "clock 4: no receipt shows"
+_UNMEASURED_RE = re.compile(r"\bun-?measured\b|\bnot measured\b", re.I)
+_AFTER_THE_FACT_RE = re.compile(r"after[- ]the[- ]fact|retrieved after", re.I)
+
+
+def _clock4_blocks(manifest: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """``(input id, durable-visibility block)`` per well-formed input entry, in manifest order.
+
+    Entries without a string id, a ``clocks`` mapping or a ``durable_visibility`` mapping are skipped:
+    ``d0_admission.structure_errors`` and ``identity_errors`` refuse those. Nothing here raises.
+    """
+    out: list[tuple[str, dict[str, Any]]] = []
+    inputs = manifest.get("inputs") if isinstance(manifest, dict) else None
+    for inp in inputs if isinstance(inputs, list) else []:
+        if not (isinstance(inp, dict) and isinstance(inp.get("id"), str)):
+            continue
+        clocks = inp.get("clocks")
+        vis = clocks.get("durable_visibility") if isinstance(clocks, dict) else None
+        out.append((inp["id"], vis if isinstance(vis, dict) else {}))
+    return out
+
+
+def clock4_status_lines(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``{input id: status line}`` for every input whose durable-visibility block carries one."""
+    return {iid: vis["status_line"] for iid, vis in _clock4_blocks(manifest) if "status_line" in vis}
+
+
+def clock4_status_line_errors(manifest: dict[str, Any]) -> list[str]:
+    """Why the manifest does not report after-the-fact clock 4 as the owner ruled (a status line, not a gap).
+
+    Each input entry is checked on its own, so a duplicate entry is checked too. Never raises.
+    """
+    errs: list[str] = []
+    for iid, vis in _clock4_blocks(manifest):
+        if "status_line" not in vis:
+            if iid in CLOCK4_AFTER_THE_FACT_INPUTS:
+                errs.append(f"{iid}: retrieved after the fact, so clock 4 needs a status line "
+                            "(owner ruling 2026-12-11)")
+            continue
+        line = vis["status_line"]
+        if not (isinstance(line, str) and line.startswith(CLOCK4_STATUS_PREFIX + " ")
+                and line[len(CLOCK4_STATUS_PREFIX):].strip()):
+            errs.append(f"{iid}: clock-4 status line must begin {CLOCK4_STATUS_PREFIX!r} and say what it shows")
+        elif _UNMEASURED_RE.search(line):
+            errs.append(f"{iid}: clock-4 status line says what no receipt shows, never 'unmeasured'")
+        if vis.get("state") != "applicable":
+            errs.append(f"{iid}: a clock-4 status line only accompanies an applicable, unqualified clock")
+    gaps = manifest.get("gaps") if isinstance(manifest, dict) else None
+    for gap in gaps if isinstance(gaps, list) else []:
+        if isinstance(gap, dict) and _AFTER_THE_FACT_RE.search(str(gap.get("text") or "")):
+            errs.append(f"gap {gap.get('id')}: clock 4 for inputs retrieved after the fact is a status line, "
+                        "not a gap (owner ruling 2026-12-11)")
+    return errs
+
+
 def validate(manifest: dict[str, Any], repo_root: Path = REPO) -> list[str]:
     """Every reason the manifest is not acceptable as committed (empty list = acceptable)."""
     from analysis import d0_admission  # imported here: d0_admission imports this module
@@ -119,6 +184,7 @@ def validate(manifest: dict[str, Any], repo_root: Path = REPO) -> list[str]:
         if status not in allowed:
             errs.append(f"{inp.get('id')}: admission_status {status!r} not in admission_status_values")
     errs += contract_pin_errors(manifest, repo_root=repo_root)
+    errs += clock4_status_line_errors(manifest)
     errs += d0_admission.frozen_spec_errors()
     errs += d0_admission.frozen_drift_errors(manifest)
     errs += d0_admission.admission_errors(manifest, repo_root=repo_root)
