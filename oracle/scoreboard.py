@@ -22,13 +22,15 @@ MODEL_STATE_ADMIN_ONLY = ("weight", "sharpe", "last_updated")
 # ── Rescores the scoreboard reads (#1583) ───────────────────────────────────
 # Owner's ruling on #1583 (2026-12-11): "yes, have the scoreboard read the rescores". The scoreboard
 # reads a prediction's rescore in place of its stored verdict and return ONLY for the batches listed
-# here: a scoring version AND the last instant its rows were written by. A version name alone is
-# not enough: ``oracle_expiry_close_v3`` is the live rule's name, and a later live-rule rescore run
-# writes more rows under it. The one batch is the 1,013 stale-zero misses that
-# scripts/rescore_stale_zero_misses.py appended once at 2026-12-11 22:17:32 UTC (measured read-only:
-# the only oracle_expiry_close_v3 rows). The 11-06 versions (oracle_rescore_hindsight_v1,
-# oracle_rescore_split_adjusted_v1) were not part of the ruling and stay out. Adding a batch, or
-# moving a cutoff, is an owner decision.
+# here: a scoring version AND the exact ``rescored_at`` of the run that wrote it. A version name
+# alone is not enough: ``oracle_expiry_close_v3`` is the live rule's name, and a later live-rule
+# rescore run writes more rows under it. A cutoff is not enough either: ``rescored_at`` is the run's
+# knowledge instant (``rescore_predictions(now=...)``), which a caller can set to any time. One run
+# writes one instant on every row it appends. The one batch is the 1,013 stale-zero misses that
+# scripts/rescore_stale_zero_misses.py appended once (measured read-only: 1,013 rows, min = max =
+# 2026-12-11 22:17:32.039716 UTC). The 11-06 versions (oracle_rescore_hindsight_v1,
+# oracle_rescore_split_adjusted_v1) were not part of the ruling and stay out. Adding a batch is an
+# owner decision.
 #
 # Only a Verdict rescore (status 'verdict', a hit/partial/miss and a return) of a stored hit, partial
 # or miss replaces the stored outcome; a No data rescore, or a rescore of a pending or No data row,
@@ -37,18 +39,18 @@ MODEL_STATE_ADMIN_ONLY = ("weight", "sharpe", "last_updated")
 # so every figure says how many of its scored rows read a rescore (``rescored``) and which versions
 # (``verdict_basis``): the numbers are never silently swapped.
 SCOREBOARD_RESCORE_BATCHES: tuple[tuple[str, datetime], ...] = (
-    ("oracle_expiry_close_v3", datetime(2026, 12, 11, 23, 59, 59, tzinfo=timezone.utc)),
+    ("oracle_expiry_close_v3", datetime(2026, 12, 11, 22, 17, 32, 39716, tzinfo=timezone.utc)),
 )
 SCOREBOARD_RESCORE_VERSIONS: tuple[str, ...] = tuple(v for v, _ in SCOREBOARD_RESCORE_BATCHES)
 RESCORE_TABLE = "oracle_prediction_rescores"
 
 
 def _batch_filter() -> tuple[str, dict[str, Any]]:
-    """``(version = :v0 AND rescored_at <= :t0) OR ...`` for the allowlisted batches, bound."""
+    """``(version = :v0 AND rescored_at = :t0) OR ...`` for the allowlisted batches, bound."""
     clauses, params = [], {}
-    for i, (version, written_by) in enumerate(SCOREBOARD_RESCORE_BATCHES):
-        clauses.append(f"(scoring_version = :rescore_v{i} AND rescored_at <= :rescore_t{i})")
-        params[f"rescore_v{i}"], params[f"rescore_t{i}"] = version, written_by
+    for i, (version, run_instant) in enumerate(SCOREBOARD_RESCORE_BATCHES):
+        clauses.append(f"(scoring_version = :rescore_v{i} AND rescored_at = :rescore_t{i})")
+        params[f"rescore_v{i}"], params[f"rescore_t{i}"] = version, run_instant
     return ("(" + " OR ".join(clauses) + ")" if clauses else "FALSE"), params
 
 
@@ -77,10 +79,11 @@ _RESCORED_SCORED = "SUM(CASE WHEN rescored = 1 AND verdict IN ('hit','miss','par
 
 
 def _has_rescores(conn: Connection) -> bool:
-    # On its own connection: a failed catalog read must not abort the caller's transaction.
+    # Inside a savepoint: a failed catalog read rolls back to it and cannot abort the caller's
+    # transaction (and no second connection is taken from the pool).
     try:
-        with conn.engine.connect() as probe:
-            return bool(inspect(probe).has_table(RESCORE_TABLE))
+        with conn.begin_nested():
+            return bool(inspect(conn).has_table(RESCORE_TABLE))
     except Exception as exc:  # noqa: BLE001 - an unreadable catalog reads as no rescores, and says so
         log.warning("Rescore table check failed: {e}", e=str(exc))
         return False
@@ -99,13 +102,13 @@ def verdict_basis(rescored: int, scored: int) -> dict[str, Any]:
     """How a figure's scored rows were read: stored verdicts, or an allowlisted rescore for some."""
     return {
         "rescore_versions": list(SCOREBOARD_RESCORE_VERSIONS),
-        "rescore_batches": [{"scoring_version": v, "written_by": t.isoformat()}
+        "rescore_batches": [{"scoring_version": v, "rescored_at": t.isoformat()}
                             for v, t in SCOREBOARD_RESCORE_BATCHES],
         "rescored": rescored,
         "stored": max(scored - rescored, 0),
         "official": False,
-        "note": ("Scored rows read the stored verdict, except rows with a rescore under an allowlisted "
-                 "version (owner's ruling on #1583), which read the rescore. Rescores are exploratory "
+        "note": ("Scored rows read the stored verdict, except rows with a rescore in an allowlisted "
+                 "batch (owner's ruling on #1583), which read the rescore. Rescores are exploratory "
                  "hindsight, not official verdicts."),
     }
 

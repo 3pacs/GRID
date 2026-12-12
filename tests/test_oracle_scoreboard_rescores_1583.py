@@ -55,10 +55,10 @@ def _engine(*, rescore_table: bool = True):
                 ("waiting", V3, "verdict", "hit", 5.0),    # the stored row is pending
             ):
                 c.execute(text("INSERT INTO oracle_prediction_rescores VALUES (:i, :v, :s, :d, :p, FALSE, "
-                               "'2026-12-11 22:17:32')"),
+                               "'2026-12-11 22:17:32.039716')"),
                           {"i": pid, "v": version, "s": status, "d": verdict, "p": pnl})
             c.execute(text("INSERT INTO oracle_prediction_rescores VALUES ('later', :v, 'verdict', 'miss', -7.0, "
-                           "FALSE, '2026-12-20 10:00:00')"), {"v": V3})
+                           "FALSE, '2026-12-20 10:00:00.000000')"), {"v": V3})
     return eng
 
 
@@ -76,7 +76,7 @@ def _stored(eng) -> list[tuple]:
 def test_the_allowlist_is_the_ruling_batch_only() -> None:
     assert sb.SCOREBOARD_RESCORE_VERSIONS == (V3,)
     ((version, written_by),) = sb.SCOREBOARD_RESCORE_BATCHES
-    assert version == V3 and written_by.isoformat() == "2026-12-11T23:59:59+00:00"
+    assert version == V3 and written_by.isoformat() == "2026-12-11T22:17:32.039716+00:00"
 
 
 def test_a_rescored_miss_changes_the_scoreboard_and_says_so() -> None:
@@ -89,7 +89,7 @@ def test_a_rescored_miss_changes_the_scoreboard_and_says_so() -> None:
     basis = overall["verdict_basis"]
     assert (basis["rescored"], basis["stored"], basis["official"]) == (1, 5, False)
     assert basis["rescore_versions"] == [V3]
-    assert basis["rescore_batches"] == [{"scoring_version": V3, "written_by": "2026-12-11T23:59:59+00:00"}]
+    assert basis["rescore_batches"] == [{"scoring_version": V3, "rescored_at": "2026-12-11T22:17:32.039716+00:00"}]
     assert _stored(eng) == before                       # never written
 
 
@@ -100,19 +100,32 @@ def test_a_version_or_batch_off_the_allowlist_is_ignored() -> None:
     # split_adjusted_v1 hit is ignored).
     assert (rows["AAPL"]["hits"], rows["AAPL"]["misses"], rows["AAPL"]["partials"]) == (1, 1, 0)
     assert rows["AAPL"]["total_pnl"] == 3.0 and rows["AAPL"]["rescored"] == 1
-    far = datetime(2030, 1, 1, tzinfo=timezone.utc)
-    with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", (("oracle_rescore_split_adjusted_v1", far),)):
+    run = datetime(2026, 12, 11, 22, 17, 32, 39716, tzinfo=timezone.utc)
+    with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", (("oracle_rescore_split_adjusted_v1", run),)):
         widened = {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(eng)["by_ticker"]}
     assert widened["AAPL"]["hits"] == 1 and widened["AAPL"]["total_pnl"] == 9.0   # old, not stale
-    # Moving the batch's cutoff past the later write reads that rescore too (an owner decision).
-    with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", ((V3, far),)):
+    # The later run is its own batch: allowlisting it reads that rescore and drops the first run's.
+    later_run = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+    with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", ((V3, later_run),)):
         later = {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(eng)["by_ticker"]}
     assert later["MSFT"]["rescored"] == 1 and later["MSFT"]["total_pnl"] == 2.0 + 0.0 + 0.5 - 7.0
+    assert later["AAPL"]["rescored"] == 0 and later["AAPL"]["total_pnl"] == 0.0
+    # A rescore with an earlier knowledge instant (rescore_predictions(now=...)) is not the batch.
+    with eng.begin() as c:
+        c.execute(text("INSERT INTO oracle_prediction_rescores VALUES ('plain', :v, 'verdict', 'miss', -2.0, "
+                       "FALSE, '2026-12-01 00:00:00.000000')"), {"v": V3})
+    assert {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(eng)["by_ticker"]}["MSFT"]["rescored"] == 0
+
+
+def test_an_empty_allowlist_reads_every_row_as_stored() -> None:
+    with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", ()):
+        overall = sb.build_oracle_ticker_rollup(_engine())["overall"]
+    assert (overall["hits"], overall["misses"], overall["verdict_basis"]["rescored"]) == (2, 3, 0)
 
 
 def test_one_rescore_per_prediction_when_two_batches_match() -> None:
-    both = ((V3, datetime(2030, 1, 1, tzinfo=timezone.utc)),
-            ("oracle_rescore_hindsight_v1", datetime(2030, 1, 1, tzinfo=timezone.utc)))
+    run = datetime(2026, 12, 11, 22, 17, 32, 39716, tzinfo=timezone.utc)
+    both = ((V3, run), ("oracle_rescore_hindsight_v1", run))
     with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", both):
         rows = {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(_engine())["by_ticker"]}
     # stale has a v3 hit and a hindsight_v1 partial written at the same instant: one row, v3 first.
