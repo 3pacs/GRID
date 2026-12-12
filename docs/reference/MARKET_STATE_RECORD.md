@@ -123,8 +123,10 @@ display only (owner's decision, bring-up plan rev 100).
 ## As-of join and #1191's timing clause
 
 - **Join rule.** A consumer uses a row only once it was written. It joins on `computed_at` at or before the decision
-  time, never on the session the row describes. The desk brief's reader (`analysis/desk_brief_sources.market_state`)
-  is the only reader of `market_state_daily` outside the writer and the spells fold, and it joins this way.
+  time, never on the session the row describes. The statement lives once, in
+  `intelligence/regime/market_state_reader.py`. Two readers of `market_state_daily` outside the writer and the spells
+  fold bind it: the desk brief (`analysis/desk_brief_sources.market_state`) and the regime classifier
+  (`read_decision_record`, #1305; see "Classifier inputs" below).
   `tests/test_market_state_asof_join.py` holds #1191's 2026-11-16 acceptance tests:
   - a same-day decision before the close refuses that session's later row;
   - the next session's decision accepts a row written between the close and its open;
@@ -137,6 +139,29 @@ display only (owner's decision, bring-up plan rev 100).
   21:15Z, with every read cut at the close. The decision record keeps its next-evening schedule (23:15Z on D+1) and
   is not judged against the clause. The ruling changes what counts as evidence, not what decides. The provisional
   record stays display only, and every other part of #1191's done-when still applies to it.
+
+## Classifier inputs (#1305)
+
+The served regime classification (`/regime` and the `regime_analogs` precompute) takes its credit, volatility, trend
+and curve inputs from this record: `intelligence/regime/classifier.py`, `classify_regime(sv, market_state=...)`.
+It is the first consumer that decides something from `market_state_daily`.
+
+- **Row.** The newest session on or before the state vector's date whose version had been written by the decision
+  time (now), read through `read_decision_record`. A row more than 4 calendar days older than that date is not
+  used: its `ok` statuses were judged against its own session.
+- **Inputs.** `vix`, `vix_term`, `hy_spread`, `ig_spread`, `yield_curve`, `spy_vs_50d`, `spy_vs_200d`. An input is
+  used only when its status is `ok` and its value is a finite number. `stale`, `no_baseline`, `unavailable` and
+  absent inputs are missing. A missing input is never replaced by the state vector's version of it.
+- **Rules.** Cut-offs sit on this record's own label bands (robust z of 1 and 2). Inversion is the sign of the
+  10y−2y spread; steep is a positive spread at least 1 z above its trailing normal. Trend is SPY against both
+  averages on the day, and needs both distances. VIX above VIX3M counts toward stress.
+- **Payload.** `regime.input_basis` is `market_state_record+state_vector`, and `regime.market_state` names the row's
+  date, `computed_at`, rule and, for each input, its source, status, observation date and whether it was used.
+- **Not changed.** Monetary policy, the unemployment and production parts of the cycle, RSI and data credibility
+  still read the state vector. `/regime/history` and the transition analysis classify stored state vectors alone
+  (`input_basis: state_vector`), because no market-state row before 2026-11-13 was written at the time it describes;
+  current and historical labels are therefore not on one basis until #1306.
+- **Tests.** `tests/test_regime_classifier_market_state.py`, with a fixture from the stored 2026-11-19 inputs.
 
 ## Revisions (#1191, `market_state_revs_20261125`)
 

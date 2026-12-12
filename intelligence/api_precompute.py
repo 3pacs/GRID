@@ -159,7 +159,7 @@ def _max_date(values: list[Any]) -> date | None:
 def build_regime_analogs(ctx: BuildContext) -> list[Output]:
     """Analog episodes + conditional forecast + TimesFM side-by-side."""
     from api.routers.intelligence_regime import _get_timesfm_comparison
-    from intelligence.regime.classifier import classify_regime
+    from intelligence.regime.classifier import classify_regime, read_market_state_inputs
     from intelligence.regime.episode_matcher import find_analogous_episodes
     from intelligence.regime.forecast import generate_conditional_forecast
     from intelligence.regime.state_vector import (
@@ -178,7 +178,8 @@ def build_regime_analogs(ctx: BuildContext) -> list[Output]:
         )
         return [Output("intelligence.regime_analogs", params, None, None, unavailable_reason=reason)]
 
-    regime = classify_regime(sv)
+    # Credit, volatility, trend and curve come from the market-state record written by now (#1305).
+    regime = classify_regime(sv, market_state=read_market_state_inputs(engine, sv.as_of_date))
     matches = find_analogous_episodes(engine, sv, n=params["n"], min_quality=params["min_quality"])
     forecast = generate_conditional_forecast(engine, matches)
     payload: dict[str, Any] = {
