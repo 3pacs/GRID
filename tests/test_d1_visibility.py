@@ -1,0 +1,126 @@
+"""The forward-D1 replay rule (analysis/d1_visibility.py): pure cases, and the module stays unimported."""
+
+from __future__ import annotations
+
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from analysis import d1_visibility as V
+
+ROOT = Path(__file__).resolve().parents[1]
+T0 = datetime(2027, 3, 1, 23, 0, tzinfo=UTC)
+D = T0 + timedelta(hours=1)  # the cutoff
+P = ("collector-v1",)
+KEY = ("d1_price_bars", "US000000000038|2027-03-01")
+
+
+def row(i: int, minutes: int, ok: bool = True) -> V.StoredRow:
+    return V.StoredRow(*KEY, row_id=i, stored_at=T0 + timedelta(minutes=minutes), content_ok=ok)
+
+
+def rc(i: int, minutes: int, seen: set[int], producer: str = "collector-v1", nb: int | None = None) -> V.Receipt:
+    vb = T0 + timedelta(minutes=minutes)
+    return V.Receipt(i, *KEY, producer_version=producer,
+                     snapshot_not_before=vb - timedelta(seconds=1) if nb is None else T0 + timedelta(minutes=nb),
+                     visible_by=vb, seen_row_ids=frozenset(seen))
+
+
+def test_a_receipted_row_is_visible() -> None:
+    v = V.visible_at([rc(1, 5, {1})], [row(1, 1)], D, accepted_producers=P)
+    assert (v.status, v.row_ids, v.receipt_id, v.revised) == (V.VISIBLE, (1,), 1, False)
+
+
+def test_no_row_by_the_cutoff_is_not_visible_and_maps_to_late() -> None:
+    v = V.visible_at([], [row(1, 90)], D, accepted_producers=P)
+    assert v.status == V.NOT_VISIBLE and V.SELECTION_STATUS[v.status] == "EXCLUDED_LATE_INPUT"
+
+
+def test_a_stored_row_without_a_receipt_by_the_cutoff_is_unproven() -> None:
+    v = V.visible_at([rc(1, 70, {1})], [row(1, 1)], D, accepted_producers=P)
+    assert v.status == V.UNPROVEN and V.SELECTION_STATUS[v.status] == "EXCLUDED_UNKNOWN_AVAILABILITY"
+
+
+def test_a_row_stored_by_the_cutoff_but_not_seen_is_ambiguous_in_strict_mode_only() -> None:
+    receipts, rows = [rc(1, 5, {1})], [row(1, 1), row(2, 30)]
+    assert V.visible_at(receipts, rows, D, accepted_producers=P).status == V.AMBIGUOUS
+    lenient = V.visible_at(receipts, rows, D, accepted_producers=P, strict=False)
+    assert (lenient.status, lenient.row_ids) == (V.VISIBLE, (1,))
+
+
+def test_a_row_stored_after_the_cutoff_does_not_matter() -> None:
+    v = V.visible_at([rc(1, 5, {1})], [row(1, 1), row(2, 75)], D, accepted_producers=P)
+    assert (v.status, v.row_ids) == (V.VISIBLE, (1,))
+
+
+def test_two_versions_seen_by_the_cutoff_are_a_revision() -> None:
+    v = V.visible_at([rc(1, 5, {1}), rc(2, 40, {1, 2})], [row(1, 1), row(2, 30)], D, accepted_producers=P)
+    assert (v.status, v.row_ids, v.receipt_id, v.revised) == (V.VISIBLE, (1, 2), 2, True)
+
+
+def test_an_unqualified_producer_is_ignored() -> None:
+    v = V.visible_at([rc(1, 5, {1}, producer="dev")], [row(1, 1)], D, accepted_producers=P)
+    assert v.status == V.UNPROVEN
+    with pytest.raises(TypeError):
+        V.visible_at([], [row(1, 1)], D)  # type: ignore[call-arg]  # no default producer list
+
+
+@pytest.mark.parametrize(("receipts", "rows", "needle"), [
+    ([rc(1, 5, {3})], [row(1, 1)], "not a row of the key"),
+    ([rc(1, 5, {1})], [row(1, 10)], "stored after visible_by"),
+    ([rc(1, 5, {1}, nb=6)], [row(1, 1)], "snapshot_not_before after visible_by"),
+    ([rc(1, 5, {1})], [row(1, 1, ok=False)], "does not hash"),
+    ([rc(1, 5, {1}), rc(2, 6, {2})], [row(1, 1), row(2, 2)], "not nested"),
+    ([rc(1, 5, set())], [row(1, 1)], "saw no row"),
+    ([rc(1, 5, {1})], [row(1, 1), V.StoredRow("d1_snapshots", "company_list|2027-03-01", 9, T0)], "more than one key"),
+])
+def test_malformed_evidence_fails_closed(receipts, rows, needle) -> None:
+    v = V.visible_at(receipts, rows, D, accepted_producers=P)
+    assert v.status == V.INCONSISTENT and needle in v.reason
+
+
+def test_naive_times_are_refused() -> None:
+    with pytest.raises(ValueError):
+        V.visible_at([], [row(1, 1)], datetime(2027, 3, 1), accepted_producers=P)
+
+
+def test_the_module_is_imported_by_nothing() -> None:
+    out = subprocess.run(["git", "grep", "--untracked", "-lE", r"(import|from analysis) .*d1_visibility\b", "--", "*.py"],
+                         cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
+    assert sorted(out) == ["tests/test_d1_visibility.py", "tests/test_d1_visibility_receipts_pg.py"]
+
+
+DESIGN = (ROOT / "docs/research/d1-forward-visibility-receipts-v0.md").read_text(encoding="utf-8")
+SQL = (ROOT / "docs/research/d1-forward-receipts-ddl-v0.sql").read_text(encoding="utf-8")
+
+
+def test_the_ddl_ask_counts_what_the_sketch_creates() -> None:
+    import re
+
+    tables = re.findall(r"^CREATE TABLE (\w+)", SQL, flags=re.MULTILINE)
+    functions = re.findall(r"^CREATE FUNCTION (\w+)", SQL, flags=re.MULTILINE)
+    triggers = re.findall(r"^CREATE TRIGGER (\w+)", SQL, flags=re.MULTILINE)
+    always = re.findall(r"^ALTER TABLE \w+ ENABLE ALWAYS TRIGGER (\w+);", SQL, flags=re.MULTILINE)
+    indexes = re.findall(r"^CREATE INDEX ", SQL, flags=re.MULTILINE)
+    assert tables == ["d1_edgar_filings", "d1_price_bars", "d1_snapshots", "d1_visibility_receipts"]
+    assert sorted(functions) == ["d1_receipt_fill", "d1_receipt_first_write", "d1_reject_mutation", "d1_stamp_stored_at"]
+    assert len(triggers) == 13 and sorted(always) == sorted(triggers)
+    assert len(indexes) == 3
+    assert "creates four new insert-only tables" in DESIGN and "creates four functions" in DESIGN
+    assert "creates 13 triggers, all `ENABLE ALWAYS`" in DESIGN and "three indexes" in DESIGN
+    for name in tables + functions:
+        assert f"`{name}`" in DESIGN, name
+    assert tuple(V.STORES) == tuple(tables[:3])
+
+
+def test_the_sketch_is_not_a_migration_and_names_no_host() -> None:
+    hits = subprocess.run(["git", "grep", "--untracked", "-l", "d1_visibility_receipts", "--", "migrations", "alembic"],
+                          cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
+    assert hits == []
+    import re
+
+    bad = re.compile(r"grid-svr|gridz4|/data/|/home/|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
+    for text_ in (DESIGN, SQL):
+        assert not bad.search(text_)

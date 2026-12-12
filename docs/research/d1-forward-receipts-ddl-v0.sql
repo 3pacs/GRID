@@ -1,0 +1,273 @@
+-- Forward-D1 stores and durable-visibility receipts: DDL SKETCH v0 (#1129).
+--
+-- NOT A MIGRATION. This file is not under migrations/, nothing runs it on deploy, and it has not been applied to
+-- griddb. Applying it there is DDL on production and needs the operator's approval (item 3 of the forward-D1
+-- readiness plan; the exact ask is in docs/research/d1-forward-visibility-receipts-v0.md section 7).
+-- tests/test_d1_visibility_receipts_pg.py builds it in a throwaway schema of a disposable PostgreSQL.
+--
+-- Unqualified names: the tables resolve through search_path, so the same text builds in any schema.
+-- Every store is insert-only and every row is immutable, so a receipt binds row versions by id alone.
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Shared guards
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION d1_reject_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% is insert-only: % refused (a stored D1 input or receipt is never changed)',
+        TG_TABLE_NAME, TG_OP USING ERRCODE = 'restrict_violation';
+END
+$$;
+
+-- stored_at is the pre-commit write clock the replay rule relies on: the transaction start, never a caller's value.
+CREATE FUNCTION d1_stamp_stored_at() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.stored_at IS DISTINCT FROM transaction_timestamp() THEN
+        RAISE EXCEPTION '%.stored_at is set by the database (transaction start); a caller value is refused',
+            TG_TABLE_NAME USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.retrieved_at > NEW.stored_at THEN
+        RAISE EXCEPTION '%.retrieved_at is after stored_at', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Store 1: EDGAR filings (8-K events and the venue rule's listing forms and covers). Key: accession.
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE TABLE d1_edgar_filings (
+    row_id           BIGSERIAL PRIMARY KEY,
+    accession        TEXT NOT NULL CHECK (accession ~ '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'),
+    form             TEXT NOT NULL,
+    filer_ciks       TEXT[] NOT NULL CHECK (cardinality(filer_ciks) > 0),
+    acceptance_utc   TIMESTAMPTZ NOT NULL,          -- EDGAR's acceptance instant (clock 2)
+    items            TEXT[],                        -- 8-K Items as EDGAR lists them; NULL for other forms
+    cover_12b        JSONB,                         -- the 12(b) table read from an 8-K or 10-K cover, else NULL
+    source_url       TEXT NOT NULL,
+    body_sha256      TEXT NOT NULL CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),   -- bytes fetched
+    row_sha256       TEXT NOT NULL CHECK (row_sha256 ~ '^[0-9a-f]{64}$'),    -- canonical content, reader-checked
+    retrieved_at     TIMESTAMPTZ NOT NULL,          -- clock 3: when the response arrived
+    stored_at        TIMESTAMPTZ NOT NULL DEFAULT transaction_timestamp(),
+    producer_version TEXT NOT NULL,
+    run_id           TEXT NOT NULL,
+    UNIQUE (accession, row_sha256)                  -- an identical re-observation is the same version
+);
+CREATE INDEX ON d1_edgar_filings (acceptance_utc);
+CREATE INDEX ON d1_edgar_filings USING gin (filer_ciks);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Store 2: Tiingo daily bars by permanent id. Key: perma_ticker || '|' || session_date (YYYY-MM-DD).
+-- The fields are Tiingo's, as analysis/d1_price_snapshot.py reads them, plus the raw volume for liquidity.
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE TABLE d1_price_bars (
+    row_id           BIGSERIAL PRIMARY KEY,
+    perma_ticker     TEXT NOT NULL,
+    request_ticker   TEXT NOT NULL,
+    session_date     DATE NOT NULL,
+    open             NUMERIC,
+    close            NUMERIC NOT NULL,
+    volume           NUMERIC NOT NULL,
+    adj_open         NUMERIC,
+    adj_close        NUMERIC NOT NULL,
+    div_cash         NUMERIC NOT NULL,
+    split_factor     NUMERIC NOT NULL,
+    response_sha256  TEXT NOT NULL CHECK (response_sha256 ~ '^[0-9a-f]{64}$'),
+    row_sha256       TEXT NOT NULL CHECK (row_sha256 ~ '^[0-9a-f]{64}$'),
+    retrieved_at     TIMESTAMPTZ NOT NULL,
+    stored_at        TIMESTAMPTZ NOT NULL DEFAULT transaction_timestamp(),
+    producer_version TEXT NOT NULL,
+    run_id           TEXT NOT NULL,
+    UNIQUE (perma_ticker, session_date, row_sha256) -- a revised bar is a second version of the key
+);
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Store 3: daily snapshots. Key: kind || '|' || session_date. One per kind per session.
+--   security_master: the security_master and security_identifiers rows the universe run reads for the day's
+--                    filers, taken before D;
+--   company_list:    Tiingo's company list (permanent id, ticker, flags, sector, industry), taken before D.
+-- body is gzip of the canonical JSON; body_sha256 hashes the uncompressed canonical JSON.
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE TABLE d1_snapshots (
+    row_id              BIGSERIAL PRIMARY KEY,
+    kind                TEXT NOT NULL CHECK (kind IN ('security_master', 'company_list')),
+    session_date        DATE NOT NULL,
+    source_query_sha256 TEXT NOT NULL CHECK (source_query_sha256 ~ '^[0-9a-f]{64}$'),
+    body                BYTEA NOT NULL,
+    body_sha256         TEXT NOT NULL CHECK (body_sha256 ~ '^[0-9a-f]{64}$'),
+    n_records           INTEGER NOT NULL CHECK (n_records >= 0),
+    retrieved_at        TIMESTAMPTZ NOT NULL,
+    stored_at           TIMESTAMPTZ NOT NULL DEFAULT transaction_timestamp(),
+    producer_version    TEXT NOT NULL,
+    run_id              TEXT NOT NULL,
+    UNIQUE (kind, session_date)
+);
+
+-- Guards on the three stores, all ENABLE ALWAYS so session_replication_role = replica cannot skip them.
+CREATE TRIGGER d1_edgar_filings_insert_only BEFORE UPDATE OR DELETE ON d1_edgar_filings
+    FOR EACH ROW EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_edgar_filings_no_truncate BEFORE TRUNCATE ON d1_edgar_filings
+    FOR EACH STATEMENT EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_edgar_filings_stamp BEFORE INSERT ON d1_edgar_filings
+    FOR EACH ROW EXECUTE FUNCTION d1_stamp_stored_at();
+CREATE TRIGGER d1_price_bars_insert_only BEFORE UPDATE OR DELETE ON d1_price_bars
+    FOR EACH ROW EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_price_bars_no_truncate BEFORE TRUNCATE ON d1_price_bars
+    FOR EACH STATEMENT EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_price_bars_stamp BEFORE INSERT ON d1_price_bars
+    FOR EACH ROW EXECUTE FUNCTION d1_stamp_stored_at();
+CREATE TRIGGER d1_snapshots_insert_only BEFORE UPDATE OR DELETE ON d1_snapshots
+    FOR EACH ROW EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_snapshots_no_truncate BEFORE TRUNCATE ON d1_snapshots
+    FOR EACH STATEMENT EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_snapshots_stamp BEFORE INSERT ON d1_snapshots
+    FOR EACH ROW EXECUTE FUNCTION d1_stamp_stored_at();
+ALTER TABLE d1_edgar_filings ENABLE ALWAYS TRIGGER d1_edgar_filings_insert_only;
+ALTER TABLE d1_edgar_filings ENABLE ALWAYS TRIGGER d1_edgar_filings_no_truncate;
+ALTER TABLE d1_edgar_filings ENABLE ALWAYS TRIGGER d1_edgar_filings_stamp;
+ALTER TABLE d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_insert_only;
+ALTER TABLE d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_no_truncate;
+ALTER TABLE d1_price_bars ENABLE ALWAYS TRIGGER d1_price_bars_stamp;
+ALTER TABLE d1_snapshots ENABLE ALWAYS TRIGGER d1_snapshots_insert_only;
+ALTER TABLE d1_snapshots ENABLE ALWAYS TRIGGER d1_snapshots_no_truncate;
+ALTER TABLE d1_snapshots ENABLE ALWAYS TRIGGER d1_snapshots_stamp;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Receipts: G13's mechanism (docs/research/d0-g13-visibility-receipts-v0.md section 3), for insert-only stores.
+-- One row per (store, key). A writer names only the store, the key, its producer version and run; the
+-- trigger fills everything that carries evidence.
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE TABLE d1_visibility_receipts (
+    receipt_id          BIGSERIAL PRIMARY KEY,
+    store               TEXT NOT NULL CHECK (store IN ('d1_edgar_filings', 'd1_price_bars', 'd1_snapshots')),
+    key                 TEXT NOT NULL,
+    producer_version    TEXT NOT NULL,
+    run_id              TEXT,
+    receipt_xid         xid8,
+    snapshot_not_before TIMESTAMPTZ,
+    visible_by          TIMESTAMPTZ,
+    seen_row_ids        BIGINT[],
+    CHECK (snapshot_not_before <= visible_by)
+);
+CREATE INDEX ON d1_visibility_receipts (store, key, visible_by);
+
+-- The receipt statement must be its transaction's first write, so a receipt cannot see its own transaction's rows.
+CREATE FUNCTION d1_receipt_first_write() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+        RAISE EXCEPTION 'a D1 visibility receipt must be its transaction''s first write'
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE FUNCTION d1_receipt_fill() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    ids        BIGINT[];
+    xmins      BIGINT[];
+    max_stored TIMESTAMPTZ;
+    cur        NUMERIC;
+    epoch      NUMERIC;
+    low        NUMERIC;
+    x          BIGINT;
+    full_xid   NUMERIC;
+    guards     TEXT[];
+    n_always   INTEGER;
+BEGIN
+    -- 1. Evidence fields are the database's.
+    IF NEW.receipt_xid IS NOT NULL OR NEW.snapshot_not_before IS NOT NULL OR NEW.visible_by IS NOT NULL
+       OR NEW.seen_row_ids IS NOT NULL THEN
+        RAISE EXCEPTION 'receipt evidence fields are filled by the database; a caller value is refused'
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- 2. Only the three stores, named before any catalog lookup; their guards must be present and ENABLE
+    --    ALWAYS, because the binding by row id rests on them.
+    IF NEW.store IS NULL OR NEW.store NOT IN ('d1_edgar_filings', 'd1_price_bars', 'd1_snapshots') THEN
+        RAISE EXCEPTION 'unknown D1 store %', NEW.store USING ERRCODE = 'check_violation';
+    END IF;
+    guards := ARRAY[NEW.store || '_insert_only', NEW.store || '_no_truncate', NEW.store || '_stamp'];
+    SELECT count(*) INTO n_always FROM pg_trigger
+     WHERE tgrelid = to_regclass(NEW.store) AND tgname = ANY (guards) AND tgenabled = 'A';
+    IF n_always IS DISTINCT FROM 3 THEN
+        RAISE EXCEPTION 'guards of % are missing or not ENABLE ALWAYS', NEW.store
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+
+    -- 3. Every row of the key, in one statement (one snapshot).
+    IF NEW.store = 'd1_edgar_filings' THEN
+        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
+          INTO ids, xmins, max_stored FROM d1_edgar_filings WHERE accession = NEW.key;
+    ELSIF NEW.store = 'd1_price_bars' THEN
+        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
+          INTO ids, xmins, max_stored FROM d1_price_bars
+         WHERE perma_ticker || '|' || to_char(session_date, 'YYYY-MM-DD') = NEW.key;
+    ELSE
+        SELECT array_agg(row_id ORDER BY row_id), array_agg(xmin::text::bigint ORDER BY row_id), max(stored_at)
+          INTO ids, xmins, max_stored FROM d1_snapshots
+         WHERE kind || '|' || to_char(session_date, 'YYYY-MM-DD') = NEW.key;
+    END IF;
+
+    -- 4. A key with no rows has nothing to receipt; a seen row still in progress can only be this
+    --    transaction's own (a subtransaction included), so it is refused.
+    IF ids IS NULL THEN
+        RAISE EXCEPTION 'no % row for key %', NEW.store, NEW.key USING ERRCODE = 'no_data_found';
+    END IF;
+    cur := pg_current_xact_id()::text::numeric;
+    epoch := floor(cur / 4294967296);
+    low := cur - epoch * 4294967296;
+    FOREACH x IN ARRAY xmins LOOP
+        full_xid := CASE WHEN x > low THEN (epoch - 1) * 4294967296 + x ELSE epoch * 4294967296 + x END;
+        IF full_xid >= 0 AND pg_xact_status(full_xid::text::xid8) = 'in progress' THEN
+            RAISE EXCEPTION 'a seen % row of key % is still in progress', NEW.store, NEW.key
+                USING ERRCODE = 'object_not_in_prerequisite_state';
+        END IF;
+    END LOOP;
+
+    -- 5. Stamp: the transaction start (lower bound), then a clock read after the snapshot (upper bound).
+    NEW.snapshot_not_before := transaction_timestamp();
+    NEW.visible_by := clock_timestamp();
+    NEW.receipt_xid := pg_current_xact_id();
+    NEW.seen_row_ids := ids;
+
+    -- 6. A seen write that started after visible_by means the server clock stepped back.
+    IF max_stored > NEW.visible_by THEN
+        RAISE EXCEPTION 'a seen % row of key % was stored after visible_by (clock stepped back)', NEW.store, NEW.key
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER d1_receipt_first_write BEFORE INSERT ON d1_visibility_receipts
+    FOR EACH STATEMENT EXECUTE FUNCTION d1_receipt_first_write();
+CREATE TRIGGER d1_receipt_fill BEFORE INSERT ON d1_visibility_receipts
+    FOR EACH ROW EXECUTE FUNCTION d1_receipt_fill();
+CREATE TRIGGER d1_visibility_receipts_insert_only BEFORE UPDATE OR DELETE ON d1_visibility_receipts
+    FOR EACH ROW EXECUTE FUNCTION d1_reject_mutation();
+CREATE TRIGGER d1_visibility_receipts_no_truncate BEFORE TRUNCATE ON d1_visibility_receipts
+    FOR EACH STATEMENT EXECUTE FUNCTION d1_reject_mutation();
+ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_receipt_first_write;
+ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_receipt_fill;
+ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_insert_only;
+ALTER TABLE d1_visibility_receipts ENABLE ALWAYS TRIGGER d1_visibility_receipts_no_truncate;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- Grants (house GRANT footer): the runtime role reads and inserts, nothing else. Where the role owns the
+-- tables, insert-only rests on the triggers above, as for gateway_decision_records.
+-- ---------------------------------------------------------------------------------------------------------
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid') THEN
+        EXECUTE 'GRANT SELECT, INSERT ON d1_edgar_filings, d1_price_bars, d1_snapshots, d1_visibility_receipts TO grid';
+        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE d1_edgar_filings_row_id_seq, d1_price_bars_row_id_seq, '
+                'd1_snapshots_row_id_seq, d1_visibility_receipts_receipt_id_seq TO grid';
+    END IF;
+END
+$$;

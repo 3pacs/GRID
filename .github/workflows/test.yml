@@ -240,6 +240,21 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_13f_holdings_graph_pg.py -q -rA
 
+      # Forward-D1 stores and visibility receipts, DDL sketch (GRID #1129):
+      # docs/research/d1-forward-receipts-ddl-v0.sql built in a throwaway
+      # schema; insert-only (also as replica), database-stamped stored_at,
+      # receipt refusals and the replay rule over stored rows. Not a
+      # migration. The tests fail instead of skipping when
+      # REQUIRE_D1_RECEIPTS_PG=1.
+      - name: D1 forward receipts PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_D1_RECEIPTS_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_d1_visibility_receipts_pg.py -q -rA
+
       # etf_flows single 13F writer (GRID #1492): a second real session
       # skips the 13F pass while the first holds the run advisory lock. And
       # the ETF flow write lock (GRID #1501): two real sessions store a date

@@ -1,0 +1,196 @@
+"""Real-PostgreSQL proof of the forward-D1 DDL sketch (docs/research/d1-forward-receipts-ddl-v0.sql; #1129).
+
+The sketch is not a migration. Each test builds it in a throwaway schema of the test database
+(``GRID_TEST_DB_URL``, local only) and drops the schema afterwards; without one the tests skip, unless
+``REQUIRE_D1_RECEIPTS_PG=1`` (the CI contract step), which makes a skip a failure. They prove what the
+design (docs/research/d1-forward-visibility-receipts-v0.md) relies on:
+
+* the stores and the receipts are insert-only (UPDATE, DELETE and TRUNCATE refused, also under
+  ``session_replication_role = replica``);
+* ``stored_at`` is the transaction start, and a caller value or a retrieval after it is refused;
+* a receipt's evidence fields are the database's, it must be its transaction's first write, a key with no rows
+  and a store whose guards are disabled are refused;
+* a receipt sees exactly the committed rows of its key, and the replay rule in ``analysis/d1_visibility.py``
+  read from the stored rows gives VISIBLE, AMBIGUOUS and a two-version revision as the design says.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, date, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, make_url, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError
+
+from analysis import d1_visibility as V
+
+DDL = (Path(__file__).resolve().parents[1] / "docs/research/d1-forward-receipts-ddl-v0.sql").read_text(encoding="utf-8")
+H = "a" * 64
+KEY = "US000000000038|2027-03-01"
+
+
+pytestmark = pytest.mark.xdist_group("postgres")
+
+_REQUIRE_ENV = "REQUIRE_D1_RECEIPTS_PG"
+
+
+@pytest.fixture()
+def db():
+    url = os.environ.get("GRID_TEST_DB_URL")
+    if not url:
+        if os.environ.get(_REQUIRE_ENV) == "1":
+            pytest.fail(f"GRID_TEST_DB_URL is required for the D1 receipts PG contract ({_REQUIRE_ENV}=1)")
+        pytest.skip("GRID_TEST_DB_URL is required for disposable PostgreSQL proof")
+    parsed = make_url(url)
+    if parsed.host not in {"localhost", "127.0.0.1"} or "test" not in (parsed.database or ""):
+        pytest.fail("the D1 receipts PG contract requires a local disposable test database")
+    schema = f"d1_receipts_{uuid4().hex[:12]}"
+    admin = create_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        raw = engine.raw_connection()
+        try:
+            with raw.cursor() as cur:
+                cur.execute(DDL)
+            raw.commit()
+        finally:
+            raw.close()
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _bar(conn, close: float = 10.0, sha: str = H) -> int:
+    return conn.execute(text(
+        "INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, adj_close, div_cash, "
+        "split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES "
+        "('US000000000038', 'ABC', DATE '2027-03-01', :c, 1000, :c, 0, 1, :h, :s, now(), 'capture-v1', 'r1') "
+        "RETURNING row_id"), {"c": close, "h": H, "s": sha}).scalar_one()
+
+
+def _receipt(conn, store: str = "d1_price_bars", key: str = KEY) -> dict:
+    return dict(conn.execute(text(
+        "INSERT INTO d1_visibility_receipts (store, key, producer_version, run_id) "
+        "VALUES (:s, :k, 'capture-v1', 'r1') RETURNING *"), {"s": store, "k": key}).mappings().one())
+
+
+def _refused(engine: Engine, sql: str, params: dict | None = None, needle: str = "") -> str:
+    with pytest.raises(DBAPIError) as exc, engine.begin() as conn:
+        conn.execute(text(sql), params or {})
+    assert needle in str(exc.value)
+    return str(exc.value)
+
+
+def test_stores_and_receipts_are_insert_only_even_as_replica(db: Engine) -> None:
+    with db.begin() as conn:
+        _bar(conn)
+    with db.begin() as conn:
+        _receipt(conn)
+        superuser = conn.execute(text("SELECT current_setting('is_superuser')")).scalar_one() == "on"
+    if os.environ.get(_REQUIRE_ENV) == "1":
+        assert superuser, "the CI contract step must prove the replica case"
+    for table in ("d1_price_bars", "d1_visibility_receipts"):
+        _refused(db, f"UPDATE {table} SET run_id = 'x'", needle="insert-only")
+        _refused(db, f"DELETE FROM {table}", needle="insert-only")
+        _refused(db, f"TRUNCATE {table}", needle="insert-only")
+        if superuser:  # only a superuser may set session_replication_role
+            _refused(db, f"SET LOCAL session_replication_role = replica; DELETE FROM {table}", needle="insert-only")
+
+
+def test_stored_at_is_the_transaction_start_and_refuses_a_caller_value(db: Engine) -> None:
+    with db.begin() as conn:
+        rid = _bar(conn)
+        start = conn.execute(text("SELECT transaction_timestamp()")).scalar_one()
+        assert conn.execute(text("SELECT stored_at FROM d1_price_bars WHERE row_id = :i"), {"i": rid}).scalar_one() == start
+    _refused(db, "INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
+                 "retrieved_at, stored_at, producer_version, run_id) VALUES ('company_list', DATE '2027-03-01', :h, "
+                 "'\\x00', :h, 0, now(), now() - interval '1 hour', 'p', 'r')", {"h": H}, needle="set by the database")
+    _refused(db, "INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
+                 "retrieved_at, producer_version, run_id) VALUES ('company_list', DATE '2027-03-01', :h, "
+                 "'\\x00', :h, 0, now() + interval '1 hour', 'p', 'r')", {"h": H}, needle="retrieved_at is after")
+
+
+def test_a_receipt_stamps_its_evidence_and_sees_the_committed_rows(db: Engine) -> None:
+    with db.begin() as conn:
+        rid = _bar(conn)
+    with db.begin() as conn:
+        r = _receipt(conn)
+        assert r["snapshot_not_before"] == conn.execute(text("SELECT transaction_timestamp()")).scalar_one()
+    assert r["seen_row_ids"] == [rid] and r["receipt_xid"] is not None
+    assert r["snapshot_not_before"] <= r["visible_by"]
+
+
+def test_receipt_refusals(db: Engine) -> None:
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+             {"k": KEY}, needle="no d1_price_bars row")
+    with db.begin() as conn:
+        _bar(conn)
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version, visible_by) "
+                 "VALUES ('d1_price_bars', :k, 'p', now())", {"k": KEY}, needle="filled by the database")
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version, seen_row_ids) "
+                 "VALUES ('d1_price_bars', :k, 'p', ARRAY[1])", {"k": KEY}, needle="filled by the database")
+    # not the first write: a bar inserted earlier in the same transaction
+    with pytest.raises(DBAPIError) as exc, db.begin() as conn:
+        _bar(conn, close=11.0, sha="b" * 64)
+        _receipt(conn)
+    assert "first write" in str(exc.value)
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('people_events', 'k', 'p')",
+             needle="unknown D1 store")
+
+
+def test_a_disabled_guard_refuses_every_receipt(db: Engine) -> None:
+    with db.begin() as conn:
+        _bar(conn)
+        conn.execute(text("ALTER TABLE d1_price_bars ENABLE TRIGGER d1_price_bars_insert_only"))  # not ALWAYS
+    _refused(db, "INSERT INTO d1_visibility_receipts (store, key, producer_version) VALUES ('d1_price_bars', :k, 'p')",
+             {"k": KEY}, needle="not ENABLE ALWAYS")
+
+
+def _replay(db: Engine, as_of: datetime, strict: bool = True) -> V.Visibility:
+    with db.connect() as conn:
+        rows = [V.StoredRow("d1_price_bars", KEY, r.row_id, r.stored_at) for r in conn.execute(text(
+            "SELECT row_id, stored_at FROM d1_price_bars WHERE perma_ticker = 'US000000000038' "
+            "AND session_date = DATE '2027-03-01'"))]
+        receipts = [V.Receipt(r.receipt_id, r.store, r.key, r.producer_version, r.snapshot_not_before, r.visible_by,
+                              frozenset(r.seen_row_ids)) for r in conn.execute(text(
+            "SELECT * FROM d1_visibility_receipts WHERE store = 'd1_price_bars' AND key = :k"), {"k": KEY})]
+    return V.visible_at(receipts, rows, as_of, accepted_producers=["capture-v1"], strict=strict)
+
+
+def test_the_replay_over_stored_rows(db: Engine) -> None:
+    with db.begin() as conn:
+        first = _bar(conn)
+    with db.begin() as conn:
+        r1 = _receipt(conn)
+    assert _replay(db, r1["visible_by"]).row_ids == (first,)
+    assert _replay(db, r1["snapshot_not_before"]).status == V.UNPROVEN  # stored, receipt not yet by then
+    with db.begin() as conn:
+        second = _bar(conn, close=10.5, sha="c" * 64)  # Tiingo revised the bar
+    now = datetime.now(UTC)
+    assert _replay(db, now).status == V.AMBIGUOUS
+    assert _replay(db, now, strict=False).row_ids == (first,)
+    with db.begin() as conn:
+        r2 = _receipt(conn)
+    v = _replay(db, r2["visible_by"])
+    assert (v.status, v.row_ids, v.revised) == (V.VISIBLE, (first, second), True)
+    assert r2["seen_row_ids"] == [first, second]
+
+
+def test_snapshots_are_one_per_kind_and_session(db: Engine) -> None:
+    sql = ("INSERT INTO d1_snapshots (kind, session_date, source_query_sha256, body, body_sha256, n_records, "
+           "retrieved_at, producer_version, run_id) VALUES ('company_list', :d, :h, '\\x00', :h, 0, now(), 'p', 'r')")
+    with db.begin() as conn:
+        conn.execute(text(sql), {"d": date(2027, 3, 1), "h": H})
+    _refused(db, sql, {"d": date(2027, 3, 1), "h": H}, needle="d1_snapshots_kind_session_date_key")
+    with db.begin() as conn:
+        r = _receipt(conn, "d1_snapshots", "company_list|2027-03-01")
+    assert len(r["seen_row_ids"]) == 1
