@@ -1129,13 +1129,13 @@
   "proven_not_listed_at_acceptance": [
    {
     "co_registrant": false,
-    "n": 1491,
+    "n": 1323,
     "reason": "8-K: common class on an OTC venue only",
     "window": "holdout"
    },
    {
     "co_registrant": false,
-    "n": 8195,
+    "n": 8078,
     "reason": "8-K: cover says none",
     "window": "holdout"
    },
@@ -2629,7 +2629,7 @@
  "inputs": {
   "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
   "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
-  "code_revision": "7dec2d885be5d66b679f409e547c48c97b5591c5",
+  "code_revision": "4c88a938ff8974b1c27f3eafac0a45426d538244",
   "raw_manifest_sha256": "bf1acbd98673670302fa0e6cebff9911cdb60b2ecacdc774e9d71d97471e8fe4",
   "venue_filings_sha256": "12e55e70c1711fd1da42484e451e18cd7a957b3207cfda767d713d259775e1e6"
  },

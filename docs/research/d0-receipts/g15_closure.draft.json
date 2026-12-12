@@ -841,7 +841,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "f650e8bf15e8e51d79d104d5d790789a5c49e257e24d4e30b2e3ea57543f2599"
+   "sha256": "780c205051ecd26e8a265ca884c8789ca5087b89dd44f29620018a1fa1555265"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -957,11 +957,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "63f582026221810259257b8f290716253e8f0ce02fdda47b39987395a713f70b"
+   "sha256": "ea7243965cbea98e07fe5abfb9b46f561b82f1358c0a2e28f8976f8e4a839f0c"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "965158b7d87cf8b2fe28137397502a3cee586450a874a98d34979ceef09e8445"
+   "sha256": "70155fa8097d3c44bf2aa06765e6664ac18946e00528e642fcf42bcfe8dd33af"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -977,19 +977,19 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "fcf00182618ea88dd7ef995027de5f0d7b452d5fbd3d4f72337c3b5549234348"
+   "sha256": "c3f18ae54b4dd9772198dc1aee7c95513d6c61b49f7401100dc78bb60aed6b3d"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
-   "sha256": "8f03051999731561a517ce02dc056dad5be9b53e877ad9a229d7c1addea7e1ab"
+   "sha256": "279013b313b3f0b58bd2a682b893021f575cd99a01e3734848e7feee9b0b7509"
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "de163d7d6fabc95c99a214e3b1030227ab4b541a102eee2841e7e54468a1ad84"
+   "sha256": "dd9004762100a1f15d388b4cc6bee2632d434e662fb668b2a7b09f62dc726506"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "dc58b4d61b507d6ceb6cb39fc2b82afb078e4c5335e96b637de6e904063089be"
+   "sha256": "309f53314db98ce55655240e56c4ace8653244b25b8404fad81966fdb9cd716f"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",
@@ -997,7 +997,7 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_proof.handcheck.json",
-   "sha256": "af0bfdda54c55cfce408b358ed6adf99194767d85c5717ac38f4bffcc2ab218e"
+   "sha256": "98b09744bb7c0fd9ffc0e333ce2f05e4e3dbb7a575c4a8934a4210770ea7a752"
   }
  ],
  "qualified": false,

@@ -409,11 +409,20 @@ count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, 
   one cover is read per stretch, so a later filing of any kind voids the proof.
 
   The cover must also not be stale. From the filings accepted before it, the venue state must not be LISTED, and no
-  12(b) registration may be open (`open_registrations`). An 8-A12B read as REG stays open until a removal from its
-  exchange; an 8-A12B read any other way stays open until any removal; a 15-12B closes all. A cover filed between a
-  company's 8-A12B and its first day of trading often still says "None", and without this rule it would prove years
-  of "not listed" (third review of #1671). The rule refuses some genuine OTC companies too: those delisted before
-  every removal filed a Form 25 under the company's CIK. They become kind (a), the side the ruling asks for.
+  12(b) registration may be open at the cover (`open_registrations`):
+  - an 8-A12B, a Form 10 (10-12B) or an 8-K12B opens one (a spin-off registers its common on a Form 10; fourth
+    review of #1671);
+  - one read as REG closes on a removal from its exchange; one whose exchange is not read closes on any removal;
+  - a removal counts only from 10 days after it was filed, when a Form 25 takes effect, so a cover filed in between
+    proves nothing;
+  - a 15-12B closes every open registration, whatever class it names, but only from 90 days after it was filed.
+    That a company deregistering a class under 12(b) has ended its exchange registration is an assumption; the
+    15-12B's class is not read.
+
+  A cover filed between a company's registration and its first day of trading often still says "None", and without
+  this rule it would prove years of "not listed" (third and fourth reviews of #1671). The rule refuses some genuine
+  OTC companies too: those delisted before every removal filed a Form 25 under the company's CIK. They become kind
+  (a), the side the ruling asks for.
 
   This is stricter than NOT_LISTED, which leans toward "not listed" because for reading a close that is the safe
   side. None of these is proof:
@@ -702,12 +711,13 @@ state as it was. Each evidence line keeps its form and accession, so every readi
 **Events proven unlisted at the acceptance** (`proof_not_listed` for every filer: a proving cover, nothing listed or
 registered open before it, no listing filing of any kind after it: `proven_not_listed_at_acceptance`). All are in
 the holdout, because covers are read from 2019-05-02 and these are counts only:
-- 8,195 single-filer events by a "None" cover;
-- 1,491 by an OTC-only cover;
+- 8,078 single-filer events by a "None" cover;
+- 1,323 by an OTC-only cover;
 - 529 co-registrant events.
 
-The stale-cover rule moved 1,860 single-filer events (1,692 and 168) back to kind (a). Of the 2,578 proving covers
-in the evidence, 176 follow a listed state or an open registration and prove nothing.
+The stale-cover rule moved 2,145 single-filer events (1,809 and 336) back to kind (a): 1,860 after the third review
+of #1671, 285 more after the fourth. Of the 2,578 proving covers in the evidence, 258 follow a listed state or a
+registration still open at the cover and prove nothing.
 
 These are the candidates for kind (b). The G3 measurement decides each against the universe.
 
@@ -784,7 +794,8 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
   frozen: `g15_venue_proof.handcheck.json`. **40 of 40 read as written:** each table says "None", "N/A" or "Not
   applicable", or shows the common class only on an OTC venue. Reading the table is not the whole proof. One of the
   40 (filed the same day as the company's Nasdaq 8-A12B) was stale, as the third review of #1671 found. Under the
-  stale-cover rule 4 of the 40 prove nothing (`final_rule` in the file), and that one is among them.
+  stale-cover rule 5 of the 40 prove nothing (`final_rule` in the file), and that one is among them. In the
+  validation sample, 3 of the 10 remaining proving covers prove nothing under the rule.
 
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
   For the 50 proving readings it is about 7 %. These measure the reader, not events, and the reviewer weighs them.

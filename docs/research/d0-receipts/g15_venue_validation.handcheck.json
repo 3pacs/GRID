@@ -920,6 +920,14 @@
    "0001079973-24-001064"
   ]
  },
+ "final_rule": {
+  "not_proof": [
+   "0001654954-24-001856",
+   "0001213900-25-064707",
+   "0001641172-25-016360"
+  ],
+  "note": "Under the stale-cover rule of the third and fourth reviews of #1671 (see the proof hand check), these 3 of the 10 remaining proving covers prove nothing. Their readings are unchanged"
+ },
  "proof_readings": {
   "agree": 12,
   "documents": 12,
