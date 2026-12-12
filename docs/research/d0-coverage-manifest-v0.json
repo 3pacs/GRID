@@ -843,6 +843,7 @@
         "durable_visibility": {
           "state": "applicable",
           "reason": "The rows were retrieved in December 2026, so for any historical decision this input's clocks 3 and 4 fall after the deadline D. The acceptance instant itself is EDGAR's (clock 2), but nothing held shows GRID could see it at the historical time. Historical use stays PROXY / DIAGNOSTIC_ONLY (contract section 5.1) until the reviewer qualifies this clock or a contract revision says how; until then the input cannot be ADMITTED.",
+          "status_line": "clock 4: no receipt shows GRID could see these rows at any historical decision time; they were retrieved in December 2026. Status line, not a gap (owner ruling 2026-12-11, #1129); it qualifies nothing.",
           "receipt": {
             "path": "docs/research/d0-receipts/g2_edgar_acceptance.result.json",
             "sha256": "281c66585e491e3e2e69f187bd5d638318b32961425b1fc5be05ee10576a82af"
@@ -916,6 +917,7 @@
         "durable_visibility": {
           "state": "applicable",
           "reason": "The bars were retrieved in November 2026, so for any historical decision clocks 3 and 4 fall after the deadline D, and Tiingo may have revised history since. Historical use stays PROXY / DIAGNOSTIC_ONLY until G15 is closed by a qualified price-only exception; until then the input cannot be ADMITTED.",
+          "status_line": "clock 4: no receipt shows GRID could see these bars at any historical decision time; they were retrieved in November 2026. Status line, not a gap (owner ruling 2026-12-11, #1129); it qualifies nothing.",
           "receipt": {
             "path": "docs/research/d0-receipts/g3_tiingo_store.result.json",
             "sha256": "6c8e2a34b927bb7c5398e97803e845f37097bd2d39c116e132baf5f90fb4cd74"
@@ -989,6 +991,7 @@
         "durable_visibility": {
           "state": "applicable",
           "reason": "The universe was built in December 2026 from inputs retrieved in 2026 (security_master state of 2026-12-11, Tiingo vintage 2026-11-19), so for any historical decision clocks 3 and 4 fall after the deadline D. Historical use stays PROXY / DIAGNOSTIC_ONLY until the reviewer qualifies this clock or a contract revision says how; until then the input cannot be ADMITTED. Admission also needs the reviewer's ruling on the identity rules' use of later data (the 2026-12-11 security_master state; a file's owner fixed on its last traded day; contract sections 5.1 and 7.7) and on refusals that may track survivorship.",
+          "status_line": "clock 4: no receipt shows GRID could see this universe at any historical decision time; it was built in December 2026. Status line, not a gap (owner ruling 2026-12-11, #1129); it qualifies nothing.",
           "receipt": {
             "path": "docs/research/d0-receipts/g3_universe.result.json",
             "sha256": "d9c7d365893c981ea41b512989b37298c411707d4ef79105fb2d1b41d751c905"
@@ -1439,7 +1442,7 @@
     {
       "id": "G13",
       "text": "no durable exact-version post-commit visibility receipt (clock 4), incl. corrections/retractions",
-      "status": "open; source-only design delivered 2026-12-11 (docs/research/d0-g13-visibility-receipts-v0.md: DB-stamped per-key receipt written after commit, strict replay rule, writer-step link, 16-case disposable-PostgreSQL concurrency plan) with pure scaffolding (intelligence/people_events_pipeline/visibility.py, tests/test_people_events_visibility.py, imported by nothing); no migration, no writer change, no receipts produced, concurrency suite not built or run; receipts can qualify only rows visible before a forward decision, never history retrieved after the fact (design section 8; owner question on #1129); not closed"
+      "status": "open; source-only design delivered 2026-12-11 (docs/research/d0-g13-visibility-receipts-v0.md: DB-stamped per-key receipt written after commit, strict replay rule, writer-step link, 16-case disposable-PostgreSQL concurrency plan) with pure scaffolding (intelligence/people_events_pipeline/visibility.py, tests/test_people_events_visibility.py, imported by nothing); no migration, no writer change, no receipts produced, concurrency suite not built or run; receipts can qualify only rows visible before a forward decision, never history (design section 8); owner ruling 2026-12-11 on #1129 (\"make clock 4 a status line\"): for inputs retrieved later, clock 4 is a status line on each input (durable_visibility.status_line), not a gap and not one of G13's open items; open items are the section 6 closure criterion (receipt migration, writer receipt step and sweep, a writer run (G10 schedule approval), gated reader, section 7 suite green on PostgreSQL 14 and 15, reviewer qualification of a producer version); criterion confirmed by the owner 2026-12-11 on #1129 (\"Yes, all three\"); each item is its own approval, sequenced after G15; not closed"
     },
     {
       "id": "G14",

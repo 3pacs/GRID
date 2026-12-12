@@ -205,6 +205,18 @@ def test_track_record_states_window_and_sample_and_excludes_private(engine):
     assert sec.facts["cohort"] == "public"
 
 
+def test_track_record_names_rows_read_on_a_rescore(engine):
+    # #1583: the scoreboard reads allowlisted rescores; the all-time line says how many.
+    _pred(engine, made=AS_OF - timedelta(days=3), verdict="hit", scored=AS_OF - timedelta(days=2), pnl=1.0)
+    board = _board()
+    board["overall"]["verdict_basis"] = {"rescored": 13, "stored": 107,
+                                         "rescore_versions": ["oracle_expiry_close_v3"], "official": False}
+    text_ = "\n".join(L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: board).lines)
+    assert "Of the scored, 13 read a rescore (oracle_expiry_close_v3) instead of the stored verdict" in text_
+    plain = "\n".join(L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board()).lines)
+    assert "read a rescore" not in plain
+
+
 def test_track_record_stale_when_nothing_scored_for_a_week(engine):
     _pred(engine, made=AS_OF - timedelta(days=20), verdict="hit", scored=AS_OF - timedelta(days=19))
     sec = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())

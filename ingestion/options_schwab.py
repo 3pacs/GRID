@@ -153,7 +153,21 @@ YAHOO_HOLD_FILE_DEFAULT = "~/.local/state/grid/options_yahoo_hold.json"
 TAIL_CURSOR_DIR_DEFAULT = "~/.local/state/grid"
 TAIL_CURSOR_VERSION = 1
 MIN_REQUEST_INTERVAL_SECONDS = 2.0
-RATE_LIMIT_HOLD_SECONDS = 600
+# 2 minutes since 2026-12-12, by the owner's ruling of that day ("Yes, cut to 2"); 10 before. What the shared call
+# ledger showed for 2026-12-01 to 12-11 (nine sessions): 224 refused calls, every one a GET /chains, none on /quotes or
+# /pricehistory, drawn by all five clients that ask for chains. They do not follow this app's volume: the whole app had
+# made a median of 25 calls in the 60 s before one (the gex-watch leg puts the provider's throttle at 120 a minute).
+# They follow the clock: 219 of the 224 fell in the first 15 s of a minute or the first 40 s of a minute divisible by
+# five. Each was over at once: the next /chains call by any client was accepted within 12 s at the median and 25 s at
+# the most, and at least 126 were accepted in the ten minutes after every one. At 10 minutes the hold stood for 122 to
+# 211 of each session's 390 minutes (it skipped the first closing capture, 2026-12-11), and 108 of the 224 refusals
+# fell inside an earlier one's hold, because the clients that drew them (gex-watch 189, the gamma recorder 20) never
+# ask it. The refusal rate of /chains requests sent after a refusal was 6.7 times the overall rate in the first 15 s,
+# about 2.5 times to 60 s, 1.7 times to 120 s and 1.1 times from 120 to 180 s, with no trend after. That a 429 here is
+# Schwab shedding /chains load at the marks scheduled clients fire on is inferred from timing; Schwab does not document
+# it. The review's position (lane codex-alien, DEC12-0110) was to keep 10 minutes: accepted traffic from other clients
+# is not evidence that a shorter hold is safe. The owner decided for 2.
+RATE_LIMIT_HOLD_SECONDS = 120
 MIN_RUN_GAP_SECONDS = 45 * 60
 # (first day, last day) offsets from today's New York date, inclusive.
 WINDOWS_DAYS: tuple[tuple[int, int], ...] = ((0, 41), (42, 400))
@@ -317,6 +331,32 @@ def schwab_chain_pages(bodies: list[Any], ticker: str, today: date) -> dict[str,
     return {"expirations": sorted(pages), "pages": pages, "quote": quote, "skipped": skipped}
 
 
+def _rate_limit_hold_until(rows: Any, now: float) -> float | None:
+    """The epoch second through which a 429 among ``rows`` holds every writer at ``now``, or None.
+
+    The one statement of the rule: a 429 logged at ``t`` holds while ``t >= now - RATE_LIMIT_HOLD_SECONDS``,
+    so through ``t + RATE_LIMIT_HOLD_SECONDS`` inclusive, and the newest one decides.
+    """
+    refused = [t for t, _c, _p, _w, status in rows if status == "429" and t >= now - RATE_LIMIT_HOLD_SECONDS]
+    return max(refused) + RATE_LIMIT_HOLD_SECONDS if refused else None
+
+
+def schwab_rate_limit_hold_until(
+    now_epoch: float | None = None, *, usage_dir: str | Path | None = None,
+) -> float | None:
+    """The epoch second through which the ledger's 429 hold stands at ``now_epoch``, or None when none stands.
+
+    For a writer that may wait for the hold to end instead of giving up (``scripts/run_options_closing.py``).
+    It reads the shared call ledger only and makes no request. It decides nothing: ``schwab_capture_hold``
+    is still asked, by the puller, immediately before any request, and a 429 logged in the meantime moves
+    the end later. An unreadable ledger reads as empty, as there.
+    """
+    now = time.time() if now_epoch is None else now_epoch
+    ledger = Path(usage_dir) if usage_dir is not None else schwab_usage.usage_dir(
+        Path(settings.SCHWAB_TOKEN_FILE).expanduser())
+    return _rate_limit_hold_until(schwab_usage.read(ledger, now - RATE_LIMIT_HOLD_SECONDS, now + 1), now)
+
+
 def schwab_capture_hold(
     now_epoch: float | None = None, *, writer: str | None = None, usage_dir: str | Path | None = None,
     configured: Callable[[], bool] = schwab_market.is_configured,
@@ -333,7 +373,7 @@ def schwab_capture_hold(
     ledger = Path(usage_dir) if usage_dir is not None else schwab_usage.usage_dir(
         Path(settings.SCHWAB_TOKEN_FILE).expanduser())
     rows = schwab_usage.read(ledger, now - max(RATE_LIMIT_HOLD_SECONDS, MIN_RUN_GAP_SECONDS), now + 1)
-    if any(status == "429" and t >= now - RATE_LIMIT_HOLD_SECONDS for t, _c, _p, _w, status in rows):
+    if _rate_limit_hold_until(rows, now) is not None:
         return "schwab_recent_rate_limit"
     mine = writer_client(writer)
     if any(client == mine and t >= now - MIN_RUN_GAP_SECONDS for t, client, _p, _w, _s in rows):

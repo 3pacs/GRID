@@ -146,7 +146,9 @@ class TestVerdictCoverageGate:
 
     def test_coverage_does_not_rescue_other_verdicts(self):
         assert _verdict_from_aggregate(0.2, 0.7, layer_coverage_ratio=0.0, evidence_coverage=0.0) == "no_trade"
-        assert _verdict_from_aggregate(1.0, 0.95, layer_coverage_ratio=0.0, evidence_coverage=0.0) == "medium"
+        # Above 0.85 is LOW whatever the coverage (GRID #1421).
+        assert _verdict_from_aggregate(1.0, 0.95, layer_coverage_ratio=0.0, evidence_coverage=0.0) == "low"
+        assert _verdict_from_aggregate(1.0, 0.95, layer_coverage_ratio=1.0, evidence_coverage=1.0) == "low"
 
 
 class TestBuildProvenanceReportCoverage:
