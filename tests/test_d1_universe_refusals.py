@@ -221,3 +221,8 @@ def test_the_pins_are_the_sealed_g3_inputs():
     assert R.G3_UNIVERSE_SHA256 == summary["universe_jsonl_sha256"]
     assert R.IDENTIFIERS_SHA256 == summary["inputs"]["identifiers_sha256"]
     assert R.META_SHA256 == summary["inputs"]["meta_sha256"]
+
+
+def test_the_venue_pin_is_the_receipted_venue_evidence():
+    receipt = json.loads((Path(__file__).resolve().parents[1] / "docs/research/d0-receipts/g15_venue.result.json").read_text())
+    assert R.VENUE_EVIDENCE_SHA256 == receipt["venue_evidence"]["sha256"]

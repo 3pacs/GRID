@@ -7,7 +7,7 @@
 | Research owner | Claude |
 | Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed on #1584 and #1587 by fresh-Claude reviews that recorded no session id and called themselves source reviews; they do not meet §10.7 for qualification |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
-| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py` and `g15_venue.result.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
+| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py`, `g15_venue.result.json` and the validation hand check `g15_venue_validation.handcheck.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
 | Does not change | the pinned contract body (revision 9 is a draft, `docs/research/d0-contract-revision-9-draft.json`, applied only after the operator signs its statement and an independent reviewer accepts it), `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
 
 ## 1. The gap
@@ -389,6 +389,10 @@ development window, and it is reported, not argued away.
 5. **Annual-report covers are not read.** The 10-K cover has listed the 12(b) classes and exchanges since long
    before 2019, and would cover most UNKNOWN events in 2012–2018. It is not one of the three sources the ruling
    names, so adding it is the operator's decision (§4).
+6. **Misreads the hand checks found.** The validation sample (§3.7) found one reading that can keep a company
+   listed: a Form 25 whose class follows its label ("Description of class of securities: Common Stock") was read
+   as another class, so a removal was missed. **This one leans the other way too.** Its rate is not measured
+   beyond the sample.
 
 **Reported with every look:** the counts of events refused by venue status and reason.
 
@@ -645,6 +649,85 @@ evening), 55,061 of 55,066 agree; the other 5 are on names Tiingo lists today as
 not point-in-time). The after-D differences are KPTI (one key, read as a rounding) and SUPN (37 keys; attributed, by
 inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)). They do not show anything about the generation's 2012–2025 rows (§2.8).
 
+### 3.7 Listing venue receipt (measured 2026-12-11)
+
+Receipt: `docs/research/d0-receipts/g15_venue.result.json`, from three stages, all free and read-only EDGAR:
+
+- `g15_venue_filings.py` lists every G2 filer's listing, removal and registration-change filings, and its 8-Ks from
+  2019-05-02, from the EDGAR submissions index;
+- `g15_venue_fetch.py` reads the documents with GRID's SEC client and User-Agent, at half the SEC's request rate;
+- `g15_venue_receipt.py` parses them, checking each document's sha256 against the fetch manifest, and applies the
+  rule at every D1 event.
+
+No price, volume, universe row or outcome is read. The run's code revision, input hashes and the pinned calendar are
+in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `ec00e4c2…0032`, 13,766
+CIKs), the input of the G3 refusal measurement (contract revision 9 draft, §10.8 rules 4 and 5).
+
+**Documents read:** 12,740 8-A12B and 2,099 8-A12B/A; 1,624 Form 25 and 10 25/A; 9,407 25-NSE and 164 25-NSE/A;
+16,320 8-K covers. Not readable: 74 8-A12B documents not found on EDGAR, and 4 8-A12B and 311 Form 25 on paper.
+Each of those is a break.
+
+**Events** (single-filer D1 events; the 417,870 D1 events also include 9,219 co-registrant events, reported
+separately):
+
+| Window | Family | LISTED | UNKNOWN (refused) | NOT_LISTED (refused) |
+|---|---|---:|---:|---:|
+| development 2012–2018 | D1-F1 | 39,390 | 84,309 | 846 |
+| development 2012–2018 | D1-F2 | 21,724 | 61,150 | 1,503 |
+| holdout 2019–2025 | D1-F1 | 95,189 | 19,037 | 7,788 |
+| holdout 2019–2025 | D1-F2 | 48,691 | 16,510 | 12,514 |
+
+These are counts of event membership only. No holdout price, return or outcome was read to make them.
+
+- **Development.** Of the 145,459 UNKNOWN events, 116,500 have no listing evidence before the window. These are
+  mostly companies that listed before EDGAR and never filed an 8-A12B on it, so they wait for their first 2019
+  cover (§2.9). Every LISTED development event rests on an 8-A12B.
+- **Holdout.** 125,112 LISTED events rest on a cover and 18,768 on an 8-A12B.
+- Most NOT_LISTED events are companies whose first cover shows no exchange-listed common class: OTC, or no 12(b)
+  class at all.
+
+**Named companies** (`named_companies`, every non-NONE filing):
+
+| Company | Filings |
+|---|---|
+| SUPN | 8-A12B Nasdaq 2012-04-20; cover Nasdaq 2019-05-07; 25 from Nasdaq 2026-11-02 |
+| KPTI | 8-A12B Nasdaq 2013-11-01; cover Nasdaq 2019-05-09 |
+| FNMA, FMCC | NYSE registration 2008; break 2010 (a 25 not read as common); covers with no exchange from 2019 |
+| CSBB | cover with no exchange, 2019-07-23 |
+| DYNR | no listing evidence |
+
+So the rule keeps SUPN and KPTI inside their listed lives. It refuses FNMA, FMCC and CSBB from 2019 as not listed,
+and DYNR as unknown. This is the filing record behind the §2.4 statements about them; Tiingo's venue today is not
+used.
+
+**Hand checks.** Parsed documents were drawn in three seeded samples, one per form and kind, each excluding the
+documents of the samples before it (`audit_sample` 12 each, `second_audit_sample` 6 each, `validation_sample` 6 each).
+
+- **First two samples.** Read against the documents and used to find defects. They found:
+  - 8-A12B headings this parser did not know ("Securities registered pursuant to", "to be registered under", a
+    table with no heading);
+  - "None" tables and rights tables with no exchange, which were read as breaks;
+  - Form 25 descriptions that list several classes with common stock among them ("Common Stock, $0.0001 par value
+    Warrants to purchase common stock"). These were read as not common, so removals were missed;
+  - a Form 25 labelled "Exact name of registrant";
+  - Swiss "registered shares" and Canadian restricted voting shares, which are common equity;
+  - "NYSE-MKT" with a hyphen;
+  - a preferred-class Form 25 with an unreadable exchange line;
+  - 8-K covers laid out by column, a warrant row with no exchange, and "None"/"N/A" covers under label variants.
+
+  Each fix has a test in `tests/test_d1_listing_venue.py`. After the fixes, 25-NSE removals of a common class went
+  from 4,196 to 5,077.
+- **Validation sample.** Drawn after the fixes and hand-checked without changing the parser:
+  `docs/research/d0-receipts/g15_venue_validation.handcheck.json`, with a verdict for every document.
+  - **55 of 60 agree.**
+  - **4 are conservative.** The document was read as unreadable though a reading existed, so the rule says
+    unknown: a column-laid 8-A12B, an exchange misspelt "NASDAAQ", a "Common None" table, and a rights Form 25.
+  - **1 is wrong in the direction that keeps a company listed** (limit 6, §2.9).
+
+  With one such error in 60 documents, the sample cannot rule out a rate of several percent for that kind of
+  misread (the 95 % upper bound for 1 in 60 is about 9 %). It is a measurement of the reader, not a bound on
+  events, and the reviewer weighs it.
+
 ## 4. What closing G15 needs
 
 1. A source review of this document, the receipts and the draft closure at an exact head, by the
@@ -703,9 +786,10 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
      listed before EDGAR are UNKNOWN and refused (§3.7). Adding the 10-K cover's 12(b) table as a fourth source
      would cover most of them. That is a change to the ruling, so it is **the operator's** decision. Until then
      those events stay refused.
-   - **The venue rule's limits** (§2.9). The reviewer checks the rule and its audit sample (§3.7). The one limit
-     that leans toward a wrong LISTED is suspension before a Form 25 is filed. **The reviewer** decides whether
-     it is acceptable as reported or needs a further source.
+   - **The venue rule's limits** (§2.9). The reviewer checks the rule, its hand-checked samples and the validation
+     result (§3.7). Two limits lean toward a wrong LISTED: suspension before a Form 25 is filed (limit 1) and the
+     misread the validation sample found (limit 6). **The reviewer** decides whether they are acceptable as
+     reported or need a further source or check.
 6. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
    `tiingo.eod_incl_delisted` (as a volume and universe input) and `universe.liquid_us_equity_pit`, and
    the G3 rulings of 2026-12-11 on universe refusals under §5.4 rule 1 and on identity look-ahead (contract
