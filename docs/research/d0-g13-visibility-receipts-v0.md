@@ -8,12 +8,13 @@
 | Reviewer | an independent fresh-Claude reviewer session (contract §10.7). Its review of this document is a source review: it qualifies no producer |
 | Scaffolding in this change | `intelligence/people_events_pipeline/visibility.py` (pure: state hash and the replay rule, imported by nothing) and `tests/test_people_events_visibility.py` |
 | Does not change | the pinned contract body, `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, any input's clock-4 state, any table, timer or service. Nothing here admits an input or a hypothesis |
+| Owner ruling (2026-12-11, #1129) | "make clock 4 a status line": option B of §8.1. For inputs retrieved after the fact, clock 4 is a status line on each input (`durable_visibility.status_line`, beginning "clock 4: no receipt shows"), not a gap and not one of G13's open items. `analysis/d0_manifest.py` (`clock4_status_line_errors`) and `tests/test_d0_clock4_status_line.py` hold it |
 
 The contract's G13 row asks for three things: a source-only design that links durable receipts to the
 canonical `people_events` pipeline, a disposable-PostgreSQL concurrency test plan, and nothing more (no
 second materializer, no historical repair, no runtime activation). §3 to §5 are the design, §7 is the test
-plan. §8 answers a related question: what clock 4 can mean for inputs retrieved after the fact. It lays out
-the owner's open question without deciding it.
+plan. §8 answers a related question: what clock 4 can mean for inputs retrieved after the fact. It laid out
+the owner's question without deciding it; the owner has since ruled (§8.1): a status line, not a gap.
 
 ---
 
@@ -314,7 +315,9 @@ retraction, stale snapshots, retired producers, the import check and eight fail-
    history anyway.
 
 **Proposed closure criterion for G13** (owner to confirm): items 1–6 done, §7 green in CI on PostgreSQL 14
-and 15, and the reviewer's qualification posted. Until then G13 stays open.
+and 15, and the reviewer's qualification posted. Until then G13 stays open. Clock 4 for inputs retrieved after
+the fact is not part of this criterion: by the owner's ruling (§8.1) it is a status line on each input, not a
+gap and not one of G13's open items, and closing G13 would not change it.
 
 ## 7. Disposable-PostgreSQL concurrency test plan
 
@@ -392,9 +395,12 @@ same intent, even though it would accept a `not_applicable` block that carries a
    construction must not use later data (the universe: the reviewer's identity ruling). Any such rule
    substitutes for clock 4. It is not clock 4, and only a contract revision can authorise it.
 
-### 8.1 The owner's open question (not decided here)
+### 8.1 The owner's question, and the ruling
 
 *Should clock 4 for inputs retrieved after the fact become its own gap, or stay a status line?*
+
+**Ruled 2026-12-11 on #1129: option B.** The owner's words: "make clock 4 a status line". The table below is
+kept as the record of the options the owner was given.
 
 | Option | What it means | For | Against |
 |---|---|---|---|
@@ -403,4 +409,28 @@ same intent, even though it would accept a `not_applicable` block that carries a
 | **C. Route into existing gaps** | Status line now; each input's historical clock is answered inside the gap that already owns it: Tiingo prices by G15, EDGAR acceptance by G2's closure evidence, the universe by the reviewer's identity ruling under G3 | No new gap; reuses typed closures that already exist | The pinned §9 "Needs" text of G2 and G3 does not mention clock 4, so the routing lives only in manifest status text until a revision; three owners answer one question in three places |
 
 Under every option: receipts (this design) qualify only forward rows, and nothing here changes any input's
-clock-4 state. The question is listed on #1129 for the owner.
+clock-4 state.
+
+**What the ruling means in the manifest.**
+
+- Each input retrieved after the fact (`sec.edgar.8k_acceptance`, `tiingo.eod_incl_delisted`,
+  `universe.liquid_us_equity_pit`) keeps clock 4 `applicable` and unqualified, with its reason and receipt. It
+  also carries `durable_visibility.status_line`, which begins "clock 4: no receipt shows" and says when the
+  input was retrieved. The wording is what no receipt shows, never "unmeasured".
+- The status line is not a gap. The gap list stays G1–G15. No gap's text names clock 4 after the fact, and no
+  hypothesis's `blocking_gaps` gains one. `FROZEN_SPEC` is unchanged: D1-F1 and D1-F2 are still blocked by
+  G15, G2 and G3.
+- The status line qualifies nothing. `d0_admission.input_errors` still refuses each of these inputs because
+  its clock 4 applies and is not qualified, so historical D1 stays PROXY / DIAGNOSTIC_ONLY. The
+  against-column of option B applies as written: no path to a judged historical D1 result through clock 4.
+- It is not one of G13's open items. G13's open items are the §6 closure criterion and the owner's
+  confirmation of it.
+- `grid.people_events.form4` gets no status line. Its clock 4 is still the bare text `UNPROVEN (…)` that
+  predates the `{state, reason, receipt}` block, and its clock 4 is G13's own subject: forward receipts. Its
+  history is in the same position as the three inputs above (§8, first paragraph). Moving it to a typed block
+  is a separate manifest change.
+- `analysis/d0_manifest.validate` enforces this through `clock4_status_line_errors`. It refuses:
+  - a missing status line on a listed input;
+  - other wording, or the word "unmeasured";
+  - a status line on a qualified clock;
+  - any gap whose text is about clock 4 after the fact.
