@@ -106,6 +106,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
           psql -v ON_ERROR_STOP=1 -q -f schema.sql
           python -m alembic stamp 7e4dfecce247
+          # step A stand-in for the forward-D1 revision (d1-receipts-pg14.yml proves the real shape)
+          psql -v ON_ERROR_STOP=1 -q -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer') THEN CREATE ROLE grid_d1_writer NOLOGIN; END IF; END \$\$"
           python -m alembic upgrade head
           python - <<'PY'
           from sqlalchemy import create_engine

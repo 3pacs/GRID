@@ -126,12 +126,13 @@ A filing stored after the snapshot but before D has no identity rows stored by D
 
 **Ships:**
 - this document;
-- the DDL sketch;
+- the DDL, `docs/research/d1-forward-receipts-ddl-v0.sql`;
+- the alembic revision `d1_forward_receipts_20261212`, whose `DDL` is that file byte for byte. It is not applied: merging it is the operator's approval in section 7;
 - the pure replay rule;
 - 37 pure tests;
-- 52 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 78 PostgreSQL tests. They run the revision's own `upgrade()` through alembic and build its DDL, on disposable PostgreSQL 14 and 15.
 
-Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
+Without a local test database the PostgreSQL tests skip. In CI they run with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure: on PostgreSQL 15 in the step "D1 forward receipts PostgreSQL contract", and on PostgreSQL 14, griddb's major version, in the workflow `d1-receipts-pg14.yml`. That workflow also replays a fresh database in griddb's shape: a non-superuser owner, with `PUBLIC` holding `CREATE` on `public`. `alembic upgrade head` refuses there before step A and leaves nothing behind. After step A it applies, the tables are owned by the applying role, and a second upgrade applies nothing. The migration-replay job creates the writer role as a stand-in for step A and reports the tables' owner. They prove:
 - insert-only on all four tables, also under `session_replication_role = replica`;
 - the database-stamped `stored_at`;
 - the receipt's refusals: caller evidence, not the first write, no rows, an unknown store, a non-canonical key, a guard not `ENABLE ALWAYS`;
@@ -145,25 +146,41 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 - that a store with a child table, or with row-level security enabled, is refused;
 - the D1 writer role: `grid_d1_writer` holds exactly `SELECT, INSERT` on the four tables. Writing as it, a producer stores a bar and receipts it through the triggers, but cannot update, delete, truncate, switch a guard off or create in the schema. The build refuses a writer role that is missing, a superuser, holding CREATEROLE or BYPASSRLS, or a member of any role at all (the applying role, a plain role, a CREATEROLE role, a predefined role), with one test each. Granting the writer `UPDATE`, or removing either half of the writer-role check, fails these tests;
 - that all four functions carry the pin and no `PUBLIC` `EXECUTE` (`pg_proc.proconfig` and `has_function_privilege`);
-- that nothing planted before the file is applied binds into a table or runs, even with the planted schema ahead of `pg_catalog` on the path. The planted look-alikes are domains named `text` and `timestamptz`, the operators `=(name, name)`, `~(text, text)` and `>=(int4, int4)`, and the functions `cardinality`, `jsonb_typeof` and `transaction_timestamp`, each logging when it runs. After the build and an honest write to every table, every column type is `pg_catalog`'s, no CHECK or DEFAULT depends on a planted object, and the log is empty. Unqualifying any one column type, CHECK operator or the grant block's comparison fails this test;
+- that nothing planted before the file is applied binds into a table or runs, even with the planted schema ahead of `pg_catalog` on the path. The planted look-alikes are domains named `text` and `timestamptz`, the operators `=(name, name)`, `~(text, text)` and `>=(int4, int4)`, and the functions `cardinality`, `jsonb_typeof` and `transaction_timestamp`, each logging when it runs. After the build and an honest write to every table, every column type is `pg_catalog`'s, no CHECK or DEFAULT depends on a planted object, and the log is empty. Unqualifying a `text` or `timestamptz` column type, or the grant block's comparison, fails this test. The other column types and most CHECK operators have no planted look-alike here, so unqualifying just one of them fails no test (review ten measured this). The precheck refuses any look-alike before the build in any case;
 - that all 13 triggers are `ENABLE ALWAYS`;
 - the build-time precheck (section 8). Each of these stops the build before it creates anything, one test each:
-  - a schema on the build path that an untrusted role owns, or that grants `CREATE` to an untrusted role or to `PUBLIC`, and `CREATE` on the database held by an untrusted role;
-  - a function, operator, type or relation on the build path owned by such a role (the relation case is a sequence named like a store's);
-  - a cast whose type, or whose function alone, is owned by such a role (the cast's objects sit off the path);
+  - a schema that an untrusted role owns, or that grants `CREATE` to an untrusted role or to `PUBLIC`, and `CREATE` on the database held by an untrusted role. The schema is tested on the build path and off it;
+  - a function, operator, type or relation owned by such a role, on the build path and off it (the relation cases are a sequence named like a store's, and a view);
+  - a cast whose source type, target type or function alone is owned by such a role (the cast's objects sit off the path);
+  - an untrusted role that is a member of the applying role;
+  - an extension owned by an untrusted role;
   - a database owned by such a role;
-  - an untrusted role holding CREATEROLE, or a member of `pg_execute_server_program` or `pg_write_server_files`;
+  - an untrusted role holding CREATEROLE or REPLICATION, or a member of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`, `pg_read_all_data` or `pg_write_all_data`;
+  - `TRIGGER` held by an untrusted role or `PUBLIC` on any table a trusted role owns, on the build path and off it;
+  - a `SECURITY DEFINER` function owned by a trusted role, on the build path and off it, whose `search_path` is not pinned to exactly `pg_catalog, pg_temp`: unpinned, pinned without `pg_temp`, or with another setting only;
   - a transaction that is not READ COMMITTED.
 
-  After the grants, the build also refuses a default privilege that handed another role `TRIGGER` on the new tables, and one that handed the writer `UPDATE`. One more test builds the file as a non-superuser owner, in a schema owned by `pg_database_owner` (PostgreSQL 15's default for `public`), then writes and receipts as the writer, which still cannot update
+  The PostgreSQL tests take step A's revoke on their own database first, and put it back at teardown.
 
-  An object handed to such a role while the file runs is caught by the check at the end, and the refusal rolls back every table the file made. The precheck is pinned and gone after the build. Removing both calls, the end call, any one branch (schema owner, schema `CREATE`, database owner, relations, the cast's type or function legs, CREATEROLE, the server roles, the trust given to `pg_database_owner`), the isolation check or either check after the grants, or trusting every role, each fails these tests;
+  One test builds beside what griddb holds, or may hold while a deploy runs, and the build must apply. The applying role is a member of an untrusted role, as `grid` is of `ocmri_analytics_readonly`. An untrusted login session holds a temporary table, function, type and a cast on that type. Scanning other sessions' temporary schemas, counting a cast on another session's temporary type, or refusing membership in the other direction each fails this test.
+
+  After the grants, the build also refuses a default privilege that handed another role `TRIGGER` on the new tables, one that handed the writer `UPDATE`, and one that handed the writer `UPDATE` on a sequence. A file applied in more than one transaction is refused at the end. One more test builds the file as a non-superuser owner, in a schema owned by `pg_database_owner` (PostgreSQL 15's default for `public`), then writes and receipts as the writer, which still cannot update a stored row.
+
+  An object handed to such a role while the file runs is caught by the check at the end, and the refusal rolls back every table the file made. The precheck is pinned and gone after the build. Removing any of these fails these tests:
+  - both calls, or the end call;
+  - any one branch: schema owner, schema `CREATE`, database owner, relations, the cast's source type, target type or function leg, membership in a trusted role, extension owner, CREATEROLE, REPLICATION, the predefined roles, `TRIGGER`, `SECURITY DEFINER`, or the trust given to `pg_database_owner`;
+  - narrowing the scan, the `TRIGGER` leg or the `SECURITY DEFINER` leg to the build path, or accepting any `search_path` setting, or any setting at all, as the definer's pin;
+  - the isolation check or the one-transaction check;
+  - any of the three checks after the grants.
+
+  Trusting every role fails them too;
+- the revision itself: `DDL` equals the file. After `upgrade()` the four tables are owned by the role that ran it and all 13 triggers are `ENABLE ALWAYS`. `downgrade()` refuses while any table holds a row, and on an empty build it leaves nothing;
 - a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
 **Does not ship, each a separate approval or PR:**
-1. step A (the operator's grant, revoke and `grid_d1_writer` role) and the migration, which are the operator's approval in section 7;
-2. a PostgreSQL 14 run in CI (it was run locally here), landing with 1;
+1. step A (the operator's grant, revoke and `grid_d1_writer` role) and merging the revision, which applies it to griddb. Both are the operator's approval in section 7;
+2. `grid_d1_writer`'s password, which the operator sets and which goes into the producers' configuration with their PRs;
 3. the three producers and their receipt steps (reviewed PRs);
 4. their timers (plan items 4 to 6);
 5. the reader that applies the replay rule to the stores at D;
@@ -183,7 +200,7 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 
 So revoking `PUBLIC`'s `CREATE` alone would stop `grid` creating anything. That would break `alembic upgrade head` and every runtime `CREATE … IF NOT EXISTS`. And with one role for everything, an untrusted writer exists only once the D1 producers get a role of their own. The ask therefore has two steps.
 
-When the migration PR is ready, the approval it needs is:
+The migration PR is ready, with alembic revision `d1_forward_receipts_20261212`. The approval it needs is:
 
 > **Approve two steps for the forward-D1 stores.**
 >
@@ -197,23 +214,33 @@ When the migration PR is ready, the approval it needs is:
 > ```
 > The grant comes before the revoke, in the same transaction, so `grid` never loses `CREATE`. The operator then sets `grid_d1_writer`'s password interactively. The password is never in the repository. It goes into the producers' configuration when their PRs land.
 >
-> **Step B: merge the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` as `grid` on every push deploy, so this approval covers both the merge and the DDL. The migration is `docs/research/d1-forward-receipts-ddl-v0.sql` as reviewed, as one alembic revision. It:
+> **Step B: merge the forward-D1 store migration PR.** Merging it applies its DDL to griddb: deploy.yml runs `alembic upgrade head` as `grid` on every push deploy, so this approval covers both the merge and the DDL. The migration is alembic revision `d1_forward_receipts_20261212`. Its DDL is `docs/research/d1-forward-receipts-ddl-v0.sql` byte for byte, and a test checks that. It:
 > 1. creates four new insert-only tables, `d1_edgar_filings`, `d1_price_bars`, `d1_snapshots` and `d1_visibility_receipts`, in one schema. They come with:
 >    - their primary keys and sequences;
 >    - CHECK constraints: the hash and accession formats, non-empty filer CIKs, `filer_sic` as a JSON object, the snapshot kind, `n_records >= 0`, the receipt's store, and `snapshot_not_before <= visible_by`;
 >    - unique constraints and three indexes.
 >
->    The tables are owned by `grid`, the role that runs the migration. `grid_d1_writer` is granted `SELECT, INSERT` on the four tables and `USAGE, SELECT` on their sequences, and nothing else. The migration refuses if `grid_d1_writer` is missing, is a superuser, can create roles, bypasses row-level security, or is a member of `grid`;
+>    The tables are owned by `grid`, the role that runs the migration. `grid_d1_writer` is granted `SELECT, INSERT` on the four tables and `USAGE, SELECT` on their sequences, and nothing else. The migration refuses if:
+>    - `grid_d1_writer` is missing, is a superuser, can create roles or bypasses row-level security;
+>    - `grid_d1_writer` is a member of any role;
+>    - after the grants, any other role holds a privilege on the four tables or their sequences;
+>    - the writer holds more than these grants;
 > 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each is created with `SET search_path = pg_catalog, pg_temp`, and `EXECUTE` is revoked from `PUBLIC`. Only `d1_receipt_fill` reads tables: the stores, as `ONLY`, in the receipts table's own schema, and three catalogs, by schema;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger or function, and creates no role (step A creates the role);
 > 5. names every column type, and every function, operator and catalog it uses while being applied, in `pg_catalog` explicitly. It is applied on alembic's default search_path, on which `pg_catalog` is searched first;
 > 6. first runs the build-time precheck (section 8), a temporary function dropped at the end of the file. It refuses to create anything unless all of these hold:
->    - neither the database nor any schema on the applying session's search_path (other than `pg_catalog`) is owned by, or grants `CREATE` to, `PUBLIC` or any role other than the applying role and superusers;
->    - every function, operator, type and relation in those schemas, and every cast, is owned by the applying role or a superuser;
+>    - neither the database nor any schema of it is owned by, or grants `CREATE` to, `PUBLIC` or any role other than the applying role and superusers. Only `pg_catalog` and other sessions' temporary schemas are left out;
+>    - every function, operator, type and relation in those schemas is owned by the applying role or a superuser, and so are every cast's function and its two types. A cast on another session's temporary type is left out, because no other session can name that type;
+>    - no other role is a member of the applying role or of a superuser, or owns an extension;
+>    - no other role holds CREATEROLE or REPLICATION, or is a member of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`, `pg_read_all_data` or `pg_write_all_data`;
+>    - no other role, and not `PUBLIC`, holds `TRIGGER` on any table the applying role or a superuser owns;
+>    - every function the applying role or a superuser owns that is `SECURITY DEFINER`, outside `pg_catalog` and `information_schema`, pins `search_path` to exactly `pg_catalog, pg_temp`;
 >    - the transaction is READ COMMITTED.
 >
->    It runs again at the end, inside the same transaction, so a refusal there leaves nothing behind. Without step A the precheck refuses, because `PUBLIC` holds `CREATE` on `public`.
+>    `pg_database_owner` counts as the applying role when the applying role or a superuser owns the database. It runs again at the end and refuses unless that is the same transaction. alembic applies the whole revision as one transaction, so a refusal at either check leaves nothing behind.
+>
+> Without step A the precheck refuses, because `PUBLIC` holds `CREATE` on `public`. So if this PR were merged before step A, the deploy's `alembic upgrade head` would fail and leave nothing behind, and every later deploy would fail at that step until step A ran.
 >
 > It writes no row, produces no receipt, changes no writer and starts nothing. Its downgrade locks the four tables, refuses unless all are empty, then drops them and the four functions. Dropping `grid_d1_writer` and restoring `PUBLIC`'s `CREATE` would be the operator's own steps.
 
@@ -246,6 +273,46 @@ The roles that lose `CREATE` are the ones that held it only through `PUBLIC`: th
 - report every role holding more than `SELECT, INSERT` on the four tables. A `TRIGGER` grant would let a role add a trigger that runs as every writer;
 - report the roles holding CREATEROLE, the members of `pg_execute_server_program` and `pg_write_server_files`, and the default privileges. Read-only on 2026-12-12: only `postgres` holds CREATEROLE, neither server role has a member, and the two default-privilege entries are `postgres`'s, for objects `postgres` creates in another schema. None of them applies to what `grid` creates.
 
+**What the pre-ask checks found.** These were read on griddb on 2026-12-12, read-only, in one `READ ONLY` transaction, on PostgreSQL 14.25. Only role names were read.
+
+The precheck's inputs:
+- **The database** is owned by `grid`. Only `grid` holds `CREATE` on it. `PUBLIC` holds `CONNECT` and `TEMPORARY`.
+- **The path.** `grid`'s search_path is `"$user", public`. No schema `grid` exists, and no role or database setting changes the path.
+- **`public`** is owned by `postgres`. Its ACL is `postgres=UC`, `=UC` (that is, `PUBLIC`), and `USAGE` for `grid_sec_occ_writer` and `grid_sec_occ_reader`. `PUBLIC`'s `CREATE` is the precheck's one finding, and step A removes it.
+- **Objects in `public`.**
+  - `grid` owns 1,461 relations, 31 functions and 650 types.
+  - `postgres` owns 174 relations, 190 functions, 50 operators and 78 types.
+  - No other role owns anything there.
+- **Look-alikes.** Every object in `public` with a `pg_catalog` name belongs to `postgres`: the functions `avg`, `sum` and `gen_random_uuid`, and 50 operators such as `=`, `<` and `||`. They come from extensions (`vector`, `pg_trgm`, `pgcrypto`, `pg_stat_statements`). They are trusted under the model. The DDL names every operator and function in `pg_catalog`, so none of them binds.
+- **Casts.** No cast involves a type or function owned by a role other than `grid` or a superuser.
+
+The roles:
+- **Attributes.** Only `postgres` is a superuser or holds CREATEROLE, REPLICATION or BYPASSRLS. `ocmri` holds CREATEDB, which creates other databases, not schemas in griddb.
+- **Server and data roles.** No role is a member of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`, `pg_read_all_data` or `pg_write_all_data`.
+- **Members of trusted roles.** No role is a member of `grid` or of `postgres`. `grid` is itself a member of `ocmri_analytics_readonly`. That gives `grid` that role's privileges, and gives that role nothing of `grid`'s.
+- **`TRIGGER`.** No role other than a table's owner, `grid` or `postgres` holds `TRIGGER` on any table, and `PUBLIC` holds it on none.
+- **`SECURITY DEFINER`.** Outside `pg_catalog` and `information_schema`, griddb has no `SECURITY DEFINER` function at all.
+- **Objects anywhere in griddb.** No role other than `grid` or `postgres` owns a schema, relation, function, operator or type in any schema of griddb. The schemas are `public`, `astrogrid` (owned by `grid`), `grid_graph` and `ag_catalog` (owned by `postgres`), and the catalogs. Outside `public`, only their owners hold `CREATE`, and `grid` holds `USAGE` on `grid_graph` and `ag_catalog`.
+- **Extensions.** `age`, `pg_stat_statements`, `plpgsql` and `vector` are owned by `postgres`, and `pg_trgm` and `pgcrypto` by `grid`. No other role owns one.
+- **Isolation.** griddb's `default_transaction_isolation` is `read committed`, and no role or database setting changes it, so the precheck's isolation check passes.
+- **Password verifiers.** `password_encryption` is `scram-sha-256`, and `grid`'s verifier is SCRAM. This was read as booleans; no verifier was printed.
+- **The eligibility migration's ownership fix.** `eligibility_core_20261122` logs an optional fix for a superuser to run (`OWNERSHIP_FIX_SQL`). It creates the NOLOGIN role `grid_eligibility_owner` and hands it a table and a function. It has not been run on griddb: that role does not exist. Under this model that role would be untrusted. Run before step B, the fix would make the build refuse. Run after it, it would break the standing condition (section 8), unless section 8 first lists the role as trusted. The operator should decide this before running that fix.
+
+Everything else:
+- **Default privileges.** There are two entries, both `postgres`'s. They grant `grid` rights on tables and sequences that `postgres` creates in schema `grid_graph`, so neither applies to what `grid` creates.
+- **Event triggers.** None.
+- **Name clashes.** No `d1_` table or function exists in `public`. `grid_d1_writer` does not exist yet.
+- **Step A's other effects.** The `ocmri*` and `grid_sec_occ_*` roles own no object in `public`.
+- **alembic.** griddb is at `opt_rec_basis_legacy_20261212`, this revision's parent. So this revision is the only one a deploy would apply. It runs in alembic's one transaction.
+- **Grants on the four tables.** The tables do not exist yet. The migration replay reports their grants instead. After `upgrade()`, `grid_d1_writer` holds `SELECT, INSERT` on the tables and `USAGE, SELECT` on the sequences, and no other role holds anything. The build refuses any other outcome.
+
+The replays:
+- **PostgreSQL 14, in griddb's shape** (a non-superuser owner, and `PUBLIC` holding `CREATE` on `public`). Run locally and in `d1-receipts-pg14.yml`:
+  - before step A, `alembic upgrade head` refuses with `CREATE on schema public held by PUBLIC` and leaves nothing behind;
+  - after step A, it applies. The four tables are owned by the applying role, all 13 triggers are `ENABLE ALWAYS`, the temporary precheck is gone, and a second upgrade applies nothing.
+- **PostgreSQL 15** (`public` owned by `pg_database_owner`, with no `PUBLIC` `CREATE`): it applies as soon as the writer role exists.
+- **The migration-replay job** reports that the tables are owned by `grid`, the role alembic runs as.
+
 **Ownership and what it means.** `grid` owns the tables, and every GRID service runs as `grid`, so every GRID service is trusted. Any of them can disable a trigger, write around it and enable it again. Step 2 of the receipt sees only the triggers' state at receipt time, so receipts do not defend against that.
 
 The producers write as `grid_d1_writer`, which owns nothing. Against it, insert-only rests on the grants and on the triggers, and it cannot alter a trigger or a table. So, while section 8's standing condition holds, a receipt is evidence against the producers' role and every other role except `grid` and superusers. The condition matters here: a role with CREATEROLE could grant itself `grid` and so become the owner. Against `grid` it shows only that code following the reviewed path wrote what the receipt lists (sections 8 and 9).
@@ -273,17 +340,21 @@ Reviews three, six and seven each found one object that could be planted before 
 Review eight showed this after the build. It planted an exact-type operator `=(varchar, varchar)`. `pg_catalog` has no such operator, so the planted one wins even with `pg_catalog` first. It ran inside an `UPDATE` shaped like alembic's version stamp, switched a store's guard off, rewrote a receipted bar, and switched the guard back on.
 
 So the model requires that `PUBLIC` and every untrusted role:
-- hold no `CREATE` on, and own no schema on, any path the owning role uses;
+- hold no `CREATE` on, and own no schema in, any schema of the database, and own no object in it outside their own temporary schema. An object another role owns runs that role's code as whoever uses it: a view that calls its owner's function runs the function as the reader, `grid` included. Review ten noted this, and the first review of the migration reproduced it;
+- are not members of a trusted role, and own no extension. An extension's owner can drop it, and with `CASCADE` whatever a trusted role built on it;
 - hold no `CREATE` on the database, and do not own it. `CREATE` on the database would let a role create a schema named `grid`, which `"$user"` puts first on `grid`'s path;
 - hold no CREATEROLE. Up to PostgreSQL 15, CREATEROLE can grant membership in any role that is not a superuser, `grid` included, so its holder can become the owner. Review nine did exactly this and rewrote a receipted bar;
 - are not members of `pg_execute_server_program` or `pg_write_server_files`. Either one acts as the server's operating-system user, which can reach the database as a superuser;
-- hold no privilege on the four tables or their sequences, apart from the writer's `SELECT, INSERT`. A `TRIGGER` grant lets a role attach a trigger, possibly calling a function in its own temporary schema, that runs as every writer, the owner included.
+- cannot read the owner's password verifier: no REPLICATION, and no membership in `pg_read_server_files` or `pg_read_all_data`. Review ten read a SCRAM verifier through `pg_read_all_data`; with an md5 verifier that is a login as the owner. `pg_write_all_data` is refused with them, because it writes every table;
+- hold no `TRIGGER` on any table a trusted role owns, in any schema. A trigger runs as whoever writes the table, so a trigger on any table `grid` writes runs code as `grid`. Review ten did this through a temporary function and rewrote a receipted bar;
+- cannot call a `SECURITY DEFINER` function of a trusted role that does not pin its `search_path` to `pg_catalog, pg_temp`. The pin is needed, not enough: a pinned definer function that creates a temporary table and then writes it can still meet the caller's own temporary table and trigger. A trusted `SECURITY DEFINER` function is outside this design; griddb has none, and adding one needs its own review against this section. An unpinned one runs with its caller's path, so the caller chooses what its names resolve to. A pin that does not name `pg_temp` searches the caller's temporary schema first for tables, so a caller's temporary table with a trigger runs the caller's code as the definer;
+- hold no privilege on the four tables or their sequences, apart from the writer's `SELECT, INSERT` and the sequences' `USAGE, SELECT`. A `TRIGGER` grant lets a role attach a trigger, possibly calling a function in its own temporary schema, that runs as every writer, the owner included.
 
-`pg_database_owner` counts as trusted when the database's owner is trusted, since that owner is its only member.
+`pg_database_owner` counts as trusted when the database's owner is trusted, since that owner is its only member. A member of a trusted role could act as it, so the build refuses any untrusted member of a trusted role.
 
 These hold at build time and afterwards:
 - step A establishes the condition for `public`;
-- the precheck enforces it on the build path when the file is applied;
+- the precheck enforces it across the database when the file is applied;
 - afterwards it is a property of the deployment, which the migration PR reports on. No code here can keep it in place.
 
 **Out of scope: actors who can already rewrite anything.** These actors can disable a trigger, write around it and re-enable it, replace a function, or drop a table:
@@ -300,15 +371,19 @@ Receipts do not defend against them. Review findings that need such an actor are
   - every name the file uses while it is applied is qualified to `pg_catalog`;
   - every function's `search_path` is pinned to `pg_catalog, pg_temp`;
   - the **build-time precheck** refuses the build outright on any of these:
-    - the database, or a schema on the applying session's search_path (other than `pg_catalog`), owned by or granting `CREATE` to `PUBLIC` or a role that is neither the applying role nor a superuser;
-    - a function, operator, type or relation in such a schema owned by such a role;
-    - a cast whose function or either type is owned by such a role. Casts are in no schema, so every cast is checked;
-    - an untrusted role that holds CREATEROLE or is a member of `pg_execute_server_program` or `pg_write_server_files`;
-    - a transaction that is not READ COMMITTED. Under REPEATABLE READ the end check would not see what was committed while the file ran.
+    - the database, or any schema of it (other than `pg_catalog` and other sessions' temporary schemas), owned by or granting `CREATE` to `PUBLIC` or a role that is neither the applying role nor a superuser;
+    - a function, operator, type or relation in any such schema owned by such a role;
+    - such a role that is a member of a trusted role, or owns an extension;
+    - a cast whose function or either type is owned by such a role. Casts are in no schema, so every cast is checked, except a cast on another session's temporary type;
+    - an untrusted role that holds CREATEROLE or REPLICATION, or is a member of `pg_execute_server_program`, `pg_read_server_files`, `pg_write_server_files`, `pg_read_all_data` or `pg_write_all_data`;
+    - `TRIGGER` held by an untrusted role or `PUBLIC` on any table a trusted role owns, in any schema;
+    - a `SECURITY DEFINER` function a trusted role owns, outside `pg_catalog` and `information_schema`, whose `search_path` is not pinned to exactly `pg_catalog, pg_temp`;
+    - a transaction that is not READ COMMITTED. Under REPEATABLE READ the end check would not see what was committed while the file ran;
+    - an end check in a different transaction from the start check (psql without one transaction, say). The start records its transaction id, and the end refuses unless it sees the same id.
 
-  After the grants, the file also refuses any privilege on the new tables or sequences held by a role other than the owner and the writer, or more than `SELECT, INSERT` held by the writer. Default privileges could otherwise hand them out as the tables are created.
+  After the grants, the file also refuses any privilege on the new tables or sequences held by a role other than the owner and the writer, or more than `SELECT, INSERT` (on a sequence, `USAGE, SELECT`) held by the writer. Default privileges could otherwise hand them out as the tables are created.
 
-  The precheck runs before the first `CREATE` and again after the last, in the same transaction, so a refusal at the end rolls back everything. The first two layers keep a planted name from binding. The precheck removes the whole class before it is reached: a look-alike placed on the path by anyone other than the deploy role.
+  The precheck runs before the first `CREATE` and again after the last, in the same transaction, so a refusal at the end rolls back everything. The first two layers keep a planted name from binding. The precheck removes the whole class before it is reached: any object in the database that a role other than the deploy role or a superuser owns.
 - **At run time: change or remove a stored row or receipt, forge a receipt's evidence, or make a receipt see rows that are not its key's committed rows.** `grid_d1_writer` holds no `UPDATE`, `DELETE`, `TRUNCATE` or `TRIGGER` grant and owns nothing, so it cannot switch a guard off. The insert-only triggers, the stamp trigger and the receipt triggers (sections 2 and 3) stop the rest. The stores are read as `ONLY` in the receipts' own schema, and a child table or row-level security on a store is refused. A test writes and receipts as the writer role and checks each refusal.
 
 **What a review is asked to judge.** Within this model, a review asks two questions.
@@ -319,7 +394,7 @@ First, can `grid_d1_writer`, or any other untrusted role, holding at most `SELEC
 
 Second, can the file be applied without the precheck or the writer-role check refusing it, in any of these cases:
 - the standing condition is broken;
-- an untrusted object is on the build path;
+- an untrusted object is anywhere in the database;
 - an untrusted role can make itself the owner;
 - the writer role is trusted?
 

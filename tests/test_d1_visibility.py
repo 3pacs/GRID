@@ -119,10 +119,10 @@ def test_the_ddl_ask_counts_what_the_sketch_creates() -> None:
     assert tuple(V.STORES) == tuple(tables[:3])
 
 
-def test_the_sketch_is_not_a_migration_and_names_no_host() -> None:
+def test_one_revision_applies_the_file_and_nothing_names_a_host() -> None:
     hits = subprocess.run(["git", "grep", "--untracked", "-l", "d1_visibility_receipts", "--", "migrations", "alembic"],
                           cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
-    assert hits == []
+    assert hits == ["migrations/versions/d1_forward_receipts_20261212.py"]
     import re
 
     bad = re.compile(r"grid-svr|gridz4|/data/|/home/|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")

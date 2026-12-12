@@ -1,0 +1,143 @@
+name: D1 receipts migration PostgreSQL 14
+
+# The forward-D1 stores and receipts revision (migrations/versions/d1_forward_receipts_20261212.py, GRID #1129) on
+# griddb's major version, 14. Two things are proven here:
+#   1. tests/test_d1_visibility_receipts_pg.py, which runs the revision's own upgrade() and builds its DDL, passes
+#      on PostgreSQL 14. A skip fails the job (REQUIRE_D1_RECEIPTS_PG=1). The PostgreSQL 15 run is the
+#      "D1 forward receipts PostgreSQL contract" step of test.yml.
+#   2. A fresh database in griddb's shape: a non-superuser owner, and PostgreSQL 14's public, where PUBLIC
+#      holds CREATE. On it, schema.sql -> stamp -> `alembic upgrade head` refuses before step A (design
+#      section 7) and leaves nothing behind. After step A it applies, and the tables are owned by the applying
+#      role. A second upgrade applies nothing.
+#
+# Hosted runner and a job-scoped service container only. Never a persistent or production database. Every
+# password below is a throwaway for a container that lives for this job alone.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "migrations/versions/d1_forward_receipts_20261212.py"
+      - "docs/research/d1-forward-receipts-ddl-v0.sql"
+      - "tests/test_d1_visibility_receipts_pg.py"
+      - "analysis/d1_visibility.py"
+      - "migrations/**"
+      - "schema.sql"
+      - ".github/workflows/d1-receipts-pg14.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-receipts-pg14-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  d1-receipts-pg14:
+    name: D1 receipts migration PostgreSQL 14
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:14.24
+        env:
+          POSTGRES_USER: grid
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: griddb_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grid -d griddb_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      DB_PASSWORD: testpass
+      GRID_JWT_SECRET: d1-receipts-pg14-ci-only
+      TESTING: "true"
+      GRID_TEST_DB_URL: postgresql://grid:testpass@127.0.0.1:5432/griddb_test
+      REQUIRE_D1_RECEIPTS_PG: "1"
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: grid
+      PGPASSWORD: testpass
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+
+      - name: Server version
+        run: psql -d griddb_test -tAc "SHOW server_version" | tee /tmp/pg-version.txt && grep -q "^14\." /tmp/pg-version.txt
+
+      - name: D1 receipts PostgreSQL contract (a skip fails)
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_d1_visibility_receipts_pg.py -q -rA | tee /tmp/d1-pg14.txt
+          if grep -qE "^SKIPPED \[" /tmp/d1-pg14.txt; then
+            echo "::error::a D1 receipts test was skipped on PostgreSQL 14"
+            exit 1
+          fi
+
+      - name: Fresh database in griddb's shape refuses before step A, applies after
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          DB_NAME: griddb_replay
+          DB_USER: replay_owner
+          DB_PASSWORD: replay-ci-only
+        run: |
+          set -euo pipefail
+          # the deploy role: not a superuser, owns the database (griddb's `grid`)
+          psql -d griddb_test -v ON_ERROR_STOP=1 -q \
+            -c "CREATE ROLE replay_owner LOGIN PASSWORD 'replay-ci-only'" \
+            -c "CREATE DATABASE griddb_replay OWNER replay_owner"
+          export PGDATABASE=griddb_replay
+          psql -tAc "SELECT nspacl FROM pg_namespace WHERE nspname = 'public'" | tee /tmp/public-acl.txt
+          grep -q "=UC/" /tmp/public-acl.txt   # PUBLIC holds CREATE on public, as on griddb today
+          # extensions as on griddb: some created by the owner (trusted extensions), one by the superuser
+          PGUSER=replay_owner PGPASSWORD="$DB_PASSWORD" psql -v ON_ERROR_STOP=1 -q \
+            -c "CREATE EXTENSION pg_trgm" -c "CREATE EXTENSION pgcrypto"
+          psql -v ON_ERROR_STOP=1 -q -c "CREATE EXTENSION hstore"
+          PGUSER=replay_owner PGPASSWORD="$DB_PASSWORD" psql -v ON_ERROR_STOP=1 -q -f schema.sql
+          python -m alembic stamp 7e4dfecce247
+          if python -m alembic upgrade head > /tmp/up-before.log 2>&1; then
+            echo "::error::alembic upgrade head applied the D1 revision before step A"
+            exit 1
+          fi
+          grep -q "d1 build precheck: not owned by replay_owner or a superuser: CREATE on schema public held by PUBLIC" /tmp/up-before.log
+          test "$(psql -tAc "SELECT count(*) FROM pg_class WHERE relname LIKE 'd1\_%'")" = "0"
+          # step A (design section 7), as the superuser, in one transaction
+          psql -v ON_ERROR_STOP=1 -q <<'SQL'
+          BEGIN;
+          GRANT CREATE ON SCHEMA public TO replay_owner;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer')
+                THEN CREATE ROLE grid_d1_writer NOLOGIN; END IF; END $$;
+          COMMIT;
+          SQL
+          python -m alembic upgrade head
+          owners="$(psql -tAc "SELECT string_agg(DISTINCT pg_get_userbyid(relowner), ',') FROM pg_class
+                               WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+                                 AND relname IN ('d1_edgar_filings', 'd1_price_bars', 'd1_snapshots', 'd1_visibility_receipts')")"
+          echo "owner of the four D1 tables: $owners"
+          test "$owners" = "replay_owner"
+          python -m alembic upgrade head 2>&1 | tee /tmp/second-upgrade.log
+          if grep -q "Running upgrade" /tmp/second-upgrade.log; then
+            echo "::error::a second 'alembic upgrade head' applied revisions"
+            exit 1
+          fi
