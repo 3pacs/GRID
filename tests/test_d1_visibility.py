@@ -101,13 +101,16 @@ def test_the_ddl_ask_counts_what_the_sketch_creates() -> None:
     import re
 
     tables = re.findall(r"^CREATE TABLE (\w+)", SQL, flags=re.MULTILINE)
-    functions = re.findall(r"^CREATE FUNCTION (\w+)", SQL, flags=re.MULTILINE)
+    functions = re.findall(r"^CREATE FUNCTION (\w+)\(", SQL, flags=re.MULTILINE)
+    temporary = re.findall(r"^CREATE FUNCTION pg_temp\.(\w+)\(", SQL, flags=re.MULTILINE)
     triggers = re.findall(r"^CREATE TRIGGER (\w+)", SQL, flags=re.MULTILINE)
     always = re.findall(r"^ALTER TABLE \w+ ENABLE ALWAYS TRIGGER (\w+);", SQL, flags=re.MULTILINE)
     indexes = re.findall(r"^CREATE INDEX ", SQL, flags=re.MULTILINE)
     assert tables == ["d1_edgar_filings", "d1_price_bars", "d1_snapshots", "d1_visibility_receipts"]
     assert sorted(functions) == ["d1_receipt_fill", "d1_receipt_first_write", "d1_reject_mutation", "d1_stamp_stored_at"]
     assert len(triggers) == 13 and sorted(always) == sorted(triggers)
+    assert temporary == ["d1_build_precheck"] and "DROP FUNCTION pg_temp.d1_build_precheck(" in SQL
+    assert "first runs the build-time precheck (section 8), a temporary function dropped at the end" in DESIGN
     assert len(indexes) == 3
     assert "creates four new insert-only tables" in DESIGN and "creates four functions" in DESIGN
     assert "creates 13 triggers, all `ENABLE ALWAYS`" in DESIGN and "three indexes" in DESIGN

@@ -22,6 +22,62 @@
 -- planted object could intercept while this file is applied. The caller's own search_path is never changed.
 
 -- ---------------------------------------------------------------------------------------------------------
+-- Build-time precheck (design section 8, threat model). The file is applied by a trusted role: the deploy
+-- role or a superuser. Before it creates anything, and again after, it refuses to go on unless every function,
+-- operator and type in a schema on the applying session's search_path (pg_catalog excepted), and every cast,
+-- is owned by the applying role or a superuser. An object an untrusted role planted on the path is the class
+-- reviews three, six and seven each found one member of; this refuses the whole class before it can bind, and the
+-- qualified names below keep it from binding even so. The check runs inside the file's transaction, so a refusal
+-- at the end rolls back everything the file made. It is a temporary function, pinned like the others, given the
+-- caller's path as an argument (inside it the path is its own), and dropped at the end of the file.
+-- ---------------------------------------------------------------------------------------------------------
+
+CREATE FUNCTION pg_temp.d1_build_precheck(searched pg_catalog.name[]) RETURNS void LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    untrusted pg_catalog.text;
+BEGIN
+    WITH trusted AS (
+        SELECT r.oid FROM pg_catalog.pg_roles r
+         WHERE r.rolsuper OR r.rolname OPERATOR(pg_catalog.=) CURRENT_USER
+    ), on_path AS (
+        SELECT n.oid FROM pg_catalog.pg_namespace n
+         WHERE n.nspname OPERATOR(pg_catalog.=) ANY (searched)
+           AND n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'::pg_catalog.name
+    ), found AS (
+        SELECT 'function ' OPERATOR(pg_catalog.||) p.oid::pg_catalog.regprocedure::pg_catalog.text AS what
+          FROM pg_catalog.pg_proc p
+         WHERE p.pronamespace IN (SELECT oid FROM on_path) AND p.proowner NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'operator ' OPERATOR(pg_catalog.||) o.oid::pg_catalog.regoperator::pg_catalog.text
+          FROM pg_catalog.pg_operator o
+         WHERE o.oprnamespace IN (SELECT oid FROM on_path) AND o.oprowner NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'type ' OPERATOR(pg_catalog.||) t.oid::pg_catalog.regtype::pg_catalog.text
+          FROM pg_catalog.pg_type t
+         WHERE t.typnamespace IN (SELECT oid FROM on_path) AND t.typowner NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        -- casts are not in a schema: every cast counts, through its function and its two types
+        SELECT 'cast ' OPERATOR(pg_catalog.||) c.castsource::pg_catalog.regtype::pg_catalog.text
+               OPERATOR(pg_catalog.||) ' AS ' OPERATOR(pg_catalog.||) c.casttarget::pg_catalog.regtype::pg_catalog.text
+          FROM pg_catalog.pg_cast c
+          JOIN pg_catalog.pg_type s ON s.oid OPERATOR(pg_catalog.=) c.castsource
+          JOIN pg_catalog.pg_type d ON d.oid OPERATOR(pg_catalog.=) c.casttarget
+          LEFT JOIN pg_catalog.pg_proc f ON f.oid OPERATOR(pg_catalog.=) c.castfunc
+         WHERE s.typowner NOT IN (SELECT oid FROM trusted) OR d.typowner NOT IN (SELECT oid FROM trusted)
+            OR (f.oid IS NOT NULL AND f.proowner NOT IN (SELECT oid FROM trusted))
+    )
+    SELECT pg_catalog.string_agg(what, '; ' ORDER BY what) INTO untrusted FROM found;
+    IF untrusted IS NOT NULL THEN
+        RAISE EXCEPTION 'd1 build precheck: not owned by % or a superuser: %', CURRENT_USER, untrusted
+            USING ERRCODE = '42501';
+    END IF;
+END
+$$;
+
+SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));
+
+-- ---------------------------------------------------------------------------------------------------------
 -- Shared guards
 -- ---------------------------------------------------------------------------------------------------------
 
@@ -333,3 +389,10 @@ BEGIN
     END IF;
 END
 $$;
+
+-- ---------------------------------------------------------------------------------------------------------
+-- The precheck again, over everything the file has made and anything planted meanwhile; then it is dropped.
+-- ---------------------------------------------------------------------------------------------------------
+
+SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));
+DROP FUNCTION pg_temp.d1_build_precheck(pg_catalog.name[]);

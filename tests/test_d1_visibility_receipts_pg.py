@@ -549,3 +549,89 @@ def test_every_guard_trigger_is_enable_always(db: Engine) -> None:
             "SELECT tgname, tgenabled FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN "
             "(SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace)")).all()
     assert len(rows) == 13 and all(r.tgenabled == "A" for r in rows), rows
+
+
+_PLANTS = {
+    "function": ("CREATE FUNCTION {p}.lower(pg_catalog.text) RETURNS pg_catalog.text LANGUAGE sql AS $f$ SELECT $1 $f$",
+                 "ALTER FUNCTION {p}.lower(pg_catalog.text) OWNER TO {r}", "function "),
+    "operator": (("CREATE FUNCTION {p}.eq(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool LANGUAGE sql "
+                  "AS $f$ SELECT true $f$; CREATE OPERATOR {p}.= (LEFTARG = pg_catalog.text, "
+                  "RIGHTARG = pg_catalog.text, FUNCTION = {p}.eq)"),
+                 "ALTER OPERATOR {p}.= (pg_catalog.text, pg_catalog.text) OWNER TO {r}", "operator "),
+    "type": ("CREATE DOMAIN {p}.timestamptz AS pg_catalog.timestamptz", "ALTER DOMAIN {p}.timestamptz OWNER TO {r}",
+             "type "),
+    # a cast is in no schema: its type and function sit in a schema that is NOT on the build path
+    "cast": (("CREATE TYPE {p}.e AS ENUM ('a'); CREATE FUNCTION {p}.e_int(x {p}.e) RETURNS pg_catalog.int4 "
+             "LANGUAGE sql AS $f$ SELECT 1 $f$; CREATE CAST ({p}.e AS pg_catalog.int4) WITH FUNCTION {p}.e_int({p}.e)"),
+             "ALTER TYPE {p}.e OWNER TO {r}; ALTER FUNCTION {p}.e_int({p}.e) OWNER TO {r}", "cast "),
+}
+
+
+def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
+    """Plant one object owned by a fresh untrusted role, then build ``ddl`` in a fresh schema with the plant schema
+    on the path (except for a cast). Returns the build's error text and how many D1 tables the target holds."""
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+    plant, target, role = f"{base}_p", f"{base}_t", f"d1_untrusted_{uuid4().hex[:8]}"
+    create, chown, _ = _PLANTS[kind]
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE ROLE "{role}" NOLOGIN')
+            cur.execute(f'CREATE SCHEMA "{plant}"; CREATE SCHEMA "{target}"')
+            cur.execute(create.format(p=f'"{plant}"'))
+            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"'))
+            raw.commit()
+            path = f'"{target}"' if kind == "cast" else f'"{target}", "{plant}"'
+            cur.execute(f"SET search_path = {path}")
+            err = ""
+            try:
+                cur.execute(ddl.replace("{plant}", plant).replace("{role}", role))
+                raw.commit()
+            except Exception as exc:  # noqa: BLE001 - the refusal is the point
+                raw.rollback()
+                err = str(exc)
+            cur.execute("SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = %s::regnamespace "
+                        "AND relname LIKE 'd1\\_%%' AND relkind = 'r'", (target,))
+            n = cur.fetchone()[0]
+            cur.execute(f'DROP SCHEMA "{target}" CASCADE; DROP SCHEMA "{plant}" CASCADE')
+            cur.execute(f'DROP OWNED BY "{role}" CASCADE; DROP ROLE "{role}"')
+            raw.commit()
+        return err, n
+    finally:
+        raw.close()
+
+
+@pytest.mark.parametrize("kind", sorted(_PLANTS))
+def test_the_build_refuses_an_object_an_untrusted_role_owns_on_its_path(db: Engine, kind: str) -> None:
+    """The threat model (design section 8): the role applying the file and superusers are trusted; any other role
+    owning a function, operator or type on the build path, or any cast, stops the build before it creates anything."""
+    err, n = _build_as_planted(db, kind, DDL)
+    assert "d1 build precheck: not owned by" in err and _PLANTS[kind][2] in err, err
+    assert n == 0
+
+
+def test_an_object_planted_while_the_file_runs_is_caught_at_the_end_and_nothing_is_kept(db: Engine) -> None:
+    last = "SELECT pg_temp.d1_build_precheck(pg_catalog.current_schemas(true));\nDROP FUNCTION"
+    assert DDL.count(last) == 1 and DDL.count("SELECT pg_temp.d1_build_precheck(") == 2
+    mid = ('CREATE FUNCTION "{plant}".late() RETURNS pg_catalog.int4 LANGUAGE sql AS $f$ SELECT 1 $f$;\n'
+           'ALTER FUNCTION "{plant}".late() OWNER TO "{role}";\n')
+    # the start check sees a clean path; the late object is created (and handed to the untrusted role) just
+    # before the end check, standing for an object planted concurrently while the file runs
+    clean = "CREATE DOMAIN {p}.unused AS pg_catalog.int4"
+    _PLANTS["late"] = (clean, "ALTER DOMAIN {p}.unused OWNER TO CURRENT_USER", "")
+    try:
+        err, n = _build_as_planted(db, "late", DDL.replace(last, mid + last))
+    finally:
+        del _PLANTS["late"]
+    assert "d1 build precheck: not owned by" in err and "late()" in err, err
+    assert n == 0, "the refusal at the end rolls back every table the file made"
+
+
+def test_the_precheck_runs_pinned_and_is_gone_after_the_build(db: Engine) -> None:
+    with db.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM pg_catalog.pg_proc WHERE proname = 'd1_build_precheck'")
+                            ).scalar_one() == 0
+    i = DDL.index("CREATE FUNCTION pg_temp.d1_build_precheck")
+    assert DDL.index("SET search_path = pg_catalog, pg_temp", i) < DDL.index("$$", i)
+    assert DDL.index("SELECT pg_temp.d1_build_precheck(") < DDL.index("CREATE FUNCTION d1_reject_mutation")
