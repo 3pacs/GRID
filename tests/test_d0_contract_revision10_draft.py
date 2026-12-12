@@ -339,16 +339,27 @@ BINDING = (
     "(a) counts toward rule 3's limit; (b) is outside the universe.",
     ("An event is (a) unless the identity run links at least one of its filers to a security in that snapshot. With "
      "several filers, the filers that link must all name one security, and a filer that does not link does not block "
-     "the event, as in history (`analysis/d1_universe.py`, co-registrants). Filers that link to different securities "
-     "make the event (a)."),
+     "the event, as in history (`analysis/d1_universe.py`, co-registrants)."),
+    "Filers that link to different securities make the event (a).",
     # the sixth review of #1689: the floor's window, late-stored 8-Ks, the zero move by D
     ("The floor is the median of the 60 sessions' raw close times raw volume ending the session before A (§5.1; a "
-     "bar with zero volume counts 0), and it needs all 60 bars available by D. A company with fewer than 60 traded "
-     "sessions by then, or a window bar that is missing, late, of unknown availability or revised, makes the event "
+     "bar with zero volume counts 0), and it needs all 60 bars available by D. A company with fewer than 60 sessions "
+     "with a stored bar by then (a bar with zero volume counts as one), or a window bar that is missing, late, of "
+     "unknown availability, revised, or has volume and no positive close, makes the event "
      "input-excluded, counted by that bar's kind (missing input for a short history). Such an event is never below "
      "the floor."),
     ("An 8-K stored after D, by any later collector run, is still an event of its family: it is input-excluded as "
      "late, and counted. So a collector outage shows as late exclusions, not as missing events."),
+    # the seventh review of #1689: when a late 8-K is counted; several filers' SIC codes; ambiguous co-registrants
+    ("**Counting cutoff.** A window-open test counts the 8-Ks stored by the time its receipt is sealed, and a look "
+     "counts those stored by the look. An 8-K stored later is reported, and changes neither. A window-open receipt is "
+     "never sealed at a session whose scheduled collector run failed or did not run."),
+    ("When several filers link, their SIC codes must map to one ETF; codes that map to different ETFs make the event "
+     "`EXCLUDED_INPUT`, counted as an unmapped SIC."),
+    ("A filer whose link is ambiguous (more than one security, or more than one share class) makes the event (a), as "
+     "in history."),
+    ("A bar or filing stored and receipted before D is available by D, whenever it was retrieved. That includes "
+     "warm-up bars and older listing filings loaded before the window opens."),
     "every read event has every input proven by D (rule 3), and every other event is classed by rule 9's order.",
     # rule 10
     "`window`: `{\"forward_from\": W₀}`, from the window-open receipt;",
@@ -456,7 +467,7 @@ def test_the_new_gap_rows_are_exact() -> None:
 
 # The whole binding text of the draft: every anchored change, §10.9 included. Any edit to it, however small, must
 # be made here too, on purpose. The semantic pins above say what each sentence means; this says nothing else moved.
-CHANGES_SHA256 = "8fd7cbaa4f4db188db40a8d0147da3de910619f91572512b6f0304ea315f35e9"
+CHANGES_SHA256 = "9da84def90e83be1266a13c211d2991200e67788f1705da4a63925ae96741f53"
 
 
 def test_the_whole_binding_text_is_pinned() -> None:
