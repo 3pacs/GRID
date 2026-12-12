@@ -68,7 +68,8 @@ operator decided both:
 - **Ruling C (2026-12-12).** An event whose link rests on a contested (conflict-flagged) `security_master` ticker row
   is also excluded as (a): the export chose that stretch's primary holder with facts that can postdate the event. G3
   settles a file's owner on its last traded day, so the check covers any contested row, on the file's ticker or on
-  another of the filer's tickers that has a file, open on or after the session before the acceptance. Ticker windows not split by silences stay disclosed: links that rest on them
+  another ticker with a file held by any filer of the event (resolved or not), open on or after the session before
+  the acceptance. Ticker windows not split by silences stay disclosed: links that rest on them
   can still go uncounted.
 
 ## What changes in the contract

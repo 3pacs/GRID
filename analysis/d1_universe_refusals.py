@@ -39,14 +39,17 @@ in this order:
      was the company's at the event was settled by traded lives and owners on later last traded days;
    * ``OTHER_FILE_UNEXPLAINED_AT_A``: another company's file in the company list carries another ticker the entity
      held then, and on that session that ticker has no other owner holding a ticker at the time;
-   * ``CONTESTED_TICKER_ROW`` (ruling C): the file's ticker, or any other ticker the CIK's entity ever held that
-     carries a file in the company list, has a ``security_master`` ticker row with ``conflict_flag`` true that is
+   * ``CONTESTED_TICKER_ROW`` (ruling C): the file's ticker, or any other ticker that the entity of any filer CIK
+     (resolved or not: a co-registrant's own result decides whether the event links) ever held and that carries a
+     file in the company list, has a ``security_master`` ticker row with ``conflict_flag`` true that is
      open on or after that session. G3 settles a file's owner on the file's last traded day (``owner_of(ticker,
      last)``), for the linked file and for every rival file under the entity's tickers, and that day is never
      before the session. A contest after the session can therefore decide the link (first review of #1676). Every
      claimant's covering row carries the flag, so a flagged row of any holder counts. This leans toward (a).
    Traded lives would need price files, which this module never opens, so the last two checks take every company
    in the list carrying the ticker, whatever its dates. They can flag a link that a point-in-time rebuild would keep.
+   The other four checks look only at the CIKs whose link resolved; an unresolved co-registrant's own result can
+   also rest on later facts, and that goes uncounted.
    They take ``security_master`` as exported. Links through a contested row are excluded by
    ``CONTESTED_TICKER_ROW``, but ticker windows are still not split by silences: a window can run on past the last
    filing that showed the ticker, and links resting on that stay uncounted (fifth review of #1671; revision 9 rule
@@ -200,15 +203,21 @@ def look_ahead(row: Row, ident: G3.Identity, labels: Labels,
     label = labels.of_perma[row.perma]
     s = row.session_before
     failed: set[str] = set()
+    # Ruling C: G3 settles owners on each candidate file's last traded day, which is never before s, for the
+    # file's ticker and every ticker the entity ever held that has a file (first review of #1676). It does so for
+    # every filer CIK with an entity, resolved or not: a co-registrant's own result decides whether the event links
+    # (AMBIGUOUS_CO_REGISTRANTS), so its contested rows count too (second review of #1676).
+    settled = {label}
+    for cik in row.ciks:
+        entity = ident.entity_of_cik.get(cik)
+        if entity is not None:
+            settled |= {r.ticker for r in ident.tickers.get(entity, []) if labels.permas.get(r.ticker)}
+    if any(end is None or end >= s for t in settled for _, end in contested.get(t, [])):
+        failed.add("CONTESTED_TICKER_ROW")
     for cik in row.resolved_ciks:
         entity = ident.entity_of_cik.get(cik)
         if entity is None:
             raise RefusalMeasureError(f"{row.accession}: resolved CIK {cik} has no security_master entity")
-        # Ruling C: G3 settles owners on each candidate file's last traded day, which is never before s, for the
-        # file's ticker and every ticker the entity ever held that has a file (first review of #1676).
-        settled = {label} | {r.ticker for r in ident.tickers.get(entity, []) if labels.permas.get(r.ticker)}
-        if any(end is None or end >= s for t in settled for _, end in contested.get(t, [])):
-            failed.add("CONTESTED_TICKER_ROW")
         # Facts are taken on the session before acceptance, not on the acceptance date: a ticker or owner that
         # takes effect at the open after an early-morning acceptance is a later fact (third review of #1671).
         held = {r.ticker for r in ident.tickers.get(entity, []) if r.holds(s)}

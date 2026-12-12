@@ -70,10 +70,14 @@ IDENT = [
     # 18 files as GGG; its old ticker HHH (with a file of its own) was contested after it gave it up
     sm(18), si(18, "HHH", "2008-01-01", "2012-12-31"), si(18, "GGG", "2013-01-01"),
     sm(19), si(19, "HHH", "2013-06-01", "2016-12-31", contested=True), si(18, "HHH", "2016-01-01", "2016-12-31", contested=True),
+    # co-registrants 20 (TONE, clean) and 21 (TTWO, contested with 22, which the export made primary)
+    sm(20), si(20, "TONE", "2008-01-01"),
+    sm(21), si(21, "TTWO", "2008-01-01", primary=False, contested=True),
+    sm(22), si(22, "TTWO", "2010-01-01", contested=True),
 ]
 #: perma number -> Tiingo ticker (as of the company's last traded day)
 META = {1: "AAA", 2: "NEW", 3: "RRR", 30: "RRR", 4: "ZZZ", 5: "QQQ", 6: "SHR", 8: "BBB", 80: "BBX", 11: "UUU",
-        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF", 16: "CCC", 18: "GGG", 190: "HHH"}
+        13: "TTT", 14: "DDD", 140: "DDD", 15: "FFF", 16: "CCC", 18: "GGG", 190: "HHH", 20: "TONE", 210: "TTWO"}
 ADR = {140}
 VENUE = {
     1: [ev("2005-03-01", "REG", "NYSE")],
@@ -92,6 +96,8 @@ VENUE = {
     15: [ev("2005-03-01", "REG", "NYSE")],
     16: [ev("2005-03-01", "REG", "NYSE")],
     18: [ev("2005-03-01", "REG", "NYSE")],
+    20: [ev("2005-03-01", "REG", "NYSE")],
+    21: [ev("2005-03-01", "REG", "NYSE")],
 }
 
 
@@ -254,6 +260,17 @@ def test_a_contest_on_another_ticker_with_a_file_excludes_the_event(tmp_path):
     assert "CONTESTED_TICKER_ROW" in c["checks"]
     # Once every contest touching its tickers has ended before the session, the check passes.
     assert "CONTESTED_TICKER_ROW" not in one(tmp_path / "late", row("g2", [18], "2018-06-15", "MEMBER", 18))["checks"]
+
+
+def test_a_contest_on_an_unresolved_co_registrant_excludes_the_event(tmp_path):
+    # Second review of #1676: 20 and 21 file together. G3 left 21 unresolved (FILE_NOT_OWNED, since the export made 22
+    # primary for TTWO) and linked the event to 20's file. Had the export chosen 21, the event would have been
+    # AMBIGUOUS_CO_REGISTRANTS. Its class rests on the contested choice: (a).
+    c = one(tmp_path, row("k1", [20, 21], "2016-06-15", "MEMBER", 20, resolved=[20]))
+    assert c["checks"] == ["CONTESTED_TICKER_ROW"]
+    assert one(tmp_path / "alone", row("k2", [20], "2016-06-15", "MEMBER", 20))["class"] == "READ"
+    # A co-registrant with no security_master entity is skipped (G3 stops it before any owner call).
+    assert one(tmp_path / "noent", row("k3", [20, 99], "2016-06-15", "MEMBER", 20, resolved=[20]))["class"] == "READ"
 
 
 def test_an_export_without_a_conflict_flag_is_refused(tmp_path):
