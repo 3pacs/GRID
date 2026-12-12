@@ -28,6 +28,7 @@ import pytest
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from analysis import d1_visibility as V
 
@@ -708,6 +709,11 @@ _PLANTS = {
                                 "grid_d1_writer"), "more than USAGE, SELECT on a D1 sequence"),
     "default_writer_update": ("SELECT 1", "ALTER DEFAULT PRIVILEGES IN SCHEMA {t} GRANT UPDATE ON TABLES TO grid_d1_writer",
                               "holds more than SELECT, INSERT"),
+    # the second review of #1690: a trusted extension created by an untrusted role is owned by it, and its owner can
+    # drop it with CASCADE. The role needs CREATE on the database and the schema only while it creates it.
+    "off_extension": ("SELECT 1", ("GRANT CREATE ON DATABASE {d} TO {r}; GRANT CREATE ON SCHEMA {p} TO {r}; SET ROLE {r}; "
+                                   "CREATE EXTENSION citext SCHEMA {p}; RESET ROLE; REVOKE CREATE ON SCHEMA {p} FROM {r}; "
+                                   "REVOKE CREATE ON DATABASE {d} FROM {r}"), "extension citext owned by"),
     # a sequence has no type row; one named like a store's would take the grant meant for the real sequence
     "relation": ("CREATE SEQUENCE {p}.d1_price_bars_row_id_seq",
                  "ALTER SEQUENCE {p}.d1_price_bars_row_id_seq OWNER TO {r}", "relation "),
@@ -980,4 +986,49 @@ def test_a_non_superuser_owner_builds_it_and_pg_database_owner_is_trusted(db: En
                 cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE; DROP OWNED BY "{owner}"; DROP ROLE "{owner}"')
                 raw.commit()
     finally:
+        raw.close()
+
+
+def test_the_build_applies_beside_what_production_holds(db: Engine) -> None:
+    """The second review of #1690: two things griddb has, or may have while a deploy runs, must not refuse the
+    build. The applying role is a member of an untrusted role (on griddb, ``grid`` of ``ocmri_analytics_readonly``),
+    which gives it that role's rights and that role nothing of its own. And an untrusted login session holds
+    temporary objects, a cast on a temporary type included, through PUBLIC's TEMPORARY: no other session can name
+    them, so the scan leaves other sessions' temporary schemas out."""
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+        me = conn.execute(text("SELECT current_user")).scalar_one()
+    target, role, secret = f"{base}_n", f"d1_neighbour_{uuid4().hex[:8]}", uuid4().hex
+    raw = db.raw_connection()
+    other = None
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f"CREATE ROLE \"{role}\" LOGIN PASSWORD %s", (secret,))
+            cur.execute(f'GRANT "{role}" TO "{me}"')
+            raw.commit()
+        url = db.url.set(username=role, password=secret, query={})
+        other = create_engine(url, poolclass=NullPool).raw_connection()  # closing it ends the session
+        with other.cursor() as cur:
+            cur.execute("CREATE TEMP TABLE held (x pg_catalog.int4); "
+                        "CREATE FUNCTION pg_temp.f() RETURNS pg_catalog.int4 LANGUAGE sql AS $f$ SELECT 1 $f$; "
+                        "CREATE TYPE pg_temp.ct AS ENUM ('a'); "
+                        "CREATE CAST (pg_temp.ct AS pg_catalog.text) WITH INOUT")
+        other.commit()  # the session stays open, so its temporary objects stay
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{target}"; GRANT USAGE ON SCHEMA "{target}" TO grid_d1_writer')
+            cur.execute(f'SET search_path = "{target}"')
+            cur.execute(DDL)
+            raw.commit()
+            cur.execute("SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace = %s::regnamespace "
+                        "AND relname LIKE 'd1\\_%%' AND relkind = 'r'", (target,))
+            assert cur.fetchone()[0] == 4
+    finally:
+        if other is not None:
+            other.close()
+        raw.rollback()
+        with raw.cursor() as cur:
+            cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')
+            cur.execute(f"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN "
+                        f'EXECUTE \'REVOKE "{role}" FROM "{me}"\'; EXECUTE \'DROP ROLE "{role}"\'; END IF; END $$')
+        raw.commit()
         raw.close()

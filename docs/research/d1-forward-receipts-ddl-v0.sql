@@ -37,7 +37,8 @@
 --     temporary schemas are left out. Every cast counts too (casts are in no schema: each counts through its
 --     function and its two types). An object another role owns runs that role's code as whoever uses it: a view
 --     calling its owner's function runs that function as the reader, the owner of the D1 tables included;
---   * no untrusted role is a member of a trusted role (a member can act as that role);
+--   * no untrusted role is a member of a trusted role (a member can act as that role), and none owns an
+--     extension (its owner can drop it, and with CASCADE whatever a trusted role built on it);
 --   * no untrusted role can become the owner or read its password verifier: none holds CREATEROLE or
 --     REPLICATION, or is a member of a predefined role that runs programs or reads or writes files as the server,
 --     or reads or writes every table (pg_execute_server_program, pg_read_server_files, pg_write_server_files,
@@ -187,8 +188,17 @@ BEGIN
           JOIN pg_catalog.pg_type s ON s.oid OPERATOR(pg_catalog.=) c.castsource
           JOIN pg_catalog.pg_type d ON d.oid OPERATOR(pg_catalog.=) c.casttarget
           LEFT JOIN pg_catalog.pg_proc f ON f.oid OPERATOR(pg_catalog.=) c.castfunc
-         WHERE s.typowner NOT IN (SELECT oid FROM trusted) OR d.typowner NOT IN (SELECT oid FROM trusted)
-            OR (f.oid IS NOT NULL AND f.proowner NOT IN (SELECT oid FROM trusted))
+         WHERE (s.typowner NOT IN (SELECT oid FROM trusted) OR d.typowner NOT IN (SELECT oid FROM trusted)
+                OR (f.oid IS NOT NULL AND f.proowner NOT IN (SELECT oid FROM trusted)))
+           -- a cast on another session's temporary type applies only to values no other session can name
+           AND NOT pg_catalog.pg_is_other_temp_schema(s.typnamespace)
+           AND NOT pg_catalog.pg_is_other_temp_schema(d.typnamespace)
+        UNION ALL
+        -- an extension's owner can drop it, and with CASCADE whatever a trusted role built on it
+        SELECT 'extension ' OPERATOR(pg_catalog.||) e.extname::pg_catalog.text OPERATOR(pg_catalog.||) ' owned by '
+               OPERATOR(pg_catalog.||) e.extowner::pg_catalog.regrole::pg_catalog.text
+          FROM pg_catalog.pg_extension e
+         WHERE e.extowner NOT IN (SELECT oid FROM trusted)
     )
     SELECT pg_catalog.string_agg(what, '; ' ORDER BY what) INTO untrusted FROM found;
     IF untrusted IS NOT NULL THEN

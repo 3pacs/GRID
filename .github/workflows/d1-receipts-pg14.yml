@@ -109,7 +109,7 @@ jobs:
           export PGDATABASE=griddb_replay
           psql -tAc "SELECT nspacl FROM pg_namespace WHERE nspname = 'public'" | tee /tmp/public-acl.txt
           grep -q "=UC/" /tmp/public-acl.txt   # PUBLIC holds CREATE on public, as on griddb today
-          PGUSER=replay_owner PGPASSWORD=replay-ci-only psql -v ON_ERROR_STOP=1 -q -f schema.sql
+          PGUSER=replay_owner PGPASSWORD="$DB_PASSWORD" psql -v ON_ERROR_STOP=1 -q -f schema.sql
           python -m alembic stamp 7e4dfecce247
           if python -m alembic upgrade head > /tmp/up-before.log 2>&1; then
             echo "::error::alembic upgrade head applied the D1 revision before step A"
