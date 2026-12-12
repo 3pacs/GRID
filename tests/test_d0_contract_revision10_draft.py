@@ -337,7 +337,19 @@ BINDING = (
     "B 10 000, seed 20261107"),
     # rule 9
     "(a) counts toward rule 3's limit; (b) is outside the universe.",
-    "An event whose filer has no linked security in that snapshot is (a).",
+    ("An event is (a) unless the identity run links at least one of its filers to a security in that snapshot. With "
+     "several filers, the filers that link must all name one security, and a filer that does not link does not block "
+     "the event, as in history (`analysis/d1_universe.py`, co-registrants). Filers that link to different securities "
+     "make the event (a)."),
+    # the sixth review of #1689: the floor's window, late-stored 8-Ks, the zero move by D
+    ("The floor is the median of the 60 sessions' raw close times raw volume ending the session before A (§5.1; a "
+     "bar with zero volume counts 0), and it needs all 60 bars available by D. A company with fewer than 60 traded "
+     "sessions by then, or a window bar that is missing, late, of unknown availability or revised, makes the event "
+     "input-excluded, counted by that bar's kind (missing input for a short history). Such an event is never below "
+     "the floor."),
+    ("An 8-K stored after D, by any later collector run, is still an event of its family: it is input-excluded as "
+     "late, and counted. So a collector outage shows as late exclusions, not as missing events."),
+    "every read event has every input proven by D (rule 3), and every other event is classed by rule 9's order.",
     # rule 10
     "`window`: `{\"forward_from\": W₀}`, from the window-open receipt;",
     "`scope`: `forward_from`;",
@@ -373,7 +385,8 @@ BINDING = (
     "(C₀ = P₋₁ on rule 5's adjusted closes, the move rounded to 10 decimal places)",
     # the fifth review of #1689: revision 9's rule 4 on the forward window
     ("**Order.** Each event gets one class, in this order: (b); below the floor, measured only on bars available by "
-     "D (rule 3); not eligible (rule 6's zero move); read; any other event is input-excluded: (a), late, unknown "
+     "D (rule 3); not eligible (rule 6's zero move, measured on closes available by D); read; any other event is "
+     "input-excluded: (a), late, unknown "
      "availability, revised, missing input, or a missing or unmapped SIC, each counted by kind. An event whose floor "
      "cannot be measured on bars available by D is input-excluded, not below the floor."),
     ("**Denominator.** A cell's eligible events are its read events plus its input-excluded events. Rule 2's "
@@ -443,7 +456,7 @@ def test_the_new_gap_rows_are_exact() -> None:
 
 # The whole binding text of the draft: every anchored change, §10.9 included. Any edit to it, however small, must
 # be made here too, on purpose. The semantic pins above say what each sentence means; this says nothing else moved.
-CHANGES_SHA256 = "2cf5499b39cc5827af33c3e73b0d1b156b58f502b795d070c9079b2f6b85b153"
+CHANGES_SHA256 = "8fd7cbaa4f4db188db40a8d0147da3de910619f91572512b6f0304ea315f35e9"
 
 
 def test_the_whole_binding_text_is_pinned() -> None:
