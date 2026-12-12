@@ -12,7 +12,7 @@
 
 The first run counted G3 refusals under the operator's rulings A and B of 2026-12-11. Its counts were read and merged (#1674). After that, on 2026-12-12, the operator ruled on events whose link rests on a contested `security_master` ticker row: "Yes, exclude them" (ruling C, relayed by the milestones session, #1129 comment 7650536997). The ruling asked for the rule to be fixed before any count was read. That was no longer possible, so the milestones session decided to run the measurement once more under the new rule. Contract revision 9 rule 5 cites this run.
 
-Ruling C adds one identity check, `CONTESTED_TICKER_ROW` (#1676, after three fresh reviews). An event fails it when the file's ticker, or any other ticker with a file in the company list that the entity of any filer CIK ever held, has a conflict-flagged ticker row open on or after the session before the acceptance. The event is then (a). The check can only add failures: an event can move from read or below the floor into (a), or from another (a) reason into identity look-ahead, never the other way, and (b) is decided first and is untouched. So no cell's rate can fall, and the verdict could not move.
+Ruling C adds one identity check, `CONTESTED_TICKER_ROW` (#1676, after four fresh reviews). An event fails it when the file's ticker, or any other ticker with a file in the company list that the entity of any filer CIK ever held, has a conflict-flagged ticker row open on or after the session before the acceptance. The event is then (a). The check can only add failures: an event can move from read or below the floor into (a), or from another (a) reason into identity look-ahead, never the other way, and (b) is decided first and is untouched. So no cell's rate can fall, and the verdict could not move.
 
 ## What ran
 
@@ -56,4 +56,4 @@ No event lost a check, and no check other than the contested row was newly faile
 
 ## Audit samples (development only)
 
-The receipt holds the same three seeded samples as the first run (seed 20261211, 15 each): identity look-ahead, a member the venue rule shows not listed, and a member whose venue is unknown. The pools changed (events moved into identity look-ahead, some of them out of the venue pools), and the samplers share one random stream, so all three samples differ from the first run's. The HOLD does not depend on the samples.
+The receipt holds the same three seeded sample pools as the first run (seed 20261211, 15 each): identity look-ahead, a member the venue rule shows not listed, and a member whose venue is unknown. The pools changed (events moved into identity look-ahead, some of them out of the venue pools), and the samplers share one random stream, so all three samples differ from the first run's. The HOLD does not depend on the samples.
