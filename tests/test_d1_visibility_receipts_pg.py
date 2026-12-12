@@ -51,7 +51,11 @@ def db():
     schema = f"d1_receipts_{uuid4().hex[:12]}"
     admin = create_engine(url)
     with admin.begin() as conn:
+        # the D1 writer role the operator creates in production (design section 7); here a NOLOGIN stand-in
+        conn.execute(text("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer') "
+                          "THEN CREATE ROLE grid_d1_writer NOLOGIN; END IF; END $$"))
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        conn.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO grid_d1_writer'))
     engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
     try:
         raw = engine.raw_connection()
@@ -574,6 +578,8 @@ _PLANTS = {
     "schema_create": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO {r}", "CREATE on schema "),
     "schema_create_public": ("SELECT 1", "GRANT CREATE ON SCHEMA {p} TO PUBLIC", "held by PUBLIC"),
     "schema_owner": ("SELECT 1", "ALTER SCHEMA {p} OWNER TO {r}", "schema "),
+    # a role that can create schemas could create one named like the owner, which "$user" puts first on its path
+    "database_create": ("SELECT 1", "GRANT CREATE ON DATABASE {d} TO {r}", "CREATE on the database held by"),
     # a sequence has no type row; one named like a store's would take the grant meant for the real sequence
     "relation": ("CREATE SEQUENCE {p}.d1_price_bars_row_id_seq",
                  "ALTER SEQUENCE {p}.d1_price_bars_row_id_seq OWNER TO {r}", "relation "),
@@ -593,7 +599,9 @@ def _build_as_planted(db: Engine, kind: str, ddl: str) -> tuple[str, int]:
             cur.execute(f'CREATE ROLE "{role}" NOLOGIN')
             cur.execute(f'CREATE SCHEMA "{plant}"; CREATE SCHEMA "{target}"')
             cur.execute(create.format(p=f'"{plant}"'))
-            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"'))
+            cur.execute("SELECT current_database()")
+            dbname = cur.fetchone()[0]
+            cur.execute(chown.format(p=f'"{plant}"', r=f'"{role}"', d=f'"{dbname}"'))
             raw.commit()
             path = f'"{target}"' if kind.startswith("cast") else f'"{target}", "{plant}"'
             cur.execute(f"SET search_path = {path}")
@@ -670,5 +678,67 @@ def test_the_build_refuses_any_isolation_but_read_committed(db: Engine) -> None:
             assert cur.fetchone()[0] == 0
             cur.execute(f'DROP SCHEMA "{target}" CASCADE')
             raw.commit()
+    finally:
+        raw.close()
+
+
+def test_the_d1_writer_role_writes_and_receipts_but_cannot_rewrite(db: Engine) -> None:
+    """The threat model's untrusted writer is real: the producers' role holds SELECT, INSERT and the sequences, and
+    nothing else. It stores a bar and receipts it through the triggers, and cannot update, delete, truncate,
+    switch a guard off or create in the schema."""
+    with db.begin() as conn:
+        grants = conn.execute(text(
+            "SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM "
+            "information_schema.role_table_grants WHERE grantee = 'grid_d1_writer' AND table_schema = current_schema() "
+            "GROUP BY 1 ORDER BY 1")).all()
+    assert [tuple(g) for g in grants] == [(t, "INSERT,SELECT") for t in sorted(
+        ["d1_edgar_filings", "d1_price_bars", "d1_snapshots", "d1_visibility_receipts"])]
+    with db.begin() as conn:
+        conn.execute(text("SET LOCAL ROLE grid_d1_writer"))
+        _bar(conn)
+    with db.begin() as conn:
+        conn.execute(text("SET LOCAL ROLE grid_d1_writer"))
+        r = _receipt(conn)
+    assert r["seen_row_ids"] and r["visible_by"] is not None
+    for sql, needle in (("UPDATE d1_price_bars SET close = 1", "permission denied"),
+                        ("DELETE FROM d1_visibility_receipts", "permission denied"),
+                        ("TRUNCATE d1_price_bars", "permission denied"),
+                        ("ALTER TABLE d1_price_bars DISABLE TRIGGER d1_price_bars_insert_only", "must be owner"),
+                        ("CREATE TABLE d1_plant (x int)", "permission denied")):
+        with pytest.raises(DBAPIError, match=needle), db.begin() as conn:
+            conn.execute(text("SET LOCAL ROLE grid_d1_writer"))
+            conn.execute(text(sql))
+
+
+@pytest.mark.parametrize("misconfig", ["missing", "member_of_owner", "superuser", "createrole", "bypassrls"])
+def test_the_build_refuses_a_writer_role_that_is_missing_or_trusted(db: Engine, misconfig: str) -> None:
+    with db.begin() as conn:
+        base = conn.execute(text("SELECT current_schema()")).scalar_one()
+        me = conn.execute(text("SELECT current_user")).scalar_one()
+    setup, undo, needle = {
+        "missing": ("ALTER ROLE grid_d1_writer RENAME TO grid_d1_writer_away",
+                    "ALTER ROLE grid_d1_writer_away RENAME TO grid_d1_writer", "does not exist"),
+        "member_of_owner": (f'GRANT "{me}" TO grid_d1_writer', f'REVOKE "{me}" FROM grid_d1_writer', "must be untrusted"),
+        "superuser": ("ALTER ROLE grid_d1_writer SUPERUSER", "ALTER ROLE grid_d1_writer NOSUPERUSER", "must be untrusted"),
+        "createrole": ("ALTER ROLE grid_d1_writer CREATEROLE", "ALTER ROLE grid_d1_writer NOCREATEROLE",
+                       "must be untrusted"),
+        "bypassrls": ("ALTER ROLE grid_d1_writer BYPASSRLS", "ALTER ROLE grid_d1_writer NOBYPASSRLS", "must be untrusted"),
+    }[misconfig]
+    target = f"{base}_w"
+    raw = db.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(f'CREATE SCHEMA "{target}"')
+            cur.execute(setup)
+            raw.commit()
+            try:
+                cur.execute(f'SET search_path = "{target}"')
+                with pytest.raises(Exception, match=needle):
+                    cur.execute(DDL)
+                raw.rollback()
+            finally:
+                cur.execute(undo)
+                cur.execute(f'DROP SCHEMA "{target}" CASCADE')
+                raw.commit()
     finally:
         raw.close()

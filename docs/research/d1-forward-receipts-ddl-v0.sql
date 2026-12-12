@@ -25,7 +25,8 @@
 -- Build-time precheck (design section 8, threat model). The file is applied by a trusted role: the deploy
 -- role or a superuser. Before it creates anything, and again after, it refuses to go on unless
 --   * no schema on the applying session's search_path (pg_catalog excepted) is owned by, or grants CREATE to,
---     PUBLIC or any role other than the applying role and superusers: a role that can create on the owner's path
+--     PUBLIC or any role other than the applying role and superusers, and neither is the database (a role that
+--     can create schemas could create one named like the owner, which "$user" puts first on its path): a role that can create on the owner's path
 --     can plant an object later that runs as the owner (an exact-type operator such as =(varchar, varchar),
 --     which pg_catalog does not have, wins even with pg_catalog first), so it is refused outright;
 --   * every function, operator, type and relation in those schemas, and every cast, is owned by the applying
@@ -67,6 +68,18 @@ BEGIN
           FROM pg_catalog.pg_namespace n, LATERAL pg_catalog.aclexplode(n.nspacl) a
          WHERE n.oid IN (SELECT oid FROM on_path) AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE'
            AND a.grantee NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        -- a role that can create schemas could create one named like the owner ("$user", first on its path)
+        SELECT 'database owned by ' OPERATOR(pg_catalog.||) d.datdba::pg_catalog.regrole::pg_catalog.text
+          FROM pg_catalog.pg_database d
+         WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
+           AND d.datdba NOT IN (SELECT oid FROM trusted)
+        UNION ALL
+        SELECT 'CREATE on the database held by ' OPERATOR(pg_catalog.||) CASE WHEN a.grantee OPERATOR(pg_catalog.=)
+                   0::pg_catalog.oid THEN 'PUBLIC' ELSE a.grantee::pg_catalog.regrole::pg_catalog.text END
+          FROM pg_catalog.pg_database d, LATERAL pg_catalog.aclexplode(d.datacl) a
+         WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
+           AND a.privilege_type OPERATOR(pg_catalog.=) 'CREATE' AND a.grantee NOT IN (SELECT oid FROM trusted)
         UNION ALL
         SELECT 'relation ' OPERATOR(pg_catalog.||) c.oid::pg_catalog.regclass::pg_catalog.text
           FROM pg_catalog.pg_class c
@@ -402,18 +415,32 @@ REVOKE ALL ON FUNCTION d1_receipt_first_write() FROM PUBLIC;
 REVOKE ALL ON FUNCTION d1_receipt_fill() FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------------------------------------
--- Grants (house GRANT footer). The migration runs as the runtime role, which then owns these tables, so
--- insert-only rests on the triggers above, not on this grant, as for gateway_decision_records (design section 7).
+-- Grants: the D1 writer role. Every GRID service and alembic connect as the deploy role `grid`, which owns these
+-- tables, so a separate least-privilege role is what makes the threat model's untrusted writer real (design sections
+-- 7 and 8). The operator creates `grid_d1_writer` (as a superuser, with its password set out of band) before the
+-- migration; this block refuses if it is missing or is not an untrusted role, then grants it SELECT, INSERT on the
+-- four tables and USAGE, SELECT on their sequences, and nothing else. The producers write as it; insert-only against
+-- it rests on both the grants and the triggers, and it cannot alter a trigger or a table (it owns nothing).
 -- ---------------------------------------------------------------------------------------------------------
 
 DO $$
 BEGIN
     -- Names qualified as in the tables: this block runs as the owner while the file is applied.
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'grid'::pg_catalog.name) THEN
-        EXECUTE 'GRANT SELECT, INSERT ON d1_edgar_filings, d1_price_bars, d1_snapshots, d1_visibility_receipts TO grid';
-        EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE d1_edgar_filings_row_id_seq, d1_price_bars_row_id_seq, '
-                'd1_snapshots_row_id_seq, d1_visibility_receipts_receipt_id_seq TO grid';
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles
+                    WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name) THEN
+        RAISE EXCEPTION 'the D1 writer role grid_d1_writer does not exist: the operator creates it first (design section 7)';
     END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles
+                WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name
+                  AND (rolsuper OR rolcreaterole OR rolbypassrls))
+       OR pg_catalog.pg_has_role('grid_d1_writer'::pg_catalog.name, CURRENT_USER, 'MEMBER'::pg_catalog.text) THEN
+        RAISE EXCEPTION 'grid_d1_writer must be untrusted: no superuser, CREATEROLE or BYPASSRLS, and not a member of %',
+            CURRENT_USER;
+    END IF;
+    EXECUTE 'GRANT SELECT, INSERT ON d1_edgar_filings, d1_price_bars, d1_snapshots, d1_visibility_receipts '
+            'TO grid_d1_writer';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE d1_edgar_filings_row_id_seq, d1_price_bars_row_id_seq, '
+            'd1_snapshots_row_id_seq, d1_visibility_receipts_receipt_id_seq TO grid_d1_writer';
 END
 $$;
 
