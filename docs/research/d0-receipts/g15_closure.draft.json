@@ -841,7 +841,7 @@
  "retained_evidence": [
   {
    "path": "docs/research/d0-g15-price-exception-v0.md",
-   "sha256": "9cc0c75e3a3320b29cbc31db65b5bc4f8274e19458cf6e57aa77852853a7a544"
+   "sha256": "f650e8bf15e8e51d79d104d5d790789a5c49e257e24d4e30b2e3ea57543f2599"
   },
   {
    "path": "analysis/d1_price_snapshot.py",
@@ -957,11 +957,11 @@
   },
   {
    "path": "analysis/d1_listing_venue.py",
-   "sha256": "7eb8c7b1f63c14f6e771ed89de35f9a51e92fc86065a4c27d6231e17883636a1"
+   "sha256": "63f582026221810259257b8f290716253e8f0ce02fdda47b39987395a713f70b"
   },
   {
    "path": "tests/test_d1_listing_venue.py",
-   "sha256": "cf34d44f12543d50bb9aebee91e61f35bf71f1c75e658d1d19ae96a8aaa0bb85"
+   "sha256": "965158b7d87cf8b2fe28137397502a3cee586450a874a98d34979ceef09e8445"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_filings.py",
@@ -977,7 +977,7 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue.result.json",
-   "sha256": "5dd9ca593fb2147cc440bae705e83a634f86c14ee4fc59081fe28cf73497c659"
+   "sha256": "fcf00182618ea88dd7ef995027de5f0d7b452d5fbd3d4f72337c3b5549234348"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
@@ -985,11 +985,11 @@
   },
   {
    "path": "docs/research/d0-contract-revision-9-draft.json",
-   "sha256": "e412d167823eed8a73660bd8bf3411b365fb075eb56b870d708989cebca640c6"
+   "sha256": "de163d7d6fabc95c99a214e3b1030227ab4b541a102eee2841e7e54468a1ad84"
   },
   {
    "path": "docs/research/d0-contract-revision-9.statement",
-   "sha256": "96c64f7dc9ed4daefbd792b335fe09801493bcc8ad9a61035d5151e0ebe47db1"
+   "sha256": "dc58b4d61b507d6ceb6cb39fc2b82afb078e4c5335e96b637de6e904063089be"
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",
@@ -997,7 +997,7 @@
   },
   {
    "path": "docs/research/d0-receipts/g15_venue_proof.handcheck.json",
-   "sha256": "506e1dc5bec45bab8a7cead1000a94aa73dc94085b410c81dff83435c7854956"
+   "sha256": "af0bfdda54c55cfce408b358ed6adf99194767d85c5717ac38f4bffcc2ab218e"
   }
  ],
  "qualified": false,

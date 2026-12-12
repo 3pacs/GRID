@@ -6,5 +6,5 @@ operator ruling (G15), 2026-12-11: "go with both recommendations"
 operator ruling (G3 refusals and identity look-ahead), 2026-12-11: "Yes, all three"
 base_body_sha256: d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054
 draft: docs/research/d0-contract-revision-9-draft.json
-draft_sha256: e412d167823eed8a73660bd8bf3411b365fb075eb56b870d708989cebca640c6
+draft_sha256: de163d7d6fabc95c99a214e3b1030227ab4b541a102eee2841e7e54468a1ad84
 The operator approves applying this draft to the contract body and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing.

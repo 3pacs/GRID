@@ -34,10 +34,10 @@ operator decided both:
   - (a) missing data, which counts as an exclusion;
   - (b) provably not a member, where filings before the acceptance show no exchange-listed common equity. These events
     are outside the universe. The draft takes "per the venue rule" strictly. The proof is an 8-K cover saying "None"
-    or showing the common only over the counter, with no listing filing of any kind after it before the acceptance
-    (an empty table is not proof). A state emptied by
-    a Form 25 is not proof, because the rule's state can miss a listing made before EDGAR, and in an exchange transfer
-    the Form 25 often comes first (review of #1671).
+    or showing the common only over the counter, with nothing listed or registered open before it and no listing
+    filing of any kind after it before the acceptance (an empty table is not proof). A state emptied by a Form 25 is
+    not proof, because the rule's state can miss a listing made before EDGAR, and in an exchange transfer the Form 25
+    often comes first (reviews of #1671).
 
   No evidence either way is (a), and (b) is never assumed.
 - **Ruling B.** One sealed, pinned run counts the events whose filer-to-price-file link depends on facts after the

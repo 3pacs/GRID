@@ -408,6 +408,13 @@ count toward §5.4 rule 1. It is drafted as contract revision 9, §10.8 rule 4, 
   filing was read (`proof_not_listed`). An 8-A12B read as rights could still be the company's uplisting, and only
   one cover is read per stretch, so a later filing of any kind voids the proof.
 
+  The cover must also not be stale. From the filings accepted before it, the venue state must not be LISTED, and no
+  12(b) registration may be open (`open_registrations`). An 8-A12B read as REG stays open until a removal from its
+  exchange; an 8-A12B read any other way stays open until any removal; a 15-12B closes all. A cover filed between a
+  company's 8-A12B and its first day of trading often still says "None", and without this rule it would prove years
+  of "not listed" (third review of #1671). The rule refuses some genuine OTC companies too: those delisted before
+  every removal filed a Form 25 under the company's CIK. They become kind (a), the side the ruling asks for.
+
   This is stricter than NOT_LISTED, which leans toward "not listed" because for reading a close that is the safe
   side. None of these is proof:
   - a state emptied by a removal (the state may never have held a listing made before EDGAR, or a transfer's Form
@@ -692,12 +699,15 @@ Two more readings are not listed but prove nothing: 548 empty tables (labels onl
 the next section) and 819 tables with rows but none read as common. 2,842 more have no readable table and leave the
 state as it was. Each evidence line keeps its form and accession, so every reading can be traced to its document.
 
-**Events proven unlisted at the acceptance** (every filer's last listing filing before it is a proving cover, with no
-listing filing of any kind after it: `proven_not_listed_at_acceptance`). All are in the holdout, because covers are
-read from 2019-05-02 and these are counts only:
-- 9,887 single-filer events by a "None" cover;
-- 1,659 by an OTC-only cover;
+**Events proven unlisted at the acceptance** (`proof_not_listed` for every filer: a proving cover, nothing listed or
+registered open before it, no listing filing of any kind after it: `proven_not_listed_at_acceptance`). All are in
+the holdout, because covers are read from 2019-05-02 and these are counts only:
+- 8,195 single-filer events by a "None" cover;
+- 1,491 by an OTC-only cover;
 - 529 co-registrant events.
+
+The stale-cover rule moved 1,860 single-filer events (1,692 and 168) back to kind (a). Of the 2,578 proving covers
+in the evidence, 176 follow a listed state or an open registration and prove nothing.
 
 These are the candidates for kind (b). The G3 measurement decides each against the universe.
 
@@ -771,8 +781,10 @@ fifth, `proof_sample`, draws 20 from each proving cover reading.
     #1671 then split empty tables out of "says none". Two of those 12 are empty tables, and they no longer prove
     anything (`final_parser` in the file). The other 10 are still proving readings.
 - **Proof sample.** 40 more proving covers, 20 per reading, drawn after the last fix and hand-checked with the parser
-  frozen: `g15_venue_proof.handcheck.json`. **40 of 40 agree.** Each table says "None", "N/A" or "Not applicable", or
-  shows the common class only on an OTC venue.
+  frozen: `g15_venue_proof.handcheck.json`. **40 of 40 read as written:** each table says "None", "N/A" or "Not
+  applicable", or shows the common class only on an OTC venue. Reading the table is not the whole proof. One of the
+  40 (filed the same day as the company's Nasdaq 8-A12B) was stale, as the third review of #1671 found. Under the
+  stale-cover rule 4 of the 40 prove nothing (`final_rule` in the file), and that one is among them.
 
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
   For the 50 proving readings it is about 7 %. These measure the reader, not events, and the reviewer weighs them.

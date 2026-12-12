@@ -17,9 +17,10 @@ The operator ruled on 2026-12-11 on #1129 ("Yes, all three"):
 This module is the one sealed, pinned measurement of both. Each event of the sealed G3 run gets one class, decided
 in this order:
 
-1. ``OUTSIDE_NOT_LISTED`` (kind b): for **every** filer CIK, the last listing filing accepted strictly before the
-   acceptance that moved the venue state is an 8-K cover whose 12(b) table says "None" or shows the common class
-   only on an OTC venue (``analysis.d1_listing_venue.proof_not_listed``). A state emptied by a removal is not (b):
+1. ``OUTSIDE_NOT_LISTED`` (kind b): for **every** filer CIK, ``analysis.d1_listing_venue.proof_not_listed`` holds
+   at the acceptance: an 8-K cover whose 12(b) table explicitly says "None" or shows the common class only on an OTC
+   venue, with nothing listed or registered open before it and no listing filing of any kind after it (filings
+   accepted strictly before the acceptance only). A state emptied by a removal is not (b):
    the state may never have held a listing made before EDGAR, and in an exchange transfer the old exchange's
    Form 25 often comes before the new exchange's 8-A12B. Neither is a cover with no row read as common. An unknown
    or merely emptied state is (a), never (b).
