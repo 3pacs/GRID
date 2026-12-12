@@ -39,6 +39,8 @@ from typing import Iterable
 RULE_VERSION = "d1-g15-venue-rule-v0"
 COVER_FROM = date(2019, 5, 2)  # the 8-K cover's 12(b) table (FAST Act modernization, effective 2019-05-02)
 
+OTC = "OTC"  # an over-the-counter venue named where a table names exchanges: not an exchange
+
 LISTED = "LISTED"
 NOT_LISTED = "NOT_LISTED"
 UNKNOWN = "UNKNOWN"
@@ -48,10 +50,12 @@ REM_FORMS = ("25", "25/A", "25-NSE", "25-NSE/A")
 BREAK_FORMS = ("10-12B", "10-12B/A", "8-K12B", "8-K12B/A", "15-12B", "15-12B/A")
 COVER_FORMS = ("8-K",)
 
-# Exchange names, most specific first. Each pattern's match is masked before the next runs, so "NYSE American"
+# Venue names, most specific first; OTC venues come first and are not exchanges. Each pattern's match is masked before the next runs, so "NYSE American"
 # never also counts as "NYSE". Nasdaq's tiers (Global Select, Global, Capital) are one exchange, The Nasdaq Stock
 # Market LLC.
 _EXCHANGES: tuple[tuple[str, str], ...] = (
+    (OTC, r"over[-\s]the[-\s]counter|\botc(?:qx|qb|\s*bb)?\b|pink\s*(?:sheets|open\s+market|market|current)|"
+          r"\bpink\b|bulletin\s+board|grey\s+market"),
     ("NYSE American", r"nyse\s*american|nyse\s*mkt|nyse\s*amex|american\s+stock\s+exchange|\bamex\b"),
     ("NYSE Arca", r"nyse\s*arca|\barca\b|archipelago"),
     ("NYSE Texas", r"nyse\s*texas"),
@@ -66,6 +70,11 @@ _EXCHANGES: tuple[tuple[str, str], ...] = (
     ("NSX", r"national\s+stock\s+exchange"),
 )
 _EXCHANGE_RE = [(name, re.compile(pat, re.I)) for name, pat in _EXCHANGES]
+# Older tables often name an exchange by its city alone ("New York", "Pacific"). These bare names are read only inside
+# a 12(b) table, and only when the full names find nothing there.
+_BARE_RE = [(name, re.compile(pat, re.I)) for name, pat in (
+    ("NYSE", r"\bnew\s+york\b"), ("NYSE American", r"\bamerican\b"), ("NYSE Arca", r"\bpacific\b"),
+    ("NYSE Chicago", r"\bchicago\b|\bmidwest\b"), ("Nasdaq BX", r"\bboston\b"), ("Nasdaq PHLX", r"\bphiladelphia\b"))]
 
 _COMMON = re.compile(r"\bcommon\b|\bordinary\s+shares?\b", re.I)
 _NOT_COMMON = re.compile(r"\bwarrants?\b|\brights?\b|\bnotes?\b|\bdebentures?\b|\bpreferred\b|\bpreference\b|"
@@ -87,15 +96,22 @@ def classify_title(title: str) -> bool | None:
     return bool(_COMMON.search(t))
 
 
-def exchanges_in(text: str) -> list[tuple[int, int, str]]:
-    """Every exchange name in ``text`` as (start, end, normalized name), in text order."""
+def exchanges_in(text: str, bare: bool = False) -> list[tuple[int, int, str]]:
+    """Every venue name in ``text`` as (start, end, normalized name), in text order. With ``bare``, city-only names
+    are read too (for a 12(b) table in which the full names find nothing)."""
     masked = text
     out: list[tuple[int, int, str]] = []
-    for name, rx in _EXCHANGE_RE:
+    for name, rx in _EXCHANGE_RE + (_BARE_RE if bare else []):
         for m in rx.finditer(masked):
             out.append((m.start(), m.end(), name))
         masked = rx.sub(lambda m: " " * len(m.group(0)), masked)
-    return sorted(out)
+    merged: list[tuple[int, int, str]] = []
+    for s, e, n in sorted(out):  # one venue split by its own pattern ("OTC" + "Bulletin Board"): one match
+        if merged and merged[-1][2] == n == OTC and not text[merged[-1][1]:s].strip(" ,"):
+            merged[-1] = (merged[-1][0], e, n)
+        else:
+            merged.append((s, e, n))
+    return merged
 
 
 def to_text(raw: bytes | str) -> str:
@@ -121,13 +137,17 @@ def table_rows(segment: str) -> list[ClassRow]:
     after the previous row's exchange (a trading symbol, if present, stays in the title and does not matter)."""
     rows: list[ClassRow] = []
     pos = 0
-    for start, end, name in exchanges_in(segment):
+    for start, end, name in exchanges_in(segment) or exchanges_in(segment, bare=True):
         title = segment[pos:start].strip(" ,;:")
         if title or rows == []:
             rows.append(ClassRow(title, classify_title(title), name))
         elif rows:  # two exchanges after one title ("NYSE and NYSE Chicago"): the same class on both
             rows.append(ClassRow(rows[-1].title, rows[-1].common, name))
         pos = end
+    tail = segment[pos:].strip(" ,;:.")
+    if rows and tail and rows[-1].common and _NOT_COMMON.search(tail):
+        # a title wrapped around the exchange column ("Common Stock Purchase | NYSE | Rights"): not common
+        rows[-1] = ClassRow(f"{rows[-1].title} {tail}", False, rows[-1].exchange)
     return rows
 
 
@@ -146,77 +166,104 @@ class Evidence:
     reason: str = ""
 
 
-def _span(text: str, start_pats: Iterable[str], end_pats: Iterable[str]) -> str | None:
-    lo = None
-    for p in start_pats:
-        m = re.search(p, text, re.I)
-        if m and (lo is None or m.end() < lo):
-            lo = m.end()
-    if lo is None:
+_LABELS = re.compile(
+    r"title\s+of\s+(?:each\s+)?class(?:\s+of\s+securities)?|\(\s*title\s+of\s+class\s*\)|"
+    r"trading\s+symbols?\s*(?:\(\s*s\s*\))?|"
+    r"name\s+of\s+(?:each\s+)?exchange\s+on\s+which\s+(?:it\s+is\s+|each\s+class\s+is\s+(?:to\s+be\s+)?)?registered|"
+    r"name\s+of\s+(?:each\s+)?exchange(?:\s+on)?|(?:on\s+)?which\s+each\s+class\s+is\s+to\s+be\s+registered|"
+    r"each\s+class\s+is\s+to\s+be\s+registered|to\s+be\s+so\s+registered|^\s*of\s+the\s+(?:exchange\s+)?act\s*:?",
+    re.I)
+
+
+def _table(text: str, head: str, ends: Iterable[str]) -> str | None:
+    """The text of a 12(b) table: after its heading, before the first end marker, with the column labels removed."""
+    m = re.search(head, text, re.I)
+    if not m:
         return None
-    hi = len(text)
-    for p in end_pats:
-        m = re.compile(p, re.I).search(text, lo)
-        if m and m.start() < hi:
-            hi = m.start()
-    return text[lo:hi]
+    rest = text[m.end():]
+    hi = len(rest)
+    for p in ends:
+        e = re.search(p, rest, re.I)
+        if e and e.start() < hi:
+            hi = e.start()
+    seg = _LABELS.sub(" ", rest[:hi])
+    return " ".join(seg.split()).strip(" :;,.")
 
 
-_8A_START = (r"name\s+of\s+each\s+exchange\s+on\s+which\s+(?:each\s+)?class\s+is\s+to\s+be\s+registered",)
-_8A_END = (r"if\s+this\s+form\s+relates", r"securities\s+act\s+registration\s+(?:statement\s+)?file\s+number",
-           r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*g")
+_8A_HEAD = r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*b\s*\)"
+_8A_END = (r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*g", r"if\s+this\s+form\s+relates",
+           r"securities\s+act\s+registration\s+(?:statement\s+)?file\s+number", r"\bitem\s+1\b")
 
 
 def parse_8a12b(accepted: datetime, raw: bytes | str) -> Evidence:
-    """An 8-A12B: REG of the exchanges named on its common-stock rows; NONE if it registers no common class;
-    BREAK if its 12(b) table cannot be read."""
-    seg = _span(to_text(raw), _8A_START, _8A_END)
+    """An 8-A12B: REG of the exchanges named on its common-stock rows; NONE if it registers no common class on an
+    exchange; BREAK if its 12(b) table cannot be read."""
+    text = to_text(raw)
+    seg = _table(text, _8A_HEAD, _8A_END)
     if seg is None:
+        if re.search(r"securities\s+to\s+be\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*g", text, re.I):
+            return Evidence(accepted, "NONE", reason="8-A12B: a 12(g) registration only")
         return Evidence(accepted, "BREAK", reason="8-A12B: no 12(b) table")
     rows = table_rows(seg)
     if not rows:
         return Evidence(accepted, "BREAK", reason="8-A12B: no exchange named")
     if any(r.common is None for r in rows):
         return Evidence(accepted, "BREAK", reason="8-A12B: a class title is unreadable")
-    common = frozenset(r.exchange for r in rows if r.common)
+    common = frozenset(r.exchange for r in rows if r.common and r.exchange != OTC)
     if not common:
-        return Evidence(accepted, "NONE", reason="8-A12B: no common class")
+        return Evidence(accepted, "NONE", reason="8-A12B: no common class on an exchange")
     return Evidence(accepted, "REG", common)
 
 
 def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
-    """A Form 25 / 25-NSE (XML ``notificationOfRemoval``): REM of the named exchange for a common class; NONE for
-    another class; BREAK if the class or the exchange cannot be read."""
+    """A Form 25 / 25-NSE: REM of the named exchange for a common class; NONE for another class; BREAK if the class
+    or the exchange cannot be read. Exchange-filed notices are XML (``notificationOfRemoval``); issuer-filed ones
+    are a page whose class stands before "(Description of class of securities)" and whose exchange stands before
+    "(Exact name of Issuer ..., and name of Exchange ...)"."""
     t = raw.decode("latin-1") if isinstance(raw, bytes) else raw
     cls = re.search(r"<descriptionClassSecurity>(.*?)</descriptionClassSecurity>", t, re.S)
     exch = re.search(r"<exchange>.*?<entityName>(.*?)</entityName>", t, re.S)
-    if not cls or not exch:
-        return Evidence(accepted, "BREAK", reason="Form 25: no class or exchange element")
-    common = classify_title(html.unescape(cls.group(1)))
-    names = {n for _, _, n in exchanges_in(html.unescape(exch.group(1)))}
-    if common is None or len(names) != 1:
+    if cls and exch:
+        title, where = html.unescape(cls.group(1)), html.unescape(exch.group(1))
+    else:
+        text = to_text(t)
+        lab_x = re.search(r"\(\s*exact\s+name\s+of\s+issuer", text, re.I)
+        lab_c = re.search(r"\(\s*description\s+of\s+class\s+of\s+securities\s*\)", text, re.I)
+        if not lab_x:
+            return Evidence(accepted, "BREAK", reason="Form 25: no exchange label")
+        top = re.search(r"commission\s+file\s+number|notification\s+of\s+removal", text[: lab_x.start()], re.I)
+        where = text[top.end() if top else 0: lab_x.start()]
+        if lab_c and lab_c.start() > lab_x.start():
+            before = text[: lab_c.start()]
+            title = before[before.rfind(")") + 1:]
+        else:  # no class label: the class stands between the address label and the rule boxes
+            m = re.search(r"principal\s+executive\s+offices\s*\)(.*?)please\s+place\s+an\s+x", text[lab_x.end():],
+                          re.I | re.S)
+            if not m:
+                return Evidence(accepted, "BREAK", reason="Form 25: no class label")
+            title = m.group(1)
+    common = classify_title(title)
+    names = {n for _, _, n in exchanges_in(where)}
+    if common is None or len(names) != 1 or OTC in names:
         return Evidence(accepted, "BREAK", reason="Form 25: class or exchange unreadable")
     if not common:
         return Evidence(accepted, "NONE", reason="Form 25: not a common class")
     return Evidence(accepted, "REM", frozenset(names))
 
 
-_COVER_START = (r"name\s+of\s+each\s+exchange\s+on\s+which\s+registered",)
+_COVER_HEAD = r"securities\s+registered\s+(?:or\s+to\s+be\s+registered\s+)?pursuant\s+to\s+section\s+12\s*\(\s*b\s*\)"
 _COVER_END = (r"indicate\s+by\s+check\s+mark", r"check\s+the\s+appropriate\s+box", r"emerging\s+growth\s+company",
-              r"\bitem\s+\d+\.\d+", r"former\s+name\s+or\s+former\s+address")
+              r"\bitem\s+\d+\.\d+", r"former\s+name\s+or\s+former\s+address", r"securities\s+registered\s+pursuant\s+to\s+"
+              r"section\s+12\s*\(\s*g")
 
 
 def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     """An 8-K's cover table (filed 2019-05-02 or later): COVER with the exchanges of its common rows (empty when the
-    table says "None" or lists no common class); NONE when no table is found or a title is unreadable."""
-    text = to_text(raw)
-    head = re.search(r"securities\s+registered\s+pursuant\s+to\s+section\s+12\s*\(\s*b\s*\)", text, re.I)
-    if not head:
-        return Evidence(accepted, "NONE", reason="8-K: no 12(b) cover table")
-    seg = _span(text[head.end():], _COVER_START, _COVER_END)
+    table says "None", lists no common class, or names only an OTC venue); NONE when no table is found or a title is
+    unreadable."""
+    seg = _table(to_text(raw), _COVER_HEAD, _COVER_END)
     if seg is None:
-        return Evidence(accepted, "NONE", reason="8-K: 12(b) cover table has no exchange column")
-    seg = re.sub(r"\(\s*(?:title\s+of\s+each\s+class|trading\s+symbol\(?s?\)?)\s*\)", " ", seg, flags=re.I).strip()
+        return Evidence(accepted, "NONE", reason="8-K: no 12(b) cover table")
     if _NONE.match(seg):
         return Evidence(accepted, "COVER", frozenset(), reason="8-K: cover says none")
     rows = table_rows(seg)
@@ -224,7 +271,7 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
         return Evidence(accepted, "NONE", reason="8-K: cover table unreadable")
     if any(r.common is None for r in rows):
         return Evidence(accepted, "NONE", reason="8-K: a cover title is unreadable")
-    return Evidence(accepted, "COVER", frozenset(r.exchange for r in rows if r.common))
+    return Evidence(accepted, "COVER", frozenset(r.exchange for r in rows if r.common and r.exchange != OTC))
 
 
 # ---------------------------------------------------------------------------------------------- the rule
@@ -261,6 +308,7 @@ class VenueDecision:
     status: str  # LISTED, NOT_LISTED or UNKNOWN
     reason: str
     evidence_used: int  # filings accepted before A that moved the state
+    basis: str = ""  # the kind (REG or COVER) of the last filing that made the state listed, for LISTED
 
 
 def _utc(t: datetime) -> datetime:
@@ -273,23 +321,28 @@ def venue_status(evidence: Iterable[Evidence], window_start: datetime, acceptanc
     """The listing status of one company for one event.
 
     ``evidence`` is the company's evidence in any order; only filings accepted strictly before ``acceptance`` (the
-    event's A) are read. ``window_start`` is the start of the event's price request (the first of its 61 window
-    sessions, as an instant at or before that session's close). The event is ``LISTED`` only if the state was
-    listed at ``window_start`` and stayed listed after every filing accepted from ``window_start`` up to A.
+    event's A) are read. ``window_start`` is the start of the event's price request: midnight New York time at the
+    start of the first of its 61 window sessions, so a filing accepted during that session already counts as a change
+    inside the window. The event is ``LISTED`` only if the state was listed at ``window_start`` and stayed listed
+    after every filing accepted from ``window_start`` up to A.
     Otherwise the first non-listed state met is returned (``NOT_LISTED`` or ``UNKNOWN``)."""
     a, w = _utc(acceptance), _utc(window_start)
     if w > a:
         raise ValueError("window_start is after the acceptance")
     known = sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted))
     state: frozenset[str] | None = _STATE_UNKNOWN
-    used = 0
-    i = 0
-    while i < len(known) and _utc(known[i].accepted) <= w:
-        state = _step(state, known[i])
-        used += known[i].kind != "NONE"
+    used, basis, i = 0, "", 0
+    while i < len(known) and _utc(known[i].accepted) < w:
+        ev = known[i]
+        before, state = state, _step(state, ev)
+        used += ev.kind != "NONE"
+        if _status(state) == LISTED and (_status(before) != LISTED or ev.kind in ("REG", "COVER")):
+            basis = ev.kind
         i += 1
     if _status(state) != LISTED:
-        why = "no listing evidence before the window" if used == 0 else "not listed at the window start"
+        why = ("no listing evidence before the window" if used == 0 else
+               "not listed at the window start" if _status(state) == NOT_LISTED else
+               "listing state unknown at the window start")
         return VenueDecision(_status(state), why, used)
     for ev in known[i:]:
         state = _step(state, ev)
@@ -297,7 +350,7 @@ def venue_status(evidence: Iterable[Evidence], window_start: datetime, acceptanc
         if _status(state) != LISTED:
             return VenueDecision(_status(state), f"{ev.kind} inside the window ({ev.reason or 'listing change'})",
                                  used)
-    return VenueDecision(LISTED, "listed through the window", used)
+    return VenueDecision(LISTED, "listed through the window", used, basis)
 
 
 # ---------------------------------------------------------------------------------------------- which filings to read

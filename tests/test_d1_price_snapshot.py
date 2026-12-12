@@ -322,6 +322,8 @@ def test_required_sessions_for_a_first_session_day0_is_window_then_day0(req: P.I
     (date(2015, 4, 2), date(2015, 4, 6), []),                      # Good Friday 2015 between: day 0 is the first session
     (date(2015, 4, 2), date(2015, 4, 7), [date(2015, 4, 6)]),      # ... and the second
     (date(2015, 11, 25), date(2015, 11, 30), [date(2015, 11, 27)]),  # Thanksgiving, then the day after, skipped
+    (date(2012, 10, 26), date(2012, 10, 31), []),                    # the 2012-10-29/30 closure: day 0 first session
+    (date(2012, 10, 26), date(2012, 11, 1), [date(2012, 10, 31)]),   # ... and the second
 ])
 def test_required_sessions_step_over_holidays(p_prev: date, day0: date, between: list[date]) -> None:
     r = P.input_request("US000000000042", "ABC", p_prev, day0)

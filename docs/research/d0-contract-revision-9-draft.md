@@ -1,0 +1,65 @@
+# D0 contract revision 9 (the G15 route for D1 price-only closes, and the listing-venue rule): DRAFT, unsigned
+
+The research owner (Claude) drafted this on 2026-12-11, on the operator's ruling of the same day on #1129: "go with both
+recommendations". The machine-readable form is `d0-contract-revision-9-draft.json`. The signed revision 8 body stays
+pinned and is not edited. This draft is a set of anchored replacements that apply mechanically to that body, as revisions
+7 and 8 were.
+
+## Why
+
+Revision 2 of the G15 price-only exception (`d0-g15-price-exception-v0.md`, merged in #1645) left two questions for the
+operator:
+
+1. **§5.4 and §8 beside §5.1.** Both sections require clock-2 (first availability) and clock-4 (durable visibility)
+   receipts. G15 cannot provide either for a historical close. Yet §5.1 names G15 "the only route to a judged historical D1
+   result". As written, a qualified G15 exception could never produce a §5.4 verdict or an admission.
+2. **OTC scope.** The exception argues from the exchange's official closing print. The G3 universe can hold companies
+   that traded over the counter at the event, and GRID had no point-in-time venue source.
+
+The operator accepted both recommendations:
+
+- **Ruling 1.** For price-only closes, G15's checks stand in place of the clock-2 and clock-4 receipts. Those checks are
+  the pinned generation snapshot, the per-request window fence and the agreement checks.
+- **Ruling 2.** OTC names are excluded by a venue rule built from SEC EDGAR listing filings. The exception is not widened
+  to OTC closes.
+
+## What changes in the contract
+
+| Where | Change |
+|---|---|
+| Title and header rows | The revision label becomes 9. The research-owner row records the operator's signature and the reviewed head. Placeholders: `{SIGNED_AT}`, `{REVIEWED_HEAD}`, `{OPERATOR_SIG_SHA256}` |
+| §5.1, universe | A historical D1 look reads only companies the G15 venue rule shows registered on a US national securities exchange through the event's price request. Every other event is refused and counted |
+| §5.1, G15 route | One added sentence. Once G15 is qualified, the prices it covers are read under it, not under `PROXY_EOD_BY_DEADLINE`. Its checks stand in place of their clock-2 and clock-4 receipts, those clocks stay unknown, and its forbidden claims bind every result |
+| §5.4 | One added sentence. A historical D1 result enters the verdict table when its price inputs are read under a qualified G15 exception and its every other input has clocks 2, 3 and 4 shown by D |
+| §8 | One added paragraph. For a D1 price input read under a qualified G15 exception, the exception's checks stand in place of the first-availability receipt and the durable-visibility status |
+| §10.8 (new) | The ruling, the three checks, the venue rule, and what the revision does not do |
+
+## What does not change
+
+- Sections 1 to 4, 6 and 7, byte for byte.
+- Every rule in §5 and §8 except the sentences named above.
+- §9 and §10 to §10.7.
+- The frozen admission spec and its pin, the typed G15 closure shape (`qualified_by: reviewer`), `VERIFIER_ACCEPTED` and
+  `allowed_signers`.
+
+No outcome has been read, no clock is backfilled, and nothing is admitted or qualified.
+`tests/test_d0_contract_revision9_draft.py` checks each of these.
+
+## How it is applied
+
+The steps, in this order:
+
+1. **Source review.** This draft is reviewed with the G15 revision 3 pull request. That review is a source review, not
+   §10.7's independent review.
+2. **The operator's go is an SSH signature.** The operator signs `docs/research/d0-contract-revision-9.statement` with the
+   operator key, under the namespace `grid-d0-contract`:
+   - the statement names this draft's sha256 and the revision 8 body pin;
+   - an edit to the draft changes its sha256, so the statement must then be re-made and re-signed;
+   - a test checks that the statement still names the committed draft.
+3. **Independent review.** An independent reviewer session under §10.7 accepts this draft at an exact head. This must be a
+   separately started Claude Code session, not a subagent of an author's session.
+4. **Applying.** The research owner then applies the draft and fills the placeholders. The owner re-pins the body hash in
+   `analysis/d0_manifest.py` and the manifest, and does the items in `at_signing_not_in_this_draft`.
+
+No agent signs the statement, creates a key or edits `allowed_signers`. Verifying the signature needs the operator's
+public key. The operator adds that key in their own commit.

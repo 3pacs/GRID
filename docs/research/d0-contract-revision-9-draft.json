@@ -1,0 +1,93 @@
+{
+ "schema": "d0-contract-revision-9-draft/1",
+ "status": "DRAFT_UNSIGNED",
+ "drafted": "2026-12-11",
+ "authority": "operator, 2026-12-11 on #1129: 'go with both recommendations' (relayed by the milestone session). Applying needs the operator's SSH signature of the revision 9 statement (namespace grid-d0-contract) and an ACCEPT of this draft by an independent reviewer session under section 10.7. Then the research owner applies it and pins the body hash.",
+ "base_revision": 8,
+ "base_body_sha256": "d4f6fc1c959fab62d2c3ef5b273d13363f6bbc731cf144934d27a62202ca7054",
+ "placeholders": [
+  "{SIGNED_AT}",
+  "{REVIEWED_HEAD}",
+  "{OPERATOR_SIG_SHA256}"
+ ],
+ "changes": [
+  {
+   "section": "Title",
+   "anchor": "v0 (revision 8 owner-signed 2026-12-08)",
+   "replacement": "v0 (revision 9 owner-signed {SIGNED_AT})",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version",
+   "anchor": "`d0-contract-v0`, **revision 8** (revision 8: the independent reviewer is an independent Claude reviewer session, §10.7;",
+   "replacement": "`d0-contract-v0`, **revision 9** (revision 9: a qualified G15 exception is the route for D1 price-only closes, and a listing-venue rule, §10.8; revision 8: the independent reviewer is an independent Claude reviewer session, §10.7;",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version signature",
+   "anchor": "**revision 8 signed by the research owner 2026-12-08** (§10.7); revision 7 was signed 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), both superseded.",
+   "replacement": "**revision 9 signed by the research owner {SIGNED_AT}** (§10.8); revision 8 was signed 2026-12-08 (§10.7), revision 7 on 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), all superseded.",
+   "why": "signature record"
+  },
+  {
+   "section": "Header: research owner",
+   "anchor": "**Revision 8 signed 2026-12-08** on the operator's \"Yes, both\", after the independent reviewer's ACCEPT of the draft at `eb8babcb`.",
+   "replacement": "**Revision 8 signed 2026-12-08** on the operator's \"Yes, both\", after the independent reviewer's ACCEPT of the draft at `eb8babcb`. **Revision 9 signed {SIGNED_AT}** on the operator's SSH signature of the revision 9 statement (signature file sha256 `{OPERATOR_SIG_SHA256}`), after the independent reviewer's ACCEPT of the draft at `{REVIEWED_HEAD}`.",
+   "why": "signature record"
+  },
+  {
+   "section": "Status paragraph",
+   "anchor": "The research owner signed revision 8 of this body on 2026-12-08\n(revisions 6 and 7, signed 2026-11-14 and 2026-11-26, are superseded) and revision 8's hash is pinned",
+   "replacement": "The research owner signed revision 9 of this body on {SIGNED_AT}\n(revisions 6, 7 and 8, signed 2026-11-14, 2026-11-26 and 2026-12-08, are superseded) and revision 9's hash is pinned",
+   "why": "signature record"
+  },
+  {
+   "section": "§5.1 universe",
+   "anchor": "- **Universe:** US-listed common stocks whose",
+   "replacement": "- **Universe:** US-listed common stocks (a historical D1 look reads only companies that the G15 venue rule shows registered on a US national securities exchange through the event's price request; every other event is refused and counted, §10.8) whose",
+   "why": "ruling 2: OTC names are excluded by a venue rule, not covered"
+  },
+  {
+   "section": "§5.1 G15 route",
+   "anchor": "closed, the D1 holdout (§5.2) stays unopened.",
+   "replacement": "closed, the D1 holdout (§5.2) stays unopened. Once G15 is qualified, the price inputs it covers (P₋₁, C₀ and the volatility-window closes) are read under it and not under `PROXY_EOD_BY_DEADLINE`. For §5.4 and §8, its checks stand in place of their clock-2 and clock-4 receipts (§10.8). Their clocks 2, 3 and 4 stay unknown and are reported so, and the exception's forbidden claims bind every result built on them.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§5.4 table entry",
+   "anchor": "A result\nbuilt on `PROXY_EOD_BY_DEADLINE` (§5.1) is DIAGNOSTIC_ONLY and gets no verdict here.",
+   "replacement": "A result\nbuilt on `PROXY_EOD_BY_DEADLINE` (§5.1) is DIAGNOSTIC_ONLY and gets no verdict here. A historical D1 result enters this table when its price inputs are read under a qualified G15 exception (§10.8) and its every other input has clocks 2, 3 and 4 shown at or before D.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§8 admission conditions",
+   "anchor": "- it has a file or query receipt.",
+   "replacement": "- it has a file or query receipt.\n\nFor a D1 price input read under a qualified G15 exception (§10.8), the exception's checks stand in place of the first-availability receipt and the durable-visibility status. Every other condition above still holds.",
+   "why": "ruling 1"
+  },
+  {
+   "section": "§10.8 (new)",
+   "anchor": "<!-- D0-CONTRACT-BODY-END -->",
+   "replacement": "### 10.8 Revision 9: the G15 route for D1 price-only closes, and the listing-venue rule (2026-12-11)\n\nThe operator ruled on 2026-12-11 on #1129 on the two G15 items left open after revision 2 of the G15 draft: \"go with both recommendations\". This revision writes both into the contract. The operator's go to apply it is the operator's SSH signature of the revision 9 statement, which names this draft by its sha256.\n\n| Change | Where |\n|---|---|\n| A qualified G15 exception's checks stand in place of the clock-2 and clock-4 receipts for the D1 price inputs it covers | §5.1, §5.4, §8 |\n| A historical D1 look reads only companies the G15 venue rule shows listed on an exchange; every other event is refused and counted | §5.1 |\n\n**Rules (binding from this revision):**\n\n1. **The G15 route.** Three checks stand in place of two receipts that §5.4 and §8 require: the first-availability receipt (clock 2) and the durable-visibility status (clock 4). This applies only to the D1 price inputs P₋₁, C₀ and the volatility-window closes, read for a historical event under a qualified G15 exception. The checks:\n   - **Pinned generation snapshot.** Every value is read from the one sealed generation the exception names. That generation's manifest must hash to the pinned sha256 and carry the pinned generation id.\n   - **Per-request window fence.** An event's rows are its own window and the sessions after P₋₁ through day 0, nothing later. An event whose rows fail the fence is refused.\n   - **Agreement checks.** These are the exception's retained measurements, the re-read every judged look requires, and the lapse rule that ends the exception for new looks.\n\n   Clocks 2, 3 and 4 of those prices stay **unknown**. They are reported as unknown and never treated as timely, and no historical event is `EXCLUDED_LATE_INPUT`. The exception's forbidden claims bind every result. The route covers price values only, and the historical windows only. The forward period keeps §5.1's retrieval and durable-visibility receipts. Every other input keeps its own clocks and gaps: acceptance, volume, universe and identity.\n2. **Listing venue.** The exception covers closes of companies listed on a US national securities exchange. It does not cover over-the-counter closes.\n   - An event is read under the exception only if the G15 venue rule shows the company's common stock registered on an exchange throughout the event's price request.\n   - The rule reads only SEC EDGAR filings accepted before the event's acceptance: Form 8-A12B (registration), Form 25 and 25-NSE (removal), and the 12(b) table on the 8-K cover page from 2019-05-02.\n   - A company with no such evidence at a date is unknown and is refused. It is never assumed to be listed.\n   - A filing accepted after the event never changes the event's status.\n   - Refused events are counted by reason with every look. Whether they count toward the exclusion limit in §5.4 rule 1 belongs to the open ruling on universe refusals, which this revision does not settle.\n3. **What this revision does not do.**\n   - It qualifies nothing. G15 closes only when the independent reviewer qualifies it (§10.7).\n   - It admits nothing. §8 and the G14 verifier still apply in full, and the reviewer and the operator still sign each admission.\n   - It reads no outcome and backfills no clock.\n   - Apart from the sentences this revision adds to §5.1, §5.4 and §8, every rule, threshold, window, floor and horizon in sections 1 to 9 is unchanged. So are the frozen admission spec in `analysis/d0_admission.py` and the typed G15 closure shape.\n\n<!-- D0-CONTRACT-BODY-END -->",
+   "why": "records the ruling and its limits"
+  }
+ ],
+ "at_signing_not_in_this_draft": [
+  "the coverage manifest: contract_revision 9, revised_at the signing date",
+  "analysis/d0_manifest.py: D0_CONTRACT_BODY_SHA256 re-pinned to the applied body",
+  "tests: test_d0_contract_revision8.py becomes history, a revision 9 test checks the signed body, and this draft's test is retired",
+  "the G15 draft and closure evidence: contract_revision 9"
+ ],
+ "not_changed": [
+  "sections 1 to 4, 6 and 7 byte for byte",
+  "every section 5 rule except the three sentences named in changes",
+  "every section 8 rule except the one added paragraph",
+  "section 9",
+  "sections 10 to 10.7",
+  "FROZEN_SPEC and its pin",
+  "VERIFIER_ACCEPTED",
+  "allowed_signers",
+  "the typed G15 closure shape"
+ ],
+ "revision_of_draft": 1
+}

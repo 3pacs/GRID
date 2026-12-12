@@ -1,0 +1,169 @@
+"""G15 venue rule, stage 3: apply the rule at every D1 event and count (GRID#1129, owner ruling 2026-12-11).
+
+Read-only and filings only. Reads:
+* stage 1's ``venue_filings.jsonl.gz`` (every listing, removal and registration-change filing of every G2 filer, and
+  their 8-Ks from 2019-05-02), and stage 2's ``raw/`` documents with ``raw.manifest.jsonl`` (each document's sha256
+  is checked before it is parsed);
+* G2's ``acceptance_8k.jsonl`` (sha256 checked against its registered receipt), through ``analysis.d1_universe
+  .load_events``: the D1 events, i.e. 8-K accessions accepted 2012-01-01 .. 2025-12-31 (New York date) in family
+  D1-F1 or D1-F2;
+* the pinned XNYS session manifest (``analysis.d1_universe.Calendar``), for each event's price-request window: the 61
+  closes ending at P-1, the last session whose close is before the acceptance.
+
+No price, return, volume, universe membership or outcome is read. Each event's status is
+``analysis.d1_listing_venue.venue_status`` for each filer CIK. The universe resolves an event to one company; this
+receipt does not read the universe, so it reports single-filer events by their one CIK and co-registrant events
+separately.
+
+Usage, from the repository root:
+    python -B docs/research/d0-receipts/g15_venue_receipt.py OUT_DIR ACCEPTANCE_8K.jsonl > g15_venue.result.json
+"""
+
+from __future__ import annotations
+
+import collections
+import gzip
+import hashlib
+import json
+import random
+import sys
+from datetime import datetime, time, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path.cwd()))
+from analysis import d1_listing_venue as V  # noqa: E402
+from analysis import d1_universe as U  # noqa: E402
+
+G2_ACCEPTANCE_SHA256 = "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3"  # g2_edgar_acceptance.result.json
+REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility window ending at P-1
+AUDIT_SEED, AUDIT_PER_KIND = 20261211, 12
+# Companies the G15 draft names (security_master CIKs for the tickers SUPN, KPTI, FNMA, FMCC, CSBB, DYNR): their
+# listing evidence is printed whole, so the draft's venue statements about them rest on filings, not on Tiingo's
+# venue today.
+NAMED = {1356576: "SUPN", 1503802: "KPTI", 310522: "FNMA", 1026214: "FMCC", 880417: "CSBB", 1111741: "DYNR"}
+
+
+def _sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _accepted(s: str) -> datetime:
+    return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+
+
+def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[dict]]:
+    manifest = {}
+    for line in (out / "raw.manifest.jsonl").read_text().splitlines():
+        r = json.loads(line)
+        manifest[(r["cik"], r["accession"])] = r
+    by: dict[int, list[V.Evidence]] = collections.defaultdict(list)
+    docs, kinds = collections.Counter(), collections.Counter()
+    parsed: list[dict] = []
+    with gzip.open(out / "venue_filings.jsonl.gz", "rt") as fh:
+        for line in fh:
+            r = json.loads(line)
+            if "summary" in r:
+                continue
+            form, at = r["form"], _accepted(r["accepted"])
+            if form in V.BREAK_FORMS:
+                ev = V.Evidence(at, "BREAK", reason=f"{form}: a registration change the rule does not read")
+            elif form in V.REG_FORMS + V.REM_FORMS + V.COVER_FORMS:
+                m = manifest.get((r["cik"], r["accession"]))
+                if m is None:
+                    if form in V.COVER_FORMS:
+                        continue  # an 8-K the rule does not read (not its stretch's first)
+                    raise SystemExit(f"{r['cik']} {r['accession']}: planned but never read")
+                docs[(form, m["status"])] += 1
+                if m["status"] != "OK":
+                    ev = V.Evidence(at, "NONE" if form in V.COVER_FORMS else "BREAK",
+                                    reason=f"{form}: document {m['status'].lower()}")
+                else:
+                    raw = gzip.decompress((out / "raw" / r["cik"] / f"{r['accession']}.gz").read_bytes())
+                    if hashlib.sha256(raw).hexdigest() != m["sha256"]:
+                        raise SystemExit(f"{r['cik']} {r['accession']}: document does not match its manifest sha256")
+                    parse = (V.parse_8a12b if form in V.REG_FORMS else
+                             V.parse_form25 if form in V.REM_FORMS else V.parse_8k_cover)
+                    ev = parse(at, raw)
+                    parsed.append({"cik": r["cik"], "accession": r["accession"], "form": form, "kind": ev.kind,
+                                   "exchanges": sorted(ev.exchanges), "reason": ev.reason})
+            else:
+                continue
+            kinds[(form.split("/")[0], ev.kind, ev.reason)] += 1
+            by[int(r["cik"])].append(ev)
+    summary = {"documents": {f"{f} {s}": n for (f, s), n in sorted(docs.items())},
+               "evidence": [{"form": f, "kind": k, "reason": why, "n": n} for (f, k, why), n in sorted(kinds.items())]}
+    return by, summary, parsed
+
+
+def main(out: Path, acceptance: Path) -> dict:
+    if _sha(acceptance) != G2_ACCEPTANCE_SHA256:
+        raise SystemExit("acceptance_8k.jsonl is not the registered G2 file")
+    by, ev_summary, parsed = evidence_by_cik(out)
+    events, skipped = U.load_events(acceptance)
+    cal = U.Calendar()
+    single = collections.Counter()
+    reasons = collections.Counter()
+    basis = collections.Counter()
+    multi = collections.Counter()
+    ciks_seen, ciks_with_evidence = set(), set()
+    for e in events:
+        i = cal.session_before(e.acceptance)
+        first = cal.days[i + 1 - REQUEST_CLOSES]
+        w = datetime.combine(datetime.strptime(first, "%Y-%m-%d").date(), time(0), tzinfo=U.ET)
+        ds = []
+        for cik in e.ciks:
+            ciks_seen.add(cik)
+            if by.get(cik):
+                ciks_with_evidence.add(cik)
+            ds.append(V.venue_status(by.get(cik, []), w, e.acceptance))
+        year = e.acceptance.astimezone(U.ET).year
+        if len(ds) == 1:
+            d = ds[0]
+            single[(e.window, e.family, year, d.status)] += 1
+            reasons[(e.window, d.status, d.reason.split(" (")[0])] += 1
+            if d.status == V.LISTED:
+                basis[(e.window, d.basis)] += 1
+        else:
+            st = {d.status for d in ds}
+            multi[(e.window, "any_listed" if V.LISTED in st else "none_listed",
+                   "all_listed" if st == {V.LISTED} else "not_all_listed")] += 1
+    rng = random.Random(AUDIT_SEED)
+    by_kind = collections.defaultdict(list)
+    for p in parsed:
+        by_kind[(p["form"].split("/")[0], p["kind"])].append(p)
+    audit = {f"{f} {k}": sorted(rng.sample(v, min(AUDIT_PER_KIND, len(v))), key=lambda p: (p["cik"], p["accession"]))
+             for (f, k), v in sorted(by_kind.items())}
+
+    def nest(counter: collections.Counter) -> list[dict]:
+        return [dict(zip(("window", "family", "year", "status"), k), n=n) for k, n in sorted(counter.items())]
+
+    return {
+        "receipt": "g15_venue", "rule": V.RULE_VERSION,
+        "inputs": {"venue_filings_sha256": _sha(out / "venue_filings.jsonl.gz"),
+                   "raw_manifest_sha256": _sha(out / "raw.manifest.jsonl"),
+                   "acceptance_8k_sha256": G2_ACCEPTANCE_SHA256, "calendar": cal.version,
+                   "code_revision": (out / "code_revision.txt").read_text().strip()},
+        "reads": "EDGAR filings only (listing, removal and registration-change filings and 8-K covers); G2 acceptance "
+                 "instants, forms and items; the pinned session calendar. No price, volume, universe or outcome",
+        "evidence": ev_summary,
+        "events": {"d1_events": len(events), "skipped_rows": skipped,
+                   "single_filer": nest(single),
+                   "single_filer_reasons": [{"window": w, "status": s, "reason": r, "n": n}
+                                            for (w, s, r), n in sorted(reasons.items())],
+                   "single_filer_listed_basis": [{"window": w, "basis": b, "n": n} for (w, b), n in sorted(basis.items())],
+                   "co_registrant": [{"window": w, "any": a, "all": b, "n": n} for (w, a, b), n in sorted(multi.items())],
+                   "ciks": len(ciks_seen), "ciks_with_any_evidence": len(ciks_with_evidence)},
+        "named_companies": {f"{tk} (CIK {cik})": [
+            {"accepted": ev.accepted.strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": ev.kind, "exchanges": sorted(ev.exchanges),
+             "reason": ev.reason} for ev in sorted(by.get(cik, []), key=lambda x: x.accepted) if ev.kind != "NONE"]
+            for cik, tk in NAMED.items()},
+        "audit_sample": {"seed": AUDIT_SEED, "per_kind": AUDIT_PER_KIND, "documents": audit},
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(Path(sys.argv[1]), Path(sys.argv[2])), indent=1, sort_keys=True))

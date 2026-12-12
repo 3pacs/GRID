@@ -1,0 +1,298 @@
+"""The D1 listing-venue rule under the G15 exception (analysis/d1_listing_venue.py; #1129, owner ruling 2026-12-11).
+
+Synthetic filings only: no network, no database, no price. The document snippets follow the layouts of real EDGAR
+filings (8-A12B tables, Form 25 and 25-NSE notices, 8-K covers), shortened.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from analysis import d1_listing_venue as V
+
+UTC = timezone.utc
+T0 = datetime(2015, 6, 1, 14, 0, tzinfo=UTC)
+
+
+def at(days: float) -> datetime:
+    return T0 + timedelta(days=days)
+
+
+# ---------------------------------------------------------------------------------------------- titles and venues
+
+
+@pytest.mark.parametrize("title, expect", [
+    ("Common Stock, $0.01 par value per share", True),
+    ("Class A Common Stock", True),
+    ("Common", True),
+    ("Ordinary Shares, nominal value $0.0001", True),
+    ("Common Stock Purchase Rights", False),
+    ("Preferred Stock Purchase Rights", False),
+    ("Warrants, each exercisable for one share of Common Stock", False),
+    ("Units, each consisting of one share of Class A common stock and one-half of one warrant", False),
+    ("5.25% Senior Notes due 2030", False),
+    ("Depositary Shares, each representing 1/1000th of a share of Series A Preferred Stock", False),
+    ("Floating Rate Notes due 2026", False),
+    ("Beneficial interests", False),
+    ("", None),
+])
+def test_classify_title(title, expect):
+    assert V.classify_title(title) is expect
+
+
+@pytest.mark.parametrize("text, names", [
+    ("The Nasdaq Stock Market LLC", ["Nasdaq"]),
+    ("The Nasdaq Global Select Market", ["Nasdaq"]),
+    ("NYSE American LLC", ["NYSE American"]),
+    ("NYSE MKT", ["NYSE American"]),
+    ("New York Stock Exchange", ["NYSE"]),
+    ("NYSE Arca, Inc.", ["NYSE Arca"]),
+    ("New York Stock Exchange and Chicago Stock Exchange", ["NYSE", "NYSE Chicago"]),
+    ("Cboe BZX Exchange, Inc.", ["Cboe BZX"]),
+    ("OTC Pink Market", [V.OTC]),
+    ("OTC Bulletin Board", [V.OTC]),
+    ("OTCQX", [V.OTC]),
+])
+def test_exchanges_in_normalizes_and_never_double_counts(text, names):
+    assert [n for _, _, n in V.exchanges_in(text)] == names
+
+
+def test_city_names_are_read_only_inside_a_table_when_full_names_are_absent():
+    assert V.exchanges_in("Offices in New York, New York") == []
+    rows = V.table_rows("Common Stock New York Pacific")
+    assert [(r.common, r.exchange) for r in rows] == [(True, "NYSE"), (True, "NYSE Arca")]
+
+
+# ---------------------------------------------------------------------------------------------- 8-A12B
+
+_8A = ("<html><body><p>FORM 8-A FOR REGISTRATION OF CERTAIN CLASSES OF SECURITIES PURSUANT TO SECTION 12(b) OR (g)</p>"
+       "<p>If this form relates to the registration of a class of securities pursuant to Section 12(b) ... check the "
+       "following box. x</p><p>Securities to be registered pursuant to Section 12(b) of the Act:</p>"
+       "<table><tr><td>Title of each class to be so registered</td><td>Name of each exchange on which each class is to "
+       "be registered</td></tr>{rows}</table><p>Securities to be registered pursuant to Section 12(g) of the Act: None"
+       "</p><p>Item 1. Description of Registrant's Securities to be Registered.</p></body></html>")
+
+
+def _8a(rows: str) -> str:
+    return _8A.format(rows=rows)
+
+
+def test_8a12b_common_on_an_exchange_is_a_registration():
+    ev = V.parse_8a12b(T0, _8a("<tr><td>Common Stock, $0.001 par value</td><td>The Nasdaq Stock Market LLC</td></tr>"))
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"Nasdaq"}))
+
+
+def test_8a12b_spac_registers_its_class_a_common_among_units_and_warrants():
+    rows = ("<tr><td>Units, each consisting of one share of Class A common stock and one-half of one redeemable "
+            "warrant</td><td>The Nasdaq Stock Market LLC</td></tr><tr><td>Class A common stock, par value $0.0001 "
+            "per share</td><td>The Nasdaq Stock Market LLC</td></tr><tr><td>Redeemable warrants</td><td>The Nasdaq "
+            "Stock Market LLC</td></tr>")
+    ev = V.parse_8a12b(T0, _8a(rows))
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"Nasdaq"}))
+
+
+def test_8a12b_rights_or_notes_only_is_not_evidence_about_common():
+    for rows in ("<tr><td>Preferred Stock Purchase Rights</td><td>New York Stock Exchange</td></tr>",
+                 "<tr><td>4.125% Notes due 2031</td><td>New York Stock Exchange</td></tr>"):
+        assert V.parse_8a12b(T0, _8a(rows)).kind == "NONE"
+
+
+def test_8a12b_title_wrapped_around_the_exchange_column_is_read_whole():
+    # 1997-style text: "Common Stock Purchase  New York Stock Exchange  Rights"
+    text = ("Securities to be registered pursuant to Section 12(b) of the Act: Title of each class Name of each exchange "
+            "on which to be so registered each class is to be registered Common Stock Purchase New York Stock Exchange "
+            "Rights Securities to be registered pursuant to Section 12(g) of the Act: NONE")
+    assert V.parse_8a12b(T0, text).kind == "NONE"
+
+
+def test_8a12b_interleaved_header_labels_are_removed():
+    text = ("Securities to be registered pursuant to Section 12(b) of the Act: Title Of Each Class Name Of Each Exchange "
+            "On To Be So Registered Which Each Class Is To Be Registered Common Stock New York Stock Exchange "
+            "Securities to be registered pursuant to Section 12(g) of the Act: None")
+    ev = V.parse_8a12b(T0, text)
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"NYSE"}))
+
+
+def test_8a12b_with_only_a_12g_table_is_not_a_listing():
+    text = "Securities to be registered pursuant to Section 12(g) of the Act: Preferred Share Purchase Rights"
+    assert V.parse_8a12b(T0, text).kind == "NONE"
+
+
+def test_8a12b_without_a_readable_table_breaks_the_state():
+    assert V.parse_8a12b(T0, "FORM 8-A, nothing else").kind == "BREAK"
+    text = "Securities to be registered pursuant to Section 12(b) of the Act: Common Stock Item 1. Description"
+    assert V.parse_8a12b(T0, text).kind == "BREAK"  # no exchange named
+
+
+# ---------------------------------------------------------------------------------------------- Form 25
+
+_25NSE = ("<?xml version=\"1.0\"?><notificationOfRemoval><exchange><cik>0001354457</cik><entityName>{x}</entityName>"
+          "</exchange><issuer><cik>0000000001</cik><entityName>ACME</entityName></issuer><descriptionClassSecurity>{c}"
+          "</descriptionClassSecurity></notificationOfRemoval>")
+
+
+def test_25nse_common_is_a_removal_from_that_exchange():
+    ev = V.parse_form25(T0, _25NSE.format(x="Nasdaq Stock Market LLC", c="Common Stock"))
+    assert (ev.kind, ev.exchanges) == ("REM", frozenset({"Nasdaq"}))
+
+
+def test_25nse_for_notes_or_rights_is_not_about_common():
+    assert V.parse_form25(T0, _25NSE.format(x="New York Stock Exchange", c="Notes due 2026")).kind == "NONE"
+    assert V.parse_form25(T0, _25NSE.format(x="New York Stock Exchange", c="Common Stock Purchase Rights")).kind == "NONE"
+
+
+def test_issuer_form25_page_is_read_from_its_labels():
+    page = ("FORM 25 NOTIFICATION OF REMOVAL FROM LISTING AND/OR REGISTRATION UNDER SECTION 12(b) Commission File "
+            "Number 001-07882 ACME, INC. New York Stock Exchange (Exact name of Issuer as specified in its charter, and "
+            "name of Exchange where security is listed and/or registered) One Acme Place (Address, including zip code, "
+            "and telephone number, including area code, of Issuer's principal executive offices) Common Stock $0.01 "
+            "par value (Description of class of securities) Please place an X in the box")
+    ev = V.parse_form25(T0, page)
+    assert (ev.kind, ev.exchanges) == ("REM", frozenset({"NYSE"}))
+
+
+def test_issuer_form25_without_a_class_label_reads_the_class_before_the_rule_boxes():
+    page = ("FORM 25 Commission File Number: 1-4224 ACME, Inc. The NEW YORK STOCK EXCHANGE (Exact name of Issuer as "
+            "specified in its charter, and name of Exchange where security is listed and/or registered) 2211 Main St "
+            "(Address, including zip code, and telephone number, including area code, of Issuer's principal executive "
+            "offices) Common stock, par value $1.00 per share Please place an X in the box")
+    ev = V.parse_form25(T0, page)
+    assert (ev.kind, ev.exchanges) == ("REM", frozenset({"NYSE"}))
+
+
+def test_form25_without_an_exchange_breaks_the_state():
+    page = ("FORM 25 Commission File Number 0-13976 Acme, Inc. (Exact name of Issuer as specified in its charter, and "
+            "name of Exchange where security is listed and/or registered) Common Stock (Description of class of "
+            "securities)")
+    assert V.parse_form25(T0, page).kind == "BREAK"
+
+
+# ---------------------------------------------------------------------------------------------- 8-K cover
+
+_COVER = ("Securities registered pursuant to Section 12(b) of the Act: Title of each class Trading Symbol(s) Name of "
+          "each exchange on which registered {rows} Indicate by check mark whether the registrant is an emerging growth "
+          "company")
+
+
+def test_cover_names_the_exchanges_of_the_common_rows():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock, $0.01 par value ACME New York Stock Exchange "
+                                                 "5.875% Notes due 2033 ACME33 New York Stock Exchange"))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"NYSE"}))
+
+
+@pytest.mark.parametrize("rows", ["None N/A N/A", "None", "Not applicable"])
+def test_cover_none_says_no_common_class_on_an_exchange(rows):
+    ev = V.parse_8k_cover(T0, _COVER.format(rows=rows))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset())
+
+
+def test_cover_variant_registered_or_to_be_registered_none():
+    text = ("Securities registered or to be registered pursuant to Section 12(b) of the Act: None Check the appropriate "
+            "box below")
+    assert (V.parse_8k_cover(T0, text).kind, V.parse_8k_cover(T0, text).exchanges) == ("COVER", frozenset())
+
+
+def test_cover_naming_an_otc_venue_is_not_an_exchange_listing():
+    for venue in ("OTC Pink Market", "OTC Bulletin Board", "OTCQX"):
+        ev = V.parse_8k_cover(T0, _COVER.format(rows=f"Common Stock, par value $0.01 per share ACETQ {venue}"))
+        assert (ev.kind, ev.exchanges) == ("COVER", frozenset()), venue
+
+
+def test_an_8k_without_a_12b_table_says_nothing():
+    assert V.parse_8k_cover(T0, "FORM 8-K CURRENT REPORT Item 2.02 Results of Operations").kind == "NONE"
+
+
+# ---------------------------------------------------------------------------------------------- the rule
+
+W = at(0)  # window start
+A = at(90)  # the event's acceptance
+
+
+def ev(days: float, kind: str, *ex: str) -> V.Evidence:
+    return V.Evidence(at(days), kind, frozenset(ex))
+
+
+def test_no_evidence_is_unknown_never_listed():
+    d = V.venue_status([], W, A)
+    assert (d.status, d.reason) == (V.UNKNOWN, "no listing evidence before the window")
+
+
+def test_a_registration_before_the_window_lists_the_company():
+    d = V.venue_status([ev(-400, "REG", "NYSE")], W, A)
+    assert (d.status, d.basis) == (V.LISTED, "REG")
+
+
+def test_a_cover_before_the_window_lists_or_unlists():
+    assert V.venue_status([ev(-30, "COVER", "Nasdaq")], W, A).basis == "COVER"
+    assert V.venue_status([ev(-30, "COVER")], W, A).status == V.NOT_LISTED
+
+
+def test_a_removal_inside_the_window_refuses_the_event():
+    d = V.venue_status([ev(-400, "REG", "Nasdaq"), ev(40, "REM", "Nasdaq")], W, A)
+    assert d.status == V.NOT_LISTED and d.reason.startswith("REM inside the window")
+
+
+def test_a_removal_on_the_first_window_day_counts_as_inside_the_window():
+    assert V.venue_status([ev(-400, "REG", "Nasdaq"), ev(0, "REM", "Nasdaq")], W, A).status == V.NOT_LISTED
+
+
+def test_filings_accepted_at_or_after_the_acceptance_are_never_read():
+    reg = ev(-400, "REG", "Nasdaq")
+    assert V.venue_status([reg, ev(90, "REM", "Nasdaq"), ev(120, "REM", "Nasdaq")], W, A).status == V.LISTED
+    # and a later cover cannot list an earlier event (no future-informed selection)
+    assert V.venue_status([ev(91, "COVER", "NYSE")], W, A).status == V.UNKNOWN
+
+
+def test_an_exchange_transfer_stays_listed():
+    evs = [ev(-400, "REG", "Nasdaq"), ev(20, "REG", "NYSE"), ev(25, "REM", "Nasdaq")]
+    assert V.venue_status(evs, W, A).status == V.LISTED
+
+
+def test_a_removal_from_an_exchange_the_rule_did_not_know_makes_the_state_unknown():
+    assert V.venue_status([ev(-400, "REG", "NYSE"), ev(-10, "REM", "Nasdaq")], W, A).status == V.UNKNOWN
+    assert V.venue_status([ev(-10, "REM", "Nasdaq")], W, A).status == V.UNKNOWN
+
+
+def test_a_break_makes_the_state_unknown_until_new_listing_evidence():
+    evs = [ev(-400, "REG", "NYSE"), ev(-200, "BREAK")]
+    assert V.venue_status(evs, W, A).status == V.UNKNOWN
+    assert V.venue_status(evs + [ev(-100, "COVER", "NYSE")], W, A).status == V.LISTED
+    assert V.venue_status([ev(-400, "REG", "NYSE"), ev(30, "BREAK")], W, A).status == V.UNKNOWN
+
+
+def test_none_evidence_changes_nothing():
+    assert V.venue_status([ev(-400, "REG", "NYSE"), ev(10, "NONE")], W, A).status == V.LISTED
+
+
+def test_a_cover_listing_otc_only_inside_the_window_refuses():
+    assert V.venue_status([ev(-400, "REG", "NYSE"), ev(10, "COVER")], W, A).status == V.NOT_LISTED
+
+
+def test_times_must_be_aware_and_ordered():
+    with pytest.raises(ValueError):
+        V.venue_status([], datetime(2015, 1, 1), A)
+    with pytest.raises(ValueError):
+        V.venue_status([], A + timedelta(days=1), A)
+
+
+# ---------------------------------------------------------------------------------------------- what is read
+
+
+def _row(form: str, day: str, acc: str) -> dict:
+    return {"form": form, "filing_date": day, "accepted": f"{day}T15:00:00.000Z", "accession": acc}
+
+
+def test_one_cover_per_stretch_between_listing_filings_from_2019_05_02():
+    rows = [_row("8-K", "2019-04-30", "a"), _row("8-K", "2019-05-02", "b"), _row("8-K", "2019-08-01", "c"),
+            _row("25-NSE", "2020-01-10", "d"), _row("8-K", "2020-02-01", "e"), _row("8-K", "2020-03-01", "f"),
+            _row("8-A12B", "2021-01-04", "g"), _row("8-K", "2021-02-01", "h")]
+    assert [r["accession"] for r in V.cover_candidates(rows)] == ["b", "e", "h"]
+
+
+def test_document_url():
+    base = "https://www.sec.gov/Archives/edgar/data/1166691/000135445726000874"
+    assert V.document_url("0001166691", "0001354457-26-000874", "xslF25X02/primary_doc.xml") == f"{base}/primary_doc.xml"
+    assert V.document_url("0001166691", "0001354457-26-000874", "") == f"{base}/0001354457-26-000874.txt"
+    assert V.document_url("0001166691", "9999999997-03-003913", "9999999997-03-003913.paper") is None

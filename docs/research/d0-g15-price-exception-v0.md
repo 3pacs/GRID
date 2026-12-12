@@ -3,12 +3,12 @@
 | Field | Value |
 |---|---|
 | Gap | G15, contract `d0-contract-v0` revision 8, §5.1 and §9 (issue #1129) |
-| Status | **DRAFT, revision 2 (2026-12-11).** Proposed by the research owner. Not qualified, not CLOSED. Only the reviewer qualifies it (`qualified_by: reviewer`, `FROZEN_SPEC['g15_closure']` in `analysis/d0_admission.py`). Revision 2 names the version as the sealed Tiingo store registered with G3 (§2.2) and adds two checks of that version (§3.6) |
+| Status | **DRAFT, revision 3 (2026-12-11).** Proposed by the research owner. Not qualified, not CLOSED. Only the reviewer qualifies it (`qualified_by: reviewer`, `FROZEN_SPEC['g15_closure']` in `analysis/d0_admission.py`). Revision 2 named the version as the sealed Tiingo store registered with G3 (§2.2) and added two checks of that version (§3.6). Revision 3 writes in the operator's ruling of 2026-12-11 ("go with both recommendations"). It adds the listing-venue rule (§2.9) and its receipt (§3.7). It points to the contract revision 9 draft, which makes a qualified G15 the admission route for price-only closes (§4). That draft is unsigned |
 | Research owner | Claude |
 | Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed on #1584 and #1587 by fresh-Claude reviews that recorded no session id and called themselves source reviews; they do not meet §10.7 for qualification |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
-| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
-| Does not change | the pinned contract body, `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
+| Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py` and `g15_venue.result.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
+| Does not change | the pinned contract body (revision 9 is a draft, `docs/research/d0-contract-revision-9-draft.json`, applied only after the operator signs its statement and an independent reviewer accepts it), `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
 
 ## 1. The gap
 
@@ -196,19 +196,30 @@ vendor, not a historical audit.
    computed from the public prints, adjusted for the actions known by day 0, unless the vendor revised a
    close. The rate and size of such revisions are measured (§3) and published with every judged look.
 
-Scope (the exception's own): exchange-listed US common stocks with an official closing auction. Whether that
-is the whole D1 universe of contract §5.1 ("US-listed") is a reading left open in §4; G3 has no venue rule (§2.8). FX
-pairs, futures and OTC securities are outside it. Measured in 2026 (§3): of 79,867 stored exchange-listed
+Scope (the exception's own): exchange-listed US common stocks with an official closing auction. FX pairs,
+futures and OTC securities are outside it. The operator ruled on 2026-12-11 not to widen it to OTC closes. A D1
+event is read under the exception only when the venue rule (§2.9) shows its company listed on an exchange
+throughout the event's price request; every other event is refused and counted. Measured in 2026 (§3): of 79,867 stored exchange-listed
 closes re-read today, 3 differ, all one ticker (SGML, a reused ticker served another company's prices in one
 vendor episode, since corrected); every other revision found in §3.1–§3.4 fell on OTC securities or FX pairs.
-The check of the named generation (§3.6) adds two differences on names Tiingo lists today on an exchange: KPTI (0.0601 against 0.06, read as a rounding; Tiingo's venue today is NASDAQ, not a point-in-time venue, and the generation's KPTI file has only 4 bars, 2026-11-05 .. 11-10, `g15_context.result.json`),
-and SUPN (37 keys pulled after D, attributed by inference to a ticker reuse).
+The check of the named generation (§3.6) adds two differences. The first is KPTI (0.0601 against 0.06, read as a
+rounding). The store's company list gives KPTI's file 4 bars, 2026-11-05 .. 11-10 (`g15_context.result.json`, bound
+by `g15_companies_csv.result.json`). The second is SUPN: 37 keys pulled after D, attributed by inference to a ticker
+reuse. The ticker SUPN is one Tiingo lists today on NASDAQ under a different company. For the generation's company,
+EDGAR shows a Form 25-NSE removing its common stock from Nasdaq (§3.7).
 
-Once qualified, this exception is the route §5.1 names for the price inputs: a historical D1 run may
+Once qualified, this exception is the route §5.1 names for the price inputs. A historical D1 run may
 use C₀, P₋₁ and the volatility window for direction, eligibility, strength and quintile as **price
-values**, read under the exception in place of clocks 2–4, which stay unknown (§2.5). Every other input
-of the hypothesis still needs its own clocks, and nothing else changes: §5.1's G2 / G3 gaps, the sample
-floors, §8 admission and the outcome contract stand.
+values**, read under the exception in place of clocks 2–4, which stay unknown (§2.5).
+
+The operator's first ruling of 2026-12-11 settles how §5.4 and §8 read this. For price-only closes, the
+exception's checks stand in place of the clock-2 and clock-4 receipts. Those checks are the pinned generation
+snapshot (§2.2), the per-request window fence (§2.2) and the agreement checks (§3, §2.7). The ruling takes effect
+as contract revision 9, which is drafted (`docs/research/d0-contract-revision-9-draft.json`) and not yet
+applied (§4).
+
+Every other input of the hypothesis still needs its own clocks, and nothing else changes. §5.1's G2 / G3 gaps,
+the sample floors, the rest of §8 admission and the outcome contract all stand.
 
 ### 2.5 Clocks not established
 
@@ -241,8 +252,9 @@ Every result produced under this exception must not claim, and the review must r
    the vendor's behaviour, not a historical audit);
 7. any **forward-period** substitution: in the forward period C₀'s retrieval time and durable-visibility
    receipt must still be at or before D (§5.1). This exception covers history only;
-8. that a close of a company trading **over the counter** at the event is covered as an official exchange
-   close, or that a company's **last bar** in the generation is its own last trade (§2.8, §4).
+8. that a close of a company **the venue rule does not show listed** at the event (§2.9) is covered as an
+   official exchange close (such an event is refused, not read), or that a company's **last bar** in the
+   generation is its own last trade (§2.8, §4).
 
 ### 2.7 How a revision found later is handled
 
@@ -262,8 +274,8 @@ Every result produced under this exception must not claim, and the review must r
   look already made keeps its verdict and carries the finding.
 - **Reported with every look:** the generation id and its manifest sha256, the look's `snapshot_digest`,
   the number of events refused by `payload_errors` (by reason), and the number of events with a dividend
-  or split ex-date after P₋₁ and at or before day 0, and the number whose day 0 is the company's last bar
-  in the generation.
+  or split ex-date after P₋₁ and at or before day 0, the number whose day 0 is the company's last bar
+  in the generation, and the number refused by the venue rule (§2.9), by status and reason.
 - A revision is never back-dated into the evidence of an earlier qualification.
 
 ### 2.8 Limits
@@ -288,11 +300,11 @@ Every result produced under this exception must not claim, and the review must r
   consistent and that its 2026 closes match what GRID held; they say nothing direct about its 2012–2025
   rows, which nothing here reads.
 - **The generation's scope is wider than the exception's.** Tiingo's included companies (§2.2) are US common
-  shares wherever they trade, names Tiingo lists today as PINK or OTCD included (FNMA, FMCC, CSBB, DYNR in
-§3.6). The exception covers
-  exchange-listed closes only (§2.4), and G3's universe has no listing-venue rule. GRID holds no
-  point-in-time venue: `security_master` has no venue column, and Tiingo's company list has none. How many
-  D1 members traded OTC at their event is **not measured** (§4).
+  shares wherever they trade, including names Tiingo lists today as PINK or OTCD (FNMA, FMCC, CSBB and DYNR in
+  §3.6). The exception covers exchange-listed closes only (§2.4).
+  - Neither `security_master` nor Tiingo's company list records a venue.
+  - The venue rule (§2.9) supplies a point-in-time one from EDGAR filings.
+  - Its counts over all D1 events are in §3.7. The count among universe members is reported with each look.
 - **A company's last bar in the generation may not be its own.** SUPN's last bar (2026-11-04, §3.6) equals its
   other company's close after a two-session gap; whether ended companies' last bars in 2012–2025 are their
   own last trades is not measured. Known cases where the last bar is not the company's end exist: the store's
@@ -307,6 +319,80 @@ Every result produced under this exception must not claim, and the review must r
   test of the **vendor's** close. Whether that close equals the exchange's official closing print is
   assumed (§2.4), not measured. Stored `adj_close` levels are not compared, because later actions change
   them by design.
+
+### 2.9 Listing venue (owner ruling 2026-12-11)
+
+The operator ruled on #1129 on 2026-12-11: "go with both recommendations". The second recommendation settles the
+OTC question left open in revision 2. The exception is **not** widened to over-the-counter closes. Instead, a
+venue rule built from SEC EDGAR listing filings excludes them. An event is read under the exception only when
+the rule shows its company's common stock registered on a US national securities exchange **throughout the
+event's price request**: from the first of the 61 window sessions through the acceptance. Every other event is
+refused and counted. The rule is `analysis/d1_listing_venue.py` (`RULE_VERSION` `d1-g15-venue-rule-v0`), tested by
+`tests/test_d1_listing_venue.py`.
+
+**Evidence.** The rule reads three kinds of filing, under the company's CIK:
+
+- **Form 8-A12B** (and 8-A12B/A): a class registered under Exchange Act §12(b) on a named exchange. Only rows
+  whose class is common (or ordinary) stock count. A row for rights, warrants, units, notes, preferred or
+  depositary shares says nothing about the common stock. A table registering under §12(g) only says nothing either.
+- **Form 25 and 25-NSE** (and amendments): a class removed from a named exchange, filed by the issuer or the
+  exchange. Again, only common classes count.
+- **From 2019-05-02, the 8-K cover's 12(b) table.** The table lists each class, its symbol and its exchange, or
+  says "None". The cover sets the common stock's exchanges exactly, so "None", a table with no common class, or a
+  common class shown on an OTC venue (OTC Pink, OTCQX, OTC Bulletin Board) all mean not listed.
+
+Three registration-change forms that the rule does not parse are breaks: 10-12B, 8-K12B and 15-12B. So are a
+listing filing whose table cannot be read and a paper or missing document. After a break, the state is unknown
+until new evidence arrives.
+
+**Point in time.** A filing counts from its EDGAR acceptance instant, and only for events accepted after it. A
+filing accepted after the event never changes the event's status. This matters in both directions:
+
+- A later Form 25 cannot drop an earlier event. That would select on the company's future.
+- A later cover cannot vouch for an earlier event. That would select on survival.
+
+**State.** The state is a set of exchanges, or unknown:
+
+- it starts unknown;
+- an 8-A12B adds its exchange;
+- a removal drops its exchange (a removal from an exchange the set does not hold makes the state unknown);
+- a cover sets the set exactly;
+- a break makes it unknown.
+
+The status is LISTED when the set is not empty, NOT_LISTED when it is empty, and UNKNOWN otherwise. An event is
+LISTED only if the state was LISTED at the window's start and stayed LISTED after every filing accepted from then
+to the acceptance. A filing accepted on the first window day counts as inside the window. An exchange transfer
+(an 8-A12B on the new exchange, a Form 25 from the old one) stays LISTED.
+
+**Which covers are read.** Between two listing or registration-change filings, a cover can only confirm or reset
+the state, so the rule reads one cover per stretch: the first 8-K filed on or after 2019-05-02. Later 8-Ks in a
+stretch are not read (`cover_candidates`).
+
+**Unknown is refused, never assumed listed.** A company that listed before EDGAR (before the mid-1990s) and filed
+no 8-A12B on EDGAR has no listing evidence until its first cover from 2019-05-02. Its events before that are
+UNKNOWN and refused, however large the company. The count is in §3.7. This is the ruling's cost on the
+development window, and it is reported, not argued away.
+
+**Limits of the rule** (each leans toward refusal unless it says otherwise):
+
+1. **Suspension before removal.** An exchange can suspend trading, so the stock trades OTC, before the Form 25-NSE
+   is filed. Between suspension and filing, the rule still says LISTED. **This one leans the other way.** Item
+   3.01 8-Ks (notice of delisting) could narrow it but are not read; how often it happens is not measured.
+2. **Class reading is textual.** A common-stock row is recognised by its title. A title wrapped around the
+   exchange column is handled only at the end of a table. Because rights trade with the common stock on the same
+   exchange, reading a rights row as common would name an exchange the common stock is on.
+3. **Co-registrant covers.** A cover filed jointly by a parent and its subsidiaries lists every registrant's
+   classes. A subsidiary CIK can be read as listed on its parent's row. Such subsidiaries rarely have a price file
+   of their own; the universe refuses them (`NO_PRICE_FILE_AT_A`, `NO_TICKER_AT_A`).
+4. **Exchange names by city.** Older tables name exchanges by city ("New York", "Pacific"). These are read only
+   inside a 12(b) table, and only when no full name is found there.
+5. **Annual-report covers are not read.** The 10-K cover has listed the 12(b) classes and exchanges since long
+   before 2019, and would cover most UNKNOWN events in 2012–2018. It is not one of the three sources the ruling
+   names, so adding it is the operator's decision (§4).
+
+**Reported with every look:** the counts of events refused by venue status and reason. Venue refusals are
+universe-type refusals. Whether they count toward §5.4 rule 1's 10 % exclusion limit is the open manifest ruling
+on universe refusals (§4 step 6), not settled here.
 
 ## 3. Retained evidence (measured 2026-12-08 and 2026-12-11, read only)
 
@@ -459,7 +545,7 @@ first pulled after D.
 | Same-evening re-read: keys without a row in today's read | 42 | Tiingo no longer serves that date for the ticker |
 | Stored-close re-read (§3.2): tickers not fetched | 1 HTTP 404; 8 symbols with `=` (7 FX pairs and one future, DC=F) not served by the daily endpoint | of 584 |
 | Stored-close re-read: keys without a row in today's read | 459 | as above |
-| FX pairs, futures, OTC securities | all their keys | not exchange-listed common stock, outside the D1 universe; the official-close argument (§2.4) does not apply to them |
+| FX pairs, futures, OTC securities | all their keys | not exchange-listed common stock, so outside the exception (§2.4). The official-close argument does not apply to them. Under the operator's ruling of 2026-12-11, a D1 event of a company the venue rule (§2.9) does not show listed is refused, not read under the exception |
 
 ### 3.6 The named version itself (measured 2026-12-11)
 
@@ -578,32 +664,42 @@ inference, to a ticker GRID pulled after the company's last traded day, §3.6(b)
    the draft and the closed copy together cannot pass. The verifier chronology then applies: G15
    `closed_at` ≤ coverage `measured_at` ≤ reviewer `signed_at` ≤ admission. Under §10.7 rule 2 the
    qualifying commit is the reviewer's own work, so a different reviewer reviews it before it merges.
-3. **What the reviewer rules on when qualifying**, so the ruling is written down:
-   - whether 2026 evidence about the vendor (§3), with the forbidden claims (§2.6) and the lapse rule
-     (§2.7), is enough to read 2012–2025 price ratios under this exception;
-   - how contract §5.4's sentence "only results whose every input has clocks 2, 3 and 4 shown at or before
-     D enter this table" reads beside §5.1, which names a qualified G15 exception as "the only route to a
-     judged historical D1 result". This draft reads §5.1 as the exception to §5.4 for the price inputs only.
-     If the reviewer reads §5.4 as barring any judged historical result whose price clocks stay unknown, a
-     qualified G15 cannot produce a §5.4 verdict, and only a contract revision (owner-signed, on the
-     operator's word) could change that; this draft does not decide it;
-   - the same question under contract §8: admission needs a first-availability receipt and, where clock 4
-     applies, a durable-visibility status other than `UNPROVEN`, and §5.1 says a result on
-     `PROXY_EOD_BY_DEADLINE` "cannot satisfy" any admission (§8). This exception establishes neither clock 2
-     nor clock 4 for historical closes, so the reviewer rules whether a qualified G15 result can be admitted
-     under §8 or stays a §5.4 verdict only; this draft does not decide it.
-4. **Open before qualification (revision 2 does not settle these):**
-   - **OTC members (scope).** The exception covers exchange-listed closes (§2.4); the G3 universe can hold
-     companies that traded OTC at the event, and no point-in-time venue source exists in GRID (§2.8). Either
-     the exception is widened to OTC closes, whose 2026 revisions were larger (§3.1–§3.4, up to 25 %), or
-     a venue rule and its source are named before qualification. Whether "US-listed" in contract §5.1
-     already excludes OTC names is a reading for the reviewer; adding a venue source or rule is the research
-     owner's proposal, and any change to §5.1 itself is a contract revision on the operator's word.
-   - **Last bars of ended companies.** Report-only in this draft (§2.7, §2.8: an input exclusion would select
-     on the company's future end). The reviewer may require an exclusion instead.
-   - **The rulings in step 3** (§5.4 and §8 beside §5.1).
-5. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
+3. **What the reviewer rules on when qualifying**, so the ruling is written down: whether 2026 evidence about
+   the vendor (§3), with the forbidden claims (§2.6) and the lapse rule (§2.7), is enough to read 2012–2025 price
+   ratios under this exception.
+4. **Settled by the operator on 2026-12-11** ("go with both recommendations", #1129):
+   - **§5.4 and §8 beside §5.1. Decided by the operator.** Revisions 1 and 2 left this to the reviewer's
+     reading. §5.4 says "only results whose every input has clocks 2, 3 and 4 shown at or before D enter this
+     table". §8 needs a first-availability receipt and a durable-visibility status other than `UNPROVEN`. §5.1
+     says a result on `PROXY_EOD_BY_DEADLINE` "cannot satisfy" any admission (§8).
+
+     The operator decided that, for price-only closes, a qualified G15's checks stand in place of the clock-2
+     and clock-4 receipts. Those checks are the pinned generation snapshot, the per-request window fence and the
+     agreement checks. Clocks 2–4 stay unknown and are reported as unknown.
+
+     This is a change to the contract's text, so it takes effect as **contract revision 9**
+     (`docs/research/d0-contract-revision-9-draft.json`, with `d0-contract-revision-9-draft.md` and
+     `tests/test_d0_contract_revision9_draft.py`). Applying it needs two things, in either order:
+     - the operator's SSH signature of `docs/research/d0-contract-revision-9.statement`, which names the draft
+       by its sha256;
+     - an ACCEPT of the draft by an independent reviewer session (§10.7).
+
+     Only then does the research owner apply the draft and re-pin the body hash. Until it is applied, a
+     qualified G15 would still face §5.4 and §8 as written.
+   - **OTC scope. Decided by the operator:** not widened. The venue rule (§2.9) refuses every event whose
+     company it does not show listed. Contract revision 9 also writes this into §5.1's universe line.
+5. **Open before qualification:**
+   - **Last bars of ended companies.** These are report-only in this draft (§2.7, §2.8), because an input
+     exclusion would select on the company's future end. **The reviewer** may require an exclusion instead.
+   - **Annual-report covers.** The ruling names three sources, and with them most 2012–2018 events of companies
+     listed before EDGAR are UNKNOWN and refused (§3.7). Adding the 10-K cover's 12(b) table as a fourth source
+     would cover most of them. That is a change to the ruling, so it is **the operator's** decision. Until then
+     those events stay refused.
+   - **The venue rule's limits** (§2.9). The reviewer checks the rule and its audit sample (§3.7). The one limit
+     that leans toward a wrong LISTED is suspension before a Form 25 is filed. **The reviewer** decides whether
+     it is acceptable as reported or needs a further source.
+6. **Not G15's to settle.** The other D1 inputs keep their own gates: clock 4 of `sec.edgar.8k_acceptance`,
    `tiingo.eod_incl_delisted` (as a volume and universe input) and `universe.liquid_us_equity_pit`, and
    the open rulings on universe refusals under §5.4 rule 1 and on the identity rules' use of later data
    (manifest hypotheses D1-F1 and D1-F2). G14 admission and the operator's signature stand.
-6. Nothing in this PR does step 2. The draft's `qualified` is `false` and its state is `DRAFT`.
+7. Nothing in this PR does step 2. The draft's `qualified` is `false` and its state is `DRAFT`.
