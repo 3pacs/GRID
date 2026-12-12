@@ -26,33 +26,64 @@ nothing but a repeat is ever deleted.
 
 This is an operator script, run by hand. It is NOT an alembic migration on
 purpose: GRID's deploy runs ``alembic upgrade head``, so a migration would
-delete rows on merge. Run from the deployed tree with its venv:
+delete rows on merge. It has four modes; only the owner runs the last three.
+
+Runbook (owner-only window: Anik runs it on grid-svr, outside Hermes's daily
+enrichment, with no other agent or job writing wealth_flows):
 
     cd /data/grid_v4/grid_release
-    ../grid_venv-314/bin/python scripts/dedupe_wealth_flows.py              # dry run (default)
-    ../grid_venv-314/bin/python scripts/dedupe_wealth_flows.py --apply --expect-duplicates N
+    PY=../grid_venv-314/bin/python
 
---apply needs the duplicate count the dry run printed, and refuses if the
-count under the table lock differs. In ONE transaction it waits at most
-10 s to take a SHARE ROW EXCLUSIVE lock (lock_timeout: writers then wait
-for this transaction, readers do not; if a writer holds the table longer,
-the script gives up and changes nothing), checks that to_entity is NOT NULL
-and that any existing object named uq_wealth_flows_natural_key is exactly
-the expected valid unique index on wealth_flows (anything else is refused
-before a change), re-checks the counts, copies every row it will delete
-into a backup table (wealth_flows_dupes_YYYYMMDD, refused if it exists),
-deletes them, checks the counts, and creates the index. Any failed check
-rolls everything back. VACUUM (ANALYZE) runs after the commit unless
---no-vacuum. A second run finds nothing to do.
-
-To undo (before anything relies on the index):
-    DROP INDEX uq_wealth_flows_natural_key;
-    INSERT INTO wealth_flows SELECT * FROM wealth_flows_dupes_YYYYMMDD;
+1. Dry run (default, read-only transaction). Note ``duplicates`` (N):
+       $PY scripts/dedupe_wealth_flows.py
+2. Apply:
+       $PY scripts/dedupe_wealth_flows.py --apply --expect-duplicates N
+   In ONE transaction it waits at most 10 s to take a SHARE ROW EXCLUSIVE
+   lock (lock_timeout is an upper bound on acquiring the lock: writers then
+   wait for this transaction, readers do not; if a writer holds the table
+   longer, the script gives up and changes nothing), checks that to_entity
+   is NOT NULL and that any existing object named uq_wealth_flows_natural_key
+   is exactly the expected valid unique index on wealth_flows (anything else
+   is refused before a change), re-checks the counts, copies every row it
+   will delete into a backup table (wealth_flows_dupes_YYYYMMDD, refused if
+   it exists), deletes them, checks the counts, and creates the index. Any
+   failed check rolls everything back. The JSON it prints right after the
+   COMMIT is the receipt: keep the backup table name, the before/after
+   counts, ``"index": "valid"``, ``backup_table`` (schema-qualified),
+   ``backup_rows`` and ``backup_digest`` before any other step: the digest
+   (sha256 over every backup row's canonical text in id order, see
+   table_digest) is what a restore checks to know it is this apply's
+   backup. Apply never runs VACUUM. A second apply finds nothing to do.
+   From here until the writers move to an explicit ON CONFLICT on this
+   index (a follow-up), a writer run that overlaps another and writes a
+   flow the other already stored fails on the index instead of storing it
+   twice; sequential runs skip stored flows as before.
+3. Maintenance, separately and only after step 2's receipt is kept:
+       $PY scripts/dedupe_wealth_flows.py --vacuum
+   VACUUM (ANALYZE) outside any transaction. If it fails, the cleanup is
+   still committed: never re-run --apply because a VACUUM failed.
+4. Undo, only if needed. Pause the writers first, then:
+       $PY scripts/dedupe_wealth_flows.py --restore --backup-table SCHEMA.wealth_flows_dupes_YYYYMMDD \
+           --expect-restore N --expect-digest sha256:...
+   with the receipt's backup_table, backup_rows and backup_digest. In ONE
+   transaction it waits at most 10 s for an EXCLUSIVE lock on wealth_flows
+   (writers blocked, plain reads allowed) and takes a SHARE lock on the
+   backup; checks the backup's qualified name, columns and row count (= N),
+   that none of its ids is already in wealth_flows, and that its digest is
+   the receipt's (a backup of the same shape and count whose rows differ is
+   refused here); checks that the index is exactly the expected valid
+   index; only then drops it, reinserts the backup rows by explicit
+   columns, and checks the row delta (= N), the digest of the rows now in
+   wealth_flows under the backup's ids, and that the index is gone, before
+   COMMIT.
+   Any error rolls back, so the rows and the index stay as they were. The
+   backup table is kept; drop it by hand only after the restore is checked.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -120,6 +151,34 @@ _TO_ENTITY_NOT_NULL_SQL = """
     WHERE attrelid = 'wealth_flows'::regclass AND attname = 'to_entity' AND NOT attisdropped
 """
 _TABLE_EXISTS_SQL = "SELECT to_regclass(:name) IS NOT NULL"
+# The columns restore copies, by name, in table order; the backup must match
+# wealth_flows column for column (names and types).
+COLUMNS = ("id", "from_actor", "to_entity", "amount_estimate", "confidence",
+           "evidence", "flow_date", "implication", "created_at")
+_COLUMNS = ", ".join(COLUMNS)
+_TABLE_COLUMNS_SQL = """
+    SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute
+    WHERE attrelid = CAST(:table AS regclass) AND attnum > 0 AND NOT attisdropped
+    ORDER BY attnum
+"""
+# A table's schema-qualified name, as the catalog resolves it.
+_QUALIFIED_TABLE_SQL = """
+    SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = to_regclass(:name)
+"""
+# One canonical text per row: a JSON array of COLUMNS in that order, as
+# PostgreSQL renders it with TimeZone UTC (jsonb text has no raw newline, so
+# newline-separated lines are unambiguous).
+_ROW_TEXT_SQL = f"jsonb_build_array({_COLUMNS})::text"
+
+# The index, schema-qualified in wealth_flows' own schema (never another
+# schema's same-named object on the search_path).
+_QUALIFIED_INDEX_SQL = """
+    SELECT quote_ident(n.nspname) || '.' || quote_ident(:name)
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = 'wealth_flows'::regclass
+"""
 
 
 class Refused(RuntimeError):
@@ -170,14 +229,40 @@ def survey(conn: Any) -> dict[str, Any]:
     }
 
 
+def _check_backup_name(backup_table: str, *, qualified: bool = False) -> None:
+    if qualified:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]*\.wealth_flows_dupes_[a-z0-9_]+", backup_table):
+            raise Refused(f"backup table name {backup_table!r} must be <schema>.wealth_flows_dupes_<a-z0-9_>, "
+                          "as apply's receipt printed it")
+    elif not re.fullmatch(r"wealth_flows_dupes_[a-z0-9_]+", backup_table):
+        raise Refused(f"backup table name {backup_table!r} must be wealth_flows_dupes_<a-z0-9_>")
+
+
+def table_digest(conn: Any, from_sql: str) -> tuple[int, str]:
+    """(rows, 'sha256:<hex>') over the rows of ``from_sql`` in id order.
+
+    sha256 of each row's canonical text (_ROW_TEXT_SQL) followed by a newline,
+    streamed in id order. Runs inside the caller's transaction and sets its
+    TimeZone to UTC first, so created_at renders the same way every time.
+    ``from_sql`` is a table name or subquery built by this module, never input.
+    """
+    conn.execute(text("SET LOCAL TimeZone = 'UTC'"))
+    digest, rows = hashlib.sha256(), 0
+    result = conn.execute(text(  # nosec B608 - built here
+        f"SELECT {_ROW_TEXT_SQL} FROM {from_sql} ORDER BY id").execution_options(stream_results=True))
+    for (line,) in result:
+        digest.update(line.encode("utf-8") + b"\n")
+        rows += 1
+    return rows, "sha256:" + digest.hexdigest()
+
+
 def apply(conn: Any, *, expect_duplicates: int, backup_table: str) -> dict[str, Any]:
     """Delete the duplicates and create the index, inside the caller's transaction.
 
     Raises Refused (the caller rolls back) on any failed check; every check
     that can refuse runs before the first change.
     """
-    if not re.fullmatch(r"wealth_flows_dupes_[a-z0-9_]+", backup_table):
-        raise Refused(f"backup table name {backup_table!r} must be wealth_flows_dupes_<a-z0-9_>")
+    _check_backup_name(backup_table)
     conn.execute(text("SET LOCAL lock_timeout = '10s'"))
     conn.execute(text("SET LOCAL statement_timeout = '30min'"))
     conn.execute(text("LOCK TABLE wealth_flows IN SHARE ROW EXCLUSIVE MODE"))
@@ -205,14 +290,79 @@ def apply(conn: Any, *, expect_duplicates: int, backup_table: str) -> dict[str, 
     )).rowcount
     if not (backed_up == deleted == before["duplicates"]):
         raise Refused(f"backed up {backed_up}, deleted {deleted}, expected {before['duplicates']}")
+    qualified = conn.execute(text(_QUALIFIED_TABLE_SQL), {"name": backup_table}).scalar()
+    digest_rows, digest = table_digest(conn, qualified)
+    if digest_rows != backed_up:
+        raise Refused(f"digest read {digest_rows} backup rows, expected {backed_up}")
     if before["index"] == "absent":
         conn.execute(text(INDEX_SQL))
     after = survey(conn)
     if (after["duplicates"] or after["rows"] != before["distinct_flows"]
             or after["distinct_flows"] != before["distinct_flows"] or after["index"] != "valid"):
         raise Refused(f"after the delete: {after}")
-    return {"action": "applied", "backup_table": backup_table, "deleted": deleted,
-            "before": before, "after": after}
+    return {"action": "applied", "backup_table": qualified, "backup_rows": backed_up,
+            "backup_digest": digest, "deleted": deleted, "before": before, "after": after}
+
+
+def restore(conn: Any, *, backup_table: str, expect_rows: int, expect_digest: str) -> dict[str, Any]:
+    """Undo apply inside the caller's transaction: drop the index, put the backup rows back.
+
+    ``backup_table``, ``expect_rows`` and ``expect_digest`` are apply's
+    receipt: backup_table (schema-qualified), backup_rows, backup_digest.
+    Raises Refused (the caller rolls back) on any failed check; every check
+    on the backup, its digest included, runs before the DROP INDEX. A
+    failure after it (the insert, or a count or digest check) also rolls
+    back, so the rows and the index are left exactly as they were.
+    """
+    _check_backup_name(backup_table, qualified=True)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", expect_digest):
+        raise Refused(f"expected digest {expect_digest!r} must be sha256:<64 hex>, as apply's receipt printed it")
+    conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+    conn.execute(text("SET LOCAL statement_timeout = '30min'"))
+    conn.execute(text("LOCK TABLE wealth_flows IN EXCLUSIVE MODE"))
+    if not conn.execute(text(_TABLE_EXISTS_SQL), {"name": backup_table}).scalar():
+        raise Refused(f"backup table {backup_table} does not exist")
+    conn.execute(text(f"LOCK TABLE {backup_table} IN SHARE MODE"))  # nosec B608 - name matched above
+    live = [tuple(r) for r in conn.execute(text(_TABLE_COLUMNS_SQL), {"table": "wealth_flows"})]
+    backup = [tuple(r) for r in conn.execute(text(_TABLE_COLUMNS_SQL), {"table": backup_table})]
+    if [c for c, _ in live] != list(COLUMNS) or backup != live:
+        raise Refused(f"columns differ: wealth_flows {live}, {backup_table} {backup}")
+    counts = conn.execute(text(  # nosec B608 - name matched above
+        f"SELECT count(*) AS n, count(DISTINCT id) AS ids, "
+        f"count(*) FILTER (WHERE id IN (SELECT id FROM wealth_flows)) AS present "
+        f"FROM {backup_table}"
+    )).mappings().one()
+    if counts["n"] != expect_rows:
+        raise Refused(f"expected {expect_rows} rows in {backup_table}, found {counts['n']}")
+    if counts["ids"] != counts["n"] or counts["present"]:
+        raise Refused(f"{backup_table}: {counts['n']} rows, {counts['ids']} distinct ids, "
+                      f"{counts['present']} ids already in wealth_flows")
+    digest_rows, digest = table_digest(conn, backup_table)
+    if digest_rows != expect_rows or digest != expect_digest:
+        raise Refused(f"{backup_table} digest is {digest} over {digest_rows} rows, "
+                      f"not the receipt's {expect_digest}: not this apply's backup")
+    state = index_state(conn)
+    if state != "valid":
+        raise Refused(f"{INDEX_NAME} is {state}, not the expected valid index")
+    rows_before = int(conn.execute(text("SELECT count(*) FROM wealth_flows")).scalar())
+
+    conn.execute(text("DROP INDEX " + conn.execute(text(_QUALIFIED_INDEX_SQL), {"name": INDEX_NAME}).scalar()))
+    inserted = conn.execute(text(  # nosec B608 - name matched above; fixed column list
+        f"INSERT INTO wealth_flows ({_COLUMNS}) SELECT {_COLUMNS} FROM {backup_table} ORDER BY id"
+    )).rowcount
+    rows_after = int(conn.execute(text("SELECT count(*) FROM wealth_flows")).scalar())
+    after = index_state(conn)
+    if not (inserted == rows_after - rows_before == expect_rows) or after != "absent":
+        raise Refused(f"inserted {inserted}, rows {rows_before} -> {rows_after}, index {after}; "
+                      f"expected {expect_rows} and absent")
+    # The rows now under the backup's ids must be the backup, byte for byte.
+    put_back = table_digest(conn, f"(SELECT {_COLUMNS} FROM wealth_flows "  # nosec B608 - name matched above
+                                  f"WHERE id IN (SELECT id FROM {backup_table})) restored")
+    if put_back != (expect_rows, expect_digest):
+        raise Refused(f"restored rows digest {put_back[1]} over {put_back[0]} rows, expected {expect_digest}")
+    return {"action": "restored", "backup_table": backup_table, "restored": inserted,
+            "rows_before": rows_before, "rows_after": rows_after, "index": after,
+            "digest": expect_digest, "backup_kept": True}
 
 
 def vacuum(engine: Any) -> None:
@@ -222,15 +372,26 @@ def vacuum(engine: Any) -> None:
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--apply", action="store_true", help="Delete the duplicates and create the index.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="Delete the duplicates and create the index.")
+    mode.add_argument("--vacuum", action="store_true", help="Only VACUUM (ANALYZE) wealth_flows.")
+    mode.add_argument("--restore", action="store_true", help="Undo --apply from its backup table.")
     parser.add_argument("--expect-duplicates", type=int,
                         help="Required with --apply: the duplicate count the dry run printed.")
-    parser.add_argument("--backup-table", default=None, help="Default wealth_flows_dupes_<UTC date>.")
-    parser.add_argument("--no-vacuum", action="store_true", help="Skip VACUUM (ANALYZE) after the commit.")
+    parser.add_argument("--expect-restore", type=int,
+                        help="Required with --restore: apply's receipt 'backup_rows'.")
+    parser.add_argument("--expect-digest", default=None,
+                        help="Required with --restore: apply's receipt 'backup_digest' (sha256:...).")
+    parser.add_argument("--backup-table", default=None,
+                        help="--apply: default wealth_flows_dupes_<UTC date>. Required with --restore: "
+                             "the receipt's schema-qualified 'backup_table'.")
     parser.add_argument("--db-url", default=None, help="Default: config.settings.DB_URL.")
     args = parser.parse_args(argv)
     if args.apply and args.expect_duplicates is None:
         parser.error("--apply needs --expect-duplicates N (the count the dry run printed)")
+    if args.restore and None in (args.backup_table, args.expect_restore, args.expect_digest):
+        parser.error("--restore needs --backup-table SCHEMA.NAME, --expect-restore N and --expect-digest "
+                     "(all three from apply's receipt)")
     return args
 
 
@@ -243,7 +404,11 @@ def main(argv: list[str] | None = None) -> int:
         url = settings.DB_URL
     engine = create_engine(url)
     try:
-        if not args.apply:
+        if args.vacuum:
+            vacuum(engine)
+            print(json.dumps({"action": "vacuumed"}, indent=2))
+            return 0
+        if not (args.apply or args.restore):
             with engine.connect() as conn:
                 conn.execute(text("SET TRANSACTION READ ONLY"))
                 report = {"action": "dry_run", **survey(conn)}
@@ -251,15 +416,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             with engine.begin() as conn:
-                report = apply(conn, expect_duplicates=args.expect_duplicates,
-                               backup_table=args.backup_table or default_backup_table())
+                if args.apply:
+                    report = apply(conn, expect_duplicates=args.expect_duplicates,
+                                   backup_table=args.backup_table or default_backup_table())
+                else:
+                    report = restore(conn, backup_table=args.backup_table, expect_rows=args.expect_restore,
+                                     expect_digest=args.expect_digest)
         except Refused as exc:
             print(json.dumps({"action": "refused", "reason": str(exc), "changed": False}, indent=2))
             return 2
-        if report["action"] == "applied" and not args.no_vacuum:
-            vacuum(engine)
-            report["vacuumed"] = True
-        print(json.dumps(report, indent=2))
+        # Committed: print the receipt at once (nothing else runs after it).
+        print(json.dumps(report, indent=2), flush=True)
         return 0
     finally:
         engine.dispose()

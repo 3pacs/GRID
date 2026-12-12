@@ -577,6 +577,8 @@ def test_dedupe_survey_then_apply_keeps_the_lowest_id_of_each_flow(copies):
     with copies.begin() as conn:
         out = dd.apply(conn, expect_duplicates=7, backup_table="wealth_flows_dupes_test")
     assert out["action"] == "applied" and out["deleted"] == 7
+    assert out["backup_table"] == f"{_schema(copies)}.wealth_flows_dupes_test" and out["backup_rows"] == 7
+    assert out["backup_digest"] == _sql_digest(copies, out["backup_table"])
     assert out["after"] == {"rows": 6, "distinct_flows": 6, "duplicates": 0,
                             "conflicting_keys": 0, "index": "valid"}
     kept, backed_up = _ids(copies), _ids(copies, "wealth_flows_dupes_test")
@@ -695,3 +697,198 @@ def test_after_the_index_a_colliding_writer_fails_instead_of_duplicating(copies,
         assert enrich._upsert_flow(conn, "ins_jane_doe", "corp_ACME", 1000.0, "derived",
                                    date(2026, 12, 1), "Insider sold $1,000 of ACME") is False
     assert _count(copies) == 6
+
+
+# ── dedupe operator kit: locked restore, VACUUM apart from apply ─────────────
+
+
+def _schema(engine):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT current_schema()")).scalar()
+
+
+def _sql_digest(engine, table):
+    """The receipt's digest computed a second way, in one SQL statement."""
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL TimeZone = 'UTC'"))
+        hexed = conn.execute(text(  # nosec B608 - test-built name
+            "SELECT encode(sha256(convert_to(string_agg(jsonb_build_array(id, from_actor, to_entity, "
+            "amount_estimate, confidence, evidence, flow_date, implication, created_at)::text || E'\\n', '' "
+            f"ORDER BY id), 'UTF8')), 'hex') FROM {table}")).scalar()
+    return f"sha256:{hexed}"
+
+
+def _applied(copies):
+    dd = _dedupe()
+    with copies.begin() as conn:
+        receipt = dd.apply(conn, expect_duplicates=7, backup_table="wealth_flows_dupes_test")
+    return dd, receipt
+
+
+def _restore(dd, engine, receipt, timezone=None, **override):
+    args = {"backup_table": receipt["backup_table"], "expect_rows": receipt["backup_rows"],
+            "expect_digest": receipt["backup_digest"], **override}
+    with engine.begin() as conn:
+        if timezone:   # an operator session in another time zone
+            conn.execute(text(f"SET TimeZone = '{timezone}'"))
+        return dd.restore(conn, **args)
+
+
+def _index(engine):
+    with engine.connect() as conn:
+        return _dedupe().index_state(conn)
+
+
+def test_restore_puts_every_row_back_and_drops_the_index(copies):
+    all_ids = _ids(copies)
+    dd, receipt = _applied(copies)
+    assert len(_ids(copies)) == 6 and _index(copies) == "valid"
+    out = _restore(dd, copies, receipt, timezone="America/Los_Angeles")   # the digest pins UTC itself
+    assert out == {"action": "restored", "backup_table": receipt["backup_table"], "restored": 7,
+                   "rows_before": 6, "rows_after": 13, "index": "absent",
+                   "digest": receipt["backup_digest"], "backup_kept": True}
+    assert _ids(copies) == all_ids and _index(copies) == "absent"
+    assert len(_ids(copies, "wealth_flows_dupes_test")) == 7     # the backup is kept
+    # A second restore is refused: the index is gone and every id is back.
+    with pytest.raises(dd.Refused, match="7 ids already in wealth_flows"):
+        _restore(dd, copies, receipt)
+    assert _ids(copies) == all_ids
+
+
+def test_restore_refuses_before_any_change(copies):
+    dd, receipt = _applied(copies)
+    kept = _ids(copies)
+    schema = _schema(copies)
+
+    def refused(match, **override):
+        with pytest.raises(dd.Refused, match=match):
+            _restore(dd, copies, receipt, **override)
+        assert _ids(copies) == kept and _index(copies) == "valid"
+
+    refused("expected 6 rows", expect_rows=6)
+    refused("does not exist", backup_table=f"{schema}.wealth_flows_dupes_nope")
+    refused("backup table name", backup_table="wealth_flows; DROP TABLE actors")
+    refused("must be <schema>.wealth_flows_dupes_", backup_table="wealth_flows_dupes_test")   # unqualified
+    refused("expected digest", expect_digest="sha256:abc")
+    refused("not this apply's backup", expect_digest="sha256:" + "0" * 64)
+    with copies.begin() as conn:      # a backup id that is live again (as another flow)
+        conn.execute(text("INSERT INTO wealth_flows (id, to_entity, implication) "
+                          "SELECT min(id), 'corp_BETA', 'another flow' FROM wealth_flows_dupes_test"))
+    with pytest.raises(dd.Refused, match="1 ids already in wealth_flows"):
+        _restore(dd, copies, receipt)
+    with copies.begin() as conn:
+        conn.execute(text("DELETE FROM wealth_flows WHERE implication = 'another flow'"))
+    with copies.begin() as conn:      # a backup whose columns differ
+        conn.execute(text("CREATE TABLE wealth_flows_dupes_wide AS SELECT *, 1 AS extra FROM wealth_flows_dupes_test"))
+    refused("columns differ", backup_table=f"{schema}.wealth_flows_dupes_wide")
+    with copies.begin() as conn:      # the index is not the expected one
+        conn.execute(text("DROP INDEX uq_wealth_flows_natural_key"))
+    with pytest.raises(dd.Refused, match="is absent, not the expected valid index"):
+        _restore(dd, copies, receipt)
+    assert _ids(copies) == kept
+
+
+def test_restore_refuses_a_same_shaped_backup_whose_rows_differ(copies):
+    # Codex DEC12-0110: name, schema, count and unoccupied ids do not prove the
+    # backup is this apply's. A table of the same shape and count whose
+    # payload differs anywhere must refuse before any write.
+    dd, receipt = _applied(copies)
+    kept, backup = _ids(copies), receipt["backup_table"]
+    with copies.begin() as conn:     # an untouched copy, to reset the backup between changes
+        conn.execute(text(f"CREATE TABLE pristine AS SELECT * FROM {backup}"))  # nosec B608
+    for change in (
+        "SET implication = implication || ' '",                       # one character of text
+        "SET evidence = '[{\"x\": 1}]'",                             # jsonb payload
+        "SET amount_estimate = amount_estimate + 0.0001",              # a number
+        "SET created_at = created_at + interval '1 microsecond'",      # metadata only
+        "SET confidence = NULL",                                       # a value to NULL
+    ):
+        with copies.begin() as conn:
+            conn.execute(text(f"UPDATE {backup} {change} WHERE id = (SELECT min(id) FROM {backup})"))  # nosec B608
+        with pytest.raises(dd.Refused, match="not this apply's backup"):
+            _restore(dd, copies, receipt)
+        assert _ids(copies) == kept and _index(copies) == "valid"
+        with copies.begin() as conn:   # put the backup back as it was for the next change
+            conn.execute(text(f"DELETE FROM {backup}"))  # nosec B608
+            conn.execute(text(f"INSERT INTO {backup} SELECT * FROM pristine"))  # nosec B608
+    with copies.begin() as conn:       # the same rows, two of them with their ids swapped
+        a, b = conn.execute(text(  # nosec B608
+            f"SELECT min(id), (SELECT min(id) FROM {backup} WHERE implication <> "
+            f"(SELECT implication FROM {backup} ORDER BY id LIMIT 1)) FROM {backup}")).one()
+        conn.execute(text(f"UPDATE {backup} SET id = -1 WHERE id = :a"), {"a": a})  # nosec B608
+        conn.execute(text(f"UPDATE {backup} SET id = :a WHERE id = :b"), {"a": a, "b": b})  # nosec B608
+        conn.execute(text(f"UPDATE {backup} SET id = :b WHERE id = -1"), {"b": b})  # nosec B608
+    with pytest.raises(dd.Refused, match="not this apply's backup"):
+        _restore(dd, copies, receipt)
+    assert _ids(copies) == kept and _index(copies) == "valid"
+
+
+def test_restore_refuses_when_the_rows_put_back_are_not_the_backup(copies):
+    # A trigger that rewrites a row on its way in: the post-insert digest
+    # catches it and the whole restore rolls back.
+    dd, receipt = _applied(copies)
+    kept = _ids(copies)
+    with copies.begin() as conn:
+        conn.execute(text("""
+            CREATE FUNCTION rewrite_insert() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN NEW.implication := 'rewritten'; RETURN NEW; END $$
+        """))
+        conn.execute(text("CREATE TRIGGER rewrite BEFORE INSERT ON wealth_flows "
+                          "FOR EACH ROW EXECUTE FUNCTION rewrite_insert()"))
+    with pytest.raises(dd.Refused, match="restored rows digest"):
+        _restore(dd, copies, receipt)
+    assert _ids(copies) == kept and _index(copies) == "valid"
+
+
+def test_a_failed_restore_insert_leaves_rows_and_index_unchanged(copies):
+    # Codex 2026-12-11: rehearse a restore whose INSERT fails after the
+    # DROP INDEX. One transaction: the index and the rows stay as they were.
+    from sqlalchemy.exc import DBAPIError
+
+    dd, receipt = _applied(copies)
+    kept = _ids(copies)
+    with copies.begin() as conn:
+        conn.execute(text("""
+            CREATE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'rehearsed insert failure'; END $$
+        """))
+        conn.execute(text("CREATE TRIGGER refuse BEFORE INSERT ON wealth_flows "
+                          "FOR EACH ROW EXECUTE FUNCTION refuse_insert()"))
+    with pytest.raises(DBAPIError, match="rehearsed insert failure"):
+        _restore(dd, copies, receipt)
+    assert _ids(copies) == kept and _index(copies) == "valid"
+    assert len(_ids(copies, "wealth_flows_dupes_test")) == 7
+
+
+def test_cli_apply_prints_the_receipt_and_never_vacuums(copies, capsys, monkeypatch):
+    import json
+
+    dd = _dedupe()
+    with copies.connect() as conn:
+        schema = conn.execute(text("SELECT current_schema()")).scalar()
+    url = make_url(_TEST_DB_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+    url = url.render_as_string(hide_password=False)
+    vacuums = []
+    monkeypatch.setattr(dd, "vacuum", lambda engine: vacuums.append(engine))
+    assert dd.main(["--db-url", url, "--apply", "--expect-duplicates", "7",
+                    "--backup-table", "wealth_flows_dupes_test"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["action"] == "applied" and receipt["after"]["index"] == "valid"
+    assert receipt["backup_table"] == f"{schema}.wealth_flows_dupes_test" and receipt["backup_rows"] == 7
+    assert receipt["backup_digest"] == _sql_digest(copies, receipt["backup_table"])
+    assert "vacuumed" not in receipt and vacuums == []
+    assert dd.main(["--db-url", url, "--vacuum"]) == 0 and len(vacuums) == 1
+    assert json.loads(capsys.readouterr().out) == {"action": "vacuumed"}
+    restore = ["--db-url", url, "--restore", "--backup-table", receipt["backup_table"],
+               "--expect-digest", receipt["backup_digest"], "--expect-restore"]
+    assert dd.main([*restore, "6"]) == 2
+    assert json.loads(capsys.readouterr().out)["action"] == "refused"
+    assert dd.main([*restore, "7"]) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "restored"
+    assert _index(copies) == "absent" and len(_ids(copies)) == 13
+    for bad in (["--restore"], ["--restore", "--backup-table", "wealth_flows_dupes_test"],
+                ["--restore", "--backup-table", "s.wealth_flows_dupes_test", "--expect-restore", "7"],
+                ["--apply", "--vacuum", "--expect-duplicates", "7"], ["--apply", "--no-vacuum",
+                                                                       "--expect-duplicates", "7"]):
+        with pytest.raises(SystemExit):
+            dd._parse_args(bad)
