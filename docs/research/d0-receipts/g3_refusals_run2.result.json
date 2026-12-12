@@ -1,0 +1,771 @@
+{
+ "audit_development_only": {
+  "per_pool": 15,
+  "samples": {
+   "identity_look_ahead": [
+    {
+     "accession": "0000899140-12-000385",
+     "checks": [
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "89439"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000001040",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "MLI"
+    },
+    {
+     "accession": "0000930413-13-003935",
+     "checks": [
+      "REUSED_TICKER"
+     ],
+     "ciks": [
+      "908937"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000579",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "SIRI"
+    },
+    {
+     "accession": "0001002105-15-000011",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A",
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "1143155"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000009574",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "XBKS"
+    },
+    {
+     "accession": "0001104659-12-026523",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A"
+     ],
+     "ciks": [
+      "924901",
+      "1067063"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001335",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "VRE"
+    },
+    {
+     "accession": "0001104659-16-159470",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A"
+     ],
+     "ciks": [
+      "844161"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000001304",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "APEX"
+    },
+    {
+     "accession": "0001104659-17-010847",
+     "checks": [
+      "REUSED_TICKER"
+     ],
+     "ciks": [
+      "1574774"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000001123",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "BEAT"
+    },
+    {
+     "accession": "0001144204-18-033843",
+     "checks": [
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "1471265"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000009178",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "NWBI"
+    },
+    {
+     "accession": "0001157523-12-003528",
+     "checks": [
+      "REUSED_TICKER"
+     ],
+     "ciks": [
+      "869986"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000000742",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "API"
+    },
+    {
+     "accession": "0001157523-15-001297",
+     "checks": [
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "1595262"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000006215",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "IMS"
+    },
+    {
+     "accession": "0001178913-17-002009",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A"
+     ],
+     "ciks": [
+      "1158780"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000011976",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "PLUR"
+    },
+    {
+     "accession": "0001193125-14-403275",
+     "checks": [
+      "REUSED_TICKER"
+     ],
+     "ciks": [
+      "1557421"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000009346",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "RXDX"
+    },
+    {
+     "accession": "0001193125-15-260444",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A",
+      "OTHER_FILE_UNEXPLAINED_AT_A"
+     ],
+     "ciks": [
+      "708818"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000073297",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "NXGN"
+    },
+    {
+     "accession": "0001193125-16-473763",
+     "checks": [
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "1524741"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000002615",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "SLCA"
+    },
+    {
+     "accession": "0001262823-17-000014",
+     "checks": [
+      "CONTESTED_TICKER_ROW"
+     ],
+     "ciks": [
+      "1262823"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000002992",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "WLK"
+    },
+    {
+     "accession": "0001437749-17-014722",
+     "checks": [
+      "LATER_TICKER",
+      "OWNER_NOT_AT_A",
+      "OTHER_FILE_UNEXPLAINED_AT_A"
+     ],
+     "ciks": [
+      "1053691"
+     ],
+     "g3_status": "BELOW_FLOOR",
+     "perma": "US000000040208",
+     "reason": "IDENTITY_LOOK_AHEAD",
+     "ticker": "CRVO"
+    }
+   ],
+   "member_venue_not_listed": [
+    {
+     "accession": "0000868611-15-000031",
+     "checks": [],
+     "ciks": [
+      "868611"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000002653",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "SONC"
+    },
+    {
+     "accession": "0000947871-12-000385",
+     "checks": [],
+     "ciks": [
+      "861361"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001124",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "BEAV"
+    },
+    {
+     "accession": "0000947871-12-000552",
+     "checks": [],
+     "ciks": [
+      "861361"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001124",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "BEAV"
+    },
+    {
+     "accession": "0001104659-12-022873",
+     "checks": [],
+     "ciks": [
+      "1451505"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000413",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "RIG"
+    },
+    {
+     "accession": "0001104659-12-057000",
+     "checks": [],
+     "ciks": [
+      "888228"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000002096",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "KMP"
+    },
+    {
+     "accession": "0001104659-17-003081",
+     "checks": [],
+     "ciks": [
+      "51143"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000133",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "IBM"
+    },
+    {
+     "accession": "0001104659-18-005724",
+     "checks": [],
+     "ciks": [
+      "7789"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000008533",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "ASB"
+    },
+    {
+     "accession": "0001171843-18-004648",
+     "checks": [],
+     "ciks": [
+      "1094739"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001737",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "FNSR"
+    },
+    {
+     "accession": "0001193125-12-304810",
+     "checks": [],
+     "ciks": [
+      "1393818"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000008596",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "BX"
+    },
+    {
+     "accession": "0001193125-18-301439",
+     "checks": [],
+     "ciks": [
+      "1393818"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000008596",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "BX"
+    },
+    {
+     "accession": "0001404912-17-000018",
+     "checks": [],
+     "ciks": [
+      "1386926",
+      "1404912"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000006408",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "KKR"
+    },
+    {
+     "accession": "0001552000-16-000124",
+     "checks": [],
+     "ciks": [
+      "1552000"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000009118",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "MPLX"
+    },
+    {
+     "accession": "0001558370-17-006690",
+     "checks": [],
+     "ciks": [
+      "1451505"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000413",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "RIG"
+    },
+    {
+     "accession": "0001564590-17-007847",
+     "checks": [],
+     "ciks": [
+      "7431"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000816",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "AWI"
+    },
+    {
+     "accession": "0001628280-18-013780",
+     "checks": [],
+     "ciks": [
+      "1576263"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000009124",
+     "reason": "VENUE_NOT_LISTED",
+     "ticker": "MRTX"
+    }
+   ],
+   "member_venue_unknown": [
+    {
+     "accession": "0000714603-16-000046",
+     "checks": [],
+     "ciks": [
+      "714603"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000008738",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "DST"
+    },
+    {
+     "accession": "0001014473-15-000072",
+     "checks": [],
+     "ciks": [
+      "1014473"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000332",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "VRSN"
+    },
+    {
+     "accession": "0001104659-12-002435",
+     "checks": [],
+     "ciks": [
+      "794323"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000385",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "LVLT"
+    },
+    {
+     "accession": "0001104659-12-011357",
+     "checks": [],
+     "ciks": [
+      "887596"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001228",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "CAKE"
+    },
+    {
+     "accession": "0001104659-13-077792",
+     "checks": [],
+     "ciks": [
+      "315293"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000008455",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "AON"
+    },
+    {
+     "accession": "0001104659-13-078986",
+     "checks": [],
+     "ciks": [
+      "1046257"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000002002",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "INGR"
+    },
+    {
+     "accession": "0001104659-14-071068",
+     "checks": [],
+     "ciks": [
+      "1335190"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000006677",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "MHR"
+    },
+    {
+     "accession": "0001104659-18-063746",
+     "checks": [],
+     "ciks": [
+      "77476"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000312",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "PEP"
+    },
+    {
+     "accession": "0001140361-15-016472",
+     "checks": [],
+     "ciks": [
+      "1227654"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000001347",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "CMP"
+    },
+    {
+     "accession": "0001193125-16-557031",
+     "checks": [],
+     "ciks": [
+      "1051470"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000137",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "CCI"
+    },
+    {
+     "accession": "0001193125-16-799152",
+     "checks": [],
+     "ciks": [
+      "726513"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000010945",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "TRCO"
+    },
+    {
+     "accession": "0001193125-17-239266",
+     "checks": [],
+     "ciks": [
+      "1489393"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000437",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "LYB"
+    },
+    {
+     "accession": "0001193125-18-029923",
+     "checks": [],
+     "ciks": [
+      "1489393"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000437",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "LYB"
+    },
+    {
+     "accession": "0001193125-18-052974",
+     "checks": [],
+     "ciks": [
+      "1130310"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000000277",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "CNP"
+    },
+    {
+     "accession": "0001398432-12-000603",
+     "checks": [],
+     "ciks": [
+      "1428205"
+     ],
+     "g3_status": "MEMBER",
+     "perma": "US000000004918",
+     "reason": "VENUE_UNKNOWN",
+     "ticker": "ARR"
+    }
+   ]
+  },
+  "seed": 20261211
+ },
+ "by_class": {
+  "EXCLUDED": 166609,
+  "OUTSIDE_BELOW_FLOOR": 166101,
+  "OUTSIDE_NOT_LISTED": 9620,
+  "READ": 75540
+ },
+ "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
+ "cells": {
+  "D1-F1/development": {
+   "EXCLUDED": 50731,
+   "OUTSIDE_BELOW_FLOOR": 54043,
+   "OUTSIDE_NOT_LISTED": 0,
+   "READ": 21787,
+   "eligible": 72518,
+   "events": 126561,
+   "excluded_by_reason": {
+    "AMBIGUOUS_CO_REGISTRANTS": 12,
+    "AMBIGUOUS_PRICE_FILE": 160,
+    "CONFLICTING_PRICE_FILES": 234,
+    "FILE_NOT_OWNED": 5714,
+    "IDENTITY_LOOK_AHEAD": 19699,
+    "INSUFFICIENT_HISTORY": 887,
+    "MISSING_BAR": 244,
+    "MULTIPLE_SHARE_CLASSES": 355,
+    "NO_PRICE_FILE_AT_A": 15066,
+    "NO_SECURITY_MASTER": 2574,
+    "NO_TICKER_AT_A": 3434,
+    "VENUE_NOT_LISTED": 989,
+    "VENUE_UNKNOWN": 1363
+   },
+   "identity_checks_failed": {
+    "CONTESTED_TICKER_ROW": 6102,
+    "LATER_TICKER": 11312,
+    "OTHER_FILE_UNEXPLAINED_AT_A": 3652,
+    "OWNER_NOT_AT_A": 11349,
+    "REUSED_TICKER": 4941
+   },
+   "identity_look_ahead_by_g3_status": {
+    "BELOW_FLOOR": 14134,
+    "INSUFFICIENT_HISTORY": 280,
+    "MEMBER": 5172,
+    "MISSING_BAR": 113
+   },
+   "identity_only_reused_ticker": 2976,
+   "outside_not_listed_by_g3_status": {},
+   "rule1_exclusion_rate": 0.699564,
+   "rule1_over_10_percent": true
+  },
+  "D1-F1/holdout": {
+   "EXCLUDED": 28014,
+   "OUTSIDE_BELOW_FLOOR": 60666,
+   "OUTSIDE_NOT_LISTED": 2512,
+   "READ": 32569,
+   "eligible": 60583,
+   "events": 123761,
+   "excluded_by_reason": {
+    "AMBIGUOUS_CO_REGISTRANTS": 1,
+    "AMBIGUOUS_PRICE_FILE": 153,
+    "CONFLICTING_PRICE_FILES": 227,
+    "FILE_NOT_OWNED": 2676,
+    "IDENTITY_LOOK_AHEAD": 13981,
+    "INSUFFICIENT_HISTORY": 689,
+    "MISSING_BAR": 129,
+    "MULTIPLE_SHARE_CLASSES": 305,
+    "NO_PRICE_FILE_AT_A": 5426,
+    "NO_SECURITY_MASTER": 565,
+    "NO_TICKER_AT_A": 1643,
+    "VENUE_NOT_LISTED": 855,
+    "VENUE_UNKNOWN": 1364
+   },
+   "identity_checks_failed": {
+    "CONTESTED_TICKER_ROW": 2931,
+    "LATER_TICKER": 6592,
+    "OTHER_FILE_UNEXPLAINED_AT_A": 3763,
+    "OWNER_NOT_AT_A": 6592,
+    "REUSED_TICKER": 5743
+   },
+   "identity_look_ahead_by_g3_status": {
+    "BELOW_FLOOR": 10063,
+    "INSUFFICIENT_HISTORY": 234,
+    "MEMBER": 3640,
+    "MISSING_BAR": 44
+   },
+   "identity_only_reused_ticker": 4394,
+   "outside_not_listed_by_g3_status": {
+    "BELOW_FLOOR": 838,
+    "CONFLICTING_PRICE_FILES": 1,
+    "FILE_NOT_OWNED": 123,
+    "INSUFFICIENT_HISTORY": 5,
+    "MISSING_BAR": 52,
+    "NO_PRICE_FILE_AT_A": 507,
+    "NO_SECURITY_MASTER": 340,
+    "NO_TICKER_AT_A": 646
+   },
+   "rule1_exclusion_rate": 0.462407,
+   "rule1_over_10_percent": true
+  },
+  "D1-F2/development": {
+   "EXCLUDED": 54425,
+   "OUTSIDE_BELOW_FLOOR": 23729,
+   "OUTSIDE_NOT_LISTED": 0,
+   "READ": 9172,
+   "eligible": 63597,
+   "events": 87326,
+   "excluded_by_reason": {
+    "AMBIGUOUS_CO_REGISTRANTS": 18,
+    "AMBIGUOUS_PRICE_FILE": 92,
+    "CONFLICTING_PRICE_FILES": 158,
+    "FILE_NOT_OWNED": 5462,
+    "IDENTITY_LOOK_AHEAD": 12070,
+    "INSUFFICIENT_HISTORY": 750,
+    "MISSING_BAR": 361,
+    "MULTIPLE_SHARE_CLASSES": 259,
+    "NO_PRICE_FILE_AT_A": 19656,
+    "NO_SECURITY_MASTER": 5182,
+    "NO_TICKER_AT_A": 9196,
+    "VENUE_NOT_LISTED": 557,
+    "VENUE_UNKNOWN": 664
+   },
+   "identity_checks_failed": {
+    "CONTESTED_TICKER_ROW": 2942,
+    "LATER_TICKER": 7953,
+    "OTHER_FILE_UNEXPLAINED_AT_A": 2222,
+    "OWNER_NOT_AT_A": 7958,
+    "REUSED_TICKER": 2842
+   },
+   "identity_look_ahead_by_g3_status": {
+    "BELOW_FLOOR": 8856,
+    "INSUFFICIENT_HISTORY": 315,
+    "MEMBER": 2561,
+    "MISSING_BAR": 338
+   },
+   "identity_only_reused_ticker": 1671,
+   "outside_not_listed_by_g3_status": {},
+   "rule1_exclusion_rate": 0.855779,
+   "rule1_over_10_percent": true
+  },
+  "D1-F2/holdout": {
+   "EXCLUDED": 33439,
+   "OUTSIDE_BELOW_FLOOR": 27663,
+   "OUTSIDE_NOT_LISTED": 7108,
+   "READ": 12012,
+   "eligible": 45451,
+   "events": 80222,
+   "excluded_by_reason": {
+    "AMBIGUOUS_CO_REGISTRANTS": 9,
+    "AMBIGUOUS_PRICE_FILE": 124,
+    "CONFLICTING_PRICE_FILES": 170,
+    "FILE_NOT_OWNED": 3441,
+    "IDENTITY_LOOK_AHEAD": 10652,
+    "INSUFFICIENT_HISTORY": 652,
+    "MISSING_BAR": 250,
+    "MULTIPLE_SHARE_CLASSES": 232,
+    "NO_PRICE_FILE_AT_A": 10554,
+    "NO_SECURITY_MASTER": 2107,
+    "NO_TICKER_AT_A": 4181,
+    "VENUE_NOT_LISTED": 501,
+    "VENUE_UNKNOWN": 566
+   },
+   "identity_checks_failed": {
+    "CONTESTED_TICKER_ROW": 1400,
+    "LATER_TICKER": 6731,
+    "OTHER_FILE_UNEXPLAINED_AT_A": 2929,
+    "OWNER_NOT_AT_A": 6731,
+    "REUSED_TICKER": 3659
+   },
+   "identity_look_ahead_by_g3_status": {
+    "BELOW_FLOOR": 8274,
+    "INSUFFICIENT_HISTORY": 380,
+    "MEMBER": 1806,
+    "MISSING_BAR": 192
+   },
+   "identity_only_reused_ticker": 2507,
+   "outside_not_listed_by_g3_status": {
+    "AMBIGUOUS_PRICE_FILE": 5,
+    "BELOW_FLOOR": 1165,
+    "FILE_NOT_OWNED": 399,
+    "INSUFFICIENT_HISTORY": 6,
+    "MISSING_BAR": 119,
+    "NO_PRICE_FILE_AT_A": 1384,
+    "NO_SECURITY_MASTER": 1260,
+    "NO_TICKER_AT_A": 2770
+   },
+   "rule1_exclusion_rate": 0.735715,
+   "rule1_over_10_percent": true
+  }
+ },
+ "classes_jsonl": "development events only (the holdout is counts only)",
+ "classes_jsonl_sha256": "33c0915e316c619e58c60cf6b191900937d04e85b9f6b2af5253de88122c975e",
+ "code": {
+  "dependencies_sha256": {
+   "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+   "analysis/d1_universe.py": "4ef3ac453b4f70ec42978697d058236a899c5d7b2ec7015c7ee8ba1951b6b8e5",
+   "analysis/smallcap_universe.py": "fc509f81786788439b58361cc39e49529b4529a41cbb80b93f77553c1080c5c1",
+   "intelligence/people_events_pipeline/rules.py": "b3d6b86c4dda5cc5ed5f7c1a3d59be2b8137f1d28c00d48adbdf9439a50d0167"
+  },
+  "module_sha256": "7ec9f3b66ff641b608ba5e84261011139a4685e39b73da09e3ccfde97d6599c7",
+  "revision": "0cb67728bbc0a024a1d0814497ffe535cf477697"
+ },
+ "events": 417870,
+ "inputs": {
+  "identifiers_sha256": "4623bb29a4d2da283c48ec993d13a54c88d3383758d5d258b7f63eb76fc70d8a",
+  "meta_sha256": "a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138",
+  "universe_sha256": "247f5fab05859d18723699e69bd40f7c802892ba64e223d45cd140231c3cae9a",
+  "venue_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
+ },
+ "reads": "the sealed G3 run's event rows (status, perma, resolved CIKs; never the dollar volume), the security_master export, the company list's ids and tickers, EDGAR listing evidence and the pinned calendar. No price file, price, volume, return or outcome",
+ "rule": {
+  "look_ahead_checks": [
+   "LATER_TICKER",
+   "OWNER_NOT_AT_A",
+   "REUSED_TICKER",
+   "OTHER_FILE_UNEXPLAINED_AT_A",
+   "CONTESTED_TICKER_ROW"
+  ],
+  "order": "OUTSIDE_NOT_LISTED (for every filer CIK, the last state-moving filing before A is an 8-K cover saying None or showing the common only on an OTC venue), then IDENTITY_LOOK_AHEAD, then OUTSIDE_BELOW_FLOOR, then READ (G3 MEMBER listed through the 61-close request), else EXCLUDED with the venue or G3 reason",
+  "rate": "rule1_exclusion_rate = EXCLUDED / (READ + EXCLUDED) per family and window",
+  "venue_rule": "d1-g15-venue-rule-v1"
+ },
+ "ruling": "operator 2026-12-11 on #1129, 'Yes, all three': (a) missing data counts as a section 5.4 rule 1 exclusion; (b) provably not a member is outside the universe; no evidence either way is (a); an identity link that depends on facts after the acceptance is EXCLUDED as (a), no separate threshold; operator 2026-12-12 on #1129, 'Yes, exclude them': an event whose file's ticker, or another ticker that carries a file and was ever held by the entity of any filer CIK (resolved or not), has a conflict-flagged security_master ticker row open on or after the session before acceptance is EXCLUDED as (a)",
+ "schema": "d1-universe-refusals/2"
+}
