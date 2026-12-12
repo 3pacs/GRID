@@ -1,8 +1,8 @@
 """G15 venue rule, stage 3: apply the rule at every D1 event and count (GRID#1129, owner ruling 2026-12-11).
 
 Read-only and filings only. Reads:
-* stage 1's ``venue_filings.jsonl.gz`` (every listing, removal and registration-change filing of every G2 filer, and
-  their 8-Ks from 2019-05-02), and stage 2's ``raw/`` documents with ``raw.manifest.jsonl`` (each document's sha256
+* stage 1's ``venue_filings.jsonl.gz`` (every listing, removal and registration-change filing of every G2 filer,
+  their 8-Ks from 2019-05-02 and their 10-Ks and 10-KTs from 2010), and stage 2's ``raw/`` documents with ``raw.manifest.jsonl`` (each document's sha256
   is checked before it is parsed);
 * G2's ``acceptance_8k.jsonl`` (sha256 checked against its registered receipt), through ``analysis.d1_universe
   .load_events``: the D1 events, i.e. 8-K accessions accepted 2012-01-01 .. 2025-12-31 (New York date) in family
@@ -11,7 +11,8 @@ Read-only and filings only. Reads:
   closes ending at P-1, the last session whose close is before the acceptance.
 
 No price, return, volume, universe membership or outcome is read. Each event's status is
-``analysis.d1_listing_venue.venue_status`` for each filer CIK. The universe resolves an event to one company; this
+``analysis.d1_listing_venue.venue_status`` for each filer CIK, with the four sources, and again without the 10-K
+covers (the three sources of revision 3), so the change the fourth source makes is counted event by event. The universe resolves an event to one company; this
 receipt does not read the universe, so it reports single-filer events by their one CIK and co-registrant events
 separately.
 
@@ -52,7 +53,13 @@ REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility win
 # drawn; they are pooled with it for the draw, so that sample's documents are unchanged.
 SAMPLES = (("audit_sample", 20261211, 12, False), ("second_audit_sample", 20261212, 6, False),
            ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True),
-           ("proof_sample", 20261215, 20, True), ("after_removal_sample", 20261216, 30, True))
+           ("proof_sample", 20261215, 20, True), ("after_removal_sample", 20261216, 30, True),
+           ("annual_audit_sample", 20261217, 8, True), ("annual_validation_sample", 20261218, 8, True))
+# The 10-K cover (fourth source, operator 2026-12-11) gets its own two samples, by reading: an audit sample to find
+# parser defects, then a validation sample drawn after every fix and hand-checked with the parser frozen. The earlier
+# samples draw from the three sources only, so their documents are unchanged; covers now read as a break for an
+# OTC row beside an exchange row were "listed" when they were drawn, and are pooled with it.
+ANNUAL_SAMPLES = ("annual_audit_sample", "annual_validation_sample")
 # The fifth review of #1671 found covers right after a Form 25 whose delisting footnote read as a listing; random
 # samples by kind barely reach them. The last sample draws 30 of the first 8-K covers each company filed after a
 # removal, any reading. Covers that speak of a delisting were readings "listed" before that fix: they are pooled with
@@ -92,22 +99,23 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
             form, at = r["form"], _accepted(r["accepted"])
             if form in V.BREAK_FORMS:
                 ev = V.Evidence(at, "BREAK", reason=f"{form}: a registration change the rule does not read")
-            elif form in V.REG_FORMS + V.REM_FORMS + V.COVER_FORMS:
+            elif form in V.REG_FORMS + V.REM_FORMS + V.COVER_FORMS + V.ANNUAL_FORMS:
                 m = manifest.get((r["cik"], r["accession"]))
                 if m is None:
-                    if form in V.COVER_FORMS:
-                        continue  # an 8-K the rule does not read (not its stretch's first)
+                    if form in V.COVER_FORMS + V.ANNUAL_FORMS:
+                        continue  # a cover the rule does not read (not its stretch's first)
                     raise SystemExit(f"{r['cik']} {r['accession']}: planned but never read")
                 docs[(form, m["status"])] += 1
                 if m["status"] != "OK":
-                    ev = V.Evidence(at, "NONE" if form in V.COVER_FORMS else "BREAK",
+                    ev = V.Evidence(at, "NONE" if form in V.COVER_FORMS + V.ANNUAL_FORMS else "BREAK",
                                     reason=f"{form}: document {m['status'].lower()}")
                 else:
                     raw = gzip.decompress((out / "raw" / r["cik"] / f"{r['accession']}.gz").read_bytes())
                     if hashlib.sha256(raw).hexdigest() != m["sha256"]:
                         raise SystemExit(f"{r['cik']} {r['accession']}: document does not match its manifest sha256")
                     parse = (V.parse_8a12b if form in V.REG_FORMS else
-                             V.parse_form25 if form in V.REM_FORMS else V.parse_8k_cover)
+                             V.parse_form25 if form in V.REM_FORMS else
+                             V.parse_10k_cover if form in V.ANNUAL_FORMS else V.parse_8k_cover)
                     ev = parse(at, raw)
                     parsed.append({"cik": r["cik"], "accession": r["accession"], "form": form, "kind": ev.kind,
                                    "exchanges": sorted(ev.exchanges), "reason": ev.reason})
@@ -132,6 +140,7 @@ def main(out: Path, acceptance: Path) -> dict:
     basis = collections.Counter()
     multi = collections.Counter()
     proven = collections.Counter()  # events every filer of which is proven unlisted at the acceptance (10.8 rule 4)
+    moved = collections.Counter()  # single-filer events: (window, family, status with three sources, with four)
     ciks_seen, ciks_with_evidence = set(), set()
     for e in events:
         i = cal.session_before(e.acceptance)
@@ -146,6 +155,8 @@ def main(out: Path, acceptance: Path) -> dict:
         year = e.acceptance.astimezone(U.ET).year
         if len(ds) == 1:
             d = ds[0]
+            three = V.venue_status([x for x in by.get(e.ciks[0], []) if x.form not in V.ANNUAL_FORMS], w, e.acceptance)
+            moved[(e.window, e.family, three.status, d.status)] += 1
             single[(e.window, e.family, year, d.status)] += 1
             reasons[(e.window, d.status, d.reason.split(" (")[0])] += 1
             if d.status == V.LISTED:
@@ -159,14 +170,22 @@ def main(out: Path, acceptance: Path) -> dict:
             proven[(e.window, len(e.ciks) > 1, " / ".join(sorted(set(proofs))))] += 1
     assert all(len(c) == 10 for c, _ in ((p["cik"], 0) for p in parsed[:1])), "parsed CIKs are 10-digit strings"
 
-    def sample(seed: int, n: int, exclude: set, by_cover_reading: bool, proof_only: bool) -> dict[str, list[dict]]:
+    def sample(seed: int, n: int, exclude: set, by_cover_reading: bool, proof_only: bool,
+               annual: bool = False) -> dict[str, list[dict]]:
         by_kind = collections.defaultdict(list)
         for p in parsed:
+            if (p["form"] in V.ANNUAL_FORMS) != annual:
+                continue
+            if annual:  # every reading its own group, whatever the kind
+                by_kind[(p["form"], f"{p['kind']} " + ("listed" if p["exchanges"] else
+                                                      p["reason"].split(": ", 1)[-1]))].append(p)
+                continue
             k = p["kind"]
-            if p["reason"] == V.COVER_DELISTING:  # read as listed when the earlier samples were drawn
+            was_listed = p["reason"] in (V.COVER_DELISTING, V.COVER_BOTH)
+            if was_listed:  # read as listed when the earlier samples were drawn
                 k = "COVER"
             if by_cover_reading and k == "COVER":
-                reading = "listed" if p["exchanges"] or p["reason"] == V.COVER_DELISTING else p["reason"]
+                reading = "listed" if p["exchanges"] or was_listed else p["reason"]
                 if reading in (V.COVER_NONE, V.COVER_EMPTY):  # pooled as drawn before the split (see SAMPLES)
                     reading = V.COVER_NONE if p["reason"] == V.COVER_NONE or not proof_only else reading
                 k += " " + reading.removeprefix("8-K: ")
@@ -200,7 +219,7 @@ def main(out: Path, acceptance: Path) -> dict:
     samples, seen = {}, set()
     for name, seed, n, by_cover in SAMPLES:
         docs_ = (sample_after_removal(seed, n, seen) if name == "after_removal_sample" else
-                 sample(seed, n, seen, by_cover, name == "proof_sample"))
+                 sample(seed, n, seen, by_cover, name == "proof_sample", annual=name in ANNUAL_SAMPLES))
         seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
         samples[name] = {"seed": seed, "per_kind": n, "excludes": "the documents of the samples before it",
                          "documents": docs_}
@@ -222,7 +241,7 @@ def main(out: Path, acceptance: Path) -> dict:
                    "raw_manifest_sha256": _sha(out / "raw.manifest.jsonl"),
                    "acceptance_8k_sha256": G2_ACCEPTANCE_SHA256, "calendar": cal.version,
                    "code_revision": (out / "code_revision.txt").read_text().strip()},
-        "reads": "EDGAR filings only (listing, removal and registration-change filings and 8-K covers); G2 acceptance "
+        "reads": "EDGAR filings only (listing, removal and registration-change filings, 8-K and 10-K covers); G2 acceptance "
                  "instants, forms and items; the pinned session calendar. No price, volume, universe or outcome",
         "evidence": ev_summary,
         "events": {"d1_events": len(events), "skipped_rows": skipped,
@@ -232,6 +251,9 @@ def main(out: Path, acceptance: Path) -> dict:
                    "single_filer_listed_basis": [{"window": w, "basis": b, "n": n} for (w, b), n in sorted(basis.items())],
                    "co_registrant": [{"window": w, "any": a, "all": b, "n": n} for (w, a, b), n in sorted(multi.items())],
                    "ciks": len(ciks_seen), "ciks_with_any_evidence": len(ciks_with_evidence),
+                   "single_filer_three_to_four_sources": [
+                       {"window": w, "family": f, "three_sources": a, "four_sources": b, "n": n}
+                       for (w, f, a, b), n in sorted(moved.items())],
                    "proven_not_listed_at_acceptance": [
                        {"window": w, "co_registrant": m, "reason": r, "n": n} for (w, m, r), n in sorted(proven.items())]},
         "named_companies": {f"{tk} (CIK {cik})": [

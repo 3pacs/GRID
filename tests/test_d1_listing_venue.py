@@ -6,6 +6,7 @@ filings (8-A12B tables, Form 25 and 25-NSE notices, 8-K covers), shortened.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -612,3 +613,61 @@ def test_a_none_cover_within_ten_days_of_a_removal_of_a_cover_known_listing_is_n
     after = _e("2020-01-17", "COVER", reason=V.COVER_NONE, form="8-K")
     assert V.proof_not_listed([listed, rem, inside], _at("2021-01-04")) is None
     assert V.proof_not_listed([listed, rem, after], _at("2021-01-04")) == V.COVER_NONE
+
+
+# ------------------------------------------------- the 10-K cover, a fourth source (operator, 2026-12-11)
+
+_K = ("FORM 10-K ANNUAL REPORT PURSUANT TO SECTION 13 OR 15(d) For the fiscal year ended December 31, 2013 ACME CORP "
+      "Securities registered pursuant to Section 12(b) of the Act: {rows} Securities registered pursuant to Section "
+      "12(g) of the Act: None Indicate by check mark if the registrant is a well-known seasoned issuer")
+
+
+def test_one_annual_cover_per_stretch_from_2010_and_never_an_amendment():
+    rows = [_row("10-K", "2009-03-02", "a"), _row("10-K", "2010-03-01", "b"), _row("10-K/A", "2010-04-30", "c"),
+            _row("10-K", "2011-03-01", "d"), _row("25-NSE", "2012-01-10", "e"), _row("10-K/A", "2012-03-01", "f"),
+            _row("10-KT", "2012-06-01", "g"), _row("8-K", "2019-06-03", "h"), _row("10-K", "2020-03-02", "i")]
+    assert [r["accession"] for r in V.cover_candidates(rows)] == ["b", "g", "h"]
+
+
+def test_a_10k_cover_sets_the_state_like_an_8k_cover_but_never_proves():
+    listed = V.parse_10k_cover(T0, _K.format(rows="Title of each class Name of each exchange on which registered "
+                                                   "Common Stock, $.01 par value New York Stock Exchange"))
+    assert (listed.kind, listed.exchanges) == ("COVER", frozenset({"NYSE"}))
+    none = V.parse_10k_cover(T0, _K.format(rows="None"))
+    assert (none.kind, none.exchanges, none.reason) == ("COVER", frozenset(), "10-K: cover says none")
+    otc = V.parse_10k_cover(T0, _K.format(rows="Common Stock OTC Bulletin Board"))
+    assert (otc.kind, otc.reason) == ("COVER", "10-K: common class on an OTC venue only")
+    for ev in (none, otc):
+        assert ev.reason not in V.PROOF_REASONS
+        assert V.proof_not_listed([dataclasses.replace(ev, form="10-K")], T0 + timedelta(days=30)) is None
+    assert V.parse_10k_cover(T0, "ANNUAL REPORT no cover table here").reason == "10-K: no 12(b) cover table"
+
+
+def test_a_10k_cover_moves_the_state_and_a_later_filing_overrides_it():
+    k_nyse = V.Evidence(_at("2012-03-01"), "COVER", frozenset({"NYSE"}), form="10-K", accession="k")
+    assert V.status_at([k_nyse], _at("2013-01-02"))[0] == V.LISTED
+    rem = V.Evidence(_at("2014-05-01"), "REM", frozenset({"NYSE"}), form="25-NSE")
+    assert V.status_at([k_nyse, rem], _at("2015-01-02"))[0] == V.NOT_LISTED
+    # an older 10-K cover never overrides a later filing: the fold is in acceptance order
+    k_otc = V.Evidence(_at("2011-03-01"), "COVER", frozenset(), "10-K: common class on an OTC venue only", form="10-K")
+    assert V.status_at([k_nyse, k_otc], _at("2013-01-02"))[0] == V.LISTED
+    # a 10-K naming an exchange a removal dropped cannot re-list it
+    k_again = V.Evidence(_at("2015-03-02"), "COVER", frozenset({"NYSE"}), form="10-K")
+    assert V.status_at([k_nyse, rem, k_again], _at("2016-01-04"))[0] == V.UNKNOWN
+
+
+def test_a_10k_cover_after_a_proving_8k_cover_voids_the_proof_and_a_silent_one_does_not():
+    p = _e("2019-06-03", "COVER", reason=V.COVER_NONE, form="8-K")
+    silent = V.Evidence(_at("2020-03-02"), "NONE", reason="10-K: no 12(b) cover table", form="10-K")
+    loud = V.Evidence(_at("2020-03-02"), "COVER", frozenset(), "10-K: cover says none", form="10-K")
+    assert V.proof_not_listed([p, silent], _at("2021-01-04")) == V.COVER_NONE
+    assert V.proof_not_listed([p, loud], _at("2021-01-04")) is None
+
+
+def test_an_otc_common_row_beside_an_exchange_row_is_a_break():
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock LONE Nasdaq Global Select Market Common Stock LONEQ "
+                                                  "OTC Pink"))
+    assert (ev.kind, ev.reason) == ("BREAK", V.COVER_BOTH)
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Common Stock LONE Nasdaq Global Select Market * The common stock "
+                                                  "began trading on the Pink Open Market"))
+    assert ev.kind == "BREAK"

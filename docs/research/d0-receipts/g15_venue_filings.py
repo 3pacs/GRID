@@ -9,8 +9,10 @@ Writes JSON lines to stdout, sorted, one per kept filing:
 ``{"cik", "accession", "form", "filing_date", "accepted", "primary_document"}`` for
 * every filing whose form is in :data:`FORMS` (any date): the listing (8-A12B), removal (25, 25-NSE), and
   registration-change (10-12B, 8-K12B, 15-12B) forms the venue rule reads, amendments included;
-* every 8-K (not 8-K/A) filed 2019-05-02 .. 2025-12-31, the candidates for a cover-page read.
-Then one summary line ``{"summary": ...}`` (files read, filers, counts by form).
+* every 8-K (not 8-K/A) filed 2019-05-02 .. 2025-12-31, the candidates for a cover-page read;
+* every 10-K and 10-KT filed 2010-01-01 .. 2025-12-31, the candidates for an annual cover read (the fourth source,
+  operator 2026-12-11). Their amendments (10-K/A, 10-KT/A) are never read; the summary counts them as ignored.
+Then one summary line ``{"summary": ...}`` (files read, filers, counts by form, ignored amendments).
 
 Usage (stdlib only, so it runs under ``python3 -I``):
     python3 -I g15_venue_filings.py G2_OUT_DIR | gzip > venue_filings.jsonl.gz
@@ -28,6 +30,8 @@ from pathlib import Path
 FORMS = ("8-A12B", "8-A12B/A", "25", "25/A", "25-NSE", "25-NSE/A", "10-12B", "10-12B/A", "8-K12B", "8-K12B/A",
          "15-12B", "15-12B/A")
 COVER_FROM, COVER_TO = "2019-05-02", "2025-12-31"
+ANNUAL, ANNUAL_AMENDMENTS = ("10-K", "10-KT"), ("10-K/A", "10-KT/A")
+ANNUAL_FROM = "2010-01-01"
 
 
 def main(g2: Path) -> None:
@@ -37,6 +41,7 @@ def main(g2: Path) -> None:
         if r.get("status") == "OK":
             manifest[r["name"]] = r["sha256"]
     rows, seen, forms, files = [], set(), collections.Counter(), 0
+    ignored, ignored_seen = collections.Counter(), set()
     for path in sorted((g2 / "raw" / "submissions").glob("*.json.gz")):
         raw = gzip.decompress(path.read_bytes())
         name = path.name[: -len(".gz")]
@@ -48,7 +53,13 @@ def main(g2: Path) -> None:
         cik = name[3:13]
         for i, form in enumerate(block["form"]):
             day = block["filingDate"][i]
-            if not (form in FORMS or (form == "8-K" and COVER_FROM <= day <= COVER_TO)):
+            if form in ANNUAL_AMENDMENTS and ANNUAL_FROM <= day <= COVER_TO:
+                if (cik, block["accessionNumber"][i]) not in ignored_seen:
+                    ignored_seen.add((cik, block["accessionNumber"][i]))
+                    ignored[form] += 1
+                continue
+            if not (form in FORMS or (form == "8-K" and COVER_FROM <= day <= COVER_TO)
+                    or (form in ANNUAL and ANNUAL_FROM <= day <= COVER_TO)):
                 continue
             acc = block["accessionNumber"][i]
             if (cik, acc) in seen:
@@ -62,7 +73,8 @@ def main(g2: Path) -> None:
     for r in rows:
         out.write(json.dumps(r, sort_keys=True) + "\n")
     out.write(json.dumps({"summary": {"files_read": files, "filers": len({r["cik"] for r in rows}),
-                                      "by_form": dict(sorted(forms.items())), "rows": len(rows)}}, sort_keys=True) + "\n")
+                                      "by_form": dict(sorted(forms.items())), "rows": len(rows),
+                                      "ignored_amendments": dict(sorted(ignored.items()))}}, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":
