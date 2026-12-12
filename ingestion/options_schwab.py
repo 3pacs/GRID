@@ -317,6 +317,32 @@ def schwab_chain_pages(bodies: list[Any], ticker: str, today: date) -> dict[str,
     return {"expirations": sorted(pages), "pages": pages, "quote": quote, "skipped": skipped}
 
 
+def _rate_limit_hold_until(rows: Any, now: float) -> float | None:
+    """The epoch second through which a 429 among ``rows`` holds every writer at ``now``, or None.
+
+    The one statement of the rule: a 429 logged at ``t`` holds while ``t >= now - RATE_LIMIT_HOLD_SECONDS``,
+    so through ``t + RATE_LIMIT_HOLD_SECONDS`` inclusive, and the newest one decides.
+    """
+    refused = [t for t, _c, _p, _w, status in rows if status == "429" and t >= now - RATE_LIMIT_HOLD_SECONDS]
+    return max(refused) + RATE_LIMIT_HOLD_SECONDS if refused else None
+
+
+def schwab_rate_limit_hold_until(
+    now_epoch: float | None = None, *, usage_dir: str | Path | None = None,
+) -> float | None:
+    """The epoch second through which the ledger's 429 hold stands at ``now_epoch``, or None when none stands.
+
+    For a writer that may wait for the hold to end instead of giving up (``scripts/run_options_closing.py``).
+    It reads the shared call ledger only and makes no request. It decides nothing: ``schwab_capture_hold``
+    is still asked, by the puller, immediately before any request, and a 429 logged in the meantime moves
+    the end later. An unreadable ledger reads as empty, as there.
+    """
+    now = time.time() if now_epoch is None else now_epoch
+    ledger = Path(usage_dir) if usage_dir is not None else schwab_usage.usage_dir(
+        Path(settings.SCHWAB_TOKEN_FILE).expanduser())
+    return _rate_limit_hold_until(schwab_usage.read(ledger, now - RATE_LIMIT_HOLD_SECONDS, now + 1), now)
+
+
 def schwab_capture_hold(
     now_epoch: float | None = None, *, writer: str | None = None, usage_dir: str | Path | None = None,
     configured: Callable[[], bool] = schwab_market.is_configured,
@@ -333,7 +359,7 @@ def schwab_capture_hold(
     ledger = Path(usage_dir) if usage_dir is not None else schwab_usage.usage_dir(
         Path(settings.SCHWAB_TOKEN_FILE).expanduser())
     rows = schwab_usage.read(ledger, now - max(RATE_LIMIT_HOLD_SECONDS, MIN_RUN_GAP_SECONDS), now + 1)
-    if any(status == "429" and t >= now - RATE_LIMIT_HOLD_SECONDS for t, _c, _p, _w, status in rows):
+    if _rate_limit_hold_until(rows, now) is not None:
         return "schwab_recent_rate_limit"
     mine = writer_client(writer)
     if any(client == mine and t >= now - MIN_RUN_GAP_SECONDS for t, client, _p, _w, _s in rows):
