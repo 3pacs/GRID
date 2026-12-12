@@ -129,7 +129,7 @@ A filing stored after the snapshot but before D has no identity rows stored by D
 - the DDL sketch;
 - the pure replay rule;
 - 37 pure tests;
-- 22 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
+- 23 PostgreSQL tests, run locally against disposable PostgreSQL 14 and 15 containers, all passing.
 
 Without a local test database the PostgreSQL tests skip. The CI step "D1 forward receipts PostgreSQL contract" runs them on PostgreSQL 15 with `REQUIRE_D1_RECEIPTS_PG=1`, which turns a skip into a failure. They prove:
 - insert-only on all four tables, also under `session_replication_role = replica`;
@@ -139,12 +139,13 @@ Without a local test database the PostgreSQL tests skip. The CI step "D1 forward
 - that a concurrent uncommitted row is not seen, and makes the strict replay `AMBIGUOUS` once it commits;
 - a receipt under REPEATABLE READ;
 - that a temporary table named like a store, with guard-named `ENABLE ALWAYS` triggers, does not shadow it inside the receipt. The schema-qualified reads are what protect the store here; the pin is not needed for it;
-- that functions and exact-type operators planted in the stores' schema, with that schema first on the caller's path, change neither `stored_at`, the first-write check, step 4 nor the receipt's clocks. Unpinning `d1_stamp_stored_at`, `d1_receipt_first_write` or `d1_receipt_fill`, or putting the schema back on the pin, makes this test fail. `d1_reject_mutation` calls no function and reads no table, so its pin is defence in depth and no test needs it;
+- that functions and exact-type operators planted in the stores' schema, with that schema first on the caller's path, change neither `stored_at`, the first-write check, step 4 nor the receipt's clocks. Unpinning `d1_stamp_stored_at`, `d1_receipt_first_write` or `d1_receipt_fill`, or putting the schema back on the pin, makes this test fail. `d1_reject_mutation` calls no function and reads no table, so its pin is defence in depth: no behaviour test needs it, and only the `proconfig` test checks it;
 - step 6: a seen row stored after `visible_by` is refused;
 - that a receipt lists exactly the rows of its own key in every store, with neighbouring keys present: two accessions, the same permanent id on another date, another id on the same date, the other snapshot kind, and another date. Each store's read was mutation-checked (key ignored, wrong column, `OR` for `AND`), and each mutation fails this test;
 - that a store with a child table, or with row-level security enabled, is refused;
 - that all four functions carry the pin and no `PUBLIC` `EXECUTE` (`pg_proc.proconfig` and `has_function_privilege`);
-- that the tables' CHECK and DEFAULT expressions depend on nothing outside `pg_catalog`, and that look-alikes of `cardinality`, `jsonb_typeof` and `transaction_timestamp`, planted before the file is applied and with `pg_catalog` last on the path, bind into nothing. Unqualifying one of them fails this test;
+- that nothing planted before the file is applied binds into a table or runs, even with the planted schema ahead of `pg_catalog` on the path. The planted look-alikes are domains named `text` and `timestamptz`, the operators `=(name, name)`, `~(text, text)` and `>=(int4, int4)`, and the functions `cardinality`, `jsonb_typeof` and `transaction_timestamp`, each logging when it runs. After the build and an honest write to every table, every column type is `pg_catalog`'s, no CHECK or DEFAULT depends on a planted object, and the log is empty. Unqualifying any one column type, CHECK operator or the grant block's comparison fails this test;
+- that all 13 triggers are `ENABLE ALWAYS`;
 - a retaken snapshot as a second version;
 - the replay over stored rows: `UNPROVEN` before the receipt, `AMBIGUOUS` after a revised bar is stored, and two versions after the next receipt.
 
@@ -166,6 +167,7 @@ When the migration PR is ready, the approval it needs is:
 > 2. creates four functions: `d1_reject_mutation`, `d1_stamp_stored_at`, `d1_receipt_first_write` and `d1_receipt_fill`. Each is created with `SET search_path = pg_catalog, pg_temp`, and `EXECUTE` is revoked from `PUBLIC`. Only `d1_receipt_fill` reads tables: the stores, as `ONLY`, in the receipts table's own schema, and three catalogs, by schema;
 > 3. creates 13 triggers, all `ENABLE ALWAYS`: `_insert_only`, `_no_truncate` and `_stamp` on each of the three stores, and `d1_receipt_first_write`, `d1_receipt_fill`, `d1_visibility_receipts_insert_only` and `d1_visibility_receipts_no_truncate` on the receipts;
 > 4. touches no existing table, trigger, function or role.
+> 5. names every column type, and every function, operator and catalog it uses while being applied, in `pg_catalog` explicitly, and is applied on alembic's default search_path, on which `pg_catalog` is searched first.
 >
 > It writes no row, produces no receipt, changes no writer and starts nothing. Its downgrade locks the four tables, refuses unless all are empty, then drops them and the four functions.
 
@@ -174,7 +176,8 @@ When the migration PR is ready, the approval it needs is:
 - pass the migration-replay CI job;
 - run `tests/test_d1_visibility_receipts_pg.py` on the migration itself, on PostgreSQL 14 and 15, in the CI step that fails when the tests skip;
 - report, in the PR, the role that owns the new tables after the migration replay (a deploy-role ownership check);
-- report whether `PUBLIC` holds `CREATE` on the target schema (PostgreSQL 14's default on `public`), and list any function or operator there with a `pg_catalog` name.
+- report whether `PUBLIC` holds `CREATE` on the target schema (PostgreSQL 14's default on `public`), and list any function, operator, type or domain there with a `pg_catalog` name;
+- report every role holding more than `SELECT, INSERT` on the four tables (a `TRIGGER` grant would let a role add a trigger that runs as every writer).
 
 **Ownership and what it means.** The runtime role owns the tables, so insert-only rests on the triggers, not on the grant, as for `gateway_decision_records`. The owner can disable a trigger, write around it and enable it again. The receipt's step 2 sees only the triggers' state at receipt time. So the receipts are evidence that a writer following the reviewed code path wrote what they show. They are not evidence against the runtime role acting deliberately (section 8). A separate owning role would close that gap. It is a role change, so it is not part of this ask.
 
@@ -184,7 +187,12 @@ When the migration PR is ready, the approval it needs is:
 - **`retrieved_at` is the producer's claim.** The database bounds it by `stored_at` but cannot check it. Clock 4 rests on database clocks only.
 - **A receipt proves visibility, not correctness.** Whether a bar or a filing is right is the producer's and the reviewer's question. Two versions of one key exclude the event; they are never resolved.
 - **Step 2 checks three guards by name.** It does not notice an extra trigger on a store, or the receipts table's own triggers being switched off. Both are owner actions, inside the ownership limit above.
-- **Build-time expressions.** CHECK and DEFAULT expressions bind their functions and operators when the file is applied, and they later run as every writer, the owning role included. So each one names its function or operator in `pg_catalog` explicitly (`pg_catalog.cardinality(...)`, `OPERATOR(pg_catalog.~)`). The sixth review showed that a `cardinality(text[])` planted before the build bound into the filings CHECK, and then rewrote a receipted bar as the owner. The CREATE TRIGGER lines name functions this file has just created in the target schema, which is first on the path, so creating them would fail if a same-named one already existed there.
+- **Build time.** Everything the file names while it is applied is named in `pg_catalog` explicitly:
+  - every column type (`pg_catalog.text`, `pg_catalog.timestamptz` and so on);
+  - every function and operator in a CHECK or DEFAULT (`pg_catalog.cardinality(...)`, `OPERATOR(pg_catalog.~)`);
+  - the grant block's catalog, comparison and type.
+
+  A column type, a CHECK or a DEFAULT binds when the file is applied, and afterwards runs as every writer, the owning role included. A look-alike that bound would therefore act as the owner. Reviews six and seven showed this, with a `cardinality(text[])` and with a domain named `timestamptz`: each rewrote an already-receipted bar. With every name qualified, no planted name binds, whatever the path's order. The migration also keeps alembic's default path, on which `pg_catalog` is searched first. The `CREATE TRIGGER` lines name functions this file has just created in the target schema, which is first on the path, so creating them would fail if a same-named one already existed there.
 - **Other owner actions.** Step 2 refuses child tables and row-level security, but the owner can still, for example, supply its own `row_id` (a serial column accepts one). That is inside the ownership limit above.
 - **The reader** decodes JSONB numbers as `Decimal`, so it recomputes `row_sha256` exactly as the producer did. It treats a `row_sha256` that raises (a `filer_sic` not covering the filer CIKs, say, which the CHECK does not catch) as `INCONSISTENT`. It reads `ONLY d1_visibility_receipts` and refuses a receipts table with a child table or row-level security, as step 2 does for the stores.
 - **Writing a SIC code.** The collector writes each filer's header line "STANDARD INDUSTRIAL CLASSIFICATION: … [NNNN]" as the bracketed digits, zero-padded to four. A filer whose header has no such line, or whose code is not one to four digits, is written as null. That rule belongs to the collector's reviewed code, so two producer versions cannot write the same header differently without a review.

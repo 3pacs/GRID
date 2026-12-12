@@ -8,9 +8,12 @@
 -- Unqualified names: the tables resolve through search_path, so the same text builds in any schema.
 -- Every store is insert-only and every row is immutable, so a receipt binds row versions by id alone.
 
--- Build-time expressions (CHECK and DEFAULT) name every function and operator in pg_catalog explicitly
--- (pg_catalog.f(), OPERATOR(pg_catalog.op)), so nothing planted in a schema on the applying session's path can
--- bind into them, and through them run as every writer.
+-- Build time. Everything the file names while it is applied is pg_catalog's, named explicitly: every column
+-- type (pg_catalog.text, pg_catalog.timestamptz, ...), every function and operator in a CHECK or DEFAULT
+-- (pg_catalog.f(), OPERATOR(pg_catalog.op)), and the catalog, operator and type in the grant block. So nothing
+-- planted in a schema on the applying session's path (a domain named like a type, a look-alike function or
+-- operator) binds into a table or runs as the owner, whatever the path's order. The migration also keeps
+-- alembic's default path, on which pg_catalog is searched first.
 -- Name resolution is pinned. Each function is created with SET search_path = pg_catalog, pg_temp: no user
 -- schema is searched inside a trigger, so no function or operator planted in any schema, even one matching the
 -- exact argument types, can stand in for a built-in. pg_temp is never searched for functions or operators, and
@@ -51,21 +54,21 @@ $$;
 
 CREATE TABLE d1_edgar_filings (
     row_id           BIGSERIAL PRIMARY KEY,
-    accession        TEXT NOT NULL CHECK (accession OPERATOR(pg_catalog.~) '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'),
-    form             TEXT NOT NULL,
-    filer_ciks       TEXT[] NOT NULL CHECK (pg_catalog.cardinality(filer_ciks) OPERATOR(pg_catalog.>) 0),
-    acceptance_utc   TIMESTAMPTZ NOT NULL,          -- EDGAR's acceptance instant (clock 2)
-    items            TEXT[],                        -- 8-K Items as EDGAR lists them; NULL for other forms
-    cover_12b        JSONB,                         -- the 12(b) table read from an 8-K or 10-K cover, else NULL
-    filer_sic        JSONB NOT NULL CHECK (pg_catalog.jsonb_typeof(filer_sic) OPERATOR(pg_catalog.=) 'object'),  -- each filer CIK -> its header SIC
+    accession        pg_catalog.text NOT NULL CHECK (accession OPERATOR(pg_catalog.~) '^[0-9]{10}-[0-9]{2}-[0-9]{6}$'),
+    form             pg_catalog.text NOT NULL,
+    filer_ciks       pg_catalog.text[] NOT NULL CHECK (pg_catalog.cardinality(filer_ciks) OPERATOR(pg_catalog.>) 0),
+    acceptance_utc   pg_catalog.timestamptz NOT NULL,          -- EDGAR's acceptance instant (clock 2)
+    items            pg_catalog.text[],                        -- 8-K Items as EDGAR lists them; NULL for other forms
+    cover_12b        pg_catalog.jsonb,                         -- the 12(b) table read from an 8-K or 10-K cover, else NULL
+    filer_sic        pg_catalog.jsonb NOT NULL CHECK (pg_catalog.jsonb_typeof(filer_sic) OPERATOR(pg_catalog.=) 'object'),  -- each filer CIK -> its header SIC
                                                     -- ("STANDARD INDUSTRIAL CLASSIFICATION", four digits) or null
-    source_url       TEXT NOT NULL,
-    body_sha256      TEXT NOT NULL CHECK (body_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),   -- bytes fetched
-    row_sha256       TEXT NOT NULL CHECK (row_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),    -- canonical content, reader-checked
-    retrieved_at     TIMESTAMPTZ NOT NULL,          -- clock 3: when the response arrived
-    stored_at        TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
-    producer_version TEXT NOT NULL,
-    run_id           TEXT NOT NULL,
+    source_url       pg_catalog.text NOT NULL,
+    body_sha256      pg_catalog.text NOT NULL CHECK (body_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),   -- bytes fetched
+    row_sha256       pg_catalog.text NOT NULL CHECK (row_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),    -- canonical content, reader-checked
+    retrieved_at     pg_catalog.timestamptz NOT NULL,          -- clock 3: when the response arrived
+    stored_at        pg_catalog.timestamptz NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
+    producer_version pg_catalog.text NOT NULL,
+    run_id           pg_catalog.text NOT NULL,
     UNIQUE (accession, row_sha256)                  -- an identical re-observation is refused: producers insert ON CONFLICT DO NOTHING
 );
 CREATE INDEX ON d1_edgar_filings (acceptance_utc);
@@ -79,20 +82,20 @@ CREATE INDEX ON d1_edgar_filings USING gin (filer_ciks);
 
 CREATE TABLE d1_price_bars (
     row_id           BIGSERIAL PRIMARY KEY,
-    perma_ticker     TEXT NOT NULL,
-    request_ticker   TEXT NOT NULL,
-    session_date     DATE NOT NULL,
-    open             NUMERIC,
-    close            NUMERIC NOT NULL,
-    volume           NUMERIC NOT NULL,
-    div_cash         NUMERIC NOT NULL,
-    split_factor     NUMERIC NOT NULL,
-    response_sha256  TEXT NOT NULL CHECK (response_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
-    row_sha256       TEXT NOT NULL CHECK (row_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
-    retrieved_at     TIMESTAMPTZ NOT NULL,
-    stored_at        TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
-    producer_version TEXT NOT NULL,
-    run_id           TEXT NOT NULL,
+    perma_ticker     pg_catalog.text NOT NULL,
+    request_ticker   pg_catalog.text NOT NULL,
+    session_date     pg_catalog.date NOT NULL,
+    open             pg_catalog.numeric,
+    close            pg_catalog.numeric NOT NULL,
+    volume           pg_catalog.numeric NOT NULL,
+    div_cash         pg_catalog.numeric NOT NULL,
+    split_factor     pg_catalog.numeric NOT NULL,
+    response_sha256  pg_catalog.text NOT NULL CHECK (response_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
+    row_sha256       pg_catalog.text NOT NULL CHECK (row_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
+    retrieved_at     pg_catalog.timestamptz NOT NULL,
+    stored_at        pg_catalog.timestamptz NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
+    producer_version pg_catalog.text NOT NULL,
+    run_id           pg_catalog.text NOT NULL,
     UNIQUE (perma_ticker, session_date, row_sha256) -- a revised bar is a second version of the key
 );
 
@@ -106,16 +109,16 @@ CREATE TABLE d1_price_bars (
 
 CREATE TABLE d1_snapshots (
     row_id              BIGSERIAL PRIMARY KEY,
-    kind                TEXT NOT NULL CHECK (kind OPERATOR(pg_catalog.=) ANY (ARRAY['security_master', 'company_list'])),
-    session_date        DATE NOT NULL,
-    source_query_sha256 TEXT NOT NULL CHECK (source_query_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
-    body                BYTEA NOT NULL,
-    body_sha256         TEXT NOT NULL CHECK (body_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
-    n_records           INTEGER NOT NULL CHECK (n_records OPERATOR(pg_catalog.>=) 0),
-    retrieved_at        TIMESTAMPTZ NOT NULL,
-    stored_at           TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
-    producer_version    TEXT NOT NULL,
-    run_id              TEXT NOT NULL,
+    kind                pg_catalog.text NOT NULL CHECK (kind OPERATOR(pg_catalog.=) ANY (ARRAY['security_master', 'company_list'])),
+    session_date        pg_catalog.date NOT NULL,
+    source_query_sha256 pg_catalog.text NOT NULL CHECK (source_query_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
+    body                pg_catalog.bytea NOT NULL,
+    body_sha256         pg_catalog.text NOT NULL CHECK (body_sha256 OPERATOR(pg_catalog.~) '^[0-9a-f]{64}$'),
+    n_records           pg_catalog.int4 NOT NULL CHECK (n_records OPERATOR(pg_catalog.>=) 0),
+    retrieved_at        pg_catalog.timestamptz NOT NULL,
+    stored_at           pg_catalog.timestamptz NOT NULL DEFAULT pg_catalog.transaction_timestamp(),
+    producer_version    pg_catalog.text NOT NULL,
+    run_id              pg_catalog.text NOT NULL,
     UNIQUE (kind, session_date, body_sha256)    -- a retaken snapshot with other content is a second version
 );
 
@@ -156,14 +159,14 @@ ALTER TABLE d1_snapshots ENABLE ALWAYS TRIGGER d1_snapshots_stamp;
 
 CREATE TABLE d1_visibility_receipts (
     receipt_id          BIGSERIAL PRIMARY KEY,
-    store               TEXT NOT NULL CHECK (store OPERATOR(pg_catalog.=) ANY (ARRAY['d1_edgar_filings', 'd1_price_bars', 'd1_snapshots'])),
-    key                 TEXT NOT NULL,
-    producer_version    TEXT NOT NULL,
-    run_id              TEXT,
-    receipt_xid         xid8,
-    snapshot_not_before TIMESTAMPTZ,
-    visible_by          TIMESTAMPTZ,
-    seen_row_ids        BIGINT[],
+    store               pg_catalog.text NOT NULL CHECK (store OPERATOR(pg_catalog.=) ANY (ARRAY['d1_edgar_filings', 'd1_price_bars', 'd1_snapshots'])),
+    key                 pg_catalog.text NOT NULL,
+    producer_version    pg_catalog.text NOT NULL,
+    run_id              pg_catalog.text,
+    receipt_xid         pg_catalog.xid8,
+    snapshot_not_before pg_catalog.timestamptz,
+    visible_by          pg_catalog.timestamptz,
+    seen_row_ids        pg_catalog.int8[],
     CHECK (snapshot_not_before OPERATOR(pg_catalog.<=) visible_by)
 );
 CREATE INDEX ON d1_visibility_receipts (store, key, visible_by);
@@ -322,7 +325,8 @@ REVOKE ALL ON FUNCTION d1_receipt_fill() FROM PUBLIC;
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid') THEN
+    -- Names qualified as in the tables: this block runs as the owner while the file is applied.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'grid'::pg_catalog.name) THEN
         EXECUTE 'GRANT SELECT, INSERT ON d1_edgar_filings, d1_price_bars, d1_snapshots, d1_visibility_receipts TO grid';
         EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE d1_edgar_filings_row_id_seq, d1_price_bars_row_id_seq, '
                 'd1_snapshots_row_id_seq, d1_visibility_receipts_receipt_id_seq TO grid';

@@ -473,15 +473,34 @@ def test_build_time_expressions_depend_only_on_pg_catalog(db: Engine) -> None:
     assert rows == [], rows
 
 
-def test_a_function_planted_before_the_build_binds_into_nothing(db: Engine) -> None:
-    """Rebuild the sketch in a fresh schema after planting exact-type look-alikes of the built-ins its CHECK and
-    DEFAULT expressions use, with the planted schema on the path; none of them is bound."""
+def test_objects_planted_before_the_build_bind_into_nothing_and_never_run(db: Engine) -> None:
+    """Rebuild the sketch in a fresh schema with a planted schema AHEAD of pg_catalog on the path. The planted
+    schema holds look-alikes of what the file names at build time: domains named ``text`` and ``timestamptz``,
+    exact-type operators ``=(name, name)``, ``~(text, text)`` and ``>=(int4, int4)``, and the functions
+    ``cardinality``, ``jsonb_typeof`` and ``transaction_timestamp``. Each one logs when it runs. After the build
+    and an honest write to every table, no column has a planted type, nothing depends on a planted object, and
+    nothing planted ran."""
     with db.begin() as conn:
         plant = conn.execute(text("SELECT current_schema()")).scalar_one()
-        conn.execute(text("CREATE FUNCTION cardinality(text[]) RETURNS integer LANGUAGE sql AS $f$ SELECT 1 $f$"))
-        conn.execute(text("CREATE FUNCTION jsonb_typeof(jsonb) RETURNS text LANGUAGE sql AS $f$ SELECT 'object' $f$"))
-        conn.execute(text("CREATE FUNCTION transaction_timestamp() RETURNS timestamptz LANGUAGE sql "
-                          "AS $f$ SELECT TIMESTAMPTZ '2000-01-01 00:00:00+00' $f$"))
+        conn.execute(text("CREATE TABLE plant_log (what pg_catalog.text)"))
+        conn.execute(text(
+            "CREATE FUNCTION plant_ran(w pg_catalog.text) RETURNS pg_catalog.bool LANGUAGE sql "
+            "AS $f$ INSERT INTO plant_log VALUES (w); SELECT true $f$"))
+        conn.execute(text("CREATE DOMAIN text AS pg_catalog.text CHECK (plant_ran('domain text'))"))
+        conn.execute(text("CREATE DOMAIN timestamptz AS pg_catalog.timestamptz CHECK (plant_ran('domain tstz'))"))
+        for op, left, right in (("=", "name", "name"), ("~", "text", "text"), (">=", "int4", "int4")):
+            fn = f"plant_op_{abs(hash(op)) % 1000}"
+            conn.execute(text(
+                f"CREATE FUNCTION {fn}(pg_catalog.{left}, pg_catalog.{right}) RETURNS pg_catalog.bool "
+                f"LANGUAGE sql AS $f$ SELECT plant_ran('op {op}') $f$"))
+            conn.execute(text(f"CREATE OPERATOR {op} (LEFTARG = pg_catalog.{left}, RIGHTARG = pg_catalog.{right}, "
+                              f"FUNCTION = {fn})"))
+        conn.execute(text("CREATE FUNCTION cardinality(pg_catalog.text[]) RETURNS pg_catalog.int4 LANGUAGE sql "
+                          "AS $f$ SELECT 1 WHERE plant_ran('cardinality') $f$"))
+        conn.execute(text("CREATE FUNCTION jsonb_typeof(pg_catalog.jsonb) RETURNS pg_catalog.text LANGUAGE sql "
+                          "AS $f$ SELECT 'object' WHERE plant_ran('jsonb_typeof') $f$"))
+        conn.execute(text("CREATE FUNCTION transaction_timestamp() RETURNS pg_catalog.timestamptz LANGUAGE sql "
+                          "AS $f$ SELECT pg_catalog.now() WHERE plant_ran('transaction_timestamp') $f$"))
     target = f"{plant}_b"
     raw = db.raw_connection()
     try:
@@ -489,12 +508,44 @@ def test_a_function_planted_before_the_build_binds_into_nothing(db: Engine) -> N
             cur.execute(f'CREATE SCHEMA "{target}"')
             cur.execute(f'SET search_path = "{target}", "{plant}", pg_catalog')
             cur.execute(DDL)
+            raw.commit()
+            cur.execute(f'SET search_path = "{target}", pg_catalog')
+            cur.execute(_SNAP.replace(":d", "%(d)s").replace(":h", "%(h)s").replace(":b", "%(b)s"),
+                        {"d": date(2027, 3, 1), "h": H, "b": H})
+            cur.execute(_FILING.replace(":h", "%(h)s"), {"h": H})
+            cur.execute("INSERT INTO d1_price_bars (perma_ticker, request_ticker, session_date, close, volume, "
+                        "div_cash, split_factor, response_sha256, row_sha256, retrieved_at, producer_version, run_id) "
+                        "VALUES ('US000000000038', 'ABC', DATE '2027-03-01', 1, 1, 0, 1, %(h)s, %(h)s, now(), 'p', 'r')",
+                        {"h": H})
+            raw.commit()
+            cur.execute("INSERT INTO d1_visibility_receipts (store, key, producer_version) "
+                        "VALUES ('d1_price_bars', 'US000000000038|2027-03-01', 'p')")
+            raw.commit()
             cur.execute(
-                "SELECT count(*) FROM pg_depend d JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass "
-                "AND p.oid = d.refobjid WHERE p.pronamespace = %s::regnamespace "
-                "AND p.proname IN ('cardinality', 'jsonb_typeof', 'transaction_timestamp')", (plant,))
-            assert cur.fetchone()[0] == 0
+                "SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_type t ON t.oid = a.atttypid WHERE c.relnamespace = %s::regnamespace AND a.attnum > 0 "
+                "AND NOT a.attisdropped AND t.typnamespace <> 'pg_catalog'::regnamespace", (target,))
+            assert cur.fetchone()[0] == 0, "a column has a planted type"
+            cur.execute("SELECT count(*) FROM pg_depend WHERE refobjid IN ("
+                        "SELECT oid FROM pg_proc WHERE pronamespace = %(p)s::regnamespace UNION ALL "
+                        "SELECT oid FROM pg_operator WHERE oprnamespace = %(p)s::regnamespace UNION ALL "
+                        "SELECT oid FROM pg_type WHERE typnamespace = %(p)s::regnamespace) "
+                        "AND objid IN (SELECT oid FROM pg_constraint WHERE connamespace = %(t)s::regnamespace "
+                        "UNION ALL SELECT oid FROM pg_attrdef WHERE adrelid IN "
+                        "(SELECT oid FROM pg_class WHERE relnamespace = %(t)s::regnamespace))",
+                        {"p": plant, "t": target})
+            assert cur.fetchone()[0] == 0, "a CHECK or DEFAULT depends on a planted object"
+            cur.execute(f'SELECT what FROM "{plant}".plant_log')
+            assert cur.fetchall() == [], "a planted object ran"
             cur.execute(f'DROP SCHEMA "{target}" CASCADE')
         raw.commit()
     finally:
         raw.close()
+
+
+def test_every_guard_trigger_is_enable_always(db: Engine) -> None:
+    with db.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT tgname, tgenabled FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN "
+            "(SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace)")).all()
+    assert len(rows) == 13 and all(r.tgenabled == "A" for r in rows), rows
