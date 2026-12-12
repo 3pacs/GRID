@@ -124,7 +124,7 @@ def test_section_10_9_carries_the_rulings_and_the_seven_review_notes() -> None:
                  "`NOT_VISIBLE` → `EXCLUDED_LATE_INPUT`", "two or more versions → `EXCLUDED_REVISED_INPUT`",
                  "one data-quality tier", "frozen estimator in `analysis/d1_ranking.py`", "No historical price and no outcome is read",
                  "C₀ = P₋₁", "**not eligible**", "Monday-to-Sunday calendar week, US Eastern, that contains the event's day 0",
-                 "σ = 4 % at +5 and 8 % at +20", "design effect is a conservative 2.5", "n_T ≥ 644",
+                 "σ = 4 % at +5 and 8 % at +20", "design effect is an assumed 2.5", "n_T ≥ 644",
                  "counts only, never an outcome", "156 weeks", "conservative if exclusions stay at most 10 %",
                  "Adjusted prices are never read", "total return from the entry open to the exit close", "never re-read to replace", "`e2-stream-v1`", "seed 20261107",
                  "insider-buyer and supply-chain", "Rule 5 (identity look-ahead)** does not arise forward",
@@ -133,18 +133,45 @@ def test_section_10_9_carries_the_rulings_and_the_seven_review_notes() -> None:
                  "`blocking_gaps`: G16 and G17", "d1-collector-shadow-observation-proposal-v0.md",
                  "d1-one-filing-run-plan-v0.md", "supersedes them for D1", "It qualifies nothing", "It admits nothing",
                  "applies no DDL, starts no timer, collector or burn-in, and reads no price or outcome",
-                 "outside the Dow 30"):
+                 "outside the Dow 30",
+                 # pinned after the first review of #1689 (R5 and its notes)
+                 "no 2019–2025 D1 price or outcome is read", "It is counted and reported",
+                 "Each family's window opens on its own conditions", "**final span**",
+                 "both use exactly this span", "a new final span is counted from the fix",
+                 "This overrides §5.1, which makes the family HOLD", "This is a relaxation",
+                 "report the count of zero moves", "The assumed paired effect (top quintile minus declare-all)",
+                 "the gate is a planning count, not a bound",
+                 "for the stock, its sector ETF and SPY alike",
+                 "counts only if its ex-date is after the entry session and on or before the exit session",
+                 "If a run fails to store them, the next scheduled run reads them"):
         assert must in s, must
     assert len(DRAFT["review_notes_carried"]) == 7
 
 
+def _num(pattern: str) -> tuple[str, ...]:
+    m = re.search(pattern, section_10_9())
+    assert m, pattern
+    return m.groups()
+
+
 def test_the_power_count_is_the_stated_arithmetic() -> None:
-    z = NormalDist().inv_cdf(0.9875)
-    assert f"{z:.4f}" == "2.2414"
-    for sigma, effect in ((0.04, 0.005), (0.08, 0.01)):
-        assert math.ceil(2.5 * (1 - 0.2) * (z * sigma / effect) ** 2) == 644
-    for per_year, weeks in ((4653, 36), (1716, 98)):
-        assert math.ceil(644 / (per_year * 0.2) * 52) == weeks
+    """Every number of rule 7 is read from the text and recomputed, so an edit to any of them fails here."""
+    s5, s20 = (float(x) / 100 for x in _num(r"σ = (\d+) % at \+5 and (\d+) % at \+20"))
+    e5, e20 = (float(x) / 100 for x in _num(r"economic threshold, ([\d.]+) % at \+5 and ([\d.]+) % at \+20"))
+    (deff,) = (float(x) for x in _num(r"The design effect is an assumed ([\d.]+)\."))
+    z_text, tail = _num(r"z = ([\d.]+) \(one-sided ([\d.]+)\)")
+    (n_t,) = (int(x) for x in _num(r"that needs n_T ≥ (\d+) at either horizon"))
+    f1, f2, share = _num(r"\(([\d,]+) D1-F1 and ([\d,]+) D1-F2 events a year, with a top-quintile share of ([\d.]+)\)")
+    w1, w2 = (int(x) for x in _num(r"about (\d+) weeks for D1-F1 and about (\d+) weeks for D1-F2"))
+    assert f"σ · √({deff:g} · (1/n_T − 1/n_A))" in section_10_9()
+    z = NormalDist().inv_cdf(float(tail))
+    assert f"{z:.4f}" == z_text
+    share_f = float(share)
+    assert "When n_T = n_A / 5" in section_10_9() and share_f == 0.2
+    for sigma, effect in ((s5, e5), (s20, e20)):
+        assert math.ceil(deff * (1 - share_f) * (z * sigma / effect) ** 2) == n_t
+    for per_year, weeks in ((int(f1.replace(",", "")), w1), (int(f2.replace(",", "")), w2)):
+        assert math.ceil(n_t / (per_year * share_f) * 52) == weeks
 
 
 def _sic_table() -> list[tuple[list[tuple[int, int]], str]]:
@@ -173,11 +200,31 @@ def test_the_sic_table_maps_known_codes_and_leaves_9000_unmapped() -> None:
              6798: "XLRE", 6512: "XLRE", 4911: "XLU", 4924: "XLU", 4922: "XLE", 4610: "XLE", 1311: "XLE", 2911: "XLE",
              5331: "XLP", 5411: "XLP", 2080: "XLP", 2844: "XLP", 5961: "XLY", 3711: "XLY", 7011: "XLY", 3651: "XLY",
              3721: "XLI", 3812: "XLI", 4512: "XLI", 4953: "XLI", 7389: "XLI", 4813: "XLC", 2711: "XLC", 7812: "XLC",
-             1040: "XLB", 2821: "XLB", 3312: "XLB", 9995: None, 6770: "XLF"}
+             1040: "XLB", 2821: "XLB", 3312: "XLB", 9995: None, 6770: "XLF",
+             # the five carve-outs (first review of #1689, R4)
+             6324: "XLV", 1531: "XLY", 3021: "XLY", 7311: "XLC", 5171: "XLE", 5172: "XLE", 5170: "XLP", 6321: "XLF"}
     for code, etf in cases.items():
         assert sic_etf(code) == etf, code
-    unmapped = [c for c in range(100, 9000) if sic_etf(c) is None]
-    assert set(unmapped) == set(range(1100, 1200)) | set(range(1800, 2000)) | set(range(6800, 7000)) | set(range(7700, 7800))
+    # the unmapped codes the text states are exactly the codes the table leaves unmapped
+    (stated,) = _num(r"Every other code is unmapped: ([0-9–, and]+)\. ")
+    spans = [p.strip() for p in stated.replace(" and ", ", ").split(",")]
+    stated_set: set[int] = set()
+    for part in spans:
+        lo, _, hi = part.partition("–")
+        stated_set |= set(range(int(lo), int(hi or lo) + 1))
+    assert stated_set == {c for c in range(10000) if sic_etf(c) is None}
+    assert "makes the event `EXCLUDED_INPUT`, counted under rule 3's one 10 % limit" in section_10_9()
+    assert "The table is fixed by this revision, before any forward event is read" in section_10_9()
+
+
+def test_the_accepted_mismatches_are_named_and_map_as_stated() -> None:
+    s = section_10_9()
+    assert "**Known mismatches, accepted.**" in s
+    for code, etf, held in ((7370, "XLK", "XLC"), (7389, "XLI", "XLF"), (3829, "XLK", "XLV"), (4700, "XLI", "XLY"),
+                            (7990, "XLY", "XLC"), (5912, "XLP", "XLV")):
+        assert sic_etf(code) == etf, code
+        assert f"({code}, {etf}; " in s and held in s, code
+    assert sic_etf(3600) == sic_etf(3670) == "XLK" and "(3600 and 3670, XLK; XLI)" in s
 
 
 def test_the_statement_names_the_draft_and_the_revision_9_pin() -> None:
@@ -190,6 +237,8 @@ def test_the_statement_names_the_draft_and_the_revision_9_pin() -> None:
     assert lines["draft"] == "docs/research/d0-contract-revision-10-draft.json"
     assert lines["draft_sha256"] == hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
     assert '"Park it, go forward"' in STATEMENT and '"Yes, all three"' in STATEMENT
+    assert ('operator re-ruling (forward-D1 item 7, sector source), 2026-12-12: "Yes, use SIC codes" '
+            "(supersedes the Tiingo sector ruling)") in STATEMENT.splitlines()
     assert "qualifies nothing and admits nothing" in STATEMENT and "no DDL, timer, collector run or burn-in" in STATEMENT
 
 
@@ -215,3 +264,4 @@ def test_rules_are_numbered_once_and_the_sector_ruling_is_carried() -> None:
     assert "no paid upgrade and no new timer" in s109
     assert "`d1_edgar_filings.filer_sic`" in s109
     assert "PENDING RULING" not in s109 and "{SECTOR_RULING}" not in s109
+    assert any("G16 and G17 as open gaps" in item for item in DRAFT["at_signing_not_in_this_draft"])
