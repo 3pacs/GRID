@@ -581,6 +581,9 @@ def test_the_question_is_the_readers_own_predicate() -> None:
 
 FIRED = _ny(FULL_DAY, 15, 54, 2)                 # when the timer's run reaches the ledger (2026-12-11: 20:54:02Z)
 HOLD = timedelta(seconds=options_schwab.RATE_LIMIT_HOLD_SECONDS)
+# A refusal whose hold ends 73 s after the timer's run reads the ledger: the shape of 2026-12-11 (then a 429 at
+# 15:45:15 under the 10-minute hold; under the 2-minute hold of 2026-12-12 the same shape is a 429 at 15:53:15).
+HELD_AT = FIRED + timedelta(seconds=73) - HOLD
 _REAL_HOLD_UNTIL = options_schwab.schwab_rate_limit_hold_until
 _REAL_CAPTURE_HOLD = options_schwab.schwab_capture_hold
 
@@ -631,18 +634,18 @@ def test_the_hold_end_is_the_newest_429_plus_the_hold_and_the_pullers_check_agre
     schwab_usage.record(tmp_path, "gex-watch/quote", "GET", "/quotes", 200, FIRED.timestamp() - 5)
     schwab_usage.record(tmp_path, "gex-watch/quote", "GET", "/quotes", "net", FIRED.timestamp() - 4)
     assert until(FIRED) is None and puller(FIRED) is None                     # only a 429 holds
-    first = _ny(FULL_DAY, 15, 45, 15)
+    first = HELD_AT
     _refused(tmp_path, first)
     end = first + HOLD
     assert until(FIRED) == end.timestamp() and puller(FIRED) == "schwab_recent_rate_limit"
     # The two agree at every moment around the end, and the puller is free at the moment the runner resumes.
-    for offset in (-600.0, -1.0, -0.001, 0.0, 0.001, 1.0, 2.0, 600.0):
+    for offset in (-HOLD.total_seconds(), -1.0, -0.001, 0.0, 0.001, 1.0, 2.0, 600.0):
         moment = end + timedelta(seconds=offset)
         assert (until(moment) is not None) == (puller(moment) == "schwab_recent_rate_limit") == (offset <= 0), offset
     assert puller(end + roc.HOLD_RELEASE_MARGIN) is None
     _refused(tmp_path, first - timedelta(minutes=3), "record_gamma_time")     # an older one changes nothing
     assert until(FIRED) == end.timestamp()
-    newer = _ny(FULL_DAY, 15, 46, 30)
+    newer = first + timedelta(seconds=30)
     _refused(tmp_path, newer, "grid-options/smart_scheduler")                 # the newest one decides, whoever drew it
     assert until(FIRED) == (newer + HOLD).timestamp()
     not_a_directory = tmp_path / "file"
@@ -658,37 +661,59 @@ def test_a_run_with_no_hold_waits_for_nothing(tmp_path: Path) -> None:
 
 
 # The six sessions of 2026-12-02 to 12-11 on which a 429 fell in the ten minutes before 15:54 New York
-# (20:54Z): the times the ledger holds, as minutes and seconds past 15:00 New York.
-@pytest.mark.parametrize(("refusals", "outcome"), [
-    ([(45, 5)], "ended"),                          # 12-03
-    ([(45, 3), (46, 30)], "ended"),                # 12-04: two; the later one decides
-    ([(45, 2)], "ended"),                          # 12-07
-    ([(50, 0)], "outlasts_window"),                # 12-09: through 16:00:00, after the window
-    ([(45, 9)], "ended"),                          # 12-10
-    ([(45, 15)], "ended"),                         # 12-11, the first real run: skipped 73 s before the hold ended
+# (20:54Z): the times the ledger holds, as minutes and seconds past 15:00 New York. Under the 10-minute hold each
+# of them held the run (five could be waited out, 12-09 could not). Under the 2-minute hold none does.
+@pytest.mark.parametrize("refusals", [
+    [(45, 5)],                                     # 12-03
+    [(45, 3), (46, 30)],                           # 12-04
+    [(45, 2)],                                     # 12-07
+    [(50, 0)],                                     # 12-09: at ten minutes, through 16:00:00, after the window
+    [(45, 9)],                                     # 12-10
+    [(45, 15)],                                    # 12-11, the first real run: skipped 73 s before that hold ended
 ], ids=["12-03", "12-04", "12-07", "12-09", "12-10", "12-11"])
-def test_the_six_held_sessions(tmp_path: Path, refusals: list[tuple[int, int]], outcome: str) -> None:
+def test_the_six_sessions_the_ten_minute_hold_caught_are_free_under_two(tmp_path: Path,
+                                                                         refusals: list[tuple[int, int]]) -> None:
     for minute, second in refusals:
         _refused(tmp_path, _ny(FULL_DAY, 15, minute, second))
-    through = _ny(FULL_DAY, 15, *refusals[-1]) + HOLD
+    newest = _ny(FULL_DAY, 15, *refusals[-1])
+    assert newest + timedelta(minutes=10) > FIRED >= newest + HOLD            # held at ten minutes, over at two
+    clock = _Clock(FIRED)
+    assert roc.await_rate_limit_hold(clock, clock.sleep, _ledger(tmp_path)) == {
+        "outcome": "none", "reads": 1, "waits": 0, "waited_seconds": 0.0, "hold_through": None}
+    assert clock.sleeps == [] and _puller_asks(tmp_path)(FIRED, writer="options_closing") is None
+
+
+@pytest.mark.parametrize("ago", [0.0, 1.0, 47.0, 119.0, 120.0], ids=lambda ago: f"{ago:g}s-before")
+def test_a_hold_that_stands_when_the_run_reads_the_ledger_is_waited_out(tmp_path: Path, ago: float) -> None:
+    """Any refusal of the last two minutes: the run sleeps to that hold's end plus the margin and is free there."""
+    refused = FIRED - timedelta(seconds=ago)
+    _refused(tmp_path, refused)
+    through = refused + HOLD
     clock = _Clock(FIRED)
     got = roc.await_rate_limit_hold(clock, clock.sleep, _ledger(tmp_path))
-    assert got["outcome"] == outcome and got["hold_through"] == through.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if outcome == "ended":
-        resume = through + roc.HOLD_RELEASE_MARGIN
-        assert clock.sleeps == [(resume - FIRED).total_seconds()] and clock.now == resume
-        assert got["reads"] == 2 and got["waits"] == 1
-        assert got["waited_seconds"] == (resume - FIRED).total_seconds()
-        opens, shuts = roc.window(FIRED)
-        assert opens <= resume <= shuts - roc.LAST_START_BEFORE_SHUT           # the request starts inside the window
-        assert _puller_asks(tmp_path)(resume, writer="options_closing") is None   # and the puller is free then
-    else:
-        assert clock.sleeps == [] and clock.now == FIRED and got["reads"] == 1 and got["waits"] == 0
-        assert _puller_asks(tmp_path)(FIRED, writer="options_closing") == "schwab_recent_rate_limit"
+    resume = through + roc.HOLD_RELEASE_MARGIN
+    assert got == {"outcome": "ended", "reads": 2, "waits": 1, "waited_seconds": (resume - FIRED).total_seconds(),
+                   "hold_through": through.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    assert clock.sleeps == [(resume - FIRED).total_seconds()] and clock.now == resume
+    opens, shuts = roc.window(FIRED)
+    assert opens <= resume <= shuts - roc.LAST_START_BEFORE_SHUT               # the request starts inside the window
+    assert _puller_asks(tmp_path)(resume, writer="options_closing") is None   # and the puller is free then
+
+
+def test_a_refusal_late_in_the_window_still_outlasts_it(tmp_path: Path) -> None:
+    """Read at 15:56:00, a 429 of 15:55:40 holds through 15:57:40: past the last start, so no wait and a skip."""
+    read_at = _ny(FULL_DAY, 15, 56)
+    _refused(tmp_path, _ny(FULL_DAY, 15, 55, 40))
+    clock = _Clock(read_at)
+    got = roc.await_rate_limit_hold(clock, clock.sleep, _ledger(tmp_path))
+    assert got == {"outcome": "outlasts_window", "reads": 1, "waits": 0, "waited_seconds": 0.0,
+                   "hold_through": "2026-11-05T20:57:40Z"}
+    assert clock.sleeps == [] and clock.now == read_at
+    assert _puller_asks(tmp_path)(read_at, writer="options_closing") == "schwab_recent_rate_limit"
 
 
 def test_the_wait_works_in_a_half_days_window(tmp_path: Path) -> None:
-    _refused(tmp_path, _ny(HALF_DAY, 12, 45, 15))
+    _refused(tmp_path, _ny(HALF_DAY, 12, 53, 15))
     clock = _Clock(_ny(HALF_DAY, 12, 54, 2))
     assert roc.await_rate_limit_hold(clock, clock.sleep, _ledger(tmp_path))["outcome"] == "ended"
     assert clock.now == _ny(HALF_DAY, 12, 55, 17)
@@ -700,31 +725,50 @@ def test_the_last_start_a_wait_may_produce(tmp_path: Path) -> None:
     assert limit == _ny(FULL_DAY, 15, 57, 30)
     for late_by, outcome in ((0, "ended"), (1, "outlasts_window")):
         ledger = tmp_path / str(late_by)
-        _refused(ledger, limit - roc.HOLD_RELEASE_MARGIN - HOLD + timedelta(seconds=late_by))
-        clock = _Clock(FIRED)
+        refused = limit - roc.HOLD_RELEASE_MARGIN - HOLD + timedelta(seconds=late_by)   # 15:55:28, 15:55:29
+        _refused(ledger, refused)
+        read_at = refused + timedelta(seconds=5)                              # a run reading again after an earlier wait
+        clock = _Clock(read_at)
         assert roc.await_rate_limit_hold(clock, clock.sleep, _ledger(ledger))["outcome"] == outcome
-        assert clock.now == (limit if outcome == "ended" else FIRED)
+        assert clock.now == (limit if outcome == "ended" else read_at)
 
 
-def test_a_429_logged_during_the_wait_ends_the_wait_without_a_request_slot(tmp_path: Path) -> None:
-    """The hold is longer than the window, so a 429 drawn while waiting always outlasts it."""
-    assert HOLD > roc.WINDOW_OPENS_BEFORE_CLOSE - roc.WINDOW_SHUTS_BEFORE_CLOSE
-    _refused(tmp_path, _ny(FULL_DAY, 15, 45, 15))
+def test_a_429_logged_during_the_wait_is_waited_out_too_while_it_fits(tmp_path: Path) -> None:
+    """The hold is shorter than the window now, so a second refusal moves the end and the run waits again."""
+    assert HOLD < roc.WINDOW_OPENS_BEFORE_CLOSE - roc.WINDOW_SHUTS_BEFORE_CLOSE
+    _refused(tmp_path, HELD_AT)
     clock = _Clock(FIRED)
 
     def sleep(seconds: float) -> None:
-        _refused(tmp_path, clock.now + timedelta(seconds=20))                 # gex-watch is refused again at 15:54:22
+        if not clock.sleeps:
+            _refused(tmp_path, clock.now + timedelta(seconds=20))             # gex-watch is refused again at 15:54:22
         clock.sleep(seconds)
 
     got = roc.await_rate_limit_hold(clock, sleep, _ledger(tmp_path))
-    assert got == {"outcome": "outlasts_window", "reads": 2, "waits": 1, "waited_seconds": 75.0,
-                   "hold_through": "2026-11-05T21:04:22Z"}
-    assert clock.sleeps == [75.0]                                             # one wait, not a second
+    assert got == {"outcome": "ended", "reads": 3, "waits": 2, "waited_seconds": 142.0,
+                   "hold_through": "2026-11-05T20:56:22Z"}
+    assert clock.sleeps == [75.0, 67.0] and clock.now == _ny(FULL_DAY, 15, 56, 24)
+    assert _puller_asks(tmp_path)(clock.now, writer="options_closing") is None
+
+
+def test_refusals_that_keep_arriving_end_the_wait_once_one_outlasts_the_window(tmp_path: Path) -> None:
+    _refused(tmp_path, HELD_AT)
+    clock = _Clock(FIRED)
+    later = iter([_ny(FULL_DAY, 15, 55, 16), _ny(FULL_DAY, 15, 57, 0)])       # one drawn during each wait
+
+    def sleep(seconds: float) -> None:
+        _refused(tmp_path, next(later))
+        clock.sleep(seconds)
+
+    got = roc.await_rate_limit_hold(clock, sleep, _ledger(tmp_path))
+    assert got == {"outcome": "outlasts_window", "reads": 3, "waits": 2, "waited_seconds": 196.0,
+                   "hold_through": "2026-11-05T20:59:00Z"}
+    assert clock.sleeps == [75.0, 121.0]                                      # two waits, not a third
     assert _puller_asks(tmp_path)(clock.now, writer="options_closing") == "schwab_recent_rate_limit"
 
 
 def test_a_clock_that_leaves_the_window_during_the_wait_is_reported(tmp_path: Path) -> None:
-    _refused(tmp_path, _ny(FULL_DAY, 15, 45, 15))
+    _refused(tmp_path, HELD_AT)
     clock = _Clock(FIRED)
 
     def suspended(seconds: float) -> None:
@@ -758,10 +802,10 @@ def test_an_end_that_cannot_be_read_is_not_waited_for(end: Any) -> None:
 
 def test_a_held_run_waits_and_then_makes_its_one_call(monkeypatch: pytest.MonkeyPatch,
                                                       capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """2026-12-11 again: refused at 15:45:15, fired at 15:54:02. Now it waits 75 s and captures at 15:55:17."""
+    """2026-12-11's shape: a hold that ends 73 s after the run reads the ledger. It waits 75 s and captures at 15:55:17."""
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 45, 15))
+    _refused(ledger, HELD_AT)
     resume = _ny(FULL_DAY, 15, 55, 17)
     env = _seeded(monkeypatch, _fresh(resume))
     clock = _Clock(FIRED)
@@ -804,10 +848,10 @@ def test_a_held_run_waits_and_then_makes_its_one_call(monkeypatch: pytest.Monkey
 
 def test_without_the_wait_that_same_run_is_skipped(monkeypatch: pytest.MonkeyPatch,
                                                    capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    """The control: the run as it was before, which is what happened on 2026-12-11."""
+    """The control: the run as it was before the wait, which is what happened on 2026-12-11."""
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 45, 15))
+    _refused(ledger, HELD_AT)
     env = _seeded(monkeypatch, _fresh(_ny(FULL_DAY, 15, 55, 17)))
     clock = _Clock(FIRED)
     monkeypatch.setattr(options, "_utc_now", clock)
@@ -823,16 +867,16 @@ def test_a_hold_that_outlasts_the_window_is_a_skip_as_before(monkeypatch: pytest
                                                              tmp_path: Path) -> None:
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 50, 0))                                # 2026-12-09
+    _refused(ledger, _ny(FULL_DAY, 15, 55, 40))                               # through 15:57:40, past the last start
     env = _seeded(monkeypatch, _fresh())
-    clock = _Clock(FIRED)
+    clock = _Clock(_ny(FULL_DAY, 15, 56))
     monkeypatch.setattr(options, "_utc_now", clock)
     monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
     monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
     rc, out = _run(capsys, clock)
     assert rc == 0 and [(i["status"], i["reason"]) for i in out["items"]] == [("SKIPPED", "schwab_recent_rate_limit")]
     assert out["hold_wait"] == {"outcome": "outlasts_window", "reads": 1, "waits": 0, "waited_seconds": 0.0,
-                                "hold_through": "2026-11-05T21:00:00Z"}
+                                "hold_through": "2026-11-05T20:57:40Z"}
     assert clock.sleeps == [] and env.market.calls == [] and _untouched(env)
 
 
@@ -852,7 +896,7 @@ def test_a_429_between_the_wait_and_the_request_still_stops_the_request(monkeypa
     """The wait decides nothing: the puller asks the ledger itself, immediately before the request."""
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 45, 15))
+    _refused(ledger, HELD_AT)
     env = _seeded(monkeypatch, _fresh(_ny(FULL_DAY, 15, 55, 17)))
     clock = _Clock(FIRED)
     monkeypatch.setattr(options, "_utc_now", clock)
@@ -874,7 +918,7 @@ def test_the_policy_and_the_request_boundary_are_asked_after_the_wait(monkeypatc
                                                                       tmp_path: Path) -> None:
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 45, 15))
+    _refused(ledger, HELD_AT)
     monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
     _no_writer(monkeypatch, "a refused run builds no puller")
     # The owner's policy refuses: the run waited, then stopped there.
@@ -899,15 +943,20 @@ def test_the_policy_and_the_request_boundary_are_asked_after_the_wait(monkeypatc
 
 LAST_START = _ny(FULL_DAY, 15, 57, 30)           # the window shuts 15:58:00; LAST_START_BEFORE_SHUT is 30 s
 LATE_REASON = "at the request boundary: after a waited hold, later than the last start a wait may produce"
+PLANNED_FROM = LAST_START - timedelta(seconds=90)
 
 
 def _planned_for_the_last_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sent_at: datetime) -> tuple[Any, _Clock]:
-    """A hold that ends so that the wait plans its wake for 15:57:30 exactly, and a chain fresh at ``sent_at``."""
+    """A hold that ends so that the wait plans its wake for 15:57:30 exactly, and a chain fresh at ``sent_at``.
+
+    The run reads the ledger at 15:56:00 (PLANNED_FROM): under the 2-minute hold only a refusal after 15:55:28 can
+    plan a wake that late, so this is a run that had already waited once or started late.
+    """
     _schwab_env(monkeypatch)
     ledger = tmp_path / "usage"
-    _refused(ledger, LAST_START - roc.HOLD_RELEASE_MARGIN - HOLD)             # 15:47:28: through 15:57:28
+    _refused(ledger, LAST_START - roc.HOLD_RELEASE_MARGIN - HOLD)             # 15:55:28: through 15:57:28
     env = _seeded(monkeypatch, _fresh(sent_at))
-    clock = _Clock(FIRED)
+    clock = _Clock(PLANNED_FROM)
     monkeypatch.setattr(options, "_utc_now", clock)
     monkeypatch.setattr(provider_tests, "SESSION_NOW", sent_at)
     monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
@@ -941,7 +990,7 @@ def test_a_waited_run_that_reaches_the_boundary_at_the_exact_limit_makes_its_cal
     _policy_takes(monkeypatch, clock, 0.0)
     rc, out = _run(capsys, clock)
     assert rc == 0 and [item["status"] for item in out["items"]] == ["SUCCESS"], out
-    assert clock.sleeps == [208.0] and clock.now == LAST_START                # woke at 15:57:30 and sent then
+    assert clock.sleeps == [90.0] and clock.now == LAST_START                 # woke at 15:57:30 and sent then
     assert [symbol for symbol, _params in env.market.calls] == ["KO"]
     assert out["hold_wait"]["outcome"] == "ended" and out["hold_wait"]["waits"] == 1
 
@@ -956,7 +1005,7 @@ def test_a_waited_run_the_policy_read_carries_past_the_limit_requests_nothing(
     assert roc.refusal(clock.now) is None                                     # the window's own check would let it through
     assert (rc, out["status"], out["reason"]) == (0, "REFUSED", LATE_REASON)
     assert env.market.calls == [] and _untouched(env)                         # zero calls
-    assert out["hold_wait"] == {"outcome": "ended", "reads": 2, "waits": 1, "waited_seconds": 208.0,
+    assert out["hold_wait"] == {"outcome": "ended", "reads": 2, "waits": 1, "waited_seconds": 90.0,
                                 "hold_through": "2026-11-05T20:57:28Z"}       # the telemetry is kept
 
 
@@ -1004,7 +1053,7 @@ def test_a_run_that_never_waited_may_still_start_up_to_the_windows_end(
     assert "hold_wait" not in out and clock.sleeps == [] and len(env.market.calls) == 1
     # A hold that was read and not waited for is not a waited run either: the puller skips it, as before.
     ledger = tmp_path / "usage"
-    _refused(ledger, _ny(FULL_DAY, 15, 50, 0))
+    _refused(ledger, late - timedelta(seconds=10))                            # through 15:59:40
     monkeypatch.setattr(options_schwab, "schwab_rate_limit_hold_until", _ledger(ledger))
     monkeypatch.setattr(options_schwab, "schwab_core_block", _puller_asks(ledger))
     rc, out = _run(capsys, clock)

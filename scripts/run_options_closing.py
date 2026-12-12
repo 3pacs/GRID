@@ -64,7 +64,7 @@ SKIPPED with the reason and no batch, row or signal is written.
 
 Waiting out the ledger's 429 hold (2026-12-11). After any client's 429 the
 shared ledger holds every Schwab writer for ``RATE_LIMIT_HOLD_SECONDS`` (10
-minutes), and this runner used to ask once, at 15:54:02, and give up. Its first
+minutes then; 2 since 2026-12-12, below), and this runner used to ask once, at 15:54:02, and give up. Its first
 real run did exactly that: gex-watch's quote leg had been refused at 20:45:15Z,
 so the hold stood through 20:55:15Z, 73 seconds after the timer fired, and SPY
 was SKIPPED with four minutes of window left. On the eight sessions 2026-12-02
@@ -73,12 +73,12 @@ between 20:45:02Z and 20:46:30Z. So the runner now waits (``await_rate_limit_hol
 with the lock in hand and before the engine, it reads when the hold ends and,
 if that is at least ``LAST_START_BEFORE_SHUT`` before the window shuts, sleeps
 until ``HOLD_RELEASE_MARGIN`` after it and reads again (a 429 logged meanwhile
-moves the end). On those six sessions that reaches five; the sixth (a 429 at
-20:50:00Z) outlasts the window and is SKIPPED as before.
+moves the end). Under the 10-minute hold that reached five of those six
+sessions; the sixth (a 429 at 20:50:00Z) outlasted the window.
 
-The hold itself is untouched: nothing is requested while it stands, it is not
-shortened, and the puller still asks ``schwab_capture_hold`` immediately before
-the request, so the wait can only delay this runner's one call. Every check
+The wait does not touch the hold: nothing is requested while it stands, and
+the puller still asks ``schwab_capture_hold`` immediately before the request,
+so the wait can only delay this runner's one call. Every check
 that used to run after the lock (writer policy, the request boundary, the
 response's own clock) runs after the wait, unchanged. The wait reads the ledger
 and the clock only: no request, no database, no write.
@@ -90,6 +90,14 @@ or the engine or the policy read took the run past ``LAST_START_BEFORE_SHUT``
 before the window shuts, nothing is requested and the run is REFUSED with one
 fixed reason, its ``hold_wait`` kept. A run that never waited is not asked: it
 may still start up to the window's end, as before.
+
+The 2-minute hold (2026-12-12, the owner's ruling; the measurements are in
+``ingestion/options_schwab.py`` beside ``RATE_LIMIT_HOLD_SECONDS``). Under it
+none of those six sessions holds the 15:54 run at all: only a refusal after
+15:52 does, its hold ends by 15:56:02, and the wait above covers it. A 429
+logged during the wait moves the end and is waited out too while the start
+still fits; one that carries the end past 15:57:28 is ``outlasts_window`` and a
+SKIPPED run, as before. Nothing else in this runner changed.
 
 When the request is sent (2026-12-12). The Schwab client holds a ``/chains``
 request back while the clock is in its busy part (the first 15 seconds of a
