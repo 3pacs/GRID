@@ -45,7 +45,7 @@ def test_old_formula() -> None:
 
 
 def test_the_newest_capture_that_existed_reproduces_the_return() -> None:
-    signals = [(date(2026, 9, 18), 105.0, EARLY), (date(2026, 9, 17), 90.0, EARLY)]
+    signals = [(date(2026, 9, 18), 105.0, EARLY, False), (date(2026, 9, 17), 90.0, EARLY, False)]
     ev = bf.classify(rec(), signals, no_batches, no_raw)
     assert (ev.basis, ev.session, ev.price, ev.proof) == (bf.BASIS_CAPTURE, "2026-09-18", 105.0,
                                                           "stored daily-signals spot")
@@ -53,35 +53,43 @@ def test_the_newest_capture_that_existed_reproduces_the_return() -> None:
 
 
 def test_a_capture_first_inserted_after_closed_at_did_not_exist() -> None:
-    signals = [(date(2026, 9, 18), 50.0, LATE), (date(2026, 9, 17), 105.0, EARLY)]
+    signals = [(date(2026, 9, 18), 50.0, LATE, False), (date(2026, 9, 17), 105.0, EARLY, False)]
     ev = bf.classify(rec(), signals, no_batches, no_raw)
     assert (ev.basis, ev.session) == (bf.BASIS_CAPTURE, "2026-09-17")
 
 
 def test_a_newer_capture_whose_created_at_may_have_moved_is_unknown() -> None:
     # From 2026-11-22 created_at moves on revision: the row may have existed at closed_at.
-    signals = [(date(2026, 9, 18), 50.0, AFTER_CLOCK), (date(2026, 9, 17), 105.0, EARLY)]
+    signals = [(date(2026, 9, 18), 50.0, AFTER_CLOCK, False), (date(2026, 9, 17), 105.0, EARLY, False)]
     ev = bf.classify(rec(), signals, no_batches, no_raw)
     assert ev.basis == bf.BASIS_UNKNOWN and "cannot be shown" in ev.proof
 
 
 def test_an_overwritten_spot_reads_the_batch_registered_by_closed_at() -> None:
-    signals = [(date(2026, 9, 18), 111.0, EARLY)]       # overwritten after scoring
-    batches = [(date(2026, 9, 18), 104.0, EARLY), (date(2026, 9, 18), 105.0, EARLY),
-               (date(2026, 9, 18), 111.0, LATE)]
+    signals = [(date(2026, 9, 18), 111.0, EARLY, False)]       # overwritten after scoring
+    batches = [(date(2026, 9, 18), 104.0, EARLY, False), (date(2026, 9, 18), 105.0, EARLY, False),
+               (date(2026, 9, 18), 111.0, LATE, False)]
     ev = bf.classify(rec(), signals, lambda d: batches, no_raw)
     assert (ev.basis, ev.price, ev.proof) == (bf.BASIS_CAPTURE, 105.0, "capture batch registered by closed_at")
 
 
 def test_no_recorded_spot_reproducing_the_return_is_unknown() -> None:
-    signals = [(date(2026, 9, 18), 111.0, EARLY)]
-    batches = [(date(2026, 9, 18), 105.0, LATE)]        # registered after closed_at: not what it read
+    signals = [(date(2026, 9, 18), 111.0, EARLY, False)]
+    batches = [(date(2026, 9, 18), 105.0, LATE, False)]        # registered after closed_at: not what it read
     ev = bf.classify(rec(), signals, lambda d: batches, no_raw)
     assert ev.basis == bf.BASIS_UNKNOWN and ev.session == "2026-09-18" and ev.price is None
 
 
+def test_a_schwab_derived_capture_or_batch_never_prices_a_row() -> None:
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 105.0, EARLY, True)], no_batches, no_raw)
+    assert (ev.basis, ev.price) == (bf.BASIS_UNKNOWN, None) and "Schwab" in ev.proof
+    batches = [(date(2026, 9, 18), 105.0, EARLY, True)]
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 111.0, EARLY, False)], lambda d: batches, no_raw)
+    assert (ev.basis, ev.price) == (bf.BASIS_UNKNOWN, None)
+
+
 def test_a_capture_without_a_positive_spot_is_unknown() -> None:
-    ev = bf.classify(rec(), [(date(2026, 9, 18), 0.0, EARLY)], no_batches, no_raw)
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 0.0, EARLY, False)], no_batches, no_raw)
     assert ev.basis == bf.BASIS_UNKNOWN and "no positive spot" in ev.proof
 
 
@@ -90,7 +98,7 @@ def test_without_a_capture_the_yf_close_pulled_by_closed_at() -> None:
            (date(2026, 9, 17), 105.0, EARLY, "SUCCESS"),
            (date(2026, 9, 17), 105.0, EARLY, "SUCCESS"),
            (date(2026, 9, 16), 70.0, EARLY, "SUCCESS")]
-    ev = bf.classify(rec(), [(date(2026, 9, 18), 50.0, LATE)], no_batches, lambda: raw)
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 50.0, LATE, False)], no_batches, lambda: raw)
     assert (ev.basis, ev.session, ev.price) == (bf.BASIS_RAW_CLOSE, "2026-09-17", 105.0)
 
 
@@ -109,9 +117,9 @@ def test_the_yf_leg_is_unknown_unless_one_value_reproduces(raw, why) -> None:
 
 def test_an_out_of_the_money_row_is_consistent_with_any_out_of_the_money_spot() -> None:
     r = rec(direction="PUT", outcome="EXPIRED", actual_return=-1.0)
-    ev = bf.classify(r, [(date(2026, 9, 17), 105.0, EARLY)], no_batches, no_raw)
+    ev = bf.classify(r, [(date(2026, 9, 17), 105.0, EARLY, False)], no_batches, no_raw)
     assert (ev.basis, ev.session) == (bf.BASIS_CAPTURE, "2026-09-17")
-    wrong_side = bf.classify(r, [(date(2026, 9, 17), 95.0, EARLY)], no_batches, no_raw)
+    wrong_side = bf.classify(r, [(date(2026, 9, 17), 95.0, EARLY, False)], no_batches, no_raw)
     assert wrong_side.basis == bf.BASIS_UNKNOWN
 
 
@@ -124,9 +132,9 @@ def _db():
                        "direction TEXT, strike REAL, expiry DATE, entry_price REAL, outcome TEXT, "
                        "actual_return REAL, closed_at TIMESTAMP, thesis TEXT, settle_basis TEXT)"))
         c.execute(text("CREATE TABLE options_daily_signals (ticker TEXT, signal_date DATE, "
-                       "spot_price REAL, created_at TIMESTAMP)"))
+                       "spot_price REAL, created_at TIMESTAMP, wing_iv_metadata TEXT)"))
         c.execute(text("CREATE TABLE options_capture_batches (ticker TEXT, snap_date DATE, "
-                       "spot_price REAL, registered_at TIMESTAMP)"))
+                       "spot_price REAL, registered_at TIMESTAMP, spot_provider TEXT, clock_metadata TEXT)"))
         c.execute(text("CREATE TABLE raw_series (series_id TEXT, obs_date DATE, value REAL, "
                        "pull_timestamp TIMESTAMP, pull_status TEXT)"))
         rows = [
@@ -135,13 +143,21 @@ def _db():
             (3, "CCC", "CALL", 100, "2026-09-18", 2.0, "WIN", 1.5, "2026-09-18 03:16:00", None),
             (4, "AAA", "CALL", 100, "2027-01-15", 2.0, None, None, None, None),            # open
             (5, "AAA", "CALL", 100, "2026-12-10", 2.0, "WIN", 1.5, "2026-12-12 15:00:00", "settled_close"),
+            (6, "DDD", "CALL", 100, "2026-09-18", 2.0, "WIN", 1.5, "2026-09-18 03:16:00", None),
+            (7, "EEE", "CALL", 100, "2026-09-18", 2.0, "WIN", 1.5, "2026-09-18 03:16:00", None),
         ]
         c.execute(text("INSERT INTO options_recommendations VALUES (:i, :t, :d, :k, :e, :p, :o, :r, :c, "
                        "'thesis', :b)"),
                   [dict(zip(("i", "t", "d", "k", "e", "p", "o", "r", "c", "b"), r)) for r in rows])
         c.execute(text("INSERT INTO options_daily_signals VALUES ('AAA', '2026-09-18', 105.0, "
-                       "'2026-09-17 20:00:00'), ('BBB', '2026-09-17', 120.0, '2026-09-17 20:00:00'), "
-                       "('CCC', '2026-09-18', 111.0, '2026-09-17 20:00:00')"))
+                       "'2026-09-17 20:00:00', NULL), ('BBB', '2026-09-17', 120.0, '2026-09-17 20:00:00', NULL), "
+                       "('CCC', '2026-09-18', 111.0, '2026-09-17 20:00:00', NULL), "
+                       # Schwab by the row's own metadata, and by a Schwab batch of the same day.
+                       "('DDD', '2026-09-18', 105.0, '2026-09-17 20:00:00', '{\"source\": \"schwab\"}'), "
+                       "('EEE', '2026-09-18', 105.0, '2026-09-17 20:00:00', NULL)"))
+        c.execute(text("INSERT INTO options_capture_batches VALUES ('EEE', '2026-09-18', 105.0, "
+                       "'2026-09-17 20:00:00', 'schwab', NULL), ('CCC', '2026-09-18', 105.0, "
+                       "'2026-09-17 20:00:00', NULL, '{\"provider\": \"schwab\"}')"))
     return eng
 
 
@@ -153,21 +169,28 @@ def _table(eng):
 def test_dry_run_writes_nothing() -> None:
     eng = _db()
     before = _table(eng)
-    summary, evidence, code = bf.run(eng, expect=3, apply=False)
+    summary, evidence, code = bf.run(eng, expect=5, apply=False)
     assert code == 0 and _table(eng) == before
-    assert summary["by_basis"] == {bf.BASIS_CAPTURE: 2, bf.BASIS_UNKNOWN: 1}
-    assert {e.id: e.basis for e in evidence} == {1: bf.BASIS_CAPTURE, 2: bf.BASIS_CAPTURE, 3: bf.BASIS_UNKNOWN}
+    assert summary["by_basis"] == {bf.BASIS_CAPTURE: 2, bf.BASIS_UNKNOWN: 3}
+    by_id = {e.id: e for e in evidence}
+    assert {i: e.basis for i, e in by_id.items()} == {
+        1: bf.BASIS_CAPTURE, 2: bf.BASIS_CAPTURE, 3: bf.BASIS_UNKNOWN, 6: bf.BASIS_UNKNOWN, 7: bf.BASIS_UNKNOWN}
+    # Schwab-derived rows (6: its own metadata; 7: a Schwab batch that day) carry no price, and the
+    # Schwab batch that would reproduce row 3 is not used either.
+    assert by_id[6].price is None and by_id[7].price is None and by_id[3].price is None
+    assert "Schwab" in by_id[6].proof and "Schwab" in by_id[7].proof
 
 
 def test_apply_writes_settle_basis_only_on_scored_rows_without_one() -> None:
     eng = _db()
     before = _table(eng)
-    summary, _, code = bf.run(eng, expect=3, apply=True)
+    summary, _, code = bf.run(eng, expect=5, apply=True)
     after = _table(eng)
-    assert code == 0 and summary["written"] == 3 and summary["table_after"] == summary["table_before"]
-    assert [r[-1] for r in after] == [bf.BASIS_CAPTURE, bf.BASIS_CAPTURE, bf.BASIS_UNKNOWN, None, "settled_close"]
+    assert code == 0 and summary["written"] == 5 and summary["table_after"] == summary["table_before"]
+    assert [r[-1] for r in after] == [bf.BASIS_CAPTURE, bf.BASIS_CAPTURE, bf.BASIS_UNKNOWN, None, "settled_close",
+                                      bf.BASIS_UNKNOWN, bf.BASIS_UNKNOWN]
     assert [r[:-1] for r in after] == [r[:-1] for r in before]    # no other column changed
-    assert summary["scored_with_basis"] == 4
+    assert summary["scored_with_basis"] == 6
     # Re-running finds nothing left to backfill.
     assert bf.run(eng, expect=0, apply=False)[2] == 0
 
@@ -191,7 +214,7 @@ def test_a_table_changed_since_the_dry_read_rolls_back(monkeypatch) -> None:
         return fp if calls["n"] == 1 else {**fp, "sha256": "changed"}
 
     monkeypatch.setattr(bf, "table_fingerprint", drifting)
-    summary, _, code = bf.run(eng, expect=3, apply=True)
+    summary, _, code = bf.run(eng, expect=5, apply=True)
     assert code == 3 and "changed" in summary["error"] and _table(eng) == before
 
 
@@ -204,7 +227,7 @@ def test_a_short_write_rolls_back(monkeypatch) -> None:
         return [*real_derive(conn), bf.Evidence(99, bf.BASIS_UNKNOWN, None, None, "not a row")]
 
     monkeypatch.setattr(bf, "derive", derive_plus_ghost)
-    _summary, _, code = bf.run(eng, expect=4, apply=True)
+    _summary, _, code = bf.run(eng, expect=6, apply=True)
     assert code == 6 and _table(eng) == before
 
 

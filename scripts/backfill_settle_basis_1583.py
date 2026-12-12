@@ -59,6 +59,8 @@ if __name__ == "__main__" and importlib.util.find_spec("config") is None:
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
+from store.options_provenance import _SCHWAB_BATCH, SCHWAB_POSSIBLE_FROM, SIGNAL_ROW_IS_SCHWAB
+
 BASIS_CAPTURE = "legacy_options_capture"
 BASIS_RAW_CLOSE = "legacy_raw_close"
 BASIS_UNKNOWN = "unknown"
@@ -73,13 +75,20 @@ _SCORED_SQL = text(
     "SELECT id, ticker, direction, strike, entry_price, expiry, outcome, actual_return, closed_at "
     "FROM options_recommendations WHERE settle_basis IS NULL AND outcome IS NOT NULL ORDER BY id"
 )
+# The old reader saw every row, Schwab or not, so these two reads are unfiltered. The visibility
+# rule of store/options_provenance.py comes back as a flag instead: a Schwab-derived capture or batch
+# never prices a row here. Such a row is ``unknown`` with no price, so no Schwab value reaches the
+# summary or the evidence file. (Schwab captures began 2026-11-21; every old-tracker row was scored
+# by 2026-11-20.)
 _SIGNALS_SQL = text(
-    "SELECT signal_date, spot_price, created_at FROM options_daily_signals "
-    "WHERE ticker = :t AND signal_date <= :e ORDER BY signal_date DESC"
+    "SELECT ods.signal_date, ods.spot_price, ods.created_at, " + SIGNAL_ROW_IS_SCHWAB + " AS schwab "
+    "FROM options_daily_signals ods "
+    "WHERE ods.ticker = :t AND ods.signal_date <= :e ORDER BY ods.signal_date DESC"
 )
 _BATCHES_SQL = text(
-    "SELECT snap_date, spot_price, registered_at FROM options_capture_batches "
-    "WHERE ticker = :t AND snap_date = :d ORDER BY registered_at"
+    "SELECT schwab_pb.snap_date, schwab_pb.spot_price, schwab_pb.registered_at, " + _SCHWAB_BATCH + " AS schwab "
+    "FROM options_capture_batches schwab_pb "
+    "WHERE schwab_pb.ticker = :t AND schwab_pb.snap_date = :d ORDER BY schwab_pb.registered_at"
 )
 _RAW_SQL = text(
     "SELECT obs_date, value, pull_timestamp, pull_status FROM raw_series "
@@ -149,9 +158,9 @@ def _reproduces(rec: dict[str, Any], price: Any) -> bool:
 def classify(rec: dict[str, Any], signals: list[tuple], batches_for: Any, raw_for: Any) -> Evidence:
     """The basis of one scored row from the stored evidence.
 
-    ``signals``: ``(signal_date, spot_price, created_at)`` for the ticker, ``signal_date <=
-    expiry``, newest first. ``batches_for(session)``: ``(snap_date, spot_price, registered_at)``
-    capture batches of that session. ``raw_for()``: ``(obs_date, value, pull_timestamp,
+    ``signals``: ``(signal_date, spot_price, created_at, schwab)`` for the ticker, ``signal_date
+    <= expiry``, newest first. ``batches_for(session)``: ``(snap_date, spot_price, registered_at,
+    schwab)`` capture batches of that session. ``raw_for()``: ``(obs_date, value, pull_timestamp,
     pull_status)`` for ``YF:{ticker}:close`` within RAW_LOOKBACK_DAYS up to the expiry, newest first
     (read only when no daily-signals row existed).
     """
@@ -160,9 +169,12 @@ def classify(rec: dict[str, Any], signals: list[tuple], batches_for: Any, raw_fo
         return Evidence(rid, BASIS_UNKNOWN, None, None, "no closed_at, return or entry premium stored")
 
     # Leg 1: the newest daily-signals row that existed at closed_at.
-    for session, spot, created in signals:
+    for session, spot, created, schwab in signals:
         created = _utc(created)
         if created is not None and created <= closed:
+            if schwab:
+                return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
+                                "the newest capture at closed_at is Schwab-derived: not used")
             if spot is None or not float(spot) > 0:
                 # The old leg skipped a row without a positive spot, but that spot may have been
                 # overwritten since: which row it read cannot be shown.
@@ -172,8 +184,9 @@ def classify(rec: dict[str, Any], signals: list[tuple], batches_for: Any, raw_fo
             if _reproduces(rec, spot):
                 return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(spot), "stored daily-signals spot",
                                 **window)
-            seen = [b for b in batches_for(_day(session)) if _utc(b[2]) is not None and _utc(b[2]) <= closed]
-            for snap, bspot, _reg in reversed(seen):   # the latest batch registered by closed_at first
+            seen = [b for b in batches_for(_day(session))
+                    if not b[3] and _utc(b[2]) is not None and _utc(b[2]) <= closed]
+            for _snap, bspot, _reg, _schwab in reversed(seen):   # the latest batch registered by closed_at first
                 if _reproduces(rec, bspot):
                     return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(bspot),
                                     "capture batch registered by closed_at", **window)
@@ -212,10 +225,11 @@ def derive(conn: Connection) -> list[Evidence]:
     recs = [dict(r._mapping) for r in conn.execute(_SCORED_SQL)]
     for rec in recs:
         t, e = rec["ticker"], rec["expiry"]
-        signals = [tuple(r) for r in conn.execute(_SIGNALS_SQL, {"t": t, "e": e})]
+        signals = [tuple(r) for r in conn.execute(_SIGNALS_SQL, {"t": t, "e": e, "schwab_from": SCHWAB_POSSIBLE_FROM})]
 
         def batches_for(session: date, _t: str = t) -> list[tuple]:
-            return [tuple(r) for r in conn.execute(_BATCHES_SQL, {"t": _t, "d": session})]
+            return [tuple(r) for r in conn.execute(
+                _BATCHES_SQL, {"t": _t, "d": session, "schwab_from": SCHWAB_POSSIBLE_FROM})]
 
         expiry = _day(e)
 
