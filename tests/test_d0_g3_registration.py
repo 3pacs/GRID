@@ -183,14 +183,18 @@ def test_counts_agree_across_receipts(receipt: dict, summary: dict, manifest: di
 
 
 def test_d1_status_drops_g3_and_names_the_three_unqualified_clocks(manifest: dict) -> None:
+    # The refusal and identity questions were ruled (2026-12-11/12) and historical D1 was parked as HOLD
+    # (2026-12-12): the blocking head is unchanged and the park follows it.
     status = {h["id"]: h.get("status") for h in manifest["hypotheses"]}
-    assert status["D1-F1"] == status["D1-F2"] == (
+    assert status["D1-F1"] == status["D1-F2"]
+    head, _, tail = status["D1-F1"].partition("; historical: ")
+    assert head == (
         "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and "
-        "universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; "
-        "not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead")
+        "universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified")
+    assert tail.startswith("HOLD, parked (operator 2026-12-12") and "not yet ruled" not in status["D1-F1"]
 
 
-_PRICE_KEY = re.compile(r"close|volume|return|outcome|dollar|price_level|median", re.I)
+_PRICE_KEY = re.compile(r"close|volume|return|outcome|dollar|price_level|median", re.IGNORECASE)
 
 
 def _keys(obj: object) -> list[str]:

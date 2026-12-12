@@ -1269,7 +1269,32 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead"
+      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; historical: HOLD, parked (operator 2026-12-12, 'Park it, go forward'; section 5.4 rule 1, exclusions over 10 % in both windows in the second G3 refusal run, #1677; holdout unopened); forward: not registered, plan in docs/research/d1-forward-readiness-plan-v0.md",
+      "historical_verdict": {
+        "verdict": "HOLD",
+        "rule": "contract section 5.4 rule 1 (exclusions over 10 % of eligible events in a cell)",
+        "parked": true,
+        "parked_at": "2026-12-12",
+        "operator_ruling": "Park it, go forward",
+        "ruling_record": "3pacs/GRID#1129 comment 7655274407",
+        "rule1_exclusion_rate": {
+          "development": 0.699564,
+          "holdout": 0.462407
+        },
+        "receipt": {
+          "path": "docs/research/d0-receipts/g3_refusals_run2.result.json",
+          "sha256": "0c29e611ef7032e20a74764970f1c5d9a2643626ec6198bda101b6768d9e20fa",
+          "merged_in": "3pacs/GRID#1677"
+        },
+        "holdout": "unopened: no 2019-2025 D1 price or outcome read",
+        "not_done": [
+          "paid price source",
+          "10 % threshold change",
+          "point-in-time identity rebuild"
+        ],
+        "converts_by_calendar_time": false,
+        "forward": "section 5.2 forward window only; plan docs/research/d1-forward-readiness-plan-v0.md"
+      }
     },
     {
       "id": "D1-F2",
@@ -1288,7 +1313,32 @@
       "n_floor": 200,
       "one_sided_level": 0.9875,
       "look": "one per horizon",
-      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; not yet ruled: universe refusals under section 5.4 rule 1, identity look-ahead"
+      "status": "BLOCKED: G14,G15; inputs sec.edgar.8k_acceptance, tiingo.eod_incl_delisted and universe.liquid_us_equity_pit clock 4 (durable visibility) unqualified; historical: HOLD, parked (operator 2026-12-12, 'Park it, go forward'; section 5.4 rule 1, exclusions over 10 % in both windows in the second G3 refusal run, #1677; holdout unopened); forward: not registered, plan in docs/research/d1-forward-readiness-plan-v0.md",
+      "historical_verdict": {
+        "verdict": "HOLD",
+        "rule": "contract section 5.4 rule 1 (exclusions over 10 % of eligible events in a cell)",
+        "parked": true,
+        "parked_at": "2026-12-12",
+        "operator_ruling": "Park it, go forward",
+        "ruling_record": "3pacs/GRID#1129 comment 7655274407",
+        "rule1_exclusion_rate": {
+          "development": 0.855779,
+          "holdout": 0.735715
+        },
+        "receipt": {
+          "path": "docs/research/d0-receipts/g3_refusals_run2.result.json",
+          "sha256": "0c29e611ef7032e20a74764970f1c5d9a2643626ec6198bda101b6768d9e20fa",
+          "merged_in": "3pacs/GRID#1677"
+        },
+        "holdout": "unopened: no 2019-2025 D1 price or outcome read",
+        "not_done": [
+          "paid price source",
+          "10 % threshold change",
+          "point-in-time identity rebuild"
+        ],
+        "converts_by_calendar_time": false,
+        "forward": "section 5.2 forward window only; plan docs/research/d1-forward-readiness-plan-v0.md"
+      }
     },
     {
       "id": "D1-F3",

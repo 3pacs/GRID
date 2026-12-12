@@ -1,0 +1,104 @@
+{
+ "schema": "d1-forward-floor/1",
+ "weeks": {
+  "first": "2026-04-13",
+  "last": "2026-11-30",
+  "n": 34
+ },
+ "floor": {
+  "top_quintile_events": 200,
+  "distinct_event_weeks": 60
+ },
+ "families": {
+  "D1-F1": {
+   "collector_events": 1718,
+   "collector_per_year": 2637,
+   "weeks_with_no_event": 0,
+   "full_read_per_year": 4653,
+   "full_scale": 1.76,
+   "cases": [
+    {
+     "scale": "collector",
+     "q": 0.2,
+     "top_per_week": 10.1,
+     "weeks_to_200_avg": 20,
+     "weeks_to_200_worst_start": 26,
+     "qualifying_week_share": 0.89,
+     "weeks_to_60_event_weeks": 68
+    },
+    {
+     "scale": "collector",
+     "q": 0.1,
+     "top_per_week": 5.1,
+     "weeks_to_200_avg": 40,
+     "weeks_to_200_worst_start": 46,
+     "qualifying_week_share": 0.77,
+     "weeks_to_60_event_weeks": 78
+    },
+    {
+     "scale": "full",
+     "q": 0.2,
+     "top_per_week": 17.8,
+     "weeks_to_200_avg": 11,
+     "weeks_to_200_worst_start": 17,
+     "qualifying_week_share": 0.94,
+     "weeks_to_60_event_weeks": 64
+    },
+    {
+     "scale": "full",
+     "q": 0.1,
+     "top_per_week": 8.9,
+     "weeks_to_200_avg": 22,
+     "weeks_to_200_worst_start": 30,
+     "qualifying_week_share": 0.86,
+     "weeks_to_60_event_weeks": 70
+    }
+   ]
+  },
+  "D1-F2": {
+   "collector_events": 589,
+   "collector_per_year": 904,
+   "weeks_with_no_event": 0,
+   "full_read_per_year": 1716,
+   "full_scale": 1.9,
+   "cases": [
+    {
+     "scale": "collector",
+     "q": 0.2,
+     "top_per_week": 3.5,
+     "weeks_to_200_avg": 58,
+     "weeks_to_200_worst_start": 61,
+     "qualifying_week_share": 0.92,
+     "weeks_to_60_event_weeks": 65
+    },
+    {
+     "scale": "collector",
+     "q": 0.1,
+     "top_per_week": 1.7,
+     "weeks_to_200_avg": 115,
+     "weeks_to_200_worst_start": 119,
+     "qualifying_week_share": 0.77,
+     "weeks_to_60_event_weeks": 77
+    },
+    {
+     "scale": "full",
+     "q": 0.2,
+     "top_per_week": 6.6,
+     "weeks_to_200_avg": 30,
+     "weeks_to_200_worst_start": 32,
+     "qualifying_week_share": 0.97,
+     "weeks_to_60_event_weeks": 62
+    },
+    {
+     "scale": "full",
+     "q": 0.1,
+     "top_per_week": 3.3,
+     "weeks_to_200_avg": 61,
+     "weeks_to_200_worst_start": 64,
+     "qualifying_week_share": 0.91,
+     "weeks_to_60_event_weeks": 66
+    }
+   ]
+  }
+ }
+}
