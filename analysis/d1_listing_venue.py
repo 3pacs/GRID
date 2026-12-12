@@ -172,6 +172,8 @@ class Evidence:
     kind: str
     exchanges: frozenset[str] = frozenset()
     reason: str = ""
+    form: str = ""  # the EDGAR form type, as filed ("8-A12B/A", "25-NSE", "8-K", ...); set by the receipt
+    accession: str = ""  # the filing's accession number, so a reading can be traced to its document
 
 
 _LABELS = re.compile(
@@ -306,6 +308,7 @@ def parse_form25(accepted: datetime, raw: bytes | str) -> Evidence:
 
 COVER_NONE = "8-K: cover says none"
 COVER_OTC_ONLY = "8-K: common class on an OTC venue only"
+COVER_EMPTY = "8-K: cover table empty"
 #: The cover readings that prove a company had no exchange-listed common equity (``proof_not_listed``).
 PROOF_REASONS = (COVER_NONE, COVER_OTC_ONLY)
 
@@ -323,7 +326,12 @@ def parse_8k_cover(accepted: datetime, raw: bytes | str) -> Evidence:
     if seg is None:
         return Evidence(accepted, "NONE", reason="8-K: no 12(b) cover table")
     if _NONE.match(seg):
-        return Evidence(accepted, "COVER", frozenset(), reason=COVER_NONE)
+        # Only an explicit "None" / "N/A" / "Not applicable" is a statement. An empty table (labels only, or the
+        # heading straight before the next section) still reads as not listed, but it proves nothing: absence of
+        # text may be a rendering the reader did not catch.
+        if re.search(r"\bnone\b|\bn/?a\b|not\s+applicable", seg, re.I):
+            return Evidence(accepted, "COVER", frozenset(), reason=COVER_NONE)
+        return Evidence(accepted, "COVER", frozenset(), reason=COVER_EMPTY)
     rows = table_rows(seg)
     if not rows:
         return Evidence(accepted, "NONE", reason="8-K: cover table unreadable")
@@ -442,11 +450,16 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
     says "None" or shows the common class only on an OTC venue (:data:`PROOF_REASONS`). An emptied state after a
     removal is not proof: the set may never have held the company's main listing (a listing made before EDGAR has no
     8-A12B), and in an exchange transfer the old exchange's Form 25 is often accepted before the new exchange's
-    8-A12B. A cover with no row read as common is not proof either."""
+    8-A12B. A cover with no row read as common, or an empty table, is not proof either.
+
+    After the proving cover, **any** listing or registration-change filing voids the proof, whatever it was read as.
+    An 8-A12B read as NONE ("Common Stock and associated Preferred Stock Purchase Rights" read as rights) may be the
+    company's uplisting, and the rule reads only one cover per stretch, so nothing else would catch it. Only an 8-K
+    that says nothing (no readable 12(b) table) is passed over. Evidence with no ``form`` is never passed over."""
     a = _utc(at)
     last: Evidence | None = None
     for ev in sorted((e for e in evidence if _utc(e.accepted) < a), key=lambda e: _utc(e.accepted)):
-        if ev.kind != "NONE":
+        if not (ev.kind == "NONE" and ev.form.split("/")[0] in COVER_FORMS):
             last = ev
     if last is not None and last.kind == "COVER" and not last.exchanges and last.reason in PROOF_REASONS:
         return last.reason
@@ -456,7 +469,7 @@ def proof_not_listed(evidence: Iterable[Evidence], at: datetime) -> str | None:
 def evidence_to_json(ev: Evidence) -> dict:
     """One evidence item as a JSON object (the shape of ``venue_evidence.jsonl.gz``)."""
     return {"accepted": _utc(ev.accepted).strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": ev.kind,
-            "exchanges": sorted(ev.exchanges), "reason": ev.reason}
+            "exchanges": sorted(ev.exchanges), "reason": ev.reason, "form": ev.form, "accession": ev.accession}
 
 
 def evidence_from_json(obj: dict) -> Evidence:
@@ -464,7 +477,8 @@ def evidence_from_json(obj: dict) -> Evidence:
     if obj.get("kind") not in ("REG", "REM", "COVER", "BREAK", "NONE"):
         raise ValueError(f"unknown evidence kind {obj.get('kind')!r}")
     at = datetime.strptime(obj["accepted"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    return Evidence(at, obj["kind"], frozenset(obj.get("exchanges") or ()), obj.get("reason") or "")
+    return Evidence(at, obj["kind"], frozenset(obj.get("exchanges") or ()), obj.get("reason") or "",
+                    obj.get("form") or "", obj.get("accession") or "")
 
 
 # ---------------------------------------------------------------------------------------------- which filings to read

@@ -322,7 +322,7 @@ def test_status_at_a_removal_of_an_unknown_listing_is_unknown_not_unlisted():
 def test_evidence_json_round_trip_and_refusals():
     e = V.Evidence(datetime(2015, 3, 2, 21, 5, 7, tzinfo=UTC), "REG", frozenset({"NYSE", "Nasdaq"}), "x")
     assert V.evidence_to_json(e) == {"accepted": "2015-03-02T21:05:07Z", "kind": "REG",
-                                     "exchanges": ["NYSE", "Nasdaq"], "reason": "x"}
+                                     "exchanges": ["NYSE", "Nasdaq"], "reason": "x", "form": "", "accession": ""}
     assert V.evidence_from_json(V.evidence_to_json(e)) == e
     with pytest.raises(ValueError):
         V.evidence_from_json({"accepted": "2015-03-02T21:05:07Z", "kind": "LISTED"})
@@ -458,7 +458,7 @@ def test_proof_not_listed_needs_a_cover_saying_none_or_otc_as_the_last_state_mov
     none = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), V.COVER_NONE)
     misread = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), "8-K: no class read as common")
     late_reg = V.Evidence(_at("2020-01-06"), "REG", frozenset({"Nasdaq"}))
-    skip = V.Evidence(_at("2019-07-01"), "NONE", reason="8-K: no 12(b) cover table")
+    skip = V.Evidence(_at("2019-07-01"), "NONE", reason="8-K: no 12(b) cover table", form="8-K")
     assert V.status_at([reg, rem], _at("2016-01-04"))[0] == V.NOT_LISTED
     assert V.proof_not_listed([reg, rem], _at("2016-01-04")) is None          # emptied by a removal: not proof
     assert V.proof_not_listed([reg, rem, none, skip], _at("2019-08-01")) == V.COVER_NONE
@@ -475,3 +475,35 @@ def test_a_transfer_with_the_form_25_first_is_refused_in_between_not_listed():
     assert V.status_at([reg, rem, new], _at("2016-06-15"))[0] == V.NOT_LISTED
     assert V.status_at([reg, rem, new], _at("2016-06-21"))[0] == V.LISTED
     assert V.proof_not_listed([reg, rem, new], _at("2016-06-15")) is None
+
+
+# ------------------------------------------------- second review of #1671: what may follow a proving cover
+
+def test_any_listing_filing_after_a_proving_cover_voids_the_proof_whatever_it_was_read_as():
+    none = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), V.COVER_NONE, form="8-K")
+    uplist = V.Evidence(_at("2020-03-02"), "NONE", reason="8-A12B: no common class on an exchange", form="8-A12B")
+    rem25 = V.Evidence(_at("2020-03-02"), "NONE", reason="Form 25: not a common class", form="25-NSE")
+    no_table = V.Evidence(_at("2020-03-02"), "NONE", reason="8-K: no 12(b) cover table", form="8-K")
+    formless = V.Evidence(_at("2020-03-02"), "NONE", reason="?")
+    assert V.proof_not_listed([none], _at("2023-01-03")) == V.COVER_NONE
+    assert V.proof_not_listed([none, no_table], _at("2023-01-03")) == V.COVER_NONE
+    for later in (uplist, rem25, formless):
+        assert V.proof_not_listed([none, later], _at("2023-01-03")) is None, later.reason
+        assert V.proof_not_listed([none, later], _at("2020-03-02")) == V.COVER_NONE  # not yet accepted at the event
+
+
+def test_an_empty_cover_table_reads_as_not_listed_but_proves_nothing():
+    for rows in ("", " - ", "* *"):
+        ev = V.parse_8k_cover(T0, _COVER.format(rows=rows))
+        assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), V.COVER_EMPTY), rows
+        assert ev.reason not in V.PROOF_REASONS
+    bare = ("Securities registered pursuant to Section 12(b) of the Act: Indicate by check mark whether the registrant "
+            "is an emerging growth company")
+    assert V.parse_8k_cover(T0, bare).reason == V.COVER_EMPTY
+    for rows in ("None", "N/A N/A N/A", "Not applicable"):
+        assert V.parse_8k_cover(T0, _COVER.format(rows=rows)).reason == V.COVER_NONE, rows
+
+
+def test_evidence_json_keeps_form_and_accession():
+    ev = V.Evidence(_at("2019-06-03"), "COVER", frozenset(), V.COVER_NONE, form="8-K", accession="0000000001-19-000001")
+    assert V.evidence_from_json(V.evidence_to_json(ev)) == ev

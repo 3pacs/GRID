@@ -217,7 +217,7 @@ def decide(row: Row, ident: G3.Identity, labels: Labels, venue: dict[int, list[V
         through = [V.venue_status(venue.get(c, []), w, row.acceptance) for c in row.resolved_ciks]
         if through and all(d.status == V.LISTED for d in through):
             return Decision("READ", "MEMBER")
-        worst = V.UNKNOWN if any(d.status == V.UNKNOWN for d in through) else V.NOT_LISTED
+        worst = V.UNKNOWN if not through or any(d.status == V.UNKNOWN for d in through) else V.NOT_LISTED
         return Decision("EXCLUDED", f"VENUE_{worst}")
     return Decision("EXCLUDED", row.status)
 

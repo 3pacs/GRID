@@ -273,3 +273,8 @@ def test_the_pins_are_the_sealed_g3_inputs():
 def test_the_venue_pin_is_the_receipted_venue_evidence():
     receipt = json.loads((Path(__file__).resolve().parents[1] / "docs/research/d0-receipts/g15_venue.result.json").read_text())
     assert R.VENUE_EVIDENCE_SHA256 == receipt["venue_evidence"]["sha256"]
+
+
+def test_a_member_with_no_resolved_cik_is_venue_unknown(tmp_path):
+    c = one(tmp_path, row("a0", [1], "2016-06-15", "MEMBER", 1, resolved=[]))
+    assert (c["class"], c["reason"]) == ("EXCLUDED", "VENUE_UNKNOWN")

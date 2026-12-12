@@ -26,6 +26,7 @@ Usage, from the repository root:
 from __future__ import annotations
 
 import collections
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -46,8 +47,13 @@ REQUEST_CLOSES = 61  # analysis.d1_price_snapshot.VOL_CLOSES: the volatility win
 # #1671 found more). The last is drawn after every fix and hand-checked without changing the parser, so its agreement
 # is not tuned to it. It also splits 8-K covers by reading (listed / says none / OTC only / no class read as common),
 # because two of those readings are what proves a company was not listed (contract revision 9 draft, 10.8 rule 4).
+# A last sample draws only the two proving cover readings, 20 each, for a tighter check of what can make an event
+# kind (b) (second review of #1671). Empty tables were split out of "says none" after the validation sample was
+# drawn; they are pooled with it for the draw, so that sample's documents are unchanged.
 SAMPLES = (("audit_sample", 20261211, 12, False), ("second_audit_sample", 20261212, 6, False),
-           ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True))
+           ("first_validation_sample", 20261213, 6, False), ("validation_sample", 20261214, 6, True),
+           ("proof_sample", 20261215, 20, True))
+PROOF_GROUPS = ("8-K COVER cover says none", "8-K COVER common class on an OTC venue only")
 # Companies the G15 draft names (security_master CIKs for the tickers SUPN, KPTI, FNMA, FMCC, CSBB, DYNR): their
 # listing evidence is printed whole, so the draft's venue statements about them rest on filings, not on Tiingo's
 # venue today.
@@ -103,6 +109,7 @@ def evidence_by_cik(out: Path) -> tuple[dict[int, list[V.Evidence]], dict, list[
                                    "exchanges": sorted(ev.exchanges), "reason": ev.reason})
             else:
                 continue
+            ev = dataclasses.replace(ev, form=form, accession=r["accession"])
             kinds[(form.split("/")[0], ev.kind, ev.reason)] += 1
             by[int(r["cik"])].append(ev)
     summary = {"documents": {f"{f} {s}": n for (f, s), n in sorted(docs.items())},
@@ -120,6 +127,7 @@ def main(out: Path, acceptance: Path) -> dict:
     reasons = collections.Counter()
     basis = collections.Counter()
     multi = collections.Counter()
+    proven = collections.Counter()  # events every filer of which is proven unlisted at the acceptance (10.8 rule 4)
     ciks_seen, ciks_with_evidence = set(), set()
     for e in events:
         i = cal.session_before(e.acceptance)
@@ -142,23 +150,32 @@ def main(out: Path, acceptance: Path) -> dict:
             st = {d.status for d in ds}
             multi[(e.window, "any_listed" if V.LISTED in st else "none_listed",
                    "all_listed" if st == {V.LISTED} else "not_all_listed")] += 1
-    def sample(seed: int, n: int, exclude: set, by_cover_reading: bool) -> dict[str, list[dict]]:
+        proofs = [V.proof_not_listed(by.get(cik, []), e.acceptance) for cik in e.ciks]
+        if proofs and all(proofs):
+            proven[(e.window, len(e.ciks) > 1, " / ".join(sorted(set(proofs))))] += 1
+
+    def sample(seed: int, n: int, exclude: set, by_cover_reading: bool, proof_only: bool) -> dict[str, list[dict]]:
         by_kind = collections.defaultdict(list)
         for p in parsed:
             k = p["kind"]
             if by_cover_reading and k == "COVER":
-                k += " " + ("listed" if p["exchanges"] else p["reason"].removeprefix("8-K: "))
+                reading = "listed" if p["exchanges"] else p["reason"]
+                if reading in (V.COVER_NONE, V.COVER_EMPTY):  # pooled as drawn before the split (see SAMPLES)
+                    reading = V.COVER_NONE if p["reason"] == V.COVER_NONE or not proof_only else reading
+                k += " " + reading.removeprefix("8-K: ")
             by_kind[(p["form"].split("/")[0], k)].append(p)
         rng = random.Random(seed)
         out = {}
         for (f, k), v in sorted(by_kind.items()):
+            if proof_only and f"{f} {k}" not in PROOF_GROUPS:
+                continue
             pool = [p for p in v if (p["cik"], p["accession"]) not in exclude]
             out[f"{f} {k}"] = sorted(rng.sample(pool, min(n, len(pool))), key=lambda p: (p["cik"], p["accession"]))
         return out
 
     samples, seen = {}, set()
     for name, seed, n, by_cover in SAMPLES:
-        docs_ = sample(seed, n, seen, by_cover)
+        docs_ = sample(seed, n, seen, by_cover, name == "proof_sample")
         seen |= {(p["cik"], p["accession"]) for v in docs_.values() for p in v}
         samples[name] = {"seed": seed, "per_kind": n, "excludes": "the documents of the samples before it",
                          "documents": docs_}
@@ -189,7 +206,9 @@ def main(out: Path, acceptance: Path) -> dict:
                                             for (w, s, r), n in sorted(reasons.items())],
                    "single_filer_listed_basis": [{"window": w, "basis": b, "n": n} for (w, b), n in sorted(basis.items())],
                    "co_registrant": [{"window": w, "any": a, "all": b, "n": n} for (w, a, b), n in sorted(multi.items())],
-                   "ciks": len(ciks_seen), "ciks_with_any_evidence": len(ciks_with_evidence)},
+                   "ciks": len(ciks_seen), "ciks_with_any_evidence": len(ciks_with_evidence),
+                   "proven_not_listed_at_acceptance": [
+                       {"window": w, "co_registrant": m, "reason": r, "n": n} for (w, m, r), n in sorted(proven.items())]},
         "named_companies": {f"{tk} (CIK {cik})": [
             {"accepted": ev.accepted.strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": ev.kind, "exchanges": sorted(ev.exchanges),
              "reason": ev.reason} for ev in sorted(by.get(cik, []), key=lambda x: x.accepted) if ev.kind != "NONE"]
