@@ -52,17 +52,52 @@ def test_the_newest_capture_that_existed_reproduces_the_return() -> None:
     assert ev.captured_by == CLOSED.isoformat() and ev.captured_from == EARLY.isoformat()
 
 
-def test_a_capture_first_inserted_after_closed_at_did_not_exist() -> None:
-    signals = [(date(2026, 9, 18), 50.0, LATE, False), (date(2026, 9, 17), 105.0, EARLY, False)]
-    ev = bf.classify(rec(), signals, no_batches, no_raw)
-    assert (ev.basis, ev.session) == (bf.BASIS_CAPTURE, "2026-09-17")
+@pytest.mark.parametrize("newer_created", [LATE, AFTER_CLOCK])
+def test_a_newer_capture_written_after_closed_at_may_have_existed(newer_created) -> None:
+    # created_at moves on upserts (pull_surfacer_options.py since April, ingestion on revision since
+    # November): a later created_at does not show the row was absent at closed_at. Leg 1 priced the
+    # row either way; which session it read is not shown.
+    signals = [(date(2026, 9, 18), 150.0, newer_created, False), (date(2026, 9, 17), 105.0, EARLY, False)]
+    put = rec(direction="PUT", outcome="EXPIRED", actual_return=-1.0)
+    ev = bf.classify(put, signals, no_batches, no_raw)
+    assert (ev.basis, ev.session, ev.price) == (bf.BASIS_CAPTURE, None, None)
+    assert "session not shown: 1 newer" in ev.proof
 
 
-def test_a_newer_capture_whose_created_at_may_have_moved_is_unknown() -> None:
-    # From 2026-11-22 created_at moves on revision: the row may have existed at closed_at.
-    signals = [(date(2026, 9, 18), 50.0, AFTER_CLOCK, False), (date(2026, 9, 17), 105.0, EARLY, False)]
+def test_an_in_the_money_return_shows_the_session_by_value() -> None:
+    # Only the newer (possible) capture's spot reproduces the 6-dp return: that is the one it read.
+    signals = [(date(2026, 9, 18), 105.0, LATE, False), (date(2026, 9, 17), 90.0, EARLY, False)]
     ev = bf.classify(rec(), signals, no_batches, no_raw)
-    assert ev.basis == bf.BASIS_UNKNOWN and "cannot be shown" in ev.proof
+    assert (ev.basis, ev.session, ev.price) == (bf.BASIS_CAPTURE, "2026-09-18", 105.0)
+    assert "session shown by value" in ev.proof
+    # Both sessions' spots reproduce it: not shown.
+    both = [(date(2026, 9, 18), 105.0, LATE, False), (date(2026, 9, 17), 105.0, EARLY, False)]
+    assert bf.classify(rec(), both, no_batches, no_raw).session is None
+    # Out of the money, any far-side spot reproduces -100%: never shown by value.
+    put = rec(direction="PUT", outcome="EXPIRED", actual_return=-1.0)
+    otm = [(date(2026, 9, 18), 105.0, LATE, False), (date(2026, 9, 17), 90.0, EARLY, False)]
+    assert bf.classify(put, otm, no_batches, no_raw).session is None
+    none = bf.classify(rec(), [(date(2026, 9, 18), 80.0, LATE, False), (date(2026, 9, 17), 90.0, EARLY, False)],
+                       no_batches, no_raw)
+    assert none.basis == bf.BASIS_UNKNOWN
+
+
+def test_no_capture_shown_to_exist_but_one_may_have_is_unknown() -> None:
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 105.0, LATE, False)], no_batches, no_raw)
+    assert ev.basis == bf.BASIS_UNKNOWN and "may have" in ev.proof
+
+
+def test_a_capture_written_exactly_at_closed_at_existed() -> None:
+    ev = bf.classify(rec(), [(date(2026, 9, 18), 105.0, CLOSED, False)], no_batches, no_raw)
+    assert (ev.basis, ev.session) == (bf.BASIS_CAPTURE, "2026-09-18")
+
+
+def test_the_return_must_match_to_six_places_and_the_outcome_too() -> None:
+    signals = [(date(2026, 9, 18), 105.0, EARLY, False)]
+    assert bf.classify(rec(actual_return=1.500001), signals, no_batches, no_raw).basis == bf.BASIS_UNKNOWN
+    # -1.0 out of the money is EXPIRED under the old formula; a stored LOSS at -1.0 is not reproduced.
+    put = rec(direction="PUT", outcome="LOSS", actual_return=-1.0)
+    assert bf.classify(put, signals, no_batches, no_raw).basis == bf.BASIS_UNKNOWN
 
 
 def test_an_overwritten_spot_reads_the_batch_registered_by_closed_at() -> None:
@@ -86,6 +121,10 @@ def test_a_schwab_derived_capture_or_batch_never_prices_a_row() -> None:
     batches = [(date(2026, 9, 18), 105.0, EARLY, True)]
     ev = bf.classify(rec(), [(date(2026, 9, 18), 111.0, EARLY, False)], lambda d: batches, no_raw)
     assert (ev.basis, ev.price) == (bf.BASIS_UNKNOWN, None)
+    # A newer capture that may have existed is Schwab-derived: the row is not priced on it either.
+    newer = [(date(2026, 9, 18), 105.0, LATE, True), (date(2026, 9, 17), 105.0, EARLY, False)]
+    ev = bf.classify(rec(), newer, no_batches, no_raw)
+    assert (ev.basis, ev.price) == (bf.BASIS_UNKNOWN, None) and "Schwab" in ev.proof
 
 
 def test_a_capture_without_a_positive_spot_is_unknown() -> None:
@@ -98,7 +137,7 @@ def test_without_a_capture_the_yf_close_pulled_by_closed_at() -> None:
            (date(2026, 9, 17), 105.0, EARLY, "SUCCESS"),
            (date(2026, 9, 17), 105.0, EARLY, "SUCCESS"),
            (date(2026, 9, 16), 70.0, EARLY, "SUCCESS")]
-    ev = bf.classify(rec(), [(date(2026, 9, 18), 50.0, LATE, False)], no_batches, lambda: raw)
+    ev = bf.classify(rec(), [], no_batches, lambda: raw)
     assert (ev.basis, ev.session, ev.price) == (bf.BASIS_RAW_CLOSE, "2026-09-17", 105.0)
 
 
@@ -216,6 +255,38 @@ def test_a_table_changed_since_the_dry_read_rolls_back(monkeypatch) -> None:
     monkeypatch.setattr(bf, "table_fingerprint", drifting)
     summary, _, code = bf.run(eng, expect=5, apply=True)
     assert code == 3 and "changed" in summary["error"] and _table(eng) == before
+
+
+@pytest.mark.parametrize("drift_call", [2, 3])   # 2: re-read under the lock; 3: after the UPDATEs
+def test_each_fingerprint_check_rolls_back_on_its_own(monkeypatch, drift_call) -> None:
+    eng = _db()
+    before = _table(eng)
+    real = bf.table_fingerprint
+    calls = {"n": 0}
+
+    def drifting(conn):
+        calls["n"] += 1
+        fp = real(conn)
+        return {**fp, "sha256": "changed"} if calls["n"] == drift_call else fp
+
+    monkeypatch.setattr(bf, "table_fingerprint", drifting)
+    summary, _, code = bf.run(eng, expect=5, apply=True)
+    assert code == 3 and _table(eng) == before
+
+
+def test_an_open_row_is_never_written(monkeypatch) -> None:
+    eng = _db()
+    before = _table(eng)
+    real_derive = bf.derive
+    monkeypatch.setattr(bf, "derive", lambda conn: [*real_derive(conn),
+                                                    bf.Evidence(4, bf.BASIS_UNKNOWN, None, None, "open row")])
+    _summary, _, code = bf.run(eng, expect=6, apply=True)
+    assert code == 6 and _table(eng) == before
+
+
+def test_apply_needs_an_evidence_file() -> None:
+    with pytest.raises(SystemExit):
+        bf.main(["--expect", "771", "--apply"])
 
 
 def test_a_short_write_rolls_back(monkeypatch) -> None:

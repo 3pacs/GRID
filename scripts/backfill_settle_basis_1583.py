@@ -14,20 +14,38 @@ chain that had a price at the moment it ran (``closed_at``):
    ``pull_status = 'SUCCESS'``;
 3. a live yfinance download.
 
-The script rebuilds, from what is stored, which leg had a price at ``closed_at`` and on which
-session. It then checks that the price reproduces the stored outcome and return with the old
-formula. A row gets a basis only when both hold:
+The script rebuilds, from what is stored, which leg had a price at ``closed_at`` and, where it
+can be shown, on which session. It then checks that a stored price reproduces the stored outcome
+and return with the old formula. A row gets a basis only when both hold.
 
-- ``legacy_options_capture``: a daily-signals row existed at ``closed_at``. Proof: its
-  ``created_at`` is at or before ``closed_at``. No newer row can have existed: each newer row's
-  ``created_at`` is a first-insert time after ``closed_at``. ``created_at`` was a first-insert time
-  until it became the revision clock on 2026-11-22. Also, a spot recorded for that session must
-  reproduce the stored return: the stored spot, or a capture batch registered by ``closed_at``.
-- ``legacy_raw_close``: no daily-signals row existed (shown as above), and a ``YF:{ticker}:close``
-  pull at or before ``closed_at`` reproduces the stored return on the newest such session.
-- ``unknown``: anything else. Examples: a newer capture whose existence at ``closed_at`` cannot be
-  decided, a spot that does not reproduce the stored return, a pull later quarantined, or no
-  stored price at all (the yfinance leg, whose price was never stored, cannot be shown).
+How existence is shown: ``created_at`` is a row's insert time or a later write time, never earlier.
+So a ``created_at`` at or before ``closed_at`` shows the row existed then. A ``created_at`` after
+``closed_at`` shows nothing, because two writers move it:
+- ``scripts/pull_surfacer_options.py`` sets ``created_at = NOW()`` on every conflicting upsert,
+  since 2026-04-18;
+- ``ingestion/options.py`` moves it on revision, since 2026-11-22.
+
+The values:
+- ``legacy_options_capture``: a daily-signals row existed at ``closed_at``, and a recorded spot the
+  old leg may have read reproduces the return. Recorded spots are the stored spot or a capture
+  batch registered by ``closed_at``; the stored spot can have been overwritten since.
+  - The session is the newest row that existed.
+  - If newer rows may also have existed, the session is shown only by value. That requires an
+    in-the-money return reproduced to 6 dp by the spots of exactly one session. Otherwise neither the
+    session nor the price is shown (both None). The basis still holds: leg 1 priced the row either
+    way.
+- ``legacy_raw_close``: no daily-signals row for the ticker up to the expiry exists at all, and
+  the ``YF:{ticker}:close`` pulled by ``closed_at`` on the newest session reproduces the return.
+- ``unknown``: anything else. Examples:
+  - no row shown to have existed, but one may have;
+  - no recorded spot reproduces the return;
+  - a Schwab-derived capture;
+  - a pull later quarantined;
+  - no stored price at all. The yfinance leg's price was never stored, so it can't be shown.
+
+An out-of-the-money (EXPIRED, -100%) row only shows consistency: any spot on the far side of the
+strike reproduces it. It also rests on the existing row's spot having been positive at scoring, as
+it is now.
 
 ``options_recommendations`` is mutable: the tracker UPDATEs it, and it has no trigger and no
 append-only rule. So the script UPDATEs ``settle_basis`` alone, ``WHERE id = :id AND settle_basis
@@ -36,7 +54,8 @@ script checks the counts and a sha256 over every other column of every row of th
 mismatch rolls the transaction back.
 
 Dry run (READ ONLY) unless ``--apply``. ``--expect`` is the number of scored rows without a basis
-(771 on 2026-12-12). Prints one JSON summary; ``--evidence FILE`` writes the per-row evidence.
+(771 on 2026-12-12). Prints one JSON summary. ``--evidence FILE`` writes the per-row evidence, and
+``--apply`` requires it.
 Exit codes: 0 done; 4 wrong count; 3 another column changed (rolled back); 6 short write.
 """
 
@@ -66,10 +85,6 @@ BASIS_RAW_CLOSE = "legacy_raw_close"
 BASIS_UNKNOWN = "unknown"
 LEGACY_BASES = (BASIS_CAPTURE, BASIS_RAW_CLOSE, BASIS_UNKNOWN)
 
-# Before this instant options_daily_signals.created_at was the row's first-insert time; from it
-# (commit 0400e9ec0, deployed later) an upsert that changes a value moves created_at forward. A
-# created_at before it is therefore when the row first existed.
-SIGNALS_REVISION_CLOCK_FROM = datetime(2026, 11, 22, 11, 54, 29, tzinfo=timezone.utc)
 
 _SCORED_SQL = text(
     "SELECT id, ticker, direction, strike, entry_price, expiry, outcome, actual_return, closed_at "
@@ -168,37 +183,61 @@ def classify(rec: dict[str, Any], signals: list[tuple], batches_for: Any, raw_fo
     if closed is None or rec["actual_return"] is None or not rec["entry_price"] or float(rec["entry_price"]) <= 0:
         return Evidence(rid, BASIS_UNKNOWN, None, None, "no closed_at, return or entry premium stored")
 
-    # Leg 1: the newest daily-signals row that existed at closed_at.
-    for session, spot, created, schwab in signals:
-        created = _utc(created)
-        if created is not None and created <= closed:
-            if schwab:
-                return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
-                                "the newest capture at closed_at is Schwab-derived: not used")
-            if spot is None or not float(spot) > 0:
-                # The old leg skipped a row without a positive spot, but that spot may have been
-                # overwritten since: which row it read cannot be shown.
-                return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
-                                "the newest capture at closed_at has no positive spot now")
-            window = {"captured_by": closed.isoformat(), "captured_from": created.isoformat()}
-            if _reproduces(rec, spot):
-                return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(spot), "stored daily-signals spot",
-                                **window)
-            seen = [b for b in batches_for(_day(session))
-                    if not b[3] and _utc(b[2]) is not None and _utc(b[2]) <= closed]
-            for _snap, bspot, _reg, _schwab in reversed(seen):   # the latest batch registered by closed_at first
-                if _reproduces(rec, bspot):
-                    return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(bspot),
-                                    "capture batch registered by closed_at", **window)
-            return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
-                            "a capture existed at closed_at, but no recorded spot of it reproduces the return",
-                            **window)
-        if created is not None and created < SIGNALS_REVISION_CLOCK_FROM:
-            continue    # first inserted after closed_at: it did not exist then
+    # Leg 1. A row existed at closed_at when its created_at is at or before it: created_at is the
+    # insert time or a later write time, never earlier. A row whose created_at is after closed_at
+    # may still have existed then: scripts/pull_surfacer_options.py has set created_at = NOW() on
+    # every conflicting upsert since 2026-04-18, and ingestion/options.py moves it on revision since
+    # 2026-11-22. So such a row is a possible capture, not an absent one.
+    existed = next((i for i, row in enumerate(signals)
+                    if _utc(row[2]) is not None and _utc(row[2]) <= closed), None)
+    if existed is None:
+        if signals:
+            return Evidence(rid, BASIS_UNKNOWN, None, None,
+                            "no capture is shown to have existed at closed_at, but one may have")
+        return _raw_close_leg(rec, rid, closed, raw_for)
+    possible = signals[:existed + 1]    # the newest that existed, and every newer one that may have
+    if any(row[3] for row in possible):
+        return Evidence(rid, BASIS_UNKNOWN, None, None, "a capture it may have read is Schwab-derived: not used")
+    session, spot, created, _schwab = possible[-1]
+    window = {"captured_by": closed.isoformat(), "captured_from": _utc(created).isoformat()}
+    if spot is None or not float(spot) > 0:
+        # The old leg skipped a row without a positive spot, but that spot may have been
+        # overwritten since: which row it read cannot be shown.
         return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
-                        "whether a newer capture existed at closed_at cannot be shown")
+                        "the newest capture at closed_at has no positive spot now", **window)
+    # Stored spots of every possible capture, newest first, then batches registered by closed_at.
+    # The stored spot can have been overwritten since (by an upsert, or alerts/hundredx_digest.py).
+    candidates: list[tuple[date, float, str]] = []
+    for row in possible:
+        candidates.append((_day(row[0]), row[1], "stored daily-signals spot"))
+    for row in possible:
+        seen = [b for b in batches_for(_day(row[0]))
+                if not b[3] and _utc(b[2]) is not None and _utc(b[2]) <= closed]
+        candidates += [(_day(row[0]), b[1], "capture batch registered by closed_at") for b in reversed(seen)]
+    hits = [c for c in candidates if _reproduces(rec, c[1])]
+    if not hits:
+        return Evidence(rid, BASIS_UNKNOWN, str(_day(session)), None,
+                        "a capture existed at closed_at, but no recorded spot it may have read reproduces "
+                        "the return", **window)
+    if len(possible) > 1:
+        # Leg 1 priced it, but which of the possible captures it read is shown only by value: an
+        # in-the-money return reproduced to 6 dp by the spots of a single session.
+        sessions = {c[0] for c in hits}
+        if rec["outcome"] != "EXPIRED" and len(sessions) == 1:
+            values = {float(c[1]) for c in hits}
+            return Evidence(rid, BASIS_CAPTURE, str(hits[0][0]), hits[0][1] if len(values) == 1 else None,
+                            f"{hits[0][2]}; session shown by value: {len(possible) - 1} newer capture(s) may "
+                            "have existed at closed_at, and only this session's spot reproduces the return",
+                            **window)
+        return Evidence(rid, BASIS_CAPTURE, None, None,
+                        f"capture; session not shown: {len(possible) - 1} newer capture(s) may have existed "
+                        "at closed_at", **window)
+    return Evidence(rid, BASIS_CAPTURE, str(_day(session)), float(hits[0][1]), hits[0][2], **window)
 
-    # Leg 2: no daily-signals row existed, so the old chain read the newest YF close pulled by then.
+
+def _raw_close_leg(rec: dict[str, Any], rid: int, closed: datetime, raw_for: Any) -> Evidence:
+    """Leg 2: no daily-signals row exists at all, so the old chain read the newest YF close pulled by
+    closed_at."""
     pulled = [r for r in raw_for() if _utc(r[2]) is not None and _utc(r[2]) <= closed]
     if not pulled:
         return Evidence(rid, BASIS_UNKNOWN, None, None,
@@ -274,6 +313,7 @@ def run(engine: Engine, *, expect: int, apply: bool) -> tuple[dict[str, Any], li
         "by_basis": dict(Counter(e.basis for e in evidence)),
         "unknown_reasons": dict(Counter(e.proof for e in evidence if e.basis == BASIS_UNKNOWN)),
         "proof": dict(Counter(e.proof for e in evidence if e.basis != BASIS_UNKNOWN)),
+        "session_shown": sum(1 for e in evidence if e.basis != BASIS_UNKNOWN and e.session is not None),
         "table_before": before, "basis_counts_before": counts_before,
     }
     if len(evidence) != expect:
@@ -285,6 +325,7 @@ def run(engine: Engine, *, expect: int, apply: bool) -> tuple[dict[str, Any], li
     with engine.connect() as conn:
         with conn.begin() as tx:
             if pg:
+                conn.execute(text("SET LOCAL lock_timeout = '10s'"))
                 conn.execute(text("LOCK TABLE options_recommendations IN SHARE ROW EXCLUSIVE MODE"))
             if table_fingerprint(conn) != before:
                 tx.rollback()
@@ -317,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="Write the basis. Without it: a READ ONLY dry run.")
     ap.add_argument("--evidence", help="Write the per-row evidence as JSON to this file.")
     args = ap.parse_args(argv)
+    if args.apply and not args.evidence:
+        ap.error("--apply needs --evidence FILE: the per-row evidence is kept with the write")
     from config import settings
 
     summary, evidence, code = run(create_engine(settings.DB_URL), expect=args.expect, apply=args.apply)
