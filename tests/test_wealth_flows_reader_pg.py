@@ -695,3 +695,110 @@ def test_after_the_index_a_colliding_writer_fails_instead_of_duplicating(copies,
         assert enrich._upsert_flow(conn, "ins_jane_doe", "corp_ACME", 1000.0, "derived",
                                    date(2026, 12, 1), "Insider sold $1,000 of ACME") is False
     assert _count(copies) == 6
+
+
+# ── dedupe operator kit: locked restore, VACUUM apart from apply ─────────────
+
+
+def _applied(copies):
+    dd = _dedupe()
+    with copies.begin() as conn:
+        dd.apply(conn, expect_duplicates=7, backup_table="wealth_flows_dupes_test")
+    return dd
+
+
+def _index(engine):
+    with engine.connect() as conn:
+        return _dedupe().index_state(conn)
+
+
+def test_restore_puts_every_row_back_and_drops_the_index(copies):
+    all_ids = _ids(copies)
+    dd = _applied(copies)
+    assert len(_ids(copies)) == 6 and _index(copies) == "valid"
+    with copies.begin() as conn:
+        out = dd.restore(conn, backup_table="wealth_flows_dupes_test", expect_rows=7)
+    assert out == {"action": "restored", "backup_table": "wealth_flows_dupes_test", "restored": 7,
+                   "rows_before": 6, "rows_after": 13, "index": "absent", "backup_kept": True}
+    assert _ids(copies) == all_ids and _index(copies) == "absent"
+    assert len(_ids(copies, "wealth_flows_dupes_test")) == 7     # the backup is kept
+    # A second restore is refused: the index is gone and every id is back.
+    with pytest.raises(dd.Refused, match="7 ids already in wealth_flows"), copies.begin() as conn:
+        dd.restore(conn, backup_table="wealth_flows_dupes_test", expect_rows=7)
+    assert _ids(copies) == all_ids
+
+
+def test_restore_refuses_before_any_change(copies):
+    dd = _applied(copies)
+    kept = _ids(copies)
+
+    def refused(match, backup="wealth_flows_dupes_test", n=7):
+        with pytest.raises(dd.Refused, match=match), copies.begin() as conn:
+            dd.restore(conn, backup_table=backup, expect_rows=n)
+        assert _ids(copies) == kept and _index(copies) == "valid"
+
+    refused("expected 6 rows", n=6)
+    refused("does not exist", backup="wealth_flows_dupes_nope")
+    refused("backup table name", backup="wealth_flows; DROP TABLE actors")
+    with copies.begin() as conn:      # a backup id that is live again (as another flow)
+        conn.execute(text("INSERT INTO wealth_flows (id, to_entity, implication) "
+                          "SELECT min(id), 'corp_BETA', 'another flow' FROM wealth_flows_dupes_test"))
+    with pytest.raises(dd.Refused, match="1 ids already in wealth_flows"), copies.begin() as conn:
+        dd.restore(conn, backup_table="wealth_flows_dupes_test", expect_rows=7)
+    with copies.begin() as conn:
+        conn.execute(text("DELETE FROM wealth_flows WHERE implication = 'another flow'"))
+    with copies.begin() as conn:      # a backup whose columns differ
+        conn.execute(text("CREATE TABLE wealth_flows_dupes_wide AS SELECT *, 1 AS extra FROM wealth_flows_dupes_test"))
+    refused("columns differ", backup="wealth_flows_dupes_wide")
+    with copies.begin() as conn:      # the index is not the expected one
+        conn.execute(text("DROP INDEX uq_wealth_flows_natural_key"))
+    with pytest.raises(dd.Refused, match="is absent, not the expected valid index"), copies.begin() as conn:
+        dd.restore(conn, backup_table="wealth_flows_dupes_test", expect_rows=7)
+    assert _ids(copies) == kept
+
+
+def test_a_failed_restore_insert_leaves_rows_and_index_unchanged(copies):
+    # Codex 2026-12-11: rehearse a restore whose INSERT fails after the
+    # DROP INDEX. One transaction: the index and the rows stay as they were.
+    from sqlalchemy.exc import DBAPIError
+
+    dd = _applied(copies)
+    kept = _ids(copies)
+    with copies.begin() as conn:
+        conn.execute(text("""
+            CREATE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'rehearsed insert failure'; END $$
+        """))
+        conn.execute(text("CREATE TRIGGER refuse BEFORE INSERT ON wealth_flows "
+                          "FOR EACH ROW EXECUTE FUNCTION refuse_insert()"))
+    with pytest.raises(DBAPIError, match="rehearsed insert failure"), copies.begin() as conn:
+        dd.restore(conn, backup_table="wealth_flows_dupes_test", expect_rows=7)
+    assert _ids(copies) == kept and _index(copies) == "valid"
+    assert len(_ids(copies, "wealth_flows_dupes_test")) == 7
+
+
+def test_cli_apply_prints_the_receipt_and_never_vacuums(copies, capsys, monkeypatch):
+    import json
+
+    dd = _dedupe()
+    with copies.connect() as conn:
+        schema = conn.execute(text("SELECT current_schema()")).scalar()
+    url = make_url(_TEST_DB_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+    url = url.render_as_string(hide_password=False)
+    vacuums = []
+    monkeypatch.setattr(dd, "vacuum", lambda engine: vacuums.append(engine))
+    assert dd.main(["--db-url", url, "--apply", "--expect-duplicates", "7",
+                    "--backup-table", "wealth_flows_dupes_test"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["action"] == "applied" and receipt["after"]["index"] == "valid"
+    assert "vacuumed" not in receipt and vacuums == []
+    assert dd.main(["--db-url", url, "--vacuum"]) == 0 and len(vacuums) == 1
+    assert json.loads(capsys.readouterr().out) == {"action": "vacuumed"}
+    assert dd.main(["--db-url", url, "--restore", "--backup-table", "wealth_flows_dupes_test",
+                    "--expect-restore", "6"]) == 2
+    assert json.loads(capsys.readouterr().out)["action"] == "refused"
+    for bad in (["--restore"], ["--restore", "--backup-table", "wealth_flows_dupes_test"],
+                ["--apply", "--vacuum", "--expect-duplicates", "7"], ["--apply", "--no-vacuum",
+                                                                       "--expect-duplicates", "7"]):
+        with pytest.raises(SystemExit):
+            dd._parse_args(bad)
