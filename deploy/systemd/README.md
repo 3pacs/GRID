@@ -742,6 +742,41 @@ and is waited out, and a 429 logged during the wait is waited out too while the
 start still fits. Not changed: the 45-minute per-writer gap, the 2-second
 spacing, no retry after a refusal, and when a request is sent.
 
+**Requests stay off the busy clock marks (2026-12-12).** The shared call ledger
+for 2026-12-01 to 12-11 holds 224 refusals, every one a `GET /chains`; 219 fell
+in the first 15 seconds of a minute or the first 40 seconds of a minute
+divisible by five (1.31% of the `/chains` calls sent there were refused, 0.013%
+elsewhere). So the Schwab options client holds each request back until that
+part of the clock has passed (`chains_busy_wait` in
+`ingestion/options_schwab.py`): the 15:54:02 run sends at 15:54:15. This is for
+every schwab-mode options writer, and it changes when a request is sent, never
+whether one may be. The hold length, the 45-minute per-writer gap, the 2-second
+spacing and no retry after a refusal are as they were.
+
+A request held back is cleared again at the moment it is sent. After any wait
+the client reads the clock, then the ledger at that reading, then the clock once
+more as the last thing before the request:
+
+- the latest moment a request may leave goes with it: the cash close for every
+  writer, before the window's end (15:58:00) for this runner, and by 15:57:30
+  for a run that waited for a hold;
+- a busy part that ends after that moment is not waited for;
+- a sleep that overran it, a ledger read that carried the clock past it, or a
+  429 logged by any client meanwhile, sends nothing;
+- nor does a last reading that is still in a busy part (at most two waits are
+  made).
+
+Each of those is a SKIPPED item with its reason
+(`schwab_busy_clock_ends_after_latest_send`, `schwab_latest_send_passed`,
+`schwab_recent_rate_limit`, `schwab_clock_still_busy`), listed in the report's
+`request_withheld`. No request was made and none is counted, and no later
+Schwab name is asked in that run. A run whose time budget ends during a wait
+defers, as it does between tickers, with nothing sent. A run that reaches the boundary at exactly 15:58:00 is one of them: its
+request used to be sent, and its response, arriving after the window, was
+already refused. What this cannot do: gex-watch and the gamma recorder drew 209
+of the 224 refusals, they do not use this client, and each of theirs still
+holds every writer here.
+
 **Writer policy.** The runner calls `automatic_options_capture_guard(engine)`
 with no writer, like any secondary writer. Unset or `legacy`: the run goes ahead.
 `daily_scheduler` or any other value: refused.
