@@ -8,6 +8,7 @@
   "draft": "docs/research/d0-contract-revision-9-draft.json",
   "draft_sha256": "ef5e2b81dc72e0d82d9f4a9b9b3e3cac04908a80aac6960c3b237ba715dead94",
   "statement": "docs/research/d0-contract-revision-9.statement",
+  "statement_sha256": "429f76936767d9307c3c0e36510d0ccd072a135892a8559d60ee00061c6ac7e7",
   "signature": "docs/research/d0-contract-revision-9.statement.sig",
   "signature_sha256": "71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7",
   "signature_namespace": "grid-d0-contract",

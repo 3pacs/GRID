@@ -2,13 +2,13 @@
 
 | Field | Value |
 |---|---|
-| Gap | G15, contract `d0-contract-v0` revision 8, §5.1 and §9 (issue #1129) |
+| Gap | G15, contract `d0-contract-v0` revision 9 (applied 2026-12-12; the gap was opened under revision 8), §5.1 and §9 (issue #1129) |
 | Status | **DRAFT, revision 3 (2026-12-11).** Proposed by the research owner. Not qualified, not CLOSED. Only the reviewer qualifies it (`qualified_by: reviewer`, `FROZEN_SPEC['g15_closure']` in `analysis/d0_admission.py`). Revision 2 named the version as the sealed Tiingo store registered with G3 (§2.2) and added two checks of that version (§3.6). Revision 3 writes in the operator's ruling of 2026-12-11 ("go with both recommendations"). It adds the listing-venue rule (§2.9) and its receipt (§3.7). It points to the contract revision 9 draft, which makes a qualified G15 the admission route for price-only closes (§4). That draft is unsigned |
 | Research owner | Claude |
 | Reviewer | the independent reviewer of contract §10.7 (revision 8, owner-signed 2026-12-08): a Claude Code session started with fresh context that authored none of this work. It reviews and, if it accepts, qualifies the exception (§4). Revision 1 of this draft was reviewed on #1584 and #1587 by fresh-Claude reviews that recorded no session id and called themselves source reviews; they do not meet §10.7 for qualification |
 | Closure evidence (draft) | `docs/research/d0-receipts/g15_closure.draft.json`, schema `d0-gap-closure/1`, `qualified: false` |
 | Retained evidence | in `docs/research/d0-receipts/`: `g15_tiingo_refetch.{py,result.json}`; `g15_tiingo_refetch_stored.{py,result.json}`; `g15_tiingo_repull_changed.{sql,result.jsonl}`; `g15_tiingo_same_evening.{sql,result.json}` with `g15_tiingo_same_evening_run.sh` and `g15_tiingo_same_evening_combine.py`; `g15_tiingo_before_close_symbols.{sql,result.json}`; the named version's checks (§3.6): `g15_vintage_ratio_check.{py,result.json}` and `g15_vintage_vs_held.sql` with `g15_vintage_vs_held_run.sh`, `g15_vintage_vs_held_combine.py` and `g15_vintage_vs_held.result.json`; `g15_supn_reread.{py,result.json}`; `g15_context.{py,sql,result.json,result.tsv}`; `g15_companies_csv.{py,result.json}`; the venue rule's receipt (§3.7): `g15_venue_filings.py`, `g15_venue_fetch.py`, `g15_venue_receipt.py`, `g15_venue.result.json` and the hand checks `g15_venue_first_validation.handcheck.json`, `g15_venue_validation.handcheck.json`, `g15_venue_proof.handcheck.json` and `g15_venue_after_removal.handcheck.json`. The input rule's code: `analysis/d1_price_snapshot.py` with `tests/test_d1_price_snapshot.py`; the venue rule's: `analysis/d1_listing_venue.py` with `tests/test_d1_listing_venue.py`. Hashes in the draft closure, which also pins this document, so any edit here means re-hashing the draft |
-| Does not change | the pinned contract body (revision 9 is a draft, `docs/research/d0-contract-revision-9-draft.json`, applied only after the operator signs its statement and an independent reviewer accepts it), `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
+| Does not change | the pinned contract body (revision 9, drafted as `docs/research/d0-contract-revision-9-draft.json`, was applied on 2026-12-12 after the operator signed its statement and an independent reviewer accepted it, in its own PR; §4 records it), `FROZEN_SPEC`, `VERIFIER_ACCEPTED`, `allowed_signers`, the manifest status. Nothing here admits an input or a hypothesis |
 
 ## 1. The gap
 
@@ -959,8 +959,9 @@ covers after a removal. These six draw from the three v0 sources only, so they a
      agreement checks. Clocks 2–4 stay unknown and are reported as unknown.
 
      This is a change to the contract's text, so it takes effect as **contract revision 9**
-     (`docs/research/d0-contract-revision-9-draft.json`, with `d0-contract-revision-9-draft.md` and
-     `tests/test_d0_contract_revision9_draft.py`). Applying it needs two things, in either order:
+     (`docs/research/d0-contract-revision-9-draft.json`, with `d0-contract-revision-9-draft.md`; its test,
+     first `tests/test_d0_contract_revision9_draft.py`, is now `tests/test_d0_contract_revision9.py`). Applying it
+     needed two things, in either order:
      - the operator's SSH signature of `docs/research/d0-contract-revision-9.statement`, which names the draft
        by its sha256;
      - an ACCEPT of the draft by an independent reviewer session (§10.7).

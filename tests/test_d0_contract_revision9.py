@@ -78,6 +78,9 @@ def test_the_signed_draft_and_statement_are_unchanged():
     assert DRAFT["status"] == "DRAFT_UNSIGNED"
     assert hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest() == REVISION_9_APPLIED["draft_sha256"] == \
         "ef5e2b81dc72e0d82d9f4a9b9b3e3cac04908a80aac6960c3b237ba715dead94"
+    statement = (ROOT / "docs/research/d0-contract-revision-9.statement").read_bytes()
+    assert hashlib.sha256(statement).hexdigest() == REVISION_9_APPLIED["statement_sha256"] == \
+        "429f76936767d9307c3c0e36510d0ccd072a135892a8559d60ee00061c6ac7e7"
     assert hashlib.sha256(SIG_PATH.read_bytes()).hexdigest() == REVISION_9_APPLIED["signature_sha256"] == \
         FILL["{OPERATOR_SIG_SHA256}"]
 
