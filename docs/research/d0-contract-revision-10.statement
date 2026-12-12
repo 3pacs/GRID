@@ -1,0 +1,11 @@
+grid-d0-contract-statement/1
+contract: d0-contract-v0
+revision: 10
+issue: #1129
+operator ruling (historical D1), 2026-12-12: "Park it, go forward"
+operator ruling (forward-D1 plan items 2, 7 and 8), 2026-12-12: "Yes, all three"
+operator re-ruling (forward-D1 item 7, sector source), 2026-12-12: "Yes, use SIC codes" (supersedes the Tiingo sector ruling)
+base_body_sha256: ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590
+draft: docs/research/d0-contract-revision-10-draft.json
+draft_sha256: 89fd3878f4982737b4e44befccc2aa9d5988b1fc4c15a7c765aeff98c92c551b
+The operator approves applying this draft to the signed revision 9 contract body named above and pinning the result, once an independent reviewer session (contract section 10.7) has accepted the draft at an exact head. This signature qualifies nothing and admits nothing, and it approves no DDL, timer, collector run or burn-in.

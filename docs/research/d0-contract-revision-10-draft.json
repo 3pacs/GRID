@@ -1,0 +1,151 @@
+{
+ "schema": "d0-contract-revision-10-draft/1",
+ "status": "DRAFT_UNSIGNED",
+ "drafted": "2026-12-12",
+ "authority": "operator, 2026-12-12 on #1129: 'Park it, go forward' (comment 7655274407) and 'Yes, all three' on items 2, 7 and 8 of the forward-D1 readiness plan (comment 7656063193); relayed by the milestone session. The operator then re-ruled the same day, on the question \"Use the 8-K's SEC industry code for sector instead?\": \"Yes, use SIC codes\" (#1129 comment 7657071610). That ruling supersedes the Tiingo one, and this rule carries it out. Applying needs the operator's SSH signature of the revision 10 statement (namespace grid-d0-contract) and an ACCEPT of this draft by an independent reviewer session under section 10.7. Then the research owner applies it and pins the body hash.",
+ "base_revision": 9,
+ "base_body_sha256": "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590",
+ "base_applied_record": "docs/research/d0-contract-revision-9.applied.json",
+ "placeholders": [
+  "{SIGNED_AT}",
+  "{REVIEWED_HEAD}",
+  "{OPERATOR_SIG_SHA256}"
+ ],
+ "changes": [
+  {
+   "section": "Title",
+   "anchor": "(revision 9 owner-signed ",
+   "replacement": "(revision 10 owner-signed {SIGNED_AT}; revision 9 owner-signed ",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version",
+   "anchor": "`d0-contract-v0`, **revision 9** (revision 9:",
+   "replacement": "`d0-contract-v0`, **revision 10** (revision 10: D1 on the forward window: the burn-in and W₀, receipts, sector, breakpoints, power gate and outcome prices, §10.9; revision 9:",
+   "why": "version label"
+  },
+  {
+   "section": "Header: version signature (1)",
+   "anchor": "**revision 9 signed by the research owner ",
+   "replacement": "**revision 10 signed by the research owner {SIGNED_AT}** (§10.9); revision 9 was signed ",
+   "why": "signature record"
+  },
+  {
+   "section": "Header: version signature (2)",
+   "anchor": "** (§10.8); revision 8 was signed 2026-12-08 (§10.7), revision 7 on",
+   "replacement": " (§10.8), revision 8 on 2026-12-08 (§10.7), revision 7 on",
+   "why": "signature record"
+  },
+  {
+   "section": "Header: research owner",
+   "anchor": "The body hash is pinned as `D0_CONTRACT_BODY_SHA256`",
+   "replacement": "**Revision 10 signed {SIGNED_AT}** on the operator's SSH signature of the revision 10 statement (signature file sha256 `{OPERATOR_SIG_SHA256}`), after the independent reviewer's ACCEPT of the draft at `{REVIEWED_HEAD}`. The body hash is pinned as `D0_CONTRACT_BODY_SHA256`",
+   "why": "signature record"
+  },
+  {
+   "section": "Status paragraph (1)",
+   "anchor": "The research owner signed revision 9 of this body on ",
+   "replacement": "The research owner signed revision 10 of this body on {SIGNED_AT}; it supersedes revision 9, signed ",
+   "why": "signature record"
+  },
+  {
+   "section": "Status paragraph (2)",
+   "anchor": "(revisions 6, 7 and 8, signed 2026-11-14, 2026-11-26 and 2026-12-08, are superseded) and revision 9's hash is pinned",
+   "replacement": "(revisions 6, 7 and 8, signed 2026-11-14, 2026-11-26 and 2026-12-08, are superseded too) and revision 10's hash is pinned",
+   "why": "signature record"
+  },
+  {
+   "section": "§5.1 outcome",
+   "anchor": "  as of the event date), with SPY-relative reported alongside.",
+   "replacement": "  as of the event date), with SPY-relative reported alongside. On the D1 forward window the sector and its ETF are set by §10.9 rule 4 instead.",
+   "why": "ruling 7 and the sector gap"
+  },
+  {
+   "section": "§5.1 variants",
+   "anchor": "A zero or missing C₀ or P₋₁ makes the event `EXCLUDED_INPUT`.",
+   "replacement": "A zero or missing C₀ or P₋₁ makes the event `EXCLUDED_INPUT`. On the D1 forward window a day-0 move of exactly zero is set by §10.9 rule 6.",
+   "why": "review note 5: the zero day-0 move"
+  },
+  {
+   "section": "§5.1 ranking bucket",
+   "anchor": "development window only and frozen before the holdout opens. So an event's bucket is known at its own\n    deadline D.",
+   "replacement": "development window only and frozen before the holdout opens. So an event's bucket is known at its own\n    deadline D. On the D1 forward window there is one tier and the breakpoints come from the burn-in (§10.9 rule 5).",
+   "why": "ruling 8, option B"
+  },
+  {
+   "section": "§5.2 forward",
+   "anchor": "- Forward: from the signing date, through the existing E2/S10 forward chain.",
+   "replacement": "- Forward: from the signing date, through the existing E2/S10 forward chain. For D1 the forward window opens at W₀, after a burn-in, not at the signing date (§10.9 rule 2).",
+   "why": "review note 1: the window starts after the burn-in"
+  },
+  {
+   "section": "§5.3 floor",
+   "anchor": "≥ 60 distinct event weeks per cell in the holdout,\n  else UNDERPOWERED.",
+   "replacement": "≥ 60 distinct event weeks per cell in the holdout,\n  else UNDERPOWERED. On the D1 forward window the same floor applies to the window's events, with event weeks as §10.9 rule 6 defines them.",
+   "why": "event weeks defined"
+  },
+  {
+   "section": "§5.3 power gate",
+   "anchor": "the VS1 Stage-0 gate.",
+   "replacement": "the VS1 Stage-0 gate. On the D1 forward window the gate is §10.9 rule 7.",
+   "why": "ruling 8, option B"
+  },
+  {
+   "section": "§5.3 exclusions",
+   "anchor": "Inputs and outcomes are counted\n    separately.",
+   "replacement": "Inputs and outcomes are counted\n    separately. On the D1 forward window every input exclusion of a cell counts toward the 10 % together (§10.9 rule 3), and outcome prices are read under §10.9 rule 8.",
+   "why": "review notes 2 and 3"
+  },
+  {
+   "section": "§5.4 rule 1",
+   "anchor": "is counted, is set in §10.8 rules 4 and 5",
+   "replacement": "is counted, is set in §10.8 rules 4 and 5, and on the forward window in §10.9 rule 9",
+   "why": "revision 9's rules forward"
+  },
+  {
+   "section": "§9 gaps G16 and G17",
+   "anchor": "Until then historical D1 runs are DIAGNOSTIC_ONLY |",
+   "replacement": "Until then historical D1 runs are DIAGNOSTIC_ONLY |\n| G16 | No forward D1 inputs with durable visibility: no forward stores, no receipt tables, no producers | every forward D1 admission (D1-F1-FWD, D1-F2-FWD) | Claude (research owner), producers qualified by the independent reviewer (§10.7) | The stores and receipts of `docs/research/d1-forward-visibility-receipts-v0.md` applied by an approved migration, then the EDGAR collector, the price capture and the universe-and-identity run, each with receipts by D and each qualified; then the burn-in (§10.9 rule 2) |\n| G17 | No sector as of A for the D1 universe (`analysis/sector_map` is current and curated, not dated) | every forward D1 outcome | Claude (research owner) | The 8-K header's SIC code and the fixed SIC-to-ETF table of §10.9 rule 4, stored and proven by D; closed when the collector that stores it is qualified |",
+   "why": "the forward gaps, the sector gap numbered"
+  },
+  {
+   "section": "§10.9 (new)",
+   "anchor": "<!-- D0-CONTRACT-BODY-END -->",
+   "replacement": "### 10.9 Revision 10: D1 on the forward window (2026-12-12)\n\nThe operator ruled on #1129 on 2026-12-12:\n- historical D1 is parked as HOLD under §5.4 rule 1, and D1 continues on the forward window only: \"Park it, go forward\";\n- on items 2, 7 and 8 of the forward-D1 readiness plan (`docs/research/d1-forward-readiness-plan-v0.md`): \"Yes, all three\". Item 2: forward-D1 durable-visibility receipts may go ahead of G15, reusing G13's mechanism. Item 7: the sector source (rule 4). Item 8: option B, breakpoints from burn-in strengths and a power gate from §5.3's placeholder variances.\n\nThis revision writes the forward rules into the contract. It applies to the signed revision 9 body. The operator's go to apply it is the operator's SSH signature of the revision 10 statement, which names this draft by its sha256 and the revision 9 body pin.\n\n| Change | Where |\n|---|---|\n| Forward D1 is a new registration, D1-F1-FWD and D1-F2-FWD; historical D1 stays parked | §5.4, this section |\n| The forward window opens at W₀, after a burn-in of at least 61 sessions, not at the signing date | §5.2 |\n| Forward inputs are proven by D by durable-visibility receipts; every input exclusion of a cell counts toward 10 % | §5.3, §5.4 rule 1 |\n| Sector and sector ETF from the 8-K's SIC code | §5.1, §9 (G17) |\n| One tier; breakpoints from burn-in strengths; zero day-0 move; event weeks | §5.1, §5.3 |\n| The power gate from §5.3's placeholder variances, as a count trigger for the one look | §5.3 |\n| Outcome prices: source, basis, when they are read | §5.3 |\n| How revision 9's rules apply forward; the frozen spec's forward entries | §5.4 rule 1, §8 |\n| Gaps G16 (forward stores, receipts, producers) and G17 (sector) | §9 |\n\n**Rules (binding from this revision):**\n\n1. **A new registration.** §5.4 says a changed family is a new registration on the forward period only. Forward D1 registers two hypotheses, **D1-F1-FWD** and **D1-F2-FWD**. They keep §5's families, event sources, clocks, universe, horizons, controls, ranking rule, thresholds, level and floors, except where this section says otherwise. The historical hypotheses D1-F1 and D1-F2 stay parked at HOLD. Their holdout stays unopened, and no 2019–2025 D1 price or outcome is read. A forward event is never read under G15 (revision 9's rule 1 is historical only).\n2. **Burn-in, then the window.**\n   - The **burn-in** starts at B₀, the first session on which the three forward producers run under the forward clock rule: the EDGAR collector, the price capture and the universe-and-identity run. Each must be at a producer version the independent reviewer has qualified (§10.7). A sealed receipt records B₀. The burn-in runs at least 61 sessions. It reads no outcome and publishes counts only: events, and every exclusion by status, per family. None of its events is ever in a look.\n   - The **window-open receipt** is sealed after the burn-in's last session. It carries W₀, the burn-in's sessions, each family's breakpoints (rule 5), the burn-in counts and the sector table's counts (rule 4). It is published before W₀.\n   - **W₀** is the first session after the window-open receipt is published. The forward window runs from W₀ with no end date. Its looks are set by rule 7.\n   - The window opens for a family only if that family's input exclusions over the burn-in's last 61 sessions are at most 10 % of its eligible events. Otherwise the burn-in continues, and the cause is fixed and recorded, until they are. This replaces §5.2's \"from the signing date\" for D1. Burn-in events are outside every look by this rule, not only because no frozen spec entry covers them.\n3. **Inputs, receipts and exclusions.**\n   - Every forward input is stored in the insert-only forward stores of `docs/research/d1-forward-visibility-receipts-v0.md`. It is available by D only if the strict replay of its durable-visibility receipts at C = D shows exactly one version. Clocks 2 and 3 must also be at or before D. The receipt producer must be one the independent reviewer has qualified.\n   - Replay statuses map to exclusions as follows: `NOT_VISIBLE` → `EXCLUDED_LATE_INPUT`; `UNPROVEN`, `AMBIGUOUS` or `INCONSISTENT` → `EXCLUDED_UNKNOWN_AVAILABILITY`; two or more versions → `EXCLUDED_REVISED_INPUT`. Each is counted.\n   - A bar or filing stored and receipted before D is available by D, whenever it was retrieved. That includes warm-up bars and older listing filings loaded before the window opens.\n   - **One limit.** §5.3's 10 % applies to all input exclusions of a cell together, of every kind: late, unknown availability, revised, missing input, rule 9's (a). So on-time collection must be well above 90 % of eligible events.\n4. **Sector (closes the sector gap, G17).** §5.1 names `analysis/sector_map` as of the event date. That map is current, not dated, and covers 3,533 curated names, not the D1 universe. The operator ruled on 2026-12-12 for Tiingo's company-list sector, snapshotted daily (\"Yes, all three\", item 7). On GRID's Tiingo plan that list serves no sector outside the Dow 30 (measured 2026-11-19, `docs/reference/SMALLCAP_UNIVERSE.md`). The operator then re-ruled the same day, on the question \"Use the 8-K's SEC industry code for sector instead?\": \"Yes, use SIC codes\" (#1129 comment 7657071610). That ruling supersedes the Tiingo one, and this rule carries it out.\n   - **Source.** The sector of a forward event is read from the SIC code in the event's own 8-K header (EDGAR's \"STANDARD INDUSTRIAL CLASSIFICATION\" for the filer whose security the identity run links, rule 9). EDGAR stamps it at filing, so it is the sector as of A. It is stored with the filing in `d1_edgar_filings.filer_sic` (each filer CIK mapped to its four-digit SIC code, or null), part of the row's version, and proven by D like every input. A header with no SIC code for that filer, or a SIC code the table below does not map, makes the event `EXCLUDED_INPUT`, counted under rule 3's one 10 % limit. The forward EDGAR collector already reads each 8-K's header, so this needs no paid upgrade and no new timer.\n   - **Table.** Each SIC code maps to one Select Sector SPDR ETF. The first matching row wins, read top to bottom:\n\n     | SIC codes | ETF |\n     |---|---|\n     | 2830–2836, 3840–3851, 5122, 8000–8099, 8731 | XLV |\n     | 2840–2844, 5331, 5400–5499, 5912 | XLP |\n     | 3570–3579, 3661–3679, 3820–3839, 7370–7379 | XLK |\n     | 3630–3639, 3651, 3710–3716 | XLY |\n     | 4800–4899, 2700–2799, 7800–7899 | XLC |\n     | 1200–1399, 2900–2999, 4610–4619, 4922–4923 | XLE |\n     | 3812, 4950–4959 | XLI |\n     | 4900–4999 | XLU |\n     | 6500–6553, 6798 | XLRE |\n     | 6000–6799 | XLF |\n     | 0100–0999, 2000–2199, 5100–5199 | XLP |\n     | 1000–1099, 1400–1499, 2400–2499, 2600–2699, 2800–2899, 3000–3099, 3200–3399 | XLB |\n     | 3600–3699, 3800–3899 | XLK |\n     | 2200–2399, 2500–2599, 3100–3199, 3900–3999, 5200–5999, 7000–7299, 7500–7599, 7900–7999, 8200–8299 | XLY |\n     | 1500–1799, 3400–3569, 3580–3599, 3700–3799, 4000–4799, 5000–5099, 7300–7369, 7380–7499, 7600–7699, 8100–8199, 8300–8999 | XLI |\n\n     Every other code (9000–9999 included) is unmapped. The table is fixed by this revision, before any forward event is read, and changes only by a later signed revision. It is a coarse proxy: SIC is not GICS, and a company's SIC can lag its business. The burn-in reports the count of events per ETF and of unmapped codes.\n   - **Outcome.** The event's excess return is its return minus the return of that ETF over the same span, and SPY-relative is reported alongside, as §5.1 says.\n5. **Tier and breakpoints (operator ruling, item 8, option B).**\n   - **Tier.** There is one data-quality tier on the forward window: every read event has every input proven by D (rule 3), and any other event is excluded. So the ranking order is strength, then liquidity, then accession.\n   - **Breakpoints.** Each family's breakpoints b₁ < b₂ < b₃ < b₄ are computed by the frozen estimator in `analysis/d1_ranking.py` from the strengths of that family's read burn-in events. No historical price and no outcome is read. They are sealed in the window-open receipt and bind every forward event of the family.\n   - If fewer than 100 burn-in events of a family are read, or strict breakpoints do not exist, the window does not open for that family and its burn-in continues.\n   - The burn-in is at least a quarter long and may hold one earnings season. Its strengths may not match the window's, so the top quintile's share of window events is reported with every look.\n6. **Zero day-0 move and event weeks.**\n   - A day-0 move of exactly zero (C₀ = P₋₁) gives no direction and no strength above zero. Such an event is **not eligible**. It is counted and reported, and it is not an exclusion under §5.4 rule 1, because nothing is missing.\n   - An **event week** is the Monday-to-Sunday calendar week, US Eastern, that contains the event's day 0. It is used for §5.3's floor and for the bootstrap's event-week clusters.\n7. **Power gate and the one look (operator ruling, item 8, option B).**\n   - No development data is read. The gate uses §5.3's placeholder per-event excess-return SDs: σ = 4 % at +5 and 8 % at +20. The effect is §5.3's economic threshold, 0.5 % at +5 and 1 % at +20, the smallest effect that can give GO. The design effect is a conservative 2.5.\n   - For a cell with n_T matured top-quintile events among n_A matured read events, the paired statistic's standard error is σ · √(2.5 · (1/n_T − 1/n_A)). Power is at least 0.5 when the effect is at least z · SE, with z = 2.2414 (one-sided 0.9875). When n_T = n_A / 5, that needs n_T ≥ 644 at either horizon.\n   - **The one look.** A cell is read once, at the first session on which its matured counts meet all three: at least 200 top-quintile events, at least 60 distinct event weeks, and power at least 0.5 as above. The trigger uses counts only, never an outcome. The owner registers this trigger for each cell before W₀.\n   - If a cell's trigger is not met within 156 weeks after W₀, the cell is STOP_UNDERPOWERED and its family is HOLD under §5.4 rule 2.\n   - At the full-universe event rates of the readiness plan (4,653 D1-F1 and 1,716 D1-F2 events a year, with a top-quintile share of 0.2), the power count is met after about 36 weeks for D1-F1 and about 98 weeks for D1-F2. So D1-F1 waits on its 60 event weeks (about 64 weeks) and D1-F2 on its power count, each plus its horizon. That rate is conservative if exclusions stay at most 10 %. The estimate is not a rule.\n8. **Outcome prices.**\n   - The entry open (day +1) and the exit closes at the end of each horizon are read for the event's Tiingo permanent id. The same sessions are read for its sector ETF (rule 4) and for SPY. All come from Tiingo daily bars, stored raw: open, close, dividend and split factor. Adjusted prices are never read, because Tiingo restates them after every later dividend or split.\n   - **Return basis.** Each return is the total return from the entry open to the exit close. A split inside the span scales the prices before it. A cash dividend inside the span is reinvested at that session's close. The E2 rule's reviewed code computes it.\n   - A horizon's prices are read once, by the scheduled price capture, on the first run after 20:00 ET on the horizon's last session. They are stored with retrieval and durable-visibility receipts. A value is never re-read to replace one already stored, and a later revision is reported, not used.\n   - They are outcome-clock observations (§2.2). They never decide an event's selection, direction or bucket. A missing or late outcome stays `PENDING` or `UNAVAILABLE` and counts as an outcome exclusion. A company that stops trading before its exit session is `UNAVAILABLE`.\n   - **E2.** The decisions at D are written to an `e2-stream-v1` decision log (`evals/e2/adapters/e2_stream.py`). A versioned E2 rule computes §5.3's statistic: top quintile minus declare-all, net of 10 bp per side, a block bootstrap by event week (rule 6) and issuer (CIK), B 10 000, seed 20261107. The rule is reviewed code, fixed before W₀.\n   - Other price feeds are not inputs to forward D1. That includes GRID's `Tiingo_Prices` job and its ticker lists: the oracle and freshness universes, gem alerts, static, sector-map, hypothesis, insider-buyer and supply-chain lists.\n9. **Revision 9's rules on the forward window.**\n   - **Rule 2 (listing venue)** applies to every forward event. It reads only the forms it names, accepted before A and stored in `d1_edgar_filings` with receipts by D.\n   - **Rule 4 (refusals)** applies unchanged. (a) counts toward rule 3's limit; (b) is outside the universe. Its order of classes holds, without rule 5's step.\n   - **Rule 5 (identity look-ahead)** does not arise forward. The identity run reads only the `security_master` snapshot stored and receipted by D, so every fact it uses was known by D. An event whose filer has no linked security in that snapshot is (a).\n   - **Rule 1 (the G15 route)** does not apply forward.\n10. **Frozen admission spec, forward entries.** A reviewed code change to `analysis/d0_admission.py`, with a new `FROZEN_SPEC_SHA256`, adds D1-F1-FWD and D1-F2-FWD before W₀. Each copies D1-F1's or D1-F2's level, floor, cells and cell floors, and sets:\n   - `window`: `{\"forward_from\": W₀}`, from the window-open receipt;\n   - `scope`: `forward_from`;\n   - `judged_historical_d1`: false;\n   - `required_inputs`: `sec.edgar.8k_forward`, `tiingo.eod_forward_capture` and `universe.d1_forward_snapshot`, each registered in the manifest with receipts;\n   - `blocking_gaps`: G16 and G17.\n\n   D1-F1 and D1-F2 are left as they are.\n11. **Earlier D1 collector plans.** `docs/research/d1-collector-shadow-observation-proposal-v0.md` and `docs/research/d1-one-filing-run-plan-v0.md` were plans to observe one filing through the `earnings_events` collector and the document archive. Forward D1 does not read either, so the new EDGAR collector supersedes them for D1. They stay on record unchanged, and neither is a precondition of any rule here.\n12. **What this revision does not do.**\n   - It qualifies nothing. Each forward producer and reader is qualified by the independent reviewer (§10.7).\n   - It admits nothing. §8 and the G14 verifier apply in full to D1-F1-FWD and D1-F2-FWD, and the reviewer and the operator sign each admission.\n   - It applies no DDL, starts no timer, collector or burn-in, and reads no price or outcome. Each is its own approval: the operator's items 3, 4, 5, 6 and 9 of the readiness plan.\n   - Apart from the sentences this revision adds to §5, the two rows it adds to §9 and this section, every rule, threshold, window, floor and horizon in sections 1 to 9 is unchanged. So are revision 9's rules for history, the frozen admission spec (until rule 10's change) and the typed G15 closure shape.\n\n<!-- D0-CONTRACT-BODY-END -->",
+   "why": "records the rulings and their limits"
+  }
+ ],
+ "review_notes_carried": {
+  "1 the window starts after the burn-in": "§5.2 pointer; §10.9 rule 2",
+  "2 the 10 % covers all input exclusions together": "§5.3 pointer; §10.9 rule 3",
+  "3 how and when outcome prices are read; sector-to-ETF map": "§10.9 rules 4 and 8",
+  "4 the Tiingo job's other ticker lists": "§10.9 rule 8, last item",
+  "5 the zero day-0 move": "§5.1 pointer; §10.9 rule 6",
+  "6 the full-scale rate estimate is conservative": "§10.9 rule 7, last item",
+  "7 the earlier collector plans": "§10.9 rule 11"
+ },
+ "at_signing_not_in_this_draft": [
+  "the coverage manifest: contract_revision 10, revised_at the signing date",
+  "analysis/d0_manifest.py: D0_CONTRACT_BODY_SHA256 re-pinned to the applied body",
+  "tests: the revision 9 body test becomes history, a revision 10 test checks the signed body, and this draft's test is retired"
+ ],
+ "not_changed": [
+  "sections 1 to 4, 6 and 7 byte for byte",
+  "section 8 byte for byte",
+  "every section 5 rule except the sentences named in changes, which only add text",
+  "every section 9 row; two rows are added",
+  "sections 10 to 10.8, revision 9's §10.8 included",
+  "FROZEN_SPEC and its pin (rule 10 names a later reviewed change)",
+  "VERIFIER_ACCEPTED",
+  "allowed_signers",
+  "the typed G15 closure shape"
+ ],
+ "needed_before_any_forward_d1_admission_not_in_this_revision": [
+  "the migration for the forward stores and receipts (readiness plan item 3, the operator's approval)",
+  "the EDGAR collector, the price capture and the universe-and-identity run, reviewed and qualified, and their timers (items 4 to 6)",
+  "the burn-in (item 9) and its window-open receipt",
+  "the frozen spec's forward entries (rule 10) and the versioned E2 rule (rule 8), reviewed code",
+  "the admission manifest signed by the reviewer and the operator (§8)"
+ ],
+ "revision_of_draft": 1
+}
