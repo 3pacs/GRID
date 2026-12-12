@@ -8,7 +8,7 @@ figure says how many of its scored rows read a rescore.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import patch
 
@@ -100,7 +100,7 @@ def test_a_version_or_batch_off_the_allowlist_is_ignored() -> None:
     # split_adjusted_v1 hit is ignored).
     assert (rows["AAPL"]["hits"], rows["AAPL"]["misses"], rows["AAPL"]["partials"]) == (1, 1, 0)
     assert rows["AAPL"]["total_pnl"] == 3.0 and rows["AAPL"]["rescored"] == 1
-    far = datetime(2030, 1, 1, tzinfo=UTC)
+    far = datetime(2030, 1, 1, tzinfo=timezone.utc)
     with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", (("oracle_rescore_split_adjusted_v1", far),)):
         widened = {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(eng)["by_ticker"]}
     assert widened["AAPL"]["hits"] == 1 and widened["AAPL"]["total_pnl"] == 9.0   # old, not stale
@@ -111,8 +111,8 @@ def test_a_version_or_batch_off_the_allowlist_is_ignored() -> None:
 
 
 def test_one_rescore_per_prediction_when_two_batches_match() -> None:
-    both = ((V3, datetime(2030, 1, 1, tzinfo=UTC)),
-            ("oracle_rescore_hindsight_v1", datetime(2030, 1, 1, tzinfo=UTC)))
+    both = ((V3, datetime(2030, 1, 1, tzinfo=timezone.utc)),
+            ("oracle_rescore_hindsight_v1", datetime(2030, 1, 1, tzinfo=timezone.utc)))
     with patch.object(sb, "SCOREBOARD_RESCORE_BATCHES", both):
         rows = {r["lookup_ticker"]: r for r in sb.build_oracle_ticker_rollup(_engine())["by_ticker"]}
     # stale has a v3 hit and a hindsight_v1 partial written at the same instant: one row, v3 first.

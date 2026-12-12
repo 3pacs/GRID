@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -37,7 +37,7 @@ MODEL_STATE_ADMIN_ONLY = ("weight", "sharpe", "last_updated")
 # so every figure says how many of its scored rows read a rescore (``rescored``) and which versions
 # (``verdict_basis``): the numbers are never silently swapped.
 SCOREBOARD_RESCORE_BATCHES: tuple[tuple[str, datetime], ...] = (
-    ("oracle_expiry_close_v3", datetime(2026, 12, 11, 23, 59, 59, tzinfo=UTC)),
+    ("oracle_expiry_close_v3", datetime(2026, 12, 11, 23, 59, 59, tzinfo=timezone.utc)),
 )
 SCOREBOARD_RESCORE_VERSIONS: tuple[str, ...] = tuple(v for v, _ in SCOREBOARD_RESCORE_BATCHES)
 RESCORE_TABLE = "oracle_prediction_rescores"
