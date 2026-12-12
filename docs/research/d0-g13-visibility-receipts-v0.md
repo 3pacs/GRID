@@ -314,8 +314,9 @@ retraction, stale snapshots, retired producers, the import check and eight fail-
    `people_events` row, but it is runtime activation, and for the reason in §8 it would prove nothing about
    history anyway.
 
-**Proposed closure criterion for G13** (owner to confirm): items 1–6 done, §7 green in CI on PostgreSQL 14
-and 15, and the reviewer's qualification posted. Until then G13 stays open. Clock 4 for inputs retrieved after
+**Closure criterion for G13** (confirmed by the owner 2026-12-11 on #1129: "Yes, all three"): items 1–6 done,
+§7 green in CI on PostgreSQL 14 and 15, and the reviewer's qualification posted. Until then G13 stays open.
+Each item is still its own approval, and G13 is sequenced after G15. Clock 4 for inputs retrieved after
 the fact is not part of this criterion: by the owner's ruling (§8.1) it is a status line on each input, not a
 gap and not one of G13's open items, and closing G13 would not change it.
 
@@ -423,8 +424,8 @@ clock-4 state.
 - The status line qualifies nothing. `d0_admission.input_errors` still refuses each of these inputs because
   its clock 4 applies and is not qualified, so historical D1 stays PROXY / DIAGNOSTIC_ONLY. The
   against-column of option B applies as written: no path to a judged historical D1 result through clock 4.
-- It is not one of G13's open items. G13's open items are the §6 closure criterion and the owner's
-  confirmation of it.
+- It is not one of G13's open items. G13's open items are the six items of the §6 closure criterion (confirmed
+  by the owner 2026-12-11).
 - `grid.people_events.form4` gets no status line. Its clock 4 is still the bare text `UNPROVEN (…)` that
   predates the `{state, reason, receipt}` block, and its clock 4 is G13's own subject: forward receipts. Its
   history is in the same position as the three inputs above (§8, first paragraph). Moving it to a typed block
