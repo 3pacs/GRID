@@ -294,6 +294,7 @@ The roles:
 - **`SECURITY DEFINER`.** Outside `pg_catalog` and `information_schema`, griddb has no `SECURITY DEFINER` function at all.
 - **Objects anywhere in griddb.** No role other than `grid` or `postgres` owns a schema, relation, function, operator or type in any schema of griddb. The schemas are `public`, `astrogrid` (owned by `grid`), `grid_graph` and `ag_catalog` (owned by `postgres`), and the catalogs. Outside `public`, only their owners hold `CREATE`, and `grid` holds `USAGE` on `grid_graph` and `ag_catalog`.
 - **Extensions.** `age`, `pg_stat_statements`, `plpgsql` and `vector` are owned by `postgres`, and `pg_trgm` and `pgcrypto` by `grid`. No other role owns one.
+- **Isolation.** griddb's `default_transaction_isolation` is `read committed`, and no role or database setting changes it, so the precheck's isolation check passes.
 - **Password verifiers.** `password_encryption` is `scram-sha-256`, and `grid`'s verifier is SCRAM. This was read as booleans; no verifier was printed.
 - **The eligibility migration's ownership fix.** `eligibility_core_20261122` logs an optional fix for a superuser to run (`OWNERSHIP_FIX_SQL`). It creates the NOLOGIN role `grid_eligibility_owner` and hands it a table and a function. It has not been run on griddb: that role does not exist. Under this model that role would be untrusted. Run before step B, the fix would make the build refuse. Run after it, it would break the standing condition (section 8), unless section 8 first lists the role as trusted. The operator should decide this before running that fix.
 
@@ -353,7 +354,7 @@ So the model requires that `PUBLIC` and every untrusted role:
 
 These hold at build time and afterwards:
 - step A establishes the condition for `public`;
-- the precheck enforces it on the build path when the file is applied;
+- the precheck enforces it across the database when the file is applied;
 - afterwards it is a property of the deployment, which the migration PR reports on. No code here can keep it in place.
 
 **Out of scope: actors who can already rewrite anything.** These actors can disable a trigger, write around it and re-enable it, replace a function, or drop a table:
@@ -393,7 +394,7 @@ First, can `grid_d1_writer`, or any other untrusted role, holding at most `SELEC
 
 Second, can the file be applied without the precheck or the writer-role check refusing it, in any of these cases:
 - the standing condition is broken;
-- an untrusted object is on the build path;
+- an untrusted object is anywhere in the database;
 - an untrusted role can make itself the owner;
 - the writer role is trusted?
 

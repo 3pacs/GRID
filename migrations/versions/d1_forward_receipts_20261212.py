@@ -596,8 +596,8 @@ BEGIN
                'd1_visibility_receipts', 'd1_edgar_filings_row_id_seq', 'd1_price_bars_row_id_seq',
                'd1_snapshots_row_id_seq', 'd1_visibility_receipts_receipt_id_seq']::pg_catalog.name[])
            AND a.grantee OPERATOR(pg_catalog.<>) c.relowner
-           AND a.grantee NOT IN (SELECT oid FROM pg_catalog.pg_roles
-                                  WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name)) THEN
+           AND NOT (a.grantee OPERATOR(pg_catalog.=) ANY (SELECT oid FROM pg_catalog.pg_roles
+                     WHERE rolname OPERATOR(pg_catalog.=) 'grid_d1_writer'::pg_catalog.name))) THEN
         RAISE EXCEPTION 'a role other than the owner and grid_d1_writer holds a privilege on a D1 table or sequence';
     END IF;
     IF EXISTS (

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -1012,7 +1013,9 @@ def test_the_build_applies_beside_what_production_holds(db: Engine) -> None:
             cur.execute("CREATE TEMP TABLE held (x pg_catalog.int4); "
                         "CREATE FUNCTION pg_temp.f() RETURNS pg_catalog.int4 LANGUAGE sql AS $f$ SELECT 1 $f$; "
                         "CREATE TYPE pg_temp.ct AS ENUM ('a'); "
-                        "CREATE CAST (pg_temp.ct AS pg_catalog.text) WITH INOUT")
+                        "CREATE CAST (pg_temp.ct AS pg_catalog.text) WITH INOUT; "
+                        "CREATE TYPE pg_temp.ct2 AS ENUM ('a'); "
+                        "CREATE CAST (pg_catalog.int4 AS pg_temp.ct2) WITH INOUT")  # temporary on each side
         other.commit()  # the session stays open, so its temporary objects stay
         with raw.cursor() as cur:
             cur.execute(f'CREATE SCHEMA "{target}"; GRANT USAGE ON SCHEMA "{target}" TO grid_d1_writer')
@@ -1025,6 +1028,13 @@ def test_the_build_applies_beside_what_production_holds(db: Engine) -> None:
     finally:
         if other is not None:
             other.close()
+        raw.rollback()
+        with raw.cursor() as cur:  # a closed session drops its temporary objects as it exits: wait for that
+            for _ in range(100):
+                cur.execute("SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = %s", (role,))
+                if cur.fetchone()[0] == 0:
+                    break
+                time.sleep(0.05)
         raw.rollback()
         with raw.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS "{target}" CASCADE')

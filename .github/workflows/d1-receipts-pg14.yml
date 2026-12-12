@@ -109,6 +109,10 @@ jobs:
           export PGDATABASE=griddb_replay
           psql -tAc "SELECT nspacl FROM pg_namespace WHERE nspname = 'public'" | tee /tmp/public-acl.txt
           grep -q "=UC/" /tmp/public-acl.txt   # PUBLIC holds CREATE on public, as on griddb today
+          # extensions as on griddb: some created by the owner (trusted extensions), one by the superuser
+          PGUSER=replay_owner PGPASSWORD="$DB_PASSWORD" psql -v ON_ERROR_STOP=1 -q \
+            -c "CREATE EXTENSION pg_trgm" -c "CREATE EXTENSION pgcrypto"
+          psql -v ON_ERROR_STOP=1 -q -c "CREATE EXTENSION hstore"
           PGUSER=replay_owner PGPASSWORD="$DB_PASSWORD" psql -v ON_ERROR_STOP=1 -q -f schema.sql
           python -m alembic stamp 7e4dfecce247
           if python -m alembic upgrade head > /tmp/up-before.log 2>&1; then
