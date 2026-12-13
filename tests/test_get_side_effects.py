@@ -301,7 +301,8 @@ class TestRegimeReadOnly:
              patch.object(sv_mod, "_read_cached_row", return_value=None), \
              patch.object(sv_mod, "_ensure_cache_table") as ensure, \
              patch.object(sv_mod, "cache_state_vector") as cache_spy, \
-             patch("intelligence.regime.classifier.classify_regime", return_value=fake_regime):
+             patch("intelligence.regime.classifier.read_market_state_inputs", return_value=MagicMock()), \
+             patch("intelligence.regime.classifier.classify_regime_with_transitions", return_value=fake_regime):
             body = ir.get_regime(_token="t")
 
         assert body["available"] is True
@@ -352,7 +353,8 @@ class TestRegimeReadOnly:
              patch.object(sv_mod, "_read_cached_row", return_value=None), \
              patch.object(sv_mod, "_ensure_cache_table") as ensure, \
              patch.object(sv_mod, "cache_state_vector") as cache_spy, \
-             patch("intelligence.regime.classifier.classify_regime", return_value=fake_regime), \
+             patch("intelligence.regime.classifier.read_market_state_inputs", return_value=MagicMock()), \
+             patch("intelligence.regime.classifier.classify_regime_with_transitions", return_value=fake_regime), \
              patch("intelligence.regime.episode_matcher.find_analogous_episodes", return_value=fake_matches), \
              patch("intelligence.regime.forecast.generate_conditional_forecast", return_value=fake_forecast), \
              patch.object(ir, "_get_timesfm_comparison", return_value={"available": False, "reason": "test"}):

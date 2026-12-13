@@ -82,7 +82,7 @@ _REAL_CLASSIFY = C.classify_regime
 def test_the_state_vector_alone_mislabels_2026_11_19():
     """The fixture bites: this is what was served on 2026-11-21."""
     result = C.classify_regime(_sv())
-    assert result.composite_label == "NEUTRAL | HOLDING | LATE_CYCLE | NORMAL | CREDIBLE"
+    assert result.composite_label == "NEUTRAL | HOLDING | LATE_CYCLE | NORMAL"
     assert {"tight_hy_spread", "inverted_curve", "bullish_momentum"} <= _drivers(result)
     assert result.market_state is None
     assert result.to_dict()["input_basis"] == "state_vector"
@@ -98,7 +98,7 @@ def test_with_the_market_state_row_2026_11_19_is_stressed_not_inverted_not_tight
     assert "tight_hy_spread" not in drivers and "wide_hy_spread" in drivers
     assert "bullish_momentum" not in drivers and "spy_below_50d_and_200d" in drivers
     assert _axis(result, "risk_appetite").label == "risk_off"
-    assert result.composite_label == "RISK_OFF | HOLDING | MIXED | STRESS | CREDIBLE"
+    assert result.composite_label == "RISK_OFF | HOLDING | MIXED | STRESS"
 
 
 def test_the_axes_the_record_does_not_cover_are_unchanged():
@@ -355,22 +355,16 @@ def test_the_payload_names_the_row_date_and_each_input_source():
     json.dumps(payload)
 
 
-def test_history_classification_keeps_the_market_state_block():
+def test_the_transition_block_keeps_the_market_state_block():
+    """With no readable history the classification is still served, market-state block included."""
     class _NoHistory:
         def connect(self):
             raise RuntimeError("no database")
 
-    result = C.classify_regime_with_history(_NoHistory(), _sv())
-    assert result.market_state is None
-
-
-def test_classification_with_history_keeps_the_market_state_block(monkeypatch):
-    history = [_sv(day=DAY - timedelta(days=i)) for i in range(60, 0, -1)]
-    monkeypatch.setattr(C, "load_cached_vectors", lambda engine: history)
-    monkeypatch.setattr(C, "classify_regime", lambda sv, market_state=None: _REAL_CLASSIFY(sv, _inputs()))
-    result = C.classify_regime_with_history(object(), _sv())
+    result = C.classify_regime_with_transitions(_NoHistory(), _sv(), _inputs())
     assert result.market_state is not None and result.market_state["row_date"] == "2026-11-19"
-    assert result.historical_frequency == 1.0
+    assert result.transitions["status"] == "unavailable"
+    assert result.transition_probabilities == {} and result.historical_frequency == 0.0
 
 
 # ── 3. The as-of read ────────────────────────────────────────────────────
@@ -511,6 +505,6 @@ def test_the_served_paths_pass_the_market_state_inputs(monkeypatch):
 
     for fn in (router.get_regime, api_precompute.build_regime_analogs):
         src = inspect.getsource(fn)
-        assert "classify_regime(sv, market_state=read_market_state_inputs(engine, sv.as_of_date))" in src
+        assert "classify_regime_with_transitions(engine, sv, read_market_state_inputs(engine, sv.as_of_date))" in src
     history = inspect.getsource(router.get_regime_history)
     assert "classify_regime(sv)" in history and '"input_basis": "state_vector"' in history

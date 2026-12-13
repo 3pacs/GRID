@@ -162,10 +162,41 @@ It is the first consumer that decides something from `market_state_daily`.
   and `state_vector (market-state inputs missing)` when none was. In both cases `regime.market_state` names the row's
   date, `computed_at`, rule and, for each input, its source, status, observation date and whether it was used.
 - **Not changed.** Monetary policy, the unemployment and production parts of the cycle, RSI and data credibility
-  still read the state vector. `/regime/history` and the transition analysis classify stored state vectors alone
-  (`input_basis: state_vector`), because no market-state row before 2026-11-13 was written at the time it describes;
-  current and historical labels are therefore not on one basis until #1306.
+  still read the state vector. `/regime/history` classifies stored state vectors alone
+  (`input_basis: state_vector`), about every fifth day.
 - **Tests.** `tests/test_regime_classifier_market_state.py`, with a fixture from the stored 2026-11-19 inputs.
+
+## Composite and transitions (#1306)
+
+- **Composite.** `regime.composite_label` is the four regime axes: risk appetite, monetary policy, economic cycle
+  and stress. Data credibility measures the pipeline, not the market, so it is reported beside the composite in
+  `regime.data_credibility` and is no longer part of the label. `regime.axes` still lists all five for display.
+- **Transition state.** `classify_regime(sv, market_state, read_rsi=False)`: the served rules without `spy_rsi`.
+  Every historical session and the current one are labelled this way, so the counts are on one basis. The served
+  composite still reads `spy_rsi`; `transitions.state_matches_composite` says when the two differ. On the 420
+  sessions since 2019 that have their own stored vector, reading `spy_rsi` changes the label on 55 (read-only
+  measurement, 2026-12-13).
+- **Daily history.** One label per NYSE session from 2019-01-02 (`daily_state_history`): the session's own record,
+  read through `read_decision_history` as it stood at the reader's clock, and the newest stored state vector on or
+  before the session, at most 7 calendar days old. From a carried vector the label takes only the policy and cycle
+  inputs. A session with no usable record or no vector within 7 days is left out and counted in
+  `transitions.history.dropped`. Measured 2026-12-13: 1,899 labelled sessions, 95 left out for want of a vector,
+  38 distinct states.
+- **Step.** One NYSE session (`TRANSITION_STEP_SESSIONS`), counted on session ordinals of the pinned XNYS calendar
+  by `intelligence/hmm_regime_transitions.count_step_transitions`. A weekend or holiday is one step. A missing
+  session is never bridged: the pair on each side of it is not counted (`history.pairs_skipped`).
+- **Counts.** `transitions.next` lists each following state with its count and probability; `from_count` is the
+  number behind them. Below 30 (`MIN_FROM_COUNT`) the status is `insufficient_history`, the probabilities are
+  withheld and only `next_counts` is shown. `regime.transition_probabilities` is filled only when the status is
+  `ok`. On 2026-12-13, 20 states had 30 or more counts, covering 1,669 of the 1,899 sessions.
+- **What the history is.** Every record before 2026-11-13 was written in 2026 as a backfill, and
+  `regime_state_vectors` keeps one row per date with no archive. The block therefore answers "what do we know now"
+  (`read_mode: now`): it describes what followed a state in today's reconstruction of those sessions. It is not a
+  record of what was known then and is not a grading read. `history.sessions_written_after_the_fact` counts the
+  backfilled sessions.
+- **Not shown.** Nothing here measures whether the labels or the probabilities forecast anything. The 30-count
+  floor and the 7-day carry were fixed from the stores' coverage before any count was read.
+- **Tests.** `tests/test_regime_transitions_daily.py`.
 
 ## Revisions (#1191, `market_state_revs_20261125`)
 

@@ -137,3 +137,97 @@ def read_decision_record(engine: Engine, *, on_or_before: date, known_at: dateti
         )
     except Exception as exc:  # noqa: BLE001
         return DecisionRead(None, f"stored record unreadable ({type(exc).__name__})", archive_checked)
+
+
+# Every session in [:a, :b] with the version that stood at the clock :t: the same two sources and the same time
+# predicates as DECISION_ASOF_SQL, without the LIMIT. The newest standing version of each session comes first.
+HISTORY_ASOF_SQL = text(
+    "SELECT as_of_date, computed_at, rule, record, superseded_at, src FROM ("
+    " SELECT as_of_date, computed_at, rule, record, CAST(NULL AS TIMESTAMP) AS superseded_at, 0 AS src,"
+    " CAST(0 AS BIGINT) AS rid FROM market_state_daily"
+    " WHERE as_of_date >= :a AND as_of_date <= :b AND computed_at <= :t"
+    " UNION ALL"
+    " SELECT as_of_date, computed_at, rule, record, superseded_at, 1 AS src, id AS rid"
+    " FROM market_state_daily_revisions"
+    " WHERE as_of_date >= :a AND as_of_date <= :b AND computed_at <= :t AND superseded_at > :t"
+    ") AS stood ORDER BY as_of_date, computed_at DESC, src, rid DESC"
+).bindparams(bindparam("t", type_=DateTime()))
+HISTORY_CURRENT_SQL = text(
+    "SELECT as_of_date, computed_at, rule, record, CAST(NULL AS TIMESTAMP) AS superseded_at, 0 AS src"
+    " FROM market_state_daily WHERE as_of_date >= :a AND as_of_date <= :b AND computed_at <= :t"
+    " ORDER BY as_of_date, computed_at DESC"
+).bindparams(bindparam("t", type_=DateTime()))
+
+
+@dataclass(frozen=True)
+class HistoryRead:
+    """Every session's record in a date range as it stood at the reader's clock, or why there is none."""
+    records: tuple[DecisionRecord, ...]   # one per session, oldest first
+    problem: str | None = None
+    archive_checked: bool = True
+    unreadable: int = 0                   # sessions whose stored record could not be parsed; they are left out
+
+
+def read_decision_history(engine: Engine, *, start: date, end: date, known_at: datetime) -> HistoryRead:
+    """One record per session in ``[start, end]``: the version that stood at ``known_at``.
+
+    The same rule as :func:`read_decision_record`, for a range. ``known_at`` must be timezone-aware; a naive clock
+    raises ``ValueError`` before any read. Read-only. Otherwise it never raises: a failed read returns no records
+    with the problem named. A session whose record was first written after ``known_at`` is absent.
+    """
+    if known_at.utcoffset() is None:
+        raise ValueError("known_at must be timezone-aware")
+    params = {"a": start, "b": end, "t": known_at.astimezone(UTC).replace(tzinfo=None)}
+    archive_checked = True
+    try:
+        with engine.connect() as conn:
+            def begin() -> str | None:
+                if conn.dialect.name != "postgresql":
+                    return None
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                tz = conn.execute(text("SHOW TimeZone")).scalar()
+                return None if str(tz) in _UTC_NAMES else f"session TimeZone {tz}; computed_at not readable as UTC"
+
+            if (bad_tz := begin()) is not None:
+                return HistoryRead((), bad_tz)
+            rows = None
+            try:
+                has_archive = inspect(conn).has_table("market_state_daily_revisions")
+            except Exception:  # noqa: BLE001 -- the archive is optional; the current table still answers
+                has_archive = False
+                archive_checked = False
+            if has_archive:
+                try:
+                    rows = conn.execute(HISTORY_ASOF_SQL, params).fetchall()
+                except Exception:  # noqa: BLE001 -- same fallback as a missing archive
+                    has_archive = False
+                    archive_checked = False
+                    conn.rollback()
+                    if (bad_tz := begin()) is not None:
+                        return HistoryRead((), bad_tz, archive_checked)
+            if not has_archive:
+                rows = conn.execute(HISTORY_CURRENT_SQL, params).fetchall()
+    except Exception as exc:  # noqa: BLE001 -- a decision path degrades to "no history", never to a crash
+        return HistoryRead((), f"read failed ({type(exc).__name__})", archive_checked)
+    records: list[DecisionRecord] = []
+    seen: set[date] = set()
+    unreadable = 0
+    for row in rows or ():
+        try:
+            session = _stored_date(row[0])
+            if session in seen:        # an older standing version of a session already taken
+                continue
+            seen.add(session)
+            body = row[3] if isinstance(row[3], dict) else json.loads(row[3])
+            if not isinstance(body, dict):
+                unreadable += 1
+                continue
+            from_archive = row[5] == 1
+            records.append(DecisionRecord(
+                session=session, computed_at=stored_clock(row[1]), rule=str(row[2]), record=body,
+                from_archive=from_archive,
+                superseded_at=stored_clock(row[4]) if from_archive and row[4] is not None else None,
+            ))
+        except Exception:  # noqa: BLE001 -- one bad row is left out and counted
+            unreadable += 1
+    return HistoryRead(tuple(records), None, archive_checked, unreadable)
