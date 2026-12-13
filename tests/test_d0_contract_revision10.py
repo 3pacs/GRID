@@ -1,31 +1,51 @@
-"""The D0 contract revision 10 draft (D1 on the forward window).
+"""The signed D0 contract revision 10 (D1 on the forward window).
 
-Revision 10 is a set of anchored replacements against the signed revision 9 body (pinned). These tests check that
-it applies mechanically, changes only what it names, only adds text to §5 and §9, leaves every other section
-untouched, and that the statement the operator signs names this exact draft and the revision 9 pin. Applying it is a
-separate commit after the operator's signature and an independent reviewer's ACCEPT (§10.7).
+Revision 10 was drafted as anchored replacements against the signed revision 9 body. The operator signed the
+statement naming the draft (SSH, namespace grid-d0-contract). An independent reviewer session accepted the draft at
+33316ea6 (ACCEPT_WITH_NOTES, contract section 10.7), and the research owner applied it on 2026-12-13. The draft and
+statement stay byte for byte as signed; ``docs/research/d0-contract-revision-10.applied.json`` records the fills.
+
+These tests verify the signature. They rebuild the revision 9 file from the signed file to its pin, and check that
+applying the draft with the recorded fills gives exactly the signed, pinned file. They keep every check of the draft:
+it changes only what it names, only adds text to §5 and §9, and leaves every other section untouched. They also
+check that the signed statement names this exact draft and the revision 9 pin.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from statistics import NormalDist
 
+import pytest
+
 from analysis import d0_admission as A
 from analysis import d0_manifest as M
+from tests._d0_contract_history import (
+    REVISION_9_BODY_SHA256,
+    REVISION_10_APPLIED,
+    SIGNED_FILE,
+    revision_9_file,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-FILE = (ROOT / M.CONTRACT_PATH).read_text(encoding="utf-8").replace("\r\n", "\n")
+FILE = revision_9_file()  # the base the draft was written against, rebuilt from the signed file to its pin
 R9_APPLIED = json.loads((ROOT / "docs/research/d0-contract-revision-9.applied.json").read_text(encoding="utf-8"))
 DRAFT_PATH = ROOT / "docs/research/d0-contract-revision-10-draft.json"
 DRAFT = json.loads(DRAFT_PATH.read_text(encoding="utf-8"))
 STATEMENT_PATH = ROOT / "docs/research/d0-contract-revision-10.statement"
 STATEMENT = STATEMENT_PATH.read_text(encoding="utf-8")
-FILL = {"{SIGNED_AT}": "2099-06-30", "{REVIEWED_HEAD}": "1" * 8, "{OPERATOR_SIG_SHA256}": "1" * 64}
+FILL = REVISION_10_APPLIED["filled_at_signing"]
+SIG_PATH = ROOT / "docs/research/d0-contract-revision-10.statement.sig"
+PUB_PATH = ROOT / "docs/research/d0-contract-operator.pub"
+OPERATOR_KEY_FINGERPRINT = "SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc"
+REVISION_10_BODY_SHA256 = "abf712c4c18ce6bfe3a3c562d9b9118d82f1aed06b5ba257d0f355c845f7c5dc"
 
 
 def apply(text: str, draft: dict, fill: dict[str, str]) -> str:
@@ -43,7 +63,8 @@ def rev9() -> str:
 
 
 def rev10() -> str:
-    return apply(rev9(), DRAFT, FILL)
+    """The signed revision 10 file."""
+    return SIGNED_FILE
 
 
 def between(text: str, start: str, end: str) -> str:
@@ -56,10 +77,78 @@ def section_10_9() -> str:
 
 def test_the_draft_names_its_base_and_is_unsigned() -> None:
     assert DRAFT["status"] == "DRAFT_UNSIGNED" and DRAFT["base_revision"] == 9
-    assert DRAFT["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256 == M.body_sha256(M.contract_body(FILE))
+    assert DRAFT["base_body_sha256"] == REVISION_9_BODY_SHA256 == M.body_sha256(M.contract_body(FILE))
     assert DRAFT["base_body_sha256"] == R9_APPLIED["body_sha256"] and R9_APPLIED["revision"] == 9
     assert DRAFT["base_applied_record"] == "docs/research/d0-contract-revision-9.applied.json"
     assert set(DRAFT["placeholders"]) == set(FILL)
+
+
+def test_the_signed_file_is_the_draft_applied_with_the_recorded_fills_and_is_pinned() -> None:
+    assert apply(rev9(), DRAFT, FILL) == SIGNED_FILE
+    assert M.body_sha256(M.contract_body(SIGNED_FILE)) == M.D0_CONTRACT_BODY_SHA256 == REVISION_10_BODY_SHA256
+    assert REVISION_10_APPLIED["body_sha256"] == REVISION_10_BODY_SHA256
+    assert REVISION_10_APPLIED["base_body_sha256"] == REVISION_9_BODY_SHA256 == DRAFT["base_body_sha256"]
+    assert REVISION_10_APPLIED["revision"] == 10 and REVISION_10_APPLIED["applied_at"] == "2026-12-13"
+    assert M.D0_CONTRACT_BODY_SHA256 not in SIGNED_FILE
+    # {SIGNED_AT} is the signature commit's date; the other two are the reviewed head and the .sig file's sha256
+    assert FILL == {"{SIGNED_AT}": "2026-12-13", "{REVIEWED_HEAD}": "33316ea689259763a91e4450b72fe73ec4e5632f",
+                    "{OPERATOR_SIG_SHA256}": "be3d43ab44b57884dfecae63c7e7617e0bdb53fa3081390f0de5bed833e7a9ce"}
+    assert REVISION_10_APPLIED["independent_review"] == {"verdict": "ACCEPT_WITH_NOTES",
+                                                         "head": FILL["{REVIEWED_HEAD}"]}
+
+
+def test_the_signed_draft_statement_and_signature_are_unchanged() -> None:
+    # editing either would break the sha256 chain the signature covers; the applied record says it is applied
+    assert DRAFT["status"] == "DRAFT_UNSIGNED"
+    assert hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest() == REVISION_10_APPLIED["draft_sha256"] == \
+        "a0405195dd702b7d3b17d37b6900bb29b87f9f5aa2639914c52a53eb0ec57e04"
+    assert hashlib.sha256(STATEMENT_PATH.read_bytes()).hexdigest() == REVISION_10_APPLIED["statement_sha256"] == \
+        "65d473691c614cc1e40ee1ec7a199a0a174d9fc6d970fc58329109f20f9463fe"
+    assert hashlib.sha256(SIG_PATH.read_bytes()).hexdigest() == REVISION_10_APPLIED["signature_sha256"] == \
+        FILL["{OPERATOR_SIG_SHA256}"]
+
+
+def test_the_at_signing_records_name_revision_10() -> None:
+    # the draft's own at-signing list: the manifest's revision and date, the pin, and gaps G16 and G17
+    manifest = json.loads((ROOT / M.MANIFEST_PATH).read_text(encoding="utf-8"))
+    assert manifest["revision"] == 10 and manifest["revised_at"] == manifest["signed_at"] == "2026-12-13"
+    assert manifest["contract_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
+    sig = manifest["research_owner"]["signature"]
+    assert sig["revision"] == 10 and sig["date"] == "2026-12-13" and sig["admits_nothing"] is True
+    assert sig["applied_record"] == "docs/research/d0-contract-revision-10.applied.json"
+    assert FILL["{OPERATOR_SIG_SHA256}"] in sig["operator_go"] and FILL["{REVIEWED_HEAD}"] in sig["after_review"]
+    assert [h["revision"] for h in manifest["research_owner"]["signature_history"]] == [9, 8]
+    gaps = {g["id"]: g for g in manifest["gaps"]}
+    for gid in ("G16", "G17"):
+        assert gaps[gid]["status"].startswith("open (contract revision 10, section 10.9)")
+        assert gaps[gid]["status"].endswith("; not closed") and "closure" not in gaps[gid]
+    assert all("D1-F1-FWD" not in h.get("id", "") for h in manifest["hypotheses"])  # rule 10: a later change
+
+
+def test_the_operator_key_fingerprint_is_pinned() -> None:
+    pub = PUB_PATH.read_text(encoding="utf-8").split()
+    assert pub[0] == "ssh-ed25519" and len(pub) >= 2
+    digest = base64.b64encode(hashlib.sha256(base64.b64decode(pub[1])).digest()).decode().rstrip("=")
+    assert f"SHA256:{digest}" == OPERATOR_KEY_FINGERPRINT == REVISION_10_APPLIED["operator_key_fingerprint"]
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="ssh-keygen is not installed")
+def test_the_statement_signature_verifies_against_the_operator_key(tmp_path: Path) -> None:
+    # a throwaway allowed-signers file in tmp_path; the repository's allowed_signers is never edited
+    signers = tmp_path / "allowed_signers"
+    signers.write_text("operator " + PUB_PATH.read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")
+    statement = STATEMENT_PATH.read_bytes()
+
+    def verify(data: bytes, namespace: str = "grid-d0-contract") -> subprocess.CompletedProcess:
+        return subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "operator", "-n", namespace,
+                               "-s", str(SIG_PATH)], input=data, capture_output=True, check=False)
+
+    ok = verify(statement)
+    assert ok.returncode == 0, ok.stderr.decode()
+    assert OPERATOR_KEY_FINGERPRINT in ok.stdout.decode()
+    assert verify(statement + b"x").returncode != 0  # not vacuous: one changed byte fails it
+    assert verify(statement.replace(b"revision: 10", b"revision: 11")).returncode != 0
+    assert verify(statement, "grid-d0-admission").returncode != 0  # it cannot stand in for an admission signature
 
 
 def test_it_applies_to_the_signed_revision_9_body() -> None:
@@ -72,12 +161,12 @@ def test_it_applies_to_the_signed_revision_9_body() -> None:
 
 def test_the_header_records_both_signatures() -> None:
     out = rev10()
-    assert "v0 (revision 10 owner-signed 2099-06-30; revision 9 owner-signed 2026-12-12)" in out.splitlines()[0]
-    assert ("**revision 10 signed by the research owner 2099-06-30** (§10.9); revision 9 was signed 2026-12-12 (§10.8), "
+    assert "v0 (revision 10 owner-signed 2026-12-13; revision 9 owner-signed 2026-12-12)" in out.splitlines()[0]
+    assert ("**revision 10 signed by the research owner 2026-12-13** (§10.9); revision 9 was signed 2026-12-12 (§10.8), "
             "revision 8 on 2026-12-08 (§10.7), revision 7 on 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), "
             "all superseded.") in out
-    assert "**Revision 9 signed 2026-12-12**" in out and "**Revision 10 signed 2099-06-30**" in out
-    assert "The research owner signed revision 10 of this body on 2099-06-30; it supersedes revision 9, signed 2026-12-12\n" in out
+    assert "**Revision 9 signed 2026-12-12**" in out and "**Revision 10 signed 2026-12-13**" in out
+    assert "The research owner signed revision 10 of this body on 2026-12-13; it supersedes revision 9, signed 2026-12-12\n" in out
     assert "and revision 10's hash is pinned, so any edit to the body fails the pin test" in out
 
 
@@ -241,7 +330,7 @@ def test_the_statement_names_the_draft_and_the_revision_9_pin() -> None:
     assert first == "grid-d0-contract-statement/1"
     lines = dict(ln.split(": ", 1) for ln in rest if ": " in ln and not ln.startswith("The "))
     assert lines["contract"] == "d0-contract-v0" and lines["revision"] == "10" and lines["issue"] == "#1129"
-    assert lines["base_body_sha256"] == M.D0_CONTRACT_BODY_SHA256
+    assert lines["base_body_sha256"] == REVISION_9_BODY_SHA256
     assert "applies_after" not in lines
     assert lines["draft"] == "docs/research/d0-contract-revision-10-draft.json"
     assert lines["draft_sha256"] == hashlib.sha256(DRAFT_PATH.read_bytes()).hexdigest()
@@ -513,7 +602,7 @@ def test_the_statement_is_pinned_line_for_line() -> None:
         'operator ruling (forward-D1 plan items 2, 7 and 8), 2026-12-12: "Yes, all three"',
         ('operator re-ruling (forward-D1 item 7, sector source), 2026-12-12: "Yes, use SIC codes" (supersedes the '
         "Tiingo sector ruling)"),
-        f"base_body_sha256: {M.D0_CONTRACT_BODY_SHA256}",
+        f"base_body_sha256: {REVISION_9_BODY_SHA256}",
         "draft: docs/research/d0-contract-revision-10-draft.json",
         f"draft_sha256: {draft_sha}",
         ("The operator approves applying this draft to the signed revision 9 contract body named above and pinning the "
@@ -521,4 +610,4 @@ def test_the_statement_is_pinned_line_for_line() -> None:
         "head. This signature qualifies nothing and admits nothing, and it approves no DDL, timer, collector run or "
         "burn-in."),
     ]
-    assert M.D0_CONTRACT_BODY_SHA256 == "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"
+    assert REVISION_9_BODY_SHA256 == "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"

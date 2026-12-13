@@ -5,8 +5,10 @@ statement naming the draft (SSH, namespace grid-d0-contract), an independent rev
 a2f5392f (ACCEPT_WITH_NOTES, contract section 10.7), and the research owner applied it on 2026-12-12. The draft and
 statement stay byte-for-byte as signed; ``docs/research/d0-contract-revision-9.applied.json`` records the fills.
 
-These tests verify the signature, rebuild the revision 8 body from the signed file to its pin, check that applying
-the draft with the recorded fills gives exactly the signed file, and keep every structural check of the draft.
+Revision 10 (2026-12-13) superseded it, so these tests are history. They rebuild the revision 9 file from the signed
+file (tests/_d0_contract_history.py) and the revision 8 body from that, each to its pin. They verify the signature,
+check that applying the draft with the recorded fills gives exactly the revision 9 file, and keep every structural
+check of the draft.
 """
 
 from __future__ import annotations
@@ -26,8 +28,9 @@ from analysis import d0_manifest as M
 from tests._d0_contract_history import (
     REVISION_8_BODY_SHA256,
     REVISION_9_APPLIED,
-    SIGNED_FILE,
+    REVISION_9_BODY_SHA256,
     revision_8_file,
+    revision_9_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +42,7 @@ FILL = REVISION_9_APPLIED["filled_at_signing"]
 SIG_PATH = ROOT / "docs/research/d0-contract-revision-9.statement.sig"
 PUB_PATH = ROOT / "docs/research/d0-contract-operator.pub"
 OPERATOR_KEY_FINGERPRINT = "SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc"
-REVISION_9_BODY_SHA256 = "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"
+SIGNED_FILE = revision_9_file()  # history since revision 10: the revision 9 file, rebuilt to its pin
 
 
 def mechanically_applied(text: str = FILE) -> str:
@@ -52,7 +55,7 @@ def mechanically_applied(text: str = FILE) -> str:
 
 
 def applied() -> str:
-    """The signed file (kept as a function so the structural checks of the draft read as before)."""
+    """The signed revision 9 file (kept as a function so the structural checks of the draft read as before)."""
     return SIGNED_FILE
 
 
@@ -64,20 +67,24 @@ def test_the_signed_file_is_the_draft_applied_with_the_recorded_fills_and_is_pin
     assert DRAFT["base_revision"] == 8 and DRAFT["base_body_sha256"] == REVISION_8_BODY_SHA256
     assert M.body_sha256(M.contract_body(FILE)) == REVISION_8_BODY_SHA256
     assert mechanically_applied() == SIGNED_FILE
-    assert M.body_sha256(M.contract_body(SIGNED_FILE)) == M.D0_CONTRACT_BODY_SHA256 == REVISION_9_BODY_SHA256
+    assert M.body_sha256(M.contract_body(SIGNED_FILE)) == REVISION_9_BODY_SHA256 == \
+        "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590"
     assert REVISION_9_APPLIED["body_sha256"] == REVISION_9_BODY_SHA256
     assert REVISION_9_APPLIED["base_body_sha256"] == REVISION_8_BODY_SHA256
     assert "**revision 9 signed by the research owner 2026-12-12**" in M.contract_body(SIGNED_FILE)
-    assert M.D0_CONTRACT_BODY_SHA256 not in SIGNED_FILE
+    assert REVISION_9_BODY_SHA256 not in SIGNED_FILE
     assert FILL == {"{SIGNED_AT}": "2026-12-12", "{REVIEWED_HEAD}": "a2f5392fca2c2efb923b5581452ece95e2782f39",
                     "{OPERATOR_SIG_SHA256}": "71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7"}
 
 
 def test_the_at_signing_records_name_revision_9():
-    # the #1688 review: nothing else asserted these, and the revision 8 history test only checks ">= 8"
+    # the #1688 review: nothing else asserted these. Since revision 10 the manifest's revision 9 signature is history.
     manifest = json.loads((ROOT / M.MANIFEST_PATH).read_text(encoding="utf-8"))
-    assert manifest["revision"] == 9 and manifest["revised_at"] == manifest["signed_at"] == "2026-12-12"
-    assert manifest["research_owner"]["signature"]["revision"] == 9
+    assert manifest["revision"] >= 9
+    sig9 = [h for h in manifest["research_owner"]["signature_history"] if h["revision"] == 9]
+    assert len(sig9) == 1 and sig9[0]["date"] == "2026-12-12"
+    assert sig9[0]["applied_record"] == "docs/research/d0-contract-revision-9.applied.json"
+    # the G15 closure is drafted under revision 9's route (section 10.8); revision 10 leaves it as it is
     closure = json.loads((ROOT / "docs/research/d0-receipts/g15_closure.draft.json").read_text(encoding="utf-8"))
     assert closure["contract_revision"] == 9
 
