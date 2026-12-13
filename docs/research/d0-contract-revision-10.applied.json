@@ -1,0 +1,29 @@
+{
+  "schema": "d0-contract-revision-applied/1",
+  "contract": "d0-contract-v0",
+  "revision": 10,
+  "issue": "#1129",
+  "applied_at": "2026-12-13",
+  "applied_by": "Claude (research owner)",
+  "draft": "docs/research/d0-contract-revision-10-draft.json",
+  "draft_sha256": "a0405195dd702b7d3b17d37b6900bb29b87f9f5aa2639914c52a53eb0ec57e04",
+  "statement": "docs/research/d0-contract-revision-10.statement",
+  "statement_sha256": "65d473691c614cc1e40ee1ec7a199a0a174d9fc6d970fc58329109f20f9463fe",
+  "signature": "docs/research/d0-contract-revision-10.statement.sig",
+  "signature_sha256": "be3d43ab44b57884dfecae63c7e7617e0bdb53fa3081390f0de5bed833e7a9ce",
+  "signature_namespace": "grid-d0-contract",
+  "operator_public_key": "docs/research/d0-contract-operator.pub",
+  "operator_key_fingerprint": "SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc",
+  "independent_review": {
+    "verdict": "ACCEPT_WITH_NOTES",
+    "head": "33316ea689259763a91e4450b72fe73ec4e5632f"
+  },
+  "base_body_sha256": "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590",
+  "body_sha256": "abf712c4c18ce6bfe3a3c562d9b9118d82f1aed06b5ba257d0f355c845f7c5dc",
+  "filled_at_signing": {
+    "{SIGNED_AT}": "2026-12-13",
+    "{REVIEWED_HEAD}": "33316ea689259763a91e4450b72fe73ec4e5632f",
+    "{OPERATOR_SIG_SHA256}": "be3d43ab44b57884dfecae63c7e7617e0bdb53fa3081390f0de5bed833e7a9ce"
+  },
+  "note": "The signed draft and statement are left byte for byte as signed; editing the draft would change the sha256 the statement names. So this record, not the draft, says revision 10 is applied. The draft's seventeen replacements were applied word for word with these fills. {SIGNED_AT} is the date of the signature commit. tests/test_d0_contract_revision10.py verifies the signature, rebuilds the revision 9 body from the signed file and checks both pins. The review's open edge cases are not settled here, and nothing beyond the signed text changes. Admits nothing. Approves no DDL, timer, collector run or burn-in."
+}

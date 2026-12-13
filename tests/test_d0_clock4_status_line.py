@@ -50,9 +50,13 @@ def test_clock4_is_absent_from_the_gap_list():
         assert set(spec["blocking_gaps"]) <= set(GAP_IDS_AT_RULING), hid
 
 
+#: Contract revision 10 (2026-12-13, section 10.9) added these two gaps; the status line still adds none.
+GAP_IDS_ADDED_BY_REVISION_10 = ["G16", "G17"]
+
+
 def test_the_gap_count_is_unchanged_by_the_status_line():
     m = _manifest()
-    assert [g["id"] for g in m["gaps"]] == GAP_IDS_AT_RULING
+    assert [g["id"] for g in m["gaps"]] == GAP_IDS_AT_RULING + GAP_IDS_ADDED_BY_REVISION_10
     for hid in ("D1-F1", "D1-F2"):
         assert A.FROZEN_SPEC["hypotheses"][hid]["blocking_gaps"] == ["G15", "G2", "G3"]
 

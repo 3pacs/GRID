@@ -11,15 +11,24 @@
     "named_at": "2026-11-12",
     "signed": true,
     "signature": {
-      "date": "2026-12-12",
-      "revision": 9,
-      "operator_go": "the operator's SSH signature (namespace grid-d0-contract, ED25519 SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc) of docs/research/d0-contract-revision-9.statement; signature file sha256 71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7",
-      "after_review": "independent Claude reviewer session ACCEPT_WITH_NOTES of the revision 9 draft at a2f5392fca2c2efb923b5581452ece95e2782f39 (not authorization to sign; the operator's signature is the go)",
-      "applied_record": "docs/research/d0-contract-revision-9.applied.json",
+      "date": "2026-12-13",
+      "revision": 10,
+      "operator_go": "the operator's SSH signature (namespace grid-d0-contract, ED25519 SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc) of docs/research/d0-contract-revision-10.statement; signature file sha256 be3d43ab44b57884dfecae63c7e7617e0bdb53fa3081390f0de5bed833e7a9ce",
+      "after_review": "independent Claude reviewer session ACCEPT_WITH_NOTES of the revision 10 draft at 33316ea689259763a91e4450b72fe73ec4e5632f (not authorization to sign; the operator's signature is the go)",
+      "applied_record": "docs/research/d0-contract-revision-10.applied.json",
       "pinned_in": "analysis/d0_manifest.py D0_CONTRACT_BODY_SHA256",
       "admits_nothing": true
     },
     "signature_history": [
+      {
+        "date": "2026-12-12",
+        "revision": 9,
+        "operator_go": "the operator's SSH signature (namespace grid-d0-contract, ED25519 SHA256:gUGusnnPzn6LtE4pbvbVJSiDKRQt+6sCJU736QvxHYc) of docs/research/d0-contract-revision-9.statement; signature file sha256 71427b8d2df0a658ca96b9cde0a6ecc7e6cf57623a2ad22b5011dab2041be6f7",
+        "after_review": "independent Claude reviewer session ACCEPT_WITH_NOTES of the revision 9 draft at a2f5392fca2c2efb923b5581452ece95e2782f39 (not authorization to sign; the operator's signature is the go)",
+        "applied_record": "docs/research/d0-contract-revision-9.applied.json",
+        "pinned_in": "analysis/d0_manifest.py D0_CONTRACT_BODY_SHA256",
+        "admits_nothing": true
+      },
       {
         "date": "2026-12-08",
         "revision": 8,
@@ -54,8 +63,8 @@
       }
     ]
   },
-  "signed_at": "2026-12-12",
-  "contract_body_sha256": "ef7c3ff5830d0ee6322991cc509833009b8ad66ad29f8d355ef488cf15072590",
+  "signed_at": "2026-12-13",
+  "contract_body_sha256": "abf712c4c18ce6bfe3a3c562d9b9118d82f1aed06b5ba257d0f355c845f7c5dc",
   "admission_status_values": [
     "ADMITTED",
     "CANDIDATE_UNREVIEWED",
@@ -1514,9 +1523,19 @@
       "id": "G15",
       "text": "no qualified historical price-availability exception for D1: historical C0 availability by the 20:00 ET deadline is unknown",
       "status": "open; owner Claude, reviewer an independent Claude reviewer session (contract revision 8, section 10.7); D1 holdout unopened, historical runs DIAGNOSTIC_ONLY"
+    },
+    {
+      "id": "G16",
+      "text": "no forward D1 inputs with durable visibility: no forward stores, no receipt tables, no producers",
+      "status": "open (contract revision 10, section 10.9); blocks every forward D1 admission (D1-F1-FWD, D1-F2-FWD); owner Claude, producers qualified by the independent reviewer (section 10.7); closes when the stores and receipts of docs/research/d1-forward-visibility-receipts-v0.md are applied by an approved migration, the EDGAR collector, the price capture and the universe-and-identity run each have receipts by D and are qualified, and the burn-in (section 10.9 rule 2) has run; not closed"
+    },
+    {
+      "id": "G17",
+      "text": "no sector as of A for the D1 universe (analysis/sector_map is current and curated, not dated)",
+      "status": "open (contract revision 10, section 10.9); blocks every forward D1 outcome; owner Claude; closes when the 8-K header's SIC code and the fixed SIC-to-ETF table of section 10.9 rule 4 are stored and proven by D, that is when the collector that stores it is qualified; not closed"
     }
   ],
-  "revision": 9,
-  "revised_at": "2026-12-12",
+  "revision": 10,
+  "revised_at": "2026-12-13",
   "admission_rule": "ADMITTED requires: contract signed and body hash pinned, reviewer signed, measured missingness, a first-availability receipt (not an assertion), durable visibility not UNPROVEN where clock 4 applies, and a file or query receipt. analysis/d0_manifest.py currently checks draft labels only and refuses all ADMITTED labels until an authenticated admission verifier exists. An input label is never a hypothesis admission."
 }
