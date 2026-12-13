@@ -755,6 +755,29 @@ def test_restore_puts_every_row_back_and_drops_the_index(copies):
     assert _ids(copies) == all_ids
 
 
+def test_restore_blocks_readers_from_the_index_drop_until_commit(copies):
+    """The runbook's lock note: after DROP INDEX a plain read of wealth_flows waits."""
+    from sqlalchemy.exc import OperationalError
+
+    dd, receipt = _applied(copies)
+    kept = _ids(copies)
+    with copies.connect() as conn:
+        trans = conn.begin()
+        dd.restore(conn, backup_table=receipt["backup_table"], expect_rows=receipt["backup_rows"],
+                   expect_digest=receipt["backup_digest"])
+        oid = conn.execute(text("SELECT 'wealth_flows'::regclass::oid")).scalar()
+        with copies.connect() as other:
+            modes = {m for (m,) in other.execute(text(
+                "SELECT mode FROM pg_locks WHERE relation = :oid AND granted"), {"oid": oid})}
+            assert "AccessExclusiveLock" in modes
+            other.execute(text("SET lock_timeout = '300ms'"))
+            with pytest.raises(OperationalError, match="lock timeout"):
+                other.execute(text("SELECT count(*) FROM wealth_flows"))
+            other.rollback()
+        trans.rollback()
+    assert _ids(copies) == kept and _index(copies) == "valid"     # rolled back: nothing changed
+
+
 def test_restore_refuses_before_any_change(copies):
     dd, receipt = _applied(copies)
     kept = _ids(copies)
