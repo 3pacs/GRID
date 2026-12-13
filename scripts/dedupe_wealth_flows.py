@@ -67,15 +67,26 @@ enrichment, with no other agent or job writing wealth_flows):
            --expect-restore N --expect-digest sha256:...
    with the receipt's backup_table, backup_rows and backup_digest. In ONE
    transaction it waits at most 10 s for an EXCLUSIVE lock on wealth_flows
-   (writers blocked, plain reads allowed) and takes a SHARE lock on the
-   backup; checks the backup's qualified name, columns and row count (= N),
-   that none of its ids is already in wealth_flows, and that its digest is
-   the receipt's (a backup of the same shape and count whose rows differ is
-   refused here); checks that the index is exactly the expected valid
-   index; only then drops it, reinserts the backup rows by explicit
-   columns, and checks the row delta (= N), the digest of the rows now in
-   wealth_flows under the backup's ids, and that the index is gone, before
-   COMMIT.
+   (writers blocked; plain reads still allowed during the checks) and takes
+   a SHARE lock on the backup; checks the backup's qualified name, columns
+   and row count (= N), that none of its ids is already in wealth_flows,
+   and that its digest is the receipt's (a backup of the same shape and
+   count whose rows differ is refused here); checks that the index is
+   exactly the expected valid index; only then drops it, reinserts the
+   backup rows by explicit columns, and checks the row delta (= N), the
+   digest of the rows now in wealth_flows under the backup's ids, and that
+   the index is gone, before COMMIT.
+   READS STOP TOO. After the prechecks, the non-concurrent DROP INDEX
+   requests ACCESS EXCLUSIVE on wealth_flows. New reads (grid-api
+   included) can start waiting as soon as this upgrade queues. Once
+   granted, it blocks reads until COMMIT or ROLLBACK, including during the
+   reinsertion and the verification after it. The 2026-12-13 rehearsal on
+   a production-sized copy (1.55M rows put back) saw reads blocked ~45 s
+   of a 52 s restore; that is an observation, not a production bound.
+   lock_timeout (10 s) limits each lock acquisition wait; it does not
+   limit how long a granted lock is held. If the upgrade times out, the
+   transaction rolls back without changes, but queued readers may already
+   have waited.
    Any error rolls back, so the rows and the index stay as they were. The
    backup table is kept; drop it by hand only after the restore is checked.
 """
@@ -313,6 +324,14 @@ def restore(conn: Any, *, backup_table: str, expect_rows: int, expect_digest: st
     on the backup, its digest included, runs before the DROP INDEX. A
     failure after it (the insert, or a count or digest check) also rolls
     back, so the rows and the index are left exactly as they were.
+
+    Locks: EXCLUSIVE on wealth_flows blocks writers while plain reads go on
+    through the prechecks. The DROP INDEX then requests ACCESS EXCLUSIVE:
+    new reads can queue behind that request before it is granted, and once
+    granted it blocks reads until the caller commits or rolls back.
+    lock_timeout bounds each acquisition wait, not how long a granted lock
+    is held; a timed-out upgrade rolls back unchanged, but queued readers
+    may already have waited.
     """
     _check_backup_name(backup_table, qualified=True)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", expect_digest):
@@ -346,6 +365,8 @@ def restore(conn: Any, *, backup_table: str, expect_rows: int, expect_digest: st
         raise Refused(f"{INDEX_NAME} is {state}, not the expected valid index")
     rows_before = int(conn.execute(text("SELECT count(*) FROM wealth_flows")).scalar())
 
+    # DROP INDEX requests ACCESS EXCLUSIVE: new reads may queue behind the request,
+    # and once granted it blocks reads until COMMIT or ROLLBACK.
     conn.execute(text("DROP INDEX " + conn.execute(text(_QUALIFIED_INDEX_SQL), {"name": INDEX_NAME}).scalar()))
     inserted = conn.execute(text(  # nosec B608 - name matched above; fixed column list
         f"INSERT INTO wealth_flows ({_COLUMNS}) SELECT {_COLUMNS} FROM {backup_table} ORDER BY id"
