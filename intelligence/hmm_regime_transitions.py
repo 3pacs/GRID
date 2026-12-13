@@ -160,17 +160,7 @@ def fit_transition_matrix(
     stickiness = {states[i]: float(matrix[i][i]) for i in range(n)}
 
     # Half-life = -log(2) / log(P[i→i]) when P<1; cap at 1 year
-    half_life: dict[str, float] = {}
-    import math
-    for i, state in enumerate(states):
-        p = stickiness[state]
-        if p >= 0.9999:
-            half_life[state] = 365.0  # capped
-        elif p <= 1e-6:
-            half_life[state] = 0.0
-        else:
-            hl = -math.log(2) / math.log(p)
-            half_life[state] = min(365.0, max(0.0, hl))
+    half_life: dict[str, float] = {state: half_life_steps(stickiness[state]) for state in states}
 
     return TransitionMatrix(
         states=tuple(states),
@@ -179,6 +169,104 @@ def fit_transition_matrix(
         stickiness_per_state=stickiness,
         half_life_days=half_life,
     )
+
+
+def half_life_steps(stay_probability: float) -> float:
+    """Steps until half the mass has left a state that is kept with ``stay_probability`` each step.
+
+    ``-log(2) / log(p)``, capped at 365; 0 when the state is never kept.
+    """
+    import math
+    p = float(stay_probability)
+    if p >= 0.9999:
+        return 365.0  # capped
+    if p <= 1e-6:
+        return 0.0
+    return min(365.0, max(0.0, -math.log(2) / math.log(p)))
+
+
+# ── Fixed-step counts on a dated history (GRID #1306) ───────────────────
+
+# A probability is served only when its from-state was left at least this
+# many times in the history. Below it the answer is "insufficient history".
+MIN_FROM_COUNT = 30
+
+
+@dataclass(frozen=True)
+class StepTransitions:
+    """Raw transition counts on one fixed step. No smoothing: a count is what was seen."""
+
+    step: int                               # positions between the two ends of every counted pair
+    counts: dict[str, dict[str, int]]       # [from][to]
+    pairs_counted: int
+    pairs_skipped: int                      # an observation with none exactly ``step`` positions after it
+    observations: int
+    state_counts: dict[str, int]            # observations per state, counted or not
+
+    def from_count(self, state: str) -> int:
+        return sum(self.counts.get(state, {}).values())
+
+    def row(self, state: str, *, min_from_count: int = MIN_FROM_COUNT) -> dict[str, Any]:
+        """What followed ``state`` one step later: counts, and probabilities when there are enough.
+
+        ``status`` is ``ok`` or ``insufficient_history``. With too few counts the probabilities are
+        withheld (an empty list); the counts are still shown.
+        """
+        row = self.counts.get(state, {})
+        n = sum(row.values())
+        enough = n >= min_from_count
+        ordered = sorted(row.items(), key=lambda kv: (-kv[1], kv[0]))
+        stay = row.get(state, 0) / n if n else None
+        return {
+            "status": "ok" if enough else "insufficient_history",
+            "from_state": state,
+            "from_count": n,
+            "min_from_count": min_from_count,
+            "next": [{"state": to, "count": c, "probability": round(c / n, 4)} for to, c in ordered] if enough else [],
+            "next_counts": dict(ordered),
+            "stay_probability": round(stay, 4) if enough and stay is not None else None,
+            "half_life_steps": round(half_life_steps(stay), 2) if enough and stay is not None else None,
+        }
+
+
+def count_step_transitions(
+    history: Sequence[tuple[int, str]],
+    *,
+    step: int = 1,
+) -> StepTransitions:
+    """Count ``state(t) -> state(t + step)`` over a history of ``(position, state)`` pairs.
+
+    ``position`` is the observation's index on the caller's own clock (for a
+    daily history, the session's ordinal on the trading calendar). A pair is
+    counted only when both ends exist and are exactly ``step`` positions
+    apart, so a gap in the history never turns into a longer step. Positions
+    must be unique; order does not matter.
+    """
+    if step < 1:
+        raise ValueError("step must be at least 1")
+    by_pos: dict[int, str] = {}
+    for pos, state in history:
+        if pos in by_pos:
+            raise ValueError(f"position {pos} appears twice")
+        by_pos[int(pos)] = str(state)
+    counts: dict[str, dict[str, int]] = {}
+    state_counts: dict[str, int] = {}
+    counted = skipped = 0
+    last = max(by_pos) if by_pos else None
+    for pos in sorted(by_pos):
+        state = by_pos[pos]
+        state_counts[state] = state_counts.get(state, 0) + 1
+        nxt = by_pos.get(pos + step)
+        if nxt is None:
+            # The newest ``step`` positions have no later end yet: not a gap.
+            if last is not None and pos + step <= last:
+                skipped += 1
+            continue
+        row = counts.setdefault(state, {})
+        row[nxt] = row.get(nxt, 0) + 1
+        counted += 1
+    return StepTransitions(step=step, counts=counts, pairs_counted=counted, pairs_skipped=skipped,
+                           observations=len(by_pos), state_counts=state_counts)
 
 
 def next_state_distribution(

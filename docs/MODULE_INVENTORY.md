@@ -938,7 +938,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/regime/classifier.py` — 435 LOC
 **Docstring:** Regime classification engine.
-**Functions:** `RegimeLabel`, `RegimeClassification`, `classify_regime`, `classify_regime_with_history`
+**Functions:** `RegimeLabel`, `RegimeClassification`, `classify_regime`, `classify_regime_with_transitions`, `daily_state_history`, `regime_transitions`, `transition_state`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `intelligence`, `numpy`, `sqlalchemy`, `typing`
 **Imported by:** `api/routers/intelligence_regime.py`, `intelligence/api_precompute.py`, `intelligence/regime/__init__.py`
 
