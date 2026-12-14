@@ -4,7 +4,8 @@ name: D1 receipts migration PostgreSQL 14
 # griddb's major version, 14. Two things are proven here:
 #   1. tests/test_d1_visibility_receipts_pg.py, which runs the revision's own upgrade() and builds its DDL, passes
 #      on PostgreSQL 14. A skip fails the job (REQUIRE_D1_RECEIPTS_PG=1). The PostgreSQL 15 run is the
-#      "D1 forward receipts PostgreSQL contract" step of test.yml.
+#      "D1 forward receipts PostgreSQL contract" step of test.yml. The forward producers' PostgreSQL tests
+#      (tests/test_d1_forward_*_pg.py, writing as grid_d1_writer) run in the same step.
 #   2. A fresh database in griddb's shape: a non-superuser owner, and PostgreSQL 14's public, where PUBLIC
 #      holds CREATE. On it, schema.sql -> stamp -> `alembic upgrade head` refuses before step A (design
 #      section 7) and leaves nothing behind. After step A it applies, and the tables are owned by the applying
@@ -21,6 +22,10 @@ on:
       - "docs/research/d1-forward-receipts-ddl-v0.sql"
       - "tests/test_d1_visibility_receipts_pg.py"
       - "analysis/d1_visibility.py"
+      - "analysis/d1_forward_rules.py"
+      - "ingestion/d1_forward/**"
+      - "tests/d1_forward_support.py"
+      - "tests/test_d1_forward_*_pg.py"
       - "migrations/**"
       - "schema.sql"
       - ".github/workflows/d1-receipts-pg14.yml"
@@ -87,7 +92,7 @@ jobs:
       - name: D1 receipts PostgreSQL contract (a skip fails)
         run: |
           set -o pipefail
-          python -m pytest tests/test_d1_visibility_receipts_pg.py -q -rA | tee /tmp/d1-pg14.txt
+          python -m pytest tests/test_d1_visibility_receipts_pg.py tests/test_d1_forward_*_pg.py -q -rA | tee /tmp/d1-pg14.txt
           if grep -qE "^SKIPPED \[" /tmp/d1-pg14.txt; then
             echo "::error::a D1 receipts test was skipped on PostgreSQL 14"
             exit 1

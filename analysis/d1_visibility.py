@@ -7,8 +7,9 @@ stores (``docs/research/d1-forward-receipts-ddl-v0.sql``): EDGAR filings, Tiingo
 its rows never change. A receipt therefore binds row versions by id: it lists the rows of one key that a single
 snapshot saw, and the database stamps ``visible_by`` after that snapshot.
 
-This module is pure and imported by nothing (a test checks). It decides, for one key at a cutoff C (for D1, the
-deadline D), which stored versions a reader is proven to have seen by C:
+This module is pure. Only the forward-D1 producers' write path and counting rules import it (a test names them).
+It decides, for one key at a cutoff C (for D1, the deadline D), which stored versions a reader is proven to have
+seen by C:
 
 1. no row of the key was stored by C → ``NOT_VISIBLE``;
 2. of the receipts with ``visible_by <= C`` from accepted producers, the one that saw the most rows is chosen;
