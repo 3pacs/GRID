@@ -126,6 +126,15 @@ class Settings(BaseSettings):
     # SECFTDPuller fails closed with a clear error if this is unset rather
     # than silently sending an unidentified request.
     SEC_USER_AGENT: str = ""
+    # Forward-D1 producers (GRID #1129; docs/research/d1-forward-producers-v0.md).
+    # They write the insert-only D1 stores as the restricted role grid_d1_writer
+    # (SELECT, INSERT only), on the same host, port and database as DB_*. The
+    # operator sets its password; empty = every D1 producer refuses to start.
+    GRID_D1_WRITER_PASSWORD: str = ""
+    # Directory for the producers' hash-chained run records (every run, every
+    # stored row's stored_at, every receipt, every capture failure). Empty =
+    # every D1 producer refuses to start.
+    GRID_D1_RUN_DIR: str = ""
     # Reddit Data API, application-only OAuth (free tier). Owner registers a
     # "script" app at reddit.com/prefs/apps; see ingestion/altdata/reddit_oauth.py.
     # Empty = Reddit pullers report FAILED "not configured" and send nothing.

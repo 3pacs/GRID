@@ -87,10 +87,16 @@ def test_naive_times_are_refused() -> None:
         V.visible_at([], [row(1, 1)], datetime(2027, 3, 1), accepted_producers=P)
 
 
-def test_the_module_is_imported_by_nothing() -> None:
+#: The only code that imports the replay rule: the forward-D1 producers' write path and counting rules (they write
+#: the canonical row hash this module fixes), and tests. A new importer is a reviewed change to this list.
+IMPORTERS = ["analysis/d1_forward_rules.py", "ingestion/d1_forward/store.py"]
+
+
+def test_the_module_is_imported_only_by_the_forward_producers_and_tests() -> None:
     out = subprocess.run(["git", "grep", "--untracked", "-lE", r"(import|from analysis) .*d1_visibility\b", "--", "*.py"],
                          cwd=ROOT, capture_output=True, text=True, check=False).stdout.split()
-    assert sorted(out) == ["tests/test_d1_visibility.py", "tests/test_d1_visibility_receipts_pg.py"]
+    assert sorted(f for f in out if not f.startswith("tests/")) == IMPORTERS
+    assert {"tests/test_d1_visibility.py", "tests/test_d1_visibility_receipts_pg.py"} <= set(out)
 
 
 DESIGN = (ROOT / "docs/research/d1-forward-visibility-receipts-v0.md").read_text(encoding="utf-8")

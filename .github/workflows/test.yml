@@ -247,7 +247,9 @@ jobs:
       # refusal; insert-only (also as replica), database-stamped stored_at,
       # receipt refusals and the replay rule over stored rows. PostgreSQL 15
       # here; PostgreSQL 14 in d1-receipts-pg14.yml. The tests fail instead
-      # of skipping when REQUIRE_D1_RECEIPTS_PG=1.
+      # of skipping when REQUIRE_D1_RECEIPTS_PG=1. The forward producers'
+      # PostgreSQL tests (tests/test_d1_forward_*_pg.py) write as
+      # grid_d1_writer on the same throwaway schema.
       - name: D1 forward receipts PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -255,7 +257,7 @@ jobs:
           DB_PASSWORD: testpass
           GRID_JWT_SECRET: test-secret-ci
           TESTING: "true"
-        run: python -m pytest tests/test_d1_visibility_receipts_pg.py -q -rA
+        run: python -m pytest tests/test_d1_visibility_receipts_pg.py tests/test_d1_forward_*_pg.py -q -rA
 
       # etf_flows single 13F writer (GRID #1492): a second real session
       # skips the 13F pass while the first holds the run advisory lock. And
