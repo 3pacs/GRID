@@ -89,7 +89,8 @@ def test_naive_times_are_refused() -> None:
 
 #: The only code that imports the replay rule: the forward-D1 producers' write path and counting rules (they write
 #: the canonical row hash this module fixes), and tests. A new importer is a reviewed change to this list.
-IMPORTERS = ["analysis/d1_forward_rules.py", "ingestion/d1_forward/price_capture.py", "ingestion/d1_forward/store.py"]
+IMPORTERS = ["analysis/d1_forward_rules.py", "ingestion/d1_forward/price_capture.py", "ingestion/d1_forward/reader.py",
+             "ingestion/d1_forward/store.py", "ingestion/d1_forward/universe_run.py"]
 
 
 def test_the_module_is_imported_only_by_the_forward_producers_and_tests() -> None:
