@@ -158,3 +158,38 @@ def seal_session(sessions: Sequence[date], span_meets: Mapping[date, bool],
         if collector.get(s) == OK and span_meets.get(s) is True:
             return s
     return None
+
+
+# ---------------------------------------------------------------------------------------------- the price capture
+
+
+#: A daily price capture "has run" (rule 7) when it ended with one of these statuses: ``PARTIAL`` stored only some
+#: bars, which rule 7 counts as run; a bar it did not store is missing (rule 8).
+CAPTURE_RAN = (OK, "PARTIAL")
+
+
+@dataclass(frozen=True)
+class Capture:
+    """One daily price-capture run, as its ``run_end`` record states it (database clock)."""
+
+    run_id: str
+    mode: str
+    started: datetime
+    status: str
+
+    @classmethod
+    def from_record(cls, rec: Mapping) -> Capture:
+        return cls(rec["run_id"], rec["mode"], datetime.fromisoformat(rec["started_db"]), rec["status"])
+
+
+def maturing_capture(captures: Iterable[Capture], exit_session: date, cal: S.Calendar | None = None) -> Capture | None:
+    """The capture that matures a horizon ending at ``exit_session`` (rule 7): the first ``daily`` capture that
+    started after 20:00 New York time on that session and ran (:data:`CAPTURE_RAN`). A capture that failed, or a
+    warm-up or other run, matures nothing; the next daily capture that runs does. ``None`` until one has run."""
+    cal = cal or S.RegularCalendar()
+    if not cal.is_open(exit_session):
+        raise ValueError(f"{exit_session} is not a regular session")
+    after = datetime.combine(exit_session, S.DEADLINE_ET, tzinfo=S.ET).astimezone(UTC)
+    ran = sorted((c for c in captures if c.mode == "daily" and c.status in CAPTURE_RAN
+                  and c.started.astimezone(UTC) > after), key=lambda c: c.started)
+    return ran[0] if ran else None

@@ -57,9 +57,55 @@ The fetched bytes are kept gzipped under the run directory, `raw/<date>/`.
 
 **It reads** no price, no outcome and no 2019–2025 D1 data.
 
-## 3. Producer 2: the forward price capture
+## 3. Producer 2: the forward price capture (`ingestion/d1_forward/price_capture.py`)
 
-Added by its own PR (plan step 4).
+**Stores** raw Tiingo daily bars into `d1_price_bars`, and each session's company list into `d1_snapshots` (`company_list`). It uses the existing key and plan; there is no paid upgrade.
+
+| Column | Source |
+|---|---|
+| `perma_ticker`, `request_ticker` | the id the request names: a company's Tiingo permanent id (`/tiingo/daily/<id>/prices`), or a fund's ticker |
+| `session_date` | the row's date |
+| `open`, `close`, `volume`, `div_cash`, `split_factor` | the raw fields, read exactly from the served text as decimals. Adjusted fields are never stored. A blank open is stored as null. A row with a blank close is not stored: the failure is recorded, and the bar reads as missing. |
+| `response_sha256` | the sha256 of the whole response the row came from |
+| `retrieved_at` (clock 3) | the database clock just after that response arrived |
+
+The responses are kept gzipped under the run directory, `raw/<session>/<run_id>.jsonl.gz`.
+
+**The candidates.**
+- Every company that the session's company list includes (`smallcap_universe.Company.included`: common shares of a US company, not a depositary receipt or a blank-check shell) and marks active. This is the same set the G3 builder's price files come from.
+- The 11 Select Sector SPDR funds of rule 4's table, and SPY, which rule 8's outcomes need. They are not in the company list, so they are keyed by ticker. Tiingo has never reused any of these tickers.
+- Ids passed with `--also` (`{id, from}`): stocks that left the company list before a horizon ended (rule 8). The E2 rule names them.
+
+About 5,800 companies at about 5 requests a second is a run of about 20 minutes, well inside 18:00–20:00. Each response holds about seven rows.
+
+**The company list** (`/tiingo/fundamentals/meta`).
+- Each record is `{"t": "tc", "permaTicker", "ticker", "name", "isActive", "isADR"}`, as served: the fields `analysis/smallcap_universe.py` reads. The whole list is checked as `smallcap_universe.load_companies` checks the served file (`price_capture.companies_from_rows`). That module is hash-pinned by the G3 receipts, so it is not edited.
+- A session's list is stored by its first run. Later runs that session reuse it and never take it again. So the list has one version per session, and a second run can never make a session's snapshot revised.
+- If the list cannot be read, the run uses the latest list stored on or before the session, records the fallback and ends `PARTIAL`.
+- The receipts design named the universe-and-identity run as this snapshot's producer. The capture takes it instead, because it needs the list first and the universe run reads the same stored version. That keeps the permanent ids the bars were captured under and the ids the identity run links in one place. The universe run reads the list stored by D.
+
+**Which bars a run asks for.**
+- The capture's session is the last regular session whose 18:00 New York time has passed on the database clock. GRID's Tiingo pull treats a session's bar as published from then, so a run never asks for a bar Tiingo may still be writing.
+- For each candidate, the run asks from the earliest session in its range with no stored bar, through the capture's session. The range is the last `LOOKBACK_SESSIONS` (7) sessions; `warmup --start` gives a longer one.
+- It stores only bars whose key has no row yet. Rule 8: a bar once stored "is never re-read to replace it". So Tiingo restating a past bar never writes a second version, and the first stored version is the one every reader uses.
+- A candidate whose whole range is stored is not asked again. A second run on the same session asks only for what the first could not store.
+
+**Failures.**
+- An HTTP error, or a response that is not exactly Tiingo's daily file (`smallcap_universe.price_rows`), is recorded per id, and the run ends `PARTIAL`.
+- A refused key (401 or 403) stops the run. What was read before the refusal is still stored.
+- A run that asked and got no answer at all ends `FAILED`.
+- `run_end` lists every candidate with no bar for the session (`session_bar_missing`) and records whether the run ended before D (`before_deadline`). A late close is therefore on record, as well as excluded.
+
+**Rule 7's maturing capture** (`analysis.d1_forward_rules.maturing_capture`). A horizon ending on session X is matured by the first `daily` capture that started after 20:00 on X and ran. "Ran" means it ended `OK` or `PARTIAL`: rule 7 says a capture that stores only some bars has run. A `FAILED` capture and a `warmup` run mature nothing. `price_capture matured --exit-session X` reports it.
+
+**Warm-up.** Rule 9's floor needs 60 stored bars before A, and rule 5's volatility window needs more. Rule 3 counts a bar stored and receipted before D, "whenever it was retrieved". So `warmup --start` loads each candidate's history once, before the burn-in.
+
+**Never before 2026.** No request asks for anything dated before `FORWARD_FLOOR`, 2026-01-01. A `warmup` or `--also` start before it is refused before any request is made, so no 2019–2025 price is read.
+
+**Proposed schedule** (for the operator's plan §6 item 5 approval; nothing is installed here):
+- `daily` at 18:10 New York time on every session;
+- `daily` again at 19:20. It stores the closes the first run could not;
+- one `warmup` before the burn-in, from at least 90 sessions back.
 
 ## 4. Producer 3: the forward universe-and-identity run at D
 

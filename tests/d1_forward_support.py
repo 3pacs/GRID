@@ -7,6 +7,7 @@ form index), filled with invented companies. No test reaches the network.
 from __future__ import annotations
 
 import gzip
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -128,3 +129,66 @@ class FakeSEC:
 
 def utc(*a: int) -> datetime:
     return datetime(*a, tzinfo=UTC)
+
+
+# ------------------------------------------------------------------------------------------------ Tiingo
+
+
+class WeekdayCalendar:
+    """Every weekday is a session closing at 16:00 New York time: a fixed calendar, so tests never depend on the
+    exchange's holiday list."""
+
+    def is_open(self, day) -> bool:
+        return day.weekday() < 5
+
+    def close_time(self, day):
+        from datetime import time
+
+        return time(16, 0)
+
+
+TIINGO_HEADER = "date,close,high,low,open,volume,adjClose,adjHigh,adjLow,adjOpen,adjVolume,divCash,splitFactor"
+_PRICES = re.compile(r"^https://api\.tiingo\.com/tiingo/daily/([^/]+)/prices\?startDate=(\d{4}-\d{2}-\d{2})"
+                     r"&endDate=(\d{4}-\d{2}-\d{2})&format=csv$")
+
+
+def tiingo_line(day, close: str, open_: str = "", volume: str = "1000", div: str = "0.0", split: str = "1.0") -> str:
+    """One daily row as Tiingo writes it (the adjusted fields copy the raw ones; the capture never reads them)."""
+    return f"{day.isoformat()},{close},{close},{close},{open_},{volume},{close},{close},{close},{open_},{volume},{div},{split}"
+
+
+class FakeTiingo:
+    """A ``get`` callable over the company list and per-id bars: ``bars[id][day] = (close, open, volume, div,
+    split)`` as text. ``status[id]`` answers that id with another HTTP status. Records every URL asked for."""
+
+    META = "https://api.tiingo.com/tiingo/fundamentals/meta"
+
+    def __init__(self, meta: list[dict] | None, bars: Mapping[str, Mapping], status: Mapping[str, int] | None = None,
+                 meta_status: int = 200) -> None:
+        self.meta, self.bars, self.status, self.meta_status = meta, {k: dict(v) for k, v in bars.items()}, \
+            dict(status or {}), meta_status
+        self.asked: list[str] = []
+
+    def __call__(self, url: str) -> tuple[int, bytes]:
+        import json
+        from datetime import date
+
+        self.asked.append(url)
+        if url == self.META:
+            if self.meta_status != 200 or self.meta is None:
+                return self.meta_status, b""
+            return 200, json.dumps(self.meta).encode()
+        m = _PRICES.match(url)
+        if not m:
+            return 404, b""
+        ident, first, last = m.group(1), date.fromisoformat(m.group(2)), date.fromisoformat(m.group(3))
+        if ident in self.status:
+            return self.status[ident], b""
+        days = sorted(d for d in self.bars.get(ident, {}) if first <= d <= last)
+        if ident not in self.bars:
+            return 200, b"[]"
+        lines = [TIINGO_HEADER] + [tiingo_line(d, *self.bars[ident][d]) for d in days]
+        return 200, ("\n".join(lines) + "\n").encode()
+
+    def prices_asked(self) -> list[str]:
+        return [u for u in self.asked if u != self.META]
