@@ -52,7 +52,7 @@ The fetched bytes are kept gzipped under the run directory, `raw/<date>/`.
 - A poll ends `PARTIAL` when a filing failed or a receipt transaction failed. A failed receipt leaves its keys `UNPROVEN` until the next run's sweep.
 - `reconcile --date` reads that night's SEC daily form index and stores any collected filing the polls missed. Such a filing is stored after its D and is late under rule 3. Each one is recorded as `missed_by_polls`, which measures the feed's completeness through the burn-in.
 
-**Proposed schedule** (for the operator's item 4 approval; nothing is installed here):
+**Proposed schedule** (for the operator's item 4 approval; nothing is installed here; the units, runbook and open notes are `docs/research/d1-forward-timers-v0.md`):
 - `poll` every 15 minutes, 06:00–19:45 ET, on every weekday (EDGAR is open on some market holidays), with the closing poll at 19:45 on sessions (ruling (c));
 - a weekday poll at 06:00 ET also covers the evening and the weekend;
 - `reconcile` for the previous calendar day at 06:15 ET.
@@ -106,7 +106,7 @@ About 5,800 companies at about 5 requests a second is a run of about 20 minutes,
 
 **Never before 2026.** No request asks for anything dated before `FORWARD_FLOOR`, 2026-01-01. A `warmup` or `--also` start before it is refused before any request is made, so no 2019–2025 price is read.
 
-**Proposed schedule** (for the operator's plan §6 item 5 approval; nothing is installed here):
+**Proposed schedule** (for the operator's plan §6 item 5 approval; nothing is installed here; the units, runbook and open notes are `docs/research/d1-forward-timers-v0.md`):
 - `daily` at 18:10 New York time on every session;
 - `daily` again at 19:20. It stores the closes the first run could not;
 - one `warmup` before the burn-in, from at least 90 sessions back.

@@ -396,6 +396,24 @@ Facts verified read-only on 2026-11-25 around 03:10Z. Each is a dated observatio
 - **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 scoring of D2-H1. See
   `docs/research/e2-options-cost-class-proposal-v0.md` (a proposal only; no version bump).
 
+## Forward D1 producers (host timers, proposed: NOT installed)
+
+GRID #1129, plan §6 items 4 and 5. Templates in `deploy/systemd/`, none installed. Installing them is the owner's
+approval of each item. Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.md`.
+
+| Unit (`.service` + `.timer`) | Runs | When (New York time) |
+|---|---|---|
+| `grid-d1-edgar-poll` | `python -m ingestion.d1_forward.edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri |
+| `grid-d1-edgar-closing-poll` | the same poll (the session's scheduled run) | 19:45, Mon–Fri |
+| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday>` | 06:15, Tue–Sat |
+| `grid-d1-price-capture` | `python -m ingestion.d1_forward.price_capture daily --scheduled` | 18:10 and 19:20, sessions only |
+
+- **How they run.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the units, so there is no `py314.conf` drop-in).
+- **Environment.** The repo `.env`, plus `/etc/grid/d1-forward.env` (`root:root 0600`) with `GRID_D1_RUN_DIR` and `GRID_D1_WRITER_PASSWORD`.
+- **Run records.** `/data/grid_v4/d1-forward` (`grid:grid 0700`).
+- **Gates.** Every run refuses on a dirty release tree, or on code whose hashes differ from `docs/research/d1-qualified-versions.json`.
+- **Stop.** `sudo systemctl disable --now <unit>.timer`.
+
 ## Cron Jobs
 
 Installed via `bash scripts/setup_cron.sh`:

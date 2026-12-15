@@ -1,0 +1,277 @@
+# Forward D1: the schedule requests for the collector and the price capture (v0, a proposal)
+
+GRID #1129, plan §6 items 4 and 5. **A proposal: nothing here is installed, enabled or run.** Installing any unit
+below is the owner's approval of that item. The producers are qualified in `docs/research/d1-qualified-versions.json`:
+`d1-edgar-collector-v1` and `d1-price-capture-v1` (verdict 7722365001, re-confirmed unchanged since). What each
+producer does is `docs/research/d1-forward-producers-v0.md` §2 (collector) and §3 (capture); this note is only
+how they are run.
+
+## 1. The units
+
+All are `Type=oneshot` templates in `deploy/systemd/`, run as `User=grid` from the release tree
+`/data/grid_v4/grid_release` on `/data/grid_v4/grid_venv-314/bin/python`. They name that interpreter themselves, as
+the newer templates do, so **no `py314.conf` drop-in is needed** (`deploy/python314/cutover.sh` only rewrites units
+that still name `/usr/bin/python3`).
+
+| Unit (`.service` + `.timer`) | Command | When (New York time) | `Persistent` | `AccuracySec` | `TimeoutStartSec` |
+|---|---|---|---|---|---|
+| `grid-d1-edgar-poll` | `edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
+| `grid-d1-edgar-closing-poll` | `edgar_collector poll` | 19:45, Mon–Fri | true | 1s | 30min |
+| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
+| `grid-d1-price-capture` | `price_capture daily --scheduled` | 18:10 and 19:20, on sessions | false | 1s | 110min |
+
+The warm-up is **not a timer**: it is a one-shot command for the operator (§6).
+
+**Time zone.** Every `OnCalendar` names `America/New_York` explicitly. The server runs on UTC, so the schedules
+follow DST without edits. (`tests/test_d1_forward_timers.py` checks every elapse over a year with
+`systemd-analyze calendar` where it is available.)
+
+### Why these choices
+
+- **The closing poll is its own unit.** A timer that fires while its own oneshot is still running is dropped by
+  systemd. If the 19:30 poll were slow, a single poll unit would silently lose the 19:45 trigger, and with it the
+  session's scheduled collector run (ruling (c)). The closing-poll unit instead waits up to 10 minutes for the
+  shared collector lock (`flock -w 600`), so it starts after the 19:30 poll ends and no later than 19:55, before D at
+  20:00. What makes a poll the closing poll is ruling (c): its own start instant, at or after 19:45 and before D.
+- **No overlap.** The three collector units share one lock, `/tmp/grid-d1-edgar-collector.lock`. A regular poll
+  that finds it held is skipped (`flock -n -E 75`, `SuccessExitStatus=75`: not a failure). The next poll reads
+  back past the high-water mark less two hours, so a skipped poll leaves no gap. Reconcile waits up to 30 minutes.
+  The producers also hold their own run lock (`<run dir>/<producer>/.lock`; a second run raises `Busy`). The `flock`
+  gives a clean skip or wait in place of a `Busy` failure.
+- **`Persistent=`, deliberately:**
+  - *Regular polls: false.* A missed poll needs no catch-up, since the next poll reads back past the mark. Catch-ups at boot would only contend for the lock.
+  - *Closing poll: true.* A trigger missed while the host was down fires at boot. A catch-up that starts before 20:00 is a real closing poll. One that starts later is an ordinary poll that cannot make the session `OK`. **A late catch-up is never counted as the 19:45 closing poll**: ruling (c) reads the start instant, and the record shows it.
+  - *Reconcile: true.* It is idempotent and never a scheduled run, so a catch-up cannot change a session's status. It reconciles the day before the catch-up; any other missed day is reconciled by hand (§7).
+  - *Capture: false.* A boot catch-up would pass `--scheduled` at a time nobody scheduled. If it started after 20:00, it would become a session's maturing capture (rule 7). A missed capture is on record as missing, and the next scheduled run asks again for every bar not yet stored (R1 of #1699).
+- **Sessions only, for the capture.** The capture does **not** skip a non-session by itself. On a holiday it would capture the previous session, and a run after 20:00 of that session would mature its horizons. So the unit's `ExecCondition` asks the capture's own calendar (`analysis.d1_selection.RegularCalendar`, one of the record's deciding files) whether today in New York is a regular session:
+  - not a session: a clean skip (exit 1);
+  - any error in the check: exit 255, which fails the unit rather than skipping silently. This is tested.
+
+  The collector polls every weekday, holidays included, because EDGAR is open on some market holidays.
+- **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (HTTP 404), which is expected.
+- **Timeouts** are sized to the run, never to the next trigger:
+  - A killed poll is worse than a slow one: a poll stopped after reading the feed is a gap, and fails the session.
+  - A capture takes about 40–60 minutes (#1699 note 1). If the 18:10 run is still going at 19:20, systemd drops that trigger, and the next scheduled run retries.
+
+## 2. The environment file and the run directory
+
+The services' `EnvironmentFile` (the repository `.env` that every release-tree unit reads) carries the Tiingo key
+(`TIINGO_API_KEY`), the SEC identity (`SEC_USER_AGENT`) and the database settings. It has **no**
+`GRID_D1_WRITER_PASSWORD` and **no** `GRID_D1_RUN_DIR`, and the producers refuse to start without both. They go in a
+second file, read after the first:
+
+**`/etc/grid/d1-forward.env`**, owned by `root:root`, mode `0600`. systemd reads it as root before it drops to
+`grid`. So the `grid` user, and any process running as `grid`, cannot read the writer password. A hand run as
+`grid` therefore cannot write: writes go only through these units, or through root's `systemd-run`. The file holds
+exactly two lines:
+
+```
+GRID_D1_RUN_DIR=/data/grid_v4/d1-forward
+GRID_D1_WRITER_PASSWORD=
+```
+
+The operator adds the password after `GRID_D1_WRITER_PASSWORD=`, in an editor (`sudoedit`), never on a command
+line. It is the password already set for the `grid_d1_writer` role. Nothing in this repository holds it.
+
+**The run directory, `/data/grid_v4/d1-forward`**, is outside the per-commit release tree, so a deploy never touches
+it. It is owned by `grid:grid`, mode `0700`, and every unit runs with `UMask=0077`. Each producer writes under its
+own subdirectory:
+- `edgar_collector/` and `price_capture/`: `runs-<ET date>.jsonl` (the hash-chained run record), the collector's
+  high-water mark, and `raw/`.
+
+Create both (step 2 of §5).
+
+## 3. The gates: no unqualified code runs
+
+Each service runs three `ExecStartPre` checks before anything is read or written. A refusal fails that run and
+writes nothing:
+1. `git -C /data/grid_v4/grid_release diff --quiet HEAD --`: the release tree has no tracked change.
+2. `python -m ingestion.d1_forward.qualified_versions check`: every file the record names has its recorded sha256.
+   On a mismatch it prints which file, to the journal.
+3. `python -m ingestion.d1_forward.qualified_versions versions | grep -qw <version>`: the record qualifies this unit's
+   own version (`d1-edgar-collector-v1` or `d1-price-capture-v1`). Check 2 alone would pass if a later change
+   removed this producer's entry along with its code.
+
+So a deploy that changes qualified code without a new record entry stops these units: the timers keep firing, and
+every run refuses, visibly (`systemctl --failed`), until the owner approves a new version and new units. A new
+version string needs new templates on purpose: the version is named in the gate.
+
+These gates are also the timer-level answer to note C4 of the record: "the collector and the capture write no
+`dirty` flag". Gate 1 refuses a dirty tree, and gates 2 and 3 refuse unqualified code. Each run's `run_start.code`
+still records the revision and the file hashes (§5, verify).
+
+## 4. Logs and retention
+
+- **The run record is the authority, and it is kept permanently.** It is append-only and hash-chained, with one file per producer per New York day (`python -m ingestion.d1_forward.<producer> verify-records` checks it). Never delete or edit a run-record file: a lost file makes its sessions read `NOT_RUN`.
+- **stdout and stderr go to the journal:** `journalctl -u grid-d1-edgar-poll` (and the other three units). Each run prints one JSON line: run id, status, and the run's counts. Journal retention is the host's journald setting (`journalctl --disk-usage`). The journal is a convenience copy; the run record is the evidence.
+- **`raw/` (#1698 note 5).** The fetched bytes are already gzipped (`gzip`, `mtime=0`) by the producers:
+  - the collector, under `edgar_collector/raw/<acceptance ET date>/`;
+  - the capture, under `price_capture/raw/<session>/<run_id>.jsonl.gz`.
+
+  They are the evidence behind each row's `body_sha256` and `response_sha256`. **Proposal: keep every `raw/` file through the burn-in and the D1 look's grading, with no automatic deletion.** Rough sizing, to be measured in week 1:
+  - collector: a few MB a day, more in the 10-K season (10-K bodies are 1–5 MB before gzip);
+  - capture: a few MB a session, growing slowly with the response size (#1699 note 5).
+
+  That is a few GB a year in all. The weekly check in §5 records the size. Archiving after the look is a later owner decision.
+
+## 5. Install runbook (owner-approved steps only, in order)
+
+Run on the server, by the operator, after an explicit approval of item 4, item 5 or both. The commands for one
+item only are marked.
+
+1. **The checkout.** The release tree is at the commit that merged this proposal or later, and it is clean:
+   ```bash
+   git -C /data/grid_v4/grid_release status --porcelain --untracked-files=no   # must print nothing
+   git -C /data/grid_v4/grid_release rev-parse HEAD
+   ```
+   If git refuses the tree as "dubious ownership" when run as `grid`, gate 1 would fail every run. Fix ownership or `safe.directory` first.
+2. **The run directory and the env file.**
+   ```bash
+   sudo install -d -o grid -g grid -m 0700 /data/grid_v4/d1-forward
+   sudo install -d -o root -g root -m 0755 /etc/grid
+   sudo install -o root -g root -m 0600 /dev/null /etc/grid/d1-forward.env
+   sudoedit /etc/grid/d1-forward.env   # add the two lines of §2; type the password after GRID_D1_WRITER_PASSWORD=
+   sudo stat -c '%U:%G %a' /etc/grid/d1-forward.env /data/grid_v4/d1-forward   # root:root 600, grid:grid 700
+   ```
+3. **A helper for hand runs, with the units' own environment** (a shell function, for this session only):
+   ```bash
+   d1run() { sudo systemd-run --quiet --uid=grid --gid=grid --pipe --wait --collect \
+     -p WorkingDirectory=/data/grid_v4/grid_release \
+     -p EnvironmentFile=/home/grid/grid_v4/grid_repo/.env -p EnvironmentFile=/etc/grid/d1-forward.env \
+     -p Environment=PYTHONPATH=/data/grid_v4/grid_release -p Environment=PYTHONUNBUFFERED=1 -p UMask=0077 \
+     /data/grid_v4/grid_venv-314/bin/python -m "$@"; }
+   d1run ingestion.d1_forward.qualified_versions check      # every entry stands, no mismatch
+   d1run ingestion.d1_forward.qualified_versions versions   # names d1-edgar-collector-v1 and d1-price-capture-v1
+   ```
+4. **Copy the templates** (item 4: the three `grid-d1-edgar-*` pairs; item 5: `grid-d1-price-capture`):
+   ```bash
+   cd /data/grid_v4/grid_release/deploy/systemd
+   for u in grid-d1-edgar-poll grid-d1-edgar-closing-poll grid-d1-edgar-reconcile grid-d1-price-capture; do
+     sudo install -m 0644 "$u.service.template" "/etc/systemd/system/$u.service"
+     sudo install -m 0644 "$u.timer.template"   "/etc/systemd/system/$u.timer"
+   done
+   sudo systemctl daemon-reload
+   sudo systemd-analyze verify /etc/systemd/system/grid-d1-*.service /etc/systemd/system/grid-d1-*.timer
+   ```
+   No `py314.conf` drop-in is needed (§1).
+5. **Item 5 only: the warm-up first** (§6). Then enable the capture timer, so the warm-up's start is the origin
+   before any daily range is chosen.
+6. **Enable the timers** (only the timers: the services are started by them):
+   ```bash
+   sudo systemctl enable --now grid-d1-edgar-poll.timer grid-d1-edgar-closing-poll.timer grid-d1-edgar-reconcile.timer   # item 4
+   sudo systemctl enable --now grid-d1-price-capture.timer                                                              # item 5
+   ```
+
+**Verify.**
+- `systemctl list-timers 'grid-d1-*'` shows the next elapse of each, in UTC (06:00 ET is 11:00 UTC in winter, 10:00 UTC in summer). `timedatectl` shows `System clock synchronized: yes`, since `AccuracySec=1s` is only as good as the clock.
+- After the first run of each unit, `systemctl status <unit>.service` and `journalctl -u <unit> -n 20` show the gates passing and one JSON result line.
+- The first run's `run_start` records the code that ran. Its `revision` must equal the release tree's HEAD, and its `files_sha256` must equal the record entry's `named_files`. As `grid` (reads only):
+  ```bash
+  sudo -u grid /data/grid_v4/grid_venv-314/bin/python - <<'EOF'
+  import json, pathlib, subprocess
+  rec = json.loads(pathlib.Path("/data/grid_v4/grid_release/docs/research/d1-qualified-versions.json").read_text())
+  head = subprocess.run(["git", "-C", "/data/grid_v4/grid_release", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+  for producer, version in (("edgar_collector", "d1-edgar-collector-v1"), ("price_capture", "d1-price-capture-v1")):
+      files = sorted(pathlib.Path("/data/grid_v4/d1-forward", producer).glob("runs-*.jsonl"))
+      starts = [json.loads(l) for f in files for l in f.read_text().splitlines() if '"kind":"run_start"' in l]
+      if not starts:
+          print(producer, "no run yet"); continue
+      code = starts[-1]["code"]
+      entry = next(e for e in rec["entries"] if e["version"] == version)
+      print(producer, starts[-1]["producer_version"] == version, code["revision"] == head,
+            code["files_sha256"] == entry["named_files"])
+  EOF
+  ```
+  It prints three `True` per producer. (These two producers record no `dirty` field; gate 1 refused a dirty tree before the run started.)
+- Collector, the first session after enabling: `d1run ingestion.d1_forward.edgar_collector status --session <S>` reads `OK` after the 19:45 poll.
+- Run records: `d1run ingestion.d1_forward.edgar_collector verify-records` and `d1run ingestion.d1_forward.price_capture verify-records` print `{"broken": {}}`.
+- Weekly: `sudo du -sh /data/grid_v4/d1-forward/*/raw` (the §4 size check).
+
+**Stop** (any time; nothing is deleted, the run records stay):
+```bash
+sudo systemctl disable --now grid-d1-edgar-poll.timer
+sudo systemctl disable --now grid-d1-edgar-closing-poll.timer
+sudo systemctl disable --now grid-d1-edgar-reconcile.timer
+sudo systemctl disable --now grid-d1-price-capture.timer
+```
+
+**Rollback** (stop, then remove the units; the run directory, the env file and every stored row stay, because the
+stores are insert-only):
+```bash
+for u in grid-d1-edgar-poll grid-d1-edgar-closing-poll grid-d1-edgar-reconcile grid-d1-price-capture; do
+  sudo systemctl disable --now "$u.timer"
+  sudo rm -f "/etc/systemd/system/$u.timer" "/etc/systemd/system/$u.service"
+done
+sudo systemctl daemon-reload
+```
+A session whose collector runs stopped reads `NOT_RUN` or `FAILED`, and its late 8-Ks count as late. That is the
+conservative reading, and it is on record.
+
+## 6. The one-time warm-up (item 5, an operator command, not a timer)
+
+Rule 9 needs 60 stored bars before A, and the volatility window needs more. The warm-up loads each candidate's
+history once, from at least 90 sessions back. Its start becomes the fixed origin of every later daily range
+(`price_capture.warmup_origin`: the earliest warm-up start in the run records). So run it **once, against the same
+run directory, before the capture timer is enabled**.
+
+**The start date** is the session 100 sessions before today (90 plus a margin), and never before 2026-01-01. The
+capture refuses an earlier start before any request. To compute it (reads only):
+```bash
+sudo -u grid sh -c 'cd /data/grid_v4/grid_release && /data/grid_v4/grid_venv-314/bin/python - <<"EOF"
+from datetime import date, timedelta
+from analysis.d1_selection import RegularCalendar
+cal, d, n = RegularCalendar(), date.today(), 0
+while n < 100:
+    d -= timedelta(days=1)
+    n += cal.is_open(d)
+print(max(d, date(2026, 1, 1)))
+EOF'
+```
+**The command** (the gates first, then the run, in its own named unit so it is logged; never `--scheduled`):
+```bash
+git -C /data/grid_v4/grid_release diff --quiet HEAD -- && d1run ingestion.d1_forward.qualified_versions check
+sudo systemd-run --unit=grid-d1-price-warmup --uid=grid --gid=grid --collect \
+  -p WorkingDirectory=/data/grid_v4/grid_release \
+  -p EnvironmentFile=/home/grid/grid_v4/grid_repo/.env -p EnvironmentFile=/etc/grid/d1-forward.env \
+  -p Environment=PYTHONPATH=/data/grid_v4/grid_release -p Environment=PYTHONUNBUFFERED=1 -p UMask=0077 \
+  /usr/bin/flock -n /tmp/grid-d1-price-capture.lock \
+  /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.price_capture warmup --start <DATE>
+journalctl -fu grid-d1-price-warmup
+```
+It shares the capture's lock, so it cannot run beside a scheduled capture. It costs about one request per candidate
+(about 5,800). A warm-up matures nothing (rule 7).
+
+## 7. Hand runs (no write, unless stated)
+
+With `d1run` from §5 step 3:
+- `d1run ingestion.d1_forward.edgar_collector status --session <S>`: S's scheduled collector run (ruling (c)).
+- `d1run ingestion.d1_forward.price_capture matured --exit-session <X>`: the capture that matures X (rule 7).
+- `d1run ingestion.d1_forward.<producer> verify-records`: the run-record chains.
+- **A missed reconcile (writes):** `d1run ingestion.d1_forward.edgar_collector reconcile --date <YYYY-MM-DD>`. It is never a scheduled run.
+- **Never** `price_capture daily --scheduled` by hand. A hand capture, if ever needed, is `daily` without `--scheduled` (it stores bars and matures nothing).
+
+## 8. The open notes that belong to the timer approval
+
+From the #1698 and #1699 reviews and the qualification verdict 7722365001:
+
+| Note | Here |
+|---|---|
+| #1698 note 5: a tight `AccuracySec`, so the closing poll starts after 19:45 and ends before D | **Addressed.** `AccuracySec=1s` and no `RandomizedDelaySec` on the poll and capture timers. The closing poll is its own unit and waits at most 10 min for the lock. The clock must be NTP-synchronized (verify). |
+| #1698 note 5: `raw/` retention | **Addressed as a proposal (§4).** Everything is kept, already gzipped, through the look, with a weekly size check. Archiving later is an owner decision. |
+| #1698 note 4: any fetch failure of a collected form, a 10-K included, makes the closing poll `PARTIAL` and the session `FAILED` | **Listed; it needs code, not a unit.** It is conservative: it may delay sealing, and never admits a late 8-K. A permanently unreadable filing clears once it leaves the feed. To watch in the burn-in: `edgar_collector status` per session, and the failing accession in the closing poll's `failure` lines. Narrowing it to filings that can have day 0 = S would be a collector v2 and a new qualification. |
+| 7722365001: report the collector's `missed_by_polls` (filings disseminated more than two hours late) in the burn-in | **Listed for the burn-in report.** Each reconcile's `run_end.missed_by_polls`, summed over the burn-in. |
+| 7722365001: report the capture's `later_version` counts (rule 8: a preliminary 18:10 bar that Tiingo corrects stays) | **Listed for the burn-in report.** `run_end.later_versions` (each one also a `later_version` line) and `restated_same`, per scheduled run. |
+| 7722365001: `--scheduled` is self-declared | **Mitigated, not closed.** Only the capture unit passes it, and the writer password is readable by root only (§2), so a hand run as `grid` cannot write at all. Root could still pass it; the runbook never does (§7). |
+| #1699 note 1 and 7722365001: the Tiingo rate and the stagger against the 23:30 UTC `Tiingo_Prices` job | **Owner decision, open.** Each capture runs at 5 requests a second for about 40–60 min. `Tiingo_Prices` uses the same key at up to 4 requests a second at 23:30 UTC: 18:30 EST, overlapping the 18:10 run in winter, and 19:30 EDT, overlapping the 19:20 run in summer. The capture cannot move: it must start after 18:00 ET and should end before D at 20:00. The choices are to move `Tiingo_Prices` (a scheduler change), or to accept up to 9 requests a second on one key if the plan allows it. This proposal assumes neither. |
+| #1699 note 5: response size grows toward the full range for a candidate with a hole Tiingo never fills | **Sized with `raw/` (§4).** The request count is unchanged; the weekly `du` shows it. A warm-up start no earlier than needed (100 sessions, §6) keeps it small. |
+| 7722365001: a test of the warm-up origin; the E2 `--also` builder | **Listed, not timer work.** Both are code: a capture test, and the E2 builder for ids that left the company list. Neither blocks the timers. Until the builder exists, scheduled runs pass no `--also`. |
+| The backup window (03:30–10:30 UTC, `tests/test_systemd_template_invariants.py`) | **Listed for the approval.** In summer (EDT), the 06:00 and 06:15 ET polls and the 06:15 ET reconcile are 10:00–10:15 UTC, inside the nightly `pg_dump` window. They are short insert-only jobs, like the accepted `grid-market-diary` exception. The invariant test checks UTC calendars only, so these New York calendars are not flagged there. Moving the day's first poll to 06:30 ET in summer would need a second calendar; the proposal keeps 06:00 as §2 proposed. |
+| `deploy-sync: managed` | **Deliberately absent.** A deploy that changes these templates must not reinstall a running D1 unit without the owner. The drift check reports a difference; the operator reinstalls by hand. |
+
+## 9. Not here
+
+- No unit is installed, enabled or started.
+- No env file or run directory is created.
+- No run against griddb, and no 2019–2025 D1 price or outcome read.
+- No contract, pin, key or record change.
+- The universe-and-identity run at D (`universe_run decide`) and its timer are a later item, with their own request.

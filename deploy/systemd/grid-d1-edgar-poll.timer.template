@@ -1,0 +1,19 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-edgar-poll.service.template and docs/research/d1-forward-timers-v0.md.
+# Every 15 minutes, 06:00–19:30 New York time, Monday to Friday (EDGAR is open on some market holidays, so the
+# polls do not skip them). The zone is explicit: the server runs on UTC and the schedule follows DST.
+# The 19:45 closing poll is grid-d1-edgar-closing-poll.timer.
+# AccuracySec=1s: systemd's default coalescing window is a minute.
+# Persistent=false: a missed poll needs no catch-up, because the next poll reads back past the high-water mark
+# less two hours; a burst of catch-ups at boot would only contend for the lock.
+[Unit]
+Description=GRID forward D1 EDGAR collector: poll every 15 minutes, 06:00-19:30 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 06..18:00/15:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 19:00,15,30:00 America/New_York
+AccuracySec=1s
+Persistent=false
+Unit=grid-d1-edgar-poll.service
+
+[Install]
+WantedBy=timers.target
