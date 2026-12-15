@@ -7,30 +7,39 @@
 # docs/research/d1-forward-producers-v0.md §3.
 #
 # --scheduled is passed here and nowhere else: it is what rule 7 counts as "scheduled" (the maturing capture).
-# Never pass it by hand.
+# Only the timer starts this unit: RefuseManualStart=yes refuses `systemctl start` (N1 of the #1709 review), since a
+# hand start after 20:00 of a session would become that session's maturing capture. Never pass --scheduled by hand.
 #
 # Sessions only. The capture does not skip a non-session by itself: on a holiday it would capture the previous
 # session, and a scheduled run started after 20:00 of that session would become its maturing capture. So
 # ExecCondition asks the repository's NYSE calendar (analysis.d1_selection.RegularCalendar, the calendar the
 # capture itself uses) whether today, New York time, is a regular session. Not a session: the run is skipped
-# cleanly (exit 1). Any error in the check exits 255, which fails the unit instead of skipping silently.
+# cleanly (exit 1). The condition first checks the record (qualified_versions: every recorded file has its hash,
+# and the record names d1-price-capture-v1), because the calendar code is itself a recorded file: changed record
+# code FAILS the run (exit 255), never skips it (N4). Any error in the condition exits 255 too.
 #
-# The gates (each run, before anything is read or written; a refusal fails this run and writes nothing):
-#   1. the release tree has no tracked change (git diff --quiet HEAD);
+# The gates. They run inside the run's own shell, after `cd` to the release tree's resolved directory, so the gates
+# and the producer read the same per-commit tree even if a deploy repoints the release symlink meanwhile (N3 of
+# the #1709 review). Each is &&-chained; a refusal fails this run (exit 1) and writes nothing:
+#   1. the tree has no tracked change (git diff --quiet HEAD);
 #   2. every file of docs/research/d1-qualified-versions.json has its recorded sha256 (qualified_versions check);
 #   3. this producer's version is one the record qualifies (qualified_versions versions names it).
 # A deploy that changes qualified code without a new record entry therefore stops every run of this unit: the timer
 # keeps firing and each run refuses, visibly (systemctl --failed), until the owner approves a new version.
+# Any merge that touches a file of the record halts every D1 producer this way, and each halted closing poll is a
+# session that is not OK: treat the record's files as frozen for the forward window.
 #
 # One unit for both daily times, so systemd never runs two at once; the lock also keeps the one-time warm-up and a
 # timer run apart (a run that finds it held is skipped, exit 75, not a failure).
-# Exit status: 0 for OK; 2 for PARTIAL or FAILED (read the run's run_end).
-# Stop: sudo systemctl disable --now grid-d1-price-capture.timer
+# Exit status: 0 for OK; 2 for PARTIAL or FAILED (read the run's run_end); 1 for a gate.
+# Stop the schedule: sudo systemctl disable --now grid-d1-price-capture.timer   (a run already going is left to finish)
+# Stop a run now:    sudo systemctl stop grid-d1-price-capture.service
 [Unit]
 Description=GRID forward D1 price capture: scheduled daily capture (d1-price-capture-v1)
 Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
 After=network-online.target postgresql.service
 Wants=network-online.target
+RefuseManualStart=yes
 
 [Service]
 Type=oneshot
@@ -40,15 +49,14 @@ WorkingDirectory=/data/grid_v4/grid_release
 EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
 EnvironmentFile=/etc/grid/d1-forward.env
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=/data/grid_v4/grid_release
 Environment=GRID_PYTHON_RUNTIME=3.14
 UMask=0077
-ExecCondition=/data/grid_v4/grid_venv-314/bin/python -c 'import os, sys; sys.excepthook = lambda t, v, tb: (sys.stderr.write(f"session check failed: {t.__name__}: {v}\\n"), os._exit(255)); from datetime import datetime; from zoneinfo import ZoneInfo; from analysis.d1_selection import RegularCalendar; sys.exit(0 if RegularCalendar().is_open(datetime.now(ZoneInfo("America/New_York")).date()) else 1)'
-ExecStartPre=/usr/bin/git -C /data/grid_v4/grid_release diff --quiet HEAD --
-ExecStartPre=/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check
-ExecStartPre=/bin/sh -c '/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | grep -qw d1-price-capture-v1'
-ExecStart=/usr/bin/flock -n -E 75 /tmp/grid-d1-price-capture.lock \
-    /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.price_capture daily --scheduled
+ExecCondition=/data/grid_v4/grid_venv-314/bin/python -c 'import os, sys; sys.excepthook = lambda t, v, tb: (sys.stderr.write(f"capture condition failed: {t.__name__}: {v}\\n"), os._exit(255)); from ingestion.d1_forward import qualified_versions as Q; "d1-price-capture-v1" in Q.producer_versions(Q.load()) or (sys.stderr.write("refused: d1-price-capture-v1 is not in the record\\n"), os._exit(255)); from datetime import datetime; from zoneinfo import ZoneInfo; from analysis.d1_selection import RegularCalendar; sys.exit(0 if RegularCalendar().is_open(datetime.now(ZoneInfo("America/New_York")).date()) else 1)'
+ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
+    && /usr/bin/git diff --quiet HEAD -- \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-price-capture-v1 \
+    && exec /usr/bin/flock -n -E 75 /tmp/grid-d1-price-capture.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.price_capture daily --scheduled'
 SuccessExitStatus=75
 TimeoutStartSec=110min
 StandardOutput=journal

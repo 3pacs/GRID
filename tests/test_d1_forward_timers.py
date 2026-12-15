@@ -37,31 +37,42 @@ CAPTURE_LOCK = "/tmp/grid-d1-price-capture.lock"
 UNITS = {
     "grid-d1-edgar-poll": {
         "version": EC.PRODUCER_VERSION,
-        "exec": f"/usr/bin/flock -n -E 75 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
+        "run": f"/usr/bin/flock -n -E 75 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
         "calendars": ["Mon..Fri *-*-* 06..18:00/15:00 America/New_York",
                       "Mon..Fri *-*-* 19:00,15,30:00 America/New_York"],
         "persistent": "false", "accuracy": "1s",
     },
     "grid-d1-edgar-closing-poll": {
         "version": EC.PRODUCER_VERSION,
-        "exec": f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
+        "run": f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
         "calendars": ["Mon..Fri *-*-* 19:45:00 America/New_York"],
         "persistent": "true", "accuracy": "1s",
     },
     "grid-d1-edgar-reconcile": {
         "version": EC.PRODUCER_VERSION,
-        "exec": (f"/bin/sh -c 'exec /usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector "
-                 "reconcile --date \"$$(TZ=America/New_York date -d yesterday -I)\"'"),
+        "run": (f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector "
+                "reconcile --date \"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\""),
         "calendars": ["Tue..Sat *-*-* 06:15:00 America/New_York"],
         "persistent": "true", "accuracy": "1min",
     },
     "grid-d1-price-capture": {
         "version": PC.PRODUCER_VERSION,
-        "exec": f"/usr/bin/flock -n -E 75 {CAPTURE_LOCK} {PY} -m ingestion.d1_forward.price_capture daily --scheduled",
+        "run": f"/usr/bin/flock -n -E 75 {CAPTURE_LOCK} {PY} -m ingestion.d1_forward.price_capture daily --scheduled",
         "calendars": ["Mon..Fri *-*-* 18:10:00 America/New_York", "Mon..Fri *-*-* 19:20:00 America/New_York"],
         "persistent": "false", "accuracy": "1s",
     },
 }
+
+
+def _exec(name: str) -> str:
+    """The proposed ExecStart: the gates and the producer in one shell, in the release tree's resolved directory
+    (N3 of the #1709 review)."""
+    u = UNITS[name]
+    return (f"/bin/sh -c 'R=$$(/usr/bin/readlink -f {RELEASE}) && cd \"$$R\" && export PYTHONPATH=\"$$R\" "
+            "&& /usr/bin/git diff --quiet HEAD -- "
+            f"&& {PY} -m ingestion.d1_forward.qualified_versions check "
+            f"&& {PY} -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw {u['version']} "
+            f"&& exec {u['run']}'")
 
 
 def _parse(path: Path) -> dict[str, list[str]]:
@@ -99,15 +110,13 @@ def test_each_service_runs_the_proposed_command_as_a_gated_oneshot(name: str) ->
     u, s = UNITS[name], _service(name)
     assert s["Type"] == ["oneshot"] and s["User"] == ["grid"] and s["Group"] == ["grid"]
     assert s["WorkingDirectory"] == [RELEASE] and s["EnvironmentFile"] == ENV_FILES
-    assert s["UMask"] == ["0077"] and f"PYTHONPATH={RELEASE}" in s["Environment"]
-    assert s["ExecStart"] == [u["exec"]]
-    assert s["ExecStartPre"] == [
-        f"/usr/bin/git -C {RELEASE} diff --quiet HEAD --",
-        f"{PY} -m ingestion.d1_forward.qualified_versions check",
-        f"/bin/sh -c '{PY} -m ingestion.d1_forward.qualified_versions versions | grep -qw {u['version']}'",
-    ]
+    assert s["UMask"] == ["0077"]
+    assert not any(e.startswith("PYTHONPATH=") for e in s["Environment"])  # never the symlink: the shell sets it
+    assert s["ExecStart"] == [_exec(name)]
+    assert "ExecStartPre" not in s  # separate gate processes would re-resolve the release symlink (N3)
     assert s["TimeoutStartSec"] and s["StandardOutput"] == ["journal"]
-    assert "--no-raw" not in u["exec"]  # raw bytes are kept (#1698 note 5)
+    assert "--no-raw" not in u["run"]  # raw bytes are kept (#1698 note 5)
+    assert s.get("RefuseManualStart") == (["yes"] if name == "grid-d1-price-capture" else None)  # N1
 
 
 def test_the_gates_name_versions_the_record_qualifies() -> None:
@@ -210,11 +219,119 @@ def test_the_capture_runs_on_sessions_only(today: str, code: int) -> None:
     assert got.returncode == code, got.stderr
 
 
+def _run(argv: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=REPO, capture_output=True, text=True, check=False, timeout=60)
+
+
 def test_an_error_in_the_session_check_fails_the_unit_instead_of_skipping() -> None:
     argv = _condition('datetime.now(ZoneInfo("America/New_York")).date()')
     argv[2] = argv[2].replace("analysis.d1_selection", "analysis.d1_selection_missing")
-    got = subprocess.run(argv, cwd=REPO, capture_output=True, text=True, check=False, timeout=60)
-    assert got.returncode == 255 and "session check failed" in got.stderr
+    got = _run(argv)
+    assert got.returncode == 255 and "capture condition failed" in got.stderr
+
+
+def test_changed_record_code_fails_the_capture_instead_of_skipping_it(tmp_path: Path) -> None:
+    # N4 of the #1709 review: the calendar is a recorded file, so the record is checked before it answers
+    import json
+
+    rec = json.loads(QV.RECORD_PATH.read_text(encoding="utf-8"))
+    entry = next(e for e in rec["entries"] if e["version"] == PC.PRODUCER_VERSION)
+    entry["unnamed_deciding_files"]["ingestion/market_calendar.py"] = "0" * 64  # the tree no longer matches
+    bad = tmp_path / "record.json"
+    bad.write_text(json.dumps(rec), encoding="utf-8")
+    argv = _condition("date.fromisoformat('2026-12-25')")  # a holiday: without the check, a clean skip
+    argv[2] = argv[2].replace("from datetime import datetime", "from datetime import date, datetime")
+    argv[2] = argv[2].replace("Q.load()", f"Q.load({str(bad)!r})")
+    got = _run(argv)
+    assert got.returncode == 255 and "QualificationError" in got.stderr
+
+
+def test_a_record_without_the_capture_version_fails_the_capture() -> None:
+    argv = _condition("date.fromisoformat('2026-12-15')")
+    argv[2] = argv[2].replace("from datetime import datetime", "from datetime import date, datetime")
+    argv[2] = argv[2].replace('"d1-price-capture-v1" in', '"d1-price-capture-v9" in')
+    got = _run(argv)
+    assert got.returncode == 255 and "not in the record" in got.stderr
+
+
+# ------------------------------------------------------------------------- the gates, in the run's own shell (N3)
+
+STUB = """#!/bin/sh
+case "$*" in
+  *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
+  *"qualified_versions versions"*) echo "${STUB_VERSIONS}"; exit 0 ;;
+  *) echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH" >> "$STUB_LOG"; exit "${STUB_RUN:-0}" ;;
+esac
+"""
+
+
+def _script(name: str, release: Path, py: Path, locks: Path) -> str:
+    """The ExecStart's shell script as systemd hands it to sh (``$$`` is ``$``), with the server paths swapped."""
+    (value,) = _service(name)["ExecStart"]
+    argv = shlex.split(value.replace("$$", "$"))
+    assert argv[:2] == ["/bin/sh", "-c"] and len(argv) == 3
+    script = argv[2].replace("/tmp/grid-d1-", f"{locks}/grid-d1-")  # first: the test's own paths may be under /tmp
+    return script.replace(PY, str(py)).replace(RELEASE, str(release))
+
+
+@pytest.fixture()
+def tree(tmp_path: Path) -> dict:
+    """A clean git tree behind a symlink (the release path), a stub interpreter and a lock directory."""
+    if shutil.which("git") is None or not Path("/usr/bin/flock").exists():
+        pytest.skip("needs git and /usr/bin/flock")
+    real = tmp_path / "release-abc123"
+    real.mkdir()
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    (real / "f.txt").write_text("x\n")
+    for cmd in (["git", "init", "-q"], ["git", "add", "f.txt"], ["git", "commit", "-qm", "c"]):
+        subprocess.run(cmd, cwd=real, env=env, check=True)
+    link = tmp_path / "grid_release"
+    link.symlink_to(real)
+    py = tmp_path / "py"
+    py.write_text(STUB)
+    py.chmod(0o755)
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    return {"real": real, "link": link, "py": py, "locks": locks, "log": tmp_path / "ran.log", "env": env}
+
+
+def _sh(tree: dict, name: str, **stub: str) -> tuple[int, str]:
+    env = {**tree["env"], "STUB_LOG": str(tree["log"]), "STUB_VERSIONS": stub.pop("versions", ",".join(
+        sorted({EC.PRODUCER_VERSION, PC.PRODUCER_VERSION}))), **{f"STUB_{k.upper()}": v for k, v in stub.items()}}
+    got = subprocess.run(["/bin/sh", "-c", _script(name, tree["link"], tree["py"], tree["locks"])], env=env,
+                         capture_output=True, text=True, check=False, timeout=60)
+    tree["stderr"] = got.stderr
+    return got.returncode, tree["log"].read_text() if tree["log"].exists() else ""
+
+
+@pytest.mark.parametrize("name", sorted(UNITS))
+def test_the_producer_runs_in_the_resolved_tree_after_every_gate_passes(tree: dict, name: str) -> None:
+    code, ran = _sh(tree, name)
+    assert code == 0, (ran, tree.get("stderr"))
+    (line,) = ran.splitlines()
+    assert f"CWD={tree['real'].resolve()} " in line and line.endswith(f"PYTHONPATH={tree['real'].resolve()}")
+    assert UNITS[name]["run"].split(" -m ", 1)[1].split(" --date")[0] in line
+
+
+@pytest.mark.parametrize("name", sorted(UNITS))
+@pytest.mark.parametrize("why", ["dirty", "check", "version"])
+def test_each_gate_refuses_and_the_producer_never_runs(tree: dict, name: str, why: str) -> None:
+    stub: dict[str, str] = {}
+    if why == "dirty":
+        (tree["real"] / "f.txt").write_text("changed\n")
+    elif why == "check":
+        stub["check"] = "1"
+    else:
+        stub["versions"] = "d1-other-v1"
+    code, ran = _sh(tree, name, **stub)
+    assert code == 1 and ran == ""  # a gate failure is exit 1: never 75, which the skip status would hide
+
+
+def test_the_reconcile_date_is_yesterday_in_new_york(tree: dict) -> None:
+    code, ran = _sh(tree, "grid-d1-edgar-reconcile")
+    want = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
+    assert code == 0 and f"reconcile --date {want} " in ran
 
 
 # ------------------------------------------------------------------------------------------------ the runbook
@@ -229,3 +346,16 @@ def test_the_runbook_gives_the_stop_lines_the_env_file_and_the_warmup() -> None:
     assert "sudo install -o root -g root -m 0600 /dev/null /etc/grid/d1-forward.env" in DOC
     assert "price_capture warmup --start <DATE>" in DOC and "max(d, date(2026, 1, 1))" in DOC
     assert "warmup" not in " ".join(v for n in UNITS for vs in _service(n).values() for v in vs)
+
+
+def test_the_runbook_has_the_notes_of_the_1709_review() -> None:
+    item4 = DOC.index("Item 4, the collector:")
+    item5 = DOC.index("Item 5, the capture:")
+    assert "grid-d1-price-capture" not in DOC[item4:item5]  # N2: each approval installs its own units
+    assert "never start a service by hand" in DOC and "RefuseManualStart=yes" in DOC  # N1
+    assert "**Never** `systemctl start grid-d1-price-capture.service`" in DOC
+    assert "sudo systemctl stop grid-d1-edgar-poll.service" in DOC and "reads `STOPPED` and **is a gap**" in DOC
+    assert "accident guard, not a security boundary" in DOC and "/proc/<pid>/environ" in DOC  # N5
+    assert "LoadCredential=" in DOC
+    assert "| grep -qw d1-price-capture-v1 \\\n  && sudo systemd-run" in DOC  # N6
+    assert "treat the record's files as frozen for the forward\nwindow" in DOC
