@@ -10,21 +10,26 @@
 # one lock: a regular poll that finds it held is skipped (exit 75, not a failure; the next poll reads back past
 # the mark, so a skipped poll leaves no gap).
 #
-# The gates (each run, before anything is read or written; a refusal fails this run and writes nothing):
-#   1. the release tree has no tracked change (git diff --quiet HEAD);
+# The gates. They run inside the run's own shell, after `cd` to the release tree's resolved directory, so the gates
+# and the producer read the same per-commit tree even if a deploy repoints the release symlink meanwhile (N3 of
+# the #1709 review). Each is &&-chained; a refusal fails this run (exit 1) and writes nothing:
+#   1. the tree has no tracked change (git diff --quiet HEAD);
 #   2. every file of docs/research/d1-qualified-versions.json has its recorded sha256 (qualified_versions check);
 #   3. this producer's version is one the record qualifies (qualified_versions versions names it).
 # A deploy that changes qualified code without a new record entry therefore stops every run of this unit: the timer
 # keeps firing and each run refuses, visibly (systemctl --failed), until the owner approves a new version.
+# Any merge that touches a file of the record halts every D1 producer this way, and each halted closing poll is a
+# session that is not OK: treat the record's files as frozen for the forward window.
 #
-# Exit status: 0 for OK; 2 for PARTIAL or FAILED (the unit then reads failed: read the run's run_end).
-# Stop: sudo systemctl disable --now grid-d1-edgar-poll.timer
+# Exit status: 0 for OK; 2 for PARTIAL or FAILED (the unit then reads failed: read the run's run_end); 1 for a gate.
+# Stop the schedule: sudo systemctl disable --now grid-d1-edgar-poll.timer   (a run already going is left to finish)
+# Stop a run now:    sudo systemctl stop grid-d1-edgar-poll.service
+#   A poll killed after it read the feed reads STOPPED, and is a gap: the session it covers is not OK.
 [Unit]
 Description=GRID forward D1 EDGAR collector: poll (d1-edgar-collector-v1)
 Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
 After=network-online.target postgresql.service
 Wants=network-online.target
-
 [Service]
 Type=oneshot
 User=grid
@@ -33,14 +38,13 @@ WorkingDirectory=/data/grid_v4/grid_release
 EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
 EnvironmentFile=/etc/grid/d1-forward.env
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=/data/grid_v4/grid_release
 Environment=GRID_PYTHON_RUNTIME=3.14
 UMask=0077
-ExecStartPre=/usr/bin/git -C /data/grid_v4/grid_release diff --quiet HEAD --
-ExecStartPre=/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check
-ExecStartPre=/bin/sh -c '/data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | grep -qw d1-edgar-collector-v1'
-ExecStart=/usr/bin/flock -n -E 75 /tmp/grid-d1-edgar-collector.lock \
-    /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector poll
+ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
+    && /usr/bin/git diff --quiet HEAD -- \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v1 \
+    && exec /usr/bin/flock -n -E 75 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector poll'
 SuccessExitStatus=75
 TimeoutStartSec=30min
 StandardOutput=journal
