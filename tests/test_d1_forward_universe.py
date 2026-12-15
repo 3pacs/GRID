@@ -280,3 +280,19 @@ def test_a_reading_from_another_rule_version_makes_the_state_unknown():
     t = datetime(2026, 1, 5, 15, tzinfo=UTC)
     (ev,) = FU.venue_evidence([_filing("a1", "8-A12B", t, "REG", ["NYSE"], rule="d1-g15-venue-rule-v0")])
     assert ev.kind == "BREAK" and LV.status_at([ev], t + timedelta(days=1))[0] == LV.UNKNOWN
+
+
+def test_an_event_with_no_available_bars_carries_their_states(tmp_path):
+    # review note 1 of #1700: a capture outage shows by kind on the decision line
+    from analysis.smallcap_universe import Company
+    from ingestion.d1_forward import universe_run as UR
+
+    ident = _ident(tmp_path)
+    alfa = Company(P1, "alfa", "Alfa Corp", True, False, "common")
+    brav = Company(P2, "brav", "Bravo", True, False, "common")
+    bars = {P1: {DAY0: S.EXCLUDED_LATE_INPUT, S_DAY: S.EXCLUDED_LATE_INPUT,
+                 date(2027, 3, 2): S.EXCLUDED_UNKNOWN_AVAILABILITY,
+                 date(2027, 3, 1): FU.Bar(Decimal(1), Decimal(1), Decimal(0), Decimal(1))},
+            P2: {DAY0: "missing"}}
+    got = UR.price_states(_event(), ident, [alfa, brav], bars)
+    assert got == {P1: {S.EXCLUDED_LATE_INPUT: 2, S.EXCLUDED_UNKNOWN_AVAILABILITY: 1}}

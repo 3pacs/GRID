@@ -89,7 +89,12 @@ _VENUE_ACCESSIONS = text("SELECT DISTINCT accession FROM ONLY d1_edgar_filings "
                          "WHERE filer_ciks && CAST(:ciks AS text[]) AND form = ANY (CAST(:forms AS text[])) "
                          "AND acceptance_utc < :hi")
 _LIST_SESSIONS = text("SELECT DISTINCT session_date FROM ONLY d1_snapshots WHERE kind = 'company_list' "
-                      "AND session_date <= :s ORDER BY session_date DESC LIMIT 1")
+                      "AND session_date <= :s ORDER BY session_date DESC LIMIT :n")
+#: How many earlier company lists ``decide`` looks back through for one stored by D.
+LIST_LOOKBACK = 10
+#: The reasons under which an event matched no price file or a short one: the decision line then carries the
+#: matching permanent ids' bar states (review note 1 of #1700).
+_PRICE_REASONS = ("NO_PRICE_FILE_AT_A", "INSUFFICIENT_HISTORY")
 
 
 class RunError(RuntimeError):
@@ -237,9 +242,20 @@ def _event(acc: str, read: RD.Read, cal: S.Calendar) -> tuple[FU.Event, date] | 
     return e, S.day0_for(e.acceptance, cal)
 
 
+def decision_log(root: Path, session: date) -> str | None:
+    """The run whose decisions are session ``session``'s decision log: its first ``decide`` run that ended
+    ``OK`` (review note 4 of #1700). A later run (``--rerun``) replays the same inputs at the same C = D and is
+    recorded, but it is not the log the selection reads."""
+    for r in ST.read_records(root, PRODUCER, ["run_end"]):
+        if r.get("mode") == "decide" and r.get("session") == session.isoformat() and r.get("status") == "OK":
+            return r["run_id"]
+    return None
+
+
 def decide(engine: Any, root: Path, session: date, *, qualified: Sequence[str], run_id: str | None = None,
-           cal: S.Calendar | None = None) -> dict:
-    """Class every event whose day 0 is ``session`` at its D (module docstring). Returns the ``run_end``."""
+           rerun: bool = False, cal: S.Calendar | None = None) -> dict:
+    """Class every event whose day 0 is ``session`` at its D (module docstring). Returns the ``run_end``. A
+    session's decision log is its first ``decide`` run that ends ``OK``; another needs ``rerun``."""
     cal = cal or S.RegularCalendar()
     if not cal.is_open(session):
         raise RunError(f"{session} is not a regular session")
@@ -249,17 +265,20 @@ def decide(engine: Any, root: Path, session: date, *, qualified: Sequence[str], 
         raise RunError(f"decide reads at D ({_iso(d)}); the database clock is {_iso(now)}")
     if not qualified:
         raise RunError("decide needs the reviewer-qualified producer versions (--qualified)")
+    first = decision_log(root, session)
+    if first is not None and not rerun:
+        raise RunError(f"session {session} already has its decision log, run {first}; --rerun records another")
     run_id = run_id or _run_id("decide")
     with ST.RunLog(root, PRODUCER, PRODUCER_VERSION, run_id) as log:
         log.write("run_start", mode="decide", started_db=_iso(now), session=session.isoformat(), cutoff=_iso(d),
-                  qualified=sorted(qualified), code=ST.code_identity(CODE))
+                  qualified=sorted(qualified), rerun_of=first, code=ST.code_identity(CODE))
         try:
             decisions = _decide(engine, log, session, d, qualified, cal)
         except Exception as exc:  # noqa: BLE001 - recorded
             log.write("failure", stage="decide", error=type(exc).__name__, reason=ST._short(exc))
             return _end(engine, log, "decide", now, session, "FAILED")
         counts = Counter((x.family, x.cls, x.kind or "") for x in decisions)
-        return _end(engine, log, "decide", now, session, "OK", events=len(decisions),
+        return _end(engine, log, "decide", now, session, "OK", events=len(decisions), decision_log=first is None,
                     counts={f"{f}/{c}" + (f"/{k}" if k else ""): n for (f, c, k), n in sorted(counts.items())})
 
 
@@ -279,16 +298,14 @@ def _decide(engine: Any, log: ST.RunLog, session: date, d: datetime, qualified: 
         return []
     # the identity inputs
     sm = RD.read_snapshot(engine, SNAPSHOT_KIND, session, d, qualified)
-    with engine.connect() as conn:
-        list_day = conn.execute(_LIST_SESSIONS, {"s": session}).scalar_one_or_none()
-    cl = RD.read_snapshot(engine, PC.COMPANY_LIST, list_day, d, qualified) if list_day else RD.Read("company_list",
-                                                                                                    RD.MISSING)
+    list_day, cl = company_list_at(engine, session, d, qualified)
     gate = next((x.exclusion for x in (sm, cl) if x.exclusion is not None), None)
     log.write("inputs", security_master=sm.status, company_list=cl.status,
               company_list_session=None if list_day is None else list_day.isoformat())
     ident = _identity(RD.snapshot_records(sm.one)) if sm.one is not None else None
     files: list[G3.PriceFile] = []
     bars: dict[str, dict[date, FU.Bar | str]] = {}
+    companies: list[Any] = []
     if ident is not None and cl.one is not None:
         held = {r.ticker for c in {c for e in events for c in e.ciks} for r in
                 ident.tickers.get(ident.entity_of_cik.get(c, ""), [])}
@@ -325,8 +342,38 @@ def _decide(engine: Any, log: ST.RunLog, session: date, d: datetime, qualified: 
     out = []
     for e in sorted(events, key=lambda e: e.accession):
         x = FU.decide(e, inp, cal)
-        log.write("decision", **x.record())
+        extra = {}
+        if x.reason in _PRICE_REASONS and ident is not None:
+            extra["price_states"] = price_states(e, ident, companies, bars)
+        log.write("decision", **x.record(), **extra)
         out.append(x)
+    return out
+
+
+def company_list_at(engine: Any, session: date, d: datetime, qualified: Sequence[str]) -> tuple[date | None, RD.Read]:
+    """The company list the run reads: the latest one on or before ``session`` that existed at D (review note 2 of
+    #1700). A list stored only after D (``NOT_VISIBLE`` at D) did not exist at D, so the one before it stands. Any
+    other state (unproven, revised, inconsistent) is the list's state, and gates the session's events."""
+    with engine.connect() as conn:
+        days = [r[0] for r in conn.execute(_LIST_SESSIONS, {"s": session, "n": LIST_LOOKBACK})]
+    for day in days:
+        rd = RD.read_snapshot(engine, PC.COMPANY_LIST, day, d, qualified)
+        if rd.status != V.NOT_VISIBLE:
+            return day, rd
+    return None, RD.Read("company_list", RD.MISSING)
+
+
+def price_states(e: FU.Event, ident: G3.Identity, companies: Sequence[Any],
+                 bars: Mapping[str, Mapping[date, Any]]) -> dict[str, dict[str, int]]:
+    """For an event with no price file or a short one: each matching permanent id's bars in the window that were
+    not available at D, counted by state. A capture outage then shows as late, unknown or revised in the burn-in
+    counts, not only as (a) or missing (review note 1 of #1700)."""
+    held = {r.ticker for c in e.ciks for r in ident.tickers.get(ident.entity_of_cik.get(c, ""), [])}
+    out: dict[str, dict[str, int]] = {}
+    for c in companies:
+        if normalize_ticker(c.ticker) in held:
+            states = Counter(v for v in bars.get(c.perma, {}).values() if isinstance(v, str))
+            out[c.perma] = dict(sorted(states.items()))
     return out
 
 
@@ -339,6 +386,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, read: Any = N
     q = sub.add_parser("decide")
     q.add_argument("--session", required=True, type=date.fromisoformat)
     q.add_argument("--qualified", required=True, help="comma-separated reviewer-qualified producer versions")
+    q.add_argument("--rerun", action="store_true", help="record another run for a session that has its log")
     sub.add_parser("verify-records")
     args = ap.parse_args(list(argv) if argv is not None else None)
     root = root or ST.run_dir()
@@ -351,7 +399,8 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, read: Any = N
     if args.cmd == "snapshot":
         end = snapshot(engine, read or read_engine(), root, args.session)
     else:
-        end = decide(engine, root, args.session, qualified=[v for v in args.qualified.split(",") if v])
+        end = decide(engine, root, args.session, qualified=[v for v in args.qualified.split(",") if v],
+                     rerun=args.rerun)
     print(json.dumps({k: end.get(k) for k in ("run_id", "status", "session", "events")}, sort_keys=True))
     return 0 if end["status"] == "OK" else 2
 

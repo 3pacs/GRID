@@ -128,11 +128,14 @@ The run has two steps per session S. Its decision rules are pure, in `analysis/d
 - **What it replays.** It replays every input at C = D, with the reviewer-qualified producer versions (`--qualified`, required):
   - each 8-K whose day 0 is S;
   - the `security_master` snapshot;
-  - the company list stored by the price capture, latest on or before S;
+  - the company list stored by the price capture: the latest on or before S that existed at D. A list stored only after D is skipped for the one before it (review note 2 of #1700). A list in any other state (unproven, revised, inconsistent) gates the session's events by that state;
   - each candidate company's window and day-0 bars;
   - each filer's venue filings.
 - **Classes.** It classes each event in rule 9's order and writes one `decision` line per event to the run record. The line carries the class, the selection status, the kind of exclusion, the reason, the linked permanent id and CIKs, the sector ETF and the median dollar volume. The run record also holds counts by family, class and kind.
 - **Scope.** The strength, direction and bucket of a read event belong to the selection and the E2 rule. An 8-K stored after the run is counted late by the look, from the stores (ruling (a)).
+- **One decision log per session** (note 4). A session's decision log is its first `decide` run that ends `OK` (`decision_log`); its `run_end` says `decision_log: true`. Another run needs `--rerun`. It replays the same inputs at the same C = D, adding only 8-Ks stored after D as late, and it is recorded with `rerun_of`, but it is not the log the selection reads.
+- **Price files are built from bars available at D** (note 1). Identity uses only facts known by D, so `PriceFile.first` and `last` come from bars available at D. When the capture's bars are all late or unproven, G3's identity finds no price file and the event reads (a) `NO_PRICE_FILE_AT_A`. When only the window's first bars are, it reads missing `INSUFFICIENT_HISTORY`. Rule 3 would name those by the bars' state. The class is the same: never read, never below the floor, and counted under the one limit. For the burn-in's counts by kind, the decision line of such an event carries `price_states`: for each matching permanent id, its window bars not available at D, counted by state. A capture outage shows there.
+- **Identity coverage** (note 5). Identity depends on `security_master` holding the filers' CIKs when the 19:52 snapshot reads it. A new registrant missing from it is (a) `NO_SECURITY_MASTER`, and the burn-in counts show the rate.
 
 **The order** (`analysis/d1_forward_universe.decide`):
 1. **The event's own 8-K** (ruling (a)).
@@ -221,5 +224,9 @@ Until a version is qualified, every key it receipts is `UNPROVEN` to the reader.
 
 ## 7. Not built here
 
-- **The venue-history load.** Each universe company's older listing filings (8-A12B, Form 25, Forms 10-12B, 8-K12B and 15-12B, and the first 8-K and 10-K cover of each stretch) need loading once into `d1_edgar_filings` before the burn-in, read by the collector's own `venue_reading`. Without them most events read `VENUE_UNKNOWN`, which is (a) (§4).
+- **The venue-history load** (note 3 of the #1700 review). It loads each universe company's older listing filings once into `d1_edgar_filings`:
+  - the 8-A12B, Form 25, Forms 10-12B, 8-K12B and 15-12B;
+  - each stretch's actual first 8-K and first 10-K or 10-KT cover. Until the load, `cover_candidates` sees the first *stored* 8-K of a stretch, not the first filed one.
+
+  The load must land before B₀, not only before W₀. Otherwise the burn-in's events read `VENUE_UNKNOWN`, which is (a), and the final span cannot meet the 10 % limit. The qualified collector version must write it, through `venue_reading`, under the same venue `RULE_VERSION`, so its readings are not read as BREAK. It needs its own PR, its own review and the owner's approval.
 - **The timers** (plan §6 items 4–6), **reviewer qualification** of each producer version (§10.7), and **the burn-in** (item 9) are each a separate owner approval.

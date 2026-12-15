@@ -22,6 +22,7 @@ from sqlalchemy.engine import Engine
 
 from analysis import d1_listing_venue as LV
 from analysis import d1_selection as S
+from analysis import d1_visibility as V
 from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import reader as RD
@@ -182,3 +183,37 @@ def test_decide_refuses_before_d_and_without_qualified_versions(writer: Engine, 
     with pytest.raises(UR.RunError, match="not a regular session"):
         UR.decide(writer, tmp_path, date(2026, 12, 12), qualified=QUALIFIED, cal=CAL)
     assert not (tmp_path / UR.PRODUCER).exists()  # a refused run writes nothing
+
+
+def test_a_company_list_stored_after_d_gives_way_to_the_one_before(writer: Engine) -> None:
+    # review note 2 of #1700: a list stored only after D did not exist at D, so the latest earlier list stands
+    prev = S._sessions_ending(SESSION, 2, CAL)[0]
+    meta = [{"permaTicker": P1, "ticker": "alfa", "name": "Alfa Corp", "isActive": True, "isADR": False}]
+    rows = PC.company_records(json.dumps(meta).encode())
+    _store(writer, "d1_snapshots", [PC.snapshot_row(rows, prev, ST.db_now(writer))], PC.PRODUCER_VERSION)
+    between = ST.db_now(writer)
+    _store(writer, "d1_snapshots", [PC.snapshot_row(rows, SESSION, ST.db_now(writer))], PC.PRODUCER_VERSION)
+    day, rd = UR.company_list_at(writer, SESSION, between, QUALIFIED)
+    assert (day, rd.status) == (prev, V.VISIBLE)
+    day, rd = UR.company_list_at(writer, SESSION, ST.db_now(writer), QUALIFIED)
+    assert (day, rd.status) == (SESSION, V.VISIBLE)
+    # an unproven list (no qualified receipt) is the list's state: it gates the session, never skipped
+    day, rd = UR.company_list_at(writer, SESSION, ST.db_now(writer), ["someone-else-v1"])
+    assert (day, rd.status) == (SESSION, V.UNPROVEN)
+
+
+def test_a_session_has_one_decision_log(db: Engine, writer: Engine, tmp_path, monkeypatch) -> None:  # noqa: F811
+    # review note 4 of #1700
+    _inputs(writer)
+    UR.snapshot(writer, db, tmp_path, SESSION, run_id="snap-1", cal=CAL)
+    cutoff = ST.db_now(writer)
+    monkeypatch.setattr(UR, "deadline", lambda s: cutoff)
+    end = UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-1", cal=CAL)
+    assert end["decision_log"] is True and UR.decision_log(tmp_path, SESSION) == "dec-1"
+    with pytest.raises(UR.RunError, match="already has its decision log"):
+        UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-2", cal=CAL)
+    end = UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-3", rerun=True, cal=CAL)
+    assert end["decision_log"] is False and UR.decision_log(tmp_path, SESSION) == "dec-1"
+    (start,) = [r for r in ST.read_records(tmp_path, UR.PRODUCER, ["run_start"]) if r["run_id"] == "dec-3"]
+    assert start["rerun_of"] == "dec-1"
+
