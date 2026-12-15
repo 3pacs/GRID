@@ -701,7 +701,8 @@ def test_cross_run_hold_lasts_thirty_minutes_and_fails_open(tmp_path: Path, monk
     hold = lambda t: options_schwab.yahoo_tail_hold(t, marker)
     warnings: list[str] = []
     # ``options_schwab.log`` is the process-wide loguru logger, so patching it also catches a warning another thread
-    # logs meanwhile (seen in CI as 12 warnings for 11 bad markers). Count only this thread's warnings.
+    # logs meanwhile; that is a likely cause of the one CI run that saw 12 warnings for 11 bad markers (the twelfth was
+    # not identified). Count only this thread's warnings.
     me = threading.get_ident()
     monkeypatch.setattr(options_schwab.log, "warning",
                         lambda message, *_a, **_kw: warnings.append(message) if threading.get_ident() == me else None)
