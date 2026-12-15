@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Self
@@ -699,7 +700,12 @@ def test_cross_run_hold_lasts_thirty_minutes_and_fails_open(tmp_path: Path, monk
     marker, now = tmp_path / "hold.json", SESSION_NOW.timestamp()
     hold = lambda t: options_schwab.yahoo_tail_hold(t, marker)
     warnings: list[str] = []
-    monkeypatch.setattr(options_schwab.log, "warning", lambda message, **_kw: warnings.append(message))
+    # ``options_schwab.log`` is the process-wide loguru logger, so patching it also catches a warning another thread
+    # logs meanwhile; that is a likely cause of the one CI run that saw 12 warnings for 11 bad markers (the twelfth was
+    # not identified). Count only this thread's warnings.
+    me = threading.get_ident()
+    monkeypatch.setattr(options_schwab.log, "warning",
+                        lambda message, *_a, **_kw: warnings.append(message) if threading.get_ident() == me else None)
 
     assert hold(now) is None and warnings == []            # no marker, no hold, nothing logged
     assert options_schwab.record_yahoo_rate_limit(now, marker) is True
