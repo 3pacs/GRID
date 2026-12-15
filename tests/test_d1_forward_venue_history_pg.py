@@ -7,6 +7,7 @@ synthetic pages. Without a test database the tests skip, unless ``REQUIRE_D1_REC
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
 
@@ -23,6 +24,7 @@ from ingestion.d1_forward import reader as RD
 from ingestion.d1_forward import store as ST
 from ingestion.d1_forward import venue_history as VH
 from tests.d1_forward_support import COVER_8K_NYSE, FORM25_NYSE, FakeSEC, index_headers
+from tests.test_d1_forward_venue_history import FIX, MANIFEST
 from tests.test_d1_visibility_receipts_pg import db  # noqa: F401 - the migration-built schema fixture
 
 pytestmark = pytest.mark.xdist_group("postgres")
@@ -93,9 +95,21 @@ def writer(db: Engine) -> Engine:  # noqa: F811
     eng.dispose()
 
 
-def _company_list(writer: Engine, version: str = PC.PRODUCER_VERSION) -> None:
+@pytest.fixture(autouse=True)
+def clean_checkout(monkeypatch):
+    """A load runs only from a clean checkout (``dirty: false``); the tests stand in for one, whatever the
+    working tree. The refusal itself is tested below."""
+    real = VH.code_identity
+
+    def clean() -> dict:
+        return {**real(), "revision": "f" * 40, "dirty": False}
+
+    monkeypatch.setattr(VH, "code_identity", clean)
+
+
+def _company_list(writer: Engine, version: str = PC.PRODUCER_VERSION, extra: tuple = ()) -> None:
     meta = [{"permaTicker": P1, "ticker": "alfa", "name": "Alfa Corp", "isActive": True, "isADR": False},
-            {"permaTicker": P2, "ticker": "zzz", "name": "Zed ADR", "isActive": True, "isADR": True}]
+            {"permaTicker": P2, "ticker": "zzz", "name": "Zed ADR", "isActive": True, "isADR": True}, *extra]
     row = PC.snapshot_row(PC.company_records(json.dumps(meta).encode()), LIST_DAY, ST.db_now(writer))
     stored = ST.store_rows(writer, "d1_snapshots", [row], producer_version=version, run_id="cap")
     ST.receipt_keys(writer, "d1_snapshots", [s.key for s in stored], producer_version=version, run_id="cap")
@@ -232,3 +246,138 @@ def test_a_run_without_its_inputs_fails_and_stores_nothing(writer: Engine, read:
     assert end["status"] == "FAILED" and _rows(writer) == []
     (fail,) = ST.read_records(tmp_path, VH.PRODUCER, ["failure"])
     assert fail["error"] == "RunError"
+
+
+# ------------------------------------------------------------------------------- v2: the header path, real pages
+
+HEI = "0000354707"
+REAL = ["0000898430-97-000294", "0001021408-03-007250", "0000354707-19-000066"]
+
+
+def _real_sec(**over) -> FakeSEC:
+    """EDGAR's real pages for HEI's three filings (index-headers 404 before 2015), and a submissions history
+    holding exactly them, as EDGAR lists them."""
+    pages = {p["url"]: (FIX / p["file"]).read_bytes() for p in MANIFEST["pages"] if p["status"] == 200}
+    sub = {"accessionNumber": REAL, "form": [MANIFEST["submissions"][a]["form"] for a in REAL],
+           "acceptanceDateTime": [MANIFEST["submissions"][a]["acceptanceDateTime"] for a in REAL],
+           "primaryDocument": [MANIFEST["submissions"][a]["primaryDocument"] for a in REAL]}
+    pages[VH.SUBMISSIONS_URL.format(name=f"CIK{HEI}.json")] = json.dumps({"filings": {"recent": sub}}).encode()
+    pages.update(over)
+    return FakeSEC(pages)
+
+
+@pytest.fixture()
+def hei(read: Engine) -> Engine:
+    with read.begin() as conn:
+        conn.execute(text("INSERT INTO security_master (entity_id, cik, name, source) VALUES ('EH', 354707, 'HEI', 't')"))
+        conn.execute(text("INSERT INTO security_identifiers (entity_id, id_scheme, id_value, valid_from, source) "
+                          "VALUES ('EH', 'ticker', 'HE', DATE '2001-01-01', 't')"))
+    return read
+
+
+HEI_CO = ({"permaTicker": "US000000000503", "ticker": "he", "name": "Hawaiian Electric", "isActive": True,
+           "isADR": False},)
+
+
+def test_the_whole_selection_is_stored_when_edgar_serves_no_index_headers_page(writer: Engine, hei: Engine,
+                                                                            tmp_path) -> None:
+    _company_list(writer, extra=HEI_CO)
+    sec = _real_sec()
+    end = VH.load(writer, hei, sec, tmp_path, company_list_session=LIST_DAY, until=UNTIL, limit=None)
+    assert end["status"] == "PARTIAL"  # the synthetic C1/C7 pages are not in this EDGAR: only HEI is checked here
+    with writer.connect() as conn:
+        got = {r["accession"]: dict(r) for r in conn.execute(text(
+            "SELECT accession, form, acceptance_utc, source_url, body_sha256, producer_version FROM d1_edgar_filings "
+            "WHERE accession = ANY (CAST(:a AS text[]))"), {"a": REAL}).mappings()}
+    assert sorted(got) == sorted(REAL)  # every selected filing, the pre-2015 ones included
+    assert {r["producer_version"] for r in got.values()} == {"d1-venue-history-v2"}
+    old = got["0000898430-97-000294"]
+    assert old["source_url"].endswith("0000898430-97-000294.hdr.sgml")
+    assert old["acceptance_utc"] == datetime(1997, 1, 31, 5, tzinfo=UTC)
+    assert old["body_sha256"] == hashlib.sha256((FIX / "0000898430-97-000294.hdr.sgml").read_bytes()
+                                                + (FIX / "0000898430-97-000294.txt").read_bytes()).hexdigest()
+    assert got["0000354707-19-000066"]["source_url"].endswith("-index-headers.html")  # served: the collector's path
+    recs = [r for r in ST.read_records(tmp_path, VH.PRODUCER) if r["run_id"] == end["run_id"]]
+    assert [r["accession"] for r in recs if r["kind"] == "date_only"] == ["0000898430-97-000294"]  # the marker
+    basis = {r["accession"]: r["basis"] for r in recs if r["kind"] == "fetched"}
+    assert {a: basis[a] for a in REAL} == {"0000898430-97-000294": VH.HEADER, "0001021408-03-007250": VH.HEADER,
+                                            "0000354707-19-000066": VH.INDEX_HEADERS}
+    assert HEI not in end["incomplete_ciks"] and end["date_only"] == 1
+    again = VH.load(writer, hei, _real_sec(), tmp_path, company_list_session=LIST_DAY, until=UNTIL, run_id="again")
+    assert again["stored_new"] == 0 and again["already_stored"] >= 3
+
+
+def test_a_date_only_filing_within_a_year_of_until_is_refused(writer: Engine, hei: Engine, tmp_path) -> None:
+    _company_list(writer, extra=HEI_CO)
+    end = VH.load(writer, hei, _real_sec(), tmp_path, company_list_session=LIST_DAY, until=date(1997, 6, 2))
+    assert end["status"] == "PARTIAL" and HEI in end["incomplete_ciks"]
+    fails = [r for r in ST.read_records(tmp_path, VH.PRODUCER, ["failure"]) if r.get("accession")]
+    assert [(f["accession"], f["reason"]) for f in fails if f["cik"] == HEI] == [
+        ("0000898430-97-000294", "a date-only filing within a year of --until")]
+    assert not [r for r in _rows(writer) if r["accession"] == "0000898430-97-000294"]
+    assert ST.read_records(tmp_path, VH.PRODUCER, ["date_only"]) == []
+
+
+# ------------------------------------------------------------------------------- v2: the verdict's other points
+
+
+def test_the_sweep_receipts_an_unreceipted_row_but_only_after_the_input_checks(writer: Engine, read: Engine,
+                                                                             tmp_path) -> None:
+    # M1 of the qualification: the start-of-run sweep is tested; and a refused run writes nothing (code review 2)
+    f = EC.fetch_filing(_sec(), "0000999001-19-000010", C1, lambda: ST.db_now(writer))
+    ST.store_rows(writer, EC.STORE, [f.row], producer_version=EC.PRODUCER_VERSION, run_id="no-receipt")
+    end = _load(writer, read, _sec(), tmp_path, run_id="refused")  # no company list: refused
+    assert end["status"] == "FAILED" and _receipts(writer) == 0
+    _company_list(writer)
+    _load(writer, read, _sec(), tmp_path, run_id="swept")
+    swept = [r for r in ST.read_records(tmp_path, VH.PRODUCER, ["receipt"]) if r.get("sweep")]
+    assert [(r["key"], r["run_id"]) for r in swept] == [("0000999001-19-000010", "swept")]
+
+
+def test_a_cik_linked_only_through_security_identifiers_is_loaded(writer: Engine, read: Engine, tmp_path) -> None:
+    # M2 of the qualification: an entity whose CIK is only a security_identifiers cik row
+    with read.begin() as conn:
+        conn.execute(text("INSERT INTO security_master (entity_id, cik, name, source) VALUES ('E9', NULL, 'NINE', 't')"))
+        conn.execute(text("INSERT INTO security_identifiers (entity_id, id_scheme, id_value, valid_from, source) "
+                          "VALUES ('E9', 'ticker', 'NINE', DATE '2001-01-01', 't'), "
+                          "('E9', 'cik', '999009', DATE '2001-01-01', 't')"))
+    _company_list(writer, extra=({"permaTicker": "US000000000509", "ticker": "nine", "name": "Nine",
+                                  "isActive": True, "isADR": False},))
+    c9 = [("0000999009-12-000001", "8-A12B", datetime(2012, 6, 1, 16, 0), None)]
+    end = _load(writer, read, _sec(**_pages("0000999009", "NINE", c9)), tmp_path)
+    assert end["status"] == "OK" and "0000999009-12-000001" in [r["accession"] for r in _rows(writer)]
+    (nine,) = [r for r in ST.read_records(tmp_path, VH.PRODUCER, ["company"]) if r["perma"] == "US000000000509"]
+    assert nine["ciks"] == ["0000999009"]
+
+
+def test_a_company_with_no_cik_is_listed_unlinked(writer: Engine, read: Engine, tmp_path) -> None:
+    # code-review note 6: a company with ciks [] is counted and named
+    _company_list(writer, extra=({"permaTicker": "US000000000510", "ticker": "none", "name": "No Link",
+                                  "isActive": True, "isADR": False},))
+    end = _load(writer, read, _sec(), tmp_path)
+    assert end["unlinked"] == ["US000000000510"] and end["linked"] == 1 and end["included"] == 2
+
+
+@pytest.mark.parametrize("dirty", [None, True])
+def test_a_load_from_a_checkout_that_is_not_clean_is_refused_before_any_write(writer: Engine, read: Engine,
+                                                                             tmp_path, monkeypatch, dirty) -> None:
+    _company_list(writer)
+    f = EC.fetch_filing(_sec(), "0000999001-19-000010", C1, lambda: ST.db_now(writer))
+    ST.store_rows(writer, EC.STORE, [f.row], producer_version=EC.PRODUCER_VERSION, run_id="no-receipt")
+    monkeypatch.setattr(VH, "code_identity", lambda: {"files_sha256": {}, "revision": None, "dirty": dirty})
+    sec = _sec()
+    end = _load(writer, read, sec, tmp_path)
+    assert end["status"] == "FAILED" and _receipts(writer) == 0 and len(_rows(writer)) == 1 and sec.asked == []
+    (fail,) = ST.read_records(tmp_path, VH.PRODUCER, ["failure"])
+    assert "clean checkout" in fail["reason"]
+    assert _load(writer, read, _sec(), tmp_path, dry_run=True)["status"] == "OK"  # a dry run writes nothing
+
+
+def test_the_run_start_records_the_collectors_status_for_the_until_session(writer: Engine, read: Engine,
+                                                                         tmp_path) -> None:
+    # code-review note 2: the load trusts the collector from 00:00 ET of --until; the approval checks it
+    _company_list(writer)
+    _load(writer, read, _sec(), tmp_path)
+    (start,) = ST.read_records(tmp_path, VH.PRODUCER, ["run_start"])
+    assert start["collector_at_until"]["session"] == UNTIL.isoformat()
+    assert start["collector_at_until"]["status"] == "NOT_RUN"  # no collector record here
