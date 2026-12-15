@@ -11,6 +11,7 @@ unless ``REQUIRE_D1_RECEIPTS_PG=1`` (CI), which makes a skip a failure.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
@@ -217,3 +218,71 @@ def test_a_session_has_one_decision_log(db: Engine, writer: Engine, tmp_path, mo
     (start,) = [r for r in ST.read_records(tmp_path, UR.PRODUCER, ["run_start"]) if r["run_id"] == "dec-3"]
     assert start["rerun_of"] == "dec-1"
 
+
+
+def test_an_unqualified_identity_snapshot_gates_the_session_as_unknown(db: Engine, writer: Engine, tmp_path,  # noqa: F811
+                                                                     monkeypatch) -> None:
+    # P2 of the §10.7 qualification, end to end: an identity snapshot no qualified version wrote never links
+    _inputs(writer)
+    recs = [{"t": "sm", "entity_id": "E1", "cik": 999001, "name": "ALFA CORP", "is_active": True,
+             "delisted_at": None, "source": "t"}]
+    body = V.snapshot_body(recs)
+    row = {"kind": UR.SNAPSHOT_KIND, "session_date": SESSION, "source_query_sha256": "e" * 64,
+           "body": gzip.compress(body, mtime=0), "body_sha256": hashlib.sha256(body).hexdigest(),
+           "n_records": 1, "retrieved_at": ST.db_now(writer)}
+    ST.store_rows(writer, "d1_snapshots", [row], producer_version="d1-universe-run-UNQUALIFIED", run_id="rogue")
+    ST.sweep(writer, "d1_snapshots", producer_version=PC.PRODUCER_VERSION, run_id="cap-sweep")
+    cutoff = ST.db_now(writer)
+    monkeypatch.setattr(UR, "deadline", lambda s: cutoff)
+    end = UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-1", cal=CAL)
+    assert end["status"] == "OK"
+    got = {r["accession"]: r for r in ST.read_records(tmp_path, UR.PRODUCER, ["decision"])}
+    assert (got["0000999001-26-000010"]["exclusion_kind"], got["0000999001-26-000010"]["reason"]) == (
+        "unknown", "SNAPSHOT_" + S.EXCLUDED_UNKNOWN_AVAILABILITY)
+
+
+def test_a_snapshot_body_that_parses_as_no_records_gates_unknown_and_never_fails_the_run(
+        db: Engine, writer: Engine, tmp_path, monkeypatch) -> None:  # noqa: F811
+    _inputs(writer)
+    body = b'["not a record"]'  # hashes and decompresses: the reader proves it; it is no list of records
+    row = {"kind": UR.SNAPSHOT_KIND, "session_date": SESSION, "source_query_sha256": "e" * 64,
+           "body": gzip.compress(body, mtime=0), "body_sha256": hashlib.sha256(body).hexdigest(),
+           "n_records": 1, "retrieved_at": ST.db_now(writer)}
+    _store(writer, "d1_snapshots", [row], UR.PRODUCER_VERSION)
+    cutoff = ST.db_now(writer)
+    monkeypatch.setattr(UR, "deadline", lambda s: cutoff)
+    end = UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-1", cal=CAL)
+    assert end["status"] == "OK"
+    fails = ST.read_records(tmp_path, UR.PRODUCER, ["failure"])
+    assert [(f["stage"], f["input"]) for f in fails] == [(UR.UNREADABLE, "snapshot")]
+    got = {r["accession"]: r for r in ST.read_records(tmp_path, UR.PRODUCER, ["decision"])}
+    assert got["0000999001-26-000010"]["exclusion_kind"] == "unknown"
+
+
+def test_an_8k_row_that_does_not_parse_is_recorded_and_never_fails_the_run(db: Engine, writer: Engine,  # noqa: F811
+                                                                          tmp_path, monkeypatch) -> None:
+    _inputs(writer)
+    UR.snapshot(writer, db, tmp_path, SESSION, run_id="snap-1", cal=CAL)
+    with writer.begin() as conn:  # INSERT alone: a filer CIK that is not a number
+        conn.execute(text(
+            "INSERT INTO d1_edgar_filings (accession, form, filer_ciks, acceptance_utc, items, filer_sic, source_url,"
+            " body_sha256, row_sha256, retrieved_at, producer_version, run_id) VALUES ('0000999005-26-000050', "
+            "'8-K', ARRAY['not-a-cik'], :at, ARRAY['2.02'], '{}'::jsonb, 'https://example.invalid/z', :h, :h, :at, "
+            ":v, 'insert-alone')"), {"at": et(2026, 12, 8, 17, 30), "h": "c" * 64, "v": EC.PRODUCER_VERSION})
+    cutoff = ST.db_now(writer)
+    monkeypatch.setattr(UR, "deadline", lambda s: cutoff)
+    end = UR.decide(writer, tmp_path, SESSION, qualified=QUALIFIED, run_id="dec-1", cal=CAL)
+    assert end["status"] == "OK" and end["events"] == 2  # the session's two family 8-Ks are still classed
+    (fail,) = ST.read_records(tmp_path, UR.PRODUCER, ["failure"])
+    assert (fail["stage"], fail["accession"]) == (UR.UNREADABLE, "0000999005-26-000050")
+
+
+def test_the_run_start_names_every_deciding_file_and_whether_the_tree_was_clean(db: Engine, writer: Engine,  # noqa: F811
+                                                                              tmp_path) -> None:
+    # R3 of the §10.7 qualification
+    assert {"analysis/d1_selection.py", "analysis/smallcap_universe.py",
+            "intelligence/people_events_pipeline/rules.py"} <= set(UR.CODE)
+    assert UR.PRODUCER_VERSION == "d1-universe-run-v2"
+    UR.snapshot(writer, db, tmp_path, SESSION, run_id="snap-1", cal=CAL)
+    (start,) = ST.read_records(tmp_path, UR.PRODUCER, ["run_start"])
+    assert set(start["code"]["files_sha256"]) == set(UR.CODE) and start["code"]["dirty"] in (True, False, None)

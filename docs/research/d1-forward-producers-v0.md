@@ -115,6 +115,17 @@ About 5,800 companies at about 5 requests a second is a run of about 20 minutes,
 
 The run has two steps per session S. Its decision rules are pure, in `analysis/d1_forward_universe.py`. It reads the stores through `ingestion/d1_forward/reader.py`, the strict replay at a cutoff.
 
+**Version `d1-universe-run-v2`** (after the §10.7 qualification on #1129 found v1 not qualified; no v1 row exists).
+
+*The reader adds two guards of the receipts design §9* to `d1_visibility.visible_at`. They live in `reader.py`, because the qualified collector's and capture's versions name `d1_visibility.py` and `store.py`, and those files stay unchanged.
+- **R1, a row's own version.** A key is never `VISIBLE` on a seen row whose `producer_version` is not qualified. It reads `UNPROVEN` (reason `UNQUALIFIED_ROW`), until a qualified producer receipts a qualified version.
+  - Why: every producer's start-of-run sweep receipts any unreceipted key of its stores under its own version, whatever version wrote the row. The price capture also sweeps `d1_snapshots`, so it receipts the universe run's snapshots too. A receipt's version therefore does not vouch for the rows it saw.
+- **R2, a row whose hash cannot be computed.** A `row_sha256`, or a decompression, that raises marks that row's content not consistent. The key reads `INCONSISTENT` instead of the reader raising, and one bad row never fails the read of the others.
+
+*Changes to the run:*
+- **No unreadable stored value fails a session.** A snapshot body that parses as no records of its kind gates the session's events as unknown availability. An 8-K row that does not parse into an event (a filer CIK that is not a number, say) is a `failure` line with stage `unreadable`, and the run goes on. Both can be written with INSERT alone. The R2 guard makes either one an exclusion, never a session with no decision log.
+- **R3, the code a run names.** `CODE` names every file whose code decides the output. The new files are `analysis/d1_selection.py` (day 0, P−1, the windows, the calendar), `analysis/smallcap_universe.py` (`Company.included`) and `intelligence/people_events_pipeline/rules.py` (`normalize_ticker`). `run_start`'s `code` now also carries `dirty`: whether git reports any of those files changed from the recorded revision. It is None when git cannot say. A run with `dirty: true` ran code its revision does not name, so it cannot rest on that revision's qualification.
+
 **`snapshot`, before D.** Proposed for 19:52 New York time, after the closing EDGAR poll.
 - **Rows read.** It reads the `security_master` and `security_identifiers` rows the identity run will read:
   - the entities of every CIK on an 8-K or 8-K/A stored since the previous session's close less a day;
