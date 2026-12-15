@@ -199,7 +199,7 @@ def test_a_bar_with_a_blank_close_is_recorded_and_not_stored(writer: Engine, ses
     bars = _bars(session)
     bars[P1][session] = ("", "10.00", "1000", "0.0", "1.0")
     end = PC.capture(writer, FakeTiingo(META, bars), tmp_path, run_id="cap-1", cal=CAL)
-    assert end["status"] == "OK" and P1 in end["session_bar_missing"]
+    assert end["status"] == "PARTIAL" and end["failed"] == 1 and P1 in end["session_bar_missing"]
     assert session not in {r["session_date"] for r in _rows(writer, P1)}
     (bad,) = ST.read_records(tmp_path, PC.PRODUCER, ["failure"])
     assert bad["stage"] == "bar" and bad["id"] == P1
@@ -207,7 +207,8 @@ def test_a_bar_with_a_blank_close_is_recorded_and_not_stored(writer: Engine, ses
 
 def test_main_runs_a_daily_capture_and_reports_maturity(writer: Engine, tmp_path, capsys) -> None:
     real = PC.capture_session(ST.db_now(writer))  # the repository's own calendar
-    code = PC.main(["daily", "--no-raw"], get=FakeTiingo(META, _bars(real, late=())), engine=writer, root=tmp_path)
+    code = PC.main(["daily", "--no-raw", "--scheduled"], get=FakeTiingo(META, _bars(real, late=())), engine=writer,
+                   root=tmp_path)
     out = json.loads(capsys.readouterr().out)
     assert code == 0 and out["status"] == "OK" and out["session"] == real.isoformat()
     assert not (tmp_path / PC.PRODUCER / "raw").exists()
@@ -224,3 +225,81 @@ def test_the_writer_cannot_change_what_the_capture_stored(writer: Engine, sessio
     for sql in ("UPDATE d1_price_bars SET close = 1", "DELETE FROM d1_price_bars", "DELETE FROM d1_snapshots"):
         with pytest.raises(Exception, match="permission denied|insert-only"), writer.begin() as conn:
             conn.execute(text(sql))
+
+
+def test_a_missed_bar_is_asked_for_again_by_every_later_run_however_old(writer: Engine, session: date,
+                                                                         tmp_path) -> None:
+    # R1 of #1699's review: a hole 9 sessions back, older than LOOKBACK_SESSIONS, is filled by the next daily run
+    start = session - timedelta(days=21)
+    hole = PC.sessions_between(start, session, CAL)[-10]
+    bars = _bars(session, late=())
+    del bars[P1][hole]
+    PC.capture(writer, FakeTiingo(META, bars), tmp_path, mode="warmup", start=start, run_id="warm-1", cal=CAL)
+    assert hole not in {r["session_date"] for r in _rows(writer, P1)}
+    assert PC.warmup_origin(tmp_path) == start
+    fake = FakeTiingo(META, _bars(session, late=()))
+    end = PC.capture(writer, fake, tmp_path, run_id="cap-2", cal=CAL)
+    assert fake.prices_asked() == [_prices_url(P1, hole, session)]  # the others are complete from the origin
+    assert end["status"] == "OK" and end["stored_new"] == 1 and end["restated_same"] == 9
+    assert end["later_versions"] == 0
+    assert [r["session_date"] for r in _rows(writer, P1)] == PC.sessions_between(start, session, CAL)
+
+
+def test_a_restated_bar_is_reported_as_a_later_version_and_never_stored(writer: Engine, session: date,
+                                                                          tmp_path) -> None:
+    # R2 of #1699's review: rule 8, "a later version is reported, not used"
+    start = session - timedelta(days=21)
+    days = PC.sessions_between(start, session, CAL)
+    hole, restated = days[-10], days[-5]
+    bars = _bars(session, late=())
+    del bars[P1][hole]
+    PC.capture(writer, FakeTiingo(META, bars), tmp_path, mode="warmup", start=start, run_id="warm-1", cal=CAL)
+    (old,) = [r for r in _rows(writer, P1) if r["session_date"] == restated]
+    again = _bars(session, late=())
+    again[P1][restated] = ("77.77", "77.00", "9", "0.0", "1.0")
+    end = PC.capture(writer, FakeTiingo(META, again), tmp_path, run_id="cap-2", cal=CAL)
+    assert end["status"] == "OK" and end["later_versions"] == 1 and end["stored_new"] == 1
+    assert [r["close"] for r in _rows(writer, P1) if r["session_date"] == restated] == [old["close"]]
+    (later,) = ST.read_records(tmp_path, PC.PRODUCER, ["later_version"])
+    served = V.row_sha256("d1_price_bars", {**old, "open": 77, "close": 77.77, "volume": 9})
+    assert (later["id"], later["session"], later["stored_row_sha256"]) == (P1, restated.isoformat(),
+                                                                           [old["row_sha256"]])
+    assert later["served_row_sha256"] == served and len(later["response_sha256"]) == 64
+
+
+def test_an_also_id_that_is_a_candidate_is_asked_for_once_from_its_earliest_start(writer: Engine, session: date,
+                                                                                   tmp_path) -> None:
+    fake = FakeTiingo(META, _bars(session))
+    early = PC.sessions_between(session - timedelta(days=30), session, CAL)[-12]
+    end = PC.capture(writer, fake, tmp_path, also=PC.parse_also([{"id": P1, "from": early.isoformat()}]),
+                     run_id="cap-1", cal=CAL)
+    assert end["candidates"] == 2 + len(PC.FUNDS)
+    assert [u for u in fake.prices_asked() if P1 in u] == [_prices_url(P1, early, session)]
+
+
+def test_retrieved_at_is_read_after_the_response_and_before_deadline_is_recorded(writer: Engine, session: date,
+                                                                                  tmp_path, monkeypatch) -> None:
+    fake = FakeTiingo(META, _bars(session))
+    answered: dict[str, object] = {}
+
+    def get(url: str):
+        out = fake(url)
+        if P1 in url:
+            answered["at"] = ST.db_now(writer)  # the database clock once the response is in hand
+        return out
+
+    monkeypatch.setattr(PC, "deadline", lambda s: ST.db_now(writer) - timedelta(days=1))
+    end = PC.capture(writer, get, tmp_path, run_id="cap-1", cal=CAL)
+    assert all(r["retrieved_at"] >= answered["at"] for r in _rows(writer, P1))
+    assert end["before_deadline"] is False
+    monkeypatch.setattr(PC, "deadline", lambda s: ST.db_now(writer) + timedelta(days=1))
+    assert PC.capture(writer, fake, tmp_path, run_id="cap-2", cal=CAL)["before_deadline"] is True
+
+
+def test_a_run_started_by_hand_matures_nothing(writer: Engine, tmp_path, capsys) -> None:
+    real = PC.capture_session(ST.db_now(writer))
+    assert PC.main(["daily", "--no-raw"], get=FakeTiingo(META, _bars(real, late=())), engine=writer,
+                   root=tmp_path) == 0
+    capsys.readouterr()
+    before = S._sessions_ending(real, 2, S.RegularCalendar())[0]
+    assert PC.main(["matured", "--exit-session", before.isoformat()], root=tmp_path) == 2

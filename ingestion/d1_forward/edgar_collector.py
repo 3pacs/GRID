@@ -512,14 +512,20 @@ def poll(engine: Any, fetch: Fetch, root: Path, *, keep_raw: bool = True, max_pa
         # The mark moves to the newest entry read, or, when a filing failed, to just before the oldest failure, so
         # the next poll reads back to it and tries it again. It moves past a gap too: the gap stays on record in
         # this run's coverage line, and the next poll is measured from here.
+        # ``run_end`` is written before the mark is saved. A poll stopped between the two has its ``run_end``, and
+        # the next poll reads back to the older mark. A poll stopped before ``run_end`` never moved the mark, and
+        # its coverage line still counts (``analysis.d1_forward_rules.polls_from_records``; review note 1 of #1698).
         hold = [s for _, s in failed if s is not None]
         newest = min(hold) - timedelta(seconds=1) if hold else (cov.newest or state.high_water)
+        # PARTIAL: a filing not stored, or a receipt transaction that failed (its keys are UNPROVEN until the
+        # next sweep receipts them).
+        status = "OK" if not failed and not log.failure_stages.get("receipt") else "PARTIAL"
+        end = _end(engine, log, "poll", started, status, continuous, feed_entries=len(entries),
+                   collected_forms=len(first), already_stored=len(known), new_filings=len(todo),
+                   stored_new=sum(s.new for s in stored), failed=len(failed), high_water_after=_iso(newest))
         if newest is not None:
             State(newest, run_id).save(pdir / "state.json")
-        status = "OK" if not failed else "PARTIAL"
-        return _end(engine, log, "poll", started, status, continuous, feed_entries=len(entries),
-                    collected_forms=len(first), already_stored=len(known), new_filings=len(todo),
-                    stored_new=sum(s.new for s in stored), failed=len(failed), high_water_after=_iso(newest))
+        return end
 
 
 def reconcile(engine: Any, fetch: Fetch, root: Path, day: date, *, keep_raw: bool = True,
@@ -543,13 +549,14 @@ def reconcile(engine: Any, fetch: Fetch, root: Path, day: date, *, keep_raw: boo
         except Exception as exc:  # noqa: BLE001
             log.write("failure", stage="run", error=type(exc).__name__, reason=ST._short(exc))
             return _end(engine, log, "reconcile", started, "FAILED", None, day=day.isoformat())
-        return _end(engine, log, "reconcile", started, "OK" if not failed else "PARTIAL", None, day=day.isoformat(),
+        ok = not failed and not log.failure_stages.get("receipt")
+        return _end(engine, log, "reconcile", started, "OK" if ok else "PARTIAL", None, day=day.isoformat(),
                     index_filings=len(first), already_stored=len(known), missed_by_polls=len(todo),
                     stored_new=sum(s.new for s in stored), failed=len(failed))
 
 
 def session_status(root: Path, session: date) -> R.SessionRun:
-    polls = [R.Poll.from_record(r) for r in ST.read_records(root, PRODUCER, ["run_end"])]
+    polls = R.polls_from_records(ST.read_records(root, PRODUCER, ["run_start", "coverage", "run_end"]))
     return R.session_collector_status(polls, session)
 
 

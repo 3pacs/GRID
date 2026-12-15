@@ -161,8 +161,8 @@ def test_the_funds_are_the_sector_table_and_spy():
 # ------------------------------------------------------------------------------------------------ rule 7
 
 
-def _cap(run: str, started: datetime, status: str = "OK", mode: str = "daily") -> R.Capture:
-    return R.Capture(run, mode, started.astimezone(UTC), status)
+def _cap(run: str, started: datetime, status: str = "OK", mode: str = "daily", scheduled: bool = True) -> R.Capture:
+    return R.Capture(run, mode, started.astimezone(UTC), status, scheduled)
 
 
 def test_the_maturing_capture_is_the_first_daily_run_after_2000_on_the_exit_session():
@@ -170,11 +170,12 @@ def test_the_maturing_capture_is_the_first_daily_run_after_2000_on_the_exit_sess
         _cap("a", et(2027, 3, 3, 18, 10)),                    # before 20:00 on the exit session
         _cap("b", et(2027, 3, 3, 21, 0), "FAILED"),          # failed: matures nothing
         _cap("c", et(2027, 3, 4, 9, 0), mode="warmup"),      # not a daily capture
+        _cap("h", et(2027, 3, 4, 10, 0), scheduled=False),   # started by hand: not a scheduled capture
         _cap("e", et(2027, 3, 4, 19, 20)),
         _cap("d", et(2027, 3, 4, 18, 10), "PARTIAL"),        # stored only some bars: it has run
     ]
     assert R.maturing_capture(caps, date(2027, 3, 3), CAL).run_id == "d"
-    assert R.maturing_capture(caps[:3], date(2027, 3, 3), CAL) is None
+    assert R.maturing_capture(caps[:4], date(2027, 3, 3), CAL) is None
     with pytest.raises(ValueError, match="not a regular session"):
         R.maturing_capture(caps, date(2027, 3, 6), CAL)
 
@@ -182,6 +183,15 @@ def test_the_maturing_capture_is_the_first_daily_run_after_2000_on_the_exit_sess
 def test_a_capture_reads_back_from_its_run_end_record():
     rec = {"run_id": "x", "mode": "daily", "started_db": "2027-03-04T23:10:00.000000Z", "status": "OK"}
     assert R.Capture.from_record(rec) == R.Capture("x", "daily", datetime(2027, 3, 4, 23, 10, tzinfo=UTC), "OK")
+    assert R.Capture.from_record({**rec, "scheduled": True}).scheduled is True
+    assert R.Capture.from_record({**rec, "scheduled": "yes"}).scheduled is False  # only a JSON true counts
+
+
+def test_also_ids_are_deduplicated_keeping_the_earliest_start():
+    a = PC.Target("SPY", date(2027, 3, 1), "fund")
+    b = PC.Target("SPY", date(2027, 1, 4), "also")
+    c = PC.Target("XLB", date(2027, 3, 1), "fund")
+    assert PC.unique_targets([a, c, b]) == [PC.Target("SPY", date(2027, 1, 4), "fund"), c]
 
 
 def test_the_list_is_read_exactly_as_the_pinned_small_cap_module_reads_it(tmp_path: Path):

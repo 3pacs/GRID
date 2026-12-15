@@ -382,6 +382,8 @@ class RunLog:
                 self._seq, self._prev = int(last["seq"]), last["sha256"]
         self._fh = open(self.path, "a", encoding="ascii")  # noqa: SIM115 - closed by close()
         self.counts: dict[str, int] = {}
+        #: ``failure`` lines written by this run, by stage (a run's status reads them: a receipt failure is PARTIAL)
+        self.failure_stages: dict[str, int] = {}
 
     def write(self, kind: str, **fields: Any) -> dict:
         self._seq += 1
@@ -395,6 +397,9 @@ class RunLog:
         os.fsync(self._fh.fileno())
         self._prev = body["sha256"]
         self.counts[kind] = self.counts.get(kind, 0) + 1
+        if kind == "failure":
+            stage = str(fields.get("stage"))
+            self.failure_stages[stage] = self.failure_stages.get(stage, 0) + 1
         return body
 
     def close(self) -> None:

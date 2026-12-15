@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from analysis import d1_forward_rules as R
 from analysis import d1_visibility as V
 from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import store as ST
@@ -188,3 +189,43 @@ def test_the_writer_cannot_change_what_the_collector_stored(writer: Engine, tmp_
                 "UPDATE d1_visibility_receipts SET visible_by = now()"):
         with pytest.raises(Exception, match="permission denied|insert-only"), writer.begin() as conn:
             conn.execute(text(sql))
+
+
+def test_a_poll_stopped_before_run_end_never_moved_its_mark_and_its_gap_counts(writer: Engine, tmp_path,
+                                                                             monkeypatch) -> None:
+    # review note 1 of #1698: the mark is saved only after run_end, and a stopped poll's coverage line still counts
+    EC.poll(writer, _sec(_feed()), tmp_path, run_id="poll-1")
+    mark = (tmp_path / EC.PRODUCER / "state.json").read_text()
+    real_end = EC._end
+
+    def killed(*a, **kw):
+        raise SystemExit("killed")
+
+    monkeypatch.setattr(EC, "_end", killed)
+    later = T + timedelta(hours=6)  # the feed now starts after the mark: the poll reads it with a gap
+    page = {_base("0000999004", ACC3) + f"{ACC3}-index-headers.html": index_headers(
+        ACC3, "8-K", later, filers=[("0000999004", "GAMMA", "[7370]")], items=["1.01"],
+        documents=[("8-K", 1, "g.htm")]), _base("0000999004", ACC3) + "g.htm": b"<html>no table</html>"}
+    with pytest.raises(SystemExit):
+        EC.poll(writer, _sec([feed_entry(ACC3, "8-K", "0000999004", "GAMMA", later)], page), tmp_path,
+                run_id="poll-2")
+    monkeypatch.setattr(EC, "_end", real_end)
+    assert (tmp_path / EC.PRODUCER / "state.json").read_text() == mark
+    recs = ST.read_records(tmp_path, EC.PRODUCER, ["run_start", "coverage", "run_end"])
+    polls = {p.run_id: p for p in R.polls_from_records(recs)}
+    assert (polls["poll-2"].status, polls["poll-2"].continuous) == (R.STOPPED, False)
+
+
+def test_a_failed_receipt_transaction_makes_the_poll_partial(writer: Engine, tmp_path, monkeypatch) -> None:
+    real = ST.receipt_keys
+
+    def refuse(engine, store, keys, **kw):
+        keys = list(keys)
+        if keys:  # the run-start sweep finds nothing to receipt; the chunk's receipt transaction is lost
+            raise RuntimeError("receipt transaction lost")
+        return real(engine, store, keys, **kw)
+
+    monkeypatch.setattr(ST, "receipt_keys", refuse)
+    end = EC.poll(writer, _sec(_feed()), tmp_path, run_id="poll-1")
+    assert end["status"] == "PARTIAL" and end["failed"] == 0 and end["stored_new"] == 2
+    assert [r["stage"] for r in ST.read_records(tmp_path, EC.PRODUCER, ["failure"])] == ["receipt"]

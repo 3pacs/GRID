@@ -21,17 +21,27 @@ durable-visibility receipts, and keeps a hash-chained run record.
   - any outcome id passed with ``--also``, for a stock that left the list before its horizon ended (rule 8). The
     E2 rule names these.
 * **The bars**: open, close, volume, cash dividend and split factor, raw, as served. Adjusted prices are never
-  stored. A run asks each candidate for the sessions from the earliest one it has no stored bar for, through the
-  capture's session, at most ``LOOKBACK_SESSIONS`` back (``warmup`` asks from ``--start``). It stores only bars
-  whose key has no row yet. Rule 8 says a bar once stored "is never re-read to replace it", so a later version is
-  never written. A candidate with every bar of the range stored is not asked again.
+  stored.
+  - **Range.** Each candidate's range runs from a fixed origin to the capture's session. The origin is the
+    earliest ``warmup`` start in the run records, or the candidate's first stored bar if that is earlier (before
+    any warm-up, the last ``LOOKBACK_SESSIONS`` sessions). A run asks from the earliest session of the range with
+    no stored bar. So a missed bar is asked for again by every later run, however old it is (rule 8: "each later
+    scheduled run tries again"). This costs no extra request, because every candidate is asked for the session's
+    bar anyway.
+  - **Stored only once.** A run stores only bars whose key has no row yet. Rule 8 says a bar once stored "is never
+    re-read to replace it".
+  - **Later versions.** A served bar that restates a stored key is compared with it. A different one is a later
+    version: it is reported as a ``later_version`` line, with the stored and served row hashes and the response's
+    hash, and it is not stored ("a later version is reported, not used"). An identical one is counted.
+  - A candidate with every bar of its range stored is not asked again.
 
 **Which session a run captures.** The capture's session is the last regular session whose 18:00 New York time
 has passed on the database clock. GRID's Tiingo pull treats a session's bar as published from then. A run never
 asks for a bar Tiingo may not have finished: one started at 17:00 on a session captures the session before.
 
 **Timing.** The proposed schedule (plan §6 item 5; nothing is installed here) is a ``daily`` run at 18:10 New York
-time on every session and a second at 19:20, both before D. The second stores what the first could not. ``run_end``
+time on every session and a second at 19:20, both before D. The timer passes ``--scheduled``. Only a scheduled run
+matures a horizon (rule 7: "the first scheduled capture"); a run started by hand stores bars and matures nothing. The second stores what the first could not. ``run_end``
 records whether the run ended before D (``before_deadline``), and lists every candidate with no bar for the session
 (``session_bar_missing``), so a late close is on record. Rule 7's matured horizons rest on the first ``daily``
 capture that ran after 20:00 on the exit session (``analysis.d1_forward_rules.maturing_capture``).
@@ -46,6 +56,7 @@ in a header, at ``PAUSE`` seconds apart. A refused key (HTTP 401 or 403) stops t
 from __future__ import annotations
 
 import argparse
+import bisect
 import gzip
 import hashlib
 import json
@@ -273,19 +284,20 @@ def bar_row(target_id: str, bar: Bar, response_sha256: str, retrieved_at: dateti
             "response_sha256": response_sha256, "retrieved_at": retrieved_at}
 
 
-_STORED_DAYS = text("SELECT DISTINCT perma_ticker, session_date FROM ONLY d1_price_bars "
-                    "WHERE perma_ticker = ANY (CAST(:ids AS text[])) AND session_date >= :a AND session_date <= :b")
+_STORED_BARS = text("SELECT perma_ticker, session_date, row_sha256 FROM ONLY d1_price_bars "
+                     "WHERE perma_ticker = ANY (CAST(:ids AS text[])) AND session_date >= :a AND session_date <= :b")
 
 
-def stored_days(engine: Any, ids: Sequence[str], first: date, last: date) -> set[tuple[str, date]]:
-    """Every (id, session) of ``ids`` in ``first`` .. ``last`` with a row, receipted or not."""
-    out: set[tuple[str, date]] = set()
+def stored_bars(engine: Any, ids: Sequence[str], first: date, last: date) -> dict[str, dict[date, frozenset[str]]]:
+    """Every stored (id, session) of ``ids`` in ``first`` .. ``last``, receipted or not, with the row hashes of its
+    versions."""
+    out: dict[str, dict[date, set[str]]] = {}
     ids = sorted(set(ids))
     with engine.connect() as conn:
         for i in range(0, len(ids), ID_BATCH):
-            rows = conn.execute(_STORED_DAYS, {"ids": ids[i:i + ID_BATCH], "a": first, "b": last})
-            out |= {(r[0], r[1]) for r in rows}
-    return out
+            for r in conn.execute(_STORED_BARS, {"ids": ids[i:i + ID_BATCH], "a": first, "b": last}):
+                out.setdefault(r[0], {}).setdefault(r[1], set()).add(r[2])
+    return {k: {d: frozenset(v) for d, v in days.items()} for k, days in out.items()}
 
 
 # ------------------------------------------------------------------------------------------------ the run
@@ -297,6 +309,23 @@ def _iso(t: datetime | None) -> str | None:
 
 def _run_id(mode: str) -> str:
     return f"{PRODUCER}-{mode}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+
+
+def warmup_origin(root: Path) -> date | None:
+    """The earliest ``warmup`` start in the run records: the fixed origin of every daily range (R1 of #1699's
+    review). None before any warm-up."""
+    starts = [date.fromisoformat(r["start"]) for r in ST.read_records(root, PRODUCER, ["run_start"])
+              if r.get("mode") == "warmup" and r.get("start")]
+    return min(starts) if starts else None
+
+
+def unique_targets(targets: Iterable[Target]) -> list[Target]:
+    """One target per id, in first-seen order, asked from the earliest start any entry gives it."""
+    out: dict[str, Target] = {}
+    for t in targets:
+        have = out.get(t.id)
+        out[t.id] = t if have is None else Target(have.id, min(have.first, t.first), have.kind)
+    return list(out.values())
 
 
 def parse_also(rows: Iterable[Mapping]) -> list[Target]:
@@ -360,10 +389,10 @@ def _company_list(engine: Any, get: Get, log: ST.RunLog, session: date, raw: _Ra
 
 def capture(engine: Any, get: Get, root: Path, *, mode: str = "daily", start: date | None = None,
             also: Sequence[Target] = (), keep_raw: bool = True, pause: float = PAUSE,
-            sleep: Callable[[float], None] = _time.sleep, run_id: str | None = None,
+            sleep: Callable[[float], None] = _time.sleep, run_id: str | None = None, scheduled: bool = False,
             cal: S.Calendar | None = None) -> dict:
-    """One capture run (module docstring). ``mode`` is ``daily`` or ``warmup`` (with ``start``). Returns its
-    ``run_end`` record."""
+    """One capture run (module docstring). ``mode`` is ``daily`` or ``warmup`` (with ``start``). ``scheduled``
+    marks a run its timer started. Returns its ``run_end`` record."""
     if mode not in ("daily", "warmup"):
         raise CaptureError(f"unknown mode {mode!r}")
     if mode == "warmup" and (start is None or start < FORWARD_FLOOR):
@@ -371,15 +400,19 @@ def capture(engine: Any, get: Get, root: Path, *, mode: str = "daily", start: da
     cal = cal or S.RegularCalendar()
     run_id = run_id or _run_id(mode)
     pdir = Path(root) / PRODUCER
+    origin = warmup_origin(root)
     with ST.RunLog(root, PRODUCER, PRODUCER_VERSION, run_id) as log:
         started = ST.db_now(engine)
         session = capture_session(started, cal)
+        if mode == "warmup":
+            origin = start if origin is None else min(origin, start)
         log.write("run_start", mode=mode, started_db=_iso(started), session=session.isoformat(),
                   start=None if start is None else start.isoformat(), also=[t.id for t in also],
+                  origin=None if origin is None else origin.isoformat(), scheduled=scheduled,
                   code=ST.code_identity(CODE))
         raw = _Raw(pdir if keep_raw else None, run_id, session)
         counts = {"candidates": 0, "complete": 0, "requested": 0, "answered": 0, "no_bars": 0, "stored_new": 0,
-                  "failed": 0}
+                  "failed": 0, "restated_same": 0, "later_versions": 0}
         missing: list[str] = []
         listed: StoredList | None = None
         try:
@@ -387,88 +420,122 @@ def capture(engine: Any, get: Get, root: Path, *, mode: str = "daily", start: da
                 for r in ST.sweep(engine, store, producer_version=PRODUCER_VERSION, run_id=run_id):
                     log.write("receipt", sweep=True, **r.record())
             listed = _company_list(engine, get, log, session, raw)
-            first = start if mode == "warmup" else max(FORWARD_FLOOR, S._sessions_ending(session, LOOKBACK_SESSIONS,
-                                                                                         cal)[0])
-            targets = [Target(c.perma, first, "company") for c in (companies(listed.records) if listed else [])
+            base = origin if origin is not None else max(
+                FORWARD_FLOOR, S._sessions_ending(session, LOOKBACK_SESSIONS, cal)[0])
+            targets = [Target(c.perma, base, "company") for c in (companies(listed.records) if listed else [])
                        if c.included and c.active]
-            targets += [Target(f, first, "fund") for f in FUNDS]
-            targets += list(also)
+            targets += [Target(f, base, "fund") for f in FUNDS]
+            targets = unique_targets([*targets, *also])
             counts["candidates"] = len(targets)
-            done = stored_days(engine, [t.id for t in targets], min(t.first for t in targets), session)
+            days = sessions_between(FORWARD_FLOOR, session, cal)
+            have_session: set[str] = set()
             refused = False
             pending: list[dict] = []
-            for n, t in enumerate(targets, start=1):
-                want = [s for s in sessions_between(t.first, session, cal) if (t.id, s) not in done]
-                if not want:
-                    counts["complete"] += 1
-                else:
-                    url = PRICES_URL.format(perma=t.id, start=want[0].isoformat(), vintage=session.isoformat())
-                    counts["requested"] += 1
-                    status, body = get(url)
-                    retrieved = ST.db_now(engine)
-                    raw.write(url, status, body)
-                    if status in (401, 403):
-                        log.write("failure", stage="fetch", id=t.id, status=status, reason="key refused: run stopped")
-                        counts["failed"] += 1
-                        refused = True
-                        break
-                    if status != 200:
-                        log.write("failure", stage="fetch", id=t.id, status=status)
-                        counts["failed"] += 1
-                    elif body.strip() in U.NO_PRICES_BODIES:
-                        counts["answered"] += 1
-                        counts["no_bars"] += 1
-                        log.write("no_bars", id=t.id, first=want[0].isoformat(), last=session.isoformat())
-                    else:
-                        try:
-                            bars = parse_bars(body, want[0], session)
-                        except (U.UniverseError, ValueError) as exc:
-                            log.write("failure", stage="parse", id=t.id, error=type(exc).__name__,
-                                      reason=ST._short(exc))
-                            counts["failed"] += 1
-                        else:
-                            counts["answered"] += 1
-                            sha = hashlib.sha256(body).hexdigest()
-                            for b in bars:
-                                if (t.id, b.session) in done:
-                                    continue
-                                if b.close is None:
-                                    log.write("failure", stage="bar", id=t.id, session=b.session.isoformat(),
-                                              reason="blank close: not stored")
-                                    continue
-                                pending.append(bar_row(t.id, b, sha, retrieved))
-                    sleep(pause)
-                if pending and (n % CHUNK == 0 or n == len(targets)):
+
+            def flush() -> None:
+                nonlocal pending
+                if pending:
                     stored = ST.store_and_receipt(engine, STORE, pending, log)
                     counts["stored_new"] += sum(s.new for s in stored)
-                    done |= {(r["perma_ticker"], r["session_date"]) for r in pending}
+                    have_session.update(r["perma_ticker"] for r in pending if r["session_date"] == session)
                     pending = []
-            if pending:  # the run stopped early: what it read is still stored
-                stored = ST.store_and_receipt(engine, STORE, pending, log)
-                counts["stored_new"] += sum(s.new for s in stored)
-                done |= {(r["perma_ticker"], r["session_date"]) for r in pending}
-            missing = sorted(t.id for t in targets if (t.id, session) not in done)
+
+            n = 0
+            for i in range(0, len(targets), ID_BATCH):
+                batch = targets[i:i + ID_BATCH]
+                have = stored_bars(engine, [t.id for t in batch], FORWARD_FLOOR, session)
+                for t in batch:
+                    n += 1
+                    mine = have.get(t.id, {})
+                    if session in mine:
+                        have_session.add(t.id)
+                    first = min(t.first, min(mine)) if mine else t.first
+                    want = [d for d in days[bisect.bisect_left(days, first):] if d not in mine]
+                    if not want:
+                        counts["complete"] += 1
+                    else:
+                        refused = _ask(engine, get, log, raw, t, want[0], session, mine, pending, counts)
+                        sleep(pause)
+                        if refused:
+                            break
+                    if n % CHUNK == 0:
+                        flush()
+                if refused:
+                    break
+            flush()  # what a stopped run read is still stored
+            missing = sorted(t.id for t in targets if t.id not in have_session)
         except Exception as exc:  # noqa: BLE001 - every failure is recorded
             log.write("failure", stage="run", error=type(exc).__name__, reason=ST._short(exc))
             raw.close()
-            return _end(engine, log, mode, started, session, "FAILED", counts, missing, listed)
+            return _end(engine, log, mode, started, session, "FAILED", counts, missing, listed, scheduled)
         raw.close()
-        # FAILED: it asked and no answer came (rule 7: it has not run). PARTIAL: it stored only some bars, or ran on
-        # an older list, which rule 7 counts as run.
+        # FAILED: it asked and no answer came (rule 7: it has not run). PARTIAL: it stored only some bars, a receipt
+        # transaction failed, or it ran on an older list; rule 7 counts it as run.
         if counts["requested"] and not counts["answered"]:
             status = "FAILED"
-        elif refused or counts["failed"] or listed is None or listed.session != session:
+        elif (refused or counts["failed"] or log.failure_stages.get("receipt") or listed is None
+              or listed.session != session):
             status = "PARTIAL"
         else:
             status = "OK"
-        return _end(engine, log, mode, started, session, status, counts, missing, listed)
+        return _end(engine, log, mode, started, session, status, counts, missing, listed, scheduled)
+
+
+def _ask(engine: Any, get: Get, log: ST.RunLog, raw: _Raw, t: Target, first: date, session: date,
+         mine: Mapping[date, frozenset[str]], pending: list[dict], counts: dict) -> bool:
+    """One request for ``t`` from ``first`` through ``session``; its new bars go to ``pending``. True when the key
+    was refused (the run stops)."""
+    url = PRICES_URL.format(perma=t.id, start=first.isoformat(), vintage=session.isoformat())
+    counts["requested"] += 1
+    status, body = get(url)
+    retrieved = ST.db_now(engine)  # clock 3: after the response
+    raw.write(url, status, body)
+    if status in (401, 403):
+        log.write("failure", stage="fetch", id=t.id, status=status, reason="key refused: run stopped")
+        counts["failed"] += 1
+        return True
+    if status != 200:
+        log.write("failure", stage="fetch", id=t.id, status=status)
+        counts["failed"] += 1
+        return False
+    if body.strip() in U.NO_PRICES_BODIES:
+        counts["answered"] += 1
+        counts["no_bars"] += 1
+        log.write("no_bars", id=t.id, first=first.isoformat(), last=session.isoformat())
+        return False
+    try:
+        bars = parse_bars(body, first, session)
+    except (U.UniverseError, ValueError) as exc:
+        log.write("failure", stage="parse", id=t.id, error=type(exc).__name__, reason=ST._short(exc))
+        counts["failed"] += 1
+        return False
+    counts["answered"] += 1
+    sha = hashlib.sha256(body).hexdigest()
+    for b in bars:
+        row = bar_row(t.id, b, sha, retrieved)
+        if b.session in mine:  # stored already: never stored again (rule 8); a different version is reported
+            served = V.row_sha256(STORE, row)
+            if served in mine[b.session]:
+                counts["restated_same"] += 1
+            else:
+                counts["later_versions"] += 1
+                log.write("later_version", id=t.id, session=b.session.isoformat(),
+                          stored_row_sha256=sorted(mine[b.session]), served_row_sha256=served, response_sha256=sha)
+            continue
+        if b.close is None:
+            log.write("failure", stage="bar", id=t.id, session=b.session.isoformat(),
+                      reason="blank close: not stored")
+            counts["failed"] += 1
+            continue
+        pending.append(row)
+    return False
 
 
 def _end(engine: Any, log: ST.RunLog, mode: str, started: datetime, session: date, status: str, counts: dict,
-         missing: list[str], listed: StoredList | None) -> dict:
+         missing: list[str], listed: StoredList | None, scheduled: bool = False) -> dict:
     ended = ST.db_now(engine)
     return log.write("run_end", mode=mode, started_db=_iso(started), ended_db=_iso(ended), status=status,
-                     session=session.isoformat(), before_deadline=ended <= deadline(session),
+                     session=session.isoformat(), before_deadline=ended <= deadline(session), scheduled=scheduled,
                      company_list_session=None if listed is None else listed.session.isoformat(),
                      session_bar_missing=missing, **counts)
 
@@ -486,6 +553,7 @@ def main(argv: Iterable[str] | None = None, *, get: Get | None = None, engine: A
         p = sub.add_parser(name)
         p.add_argument("--also", type=Path, help="JSON list of {id, from}: outcome ids outside the company list")
         p.add_argument("--no-raw", action="store_true", help="do not keep the responses")
+        p.add_argument("--scheduled", action="store_true", help="the timer started this run (rule 7)")
         if name == "warmup":
             p.add_argument("--start", required=True, type=date.fromisoformat)
     m = sub.add_parser("matured")
@@ -505,7 +573,7 @@ def main(argv: Iterable[str] | None = None, *, get: Get | None = None, engine: A
     also = parse_also(json.loads(args.also.read_text())) if args.also else []
     engine = engine or ST.writer_engine()
     end = capture(engine, get or U.tiingo_get, root, mode=args.cmd, start=getattr(args, "start", None), also=also,
-                  keep_raw=not args.no_raw)
+                  keep_raw=not args.no_raw, scheduled=args.scheduled)
     print(json.dumps({k: end[k] for k in ("run_id", "status", "session", "stored_new", "failed")}, sort_keys=True))
     return 0 if end["status"] == "OK" else 2
 
