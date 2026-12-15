@@ -20,6 +20,7 @@ from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as RD
 from ingestion.d1_forward import store as ST
 from ingestion.d1_forward import universe_run as UR
+from ingestion.d1_forward import venue_history as VH
 
 SESSION = date(2026, 12, 9)
 
@@ -38,8 +39,9 @@ def test_every_recorded_file_has_its_recorded_hash_in_this_tree(record: dict) ->
 
 def test_the_record_names_each_version_the_code_declares_with_its_own_code_list(record: dict) -> None:
     by = {e["version"]: e for e in record["entries"]}
-    assert set(by) == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION, QV.READER}
-    for mod in (EC, PC, UR):
+    assert set(by) == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION, VH.PRODUCER_VERSION, QV.READER}
+    assert "d1-venue-history-v1" not in by  # NOT_QUALIFIED (7726413302)
+    for mod in (EC, PC, UR, VH):
         e = by[mod.PRODUCER_VERSION]
         assert (e["kind"], e["producer"]) == (QV.PRODUCER, mod.PRODUCER)
         assert set(e["named_files"]) == set(mod.CODE)  # a file added to CODE is a new version
@@ -57,11 +59,15 @@ def test_the_unnamed_deciding_files_are_the_ones_both_verdicts_name(record: dict
     assert set(by[UR.PRODUCER_VERSION]["unnamed_deciding_files"]) == cal
     for v in (UR.PRODUCER_VERSION, QV.READER):
         assert by[v]["reviewed_commit"].startswith("c614ec95") and by[v]["verdict_url"].endswith("7723061145")
+    vh = by[VH.PRODUCER_VERSION]  # 7727667047: no unnamed deciding file
+    assert vh["unnamed_deciding_files"] == {} and vh["reviewed_commit"].startswith("9093ed4f")
+    assert vh["verdict_url"].endswith("7727667047")
     assert all(e["verdict"] == "QUALIFIED_WITH_NOTES" for e in record["entries"])
 
 
-def test_the_qualified_list_is_the_three_producer_versions(record: dict) -> None:
-    assert QV.producer_versions(record) == sorted([EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION])
+def test_the_qualified_list_is_the_four_producer_versions(record: dict) -> None:
+    assert QV.producer_versions(record) == sorted([EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION,
+                                                   VH.PRODUCER_VERSION])
 
 
 def _tree(tmp_path: Path, record: dict) -> Path:
