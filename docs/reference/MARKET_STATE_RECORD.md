@@ -1,4 +1,4 @@
-# Market-state record (market-state/3)
+# Market-state record (market-state/4)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -26,7 +26,7 @@ gives the age, unit, limit and basis. `stale` outranks both `ok` and `no_baselin
 
 | Inputs | Max age | Why |
 |---|---|---|
-| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
+| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume, variance risk premium, stock-bond correlation | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
 | SPY trend, the three news readings | 1 session | read for the session itself; one missed session allowed |
 | dealer gamma, spot vs flip, `gamma_state` | 0 sessions | positioning changes every session with open interest and expiries |
 | weekly and monthly inputs | period + declared lag − 1 days | claims 12, net liquidity 9, labor 72, CPI and industrial production 80, sentiment 90 |
@@ -332,8 +332,11 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | policy | fed_path_next_meeting, fed_path_change_5d (market-state/3) | Kalshi KXFED strike ladder for the next FOMC meeting (`intelligence/regime/policy_path.py`); change within one meeting's contract | daily fast |
 | policy | fed_priced_move_next_meeting (market-state/3) | fed_path_next_meeting − DFEDTARU, refused until FRED prints the target after a decision | daily fast |
 | policy_response | stress_front_end_eased / _partly_eased / _not_eased / no_stress / unknown | VIX z beside mean easing z of ust_2y_change_5d and fed_path_change_5d, one window of closes; descriptive | — |
+| volatility | variance_risk_premium (market-state/4) | CBOE:VIX² − 252 × mean squared SPY log return over the trailing 21 returns (22 closes) × 100², squared vol points; trailing, not a forecast | daily fast |
+| cross_asset | stock_bond_corr (market-state/4) | 60-session correlation of SPY and TLT daily returns, each return taken between consecutive dates on which both closes are stored; TLT = `YF:TLT:adj_close`, TIINGO only (yfinance's TLT rows hold another instrument's prices). The legs are on different price bases (SPY on the record's `spy_basis`, TLT on Tiingo's adjusted close), so dividends can enter one leg and not the other; on daily returns the gap is small but not zero | daily fast |
+| pending | breadth (#1311) | share of S&P 500 members above their 50-session average: `features/true_breadth.py` computes it, but the record has no known-at constituent price panel to read yet | — |
 
-Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise.
+Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise, breadth.
 
 A variable with some history but less than its baseline needs is `no_baseline`: value and observation date, no z or
 label. Dealer gamma reads that way until ~120 sessions of registered captures exist (around spring 2027).
