@@ -880,7 +880,15 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # moves inside the dict with no text change. No SEC, FINRA, options-
         # adapter, tick or dispatch change. Needs reviewer acceptance like the
         # prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','c5c72b6ce9e039eda5107157a4776cb21b27882c165f5bee4fd8034583b1f3a9')]:
+        # SCHED re-pinned c5c72b6c -> ee965eb8 (2026-12-15,
+        # claude/tiingo-prices-after-d-20261215, GRID #1129): the tiingo
+        # backstop is held 18:00-20:15 New York. New TIINGO_BACKSTOP_HOLD_ET and
+        # tiingo_backstop_held() before _cftc_cot_is_due, one early "not due"
+        # return for name == "tiingo" in SmartScheduler._is_due, and one comment
+        # line on the tiingo PULLER_REGISTRY entry. No SEC, FINRA, options-
+        # adapter, tick or dispatch change; no other puller's due rule changes.
+        # Needs reviewer acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

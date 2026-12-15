@@ -49,11 +49,18 @@ class Cadence:
     of US market holiday) calendar days between the last success and now
     are not counted against the source, so a Friday pull isn't flagged
     stale on Saturday morning.
+
+    ``day_tz`` names the zone whose calendar dates decide which days are
+    weekend or holiday days (default: the UTC dates of the two instants). A
+    source whose daily run ends after midnight UTC needs New York dates: its
+    Friday run lands on a Saturday UTC, and by UTC dates only Sunday would be
+    excused before Monday's run.
     """
 
     kind: str
     grace_hours: float
     business_day_aware: bool = False
+    day_tz: str | None = None
 
 
 # Grace periods per the fix spec: daily ~26-30h business-day-aware, weekly
@@ -61,6 +68,12 @@ class Cadence:
 # the one source (SEC_FTD) that publishes on a fixed twice-a-month window --
 # WEEKLY is too tight for it and MONTHLY is too loose.
 DAILY = Cadence("DAILY", grace_hours=30.0, business_day_aware=True)
+# DAILY on New York dates: Tiingo_Prices runs at 20:05 New York (00:05/01:05
+# UTC, the next UTC day) since 2026-12-15 (ingestion/scheduler.py
+# TIINGO_PRICES_SLOT, GRID #1129). With UTC dates its Friday success (Saturday
+# UTC) left only Sunday excused, and the source read stale every Monday from
+# about 07:20 UTC until Monday's run ended.
+DAILY_NEW_YORK = Cadence("DAILY", grace_hours=30.0, business_day_aware=True, day_tz="America/New_York")
 WEEKLY = Cadence("WEEKLY", grace_hours=8 * 24.0)
 MONTHLY = Cadence("MONTHLY", grace_hours=43 * 24.0)
 QUARTERLY = Cadence("QUARTERLY", grace_hours=100 * 24.0)
@@ -110,7 +123,7 @@ SOURCE_CADENCE_OVERRIDES: dict[str, Cadence] = {
     "noaa_swpc": DAILY,
     "usaspending_gov": WEEKLY,
     "cboe": DAILY,
-    "tiingo": DAILY,
+    "tiingo": DAILY_NEW_YORK,  # its daily run ends after midnight UTC (see DAILY_NEW_YORK)
     # 2B -- within real cadence; the old 26h rule was too tight
     # BLS publishes monthly (CPI, Employment Situation); WEEKLY flagged it
     # stale for ~3 weeks of every month (2026-11-04: 20d since last release).
@@ -298,5 +311,11 @@ def is_stale(last_success: datetime | None, now: datetime, cadence: Cadence) -> 
     hours = age_hours(last_success, now)
     grace = cadence.grace_hours
     if cadence.business_day_aware:
-        grace += _non_business_hours_between(last_success, now)
+        if cadence.day_tz:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(cadence.day_tz)
+            grace += _non_business_hours_between(last_success.astimezone(zone), now.astimezone(zone))
+        else:
+            grace += _non_business_hours_between(last_success, now)
     return hours > grace
