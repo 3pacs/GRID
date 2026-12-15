@@ -834,7 +834,7 @@ VARIABLES: list[VarSpec] = [
     VarSpec("spy_vs_50d", "trend", "daily_fast", _spy_ma_distance(50), "SPY / 50-day average - 1"),
     VarSpec("spy_vs_200d", "trend", "daily_fast", _spy_ma_distance(200), "SPY / 200-day average - 1"),
     VarSpec("variance_risk_premium", "volatility", "daily_fast", _vrp,
-            "VIX^2 - SPY 21-session realized variance, annualized (squared vol points)",
+            "VIX^2 - SPY realized variance over 21 returns, annualized (squared vol points)",
             "CBOE:VIX and the SPY close; realized variance is trailing, so this is not a forecast"),
     VarSpec("stock_bond_corr", "cross_asset", "daily_fast", _stock_bond,
             "60-session correlation of SPY and TLT daily returns",
