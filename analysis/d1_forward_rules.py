@@ -38,7 +38,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from analysis import d1_selection as S
 from analysis import d1_visibility as V
 
-RULES_VERSION = "d1-forward-rules-v1"
+RULES_VERSION = "d1-forward-rules-v2"
 
 #: The closing poll: the scheduled poll that starts at or after this New York time and before D (20:00).
 CLOSING_POLL_ET = time(19, 45)
@@ -46,6 +46,8 @@ CLOSING_POLL_ET = time(19, 45)
 OK = "OK"
 FAILED = "FAILED"
 NOT_RUN = "NOT_RUN"
+#: A poll with a ``run_start`` and no ``run_end``: it was stopped before it ended.
+STOPPED = "STOPPED"
 
 
 # ---------------------------------------------------------------------------------------------- (a) the 8-K gate
@@ -84,6 +86,35 @@ class Poll:
     def from_record(cls, rec: Mapping) -> Poll:
         return cls(rec["run_id"], rec["mode"], _ts(rec["started_db"]), _ts(rec["ended_db"]), rec["status"],
                    rec.get("continuous"))
+
+
+def polls_from_records(records: Iterable[Mapping]) -> list[Poll]:
+    """The collector's polls from its run record lines (``run_start``, ``coverage``, ``run_end``).
+
+    A poll with a ``run_end`` is as that line states it. A poll that started and has no ``run_end`` was stopped (a
+    kill, a crash, a lost machine): it counts as ``FAILED``, and its ``coverage`` line, when it wrote one, still
+    counts. A stopped poll whose coverage line says ``continuous: false`` is a gap under ruling (c), even though it
+    may already have moved the high-water mark, so the next poll is gap-free against the moved mark."""
+    starts: dict[str, Mapping] = {}
+    cover: dict[str, Mapping] = {}
+    out: list[Poll] = []
+    for r in records:
+        kind = r.get("kind")
+        if kind == "run_start":
+            starts[r["run_id"]] = r
+        elif kind == "coverage":
+            cover[r["run_id"]] = r
+        elif kind == "run_end":
+            out.append(Poll.from_record(r))
+    ended = {p.run_id for p in out}
+    for run_id, s in starts.items():
+        if run_id in ended:
+            continue
+        cov = cover.get(run_id)
+        cont = None if cov is None else cov.get("continuous")
+        t = _ts(s["started_db"])
+        out.append(Poll(run_id, s["mode"], t, t, STOPPED, cont))
+    return out
 
 
 def _ts(v: str | datetime) -> datetime:
@@ -139,10 +170,11 @@ def session_collector_status(polls: Iterable[Poll], session: date, cal: S.Calend
 
 
 def stored_by(receipts: Iterable[V.Receipt], cutoff: datetime, *, accepted_producers: Iterable[str]) -> set[str]:
-    """The keys (accessions) a qualified receipt proves stored by ``cutoff`` (ruling (c))."""
+    """The keys (accessions) a qualified receipt of ``d1_edgar_filings`` proves stored by ``cutoff`` (ruling (c))."""
     c = cutoff.astimezone(UTC)
     ok = frozenset(accepted_producers)
-    return {r.key for r in receipts if r.producer_version in ok and r.seen_row_ids and r.visible_by.astimezone(UTC) <= c}
+    return {r.key for r in receipts if r.store == "d1_edgar_filings" and r.producer_version in ok and r.seen_row_ids
+            and r.visible_by.astimezone(UTC) <= c}
 
 
 # ---------------------------------------------------------------------------------------------- (b) the seal
@@ -158,3 +190,41 @@ def seal_session(sessions: Sequence[date], span_meets: Mapping[date, bool],
         if collector.get(s) == OK and span_meets.get(s) is True:
             return s
     return None
+
+
+# ---------------------------------------------------------------------------------------------- the price capture
+
+
+#: A daily price capture "has run" (rule 7) when it ended with one of these statuses: ``PARTIAL`` stored only some
+#: bars, which rule 7 counts as run; a bar it did not store is missing (rule 8).
+CAPTURE_RAN = (OK, "PARTIAL")
+
+
+@dataclass(frozen=True)
+class Capture:
+    """One daily price-capture run, as its ``run_end`` record states it (database clock)."""
+
+    run_id: str
+    mode: str
+    started: datetime
+    status: str
+    scheduled: bool = False  # its timer started it (``--scheduled``); a run started by hand matures nothing
+
+    @classmethod
+    def from_record(cls, rec: Mapping) -> Capture:
+        return cls(rec["run_id"], rec["mode"], datetime.fromisoformat(rec["started_db"]), rec["status"],
+                   rec.get("scheduled") is True)
+
+
+def maturing_capture(captures: Iterable[Capture], exit_session: date, cal: S.Calendar | None = None) -> Capture | None:
+    """The capture that matures a horizon ending at ``exit_session`` (rule 7): the first scheduled ``daily``
+    capture that started after 20:00 New York time on that session and ran (:data:`CAPTURE_RAN`). A capture that
+    failed, a run started by hand, or a warm-up or other run matures nothing; the next scheduled daily capture that
+    runs does. ``None`` until one has run."""
+    cal = cal or S.RegularCalendar()
+    if not cal.is_open(exit_session):
+        raise ValueError(f"{exit_session} is not a regular session")
+    after = datetime.combine(exit_session, S.DEADLINE_ET, tzinfo=S.ET).astimezone(UTC)
+    ran = sorted((c for c in captures if c.mode == "daily" and c.scheduled and c.status in CAPTURE_RAN
+                  and c.started.astimezone(UTC) > after), key=lambda c: c.started)
+    return ran[0] if ran else None

@@ -262,6 +262,42 @@ def test_c_a_session_run_is_its_closing_poll_with_gap_free_coverage() -> None:
     assert R.session_collector_status(retry, DAY).closing_run_id == "z"
 
 
+def test_c_the_window_starts_five_minutes_before_the_previous_close() -> None:
+    ok = [_poll("b", (2027, 3, 2, 12, 0), (2027, 3, 2, 12, 1)), _poll("z", (2027, 3, 2, 19, 45), (2027, 3, 2, 19, 47))]
+    inside = [_poll("g", (2027, 3, 1, 15, 56), (2027, 3, 1, 15, 57), cont=False)] + ok
+    assert R.session_collector_status(inside, DAY).status == R.FAILED
+    before = [_poll("g", (2027, 3, 1, 15, 54), (2027, 3, 1, 15, 55), cont=False)] + ok
+    assert R.session_collector_status(before, DAY).status == R.OK
+
+
+def _rec(kind: str, run: str, at: str, **kw) -> dict:
+    return {"kind": kind, "run_id": run, "mode": "poll", "started_db": at, **kw}
+
+
+def test_c_a_poll_stopped_after_a_gap_and_before_run_end_is_a_gap() -> None:
+    # review note 1 of #1698: a poll that read the feed with a gap, moved its mark and was killed before run_end
+    recs = [_rec("run_start", "a", "2027-03-02T17:00:00.000000Z"),
+            _rec("run_end", "a", "2027-03-02T17:00:00.000000Z", ended_db="2027-03-02T17:01:00.000000Z", status="OK",
+                 continuous=True),
+            _rec("run_start", "k", "2027-03-02T18:00:00.000000Z"),
+            {"kind": "coverage", "run_id": "k", "continuous": False},
+            _rec("run_start", "z", "2027-03-03T00:45:00.000000Z"),
+            _rec("run_end", "z", "2027-03-03T00:45:00.000000Z", ended_db="2027-03-03T00:47:00.000000Z", status="OK",
+                 continuous=True)]
+    polls = R.polls_from_records(recs)
+    stopped = next(p for p in polls if p.run_id == "k")
+    assert (stopped.status, stopped.continuous) == (R.STOPPED, False)
+    got = R.session_collector_status(polls, DAY)
+    assert got.status == R.FAILED and "k" in got.reason
+    # stopped before it read the feed (no coverage line): it claims nothing and breaks nothing
+    no_cov = [r for r in recs if r["kind"] != "coverage"]
+    assert R.session_collector_status(R.polls_from_records(no_cov), DAY).status == R.OK
+    # a closing poll that was stopped is not a good closing poll
+    killed = recs[:4] + [_rec("run_start", "z", "2027-03-03T00:45:00.000000Z")]
+    killed[3] = {"kind": "coverage", "run_id": "k", "continuous": True}
+    assert R.session_collector_status(R.polls_from_records(killed), DAY).status == R.FAILED
+
+
 def test_c_poll_reads_from_its_run_end_line() -> None:
     rec = {"run_id": "x", "mode": "poll", "started_db": "2027-03-02T00:45:00.000000Z",
            "ended_db": "2027-03-02T00:46:00.000000Z", "status": "OK", "continuous": True}
@@ -272,7 +308,9 @@ def test_c_stored_by_counts_only_qualified_receipts_by_the_instant() -> None:
     rc = [V.Receipt(1, "d1_edgar_filings", ACC, "c-v1", utc(2027, 3, 1), utc(2027, 3, 1, 1), frozenset({1})),
           V.Receipt(2, "d1_edgar_filings", ACC2, "c-v1", utc(2027, 3, 2), utc(2027, 3, 2, 1), frozenset({2})),
           V.Receipt(3, "d1_edgar_filings", "0000999009-27-000009", "rogue", utc(2027, 3, 1), utc(2027, 3, 1, 1),
-                    frozenset({3}))]
+                    frozenset({3})),
+          V.Receipt(4, "d1_price_bars", "0000999009-27-000008", "c-v1", utc(2027, 3, 1), utc(2027, 3, 1, 1),
+                    frozenset({4}))]  # another store's key is never an 8-K
     assert R.stored_by(rc, utc(2027, 3, 1, 12), accepted_producers=["c-v1"]) == {ACC}
 
 

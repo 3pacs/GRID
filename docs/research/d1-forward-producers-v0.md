@@ -48,6 +48,8 @@ The fetched bytes are kept gzipped under the run directory, `raw/<date>/`.
 - `poll` reads EDGAR's latest-filings feed, all forms with ownership forms excluded, newest first. It reads back past the previous poll's high-water mark less two hours, for filings disseminated late.
 - The feed holds about one business day (measured 2026-12-14: about 2,000 entries back to the previous afternoon). A poll is **gap-free** only if it read an entry at or before the mark, and its run record says so.
 - A filing that fails is not stored, and the failure is recorded. The mark is held back to just before it, so the next poll tries it again.
+- A poll writes its `run_end` before it saves the mark (review note 1 of #1698). A poll stopped between the two has ended, and the next poll reads back to the older mark. A poll stopped before `run_end` never moved the mark, and its coverage line still counts: it reads as `STOPPED`, and with `continuous: false` it is a gap (ruling (c)).
+- A poll ends `PARTIAL` when a filing failed or a receipt transaction failed. A failed receipt leaves its keys `UNPROVEN` until the next run's sweep.
 - `reconcile --date` reads that night's SEC daily form index and stores any collected filing the polls missed. Such a filing is stored after its D and is late under rule 3. Each one is recorded as `missed_by_polls`, which measures the feed's completeness through the burn-in.
 
 **Proposed schedule** (for the operator's item 4 approval; nothing is installed here):
@@ -57,9 +59,57 @@ The fetched bytes are kept gzipped under the run directory, `raw/<date>/`.
 
 **It reads** no price, no outcome and no 2019–2025 D1 data.
 
-## 3. Producer 2: the forward price capture
+## 3. Producer 2: the forward price capture (`ingestion/d1_forward/price_capture.py`)
 
-Added by its own PR (plan step 4).
+**Stores** raw Tiingo daily bars into `d1_price_bars`, and each session's company list into `d1_snapshots` (`company_list`). It uses the existing key and plan; there is no paid upgrade.
+
+| Column | Source |
+|---|---|
+| `perma_ticker`, `request_ticker` | the id the request names: a company's Tiingo permanent id (`/tiingo/daily/<id>/prices`), or a fund's ticker |
+| `session_date` | the row's date |
+| `open`, `close`, `volume`, `div_cash`, `split_factor` | the raw fields, read exactly from the served text as decimals. Adjusted fields are never stored. A blank open is stored as null. A row with a blank close is not stored: the failure is recorded, and the bar reads as missing. |
+| `response_sha256` | the sha256 of the whole response the row came from |
+| `retrieved_at` (clock 3) | the database clock just after that response arrived |
+
+The responses are kept gzipped under the run directory, `raw/<session>/<run_id>.jsonl.gz`.
+
+**The candidates.**
+- Every company that the session's company list includes (`smallcap_universe.Company.included`: common shares of a US company, not a depositary receipt or a blank-check shell) and marks active. This is the same set the G3 builder's price files come from.
+- The 11 Select Sector SPDR funds of rule 4's table, and SPY, which rule 8's outcomes need. They are not in the company list, so they are keyed by ticker. Tiingo has never reused any of these tickers.
+- Ids passed with `--also` (`{id, from}`): stocks that left the company list before a horizon ended (rule 8). The E2 rule names them.
+
+About 5,800 companies at about 5 requests a second is a run of about 20 minutes, well inside 18:00–20:00. Each response holds about seven rows.
+
+**The company list** (`/tiingo/fundamentals/meta`).
+- Each record is `{"t": "tc", "permaTicker", "ticker", "name", "isActive", "isADR"}`, as served: the fields `analysis/smallcap_universe.py` reads. The whole list is checked as `smallcap_universe.load_companies` checks the served file (`price_capture.companies_from_rows`). That module is hash-pinned by the G3 receipts, so it is not edited.
+- A session's list is stored by its first run. Later runs that session reuse it and never take it again. So the list has one version per session, and a second run can never make a session's snapshot revised.
+- If the list cannot be read, the run uses the latest list stored on or before the session, records the fallback and ends `PARTIAL`.
+- The receipts design named the universe-and-identity run as this snapshot's producer. The capture takes it instead, because it needs the list first and the universe run reads the same stored version. That keeps the permanent ids the bars were captured under and the ids the identity run links in one place. The universe run reads the list stored by D.
+
+**Which bars a run asks for.**
+- The capture's session is the last regular session whose 18:00 New York time has passed on the database clock. GRID's Tiingo pull treats a session's bar as published from then, so a run never asks for a bar Tiingo may still be writing.
+- **Range.** Each candidate's range runs from a fixed origin through the capture's session. The origin is the earliest `warmup --start` in the run records, or the candidate's first stored bar if that is earlier. Before any warm-up, it is the last `LOOKBACK_SESSIONS` (7) sessions.
+- **Retries** (R1 of #1699's review). The run asks from the earliest session in the range with no stored bar. So every later run asks again for a missed bar, however old, as rule 8 requires ("each later scheduled run tries again"). It costs no extra request, since every candidate is asked for the session's bar anyway; only the response is longer. A session on which a company had no bar, such as a day before its listing inside the range, is asked for by every run. Tiingo serves nothing for it, and the response stays bounded by the range.
+- **Stored once.** It stores only bars whose key has no row yet. Rule 8 says a bar once stored "is never re-read to replace it", so the first stored version is the one every reader uses.
+- **Later versions** (R2). A served bar for a stored key is compared by row hash. When it differs, the run writes a `later_version` line (id, session, stored and served `row_sha256`, `response_sha256`) and stores nothing: "a later version is reported, not used". When it is the same, it is counted (`restated_same`). `run_end` counts both.
+- A candidate whose whole range is stored is not asked again. An `--also` id that is also a candidate is asked once, from the earlier start.
+
+**Failures.**
+- An HTTP error, a response that is not exactly Tiingo's daily file (`smallcap_universe.price_rows`), a bar with a blank close, or a failed receipt transaction is recorded, and the run ends `PARTIAL`.
+- A refused key (401 or 403) stops the run. What was read before the refusal is still stored.
+- A run that asked and got no answer at all ends `FAILED`.
+- `run_end` lists every candidate with no bar for the session (`session_bar_missing`) and records whether the run ended before D (`before_deadline`). A late close is therefore on record, as well as excluded.
+
+**Rule 7's maturing capture** (`analysis.d1_forward_rules.maturing_capture`). A horizon ending on session X is matured by the first scheduled `daily` capture that started after 20:00 on X and ran. "Ran" means it ended `OK` or `PARTIAL`: rule 7 says a capture that stores only some bars has run. "Scheduled" means the timer started it, which it records by passing `--scheduled`. A run started by hand stores bars and matures nothing, and neither does a `FAILED` capture or a `warmup` run. `price_capture matured --exit-session X` reports it.
+
+**Warm-up.** Rule 9's floor needs 60 stored bars before A, and rule 5's volatility window needs more. Rule 3 counts a bar stored and receipted before D, "whenever it was retrieved". So `warmup --start` loads each candidate's history once, before the burn-in.
+
+**Never before 2026.** No request asks for anything dated before `FORWARD_FLOOR`, 2026-01-01. A `warmup` or `--also` start before it is refused before any request is made, so no 2019–2025 price is read.
+
+**Proposed schedule** (for the operator's plan §6 item 5 approval; nothing is installed here):
+- `daily` at 18:10 New York time on every session;
+- `daily` again at 19:20. It stores the closes the first run could not;
+- one `warmup` before the burn-in, from at least 90 sessions back.
 
 ## 4. Producer 3: the forward universe-and-identity run at D
 
@@ -95,7 +145,7 @@ The span always ends at the sealing session. A span that met the conditions at a
 - every poll that started from 5 minutes before the previous session's actual close up to D was gap-free. From that instant on, an acceptance can have day 0 = S.
 
 Otherwise the run is `FAILED`, or `NOT_RUN` when no poll started in the window. Two kinds of run never affect S's status:
-- a poll that stopped before it read the feed claims no coverage and breaks nothing, because the next poll reads back past it;
+- a poll that stopped before it read the feed claims no coverage and breaks nothing, because the next poll reads back past it. A poll stopped after it read the feed, with no `run_end`, still counts by its coverage line (`polls_from_records`): a gap there fails S;
 - reconcile runs are never the scheduled run.
 
 Every acceptance with day 0 = S is before S's close minus 5 minutes, so the closing poll covers all of them.
