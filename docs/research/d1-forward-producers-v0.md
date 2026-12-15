@@ -172,7 +172,7 @@ The run has two steps per session S. Its decision rules are pure, in `analysis/d
 
 A reading made under another venue rule version makes the state unknown.
 
-**The venue history is a gap.** The collector stores venue filings from the day its timer starts. A company whose 8-A12B was filed years ago has no stored registration. For it, the rule's state is unknown and the event is (a), unless an 8-K or 10-K cover since then shows the listing. Before the burn-in, the older venue filings of the universe companies need loading once into `d1_edgar_filings`, through the collector's own fetch and reading. Rule 3 allows this: "older listing filings loaded before the window opens". That loader is not built here (§7).
+**The venue history is a gap.** The collector stores venue filings from the day its timer starts. A company whose 8-A12B was filed years ago has no stored registration. For it, the rule's state is unknown and the event is (a), unless an 8-K or 10-K cover since then shows the listing. Before the burn-in, the older venue filings of the universe companies need loading once into `d1_edgar_filings`, through the collector's own fetch and reading. Rule 3 allows this: "older listing filings loaded before the window opens". That loader is §7.
 
 ## 5. The four open edge cases, settled
 
@@ -235,27 +235,54 @@ Both cases are `EXCLUDED_INPUT`, counted under rule 3's one limit.
 
 Until a version is qualified, every key it receipts is `UNPROVEN` to the reader. The universe run's `decide` takes the qualified versions as an argument and has no default.
 
-## 7. Producer 4: the venue-history load (`ingestion/d1_forward/venue_history.py`, `d1-venue-history-v1`)
+## 7. Producer 4: the venue-history load (`ingestion/d1_forward/venue_history.py`, `d1-venue-history-v2`)
 
-**A fourth producer, not qualified.** Its rows read `UNPROVEN` to the reader (the R1 guard: a seen row's own version must be qualified) until a reviewer qualifies `d1-venue-history-v1` under §10.7 and it is added to the qualified-versions record (`docs/research/d1-qualified-versions.json`). Running it is a separate owner approval; nothing here ran against griddb.
+The load must land before B₀, not only before W₀. Otherwise the burn-in's events read `VENUE_UNKNOWN`, which is (a), and the final span cannot meet the 10 % limit. It writes through `venue_reading`, under the same venue `RULE_VERSION`, so its readings are not read as BREAK. It needs its own review and the owner's approval.
+
+**A fourth producer, not qualified.** Its rows read `UNPROVEN` to the reader (the R1 guard: a seen row's own version must be qualified) until a reviewer qualifies `d1-venue-history-v2` under §10.7 and it is added to the qualified-versions record (`docs/research/d1-qualified-versions.json`). Running it is a separate owner approval; nothing here ran against griddb.
 
 **Why a version of its own** (decided by the research owner, option A; note 3 of the #1700 review asked for it):
 - The collector v1 has no code to choose old filings: reading each company's submissions history, taking its listing and registration filings, and each stretch's first 8-K and first 10-K or 10-KT. That choice decides venue readings (a missed Form 25 reads as still listed).
-- Rows labelled `d1-edgar-collector-v1` but chosen by unreviewed code would defeat R1 and R3. So the load writes under `d1-venue-history-v1`, and the collector v1 and its qualification are untouched.
+- Rows labelled `d1-edgar-collector-v1` but chosen by unreviewed code would defeat R1 and R3. So the load writes under its own version, and the collector v1 and its qualification are untouched.
+
+**Why v2.** `d1-venue-history-v1` was NOT_QUALIFIED (#1129 comment 7726413302, finding Q1). EDGAR serves no `-index-headers.html` for filings accepted before about 2015, so v1 could store none of them. Its stored set was a subset of the selection, which can turn a readable venue into `VENUE_UNKNOWN`, and every run ended `PARTIAL`. v2 stores the whole selection. No pre-2015 filing is dropped.
 
 **What it stores, in `d1_edgar_filings`:**
-- **The row is the collector's row.** Each filing is fetched, parsed and read by `edgar_collector.collect` → `fetch_filing` → `venue_reading`, unchanged, under the same venue `RULE_VERSION`. Its readings are therefore never read as BREAK by rule.
 - **Companies:** the included companies (`Company.included`) of one stored company list, named by `--company-list`.
   - The list is read through the reader, trusting only the price capture's `d1-price-capture-v1` row, and must be `VISIBLE`.
   - The run record's `company_list` line names that row: its session, row id, body sha256, version and run.
-- **CIKs:** each company's ticker links to every CIK of every entity that ever held it. The links come from `security_master` and `security_identifiers`, read through the service's read-only connection and folded as `normalize_ticker` folds.
-  - One `company` line per company records its CIKs.
+- **CIKs:** each company's ticker links to every CIK of every entity that ever held it. The links come from `security_master` and `security_identifiers` (both its `cik` column and its `cik` rows), read through the service's read-only connection and folded as `normalize_ticker` folds.
+  - One `company` line per company records its CIKs. A company with no CIK is named in `run_end.unlinked` (code-review note 6).
   - Linking too many CIKs only costs requests; linking too few leaves a venue unknown.
 - **Filings,** from each CIK's EDGAR submissions history (every page), accepted before 00:00 New York time of `--until`:
   - every 8-A12B, Form 25 or 25-NSE, 10-12B, 8-K12B and 15-12B, amendments included;
   - `LV.cover_candidates` over the same history: each stretch's first 8-K (from 2019-05-02) and first 10-K or 10-KT (from 2010). The filing date is taken from the acceptance instant, as `venue_evidence` takes it.
+  - Filings at one instant order by accession, as `cover_candidates` and the universe run read them (tested with a same-day 8-A12B and Form 25 of one CIK).
 
   The choice is prefix-stable. So `--until` set to the collector's first session, plus the collector's later rows, gives the covers the whole history gives (tested). `--until` may not be after the database's date.
+
+**The two fetch paths.**
+- **Index-headers.** When EDGAR serves `<accession>-index-headers.html`, the filing is fetched, parsed and read by the collector's own `fetch_filing` → `venue_reading`, unchanged. The row is exactly the collector's row.
+- **Header.** When that page is HTTP 404, the filing is read from `<accession>.hdr.sgml` and its primary document:
+  - the header is parsed by `parse_hdr_sgml` with the collector's own SGML helpers, with the same refusals (accession, one form, Items, one CIK per filer block);
+  - `filer_sic` is each filer block's `ASSIGNED-SIC`, read by the collector's `sic_code`, the rule that reads the text rendering's line. A test stores a real 2019 8-K with both pages through both paths and gets identical content fields and `row_sha256`;
+  - the primary document is the submissions `primaryDocument`, through `LV.document_url`: the raw XML behind an `xsl…` rendering, and the full submission `<accession>.txt` when none is named;
+  - `venue_reading` reads it unchanged, under the same `RULE_VERSION`.
+- **The basis of what was fetched.** On the header path `source_url` is the `.hdr.sgml` URL, and `body_sha256` hashes the `.hdr.sgml` bytes followed by the document's bytes. Each `fetched` line names its `basis` (`index-headers` or `hdr.sgml`).
+
+**Date-only filings** (the owner's ruling, option A: no schema change). EDGAR's filings before about 2001–2002 carry a `FILING-DATE` and no `ACCEPTANCE-DATETIME`.
+- `acceptance_utc` is 00:00:00 New York time of `FILING-DATE`, the instant EDGAR's own submissions data gives these filings.
+- **The marker** is the run record's `date_only` line for the accession, together with `source_url` being the `.hdr.sgml` URL. The instant is a consequence of the marking, not the marker: a timed filing accepted at exactly 00:00:00 is not date-only (tested through index-headers and through a timed `.hdr.sgml`).
+- **The guard.** A row is date-only only when its `.hdr.sgml` has no `ACCEPTANCE-DATETIME`. A date-only filing within one year of `--until` is refused and recorded as a failure, so this class is never near any D.
+- **Clock 2** for this class is the filing date. It never decides visibility, because receipts do (receipts design §2).
+
+**Order of a run.**
+- `run_start` records the code's hashes, `dirty`, and the collector's status for the `--until` session from its run records (`collector_at_until`).
+- A `load` refuses unless `dirty` is `false`; `null` (git cannot say, as outside a checkout) is refused too.
+- The input checks follow: `--until`, then the company list.
+- Only then the start-of-run sweep (receipts for rows a crash left unreceipted), so a refused run writes nothing.
+
+**The `--until` gap** (code-review note 2). The load stores filings accepted before 00:00 New York time of `--until`; the collector covers the rest. The run approval must show the collector gap-free from 00:00 ET of `--until`, through its session statuses from that session on, and record that check. `collector_at_until` is the first of those statuses, recorded for the approval, never a refusal here.
 
 **Idempotent, a one-time load.**
 - An accession already stored, by any version, is never fetched or stored again. Each one gets an `already_stored` line. So no key gets a second version and reads as revised.
@@ -263,14 +290,16 @@ Until a version is qualified, every key it receipts is `UNPROVEN` to the reader.
 - A filing or submissions history that fails is recorded, its CIK is listed in `incomplete_ciks`, and the run ends `PARTIAL`. A later run tries again.
 - HTTP 403 ends the run `BLOCKED`.
 
-**Polite, free EDGAR access.** It uses the repository's SEC identity and fetcher at half the SEC's rate, with no retry around a 403. That is one submissions request per CIK (plus older pages), and one or two requests per stored filing.
+**Polite, free EDGAR access.** It uses the repository's SEC identity and fetcher at half the SEC's rate, with no retry around a 403. That is one submissions request per CIK (plus older pages), and two or three requests per stored filing (one more for a filing with no index-headers page).
+
+**Real pages in the tests.** `tests/fixtures/d1_venue_history/` holds EDGAR's pages as served on 2026-12-15, with a manifest of each URL, status and sha256: a 1997 date-only 8-A12B, a 2003 timed 8-A12B/A and a 2014 10-K header (their index-headers pages 404), and a 2019 8-K with both pages.
 
 **The commands:**
 - `--dry-run` reads the list, the links and the submissions and records `would_store` lines. It writes nothing to the database (no sweep, row or receipt) and fetches no filing.
 - `--limit N` loads only the first N included companies, for a staged first run.
 
 **The record entry it needs once qualified** (do not add it before the verdict):
-- `version`: `d1-venue-history-v1`; `kind`: `producer`; `producer`: `venue_history`;
+- `version`: `d1-venue-history-v2`; `kind`: `producer`; `producer`: `venue_history`;
 - `named_files`: every file of `venue_history.CODE`, each with its sha256 at the reviewed commit;
 - `unnamed_deciding_files`: none known; the reviewer confirms;
 - `reviewed_commit`, `verdict`, `verdict_url`, `reviewer_session`.
