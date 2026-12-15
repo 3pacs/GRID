@@ -115,6 +115,8 @@ About 5,800 companies at about 5 requests a second is a run of about 20 minutes,
 
 The run has two steps per session S. Its decision rules are pure, in `analysis/d1_forward_universe.py`. It reads the stores through `ingestion/d1_forward/reader.py`, the strict replay at a cutoff.
 
+**The qualified versions** (all three producers and the reader, since the 7723061145 verdict) are recorded in [`d1-qualified-versions.json`](d1-qualified-versions.json), and `decide --qualified` reads them from it: see [`d1-qualified-versions-v0.md`](d1-qualified-versions-v0.md).
+
 **Version `d1-universe-run-v2`** (after the §10.7 qualification on #1129 found v1 not qualified; no v1 row exists).
 
 *The reader adds two guards of the receipts design §9* to `d1_visibility.visible_at`. They live in `reader.py`, because the qualified collector's and capture's versions name `d1_visibility.py` and `store.py`, and those files stay unchanged.
