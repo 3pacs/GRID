@@ -1244,6 +1244,24 @@ def _cftc_current_report_date(now: datetime) -> date:
     return best_report_date
 
 
+# The tiingo backstop is held 18:00-20:15 America/New_York, every day (GRID #1129;
+# owner decision 2026-12-15 on the #1709 review). The forward-D1 price capture
+# reads Tiingo from 18:10 to before 20:00 ET on the same key, and
+# ingestion/scheduler.py's Tiingo_Prices slot moved to 20:05 ET to leave it that
+# window. A backstop tick inside it would find the session's bars missing and
+# do the whole pull itself, which is the collision the move avoids. A held tick
+# is "not due", so the next tick after 20:15 runs it (SKIPPED while the 20:05
+# worker holds the shared advisory lock).
+TIINGO_BACKSTOP_HOLD_ET = (18 * 60, 20 * 60 + 15)  # [start, end) minutes after midnight, New York
+
+
+def tiingo_backstop_held(now: datetime) -> bool:
+    """True inside the tiingo backstop's 18:00-20:15 New York hold."""
+    et = now.astimezone(_CFTC_ET)
+    minute = et.hour * 60 + et.minute
+    return TIINGO_BACKSTOP_HOLD_ET[0] <= minute < TIINGO_BACKSTOP_HOLD_ET[1]
+
+
 def _cftc_cot_is_due(last_success: datetime | None, now: datetime) -> bool:
     """Fail-closed weekly release gate for cftc_cot.
 
@@ -1411,6 +1429,7 @@ PULLER_REGISTRY: list[dict[str, Any]] = [
     # seconds), stops cleanly on the auto-wired should_continue deadline
     # (PARTIAL, retried next tick), and shares one advisory lock with
     # grid-scheduler's daily Tiingo worker (SKIPPED while that holds it).
+    # Held 18:00-20:15 New York (tiingo_backstop_held, GRID #1129).
     {"name": "tiingo",            "mod": "ingestion.tiingo_pull",              "cls": "TiingoPuller",             "method": "pull_incremental", "freq_h": 4,  "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env"},
     {"name": "tiingo_news",       "mod": "ingestion.tiingo_news_pull",         "cls": "TiingoNewsPuller",         "method": "pull_all",      "freq_h": 6,  "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env"},
     {"name": "tiingo_fundamentals","mod": "ingestion.tiingo_fundamentals_pull","cls": "TiingoFundamentalsPuller", "method": "pull_all",      "freq_h": 24, "timeout_s": 120, "api_key": "TIINGO_API_KEY", "api_key_mode": "env",
@@ -1927,6 +1946,10 @@ class SmartScheduler:
             if last is not None and hasattr(last, "tzinfo") and last.tzinfo is None:
                 last = last.replace(tzinfo=timezone.utc)
             return _cftc_cot_is_due(last, datetime.now(timezone.utc))
+
+        # tiingo: never inside the D1 capture's window (see TIINGO_BACKSTOP_HOLD_ET).
+        if name == "tiingo" and tiingo_backstop_held(datetime.now(timezone.utc)):
+            return False
 
         # Never run before → definitely due
         if state is None:
