@@ -4,6 +4,17 @@ A reader reads every row of each key, recomputes each row's version hash (a snap
 every receipt of the key, and applies ``analysis.d1_visibility.visible_at`` with the reviewer-qualified producer
 versions. A key with no row at all is ``missing``, which is not the same as ``NOT_VISIBLE`` (rows stored after C).
 
+Two guards of the receipts design §9 sit here, not in ``d1_visibility`` (whose code the qualified collector and
+capture name):
+
+* **A row's own producer version** (R1 of the §10.7 qualification on #1129). ``visible_at`` checks the receipt's
+  version. Every producer's start-of-run sweep receipts any unreceipted key of its stores under its own version,
+  whatever version wrote the row. So a key is never ``VISIBLE`` on a seen row whose ``producer_version`` is not
+  qualified: it reads ``UNPROVEN``, "until a qualified producer receipts them again".
+* **A row whose hash cannot be computed** (R2). A ``row_sha256`` or a decompression that raises (a ``filer_sic``
+  that does not cover the filer CIKs, say, which the CHECK does not catch) marks that row's content not
+  consistent, so the key reads ``INCONSISTENT`` rather than the reader raising.
+
 Reads only, as any role with ``SELECT`` on the four tables. All SQL is constant text with bound parameters.
 """
 
@@ -45,6 +56,7 @@ class Read:
     status: str  # a Visibility status, or MISSING
     rows: tuple[Mapping[str, Any], ...] = ()  # the visible versions, by row_id
     stored: tuple[Mapping[str, Any], ...] = ()  # every row of the key, by row_id (receipted or not, any time)
+    reason: str = ""  # why the reader overrode ``visible_at`` (``UNQUALIFIED_ROW``), else empty
 
     @property
     def one(self) -> Mapping[str, Any] | None:
@@ -70,10 +82,18 @@ def _key(store: str, row: Mapping[str, Any]) -> str:
     return f"{row['kind']}|{row['session_date'].isoformat()}"
 
 
+UNQUALIFIED_ROW = "UNQUALIFIED_ROW"
+
+
 def _content_ok(store: str, row: Mapping[str, Any]) -> bool:
-    if store == "d1_snapshots":
-        return hashlib.sha256(gzip.decompress(bytes(row["body"]))).hexdigest() == row["body_sha256"]
-    return V.row_sha256(store, row) == row["row_sha256"]
+    """Whether a row's stored version hash matches its content. A hash or decompression that raises is a row
+    whose content is not consistent (R2), never an error of the read."""
+    try:
+        if store == "d1_snapshots":
+            return hashlib.sha256(gzip.decompress(bytes(row["body"]))).hexdigest() == row["body_sha256"]
+        return V.row_sha256(store, row) == row["row_sha256"]
+    except Exception:  # noqa: BLE001 - any failure to recompute the hash is an inconsistent row
+        return False
 
 
 def _receipts(conn: Any, store: str, keys: Sequence[str]) -> dict[str, list[V.Receipt]]:
@@ -97,7 +117,11 @@ def _replay(store: str, keys: Iterable[str], rows: Mapping[str, list[Mapping]], 
         stored = [V.StoredRow(store, k, r["row_id"], r["stored_at"], _content_ok(store, r)) for r in got]
         vis = V.visible_at(receipts.get(k, []), stored, at, accepted_producers=accepted)
         by_id = {r["row_id"]: r for r in got}
-        out[k] = Read(k, vis.status, tuple(by_id[i] for i in vis.row_ids), tuple(by_id[i] for i in sorted(by_id)))
+        every = tuple(by_id[i] for i in sorted(by_id))
+        if vis.status == V.VISIBLE and any(by_id[i]["producer_version"] not in accepted for i in vis.row_ids):
+            out[k] = Read(k, V.UNPROVEN, (), every, UNQUALIFIED_ROW)  # R1: never VISIBLE on an unqualified row
+            continue
+        out[k] = Read(k, vis.status, tuple(by_id[i] for i in vis.row_ids), every)
     return out
 
 

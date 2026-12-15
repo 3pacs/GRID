@@ -296,3 +296,28 @@ def test_an_event_with_no_available_bars_carries_their_states(tmp_path):
             P2: {DAY0: "missing"}}
     got = UR.price_states(_event(), ident, [alfa, brav], bars)
     assert got == {P1: {S.EXCLUDED_LATE_INPUT: 2, S.EXCLUDED_UNKNOWN_AVAILABILITY: 1}}
+
+
+@pytest.mark.parametrize(("rc", "out", "rev", "want"), [(0, " M analysis/d1_selection.py\n", "abc", True),
+                                                        (0, "", "abc", False), (128, "", "abc", None),
+                                                        (0, "", None, None)])
+def test_the_code_identity_says_whether_a_named_file_differs_from_the_revision(monkeypatch, rc, out, rev, want):
+    # R3 of the §10.7 qualification: a dirty-tree flag next to the file hashes and the revision
+    import subprocess
+    from types import SimpleNamespace
+
+    from ingestion.d1_forward import store as ST
+    from ingestion.d1_forward import universe_run as UR
+
+    monkeypatch.setattr(ST, "code_identity", lambda paths: {"files_sha256": dict.fromkeys(paths, "h"),
+                                                            "revision": rev})
+    asked = []
+
+    def run(cmd, **kw):
+        asked.append(cmd)
+        return SimpleNamespace(returncode=rc, stdout=out)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    got = UR.code_identity()
+    assert got["dirty"] is want and set(got["files_sha256"]) == set(UR.CODE)
+    assert asked[0][-len(UR.CODE):] == list(UR.CODE)  # only the named files are checked

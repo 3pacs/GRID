@@ -33,6 +33,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -57,12 +58,17 @@ from ingestion.d1_forward import store as ST
 from intelligence.people_events_pipeline.rules import normalize_ticker
 
 PRODUCER = "universe_run"
-PRODUCER_VERSION = "d1-universe-run-v1"
+PRODUCER_VERSION = "d1-universe-run-v2"
 SNAPSHOT_KIND = "security_master"
 ET = S.ET
+#: Every file whose code decides this producer's output (R3 of the §10.7 qualification on #1129): a qualified
+#: version names these files' hashes.
 CODE = ("ingestion/d1_forward/universe_run.py", "ingestion/d1_forward/reader.py", "ingestion/d1_forward/store.py",
         "analysis/d1_forward_universe.py", "analysis/d1_forward_rules.py", "analysis/d1_universe.py",
-        "analysis/d1_listing_venue.py", "analysis/d1_visibility.py", "ingestion/d1_forward/price_capture.py")
+        "analysis/d1_listing_venue.py", "analysis/d1_visibility.py", "ingestion/d1_forward/price_capture.py",
+        "analysis/d1_selection.py", "analysis/smallcap_universe.py", "intelligence/people_events_pipeline/rules.py")
+#: The failure stage of a stored version whose body or record does not parse (it gates as unknown availability).
+UNREADABLE = "unreadable"
 #: The forms the venue rule reads: listing and registration filings, 8-K covers and annual-report covers.
 VENUE_FORMS = (*LV.COVER_FORMS, *LV.REG_FORMS, *LV.REM_FORMS, *LV.BREAK_FORMS, *LV.ANNUAL_FORMS)
 
@@ -123,6 +129,21 @@ def _iso(t: datetime | None) -> str | None:
     return None if t is None else ST._iso(t)
 
 
+def code_identity() -> dict:
+    """``store.code_identity`` of :data:`CODE`, with ``dirty``: whether git reports any of those files changed
+    from the recorded revision (R3). None when git cannot say. A run with ``dirty: true`` ran code its revision
+    does not name, so its record cannot rest on that revision's qualification; the file hashes still name it."""
+    out = ST.code_identity(CODE)
+    root = Path(ST.__file__).resolve().parents[2]
+    try:
+        res = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", "--",
+                              *CODE], capture_output=True, text=True, timeout=10, check=False)
+        out["dirty"] = bool(res.stdout.strip()) if res.returncode == 0 and out.get("revision") else None
+    except (OSError, subprocess.SubprocessError):
+        out["dirty"] = None
+    return out
+
+
 def _run_id(mode: str) -> str:
     return f"{PRODUCER}-{mode}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
 
@@ -174,7 +195,7 @@ def snapshot(engine: Any, read: Any, root: Path, session: date, *, run_id: str |
     with ST.RunLog(root, PRODUCER, PRODUCER_VERSION, run_id) as log:
         started = ST.db_now(engine)
         log.write("run_start", mode="snapshot", started_db=_iso(started), session=session.isoformat(),
-                  code=ST.code_identity(CODE))
+                  code=code_identity())
         fields: dict[str, Any] = {}
         try:
             for r in ST.sweep(engine, "d1_snapshots", producer_version=PRODUCER_VERSION, run_id=run_id):
@@ -271,7 +292,7 @@ def decide(engine: Any, root: Path, session: date, *, qualified: Sequence[str], 
     run_id = run_id or _run_id("decide")
     with ST.RunLog(root, PRODUCER, PRODUCER_VERSION, run_id) as log:
         log.write("run_start", mode="decide", started_db=_iso(now), session=session.isoformat(), cutoff=_iso(d),
-                  qualified=sorted(qualified), rerun_of=first, code=ST.code_identity(CODE))
+                  qualified=sorted(qualified), rerun_of=first, code=code_identity())
         try:
             decisions = _decide(engine, log, session, d, qualified, cal)
         except Exception as exc:  # noqa: BLE001 - recorded
@@ -290,7 +311,11 @@ def _decide(engine: Any, log: ST.RunLog, session: date, d: datetime, qualified: 
     reads = RD.read_filings(engine, accs, d, qualified)
     events: list[FU.Event] = []
     for a in accs:
-        got = _event(a, reads[a], cal)
+        try:
+            got = _event(a, reads[a], cal)
+        except Exception as exc:  # noqa: BLE001 - a stored row that does not parse: recorded, never a session failure
+            log.write("failure", stage=UNREADABLE, accession=a, error=type(exc).__name__, reason=ST._short(exc))
+            continue
         if got is not None and got[1] == session:
             events.append(got[0])
     log.write("events", session=session.isoformat(), accessions=len(accs), events=len(events))
@@ -302,14 +327,21 @@ def _decide(engine: Any, log: ST.RunLog, session: date, d: datetime, qualified: 
     gate = next((x.exclusion for x in (sm, cl) if x.exclusion is not None), None)
     log.write("inputs", security_master=sm.status, company_list=cl.status,
               company_list_session=None if list_day is None else list_day.isoformat())
-    ident = _identity(RD.snapshot_records(sm.one)) if sm.one is not None else None
+    ident, listed = None, None
+    try:  # a version whose body parses as no records of its kind gates the session as unknown (never raises)
+        ident = _identity(RD.snapshot_records(sm.one)) if sm.one is not None else None
+        listed = PC.companies(RD.snapshot_records(cl.one)) if cl.one is not None else None
+    except Exception as exc:  # noqa: BLE001 - recorded
+        log.write("failure", stage=UNREADABLE, input="snapshot", error=type(exc).__name__, reason=ST._short(exc))
+        ident, listed = None, None
+        gate = gate or S.EXCLUDED_UNKNOWN_AVAILABILITY
     files: list[G3.PriceFile] = []
     bars: dict[str, dict[date, FU.Bar | str]] = {}
     companies: list[Any] = []
-    if ident is not None and cl.one is not None:
+    if ident is not None and listed is not None:
         held = {r.ticker for c in {c for e in events for c in e.ciks} for r in
                 ident.tickers.get(ident.entity_of_cik.get(c, ""), [])}
-        companies = [c for c in PC.companies(RD.snapshot_records(cl.one)) if c.included
+        companies = [c for c in listed if c.included
                      and normalize_ticker(c.ticker) in held]
         earliest = min(S._sessions_ending(S.prev_close_date(e.acceptance, cal), S.VOL_CLOSES + 5, cal)[0]
                        for e in events)
