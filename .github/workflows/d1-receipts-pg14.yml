@@ -23,6 +23,7 @@ on:
       - "tests/test_d1_visibility_receipts_pg.py"
       - "analysis/d1_visibility.py"
       - "analysis/d1_forward_rules.py"
+      - "analysis/d1_forward_universe.py"
       - "ingestion/d1_forward/**"
       - "tests/d1_forward_support.py"
       - "tests/test_d1_forward_*_pg.py"

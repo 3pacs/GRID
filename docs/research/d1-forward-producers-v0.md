@@ -111,13 +111,59 @@ About 5,800 companies at about 5 requests a second is a run of about 20 minutes,
 - `daily` again at 19:20. It stores the closes the first run could not;
 - one `warmup` before the burn-in, from at least 90 sessions back.
 
-## 4. Producer 3: the forward universe-and-identity run at D
+## 4. Producer 3: the forward universe-and-identity run at D (`ingestion/d1_forward/universe_run.py`)
 
-Added by its own PR (plan step 5).
+The run has two steps per session S. Its decision rules are pure, in `analysis/d1_forward_universe.py`. It reads the stores through `ingestion/d1_forward/reader.py`, the strict replay at a cutoff.
+
+**`snapshot`, before D.** Proposed for 19:52 New York time, after the closing EDGAR poll.
+- **Rows read.** It reads the `security_master` and `security_identifiers` rows the identity run will read:
+  - the entities of every CIK on an 8-K or 8-K/A stored since the previous session's close less a day;
+  - every entity that ever held a ticker one of those entities held, folded as `normalize_ticker` folds it. These are the claimants G3's `Identity.owner_of` weighs.
+- **Records.** The records have the G3 export's shape: `{"t": "sm", entity_id, cik, name, is_active, delisted_at, source}` and `{"t": "si", entity_id, id_scheme, id_value, valid_from, valid_to, is_primary, conflict_flag, source}`, for cik and ticker rows. They are stored as `security_master|S`, with a receipt.
+- **Roles.** `grid_d1_writer` cannot read `security_master`. So the service's own connection reads it, in a `READ ONLY` transaction. The writer stores only the snapshot.
+- **One version.** A session's snapshot is taken once, so it has one version. All of S's day-0 8-Ks were accepted before S's close less 5 minutes, and the 19:45 closing poll has stored them. An 8-K stored after the snapshot has no identity rows, and that event is (a).
+
+**`decide`, at or after D.** Proposed for 20:01.
+- **Before D.** It refuses to run before D, because a receipt still to come could carry a `visible_by` at or before D.
+- **What it replays.** It replays every input at C = D, with the reviewer-qualified producer versions (`--qualified`, required):
+  - each 8-K whose day 0 is S;
+  - the `security_master` snapshot;
+  - the company list stored by the price capture: the latest on or before S that existed at D. A list stored only after D is skipped for the one before it (review note 2 of #1700). A list in any other state (unproven, revised, inconsistent) gates the session's events by that state;
+  - each candidate company's window and day-0 bars;
+  - each filer's venue filings.
+- **Classes.** It classes each event in rule 9's order and writes one `decision` line per event to the run record. The line carries the class, the selection status, the kind of exclusion, the reason, the linked permanent id and CIKs, the sector ETF and the median dollar volume. The run record also holds counts by family, class and kind.
+- **Scope.** The strength, direction and bucket of a read event belong to the selection and the E2 rule. An 8-K stored after the run is counted late by the look, from the stores (ruling (a)).
+- **One decision log per session** (note 4). A session's decision log is its first `decide` run that ends `OK` (`decision_log`); its `run_end` says `decision_log: true`. Another run needs `--rerun`. It replays the same inputs at the same C = D, adding only 8-Ks stored after D as late, and it is recorded with `rerun_of`, but it is not the log the selection reads.
+- **Price files are built from bars available at D** (note 1). Identity uses only facts known by D, so `PriceFile.first` and `last` come from bars available at D. When the capture's bars are all late or unproven, G3's identity finds no price file and the event reads (a) `NO_PRICE_FILE_AT_A`. When only the window's first bars are, it reads missing `INSUFFICIENT_HISTORY`. Rule 3 would name those by the bars' state. The class is the same: never read, never below the floor, and counted under the one limit. For the burn-in's counts by kind, the decision line of such an event carries `price_states`: for each matching permanent id, its window bars not available at D, counted by state. A capture outage shows there.
+- **Identity coverage** (note 5). Identity depends on `security_master` holding the filers' CIKs when the 19:52 snapshot reads it. A new registrant missing from it is (a) `NO_SECURITY_MASTER`, and the burn-in counts show the rate.
+
+**The order** (`analysis/d1_forward_universe.decide`):
+1. **The event's own 8-K** (ruling (a)).
+2. **(b)**: for every filer, `proof_not_listed` at A, on venue filings available by D.
+3. **The identity inputs.**
+   - If the `security_master` snapshot or the company list is not one version at D, the event takes that snapshot's exclusion.
+   - Otherwise the event is linked with G3's own `_resolve_cik` and co-registrant rule. No link, an ambiguous link, or filers linking different securities is (a).
+4. **History and the floor.**
+   - A short history (the first available bar is after the window's first session) is missing input.
+   - A window bar that is late, unknown, revised or missing excludes the event by its kind. So does a bar with volume and no positive close (missing input).
+   - Otherwise a median below $20M is outside and below the floor.
+5. **Not eligible.** A zero day-0 move on rule 5's adjusted closes, from P−1 through day 0, makes the event not eligible. If a bar of that move is not available, the event is excluded by the bar's kind. A zero or missing price is missing input.
+6. **Read** when every linked filer is listed through the request (`venue_status`) and the sector maps (ruling (d)).
+7. **Otherwise input-excluded**: (a) for the venue, then a missing or unmapped SIC.
+
+**Reused, not edited.** `analysis/d1_universe.py` (G3), `analysis/d1_listing_venue.py` and `analysis/smallcap_universe.py` are hash-pinned by the G3 and G15 receipts. The run imports their functions: `Identity` (fed the snapshot's records as the JSON lines it reads), `PriceFile`, `_resolve_cik`, `window_values`, `FLOOR_USD`, `family_of`, `proof_not_listed`, `venue_status` and `cover_candidates`. It edits none of them.
+
+**Venue evidence.** The evidence is the collector's stored readings (`cover_12b`):
+- every listing or registration filing;
+- the covers `cover_candidates` selects: the first 8-K cover and the first 10-K or 10-KT cover of each stretch.
+
+A reading made under another venue rule version makes the state unknown.
+
+**The venue history is a gap.** The collector stores venue filings from the day its timer starts. A company whose 8-A12B was filed years ago has no stored registration. For it, the rule's state is unknown and the event is (a), unless an 8-K or 10-K cover since then shows the listing. Before the burn-in, the older venue filings of the universe companies need loading once into `d1_edgar_filings`, through the collector's own fetch and reading. Rule 3 allows this: "older listing filings loaded before the window opens". That loader is not built here (§7).
 
 ## 5. The four open edge cases, settled
 
-The revision 10 review (#1693, comment 7679839988, note 1) left four cases open "to be settled in the producer or E2 review before W₀". Each ruling below is fixed before any forward event exists, reads no outcome, and is the more conservative reading where two were possible. The code form is `analysis/d1_forward_rules.py` (a, b, c) and the universe run's PR (d). Each has its own tests.
+The revision 10 review (#1693, comment 7679839988, note 1) left four cases open "to be settled in the producer or E2 review before W₀". Each ruling below is fixed before any forward event exists, reads no outcome, and is the more conservative reading where two were possible. The code form is `analysis/d1_forward_rules.py` (a, b, c) and `analysis/d1_forward_universe.py` (d). Each has its own tests.
 
 **(a) A late 8-K against rule 9's order.** Rule 3 says an 8-K stored after D is "input-excluded as late, and counted". Rule 9's order classes (b) first.
 
@@ -152,7 +198,20 @@ Every acceptance with day 0 = S is before S's close minus 5 minutes, so the clos
 
 *Ruling, "stored by" an instant L* (a look, or a window-open seal; `stored_by`): an 8-K is stored by L when a receipt from a qualified collector version, with `visible_by <= L`, saw a row of it. L is the database clock instant the look's or the seal's reader records when it takes its snapshot. A row stored but not yet receipted at L counts as stored later, and is reported. That keeps the count reproducible from the stores alone, whenever it is recomputed.
 
-**(d) A linking filer with no SIC beside one whose SIC maps.** Settled in the universe-and-identity run's PR (§4).
+**(d) A linking filer with no SIC beside one whose SIC maps.** Rule 4 reads the sector "for the filer whose security the identity run links". It says codes that map to different ETFs make the event an unmapped SIC. It does not say what happens when one linking filer has no code.
+
+*Ruling* (`event_sector`):
+- every filer that links to the event's security must have a SIC code in the header;
+- every one of those codes must map, all to the same ETF.
+
+Outcomes:
+- a linking filer with no code makes the event a **missing SIC**, even when another linking filer's code maps;
+- an unmapped code, or codes that map to different ETFs, make it an **unmapped SIC**;
+- filers that do not link are not read.
+
+Both cases are `EXCLUDED_INPUT`, counted under rule 3's one limit.
+
+*Why:* two filers that link the same security are co-registrants of it, and neither one's code is more the security's than the other's. Taking whichever code maps would let a missing header field pass silently. Counting it shows the gap in the burn-in.
 
 ## 6. What the reviewer checks before qualifying a producer version (§10.7)
 
@@ -161,4 +220,13 @@ Every acceptance with day 0 = S is before S's close minus 5 minutes, so the clos
 - Its run records name the reviewed code: the files' sha256 in each `run_start` line.
 - Its stored fields follow the source rules above. The PostgreSQL tests store, receipt and replay through the migration's own schema, as the writer role.
 
-Until a version is qualified, every key it receipts is `UNPROVEN` to the reader.
+Until a version is qualified, every key it receipts is `UNPROVEN` to the reader. The universe run's `decide` takes the qualified versions as an argument and has no default.
+
+## 7. Not built here
+
+- **The venue-history load** (note 3 of the #1700 review). It loads each universe company's older listing filings once into `d1_edgar_filings`:
+  - the 8-A12B, Form 25, Forms 10-12B, 8-K12B and 15-12B;
+  - each stretch's actual first 8-K and first 10-K or 10-KT cover. Until the load, `cover_candidates` sees the first *stored* 8-K of a stretch, not the first filed one.
+
+  The load must land before B₀, not only before W₀. Otherwise the burn-in's events read `VENUE_UNKNOWN`, which is (a), and the final span cannot meet the 10 % limit. The qualified collector version must write it, through `venue_reading`, under the same venue `RULE_VERSION`, so its readings are not read as BREAK. It needs its own PR, its own review and the owner's approval.
+- **The timers** (plan §6 items 4–6), **reviewer qualification** of each producer version (§10.7), and **the burn-in** (item 9) are each a separate owner approval.
