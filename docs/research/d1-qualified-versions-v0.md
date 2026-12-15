@@ -15,6 +15,7 @@ One entry for each version a reviewer qualified. Every field is taken from the t
 | `d1-edgar-collector-v1` | `906ce4d1`, re-confirmed unchanged at `c614ec95` | [7722365001](https://github.com/3pacs/GRID/issues/1129#issuecomment-7722365001), QUALIFIED_WITH_NOTES |
 | `d1-price-capture-v1` | `906ce4d1`, re-confirmed unchanged at `c614ec95` | [7722365001](https://github.com/3pacs/GRID/issues/1129#issuecomment-7722365001), QUALIFIED_WITH_NOTES |
 | `d1-universe-run-v2` | `c614ec95` | [7723061145](https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145), QUALIFIED_WITH_NOTES |
+| `d1-venue-history-v2` | `9093ed4f` | [7727667047](https://github.com/3pacs/GRID/issues/1129#issuecomment-7727667047), QUALIFIED_WITH_NOTES |
 | `reader` (`reader.py` with `d1_visibility.py`) | `c614ec95` | [7723061145](https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145), QUALIFIED_WITH_NOTES |
 
 Each entry also holds the file hashes:
