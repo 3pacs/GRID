@@ -55,6 +55,37 @@ Every `e2-costs-v1` class is copied unchanged (a test checks the parsed values a
 
   Every substituted leg is listed in `substituted_legs`.
 
+  **D2-H2 must name it.** If D2-H2 ever goes through E2, its adapter must call the class with
+  `missing_exit_quote="fly-shadow/1"`. D0 §6.4 says D2-H2 keeps fe8318a's own inclusion rule, so the default
+  `exclude` would drop sessions that the H2 producer grades, and E2's counts would regrade H2. The version that
+  adds that adapter must pin this with a test.
+
+## Quote rules that are NOT in this class
+
+This class prices whatever bid/ask it is given. It checks only these:
+
+- the quote is readable (a finite number pair);
+- a short bid and a long ask at entry are each > 0;
+- every leg is present, under the missing-exit-quote rule above.
+
+It does **not** apply the inclusion rules below, and it prices a crossed quote (`ask < bid`) rather than refusing
+it:
+
+| Rule | Where it lives |
+|---|---|
+| Quote in force at or before the mark | D0 §6.3 |
+| Maximum quote age, 60 s per leg | D0 §6.3 and §6.4 (operational) |
+| Maximum spread, $0.20 or 50 % of the leg's mid, whichever is larger | D0 §6.3 |
+| `bid > 0` and `ask >= bid` on every leg at every judged mark | D0 §6.4 (operational) |
+| All four legs meet the above at the same mark | D0 §6.3 (simultaneous availability) |
+| D2-H2's own inclusion rule (entry line 15:00–15:02, exit line up to 3 min back, early-close skip) | fe8318a and its corrections (gex `agentic-20261105/fly-shadow/`), kept by D0 §6.4 |
+
+These are inclusion rules, not cost rules.
+
+- **Any future D0 cell.** Its adapter must apply them before calling this class, and record each failure as
+  `EXCLUDED_INPUT` with its reason.
+- **D2-H2.** fe8318a's own inclusion rule governs, not the §6.3 list (§6.4).
+
 ## Parity
 
 The float order is the fly-shadow/1 grader's (gex `fly_shadow.py`, blob `8cfa03b1`). `tests/test_e2v2_options_cost_class.py`

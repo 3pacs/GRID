@@ -151,12 +151,21 @@ the contract.
   with e2v2 imported and used. The two runs write the same ledger, anchor and view bytes. The same inputs scored
   under the v2 cost model give identical metrics and aggregates.
 
+- **Quote rules are not in the class.** The §6.3/§6.4 inclusion rules sit outside the class: the quote in force
+  at or before the mark, age ≤ 60 s, the spread cap, `bid > 0` and `ask ≥ bid` on every leg, and simultaneous
+  availability. The class prices any readable bid/ask, including a crossed quote. Any future D0-cell adapter must
+  apply those rules first and record the failures as `EXCLUDED_INPUT`. For D2-H2, fe8318a's own inclusion rule
+  governs (§6.4). `evals/e2v2/README.md` lists each rule and where it lives.
+
 Open owner questions at implementation:
 
 1. Item 2 above (whether D2-H2 ever goes through E2). The implementation keeps H2 untouched: if H2 goes through E2,
    v2 recomputes H2's registered arithmetic and does not regrade it.
 2. The float-order change from edge6 to fly-shadow/1.
-3. Whether D2-H2 through E2 uses the fe8318a substitution, or §6.3 exclusion.
+3. Settled by D0 §6.4 (review of #1730). D2-H2 keeps fe8318a's own inclusion rule. So if D2-H2 ever goes through
+   E2, its adapter must name `missing_exit_quote="fly-shadow/1"`. Otherwise the default `exclude` would drop
+   sessions that H2's producer grades, and E2 would regrade H2. The version that adds that adapter pins this with a
+   test.
 4. Whether to add a broker-fee sensitivity. $0.03 per contract is below the E2 "conservative by construction"
    principle.
 
