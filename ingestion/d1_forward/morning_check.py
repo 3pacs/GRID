@@ -1,0 +1,347 @@
+"""Forward D1: the morning check of the previous session (GRID #1129; the follow-up of the #1722 review).
+
+Each weekday morning (07:00 New York time, ``grid-d1-morning-check.timer``) it checks the previous weekday S. If S is
+not a regular session it says so and exits 0. Otherwise it checks, reading only:
+
+1. **collector**: ``edgar_collector status --session S`` (ruling (c)): ``OK``, or ``FAILED``/``NOT_RUN`` and why.
+2. **capture**: a scheduled ``daily`` capture of S ended ``OK`` or ``PARTIAL``, with its counts
+   (``session_bar_missing``, ``failed``, ...).
+3. **universe run**: S's ``snapshot`` ended ``OK`` with ``before_deadline: true``, and a ``decide`` ended ``OK`` with
+   ``decision_log: true``.
+4. **audit**: ``qualified_versions audit-run --session S`` is trusted (the decision log's ``run_start`` rests on the
+   record, with ``dirty: false``), with ``tally``'s counts.
+5. **records**: ``verify-records`` finds no broken chain, for every producer's run records.
+6. **units**: no ``grid-d1-*`` unit has failed (``systemctl --state=failed``), this check's own unit excepted.
+7. **reconcile**: the reconcile of S's calendar day ran (``OK`` or ``PARTIAL``), with its ``missed_by_polls``.
+8. **raw size**: the size of each producer's ``raw/`` directory, as ``du`` counts it. Never red.
+
+It needs no database and no writer password: every check reads the producers' run records under the D1 run
+directory (``GRID_D1_RUN_DIR``), through the same functions the producers' own CLIs call. It never takes a producer's
+lock and never writes a producer's record. Its only write is one JSON line per run to
+``<run dir>/checks/morning-check.jsonl``, outside every producer's directory, so no producer, ``verify-records`` or
+audit ever reads it.
+
+**Red** is any failed check 1–7, or a check that could not be read (an error fails closed). On red it prints a short
+summary, sends it through the host's existing phone helper (``/home/grid/bin/push-anik``: the topic stays in that
+helper's own file, never here) and exits 1, so the unit reads failed. Green days are quiet unless
+``--notify-green``. ``--no-alert`` prints and logs only (hand runs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time as _time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from analysis import d1_selection as S
+from ingestion.d1_forward import edgar_collector as EC
+from ingestion.d1_forward import price_capture as PC
+from ingestion.d1_forward import qualified_versions as QV
+from ingestion.d1_forward import store as ST
+from ingestion.d1_forward import universe_run as UR
+
+CHECK_VERSION = "d1-morning-check-v1"
+CHECKS_DIR = "checks"  # not a producer's directory: no producer, verify-records or audit reads it
+LOG_NAME = "morning-check.jsonl"
+SELF_UNIT = "grid-d1-morning-check.service"
+PUSH_CMD = "/home/grid/bin/push-anik"  # the host's phone helper; it reads the topic from its own file
+ENDED = ("OK", "PARTIAL")
+RETRY_SECONDS = 2.0  # a check that raised is read once more: a producer may be appending a line
+RUN_END = '"kind":"run_end"'  # how a run_end line reads in the compact, sorted-key records
+
+Systemctl = Callable[[list[str]], subprocess.CompletedProcess]
+
+
+@dataclass
+class Item:
+    name: str
+    ok: bool
+    detail: str
+    data: dict = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------------------------- the session
+
+
+def previous_weekday(today: date) -> date:
+    """The weekday before ``today`` (Friday, on a Monday)."""
+    d = today - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def today_new_york(now: datetime | None = None) -> date:
+    return (now or datetime.now(UTC)).astimezone(S.ET).date()
+
+
+# --------------------------------------------------------------------------------------------- the checks
+
+
+def _run_ends(root: Path, producer: str) -> list[dict]:
+    """A producer's ``run_end`` lines, as ``store.read_records(root, producer, ["run_end"])`` gives them, streamed.
+
+    A capture warm-up writes about a million lines to one file (551 MB on 2026-12-16), so lines are read one at a
+    time and only those that name ``"kind":"run_end"`` are parsed (the records are written with compact,
+    sorted-key JSON). The parsed line's own ``kind`` still decides."""
+    out: list[dict] = []
+    for path in sorted((Path(root) / producer).glob("runs-*.jsonl")):
+        with open(path, encoding="ascii") as fh:
+            for line in fh:
+                if RUN_END in line:
+                    rec = json.loads(line)
+                    if rec.get("kind") == "run_end":
+                        out.append(rec)
+    return out
+
+
+def check_collector(root: Path, session: date) -> Item:
+    st = EC.session_status(root, session)
+    data = {"status": st.status, "reason": st.reason, "closing_run_id": st.closing_run_id}
+    return Item("collector", st.status == "OK", f"{st.status}: {st.reason}" if st.reason else st.status, data)
+
+
+def check_capture(root: Path, session: date) -> Item:
+    runs = [r for r in _run_ends(root, PC.PRODUCER)
+            if r.get("mode") == "daily" and r.get("scheduled") is True and r.get("session") == session.isoformat()]
+    keep = ("run_id", "status", "started_db", "ended_db", "before_deadline", "candidates", "requested", "answered",
+            "stored_new", "failed", "no_bars", "later_versions", "restated_same")
+    data = {"runs": [{**{k: r.get(k) for k in keep},
+                      "session_bar_missing": len(r.get("session_bar_missing") or [])} for r in runs]}
+    good = [r for r in runs if r.get("status") in ENDED]
+    if not runs:
+        return Item("capture", False, "no scheduled daily capture of the session", data)
+    if not good:
+        return Item("capture", False, "no scheduled capture ended OK or PARTIAL: "
+                    + ", ".join(str(r.get("status")) for r in runs), data)
+    first = good[0]
+    return Item("capture", True, f"{first.get('status')}: session_bar_missing "
+                f"{len(first.get('session_bar_missing') or [])}, failed {first.get('failed')}, "
+                f"stored_new {first.get('stored_new')} ({len(runs)} scheduled run(s))", data)
+
+
+def check_universe(root: Path, session: date) -> Item:
+    ends = [r for r in _run_ends(root, UR.PRODUCER) if r.get("session") == session.isoformat()]
+    snaps = [r for r in ends if r.get("mode") == "snapshot"]
+    decides = [r for r in ends if r.get("mode") == "decide"]
+    snap_ok = [r for r in snaps if r.get("status") == "OK" and r.get("before_deadline") is True]
+    log = [r for r in decides if r.get("status") == "OK" and r.get("decision_log") is True]
+    data = {"snapshots": [{k: r.get(k) for k in ("run_id", "status", "before_deadline", "source", "stored_new")}
+                          for r in snaps],
+            "decides": [{k: r.get(k) for k in ("run_id", "status", "decision_log", "events", "counts")}
+                        for r in decides]}
+    why = []
+    if not snap_ok:
+        why.append("no OK snapshot before D" if snaps else "no snapshot")
+    if not log:
+        why.append("no OK decide with decision_log" if decides else "no decide")
+    if why:
+        return Item("universe", False, "; ".join(why), data)
+    return Item("universe", True, f"snapshot before D; decision log {log[0].get('run_id')}, "
+                f"events {log[0].get('events')}", data)
+
+
+def check_audit(root: Path, session: date, record_path: Path | None = None) -> Item:
+    rec = QV.load(record_path)
+    run_id = UR.decision_log(root, session)
+    start = None if run_id is None else next(
+        (r for r in ST.read_records(root, UR.PRODUCER, ["run_start"]) if r.get("run_id") == run_id), None)
+    why = ["no decision log"] if start is None else QV.check_decide_run(rec, start)
+    tally = QV.session_tally(root, session)
+    data = {"run_id": run_id, "trusted": not why, "why": why,
+            "dirty": None if start is None else (start.get("code") or {}).get("dirty"),
+            "tally": {k: tally.get(k) for k in ("events", "by_class", "input_exclusions")}}
+    return Item("audit", not why, "trusted" if not why else "not trusted: " + "; ".join(why), data)
+
+
+def producer_dirs(root: Path) -> list[Path]:
+    """Every directory under the run directory that holds run records (the check's own directory never does)."""
+    return sorted(p for p in Path(root).iterdir() if p.is_dir() and p.name != CHECKS_DIR and any(p.glob("runs-*.jsonl")))
+
+
+def check_records(root: Path) -> Item:
+    broken: dict[str, list[str]] = {}
+    files = 0
+    for d in producer_dirs(root):
+        for path in sorted(d.glob("runs-*.jsonl")):
+            files += 1
+            errs = ST.verify_chain(path)
+            if errs:
+                broken[str(path.relative_to(root))] = errs[:5]
+    data = {"files": files, "broken": broken}
+    if broken:
+        return Item("records", False, "broken chain: " + ", ".join(sorted(broken)), data)
+    return Item("records", True, f"{files} run-record file(s), none broken", data)
+
+
+def _systemctl(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60, check=False)
+
+
+def check_units(systemctl: Systemctl = _systemctl) -> Item:
+    got = systemctl(["list-units", "grid-d1-*", "--all", "--state=failed", "--no-legend", "--plain"])
+    if got.returncode != 0:
+        return Item("units", False, f"systemctl exited {got.returncode}: {got.stderr.strip()[:200]}")
+    failed = sorted({line.split()[0] for line in got.stdout.splitlines() if line.strip()} - {SELF_UNIT})
+    if failed:
+        return Item("units", False, "failed: " + ", ".join(failed), {"failed": failed})
+    return Item("units", True, "no grid-d1 unit failed", {"failed": []})
+
+
+def check_reconcile(root: Path, session: date) -> Item:
+    runs = [r for r in _run_ends(root, EC.PRODUCER)
+            if r.get("mode") == "reconcile" and r.get("day") == session.isoformat()]
+    data = {"runs": [{k: r.get(k) for k in ("run_id", "status", "index_filings", "missed_by_polls", "stored_new",
+                                            "failed")} for r in runs]}
+    good = [r for r in runs if r.get("status") in ENDED]
+    if not good:
+        return Item("reconcile", False, "no reconcile of the day" if not runs else
+                    "no reconcile ended OK or PARTIAL: " + ", ".join(str(r.get("status")) for r in runs), data)
+    last = good[-1]
+    return Item("reconcile", True, f"{last.get('status')}: missed_by_polls {last.get('missed_by_polls')}", data)
+
+
+def du_bytes(path: Path) -> int:
+    """Disk use of a tree, as ``du`` counts it (allocated blocks)."""
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        total += os.lstat(dirpath).st_blocks * 512
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_blocks * 512
+            except FileNotFoundError:  # a file a producer moved meanwhile
+                continue
+    return total
+
+
+def raw_sizes(root: Path) -> dict[str, int]:
+    return {p.name: du_bytes(p / "raw") for p in sorted(Path(root).iterdir())
+            if p.is_dir() and p.name != CHECKS_DIR and (p / "raw").is_dir()}
+
+
+def _guarded(name: str, fn: Callable[[], Item], sleep: Callable[[float], None]) -> Item:
+    """A check that raises is read once more, then fails closed (red, with the error)."""
+    for attempt in (1, 2):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 - any error is a red item, never a silent pass
+            if attempt == 2:
+                return Item(name, False, f"could not check: {type(exc).__name__}: {str(exc)[:200]}")
+            sleep(RETRY_SECONDS)
+    raise AssertionError("unreachable")
+
+
+# --------------------------------------------------------------------------------------------- the run
+
+
+def run(root: Path, session: date, *, cal: S.Calendar | None = None, systemctl: Systemctl = _systemctl,
+        record_path: Path | None = None, now: datetime | None = None,
+        sleep: Callable[[float], None] = _time.sleep) -> dict:
+    """Check session ``session``. Returns the day's result (the line the log gets)."""
+    cal = cal or S.RegularCalendar()
+    out: dict[str, Any] = {"kind": "d1_morning_check", "check_version": CHECK_VERSION,
+                           "checked_at": (now or datetime.now(UTC)).isoformat(), "session": session.isoformat()}
+    if not cal.is_open(session):
+        return {**out, "is_session": False, "status": "not_a_session", "red": [], "items": [], "raw_bytes": {}}
+    checks: list[tuple[str, Callable[[], Item]]] = [
+        ("collector", lambda: check_collector(root, session)),
+        ("capture", lambda: check_capture(root, session)),
+        ("universe", lambda: check_universe(root, session)),
+        ("audit", lambda: check_audit(root, session, record_path)),
+        ("records", lambda: check_records(root)),
+        ("units", lambda: check_units(systemctl)),
+        ("reconcile", lambda: check_reconcile(root, session)),
+    ]
+    items = [_guarded(name, fn, sleep) for name, fn in checks]
+    try:
+        sizes: dict[str, int] | dict[str, str] = raw_sizes(root)
+    except OSError as exc:  # informational: never red
+        sizes = {"error": f"{type(exc).__name__}: {exc}"}
+    red = [i.name for i in items if not i.ok]
+    return {**out, "is_session": True, "status": "red" if red else "green", "red": red,
+            "items": [asdict(i) for i in items], "raw_bytes": sizes}
+
+
+def append_log(root: Path, result: Mapping[str, Any]) -> Path:
+    """Append the day's line to ``<root>/checks/morning-check.jsonl`` (one write, then fsync)."""
+    d = Path(root) / CHECKS_DIR
+    d.mkdir(mode=0o700, exist_ok=True)
+    path = d / LOG_NAME
+    line = json.dumps(result, sort_keys=True, separators=(",", ":"), default=str) + "\n"
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)  # 0600 whatever the caller's umask
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return path
+
+
+def _mb(n: Any) -> str:
+    return f"{n / 1e6:.1f} MB" if isinstance(n, int) else str(n)
+
+
+def summary(result: Mapping[str, Any]) -> str:
+    s = result["session"]
+    if result["status"] == "not_a_session":
+        return f"D1 morning check {s}: not a regular session; nothing to check."
+    head = f"D1 morning check {s}: {'GREEN' if result['status'] == 'green' else 'RED (' + ', '.join(result['red']) + ')'}"
+    lines = [head] + [f"  {'ok ' if i['ok'] else 'RED'} {i['name']}: {i['detail']}" for i in result["items"]]
+    if result.get("raw_bytes"):
+        lines.append("  raw: " + ", ".join(f"{k} {_mb(v)}" for k, v in result["raw_bytes"].items()))
+    return "\n".join(lines)
+
+
+def alert(result: Mapping[str, Any], text: str, *, push_cmd: str = PUSH_CMD, notify_green: bool = False,
+          runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict:
+    """Send the summary through the host's phone helper on red (and on green with ``notify_green``)."""
+    red = result["status"] == "red"
+    if not red and not notify_green:
+        return {"sent": False, "why": "quiet"}
+    title = f"GRID D1 {result['session']}: " + ("RED " + ", ".join(result["red"]) if red else
+                                                "green" if result["status"] == "green" else "not a session")
+    argv = [push_cmd, "--title", title, "--priority", "high" if red else "default", "--tag",
+            "warning" if red else "white_check_mark"]
+    try:
+        got = runner(argv, input=text, capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"sent": False, "why": f"{type(exc).__name__}: {exc}"}
+    if got.returncode != 0:
+        return {"sent": False, "why": f"exit {got.returncode}: {(got.stderr or '').strip()[:200]}"}
+    return {"sent": True}
+
+
+def main(argv: Iterable[str] | None = None, *, root: Path | None = None, systemctl: Systemctl = _systemctl,
+         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run, now: datetime | None = None,
+         record_path: Path | None = None, sleep: Callable[[float], None] = _time.sleep) -> int:
+    ap = argparse.ArgumentParser(prog="python -m ingestion.d1_forward.morning_check", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--session", type=date.fromisoformat, help="the session to check (default: the previous "
+                    "weekday, New York time)")
+    ap.add_argument("--notify-green", action="store_true", help="also send a green or not-a-session summary")
+    ap.add_argument("--no-alert", action="store_true", help="print and log only; send nothing")
+    ap.add_argument("--push-cmd", default=os.environ.get("GRID_D1_PUSH_CMD", PUSH_CMD),
+                    help="the phone helper (default: %(default)s)")
+    args = ap.parse_args(list(argv) if argv is not None else None)
+    root = root or ST.run_dir()
+    session = args.session or previous_weekday(today_new_york(now))
+    result = run(root, session, systemctl=systemctl, record_path=record_path, now=now, sleep=sleep)
+    text = summary(result)
+    result["alert"] = ({"sent": False, "why": "--no-alert"} if args.no_alert else
+                       alert(result, text, push_cmd=args.push_cmd, notify_green=args.notify_green, runner=runner))
+    append_log(root, result)
+    print(text)
+    if result["alert"].get("why") not in (None, "quiet", "--no-alert"):
+        print(f"  alert not sent: {result['alert']['why']}", file=sys.stderr)
+    return 1 if result["status"] == "red" else 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

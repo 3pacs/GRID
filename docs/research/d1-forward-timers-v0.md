@@ -465,3 +465,73 @@ A hand snapshot before D repairs that (§7); after D it is late.
   Sessions whose D is before the venue-history load overstate (a). So the proposal is to count the
   61-session burn-in from the first session decided after that, and to report the earlier sessions separately, as an
   operational shakedown. Each decide's `run_end` counts by family, class and kind show which sessions those are.
+
+## 11. The morning check (not a producer; the follow-up of the #1722 review)
+
+`ingestion/d1_forward/morning_check.py`, run by `grid-d1-morning-check` at **07:00 New York time, Monday to Friday**.
+It checks the previous weekday S (Friday, on a Monday). If S is not a regular session it says so and exits 0. Otherwise:
+
+| # | Check | Red when |
+|---|---|---|
+| 1 | `edgar_collector status --session S` (ruling (c)) | not `OK` (`FAILED` or `NOT_RUN`, with the reason) |
+| 2 | a scheduled `daily` capture of S | none ended `OK` or `PARTIAL`. The counts are logged (`session_bar_missing`, `failed`, `stored_new`, ...) |
+| 3 | the universe run: S's `snapshot` and `decide` | no `OK` snapshot with `before_deadline: true`, or no `OK` decide with `decision_log: true` |
+| 4 | `qualified_versions audit-run --session S` | not trusted (`dirty` not `false`, other code, or no decision log). `tally`'s counts are logged |
+| 5 | `verify-records`, every producer | any broken chain |
+| 6 | `systemctl list-units 'grid-d1-*' --state=failed` | any failed unit, the check's own excepted |
+| 7 | the reconcile of S's calendar day | none ended `OK` or `PARTIAL`. Its `missed_by_polls` is logged |
+| 8 | the size of each producer's `raw/` (as `du` counts it) | never: logged for the §4 size check |
+
+**It is not a producer, and it reads only.** Every check reads the producers' run records under the run directory,
+through the functions their own CLIs call. It reads no database, takes no producer lock and writes no producer record,
+so it needs no writer password: the unit does not read `/etc/grid/d1-forward.env`, only the run directory's path
+(`GRID_D1_RUN_DIR`). It has no qualification gates, because it decides nothing. A check that raises is read once more,
+then fails closed: red, with the error.
+
+**Its one write** is one JSON line per run to `/data/grid_v4/d1-forward/checks/morning-check.jsonl`: the session, the
+status (`green`, `red` or `not_a_session`), every item with its data, the `raw/` sizes and whether the alert was sent.
+`checks/` holds no `runs-*.jsonl`, so no producer, `verify-records` or audit reads it.
+
+**Alerting.** On red it texts the summary through the host's existing phone helper, `/home/grid/bin/push-anik`
+(`--priority high`; the topic stays in that helper's own file, never in the repository), and exits 1, so the unit reads
+failed until the next green morning. Green days are quiet (`--notify-green` sends them too). An alert that cannot be
+sent is logged in the line and printed to the journal; the exit is still 1.
+
+**Order and catch-up.** `After=` the reconcile and the decide: if either is still running at 07:00, or at boot, the
+check waits for it to end. `Persistent=true`: a check missed while the host was down runs at boot. It reads only, so a
+late run changes nothing but when the red arrives. 07:00 New York time is 11:00 or 12:00 UTC, outside the backup window.
+
+**Cost.** Measured read-only on the server on 2026-12-16 (S = 2026-12-15): about 45 s and a 1.4 GB memory peak, nearly
+all of it `verify-records` over the capture warm-up's 551 MB record (the producers' own `verify_chain` reads a file
+whole). The `run_end` reads are streamed (about 1 s for the capture). `TimeoutStartSec=30min`. That same read found
+S = 2026-12-15 red as expected for the first day: the collector's first poll (15:30 New York time, its first run ever)
+read the feed with a gap, and no capture or universe run existed yet.
+
+**Install** (after the owner's approval; it reuses the run directory and creates nothing else):
+```bash
+cd /data/grid_v4/grid_release/deploy/systemd
+sudo install -m 0644 grid-d1-morning-check.service.template /etc/systemd/system/grid-d1-morning-check.service
+sudo install -m 0644 grid-d1-morning-check.timer.template   /etc/systemd/system/grid-d1-morning-check.timer
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/grid-d1-morning-check.service /etc/systemd/system/grid-d1-morning-check.timer
+sudo systemctl enable --now grid-d1-morning-check.timer
+```
+
+**Verify.**
+- `systemctl list-timers grid-d1-morning-check.timer` shows the next 07:00 New York elapse.
+- A hand run reads only and sends nothing: `d1run ingestion.d1_forward.morning_check --no-alert` (or `--session <S>`
+  for another day). It prints the summary and appends one line, as the timer does. This one may start by hand.
+- After the first scheduled run: `journalctl -u grid-d1-morning-check -n 20` shows the summary, and
+  `sudo -u grid tail -n 1 /data/grid_v4/d1-forward/checks/morning-check.jsonl` shows the day's line.
+- To test the alert path once: `d1run ingestion.d1_forward.morning_check --notify-green` (texts the summary, red or
+  green).
+
+**Stop** (the log stays): `sudo systemctl disable --now grid-d1-morning-check.timer`.
+
+**Rollback** (stop, then remove the units; `checks/` stays, and nothing a producer reads changes):
+```bash
+sudo systemctl disable --now grid-d1-morning-check.timer
+sudo systemctl stop grid-d1-morning-check.service
+sudo rm -f /etc/systemd/system/grid-d1-morning-check.timer /etc/systemd/system/grid-d1-morning-check.service
+sudo systemctl daemon-reload
+```
