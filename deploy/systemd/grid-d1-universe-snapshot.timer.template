@@ -1,0 +1,16 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-universe-snapshot.service.template and docs/research/d1-forward-timers-v0.md.
+# 19:52:00 New York time, Monday to Friday (the service's ExecCondition skips a weekday that is not a session).
+# Seven minutes after the 19:45 closing poll starts; the service also waits for that poll to END (After=).
+# Persistent=false: a snapshot is taken once per session. A boot catch-up the next morning would take the NEXT
+# session's snapshot before its closing poll, and fix it early. A missed snapshot is taken by hand (§7).
+[Unit]
+Description=GRID forward D1 universe run: security_master snapshot at 19:52 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19:52:00 America/New_York
+AccuracySec=1s
+Persistent=false
+Unit=grid-d1-universe-snapshot.service
+
+[Install]
+WantedBy=timers.target

@@ -128,6 +128,8 @@ The run has two steps per session S. Its decision rules are pure, in `analysis/d
 - **No unreadable stored value fails a session.** A snapshot body that parses as no records of its kind gates the session's events as unknown availability. An 8-K row that does not parse into an event (a filer CIK that is not a number, say) is a `failure` line with stage `unreadable`, and the run goes on. Both can be written with INSERT alone. The R2 guard makes either one an exclusion, never a session with no decision log.
 - **R3, the code a run names.** `CODE` names every file whose code decides the output. The new files are `analysis/d1_selection.py` (day 0, P−1, the windows, the calendar), `analysis/smallcap_universe.py` (`Company.included`) and `intelligence/people_events_pipeline/rules.py` (`normalize_ticker`). `run_start`'s `code` now also carries `dirty`: whether git reports any of those files changed from the recorded revision. It is None when git cannot say. A run with `dirty: true` ran code its revision does not name, so it cannot rest on that revision's qualification.
 
+**Proposed schedule** (for the operator's plan §6 item 6 approval; nothing is installed here; the units, their order and timing, the runbook and the dependencies are `docs/research/d1-forward-timers-v0.md` §5 and §10).
+
 **`snapshot`, before D.** Proposed for 19:52 New York time, after the closing EDGAR poll.
 - **Rows read.** It reads the `security_master` and `security_identifiers` rows the identity run will read:
   - the entities of every CIK on an 8-K or 8-K/A stored since the previous session's close less a day;

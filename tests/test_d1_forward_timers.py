@@ -1,9 +1,11 @@
-"""The proposed forward-D1 timers (GRID #1129, plan §6 items 4 and 5; ``docs/research/d1-forward-timers-v0.md``).
+"""The forward-D1 timers (GRID #1129, plan §6 items 4, 5 and 6; ``docs/research/d1-forward-timers-v0.md``).
 
 The templates in ``deploy/systemd/grid-d1-*`` are parsed and checked against the proposal: the commands, the New
 York calendars, the gates that refuse unqualified code, the environment files, the locks and ``Persistent=``. Where
 ``systemd-analyze`` can compute elapses, every one over a winter and a summer week is checked in New York time. The
-capture's session check is run for real, on a session, a holiday, a weekend day and a broken import.
+session checks of the capture and of the universe run are run for real, on a session, a holiday, a weekend day and a
+broken import. The universe run's order (snapshot after the closing poll has ended, decide after D) is checked from
+the units' ``After=`` lines and calendars.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import pytest
 from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import qualified_versions as QV
+from ingestion.d1_forward import universe_run as UR
 
 REPO = Path(__file__).resolve().parent.parent
 SYSTEMD = REPO / "deploy" / "systemd"
@@ -33,6 +36,8 @@ RELEASE = "/data/grid_v4/grid_release"
 ENV_FILES = ["/home/grid/grid_v4/grid_repo/.env", "/etc/grid/d1-forward.env"]
 COLLECTOR_LOCK = "/tmp/grid-d1-edgar-collector.lock"
 CAPTURE_LOCK = "/tmp/grid-d1-price-capture.lock"
+UNIVERSE_LOCK = "/tmp/grid-d1-universe-run.lock"
+TODAY_ET = "\"$$(TZ=America/New_York /usr/bin/date -I)\""
 
 UNITS = {
     "grid-d1-edgar-poll": {
@@ -61,7 +66,25 @@ UNITS = {
         "calendars": ["Mon..Fri *-*-* 18:10:00 America/New_York", "Mon..Fri *-*-* 19:20:00 America/New_York"],
         "persistent": "false", "accuracy": "1s",
     },
+    "grid-d1-universe-snapshot": {
+        "version": UR.PRODUCER_VERSION,
+        "run": (f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} /usr/bin/flock -w 600 {UNIVERSE_LOCK} {PY} -m "
+                f"ingestion.d1_forward.universe_run snapshot --session {TODAY_ET}"),
+        "calendars": ["Mon..Fri *-*-* 19:52:00 America/New_York"],
+        "persistent": "false", "accuracy": "1s",
+    },
+    "grid-d1-universe-decide": {
+        "version": UR.PRODUCER_VERSION,
+        "run": (f"/usr/bin/flock -w 1800 {UNIVERSE_LOCK} {PY} -m ingestion.d1_forward.universe_run decide "
+                f"--session {TODAY_ET} --qualified \"$$({PY} -m ingestion.d1_forward.qualified_versions versions)\""),
+        "calendars": ["Mon..Fri *-*-* 20:01:00 America/New_York"],
+        "persistent": "false", "accuracy": "1s",
+    },
 }
+#: The units only a timer may start: a hand start could become the session's maturing capture, its one
+#: security_master snapshot (taken before the closing poll), or its decision log.
+REFUSE_MANUAL = {"grid-d1-price-capture", "grid-d1-universe-snapshot", "grid-d1-universe-decide"}
+UNIVERSE = ("grid-d1-universe-snapshot", "grid-d1-universe-decide")
 
 
 def _exec(name: str) -> str:
@@ -100,7 +123,7 @@ def _timer(name: str) -> dict[str, list[str]]:
     return _parse(SYSTEMD / f"{name}.timer.template")
 
 
-def test_the_proposal_is_exactly_four_units_and_their_timers() -> None:
+def test_the_proposal_is_exactly_six_units_and_their_timers() -> None:
     names = {p.name for p in SYSTEMD.glob("grid-d1-*")}
     assert names == {f"{u}.{k}.template" for u in UNITS for k in ("service", "timer")}
 
@@ -116,13 +139,13 @@ def test_each_service_runs_the_proposed_command_as_a_gated_oneshot(name: str) ->
     assert "ExecStartPre" not in s  # separate gate processes would re-resolve the release symlink (N3)
     assert s["TimeoutStartSec"] and s["StandardOutput"] == ["journal"]
     assert "--no-raw" not in u["run"]  # raw bytes are kept (#1698 note 5)
-    assert s.get("RefuseManualStart") == (["yes"] if name == "grid-d1-price-capture" else None)  # N1
+    assert s.get("RefuseManualStart") == (["yes"] if name in REFUSE_MANUAL else None)  # N1
 
 
 def test_the_gates_name_versions_the_record_qualifies() -> None:
     qualified = QV.producer_versions(QV.load())
-    assert {u["version"] for u in UNITS.values()} == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION}
-    assert {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION} <= set(qualified)
+    assert {u["version"] for u in UNITS.values()} == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}
+    assert {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION} <= set(qualified)
 
 
 def test_only_the_capture_timer_passes_scheduled_and_a_skip_is_not_a_failure() -> None:
@@ -133,6 +156,8 @@ def test_only_the_capture_timer_passes_scheduled_and_a_skip_is_not_a_failure() -
     collector = [n for n in UNITS if "edgar" in n]
     assert all(COLLECTOR_LOCK in _service(n)["ExecStart"][0] for n in collector)
     assert CAPTURE_LOCK in _service("grid-d1-price-capture")["ExecStart"][0]
+    assert all(UNIVERSE_LOCK in _service(n)["ExecStart"][0] for n in UNIVERSE)
+    assert COLLECTOR_LOCK in _service("grid-d1-universe-snapshot")["ExecStart"][0]  # no collector run while it reads
 
 
 @pytest.mark.parametrize("name", sorted(UNITS))
@@ -187,6 +212,8 @@ def test_every_elapse_is_the_proposed_new_york_time_in_winter_and_summer(monday:
         "grid-d1-edgar-closing-poll": [datetime.combine(d, time(19, 45), NY) for d in weekdays],
         "grid-d1-edgar-reconcile": [datetime.combine(d, time(6, 15), NY) for d in days[1:6]],
         "grid-d1-price-capture": [datetime.combine(d, t, NY) for d in weekdays for t in (time(18, 10), time(19, 20))],
+        "grid-d1-universe-snapshot": [datetime.combine(d, time(19, 52), NY) for d in weekdays],
+        "grid-d1-universe-decide": [datetime.combine(d, time(20, 1), NY) for d in weekdays],
     }
     for name, times in want.items():
         assert [e.replace(tzinfo=None) for e in _week(name, monday)] == [t.replace(tzinfo=None) for t in times], name
@@ -196,10 +223,10 @@ def test_every_elapse_is_the_proposed_new_york_time_in_winter_and_summer(monday:
 # ----------------------------------------------------------------------------------- the capture's session check
 
 
-def _condition(today: str) -> list[str]:
+def _condition(today: str, unit: str = "grid-d1-price-capture") -> list[str]:
     """The template's ExecCondition argv, as systemd unquotes it, with today's date fixed and the venv swapped
     for this interpreter."""
-    (value,) = _service("grid-d1-price-capture")["ExecCondition"]
+    (value,) = _service(unit)["ExecCondition"]
     argv = shlex.split(value.replace("\\\\", "\\"))
     assert argv[0] == PY and argv[1] == "-c"
     now = 'datetime.now(ZoneInfo("America/New_York")).date()'
@@ -212,8 +239,9 @@ def _condition(today: str) -> list[str]:
     ("date.fromisoformat('2026-12-25')", 1),   # Christmas, a weekday that is not a session
     ("date.fromisoformat('2026-12-19')", 1),   # a Saturday
 ])
-def test_the_capture_runs_on_sessions_only(today: str, code: int) -> None:
-    argv = _condition(today)
+@pytest.mark.parametrize("unit", ["grid-d1-price-capture", *UNIVERSE])
+def test_the_capture_and_the_universe_run_run_on_sessions_only(today: str, code: int, unit: str) -> None:
+    argv = _condition(today, unit)
     argv[2] = argv[2].replace("from datetime import datetime", "from datetime import date, datetime")
     got = subprocess.run(argv, cwd=REPO, capture_output=True, text=True, check=False, timeout=60)
     assert got.returncode == code, got.stderr
@@ -223,14 +251,18 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, cwd=REPO, capture_output=True, text=True, check=False, timeout=60)
 
 
-def test_an_error_in_the_session_check_fails_the_unit_instead_of_skipping() -> None:
-    argv = _condition('datetime.now(ZoneInfo("America/New_York")).date()')
+@pytest.mark.parametrize(("unit", "label"), [("grid-d1-price-capture", "capture"),
+                                             ("grid-d1-universe-snapshot", "snapshot"),
+                                             ("grid-d1-universe-decide", "decide")])
+def test_an_error_in_the_session_check_fails_the_unit_instead_of_skipping(unit: str, label: str) -> None:
+    argv = _condition('datetime.now(ZoneInfo("America/New_York")).date()', unit)
     argv[2] = argv[2].replace("analysis.d1_selection", "analysis.d1_selection_missing")
     got = _run(argv)
-    assert got.returncode == 255 and "capture condition failed" in got.stderr
+    assert got.returncode == 255 and f"{label} condition failed" in got.stderr
 
 
-def test_changed_record_code_fails_the_capture_instead_of_skipping_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unit", ["grid-d1-price-capture", *UNIVERSE])
+def test_changed_record_code_fails_the_unit_instead_of_skipping_it(tmp_path: Path, unit: str) -> None:
     # N4 of the #1709 review: the calendar is a recorded file, so the record is checked before it answers
     import json
 
@@ -239,17 +271,21 @@ def test_changed_record_code_fails_the_capture_instead_of_skipping_it(tmp_path: 
     entry["unnamed_deciding_files"]["ingestion/market_calendar.py"] = "0" * 64  # the tree no longer matches
     bad = tmp_path / "record.json"
     bad.write_text(json.dumps(rec), encoding="utf-8")
-    argv = _condition("date.fromisoformat('2026-12-25')")  # a holiday: without the check, a clean skip
+    argv = _condition("date.fromisoformat('2026-12-25')", unit)  # a holiday: without the check, a clean skip
     argv[2] = argv[2].replace("from datetime import datetime", "from datetime import date, datetime")
     argv[2] = argv[2].replace("Q.load()", f"Q.load({str(bad)!r})")
     got = _run(argv)
     assert got.returncode == 255 and "QualificationError" in got.stderr
 
 
-def test_a_record_without_the_capture_version_fails_the_capture() -> None:
-    argv = _condition("date.fromisoformat('2026-12-15')")
+@pytest.mark.parametrize(("unit", "version"), [("grid-d1-price-capture", PC.PRODUCER_VERSION),
+                                               ("grid-d1-universe-snapshot", UR.PRODUCER_VERSION),
+                                               ("grid-d1-universe-decide", UR.PRODUCER_VERSION)])
+def test_a_record_without_the_units_version_fails_the_unit(unit: str, version: str) -> None:
+    argv = _condition("date.fromisoformat('2026-12-15')", unit)
     argv[2] = argv[2].replace("from datetime import datetime", "from datetime import date, datetime")
-    argv[2] = argv[2].replace('"d1-price-capture-v1" in', '"d1-price-capture-v9" in')
+    assert f'"{version}" in' in argv[2]
+    argv[2] = argv[2].replace(f'"{version}" in', '"d1-not-recorded-v9" in')
     got = _run(argv)
     assert got.returncode == 255 and "not in the record" in got.stderr
 
@@ -298,7 +334,8 @@ def tree(tmp_path: Path) -> dict:
 
 def _sh(tree: dict, name: str, **stub: str) -> tuple[int, str]:
     env = {**tree["env"], "STUB_LOG": str(tree["log"]), "STUB_VERSIONS": stub.pop("versions", ",".join(
-        sorted({EC.PRODUCER_VERSION, PC.PRODUCER_VERSION}))), **{f"STUB_{k.upper()}": v for k, v in stub.items()}}
+        sorted({EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}))),
+        **{f"STUB_{k.upper()}": v for k, v in stub.items()}}
     got = subprocess.run(["/bin/sh", "-c", _script(name, tree["link"], tree["py"], tree["locks"])], env=env,
                          capture_output=True, text=True, check=False, timeout=60)
     tree["stderr"] = got.stderr
@@ -311,7 +348,7 @@ def test_the_producer_runs_in_the_resolved_tree_after_every_gate_passes(tree: di
     assert code == 0, (ran, tree.get("stderr"))
     (line,) = ran.splitlines()
     assert f"CWD={tree['real'].resolve()} " in line and line.endswith(f"PYTHONPATH={tree['real'].resolve()}")
-    assert UNITS[name]["run"].split(" -m ", 1)[1].split(" --date")[0] in line
+    assert UNITS[name]["run"].split(" -m ", 1)[1].split(" --date")[0].split(" --session")[0] in line
 
 
 @pytest.mark.parametrize("name", sorted(UNITS))
@@ -332,6 +369,74 @@ def test_the_reconcile_date_is_yesterday_in_new_york(tree: dict) -> None:
     code, ran = _sh(tree, "grid-d1-edgar-reconcile")
     want = (datetime.now(NY).date() - timedelta(days=1)).isoformat()
     assert code == 0 and f"reconcile --date {want} " in ran
+
+
+@pytest.mark.parametrize("unit", UNIVERSE)
+def test_the_universe_run_names_todays_new_york_session(tree: dict, unit: str) -> None:
+    code, ran = _sh(tree, unit)
+    assert code == 0 and f" --session {datetime.now(NY).date().isoformat()}" in ran
+
+
+def test_decide_takes_the_records_versions_and_never_reruns(tree: dict) -> None:
+    code, ran = _sh(tree, "grid-d1-universe-decide", versions="d1-a-v1,d1-universe-run-v2")
+    assert code == 0 and ran.rstrip().split(" CWD=")[0].endswith("--qualified d1-a-v1,d1-universe-run-v2")
+    assert all("--rerun" not in v for n in UNITS for vs in _service(n).values() for v in vs)
+
+
+# ------------------------------------------------------------------------------- the universe run's order (item 6)
+
+
+def _after(name: str) -> list[str]:
+    return [u for v in _service(name).get("After", []) for u in v.split()]
+
+
+def test_the_snapshot_starts_after_the_closing_poll_has_ended_and_decide_after_the_snapshot() -> None:
+    # After= holds a unit's start job until the listed unit's running start job has finished. A oneshot's start job
+    # ends when its process exits, so this is "after it ENDED", however it ended (checked on a user systemd in #1129).
+    assert "grid-d1-edgar-closing-poll.service" in _after("grid-d1-universe-snapshot")
+    assert {"grid-d1-edgar-closing-poll.service", "grid-d1-universe-snapshot.service",
+            "grid-d1-price-capture.service"} <= set(_after("grid-d1-universe-decide"))  # a row stored after D: late
+    assert "grid-d1-price-capture.service" not in _after("grid-d1-universe-snapshot")  # it reads no bar
+    for name in UNIVERSE:  # ordering only: a failed closing poll or snapshot must not stop the next step
+        s = _service(name)
+        assert not {"Requires", "BindsTo", "Requisite", "PartOf"} & set(s), name
+
+
+def _first(name: str) -> time:
+    (cal,) = UNITS[name]["calendars"]
+    hh, mm, ss = cal.split()[2].split(":")
+    return time(int(hh), int(mm), int(ss))
+
+
+def test_the_snapshot_is_after_the_closing_poll_and_before_d_and_decide_is_after_d() -> None:
+    from analysis import d1_selection as S
+
+    d = S.DEADLINE_ET
+    assert d == time(20, 0)
+    assert _first("grid-d1-edgar-closing-poll") < _first("grid-d1-universe-snapshot") < d
+    # decide refuses before D by the database clock: a minute of margin, and never --rerun
+    assert _first("grid-d1-universe-decide") == time(20, 1)
+    assert UR.deadline(date(2026, 12, 16)) == datetime(2026, 12, 17, 1, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize("on", [date(2026, 7, 15), date(2026, 12, 16)], ids=["EDT", "EST"])
+def test_the_universe_timers_are_outside_the_backup_window(on: date) -> None:
+    # tests/test_systemd_template_invariants.py checks every zoned calendar; this is the explicit item-6 case
+    for name in UNIVERSE:
+        utc = datetime.combine(on, _first(name), NY).astimezone(UTC)
+        assert not time(3, 30) <= utc.time() < time(10, 30), (name, utc)
+
+
+def test_the_invariant_test_reads_the_universe_timers() -> None:
+    import tests.test_systemd_template_invariants as INV
+
+    for name in UNIVERSE:
+        path = SYSTEMD / f"{name}.timer.template"
+        assert path in INV._all_timer_units()
+        INV.test_zoned_timer_oncalendar_avoids_nightly_backup_window(path)
+        assert f"{name}.timer.template" not in INV.BACKUP_WINDOW_EXEMPT_ZONED
+    for path in (SYSTEMD / f"{n}.service.template" for n in UNIVERSE):
+        INV.test_service_template_runs_from_release_tree(path)
 
 
 # ------------------------------------------------------------------------------------------------ the runbook
@@ -359,3 +464,21 @@ def test_the_runbook_has_the_notes_of_the_1709_review() -> None:
     assert "LoadCredential=" in DOC
     assert "| grep -qw d1-price-capture-v1 \\\n  && sudo systemd-run" in DOC  # N6
     assert "treat the record's files as frozen for the forward\nwindow" in DOC
+
+
+def test_the_runbook_installs_item_6_on_its_own_and_says_how_to_recover_a_session() -> None:
+    item6 = DOC.index("Item 6, the universe run:")
+    block = DOC[item6:DOC.index("No `py314.conf` drop-in is needed (§1).", item6)]
+    assert "grid-d1-universe-snapshot grid-d1-universe-decide" in block  # N2: its own units only
+    assert "edgar" not in block and "price-capture" not in block
+    assert "sudo systemctl enable --now grid-d1-universe-snapshot.timer grid-d1-universe-decide.timer" in DOC
+    assert "grid-d1-universe-snapshot grid-d1-universe-decide; do" in DOC[DOC.index("**Rollback**"):]
+    # hand recovery: an explicit session, the record's versions, and never --rerun as routine
+    assert "universe_run decide --session <S> --qualified" in DOC and "with **no `--rerun`**" in DOC
+    assert "**Never** `systemctl start grid-d1-universe-snapshot.service`" in DOC
+    # §10: the order, the timing and the dependencies the request asked for
+    for heading in ("### The snapshot at 19:52, after the closing poll has ended", "### decide at 20:01",
+                    "### What the run reads, and what a gap does to S",
+                    "### The venue history, and whether the timer should wait for it"):
+        assert heading in DOC
+    assert "`After=grid-d1-edgar-closing-poll.service`" in DOC and "A late decide is still valid." in DOC
