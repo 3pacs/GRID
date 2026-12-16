@@ -37,7 +37,7 @@ The rule is item 6 of the 7723061145 verdict.
 
 | Command | What it does |
 |---|---|
-| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-price-capture-v1,d1-universe-run-v2`. If any entry's file differs, it exits 1 and prints nothing. |
+| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-price-capture-v1,d1-universe-run-v2,d1-venue-history-v2` (four versions since #1706). If any entry's file differs, it exits 1 and prints nothing. |
 | `… check` | Shows each entry, whether it stands, and every mismatch. |
 | `… audit-run --session S` | Applies the rule to session S's decision-log `run_start`. |
 | `… tally --session S` | Counts S's decision log for the burn-in and window-open counts (see below). |
