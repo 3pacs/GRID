@@ -331,3 +331,99 @@ def test_the_runbook_installs_verifies_and_rolls_back_the_check() -> None:
                  "/data/grid_v4/d1-forward/checks/morning-check.jsonl", "/home/grid/bin/push-anik"):
         assert line in sec, line
     assert "d1-forward.env" in sec and "does not read" in sec  # no writer password
+
+
+# ------------------------------------------------------------------------- R1: a crash outside the per-check guards
+
+
+def _crashed(line: dict) -> None:
+    assert line["status"] == "red" and line["red"] == ["check"]
+    (item,) = line["items"]
+    assert item["name"] == "check" and item["ok"] is False and item["detail"].startswith("the check crashed: ")
+
+
+def test_an_unset_run_dir_texts_red_and_exits_1(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("GRID_D1_RUN_DIR", raising=False)
+    monkeypatch.setattr(ST, "run_dir", lambda: (_ for _ in ()).throw(ST.D1StoreError("GRID_D1_RUN_DIR is not set")))
+    pusher = Pusher()
+    code = MC.main(["--push-cmd", "/opt/push-test", "--session", S.isoformat()], runner=pusher, now=NOW)
+    assert code == 1
+    ((argv, text),) = pusher.calls
+    assert argv[:5] == ["/opt/push-test", "--title", f"GRID D1 {S}: RED check", "--priority", "high"]
+    assert "GRID_D1_RUN_DIR is not set" in text and "RED check" in text
+    assert "log not written" in capsys.readouterr().err  # no run dir, so no log: the text and the exit carry it
+
+
+def test_a_crash_in_the_run_texts_red_logs_and_exits_1(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path)
+    monkeypatch.setattr(MC, "run", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("calendar broke")))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "RuntimeError: calendar broke" in pusher.calls[0][1]
+    (line,) = _log(tmp_path)
+    _crashed(line)
+    assert line["session"] == "2026-12-15" and line["alert"] == {"sent": True}
+
+
+def test_a_failed_import_texts_red_and_exits_1(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(MC, "_IMPORT_ERROR", ImportError("no module named config"))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "ImportError: no module named config" in pusher.calls[0][1]
+    _crashed(_log(tmp_path)[0])
+
+
+def test_bad_arguments_text_red_and_exit_2(tmp_path: Path) -> None:
+    pusher = Pusher()
+    code = MC.main(["--push-cmd", "/opt/push-test", "--session", "not-a-date"], root=tmp_path, runner=pusher, now=NOW)
+    assert code == 2 and len(pusher.calls) == 1 and "bad arguments" in pusher.calls[0][1]
+    line = _log(tmp_path)[0]
+    _crashed(line)
+    assert line["session"] == "unknown"
+
+
+def test_a_green_day_whose_log_cannot_be_written_texts_red(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path)
+    real = MC.append_log
+    calls = []
+
+    def flaky(root, result):
+        calls.append(result["status"])
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(root, result)
+
+    monkeypatch.setattr(MC, "append_log", flaky)
+    code, pusher = _main(tmp_path)
+    assert code == 1 and calls == ["green", "red"] and len(pusher.calls) == 1
+    assert "OSError: disk full" in pusher.calls[0][1]
+
+
+def test_a_red_day_whose_log_cannot_be_written_texts_once(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path, skip=("reconcile",))
+    monkeypatch.setattr(MC, "append_log", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "RED (reconcile)" in pusher.calls[0][1]
+
+
+def test_a_crash_with_no_alert_sends_nothing_and_still_exits_1(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(MC, "_IMPORT_ERROR", ImportError("x"))
+    code, pusher = _main(tmp_path, "--no-alert")
+    assert code == 1 and pusher.calls == []
+    assert _log(tmp_path)[0]["alert"] == {"sent": False, "why": "--no-alert"}
+
+
+def test_as_the_units_program_an_unset_run_dir_texts_red(tmp_path: Path) -> None:
+    """The reviewer's reproduction, end to end: ``python -m`` with no run directory still texts and exits 1."""
+    import os
+    import sys
+
+    got = tmp_path / "pushed.txt"
+    helper = tmp_path / "push"
+    helper.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > {got}\ncat >> {got}\n')
+    helper.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if k != "GRID_D1_RUN_DIR"}
+    env |= {"PYTHONPATH": str(REPO), "GRID_D1_PUSH_CMD": str(helper)}
+    done = subprocess.run([sys.executable, "-m", "ingestion.d1_forward.morning_check", "--session", S.isoformat()],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 1, done.stderr[-2000:]
+    sent = got.read_text()
+    assert f"GRID D1 {S}: RED check" in sent and "the check crashed" in sent

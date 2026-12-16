@@ -21,7 +21,9 @@ lock and never writes a producer's record. Its only write is one JSON line per r
 ``<run dir>/checks/morning-check.jsonl``, outside every producer's directory, so no producer, ``verify-records`` or
 audit ever reads it.
 
-**Red** is any failed check 1–7, or a check that could not be read (an error fails closed). On red it prints a short
+**Red** is any failed check 1–7, a check that could not be read (an error fails closed), or the check itself
+crashing (a bad argument, an import, the run directory, the log write): that is red item ``check``, texted the same
+way, with exit 1 (2 for bad arguments). On red it prints a short
 summary, sends it through the host's existing phone helper (``/home/grid/bin/push-anik``: the topic stays in that
 helper's own file, never here) and exits 1, so the unit reads failed. Green days are quiet unless
 ``--notify-green``. ``--no-alert`` prints and logs only (hand runs).
@@ -35,18 +37,28 @@ import os
 import subprocess
 import sys
 import time as _time
+import traceback
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from analysis import d1_selection as S
-from ingestion.d1_forward import edgar_collector as EC
-from ingestion.d1_forward import price_capture as PC
-from ingestion.d1_forward import qualified_versions as QV
-from ingestion.d1_forward import store as ST
-from ingestion.d1_forward import universe_run as UR
+# Run as the unit's program, an import that fails must still text (R1 of the #1726 review): main() reports it. Imported
+# as a library, it raises as usual.
+try:
+    from analysis import d1_selection as S
+    from ingestion.d1_forward import edgar_collector as EC
+    from ingestion.d1_forward import price_capture as PC
+    from ingestion.d1_forward import qualified_versions as QV
+    from ingestion.d1_forward import store as ST
+    from ingestion.d1_forward import universe_run as UR
+except Exception as _exc:
+    if __name__ != "__main__":
+        raise
+    _IMPORT_ERROR: BaseException | None = _exc
+else:
+    _IMPORT_ERROR = None
 
 CHECK_VERSION = "d1-morning-check-v1"
 CHECKS_DIR = "checks"  # not a producer's directory: no producer, verify-records or audit reads it
@@ -318,25 +330,83 @@ def alert(result: Mapping[str, Any], text: str, *, push_cmd: str = PUSH_CMD, not
     return {"sent": True}
 
 
-def main(argv: Iterable[str] | None = None, *, root: Path | None = None, systemctl: Systemctl = _systemctl,
-         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run, now: datetime | None = None,
-         record_path: Path | None = None, sleep: Callable[[float], None] = _time.sleep) -> int:
+def crash(exc: BaseException, *, root: Path | None, session: date | None, push_cmd: str, no_alert: bool,
+          runner: Callable[..., subprocess.CompletedProcess] = subprocess.run, now: datetime | None = None,
+          code: int = 1) -> int:
+    """The check itself failed, outside the per-check guards: red, texted, logged if the log can be reached.
+
+    Without this a crash would exit with a traceback and no text, and check 6 excludes this check's own unit, so a
+    check that crashed every morning would never be reported."""
+    result: dict[str, Any] = {
+        "kind": "d1_morning_check", "check_version": CHECK_VERSION,
+        "checked_at": (now or datetime.now(UTC)).isoformat(),
+        "session": session.isoformat() if session else "unknown", "is_session": None, "status": "red",
+        "red": ["check"], "raw_bytes": {},
+        "items": [asdict(Item("check", False, f"the check crashed: {type(exc).__name__}: {str(exc)[:300]}"))]}
+    text = summary(result)
+    if no_alert:
+        result["alert"] = {"sent": False, "why": "--no-alert"}
+    else:
+        try:
+            result["alert"] = alert(result, text, push_cmd=push_cmd, runner=runner)
+        except Exception as aexc:  # noqa: BLE001 - the exit below still says failed
+            result["alert"] = {"sent": False, "why": f"{type(aexc).__name__}: {aexc}"}
+    try:
+        append_log(root if root is not None else ST.run_dir(), result)
+    except Exception as lexc:  # noqa: BLE001 - the text and the exit carry it
+        print(f"  log not written: {type(lexc).__name__}: {lexc}", file=sys.stderr)
+    print(text)
+    traceback.print_exception(exc, file=sys.stderr)
+    if result["alert"].get("why") not in (None, "--no-alert"):
+        print(f"  alert not sent: {result['alert']['why']}", file=sys.stderr)
+    return code
+
+
+def _parser(push_default: str) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m ingestion.d1_forward.morning_check", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--session", type=date.fromisoformat, help="the session to check (default: the previous "
                     "weekday, New York time)")
     ap.add_argument("--notify-green", action="store_true", help="also send a green or not-a-session summary")
     ap.add_argument("--no-alert", action="store_true", help="print and log only; send nothing")
-    ap.add_argument("--push-cmd", default=os.environ.get("GRID_D1_PUSH_CMD", PUSH_CMD),
-                    help="the phone helper (default: %(default)s)")
-    args = ap.parse_args(list(argv) if argv is not None else None)
-    root = root or ST.run_dir()
-    session = args.session or previous_weekday(today_new_york(now))
-    result = run(root, session, systemctl=systemctl, record_path=record_path, now=now, sleep=sleep)
-    text = summary(result)
+    ap.add_argument("--push-cmd", default=push_default, help="the phone helper (default: %(default)s)")
+    return ap
+
+
+def main(argv: Iterable[str] | None = None, *, root: Path | None = None, systemctl: Systemctl = _systemctl,
+         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run, now: datetime | None = None,
+         record_path: Path | None = None, sleep: Callable[[float], None] = _time.sleep) -> int:
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    push_default = os.environ.get("GRID_D1_PUSH_CMD", PUSH_CMD)
+    try:
+        args = _parser(push_default).parse_args(raw)
+    except SystemExit as exc:
+        if exc.code in (0, None):  # --help
+            raise
+        return crash(ValueError(f"bad arguments: {raw}"), root=root, session=None, push_cmd=push_default,
+                     no_alert="--no-alert" in raw, runner=runner, now=now, code=2)
+    session: date | None = args.session
+    try:  # everything outside the per-check guards: a crash here is red too
+        if _IMPORT_ERROR is not None:
+            raise _IMPORT_ERROR
+        root = root or ST.run_dir()
+        session = session or previous_weekday(today_new_york(now))
+        result = run(root, session, systemctl=systemctl, record_path=record_path, now=now, sleep=sleep)
+        text = summary(result)
+    except Exception as exc:  # noqa: BLE001
+        return crash(exc, root=root, session=session, push_cmd=args.push_cmd, no_alert=args.no_alert,
+                     runner=runner, now=now)
     result["alert"] = ({"sent": False, "why": "--no-alert"} if args.no_alert else
                        alert(result, text, push_cmd=args.push_cmd, notify_green=args.notify_green, runner=runner))
-    append_log(root, result)
+    try:
+        append_log(root, result)
+    except Exception as exc:  # noqa: BLE001
+        if result["alert"].get("sent"):  # the day's summary already went out: say the log failed, exit failed
+            print(text)
+            print(f"  log not written: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        return crash(exc, root=root, session=session, push_cmd=args.push_cmd, no_alert=args.no_alert,
+                     runner=runner, now=now)
     print(text)
     if result["alert"].get("why") not in (None, "quiet", "--no-alert"):
         print(f"  alert not sent: {result['alert']['why']}", file=sys.stderr)

@@ -486,7 +486,9 @@ It checks the previous weekday S (Friday, on a Monday). If S is not a regular se
 through the functions their own CLIs call. It reads no database, takes no producer lock and writes no producer record,
 so it needs no writer password: the unit does not read `/etc/grid/d1-forward.env`, only the run directory's path
 (`GRID_D1_RUN_DIR`). It has no qualification gates, because it decides nothing. A check that raises is read once more,
-then fails closed: red, with the error.
+then fails closed: red, with the error. The check itself crashing, outside those per-check guards (a bad argument, an import,
+an unset run directory, the log write), is red too: item `check`, texted the same way, exit 1 (2 for bad arguments).
+Check 6 excepts the check's own unit, so a crash that did not text would never be reported.
 
 **Its one write** is one JSON line per run to `/data/grid_v4/d1-forward/checks/morning-check.jsonl`: the session, the
 status (`green`, `red` or `not_a_session`), every item with its data, the `raw/` sizes and whether the alert was sent.
