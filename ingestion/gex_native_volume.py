@@ -17,8 +17,8 @@ Payload (``grid.native-volume.v1``), regular session only, completed bars only:
   receipt (the reader requires ``latest_receipt_at >= end + 5``).
 * ``bar_vwap_estimate``: sum(HLC3 x volume) / sum(volume) over those bars, never
   exact trade VWAP (``exact_trade_vwap`` False). Bars only: the price of the
-  trades Schwab's bars carry. From 2026-11-19 until 2026-12-16 the weights were
-  the quote counter's rises instead; see "Bars only" below for why that ended.
+  trades Schwab's bars carry. From 2026-11-19 the weights were the quote
+  counter's rises instead; see "Bars only" below for why that is proposed to end.
 * ``rvol``: ``cumulative_shares / baseline_median_shares`` exactly, where the
   baseline is the median cumulative through the same minute of the previous
   ``BASELINE_SESSIONS`` expected exchange sessions in the same response.
@@ -64,15 +64,17 @@ whole-day figure stays ``relative_difference`` (the operator log's ``diff=``);
 the since-open one is ``since_open_difference`` and ``gate_basis`` says which
 judged.
 
-Bars only (2026-12-16; the owner's decision the same day). The shares the bars
-do not carry are not missing data. On 12 sessions (2026-11-12..25, 12-14, 12-15)
-Polygon's regular-session minute aggregates, which do carry them, show 15-67
-minutes a day whose own VWAP is outside that minute's high-low range, holding
-11-43 % of the day's shares at 2 to 25 dollars from the market: trades that
-count toward volume and cannot set a price (Massive documents the rule with a
-1.35 M-share SPY qualified contingent trade). Polygon's regular-session shares
-were within 1 % of the quote counter on 12-14 and 12-15, and every minute where
-the counter jumped past the bars had the shares in Polygon's volume.
+Bars only (proposed 2026-12-16; the owner's decision the same day). On 12
+sessions (2026-11-12..25, 12-14, 12-15) Polygon's regular-session minute
+aggregates show 15-67 minutes a day whose own VWAP is outside that minute's
+high-low range, 2 to 25 dollars from the market. Those minutes hold 11-43 % of
+the day's shares; that is all shares in those minutes, not the isolated
+off-market prints. Such prints count toward volume and cannot set a high or low
+(Massive documents the rule with a 1.35 M-share SPY qualified contingent
+trade). Polygon's regular-session shares were within 1 % of the quote counter
+on 12-14 and 12-15, and 23 of the 25 minutes where the counter jumped past the
+bars had the shares in Polygon's volume. That the trades Schwab's bars omit are
+exactly the ineligible ones is not proved.
 Weighting the bars by the counter's rise therefore put shares that traded away
 from the market onto the minute's market price. Against a bars-only VWAP the
 quote-weighted figure sat 0.08-0.21 off at its worst on lighter days and
@@ -81,7 +83,9 @@ agreed within 0.02. The 2026-11-13..17 measurement that led to the weighting
 compared against Polygon HLC3 weighted by Polygon volume, which has the same
 construction. An all-trades VWAP (Polygon ``vw`` weighted by volume) is no
 yardstick either: it ended those days 0.07 to 2.66 from the bars-only figure.
-So the estimate is the bars' own again. The runner still keeps the quote samples:
+So the estimate is proposed to be the bars' own again. This changes the price
+basis only: it restores no bar, moves no call off its present source and
+completes no validation of the share counts. The runner still keeps the quote samples:
 the scope gate's pre-open base needs one, and the rest are evidence. Not
 established: that Schwab's bars are exactly the trades eligible to set high
 and low (an ordinary minute's bar is about 87 % of Polygon's volume; consistent,
@@ -113,7 +117,7 @@ CALENDAR_VERSION = (f"manifest:{CALENDAR_SHA256}:exchange_calendars:4.11.2:panda
 # and this producer's entry in its accepted producer set).
 PRODUCER = "GRID Schwab pricehistory snapshot"
 VWAP_BASIS = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
-# 2026-11-19 until the bars-only change of 2026-12-16; the reader still accepts it, so either side can deploy first.
+# In use from 2026-11-19 until the proposed bars-only change is rolled out; the reader accepts both strings.
 VWAP_BASIS_QUOTE_WEIGHTED = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
                              "(bar volume where no earlier sample); not trade VWAP")
 RVOL_BASIS = "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
@@ -265,6 +269,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     if cum <= 0:
         return _payload(now, "unavailable", "zero_volume"), info
     vwap = sum((b[1] + b[2] + b[3]) / 3.0 * b[4] for b in today_reg) / cum       # bars only, see "Bars only"
+    if not math.isfinite(vwap):                 # each bar is finite, their weighted sum need not be: nothing is ready
+        return _payload(now, "unavailable", "zero_volume"), info
     pre_open = pre_open_quote(list(quote_samples or []), current)
 
     # Calendar-selected sessions, never the newest ten nonempty data dates.

@@ -677,3 +677,14 @@ def test_ready_log_lines_keep_the_form_the_burn_in_jobs_parse(monkeypatch, capsy
     assert snap.main(["--dry-run"]) == 0
     line = capsys.readouterr().out.strip()
     assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", line), line
+
+
+def test_a_nonfinite_weighted_sum_of_finite_bars_is_never_ready():
+    # every bar passes the parser's finite check; their volume-weighted sum overflows to infinity
+    h = _history()
+    for c in h["candles"]:
+        if c["datetime"] >= _ts(TODAY, 9, 30) * 1000:
+            c["open"] = c["high"] = c["low"] = c["close"] = 1.5e308
+    p, info = nv.compute(h, _since_open_quote(0.13), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    assert (p["status"], p["reason"]) == ("unavailable", "zero_volume")
+    assert p.get("bar_vwap_estimate") is None and p.get("rvol") is None and p.get("cumulative_shares") is None
