@@ -130,8 +130,8 @@ def test_real_incremental_algorithm_through_current_main_callers(sched, monkeypa
     monkeypatch.setattr(tp.requests, "get", lambda *_a, **_k: pytest.fail("provider reached"))
     monkeypatch.setenv("TIINGO_API_KEY", "dummy-offline-fixture")
     monkeypatch.setitem(hermes_operator._SOURCE_REGISTRY, "tiingo", deepcopy(_TIINGO_REPAIR))
-    # tick() reads the wall clock: inside the 18:00-20:15 New York backstop hold (GRID #1129) tiingo is not due and
-    # the tick has no result. The hold has its own tests (tests/test_tiingo_slot_after_d1_capture.py).
+    # The 18:00-20:15 New York backstop hold (#1711) reads the wall clock. Its own tests are in
+    # tests/test_tiingo_slot_after_d1_capture.py; here it must not depend on when CI runs.
     monkeypatch.setattr(ss, "tiingo_backstop_held", lambda _now: False)
     smart = sched({**_TIINGO_ENTRY, "_catalog": "TIINGO"})
     result = smart.tick()["results"][0]
