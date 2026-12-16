@@ -408,8 +408,8 @@ A hand snapshot before D repairs that (§7); after D it is late.
 - **One lock for both steps** (`/tmp/grid-d1-universe-run.lock`). The run's own lock (`<run dir>/universe_run/.lock`)
   would fail a second run with `Busy`; the flock makes it wait instead.
 - **`--qualified`** is the record's producer versions, printed by `qualified_versions versions` in the same shell,
-  after gate 2 has checked the same tree. When a reviewer adds a version to the record (the venue history, say),
-  decide reads its rows from the next session on, with no unit change.
+  after gate 2 has checked the same tree. A version a reviewer adds to the record later is read from the next session
+  on, with no unit change.
 - **Never `--rerun`** (note 4 of #1700). S's decision log is its first decide that ends `OK`. The timer runs once per
   session. If S already has its log (a hand decide before 20:01, say), decide refuses with exit 1 and the unit reads
   failed: visible, and nothing written.
@@ -447,18 +447,21 @@ A hand snapshot before D repairs that (§7); after D it is late.
 
 ### The venue history, and whether the timer should wait for it
 
-- **Today.** The store holds venue filings only from the collector's start, 2026-12-15. `d1-venue-history-v2` has not
-  run, and it is not in the record, so its rows would read `UNPROVEN` until a reviewer qualifies it (producers §7).
+- **Today.** The store holds venue filings only from the collector's start, 2026-12-15. `d1-venue-history-v2` is
+  qualified and in the record (#1706), so decide's `--qualified` already names it, but the load has not run: running
+  it is its own owner approval (producers §7).
 - **What decisions made before the load say.** A filer whose listing evidence is older than 2026-12-15 has no stored
   registration. Unless an 8-K or 10-K cover since then shows the listing, the venue rule's state is unknown, and the
   event is input-excluded (a) for the venue. Those sessions' counts overstate (a).
 - **It cannot be repaired later.** Filings loaded after D carry a `visible_by` after D, so they are `NOT_VISIBLE` at
-  C = D for every session decided before the load. A rerun replays at the same C = D and gives the same answer.
+  C = D for every session whose D is before the load. A rerun replays at the same C = D and gives the same answer.
+  The first session that reads the loaded history is the first whose D is after the load's receipts.
 - **Recommendation: do not make the timer wait for the load.** The units do not depend on the load, and the load does
-  not change the units: decide picks up the version once the record names it. Running now gives the burn-in its
+  not change the units: the record already names the load's version, so decide reads its rows from the first session
+  after the load, with no unit change. Running now gives the burn-in its
   shakedown of the timing, the order, the snapshot and decide's counts, and the late counts. Waiting would repair
   nothing, since a session before the load reads the same whenever it is decided.
 - **For the owner** (plan §5, the burn-in): its counts measure the exclusion rate (fix the cause if it is over 10 %).
-  Sessions decided before the venue history is stored and qualified overstate (a). So the proposal is to count the
+  Sessions whose D is before the venue-history load overstate (a). So the proposal is to count the
   61-session burn-in from the first session decided after that, and to report the earlier sessions separately, as an
   operational shakedown. Each decide's `run_end` counts by family, class and kind show which sessions those are.
