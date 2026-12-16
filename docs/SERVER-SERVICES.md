@@ -393,8 +393,11 @@ Facts verified read-only on 2026-11-25 around 03:10Z. Each is a dated observatio
   `latest_snapshot.json` in the board dir.
 - **Version:** `e2-v1`, cost model `e2-costs-v1`. The E2 code last changed at `d00a24ab` (2026-10-01).
 - **Last success:** 2026-11-24 23:15Z (`Result=success`). Vault witness commits land twice daily.
-- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 scoring of D2-H1. See
-  `docs/research/e2-options-cost-class-proposal-v0.md` (a proposal only; no version bump).
+- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 can score D2 through E2. The
+  class is implemented as the sibling release `e2-v2` (`evals/e2v2/`, cost model `e2-costs-v2`; draft, merge
+  pending). It has no ledger writer and no `run` command. This job does not use it: it stays `e2-v1` with
+  `e2-costs-v1`. Pointing any scoreboard job at v2 is a scorer-version change and an owner proposal. See
+  `docs/research/e2-options-cost-class-proposal-v0.md`.
 
 ## Forward D1 producers (host timers)
 
