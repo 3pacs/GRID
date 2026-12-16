@@ -17,8 +17,8 @@ Payload (``grid.native-volume.v1``), regular session only, completed bars only:
   receipt (the reader requires ``latest_receipt_at >= end + 5``).
 * ``bar_vwap_estimate``: sum(HLC3 x volume) / sum(volume) over those bars, never
   exact trade VWAP (``exact_trade_vwap`` False). Bars only: the price of the
-  trades Schwab's bars carry. From 2026-11-19 until 2026-12-16 the weights were
-  the quote counter's rises instead; see "Bars only" below for why that ended.
+  trades Schwab's bars carry. From 2026-11-19 the weights were the quote
+  counter's rises instead; see "Bars only" below for why that is proposed to end.
 * ``rvol``: ``cumulative_shares / baseline_median_shares`` exactly, where the
   baseline is the median cumulative through the same minute of the previous
   ``BASELINE_SESSIONS`` expected exchange sessions in the same response.
@@ -64,15 +64,17 @@ whole-day figure stays ``relative_difference`` (the operator log's ``diff=``);
 the since-open one is ``since_open_difference`` and ``gate_basis`` says which
 judged.
 
-Bars only (2026-12-16; the owner's decision the same day). The shares the bars
-do not carry are not missing data. On 12 sessions (2026-11-12..25, 12-14, 12-15)
-Polygon's regular-session minute aggregates, which do carry them, show 15-67
-minutes a day whose own VWAP is outside that minute's high-low range, holding
-11-43 % of the day's shares at 2 to 25 dollars from the market: trades that
-count toward volume and cannot set a price (Massive documents the rule with a
-1.35 M-share SPY qualified contingent trade). Polygon's regular-session shares
-were within 1 % of the quote counter on 12-14 and 12-15, and every minute where
-the counter jumped past the bars had the shares in Polygon's volume.
+Bars only (proposed 2026-12-16; the owner's decision the same day). On 12
+sessions (2026-11-12..25, 12-14, 12-15) Polygon's regular-session minute
+aggregates show 15-67 minutes a day whose own VWAP is outside that minute's
+high-low range, 2 to 25 dollars from the market. Those minutes hold 11-43 % of
+the day's shares; that is all shares in those minutes, not the isolated
+off-market prints. Such prints count toward volume and cannot set a high or low
+(Massive documents the rule with a 1.35 M-share SPY qualified contingent
+trade). Polygon's regular-session shares were within 1 % of the quote counter
+on 12-14 and 12-15, and 23 of the 25 minutes where the counter jumped past the
+bars had the shares in Polygon's volume. That the trades Schwab's bars omit are
+exactly the ineligible ones is not proved.
 Weighting the bars by the counter's rise therefore put shares that traded away
 from the market onto the minute's market price. Against a bars-only VWAP the
 quote-weighted figure sat 0.08-0.21 off at its worst on lighter days and
@@ -81,7 +83,9 @@ agreed within 0.02. The 2026-11-13..17 measurement that led to the weighting
 compared against Polygon HLC3 weighted by Polygon volume, which has the same
 construction. An all-trades VWAP (Polygon ``vw`` weighted by volume) is no
 yardstick either: it ended those days 0.07 to 2.66 from the bars-only figure.
-So the estimate is the bars' own again. The runner still keeps the quote samples:
+So the estimate is proposed to be the bars' own again. This changes the price
+basis only: it restores no bar, moves no call off its present source and
+completes no validation of the share counts. The runner still keeps the quote samples:
 the scope gate's pre-open base needs one, and the rest are evidence. Not
 established: that Schwab's bars are exactly the trades eligible to set high
 and low (an ordinary minute's bar is about 87 % of Polygon's volume; consistent,
@@ -94,19 +98,37 @@ not that the bars are short. It took the afternoons of 2026-11-20 and
 2026-12-15 off the page (the since-open gap reached 0.30) while every minute
 was present. What a short feed looks like is different: the ordinary minute's
 bar falls behind the counter. So above ``SCOPE_GAP_MAX`` the gate asks that
-instead: over the latest ``MINUTE_GAP_WINDOW_BLOCKS`` blocks (a block is the
-bars that became complete between two quote samples), is the median of
-(counter's rise - block's bar volume) / counter's rise still inside
-``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``? A few jumps do not move a
-median; bars short in most minutes do. On nine recorded sessions that median
-never passed 0.18 (0.16 against Polygon's minute volume, 0.18 on the runner's
-own log for 12-14..16), on the shut-off days as on the quiet ones. With fewer
-than ``MINUTE_GAP_MIN_BLOCKS`` judged blocks there is no median to trust and
-the old answer stands (``bars_missing_volume``). There is no second cumulative
-bound: with a bars-only estimate the size of the excluded trades does not
-touch what the payload says. At or below ``SCOPE_GAP_MAX`` nothing changes, and
-the floor (bars at or above the counter) is untouched. The result is in
-``info`` (``minute_gate``), never in the payload.
+instead, over the latest ``MINUTE_GAP_WINDOW_BLOCKS`` blocks (a block is the
+bars that became complete between two quote samples; its gap is
+(counter's rise - block's bar volume) / counter's rise):
+
+* the median block gap is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``
+  (a few jumps do not move a median; bars short in most minutes do), and
+* at most ``MINUTE_GAP_MAX_SHARE_ABOVE`` of the judged blocks are above
+  ``MINUTE_GAP_BLOCK_MAX`` (a third of the minutes mostly absent is refused even
+  when the other minutes reconcile).
+
+The window is the latest blocks by position; a block that cannot be judged (no
+earlier sample, or a counter that did not rise) stays in it and is not judged,
+so a stale good hour cannot stand in for the latest one. With fewer than
+``MINUTE_GAP_MIN_BLOCKS`` judged blocks the old answer stands
+(``bars_missing_volume``). There is no second cumulative bound: the owner's
+instruction is that the size of the excluded trades alone must not shut the
+panel. At or below ``SCOPE_GAP_MAX`` nothing changes, and the floor (bars at or
+above the counter) is untouched. The result is in ``info`` (``minute_gate``),
+never in the payload.
+
+Measured before the numbers were set (so they are not blind): on the runner's
+own minute log for 2026-12-14..16 the trailing-60 median never passed 0.18 and
+at most 20 % of an hour's blocks were above 0.50 (32 % were above 0.30, which is
+why the second rule does not use 0.30). Against Polygon's minute volume on nine
+sessions (2026-11-17..25, 12-14, 12-15) the median never passed 0.16.
+
+What this cannot do (review, 2026-12-16): the counter and the bars alone cannot
+tell trades the bars leave out from volume a short feed lost in the same
+minutes. A shortfall confined to under a third of an hour's minutes passes, and
+``cumulative_shares`` and ``rvol`` would then read low. Only an independent
+consolidated minute count settles that; none is wired in.
 """
 
 from __future__ import annotations
@@ -134,7 +156,7 @@ CALENDAR_VERSION = (f"manifest:{CALENDAR_SHA256}:exchange_calendars:4.11.2:panda
 # and this producer's entry in its accepted producer set).
 PRODUCER = "GRID Schwab pricehistory snapshot"
 VWAP_BASIS = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
-# 2026-11-19 until the bars-only change of 2026-12-16; the reader still accepts it, so either side can deploy first.
+# In use from 2026-11-19 until the proposed bars-only change is rolled out; the reader accepts both strings.
 VWAP_BASIS_QUOTE_WEIGHTED = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
                              "(bar volume where no earlier sample); not trade VWAP")
 RVOL_BASIS = "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
@@ -145,6 +167,8 @@ SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, 
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
 MINUTE_GAP_WINDOW_BLOCKS = 60       # above SCOPE_GAP_MAX the per-block gap is judged at its median over this many latest blocks
+MINUTE_GAP_BLOCK_MAX = 0.50         # a block above this is mostly absent from the bars
+MINUTE_GAP_MAX_SHARE_ABOVE = 1 / 3  # at most this share of the judged blocks may be above MINUTE_GAP_BLOCK_MAX
 MINUTE_GAP_MIN_BLOCKS = 20          # fewer judged blocks cannot excuse a gap (the first twenty minutes, or sparse samples)
 PRE_OPEN_WINDOW_S = 90              # the runner's last run before the bell (timer at :08 -> 09:29:08) samples the quote
 PRE_OPEN_MAX_AGE_S = 120            # a pre-open sample counts only if taken this close before the bell
@@ -224,15 +248,16 @@ def pre_open_quote(samples: list[tuple[float, int]], session: MarketSession) -> 
 
 
 def block_gaps(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]],
-               session: MarketSession) -> list[float]:
-    """Per block, oldest first: (counter's rise since the previous sample - the block's bar volume) / that rise.
+               session: MarketSession) -> list[float | None]:
+    """Per block, oldest first: (counter's rise since the previous sample - the block's bar volume) / that rise,
+    or None for a block that cannot be judged.
 
     ``bars``: today's completed regular bars. ``samples``: today's (receipt time, quote totalVolume) pairs, this run's
     included. A bar belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it
     first counted as complete); the bars of one sample are a block. The base of the first block is the pre-open
     sample; in-session samples taken before the first bar can be complete are not used (the 09:30 run's counter
-    already holds the opening cross, which belongs to the 09:30 bar). Only blocks with an earlier sample and a risen
-    counter are judged. An ordinary block sits near the scope gap, a block holding trades the bars leave out is near
+    already holds the opening cross, which belongs to the 09:30 bar). A block with no earlier sample, or whose
+    counter did not rise, is None. Bars no sample has reached join no block. An ordinary block sits near the scope gap, a block holding trades the bars leave out is near
     1, and a block whose bars exceed the rise is negative. Pure."""
     opens = session.opens.timestamp()
     valid = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
@@ -248,26 +273,29 @@ def block_gaps(bars: list[tuple[float, float, float, float, int]], samples: list
         if not blocks or blocks[-1][0] != key:
             blocks.append([key, 0])
         blocks[-1][1] += b[4]
-    out: list[float] = []
+    out: list[float | None] = []
     for key, vol in blocks:
-        if key is None or key < 1:
+        if key is None:
             continue
-        rise = used[key][1] - used[key - 1][1]
-        if rise > 0:
-            out.append((rise - vol) / rise)
+        rise = used[key][1] - used[key - 1][1] if key >= 1 else 0
+        out.append((rise - vol) / rise if rise > 0 else None)
     return out
 
 
-def minute_gate(gaps: list[float]) -> dict[str, Any]:
+def minute_gate(gaps: list[float | None]) -> dict[str, Any]:
     """Whether the ordinary minute still reconciles when the cumulative gap is above ``SCOPE_GAP_MAX`` (module
-    docstring, "Typical minute"). ``gaps``: ``block_gaps``. Passes when at least ``MINUTE_GAP_MIN_BLOCKS`` of the
-    latest ``MINUTE_GAP_WINDOW_BLOCKS`` blocks were judged and their median is inside
-    ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``. Pure."""
-    window = gaps[-MINUTE_GAP_WINDOW_BLOCKS:]
-    mid = float(median(window)) if window else None
-    passed = len(window) >= MINUTE_GAP_MIN_BLOCKS and SCOPE_GAP_MIN_SINCE_OPEN <= mid <= SCOPE_GAP_MAX
-    return {"passed": passed, "block_gap_median": None if mid is None else round(mid, 6), "blocks_judged": len(window),
-            "window_blocks": MINUTE_GAP_WINDOW_BLOCKS, "min_blocks": MINUTE_GAP_MIN_BLOCKS}
+    docstring, "Typical minute"). ``gaps``: ``block_gaps``. The window is the latest ``MINUTE_GAP_WINDOW_BLOCKS``
+    entries by position; the None ones are not judged. Passes when at least ``MINUTE_GAP_MIN_BLOCKS`` were judged,
+    their median is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``, and at most
+    ``MINUTE_GAP_MAX_SHARE_ABOVE`` of them are above ``MINUTE_GAP_BLOCK_MAX``. Pure."""
+    judged = [g for g in gaps[-MINUTE_GAP_WINDOW_BLOCKS:] if g is not None]
+    mid = float(median(judged)) if judged else None
+    above = sum(1 for g in judged if g > MINUTE_GAP_BLOCK_MAX)
+    passed = (len(judged) >= MINUTE_GAP_MIN_BLOCKS and SCOPE_GAP_MIN_SINCE_OPEN <= mid <= SCOPE_GAP_MAX
+              and above <= MINUTE_GAP_MAX_SHARE_ABOVE * len(judged))
+    return {"passed": passed, "block_gap_median": None if mid is None else round(mid, 6), "blocks_judged": len(judged),
+            "blocks_above_block_max": above, "window_blocks": MINUTE_GAP_WINDOW_BLOCKS,
+            "min_blocks": MINUTE_GAP_MIN_BLOCKS}
 
 
 def _session(ts: float) -> date:
@@ -335,6 +363,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     if cum <= 0:
         return _payload(now, "unavailable", "zero_volume"), info
     vwap = sum((b[1] + b[2] + b[3]) / 3.0 * b[4] for b in today_reg) / cum       # bars only, see "Bars only"
+    if not math.isfinite(vwap):                 # each bar is finite, their weighted sum need not be: nothing is ready
+        return _payload(now, "unavailable", "zero_volume"), info
     pre_open = pre_open_quote(list(quote_samples or []), current)
 
     # Calendar-selected sessions, never the newest ten nonempty data dates.

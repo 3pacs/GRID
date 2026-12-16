@@ -705,12 +705,12 @@ def test_block_gaps_are_the_counters_rise_the_bars_do_not_show():
     bars = [(_ts(TODAY, 9, 30 + i), 700.3, 699.7, 700.1, v) for i, v in enumerate((100, 300, 100))]
     samples = [(_ts(TODAY, 9, 30, 10), 4_900), (_ts(TODAY, 9, 31, 7), 5_000), (_ts(TODAY, 9, 32, 7), 5_400),
                (_ts(TODAY, 9, 33, 7), 6_400)]
-    assert nv.block_gaps(bars, samples, session) == [0.25, 0.9]       # no base for the first block: not judged
+    assert nv.block_gaps(bars, samples, session) == [None, 0.25, 0.9]     # no base for the first block: not judged
     pre = (_ts(TODAY, 9, 29, 9), 4_000)
     assert nv.block_gaps(bars, [pre] + samples, session) == [0.9, 0.25, 0.9]     # the 09:30:10 sample is not used
     flat = samples[:3] + [(samples[3][0], 5_300)]                     # a counter that did not rise is not judged
-    assert nv.block_gaps(bars, flat, session) == [0.25]
-    assert nv.block_gaps(bars, samples[:2], session) == []            # bars no sample has reached join no block
+    assert nv.block_gaps(bars, flat, session) == [None, 0.25, None]
+    assert nv.block_gaps(bars, samples[:2], session) == [None]        # bars no sample has reached join no block
     assert nv.block_gaps(bars, [], session) == []
 
 
@@ -806,4 +806,46 @@ def test_a_minute_gate_pass_is_logged_beside_the_unchanged_ready_line(monkeypatc
     assert snap.main(["--dry-run"]) == 0
     io = capsys.readouterr()
     assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", io.out.strip()), io.out
-    assert re.match(r"^\S+ minute_gate passed basis=since_open gap=0\.3\d+ block_median=0\.15\d* blocks=60$", io.err.strip()), io.err
+    assert re.match(r"^\S+ minute_gate passed basis=since_open gap=0\.3\d+ block_median=0\.15\d* blocks=60 above=3$", io.err.strip()), io.err
+
+
+def test_a_nonfinite_weighted_sum_of_finite_bars_is_never_ready():
+    # every bar passes the parser's finite check; their volume-weighted sum overflows to infinity
+    h = _history()
+    for c in h["candles"]:
+        if c["datetime"] >= _ts(TODAY, 9, 30) * 1000:
+            c["open"] = c["high"] = c["low"] = c["close"] = 1.5e308
+    p, info = nv.compute(h, _since_open_quote(0.13), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    assert (p["status"], p["reason"]) == ("unavailable", "zero_volume")
+    assert p.get("bar_vwap_estimate") is None and p.get("rvol") is None and p.get("cumulative_shares") is None
+
+
+def test_a_third_of_blocks_mostly_missing_is_refused_though_the_median_reconciles():
+    # Review counterexample (Codex, 2026-12-16): 31 ordinary blocks and 29 where the bars show 5 % of the rise.
+    # The median is 0.15; the two-thirds rule is what refuses it.
+    p, r = _gate_run(lambda i: 0.95 if i % 2 == 1 and i < 58 else 0.15)
+    g = r["minute_gate"]
+    assert math.isclose(g["block_gap_median"], 0.15, abs_tol=1e-4) and g["blocks_above_block_max"] == 29
+    assert g["passed"] is False and (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+
+
+def test_a_fifth_of_blocks_holding_excluded_trades_still_passes():
+    # the recorded worst hour had 20 % of its blocks above 0.50 (2026-12-15)
+    p, r = _gate_run(lambda i: 0.15, {i: 400_000 for i in range(3, 60, 5)})
+    g = r["minute_gate"]
+    assert g["blocks_above_block_max"] == 12 and g["passed"] is True and p["status"] == "ready"
+
+
+def test_blocks_that_cannot_be_judged_do_not_stretch_the_window_back():
+    # 70 clean minutes, then an hour in which the counter stands still for 45 minutes and is short in the rest:
+    # the window is the latest 60 blocks by position, so the clean first hour cannot stand in for it
+    session = nv.calendar_window(NOW)[1]
+    bars = [(_ts(TODAY, 9, 30) + 60 * i, 700.3, 699.7, 700.1, 100) for i in range(130)]
+    counter, samples = 1_000, [(_ts(TODAY, 9, 29, 9), 1_000)]
+    for i in range(130):
+        counter += 118 if i < 70 else (0 if i < 115 else 250)
+        samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+    gaps = nv.block_gaps(bars, samples, session)
+    assert len(gaps) == 130 and gaps[70:115] == [None] * 45
+    g = nv.minute_gate(gaps)
+    assert g["blocks_judged"] == 15 and g["passed"] is False
