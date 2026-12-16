@@ -231,7 +231,7 @@
       "version": "e2-v2",
       "path": "evals/e2v2",
       "manifest_sha256": "0271b9fe59380a15c799857c9496c33554801c0687d4f512a27423ac6b69df93",
-      "released_in": "GRID PR (draft; merge pending)",
+      "released_in": "GRID #1730 (draft; merge pending)",
       "approved_by": "PENDING owner approval: Anik asked 2026-12-16 to start the D0 section 6.3 options cost class alongside D2 admission prep; the release is approved only by the owner's merge after an independent review of the exact head. Activation (pointing any scoreboard job at e2-v2) is a separate owner step and is not taken here",
       "note": "E2 v2: cost model e2-costs-v2 = every e2-costs-v1 class unchanged plus us_equity_option_0dte (cash per share; fee 0.0003 USD per share per leg-side = 0.03 USD per contract at the 100 multiplier; short opens at bid and closes at ask, long the reverse, never the mid; MODELED_BBO; quoted_close charges 2 leg-sides per leg, intrinsic_proxy 1 and is never judged; EXCLUDED_INPUT is never a zero; missing exit quotes exclude unless the registered fly-shadow/1 (fe8318a) substitution is named). Float order and values match the fly-shadow/1 grader (blob 8cfa03b1) and edge6 price() on synthetic fixtures. Sibling of evals/e2, which stays e2-v1 (the live grid-e2-scoreboard job, e2-costs-v1); v2 imports the frozen v1 scorer, verifies its manifest, and has no ledger writer or run command."
     }
