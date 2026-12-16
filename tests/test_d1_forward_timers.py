@@ -482,3 +482,30 @@ def test_the_runbook_installs_item_6_on_its_own_and_says_how_to_recover_a_sessio
                     "### The venue history, and whether the timer should wait for it"):
         assert heading in DOC
     assert "`After=grid-d1-edgar-closing-poll.service`" in DOC and "A late decide is still valid." in DOC
+
+
+def test_the_runbook_has_the_notes_of_the_1722_review() -> None:
+    from analysis import d1_selection as S
+
+    # N1: item 6's verify checks the decision log against the record (dirty: false, trusted: true)
+    verify = DOC[DOC.index("**Verify.**"):DOC.index("**Stop**")]
+    assert "d1run ingestion.d1_forward.qualified_versions audit-run --session <S>" in verify
+    assert "d1run ingestion.d1_forward.qualified_versions tally --session <S>" in verify
+    assert '"trusted": true' in verify and "`dirty: false`" in verify
+    src = Path(QV.__file__).read_text(encoding="utf-8")
+    assert 'sub.add_parser("audit-run"' in src and 'sub.add_parser("tally"' in src  # the commands exist
+    # N2: D is fixed at 20:00 New York time, early closes included; the first one in the window is 2026-12-24
+    assert S.DEADLINE_ET == time(20, 0) and S.RegularCalendar().is_open(date(2026, 12, 24))
+    assert UR.deadline(date(2026, 12, 24)) == datetime(2026, 12, 25, 1, 0, tzinfo=UTC)
+    assert "**D stays 20:00 on early closes**" in DOC and "**2026-12-24**" in DOC
+    # N3: B₀ is rule 2's, and the venue load works through the final span
+    assert "**B₀ does not move.**" in DOC and "**The venue load works through the final span.**" in DOC
+    assert "count the\n  61-session burn-in from" not in DOC
+    # N4: no hand collector run before D, and the hand snapshot holds the collector lock as grid
+    hand = DOC[DOC.index("## 7. Hand runs"):DOC.index("## 8.")]
+    assert "**No hand collector run between 19:45 New York time and D**" in hand
+    assert f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} /usr/bin/flock -w 600 {UNIVERSE_LOCK}" in hand
+    assert "sudo flock" not in DOC  # root cannot lock grid's files in /tmp (fs.protected_regular)
+    # the follow-up and the status
+    assert "a missed universe run leaves no failed unit" in DOC and "audit-run --session <yesterday>" in DOC
+    assert "**all three items are installed**" in DOC and "(v0, a proposal)" not in DOC
