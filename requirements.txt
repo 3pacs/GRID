@@ -128,4 +128,4 @@ pytrends>=4.9.2
 # dependency, but tests/test_deploy_restarts_hermes.py parses the deploy
 # workflow with it, and a guard that disappears when someone else's transitive
 # dependency shifts is not a guard.
-PyYAML>=6.0
+PyYAML>=6.0.4
