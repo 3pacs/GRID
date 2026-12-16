@@ -73,6 +73,30 @@ the since-open one is ``since_open_difference`` and ``gate_basis`` says which
 judged. The same sample is the base of the first block's VWAP weight, and
 in-session samples taken before the first bar can complete (the 09:30 run's,
 which already contains the opening cross) are not used for weighting.
+
+Lumps (2026-12-16). On 2026-12-15 the gate said ``bars_missing_volume`` from
+14:10 ET to the close while every minute was present (coverage held). The
+runner's own log for 12-14..16 shows why: in the median minute the bars carry
+about 85 % of the counter's rise, as in November, but in 9-14 single minutes a
+day the counter rises 0.5-2.5 M shares while the bars add almost none (large
+prints the bars do not carry). Those minutes alone were 9-19 % of the day, and
+the cumulative gap ended at 0.27-0.35. A cumulative gap cannot tell a few
+such minutes from a feed that is short in every minute. So when the gap is
+above ``SCOPE_GAP_MAX`` the gate asks a second question before it refuses: is
+the per-block gap, (counter rise - block's bar volume) / counter rise over the
+blocks ``quote_weighted_vwap`` already forms, still inside the same band at
+its median over the last ``LUMP_WINDOW_BLOCKS`` blocks? Isolated lumps do not
+move a median; bars short in most minutes do (on 12-14..16 the trailing
+60-block median never passed 0.19). It is ``ready`` then, provided the
+cumulative gap is not above ``SCOPE_GAP_LUMP_MAX`` (bars at least 60 % of the
+counter, the share the burn-in asks of them against Polygon) and at least
+``LUMP_MIN_BLOCKS`` blocks could be judged. This does admit minutes the gate
+refused before: a cumulative gap of 0.30-0.40 with ordinary minutes in band.
+Nothing changes at or below ``SCOPE_GAP_MAX`` and the floor is untouched. The
+result is in ``info`` (``lump_gate``), never in the payload. Not established:
+what the prints are (no tape with sale conditions was read), and how close the
+VWAP stays to a consolidated tape while such a block is weighted at its
+minute's bar price; the 12-15 afternoon was never ready, so nothing recorded it.
 """
 
 from __future__ import annotations
@@ -109,6 +133,9 @@ HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays
 SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, see the module docstring
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
+SCOPE_GAP_LUMP_MAX = 0.40           # above SCOPE_GAP_MAX only isolated lumps may explain the gap, and never past this, see "Lumps"
+LUMP_WINDOW_BLOCKS = 60             # the per-block gap is judged at its median over this many latest blocks
+LUMP_MIN_BLOCKS = 30                # fewer judged blocks than this cannot excuse a gap (the first half hour, or sparse samples)
 PRE_OPEN_WINDOW_S = 90              # the runner's last run before the bell (timer at :08 -> 09:29:08) samples the quote
 PRE_OPEN_MAX_AGE_S = 120            # a pre-open sample counts only if taken this close before the bell
 BAR_SECONDS = 60
@@ -216,14 +243,11 @@ def _payload(now: float, status: str, reason: str | None, **fields: Any) -> dict
     return base
 
 
-def quote_weighted_vwap(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> tuple[float, dict[str, int]]:
-    """VWAP of ``bars`` (today's completed regular bars) with each block of bars weighted by the quote counter's rise.
+def _blocks(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> tuple[list[tuple[float, int]], list[list]]:
+    """(the valid samples oldest first, [[sample index or None, its bars], ...]).
 
-    ``samples``: (receipt time, quote totalVolume) of today's runs, oldest first, the current run last. A bar
-    belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it first
-    counted as complete). A block's price is its bars' volume-weighted HLC3; its weight is the counter's rise
-    since the previous sample, or its bar volume when there is no earlier sample or the counter did not rise.
-    Pure."""
+    A bar belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end: the run in which it first
+    counted as complete. Bars no sample has reached yet share the key None. Pure."""
     blocks: list[list] = []
     j = 0
     samples = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
@@ -235,6 +259,49 @@ def quote_weighted_vwap(bars: list[tuple[float, float, float, float, int]], samp
         if not blocks or blocks[-1][0] != key:
             blocks.append([key, []])
         blocks[-1][1].append(b)
+    return samples, blocks
+
+
+def block_gaps(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> list[float]:
+    """Per block, oldest first: (counter rise since the previous sample - the block's bar volume) / that rise.
+
+    Only blocks with an earlier sample and a risen counter are judged (the ones ``quote_weighted_vwap`` weights
+    by the counter). A lump the bars do not carry is one block near 1; ordinary blocks sit near the scope gap;
+    a block whose bars exceed the rise is negative. Pure."""
+    samples, blocks = _blocks(bars, samples)
+    out: list[float] = []
+    for key, bs in blocks:
+        if key is None or key < 1:
+            continue
+        rise = samples[key][1] - samples[key - 1][1]
+        if rise > 0:
+            out.append((rise - sum(x[4] for x in bs)) / rise)
+    return out
+
+
+def lump_gate(gap: float, low: float, gaps: list[float]) -> dict[str, Any]:
+    """Whether a cumulative ``gap`` above ``SCOPE_GAP_MAX`` is explained by isolated lumps (module docstring, "Lumps").
+
+    ``gaps``: ``block_gaps`` of today's regular bars. Passes only when the cumulative gap is at most
+    ``SCOPE_GAP_LUMP_MAX``, at least ``LUMP_MIN_BLOCKS`` blocks were judged, and the median of the last
+    ``LUMP_WINDOW_BLOCKS`` of them is inside ``low``..``SCOPE_GAP_MAX``. Pure."""
+    window = gaps[-LUMP_WINDOW_BLOCKS:]
+    mid = float(median(window)) if window else None
+    passed = (gap <= SCOPE_GAP_LUMP_MAX and len(window) >= LUMP_MIN_BLOCKS
+              and mid is not None and low <= mid <= SCOPE_GAP_MAX)
+    return {"passed": passed, "block_gap_median": None if mid is None else round(mid, 6), "blocks_judged": len(window),
+            "window_blocks": LUMP_WINDOW_BLOCKS, "min_blocks": LUMP_MIN_BLOCKS, "cumulative_gap_max": SCOPE_GAP_LUMP_MAX}
+
+
+def quote_weighted_vwap(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> tuple[float, dict[str, int]]:
+    """VWAP of ``bars`` (today's completed regular bars) with each block of bars weighted by the quote counter's rise.
+
+    ``samples``: (receipt time, quote totalVolume) of today's runs, oldest first, the current run last. A bar
+    belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it first
+    counted as complete). A block's price is its bars' volume-weighted HLC3; its weight is the counter's rise
+    since the previous sample, or its bar volume when there is no earlier sample or the counter did not rise.
+    Pure."""
+    samples, blocks = _blocks(bars, samples)
     num = den = 0.0
     used = {"quote_weighted_blocks": 0, "bar_weighted_blocks": 0}
     for key, bs in blocks:
@@ -347,7 +414,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     day_bars = sum(b[4] for b in today_all)
     recon = {"quote_total_volume": quote_total_volume, "bars_total_volume": day_bars,
              "scope_gap_band": [SCOPE_GAP_MIN, SCOPE_GAP_MAX], "relative_difference": None,
-             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None}
+             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None,
+             "lump_gate": None}
     info["reconciliation"] = recon
     if type(quote_total_volume) is not int or quote_total_volume <= 0:
         return _payload(now, "unreconciled", "quote_total_volume_unavailable", **fields), info
@@ -363,7 +431,10 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     if gap < low:
         return _payload(now, "unreconciled", "bars_at_or_above_quote_total", **fields), info
     if gap > SCOPE_GAP_MAX:
-        return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # A few minutes of large prints the bars do not carry, or bars short in most minutes? ("Lumps")
+        recon["lump_gate"] = lump_gate(gap, low, block_gaps(today_reg, weighting_samples))
+        if not recon["lump_gate"]["passed"]:
+            return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
     return _payload(now, "ready", None, **fields), info
 
 

@@ -705,3 +705,127 @@ def test_ready_log_lines_keep_the_form_the_burn_in_jobs_parse(monkeypatch, capsy
     assert snap.main(["--dry-run"]) == 0
     line = capsys.readouterr().out.strip()
     assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", line), line
+
+
+# ---------------------------------------------------------------- lumps the bars do not carry (2026-12-16)
+# Synthetic sessions shaped like the runner's own 2026-12-14..16 log: ordinary minutes where the bars carry about
+# 85 % of the counter's rise, and a few minutes where the counter jumps and the bars do not. No provider data.
+
+def _lump_run(block_gap, lumps=None, *, minutes: int = 60, pre_open: bool = True, before_open: int = PRE_OPEN[1]):
+    """compute() on ``minutes`` bars of 150 000 shares with one quote sample per minute.
+
+    ``block_gap(i)``: minute i's gap between the counter's rise and its bar. ``lumps``: {minute: extra shares the
+    counter gains in that minute and the bars never show}. ``before_open``: the counter at the bell."""
+    lumps = lumps or {}
+    receipt = _ts(TODAY, 9, 30) + 60 * minutes + 7
+    counter, samples = before_open, ([PRE_OPEN] if pre_open else [])
+    for i in range(minutes):
+        counter += round(150_000 / (1 - block_gap(i))) + lumps.get(i, 0)
+        if i < minutes - 1:                                   # the last minute's sample is this run's own quote
+            samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+    p, info = nv.compute(_history(today_minutes=minutes), counter, now=receipt + 1.5, receipt_at=receipt,
+                         quote_samples=samples)
+    return p, info["reconciliation"]
+
+
+def test_block_gaps_are_the_counters_rise_the_bars_do_not_show():
+    bars = [_bar(TODAY, 9, 30, 100, 700.0), _bar(TODAY, 9, 31, 300, 701.0), _bar(TODAY, 9, 32, 100, 702.0)]
+    samples = [(_ts(TODAY, 9, 31, 7), 5_000), (_ts(TODAY, 9, 32, 7), 5_400), (_ts(TODAY, 9, 33, 7), 6_400)]
+    assert nv.block_gaps(bars, samples) == [0.25, 0.9]        # the first block has no earlier sample: not judged
+    samples[2] = (samples[2][0], 5_300)                       # a counter that did not rise is not judged either
+    assert nv.block_gaps(bars, samples) == [0.25]
+    assert nv.block_gaps(bars, []) == []
+
+
+def test_isolated_lumps_do_not_fail_a_session_whose_ordinary_minutes_reconcile():
+    # 2026-12-15 in small: three minutes take the since-open gap to 0.35 while every other minute sits at 0.15
+    p, r = _lump_run(lambda i: 0.15, {26: 1_100_000, 27: 1_100_000, 40: 1_100_000})
+    assert 0.34 < r["since_open_difference"] < 0.36 and r["gate_basis"] == "since_open"
+    assert p["status"] == "ready" and p["reason"] is None and set(p) == READER_FIELDS
+    assert r["lump_gate"]["passed"] is True and r["lump_gate"]["blocks_judged"] == 60
+    assert math.isclose(r["lump_gate"]["block_gap_median"], 0.15, abs_tol=1e-4)
+    assert p["cumulative_shares"] == 60 * 150_000              # the payload still counts only what the bars carry
+
+
+def test_bars_short_in_every_minute_still_fail():
+    p, r = _lump_run(lambda i: 0.35)                           # the same cumulative gap, spread over all minutes
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["lump_gate"]["passed"] is False and math.isclose(r["lump_gate"]["block_gap_median"], 0.35, abs_tol=1e-4)
+
+
+def test_bars_short_in_most_minutes_still_fail():
+    p, r = _lump_run(lambda i: 0.50 if i % 2 == 0 or i == 59 else 0.15)     # 31 of 60 minutes at half volume
+    assert nv.SCOPE_GAP_MAX < r["since_open_difference"] <= nv.SCOPE_GAP_LUMP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["lump_gate"]["block_gap_median"] > nv.SCOPE_GAP_MAX
+
+
+def test_lumps_never_excuse_a_gap_past_the_lump_bound():
+    p, r = _lump_run(lambda i: 0.15, {20: 2_500_000, 30: 2_500_000, 40: 2_500_000})
+    assert r["since_open_difference"] > nv.SCOPE_GAP_LUMP_MAX and r["lump_gate"]["passed"] is False
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+
+
+def test_lumps_do_not_excuse_bars_above_the_counter_in_ordinary_minutes():
+    p, r = _lump_run(lambda i: -0.05, {10: 2_400_000, 30: 2_400_000})      # Yahoo-like minutes plus two jumps
+    assert nv.SCOPE_GAP_MAX < r["since_open_difference"] <= nv.SCOPE_GAP_LUMP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["lump_gate"]["block_gap_median"] < 0
+
+
+def test_too_few_judged_blocks_cannot_excuse_a_gap():
+    # only the pre-open sample and this run's quote: one block, nothing to take a median over
+    p, info = nv.compute(_history(), _since_open_quote(0.35), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    r = info["reconciliation"]
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["lump_gate"]["passed"] is False and r["lump_gate"]["blocks_judged"] == 1
+    p, r = _lump_run(lambda i: 0.15, {5: 900_000, 6: 900_000}, minutes=nv.LUMP_MIN_BLOCKS - 1)
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX and p["status"] == "unreconciled"
+
+
+def test_the_median_is_over_the_latest_blocks_not_the_session():
+    # a clean first 70 minutes do not excuse a latest hour that is short in every minute
+    p, r = _lump_run(lambda i: 0.10 if i < 70 else 0.45, minutes=140)
+    assert nv.SCOPE_GAP_MAX < r["since_open_difference"] <= nv.SCOPE_GAP_LUMP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["lump_gate"]["blocks_judged"] == nv.LUMP_WINDOW_BLOCKS and r["lump_gate"]["block_gap_median"] > 0.44
+
+
+def test_the_lump_test_also_runs_on_the_whole_day_basis():
+    # no usable pre-open sample: the counter's 500 000 pre-market shares stay in the gap, and the floor is 0.05
+    p, r = _lump_run(lambda i: 0.15, {26: 1_100_000, 27: 1_100_000, 40: 1_100_000}, pre_open=False, before_open=500_000)
+    assert r["gate_basis"] == "whole_day" and nv.SCOPE_GAP_MAX < r["relative_difference"] <= nv.SCOPE_GAP_LUMP_MAX
+    assert p["status"] == "ready" and r["lump_gate"]["passed"] is True and r["lump_gate"]["blocks_judged"] == 59
+
+
+def test_inside_the_band_the_lump_test_is_not_consulted():
+    p, r = _lump_run(lambda i: 0.15, {26: 600_000})
+    assert p["status"] == "ready" and r["since_open_difference"] <= nv.SCOPE_GAP_MAX and r["lump_gate"] is None
+    _, info = nv.compute(_history(), _since_open_quote(-0.05), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    assert info["reconciliation"]["lump_gate"] is None        # the floor is not the lump test's business
+
+
+def test_a_lump_pass_is_logged_beside_the_unchanged_ready_line(monkeypatch, capsys):
+    import re
+    import sys
+    from types import ModuleType
+
+    import scripts.gex_native_volume_snapshot as snap
+
+    def run_once(client, out, memory=None):
+        receipt = _ts(TODAY, 10, 30, 7)
+        counter, samples = PRE_OPEN[1], [PRE_OPEN]
+        for i in range(60):
+            counter += round(150_000 / 0.85) + (1_100_000 if i in (26, 27, 40) else 0)
+            samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+        payload, info = nv.compute(_history(), counter, now=receipt + 1.5, receipt_at=receipt, quote_samples=samples[:-1])
+        return nv.envelope(payload, nv.provenance(info["bars"])), info
+
+    fake = ModuleType("ingestion.schwab_market")
+    fake.SchwabError, fake.SchwabMarketClient = RuntimeError, object
+    monkeypatch.setitem(sys.modules, "ingestion.schwab_market", fake)
+    monkeypatch.setattr(snap, "run_once", run_once)
+    assert snap.main(["--dry-run"]) == 0
+    io = capsys.readouterr()
+    assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", io.out.strip()), io.out
+    assert re.match(r"^\S+ lump_gate passed basis=since_open gap=0\.3\d+ block_median=0\.15\d* blocks=60$", io.err.strip()), io.err

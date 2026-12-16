@@ -163,6 +163,12 @@ def main(argv: list[str] | None = None) -> int:
             if info.get("pre_open_sample"):
                 line += " pre_open_sample=kept"
             print(json.dumps(env, indent=1) if args.print else line, flush=True)
+            lump = r.get("lump_gate")
+            if lump:                                    # stderr: the ready line above keeps its exact form
+                gap = r.get("since_open_difference") if r.get("gate_basis") == "since_open" else r.get("relative_difference")
+                print(f"{env['generated_at']} lump_gate {'passed' if lump['passed'] else 'refused'} "
+                      f"basis={r.get('gate_basis')} gap={gap} block_median={lump['block_gap_median']} "
+                      f"blocks={lump['blocks_judged']}", file=sys.stderr, flush=True)
             rc = 0
         except SchwabError as exc:
             print(f"schwab error: {type(exc).__name__}", file=sys.stderr, flush=True)
