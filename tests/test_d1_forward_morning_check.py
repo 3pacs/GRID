@@ -1,0 +1,429 @@
+"""The forward-D1 morning check (``ingestion/d1_forward/morning_check.py``; GRID #1129, the #1722 review follow-up).
+
+Each case builds a D1 run directory from real hash-chained run records (``store.RunLog``) for one session, then breaks
+one thing. Green stays quiet, every red texts once through a mocked phone helper, an unreadable record fails closed,
+and the check's own log line is never read as a producer's record. No database, network or systemd.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+
+from ingestion.d1_forward import edgar_collector as EC
+from ingestion.d1_forward import morning_check as MC
+from ingestion.d1_forward import price_capture as PC
+from ingestion.d1_forward import qualified_versions as QV
+from ingestion.d1_forward import store as ST
+from ingestion.d1_forward import universe_run as UR
+
+S = date(2026, 12, 15)  # a Tuesday session; D is 2026-12-16 01:00 UTC
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)  # 07:00 New York time, the morning after
+REPO = Path(__file__).resolve().parent.parent
+SYSTEMD = REPO / "deploy" / "systemd"
+
+
+def _clock(t: datetime):
+    return lambda: t
+
+
+def _ok_systemctl(_args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+
+def _write_run(root: Path, producer: str, version: str, run_id: str, at: datetime, *lines: tuple[str, dict]) -> None:
+    with ST.RunLog(root, producer, version, run_id, clock=_clock(at)) as log:
+        for kind, fields in lines:
+            log.write(kind, **fields)
+
+
+def build(root: Path, *, closing: dict | None = None, capture: dict | None = None, snapshot: dict | None = None,
+          decide: dict | None = None, start: dict | None = None, reconcile: dict | None = None,
+          skip: tuple[str, ...] = ()) -> Path:
+    """A run directory in which session S is green; each keyword overrides one run's ``run_end`` fields."""
+    poll_end = {"mode": "poll", "started_db": "2026-12-16T00:45:00Z", "ended_db": "2026-12-16T00:45:07Z",
+                "status": "OK", "continuous": True, **(closing or {})}
+    if "closing" not in skip:
+        _write_run(root, EC.PRODUCER, EC.PRODUCER_VERSION, "poll-closing", datetime(2026, 12, 16, 0, 45, tzinfo=UTC),
+                   ("run_start", {"mode": "poll", "started_db": poll_end["started_db"]}), ("run_end", poll_end))
+    if "capture" not in skip:
+        _write_run(root, PC.PRODUCER, PC.PRODUCER_VERSION, "capture-1810", datetime(2026, 12, 15, 23, 10, tzinfo=UTC),
+                   ("run_end", {"mode": "daily", "scheduled": True, "session": S.isoformat(), "status": "OK",
+                                "before_deadline": True, "failed": 0, "stored_new": 5800, "session_bar_missing": ["a"],
+                                **(capture or {})}))
+    if "snapshot" not in skip:
+        _write_run(root, UR.PRODUCER, UR.PRODUCER_VERSION, "snap", datetime(2026, 12, 16, 0, 52, tzinfo=UTC),
+                   ("run_end", {"mode": "snapshot", "session": S.isoformat(), "status": "OK",
+                                "before_deadline": True, **(snapshot or {})}))
+    if "decide" not in skip:
+        rec = QV.load()
+        e = QV.entry(rec, UR.PRODUCER_VERSION)
+        st = {"mode": "decide", "session": S.isoformat(), "qualified": QV.producer_versions(rec),
+              "code": {"files_sha256": dict(e["named_files"]), "revision": "c" * 40, "dirty": False}, **(start or {})}
+        _write_run(root, UR.PRODUCER, UR.PRODUCER_VERSION, "decide", datetime(2026, 12, 16, 1, 1, tzinfo=UTC),
+                   ("run_start", st),
+                   ("run_end", {"mode": "decide", "session": S.isoformat(), "status": "OK", "decision_log": True,
+                                "events": 0, **(decide or {})}))
+    if "reconcile" not in skip:
+        _write_run(root, EC.PRODUCER, EC.PRODUCER_VERSION, "reconcile", datetime(2026, 12, 16, 11, 15, tzinfo=UTC),
+                   ("run_end", {"mode": "reconcile", "day": S.isoformat(), "status": "OK", "missed_by_polls": 0,
+                                "started_db": "2026-12-16T11:15:00Z", "ended_db": "2026-12-16T11:15:07Z",
+                                **(reconcile or {})}))
+    return root
+
+
+class Pusher:
+    """A stand-in for ``subprocess.run`` of the phone helper."""
+
+    def __init__(self, code: int = 0) -> None:
+        self.calls: list[tuple[list[str], str]] = []
+        self.code = code
+
+    def __call__(self, argv: list[str], **kw) -> subprocess.CompletedProcess:
+        self.calls.append((argv, kw.get("input", "")))
+        return subprocess.CompletedProcess(argv, self.code, stdout="", stderr="no route" if self.code else "")
+
+
+def _main(root: Path, *args: str, systemctl=_ok_systemctl, pusher: Pusher | None = None,
+          sleeps: list | None = None) -> tuple[int, Pusher]:
+    pusher = pusher or Pusher()
+    code = MC.main(["--push-cmd", "/opt/push-test", *args], root=root, systemctl=systemctl, runner=pusher, now=NOW,
+                   sleep=(sleeps.append if sleeps is not None else lambda _s: None))
+    return code, pusher
+
+
+def _log(root: Path) -> list[dict]:
+    return [json.loads(x) for x in (root / "checks" / "morning-check.jsonl").read_text().splitlines()]
+
+
+# ----------------------------------------------------------------------------------------------------- green
+
+
+def test_a_green_session_is_quiet_logs_one_line_and_exits_0(tmp_path: Path, capsys) -> None:
+    (build(tmp_path) / "price_capture" / "raw").mkdir()
+    (tmp_path / "price_capture" / "raw" / "x.gz").write_bytes(b"x" * 10_000)
+    code, pusher = _main(tmp_path)
+    assert code == 0 and pusher.calls == []
+    (line,) = _log(tmp_path)
+    assert line["session"] == S.isoformat() and line["status"] == "green" and line["red"] == []
+    assert [i["name"] for i in line["items"]] == ["collector", "capture", "universe", "audit", "records", "units",
+                                                    "reconcile"]
+    assert all(i["ok"] for i in line["items"]) and line["alert"] == {"sent": False, "why": "quiet"}
+    items = {i["name"]: i for i in line["items"]}
+    assert items["capture"]["data"]["runs"][0]["session_bar_missing"] == 1
+    assert items["audit"]["data"]["dirty"] is False and items["audit"]["data"]["trusted"] is True
+    assert items["reconcile"]["detail"] == "OK: missed_by_polls 0"
+    assert line["raw_bytes"]["price_capture"] >= 10_000
+    assert "GREEN" in capsys.readouterr().out
+
+
+def test_notify_green_sends_a_green_line(tmp_path: Path) -> None:
+    code, pusher = _main(build(tmp_path), "--notify-green")
+    assert code == 0
+    ((argv, body),) = pusher.calls
+    assert argv[0] == "/opt/push-test" and "green" in argv[argv.index("--title") + 1] and "GREEN" in body
+
+
+def test_the_default_session_is_the_previous_weekday_in_new_york() -> None:
+    assert MC.previous_weekday(date(2026, 12, 16)) == date(2026, 12, 15)
+    assert MC.previous_weekday(date(2026, 12, 21)) == date(2026, 12, 18)  # a Monday checks Friday
+    assert MC.today_new_york(datetime(2026, 12, 16, 3, 0, tzinfo=UTC)) == date(2026, 12, 15)
+
+
+def test_a_day_that_is_not_a_session_is_said_and_exits_0(tmp_path: Path) -> None:
+    code, pusher = _main(tmp_path, "--session", "2026-12-25")
+    assert code == 0 and pusher.calls == []
+    (line,) = _log(tmp_path)
+    assert line["status"] == "not_a_session" and line["items"] == []
+
+
+# -------------------------------------------------------------------------------------------------------- red
+
+
+@pytest.mark.parametrize(("why", "kw", "red", "detail"), [
+    ("no closing poll", {"skip": ("closing",)}, "collector", "NOT_RUN"),
+    ("closing poll ended after D", {"closing": {"ended_db": "2026-12-16T01:05:00Z"}}, "collector", "ended after D"),
+    ("closing poll with a gap", {"closing": {"continuous": False}}, "collector", "FAILED"),
+    ("no capture", {"skip": ("capture",)}, "capture", "no scheduled daily capture"),
+    ("capture FAILED", {"capture": {"status": "FAILED"}}, "capture", "FAILED"),
+    ("a hand capture only", {"capture": {"scheduled": False}}, "capture", "no scheduled daily capture"),
+    ("snapshot after D", {"snapshot": {"before_deadline": False}}, "universe", "no OK snapshot before D"),
+    ("no snapshot", {"skip": ("snapshot",)}, "universe", "no snapshot"),
+    ("no decide", {"skip": ("decide",)}, "universe", "no decide"),
+    ("decide FAILED", {"decide": {"status": "FAILED"}}, "universe", "no OK decide with decision_log"),
+    ("dirty decide", {"start": {"code": {"dirty": True, "revision": "c" * 40}}}, "audit", "dirty is True"),
+    ("no reconcile", {"skip": ("reconcile",)}, "reconcile", "no reconcile of the day"),
+    ("reconcile FAILED", {"reconcile": {"status": "FAILED"}}, "reconcile", "FAILED"),
+])
+def test_each_red_texts_once_and_exits_1(tmp_path: Path, why: str, kw: dict, red: str, detail: str) -> None:
+    code, pusher = _main(build(tmp_path, **kw))
+    assert code == 1, why
+    (line,) = _log(tmp_path)
+    assert red in line["red"], (why, line["red"])
+    item = next(i for i in line["items"] if i["name"] == red)
+    assert not item["ok"] and detail in item["detail"], (why, item["detail"])
+    ((argv, body),) = pusher.calls
+    assert argv[argv.index("--priority") + 1] == "high" and red in argv[argv.index("--title") + 1]
+    assert f"RED {red}" in body and line["alert"] == {"sent": True}
+
+
+def test_no_decision_log_is_also_an_untrusted_audit(tmp_path: Path) -> None:
+    code, _ = _main(build(tmp_path, skip=("decide",)))
+    (line,) = _log(tmp_path)
+    assert code == 1 and {"universe", "audit"} <= set(line["red"])
+    assert next(i for i in line["items"] if i["name"] == "audit")["data"]["why"] == ["no decision log"]
+
+
+def test_a_broken_chain_is_red(tmp_path: Path) -> None:
+    build(tmp_path)
+    path = next((tmp_path / "price_capture").glob("runs-*.jsonl"))
+    rec = json.loads(path.read_text().splitlines()[0])
+    rec["stored_new"] = 1  # edited after the fact: its sha256 no longer matches
+    path.write_text(json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n")
+    code, _ = _main(tmp_path)
+    (line,) = _log(tmp_path)
+    item = next(i for i in line["items"] if i["name"] == "records")
+    assert code == 1 and not item["ok"] and list(item["data"]["broken"]) == [str(path.relative_to(tmp_path))]
+
+
+def test_a_failed_d1_unit_is_red_but_the_checks_own_unit_is_not(tmp_path: Path) -> None:
+    build(tmp_path)
+
+    def listing(units: list[str]):
+        def run(args: list[str]) -> subprocess.CompletedProcess:
+            assert args[:2] == ["list-units", "grid-d1-*"] and "--state=failed" in args
+            return subprocess.CompletedProcess(args, 0, stdout="".join(
+                f"{u} loaded failed failed GRID forward D1\n" for u in units), stderr="")
+        return run
+
+    assert _main(tmp_path, systemctl=listing([MC.SELF_UNIT]))[0] == 0
+    code, _ = _main(tmp_path, systemctl=listing(["grid-d1-universe-decide.service", MC.SELF_UNIT]))
+    item = next(i for i in _log(tmp_path)[-1]["items"] if i["name"] == "units")
+    assert code == 1 and item["data"]["failed"] == ["grid-d1-universe-decide.service"]
+
+
+def test_an_unreadable_record_fails_closed_after_one_retry(tmp_path: Path) -> None:
+    build(tmp_path)
+    with open(next((tmp_path / "universe_run").glob("runs-*.jsonl")), "a") as fh:
+        fh.write('{"kind":"run_end","half a line')  # not JSON
+    sleeps: list = []
+    code, pusher = _main(tmp_path, sleeps=sleeps)
+    line = _log(tmp_path)[0]
+    assert code == 1 and "universe" in line["red"] and "audit" in line["red"] and len(pusher.calls) == 1
+    item = next(i for i in line["items"] if i["name"] == "universe")
+    assert item["detail"].startswith("could not check: JSONDecodeError") and MC.RETRY_SECONDS in sleeps
+
+
+def test_a_systemctl_error_is_red(tmp_path: Path) -> None:
+    def broken(args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="Failed to connect to bus")
+
+    assert _main(build(tmp_path), systemctl=broken)[0] == 1
+    assert "units" in _log(tmp_path)[0]["red"]
+
+
+def test_a_failed_alert_is_logged_and_still_exits_1(tmp_path: Path, capsys) -> None:
+    code, pusher = _main(build(tmp_path, skip=("capture",)), pusher=Pusher(code=78))
+    assert code == 1 and len(pusher.calls) == 1
+    assert _log(tmp_path)[0]["alert"] == {"sent": False, "why": "exit 78: no route"}
+    assert "alert not sent" in capsys.readouterr().err
+
+
+def test_no_alert_sends_nothing(tmp_path: Path) -> None:
+    code, pusher = _main(build(tmp_path, skip=("capture",)), "--no-alert")
+    assert code == 1 and pusher.calls == [] and _log(tmp_path)[0]["alert"]["why"] == "--no-alert"
+
+
+# ------------------------------------------------------------------------------------- it is not a producer
+
+
+def test_the_checks_log_is_never_read_as_a_producers_record(tmp_path: Path) -> None:
+    build(tmp_path)
+    for _ in range(2):
+        assert _main(tmp_path)[0] == 0  # the second run's record check reads past the first run's log line
+    assert [p.name for p in MC.producer_dirs(tmp_path)] == ["edgar_collector", "price_capture", "universe_run"]
+    assert not list((tmp_path / "checks").glob("runs-*.jsonl"))  # never a producer's file name
+    assert EC.main(["verify-records"], root=tmp_path) == 0  # the producers' own check is untouched
+    assert len(_log(tmp_path)) == 2
+
+
+def test_the_module_reads_only() -> None:
+    src = (REPO / "ingestion" / "d1_forward" / "morning_check.py").read_text(encoding="utf-8")
+    for word in ("writer_engine", "RunLog(", "flock", "GRID_D1_WRITER_PASSWORD", "ntfy.sh", "--rerun"):
+        assert word not in src, word
+
+
+# ------------------------------------------------------------------------------------------------ the units
+
+
+def _parse(path: Path) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    buf = ""
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not buf and (not line or line.startswith(("#", ";", "["))):
+            continue
+        if line.endswith("\\"):
+            buf += line[:-1].strip() + " "
+            continue
+        line, buf = buf + line, ""
+        key, _, value = line.partition("=")
+        out.setdefault(key.strip(), []).append(" ".join(value.split()))
+    return out
+
+
+def test_the_service_reads_only_without_the_writer_password_or_any_lock() -> None:
+    s = _parse(SYSTEMD / "grid-d1-morning-check.service.template")
+    assert s["Type"] == ["oneshot"] and s["User"] == ["grid"] and s["UMask"] == ["0077"]
+    assert s["EnvironmentFile"] == ["/home/grid/grid_v4/grid_repo/.env"]  # never /etc/grid/d1-forward.env
+    assert "GRID_D1_RUN_DIR=/data/grid_v4/d1-forward" in s["Environment"]
+    (exec_start,) = s["ExecStart"]
+    assert "flock" not in exec_start and exec_start.endswith("-m ingestion.d1_forward.morning_check'")
+    assert "readlink -f /data/grid_v4/grid_release" in exec_start
+    after = s["After"][0].split()
+    assert {"grid-d1-edgar-reconcile.service", "grid-d1-universe-decide.service"} <= set(after)
+    assert not {"Requires", "BindsTo", "Requisite", "PartOf"} & set(s)
+    text = (SYSTEMD / "grid-d1-morning-check.service.template").read_text()
+    assert "disable --now grid-d1-morning-check.timer" in text
+
+
+def test_the_timer_is_0700_new_york_on_weekdays_and_persistent() -> None:
+    t = _parse(SYSTEMD / "grid-d1-morning-check.timer.template")
+    assert t["OnCalendar"] == ["Mon..Fri *-*-* 07:00:00 America/New_York"]
+    assert t["Persistent"] == ["true"] and t["Unit"] == ["grid-d1-morning-check.service"]
+    assert "RandomizedDelaySec" not in t and t["WantedBy"] == ["timers.target"]
+    import tests.test_systemd_template_invariants as INV
+
+    INV.test_zoned_timer_oncalendar_avoids_nightly_backup_window(SYSTEMD / "grid-d1-morning-check.timer.template")
+
+
+def test_the_streamed_run_ends_are_the_stores_own(tmp_path: Path) -> None:
+    build(tmp_path, decide={"note": 'a value with "kind":"run_end" in it'})
+    _write_run(tmp_path, UR.PRODUCER, UR.PRODUCER_VERSION, "decoy", datetime(2026, 12, 16, 2, 0, tzinfo=UTC),
+               ("failure", {"reason": '"kind":"run_end"'}))  # names run_end in a value: parsed, then dropped
+    for producer in (EC.PRODUCER, PC.PRODUCER, UR.PRODUCER):
+        assert MC._run_ends(tmp_path, producer) == ST.read_records(tmp_path, producer, ["run_end"])
+
+
+def test_the_log_is_0600_whatever_the_umask(tmp_path: Path) -> None:
+    import os
+
+    old = os.umask(0o002)
+    try:
+        path = MC.append_log(tmp_path, {"kind": "d1_morning_check"})
+    finally:
+        os.umask(old)
+    assert (path.stat().st_mode & 0o777) == 0o600 and (path.parent.stat().st_mode & 0o777) == 0o700
+
+
+def test_the_runbook_installs_verifies_and_rolls_back_the_check() -> None:
+    doc = (REPO / "docs" / "research" / "d1-forward-timers-v0.md").read_text(encoding="utf-8")
+    sec = doc[doc.index("## 11. The morning check"):]
+    for line in ("sudo install -m 0644 grid-d1-morning-check.service.template /etc/systemd/system/grid-d1-morning-check.service",
+                 "sudo systemctl enable --now grid-d1-morning-check.timer",
+                 "d1run ingestion.d1_forward.morning_check --no-alert",
+                 "sudo systemctl disable --now grid-d1-morning-check.timer",
+                 "sudo rm -f /etc/systemd/system/grid-d1-morning-check.timer /etc/systemd/system/grid-d1-morning-check.service",
+                 "/data/grid_v4/d1-forward/checks/morning-check.jsonl", "/home/grid/bin/push-anik"):
+        assert line in sec, line
+    assert "d1-forward.env" in sec and "does not read" in sec  # no writer password
+
+
+# ------------------------------------------------------------------------- R1: a crash outside the per-check guards
+
+
+def _crashed(line: dict) -> None:
+    assert line["status"] == "red" and line["red"] == ["check"]
+    (item,) = line["items"]
+    assert item["name"] == "check" and item["ok"] is False and item["detail"].startswith("the check crashed: ")
+
+
+def test_an_unset_run_dir_texts_red_and_exits_1(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("GRID_D1_RUN_DIR", raising=False)
+    monkeypatch.setattr(ST, "run_dir", lambda: (_ for _ in ()).throw(ST.D1StoreError("GRID_D1_RUN_DIR is not set")))
+    pusher = Pusher()
+    code = MC.main(["--push-cmd", "/opt/push-test", "--session", S.isoformat()], runner=pusher, now=NOW)
+    assert code == 1
+    ((argv, text),) = pusher.calls
+    assert argv[:5] == ["/opt/push-test", "--title", f"GRID D1 {S}: RED check", "--priority", "high"]
+    assert "GRID_D1_RUN_DIR is not set" in text and "RED check" in text
+    assert "log not written" in capsys.readouterr().err  # no run dir, so no log: the text and the exit carry it
+
+
+def test_a_crash_in_the_run_texts_red_logs_and_exits_1(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path)
+    monkeypatch.setattr(MC, "run", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("calendar broke")))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "RuntimeError: calendar broke" in pusher.calls[0][1]
+    (line,) = _log(tmp_path)
+    _crashed(line)
+    assert line["session"] == "2026-12-15" and line["alert"] == {"sent": True}
+
+
+def test_a_failed_import_texts_red_and_exits_1(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(MC, "_IMPORT_ERROR", ImportError("no module named config"))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "ImportError: no module named config" in pusher.calls[0][1]
+    _crashed(_log(tmp_path)[0])
+
+
+def test_bad_arguments_text_red_and_exit_2(tmp_path: Path) -> None:
+    pusher = Pusher()
+    code = MC.main(["--push-cmd", "/opt/push-test", "--session", "not-a-date"], root=tmp_path, runner=pusher, now=NOW)
+    assert code == 2 and len(pusher.calls) == 1 and "bad arguments" in pusher.calls[0][1]
+    line = _log(tmp_path)[0]
+    _crashed(line)
+    assert line["session"] == "unknown"
+
+
+def test_a_green_day_whose_log_cannot_be_written_texts_red(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path)
+    real = MC.append_log
+    calls = []
+
+    def flaky(root, result):
+        calls.append(result["status"])
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(root, result)
+
+    monkeypatch.setattr(MC, "append_log", flaky)
+    code, pusher = _main(tmp_path)
+    assert code == 1 and calls == ["green", "red"] and len(pusher.calls) == 1
+    assert "OSError: disk full" in pusher.calls[0][1]
+
+
+def test_a_red_day_whose_log_cannot_be_written_texts_once(tmp_path: Path, monkeypatch) -> None:
+    build(tmp_path, skip=("reconcile",))
+    monkeypatch.setattr(MC, "append_log", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
+    code, pusher = _main(tmp_path)
+    assert code == 1 and len(pusher.calls) == 1 and "RED (reconcile)" in pusher.calls[0][1]
+
+
+def test_a_crash_with_no_alert_sends_nothing_and_still_exits_1(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(MC, "_IMPORT_ERROR", ImportError("x"))
+    code, pusher = _main(tmp_path, "--no-alert")
+    assert code == 1 and pusher.calls == []
+    assert _log(tmp_path)[0]["alert"] == {"sent": False, "why": "--no-alert"}
+
+
+def test_as_the_units_program_an_unset_run_dir_texts_red(tmp_path: Path) -> None:
+    """The reviewer's reproduction, end to end: ``python -m`` with no run directory still texts and exits 1."""
+    import os
+    import sys
+
+    got = tmp_path / "pushed.txt"
+    helper = tmp_path / "push"
+    helper.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > {got}\ncat >> {got}\n')
+    helper.chmod(0o700)
+    env = {k: v for k, v in os.environ.items() if k != "GRID_D1_RUN_DIR"}
+    env |= {"PYTHONPATH": str(REPO), "GRID_D1_PUSH_CMD": str(helper)}
+    done = subprocess.run([sys.executable, "-m", "ingestion.d1_forward.morning_check", "--session", S.isoformat()],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False)
+    assert done.returncode == 1, done.stderr[-2000:]
+    sent = got.read_text()
+    assert f"GRID D1 {S}: RED check" in sent and "the check crashed" in sent
