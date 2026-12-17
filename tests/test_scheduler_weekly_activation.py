@@ -12,13 +12,16 @@ exposes proves it is idle. Any activation still needs the manual dispatch.
 Four groups of guards:
 
 1. The weekly workflow: its cron, that the schedule is its only trigger, that
-   it is proof-only with no idle proof configured, that it shares the deploy
-   concurrency group, that it builds nothing, and that its post-restart steps
-   are deploy.yml's own.
+   it is proof-only with no idle proof configured, that it never enters the
+   deploy concurrency group, that it builds nothing, and that its
+   post-restart steps are deploy.yml's own.
 2. deploy.yml: a push never activates the scheduler, and that file has no
    schedule trigger.
 3. ``scripts/scheduler_weekly_activation_plan.sh`` (the read-only plan), run
-   for real against Git checkouts and a live process in a temp directory.
+   for real against Git checkouts and a live process in a temp directory,
+   and ``scripts/scheduler_weekly_activation_deploy_queue.sh`` against a
+   local stand-in for the API. A deploy that is queued, running or moving
+   the live link makes the answer "busy / no proof", never a finding.
 4. ``scripts/scheduler_weekly_activation_apply.sh`` (the mutation step), run
    for real with stand-ins for ``sudo``, ``systemctl`` and the clock: what
    changes between the plan and the mutation, and between the first write and
@@ -27,11 +30,14 @@ Four groups of guards:
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -48,6 +54,7 @@ WEEKLY_YML = WORKFLOWS / "scheduler-weekly-activation.yml"
 PLAN_SCRIPT = REPO_ROOT / "scripts" / "scheduler_weekly_activation_plan.sh"
 APPLY_SCRIPT = REPO_ROOT / "scripts" / "scheduler_weekly_activation_apply.sh"
 CHECKS_SCRIPT = REPO_ROOT / "scripts" / "scheduler_weekly_activation_checks.sh"
+QUEUE_SCRIPT = REPO_ROOT / "scripts" / "scheduler_weekly_activation_deploy_queue.sh"
 
 PLANNED_ONLY = "${{ steps.plan.outputs.action == 'activate' }}"
 RESTARTED_ONLY = "${{ steps.apply.outputs.outcome == 'restarted' }}"
@@ -173,34 +180,84 @@ def test_restart_window_opens_at_the_cron_minute_and_closes_before_the_weekly_gr
 
 
 @pytest.mark.unit
-def test_activation_shares_the_deploy_concurrency_group():
-    """Same fixed group as deploy.yml, so the two never run at once, and a
-    started run is never cancelled part-way."""
-    deploy_group = _load(DEPLOY_YML)["concurrency"]
-    job = _load(WEEKLY_YML)["jobs"]["activate"]
-    assert job["concurrency"]["group"] == deploy_group["group"] == "deploy-grid-release"
-    assert job["concurrency"]["cancel-in-progress"] is False
-    assert deploy_group["cancel-in-progress"] is False
-    assert job["runs-on"] == _load(DEPLOY_YML)["jobs"]["deploy"]["runs-on"]
+def test_proof_only_never_enters_the_deployment_group():
+    """A concurrency group keeps one running and one pending run, and a run
+    that joins takes the pending place from whatever waits there. A proof run
+    in deploy.yml's group could displace a waiting deploy, and no check made
+    before joining can rule that out (a deploy can be queued between the check
+    and the join). So no job of this workflow may be in that group, at the
+    workflow level or its own."""
+    deploy = _load(DEPLOY_YML)
+    assert deploy["concurrency"] == {"group": "deploy-grid-release", "cancel-in-progress": False}
+    deploy_group = deploy["concurrency"]["group"]
+
+    workflow = _load(WEEKLY_YML)
+    assert "concurrency" not in workflow, "a workflow-level group covers every job"
+    assert list(workflow["jobs"]) == ["activate"]
+    for job_name, job in workflow["jobs"].items():
+        group = job["concurrency"]["group"]
+        assert group == "scheduler-weekly-activation-proof", job_name
+        assert deploy_group not in group and "${{" not in group, (
+            f"job {job_name!r} must have a fixed group that is never the deploy group"
+        )
+        assert job["concurrency"]["cancel-in-progress"] is False
+    assert deploy_group not in _commands(WEEKLY_YML.read_text(encoding="utf-8"))
+    # Nothing here waits in front of the deploy queue either: no job to wait
+    # in, and no polling loop over deploy runs.
+    for job in workflow["jobs"].values():
+        assert "needs" not in job
+    assert "gh run" not in _commands(WEEKLY_YML.read_text(encoding="utf-8"))
 
 
 @pytest.mark.unit
-def test_waits_for_running_deploys_before_joining_the_group():
-    """A concurrency group keeps one pending run: a run that joins while a
-    deploy is running cancels a deploy already waiting. So the wait happens in
-    a job outside the group, and the group is on the activation job alone."""
+def test_outside_the_deploy_group_the_job_can_only_be_proof_only():
+    """A job that is not serialized with deploys must not restart anything.
+    The two constants keep the restart path off; a step ahead of the plan
+    fails the run for any other mode, so flipping them is not enough. How a
+    restart run is serialized belongs to the change that enables restarts."""
     workflow = _load(WEEKLY_YML)
-    assert "concurrency" not in workflow, (
-        "a workflow-level group would put the waiting job inside the group too"
-    )
-    wait = workflow["jobs"]["wait-for-deploys"]
-    assert "concurrency" not in wait
-    assert workflow["jobs"]["activate"]["needs"] == ["wait-for-deploys"]
-    run = wait["steps"][0]["run"]
-    assert "--workflow deploy.yml" in run
-    assert 'select(.status != "completed")' in run
-    assert "set -euo pipefail" in run and run.rstrip().endswith("exit 1")
+    assert workflow["env"]["ACTIVATION_MODE"] == "proof-only"
+    steps = _weekly_steps()
+    guard = _step_named(steps, "refuse any mode but proof-only")
+    assert guard["if"] == "${{ env.ACTIVATION_MODE != 'proof-only' }}"
+    assert guard["run"].rstrip().endswith("exit 1")
+    assert "::error::" in guard["run"]
+    assert steps.index(guard) < _index(steps, "plan (read-only")
+    assert "continue-on-error" not in guard
+
+
+@pytest.mark.unit
+def test_the_deploy_queue_is_read_not_waited_for():
+    """The proof run cannot hold deploys off, so it asks: once before the
+    plan, once more in the apply script after its own reads. A queue that
+    cannot be read is "unknown", which the scripts treat as busy."""
+    workflow = _load(WEEKLY_YML)
     assert workflow["permissions"] == {"contents": "read", "actions": "read"}
+    steps = _weekly_steps()
+    plan = _step_named(steps, "plan (read-only")
+    assert plan["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert (
+        'deploys="$(bash scripts/scheduler_weekly_activation_deploy_queue.sh || echo unknown)"'
+        in plan["run"]
+    )
+    assert plan["run"].index("scheduler_weekly_activation_deploy_queue.sh") < plan["run"].index(
+        "scheduler_weekly_activation_plan.sh"
+    )
+    assert '"$RESTART_WINDOW_CLOSE" "$deploys" > "$plan"' in plan["run"]
+    # Busy is a successful run that says so, and stops there.
+    busy_at = plan["run"].index('[ "$action" = "busy" ]')
+    noop_at = plan["run"].index('[ "$action" = "noop" ]')
+    assert busy_at < noop_at
+    busy_branch = plan["run"][busy_at:noop_at]
+    assert "Busy / no proof" in busy_branch and "GITHUB_STEP_SUMMARY" in busy_branch
+    assert "exit" not in busy_branch
+    apply_run = _step_named(steps, "re-validate")["run"]
+    assert "--deploy-queue-probe scripts/scheduler_weekly_activation_deploy_queue.sh" in apply_run
+    assert "outcome=busy" in apply_run
+
+    probe = _commands(QUEUE_SCRIPT.read_text(encoding="utf-8"))
+    assert "/actions/workflows/deploy.yml/runs" in probe
+    assert not re.search(r"(-X|--request|--data|-d|--upload-file|-T)\b", probe), "one GET, nothing else"
 
 
 @pytest.mark.unit
@@ -251,8 +308,11 @@ def test_every_step_after_the_plan_is_gated():
     assert '"$action" = "noop"' in plan["run"] and "GITHUB_STEP_SUMMARY" in plan["run"], (
         "a no-op run must say so in the job summary"
     )
-    for step in steps[:plan_at]:
-        assert "run" not in step, f"{step} runs before the plan"
+    before = steps[:plan_at]
+    assert [step.get("name") or step.get("uses") for step in before] == [
+        "actions/checkout@v7",
+        "Refuse any mode but proof-only",
+    ], "nothing else may run before the plan"
 
     apply_at = _index(steps, "re-validate")
     apply = steps[apply_at]
@@ -285,6 +345,7 @@ def test_mutation_step_is_given_the_plan_and_the_schedule_acknowledgement():
         "LIVE_SHA": "${{ steps.plan.outputs.live_sha }}",
         "SCHEDULER_PID": "${{ steps.plan.outputs.scheduler_pid }}",
         "ACKNOWLEDGED": "${{ github.event_name == 'schedule' }}",
+        "GH_TOKEN": "${{ github.token }}",
     }
     for fragment in (
         '--deploy-path "$DEPLOY_PATH"',
@@ -522,6 +583,16 @@ else
 fi
 """
 
+QUEUE_PROBE_STAND_IN = """#!/usr/bin/env bash
+# Stand-in for the deploy-queue read: prints the next line of the file (the
+# last one repeats). A line saying "fail" is a read that did not work.
+answer="$(head -n 1 {shim}/deploy-queue)"
+if [ "$(wc -l < {shim}/deploy-queue)" -gt 1 ]; then sed -i 1d {shim}/deploy-queue; fi
+echo probe >> {shim}/deploy-queue.log
+if [ "$answer" = "fail" ]; then exit 1; fi
+echo "$answer"
+"""
+
 IDLE_PROOF_STAND_IN = """#!/usr/bin/env bash
 # Stand-in idle proof: exits with the next status in the file (the last one
 # repeats), and records the PID it was asked about.
@@ -588,6 +659,7 @@ class _Sandbox:
         self.restart_ts.parent.mkdir()
         self.summary = self.root / "summary.md"
         self.idle_proof = self.root / "idle-proof.sh"
+        self.queue_probe = self.root / "deploy-queue.sh"
         stand_ins = {
             "systemctl": SYSTEMCTL_STAND_IN,
             "sudo": SUDO_STAND_IN,
@@ -600,6 +672,8 @@ class _Sandbox:
             )
             path.chmod(0o755)
         self.idle_proof.write_text(IDLE_PROOF_STAND_IN.format(shim=self.shim))
+        self.queue_probe.write_text(QUEUE_PROBE_STAND_IN.format(shim=self.shim))
+        self.set_queue(0)
         (self.shim / "base-workdir").write_text(_lines(self.old))
         (self.shim / "effective-workdir").write_text(_lines(self.old))
         self.set_state("active")
@@ -630,10 +704,34 @@ class _Sandbox:
     def set_idle(self, *statuses: int) -> None:
         (self.shim / "idle-status").write_text(_lines(*statuses))
 
+    def set_queue(self, *answers: object) -> None:
+        """What the deploy-queue stand-in prints, one answer per read."""
+        (self.shim / "deploy-queue").write_text(_lines(*answers))
+
+    def newer_release(self) -> Path:
+        """A third release, one commit past `new`: what a deploy would swap in."""
+        newer = self.releases / "newer"
+        _git(self.releases, "clone", "-q", str(self.new), str(newer))
+        (newer / "f").write_text("3\n")
+        _git(newer, "commit", "-q", "-am", "three")
+        return newer
+
     # -- the scripts -----------------------------------------------------
-    def plan(self, pid: str, *, state: str = "active", now: int = IN_WINDOW) -> subprocess.CompletedProcess:
+    def plan(
+        self,
+        pid: str,
+        *,
+        state: str = "active",
+        now: int = IN_WINDOW,
+        deploys: object = 0,
+        path_prefix: Path | None = None,
+    ) -> subprocess.CompletedProcess:
+        env = dict(os.environ)
+        if path_prefix is not None:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
         return subprocess.run(
-            ["bash", str(PLAN_SCRIPT), str(self.live), state, pid, *WINDOW, str(now)],
+            ["bash", str(PLAN_SCRIPT), str(self.live), state, pid, *WINDOW, str(deploys), str(now)],
+            env=env,
             capture_output=True,
             text=True,
             timeout=30,
@@ -656,8 +754,10 @@ class _Sandbox:
         mode: str,
         acknowledged: str = "true",
         idle_proof: object = "default",
+        queue_probe: object = "default",
     ) -> subprocess.CompletedProcess:
         proof = str(self.idle_proof) if idle_proof == "default" else str(idle_proof or "")
+        probe = str(self.queue_probe) if queue_probe == "default" else str(queue_probe or "")
         return subprocess.run(
             [
                 "bash", str(APPLY_SCRIPT),
@@ -673,6 +773,7 @@ class _Sandbox:
                 "--dropin", str(self.dropin),
                 "--restart-ts-file", str(self.restart_ts),
                 "--idle-proof", proof,
+                "--deploy-queue-probe", probe,
                 "--summary-file", str(self.summary),
             ],
             env={**os.environ, "PATH": f"{self.shim}{os.pathsep}{os.environ['PATH']}"},
@@ -758,10 +859,9 @@ class TestWeeklyActivationPlan:
         }
         assert "already runs the live release" in result.stderr
 
-    def test_noop_needs_no_window_and_ignores_an_unfinished_deploy_marker(self, sandbox):
-        """Nothing is restarted on a no-op, so the restart-only checks do not
+    def test_noop_needs_no_window(self, sandbox):
+        """Nothing is restarted on a no-op, so the restart window does not
         apply: a late run that finds the scheduler current still succeeds."""
-        (sandbox.releases / ".activation-in-progress").write_text("label=x swapped_at=y\n")
         result = sandbox.plan(sandbox.process_in(sandbox.new), now=_epoch(23, 15, 0))
         assert result.returncode == 0, result.stderr
         assert _outputs(result)["action"] == "noop"
@@ -823,14 +923,72 @@ class TestWeeklyActivationPlan:
         assert result.returncode == 1
         assert _outputs(result)["action"] == "refuse"
 
-    def test_refuses_when_a_deploy_did_not_finish(self, sandbox):
-        (sandbox.releases / ".activation-in-progress").write_text("label=x swapped_at=y\nsecond line\n")
-        result = sandbox.plan(sandbox.process_in(sandbox.old))
-        assert result.returncode == 1
+    # -- busy / no proof ---------------------------------------------------
+
+    @pytest.mark.parametrize("where", ["old", "new"])
+    @pytest.mark.parametrize(
+        ("deploys", "expected"),
+        [
+            (1, "1 deploy run(s) queued or in progress"),
+            (3, "3 deploy run(s) queued or in progress"),
+            ("unknown", "the deploy queue could not be read"),
+            ("", "the deploy queue could not be read"),
+            ("0 0", "the deploy queue could not be read"),
+        ],
+    )
+    def test_a_queued_or_running_deploy_is_busy_not_a_finding(self, sandbox, where, deploys, expected):
+        """The handoff case: the queue was empty a moment ago and a deploy is
+        queued now. Whatever the host shows is about to change, so the plan
+        says neither "current" nor "behind". Busy is a successful answer."""
+        result = sandbox.plan(sandbox.process_in(getattr(sandbox, where)), deploys=deploys)
+        assert result.returncode == 0, result.stderr
         outputs = _outputs(result)
-        assert outputs["action"] == "refuse"
+        assert outputs["action"] == "busy"
+        assert expected in outputs["reason"]
+        assert "::error::" not in result.stderr
+
+    @pytest.mark.parametrize("where", ["old", "new"])
+    def test_an_unfinished_deploy_marker_is_busy(self, sandbox, where):
+        (sandbox.releases / ".activation-in-progress").write_text("label=x swapped_at=y\nsecond line\n")
+        result = sandbox.plan(sandbox.process_in(getattr(sandbox, where)))
+        assert result.returncode == 0, result.stderr
+        outputs = _outputs(result)
+        assert outputs["action"] == "busy"
         assert ".activation-in-progress" in outputs["reason"]
         assert "second line" not in result.stdout, "the reason must stay one output line"
+
+    @pytest.mark.parametrize("where", ["old", "new"])
+    @pytest.mark.parametrize("change", ["link", "commit", "marker"])
+    def test_a_deploy_that_moves_the_live_release_between_two_reads_is_busy(self, sandbox, where, change):
+        """A deploy the queue read did not see swaps the live link, or commits
+        to it, or leaves its marker, while the plan is between its first and
+        its last read. The plan compares the two reads and says busy; it does
+        not report a no-op or an activation built from half of each."""
+        newer = sandbox.newer_release()
+        marker = sandbox.releases / ".activation-in-progress"
+        moves = {
+            "link": f"ln -sfn {newer} {sandbox.live}",
+            "commit": (
+                f"git -C {sandbox.new} -c user.name=t -c user.email=t@example.invalid "
+                "commit -q --allow-empty -m moved"
+            ),
+            "marker": f"echo label=x > {marker}",
+        }
+        # The plan reads the scheduler's working directory through
+        # `sudo -n readlink` between its two reads of the live release: this
+        # stand-in makes the deploy's move at exactly that point.
+        moving = sandbox.root / "moving-bin"
+        moving.mkdir()
+        (moving / "sudo").write_text(
+            f'#!/usr/bin/env bash\n{moves[change]}\n[ "$1" = "-n" ] && shift\nexec "$@"\n'
+        )
+        (moving / "sudo").chmod(0o755)
+        result = sandbox.plan(sandbox.process_in(getattr(sandbox, where)), path_prefix=moving)
+        assert result.returncode == 0, result.stderr
+        outputs = _outputs(result)
+        assert outputs["action"] == "busy", outputs
+        expected = ".activation-in-progress" if change == "marker" else "changed while this run read it"
+        assert expected in outputs["reason"]
 
     def test_never_moves_the_scheduler_backwards(self, sandbox):
         """After a rollback the live release is older than the scheduler's.
@@ -873,13 +1031,192 @@ class TestWeeklyActivationPlan:
         assert result.stdout == ""
 
     def test_the_plan_and_the_shared_checks_only_read(self, sandbox):
-        for script in (PLAN_SCRIPT, CHECKS_SCRIPT):
+        for script in (PLAN_SCRIPT, CHECKS_SCRIPT, QUEUE_SCRIPT):
             commands = _commands(script.read_text(encoding="utf-8"))
             assert "systemctl" not in commands, script.name
             assert not re.search(r"\b(tee|rm|mv|cp|mkdir|touch)\b", commands), script.name
             assert not re.search(r"\bsudo\b(?! -n readlink)", commands), script.name
         sandbox.plan(sandbox.process_in(sandbox.old))
         assert sandbox.host_files() == sandbox.before
+
+
+# --------------------------------------------------------------------------
+# 3b. scripts/scheduler_weekly_activation_deploy_queue.sh, against a stand-in
+# --------------------------------------------------------------------------
+
+
+class _DeployApi:
+    """A local stand-in for the one API route the deploy-queue read uses."""
+
+    def __init__(self) -> None:
+        self.statuses: list[str] = []
+        self.http_status = 200
+        self.body: str | None = None
+        self.requests: list[tuple[str, str, str | None]] = []
+        self.url = ""
+
+    def payload(self) -> bytes:
+        if self.body is not None:
+            return self.body.encode()
+        return json.dumps({"workflow_runs": [{"status": status} for status in self.statuses]}).encode()
+
+
+@pytest.fixture
+def deploy_api():
+    api = _DeployApi()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            api.requests.append((self.command, self.path, self.headers.get("Authorization")))
+            body = api.payload()
+            self.send_response(api.http_status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer
+
+        def log_message(self, *args) -> None:  # keep test output quiet
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    api.url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        yield api
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def _queue_env(api_url: str, **extra: str) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env.update(
+        GH_TOKEN="test-token",
+        GITHUB_REPOSITORY="example/repo",
+        GITHUB_API_URL=api_url,
+        no_proxy="127.0.0.1",
+        NO_PROXY="127.0.0.1",
+    )
+    env.update(extra)
+    return env
+
+
+def _read_queue(env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(QUEUE_SCRIPT)], env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+@pytest.mark.unit
+class TestDeployQueueRead:
+    @pytest.mark.parametrize(
+        ("statuses", "count"),
+        [
+            ([], "0"),
+            (["completed", "completed"], "0"),
+            (["queued", "completed"], "1"),
+            (["in_progress", "queued", "completed", "waiting", "pending", "requested"], "5"),
+        ],
+    )
+    def test_counts_every_run_that_is_not_completed(self, deploy_api, statuses, count):
+        deploy_api.statuses = statuses
+        result = _read_queue(_queue_env(deploy_api.url))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == count
+        assert deploy_api.requests == [
+            ("GET", "/repos/example/repo/actions/workflows/deploy.yml/runs?per_page=30", "Bearer test-token")
+        ], "one GET of the deploy workflow's runs, nothing else"
+
+    @pytest.mark.parametrize(
+        "broken",
+        ["http_500", "http_403", "not_json", "no_runs_key", "runs_not_a_list", "run_without_status"],
+    )
+    def test_a_queue_that_cannot_be_read_is_a_failure_never_zero(self, deploy_api, broken):
+        if broken.startswith("http_"):
+            deploy_api.http_status = int(broken.removeprefix("http_"))
+        else:
+            deploy_api.body = {
+                "not_json": "<html>busy</html>",
+                "no_runs_key": '{"message": "Not Found"}',
+                "runs_not_a_list": '{"workflow_runs": {"status": "completed"}}',
+                "run_without_status": '{"workflow_runs": [{"id": 1}]}',
+            }[broken]
+        result = _read_queue(_queue_env(deploy_api.url))
+        assert result.returncode != 0
+        assert result.stdout.strip() == ""
+
+    def test_no_token_or_no_answer_is_a_failure(self, deploy_api):
+        env = _queue_env(deploy_api.url)
+        del env["GH_TOKEN"]
+        result = _read_queue(env)
+        assert result.returncode != 0 and result.stdout.strip() == ""
+        assert deploy_api.requests == []
+        result = _read_queue(_queue_env("http://127.0.0.1:1"))
+        assert result.returncode != 0 and result.stdout.strip() == ""
+
+
+@pytest.mark.unit
+class TestThePlanStepItself:
+    """The workflow's own plan step, run as written: the deploy-queue read,
+    the plan script and what the step makes of the answer."""
+
+    def _run(self, sandbox, api_url: str, where: str) -> tuple[subprocess.CompletedProcess, dict[str, str], str]:
+        pid = sandbox.process_in(getattr(sandbox, where))
+        sandbox.set_pid(pid)
+        step = _step_named(_weekly_steps(), "plan (read-only")
+        assert "${{" not in step["run"]
+        github_output = sandbox.root / "github-output"
+        workflow_env = {key: str(value) for key, value in _load(WEEKLY_YML)["env"].items()}
+        workflow_env.update(
+            DEPLOY_PATH=str(sandbox.live),
+            RUNNER_TEMP=str(sandbox.restart_ts.parent),
+            GITHUB_OUTPUT=str(github_output),
+            GITHUB_STEP_SUMMARY=str(sandbox.summary),
+        )
+        env = _queue_env(api_url, **workflow_env)
+        env["PATH"] = f"{sandbox.shim}{os.pathsep}{env['PATH']}"
+        result = subprocess.run(
+            ["bash", "-c", step["run"]], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60
+        )
+        outputs = dict(
+            line.split("=", 1) for line in github_output.read_text().splitlines() if "=" in line
+        )
+        summary = sandbox.summary.read_text() if sandbox.summary.exists() else ""
+        return result, outputs, summary
+
+    @pytest.mark.parametrize("where", ["old", "new"])
+    def test_a_deploy_in_the_queue_makes_the_step_report_busy_and_succeed(self, sandbox, deploy_api, where):
+        deploy_api.statuses = ["queued", "in_progress", "completed"]
+        result, outputs, summary = self._run(sandbox, deploy_api.url, where)
+        assert result.returncode == 0, result.stderr
+        assert outputs["action"] == "busy"
+        assert "2 deploy run(s) queued or in progress" in outputs["reason"]
+        assert "**Busy / no proof:**" in summary
+        assert "No-op" not in summary and "is behind" not in summary
+        assert "::notice::busy / no proof" in result.stdout
+        assert "::warning::" not in result.stdout and "::error::" not in result.stdout
+
+    def test_an_unreadable_queue_makes_the_step_report_busy_and_succeed(self, sandbox):
+        result, outputs, summary = self._run(sandbox, "http://127.0.0.1:1", "new")
+        assert result.returncode == 0, result.stderr
+        assert outputs["action"] == "busy"
+        assert "could not be read" in outputs["reason"]
+        assert "**Busy / no proof:**" in summary
+
+    def test_an_empty_queue_lets_the_step_report_what_it_found(self, sandbox, deploy_api):
+        result, outputs, summary = self._run(sandbox, deploy_api.url, "new")
+        assert result.returncode == 0, result.stderr
+        assert outputs["action"] == "noop"
+        assert "**No-op:**" in summary
+        sandbox.summary.unlink()
+        result, outputs, summary = self._run(sandbox, deploy_api.url, "old")
+        assert result.returncode == 0, result.stderr
+        assert outputs["action"] == "activate"
+        assert "Mode: proof-only" in summary
 
 
 # --------------------------------------------------------------------------
@@ -922,14 +1259,92 @@ class TestWeeklyActivationApply:
         plan = sandbox.planned()
         sandbox.set_clock(_epoch(20, 3, 5))
         sandbox.set_pid(999999)
-        (sandbox.releases / ".activation-in-progress").write_text("label=x\n")
         result = sandbox.apply(plan, mode="proof-only", acknowledged="false", idle_proof=None)
         assert result.returncode == 0, result.stderr
         outputs = _outputs(result)
         assert outputs["outcome"] == "would-refuse"
-        for check in ("window:", "scheduler:", "marker:", "gate:", "idle:"):
+        for check in ("window:", "scheduler:", "gate:", "idle:"):
             assert check in outputs["reasons"], outputs["reasons"]
         sandbox.assert_zero_writes_and_zero_restarts()
+
+    # -- proof-only: busy / no proof ---------------------------------------
+
+    @pytest.mark.parametrize(
+        ("answers", "expected"),
+        [
+            ((1,), "deploys: 1 deploy run(s) queued or in progress"),
+            (("fail",), "deploys: the deploy queue could not be read"),
+            (("",), "deploys: the deploy queue could not be read"),
+        ],
+    )
+    def test_a_deploy_queued_during_the_handoff_is_busy(self, sandbox, answers, expected):
+        """The queue was empty when the plan ran (the plan said: activate). A
+        deploy is queued before this step reads the host. The proof run is
+        not in the deploy group and cannot hold it off, so it reports busy,
+        whatever the other checks say, and succeeds."""
+        plan = sandbox.planned()
+        sandbox.set_queue(*answers)
+        result = sandbox.apply(plan, mode="proof-only")
+        assert result.returncode == 0, result.stderr
+        outputs = _outputs(result)
+        assert outputs["outcome"] == "busy"
+        assert outputs["reasons"].startswith(expected)
+        sandbox.assert_zero_writes_and_zero_restarts()
+        report = sandbox.summary.read_text()
+        assert "Busy / no proof" in report
+        assert "would have" not in report, "busy must not be dressed up as a finding"
+
+    @pytest.mark.parametrize("probe", [None, "missing"])
+    def test_without_a_working_queue_read_a_proof_run_is_busy(self, sandbox, probe):
+        plan = sandbox.planned()
+        queue_probe = sandbox.root / "no-such-probe.sh" if probe == "missing" else None
+        result = sandbox.apply(plan, mode="proof-only", queue_probe=queue_probe)
+        assert result.returncode == 0, result.stderr
+        assert _outputs(result)["outcome"] == "busy"
+        assert "could not be read" in _outputs(result)["reasons"]
+        sandbox.assert_zero_writes_and_zero_restarts()
+
+    @pytest.mark.parametrize("change", ["marker", "live_moved", "live_commit"])
+    def test_a_live_release_that_moved_since_the_plan_is_busy(self, sandbox, change):
+        """The queue reads empty both times, but the host shows a deploy went
+        through or is half-way: the live link or its commit is not what the
+        plan read, or the marker is there. Busy, not "would refuse"."""
+        plan = sandbox.planned()
+        if change == "marker":
+            (sandbox.releases / ".activation-in-progress").write_text("label=x\n")
+        elif change == "live_moved":
+            sandbox.point_live_at(sandbox.newer_release())
+        else:
+            (sandbox.new / "f").write_text("3\n")
+            _git(sandbox.new, "commit", "-q", "-am", "three")
+        result = sandbox.apply(plan, mode="proof-only", idle_proof=None)
+        assert result.returncode == 0, result.stderr
+        outputs = _outputs(result)
+        assert outputs["outcome"] == "busy"
+        assert outputs["reasons"].startswith("marker:" if change == "marker" else "live:")
+        assert "idle:" not in outputs["reasons"], "only what moved is reported as the reason"
+        sandbox.assert_zero_writes_and_zero_restarts()
+
+    def test_the_queue_is_read_after_the_host(self, sandbox):
+        """Asked last: an answer taken before the host reads could be stale by
+        the time they finish."""
+        plan = sandbox.planned()
+        result = sandbox.apply(plan, mode="proof-only")
+        assert result.returncode == 0, result.stderr
+        probe_at = (sandbox.shim / "deploy-queue.log").stat().st_mtime_ns
+        host_at = (sandbox.shim / "systemctl.log").stat().st_mtime_ns
+        assert probe_at >= host_at
+        assert (sandbox.shim / "deploy-queue.log").read_text().splitlines() == ["probe"]
+
+    def test_restart_mode_does_not_read_the_queue(self, sandbox):
+        """How a restart run is serialized with deploys is not decided in
+        this change; the probe is a proof-only read."""
+        plan = sandbox.planned()
+        sandbox.set_queue(5)
+        result = sandbox.apply(plan, mode="restart")
+        assert result.returncode == 0, result.stderr
+        assert _outputs(result)["outcome"] == "restarted"
+        assert not (sandbox.shim / "deploy-queue.log").exists()
 
     # -- restart: the path that is switched off --------------------------
 

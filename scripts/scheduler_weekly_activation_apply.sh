@@ -25,6 +25,15 @@
 #               run would have done, and stops. It writes nothing to the host
 #               and restarts nothing. Exit 0 whether the answer is
 #               "would restart" or "would refuse": the report is the result.
+#               A proof run is not serialized with deploys (it must never sit
+#               in the deploy concurrency group, where it could displace a
+#               waiting deploy), so it also asks whether the deployment state
+#               moved under it: the live release or commit differs from the
+#               plan's, the activation marker is present, or
+#               --deploy-queue-probe reports a deploy queued or in progress
+#               (or cannot answer, or was not given). Then the answer is
+#               "busy / no proof", exit 0: nothing is inferred from a state
+#               that is going away.
 #   restart     All checks must hold, or it exits 1 before any write (a clean
 #               skip: zero mutations, a failed run, no retry). Then it writes
 #               the drop-in the way the manual path does, runs every check a
@@ -57,12 +66,16 @@
 #     --deploy-path PATH --live-release DIR --live-sha SHA --scheduler-pid PID \
 #     --window-dow N --window-open HHMM --window-close HHMM \
 #     --acknowledged true|false --dropin FILE --restart-ts-file FILE \
-#     [--idle-proof SCRIPT] [--summary-file FILE]
+#     [--idle-proof SCRIPT] [--deploy-queue-probe SCRIPT] [--summary-file FILE]
+#
+#   --deploy-queue-probe is read in proof-only mode only. Restart mode does
+#   not use it: how a restart run is serialized with deploys is not decided
+#   here.
 #
 # It prints key=value lines on stdout (the workflow appends them to
 # $GITHUB_OUTPUT):
 #   mode=      proof-only | restart
-#   outcome=   would-restart | would-refuse          (proof-only, exit 0)
+#   outcome=   would-restart | would-refuse | busy   (proof-only, exit 0)
 #              restarted                             (restart, exit 0)
 #              refused                               (restart, exit 1, zero writes)
 #              refused-at-restart-boundary           (restart, exit 1, drop-in withdrawn)
@@ -78,13 +91,13 @@ set -euo pipefail
 GATE_SCRIPT="$(dirname -- "${BASH_SOURCE[0]}")/scheduler_activation_gate.sh"
 
 usage() {
-  echo "usage: $0 --mode proof-only|restart --deploy-path PATH --live-release DIR --live-sha SHA --scheduler-pid PID --window-dow N --window-open HHMM --window-close HHMM --acknowledged true|false --dropin FILE --restart-ts-file FILE [--idle-proof SCRIPT] [--summary-file FILE]" >&2
+  echo "usage: $0 --mode proof-only|restart --deploy-path PATH --live-release DIR --live-sha SHA --scheduler-pid PID --window-dow N --window-open HHMM --window-close HHMM --acknowledged true|false --dropin FILE --restart-ts-file FILE [--idle-proof SCRIPT] [--deploy-queue-probe SCRIPT] [--summary-file FILE]" >&2
   exit 2
 }
 
 MODE="" DEPLOY_PATH="" EXPECT_LIVE="" EXPECT_SHA="" EXPECT_PID=""
 WINDOW_DOW="" WINDOW_OPEN="" WINDOW_CLOSE="" ACKNOWLEDGED=""
-DROPIN="" RESTART_TS_FILE="" IDLE_PROOF="" SUMMARY_FILE=""
+DROPIN="" RESTART_TS_FILE="" IDLE_PROOF="" QUEUE_PROBE="" SUMMARY_FILE=""
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || usage
   case "$1" in
@@ -100,6 +113,7 @@ while [ "$#" -gt 0 ]; do
     --dropin) DROPIN="$2" ;;
     --restart-ts-file) RESTART_TS_FILE="$2" ;;
     --idle-proof) IDLE_PROOF="$2" ;;
+    --deploy-queue-probe) QUEUE_PROBE="$2" ;;
     --summary-file) SUMMARY_FILE="$2" ;;
     *) usage ;;
   esac
@@ -206,6 +220,29 @@ summary "Planned: move grid-scheduler (pid ${EXPECT_PID}) onto ${EXPECT_LIVE} (c
 # ---------------------------------------------------------------- proof-only
 if [ "$MODE" = "proof-only" ]; then
   run_checks "(proof-only; nothing is written or restarted)"
+
+  # Did the deployment state move while this run read it? The queue is asked
+  # last, after the live release and the marker were read above.
+  MOVING=()
+  for item in "${FAILED[@]}"; do
+    case "$item" in live:* | marker:*) MOVING+=("$item") ;; esac
+  done
+  queue="unknown"
+  if [ -n "$QUEUE_PROBE" ] && [ -f "$QUEUE_PROBE" ]; then
+    queue="$(timeout 60 bash "$QUEUE_PROBE" 2>/dev/null || echo unknown)"
+  fi
+  if swa_deploys_idle "$queue"; then
+    summary "- deploys: **ok** -- no deploy run queued or in progress"
+  else
+    summary "- deploys: **BUSY** -- $SWA_REASON"
+    MOVING+=("deploys: $SWA_REASON")
+  fi
+  if [ "${#MOVING[@]}" -ne 0 ]; then
+    FAILED=("${MOVING[@]}")
+    summary "**Busy / no proof:** the deployment state was moving while this run read it ($(reasons)). Nothing is inferred from it, and nothing was written or restarted."
+    finish busy 0
+  fi
+
   if [ "${#FAILED[@]}" -eq 0 ]; then
     summary "**Proof-only result: a restart run would have restarted grid-scheduler now.** Nothing was written or restarted."
     finish would-restart 0

@@ -29,6 +29,20 @@
 # by tests/test_scheduler_weekly_activation.py, so neither can change without
 # a pull request; there is no repository variable or input to flip.
 #
+# That follow-up owns three decisions this file does not make: how a restart
+# run is serialized with deploys, a reliable drain signal, and the time
+# window. Until it lands, a step in this job fails any mode but proof-only.
+#
+# Not in the deploy concurrency group. A concurrency group keeps one running
+# and one pending run, and a run that joins it takes the pending place from
+# whatever waits there. A proof run in deploy.yml's group could therefore
+# displace a waiting deploy, and no check made before joining can rule that
+# out. So this job has a group of its own, and since it cannot hold deploys
+# off, it asks instead: when a deploy is queued or running, when the
+# activation marker is present, or when the live link or its commit changes
+# between two reads, the run reports "busy / no proof" and succeeds. It does
+# not infer "current" or "behind" from a state that is going away.
+#
 # Why a separate workflow and not a `schedule:` trigger on deploy.yml: on a
 # schedule event every `inputs.*` value is empty, so deploy.yml's
 # `inputs.activate_scheduler == true` conditions are false and its
@@ -38,25 +52,29 @@
 # grid-scheduler is the only service the restart path can touch.
 #
 # What a run does:
-#   - waits until no deploy run is queued or in progress, then enters the
-#     deploy concurrency group, so it never overlaps a deploy;
-#   - plans, read-only (scripts/scheduler_weekly_activation_plan.sh): a no-op
-#     when the scheduler's working directory already is the live release;
+#   - reads the deploy queue
+#     (scripts/scheduler_weekly_activation_deploy_queue.sh) and plans,
+#     read-only (scripts/scheduler_weekly_activation_plan.sh): "busy" when
+#     the deployment state is moving, a no-op when the scheduler's working
+#     directory already is the live release;
 #   - otherwise hands the plan to scripts/scheduler_weekly_activation_apply.sh,
 #     which checks everything again in its own process: the UTC window, the
 #     exact live release and commit, the same scheduler PID, no unfinished
 #     deploy, the acknowledgement gate script and the idle proof. In
-#     proof-only mode it reports and stops. In restart mode a refusal is a
-#     failed run with zero writes; otherwise it writes the drop-in, checks
-#     everything once more at the restart boundary, and restarts;
+#     proof-only mode it reads the deploy queue once more, reports ("busy"
+#     again if anything moved since the plan) and stops. In restart mode a
+#     refusal is a failed run with zero writes; otherwise it writes the
+#     drop-in, checks everything once more at the restart boundary, and
+#     restarts;
 #   - after a restart, runs deploy.yml's own post-restart checks and record
 #     refresh. Those three steps are copies; the tests fail when a copy and
 #     its original differ in anything but the commit they expect (the manual
 #     path expects the commit it just deployed; this one the live release's
 #     own HEAD).
 #
-# Run results. No-op: success. Proof-only: success, whatever it would have
-# done (a refusal shows as a warning and in the summary). Restart mode: a
+# Run results. No-op: success. Busy: success, with a notice and the reason in
+# the summary. Proof-only: success, whatever it would have done (a refusal
+# shows as a warning and in the summary). Restart mode: a
 # refusal, a failed restart or a failed post-restart check fails the run.
 # Nothing is retried, and the scheduler is never rolled back.
 #
@@ -95,50 +113,16 @@ env:
   RESTART_WINDOW_CLOSE: "0245"
 
 jobs:
-  # A concurrency group holds one running and one pending run. A run that
-  # joins the group while a deploy is running takes the pending place and
-  # cancels a deploy already waiting there. So this job, which is outside the
-  # group, waits until no deploy run is queued or running, and only then is
-  # the activation job queued into the group. A push in the few seconds
-  # between the two is serialized by the group as usual. If that deploy takes
-  # the group first, the activation waits as the pending run, and a second
-  # push would cancel it: a cancelled run restarts nothing, shows as cancelled
-  # rather than failed, and the next weekly run or a manual dispatch catches
-  # up.
-  wait-for-deploys:
-    name: Wait until no deploy is queued or running
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Wait for the deploy queue to drain
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 40); do
-            busy="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow deploy.yml --limit 30 --json status --jq '[.[] | select(.status != "completed")] | length')"
-            if [ "$busy" = "0" ]; then
-              echo "No deploy run is queued or in progress."
-              exit 0
-            fi
-            echo "${busy} deploy run(s) queued or in progress (check ${attempt} of 40); waiting 30s."
-            sleep 30
-          done
-          echo "::error::deploy runs were still queued or in progress after 20 minutes; the weekly grid-scheduler run did not start"
-          echo "**The weekly grid-scheduler run did not start:** deploy runs were still queued or in progress after 20 minutes. Nothing was restarted." >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-
   activate:
-    name: Plan, then report or activate grid-scheduler
-    needs: [wait-for-deploys]
+    name: Plan, then report (proof-only)
     if: github.event_name == 'schedule'
     runs-on: [self-hosted, grid-svr]
     timeout-minutes: 30
-    # The same fixed group as deploy.yml: this job and a deploy never run at
-    # the same time, and neither is cancelled once it has started.
+    # A group of its own, never deploy.yml's: see "Not in the deploy
+    # concurrency group" at the top of this file. It only keeps two of these
+    # runs from overlapping each other.
     concurrency:
-      group: deploy-grid-release
+      group: scheduler-weekly-activation-proof
       cancel-in-progress: false
 
     steps:
@@ -146,22 +130,40 @@ jobs:
       # commit this workflow file was read from. $DEPLOY_PATH is not touched.
       - uses: actions/checkout@v7
 
-      # Reads state only. A refusal fails the run in restart mode; in
-      # proof-only mode it is the finding, reported as a warning.
+      # This job is not serialized with deploys, so it must not restart
+      # anything. The follow-up that enables restarts replaces this step with
+      # its own serialization.
+      - name: Refuse any mode but proof-only
+        if: ${{ env.ACTIVATION_MODE != 'proof-only' }}
+        run: |
+          echo "::error::ACTIVATION_MODE is '${ACTIVATION_MODE}': this workflow is not serialized with deploys and runs proof-only"
+          exit 1
+
+      # Reads state only. "Busy" is a successful run with no finding. A
+      # refusal is the finding in proof-only mode, reported as a warning.
       - name: Plan (read-only; no-op when grid-scheduler already runs the live release)
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Read first. A failure to read is "unknown", which the plan treats
+          # as busy, never as an empty queue.
+          deploys="$(bash scripts/scheduler_weekly_activation_deploy_queue.sh || echo unknown)"
           state="$(systemctl is-active grid-scheduler || true)"
           pid="$(systemctl show -p MainPID --value grid-scheduler)"
           plan="$RUNNER_TEMP/scheduler-weekly-activation-plan"
           rc=0
           bash scripts/scheduler_weekly_activation_plan.sh "$DEPLOY_PATH" "$state" "$pid" \
-            "$RESTART_WINDOW_DOW" "$RESTART_WINDOW_OPEN" "$RESTART_WINDOW_CLOSE" > "$plan" || rc=$?
+            "$RESTART_WINDOW_DOW" "$RESTART_WINDOW_OPEN" "$RESTART_WINDOW_CLOSE" "$deploys" > "$plan" || rc=$?
           cat "$plan"
           cat "$plan" >> "$GITHUB_OUTPUT"
           action="$(sed -n 's/^action=//p' "$plan")"
-          if [ "$rc" -eq 0 ] && [ "$action" = "noop" ]; then
+          if [ "$rc" -eq 0 ] && [ "$action" = "busy" ]; then
+            reason="$(sed -n 's/^reason=//p' "$plan")"
+            echo "::notice::busy / no proof: ${reason}"
+            echo "**Busy / no proof:** ${reason}. The deployment state is moving, so nothing is inferred from it. Nothing was written or restarted." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" -eq 0 ] && [ "$action" = "noop" ]; then
             echo "**No-op:** grid-scheduler already runs the live release ($(sed -n 's/^live_release=//p' "$plan"), commit $(sed -n 's/^live_sha=//p' "$plan")). Nothing was restarted." | tee -a "$GITHUB_STEP_SUMMARY"
           elif [ "$rc" -eq 0 ] && [ "$action" = "activate" ]; then
             echo "Plan: grid-scheduler is behind the live release. Mode: ${ACTIVATION_MODE}." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -193,6 +195,8 @@ jobs:
           # The acknowledgement the gate script receives: true only for the
           # approved weekly schedule event.
           ACKNOWLEDGED: ${{ github.event_name == 'schedule' }}
+          # For the second read of the deploy queue (proof-only).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/scheduler-weekly-activation-apply"
@@ -210,11 +214,14 @@ jobs:
             --dropin /etc/systemd/system/grid-scheduler.service.d/zz-release-worktree.conf \
             --restart-ts-file "$RUNNER_TEMP/grid-scheduler-restart-ts" \
             --idle-proof "$IDLE_PROOF_SCRIPT" \
+            --deploy-queue-probe scripts/scheduler_weekly_activation_deploy_queue.sh \
             --summary-file "$GITHUB_STEP_SUMMARY" > "$out" || rc=$?
           cat "$out"
           cat "$out" >> "$GITHUB_OUTPUT"
           if grep -qx 'outcome=would-refuse' "$out"; then
             echo "::warning::proof-only: a restart run would have refused: $(sed -n 's/^reasons=//p' "$out")"
+          elif grep -qx 'outcome=busy' "$out"; then
+            echo "::notice::busy / no proof: $(sed -n 's/^reasons=//p' "$out")"
           fi
           exit "$rc"
 

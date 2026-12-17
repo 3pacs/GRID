@@ -101,6 +101,11 @@ until an activation restarts it onto the live one.
   already is the live release), then checks the UTC window, the live release and commit,
   the scheduler PID, the activation marker, the gate script and the idle proof, and writes
   what a restart run would have done to the job summary. **It restarts nothing.**
+  It is **not** in the deploy concurrency group (`deploy-grid-release`): a run that joins
+  that group can displace a deploy waiting in it. It has a group of its own and cannot
+  hold deploys off, so it asks instead. When a deploy run is queued or in progress, the
+  deploy queue cannot be read, the activation marker is present, or the live link or its
+  commit changes between two reads, the run reports **"busy / no proof"** and succeeds.
 
 To see where the scheduler runs: `systemctl show grid-scheduler -p MainPID -p
 WorkingDirectory`, then `readlink /proc/<MainPID>/cwd` against
@@ -123,6 +128,9 @@ does both of these in the workflow file: sets `ACTIVATION_MODE` to `restart`, an
 example a signal the scheduler itself holds while any job runs and that cannot outlive
 the process). Either one alone restarts nothing. Both are constants pinned by
 `tests/test_scheduler_weekly_activation.py`; there is no repository variable to flip.
+A step in the workflow also fails any mode but proof-only, because the job is not
+serialized with deploys. The change that enables restarts owns three decisions: how a
+restart run is serialized with deploys, a reliable drain signal, and the time window.
 
 When restarts are on, a refusal before the first write is a failed run with zero changes,
 and nothing is retried. The script takes back only its own drop-in write, and only if the

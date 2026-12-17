@@ -68,6 +68,21 @@ swa_resolve_live() {
   return 0
 }
 
+# swa_deploys_idle <count>
+# <count> is what scripts/scheduler_weekly_activation_deploy_queue.sh printed:
+# the number of deploy runs queued or in progress. Only a plain 0 holds;
+# anything that is not an integer means the queue could not be read.
+swa_deploys_idle() {
+  local count="$1"
+  if ! [[ "$count" =~ ^[0-9]+$ ]]; then
+    SWA_REASON="the deploy queue could not be read, so a deploy may be queued or running"
+    return 1
+  fi
+  [ "$((10#$count))" -eq 0 ] && return 0
+  SWA_REASON="$((10#$count)) deploy run(s) queued or in progress"
+  return 1
+}
+
 # swa_no_marker <deploy_path>
 # <deploy_path>.releases/.activation-in-progress means a deploy did not
 # finish; the rollback script refuses on it too.
