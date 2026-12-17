@@ -7,7 +7,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +19,8 @@ from analysis import evidence_envelope as E
 from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as RD
+from ingestion.d1_forward import store as ST
+from ingestion.d1_forward import universe_run as UR
 
 ROOT = Path(__file__).resolve().parents[1]
 A = datetime(2026, 12, 16, 21, 5, 0, tzinfo=UTC)  # 16:05 ET, after the close
@@ -52,7 +54,7 @@ def test_an_f1_8k_binds_ids_type_source_and_clocks_with_named_bases() -> None:
     c = h.current.content
     assert c["event_type"] == {"kind": "SEC_8K", "form": "8-K", "items": ["2.02", "9.01"], "d1_family": "D1-F1"}
     assert c["issuer_ids"] == {"ids": ["cik:0000999001", "cik:0000999002"], "basis": DE.BASIS["issuer"]}
-    assert c["security_ids"] == {"ids": [], "basis": "NOT_LINKED"}
+    assert c["security_ids"] == {"ids": [], "basis": "NOT_IN_SOURCE_ROW"}
     assert c["counterparty_ids"] == {"ids": [], "basis": "NOT_EXTRACTED"}
     assert c["source"]["content_sha256"] == r["row_sha256"] == V.row_sha256("d1_edgar_filings", r)
     assert c["source"]["claim_span"] == DE.CLAIM_SPAN and c["source"]["body_sha256"] == "a" * 64
@@ -100,6 +102,13 @@ def test_a_filing_not_proven_visible_has_no_version_and_shows_no_content(status,
     assert "2.02" not in json.dumps(h.record())
 
 
+def test_visible_rows_with_an_exclusion_other_than_revised_fail_closed() -> None:
+    # review note 4: the reader never returns rows with such an exclusion; if it ever did, nothing is shown
+    h = DE.history_from_read(RD.Read("0000999001-26-000001", V.UNPROVEN, (row(),), (row(),)), C)
+    assert (h.status, h.versions, h.exclusion) == (E.ENVELOPE_INVALID, (), S.EXCLUDED_UNKNOWN_AVAILABILITY)
+    assert "exclusion EXCLUDED_UNKNOWN_AVAILABILITY" in h.reason
+
+
 def test_a_missing_key_reads_missing() -> None:
     h = DE.history_from_read(RD.Read("0000999001-26-000009", RD.MISSING), C)
     assert (h.versions, h.exclusion) == ((), RD.MISSING)
@@ -141,7 +150,7 @@ def test_the_summary_counts_only() -> None:
     s = DE.summary(hs)
     assert s == {"events": 2, "versions": 1, "revised": 0, "by_status": {V.UNPROVEN: 1, V.VISIBLE: 1},
                  "by_exclusion": {S.EXCLUDED_UNKNOWN_AVAILABILITY: 1, "none": 1},
-                 "by_family": {"D1-F1": 1, "UNREAD": 1}}
+                 "by_family": {"D1-F1": 1, "UNREAD": 1}, "by_listing": {"none": 2}, "security_links": {"none": 2}}
 
 
 def test_sql_is_constant_text_with_bound_parameters() -> None:
@@ -158,17 +167,24 @@ def test_the_adapter_changes_no_qualified_file_and_reads_through_the_qualified_r
     named = {p for e in rec["entries"] for p in QV.files_of(e)}
     assert not {"analysis/d1_event_envelopes.py", "analysis/evidence_envelope.py"} & named
     src = (ROOT / "analysis/d1_event_envelopes.py").read_text(encoding="utf-8")
-    assert "RD.read_filings(" in src and "FROM ONLY d1_visibility_receipts" not in src
+    assert "RD.read_filings(" in src
+    # receipts are read only to say how a key was listed (review note 1), never for content or visibility
+    assert src.count("FROM ONLY d1_visibility_receipts") == 1
+    assert str(DE._RECEIPTED_BY).startswith("SELECT DISTINCT key FROM ONLY d1_visibility_receipts")
 
 
 def test_the_command_writes_a_run_line_then_one_line_per_event(monkeypatch) -> None:
     got: dict = {}
 
-    def fake(engine, lo, hi, at, accepted):
-        got.update(lo=lo, hi=hi, at=at, accepted=accepted)
+    def fake(engine, lo, hi, at, accepted, links=None):
+        got.update(lo=lo, hi=hi, at=at, accepted=accepted, links=links)
         return [DE.history_from_read(read([row()]), at)]
 
     monkeypatch.setattr(DE, "read_histories", fake)
+    def no_run_dir(settings=None):
+        raise ST.D1StoreError("GRID_D1_RUN_DIR is not set")
+
+    monkeypatch.setattr(ST, "run_dir", no_run_dir)
     out = io.StringIO()
     assert DE.main(["--from", "2026-12-16", "--to", "2026-12-17", "--at", "2026-12-17T01:00:00+00:00"],
                    engine=object(), accepted=["d1-edgar-collector-v1"], out=out) == 0
@@ -178,6 +194,7 @@ def test_the_command_writes_a_run_line_then_one_line_per_event(monkeypatch) -> N
     assert set(lines[0]["code"]["files_sha256"]) == set(DE.CODE)
     assert lines[1]["kind"] == "event" and lines[1]["versions"][0]["seq"] == 1
     assert got["at"] == C and got["accepted"] == ["d1-edgar-collector-v1"]
+    assert (lines[0]["links_read"], lines[0]["link_problems"]) == (False, ["NO_RUN_DIR"])
     with pytest.raises(SystemExit):
         DE.main(["--from", "2026-12-16", "--to", "2026-12-16"], engine=object(), accepted=[], out=io.StringIO())
     with pytest.raises(SystemExit):
@@ -188,3 +205,120 @@ def test_the_command_writes_a_run_line_then_one_line_per_event(monkeypatch) -> N
 def test_read_histories_refuses_naive_bounds() -> None:
     with pytest.raises(E.EnvelopeError, match="aware"):
         DE.read_histories(object(), datetime(2026, 12, 16), C, C, [])
+
+
+# ------------------------------------------------------------------------------------------------ security links
+
+ACC1, ACC2 = "0000999001-26-000001", "0000999002-26-000002"
+SESSION = "2026-12-16"
+ENDED = datetime(2026, 12, 17, 1, 1, 30, tzinfo=UTC)  # decide ends after 20:01 ET
+
+
+def decision(acc: str, perma: str | None, **over) -> dict:
+    d = {"accession": acc, "family": "D1-F1", "class": "READ" if perma else "EXCLUDED",
+         "status": "READ" if perma else S.EXCLUDED_INPUT, "exclusion_kind": None if perma else "a",
+         "reason": "MEMBER_LISTED" if perma else "NO_SECURITY", "perma": perma,
+         "linked_ciks": ["0000999001"] if perma else [], "sector": "XLK" if perma else None,
+         "median_dollar_volume": 2.5e7 if perma else None, "day0": SESSION}
+    d.update(over)
+    return d
+
+
+def decide_run(root: Path, run_id: str, decisions: list[dict], *, ended: datetime = ENDED, status: str = "OK",
+               version: str = UR.PRODUCER_VERSION, session: str = SESSION) -> None:
+    t = [ended - timedelta(seconds=30)]
+
+    def clock() -> datetime:
+        t[0] += timedelta(milliseconds=1)
+        return t[0]
+
+    with ST.RunLog(root, UR.PRODUCER, version, run_id, clock=clock) as log:
+        log.write("run_start", mode="decide", session=session, cutoff="2026-12-17T01:00:00.000000Z")
+        for d in decisions:
+            log.write("decision", **d)
+        log.write("run_end", mode="decide", started_db=ST._iso(ended - timedelta(seconds=30)),
+                  ended_db=ST._iso(ended), status=status, session=session, before_deadline=False)
+
+
+def test_the_universe_run_producer_name_is_the_run_record_directory() -> None:
+    assert DE.UNIVERSE_RUN == UR.PRODUCER
+
+
+def test_a_decided_event_gets_a_security_link_known_at_its_run_end(tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001"), decision(ACC2, None)])
+    links, problems = DE.decision_links(tmp_path, ENDED + timedelta(minutes=1), [UR.PRODUCER_VERSION])
+    assert problems == [] and set(links) == {ACC1, ACC2}
+    (x,) = links[ACC1]
+    assert (x.kind, x.subject, x.ids) == (E.SECURITY, DE.event_id(ACC1), ("tiingo-perma:US000000000001",))
+    assert x.body["basis"] == "IDENTITY_RUN_AT_D" and x.body["issuer_ids"] == ["cik:0000999001"]
+    assert x.known_at == ENDED and x.body["effective"]["value"].isoformat() == SESSION
+    assert x.body["decision"]["class"] == "READ" and "median_dollar_volume" not in x.body["decision"]
+    lines = ST.read_records(tmp_path, UR.PRODUCER)
+    line = next(r for r in lines if r["kind"] == "decision" and r["accession"] == ACC1)
+    end = next(r for r in lines if r["kind"] == "run_end")
+    assert x.body["source"]["line_sha256"] == line["sha256"] and x.body["source"]["run_end_sha256"] == end["sha256"]
+    (y,) = links[ACC2]
+    assert y.ids == () and y.body["basis"] == "NOT_LINKED_AT_D" and y.body["decision"]["reason"] == "NO_SECURITY"
+
+
+def test_no_link_before_the_decision_log_ended(tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    assert DE.decision_links(tmp_path, ENDED - timedelta(microseconds=1), [UR.PRODUCER_VERSION]) == ({}, [])
+    assert set(DE.decision_links(tmp_path, ENDED, [UR.PRODUCER_VERSION])[0]) == {ACC1}
+
+
+def test_only_the_session_s_decision_log_counts(tmp_path: Path) -> None:
+    decide_run(tmp_path, "failed", [decision(ACC1, "US000000000009")], status="FAILED",
+               ended=ENDED - timedelta(minutes=5))
+    decide_run(tmp_path, "first", [decision(ACC1, "US000000000001")])
+    decide_run(tmp_path, "rerun", [decision(ACC1, "US000000000002")], ended=ENDED + timedelta(minutes=5))
+    far = ENDED + timedelta(days=1)
+    assert UR.decision_log(tmp_path, date.fromisoformat(SESSION)) == "first"  # the producer's own rule agrees
+    links, _ = DE.decision_links(tmp_path, far, [UR.PRODUCER_VERSION])
+    assert [x.ids for x in links[ACC1]] == [("tiingo-perma:US000000000001",)]
+    assert links[ACC1][0].body["source"]["run_id"] == "first"
+
+
+def test_a_decision_run_of_an_unaccepted_version_gives_no_link(tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")], version="d1-universe-run-UNQUALIFIED")
+    assert DE.decision_links(tmp_path, ENDED + timedelta(days=1), [UR.PRODUCER_VERSION]) == ({}, [])
+
+
+def test_a_broken_run_record_withholds_every_link(tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    path = next((tmp_path / UR.PRODUCER).glob("runs-*.jsonl"))
+    path.write_text(path.read_text(encoding="ascii").replace("US000000000001", "US000000000666"), encoding="ascii")
+    links, problems = DE.decision_links(tmp_path, ENDED + timedelta(days=1), [UR.PRODUCER_VERSION])
+    assert links == {} and len(problems) == 1 and "sha256" in problems[0]
+
+
+def test_links_ride_beside_the_versions_and_are_checked_against_the_cutoff(tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    links, _ = DE.decision_links(tmp_path, ENDED, [UR.PRODUCER_VERSION])
+    plain = DE.history_from_read(read([row(ACC1)]), ENDED)
+    linked = DE.history_from_read(read([row(ACC1)]), ENDED, links=links[ACC1], listing=DE.LISTED_RECEIPT)
+    assert [v.version_id for v in linked.versions] == [v.version_id for v in plain.versions]  # never in a version
+    assert linked.links == links[ACC1] and linked.listing == DE.LISTED_RECEIPT
+    assert DE.summary([linked])["security_links"] == {"IDENTITY_RUN_AT_D": 1}
+    early = DE.history_from_read(read([row(ACC1)]), ENDED - timedelta(seconds=1), links=links[ACC1])
+    assert early.status == E.ENVELOPE_INVALID and "after the cutoff" in early.reason and early.links == ()
+    other = DE.history_from_read(read([row(ACC2)]), ENDED, links=links[ACC1])
+    assert other.status == E.ENVELOPE_INVALID and "is not" in other.reason
+
+
+def test_the_command_reads_links_from_the_run_dir(monkeypatch, tmp_path: Path) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    got: dict = {}
+
+    def fake(engine, lo, hi, at, accepted, links=None):
+        got["links"] = links
+        return [DE.history_from_read(read([row(ACC1)]), at, links=(links or {}).get(ACC1, ()))]
+
+    monkeypatch.setattr(DE, "read_histories", fake)
+    out = io.StringIO()
+    DE.main(["--from", "2026-12-16", "--to", "2026-12-17", "--at", "2026-12-17T02:00:00+00:00", "--run-dir",
+             str(tmp_path)], engine=object(), accepted=[UR.PRODUCER_VERSION], out=out)
+    run, ev = (json.loads(x) for x in out.getvalue().splitlines())
+    assert (run["links_read"], run["link_problems"]) == (True, [])
+    assert run["summary"]["security_links"] == {"IDENTITY_RUN_AT_D": 1}
+    assert ev["links"][0]["body"]["ids"] == ["tiingo-perma:US000000000001"] and set(got["links"]) == {ACC1}
