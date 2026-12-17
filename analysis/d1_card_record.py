@@ -38,9 +38,21 @@ no outcome window, and this is shown as ``None``. Reading this record reads no p
 or a whole file removed. A run's ``run_end`` names its counts, so a cut inside a run shows; a cut after a run's
 ``run_end`` removes whole runs and does not. The record is evidence on the host's disk, as the decision log is.
 
-**Command** (read-only; it prints what is recorded)::
+**Off-host anchor (review note 3 on #1747).** On its own disk the record cannot prove it was not rewritten
+whole, with every hash recomputed. So each run's end is posted through the agent hub (the ``agent-report``
+wrapper), which lands it in the private vault's git history, outside the database and outside the run directory.
+A post holds only the run id, the ``run_end`` sha256 and the number of card lines written: no ticker, card or
+value. A run counts as handed over only when the wrapper prints its ``sent`` line for the post's slug (the
+wrapper exits 0 even when it only spooled the post). This host then notes the delivery in its own run record,
+``research_cards_witness``, and never posts that run again; a failed post stays pending and is posted next time.
+A delivery note is this host's claim, not proof: :func:`check_anchors` compares the record's run ends with the
+anchors read from the vault. A run whose anchor names another hash was rewritten after it was anchored.
+
+**Command** (it prints what is recorded, and how many run ends wait for the hub)::
 
     python -m analysis.d1_card_record [--run-dir DIR]
+    python -m analysis.d1_card_record --witness [--reporter agent-report]   # post the pending run ends
+    python -m analysis.d1_card_record --check-vault VAULT_CLONE             # compare run ends with the anchors
 
 Writing is ``python -m analysis.d1_research_cards ... --record``. Running it on the live host is the owner's step.
 """
@@ -49,7 +61,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time
@@ -61,6 +76,11 @@ from ingestion.d1_forward import store as ST
 
 PRODUCER = "research_cards"
 RECORD_VERSION = "d1-card-record-v1"
+WITNESS = "research_cards_witness"  # this host's notes of run ends handed to the hub
+WITNESS_AGENT = "d1-card-record"
+ANCHOR_SCHEMA = "d1-card-record-anchor/1"
+_ANCHOR = re.compile(r"d1-card-record-anchor/1 run_id=(\S+) run_end_sha256=([0-9a-f]{64}) written=(\d+)")
+ANCHORED, MISMATCH, UNANCHORED, UNKNOWN_RUN = "ANCHORED", "MISMATCH", "UNANCHORED", "UNKNOWN_RUN"
 OPEN = time(9, 30)
 
 
@@ -207,17 +227,175 @@ def summary(versions: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict:
             "first_dated_version_vs_outcome_window": dict(sorted(Counter(_timing(d) for d in dated).items()))}
 
 
-def main(argv: Iterable[str] | None = None, *, out: Any = None) -> int:
+# ------------------------------------------------------------------------------------------------ off-host anchor
+
+
+def run_ends(root: Path) -> tuple[list[dict], list[str]]:
+    """Every run that ended ``OK``, in record order: its id, ``run_end`` sha256 and card lines written."""
+    lines, problems = _lines(root)
+    if problems:
+        return [], problems
+    return [{"run_id": r["run_id"], "run_end_sha256": r["sha256"], "written": int(r.get("written") or 0)}
+            for r in lines if r.get("kind") == "run_end" and r.get("status") == "OK"], []
+
+
+def slug_of(run_id: str) -> str:
+    return f"card-record-{run_id}"
+
+
+def anchor_line(run: Mapping[str, Any]) -> str:
+    return f"{ANCHOR_SCHEMA} run_id={run['run_id']} run_end_sha256={run['run_end_sha256']} written={run['written']}"
+
+
+def anchor_body(run: Mapping[str, Any]) -> str:
+    """The hub post for one run end: the anchor line and what it is, nothing else (no ticker, card or value)."""
+    return ("# D1 card record: run end anchor\n\n"
+            f"```\n{anchor_line(run)}\n```\n\n"
+            "This post is the off-host copy of one research-card run's end hash (GRID #1131). It holds no ticker, "
+            "card or value. Compare it with `python -m analysis.d1_card_record --check-vault` on the host.\n")
+
+
+def delivered(root: Path) -> tuple[dict[str, dict], list[str]]:
+    """This host's delivery notes, by run id, and why the witness record does not verify (then no notes)."""
+    problems: list[str] = []
+    notes: dict[str, dict] = {}
+    for path in sorted((Path(root) / WITNESS).glob("runs-*.jsonl")):
+        try:
+            errs = ST.verify_chain(path)
+        except (ValueError, KeyError, TypeError) as exc:
+            errs = [f"not a run-record file: {type(exc).__name__}"]
+        if errs:
+            problems.append(f"{path.name}: {errs[0]}")
+            continue
+        for x in path.read_text(encoding="ascii").splitlines():
+            if x.strip():
+                r = json.loads(x)
+                if r.get("kind") == "delivered":
+                    notes.setdefault(r["run_id"], r)
+    return ({}, problems) if problems else (notes, [])
+
+
+def pending(root: Path) -> tuple[list[dict], list[str]]:
+    """Run ends with no delivery note, in record order; and the problems of either record."""
+    ends, p1 = run_ends(root)
+    notes, p2 = delivered(root)
+    if p1 or p2:
+        return [], p1 + p2
+    return [r for r in ends if r["run_id"] not in notes], []
+
+
+Reporter = Callable[[str, str, Path], str]
+
+
+def reporter_command(cmd: str) -> Reporter:
+    """A reporter that runs ``<cmd> <agent> <slug> <body>`` and returns its output, or ``""`` when it exits
+    nonzero or cannot run."""
+
+    def report(agent: str, slug: str, body: Path) -> str:
+        try:
+            done = subprocess.run([cmd, agent, slug, str(body)], capture_output=True, text=True, timeout=120,
+                                  check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return (done.stdout or "") + (done.stderr or "") if done.returncode == 0 else ""
+
+    return report
+
+
+def deliver(root: Path, reporter: Reporter, *, run_id: str) -> dict:
+    """Post every pending run end to the hub, oldest first (module docstring). A post counts only when the
+    reporter's output has its ``sent`` line for that slug; then a ``delivered`` note is written. Raises
+    :class:`CardRecordError` if either record does not verify; ``store.Busy`` if another delivery runs."""
+    with ST.RunLog(root, WITNESS, RECORD_VERSION, run_id) as log:
+        todo, problems = pending(root)  # read under the witness lock
+        if problems:
+            raise CardRecordError("the card record or its witness notes do not verify: " + "; ".join(problems))
+        sent, failed = [], []
+        with tempfile.TemporaryDirectory() as tmp:
+            for r in todo:
+                slug = slug_of(r["run_id"])
+                body = Path(tmp) / f"{slug}.md"
+                body.write_text(anchor_body(r), encoding="ascii")
+                out = reporter(WITNESS_AGENT, slug, body)
+                line = next((x for x in out.splitlines() if f"agent-report sent: {WITNESS_AGENT}/{slug} " in x),
+                            None)
+                if line is None:
+                    failed.append(r["run_id"])
+                    continue
+                log.write("delivered", run_id=r["run_id"], run_end_sha256=r["run_end_sha256"],
+                          written=r["written"], via="hub", slug=slug, sent_line=line.strip())
+                sent.append(r["run_id"])
+    return {"delivered": sent, "failed": failed}
+
+
+def parse_anchors(texts: Iterable[str]) -> list[dict]:
+    """Every anchor line in ``texts`` (the vault's copies of the hub posts)."""
+    return [{"run_id": m.group(1), "run_end_sha256": m.group(2), "written": int(m.group(3))}
+            for t in texts for m in _ANCHOR.finditer(t)]
+
+
+def check_anchors(root: Path, texts: Iterable[str]) -> dict:
+    """Each OK run end against the anchors: ``ANCHORED`` (an anchor holds its hash), ``MISMATCH`` (an anchor of
+    its run id holds another hash: the record changed after it was anchored) or ``UNANCHORED``; and anchors of a
+    run the record does not have (``UNKNOWN_RUN``: a run removed). ``intact`` only if every run is anchored and
+    nothing mismatches or is unknown."""
+    ends, problems = run_ends(root)
+    anchors = parse_anchors(texts)
+    by_run: dict[str, set[str]] = {}
+    for a in anchors:
+        by_run.setdefault(a["run_id"], set()).add(a["run_end_sha256"])
+    runs = []
+    for r in ends:
+        held = by_run.get(r["run_id"], set())
+        state = (MISMATCH if held - {r["run_end_sha256"]} else ANCHORED if r["run_end_sha256"] in held
+                 else UNANCHORED)
+        runs.append({**r, "state": state})
+    known = {r["run_id"] for r in ends}
+    unknown = sorted(set(by_run) - known)
+    counts = Counter(r["state"] for r in runs)
+    if unknown:
+        counts[UNKNOWN_RUN] = len(unknown)
+    return {"problems": problems, "runs": runs, "unknown_runs": unknown, "counts": dict(sorted(counts.items())),
+            "intact": not problems and not unknown and all(r["state"] == ANCHORED for r in runs)}
+
+
+def vault_texts(vault: Path) -> list[str]:
+    """The vault's copies of this record's hub posts (``00-Agent-Reports/<day>/d1-card-record__*``)."""
+    return [p.read_text(encoding="utf-8")
+            for p in sorted(Path(vault).glob(f"00-Agent-Reports/*/{WITNESS_AGENT}__*card-record-*.md"))]
+
+
+def main(argv: Iterable[str] | None = None, *, out: Any = None, reporter: Reporter | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m analysis.d1_card_record", description=__doc__.split("\n")[0])
     p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
+    p.add_argument("--witness", action="store_true", help="post every pending run end to the agent hub")
+    p.add_argument("--reporter", default="agent-report", help="the agent-report wrapper (default: on PATH)")
+    p.add_argument("--check-vault", type=Path, default=None, help="a vault clone: compare run ends with anchors")
     a = p.parse_args(list(argv) if argv is not None else None)
     out = out or sys.stdout
     root = a.run_dir or ST.run_dir()
     versions, problems = recorded(root)
-    line = {"kind": "card_record", "producer": PRODUCER, "record_version": RECORD_VERSION, "problems": problems,
-            "summary": summary(versions)}
-    out.write(json.dumps(line, sort_keys=True) + "\n")
-    return 0 if not problems else 1
+    waiting, wproblems = pending(root)
+    line: dict[str, Any] = {"kind": "card_record", "producer": PRODUCER, "record_version": RECORD_VERSION,
+                            "problems": problems, "summary": summary(versions),
+                            "witness": {"pending": len(waiting), "problems": wproblems}}
+    rc = 0 if not problems and not wproblems else 1
+    if a.witness:
+        try:
+            run_id = f"witness-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+            got = deliver(root, reporter or reporter_command(a.reporter), run_id=run_id)
+            line["witness"].update(got)
+            rc = rc or (1 if got["failed"] else 0)
+        except (CardRecordError, ST.D1StoreError) as exc:
+            line["witness"]["error"] = f"{type(exc).__name__}: {exc}"
+            rc = 1
+    if a.check_vault is not None:
+        check = check_anchors(root, vault_texts(a.check_vault))
+        line["anchors"] = {k: check[k] for k in ("counts", "unknown_runs", "intact", "problems")}
+        line["anchors"]["not_anchored"] = [r["run_id"] for r in check["runs"] if r["state"] != ANCHORED]
+        rc = rc or (0 if check["intact"] else 1)
+    out.write(json.dumps(line, sort_keys=True, default=str) + "\n")
+    return rc
 
 
 if __name__ == "__main__":  # pragma: no cover
