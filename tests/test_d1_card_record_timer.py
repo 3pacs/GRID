@@ -98,6 +98,11 @@ def test_the_timer_is_outside_the_backup_window_and_the_invariants_read_it(on: d
 STUB = """#!/bin/sh
 case "$*" in
   *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
+  *"analysis.d1_edgar_headers"*)
+    if /usr/bin/flock -n "$D1_EDGAR_COLLECTOR_LOCK" true; then held=no; else held=yes; fi
+    echo "RAN $* LOCK_HELD=$held" >> "$STUB_LOG"
+    echo '{"kind": "edgar_headers"}'
+    exit "${STUB_HDR:-0}" ;;
   *"analysis.d1_research_cards"*)
     echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH RUN_DIR=$GRID_D1_RUN_DIR" >> "$STUB_LOG"
     echo '{"kind": "run", "recorded": {"written": 3}}'
@@ -130,6 +135,13 @@ def tree(tmp_path: Path) -> dict:
     py = tmp_path / "py"
     py.write_text(STUB)
     py.chmod(0o755)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "date").write_text('#!/bin/sh\nif [ "$1" = "+%H%M" ] && [ -n "${STUB_HM-}" ]; then echo "$STUB_HM"; '
+                               'exit 0; fi\nexec /usr/bin/date "$@"\n')
+    (fake / "date").chmod(0o755)
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    env["D1_EDGAR_COLLECTOR_LOCK"] = str(tmp_path / "collector.lock")
     locks = tmp_path / "locks"
     locks.mkdir()
     return {"real": real, "link": link, "py": py, "locks": locks, "log": tmp_path / "ran.log", "env": env,
@@ -142,6 +154,7 @@ def _run(tree: dict, **stub: str) -> tuple[int, list[str], str]:
     assert argv[:2] == ["/bin/sh", "-c"] and len(argv) == 3
     script = argv[2].replace("/tmp/grid-d1-", f"{tree['locks']}/grid-d1-")
     script = script.replace(PY, str(tree["py"])).replace(RELEASE, str(tree["link"]))
+    stub.setdefault("hm", "2015")  # the timer's own time unless a test says otherwise
     env = {**tree["env"], "STUB_LOG": str(tree["log"]), **{f"STUB_{k.upper()}": v for k, v in stub.items()
                                                            if k != "days"}}
     if "days" in stub:
@@ -163,7 +176,8 @@ def _window_of(tree: dict, width: int, **stub: str) -> tuple[int, list[str], str
     before = _today()
     code, ran, out = _run(tree, **stub)
     after = _today()
-    m = re.search(r"--from (\S+) --to (\S+) ", ran[0]) if ran else None
+    rec = [x for x in ran if "analysis.d1_research_cards" in x]
+    m = re.search(r"--from (\S+) --to (\S+) ", rec[0]) if rec else None
     assert m, (ran, out)
     lo, hi = (date.fromisoformat(x) for x in m.groups())
     assert hi - lo == timedelta(days=width + 1) and hi - timedelta(days=1) in {before, after}, (lo, hi)
@@ -173,7 +187,8 @@ def _window_of(tree: dict, width: int, **stub: str) -> tuple[int, list[str], str
 def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dict) -> None:
     code, ran, out, lo, hi = _window_of(tree, 14)
     assert code == 0, out
-    rec, wit = ran
+    hdr, rec, wit = ran
+    assert hdr == f"RAN -m analysis.d1_edgar_headers --from {lo} --to {hi} --sec LOCK_HELD=yes"
     assert rec.startswith(f"RAN -m analysis.d1_research_cards --from {lo} --to {hi} --record CWD=")
     assert f"CWD={tree['real'].resolve()} PYTHONPATH={tree['real'].resolve()} " in rec
     assert rec.endswith(f"RUN_DIR={tree['tmp'] / 'runs'}")
@@ -182,11 +197,44 @@ def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dic
     assert [p.name for p in tree["tmp"].glob("tmp.*")] == []  # the scratch output is removed
 
 
-@pytest.mark.parametrize(("rec", "wit", "want"), [("1", "0", 2), ("1", "1", 2), ("0", "1", 5), ("0", "0", 0)])
-def test_the_witness_runs_even_when_the_record_failed_and_each_failure_has_its_status(
-        tree: dict, rec: str, wit: str, want: int) -> None:
-    code, ran, _ = _run(tree, rec=rec, wit=wit)
-    assert code == want and len(ran) == 2 and ran[1] == "RAN -m analysis.d1_card_record --witness"
+@pytest.mark.parametrize(("hdr", "rec", "wit", "want"), [
+    ("0", "1", "0", 2), ("0", "1", "1", 2), ("1", "1", "1", 2), ("0", "0", "1", 5), ("1", "0", "1", 5),
+    ("1", "0", "0", 6), ("0", "0", "0", 0)])
+def test_every_step_runs_whatever_failed_before_and_each_failure_has_its_status(
+        tree: dict, hdr: str, rec: str, wit: str, want: int) -> None:
+    code, ran, _ = _run(tree, hdr=hdr, rec=rec, wit=wit)
+    assert code == want and len(ran) == 3
+    assert "analysis.d1_edgar_headers" in ran[0] and "analysis.d1_research_cards" in ran[1]
+    assert ran[2] == "RAN -m analysis.d1_card_record --witness"
+
+
+@pytest.mark.parametrize(("hm", "sec"), [("2004", False), ("2005", True), ("2015", True), ("2359", True),
+                                         ("0000", True), ("0359", True), ("0400", False), ("0559", False),
+                                         ("0600", False), ("1200", False), ("1945", False), ("1959", False)])
+def test_sec_is_read_only_under_the_collector_s_lock_and_outside_poll_hours(tree: dict, hm: str, sec: bool) -> None:
+    # note 4 on #1751: the SEC rate is per process, so --sec shares the collector's lock when no poll is due
+    code, ran, _ = _run(tree, hm=hm)
+    assert code == 0
+    want = r" --sec LOCK_HELD=yes" if sec else r" LOCK_HELD=no"
+    assert re.fullmatch(r"RAN -m analysis\.d1_edgar_headers --from \S+ --to \S+" + want, ran[0]), ran[0]
+
+
+def test_the_header_run_waits_for_the_collector_and_fails_alone_when_it_cannot_get_the_lock(tree: dict) -> None:
+    script = (tree["real"] / "scripts" / SCRIPT.name).read_text()
+    assert '/usr/bin/flock -w 1800 "$LOCK" "$PY" -m analysis.d1_edgar_headers' in script
+    assert "LOCK=${D1_EDGAR_COLLECTOR_LOCK-/tmp/grid-d1-edgar-collector.lock}" in script
+    for unit in SYSTEMD.glob("grid-d1-edgar-*.service.template"):  # the lock every collector unit takes
+        assert "/tmp/grid-d1-edgar-collector.lock" in unit.read_text(), unit.name
+    holder = subprocess.Popen(["/usr/bin/flock", tree["env"]["D1_EDGAR_COLLECTOR_LOCK"], "sleep", "30"])
+    try:
+        script_fast = script.replace("flock -w 1800", "flock -w 1")
+        (tree["real"] / "scripts" / SCRIPT.name).write_text(script_fast)
+        subprocess.run(["git", "commit", "-qam", "fast"], cwd=tree["real"], env=tree["env"], check=True)
+        code, ran, _ = _run(tree)
+        assert code == 6 and len(ran) == 2  # no header run; the record and the witness still ran
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 @pytest.mark.parametrize("why", ["dirty", "check"])

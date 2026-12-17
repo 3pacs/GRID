@@ -575,8 +575,17 @@ sudo systemctl daemon-reload
 ## 12. The research-card record and its hub anchor (not a producer; #1131 item 4, note 3 on #1747)
 
 `grid-d1-research-cards`, at **20:15 New York time, Monday to Friday**, `After=grid-d1-universe-decide.service`. It
-runs `scripts/d1_card_record_run.sh`, which has two steps:
+runs `scripts/d1_card_record_run.sh`, which has three steps:
 
+0. **The headers** (#1130). `python -m analysis.d1_edgar_headers --from <14 days ago> --to <tomorrow>` reads clock 1
+   (the period of report) and the 8-K/A link from the headers the collector already keeps, and records each verified
+   header once in `<run dir>/edgar_headers/`, so the cards of step 1 carry them. It reads only bytes that hash to the
+   row's `body_sha256`. With `--sec` it also fetches from SEC the pages whose kept bytes are missing or wrong. The
+   fetcher's rate is per process, so the script passes `--sec` only when no collector poll is due (20:05 to 03:59 New
+   York, the 20:15 timer included), and then only under the collector's own lock (`flock -w 1800
+   /tmp/grid-d1-edgar-collector.lock`, the lock every collector unit takes). At any other time (a hand start after a
+   hand decide, a catch-up run at boot) it reads only the kept bytes and takes no lock; the next 20:15 run fetches
+   what is missing. A failure here does not stop step 1: the cards then show clock 1 as unknown.
 1. **The record.** `python -m analysis.d1_research_cards --from <14 days ago> --to <tomorrow> --record` (New York
    dates; `D1_CARD_WINDOW_DAYS` sets the width). It replays the 8-Ks accepted in the window at the database clock,
    with the record's qualified versions, and appends to `<run dir>/research_cards/` only the card versions that
@@ -601,7 +610,8 @@ window (`first_dated_version_vs_outcome_window`); a late record is never hidden,
 
 **It writes no row and needs no writer password.** It reads the stores on the service's own database settings, every
 transaction `READ ONLY`, so the unit reads only the repository `.env` and sets `GRID_D1_RUN_DIR` itself (as the
-morning check does). It does not read `/etc/grid/d1-forward.env`.
+morning check does). It does not read `/etc/grid/d1-forward.env`. The header step writes no row either, and takes its
+SEC identity from `SEC_USER_AGENT` in that `.env` (or the repository default).
 
 **The gates.** Gates 1 and 2 of §3 (no tracked change; every recorded file has its sha256), in the run's own shell.
 There is no gate 3: the card record is not a qualified producer and has no version in the record. A deploy that
@@ -610,8 +620,9 @@ changes a recorded file stops it with the producers.
 **Its own lock** (`/tmp/grid-d1-research-cards.lock`, `flock -w 1800`): a hand run and the timer never overlap, and it
 never holds up a producer. The card record's own run lock (`Busy`) stays behind it.
 
-**Failures are visible.** Exit 1 for a gate or a lock wait that ran out, 2 when the record failed (whatever the
-anchor did), 5 when only the anchor failed. A failed unit turns the next morning check red (check 6, any failed
+**Failures are visible.** Exit 1 for a gate or a lock wait that ran out, 2 when the record failed (whatever else
+did), 5 when the anchor failed and the record did not, 6 when only the headers failed (an SEC 403, or the collector's
+lock not free within 30 minutes). A failed unit turns the next morning check red (check 6, any failed
 `grid-d1-*` unit), and check 5 verifies both run records' chains with the producers'. A failed post stays pending and
 is posted by the next run: the hub outage costs a day's delay of the anchor, never the record.
 
@@ -642,11 +653,17 @@ sudo systemctl enable --now grid-d1-research-cards.timer
   `d1run analysis.d1_card_record --check-vault <clone>`. `anchors.intact` is `true` when every run end is anchored
   with its own hash. `MISMATCH` is a run end rewritten after it was anchored; `UNKNOWN_RUN` is an anchored run that
   the record no longer has. Both are red: stop, and keep the files as they are.
-- **The anchors' times.** The same line gives `anchors.unproven_cards` and `anchors.anchored_after_window`: cards the
-  record says were written before their outcome window opened, but whose run's hash reached the hub (its post's
-  `created_at`) only after that. This does not make the command fail: a hub outage or a late hand start makes it too.
-  It is the owner's call who runs this check and how often. A non-zero count on a run posted on time is a reason to
-  look at that run before using its cards.
+- **The anchors' times.** The same line gives `anchors.unproven_cards`: cards the record says were written before
+  their outcome window opened, but whose run's hash did not reach the hub (its post's `created_at`) before then. Their
+  runs are listed in `anchors.anchored_late` (anchored, but too late) or `anchors.not_anchored`. This does not make
+  the command fail: a hub outage or a late hand start makes it too. A report that says cards were "recorded before
+  outcomes" counts only the proven ones and shows the rest beside them. `created_at` is the hub's clock; the vault
+  commit that holds the post (`git log --format=%cI -- <post>` in the clone) is a second, independent time when the
+  two disagree. It is the owner's call who runs this check and how often. A non-zero count on a run posted on time is
+  a reason to look at that run before using its cards.
+- **The headers.** `journalctl -u grid-d1-research-cards -n 5` shows the header run's line first: `run.counts` by how
+  each header's bytes were found (`DISK_MATCHES_BODY_SHA256`, `SEC_REFETCH_MATCHES_BODY_SHA256`, or why not) and
+  `written`. `d1run analysis.d1_edgar_headers --from <day> --to <day after>` (no `--sec`) reads the same.
 
 **After a hand decide** (§7), start the unit by hand at once (`sudo systemctl start grid-d1-research-cards.service`),
 so the session's cards are on record before the next open, not at the next 20:15. A hand start is allowed: it writes

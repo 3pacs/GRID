@@ -579,7 +579,12 @@ def test_the_command_lists_runs_anchored_after_their_window_and_still_passes(tmp
     assert CR.main(["--run-dir", str(tmp_path), "--check-vault", str(_vault(tmp_path, hub.posts, late))],
                    out=out) == 0
     got = json.loads(out.getvalue())["anchors"]
-    assert got["anchored_after_window"] == ["c2"] and got["unproven_cards"] == 1 and got["intact"] is True
+    assert got["anchored_late"] == ["c2"] and got["unproven_cards"] == 1 and got["intact"] is True
+    write(tmp_path, [card(tmp_path / "more", "US000000000009")], "c3", start=AT + timedelta(minutes=9))  # unanchored
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--check-vault", str(tmp_path / "vault")], out=out) == 1
+    got = json.loads(out.getvalue())["anchors"]
+    assert got["anchored_late"] == ["c2"] and got["not_anchored"] == ["c3"] and got["unproven_cards"] == 2
 
 
 def test_a_run_is_timed_by_its_earliest_anchor_of_the_current_hash_and_a_mismatch_is_not_timed(
