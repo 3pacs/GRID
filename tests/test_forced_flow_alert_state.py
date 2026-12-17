@@ -395,6 +395,44 @@ def test_a_refused_send_is_stored_as_not_sent_and_tried_on_the_next_run():
     assert second["alert"]["sent"] is True and len(store.sent) == 1
 
 
+def test_a_refused_cleared_e_mail_is_sent_by_the_next_run_and_does_not_end_the_episode_unannounced():
+    store = _Store()
+    calm = _dec17_regime(regime="NEUTRAL", spot=720.0, gamma_flip=700.0, put_wall=690.0, aggregate_gex=1e8)
+    opened = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:05:00+00:00"))
+    refused = _run(store, _briefing(calm, [], generated_at="2026-12-21T06:05:00+00:00"), send=lambda _b: "failed")
+    assert (opened["alert"]["decision"], refused["alert"]["decision"]) == ("alert", "cleared")
+    assert refused["alert"]["delivery"] == "not_sent" and len(store.sent) == 1
+
+    retried = _run(store, _briefing(calm, [], generated_at="2026-12-22T06:05:00+00:00"))
+    assert retried["alert"]["decision"] == "cleared" and retried["alert"]["sent"] is True
+    assert "the last alert was sent 2026-12-17" in retried["alert"]["reason"]
+    quiet = _run(store, _briefing(calm, [], generated_at="2026-12-23T06:05:00+00:00"))
+    assert quiet["alert"]["decision"] is None and len(store.sent) == 2
+
+
+def test_a_refused_cleared_e_mail_leaves_the_episode_open_for_a_reading_no_worse():
+    """The owner never heard "cleared", so the same three conditions coming back are not news."""
+    store = _Store()
+    calm = _dec17_regime(regime="NEUTRAL", spot=720.0, gamma_flip=700.0, put_wall=690.0, aggregate_gex=1e8)
+    _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:05:00+00:00"))
+    _run(store, _briefing(calm, [], generated_at="2026-12-21T06:05:00+00:00"), send=lambda _b: "failed")
+    back = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-22T06:05:00+00:00"))
+    assert back["alert"]["decision"] is None and "no worse than the alert sent 2026-12-17" in back["alert"]["reason"]
+
+
+def test_a_refused_alert_inside_an_episode_is_compared_with_the_last_one_that_arrived():
+    store = _Store()
+    two = _dec17_regime(put_wall=680.0)                                    # short gamma + catalyst
+    far = [CalendarEvent(date(2026, 12, 18), "QUARTERLY_OPEX", "OPEX", 4)]  # catalyst, compound off
+    _run(store, _briefing(two, far, generated_at="2026-12-14T06:05:00+00:00"))
+    worse = _run(store, _briefing(_dec17_regime(), far, generated_at="2026-12-15T06:05:00+00:00"),
+                 send=lambda _b: "failed")
+    assert worse["alert"]["decision"] == "alert" and worse["alert"]["delivery"] == "not_sent"
+    again = _run(store, _briefing(_dec17_regime(), far, generated_at="2026-12-16T06:05:00+00:00"))
+    assert again["alert"]["decision"] == "alert" and "2 -> 3 conditions" in again["alert"]["reason"]
+    assert len(store.sent) == 2
+
+
 @pytest.mark.parametrize("outcome", ["uncertain", "queued", None])
 def test_an_uncertain_send_is_not_sent_again(outcome):
     store = _Store()

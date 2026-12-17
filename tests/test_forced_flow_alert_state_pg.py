@@ -31,6 +31,9 @@ from intelligence.forced_flow_monitor import (
 )
 
 UTC = timezone.utc
+# Set by the dedicated CI step (.github/workflows/test.yml, "Forced-flow alert PostgreSQL contract") so a
+# missing database fails that step instead of skipping every test in it.
+REQUIRE_ENV = "REQUIRE_FORCED_FLOW_ALERT_PG"
 OPEX = CalendarEvent(date(2026, 12, 18), "QUARTERLY_OPEX", "Quarterly OPEX (Dec 2026)", 1)
 
 
@@ -38,6 +41,8 @@ OPEX = CalendarEvent(date(2026, 12, 18), "QUARTERLY_OPEX", "Quarterly OPEX (Dec 
 def pg():
     url = os.environ.get("GRID_TEST_DB_URL")
     if not url:
+        if os.environ.get(REQUIRE_ENV) == "1":
+            pytest.fail(f"GRID_TEST_DB_URL is not set ({REQUIRE_ENV}=1)")
         pytest.skip("GRID_TEST_DB_URL is required for disposable PostgreSQL proof")
     parsed = make_url(url)
     if parsed.host not in {"localhost", "127.0.0.1"} or "test" not in (parsed.database or ""):
@@ -54,14 +59,16 @@ def pg():
     admin.dispose()
 
 
-def _briefing(generated_at: str, *, put_wall: float = 700.0, behind: int = 0) -> MorningBriefing:
+def _briefing(generated_at: str, *, put_wall: float = 700.0, behind: int = 0, regime: str = "SHORT_GAMMA",
+              events: list[CalendarEvent] | None = None) -> MorningBriefing:
+    events = [OPEX] if events is None else events
     regime = GammaRegimeSnapshot(
-        regime="SHORT_GAMMA", spot=688.57, gamma_flip=713.73, put_wall=put_wall, call_wall=700.0,
+        regime=regime, spot=688.57, gamma_flip=713.73, put_wall=put_wall, call_wall=700.0,
         aggregate_gex=-1_042_085_190.0, snapshot_date="2026-12-16",
         chain_completed_at="2026-12-16T20:54:18+00:00", spot_obs_date="2026-12-15", schwab_private=True)
-    thresholds = scan_thresholds(regime, [OPEX])
+    thresholds = scan_thresholds(regime, events)
     return MorningBriefing(
-        generated_at=generated_at, regime=regime, upcoming_events=[OPEX], thresholds=thresholds,
+        generated_at=generated_at, regime=regime, upcoming_events=events, thresholds=thresholds,
         waterfall_risk_score=risk_score(thresholds),
         posture={"lever": "l", "condition": "c", "thesis": "t", "invalidation": "i"},
         chain={"snapshot_date": regime.snapshot_date, "sessions_behind": behind, "schwab_private": True},
@@ -228,3 +235,16 @@ def test_marking_a_row_that_is_not_there_raises(pg) -> None:
     ffm._ensure_tables(pg)
     with pytest.raises(RuntimeError):
         ffm.record_delivery(pg, 999, "sent")
+
+
+def test_a_refused_cleared_e_mail_is_sent_by_the_next_run(pg) -> None:
+    sent: list[MorningBriefing] = []
+    _cycle(pg, _briefing("2026-12-17T06:10:00+00:00"), sent)
+    calm = {"put_wall": 600.0, "regime": "NEUTRAL", "events": []}
+    refused = _cycle(pg, _briefing("2026-12-21T06:10:00+00:00", **calm), sent, outcome="failed")
+    assert refused["alert"]["decision"] == "cleared" and refused["alert"]["delivery"] == "not_sent"
+    assert [(h.sent, h.unsent) for h in ffm.load_alert_history(pg)] == [(None, "cleared"), ("alert", None)]
+
+    retried = _cycle(pg, _briefing("2026-12-22T06:10:00+00:00", **calm), sent)
+    assert retried["alert"]["decision"] == "cleared" and retried["alert"]["sent"] is True
+    assert [a["delivery"] for a in _alert_records(pg)] == ["sent", "not_sent", "sent"]

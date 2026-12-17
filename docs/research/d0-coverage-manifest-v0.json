@@ -1680,7 +1680,7 @@
         "closed_at": "2026-12-11",
         "evidence": {
           "path": "docs/research/d0-receipts/g12_closure.json",
-          "sha256": "626cb4ad67dc2149637a82a7e73d794a4130da240bd05eca5a42cf17f7336874"
+          "sha256": "d25dcebd7a36423e19182dc659858dda5640a7673788b8164b5843c0a0b9353e"
         }
       }
     },

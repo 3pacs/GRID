@@ -736,6 +736,7 @@ class AlertState:
     compound: bool
     usable: bool                    # regime known and the chain fresh: evidence about the market
     sent: str | None = None         # "alert" / "cleared" when that e-mail went out from this briefing
+    unsent: str | None = None       # "alert" / "cleared" when it was due and the relay refused it
     hold: str | None = None         # why an unusable briefing is not evidence
 
     @property
@@ -790,12 +791,16 @@ def _stored_alert_state(row: Any) -> AlertState:
         else:
             emailed = alert.get("sent") is True
         sent = alert.get("decision") if emailed else None
+        unsent = alert.get("decision") if alert.get("delivery") == DELIVERY_NOT_SENT else None
     else:
         usable = regime != "UNKNOWN"
         sent = "alert" if usable and (stored_score or 0) >= WATERFALL_ALERT_THRESHOLD else None
+        unsent = None
+    kinds = ("alert", "cleared")
     return AlertState(day=generated_at.astimezone(ET).date(), regime=regime,
                       tripped=names - {COMPOUND_CONDITION}, compound=COMPOUND_CONDITION in names,
-                      usable=usable, sent=sent if sent in ("alert", "cleared") else None)
+                      usable=usable, sent=sent if sent in kinds else None,
+                      unsent=unsent if unsent in kinds else None)
 
 
 def _read_alert_history(conn: Any, limit: int = ALERT_HISTORY_ROWS) -> list[AlertState]:
@@ -830,14 +835,17 @@ def decide_alert(
     An episode is open when the newest evidence before this briefing is an
     alert that was sent: walking back over usable briefings, an alert sent
     comes before any briefing under the threshold or any "cleared" sent.
-    Unusable briefings are skipped: they say nothing about the market.
+    Unusable briefings are skipped: they say nothing about the market. So is
+    a briefing whose e-mail the relay refused: the owner was told nothing, so
+    the episode is where the briefing before it left it, and the e-mail is due
+    again (a refused "cleared" would otherwise end the episode unannounced).
     """
     if not current.usable:
         return AlertDecision(None, f"held: {current.hold or 'briefing not usable'}")
 
     last_alert: AlertState | None = None
     for prior in history:
-        if not prior.usable:
+        if not prior.usable or prior.unsent:
             continue
         if prior.sent == "alert":
             last_alert = prior

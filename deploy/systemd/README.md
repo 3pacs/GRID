@@ -1226,7 +1226,9 @@ that value is the row id, the calendar count and whether an e-mail went out;
 the regime, score, conditions and reason stay in `forced_flow_briefings`, and
 the monitor's log line says only that the briefing was stored. The e-mail's
 subject (count, regime label, chain day) is still written to the host journal
-by the shared sender's "Newsletter sent" line.
+by the shared sender's "Newsletter sent" line, and by its warning when a send
+is refused or its outcome is unknown. Those lines are WARNING and INFO: they
+reach the journal on the server and nothing the API serves.
 
 There is no deploy order: the release that reads Schwab rows is the only code
 that sees the result. To turn it off, set `GRID_OWNER_SCHWAB=off` in
