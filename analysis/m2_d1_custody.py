@@ -48,7 +48,13 @@ VISIBLE = D1R.V.VISIBLE
 _ROLE = text("SELECT current_user AS cu, session_user AS su, "
              "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS cu_super, "
              "(SELECT rolsuper FROM pg_roles WHERE rolname = session_user) AS su_super, "
-             "current_setting('transaction_read_only') AS ro")
+             "current_setting('transaction_read_only') AS ro, "
+             # a member that inherits the writer's privileges (INHERIT, or the writer itself) is the writer for
+             # custody; CASE keeps pg_has_role from raising where the role does not exist
+             "CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer') "
+             "THEN pg_has_role(current_user, 'grid_d1_writer', 'USAGE') ELSE false END AS cu_writer, "
+             "CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'grid_d1_writer') "
+             "THEN pg_has_role(session_user, 'grid_d1_writer', 'USAGE') ELSE false END AS su_writer")
 
 
 class CustodyError(RuntimeError):
@@ -87,7 +93,8 @@ def readonly_engine(engine: Any) -> Any:
 
 
 def check_connection(conn: Any) -> dict[str, Any]:
-    """Condition 2 on a live connection: read-only transaction; neither the D1 writer nor a superuser."""
+    """Condition 2 on a live connection: read-only transaction; neither the D1 writer, nor a role that inherits its
+    privileges (``pg_has_role(..., 'USAGE')`` for the current or the session user), nor a superuser."""
     row = conn.execute(_ROLE).mappings().one()
     if row["ro"] != "on":
         raise CustodyError("custody condition 2: the transaction is not READ ONLY")
@@ -95,6 +102,8 @@ def check_connection(conn: Any) -> dict[str, Any]:
         raise CustodyError(f"custody condition 2: the reading role may not be {D1_WRITER_ROLE}")
     if row["cu_super"] or row["su_super"]:
         raise CustodyError("custody condition 2: the reading role may not be a superuser")
+    if row["cu_writer"] or row["su_writer"]:
+        raise CustodyError(f"custody condition 2: the reading role inherits {D1_WRITER_ROLE}'s privileges")
     return {"current_user": row["cu"], "session_user": row["su"], "read_only": True}
 
 

@@ -13,7 +13,7 @@
   "tree_files": [
     {
       "path": "analysis/m2_d1_custody.py",
-      "sha256": "c5263780f68e4d05ec2b90cde5e42b530100f7c774b54a3ca040b11a46b2f619"
+      "sha256": "38daf3904c3bf479deec4cd1cf0fdbc7357fffc5386eecc7cb3a671fd6d06f17"
     },
     {
       "path": "analysis/m2_outcome_states.py",
@@ -21,14 +21,14 @@
     },
     {
       "path": "analysis/m2_pub_1.py",
-      "sha256": "57f6ffe598a561a098d8737f6900362eded9b0e1f4577c4fe610ff1f4203cd5d"
+      "sha256": "8ee8e026bc98c0057fde722d46e8a13c01a85f91eb77a44fe5492e16ca421b45"
     },
     {
       "path": "scripts/m2_pub_1_study.py",
-      "sha256": "73f4c6e31773cd77a20c428f71db62305e560e7da955bca8ac90bf04630eddf5"
+      "sha256": "3447bccce816a70617ce6e9f708d7cb98719af683177e78dd54b8d4752fbd528"
     }
   ],
-  "tree_sha256": "6f3383d00ad2a8a354c57fe6cfdd78caa936161a1fddb58d643b56d4ee622554",
+  "tree_sha256": "2c81ad0310d08c2a475cf28daefc27741bbd4f9b1d44c4a061335aa2701d605c",
   "dependencies_sha256": {
     "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
     "analysis/factory_session_calendar.py": "70f2cb23fbc228d727380f802d32de40e7b8418ab34009efdff5a76913fd7ecf",
@@ -45,5 +45,12 @@
   },
   "dependencies_note": "shared modules the study imports, recorded for drift reporting at R (result.json 'code.dependency_drift'); not part of the tree",
   "rule": "a change to any tree file after W0 abandons the study, and abandonment counts as a failure (M2 S1). scripts/m2_pub_1_study.py refuses to run when the tree differs from tree_sha256. Before W0 a change re-records this file in the same pull request.",
-  "run": "once, at R 2027-07-15T12:00:00Z; not scheduled by this change (installing the read at R is a separate step)"
+  "run": "once, at R 2027-07-15T12:00:00Z; not scheduled by this change (installing the read at R is a separate step). It runs as a role that is neither a superuser nor grid_d1_writer, nor inherits it (pg_has_role USAGE), with SELECT on the publication-review, D1, raw_series and market-state tables",
+  "disclosures": {
+    "regimes_S6": "one market-state record per cohort day, read at the day's first C1 stated_at (known_at = that instant, so known before every C1 row of the day); the per-day C1 values are split by it. The record's 'at stated_at' is read per day, not per row",
+    "K2_basis": "K2 reads TIINGO YF:SPY:adj_close through store.observations.read_window(as_of_ts=stated_at); the store keeps each label once, so a 3-session window across an SPY ex-date mixes price bases by about 0.3 %. K2 is reported only, never judged; the limit is written into result.json",
+    "budget_at_read": "more than 1 400 run rows, or more than 15 000 claim rows (the cap), at the registered read ends the look as HOLD_BUDGET (rule 0) in result.json, before the frozen set or any verdict; it never aborts",
+    "witness_persisted": "the witness read (snapshot at or before R) is written to witness.json before the registered read"
+  },
+  "review": "ACCEPT_WITH_NOTES at 6bfaa5ac (#1785 comment 7824565255); notes 1-4 and optional 5a (disclosed), 5b (PG read test), 5c (witness persisted) folded in before W0"
 }

@@ -99,6 +99,16 @@ class LookaheadError(ValueError):
     """An input dated after the instant it was used at."""
 
 
+class BudgetExceeded(Exception):
+    """A read found more rows than the S4 budget allows; the look ends as ``HOLD_BUDGET`` (rule 0), never an abort.
+
+    Raised before any verdict is read and before the frozen set is written; ``used`` holds the counts."""
+
+    def __init__(self, used: Mapping[str, float], why: str) -> None:
+        super().__init__(why)
+        self.used, self.why = dict(used), why
+
+
 # ── record and calendar ──────────────────────────────────────────────────────────────────────────────────────────
 
 def load_record(path: Path = RECORD_PATH) -> dict[str, Any]:
@@ -236,9 +246,10 @@ class Selection:
 
 
 def visibility_of_runs(witness_runs: Sequence[Run], witness_at: datetime, main_runs: Sequence[Run],
-                       main_acquired_at: datetime, read_at: datetime = R) -> dict[int, str]:
+                       main_acquired_at: datetime, read_at: datetime | None = None) -> dict[int, str]:
     """§2.2 for every run either read returned. The witness read is the positive witness (timed at its snapshot,
     which must be at or before R); the registered read is a complete scoped list per day (snapshot at or after R)."""
+    read_at = R if read_at is None else read_at
     if witness_at > read_at:
         raise StudyError("the witness read's snapshot was acquired after R: it proves nothing about R")
     if main_acquired_at < read_at:
@@ -684,6 +695,9 @@ def unmeasurable_counts(rows: Sequence[Row]) -> dict[str, dict[str, int]]:
 
 # ── S6 regimes (reported, no verdict) ────────────────────────────────────────────────────────────────────────────
 
+# One market-state record per cohort day, read at the day's first C1 ``stated_at`` (``known_at`` = that instant), so
+# it was known before every C1 row of the day; the per-day C1 values are split by it. Disclosed in the code record.
+
 def regime_of(record: Mapping[str, Any] | None) -> dict[str, str]:
     """VIX label {low, below} / normal / {above, high} and the sign of spy_vs_200d, or REGIME_UNKNOWN."""
     variables = (record or {}).get("variables") or {}
@@ -858,14 +872,15 @@ def read_at_r(engine: Any, *, witness_runs: Sequence[Run], witness_at: datetime,
               receipts: Mapping[date, DayReceipts], write_frozen: Callable[[dict[str, Any]], None],
               ) -> tuple[Selection, list[ClaimIdentity], dict[str, Any], dict[int, ClaimOutcome]]:
     """The registered read, in one snapshot acquired at or after R. ``write_frozen`` must persist the frozen set (and
-    its sha256) before it returns; only then are verdicts read."""
+    its sha256) before it returns; only then are verdicts read. Rows beyond the budget raise :class:`BudgetExceeded`
+    (before any verdict), which the run records as ``HOLD_BUDGET``."""
     with readonly_rr(engine).connect() as conn:
         _, txn = _snapshot(conn)
         if txn < R:
             raise StudyError(f"registered snapshot began at {txn.isoformat()}, before R")
         main_runs = [_run(m) for m in conn.execute(_RUNS, {"a": COHORT_FROM, "b": COHORT_TO}).mappings()]
         if len(main_runs) > 2 * BUDGET["run_rows"]:
-            raise StudyError("run rows above twice the budget")
+            raise BudgetExceeded({"run_rows": len(main_runs)}, "run rows above twice the budget")
         sel = select_days(witness_runs, witness_at, main_runs, txn, receipts)
         ids = sorted(h.run_id for h in sel.heads.values())
         idents = [ClaimIdentity(int(m["id"]), int(m["run_id"]), m["publication_day"], m["channel"],
@@ -873,7 +888,8 @@ def read_at_r(engine: Any, *, witness_runs: Sequence[Run], witness_at: datetime,
                                 _aware(m["stated_at"]), _aware(m["horizon_end"]) if m["horizon_end"] else None)
                   for m in conn.execute(_IDENTITIES, {"ids": ids}).mappings()]
         if len(idents) > CLAIM_ROWS_CAP:
-            raise StudyError("claim rows above the registered cap")
+            raise BudgetExceeded({"run_rows": len(main_runs), "claim_rows": len(idents)},
+                                 f"claim rows above the registered cap of {CLAIM_ROWS_CAP}")
         frozen, manifest = frozen_set(sel, idents)
         write_frozen(manifest)
         outcomes = {}
@@ -923,6 +939,16 @@ def spy_bars(engine: Any, rows: Sequence[Row], calendar: Calendar, *,
     sessions = [d for d in calendar.sessions if first <= d <= last and d >= W0]
     got = CUST.read_fund_bars(engine, ["SPY"], sessions, at=R, w0=W0, reader=reader, accepted=accepted)
     return got["SPY"]
+
+
+def hold_budget_result(exc: BudgetExceeded) -> dict[str, Any]:
+    """The look's result when a read overran the budget: ``HOLD_BUDGET`` (rule 0) with the counts; no cell is run."""
+    budget = budget_check(exc.used)
+    budget["hold_budget"] = True
+    if not budget["over_2x"]:
+        budget["over_2x"] = sorted(exc.used)
+    return {"study": STUDY, "R": R.isoformat(), "record_sha256": RECORD_SHA256, "budget": budget,
+            "stopped_at_read": exc.why, "decision": {"decision": "HOLD_BUDGET", "rule": 0, "why": exc.why}}
 
 
 def result_json(result: Mapping[str, Any]) -> bytes:

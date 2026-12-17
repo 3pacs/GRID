@@ -39,8 +39,9 @@ class FakeEngine:
     """Counts connections; answers the role probe with ``role``."""
 
     def __init__(self, role=None):
-        self.role = role or {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False,
-                             "ro": "on"}
+        self.role = {"cu_writer": False, "su_writer": False,
+                     **(role or {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False,
+                                 "ro": "on"})}
         self.connects = 0
         self.options = {}
 
@@ -103,6 +104,10 @@ def test_twelve_funds_are_the_capture_list() -> None:
     {"cu": "postgres", "su": "postgres", "cu_super": True, "su_super": True, "ro": "on"},
     {"cu": "grid_research", "su": "postgres", "cu_super": False, "su_super": True, "ro": "on"},
     {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False, "ro": "off"},
+    {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False, "ro": "on",
+     "cu_writer": True},
+    {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False, "ro": "on",
+     "su_writer": True},
 ])
 def test_writer_superuser_or_writable_transaction_is_refused(role) -> None:
     calls = []

@@ -263,7 +263,7 @@ def test_c1b_reads_spy_only_from_w0_through_the_custody_path() -> None:
 
                 def one(self):
                     return {"cu": "grid_research", "su": "grid_research", "cu_super": False, "su_super": False,
-                            "ro": "on"}
+                            "ro": "on", "cu_writer": False, "su_writer": False}
             return R()
 
     def reader(engine, ids, first, last, sessions, at, accepted):
@@ -507,3 +507,141 @@ def test_analyse_runs_end_to_end_on_fixtures() -> None:
     out = P.analyse(P.Inputs(sel, rows, flat_bars(DAYS[0], DAYS[-1]), CAL))
     assert out["decision"]["decision"] == "HOLD" and out["C1"]["C1a"]["verdict"] == "UNDERPOWERED"
     assert json.loads(P.result_json(out))["study"] == "M2-PUB-1"
+
+
+# ── review notes on #1785 (ACCEPT_WITH_NOTES at 6bfaa5ac) ───────────────────────────────────────────────────────
+
+def test_grader_receipt_must_bind_the_heads_review_sha256_too() -> None:
+    r = run(1, DAYS[0])
+    good = {"state": "WRITTEN", "ingest_confirmation": {"run_id": 1, "review_sha256": r.review_sha256}}
+    other = {"state": "WRITTEN", "ingest_confirmation": {"run_id": 1, "review_sha256": "e" * 64}}
+    assert select([r], receipts={DAYS[0]: P.DayReceipts(True, good)}).day_status[DAYS[0]] == "ELIGIBLE"
+    sel = select([r], receipts={DAYS[0]: P.DayReceipts(True, other)})
+    assert sel.day_status[DAYS[0]] == "DAY_INELIGIBLE" and sel.day_reason[DAYS[0]] == "RECEIPTS_DO_NOT_BIND_HEAD"
+
+
+def _c2_rows(refuted_by_day: dict[int, int]) -> list[P.Row]:
+    runs = [run(i + 1, d) for i, d in enumerate(DAYS[:70])]
+    sel = select(runs)
+    pairs, rid = [], 0
+    for i, r in enumerate(runs):
+        stated = datetime.combine(r.publication_day, datetime.min.time(), tzinfo=UTC).replace(hour=15)
+        for k in range(8):
+            rid += 1
+            verdict = "refuted" if k < refuted_by_day.get(i, 0) else "confirmed"
+            pairs.append((ident(rid, r, stated=stated, channel="market_briefings", ctype="data_quality",
+                                instrument="^VIX", pub=f"market_briefings:{rid}", horizon=stated + timedelta(minutes=1)),
+                          outcome(rid, verdict=verdict, evidence=[], thesis=None)))
+    return make_rows(sel, pairs)
+
+
+def test_c2_design_effect_changes_the_verdict() -> None:
+    spread = P.c2(_c2_rows({d: 1 for d in range(10)}))["^VIX"]        # 10 refuted, one a day
+    clustered = P.c2(_c2_rows({0: 5, 1: 5}))["^VIX"]                    # the same 10, on two days
+    assert spread["refuted"] == clustered["refuted"] == 10 and spread["matured"] == clustered["matured"] == 560
+    assert spread["design_effect"] == 1.0 and spread["verdict"] == "PASS"
+    assert clustered["design_effect"] > 4 and clustered["n_effective"] < 150
+    assert clustered["wilson"][1] > P.C2_REFUTED_LIMIT and clustered["verdict"] == "HOLD_QUALITY"
+
+
+def test_budget_overrun_at_the_read_is_hold_budget_not_an_abort() -> None:
+    many = [{"id": i, "publication_day": DAYS[i % 100], "review_sha256": f"{i:064x}", "packet_sha256": SHA,
+             "graded_at": utc(2027, 7, 10), "supersedes_run_id": None, "grader": {}} for i in range(1, 1402)]
+    eng = StoreEngine(P.R + timedelta(seconds=1), many, [], [])
+    written = []
+    with pytest.raises(P.BudgetExceeded) as got:
+        P.read_at_r(eng, witness_runs=[], witness_at=P.R - timedelta(seconds=5), receipts={},
+                    write_frozen=written.append)
+    assert not isinstance(got.value, P.StudyError) and got.value.used == {"run_rows": 1401}
+    assert written == [] and "OUTCOMES" not in eng.log
+    res = P.hold_budget_result(got.value)
+    assert res["decision"] == {"decision": "HOLD_BUDGET", "rule": 0, "why": "run rows above twice the budget"}
+    assert res["budget"]["over_2x"] == ["run_rows"] and res["budget"]["hold_budget"]
+
+
+def test_claim_rows_above_the_cap_is_hold_budget_before_any_verdict(monkeypatch) -> None:
+    r = run(1, DAYS[0])
+    runs = [{"id": 1, "publication_day": DAYS[0], "review_sha256": r.review_sha256, "packet_sha256": SHA,
+             "graded_at": r.graded_at, "supersedes_run_id": None, "grader": {}}]
+    idents = [{"id": i, "run_id": 1, "publication_day": DAYS[0], "channel": "market_briefings",
+               "publication_id": f"market_briefings:{i}", "claim_sha256": f"{i:064x}", "claim_type": "level",
+               "instrument": "QQQ", "stated_at": utc(2027, 1, 4, 14), "horizon_end": None} for i in range(1, 12)]
+    monkeypatch.setattr(P, "CLAIM_ROWS_CAP", 10)
+    eng = StoreEngine(P.R + timedelta(seconds=1), runs, idents, [])
+    written = []
+    with pytest.raises(P.BudgetExceeded) as got:
+        P.read_at_r(eng, witness_runs=[r], witness_at=P.R - timedelta(seconds=5),
+                    receipts=receipts_ok({DAYS[0]: r}), write_frozen=written.append)
+    assert got.value.used == {"run_rows": 1, "claim_rows": 11} and written == [] and "OUTCOMES" not in eng.log
+    assert P.hold_budget_result(got.value)["decision"]["decision"] == "HOLD_BUDGET"
+
+
+# ── the run script (scripts/m2_pub_1_study.py), with every read faked ───────────────────────────────────────────
+
+def _script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("m2_pub_1_study", ROOT / "scripts" / "m2_pub_1_study.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class OptEngine:
+    def __init__(self, opts=None):
+        self.opts = dict(opts or {})
+
+    def execution_options(self, **kw):
+        return OptEngine({**self.opts, **kw})
+
+    @contextmanager
+    def connect(self):
+        yield self
+
+
+def test_script_records_hold_budget_and_keeps_the_witness(monkeypatch, tmp_path) -> None:
+    S = _script()
+    r = run(1, DAYS[0])
+    monkeypatch.setattr(P, "witness_read", lambda engine: ([r], P.R - timedelta(seconds=20)))
+
+    def overrun(*a, **k):
+        raise P.BudgetExceeded({"run_rows": 1401}, "run rows above twice the budget")
+    monkeypatch.setattr(P, "read_at_r", overrun)
+    res = S.study(OptEngine(), tmp_path, calendar=CAL, code={"tree_sha256": "t"}, packet_root=tmp_path,
+                  review_root=tmp_path, sleep_until=lambda t: None)
+    assert res["decision"]["decision"] == "HOLD_BUDGET"
+    assert json.loads((tmp_path / "result.json").read_text())["decision"]["rule"] == 0
+    assert json.loads((tmp_path / "witness.json").read_text())["runs"][0]["run_id"] == 1
+    assert not (tmp_path / "frozen-set.json").exists()
+
+
+def test_script_reads_market_state_and_k2_through_read_only_engines(monkeypatch, tmp_path) -> None:
+    S = _script()
+    r = run(1, DAYS[0])
+    sel = select([r])
+    pairs = [(ident(1, r), outcome(1))]
+    idents, manifest = P.frozen_set(sel, [i for i, _ in pairs])
+    monkeypatch.setattr(P, "witness_read", lambda engine: ([r], P.R - timedelta(seconds=20)))
+
+    def fake_read(engine, *, write_frozen, **k):
+        write_frozen(manifest)
+        return sel, idents, manifest, {o.row_id: o for _, o in pairs}
+    monkeypatch.setattr(P, "read_at_r", fake_read)
+    monkeypatch.setattr(P, "spy_bars", lambda engine, rows, cal: flat_bars(DAYS[0], DAYS[10]))
+    seen = {}
+
+    def read_window(conn, *a, **k):
+        seen["k2"] = conn.opts
+        return []
+
+    def read_decision_record(engine, **k):
+        seen["state"] = engine.opts
+
+        class Got:
+            record = None
+        return Got()
+    res = S.study(OptEngine(), tmp_path, calendar=CAL, code={"tree_sha256": "t"}, packet_root=tmp_path,
+                  review_root=tmp_path, sleep_until=lambda t: None, read_window=read_window,
+                  read_decision_record=read_decision_record)
+    assert seen["k2"]["postgresql_readonly"] is True and seen["state"]["postgresql_readonly"] is True
+    assert "0.3 %" in res["C1"]["C1a"]["K2_persistence"]["disclosed_limit"]
+    assert (tmp_path / "frozen-set.json").exists() and (tmp_path / "result.json").exists()
