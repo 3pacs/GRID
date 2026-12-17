@@ -13,7 +13,8 @@ counts, so its as-of is ``None`` with that basis. **Not measured**, and shown as
 flows (who bought or sold) and dealer positioning (no feed reports dealer inventory).
 
 **Assumed**: the dealer sign convention of ``physics/dealer_gamma.py`` (long calls, short puts), named as an
-assumption, never as an observation.
+assumption, never as an observation; and the IV the engine assumes (0.25) for a contract without a positive IV, with
+how many contracts and what share of open interest it covers. The risk-free rate is the engine's own default.
 
 **Estimated**: GEX at the verified spot and its regime, computed with ``DealerGammaEngine``'s own vectorised GEX
 (``_gex_at_spots_vectorized``) and its regime band, so this record and the profile cannot disagree. Labelled
@@ -37,9 +38,11 @@ near a level is not forced buying or selling (#1130 item 5).
 
     python -m analysis.forced_flow_record [--ticker SPY] [--at ISO-INSTANT]
 
-It selects the latest capture batch completed by ``--at`` (default: now) with ``DealerGammaEngine``'s own point-in-time
-read, loads that batch with the same cutoff, and takes the spot receipt known before the capture completed. It writes
-nothing. A batch or spot that is not available prints an ``UNAVAILABLE`` line and exits 3. Only SPY has a verified
+It selects the latest capture batch completed by ``--at`` (default: now) with ``DealerGammaEngine``'s own read, loads
+that batch with the same cutoff, and takes the spot receipt known before the capture completed. It writes nothing. The
+line's ``selection`` says what that selection is: the live selector bounds a batch by its completion and registration,
+which does not prove the batch was visible at a past cutoff. A cutoff more than five minutes before the run is marked
+``past_cutoff``: a replay, not a point-in-time read. A batch or spot that is not available prints an ``UNAVAILABLE`` line and exits 3. Only SPY has a verified
 spot receipt today (``DealerGammaEngine._get_spot_receipt``).
 """
 
@@ -50,7 +53,7 @@ import hashlib
 import json
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -61,7 +64,7 @@ from analysis import evidence_envelope as E
 from physics import dealer_gamma as DG
 
 SCHEMA = "forced-flow-record/1"
-RULES_VERSION = "forced-flow-record-v1"
+RULES_VERSION = "forced-flow-record-v2"  # v2 (#1762 review): IV fills under assumed; the engine's own rate
 
 #: ``DealerGammaEngine.compute_gex_profile``'s regime band on GEX / (spot × 1e6); a test pins the two together.
 REGIME_BAND = 0.5
@@ -85,6 +88,15 @@ STALE_BASIS = ("DECLARED_STRESS_FACTORS_NOT_MEASURED_BOUNDS: the capture has no 
 NO_FORCED_FLOW = ("NOT_CLAIMED: modeled gamma is not dealer inventory, and calendar proximity is not forced buying or "
                   "selling (#1130 items 5 and 6)")
 UNAVAILABLE = "UNAVAILABLE"
+
+#: ``DealerGammaEngine._prepare_chain_arrays`` replaces an IV that is not positive with this; a test pins the two.
+IV_FILL = "0.25"
+IV_FILL_BASIS = "ASSUMED_IV_FOR_A_CONTRACT_WITHOUT_A_POSITIVE_IV (DealerGammaEngine._prepare_chain_arrays)"
+
+#: What the command's batch selection is (#1762 note 3).
+SELECTION_BASIS = ("LIVE_SELECTOR: DealerGammaEngine.latest_completed_capture_batch bounds the batch by completion "
+                   "and registration at or before the cutoff; it does not prove the batch was visible then")
+PAST_CUTOFF = timedelta(minutes=5)  # a cutoff earlier than this before the run is a replay, not a live read
 
 
 class RecordError(ValueError):
@@ -165,7 +177,7 @@ def _aware(t: Any, what: str) -> datetime:
     return t
 
 
-def record_of(ticker: str, chain: pd.DataFrame, receipt: Mapping[str, Any], r: float = 0.05) -> dict:
+def record_of(ticker: str, chain: pd.DataFrame, receipt: Mapping[str, Any], r: float | None = None) -> dict:
     """The forced-flow record of one loaded capture batch and its spot receipt (module docstring). Pure: the chain
     is ``DealerGammaEngine._load_chain``'s, the receipt ``DealerGammaEngine._get_spot_receipt``'s."""
     if chain.empty:
@@ -176,7 +188,8 @@ def record_of(ticker: str, chain: pd.DataFrame, receipt: Mapping[str, Any], r: f
     started = _aware(a.get("capture_started_at"), "capture_started_at")
     completed = _aware(a.get("capture_completed_at"), "capture_completed_at")
     spot = float(receipt["price"])
-    dge = DG.DealerGammaEngine(db_engine=None, risk_free_rate=r)
+    dge = DG.DealerGammaEngine(db_engine=None) if r is None else DG.DealerGammaEngine(db_engine=None,
+                                                                                       risk_free_rate=r)
     c = _Chain(dge, chain)
     gex = c.gex(spot)
     valid = chain[chain["dte"] > 0]
@@ -185,6 +198,9 @@ def record_of(ticker: str, chain: pd.DataFrame, receipt: Mapping[str, Any], r: f
         calls = g[g["opt_type"] == "call"]["open_interest"].sum()
         puts = g[g["opt_type"] != "call"]["open_interest"].sum()
         by_exp.append({"expiry": exp, "dte": int(dte), "call_oi": _dec(float(calls)), "put_oi": _dec(float(puts))})
+    filled = ~(pd.to_numeric(valid["implied_volatility"], errors="coerce") > 0)
+    total_oi = float(valid["open_interest"].sum())
+    filled_oi = float(valid.loc[filled, "open_interest"].sum())
     batch = a.get("batch_id")
     body = {
         "schema": SCHEMA, "rules": RULES_VERSION, "research_only": True,
@@ -203,10 +219,13 @@ def record_of(ticker: str, chain: pd.DataFrame, receipt: Mapping[str, Any], r: f
             "dealer_positioning": {"value": None, "basis": NO_POSITIONING},
         },
         "assumed": {"dealer_call_sign": _dec(DG.DEALER_CALL_SIGN), "dealer_put_sign": _dec(DG.DEALER_PUT_SIGN),
-                    "basis": ASSUMED, "source": "physics/dealer_gamma.py DEALER_CALL_SIGN / DEALER_PUT_SIGN"},
+                    "basis": ASSUMED, "source": "physics/dealer_gamma.py DEALER_CALL_SIGN / DEALER_PUT_SIGN",
+                    "iv_filled": {"value": IV_FILL, "contracts": int(filled.sum()),
+                                  "oi_share": _dec(filled_oi / total_oi, 4) if total_oi > 0 else None,
+                                  "basis": IV_FILL_BASIS}},
         "estimated": {"gex_at_spot": _dec(gex), "gex_normalized": _dec(gex / (spot * 1e6), 4),
                       "regime": regime_of(gex, spot), "basis": MODELED, "known_positioning": False,
-                      "risk_free_rate": _dec(r, 4)},
+                      "risk_free_rate": _dec(dge.r, 4)},
         "sensitivity": sensitivity(c, spot),
         "forced_flow": {"value": None, "basis": NO_FORCED_FLOW},
     }
@@ -256,8 +275,10 @@ def main(argv: Sequence[str] | None = None, *, engine: Any = None, now: datetime
                           "at": E.canonical({"t": at})["t"], "why": why}, sort_keys=True))
         return 3
     rec = record_of(args.ticker, chain, receipt)
-    print(json.dumps({"kind": "forced_flow_record", "status": "OK", "at": E.canonical({"t": at})["t"], **rec},
-                     sort_keys=True))
+    ran = datetime.now(UTC) if now is None else now
+    selection = {"basis": SELECTION_BASIS, "past_cutoff": at < ran - PAST_CUTOFF}
+    print(json.dumps({"kind": "forced_flow_record", "status": "OK", "at": E.canonical({"t": at})["t"],
+                      "selection": selection, **rec}, sort_keys=True))
     return 0
 
 
