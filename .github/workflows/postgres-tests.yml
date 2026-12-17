@@ -62,9 +62,9 @@ jobs:
 
     env:
       # config.Settings().DB_URL is assembled from these; alembic and psql
-      # below build the template in the service's own database.
+      # below build the template in the service's own database. The port is
+      # set on the two steps that use it (the job context is not available here).
       DB_HOST: 127.0.0.1
-      DB_PORT: ${{ job.services.postgres.ports[5432] }}
       DB_NAME: pgci_migrated_template
       DB_USER: grid
       DB_PASSWORD: testpass
@@ -73,7 +73,6 @@ jobs:
       TZ: UTC
       # psql
       PGHOST: 127.0.0.1
-      PGPORT: ${{ job.services.postgres.ports[5432] }}
       PGDATABASE: pgci_migrated_template
       PGUSER: grid
       PGPASSWORD: testpass
@@ -95,6 +94,9 @@ jobs:
       # The documented fresh-database bootstrap, as migration-replay.yml runs
       # it (tests/test_postgres_ci.py checks the two agree on the baseline).
       - name: Build the migrated template (schema.sql + alembic upgrade head)
+        env:
+          DB_PORT: ${{ job.services.postgres.ports[5432] }}
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           set -euo pipefail
           psql -v ON_ERROR_STOP=1 -q -f schema.sql
@@ -103,6 +105,8 @@ jobs:
           python -m alembic upgrade head
 
       - name: PostgreSQL tests, one database per file (a skip fails)
+        env:
+          DB_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |
           set -euo pipefail
           python -m tests.postgres_ci run \

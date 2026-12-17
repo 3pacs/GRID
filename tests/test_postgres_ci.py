@@ -278,6 +278,16 @@ def test_the_job_is_hosted_with_a_throwaway_postgres_15(workflow: dict) -> None:
     assert workflow["permissions"] == {"contents": "read"}
 
 
+def test_the_service_port_is_read_where_the_job_context_exists(workflow: dict) -> None:
+    """``job.services`` is not available in a job-level ``env``; GitHub rejects the whole file if it is used there."""
+    (job,) = workflow["jobs"].values()
+    port = "${{ job.services.postgres.ports[5432] }}"
+    assert not [value for value in job["env"].values() if "job." in str(value)]
+    users = [step for step in job["steps"] if "alembic" in step.get("run", "") or "tests.postgres_ci run" in step.get("run", "")]
+    assert len(users) == 2
+    assert all(step["env"]["DB_PORT"] == port for step in users)
+
+
 def test_the_job_runs_the_manifest_and_nothing_softens_a_failure(workflow: dict) -> None:
     (job,) = workflow["jobs"].values()
     steps = job["steps"]
