@@ -32,7 +32,7 @@ GRID's `ingestion/market_calendar.py` gives 24 NYSE sessions from 2026-11-12 to 
 **Why each day was missed**
 
 - **2026-11-20 (fly).** From 15:51 ET the RTD fallback leg served only the 700-769 strike core while spot was near 688. The $6 band then had no usable quote, and the recorder writes no line without one. So no 15:52-15:55 line exists. Amendment 5 addressed this from 11-23.
-- **2026-12-01 (fly).** The weekday 08:40 ET re-centre of the contract universe was installed at 08:53 ET without the same-day expiry. From then on no 0DTE line was written all day; the next-expiry file kept writing. The re-centres of 12-09 and 12-16 kept the same-day expiry. The cause is not isolated. This was the first re-centre after the change that derives "next session" from a session list.
+- **2026-12-01 (fly).** The weekday 08:40 ET re-centre of the contract universe was installed at 08:53 ET without the same-day expiry. From then on no 0DTE line was written all day; the next-expiry file kept writing. Cause, found 12-16: the roll-auto builder added Schwab-only dailies only after a package's first RTD expiry. On a Tuesday or Thursday session that is the next day's RTD expiry, so the session's own daily was left out. The 12-09 and 12-16 re-centres were Wednesdays and kept theirs. Fixed by gex merge commit 2dcced4a. The first firing on the fix was the 12-17 13:40Z re-centre, which decided skip and built no package. Tue/Thu re-centres now keep the session's expiry in the spot-centred window, as Mon/Wed/Fri have since 11-17.
 - **2026-12-04 and 2026-12-11 (bounce), both Fridays.** The regime sampler stopped writing dte0 levels-book samples at 09:29 ET while the week horizon kept sampling. The Fridays 11-13 and 11-20 were complete. The cause is not isolated. **It will probably recur every Friday.** On Friday 2026-12-18 that makes 3 of 24 full sessions (12.5 %), over the 10 % halt in §6.4 (the #647 stop rule) if the reviewer applies it to D2-H3.
 
 ## 2. Input evidence
@@ -108,7 +108,7 @@ Everything else must be ready before that day. That covers the inputs' clock-4 r
 
 ## 5. What remains (per hypothesis, in order)
 
-1. Fix the two producer defects above: the Friday regime gap, and the re-centre dropping the same-day expiry. Both are GEX lane work outside this repository.
+1. Fix the Friday regime gap (GEX lane work outside this repository). The re-centre dropping the same-day expiry is fixed (gex 2dcced4a, 12-17); no Tue/Thu re-centre package has been built on the fix yet.
 2. A durable-visibility (clock 4) receipt for each input, qualified by the reviewer, running from as early as possible. Sessions before it have only the 2026-12-16 anchor.
 3. §6.7 examples. The refusal example can be 2026-12-01 (`no_entry_line`). For the traceable example, use a pre-registration row, as §6.7 allows, so that no counted outcome is read. The lines carry no per-leg quote time, so "each leg's quote time and age" can show only the line minute.
 4. The reviewer-key decision (§6 below), then keys in `allowed_signers`. Each principal adds its own key in a reviewed commit.
