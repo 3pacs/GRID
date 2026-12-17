@@ -13,6 +13,10 @@
       "5": "first stored d1_price_bars version through reader.read_bars; revised-bar fixture cases; beta source and minimum history named",
       "6": "M2-LIQ-1 L1 and L2 defined per link day, with j* and k*",
       "7": "C2 uses a Wilson bound on an effective n with floors 500 / 60 and a pooled C2-ALL cell; re-grade days D+1..D+10"
+    },
+    "custody_ruling": {
+      "url": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7820736898",
+      "change": "five D1 custody conditions written into shared.d1_custody and bound to DUR, LIQ and PUB C1b; settles note 5's custody question; no M2-owned price capture"
     }
   },
   "drafted": "2026-12-17",
@@ -74,6 +78,22 @@
       "sensitivity": "2x"
     },
     "fund_total_returns": "d1_price_bars raw bars (close, open, cash dividend, split factor) for SPY and the 11 Select Sector SPDRs, evals/e2v3/d1_outcome.total_return arithmetic; missing bar -> UNAVAILABLE_PRICE, counted, never filled",
+    "d1_custody": {
+      "ruling": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7820736898",
+      "binds": [
+        "M2-DUR-1",
+        "M2-LIQ-1",
+        "M2-PUB-1 C1b"
+      ],
+      "conditions": [
+        "1 funds only, by ticker: SPY XLB XLC XLE XLF XLI XLK XLP XLRE XLU XLV XLY (D1 price_capture FUNDS); never a permanent id, snapshot, filing or D1 log; a fixture shows any other request raises before a query is sent",
+        "2 through ingestion/d1_forward/reader.py imported unedited; the engine opens READ ONLY transactions under a research role, never grid_d1_writer, and a fixture shows a write fails; first stored version (D0 §10.9 rule 8); missing bar -> UNAVAILABLE_PRICE",
+        "3 from W0 onward only, never before 2026-01-01: first date = max(W0, 2026-01-01), earlier sessions filtered, and a fixture shows an earlier request raises; M2-PUB-1 W0 = 2027-01-04; DUR's beta uses window bars only",
+        "4 no D1 producer change for M2: no TLT, no added fund, no --also, no warm-up; TLT stays a store series via store/observations.py",
+        "5 D1 capture gaps are UNAVAILABLE_PRICE, counted toward each record's 10 % HOLD (rule 1 in each); M2 never asks D1 to re-run or backfill"
+      ],
+      "fallback": "a separate M2-owned price capture is not wanted; none planned"
+    },
     "bar_version": "first version stored for its key (as D0 §10.9 rule 8), read through ingestion/d1_forward/reader.read_bars at R with D1's qualified producer versions; status other than VISIBLE (missing, UNPROVEN, INCONSISTENT) -> UNAVAILABLE_PRICE; a later version is REVISED_BAR_REPORTED, never used; every S3 fixture has a revised-bar case",
     "regime_reader": "intelligence/regime/market_state_reader.read_decision_record at the decision instant; usable only with status ok and a finite value; else REGIME_UNKNOWN",
     "uncertainty": "block bootstrap B 10000, percentile intervals; one-sided p = share of bootstrap means on the wrong side of 0; verdict on BH q over the declared family (offline_research_proof.bh_adjusted)",
@@ -88,7 +108,7 @@
   "untouchable": [
     "forward data only, opened after registration",
     "no new provider, timer, Hermes job or spend (M2 §4)",
-    "no D1 or D2 estimand; no D1 event security read",
+    "no D1 or D2 estimand; no D1 event security read; fund bars only under shared.d1_custody; no D1 producer change for M2",
     "nothing promotes (M2 S8)",
     "files in d1-qualified-versions.json, the pinned M2 protocol and its pin test untouched"
   ],
@@ -171,7 +191,7 @@
           "horizon": "row's horizon session",
           "channel": "thesis_snapshots",
           "bars": "shared.bar_version",
-          "rule": "each matured bullish/bearish row: side +-1 in SPY, entry first SPY close strictly after stated_at, exit the horizon-session close, close-to-close total return from d1_price_bars, net = side x TR - 6 bp; exit <= entry session -> NOT_TRADABLE; neutral -> NEUTRAL_NO_TRADE; day value = mean over positions",
+          "rule": "each matured bullish/bearish row: side +-1 in SPY, entry first SPY close strictly after stated_at, exit the horizon-session close, close-to-close total return from d1_price_bars under shared.d1_custody, net = side x TR - 6 bp; exit <= entry session -> NOT_TRADABLE; neutral -> NEUTRAL_NO_TRADE; day value = mean over positions",
           "effect": "mean net per day > 0",
           "economic_threshold_bp": 15
         },
@@ -232,7 +252,9 @@
           "head run graded before a row's horizon -> NOT_ASSESSED",
           "duplicate claim_sha256 in one publication counted once (DUPLICATE_CLAIM)",
           "missing endpoint graded after the horizon -> UNAVAILABLE, in the denominator",
-          "a second stored version of an SPY bar leaves C1b unchanged"
+          "a second stored version of an SPY bar leaves C1b unchanged",
+          "a D1 capture gap -> UNAVAILABLE_PRICE, counted toward rule 1",
+          "custody fixtures (shared.d1_custody): a non-fund request, a write, and a request starting before W0 each raise"
         ],
         "disclosed_limits": [
           "close evidence dated by observation date (L7)",
@@ -387,9 +409,9 @@
           "side": "sign(x_t)"
         }
       ],
-      "hold": "open of t+1 to close of t+5, equal notional, total returns from d1_price_bars (e2v3 arithmetic)",
+      "hold": "open of t+1 to close of t+5, equal notional, total returns from d1_price_bars under shared.d1_custody (e2v3 arithmetic)",
       "sensitivity": {
-        "beta_hedged_P1": "reported, never a verdict; beta from daily total returns of XLU, XLRE and SPY in d1_price_bars (first stored versions, stored by the decision instant) over the 252 sessions strictly before t, minimum 120; capture began December 2026, so fires before about mid-2027 are BETA_UNAVAILABLE, counted",
+        "beta_hedged_P1": "reported, never a verdict; beta from daily total returns of XLU, XLRE and SPY in d1_price_bars (first stored versions, stored by the decision instant) custody condition 3 admits window bars only and no other source is declared, so the sessions from W0 strictly before t, at most the latest 252, minimum 120; fires in the window's first 120 sessions (to about end of June 2027) are BETA_UNAVAILABLE, counted",
         "costs": "2x"
       },
       "selector": {
@@ -413,7 +435,8 @@
         "fixture": [
           "late TLT pull -> EXCLUDED_INPUT",
           "revised adj_close vintage after the instant ignored",
-          "missing fund bar -> UNAVAILABLE_PRICE",
+          "missing fund bar (D1 capture gaps included) -> UNAVAILABLE_PRICE",
+          "custody fixtures (shared.d1_custody): a non-fund request, a write, and a request starting before W0 each raise; TLT is a non-fund request; the beta window never reaches before W0",
           "a second stored version of a fund bar leaves the result unchanged",
           "two pulls with the same labels: latest at or before the instant",
           "an ex-date pull rewriting t-1 alongside t gives the same-basis ratio; a late restatement after the instant counts BASIS_RESTATED_LATE"
@@ -580,7 +603,7 @@
             "id": "T",
             "name": "terminal",
             "observable": "SPY total return open s_w -> close s_w+4 less SOFR x 5/360",
-            "source": "d1_price_bars",
+            "source": "d1_price_bars under shared.d1_custody",
             "predicted": "falls on a drain"
           }
         ],
@@ -620,6 +643,8 @@
           "missing SOFR link day -> LINK_UNOBSERVABLE",
           "a Columbus Day session in the window is not a link day",
           "a second stored version of an SPY bar leaves T unchanged",
+          "a D1 capture gap -> UNAVAILABLE_PRICE",
+          "custody fixtures (shared.d1_custody): a non-fund request, a write, and a request starting before W0 each raise",
           "duplicate pull: latest at or before the instant"
         ],
         "clocks": "d_w (1), H.4.1 release (2), pull (3), decision instant (6); SOFR, IORB, HY OAS are outcome clocks read at R (D0 §2.2)"
@@ -690,7 +715,7 @@
       "go_hold_retire": {
         "note": "first matching rule wins (D0 §5.4 form)",
         "rules": [
-          "HOLD: EXCLUDED_INPUT, unavailable bars or baseline unavailable > 10 % of weeks",
+          "HOLD: EXCLUDED_INPUT, UNAVAILABLE_PRICE (D1 capture gaps included) or baseline unavailable > 10 % of weeks",
           "HOLD: beta_3 or E UNDERPOWERED",
           "RETIRE: beta_3 FAIL and E FAIL (net liquidity retired as a trading lever; stays a descriptive state variable)",
           "GO: beta_3 PASS, E PASS, E >= +25 bp, and the chain CONFIRMED in >= 50 % of A-weeks with every link observable; without the chain HOLD (mechanism not shown, §3.2.5)",
