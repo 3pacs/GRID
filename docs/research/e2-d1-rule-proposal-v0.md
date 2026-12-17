@@ -2,7 +2,9 @@
 
 Refs #1131 (item 5) and #1129. Owner approval to draft it: 2026-12-17 ("Yes, all four", relayed by the milestone
 controller). Status: **PROPOSAL**. `approved_by` is `PENDING` in `evals/e2v3/rules.json` and in the
-`evals/RELEASED.json` entry until the owner signs off after the independent review, as with E2 v2 (#1730).
+`evals/RELEASED.json` entry until the owner signs off after the independent review, as with E2 v2 (#1730). The owner
+adopted the five open rulings on 2026-12-17 (see "Owner rulings" and the decision log below). Adopting them is not
+the sign-off.
 
 ## What the contract asks
 
@@ -56,11 +58,9 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
 6. **Clocks.** `decided_at` must be D. A record logged before D, or at or after 09:30 New York time on the entry
    date, is refused and counted. The order cutoff before the opening auction is the order-latency rule's (§5.1), not
    E2's. The first record carrying an id stands, as in `e2-stream-v1`.
-7. **Sessions come from the caller.** The record holds the entry and exit dates from the calendar at D. The
-   outcome is computed over the session list the caller passes, which must start at the entry date, end at the exit
-   date and hold one session per horizon day. An unscheduled closure that moves the exit therefore fails loudly
-   instead of shifting silently. Whether such an event should then be re-dated or counted `UNAVAILABLE` is the
-   owner's call.
+7. **Sessions come from the caller.** The record holds the entry and exit dates from the calendar at D, as the
+   plan. The caller passes the sessions actually held (the calendar at the look). Day +h is the h-th of them after
+   day 0 (owner ruling 1, below), so an unscheduled closure moves the exit and keeps the event.
 8. **The stream's `prereg_sha256` is revision 10's signed body** (`abf712c4…`, from
    `docs/research/d0-contract-revision-10.applied.json`). §10.9 is the forward registration. The per-cell look
    triggers come later and are not part of the stream's pre-registration.
@@ -75,6 +75,10 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
   - a split or dividend inside the span, and on the entry or exit session;
   - equality with rule 5's daily-return chain;
   - missing bars, and stored bars that cannot be priced (`unreadable_bar`).
+- The held sessions (owner rulings 1 and 2):
+  - a closure inside the span, or on the planned entry, moves the exit, and a bar in a slot not held is never read;
+  - a read event and an input-excluded event move into the same later look;
+  - an outcome computed to the planned exit is refused, as is a look date that is not a held session.
 - The record:
   - 29 malformed variants refused;
   - first id wins, malformed records quarantined;
@@ -88,12 +92,14 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
   - deterministic, and dependent on the seed;
   - an undefined replicate sorts lowest;
   - a clear effect passes, and a positive statistic with a bound at or below zero fails.
+- The owner rulings: each cause of `UNAVAILABLE` counts toward the outcome limit (ruling 3), the absent controls are
+  named in every result (ruling 4), and a missing SPY or sector-ETF bar is `missing_bar` (ruling 5).
 - A proposal, not activated:
   - released entry PENDING;
   - e2-v1 and e2-v2 unchanged;
   - the timer still runs e2-v1;
   - no ledger writer, no file opened, no `run`, no import of `analysis`, `ingestion` or `store` code.
-- **Mutation testing:** 40 hand-planted bugs, all caught.
+- **Mutation testing:** 59 hand-planted bugs, all caught.
 
 No price, outcome, decision log or holdout was read.
 
@@ -122,20 +128,44 @@ before W₀.
     control needs the card links. Neither is in this rule. **Proposed:** a second rule, `d1.controls.v1`, in the E2
     version that wires the adapter, before W₀. The owner should confirm where they are computed.
 
-**For the owner, before W₀**
-1. **Note 1, unscheduled closures.** A closure such as 2025-01-09 lands inside the +20 span of every event around
-   it, and today `outcome()` raises for each one. Options:
-   - (a) **Day +h is the h-th session actually held**, read from the calendar at the look, with the logged
-     `exit_date` as the plan. The reviewer suggests this; **recommended**. It moves the exit by the closure and keeps
-     the event.
-   - (b) Make such events `UNAVAILABLE`. A single closure could then push a cell past the 10 % outcome limit by
-     itself.
+**Notes 1 and 4** went to the owner; both are settled by the rulings below.
 
-   Under (a), maturity (`matured_through`) would read the actual exit session, not the planned one. That is a change
-   to `d1_outcome.py` and `d1_rule.py` once ruled.
-2. **Note 4, acquisitions and delistings against the 10 % outcome limit.** Rule 8 says a company that stops trading
-   is `UNAVAILABLE`, "reported apart from other outcome exclusions, by cause". This version reports each cause
-   separately, but counts all of them toward §5.3's one 10 % outcome limit. D1-F2 (Items 1.01 and 2.01, which include
-   M&A) could reach that limit on completed acquisitions alone. Which reading should hold:
-   - (a) every `UNAVAILABLE` counts toward the limit (this version);
-   - (b) stopped trading is reported apart and does not count toward it.
+## Owner rulings (2026-12-17)
+
+The owner adopted all five open rulings ("yes all 5", typed in the milestone controller session and relayed by it).
+`rules.json` records each one where the rule reads it; `approved_by` stays `PENDING`.
+
+1. **Unscheduled market closures (note 1).** Day +h is the h-th session actually held: sessions that happened are
+   counted, calendar slots never are.
+   - `d1_outcome.held_span` takes the first h held sessions after day 0 from the sessions the caller passes (the
+     calendar at the look). Each `Outcome` carries the `exit_session` it was computed to.
+   - `d1_rule.look_events` and `cell` take the same held sessions and date every event's exit from them.
+     `matured_through` must be a held session. `cell` refuses an outcome computed to any other exit.
+   - The logged `entry_date` and `exit_date` stay as the plan at D. `counts.exit_moved_from_plan` reports how many
+     of a look's events moved.
+2. **Input-excluded events (note 3).** They count in the same look their outcome would have been read in, dated
+   from day 0. Every class goes through the one held-exit clock above, so an input-excluded event moves with a read
+   event of the same day 0.
+3. **Acquired or delisted companies (note 4).** Unchanged from §10.9 rule 8: an `UNAVAILABLE` outcome exclusion,
+   reported apart by cause. As outcome exclusions they count toward §5.3's 10 % outcome limit with every other
+   cause. `rules.json` lists the causes counted (`outcome_exclusions.causes_counted_toward_limit`), and `cell`
+   refuses an unknown cause.
+4. **Placebo and shuffled controls (note 6).** They come later as a separate rule, `d1.controls.v1`, which must be
+   registered before W₀. e2-v3 states that they are absent and that this is a known gap: `rules.json`'s `known_gaps`,
+   repeated in every cell result.
+5. **Missing SPY or sector-ETF bars (the re-check's first note).** Kept as written: such a bar makes the horizon
+   `UNAVAILABLE` (`missing_bar`). Bars are retried until the look, and the morning check flags the gaps. Both happen
+   outside this rule.
+
+**Still for the later version that reads the live log** (the re-check's second note): its adapter computes
+`matured_through` by rule 7's capture clock, the same rule as the look trigger, and passes the held sessions from
+the calendar at the look.
+
+## Decision log
+
+| Date | Decision | By | Where |
+|---|---|---|---|
+| 2026-12-17 | Draft E2 for the D1 rule as a proposal; `approved_by` `PENDING`, nothing activated | Anik (owner), "Yes, all four", relayed by the milestone controller | this document; GRID #1766 |
+| 2026-12-17 | Independent review: ACCEPT_WITH_NOTES (six notes; four made, two to the owner) | standing reviewer | #1766 comment 7803305245 |
+| 2026-12-17 | Re-check: ACCEPT_WITH_NOTES (two notes for later) | standing reviewer | #1766 comment 7803851850 |
+| 2026-12-17 | **The five open rulings adopted** (closures; input-excluded looks; acquired or delisted; controls as `d1.controls.v1`; benchmark bars as written). Not the sign-off: `approved_by` stays `PENDING` | Anik (owner), "yes all 5", typed in the milestone controller session | "Owner rulings" above; `evals/e2v3/rules.json` `owner_rulings` |

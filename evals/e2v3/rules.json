@@ -4,13 +4,29 @@
   "approved_by": "PENDING",
   "builds_on": "e2-v1",
   "contract": "d0-contract-v0 revision 10, section 10.9 rules 6, 7 and 8; section 5.3",
+  "owner_rulings": {
+    "date": "2026-12-17",
+    "by": "Anik (owner): \"yes all 5\", typed in the milestone controller session",
+    "what": "five open questions of the GRID #1766 review; recorded below in sessions, look_membership, outcome_exclusions, known_gaps and benchmark_bars. Adopting them is not the sign-off: approved_by stays PENDING."
+  },
   "registration_note": "A proposal: nothing here is activated. The rule is fixed by this version's released manifest hash before W0 (rule 8). e2-v1's rules, streams and cost model are unchanged and are not repeated here.",
   "rules": {
     "d1.top_minus_declare_all.v1": {
       "applies_to": "call.kind == d1_event; one cell = (family, horizon), read once at its registered look (rule 7)",
       "statistic": "mean net excess return of the cell's resolved top-quintile events minus the mean over all its resolved read events (declare-all)",
       "net_excess_return": "side * (stock total return - sector ETF total return) - 2 * cost; SPY-relative is reported alongside, the same way",
-      "return_basis": "total return from the entry open (day +1) to the exit close (day +h) on raw bars; a split or cash dividend counts only if its ex-date is after the entry session and on or before the exit session; a split multiplies the shares held, a cash dividend is reinvested at its ex-date close",
+      "return_basis": "total return from the entry open (held day +1) to the exit close (held day +h) on raw bars; a split or cash dividend counts only if its ex-date is after the entry session and on or before the exit session; a split multiplies the shares held, a cash dividend is reinvested at its ex-date close",
+      "sessions": "day +h is the h-th session actually held after day 0, from the calendar at the look: sessions that happened are counted, calendar slots never are. The record's entry_date and exit_date are the plan at D; an unscheduled closure moves the exit and keeps the event (owner ruling 1)",
+      "look_membership": "every class enters the look in which its held day +h, dated from its own day 0, is on or before matured_through; an input-excluded event counts in the same look its outcome would have been read in (rule 7; owner rulings 1 and 2)",
+      "outcome_exclusions": {
+        "causes_counted_toward_limit": ["acquired", "delisted", "missing_bar", "unknown", "unreadable_bar"],
+        "note": "every UNAVAILABLE outcome counts toward the 10 % outcome limit and is reported apart by cause; a company that stopped trading (acquired, delisted, unknown) is an outcome exclusion as rule 8 says (owner ruling 3)"
+      },
+      "benchmark_bars": "a missing SPY or sector-ETF bar makes the horizon UNAVAILABLE (missing_bar), as written. Bars are retried until the look and the morning check flags the gaps; both are outside this rule (owner ruling 5)",
+      "known_gaps": {
+        "placebo_60_sessions": "absent from e2-v3: section 5.1's +/-60-session placebo comes as rule d1.controls.v1, registered before W0 (owner ruling 4)",
+        "shuffled_relationship": "absent from e2-v3: section 5.1's shuffled-relationship control comes as rule d1.controls.v1, registered before W0 (owner ruling 4)"
+      },
       "cost_bp_per_side": 10,
       "sensitivity_cost_bp_per_side": 25,
       "top_quintile": 5,

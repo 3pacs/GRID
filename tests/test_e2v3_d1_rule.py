@@ -80,6 +80,16 @@ def _flat(sessions: list[date], open_: str = "100", close: str = "100") -> dict:
     return {s: O.Bar(D(open_), D(close)) for s in sessions}
 
 
+def _out(d: T.Decision, state: str, stock=None, sector=None, spy=None, cause=None) -> O.Outcome:
+    """An outcome computed to the planned exit (every weekday held, as in the fixtures' calendar)."""
+    return O.Outcome(d.prediction_id, state, stock, sector, spy, cause, exit_session=d.exit_date)
+
+
+def _weekdays(start: date, end: date) -> list[date]:
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)
+            if (start + timedelta(days=i)).weekday() < 5]
+
+
 # ------------------------------------------------------------------------------- fixed to the signed contract
 
 
@@ -120,6 +130,17 @@ def test_the_rules_file_is_a_pending_proposal():
     rules = R.rules()
     assert rules["version"] == VERSION == "e2-v3" and rules["status"] == STATUS == "PROPOSAL"
     assert rules["approved_by"] == "PENDING"
+
+
+def test_the_owner_rulings_of_2026_12_17_are_recorded_and_are_not_the_sign_off():
+    rules = R.rules()
+    rulings = rules["owner_rulings"]
+    assert rulings["date"] == "2026-12-17" and "yes all 5" in rulings["by"]
+    assert rules["approved_by"] == "PENDING" and "approved_by stays PENDING" in rulings["what"]
+    spec = R.rule()
+    assert "owner ruling 1" in spec["sessions"] and "owner rulings 1 and 2" in spec["look_membership"]
+    assert "owner ruling 3" in spec["outcome_exclusions"]["note"] and "owner ruling 5" in spec["benchmark_bars"]
+    assert all("d1.controls.v1" in gap and "owner ruling 4" in gap for gap in spec["known_gaps"].values())
 
 
 # ------------------------------------------------------------------------------------------- return basis
@@ -187,8 +208,9 @@ def test_a_missing_bar_is_unavailable_and_bad_bars_are_refused():
     full = _flat(span)
     gap = dict(full)
     del gap[span[3]]
-    out = O.outcome(d, span, full, full, gap)
+    out = O.outcome(d, span, full, full, gap)  # a missing SPY bar, as written (owner ruling 5)
     assert (out.state, out.cause, out.stock) == (O.UNAVAILABLE, O.MISSING_BAR, None)
+    assert O.outcome(d, span, full, gap, full).cause == O.MISSING_BAR  # and a sector-ETF bar
     assert O.outcome(d, span, full, full, full, stopped="acquired").cause == "acquired"
     with pytest.raises(ValueError):
         O.outcome(d, span, full, full, full, stopped="bankrupt")
@@ -198,17 +220,71 @@ def test_a_missing_bar_is_unavailable_and_bad_bars_are_refused():
             O.total_return({**full, span[0]: bad}, span)
 
 
-def test_the_span_must_be_the_decisions():
+def test_the_span_is_the_first_h_held_sessions_after_day_0():
     d = _dec()
     span = _sessions(d.entry_date, 5)
     full = _flat(span + [span[-1] + timedelta(days=7)])
-    for wrong in (span[:4], span[1:] + [span[-1] + timedelta(days=7)], [span[0]] * 5):
+    for wrong in (span[:4], [span[0]] * 5, list(reversed(span))):
         with pytest.raises(ValueError):
             O.outcome(d, wrong, full, full, full)
+        with pytest.raises(ValueError, match="ascending|not complete"):
+            O.held_span(d.day0, 5, wrong)
     with pytest.raises(ValueError):
         O.outcome(_dec(cls=T.EXCLUDED, exclusion_kind="late"), span, full, full, full)
     out = O.outcome(d, span, full, _flat(span, close="101"), _flat(span, close="99"))
     assert (out.state, out.stock, out.sector_etf, out.spy) == (O.RESOLVED, 0, D("0.01"), D("-0.01"))
+    assert out.exit_session == d.exit_date == span[-1]
+    # sessions on or before day 0, and after day +h, are not in the span
+    wide = _weekdays(d.day0 - timedelta(days=10), d.exit_date + timedelta(days=10))
+    assert O.held_span(d.day0, 5, wide) == span
+    assert O.outcome(d, wide, full, full, full).exit_session == d.exit_date
+
+
+def test_day_h_is_the_h_th_session_actually_held():
+    """Owner ruling 1 (2026-12-17): count sessions that happened, never calendar slots."""
+    d = _dec()  # day 0 Monday 2027-03-01; planned span Tue 03-02 .. Mon 03-08
+    closed = date(2027, 3, 4)
+    held = [day for day in _weekdays(d.day0, date(2027, 3, 12)) if day != closed]
+    assert O.held_span(d.day0, 5, held) == [date(2027, 3, 2), date(2027, 3, 3), date(2027, 3, 5), date(2027, 3, 8),
+                                            date(2027, 3, 9)]
+    stock = _flat(_weekdays(d.day0, date(2027, 3, 12)))
+    stock[closed] = O.Bar(D(100), D(100), div_cash=D(50))  # a bar in a slot not held is never read
+    stock[date(2027, 3, 8)] = O.Bar(D(100), D(105))
+    stock[date(2027, 3, 9)] = O.Bar(D(100), D(110))
+    out = O.outcome(d, held, stock, stock, _flat(held))
+    assert (out.state, out.exit_session, out.stock, out.spy) == (O.RESOLVED, date(2027, 3, 9), D("0.1"), 0)
+    assert d.exit_date == date(2027, 3, 8)  # the logged plan is unchanged
+    # a closure on the planned entry moves the entry too
+    no_entry = [day for day in held if day != date(2027, 3, 2)]
+    stock[date(2027, 3, 3)] = O.Bar(D(50), D(100))
+    assert O.held_span(d.day0, 5, no_entry)[0] == date(2027, 3, 3)
+    late = O.outcome(d, no_entry, stock, stock, stock)  # 03-03 open 50 to 03-10 close 100
+    assert (late.exit_session, late.stock) == (date(2027, 3, 10), D(1))
+
+
+def test_a_closure_moves_every_class_into_the_same_later_look():
+    """Owner rulings 1 and 2: an input-excluded event enters the look its outcome would have been read in."""
+    r = _dec(acc="0000000001-27-000001", issuer_cik="0000000001", linked_ciks=["0000000001"])
+    x = _dec(acc="0000000002-27-000002", cls=T.EXCLUDED, exclusion_kind="late")
+    held = [day for day in _weekdays(MON, date(2027, 3, 12)) if day != date(2027, 3, 4)]
+    planned, moved = r.exit_date, date(2027, 3, 9)
+    assert planned == x.exit_date == date(2027, 3, 8)
+    assert R.look_events([r, x], "D1-F1", 5, planned, held) == []
+    assert R.look_events([r, x], "D1-F1", 5, moved, held) == [r, x]
+    outcomes = {r.prediction_id: O.outcome(r, held, *[_flat(held)] * 3)}
+    out = R.cell([r, x], outcomes, matured_through=moved, held=held)
+    assert (out["counts"]["read"], out["counts"]["input_excluded"], out["counts"]["exit_moved_from_plan"]) == (1, 1, 2)
+    with pytest.raises(ValueError, match="not in this look"):
+        R.cell([r, x], outcomes, matured_through=planned, held=held)
+    with pytest.raises(ValueError, match="held exit"):  # an outcome computed over the plan, not the held sessions
+        R.cell([r, x], {r.prediction_id: _out(r, O.RESOLVED, D(0), D(0), D(0))}, matured_through=moved, held=held)
+    with pytest.raises(ValueError, match="actually held"):
+        R.cell([r, x], outcomes, matured_through=date(2027, 3, 4), held=held)
+    with pytest.raises(ValueError, match="ascending"):
+        R.look_events([r, x], "D1-F1", 5, moved, list(reversed(held)))
+    plain = R.cell([r, x], {r.prediction_id: _out(r, O.RESOLVED, D(0), D(0), D(0))}, matured_through=planned,
+                   held=_weekdays(MON, planned))
+    assert plain["counts"]["exit_moved_from_plan"] == 0
 
 
 # ------------------------------------------------------------------------------------------- log format
@@ -313,7 +389,7 @@ def _cell(spec: list[tuple], horizon: int = 5) -> tuple[list[T.Decision], dict]:
         d = _dec(acc=f"{cik}-27-{n:06d}", horizon=horizon, day0=day0, quintile=q, side=side, issuer_cik=cik,
                  linked_ciks=[cik])
         decisions.append(d)
-        outcomes[d.prediction_id] = O.Outcome(d.prediction_id, O.RESOLVED, D(stock), D(sector), D(spy))
+        outcomes[d.prediction_id] = _out(d, O.RESOLVED, D(stock), D(sector), D(spy))
     return decisions, outcomes
 
 
@@ -321,8 +397,9 @@ MON = date(2027, 3, 1)
 
 
 def _look(decisions, outcomes):
-    """A cell's look matured through its last exit session."""
-    return R.cell(decisions, outcomes, matured_through=max(d.exit_date for d in decisions))
+    """A cell's look matured through its last exit session, every weekday held."""
+    cut = max(d.exit_date for d in decisions)
+    return R.cell(decisions, outcomes, matured_through=cut, held=_weekdays(min(d.day0 for d in decisions), cut))
 
 
 def test_means_statistic_and_costs_by_hand():
@@ -357,8 +434,8 @@ def test_exclusions_are_counted_and_limited():
                                  for i in range(1, 19)])
     lost = _dec(acc="0000000099-27-000099", issuer_cik="0000000099", linked_ciks=["0000000099"])
     gone = _dec(acc="0000000098-27-000098", issuer_cik="0000000098", linked_ciks=["0000000098"])
-    outcomes[lost.prediction_id] = O.Outcome(lost.prediction_id, O.UNAVAILABLE, cause=O.MISSING_BAR)
-    outcomes[gone.prediction_id] = O.Outcome(gone.prediction_id, O.UNAVAILABLE, cause="delisted")
+    outcomes[lost.prediction_id] = _out(lost, O.UNAVAILABLE, cause=O.MISSING_BAR)
+    outcomes[gone.prediction_id] = _out(gone, O.UNAVAILABLE, cause="delisted")
     others = [_dec(acc=f"0000000077-27-{i:06d}", cls=T.EXCLUDED, exclusion_kind=k) for i, k in
               enumerate(("late", "late", "sic"))]
     others += [_dec(acc="0000000066-27-000001", cls=T.NOT_ELIGIBLE),
@@ -377,7 +454,7 @@ def test_exclusions_are_counted_and_limited():
     two = _look(kept + others[:2] + others[3:], {d.prediction_id: outcomes[d.prediction_id] for d in kept})
     assert (two["counts"]["read"], two["counts"]["eligible"]) == (19, 21)
     assert two["checks"]["input_exclusions_within_limit"] is True
-    outcomes[decisions[0].prediction_id] = O.Outcome(decisions[0].prediction_id, O.UNAVAILABLE, cause="unknown")
+    outcomes[decisions[0].prediction_id] = _out(decisions[0], O.UNAVAILABLE, cause="unknown")
     assert _look(decisions + [lost, gone] + others, outcomes)["checks"]["outcome_exclusions_within_limit"] is False
 
 
@@ -391,7 +468,7 @@ def test_a_cell_refuses_mixed_cells_pending_and_foreign_outcomes():
         _look(decisions, {**outcomes, "x": outcomes[decisions[0].prediction_id]})
     with pytest.raises(ValueError, match="twice"):
         _look(decisions * 2, outcomes)
-    bad = {decisions[0].prediction_id: O.Outcome(decisions[0].prediction_id, "PENDING")}
+    bad = {decisions[0].prediction_id: _out(decisions[0], "PENDING")}
     with pytest.raises(ValueError, match="state"):
         _look(decisions, bad)
 
@@ -556,27 +633,28 @@ def test_a_look_reads_every_class_by_one_maturity_clock():
             _dec(acc="0000000005-27-000005", horizon=20, day0=MON - timedelta(days=42))]  # exits before the cut
     cut = early[0].exit_date
     assert late[2].exit_date <= cut
-    picked = R.look_events(early + late, "D1-F1", 5, cut)
+    held = _weekdays(MON - timedelta(days=60), cut + timedelta(days=30))
+    picked = R.look_events(early + late, "D1-F1", 5, cut, held)
     assert picked == early  # the excluded event enters with the read one; later exits and the +20 cell do not
     span = _sessions(early[0].entry_date, 5)
     resolved = {early[0].prediction_id: O.outcome(early[0], span, *[_flat(span)] * 3)}
-    out = R.cell(picked, resolved, matured_through=cut)
+    out = R.cell(picked, resolved, matured_through=cut, held=held)
     assert (out["counts"]["read"], out["counts"]["input_excluded"], out["matured_through"]) == (1, 1, cut.isoformat())
     with pytest.raises(ValueError, match="not in this look"):
-        R.cell(early + late[1:2], resolved, matured_through=cut)
+        R.cell(early + late[1:2], resolved, matured_through=cut, held=held)
 
 
 def test_one_security_carries_one_issuer_in_a_cell():
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.01", "0", "0")])
     other = _dec(acc="0000000002-27-000002", issuer_cik="0000000002", linked_ciks=["0000000001", "0000000002"],
                  perma="P0000000001")
-    outcomes[other.prediction_id] = O.Outcome(other.prediction_id, O.UNAVAILABLE, cause="unknown")
+    outcomes[other.prediction_id] = _out(other, O.UNAVAILABLE, cause="unknown")
     with pytest.raises(ValueError, match="two issuers"):
         _look(decisions + [other], outcomes)
     same = _dec(acc="0000000002-27-000003", issuer_cik="0000000001", linked_ciks=["0000000001", "0000000002"],
                 perma="P0000000001")
     outcomes = {**{k: v for k, v in outcomes.items() if k != other.prediction_id},
-                same.prediction_id: O.Outcome(same.prediction_id, O.RESOLVED, D("0.02"), D(0), D(0))}
+                same.prediction_id: _out(same, O.RESOLVED, D("0.02"), D(0), D(0))}
     assert _look(decisions + [same], outcomes)["counts"]["issuers"] == 1
 
 
@@ -603,6 +681,33 @@ def test_the_reversal_mirror_is_reported_and_not_judged():
     assert mirror["declare_all_mean"] == pytest.approx((-0.04 + 0.01) / 2 - 0.002)
     assert mirror["statistic"] == pytest.approx(-out["net_excess_vs_sector_etf"]["statistic"])
     assert "reversal_mirror" not in str(out["checks"])
+
+
+def test_the_absent_controls_are_named_as_a_known_gap():
+    """Owner ruling 4: the placebo and shuffled controls come later, as d1.controls.v1, before W0."""
+    decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.05", "0.01", "0")])
+    out = _look(decisions, outcomes)
+    assert set(out["known_gaps"]) == {"placebo_60_sessions", "shuffled_relationship"}
+    assert out["known_gaps"] == R.rule()["known_gaps"]
+    assert not {"placebo", "shuffled"} & {k.split("_")[0] for k in out}
+
+
+def test_every_outcome_exclusion_cause_counts_toward_the_limit():
+    """Owner ruling 3: stopped trading is an outcome exclusion (rule 8), reported apart by cause."""
+    counted = R.rule()["outcome_exclusions"]["causes_counted_toward_limit"]
+    assert sorted(counted) == sorted((*O.STOP_CAUSES, O.MISSING_BAR, O.UNREADABLE_BAR))
+    rows = [(n, MON, f"{n:010d}", 5, 1, "0.01", "0", "0") for n in range(1, 11)]
+    for cause in counted:
+        decisions, outcomes = _cell(rows)
+        for d in decisions[:2]:
+            outcomes[d.prediction_id] = _out(d, O.UNAVAILABLE, cause=cause)
+        out = _look(decisions, outcomes)
+        assert out["counts"]["outcome_unavailable_by_cause"] == {cause: 2}
+        assert out["checks"]["outcome_exclusions_within_limit"] is False  # 2 of 10 read events > 10 %
+    decisions, outcomes = _cell(rows)
+    outcomes[decisions[0].prediction_id] = _out(decisions[0], O.UNAVAILABLE, cause="bankrupt")
+    with pytest.raises(ValueError, match="not one of"):
+        _look(decisions, outcomes)
 
 
 # ------------------------------------------------------------------------------ a proposal, not activated

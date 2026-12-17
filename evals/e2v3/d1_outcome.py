@@ -15,11 +15,23 @@ counted cash dividend is reinvested at the close of its ex-date. So, holding one
 
 Each step multiplies the position by (close_u + div_u) / (close_{u-1} / split_u), the daily return of rule 5.
 
-The caller gives the sessions of the span (the market calendar's, entry through exit) and the bars it is allowed to
-use: for each key, the first version stored in ``d1_price_bars`` that has its receipts (rule 8, "Which version").
-This module does not choose versions, read a store or decide maturity. A bar missing from the span makes the
-horizon ``UNAVAILABLE`` (``missing_bar``); so does a company that stopped trading before its exit session, with the
-cause a filing stored by the look states (acquired, delisted or unknown). A stored bar that cannot be a raw daily
+Day +h is the h-th session actually held after day 0 (owner ruling 1, 2026-12-17). Sessions are counted as they
+happened, never as calendar slots. The record's ``entry_date`` and ``exit_date`` are the plan, from the calendar at
+D. An unscheduled closure inside the span pushes the exit one held session later and keeps the event.
+
+The caller gives two things:
+* the sessions actually held: the market calendar at the look, through at least the held day +h;
+* the bars it is allowed to use: for each key, the first version stored in ``d1_price_bars`` that has its receipts
+  (rule 8, "Which version").
+
+:func:`held_span` takes the first h held sessions after day 0. This module does not choose versions, read a store or
+decide maturity.
+
+A bar missing from the span makes the horizon ``UNAVAILABLE`` (``missing_bar``). That covers a SPY or sector-ETF bar
+too (owner ruling 5: bars are retried until the look and the morning check flags the gaps; both happen outside this
+rule). A company that stopped trading before its exit session is also ``UNAVAILABLE``, with the cause stated by a
+filing stored by the look (acquired, delisted or unknown). Like any outcome exclusion, it is reported apart by cause
+(rule 8; owner ruling 3). A stored bar that cannot be a raw daily
 bar (no entry open, a non-positive price or split factor, a negative dividend, a value that is not a finite decimal)
 is ``UNAVAILABLE`` too, as ``unreadable_bar``: the first stored version is the one used and is never replaced
 (rule 8), so it cannot be priced, and one bad bar must not stop the cell's one look. Each cause is counted apart.
@@ -67,6 +79,8 @@ class Outcome:
     sector_etf: Decimal | None = None
     spy: Decimal | None = None
     cause: str | None = None
+    #: The held day +h the outcome was computed to (owner ruling 1); the cell checks it against its own calendar.
+    exit_session: date | None = None
 
 
 def _check(bar: Bar, *, entry: bool) -> None:
@@ -97,24 +111,38 @@ def total_return(bars: Mapping[date, Bar], sessions: Sequence[date]) -> Decimal:
     return CTX.subtract(CTX.divide(CTX.multiply(shares, last.close), first.open_price), Decimal(1))
 
 
-def outcome(decision: Decision, sessions: Sequence[date], stock: Mapping[date, Bar], sector_etf: Mapping[date, Bar],
+def held_span(day0: date, horizon: int, held: Sequence[date]) -> list[date]:
+    """Days +1 .. +h: the first ``horizon`` sessions of ``held`` (sessions actually held) after day 0.
+
+    Raises ``ValueError`` when ``held`` is not ascending and distinct, or holds fewer than ``horizon`` sessions after
+    day 0 (the horizon is not complete)."""
+    if list(held) != sorted(set(held)):
+        raise ValueError("held sessions must be an ascending list of distinct dates")
+    span = [day for day in held if day > day0][:horizon]
+    if len(span) != horizon:
+        raise ValueError(f"fewer than {horizon} held sessions after day 0: the horizon is not complete")
+    return span
+
+
+def outcome(decision: Decision, held: Sequence[date], stock: Mapping[date, Bar], sector_etf: Mapping[date, Bar],
             spy: Mapping[date, Bar], *, stopped: str | None = None) -> Outcome:
-    """The outcome of one read event's horizon over ``sessions`` (entry through exit, the calendar's).
+    """The outcome of one read event's horizon over the sessions actually held (:func:`held_span`).
 
     ``stopped`` is the cause, from a filing stored by the look, when the company stopped trading before its exit
     session."""
     if decision.cls != READ:
         raise ValueError("only a read event has an outcome")
-    if len(sessions) != decision.horizon or sessions[0] != decision.entry_date or sessions[-1] != decision.exit_date:
-        raise ValueError("sessions must run from the decision's entry date to its exit date, one per session")
+    sessions = held_span(decision.day0, decision.horizon, held)
+    exit_session = sessions[-1]
     if stopped is not None:
         if stopped not in STOP_CAUSES:
             raise ValueError(f"stopped must be one of {STOP_CAUSES}")
-        return Outcome(decision.prediction_id, UNAVAILABLE, cause=stopped)
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=stopped, exit_session=exit_session)
     try:
         r_stock, r_etf, r_spy = (total_return(b, sessions) for b in (stock, sector_etf, spy))
     except KeyError:
-        return Outcome(decision.prediction_id, UNAVAILABLE, cause=MISSING_BAR)
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=MISSING_BAR, exit_session=exit_session)
     except BarError:
-        return Outcome(decision.prediction_id, UNAVAILABLE, cause=UNREADABLE_BAR)
-    return Outcome(decision.prediction_id, RESOLVED, stock=r_stock, sector_etf=r_etf, spy=r_spy)
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=UNREADABLE_BAR, exit_session=exit_session)
+    return Outcome(decision.prediction_id, RESOLVED, stock=r_stock, sector_etf=r_etf, spy=r_spy,
+                   exit_session=exit_session)

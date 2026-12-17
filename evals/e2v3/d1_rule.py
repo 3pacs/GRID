@@ -2,10 +2,17 @@
 
 A cell is one family x horizon. Its look reads exactly the events whose horizon is matured at the look (rule 7).
 ``matured_through`` is the last exit session whose first scheduled price capture after 20:00 New York time has run
-by the look. :func:`look_events` picks the cell's events from the log by that one clock, whatever their class: a
-read event and an input-excluded event enter the look (and rule 9's denominator) on the same day. :func:`cell`
-refuses an event whose exit session is later, and needs an :class:`~evals.e2v3.d1_outcome.Outcome` for every read
-one. This module computes, over them:
+by the look.
+
+An event's exit session is its held day +h: the h-th session actually held after day 0, counted over the sessions
+held through ``matured_through`` (owner ruling 1, 2026-12-17). It is never the logged ``exit_date``, which is the
+plan at D. :func:`look_events` picks the cell's events from the log by that one clock, whatever their class, each
+dated from its own day 0. So an input-excluded event enters the look (and rule 9's denominator) in the look where
+its outcome would have been read (owner ruling 2).
+
+:func:`cell` refuses an event whose held exit is later than ``matured_through``. It needs an
+:class:`~evals.e2v3.d1_outcome.Outcome` for every read event, computed to that same held exit. This module computes,
+over them:
 
 * **Net excess return** of a resolved read event: ``side * (stock - sector ETF) - 2 * cost``, cost 10 bp per side.
   SPY-relative is computed the same way and reported alongside. Costs are 25 bp per side in the sensitivity. The
@@ -22,14 +29,18 @@ one. This module computes, over them:
   no statistic and sorts lowest, so it can only lower the bound; their count is reported.
 * **Checks** (§5.3, §10.9 rules 6, 7 and 9): at least 200 resolved top-quintile events and 60 distinct event weeks
   among them; input exclusions (``EXCLUDED`` decisions) at most 10 % of eligible events (read plus input-excluded);
-  outcome exclusions (``UNAVAILABLE`` read events, by cause) at most 10 % of read events; the statistic above 0
-  with its lower bound above 0; the top quintile's mean net excess at least 0.5 % at +5 or 1 % at +20.
+  outcome exclusions (``UNAVAILABLE`` read events, every cause, reported by cause; owner ruling 3) at most 10 % of
+  read events; the statistic above 0 with its lower bound above 0; the top quintile's mean net excess at least
+  0.5 % at +5 or 1 % at +20.
 
 It reports the checks and does not give a verdict: the cell's look, its trigger and the family's §5.4 verdict are
 the contract's, taken outside E2. The issuer is the decision's ``issuer_cik``; within a cell, one security (its
 permanent id) must always carry the same issuer, or the cell is refused, so a writer cannot split one company's
-cluster unseen. §5.1's other controls (the ±60-session placebo and the shuffled-relationship control) are not
-computed here: they need other events and links.
+cluster unseen.
+
+§5.1's other controls (the ±60-session placebo and the shuffled-relationship control) are absent from this version.
+That is a known gap (owner ruling 4): they come as a separate rule, ``d1.controls.v1``, registered before W₀. Every
+result names them under ``known_gaps``, from ``rules.json``.
 """
 
 from __future__ import annotations
@@ -117,13 +128,33 @@ def _mean(values: Sequence[Decimal]) -> float | None:
     return float(sum(values) / len(values)) if values else None
 
 
-def look_events(decisions: Sequence[Decision], family: str, horizon: int, matured_through: date) -> list[Decision]:
-    """The cell's events a look reads: every class, exit session on or before ``matured_through`` (rule 7)."""
-    return [d for d in decisions if d.cell == (family, horizon) and d.exit_date <= matured_through]
+def _held_through(held: Sequence[date], matured_through: date) -> list[date]:
+    if list(held) != sorted(set(held)):
+        raise ValueError("held sessions must be an ascending list of distinct dates")
+    if matured_through not in held:
+        raise ValueError("matured_through must be a session actually held")
+    return [day for day in held if day <= matured_through]
 
 
-def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matured_through: date) -> dict:
-    """The rule's result for one cell's look: counts, means, the bootstrap bound and the checks."""
+def held_exit(decision: Decision, held_through: Sequence[date]) -> date | None:
+    """The event's held day +h among ``held_through`` (owner ruling 1), or ``None`` if it is not reached yet."""
+    span = [day for day in held_through if day > decision.day0][:decision.horizon]
+    return span[-1] if len(span) == decision.horizon else None
+
+
+def look_events(decisions: Sequence[Decision], family: str, horizon: int, matured_through: date,
+                held: Sequence[date]) -> list[Decision]:
+    """The cell's events a look reads, every class: those whose held day +h (``held``, the sessions actually held)
+    is on or before ``matured_through`` (rule 7; owner rulings 1 and 2)."""
+    through = _held_through(held, matured_through)
+    return [d for d in decisions if d.cell == (family, horizon) and held_exit(d, through) is not None]
+
+
+def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matured_through: date,
+         held: Sequence[date]) -> dict:
+    """The rule's result for one cell's look: counts, means, the bootstrap bound and the checks.
+
+    ``held`` is the sessions actually held (the calendar at the look) through at least ``matured_through``."""
     spec = rule()
     cells = {d.cell for d in decisions}
     if len(cells) != 1:
@@ -131,8 +162,10 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
     ((family, horizon),) = cells
     if len({d.prediction_id for d in decisions}) != len(decisions):
         raise ValueError("a prediction id appears twice")
-    if any(d.exit_date > matured_through for d in decisions):
-        raise ValueError("an event's exit session is after matured_through: it is not in this look (rule 7)")
+    through = _held_through(held, matured_through)
+    exits = {d.prediction_id: held_exit(d, through) for d in decisions}
+    if any(e is None for e in exits.values()):
+        raise ValueError("an event's held exit session is after matured_through: it is not in this look (rule 7)")
     issuer_of: dict[str, str] = {}
     for d in decisions:
         if d.cls == READ and issuer_of.setdefault(d.perma, d.issuer_cik) != d.issuer_cik:
@@ -142,6 +175,8 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
         raise ValueError("an outcome names no read decision of this cell")
     if ids - set(outcomes):
         raise ValueError("a read decision has no outcome: a pending horizon is not in a look (rule 7)")
+    if any(outcomes[i].exit_session != exits[i] for i in ids):
+        raise ValueError("an outcome was not computed to its event's held exit session (owner ruling 1)")
     cost, stress = int(spec["cost_bp_per_side"]), int(spec["sensitivity_cost_bp_per_side"])
     top_q = int(spec["top_quintile"])
     boot = spec["bootstrap"]
@@ -151,6 +186,9 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
     resolved = [d for d in decisions if d.cls == READ and outcomes[d.prediction_id].state == RESOLVED]
     unavailable = Counter(outcomes[d.prediction_id].cause for d in decisions
                           if d.cls == READ and outcomes[d.prediction_id].state == UNAVAILABLE)
+    counted = spec["outcome_exclusions"]["causes_counted_toward_limit"]
+    if set(unavailable) - set(counted):
+        raise ValueError(f"an outcome exclusion cause is not one of {counted}")
     for d in decisions:
         if d.cls == READ and outcomes[d.prediction_id].state not in (RESOLVED, UNAVAILABLE):
             raise ValueError(f"{d.prediction_id}: outcome state must be {RESOLVED} or {UNAVAILABLE}")
@@ -197,7 +235,8 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
         "top_quintile_events_floor": n_top >= int(floors["top_quintile_events"]),
         "top_quintile_event_weeks_floor": len(top_weeks) >= int(floors["top_quintile_event_weeks"]),
         "input_exclusions_within_limit": eligible > 0 and Decimal(excluded_n) <= limit * eligible,
-        "outcome_exclusions_within_limit": read_n > 0 and Decimal(sum(unavailable.values())) <= limit * read_n,
+        "outcome_exclusions_within_limit": read_n > 0 and Decimal(sum(unavailable[c] for c in counted))
+        <= limit * read_n,
         "statistic_above_zero_with_bound_above_zero": bool(main["statistic"] is not None and main["statistic"] > 0
                                                            and bound["lower_bound"] is not None
                                                            and bound["lower_bound"] > 0),
@@ -212,7 +251,8 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
                    "outside_below_floor": counts[OUTSIDE_BELOW_FLOOR], "resolved": len(resolved),
                    "outcome_unavailable_by_cause": dict(sorted(unavailable.items())),
                    "top_quintile_resolved": n_top, "top_quintile_event_weeks": len(top_weeks),
-                   "event_weeks": len(week_keys), "issuers": len(issuer_keys)},
+                   "event_weeks": len(week_keys), "issuers": len(issuer_keys),
+                   "exit_moved_from_plan": sum(1 for d in decisions if exits[d.prediction_id] != d.exit_date)},
         "net_excess_vs_sector_etf": {**main, "cost_bp_per_side": cost},
         "sensitivity_cost": {**means(sector25), "cost_bp_per_side": stress},
         "net_excess_vs_spy": {**means(spy10), "cost_bp_per_side": cost},
@@ -222,6 +262,7 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matu
         "economic_threshold": str(threshold),
         "capacity_usd": capacity,
         "checks": checks,
+        "known_gaps": spec["known_gaps"],
         "verdict": None,
         "verdict_note": "E2 reports the checks; the look, its trigger and the section 5.4 verdict are the contract's.",
     }

@@ -10,6 +10,8 @@ that version, as a **proposal**. Proposal: `docs/research/e2-d1-rule-proposal-v0
 - `rules.json` says `status: PROPOSAL` and `approved_by: PENDING`. The owner signs it off after the independent
   review, as with E2 v2. The sign-off updates `approved_by` here and in `evals/RELEASED.json`, which is a new
   manifest before merge.
+- The owner adopted five rulings on 2026-12-17 (`rules.json` `owner_rulings`; the proposal doc's decision log).
+  That is not the sign-off.
 - **Nothing is activated.** No ledger writer, no `run` command, no file opened or written, no timer, no adapter
   wired. `evals/e2` stays e2-v1 (the live `grid-e2-scoreboard` job) and `evals/e2v2` stays e2-v2, byte for byte.
 - It reads no price, no outcome and no log. The functions take records and bars as arguments; tests use synthetic
@@ -41,6 +43,11 @@ One `prediction` record per event and horizon (`+5`, `+20`), id `d1_forward_v1:<
 
 ## The return
 
+**Sessions.** Day +h is the h-th session actually held after day 0 (owner ruling 1): sessions that happened are
+counted, calendar slots never are. The caller passes the sessions held (the calendar at the look). The logged
+`entry_date` and `exit_date` are the plan at D. An unscheduled closure moves the exit and keeps the event. Each
+outcome carries the `exit_session` it was computed to.
+
 Holding one share bought at the entry open: for each later session through the exit, multiply the shares by that
 day's split factor, then reinvest that day's cash dividend at its close. Return = shares × exit close / entry open − 1.
 A split or dividend on the entry session is already in the open and is not counted. This equals rule 5's daily-return
@@ -48,14 +55,17 @@ chain (a test checks it). Decimal arithmetic, 34 digits. A missing bar makes the
 (`missing_bar`). A stored bar that cannot be priced (no entry open, a non-positive price or split factor, a negative
 dividend) is `UNAVAILABLE` as `unreadable_bar`: the first stored version is never replaced, and one bad bar must not
 stop the cell's one look. A company that stopped trading is `UNAVAILABLE` with the cause a stored filing states
-(acquired, delisted, unknown). Each cause is counted apart.
+(acquired, delisted, unknown). Each cause is counted apart, and every one counts toward the outcome limit (owner
+ruling 3). A missing SPY or sector-ETF bar is `missing_bar` as written; retries until the look and the morning check
+are outside this rule (owner ruling 5).
 
 ## The statistic
 
-- **Which events.** `look_events(..., matured_through)` takes the cell's events whose exit session is on or before
-  the last exit session matured at the look (its first scheduled capture after 20:00 New York time has run). The
-  same clock applies to every class, so input-excluded events enter rule 9's denominator on the same day as read
-  ones. `cell()` refuses an event past that date.
+- **Which events.** `look_events(..., matured_through, held)` takes the cell's events whose held day +h is on or
+  before the last exit session matured at the look (its first scheduled capture after 20:00 New York time has
+  run). The same clock applies to every class, dated from each event's day 0, so an input-excluded event enters
+  rule 9's denominator in the look its outcome would have been read in (owner ruling 2). `cell()` refuses an event
+  past that date, and an outcome computed to another exit. `counts.exit_moved_from_plan` says how many moved.
 - **One issuer per security.** Within a cell, one permanent id must always carry the same `issuer_cik`, or the cell
   is refused, so a writer cannot split one company's cluster unseen.
 - Net excess return = `side × (stock − sector ETF) − 2 × 10 bp`. SPY-relative alongside; 25 bp per side as the
@@ -70,8 +80,9 @@ stop the cell's one look. A company that stopped trading is `UNAVAILABLE` with t
   at most 10 %; statistic > 0 with bound > 0; top-quintile mean ≥ 0.5 % (+5) or 1 % (+20). Capacity is 1 % of the
   top quintile's median dollar volume. `verdict` is always `null`: the look and the §5.4 verdict are the contract's.
 - **Controls.** The declare-all baseline is the statistic's own. The reversal mirror (`-side`) is reported, never
-  judged. The ±60-session placebo and the shuffled-relationship control (§5.1) need other events and links and are not
-  computed here; see the proposal doc.
+  judged. The ±60-session placebo and the shuffled-relationship control (§5.1) are absent from e2-v3, a known gap
+  (owner ruling 4). They come as a separate rule, `d1.controls.v1`, registered before W₀. Every result names them
+  under `known_gaps`.
 
 ## Commands
 
