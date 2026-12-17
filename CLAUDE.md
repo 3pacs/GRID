@@ -2,7 +2,8 @@
 
 Read `AGENTS.md` first for shared agent instructions. Historical session entries
 are preserved in `docs/agent-history/AGENTS-legacy-20261125.md`; current task
-coordination stays in `.coordination.md`.
+coordination is one file per pull request under `.coordination/` (rule in
+`AGENTS.md`, "Deployment and handoff"). `.coordination.md` is frozen history.
 
 This file is the **always-on core**: identity, standing rules, non-negotiable guardrails,
 and a load-on-demand index. Heavy reference material lives in `docs/reference/` and is
