@@ -78,7 +78,9 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
 - The held sessions (owner rulings 1 and 2):
   - a closure inside the span, or on the planned entry, moves the exit, and a bar in a slot not held is never read;
   - a read event and an input-excluded event move into the same later look;
-  - an outcome computed to the planned exit is refused, as is a look date that is not a held session.
+  - an outcome computed to the planned exit is refused, as is a look date that is not a held session;
+  - a calendar that starts after day 0, or skips it, is refused;
+  - every outcome cause carries its exit session.
 - The record:
   - 29 malformed variants refused;
   - first id wins, malformed records quarantined;
@@ -99,7 +101,7 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
   - e2-v1 and e2-v2 unchanged;
   - the timer still runs e2-v1;
   - no ledger writer, no file opened, no `run`, no import of `analysis`, `ingestion` or `store` code.
-- **Mutation testing:** 59 hand-planted bugs, all caught.
+- **Mutation testing:** 65 hand-planted bugs, all caught.
 
 No price, outcome, decision log or holdout was read.
 
@@ -157,9 +159,20 @@ The owner adopted all five open rulings ("yes all 5", typed in the milestone con
    `UNAVAILABLE` (`missing_bar`). Bars are retried until the look, and the morning check flags the gaps. Both happen
    outside this rule.
 
-**Still for the later version that reads the live log** (the re-check's second note): its adapter computes
-`matured_through` by rule 7's capture clock, the same rule as the look trigger, and passes the held sessions from
-the calendar at the look.
+**Still for the later version that reads the live log** (the re-check's second note, and the third review's
+second note):
+- Its adapter computes `matured_through` by rule 7's capture clock, the same rule as the look trigger.
+- It passes the held sessions from the exchange calendar at the look, never the dates of stored bars. Otherwise a
+  missing bar would turn into a moved exit, and undo ruling 5.
+
+## Third review (ACCEPT_WITH_NOTES at d7c51ca2, comment 7814776393)
+
+- **Note 1, made:** each `UNAVAILABLE` cause (`missing_bar`, `unreadable_bar` and each stopped-trading cause)
+  carries its `exit_session`, and the tests now pin this.
+- **Note 2, made:** day 0 is always a regular session (§5.1), so `held_span` and `held_exit` require it among the held
+  sessions. A calendar that starts after day 0, or skips it, is refused instead of shifting every exit unseen.
+- **Note 3:** the code counts stopped trading toward the 10 % outcome limit (ruling 3, as the controller confirmed
+  from §10.9 rule 8). The owner's sign-off should say so explicitly.
 
 ## Decision log
 

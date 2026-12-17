@@ -20,7 +20,8 @@ happened, never as calendar slots. The record's ``entry_date`` and ``exit_date``
 D. An unscheduled closure inside the span pushes the exit one held session later and keeps the event.
 
 The caller gives two things:
-* the sessions actually held: the market calendar at the look, through at least the held day +h;
+* the sessions actually held: the exchange calendar at the look (never the dates of stored bars, or a missing bar
+  would move the exit), from day 0 or earlier through at least the held day +h;
 * the bars it is allowed to use: for each key, the first version stored in ``d1_price_bars`` that has its receipts
   (rule 8, "Which version").
 
@@ -114,10 +115,13 @@ def total_return(bars: Mapping[date, Bar], sessions: Sequence[date]) -> Decimal:
 def held_span(day0: date, horizon: int, held: Sequence[date]) -> list[date]:
     """Days +1 .. +h: the first ``horizon`` sessions of ``held`` (sessions actually held) after day 0.
 
-    Raises ``ValueError`` when ``held`` is not ascending and distinct, or holds fewer than ``horizon`` sessions after
-    day 0 (the horizon is not complete)."""
+    Raises ``ValueError`` when ``held`` is not ascending and distinct, does not hold day 0 (always a regular session,
+    §5.1, so a calendar that starts after it would shift every exit unseen), or holds fewer than ``horizon`` sessions
+    after day 0 (the horizon is not complete)."""
     if list(held) != sorted(set(held)):
         raise ValueError("held sessions must be an ascending list of distinct dates")
+    if day0 not in held:
+        raise ValueError("day 0 must be a held session: the calendar must start on or before day 0")
     span = [day for day in held if day > day0][:horizon]
     if len(span) != horizon:
         raise ValueError(f"fewer than {horizon} held sessions after day 0: the horizon is not complete")

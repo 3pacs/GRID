@@ -137,7 +137,14 @@ def _held_through(held: Sequence[date], matured_through: date) -> list[date]:
 
 
 def held_exit(decision: Decision, held_through: Sequence[date]) -> date | None:
-    """The event's held day +h among ``held_through`` (owner ruling 1), or ``None`` if it is not reached yet."""
+    """The event's held day +h among ``held_through`` (owner ruling 1), or ``None`` if it is not reached yet.
+
+    Day 0 is always a regular session (§5.1): one on or before the last held session must be among them, or the
+    calendar would shift the exit unseen, and ``ValueError`` is raised."""
+    if not held_through or decision.day0 > held_through[-1]:
+        return None
+    if decision.day0 not in held_through:
+        raise ValueError(f"{decision.prediction_id}: day 0 is not a held session (the calendar starts late or skips it)")
     span = [day for day in held_through if day > decision.day0][:decision.horizon]
     return span[-1] if len(span) == decision.horizon else None
 

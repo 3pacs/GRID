@@ -44,7 +44,8 @@ One `prediction` record per event and horizon (`+5`, `+20`), id `d1_forward_v1:<
 ## The return
 
 **Sessions.** Day +h is the h-th session actually held after day 0 (owner ruling 1): sessions that happened are
-counted, calendar slots never are. The caller passes the sessions held (the calendar at the look). The logged
+counted, calendar slots never are. The caller passes the sessions held: the exchange calendar at the look, never
+the dates of stored bars, from day 0 or earlier. A calendar without day 0 is refused. The logged
 `entry_date` and `exit_date` are the plan at D. An unscheduled closure moves the exit and keeps the event. Each
 outcome carries the `exit_session` it was computed to.
 

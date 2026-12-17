@@ -208,12 +208,16 @@ def test_a_missing_bar_is_unavailable_and_bad_bars_are_refused():
     full = _flat(span)
     gap = dict(full)
     del gap[span[3]]
-    out = O.outcome(d, span, full, full, gap)  # a missing SPY bar, as written (owner ruling 5)
-    assert (out.state, out.cause, out.stock) == (O.UNAVAILABLE, O.MISSING_BAR, None)
-    assert O.outcome(d, span, full, gap, full).cause == O.MISSING_BAR  # and a sector-ETF bar
-    assert O.outcome(d, span, full, full, full, stopped="acquired").cause == "acquired"
+    held = [d.day0, *span]
+    out = O.outcome(d, held, full, full, gap)  # a missing SPY bar, as written (owner ruling 5)
+    assert (out.state, out.cause, out.stock, out.exit_session) == (O.UNAVAILABLE, O.MISSING_BAR, None, span[-1])
+    out = O.outcome(d, held, full, gap, full)  # and a sector-ETF bar
+    assert (out.cause, out.exit_session) == (O.MISSING_BAR, span[-1])
+    for cause in O.STOP_CAUSES:
+        out = O.outcome(d, held, full, full, full, stopped=cause)
+        assert (out.state, out.cause, out.exit_session) == (O.UNAVAILABLE, cause, span[-1])
     with pytest.raises(ValueError):
-        O.outcome(d, span, full, full, full, stopped="bankrupt")
+        O.outcome(d, held, full, full, full, stopped="bankrupt")
     for bad in (O.Bar(D(0), D(1)), O.Bar(D(1), D(-1)), O.Bar(D(1), D(1), split_factor=D(0)),
                 O.Bar(D(1), D(1), div_cash=D(-1)), O.Bar(None, D(1)), O.Bar(D("NaN"), D(1))):
         with pytest.raises(O.BarError):
@@ -224,16 +228,22 @@ def test_the_span_is_the_first_h_held_sessions_after_day_0():
     d = _dec()
     span = _sessions(d.entry_date, 5)
     full = _flat(span + [span[-1] + timedelta(days=7)])
-    for wrong in (span[:4], [span[0]] * 5, list(reversed(span))):
+    for wrong in ([d.day0, *span[:4]], [d.day0] + [span[0]] * 5, [d.day0, *reversed(span)]):
         with pytest.raises(ValueError):
             O.outcome(d, wrong, full, full, full)
         with pytest.raises(ValueError, match="ascending|not complete"):
             O.held_span(d.day0, 5, wrong)
+    # a calendar that starts after day 0 (or skips it) would shift every exit: refused (day 0 is a session, §5.1)
+    for late_start in (span + [span[-1] + timedelta(days=7)], [d.day0 - timedelta(days=3), *span]):
+        with pytest.raises(ValueError, match="day 0"):
+            O.held_span(d.day0, 5, late_start)
+    span = [d.day0, *span]
     with pytest.raises(ValueError):
         O.outcome(_dec(cls=T.EXCLUDED, exclusion_kind="late"), span, full, full, full)
     out = O.outcome(d, span, full, _flat(span, close="101"), _flat(span, close="99"))
     assert (out.state, out.stock, out.sector_etf, out.spy) == (O.RESOLVED, 0, D("0.01"), D("-0.01"))
     assert out.exit_session == d.exit_date == span[-1]
+    span = span[1:]
     # sessions on or before day 0, and after day +h, are not in the span
     wide = _weekdays(d.day0 - timedelta(days=10), d.exit_date + timedelta(days=10))
     assert O.held_span(d.day0, 5, wide) == span
@@ -280,6 +290,11 @@ def test_a_closure_moves_every_class_into_the_same_later_look():
         R.cell([r, x], {r.prediction_id: _out(r, O.RESOLVED, D(0), D(0), D(0))}, matured_through=moved, held=held)
     with pytest.raises(ValueError, match="actually held"):
         R.cell([r, x], outcomes, matured_through=date(2027, 3, 4), held=held)
+    with pytest.raises(ValueError, match="day 0 is not a held session"):  # a calendar that starts late
+        R.cell([r, x], outcomes, matured_through=moved, held=held[1:])
+    with pytest.raises(ValueError, match="day 0 is not a held session"):
+        R.look_events([r, x], "D1-F1", 5, moved, held[1:])
+    assert R.look_events([r, x], "D1-F1", 5, date(2027, 2, 26), [date(2027, 2, 26), *held]) == []  # day 0 later
     with pytest.raises(ValueError, match="ascending"):
         R.look_events([r, x], "D1-F1", 5, moved, list(reversed(held)))
     plain = R.cell([r, x], {r.prediction_id: _out(r, O.RESOLVED, D(0), D(0), D(0))}, matured_through=planned,
@@ -576,9 +591,9 @@ def test_floors_count_top_quintile_events_and_their_weeks():
     assert checks["top_quintile_events_floor"] and checks["top_quintile_event_weeks_floor"]
     decisions, outcomes = _cell(rows[:199])
     assert _look(decisions, outcomes)["checks"]["top_quintile_events_floor"] is False
-    sunday = [(i, MON + timedelta(days=7 * (i % 59) + (6 if i % 2 else 0)), f"{i % 50 + 1:010d}", 5, 1, "0.01", "0",
+    friday = [(i, MON + timedelta(days=7 * (i % 59) + (4 if i % 2 else 0)), f"{i % 50 + 1:010d}", 5, 1, "0.01", "0",
                "0") for i in range(200)]
-    decisions, outcomes = _cell(sunday)  # a Sunday day 0 is in its Monday's week: 59 weeks
+    decisions, outcomes = _cell(friday)  # a Friday day 0 is in its Monday's week: 59 weeks
     assert _look(decisions, outcomes)["counts"]["top_quintile_event_weeks"] == 59
     # Weeks with only lower-quintile events do not count toward the 60.
     mixed = rows[:200] + [(1000 + i, MON + timedelta(days=7 * (60 + i)), "0000000999", 1, 1, "0", "0", "0")
@@ -637,7 +652,7 @@ def test_a_look_reads_every_class_by_one_maturity_clock():
     picked = R.look_events(early + late, "D1-F1", 5, cut, held)
     assert picked == early  # the excluded event enters with the read one; later exits and the +20 cell do not
     span = _sessions(early[0].entry_date, 5)
-    resolved = {early[0].prediction_id: O.outcome(early[0], span, *[_flat(span)] * 3)}
+    resolved = {early[0].prediction_id: O.outcome(early[0], [MON, *span], *[_flat(span)] * 3)}
     out = R.cell(picked, resolved, matured_through=cut, held=held)
     assert (out["counts"]["read"], out["counts"]["input_excluded"], out["matured_through"]) == (1, 1, cut.isoformat())
     with pytest.raises(ValueError, match="not in this look"):
@@ -663,10 +678,10 @@ def test_an_unreadable_stored_bar_is_unavailable_not_a_stopped_look():
     span = _sessions(d.entry_date, 5)
     full = _flat(span)
     bad = {**full, span[2]: O.Bar(None, D("-1"))}
-    out = O.outcome(d, span, full, bad, full)
-    assert (out.state, out.cause) == (O.UNAVAILABLE, O.UNREADABLE_BAR)
+    out = O.outcome(d, [d.day0, *span], full, bad, full)
+    assert (out.state, out.cause, out.exit_session) == (O.UNAVAILABLE, O.UNREADABLE_BAR, span[-1])
     no_open = {**full, span[0]: O.Bar(None, D("100"))}
-    assert O.outcome(d, span, no_open, full, full).cause == O.UNREADABLE_BAR
+    assert O.outcome(d, [d.day0, *span], no_open, full, full).cause == O.UNREADABLE_BAR
 
 
 def test_the_reversal_mirror_is_reported_and_not_judged():
