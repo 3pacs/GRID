@@ -206,6 +206,18 @@ def test_a_cutoff_earlier_than_the_latest_recorded_one_is_refused_before_any_lin
     assert same["unchanged"] == 1  # the same cutoff again is allowed
 
 
+def test_a_cutoff_between_two_recorded_cutoffs_is_refused(tmp_path: Path) -> None:
+    # note 1 on #1748: the latest cutoff is the max of the recorded ones, not the min
+    c1, c2 = AT + timedelta(hours=1), AT + timedelta(hours=3)
+    write(tmp_path, [card(tmp_path)], "c1", start=AT + timedelta(hours=2), cutoff=c1)
+    write(tmp_path, [card(tmp_path)], "c2", start=AT + timedelta(hours=4), cutoff=c2)
+    assert CR.last_cutoff(lines(tmp_path)) == c2
+    before = len(lines(tmp_path))
+    with pytest.raises(CR.CardRecordError, match="earlier than the latest recorded cutoff"):
+        write(tmp_path, [card(tmp_path)], "c3", start=AT + timedelta(hours=5), cutoff=AT + timedelta(hours=2))
+    assert len(lines(tmp_path)) == before
+
+
 @pytest.mark.parametrize("status", [None, "FAILED"])
 def test_only_runs_that_ended_ok_set_the_latest_cutoff(tmp_path: Path, status) -> None:
     _run(tmp_path, "unfinished", card(tmp_path), cutoff=AT + timedelta(hours=5), status=status)
