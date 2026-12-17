@@ -321,7 +321,7 @@ The load must land before B₀, not only before W₀. Otherwise the burn-in's ev
    - the `fetched` line's basis is `hdr.sgml/ims`.
 3. Anything else is v2's failure, recorded unchanged.
 
-**The rest is v2's.** These come through v2's own functions:
+**The rest is v2's.** Most of it is called from v2. `load`, `collect`, `code_identity` and the IMS path's `fetch_from_ims_header` are copies of v2's `load`, `collect`, `code_identity` and `fetch_from_header`, because v2's functions call their own module's names. `tests/test_d1_forward_venue_history_v3.py` pins each copy's difference from v2's code (docstrings aside, `VH.` prefixes read as v2's own names) and every name in it that resolves to something other than v2's object. A change to either side fails that test. What the rest keeps:
 - the companies, links and selection;
 - the date-only guard, which refuses a date-only filing within a year of `--until`;
 - the order of a run: a `load` refuses unless `dirty` is `false`, then the input checks, and only then the sweep;
@@ -330,6 +330,11 @@ The load must land before B₀, not only before W₀. Otherwise the burn-in's ev
 v3 writes under `producer: venue_history`, so its run record and run lock are v2's (`<run dir>/venue_history/`). A v3 run therefore never overlaps a v2 run, and the SEC-header step's `venue_open` check sees it.
 
 **`--retry-of RUN_ID`** reads only the CIKs in that run's `run_end.incomplete_ciks`. It refuses unless that run is a `venue_history` load that ended `OK` or `PARTIAL`, with the same `--company-list` and `--until`. A `BLOCKED` or `FAILED` run did not read every CIK. The narrowing only saves requests.
+
+**Who may qualify it.** A fresh Claude session that is none of these:
+- the author, `local_25591ab6-8b2d-46e3-a801-8b185374bdb5`;
+- the code reviewer of PR #1782, `7802e3ba-f457-41cd-9756-3cba23ed8060` (reached as `local_bc25cec4…`);
+- the research owner and merger, `local_940401da-340b-45c4-893e-c1980b2ac069`.
 
 **The record entry it needs once qualified** (do not add it before the verdict):
 - `version`: `d1-venue-history-v3`; `kind`: `producer`; `producer`: `venue_history`;

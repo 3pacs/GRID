@@ -27,12 +27,16 @@ guard) until a reviewer qualifies ``d1-venue-history-v3`` under §10.7 and it is
    the document's. The ``fetched`` line's basis is ``hdr.sgml/ims``.
 3. Anything else is v2's failure, recorded unchanged.
 
-**Everything else is v2's**, through v2's own functions: the companies, the links, the selection, the date-only
-instant (00:00:00 New York time of ``FILING-DATE``) and its guard (refused within a year of ``--until``), the order
-of a run (``run_start``; a ``load`` refuses unless ``dirty`` is ``false``; the input checks; only then the sweep),
-idempotence (an accession already stored by any version is never fetched again) and the run record. The run record
-and the run lock are v2's (``<run dir>/venue_history/``), so a v3 run can never overlap a v2 run, and the
-SEC-header step's ``venue_open`` check sees it.
+**Everything else is v2's**: the companies, the links, the selection, the date-only instant (00:00:00 New York
+time of ``FILING-DATE``) and its guard (refused within a year of ``--until``), the order of a run (``run_start``; a
+``load`` refuses unless ``dirty`` is ``false``; the input checks; only then the sweep), idempotence (an accession
+already stored by any version is never fetched again) and the run record. Most of it is called from v2. Four
+functions are copies of v2's, because v2's call its own module's names: :func:`load`, :func:`collect`,
+:func:`code_identity` and :func:`fetch_from_ims_header` (of v2's ``fetch_from_header``). Each copy's difference from
+v2's code, and every name in it that resolves to something other than v2's object, is pinned by
+``tests/test_d1_forward_venue_history_v3.py``. The run record and the run lock are v2's
+(``<run dir>/venue_history/``), so a v3 run can never overlap a v2 run, and the SEC-header step's ``venue_open``
+check sees it.
 
 **Retrying one run's failures** (``--retry-of RUN_ID``). The load reads only the CIKs that run reported in
 ``run_end.incomplete_ciks``. It refuses unless that run is a ``venue_history`` load that ended ``OK`` or ``PARTIAL``

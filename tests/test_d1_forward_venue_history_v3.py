@@ -8,8 +8,13 @@ database and no network.
 
 from __future__ import annotations
 
+import ast
+import builtins
+import difflib
 import hashlib
+import inspect
 import json
+import textwrap
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -71,6 +76,98 @@ def test_the_qualified_v2_file_is_untouched() -> None:
     for rel, want in v2["named_files"].items():
         assert hashlib.sha256((Path(__file__).parents[1] / rel).read_bytes()).hexdigest() == want, rel
     assert "ingestion/d1_forward/venue_history_v3.py" not in json.dumps(rec)  # not qualified: no entry yet
+
+
+class _AsV2(ast.NodeTransformer):
+    """``VH.name`` read as the bare ``name`` v2's own code writes."""
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        self.generic_visit(node)
+        if isinstance(node.value, ast.Name) and node.value.id == "VH":
+            return ast.copy_location(ast.Name(node.attr, node.ctx), node)
+        return node
+
+
+def _code(fn) -> ast.FunctionDef:
+    """``fn`` without its docstring, renamed ``_``, ``VH.`` prefixes dropped."""
+    f = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
+    assert isinstance(f, ast.FunctionDef)
+    first = f.body[0]
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        f.body = f.body[1:]
+    f.name = "_"
+    return _AsV2().visit(f)
+
+
+def _diff(v2_fn, v3_fn) -> list[str]:
+    a, b = (ast.unparse(_code(fn)).splitlines() for fn in (v2_fn, v3_fn))
+    return [ln for ln in difflib.unified_diff(a, b, lineterm="", n=0) if ln[:1] in "+-" and ln[:3] not in ("---", "+++")]
+
+
+def _rebound(v3_fn) -> list[str]:
+    """The global names ``v3_fn`` writes bare that resolve in v3 to something other than v2's object."""
+    f = ast.parse(textwrap.dedent(inspect.getsource(v3_fn))).body[0]
+    local = {a.arg for a in ast.walk(f) if isinstance(a, ast.arg)}
+    local |= {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    local |= {n.name for n in ast.walk(f) if isinstance(n, (ast.FunctionDef, ast.ExceptHandler)) and n.name}
+    bare = {n.id for n in ast.walk(f) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - local - {"VH"}
+    return sorted(n for n in bare if not hasattr(builtins, n) and getattr(V3, n) is not getattr(VH, n, None))
+
+
+_LOAD_SIG = ("def _(engine: Any, read: Any, fetch: EC.Fetch, root: Path, *, company_list_session: date, until: date, "
+             "dry_run: bool=False, keep_raw: bool=True, limit: int | None=None, run_id: str | None=None")
+_RUN_START = ("        log.write('run_start', mode=mode, started_db=_iso(started), "
+              "company_list=company_list_session.isoformat(), until=until.isoformat(), "
+              "until_utc=_iso(until_instant(until)), limit=limit, code=code, "
+              "collector_at_until=_collector_at(root, until)")
+_GOT = ("    return Got(EC.Fetched(row, hashlib.sha256(hb).hexdigest(), None if doc_bytes is None else "
+        "hashlib.sha256(doc_bytes).hexdigest(), status, raw), ")
+
+#: (v2's function, v3's copy, v3's lines against v2's, the names v3 rebinds). Docstrings are not pinned.
+COPIES = [
+    (VH.collect, V3.collect, [], ["fetch_venue_filing"]),
+    (VH.code_identity, V3.code_identity, [], ["CODE"]),
+    (VH.load, V3.load, [
+        f"-{_LOAD_SIG}) -> dict:",
+        f"+{_LOAD_SIG}, retry_of: str | None=None) -> dict:",
+        f"-{_RUN_START})",
+        f"+{_RUN_START}, retry_of=retry_of)",
+        ("+            only = None if retry_of is None else set(retry_ciks(root, retry_of, "
+         "company_list_session=company_list_session, until=until))"),
+        "+            if only is not None:",
+        ("+                counts.update(retry_of=retry_of, retry_ciks=len(only), "
+         "retry_ciks_unlinked=sorted(only - set(ciks)))"),
+        "+                ciks = [k for k in ciks if k in only]",
+    ], ["PRODUCER_VERSION", "code_identity", "collect", "retry_ciks"]),
+    (VH.fetch_from_header, V3.fetch_from_ims_header, [
+        "-    nodash = accession.replace('-', '')",
+        "-    url = HDR_URL.format(cik=int(cik), nodash=nodash, acc=accession)",
+        "+    url = hdr_url(accession, cik)",
+        "-    h = parse_hdr_sgml(hb, accession)",
+        "+    h = parse_ims_header(hb, accession)",
+        f"-{_GOT}HEADER, h.date_only)",
+        f"+{_GOT}IMS_HEADER, h.date_only)",
+    ], ["IMS_HEADER", "hdr_url", "parse_ims_header"]),
+]
+
+
+@pytest.mark.parametrize(("v2_fn", "v3_fn", "lines", "rebound"), COPIES, ids=[c[1].__name__ for c in COPIES])
+def test_each_copy_of_v2s_code_differs_from_v2_only_as_pinned(v2_fn, v3_fn, lines: list[str],
+                                                              rebound: list[str]) -> None:
+    """v3's copies of v2's functions: their code against v2's (a change to either side fails here), and the names
+    that resolve to v3's own objects. Every other name is v2's object (``VH.x``, or the same import)."""
+    assert _diff(v2_fn, v3_fn) == lines
+    assert _rebound(v3_fn) == rebound
+
+
+def test_the_copies_are_every_v3_function_that_shares_a_name_with_v2() -> None:
+    def functions(mod) -> set[str]:
+        return {n for n, o in vars(mod).items() if inspect.isfunction(o) and o.__module__ == mod.__name__}
+
+    shared = functions(V3) & functions(VH)
+    # fetch_venue_filing wraps v2's (it calls VH.fetch_venue_filing); main is v3's command line.
+    assert shared == {c[1].__name__ for c in COPIES} - {"fetch_from_ims_header"} | {"fetch_venue_filing", "main"}
+    assert "VH.fetch_venue_filing(once," in inspect.getsource(V3.fetch_venue_filing)
 
 
 # ------------------------------------------------------------------------------- 1994-1995 pages, as EDGAR serves them
@@ -213,6 +310,41 @@ def test_a_page_v3_cannot_read_is_refused_as_v2_refuses_it(page: bytes, why: str
     acc, cik = "0000999001-03-000001", "0000999001"
     with pytest.raises(EC.HeaderError, match=why):
         _get(V3, FakeSEC({V3.hdr_url(acc, cik): page}), acc, cik, "")
+
+
+@pytest.mark.parametrize(("doc", "served", "status"), [
+    ("", False, "NOT_FOUND"),         # the full submission .txt is a 404
+    ("d1.paper", False, "PAPER"),     # a paper filing: no document to read, nothing asked for it
+    ("", True, "OK"),
+])
+def test_the_ims_paths_document_is_read_as_v2s_header_path_reads_it(doc: str, served: bool, status: str) -> None:
+    acc, cik = "0000999001-03-000001", "0000999001"
+    doc_url = f"https://www.sec.gov/Archives/edgar/data/999001/000099900103000001/{acc}.txt"
+    body = b"<DOCUMENT>Common Stock, New York Stock Exchange</DOCUMENT>"
+    got = {}
+    for mod, wrap in ((VH, "SEC"), (V3, "IMS")):
+        page = _hdr_page(acc, wrap, None).replace(b"<TYPE>15-12B", b"<TYPE>8-A12B")
+        sec = FakeSEC({V3.hdr_url(acc, cik): page} | ({doc_url: body} if served else {}))
+        got[wrap] = (_get(mod, sec, acc, cik, doc), page, sec.asked)
+    (a, _, a_asked), (b, ims, b_asked) = got["SEC"], got["IMS"]
+    f = b.fetched
+    assert b.basis == V3.IMS_HEADER and b.date_only and f.document_status == a.fetched.document_status == status
+    assert b_asked == a_asked and (doc_url in b_asked) is (status != "PAPER")
+    assert f.row["cover_12b"] == a.fetched.row["cover_12b"] == EC.venue_reading(
+        "8-A12B", f.row["acceptance_utc"], body if served else None, status)
+    assert f.document_sha256 == (hashlib.sha256(body).hexdigest() if served else None)
+    assert f.row["body_sha256"] == hashlib.sha256(ims + (body if served else b"")).hexdigest()
+    assert f.raw == {VH.HEADER: ims} | ({"document": body} if served else {})
+
+
+def test_the_ims_path_refuses_a_primary_document_that_is_not_a_plain_file_name() -> None:
+    acc, cik = "0000999001-03-000001", "0000999001"
+    for mod, wrap in ((VH, "SEC"), (V3, "IMS")):
+        page = _hdr_page(acc, wrap, None).replace(b"<TYPE>15-12B", b"<TYPE>8-A12B")
+        sec = FakeSEC({V3.hdr_url(acc, cik): page})
+        with pytest.raises(EC.HeaderError, match="not a plain file name"):
+            _get(mod, sec, acc, cik, "sub/d1.htm")
+        assert not any(u.endswith("d1.htm") for u in sec.asked)  # refused before any request for it
 
 
 def test_an_ims_page_with_no_acceptance_is_date_only_and_one_with_it_is_timed() -> None:
