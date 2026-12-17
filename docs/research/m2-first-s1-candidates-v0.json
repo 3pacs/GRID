@@ -1,6 +1,20 @@
 {
   "schema": "m2-s1-candidates/1",
   "status": "PROPOSED",
+  "revision": 2,
+  "answers_review": {
+    "verdict": "REQUEST_CHANGES at 5ad7ab07",
+    "url": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7820699795",
+    "changes": {
+      "1": "M2-LIQ-1 list ends in a catch-all HOLD; DUR and PUB lists made explicit catch-alls too",
+      "2": "M2-DUR-1 lever reads each label's latest vintage known at the decision instant, with a declared ex-dividend rule; pairing and availability measured from metadata only",
+      "3": "C1a scores UNAVAILABLE 0 in both arms; CONTROL_UNPARSEABLE and UNAVAILABLE count toward rule 1",
+      "4": "after-2027 manifest named, with builder, exporter and check; market-state pin dependency stated",
+      "5": "first stored d1_price_bars version through reader.read_bars; revised-bar fixture cases; beta source and minimum history named",
+      "6": "M2-LIQ-1 L1 and L2 defined per link day, with j* and k*",
+      "7": "C2 uses a Wilson bound on an effective n with floors 500 / 60 and a pooled C2-ALL cell; re-grade days D+1..D+10"
+    }
+  },
   "drafted": "2026-12-17",
   "drafted_by": "research owner (Claude)",
   "issues": [
@@ -21,7 +35,8 @@
       "research_findings_current: family, area, kind, status, window, rule text (no effect, interval, t or verdict column)",
       "publication_review_runs / publication_claim_verdicts: counts, publication days, column names, distinct claims by claim_type x channel x instrument (no verdict, evidence or root cause)",
       "raw_series: counts, last observation date and pull times for FRED and ETF inputs (no values)",
-      "market_state_daily: row count, date range, variable names (no values)"
+      "market_state_daily: row count, date range, variable names (no values)",
+      "revision 2: raw_series YF:TLT:adj_close and YF:TLT:close for 2026, obs_date, source_id, pull_timestamp and payload pull_run_id only (no values)"
     ],
     "not_read": [
       "any return, price value, verdict, effect or outcome of a registered look",
@@ -39,7 +54,17 @@
     }
   },
   "shared": {
-    "calendar": "pinned XNYS manifests (factory_session_calendar.PINS)",
+    "calendar": {
+      "pins": "factory_session_calendar.PINS; forward part factory-xnys-2026-11-11-2027-12-31.json ends 2027-12-31",
+      "after_2027": {
+        "manifest": "m2-xnys-2028-01-01-2030-12-31.json (1096 days, the reader's limit)",
+        "added": "by the registration of M2-DUR-1 or M2-LIQ-1, before W0",
+        "builder": "scripts/build_factory_calendar_manifest.py with exchange_calendars 4.11.2, pandas 2.3.3, numpy 2.5.4, tzdata 2026.6, bounds 2026-01-01..2030-12-31",
+        "check": "rebuild 2026-11-11:2027-12-31 first and compare sessions with the reviewed part; then pin the new file's sha256 in the registered record",
+        "unscheduled_closure": "a listed session the exchange later closes has no bar: UNAVAILABLE_PRICE, counted; the manifest is never edited"
+      },
+      "market_state_dependency": "the market-state record refuses days after 2027-12-31 until its own pins are extended (the market-state owner's change); until then later decisions read REGIME_UNKNOWN, counted, and rule 1 holds on it; the registration states whether the extension is in place"
+    },
     "iso_week": "ISO week of a New York date",
     "costs": {
       "model": "e2-costs-v1",
@@ -49,6 +74,7 @@
       "sensitivity": "2x"
     },
     "fund_total_returns": "d1_price_bars raw bars (close, open, cash dividend, split factor) for SPY and the 11 Select Sector SPDRs, evals/e2v3/d1_outcome.total_return arithmetic; missing bar -> UNAVAILABLE_PRICE, counted, never filled",
+    "bar_version": "first version stored for its key (as D0 §10.9 rule 8), read through ingestion/d1_forward/reader.read_bars at R with D1's qualified producer versions; status other than VISIBLE (missing, UNPROVEN, INCONSISTENT) -> UNAVAILABLE_PRICE; a later version is REVISED_BAR_REPORTED, never used; every S3 fixture has a revised-bar case",
     "regime_reader": "intelligence/regime/market_state_reader.read_decision_record at the decision instant; usable only with status ok and a finite value; else REGIME_UNKNOWN",
     "uncertainty": "block bootstrap B 10000, percentile intervals; one-sided p = share of bootstrap means on the wrong side of 0; verdict on BH q over the declared family (offline_research_proof.bh_adjusted)",
     "power": "placeholder variances, flagged; floors fixed regardless; MDE at 80 % power, worst-case BH level",
@@ -100,6 +126,7 @@
         "rule": "values in force on main at registration are recorded; C1 and C2 are deterministic extractions (stored overall_direction; figure regex table); C3 also pins the run's extraction_models, other sets are OUT_OF_SETUP for C3 only, counted"
       },
       "read_instant_R": "2027-07-15T12:00:00Z",
+      "read_instant_reason": "longest horizon D+9; publication day D is graded on D+1..D+10 at 11:35Z (look-back yesterday-9..yesterday); the last cohort day 2027-06-30 is last graded 2027-07-10",
       "read_and_witness": {
         "transaction": "REPEATABLE READ READ ONLY on the primary, snapshot acquired at or after R",
         "step_1_identities": "all publication_review_runs rows for cohort days (id, review_sha256, graded_at, publication_day, supersedes_run_id) = positive witnesses; then claim identities of the selected runs (publication_id, claim_sha256, channel, claim_type, instrument, stated_at, horizon_end); written and hashed as the frozen run and claim set",
@@ -132,7 +159,7 @@
           "instrument": "SPY",
           "horizon": "first session on/after stated NY date + 3 calendar days",
           "channel": "thesis_snapshots",
-          "rule": "row score s: confirmed 1, partially_confirmed 0.5, refuted 0, UNAVAILABLE 0; control K1 (always bullish) scored on the grader's recorded move for the row; day value d = mean(s - s_K1) over the day's denominator rows",
+          "rule": "row score s: confirmed 1, partially_confirmed 0.5, refuted 0, UNAVAILABLE 0; control K1 (always bullish) scored on the grader's recorded move for the row; an UNAVAILABLE row has no recorded move and scores 0 in both arms (d = 0), staying in the denominator as a non-success (M2 §2.2); CONTROL_UNPARSEABLE applies only to a PRESENT row whose recorded move cannot be parsed: dropped from both arms, counted, and counted toward rule 1; day value d = mean(s - s_K1) over the day's denominator rows",
           "sensitivity": "partial scored 0",
           "effect": "mean d > 0"
         },
@@ -143,6 +170,7 @@
           "instrument": "SPY",
           "horizon": "row's horizon session",
           "channel": "thesis_snapshots",
+          "bars": "shared.bar_version",
           "rule": "each matured bullish/bearish row: side +-1 in SPY, entry first SPY close strictly after stated_at, exit the horizon-session close, close-to-close total return from d1_price_bars, net = side x TR - 6 bp; exit <= entry session -> NOT_TRADABLE; neutral -> NEUTRAL_NO_TRADE; day value = mean over positions",
           "effect": "mean net per day > 0",
           "economic_threshold_bp": 15
@@ -152,7 +180,7 @@
           "role": "quality",
           "claim_type": "data_quality",
           "horizon": "at statement (stated_at + 1 min)",
-          "instruments": [
+          "cells": [
             "^VIX",
             "^GSPC",
             "^VIX9D",
@@ -160,10 +188,12 @@
             "^IXIC",
             "T10Y2Y",
             "DGS2",
-            "OTHER"
+            "OTHER",
+            "C2-ALL"
           ],
+          "m": 9,
           "rule": "refuted share of matured figure claims",
-          "verdict": "PASS if one-sided upper bound <= 5 %; FAIL if lower bound > 5 %; else HOLD_QUALITY; HOLD_QUALITY also if UNKNOWN rows exceed 10 % of the cell"
+          "verdict": "PASS if the Wilson upper bound <= 5 %; FAIL if the Wilson lower bound (same level) > 5 %; else HOLD_QUALITY; HOLD_QUALITY also if UNKNOWN rows exceed 10 % of the cell"
         },
         {
           "id": "C3",
@@ -201,7 +231,8 @@
           "run committed after R never enters the frozen set",
           "head run graded before a row's horizon -> NOT_ASSESSED",
           "duplicate claim_sha256 in one publication counted once (DUPLICATE_CLAIM)",
-          "missing endpoint graded after the horizon -> UNAVAILABLE, in the denominator"
+          "missing endpoint graded after the horizon -> UNAVAILABLE, in the denominator",
+          "a second stored version of an SPY bar leaves C1b unchanged"
         ],
         "disclosed_limits": [
           "close evidence dated by observation date (L7)",
@@ -215,17 +246,15 @@
         "C1a_C2": "accuracy measures, no trade, cannot make GO alone"
       },
       "uncertainty_S5": {
-        "method": "block bootstrap, percentile",
+        "method": "block bootstrap, percentile (C1a, C1b)",
         "B": 10000,
         "blocks": {
           "C1a": "ISO week of publication date",
-          "C1b": "ISO week of publication date",
-          "C2": "publication day"
+          "C1b": "ISO week of publication date"
         },
         "seeds": {
           "C1a": 20270104,
-          "C1b": 20270105,
-          "C2": 20270106
+          "C1b": 20270105
         },
         "bh_family": {
           "name": "F_PUB",
@@ -236,7 +265,11 @@
           "q": 0.05,
           "sides": "one-sided > 0"
         },
-        "C2_bound": "one-sided at 1 - 0.025/8, per instrument cell, outside the discovery family"
+        "C2_bound": {
+          "method": "Wilson score",
+          "level": "one-sided 1 - 0.025/9 per cell, outside the discovery family",
+          "effective_n": "n / DE_hat, DE_hat = 1 + (mean cluster size - 1) x ICC_hat, one-way ANOVA estimator over publication-day clusters, computed at the look, floored at 1"
+        }
       },
       "regimes_S6": {
         "splits": [
@@ -263,9 +296,10 @@
           "mde": "about 0.55 % per position"
         },
         "C2": {
-          "claims_per_instrument": 250,
-          "days_per_instrument": 40,
-          "note": "upper bound about 4.4 % at a true 1 % refuted share, design effect 2"
+          "claims_per_cell": 500,
+          "days_per_cell": 60,
+          "note": "Wilson upper bound about 4.7 % at a true 1 % refuted share, DE 2, n 500 (PASS reachable); at n 250 about 7.4 % (not reachable); normal approximation 3.4 % is not the declared method",
+          "expected": "only C2-ALL (about 1600) and ^VIX (about 570) reach their floors; other instrument cells expected UNDERPOWERED"
         },
         "C3": {
           "per_cell": 100,
@@ -283,11 +317,11 @@
       "go_hold_retire": {
         "note": "first matching rule wins (D0 §5.4 form)",
         "rules": [
-          "HOLD: DAY_INELIGIBLE + DAY_FORKED > 10 % of cohort days, or NOT_ASSESSED > 10 % of C1 matured rows, or UNAVAILABLE_PRICE > 10 % of C1b positions, or UNKNOWN > 1 % of C1 rows",
+          "HOLD: DAY_INELIGIBLE + DAY_FORKED > 10 % of cohort days, or NOT_ASSESSED, UNAVAILABLE or CONTROL_UNPARSEABLE each > 10 % of C1 matured rows, or UNAVAILABLE_PRICE > 10 % of C1b positions, or UNKNOWN > 1 % of C1 rows",
           "HOLD: C1a or C1b UNDERPOWERED",
           "RETIRE: C1a FAIL and C1b FAIL (report: thesis direction is not cited as a forecast; stays published as narrative)",
           "GO: C1a PASS and C1b PASS and C1b mean net >= +15 bp (candidate report: the owner may register thesis direction as an E2 stream, L6, new E2 version)",
-          "HOLD: C1a and C1b disagree, or C1b below +15 bp"
+          "HOLD (catch-all): every other case, including C1a and C1b disagreeing and C1b below +15 bp"
         ],
         "outside": "C2 verdicts reported alongside, never in this list"
       },
@@ -318,7 +352,20 @@
         "decision_instant": "15 min before the open of t+1"
       },
       "lever": {
-        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1, both labels from one GRID pull of YF:TLT:adj_close: the latest SUCCESS pull at or before the decision instant, after t's close, carrying both labels; none -> EXCLUDED_INPUT",
+        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1 from YF:TLT:adj_close (the series stock_bond_corr reads); each label its latest SUCCESS vintage pulled at or before the decision instant (LATEST_AS_OF, as read_window_known_at); label t's vintage must be a completed close pulled after t's close (read_completed_closes boundary); otherwise EXCLUDED_INPUT",
+        "why_not_one_pull": "yfinance_pull rewrites an earlier label only when its value or payload changed, so a pull after t's close normally carries t alone; metadata only (labels, sources, pull timestamps, no values), 239 sessions of 2026: one pull held t and t-1 between t's close and the next decision instant on 38",
+        "availability_measured": {
+          "2026_sessions": 239,
+          "t_completed_by_next_decision_instant": 155,
+          "jan_feb": "0 of 39 (before the daily capture)",
+          "sep_to_mid_dec": "71 of 75",
+          "oct_to_mid_dec": "53 of 53"
+        },
+        "ex_dividend_rule": "Tiingo restates earlier adj_close when a dividend goes ex; the writer rewrites changed labels, so the pull that first holds t's completed close also rewrites t-1 on TLT's ex-date and the two latest vintages share a basis; checked at the look from pull timestamps only: a t-1 vintage pulled before t's and rewritten by a later pull (after the decision instant) is BASIS_RESTATED_LATE, counted, fire kept as decided",
+        "sensitivities": [
+          "drop BASIS_RESTATED_LATE fires",
+          "drop fires decided on the first NYSE session of a calendar month (TLT's usual ex-date; assumed, not read)"
+        ],
         "z_t": "trailing-robust/1 daily-fast robust z vs the same-rule returns of the 252 sessions strictly before t (min 120), as known at the decision instant (intelligence/regime/baseline.py)",
         "fire": "|z_t| >= 1.0"
       },
@@ -341,7 +388,10 @@
         }
       ],
       "hold": "open of t+1 to close of t+5, equal notional, total returns from d1_price_bars (e2v3 arithmetic)",
-      "sensitivity": "beta-hedged P1, trailing 252-session beta known at the decision instant; costs at 2x",
+      "sensitivity": {
+        "beta_hedged_P1": "reported, never a verdict; beta from daily total returns of XLU, XLRE and SPY in d1_price_bars (first stored versions, stored by the decision instant) over the 252 sessions strictly before t, minimum 120; capture began December 2026, so fires before about mid-2027 are BETA_UNAVAILABLE, counted",
+        "costs": "2x"
+      },
       "selector": {
         "input": "stock_bond_corr (60-session SPY-TLT return correlation) from read_decision_record at the decision instant",
         "POS": "> 0",
@@ -364,7 +414,9 @@
           "late TLT pull -> EXCLUDED_INPUT",
           "revised adj_close vintage after the instant ignored",
           "missing fund bar -> UNAVAILABLE_PRICE",
-          "two pulls with the same labels: latest at or before the instant"
+          "a second stored version of a fund bar leaves the result unchanged",
+          "two pulls with the same labels: latest at or before the instant",
+          "an ex-date pull rewriting t-1 alongside t gives the same-basis ratio; a late restatement after the instant counts BASIS_RESTATED_LATE"
         ],
         "clocks": "TLT label t (1), its pull (3, standing in for availability forward, D0 §2.3), decision instant (6)"
       },
@@ -470,7 +522,7 @@
           "GO-SELECTED: T1 PASS, T2 PASS, POS mean net >= +20 bp (playbook entry 'P1 in POS only', candidate report)",
           "GO-PLAY: T1 PASS, >= +20 bp, T2 FAIL (P1 unconditional; selector not shown)",
           "HOLD-REGIME: T1 FAIL, T2 PASS (a regime-only play is a new registration on new data)",
-          "HOLD: below the economic threshold"
+          "HOLD (catch-all): every other case, including results below an economic threshold"
         ]
       },
       "budget_S4_section4": {
@@ -501,31 +553,28 @@
       "entry": "s_w = first NYSE session whose open is >= 15 min after the latest pull_timestamp of the three inputs for d_w and after the H.4.1 release (Thu 16:30 ET); inputs not in by the next Wednesday -> EXCLUDED_INPUT",
       "chain_3_2": {
         "applies": true,
+        "link_days": "NYSE sessions s_w..s_w+4 that are not Federal Reserve holidays (pandas.tseries.holiday.USFederalHolidayCalendar), numbered j = 0..J (J <= 4); the pre-window is the 5 link days before s_w by the same rule",
         "links": [
           {
             "id": "L1",
             "name": "funding",
-            "observable": "mean(SOFR - IORB) over s_w..s_w+4 minus mean over the 5 sessions before s_w, bp",
+            "observable_per_link_day": "L1_j = mean(SOFR - IORB) over link days 0..j minus the pre-window mean, bp",
+            "delta_f": "L1_J",
             "clock": "FRED daily",
-            "lag_window_sessions": [
-              0,
-              4
-            ],
             "predicted": "rises on a drain",
-            "move_bp": 1
+            "move_bp": 1,
+            "crossing": "j* = first link day with L1_j >= 1 bp in the predicted direction"
           },
           {
             "id": "L2",
             "name": "credit",
-            "observable": "BAMLH0A0HYM2 at s_w+4 minus at s_w-1, bp",
+            "observable_per_link_day": "L2_k = BAMLH0A0HYM2 on link day k minus on the last pre-window link day, bp",
+            "delta_c": "L2_J",
             "clock": "FRED daily",
-            "lag_window_sessions": [
-              0,
-              4
-            ],
             "predicted": "widens on a drain",
             "move_bp": 5,
-            "order": "first crossing session k >= L1's j"
+            "crossing": "k* = first link day with L2_k >= 5 bp in the predicted direction",
+            "order": "k* >= j*"
           },
           {
             "id": "T",
@@ -535,10 +584,10 @@
             "predicted": "falls on a drain"
           }
         ],
-        "coverage": "a SUCCESS observation for every session of the window, pulled by R, shown by a receipt",
+        "coverage": "a SUCCESS observation for every link day of the window and pre-window, pulled by R, shown by a receipt",
         "events": "A-weeks: |z_w| >= 1",
         "states": {
-          "CONFIRMED": "L1 then L2 then T in order, predicted signs, inside windows",
+          "CONFIRMED": "j* and k* both exist with k* >= j*, and T has the predicted sign at s_w+4",
           "BROKEN_LINK": "matured window with receipted coverage only",
           "LINK_PENDING": "window not matured",
           "LINK_UNOBSERVABLE": "coverage unverified or gapped"
@@ -568,7 +617,9 @@
         "fixture": [
           "late H.4.1 -> EXCLUDED_INPUT",
           "revised WALCL vintage after the instant ignored",
-          "missing SOFR session -> LINK_UNOBSERVABLE",
+          "missing SOFR link day -> LINK_UNOBSERVABLE",
+          "a Columbus Day session in the window is not a link day",
+          "a second stored version of an SPY bar leaves T unchanged",
           "duplicate pull: latest at or before the instant"
         ],
         "clocks": "d_w (1), H.4.1 release (2), pull (3), decision instant (6); SOFR, IORB, HY OAS are outcome clocks read at R (D0 §2.2)"
@@ -643,7 +694,8 @@
           "HOLD: beta_3 or E UNDERPOWERED",
           "RETIRE: beta_3 FAIL and E FAIL (net liquidity retired as a trading lever; stays a descriptive state variable)",
           "GO: beta_3 PASS, E PASS, E >= +25 bp, and the chain CONFIRMED in >= 50 % of A-weeks with every link observable; without the chain HOLD (mechanism not shown, §3.2.5)",
-          "HOLD: the cells disagree"
+          "HOLD: the cells disagree",
+          "HOLD (catch-all): every other case, including beta_3 and E both PASS with E below +25 bp (below the economic threshold)"
         ]
       },
       "budget_S4_section4": {
