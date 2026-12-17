@@ -1418,10 +1418,10 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `loguru`, `requests`, `sqlalchemy`, `time`, `typing`
 **Imported by:** `intelligence/scheduler.py`
 
-#### `ingestion/altdata/credit_index_proxies.py` — 581 LOC
+#### `ingestion/altdata/credit_index_proxies.py` — 690 LOC
 **Docstring:** GRID credit-index proxy ingestion module (CAT-7 / CAT-13 / CAT-42).
-**Functions:** `CreditProxySnapshot`, `CreditIndexBasis`, `compute_ig_hy_basis`, `CreditIndexProxiesPuller`, `run_credit_index_proxies_puller`
-**Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `json`, `loguru`, `requests`, `sqlalchemy`, `typing`
+**Functions:** `CreditProxySnapshot`, `CreditIndexBasis`, `compute_ig_hy_basis`, `ig_hy_basis_unavailable`, `CreditIndexProxiesPuller`, `run_credit_index_proxies_puller`
+**Reads:** `__future__`, `config`, `dataclasses`, `datetime`, `db`, `ingestion`, `json`, `loguru`, `requests`, `sqlalchemy`, `store`, `typing`
 **Imported by:** `intelligence/scheduler.py`
 
 #### `ingestion/altdata/crypto_etf_flows.py` — 122 LOC
