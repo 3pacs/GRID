@@ -56,8 +56,16 @@ run record (``ingestion/d1_forward/universe_run.py``), after replaying at D ever
 * the source names the run, its producer version, the decision line's sha256 and the run end's sha256;
 * only a session's **decision log** counts: its first ``decide`` run that ended ``OK`` (as
   ``universe_run.decision_log`` says), among runs that ended by C, by a producer version the read accepts. A
-  rerun is not the log. A run record file whose hash chain does not verify gives no link at all (fails closed),
-  and the run line reports it.
+  rerun is not the log. Each run-record file is read, and its hash chain checked, only up to its first line
+  written after C. A file whose chain does not verify up to there gives no link at all (fails closed), and the run
+  line reports it. A break written after C does not change a read at C (review note 4 on #1744).
+
+**What a link's decision carries** (review note 3 on #1744). ``decision`` copies the decision line's family,
+class, status, exclusion kind, reason, sector and day 0. Some of these are states the identity run derived at D
+from price inputs proven by D: ``OUTSIDE_BELOW_FLOOR`` / ``BELOW_FLOOR`` (the 60-session median dollar volume),
+``NOT_ELIGIBLE`` / ``ZERO_DAY0_MOVE`` (the day-0 move), and the input-exclusion kinds. They are inputs at D under
+contract §2.1, never outcomes (§2.2): no price after day 0's close enters them. The numbers behind them (the
+median dollar volume, per-bar price states) are not carried.
 
 Only F1 and F2 8-Ks get a decision, at their own D. Any other event, or one not yet decided at C, has no link.
 
@@ -239,16 +247,45 @@ def _t(v: str) -> datetime:
     return t.astimezone(UTC)
 
 
-def _record_lines(root: Path) -> tuple[list[dict], list[str]]:
-    """Every line of the universe run's record files, and why any file's hash chain does not verify."""
+def _chain_prefix(path: Path, at: datetime) -> tuple[list[dict], str | None]:
+    """The lines of one run-record file up to the first line whose ``at`` is after ``at``, each checked as
+    ``store.verify_chain`` checks it (its ``sha256``, ``prev_sha256`` and ``seq``), and the first fault among them.
+    Lines after that point are neither read nor checked, so a break written after ``at`` never changes a read at
+    ``at`` (review note 4 on #1744)."""
+    out: list[dict] = []
+    prev, seq = ST.GENESIS, 0
+    for n, line in enumerate(path.read_text(encoding="ascii").splitlines(), start=1):
+        if not line.strip():
+            return out, f"line {n}: blank"
+        try:
+            body = json.loads(line)
+            if _t(body["at"]) > at:
+                break
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return out, f"line {n}: not a run-record line"
+        check = {k: v for k, v in body.items() if k != "sha256"}
+        if ST._line_sha(check) != body.get("sha256"):  # the store's own canonical line hash
+            return out, f"line {n}: sha256 does not hash the line"
+        if body.get("prev_sha256") != prev:
+            return out, f"line {n}: prev_sha256 does not name the previous line"
+        if body.get("seq") != seq + 1:
+            return out, f"line {n}: seq {body.get('seq')} after {seq}"
+        prev, seq = body["sha256"], int(body["seq"])
+        out.append(body)
+    return out, None
+
+
+def _record_lines(root: Path, at: datetime) -> tuple[list[dict], list[str]]:
+    """The universe run's record lines known at ``at`` (:func:`_chain_prefix`, file by file in date order), and
+    why any file's chain up to ``at`` does not verify."""
     lines: list[dict] = []
     problems: list[str] = []
     for path in sorted((Path(root) / UNIVERSE_RUN).glob("runs-*.jsonl")):
-        errs = ST.verify_chain(path)
-        if errs:
-            problems.append(f"{path.name}: {errs[0]}")
+        got, fault = _chain_prefix(path, at)
+        if fault:
+            problems.append(f"{path.name}: {fault}")
             continue
-        lines += [json.loads(x) for x in path.read_text(encoding="ascii").splitlines() if x.strip()]
+        lines += got
     return lines, problems
 
 
@@ -270,8 +307,8 @@ def decision_logs_as_of(lines: Sequence[Mapping[str, Any]], at: datetime,
 def decision_links(root: Path, at: datetime, accepted: Iterable[str]) -> tuple[dict[str, tuple[E.Link, ...]],
                                                                                 list[str]]:
     """One ``SECURITY`` link per decided event (module docstring), by accession, as of ``at``; and the problems
-    that withheld links. A file whose chain does not verify withholds every link."""
-    lines, problems = _record_lines(root)
+    that withheld links. A file whose chain does not verify up to ``at`` withholds every link."""
+    lines, problems = _record_lines(root, at)
     if problems:
         return {}, problems
     logs = decision_logs_as_of(lines, at, accepted)
