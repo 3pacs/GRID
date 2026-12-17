@@ -888,7 +888,10 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # line on the tiingo PULLER_REGISTRY entry. No SEC, FINRA, options-
         # adapter, tick or dispatch change; no other puller's due rule changes.
         # Needs reviewer acceptance like the prior pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','8671125f70c5d8ff82bbabad5c102f10aca731f6063e28dd470eb0252e0c0060'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
+        # OPER re-pinned 8671125f -> c5a082a4 (GRID #1536): metadata-only
+        # Oracle forward receipt and its two existing result-count projections.
+        # No SEC/FINRA prefix, scheduler, cadence, or alert behavior changes.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','c5a082a4038adc7db94846cc324fca77e229f07a5af381ca3e0264c1ce8f6e7e'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
@@ -900,6 +903,7 @@ class CurrentSecDefaultTests(unittest.TestCase):
             (' or time.monotonic() >= cycle_deadline',''),
             ('if _stale_refresh_not_actionable(stale):','if False:'),
             ('if isinstance(verdict, hermes_repair_ledger.Refuse):','if False:'),
+            ('Oracle forward receipt {receipt}', 'mutated receipt {receipt}'),
             ('def git_pull() -> dict[str, Any]:','def unintended_git_pull() -> dict[str, Any]:'),
             ('_run_oracle_forward_step(engine, state, dry_run, cycle_result, cycle_deadline)',
              '_run_oracle_forward_step(engine, state, False, cycle_result, cycle_deadline)'),
