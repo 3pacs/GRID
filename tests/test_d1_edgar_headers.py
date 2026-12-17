@@ -404,7 +404,7 @@ def test_the_card_carries_clock_1_from_the_link(tmp_path: Path, store: dict) -> 
     got = RC.card_of(with_link, FAR)
     assert E.canonical(got["body"]["catalyst"]["event_time"]) == {
         "value": "2026-12-15", "basis": HD.PERIOD, "link_id": x.link_id}
-    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v4"
+    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v5"
     with pytest.raises(E.EnvelopeError):
         RC.card_of(with_link, x.known_at - timedelta(seconds=1))  # a link known after the cutoff is refused
 

@@ -7,6 +7,7 @@ expiry and stale-OI cases. Its GEX is DealerGammaEngine's own, so the two cannot
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import UTC, date, datetime, timedelta
 
@@ -85,7 +86,9 @@ def test_measured_assumed_and_modeled_are_apart_and_nothing_is_known_positioning
     assert m["dealer_positioning"] == {"value": None, "basis": F.NO_POSITIONING}
     assert m["spot"]["value"] == "100.00" and m["spot"]["receipt_id"] == "r-1"
     assert b["assumed"] == {"dealer_call_sign": "1", "dealer_put_sign": "-1", "basis": F.ASSUMED,
-                            "source": "physics/dealer_gamma.py DEALER_CALL_SIGN / DEALER_PUT_SIGN"}
+                            "source": "physics/dealer_gamma.py DEALER_CALL_SIGN / DEALER_PUT_SIGN",
+                            "iv_filled": {"value": "0.25", "contracts": 0, "oi_share": "0.0000",
+                                          "basis": F.IV_FILL_BASIS}}
     assert b["estimated"]["basis"] == F.MODELED and b["estimated"]["known_positioning"] is False
     assert b["forced_flow"] == {"value": None, "basis": F.NO_FORCED_FLOW} and b["research_only"] is True
     assert b["clocks"]["capture_completed"] == "2026-12-16T22:20:00.000000Z"
@@ -132,6 +135,7 @@ def test_one_expiry_has_no_without_nearest_case_and_a_balanced_book_is_neutral_e
                                                            "regime": None, "basis": "ONE_EXPIRY_ONLY"}
     assert s["expiry"]["holds"] is False  # unknown is not "holds"
     assert s["sign"]["holds"] and s["spot"]["holds"] and s["stale_oi"]["holds"] and s["baseline_regime"] == F.NEUTRAL
+    assert s["robust"] is False  # the only family that fails is expiry (#1762 note 1)
 
 
 def test_a_regime_that_holds_everywhere_is_robust() -> None:
@@ -209,7 +213,7 @@ AT = datetime(2026, 12, 17, 3, 0, tzinfo=UTC)
 def test_the_command_reads_one_batch_at_the_cutoff_and_prints_its_record(monkeypatch, capsys) -> None:
     stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
     _patch(monkeypatch, stub)
-    assert F.main(["--at", AT.isoformat()], engine=object()) == 0
+    assert F.main(["--at", AT.isoformat()], engine=object(), now=AT) == 0
     line = json.loads(capsys.readouterr().out)
     assert line["status"] == "OK" and line["version_id"] == rec()["version_id"]
     # On or before the cutoff's trading day (as compute_latest_completed_gex_profile reads); the batch it returns
@@ -241,3 +245,76 @@ def test_a_cutoff_before_the_capture_completed_reads_an_earlier_session(monkeypa
     _patch(monkeypatch, stub)
     F.main([], engine=object(), now=datetime(2026, 12, 19, 15, 0, tzinfo=UTC))  # a Saturday
     assert stub.calls[0][2] == date(2026, 12, 18)  # the last trading day on or before the cutoff's date
+
+
+
+# ------------------------------------------------------------------------------------------------ #1762 review notes
+
+
+@pytest.mark.parametrize(("family", "rows"), [
+    ("sign", [(96, "call", 20_000, 2), (96, "call", 200_000, 30)]),
+    ("spot", [(96, "call", 100_000, 2), (96, "call", 100, 30)]),
+    ("stale_oi", [(100, "call", 15_000, 2), (100, "call", 100, 30)]),
+    ("expiry", [(100, "call", 10, 2), (100, "put", 10, 2)]),  # one expiry: the case is unknown, never "holds"
+])
+def test_one_family_failing_alone_makes_the_record_not_robust(family: str, rows) -> None:
+    s = rec(rows)["body"]["sensitivity"]
+    assert [f for f in ("sign", "spot", "expiry", "stale_oi") if not s[f]["holds"]] == [family]
+    assert s["robust"] is False
+
+
+@pytest.mark.parametrize("rows", [[(100, "call", 300_000, 2), (100, "put", 600_000, 30)],   # near long, far short
+                                  [(100, "put", 300_000, 2), (100, "call", 600_000, 30)]])  # near short, far long
+def test_the_nearest_expiry_share_uses_absolute_gex_across_mixed_signs(rows) -> None:
+    dge = DG.DealerGammaEngine(db_engine=None)
+    near, far = dge._gex_at_spot(chain(rows[:1]), SPOT), dge._gex_at_spot(chain(rows[1:]), SPOT)
+    assert near * far < 0
+    share = rec(rows)["body"]["sensitivity"]["expiry"]["nearest_expiry_share_of_abs_gex"]
+    assert share == F._dec(abs(near) / (abs(near) + abs(far)), 4) and 0 < float(share) < 1
+
+
+def test_contracts_without_a_positive_iv_are_counted_as_assumed() -> None:
+    rows = [(100, "call", 900_000, 2), (100, "put", 100_000, 2), (105, "call", 300_000, 30)]
+    df = chain(rows)
+    df.loc[1, "implied_volatility"] = 0.0
+    df.loc[2, "implied_volatility"] = float("nan")
+    filled = F.record_of("SPY", df, receipt())["body"]
+    assert filled["assumed"]["iv_filled"] == {"value": F.IV_FILL, "contracts": 2, "oi_share": "0.3077",
+                                              "basis": F.IV_FILL_BASIS}  # 400,000 of 1,300,000
+    same = chain(rows)
+    same.loc[[1, 2], "implied_volatility"] = float(F.IV_FILL)  # the engine's fill is what IV_FILL says
+    assert F.record_of("SPY", same, receipt())["body"]["estimated"] == filled["estimated"]
+
+
+def test_the_rate_is_the_engine_s_default() -> None:
+    default = inspect.signature(DG.DealerGammaEngine.__init__).parameters["risk_free_rate"].default
+    assert rec()["body"]["estimated"]["risk_free_rate"] == F._dec(default, 4)
+    assert rec(r=0.03)["body"]["estimated"]["risk_free_rate"] == "0.0300"
+
+
+@pytest.mark.parametrize("at", [AT, AT - timedelta(minutes=4), AT + timedelta(minutes=4),
+                                AT - timedelta(minutes=5), AT + timedelta(minutes=5)])
+def test_a_cutoff_at_the_run_is_read_and_says_what_its_selection_is(monkeypatch, capsys, at) -> None:
+    stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
+    _patch(monkeypatch, stub)
+    assert F.main(["--at", at.isoformat()], engine=object(), now=AT) == 0
+    line = json.loads(capsys.readouterr().out)
+    assert line["selection"] == {"basis": F.SELECTION_BASIS}
+    assert line["version_id"] == rec()["version_id"]  # the selection's label is outside the record's hash
+    assert stub.calls[0][3] == at  # the batch is selected at the cutoff given
+
+
+@pytest.mark.parametrize("at", [AT - timedelta(minutes=5, microseconds=1), AT - timedelta(days=30),
+                                AT + timedelta(minutes=5, microseconds=1), AT + timedelta(days=1)])
+def test_a_cutoff_away_from_the_run_is_refused_before_anything_is_read(monkeypatch, capsys, at) -> None:
+    stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
+    _patch(monkeypatch, stub)
+    assert F.main(["--at", at.isoformat()], engine=object(), now=AT) == 4
+    line = json.loads(capsys.readouterr().out)
+    assert line["status"] == F.REFUSED and line["why"] == F.SELECTION_BASIS and "body" not in line
+    assert stub.calls == []  # no batch selected, loaded or priced
+
+
+def test_a_past_cutoff_is_refused_without_a_database(capsys) -> None:
+    assert F.main(["--at", (AT - timedelta(days=2)).isoformat()], now=AT) == 4  # engine=None: never built
+    assert json.loads(capsys.readouterr().out)["status"] == F.REFUSED
