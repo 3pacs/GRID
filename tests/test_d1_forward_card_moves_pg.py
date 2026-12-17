@@ -95,3 +95,17 @@ def test_bars_stored_after_d_read_as_late_and_the_card_abstains(writer: Engine, 
     assert all(later[s].one is not None for s in sessions)  # the same bars read now are visible: D is what counts
     rec = RC.card_of(h, at, m)
     assert rec["kind"] == RC.ABSTENTION and rec["body"]["abstention"]["reasons"][0]["reason"] == RC.MOVE_NOT_REPRODUCED
+
+
+def test_bars_stored_after_d_but_before_the_cutoff_still_read_as_late(writer: Engine, tmp_path: Path) -> None:
+    # note 1 on #1749: the cutoff is after the bars were stored, so only a read at D finds them late
+    accepted = datetime(2026, 12, 9, 15, 0, tzinfo=UTC)
+    day0, d, sessions = RC.move_plan(accepted)
+    _store_bars(writer, {date(2026, 12, 8): "40.00", date(2026, 12, 9): "42.00"})
+    at = ST.db_now(writer) + timedelta(minutes=1)  # after the bars' receipts
+    at_cutoff = RD.read_bars(writer, [PERMA], sessions[0], sessions[-1], sessions, at, [PC.PRODUCER_VERSION])[PERMA]
+    assert all(at_cutoff[s].one is not None for s in sessions)  # visible at the cutoff ...
+    h = _history(tmp_path, accepted, day0.isoformat(), at)
+    m = RC.read_moves(writer, [h], at, [PC.PRODUCER_VERSION])[h.event_id]
+    assert m["read_at"] == d and m["state"] == "BAR_LATE" and m["reproduced"] is False  # ... but late at D
+    assert RC.card_of(h, at, m)["kind"] == RC.ABSTENTION
