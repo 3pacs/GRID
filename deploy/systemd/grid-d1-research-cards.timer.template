@@ -1,0 +1,17 @@
+# TEMPLATE — NOT INSTALLED. See grid-d1-research-cards.service.template and docs/research/d1-forward-timers-v0.md (§12).
+# 20:15:00 New York time, Monday to Friday: after the 20:01 decide (the service also waits for a decide still
+# running). A weekday that is not a session records nothing new, at no cost. Every card of session S must be on
+# record before 09:30 New York time of the next session; this leaves over 13 hours.
+# Persistent=true: a run missed while the host was down runs at boot. It is still before the next open unless the
+# host was down past it, and a late record is on record as late (the summary's NOT_BEFORE count), never hidden.
+[Unit]
+Description=GRID forward D1 research-card record at 20:15 ET weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 20:15:00 America/New_York
+AccuracySec=1min
+Persistent=true
+Unit=grid-d1-research-cards.service
+
+[Install]
+WantedBy=timers.target
