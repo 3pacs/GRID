@@ -66,11 +66,24 @@ class ForwardReceiptTests(unittest.TestCase):
 
     def test_duplicate_abstention_is_not_duplicate_forecast(self):
         detail = {"tickers": {"SPY": {"duplicate_forecasts": 2, "duplicate_abstentions": 9},
-                              "QQQ": {"duplicate_abstentions": 3}}}
+                              "QQQ": {"duplicate_forecasts": 0, "duplicate_abstentions": 3}}}
         self.assertEqual(duplicate_forecast_count(detail, ["SPY", "QQQ"]), 2)
         self.assertIsNone(duplicate_forecast_count(None, ["SPY"]))
         self.assertIsNone(duplicate_forecast_count(
             {"tickers": {"SPY": {"duplicate_forecasts": True}}}, ["SPY"]))
+
+    def test_duplicate_forecast_count_requires_every_captured_row_and_key(self):
+        cohort = ["SPY", "QQQ"]
+        both = {"tickers": {"SPY": {"duplicate_forecasts": 2}, "QQQ": {"duplicate_forecasts": 3}}}
+        self.assertEqual(duplicate_forecast_count(both, cohort), 5)
+        absent_row = {"tickers": {"SPY": {"duplicate_forecasts": 2}}}
+        self.assertIsNone(duplicate_forecast_count(absent_row, cohort))
+        absent_key = {"tickers": {"SPY": {"duplicate_forecasts": 2},
+                                  "QQQ": {"duplicate_abstentions": 3}}}
+        self.assertIsNone(duplicate_forecast_count(absent_key, cohort))
+        zero = {"tickers": {"SPY": {"duplicate_forecasts": 0}, "QQQ": {"duplicate_forecasts": 0}}}
+        self.assertEqual(duplicate_forecast_count(zero, cohort), 0)
+        self.assertIsNotNone(duplicate_forecast_count(zero, cohort))
 
     def test_hermes_receipt_is_once_from_existing_dispatch(self):
         src = Path(__file__).resolve().parents[1] / "scripts" / "hermes_operator.py"

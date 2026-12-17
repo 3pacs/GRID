@@ -99,10 +99,10 @@ def duplicate_forecast_count(detail, captured):
         return None
     count = 0
     for ticker in captured:
-        row = rows.get(ticker, {})
-        if type(row) is not dict:
+        row = rows.get(ticker)
+        if type(row) is not dict or "duplicate_forecasts" not in row:
             return None
-        value = _count(row.get("duplicate_forecasts", 0))
+        value = _count(row["duplicate_forecasts"])
         if value is None:
             return None
         count += value
