@@ -129,13 +129,27 @@ maintained in `intelligence.forced_flow_monitor.FOMC_DATES_2026`.
 
 Every trading morning, [[Hermes Scheduler|Hermes]] runs `run_forced_flow_cycle` which does:
 
-1. **Regime check** — reads `physics/dealer_gamma.get_market_gex_summary`
+1. **Regime check** — reads the latest completed SPY options capture through
+   `physics/dealer_gamma.compute_latest_completed_gex_profile`, the owner's Schwab
+   captures included (the briefing reaches only the owner)
 2. **Calendar check** — enumerates forced-flow events in the next 10 trading days
-3. **Threshold scan** — evaluates the five forced-flow conditions
-4. **Waterfall score** — counts tripped conditions
+3. **Threshold scan** — evaluates four independent conditions (flip proximity, short
+   gamma, under the put wall, a high-impact date within 5 sessions) and the compound
+   setup (short gamma with a high-impact date within 3 sessions)
+4. **Waterfall score** — counts the tripped independent conditions, 0 to 4. The
+   compound setup is two of them together, so it is shown and not counted
 5. **Posture generation** — emits LEVER / CONDITION / THESIS / INVALIDATION
-6. **Alert** — if score ≥ 2, fires `alerts/waterfall_watch.send_waterfall_alert`
-7. **Persist** — stores the briefing in `forced_flow_briefings` table
+6. **Alert** — an e-mail goes out on a change, not every day the score is high:
+   when the score first reaches 2, when it then gets worse than the last e-mail
+   (more conditions, the compound setup coming on, or the regime turning short
+   gamma), and once, as "cleared", when it falls back under 2. A briefing whose
+   options chain misses a completed session, or whose regime is unknown, sends
+   nothing and changes nothing
+7. **Persist** — stores the briefing in `forced_flow_briefings`, with what was
+   e-mailed and why; the next run reads that, so a restart does not resend
+
+The score counts conditions. It has not been tested against what the market did
+next, so 3 of 4 is not known to mean more than 2 of 4.
 
 Pre-market humans should review this briefing before placing any new trades.
 The briefing is the answer to the daily question: *who is going to be forced

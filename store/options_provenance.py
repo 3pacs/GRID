@@ -15,6 +15,12 @@ those rows a reader may see. The rule:
   ``oracle/entry_price_policy.load_quote_reference``. The predictions it
   builds from Schwab rows are themselves hidden from non-admin readers
   (``VISIBLE_ORACLE_PREDICTIONS``, below);
+* a **consumer whose output reaches only the owner** sees every row (owner
+  decision 2026-12-17, :func:`owner_only_reads_schwab`). The first one is the
+  forced-flow briefing and its waterfall e-mail
+  (``intelligence/forced_flow_monitor.py``): the e-mail goes to the owner's
+  alert mailbox and no route or other module reads ``forced_flow_briefings``
+  (``tests/test_options_provenance.py`` pins both);
 * every other reader -- a contributor request, and every consumer that is not
   a request at all (e-mail digests, AstroGrid publication in
   ``oracle/publish.py``, chat/LLM context, scanners and engines whose output is
@@ -97,6 +103,29 @@ def oracle_reads_schwab() -> bool:
     own flag, and AstroGrid publication (``oracle/publish.py``) stays filtered.
     """
     return os.getenv(ORACLE_SCHWAB_ENV, "").strip().lower() == ORACLE_SCHWAB_ON
+
+
+#: Owner decision, 2026-12-17, asked whether the owner-only waterfall e-mail
+#: may read Schwab captures: "yes allow all my shit to read it, obviously
+#: thats why i have it". Read here as: a consumer whose whole output reaches
+#: only the owner (an alert e-mail to the owner's mailbox, a briefing that no
+#: contributor route or publication reads) may read Schwab rows. It is on
+#: unless the operator turns it off (``GRID_OWNER_SCHWAB=off``), because the
+#: output never reaches another reader and so no release has to land first.
+#: A consumer whose output is stored and served, published or shown to a
+#: contributor is not covered and keeps the filtered read.
+OWNER_SCHWAB_ENV = "GRID_OWNER_SCHWAB"
+OWNER_SCHWAB_OFF = "off"
+
+
+def owner_only_reads_schwab() -> bool:
+    """The ``include_schwab`` flag of a consumer whose output reaches only the owner.
+
+    True unless the operator set ``GRID_OWNER_SCHWAB=off``. Only the call
+    sites listed in ``tests/test_options_provenance.py`` may use it; adding
+    one means showing that nothing it writes is served to a non-admin reader.
+    """
+    return os.getenv(OWNER_SCHWAB_ENV, "").strip().lower() != OWNER_SCHWAB_OFF
 
 
 # The Schwab options provider was written on this day (#1299). A capture of
