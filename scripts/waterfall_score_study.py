@@ -61,7 +61,6 @@ CONDITIONS: tuple[str, ...] = (
 COMPOUND = "compound_regime_catalyst"
 HIGH_IMPACT = frozenset({"QUARTERLY_OPEX", "JHEQX_ROLL", "FOMC", "AUTOCALL_OBS"})
 ET = ZoneInfo("America/New_York")
-UTC = UTC
 
 
 # ── Pure pieces (tested in tests/test_waterfall_score_study.py) ──────────
@@ -251,15 +250,18 @@ def sha256_file(path: Path) -> str:
 
 
 def _engine() -> Any:
-    from sqlalchemy import text
+    """A small engine of its own whose every transaction is read-only (the shared one sets its own options)."""
+    from sqlalchemy import create_engine, text
 
-    from db import get_engine
+    from config import settings
 
-    engine = get_engine()
+    engine = create_engine(
+        settings.DB_URL, pool_size=2, max_overflow=0, pool_pre_ping=True,
+        connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=600000"})
     with engine.connect() as conn:
         mode = conn.execute(text("SHOW default_transaction_read_only")).scalar()
     if str(mode).lower() != "on":
-        raise SystemExit("refusing to run: set PGOPTIONS='-c default_transaction_read_only=on'")
+        raise SystemExit("refusing to run: the connection is not read-only")
     return engine
 
 
