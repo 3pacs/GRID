@@ -1226,6 +1226,44 @@ grid-hermes's environment and restart grid-hermes; the briefing then falls back
 to the latest non-Schwab capture, and holds its e-mail when that capture misses
 a completed session.
 
+### The owner's other surfaces (traced 2026-12-17; none switched)
+
+The test for a consumer is the one the forced-flow briefing passed: nothing it
+writes is served to a contributor, published, or put into a language model's
+context. Each surface below was traced from its read to every place its output
+goes. None passes, so the switch still has one consumer.
+`tests/test_options_provenance.py` holds the list (`LEFT_FILTERED`) and fails
+when one of these modules gains a way to admit Schwab rows.
+
+| Consumer | Options read | Where its output goes | Result |
+| --- | --- | --- | --- |
+| 100x options digest (`alerts/hundredx_digest.py`) | `OptionsScanner.scan_all` | E-mail to `ALERT_EMAIL_TO`. Before that every card is sent to an LLM review prompt; the run updates `options_daily_signals.spot_price`, writes `raw_series` and appends `options_digest_calls`. Switched off since 2026-11-09 (`OPTIONS_DIGEST_ENABLED=false`, pinned by a test). | Filtered. LLM context, writes to shared tables, and not running. |
+| Dealer-flow briefing (`ollama/dealer_flow_briefing.py`) | `DealerGammaEngine` for SPY/QQQ/IWM, `LATEST_DAILY_SIGNALS` | LLM prompt; `dealer_flow_briefings`, served by `GET /api/v1/derivatives/flow-narrative` to any signed-in user. | Filtered. Served and LLM context. |
+| Market briefing (`ollama/market_briefing.py`, Hermes) | SPY put/call from `VISIBLE_DAILY_SIGNALS` | LLM prompt; `market_briefings` and `outputs/market_briefings/`, served by `/api/v1/ollama`. | Filtered. Served and LLM context. |
+| Daily dealer-GEX row (`physics/dealer_gex_daily.py`) | `DealerGammaEngine` registered-batch replay | `dealer_gex_daily`, read by the god view (`/api/v1/godview`) and the market-state record. | Filtered. Stored and served. |
+| GEX-levels paper log (`paper_log/gex_levels/`) | `VISIBLE_SNAPSHOTS`, its own engine adapter | JSONL on grid-svr only. But the log is pre-registered and frozen, its code is installed by hash, and its registration names the chain it reads. | Filtered. Another chain is an amendment for the owner to rule on, not a read switch; a merge would not change the installed code either. |
+| Batch replay (`paper_log/gex_batch_replay.py`) | `VISIBLE_BATCH_SNAPSHOTS`, `VISIBLE_CAPTURE_BATCHES` | A JSON receipt on stdout, used as review evidence; it carries no private-use label. | Filtered. It refuses a Schwab batch on purpose (pinned). |
+| Desk brief (`analysis/desk_brief.py`) | None: it reads gex-watch over HTTP, not the options tables. | Not traced further. | Nothing to switch. |
+| Daily layout (`analysis/daily_layout.py`) | Already the owner's read, by the decision of 2026-11-23: `DealerGammaEngine(include_schwab=True)` beside the public read, labelled `schwab-private`. | Owner's private vault through the fleet reporter (and so `agent_reports`, whose route is admin-only). Read by language models by design: the owner's cloud morning routine. | Unchanged. Not moved under this switch, whose test excludes LLM context; it rests on its own decision. |
+| Oracle forward-health e-mail (Hermes), `scripts/oracle_forward_health_check.py` | None: counts of `oracle_predictions`, already the owner's view (2026-11-23). | Owner's mailbox (a generic e-mail that carries no number); the operator's terminal. | Unchanged. |
+| Oracle report e-mail (`oracle/report.py`), Hermes daily digest (`scripts/daily_digest.py`) | None: the report is built from the cycle result in memory; the digest reads no options table. | Owner's mailbox. | Nothing to switch. |
+
+Every other reader of the options tables outside `api/` (the scanner, the
+recommender and tracker, the valuation, flow, thesis and intelligence modules,
+`orchestration/llm_task_workers.py`) writes a table a route serves, returns to a
+route, or builds an LLM prompt. They keep the filtered read.
+
+The sites that admit Schwab rows with a literal `True` (the daily layout and the
+forward-health counts, above) are counted by
+`test_a_literal_true_admits_schwab_rows_only_at_the_listed_sites`; a new one
+fails it.
+
+What it would take to bring the 100x digest under the switch, if the owner wants
+it back on Schwab chains: drop or keep-local the LLM review for Schwab-built
+cards, stop the run writing `options_daily_signals` and `raw_series`, mark
+`options_digest_calls` rows private-use and pin that table's readers, and
+re-enable the digest. That is a product decision, not made here.
+
 ### When the forward pass has no usable forecast
 
 With the switch off and Schwab as the options provider, the Oracle cannot read
