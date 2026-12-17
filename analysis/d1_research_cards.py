@@ -50,9 +50,11 @@ the last-known one is shown; if they do not all say the same (ids, basis and dec
 
 **Command** (read-only; one ``run`` line, then one ``{"kind": "record", "record": ...}`` line per event)::
 
-    python -m analysis.d1_research_cards --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR]
+    python -m analysis.d1_research_cards --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR] [--record]
 
-Arguments as for ``python -m analysis.d1_event_envelopes``.
+Arguments as for ``python -m analysis.d1_event_envelopes``. ``--record`` also appends every new card version to the
+durable card record (``analysis/d1_card_record.py``) under the run directory, and the run line reports what was
+written; without it nothing is written. A record that cannot be written exits 1 after printing the records.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ import argparse
 import hashlib
 import json
 import sys
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -278,7 +281,7 @@ def summary(records: Sequence[Mapping[str, Any]]) -> dict:
             "cards_by_family": dict(sorted(fam.items()))}
 
 
-CODE = (*DE.CODE, "analysis/d1_research_cards.py")
+CODE = (*DE.CODE, "analysis/d1_research_cards.py", "analysis/d1_card_record.py")
 
 
 def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Sequence[str] | None = None,
@@ -288,6 +291,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
     p.add_argument("--to", dest="hi", type=date.fromisoformat, required=True)
     p.add_argument("--at", type=datetime.fromisoformat, default=None, help="the cutoff C (aware ISO instant)")
     p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
+    p.add_argument("--record", action="store_true", help="append new card versions to the durable card record")
     a = p.parse_args(list(argv) if argv is not None else None)
     out = out or sys.stdout
     if a.hi <= a.lo:
@@ -314,14 +318,28 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
             root = None
     links, link_problems = DE.decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
     records = cards(DE.read_histories(engine, lo, hi, at, accepted, links=links), at)
+    code = ST.code_identity(CODE)
+    rec_result: dict | None = None
+    if a.record:
+        from analysis import d1_card_record as CR
+
+        if root is None:
+            rec_result = {"error": "NO_RUN_DIR"}
+        else:
+            run_id = f"cards-{at.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+            try:
+                rec_result = CR.record(root, records, run_id=run_id, cutoff=at, db_now=lambda: ST.db_now(engine),
+                                       code=code, accepted=accepted)
+            except (CR.CardRecordError, ST.D1StoreError) as exc:  # Busy is a D1StoreError
+                rec_result = {"error": f"{type(exc).__name__}: {exc}"}
     run = {"kind": "run", "schema": CARD_SCHEMA, "rules": RULES_VERSION, "cutoff": at.isoformat(),
            "acceptance_from": lo.isoformat(), "acceptance_to": hi.isoformat(), "accepted_producers": list(accepted),
            "links_read": root is not None and not link_problems, "link_problems": link_problems,
-           "code": ST.code_identity(CODE), "summary": summary(records)}
+           "code": code, "summary": summary(records), "recorded": rec_result}
     out.write(json.dumps(run, sort_keys=True) + "\n")
     for r in records:
         out.write(json.dumps({"kind": "record", "record": r}, sort_keys=True) + "\n")
-    return 0
+    return 1 if rec_result is not None and "error" in rec_result else 0
 
 
 if __name__ == "__main__":  # pragma: no cover
