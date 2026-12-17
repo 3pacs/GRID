@@ -19,13 +19,15 @@ those rows a reader may see. The rule:
   decision 2026-12-17, :func:`owner_only_reads_schwab`). The first one is the
   forced-flow briefing and its waterfall e-mail
   (``intelligence/forced_flow_monitor.py``): the e-mail goes to the owner's
-  alert mailbox and no route or other module reads ``forced_flow_briefings``
-  (``tests/test_options_provenance.py`` pins both). It is still the only one:
-  the owner's other surfaces (the 100x digest, the dealer-flow and market
-  briefings, the daily dealer-GEX row, the GEX-levels paper log) were traced
-  the same day and each one's output is served, feeds an LLM prompt, or is a
-  frozen registration, so they keep the filtered read (the table is in
-  ``deploy/systemd/README.md`` under ``GRID_OWNER_SCHWAB``; the same test
+  alert mailbox, no route or other module reads ``forced_flow_briefings``,
+  and the value Hermes stores from the run (``analytical_snapshots``, which
+  routes serve) carries none of its numbers
+  (``tests/test_options_provenance.py`` pins all three). It is still the
+  only one: the owner's other surfaces (the 100x digest, the dealer-flow and
+  market briefings, the daily dealer-GEX row, the GEX-levels paper log) were
+  traced the same day and each one's output is served, feeds an LLM prompt,
+  or is a frozen registration, so they keep the filtered read (the table is
+  in ``deploy/systemd/README.md`` under ``GRID_OWNER_SCHWAB``; the same test
   file holds the list);
 * every other reader -- a contributor request, and every consumer that is not
   a request at all (e-mail digests, AstroGrid publication in

@@ -49,7 +49,11 @@ cannot be read the run sends as if there were no history.
 Options chain. The briefing goes only to the owner (the e-mail to the
 owner's alert mailbox; nothing else reads ``forced_flow_briefings``), so it
 reads Schwab captures too (``store.options_provenance.owner_only_reads_schwab``,
-owner decision 2026-12-17). Without them it had one Yahoo chain a day, taken
+owner decision 2026-12-17). Its numbers leave this module in those two places
+only. Hermes stores what ``run_forced_flow_cycle`` returns in
+``analytical_snapshots``, which ``/hermes-status`` and the snapshots routes
+serve, so for a private-use briefing that return value and the log line carry
+no regime, score, condition or reason (:func:`hermes_cycle_summary`). Without them it had one Yahoo chain a day, taken
 seven minutes after the open, and an older one on days that capture missed.
 The spot the profile is computed at is the close before the chain's capture
 (``physics/dealer_gamma``), so with a closing chain it is one Session behind
@@ -907,14 +911,44 @@ def persist_briefing(engine: Engine, briefing: MorningBriefing) -> int:
     return int(row[0]) if row else 0
 
 
+def hermes_cycle_summary(result: dict[str, Any]) -> dict[str, Any]:
+    """What of a cycle's result Hermes may keep.
+
+    Hermes saves the value its tasks return in ``analytical_snapshots``
+    (``scripts/hermes_fixers.save_cycle_snapshot``), and API routes serve
+    that table. A briefing built with Schwab captures admitted is private
+    use, so its regime, score, tripped conditions and e-mail reason stay in
+    ``forced_flow_briefings`` and the owner's e-mail: the summary keeps the
+    row id, the calendar count (no market data) and whether an e-mail went
+    out. Fail closed: the full result passes only when the briefing is marked
+    not private (``schwab_private`` is exactly ``False``).
+    """
+    if result.get("status") != "ok" or result.get("schwab_private") is False:
+        return result
+    return {
+        "status": "ok",
+        "briefing_id": result.get("briefing_id"),
+        "upcoming_event_count": result.get("upcoming_event_count"),
+        "email_sent": (result.get("alert") or {}).get("sent") is True,
+        "private_use": "schwab",
+        "detail": "forced_flow_briefings (owner only)",
+    }
+
+
 def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
-    """Hermes entry point: build the briefing, e-mail it when that is due, and store it.
+    """Hermes entry point: one cycle, reduced to what Hermes may store (:func:`hermes_cycle_summary`)."""
+    return hermes_cycle_summary(forced_flow_cycle(engine))
+
+
+def forced_flow_cycle(engine: Engine) -> dict[str, Any]:
+    """Build the briefing, e-mail it when that is due, and store it.
 
     The e-mail decision reads the stored briefings (:func:`decide_alert`), so
     a second run on the same day, or a run after a restart, does not resend.
     The briefing is stored after the send, with what was sent and why.
 
-    Returns a compact dict suitable for Hermes task_status logging.
+    Returns the full result, private-use values included. It must not be
+    stored or served as it is; Hermes calls :func:`run_forced_flow_cycle`.
     """
     try:
         briefing = build_morning_briefing(engine)
@@ -939,6 +973,7 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         "sent": False,
     }
     if state.hold:
+        # The hold names the chain's day and how many Sessions it misses: no market value.
         log.warning("Forced flow briefing not alerting: {h}", h=state.hold)
 
     if decision.kind:
@@ -954,14 +989,24 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         log.warning("persist_briefing failed: {e}", e=str(exc))
         row_id = 0
 
-    log.info(
-        "Forced flow briefing: regime={r} score={s} events={e} email={k} ({why})",
-        r=briefing.regime.regime,
-        s=briefing.waterfall_risk_score,
-        e=len(briefing.upcoming_events),
-        k=(decision.kind if briefing.alert["sent"] else "none"),
-        why=decision.reason,
-    )
+    private = briefing.regime.schwab_private is not False
+    if private:
+        # The log is not the owner-only store: a private-use briefing's numbers stay in the table and the e-mail.
+        log.info(
+            "Forced flow briefing stored: id={i} events={e} email={k} (private use; see forced_flow_briefings)",
+            i=row_id,
+            e=len(briefing.upcoming_events),
+            k=("sent" if briefing.alert["sent"] else "none"),
+        )
+    else:
+        log.info(
+            "Forced flow briefing: regime={r} score={s} events={e} email={k} ({why})",
+            r=briefing.regime.regime,
+            s=briefing.waterfall_risk_score,
+            e=len(briefing.upcoming_events),
+            k=(decision.kind if briefing.alert["sent"] else "none"),
+            why=decision.reason,
+        )
 
     return {
         "status": "ok",
@@ -971,4 +1016,5 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         "tripped_conditions": [t.name for t in briefing.thresholds if t.tripped],
         "upcoming_event_count": len(briefing.upcoming_events),
         "alert": dict(briefing.alert),
+        "schwab_private": private,
     }

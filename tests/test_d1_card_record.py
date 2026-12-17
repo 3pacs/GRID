@@ -206,6 +206,18 @@ def test_a_cutoff_earlier_than_the_latest_recorded_one_is_refused_before_any_lin
     assert same["unchanged"] == 1  # the same cutoff again is allowed
 
 
+def test_a_cutoff_between_two_recorded_cutoffs_is_refused(tmp_path: Path) -> None:
+    # note 1 on #1748: the latest cutoff is the max of the recorded ones, not the min
+    c1, c2 = AT + timedelta(hours=1), AT + timedelta(hours=3)
+    write(tmp_path, [card(tmp_path)], "c1", start=AT + timedelta(hours=2), cutoff=c1)
+    write(tmp_path, [card(tmp_path)], "c2", start=AT + timedelta(hours=4), cutoff=c2)
+    assert CR.last_cutoff(lines(tmp_path)) == c2
+    before = len(lines(tmp_path))
+    with pytest.raises(CR.CardRecordError, match="earlier than the latest recorded cutoff"):
+        write(tmp_path, [card(tmp_path)], "c3", start=AT + timedelta(hours=5), cutoff=AT + timedelta(hours=2))
+    assert len(lines(tmp_path)) == before
+
+
 @pytest.mark.parametrize("status", [None, "FAILED"])
 def test_only_runs_that_ended_ok_set_the_latest_cutoff(tmp_path: Path, status) -> None:
     _run(tmp_path, "unfinished", card(tmp_path), cutoff=AT + timedelta(hours=5), status=status)
@@ -321,3 +333,160 @@ def test_the_record_reads_no_price_or_outcome_and_is_not_a_qualified_file() -> N
     rec = QV.load()
     assert QV.mismatches(rec) == []
     assert "analysis/d1_card_record.py" not in {p for e in rec["entries"] for p in QV.files_of(e)}
+
+
+# ------------------------------------------------------------------------------------------------ off-host anchor
+
+class Hub:
+    """A stand-in for the agent-report wrapper: keeps each post, and prints its ``sent`` line unless told not to."""
+
+    def __init__(self, *, spool: bool = False, other_slug: bool = False) -> None:
+        self.posts: dict[str, str] = {}
+        self.spool, self.other_slug = spool, other_slug
+
+    def __call__(self, agent: str, slug: str, body: Path) -> str:
+        if self.spool:  # the wrapper exits 0 but only spooled the post
+            return f"agent-report: hub POST failed for {agent}/{slug}; spooled for retry (fail-soft)"
+        self.posts[slug] = body.read_text(encoding="ascii")
+        shown = f"{slug}-x" if self.other_slug else slug
+        return f"[2026-12-17T02:00:00Z] agent-report sent: {agent}/{shown} from host-a"
+
+
+def two_runs(tmp_path: Path) -> None:
+    write(tmp_path, [RC.card_of(hist(), AT)], "c1")
+    write(tmp_path, [card(tmp_path)], "c2", start=AT + timedelta(minutes=5))
+
+
+def test_each_run_end_is_posted_once_with_only_its_id_hash_and_count(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    got = CR.deliver(tmp_path, hub, run_id="w1")
+    assert got == {"delivered": ["c1", "c2"], "failed": []}
+    ends, _ = CR.run_ends(tmp_path)
+    assert list(hub.posts) == ["card-record-c1", "card-record-c2"]
+    for e in ends:
+        body = hub.posts[CR.slug_of(e["run_id"])]
+        assert CR.anchor_line(e) in body and e["written"] == 1
+        assert PERMA not in body and ACC1 not in body and "tiingo" not in body and "d1-card:" not in body
+    assert CR.pending(tmp_path) == ([], [])
+    again = Hub()
+    assert CR.deliver(tmp_path, again, run_id="w2") == {"delivered": [], "failed": []} and again.posts == {}
+    notes, _ = CR.delivered(tmp_path)
+    assert notes["c1"]["sent_line"].endswith("agent-report sent: d1-card-record/card-record-c1 from host-a")
+
+
+@pytest.mark.parametrize("hub", [Hub(spool=True), Hub(other_slug=True), lambda a, s, b: ""])
+def test_a_post_without_its_sent_line_stays_pending(tmp_path: Path, hub) -> None:
+    two_runs(tmp_path)
+    assert CR.deliver(tmp_path, hub, run_id="w1") == {"delivered": [], "failed": ["c1", "c2"]}
+    assert [r["run_id"] for r in CR.pending(tmp_path)[0]] == ["c1", "c2"]
+    assert CR.deliver(tmp_path, Hub(), run_id="w2")["delivered"] == ["c1", "c2"]  # posted next time
+
+
+@pytest.mark.parametrize("status", [None, "FAILED"])
+def test_a_run_that_did_not_end_ok_is_not_posted(tmp_path: Path, status) -> None:
+    _run(tmp_path, "crashed", card(tmp_path), cutoff=AT, status=status)
+    assert CR.run_ends(tmp_path) == ([], [])
+    hub = Hub()
+    assert CR.deliver(tmp_path, hub, run_id="w1") == {"delivered": [], "failed": []} and hub.posts == {}
+
+
+def _rewrite(path: Path, change) -> None:
+    """Rewrite a run-record file whole, every hash recomputed: its own chain still verifies."""
+    out, prev = [], ST.GENESIS
+    for x in path.read_text(encoding="ascii").splitlines():
+        body = json.loads(x)
+        body.pop("sha256")
+        change(body)
+        body["prev_sha256"] = prev
+        body["sha256"] = prev = ST._line_sha(body)
+        out.append(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+    path.write_text("\n".join(out) + "\n", encoding="ascii")
+
+
+def _texts(hub: Hub) -> list[str]:
+    return list(hub.posts.values())
+
+
+def test_the_anchors_find_a_record_rewritten_whole(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    assert CR.check_anchors(tmp_path, _texts(hub))["intact"] is True
+    (path,) = (tmp_path / CR.PRODUCER).glob("runs-*.jsonl")
+
+    def flip(body: dict) -> None:
+        if body.get("kind") == "card" and body["run_id"] == "c2":
+            body["card_kind"] = RC.ABSTENTION
+
+    _rewrite(path, flip)
+    assert ST.verify_chain(path) == [] and CR.recorded(tmp_path)[1] == []  # the disk alone cannot tell
+    got = CR.check_anchors(tmp_path, _texts(hub))
+    assert got["intact"] is False and [r["state"] for r in got["runs"]] == [CR.ANCHORED, CR.MISMATCH]
+
+
+def test_the_anchors_find_a_removed_run_and_an_unanchored_one(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    (path,) = (tmp_path / CR.PRODUCER).glob("runs-*.jsonl")
+    keep = [x for x in path.read_text(encoding="ascii").splitlines() if json.loads(x)["run_id"] == "c1"]
+    path.write_text("\n".join(keep) + "\n", encoding="ascii")  # c2 cut from the end: the chain still verifies
+    assert ST.verify_chain(path) == []
+    got = CR.check_anchors(tmp_path, _texts(hub))
+    assert got["unknown_runs"] == ["c2"] and got["intact"] is False
+    write(tmp_path, [card(tmp_path / "again")], "c3", start=AT + timedelta(minutes=9))
+    assert [r["state"] for r in CR.check_anchors(tmp_path, _texts(hub))["runs"]] == [CR.ANCHORED, CR.UNANCHORED]
+
+
+def test_broken_witness_notes_stop_delivery(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    CR.deliver(tmp_path, Hub(), run_id="w1")
+    (path,) = (tmp_path / CR.WITNESS).glob("runs-*.jsonl")
+    path.write_text(path.read_text(encoding="ascii").replace('"via":"hub"', '"via":"bus"'), encoding="ascii")
+    assert CR.delivered(tmp_path)[1] != []
+    with pytest.raises(CR.CardRecordError, match="do not verify"):
+        CR.deliver(tmp_path, Hub(), run_id="w2")
+    assert MC.check_records(tmp_path).ok is False  # the morning check reads the witness notes too
+
+
+def test_the_reporter_command_counts_only_a_clean_exit(tmp_path: Path) -> None:
+    ok = tmp_path / "ok"
+    ok.write_text('#!/usr/bin/env bash\necho "agent-report sent: $1/$2 from host-a"\n', encoding="ascii")
+    bad = tmp_path / "bad"
+    bad.write_text('#!/usr/bin/env bash\necho "agent-report sent: $1/$2 from host-a"\nexit 3\n', encoding="ascii")
+    for f in (ok, bad):
+        f.chmod(0o755)
+    body = tmp_path / "b.md"
+    body.write_text("x", encoding="ascii")
+    assert CR.reporter_command(str(ok))("a", "s", body).strip() == "agent-report sent: a/s from host-a"
+    assert CR.reporter_command(str(bad))("a", "s", body) == ""
+    assert CR.reporter_command(str(tmp_path / "absent"))("a", "s", body) == ""
+
+
+def test_the_command_posts_pending_ends_and_checks_the_vault(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path)], out=out) == 0
+    assert json.loads(out.getvalue())["witness"] == {"pending": 2, "problems": []}
+    hub = Hub()
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--witness"], out=out, reporter=hub) == 0
+    assert json.loads(out.getvalue())["witness"]["delivered"] == ["c1", "c2"]
+    vault = tmp_path / "vault"
+    for slug, text in hub.posts.items():
+        f = vault / "00-Agent-Reports" / "2026-12-17" / f"{CR.WITNESS_AGENT}__host-a__{slug}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--check-vault", str(vault)], out=out) == 0
+    assert json.loads(out.getvalue())["anchors"]["intact"] is True
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--check-vault", str(tmp_path / "empty")], out=out) == 1
+    assert json.loads(out.getvalue())["anchors"]["not_anchored"] == ["c1", "c2"]
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--witness"], out=out, reporter=Hub(spool=True)) == 0  # none pending
+    write(tmp_path, [card(tmp_path / "more")], "c3", start=AT + timedelta(minutes=9))
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--witness"], out=out, reporter=Hub(spool=True)) == 1
+    assert json.loads(out.getvalue())["witness"]["failed"] == ["c3"]

@@ -125,11 +125,13 @@ def _timer(name: str) -> dict[str, list[str]]:
 
 #: Not a producer: it reads the run records and has its own tests (tests/test_d1_forward_morning_check.py).
 CHECKS = {"grid-d1-morning-check"}
+#: Not a qualified producer either: the research-card record and its hub anchor (tests/test_d1_card_record_timer.py).
+RECORDS = {"grid-d1-research-cards"}
 
 
-def test_the_proposal_is_exactly_six_units_and_their_timers() -> None:
+def test_the_proposal_is_exactly_these_units_and_their_timers() -> None:
     names = {p.name for p in SYSTEMD.glob("grid-d1-*")}
-    assert names == {f"{u}.{k}.template" for u in {*UNITS, *CHECKS} for k in ("service", "timer")}
+    assert names == {f"{u}.{k}.template" for u in {*UNITS, *CHECKS, *RECORDS} for k in ("service", "timer")}
 
 
 @pytest.mark.parametrize("name", sorted(UNITS))

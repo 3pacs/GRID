@@ -274,7 +274,10 @@ def send_waterfall_alert(briefing: "MorningBriefing") -> bool:
             "accent": accent,
         }]
         _send(subject, sections)
-        log.info("waterfall_watch: alert queued - monitor score {s}", s=score)
+        if getattr(briefing.regime, "schwab_private", False) is False:
+            log.info("waterfall_watch: alert queued - monitor score {s}", s=score)
+        else:
+            log.info("waterfall_watch: alert queued (private use)")
         return True
     except Exception as exc:
         log.warning("waterfall_watch: send failed: {e}", e=str(exc))
