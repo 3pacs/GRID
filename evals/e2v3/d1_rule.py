@@ -1,11 +1,15 @@
 """``d1.top_minus_declare_all.v1``: §5.3's statistic for one forward D1 cell (D0 contract §10.9 rules 6-8).
 
-A cell is one family x horizon. Its look reads exactly the events whose horizon is matured at the look (rule 7);
-the caller passes those decisions and an :class:`~evals.e2v3.d1_outcome.Outcome` for every read one. This module
-computes, over them:
+A cell is one family x horizon. Its look reads exactly the events whose horizon is matured at the look (rule 7).
+``matured_through`` is the last exit session whose first scheduled price capture after 20:00 New York time has run
+by the look. :func:`look_events` picks the cell's events from the log by that one clock, whatever their class: a
+read event and an input-excluded event enter the look (and rule 9's denominator) on the same day. :func:`cell`
+refuses an event whose exit session is later, and needs an :class:`~evals.e2v3.d1_outcome.Outcome` for every read
+one. This module computes, over them:
 
 * **Net excess return** of a resolved read event: ``side * (stock - sector ETF) - 2 * cost``, cost 10 bp per side.
-  SPY-relative is computed the same way and reported alongside. Costs are 25 bp per side in the sensitivity.
+  SPY-relative is computed the same way and reported alongside. Costs are 25 bp per side in the sensitivity. The
+  reversal mirror (§5.1's control for the direction variant) uses ``-side`` and is reported, never judged.
 * **The statistic**: the mean over the resolved top-quintile events (quintile 5) minus the mean over all resolved
   read events (declare-all). Every event pays the same cost, so the cost cancels in the statistic; it does not
   cancel in the top quintile's own mean, which the economic threshold reads.
@@ -22,7 +26,10 @@ computes, over them:
   with its lower bound above 0; the top quintile's mean net excess at least 0.5 % at +5 or 1 % at +20.
 
 It reports the checks and does not give a verdict: the cell's look, its trigger and the family's §5.4 verdict are
-the contract's, taken outside E2. The issuer is the decision's ``issuer_cik``.
+the contract's, taken outside E2. The issuer is the decision's ``issuer_cik``; within a cell, one security (its
+permanent id) must always carry the same issuer, or the cell is refused, so a writer cannot split one company's
+cluster unseen. §5.1's other controls (the ±60-session placebo and the shuffled-relationship control) are not
+computed here: they need other events and links.
 """
 
 from __future__ import annotations
@@ -110,7 +117,12 @@ def _mean(values: Sequence[Decimal]) -> float | None:
     return float(sum(values) / len(values)) if values else None
 
 
-def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict:
+def look_events(decisions: Sequence[Decision], family: str, horizon: int, matured_through: date) -> list[Decision]:
+    """The cell's events a look reads: every class, exit session on or before ``matured_through`` (rule 7)."""
+    return [d for d in decisions if d.cell == (family, horizon) and d.exit_date <= matured_through]
+
+
+def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome], *, matured_through: date) -> dict:
     """The rule's result for one cell's look: counts, means, the bootstrap bound and the checks."""
     spec = rule()
     cells = {d.cell for d in decisions}
@@ -119,6 +131,12 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict
     ((family, horizon),) = cells
     if len({d.prediction_id for d in decisions}) != len(decisions):
         raise ValueError("a prediction id appears twice")
+    if any(d.exit_date > matured_through for d in decisions):
+        raise ValueError("an event's exit session is after matured_through: it is not in this look (rule 7)")
+    issuer_of: dict[str, str] = {}
+    for d in decisions:
+        if d.cls == READ and issuer_of.setdefault(d.perma, d.issuer_cik) != d.issuer_cik:
+            raise ValueError(f"security {d.perma} carries two issuers in one cell: one company, one cluster")
     ids = {d.prediction_id for d in decisions if d.cls == READ}
     if set(outcomes) - ids:
         raise ValueError("an outcome names no read decision of this cell")
@@ -143,6 +161,7 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict
 
     is_top = [d.quintile == top_q for d in resolved]
     sector10, sector25, spy10 = nets(cost, "sector_etf"), nets(stress, "sector_etf"), nets(cost, "spy")
+    mirror10 = [-(x + 2 * cost * BP) - 2 * cost * BP for x in sector10]
 
     def means(xs: list[Decimal]) -> dict:
         top = [x for x, t in zip(xs, is_top) if t]
@@ -186,6 +205,7 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict
     }
     return {
         "e2_version": VERSION, "rule_id": RULE_ID, "stream": STREAM, "family": family, "horizon": horizon,
+        "matured_through": matured_through.isoformat(),
         "counts": {"decisions": len(decisions), "read": read_n, "input_excluded": excluded_n,
                    "input_excluded_by_kind": dict(sorted(kinds.items())), "eligible": eligible,
                    "not_eligible_zero_move": counts[NOT_ELIGIBLE], "outside_not_listed": counts[OUTSIDE_NOT_LISTED],
@@ -196,6 +216,7 @@ def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict
         "net_excess_vs_sector_etf": {**main, "cost_bp_per_side": cost},
         "sensitivity_cost": {**means(sector25), "cost_bp_per_side": stress},
         "net_excess_vs_spy": {**means(spy10), "cost_bp_per_side": cost},
+        "reversal_mirror": {**means(mirror10), "cost_bp_per_side": cost, "judged": False},
         "bootstrap": {"method": boot["method"], "clusters": boot["clusters"], "n_boot": int(boot["n_boot"]),
                       "seed": int(boot["seed"]), "one_sided_level": str(level), **bound},
         "economic_threshold": str(threshold),

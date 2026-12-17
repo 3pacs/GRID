@@ -74,7 +74,7 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
   - close over open;
   - a split or dividend inside the span, and on the entry or exit session;
   - equality with rule 5's daily-return chain;
-  - missing bars and bad bars.
+  - missing bars, and stored bars that cannot be priced (`unreadable_bar`).
 - The record:
   - 29 malformed variants refused;
   - first id wins, malformed records quarantined;
@@ -96,3 +96,46 @@ one"). `evals/e2` (e2-v1, the live scoreboard) and `evals/e2v2` are unchanged by
 - **Mutation testing:** 40 hand-planted bugs, all caught.
 
 No price, outcome, decision log or holdout was read.
+
+## Review notes on #1766 (ACCEPT_WITH_NOTES, comment 7803305245)
+
+The reviewer agreed all nine choices. Four of its six notes are made in this PR; two need the owner's ruling
+before W₀.
+
+**Made here**
+- **Note 2, the issuer key.** Within a cell, one security (permanent id) must always carry the same `issuer_cik`,
+  or `cell()` refuses the cell. A writer cannot split one company's cluster unseen.
+- **Note 3, which excluded events enter a look.** `look_events(decisions, family, horizon, matured_through)` picks
+  the cell's events of every class whose exit session is on or before `matured_through`: the last exit session whose
+  first scheduled capture after 20:00 New York time has run by the look (rule 7's maturity clock). `cell()` takes
+  `matured_through` and refuses any event past it. So an input-excluded event enters rule 9's denominator on the same
+  day as a read event with the same exit.
+- **Note 5, a bad stored bar.** A stored bar that cannot be priced (no entry open, a non-positive price or split
+  factor, a negative dividend, a value that is not a finite decimal) makes the horizon `UNAVAILABLE` with cause
+  `unreadable_bar`, counted apart like every cause. It no longer raises and stops the cell's one look. The first
+  stored version is the one used and is never replaced (rule 8), so it cannot be priced later either.
+- **Note 6, §5.1's controls.**
+  - (a) The declare-all baseline is the statistic's own.
+  - The reversal mirror (the direction variant's control) is reported on every cell as `reversal_mirror`, with
+    `judged: false`.
+  - (b) The ±60-session placebo needs the same issuers' returns on shifted dates, and (c) the shuffled-relationship
+    control needs the card links. Neither is in this rule. **Proposed:** a second rule, `d1.controls.v1`, in the E2
+    version that wires the adapter, before W₀. The owner should confirm where they are computed.
+
+**For the owner, before W₀**
+1. **Note 1, unscheduled closures.** A closure such as 2025-01-09 lands inside the +20 span of every event around
+   it, and today `outcome()` raises for each one. Options:
+   - (a) **Day +h is the h-th session actually held**, read from the calendar at the look, with the logged
+     `exit_date` as the plan. The reviewer suggests this; **recommended**. It moves the exit by the closure and keeps
+     the event.
+   - (b) Make such events `UNAVAILABLE`. A single closure could then push a cell past the 10 % outcome limit by
+     itself.
+
+   Under (a), maturity (`matured_through`) would read the actual exit session, not the planned one. That is a change
+   to `d1_outcome.py` and `d1_rule.py` once ruled.
+2. **Note 4, acquisitions and delistings against the 10 % outcome limit.** Rule 8 says a company that stops trading
+   is `UNAVAILABLE`, "reported apart from other outcome exclusions, by cause". This version reports each cause
+   separately, but counts all of them toward §5.3's one 10 % outcome limit. D1-F2 (Items 1.01 and 2.01, which include
+   M&A) could reach that limit on completed acquisitions alone. Which reading should hold:
+   - (a) every `UNAVAILABLE` counts toward the limit (this version);
+   - (b) stopped trading is reported apart and does not count toward it.

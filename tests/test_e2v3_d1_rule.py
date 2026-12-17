@@ -67,7 +67,7 @@ def _rec(acc: str = "0000320193-27-000001", *, horizon: int = 5, day0: date = da
     if cls == T.READ:
         call = {"side": 1, "strength": "1.5", "quintile": 5, "breakpoints_sha256": BP, "issuer_cik": "0000320193",
                 "linked_ciks": ["0000320193"], "sector_etf": "XLK", "median_dollar_volume": "25000000",
-                "perma": "US000000000038", **call}
+                "perma": f"P{call.get('issuer_cik', '0000320193')}", **call}
     return T.record(accession=acc, family="D1-F1", horizon=horizon, day0=day0, entry_date=span[0],
                     exit_date=span[-1], run_at=run_at or T.deadline(day0).isoformat(), cls=cls, **call)
 
@@ -320,6 +320,11 @@ def _cell(spec: list[tuple], horizon: int = 5) -> tuple[list[T.Decision], dict]:
 MON = date(2027, 3, 1)
 
 
+def _look(decisions, outcomes):
+    """A cell's look matured through its last exit session."""
+    return R.cell(decisions, outcomes, matured_through=max(d.exit_date for d in decisions))
+
+
 def test_means_statistic_and_costs_by_hand():
     decisions, outcomes = _cell([
         (1, MON, "0000000001", 5, 1, "0.05", "0.01", "0.02"),
@@ -327,7 +332,7 @@ def test_means_statistic_and_costs_by_hand():
         (3, MON, "0000000003", 1, 1, "0.00", "0.01", "0.00"),
         (4, MON + timedelta(days=14), "0000000001", 3, -1, "0.02", "0.00", "0.00"),
     ])
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     nets = [0.04 - 0.002, 0.03 - 0.002, -0.01 - 0.002, -0.02 - 0.002]
     main = out["net_excess_vs_sector_etf"]
     assert main["top_quintile_mean"] == pytest.approx((nets[0] + nets[1]) / 2)
@@ -359,7 +364,7 @@ def test_exclusions_are_counted_and_limited():
     others += [_dec(acc="0000000066-27-000001", cls=T.NOT_ELIGIBLE),
                _dec(acc="0000000066-27-000002", cls=T.OUTSIDE_BELOW_FLOOR),
                _dec(acc="0000000066-27-000003", cls=T.OUTSIDE_NOT_LISTED)]
-    out = R.cell(decisions + [lost, gone] + others, outcomes)
+    out = _look(decisions + [lost, gone] + others, outcomes)
     c = out["counts"]
     assert (c["read"], c["input_excluded"], c["eligible"], c["resolved"]) == (20, 3, 23, 18)
     assert c["input_excluded_by_kind"] == {"late": 2, "sic": 1}
@@ -369,26 +374,26 @@ def test_exclusions_are_counted_and_limited():
     assert out["checks"]["outcome_exclusions_within_limit"] is True  # 2 <= 2.0
     # The input limit is 10 % of eligible (read + input-excluded), not of read: 2 of 21 is within, 2 of 19 read is not.
     kept = decisions[:17] + [lost, gone]
-    two = R.cell(kept + others[:2] + others[3:], {d.prediction_id: outcomes[d.prediction_id] for d in kept})
+    two = _look(kept + others[:2] + others[3:], {d.prediction_id: outcomes[d.prediction_id] for d in kept})
     assert (two["counts"]["read"], two["counts"]["eligible"]) == (19, 21)
     assert two["checks"]["input_exclusions_within_limit"] is True
     outcomes[decisions[0].prediction_id] = O.Outcome(decisions[0].prediction_id, O.UNAVAILABLE, cause="unknown")
-    assert R.cell(decisions + [lost, gone] + others, outcomes)["checks"]["outcome_exclusions_within_limit"] is False
+    assert _look(decisions + [lost, gone] + others, outcomes)["checks"]["outcome_exclusions_within_limit"] is False
 
 
 def test_a_cell_refuses_mixed_cells_pending_and_foreign_outcomes():
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.01", "0", "0")])
     with pytest.raises(ValueError, match="one cell"):
-        R.cell(decisions + [_dec(acc="0000000002-27-000002", horizon=20)], outcomes)
+        _look(decisions + [_dec(acc="0000000002-27-000002", horizon=20)], outcomes)
     with pytest.raises(ValueError, match="pending"):
-        R.cell(decisions, {})
+        _look(decisions, {})
     with pytest.raises(ValueError, match="names no read decision"):
-        R.cell(decisions, {**outcomes, "x": outcomes[decisions[0].prediction_id]})
+        _look(decisions, {**outcomes, "x": outcomes[decisions[0].prediction_id]})
     with pytest.raises(ValueError, match="twice"):
-        R.cell(decisions * 2, outcomes)
+        _look(decisions * 2, outcomes)
     bad = {decisions[0].prediction_id: O.Outcome(decisions[0].prediction_id, "PENDING")}
     with pytest.raises(ValueError, match="state"):
-        R.cell(decisions, bad)
+        _look(decisions, bad)
 
 
 def _reference(x, top, weeks, issuers, W, I, B, seed, level):
@@ -461,7 +466,7 @@ def test_the_cell_bootstrap_uses_the_rules_seed_and_b(monkeypatch):
     monkeypatch.setattr(R, "bootstrap_lower_bound", spy)
     decisions, outcomes = _cell([(i, MON + timedelta(days=7 * (i % 3)), f"{i % 4 + 1:010d}", 5 if i % 2 else 1, 1,
                                   "0.01" if i % 2 else "0", "0", "0") for i in range(1, 9)])
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert (seen["n_boot"], seen["seed"], seen["level"], seen["n_weeks"], seen["n_issuers"]) == (
         10000, 20261107, D("0.9875"), 3, 4)
     assert out["bootstrap"]["n_boot"] == 10000 and out["bootstrap"]["seed"] == 20261107
@@ -475,13 +480,13 @@ def test_a_clear_effect_passes_the_statistical_check_and_noise_alone_does_not():
         x = (0.02 if q == 5 else 0.0) + rng.normal(0, 0.002)
         rows.append((i, MON + timedelta(days=7 * (i % 80)), f"{i % 150 + 1:010d}", q, 1, f"{x:.6f}", "0", "0"))
     decisions, outcomes = _cell(rows)
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert out["counts"]["top_quintile_resolved"] == 80 and out["bootstrap"]["undefined_replicates"] == 0
     assert out["checks"]["statistic_above_zero_with_bound_above_zero"] is True
     assert 0 < out["bootstrap"]["lower_bound"] < out["net_excess_vs_sector_etf"]["statistic"]
     flat = [(i, d, c, q, s, "0.01", "0", "0") for i, d, c, q, s, *_ in rows]
     decisions, outcomes = _cell(flat)
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert out["net_excess_vs_sector_etf"]["statistic"] == pytest.approx(0, abs=1e-15)
     assert out["checks"]["statistic_above_zero_with_bound_above_zero"] is False
 
@@ -490,20 +495,20 @@ def test_floors_count_top_quintile_events_and_their_weeks():
     rows = [(i, MON + timedelta(days=7 * (i % 60)), f"{i % 50 + 1:010d}", 5, 1, "0.01", "0", "0")
             for i in range(200)]
     decisions, outcomes = _cell(rows)
-    checks = R.cell(decisions, outcomes)["checks"]
+    checks = _look(decisions, outcomes)["checks"]
     assert checks["top_quintile_events_floor"] and checks["top_quintile_event_weeks_floor"]
     decisions, outcomes = _cell(rows[:199])
-    assert R.cell(decisions, outcomes)["checks"]["top_quintile_events_floor"] is False
+    assert _look(decisions, outcomes)["checks"]["top_quintile_events_floor"] is False
     sunday = [(i, MON + timedelta(days=7 * (i % 59) + (6 if i % 2 else 0)), f"{i % 50 + 1:010d}", 5, 1, "0.01", "0",
                "0") for i in range(200)]
     decisions, outcomes = _cell(sunday)  # a Sunday day 0 is in its Monday's week: 59 weeks
-    assert R.cell(decisions, outcomes)["counts"]["top_quintile_event_weeks"] == 59
+    assert _look(decisions, outcomes)["counts"]["top_quintile_event_weeks"] == 59
     # Weeks with only lower-quintile events do not count toward the 60.
     mixed = rows[:200] + [(1000 + i, MON + timedelta(days=7 * (60 + i)), "0000000999", 1, 1, "0", "0", "0")
                           for i in range(5)]
     narrow = [(i, MON + timedelta(days=7 * (i % 58)), c, q, s, a, b, e) for i, _, c, q, s, a, b, e in rows]
     decisions, outcomes = _cell(narrow + mixed[200:])
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert (out["counts"]["event_weeks"], out["counts"]["top_quintile_event_weeks"]) == (63, 58)
     assert out["checks"]["top_quintile_event_weeks_floor"] is False
 
@@ -515,15 +520,15 @@ def test_event_week_is_monday_to_sunday():
 
 def test_the_economic_threshold_is_per_horizon():
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.008", "0", "0")], horizon=20)
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert out["economic_threshold"] == "0.01" and out["checks"]["economic_threshold_met"] is False
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.008", "0", "0")], horizon=5)
-    assert R.cell(decisions, outcomes)["checks"]["economic_threshold_met"] is True
+    assert _look(decisions, outcomes)["checks"]["economic_threshold_met"] is True
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.007", "0", "0")], horizon=5)
-    out = R.cell(decisions, outcomes)  # net exactly 0.005: the threshold is "at least"
+    out = _look(decisions, outcomes)  # net exactly 0.005: the threshold is "at least"
     assert out["checks"]["economic_threshold_met"] is True
     decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.0069999", "0", "0")], horizon=5)
-    assert R.cell(decisions, outcomes)["checks"]["economic_threshold_met"] is False
+    assert _look(decisions, outcomes)["checks"]["economic_threshold_met"] is False
 
 
 def test_a_positive_statistic_with_a_bound_at_or_below_zero_does_not_pass():
@@ -531,7 +536,7 @@ def test_a_positive_statistic_with_a_bound_at_or_below_zero_does_not_pass():
     rows = [(i, MON + timedelta(days=7 * (i % 12)), f"{i % 9 + 1:010d}", 5 if i % 5 == 0 else 2, 1,
              f"{rng.normal(0.004 if i % 5 == 0 else 0, 0.05):.6f}", "0", "0") for i in range(120)]
     decisions, outcomes = _cell(rows)
-    out = R.cell(decisions, outcomes)
+    out = _look(decisions, outcomes)
     assert out["net_excess_vs_sector_etf"]["statistic"] > 0
     assert out["bootstrap"]["lower_bound"] is not None and out["bootstrap"]["lower_bound"] <= 0
     assert out["checks"]["statistic_above_zero_with_bound_above_zero"] is False
@@ -540,6 +545,64 @@ def test_a_positive_statistic_with_a_bound_at_or_below_zero_does_not_pass():
 def test_the_entry_cutoff_is_the_0930_opening_auction():
     assert T.entry_open(date(2027, 3, 2)) == datetime(2027, 3, 2, 14, 30, tzinfo=UTC)
     assert T.entry_open(date(2027, 7, 2)) == datetime(2027, 7, 2, 13, 30, tzinfo=UTC)
+
+
+def test_a_look_reads_every_class_by_one_maturity_clock():
+    early = [_dec(acc="0000000001-27-000001", issuer_cik="0000000001", linked_ciks=["0000000001"]),
+             _dec(acc="0000000002-27-000002", cls=T.EXCLUDED, exclusion_kind="late")]
+    late = [_dec(acc="0000000003-27-000003", day0=MON + timedelta(days=7), issuer_cik="0000000003",
+                 linked_ciks=["0000000003"]),
+            _dec(acc="0000000004-27-000004", day0=MON + timedelta(days=7), cls=T.EXCLUDED, exclusion_kind="sic"),
+            _dec(acc="0000000005-27-000005", horizon=20, day0=MON - timedelta(days=42))]  # exits before the cut
+    cut = early[0].exit_date
+    assert late[2].exit_date <= cut
+    picked = R.look_events(early + late, "D1-F1", 5, cut)
+    assert picked == early  # the excluded event enters with the read one; later exits and the +20 cell do not
+    span = _sessions(early[0].entry_date, 5)
+    resolved = {early[0].prediction_id: O.outcome(early[0], span, *[_flat(span)] * 3)}
+    out = R.cell(picked, resolved, matured_through=cut)
+    assert (out["counts"]["read"], out["counts"]["input_excluded"], out["matured_through"]) == (1, 1, cut.isoformat())
+    with pytest.raises(ValueError, match="not in this look"):
+        R.cell(early + late[1:2], resolved, matured_through=cut)
+
+
+def test_one_security_carries_one_issuer_in_a_cell():
+    decisions, outcomes = _cell([(1, MON, "0000000001", 5, 1, "0.01", "0", "0")])
+    other = _dec(acc="0000000002-27-000002", issuer_cik="0000000002", linked_ciks=["0000000001", "0000000002"],
+                 perma="P0000000001")
+    outcomes[other.prediction_id] = O.Outcome(other.prediction_id, O.UNAVAILABLE, cause="unknown")
+    with pytest.raises(ValueError, match="two issuers"):
+        _look(decisions + [other], outcomes)
+    same = _dec(acc="0000000002-27-000003", issuer_cik="0000000001", linked_ciks=["0000000001", "0000000002"],
+                perma="P0000000001")
+    outcomes = {**{k: v for k, v in outcomes.items() if k != other.prediction_id},
+                same.prediction_id: O.Outcome(same.prediction_id, O.RESOLVED, D("0.02"), D(0), D(0))}
+    assert _look(decisions + [same], outcomes)["counts"]["issuers"] == 1
+
+
+def test_an_unreadable_stored_bar_is_unavailable_not_a_stopped_look():
+    d = _dec()
+    span = _sessions(d.entry_date, 5)
+    full = _flat(span)
+    bad = {**full, span[2]: O.Bar(None, D("-1"))}
+    out = O.outcome(d, span, full, bad, full)
+    assert (out.state, out.cause) == (O.UNAVAILABLE, O.UNREADABLE_BAR)
+    no_open = {**full, span[0]: O.Bar(None, D("100"))}
+    assert O.outcome(d, span, no_open, full, full).cause == O.UNREADABLE_BAR
+
+
+def test_the_reversal_mirror_is_reported_and_not_judged():
+    decisions, outcomes = _cell([
+        (1, MON, "0000000001", 5, 1, "0.05", "0.01", "0"),
+        (2, MON, "0000000002", 1, -1, "0.01", "0.00", "0"),
+    ])
+    out = _look(decisions, outcomes)
+    mirror = out["reversal_mirror"]
+    assert mirror["judged"] is False
+    assert mirror["top_quintile_mean"] == pytest.approx(-0.04 - 0.002)
+    assert mirror["declare_all_mean"] == pytest.approx((-0.04 + 0.01) / 2 - 0.002)
+    assert mirror["statistic"] == pytest.approx(-out["net_excess_vs_sector_etf"]["statistic"])
+    assert "reversal_mirror" not in str(out["checks"])
 
 
 # ------------------------------------------------------------------------------ a proposal, not activated

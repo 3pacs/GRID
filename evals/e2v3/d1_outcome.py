@@ -18,8 +18,11 @@ Each step multiplies the position by (close_u + div_u) / (close_{u-1} / split_u)
 The caller gives the sessions of the span (the market calendar's, entry through exit) and the bars it is allowed to
 use: for each key, the first version stored in ``d1_price_bars`` that has its receipts (rule 8, "Which version").
 This module does not choose versions, read a store or decide maturity. A bar missing from the span makes the
-horizon ``UNAVAILABLE``; so does a company that stopped trading before its exit session, with the cause a filing
-stored by the look states (acquired, delisted or unknown).
+horizon ``UNAVAILABLE`` (``missing_bar``); so does a company that stopped trading before its exit session, with the
+cause a filing stored by the look states (acquired, delisted or unknown). A stored bar that cannot be a raw daily
+bar (no entry open, a non-positive price or split factor, a negative dividend, a value that is not a finite decimal)
+is ``UNAVAILABLE`` too, as ``unreadable_bar``: the first stored version is the one used and is never replaced
+(rule 8), so it cannot be priced, and one bad bar must not stop the cell's one look. Each cause is counted apart.
 
 Arithmetic is decimal (34 significant digits), so the result does not depend on float order; it is converted to
 float only for the cell's bootstrap.
@@ -39,6 +42,7 @@ RESOLVED = "RESOLVED"
 UNAVAILABLE = "UNAVAILABLE"
 STOP_CAUSES = ("acquired", "delisted", "unknown")
 MISSING_BAR = "missing_bar"
+UNREADABLE_BAR = "unreadable_bar"
 
 
 class BarError(ValueError):
@@ -111,4 +115,6 @@ def outcome(decision: Decision, sessions: Sequence[date], stock: Mapping[date, B
         r_stock, r_etf, r_spy = (total_return(b, sessions) for b in (stock, sector_etf, spy))
     except KeyError:
         return Outcome(decision.prediction_id, UNAVAILABLE, cause=MISSING_BAR)
+    except BarError:
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=UNREADABLE_BAR)
     return Outcome(decision.prediction_id, RESOLVED, stock=r_stock, sector_etf=r_etf, spy=r_spy)

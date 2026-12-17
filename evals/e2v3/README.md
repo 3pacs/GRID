@@ -45,11 +45,19 @@ Holding one share bought at the entry open: for each later session through the e
 day's split factor, then reinvest that day's cash dividend at its close. Return = shares × exit close / entry open − 1.
 A split or dividend on the entry session is already in the open and is not counted. This equals rule 5's daily-return
 chain (a test checks it). Decimal arithmetic, 34 digits. A missing bar makes the horizon `UNAVAILABLE`
-(`missing_bar`); a company that stopped trading is `UNAVAILABLE` with the cause a stored filing states (acquired,
-delisted, unknown).
+(`missing_bar`). A stored bar that cannot be priced (no entry open, a non-positive price or split factor, a negative
+dividend) is `UNAVAILABLE` as `unreadable_bar`: the first stored version is never replaced, and one bad bar must not
+stop the cell's one look. A company that stopped trading is `UNAVAILABLE` with the cause a stored filing states
+(acquired, delisted, unknown). Each cause is counted apart.
 
 ## The statistic
 
+- **Which events.** `look_events(..., matured_through)` takes the cell's events whose exit session is on or before
+  the last exit session matured at the look (its first scheduled capture after 20:00 New York time has run). The
+  same clock applies to every class, so input-excluded events enter rule 9's denominator on the same day as read
+  ones. `cell()` refuses an event past that date.
+- **One issuer per security.** Within a cell, one permanent id must always carry the same `issuer_cik`, or the cell
+  is refused, so a writer cannot split one company's cluster unseen.
 - Net excess return = `side × (stock − sector ETF) − 2 × 10 bp`. SPY-relative alongside; 25 bp per side as the
   sensitivity. The cost cancels in the statistic (every event pays it) but not in the top quintile's own mean,
   which the economic threshold reads.
@@ -61,6 +69,9 @@ delisted, unknown).
 - **Checks**, reported, not judged: 200 top-quintile events and 60 event weeks; input and outcome exclusions each
   at most 10 %; statistic > 0 with bound > 0; top-quintile mean ≥ 0.5 % (+5) or 1 % (+20). Capacity is 1 % of the
   top quintile's median dollar volume. `verdict` is always `null`: the look and the §5.4 verdict are the contract's.
+- **Controls.** The declare-all baseline is the statistic's own. The reversal mirror (`-side`) is reported, never
+  judged. The ±60-session placebo and the shuffled-relationship control (§5.1) need other events and links and are not
+  computed here; see the proposal doc.
 
 ## Commands
 
