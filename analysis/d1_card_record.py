@@ -22,6 +22,11 @@ day 0, the time the outcome window opens, and the card's canonical body and ``re
 recorded for that card. A changed card is a new line that names the version it supersedes; nothing is rewritten
 or deleted. A file whose chain does not verify stops the run before it writes a line.
 
+**Cutoffs never go back.** ``supersedes`` is record order, so it means "knew more" only if each run reads at a
+cutoff no earlier than the runs before it. A run whose cutoff is earlier than the latest cutoff of a run that ended
+``OK`` is refused before it writes a line (review note 2 on #1747). A replay of an earlier cutoff belongs on stdout,
+without ``--record``. The same cutoff again is allowed, and writes only what changed.
+
 **Before outcomes.** A card version counts as recorded only once its run has an ``OK`` ``run_end``; until then it
 is not recorded, and the next run writes it again. Its ``recorded_at`` is that run's ``ended_db``, the database
 clock after every line was on disk. It was recorded **before outcomes** when ``recorded_at`` is before the outcome
@@ -85,12 +90,8 @@ def _files(root: Path) -> list[Path]:
     return sorted((Path(root) / PRODUCER).glob("runs-*.jsonl"))
 
 
-def recorded(root: Path) -> tuple[dict[str, list[dict]], list[str]]:
-    """Every recorded card version, by card id, in record order; and the problems that withheld the record.
-
-    A file whose chain does not verify withholds **everything**: the caller cannot tell what a broken record held.
-    Lines of a run with no ``OK`` ``run_end`` are not recorded. Each version carries ``recorded_at`` (its run's
-    ``ended_db``), ``outcome_window_opens`` and ``before_outcome_window`` (None with no day 0)."""
+def _lines(root: Path) -> tuple[list[dict], list[str]]:
+    """Every line of the record, file by file in date order, and why any file does not verify (then no lines)."""
     problems: list[str] = []
     lines: list[dict] = []
     for path in _files(root):
@@ -102,9 +103,34 @@ def recorded(root: Path) -> tuple[dict[str, list[dict]], list[str]]:
             problems.append(f"{path.name}: {errs[0]}")
             continue
         lines += [json.loads(x) for x in path.read_text(encoding="ascii").splitlines() if x.strip()]
+    return ([], problems) if problems else (lines, [])
+
+
+def _ok_ends(lines: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    return {r["run_id"]: r for r in lines if r.get("kind") == "run_end" and r.get("status") == "OK"}
+
+
+def last_cutoff(lines: Sequence[Mapping[str, Any]]) -> datetime | None:
+    """The latest cutoff of a run that ended ``OK`` (None before the first one)."""
+    ends = _ok_ends(lines)
+    cut = [_t(r["cutoff"]) for r in lines if r.get("kind") == "run_start" and r.get("run_id") in ends]
+    return max(cut) if cut else None
+
+
+def recorded(root: Path) -> tuple[dict[str, list[dict]], list[str]]:
+    """Every recorded card version, by card id, in record order; and the problems that withheld the record.
+
+    A file whose chain does not verify withholds **everything**: the caller cannot tell what a broken record held.
+    Lines of a run with no ``OK`` ``run_end`` are not recorded. Each version carries ``recorded_at`` (its run's
+    ``ended_db``), ``outcome_window_opens`` and ``before_outcome_window`` (None with no day 0)."""
+    lines, problems = _lines(root)
     if problems:
         return {}, problems
-    ends = {r["run_id"]: r for r in lines if r.get("kind") == "run_end" and r.get("status") == "OK"}
+    return _versions(lines), []
+
+
+def _versions(lines: Sequence[Mapping[str, Any]]) -> dict[str, list[dict]]:
+    ends = _ok_ends(lines)
     out: dict[str, list[dict]] = {}
     for r in lines:
         if r.get("kind") != "card" or r.get("run_id") not in ends:
@@ -119,19 +145,24 @@ def recorded(root: Path) -> tuple[dict[str, list[dict]], list[str]]:
             "recorded_at": at, "outcome_window_opens": opens,
             "before_outcome_window": None if opens is None else at < opens,
         })
-    return out, []
+    return out
 
 
 def record(root: Path, records: Sequence[Mapping[str, Any]], *, run_id: str, cutoff: datetime,
            db_now: Callable[[], datetime], code: Mapping[str, Any], accepted: Sequence[str],
            cal: S.Calendar | None = None, clock: Callable[[], datetime] | None = None) -> dict:
     """Append every card version not already the last one recorded for its card (module docstring). Returns the
-    counts. Raises :class:`CardRecordError` before writing any line if the record is broken or the cutoff is after
-    the database clock; ``store.Busy`` if another run holds the lock."""
+    counts. Raises :class:`CardRecordError` before writing any line if the record is broken, the cutoff is earlier
+    than the latest recorded run's or after the database clock; ``store.Busy`` if another run holds the lock."""
     with ST.RunLog(root, PRODUCER, RECORD_VERSION, run_id, clock=clock) as log:
-        prior, problems = recorded(root)  # read under the run lock
+        lines, problems = _lines(root)  # read under the run lock
         if problems:
             raise CardRecordError("the card record does not verify: " + "; ".join(problems))
+        prior = _versions(lines)
+        last = last_cutoff(lines)
+        if last is not None and cutoff < last:
+            raise CardRecordError(f"the cutoff {cutoff.isoformat()} is earlier than the latest recorded cutoff "
+                                  f"{last.isoformat()}; supersedes is record order, so cutoffs never go back")
         started = db_now()
         if cutoff > started:
             raise CardRecordError(f"the cutoff {cutoff.isoformat()} is after the database clock {started.isoformat()}")
@@ -156,15 +187,24 @@ def record(root: Path, records: Sequence[Mapping[str, Any]], *, run_id: str, cut
     return {"run_id": run_id, "recorded_at": _iso(ended), **result}
 
 
+def _timing(v: Mapping[str, Any] | None) -> str:
+    if v is None or v["before_outcome_window"] is None:
+        return "NO_DAY0"
+    return "BEFORE" if v["before_outcome_window"] else "NOT_BEFORE"
+
+
 def summary(versions: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict:
-    """Counts only: cards, versions, and each card's first version by whether it was recorded before its outcome
-    window opened."""
+    """Counts only: cards, versions, each card's first version by kind and by whether it was recorded before its
+    outcome window opened, and the same for each card's first version **with a day 0** (review note 1 on #1747).
+
+    A card is usually first recorded before it is decided, with no day 0; the first dated version says whether the
+    decided card was on record before its window opened. A card never dated counts ``NO_DAY0`` in both."""
     first = [v[0] for v in versions.values() if v]
-    timing = Counter("NO_DAY0" if f["before_outcome_window"] is None else
-                     "BEFORE" if f["before_outcome_window"] else "NOT_BEFORE" for f in first)
+    dated = [next((x for x in v if x["before_outcome_window"] is not None), None) for v in versions.values() if v]
     return {"cards": len(versions), "versions": sum(len(v) for v in versions.values()),
             "first_version_by_kind": dict(sorted(Counter(f["card_kind"] for f in first).items())),
-            "first_version_vs_outcome_window": dict(sorted(timing.items()))}
+            "first_version_vs_outcome_window": dict(sorted(Counter(_timing(f) for f in first).items())),
+            "first_dated_version_vs_outcome_window": dict(sorted(Counter(_timing(d) for d in dated).items()))}
 
 
 def main(argv: Iterable[str] | None = None, *, out: Any = None) -> int:
