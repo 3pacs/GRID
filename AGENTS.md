@@ -80,6 +80,18 @@ evidence and live use. `store.observations.read_window_known_at`, with
 `as_of_ts` for an instant, is one receipt-aware reader; another store
 qualifies when it proves an equivalent receipt contract.
 
+## Research on the data
+
+Use approved datasets and sandboxed fixtures for read-only research and offline replays. Keep test artifacts in
+your own scratch workspace and follow the availability contract (`docs/reference/AVAILABILITY_CONTRACT.md`):
+label missing, delayed and modeled values; never present them as verified. Follow each registration's access
+and look rules. This guidance does not grant access or authorize production changes, data exports, provider
+calls or trade execution. Authorized operators use their private runbook for connection and evidence-handling
+details.
+
+- To find code and each subsystem's contract: the Reference Index in `CLAUDE.md` and `docs/MODULE_INVENTORY.md`.
+- Before testing a trading rule, look it up: `docs/reference/RESEARCH_FINDINGS.md`.
+
 ## Development and verification
 
 - Use the project's `.venv` and current dependency contracts. Python 3.14 setup
