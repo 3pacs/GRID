@@ -1,4 +1,4 @@
-"""The common evidence envelope for business events (GRID #1130, first slice; research only).
+"""The common evidence envelope for business events (GRID #1130; research only).
 
 #1130 asks for one envelope that business events, relationships and forced-flow records can share. This module
 is that envelope's shape and its version rules. It is pure: no database, no network, no wall clock. Adapters turn
@@ -24,11 +24,22 @@ store).
 
 **Corrections are new versions, never overwrites.** An event's history (:class:`EventHistory`) is the list of its
 versions in the order they were stored. A later version ``supersedes`` the one before it; no version is edited or
-dropped. A cancellation or amendment is itself a version (or, for a source that files it separately, its own
-event whose ``relation`` names the event it amends).
+dropped. Only an identical re-observation of the version just before it is the same version: a version that
+returns after a different one (A, B, A) is a third version (review note 2 on #1742). A cancellation or amendment
+is itself a version (or, for a source that files it separately, its own event whose ``relation`` names the event
+it amends).
 
-**Point in time.** :func:`check_known_by` refuses a version with any clock after the read's cutoff. The adapter
-reads only versions that the store proves visible by the cutoff, so the check is a second guard, as
+**Links are dated records beside the versions** (slice 2). What GRID learns about an event later than its source
+row, such as the security the identity run links its filers to at the deadline D, is a :class:`Link`: its kind,
+the ids it names (possibly none, with the basis saying why), its basis, the instant GRID knew it (``known_at``,
+with a basis), what it is effective for, and the exact record it came from. A link never changes a version, so a
+version id read before the link exists is the same after it, and history stays a prefix of later history. A link
+is content-addressed (``link_id``) like a version.
+
+**Point in time.** :func:`check_known_by` refuses a version with a clock after the read's cutoff, and
+:func:`check_link_known_by` a link known after it. Clock 1 (event time) is exempt: a filing may announce an event
+dated after the cutoff, and that date is known at the cutoff (review note 3 on #1742). The adapter reads only
+versions that the store proves visible by the cutoff, so the check is a second guard, as
 ``store.pit.PITStore.assert_no_lookahead`` is for ``raw_series``.
 """
 
@@ -56,8 +67,10 @@ RELATION_KINDS = (ORIGINAL, AMENDMENT, CANCELLATION)
 REQUIRED = ("event_type", "issuer_ids", "security_ids", "counterparty_ids", "source", "clocks", "relation",
             "provenance")
 ID_LISTS = ("issuer_ids", "security_ids", "counterparty_ids")
-#: Clocks every version carries (value and basis). ``first_public`` and ``retrieved`` must have a value.
+#: Clocks every version carries (value and basis). ``first_public``, ``retrieved`` and ``stored`` must have a
+#: value. All but ``event_time`` must be at or before a read's cutoff.
 CLOCKS = ("event_time", "first_public", "retrieved", "stored")
+KNOWN_CLOCKS = ("first_public", "retrieved", "stored")
 REQUIRED_CLOCK_VALUES = ("first_public", "retrieved", "stored")
 SOURCE_KEYS = ("url", "body_sha256", "content_sha256", "claim_span")
 
@@ -176,10 +189,11 @@ def problems(event_id: str, content: Mapping[str, Any]) -> list[str]:
 
 
 def check_known_by(version: EnvelopeVersion, cutoff: datetime) -> None:
-    """Refuse a version that carries any clock after ``cutoff`` (a reader at ``cutoff`` could not know it)."""
+    """Refuse a version whose availability, retrieval or store clock is after ``cutoff`` (a reader at ``cutoff``
+    could not know it). Clock 1 may be later: it dates the event, not GRID's knowledge of it."""
     if not _aware(cutoff):
         raise EnvelopeError("the cutoff must be an aware datetime")
-    for k in CLOCKS:
+    for k in KNOWN_CLOCKS:
         v = version.content["clocks"][k]["value"]
         if _aware(v) and v > cutoff:
             raise EnvelopeError(f"{version.event_id} version {version.version_id[:12]}: clocks.{k} {v.isoformat()} "
@@ -215,6 +229,8 @@ class EventHistory:
     versions: tuple[EnvelopeVersion, ...] = ()
     exclusion: str | None = None  # the selection exclusion the status gives, or None
     reason: str = ""  # why a history the source shows has no version (an invalid version), else empty
+    links: tuple[Link, ...] = ()  # dated records beside the versions (security links, ...), oldest known first
+    listing: str = ""  # how the read knew the event existed by its cutoff (the adapter's listing basis)
 
     @property
     def current(self) -> EnvelopeVersion | None:
@@ -224,27 +240,30 @@ class EventHistory:
     def revised(self) -> bool:
         return len(self.versions) > 1
 
+    def links_of(self, kind: str) -> tuple[Link, ...]:
+        return tuple(x for x in self.links if x.kind == kind)
+
     def record(self) -> dict:
         return {"event_id": self.event_id, "status": self.status, "exclusion": self.exclusion,
                 "revised": self.revised, "reason": self.reason,
-                "versions": [v.record() for v in self.versions]}
+                "listing": self.listing, "versions": [v.record() for v in self.versions],
+                "links": [x.record() for x in self.links]}
 
 
 def history(event_id: str, contents: Sequence[Mapping[str, Any]], *, status: str,
             exclusion: str | None = None, cutoff: datetime | None = None) -> EventHistory:
     """The event's history from its contents in stored order (the caller orders them). Each content becomes one
-    version; identical contents are one version (the first). Every version is checked (:func:`problems`), and
-    against ``cutoff`` when given (:func:`check_known_by`)."""
+    version, except a content identical to the one just before it, which is the same version re-observed. A
+    content that returns after a different one is a new version (A, B, A is three). Every version is checked
+    (:func:`problems`), and against ``cutoff`` when given (:func:`check_known_by`)."""
     out: list[EnvelopeVersion] = []
-    seen: set[str] = set()
     for c in contents:
         bad = problems(event_id, c)
         if bad:
             raise EnvelopeError(f"{event_id}: " + "; ".join(bad))
         vid = version_sha256(event_id, c)
-        if vid in seen:
+        if out and out[-1].version_id == vid:
             continue
-        seen.add(vid)
         v = EnvelopeVersion(event_id, vid, len(out) + 1, out[-1].version_id if out else None, c)
         if cutoff is not None:
             check_known_by(v, cutoff)
@@ -256,3 +275,82 @@ def is_prefix(earlier: EventHistory, later: EventHistory) -> bool:
     """Whether ``earlier``'s versions are the first versions of ``later``: history only grows."""
     n = len(earlier.versions)
     return [v.version_id for v in later.versions[:n]] == [v.version_id for v in earlier.versions]
+
+
+# ------------------------------------------------------------------------------------------------ links
+
+#: Link kinds.
+SECURITY = "SECURITY"
+LINK_KINDS = (SECURITY,)
+LINK_REQUIRED = ("ids", "basis", "known_at", "known_at_basis", "effective", "source")
+
+
+@dataclass(frozen=True)
+class Link:
+    """One dated record of what GRID learned about an event after its source row (module docstring)."""
+
+    link_id: str
+    kind: str
+    subject: str  # the event id
+    body: Mapping[str, Any]
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        return tuple(self.body["ids"])
+
+    @property
+    def known_at(self) -> datetime:
+        return self.body["known_at"]
+
+    def record(self) -> dict:
+        return {"schema": ENVELOPE_SCHEMA, "link_id": self.link_id, "kind": self.kind, "subject": self.subject,
+                "body": canonical(self.body)}
+
+
+def link_problems(kind: str, subject: str, body: Mapping[str, Any]) -> list[str]:
+    """Why ``body`` is not a valid ``kind`` link of the event ``subject`` (empty when it is)."""
+    out: list[str] = []
+    if kind not in LINK_KINDS:
+        out.append(f"link kind must be one of {list(LINK_KINDS)}")
+    if not isinstance(subject, str) or ":" not in subject:
+        out.append("a link's subject is an event id '<source>:<key>'")
+    missing = [k for k in LINK_REQUIRED if k not in body]
+    if missing:
+        return out + [f"link lacks {missing}"]
+    if not isinstance(body["ids"], list | tuple) or any(not isinstance(i, str) or ":" not in i for i in body["ids"]):
+        out.append("link ids are a list of '<scheme>:<value>'")
+    for k in ("basis", "known_at_basis"):
+        if not body[k]:
+            out.append(f"link {k} is empty")
+    if not _aware(body["known_at"]):
+        out.append("link known_at needs an aware datetime")
+    eff = body["effective"]
+    if not isinstance(eff, Mapping) or "value" not in eff or not eff.get("basis"):
+        out.append("link effective must be {'value': ..., 'basis': <named>}")
+    if not isinstance(body["source"], Mapping) or not body["source"]:
+        out.append("link source names the record it came from")
+    try:
+        canonical(body)
+    except EnvelopeError as exc:
+        out.append(str(exc))
+    return out
+
+
+def link(kind: str, subject: str, body: Mapping[str, Any]) -> Link:
+    """A checked, content-addressed link."""
+    bad = link_problems(kind, subject, body)
+    if bad:
+        raise EnvelopeError(f"{subject} {kind} link: " + "; ".join(bad))
+    payload = {"schema": ENVELOPE_SCHEMA, "kind": kind, "subject": subject, "body": canonical(body)}
+    lid = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                         .encode("ascii")).hexdigest()
+    return Link(lid, kind, subject, body)
+
+
+def check_link_known_by(x: Link, cutoff: datetime) -> None:
+    """Refuse a link GRID knew only after ``cutoff``."""
+    if not _aware(cutoff):
+        raise EnvelopeError("the cutoff must be an aware datetime")
+    if x.known_at > cutoff:
+        raise EnvelopeError(f"{x.subject} {x.kind} link {x.link_id[:12]}: known_at {x.known_at.isoformat()} is "
+                            f"after the cutoff {cutoff.isoformat()}")

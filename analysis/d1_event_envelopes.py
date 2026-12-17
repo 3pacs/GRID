@@ -1,11 +1,12 @@
-"""Evidence envelopes for SEC 8-K events from the forward EDGAR store (GRID #1130, first slice; research only).
+"""Evidence envelopes for SEC 8-K events from the forward EDGAR store (GRID #1130, slices 1-2; research only).
 
 This adapter turns the 8-K and 8-K/A rows of ``d1_edgar_filings`` into versions of the common envelope
 (``analysis/evidence_envelope.py``). It reads them **only** through the qualified forward reader
 (``ingestion.d1_forward.reader.read_filings``), so a version enters an envelope only if the store's strict replay
 proves it visible by the read's cutoff C, and only if a qualified producer wrote it. Rows that are visible but do
 not make a valid version (a clock out of order, say) fail closed: that event's history is ``ENVELOPE_INVALID``,
-with no version and ``EXCLUDED_UNKNOWN_AVAILABILITY``. That reader is the forward
+with no version and ``EXCLUDED_UNKNOWN_AVAILABILITY``; so does a read the reader returns with rows and an exclusion
+other than "revised", which the reader never gives (review note 4 on #1742). That reader is the forward
 stores' point-in-time path; these stores are not ``raw_series``, so ``store/pit.py`` and ``store/observations.py``
 do not cover them.
 
@@ -25,7 +26,7 @@ never shown.
 |---|---|
 | event type | the form, the 8-K Items, and the D1 family by ``analysis.d1_ranking.family_for_items`` |
 | issuer ids | ``cik:<ten digits>`` for each filer CIK of the header (CIKs, not tickers: a reused ticker never joins two issuers) |
-| security ids | none yet, basis ``NOT_LINKED``: the universe run links filers to securities at D (next slice) |
+| security ids | none in the version, basis ``NOT_IN_SOURCE_ROW``: the filing names no security. The security comes as a dated link (below) |
 | counterparty ids | none, basis ``NOT_EXTRACTED``: the header names no counterparty |
 | source | ``source_url``, ``body_sha256`` (the bytes read), ``row_sha256`` (the claimed content) and the claim span: the header fields the row was read from |
 | clock 1, event time | unknown, basis ``NOT_CAPTURED``: collector v1 does not store the 8-K's period of report |
@@ -36,13 +37,38 @@ never shown.
 
 Clock 4 (durable visibility) is the history's ``status`` at C, beside the versions.
 
+**How the read knew the event existed** (``listing``, review note 1 on #1742). An accession is listed when a row
+of it has ``stored_at <= C``. ``stored_at`` is its transaction's start, so a row whose transaction started by C may
+have committed after it. Its content is never shown: the replay reads it as not visible. But its accession number
+could be. So each history says which: ``RECEIPT_VISIBLE_BY_CUTOFF`` when a receipt of the key has
+``visible_by <= C`` (the key was durably in the store by C), else ``STORED_AT_ONLY`` (it may not have been).
+
+**Security links at D** (slice 2). The universe run's ``decide`` writes one ``decision`` line per D1 event to its
+run record (``ingestion/d1_forward/universe_run.py``), after replaying at D every input the identity run needs.
+:func:`decision_links` reads those lines as of C and makes one :class:`analysis.evidence_envelope.Link` of kind
+``SECURITY`` per event:
+
+* the ids are ``tiingo-perma:<id>`` when the identity run linked the filers to one security (basis
+  ``IDENTITY_RUN_AT_D``), and none otherwise (basis ``NOT_LINKED_AT_D``, with the decision's reason: no
+  security, ambiguous co-registrants, an input not available by D);
+* ``known_at`` is the decision run's ``run_end`` on the database clock (``ended_db``), the instant its decision log
+  was complete; ``effective`` is the event's day 0;
+* the source names the run, its producer version, the decision line's sha256 and the run end's sha256;
+* only a session's **decision log** counts: its first ``decide`` run that ended ``OK`` (as
+  ``universe_run.decision_log`` says), among runs that ended by C, by a producer version the read accepts. A
+  rerun is not the log. A run record file whose hash chain does not verify gives no link at all (fails closed),
+  and the run line reports it.
+
+Only F1 and F2 8-Ks get a decision, at their own D. Any other event, or one not yet decided at C, has no link.
+
 **Command** (read-only; prints JSON lines: one ``run`` line, then one line per event)::
 
-    python -m analysis.d1_event_envelopes --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT]
+    python -m analysis.d1_event_envelopes --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR]
 
 ``--from``/``--to`` bound the acceptance date in New York, ``--to`` exclusive. ``--at`` is the cutoff C (default:
-the database clock). The accepted producer versions are the qualified-versions record's, which refuses unless
-every recorded file stands. All SQL is constant text with bound parameters.
+the database clock). ``--run-dir`` is the forward-D1 run-record root (default: the service's ``GRID_D1_RUN_DIR``;
+without one, no link is read and the run line says so). The accepted producer versions are the qualified-versions
+record's, which refuses unless every recorded file stands. All SQL is constant text with bound parameters.
 """
 
 from __future__ import annotations
@@ -53,6 +79,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -63,8 +90,9 @@ from analysis import d1_ranking as R
 from analysis import d1_selection as S
 from analysis import evidence_envelope as E
 from ingestion.d1_forward import reader as RD
+from ingestion.d1_forward import store as ST
 
-RULES_VERSION = "d1-8k-envelope-v1"
+RULES_VERSION = "d1-8k-envelope-v2"
 SOURCE = "sec-8k"
 STORE = "d1_edgar_filings"
 #: The event forms of the forward collector (``edgar_collector.EVENT_FORMS``; a test keeps them equal).
@@ -77,7 +105,7 @@ CLAIM_SPAN = {"document": "index-headers", "fields": ["ACCEPTANCE-DATETIME", "FO
                                                       "STANDARD INDUSTRIAL CLASSIFICATION"]}
 BASIS = {
     "issuer": "EDGAR_HEADER_FILER_AND_SUBJECT_COMPANY_CIKS",
-    "security": "NOT_LINKED",
+    "security": "NOT_IN_SOURCE_ROW",
     "counterparty": "NOT_EXTRACTED",
     "event_time": "NOT_CAPTURED",
     "first_public": "EDGAR_ACCEPTANCE",
@@ -91,7 +119,18 @@ BASIS = {
 #: listed, so a read at C never learns that a later filing exists.
 _ACCESSIONS = text("SELECT DISTINCT accession FROM ONLY d1_edgar_filings WHERE form = ANY (CAST(:forms AS text[])) "
                    "AND acceptance_utc >= :lo AND acceptance_utc < :hi AND stored_at <= :at ORDER BY accession")
+#: The listed keys with a receipt visible by the cutoff: durably in the store by C (review note 1 on #1742).
+_RECEIPTED_BY = text("SELECT DISTINCT key FROM ONLY d1_visibility_receipts WHERE store = 'd1_edgar_filings' "
+                     "AND key = ANY (CAST(:keys AS text[])) AND visible_by <= :at")
 _DB_NOW = text("SELECT pg_catalog.clock_timestamp()")
+LISTED_RECEIPT = "RECEIPT_VISIBLE_BY_CUTOFF"
+LISTED_STORED_ONLY = "STORED_AT_ONLY"
+
+#: The universe run's producer name (its run-record directory; ``universe_run.PRODUCER``, a test keeps them equal).
+UNIVERSE_RUN = "universe_run"
+PERMA = "tiingo-perma"
+LINK_BASIS = {"linked": "IDENTITY_RUN_AT_D", "unlinked": "NOT_LINKED_AT_D",
+              "known_at": "DECISION_LOG_RUN_END_DB_CLOCK", "effective": "EVENT_DAY0_SESSION"}
 
 
 def event_id(accession: str) -> str:
@@ -131,18 +170,34 @@ def _stored_order(row: Mapping[str, Any]) -> tuple:
     return (row["stored_at"], row["row_id"])
 
 
-def history_from_read(read: RD.Read, cutoff: datetime) -> E.EventHistory:
+def _invalid(eid: str, reason: str, links: Sequence[E.Link], listing: str) -> E.EventHistory:
+    return E.EventHistory(eid, E.ENVELOPE_INVALID, (), S.EXCLUDED_UNKNOWN_AVAILABILITY, reason[:500], tuple(links),
+                          listing)
+
+
+def history_from_read(read: RD.Read, cutoff: datetime, *, links: Sequence[E.Link] = (),
+                      listing: str = "") -> E.EventHistory:
     """One accession's history at ``cutoff`` from its replay (``reader.Read``). Only the rows the replay proves
-    visible become versions; a key not proven visible gives a history with none."""
+    visible become versions; a key not proven visible gives a history with none. ``links`` are checked against
+    ``cutoff`` and kept beside the versions."""
     eid = event_id(read.key)
-    if read.exclusion is None or read.exclusion == S.EXCLUDED_REVISED_INPUT:
-        rows = sorted(read.rows, key=_stored_order)
-        try:
-            return E.history(eid, [content_of(r) for r in rows], status=read.status, exclusion=read.exclusion,
-                             cutoff=cutoff)
-        except E.EnvelopeError as exc:  # fails closed for this event only; the read of the others goes on
-            return E.EventHistory(eid, E.ENVELOPE_INVALID, (), S.EXCLUDED_UNKNOWN_AVAILABILITY, str(exc)[:500])
-    return E.history(eid, [], status=read.status, exclusion=read.exclusion)
+    try:
+        for x in links:
+            if x.subject != eid:
+                raise E.EnvelopeError(f"a link of {x.subject} is not {eid}'s")
+            E.check_link_known_by(x, cutoff)
+    except E.EnvelopeError as exc:
+        return _invalid(eid, str(exc), (), listing)
+    if not read.rows:
+        return E.EventHistory(eid, read.status, (), read.exclusion, "", tuple(links), listing)
+    if read.exclusion not in (None, S.EXCLUDED_REVISED_INPUT):
+        return _invalid(eid, f"the replay gave visible rows with exclusion {read.exclusion}", links, listing)
+    try:
+        h = E.history(eid, [content_of(r) for r in sorted(read.rows, key=_stored_order)], status=read.status,
+                      exclusion=read.exclusion, cutoff=cutoff)
+    except E.EnvelopeError as exc:  # fails closed for this event only; the read of the others goes on
+        return _invalid(eid, str(exc), links, listing)
+    return E.EventHistory(h.event_id, h.status, h.versions, h.exclusion, "", tuple(links), listing)
 
 
 def accessions(engine: Engine, lo: datetime, hi: datetime, at: datetime,
@@ -151,26 +206,113 @@ def accessions(engine: Engine, lo: datetime, hi: datetime, at: datetime,
         return [r[0] for r in conn.execute(_ACCESSIONS, {"forms": list(forms), "lo": lo, "hi": hi, "at": at})]
 
 
-def read_histories(engine: Engine, lo: datetime, hi: datetime, at: datetime,
-                   accepted: Iterable[str]) -> list[E.EventHistory]:
-    """Every 8-K event accepted in [``lo``, ``hi``) and stored by ``at``, as its history at ``at``."""
+def receipted_by(engine: Engine, keys: Sequence[str], at: datetime) -> set[str]:
+    if not keys:
+        return set()
+    with engine.connect() as conn:
+        return {r[0] for r in conn.execute(_RECEIPTED_BY, {"keys": list(keys), "at": at})}
+
+
+def read_histories(engine: Engine, lo: datetime, hi: datetime, at: datetime, accepted: Iterable[str], *,
+                   links: Mapping[str, Sequence[E.Link]] | None = None) -> list[E.EventHistory]:
+    """Every 8-K event accepted in [``lo``, ``hi``) and stored by ``at``, as its history at ``at``, with its
+    ``links`` (by accession) and how it was listed."""
     for name, t in (("lo", lo), ("hi", hi), ("at", at)):
         if not isinstance(t, datetime) or t.tzinfo is None:
             raise E.EnvelopeError(f"{name} must be an aware datetime")
     accepted = tuple(accepted)
+    links = links or {}
     keys = accessions(engine, lo, hi, at)
     reads = RD.read_filings(engine, keys, at, accepted) if keys else {}
-    return [history_from_read(reads[k], at) for k in keys]
+    durable = receipted_by(engine, keys, at)
+    return [history_from_read(reads[k], at, links=links.get(k, ()),
+                              listing=LISTED_RECEIPT if k in durable else LISTED_STORED_ONLY) for k in keys]
+
+
+# ------------------------------------------------------------------------------------------------ security links
+
+
+def _t(v: str) -> datetime:
+    t = datetime.fromisoformat(v)  # Python 3.11+ reads a trailing Z
+    if t.tzinfo is None:
+        raise E.EnvelopeError(f"a run-record time without a zone: {v!r}")
+    return t.astimezone(UTC)
+
+
+def _record_lines(root: Path) -> tuple[list[dict], list[str]]:
+    """Every line of the universe run's record files, and why any file's hash chain does not verify."""
+    lines: list[dict] = []
+    problems: list[str] = []
+    for path in sorted((Path(root) / UNIVERSE_RUN).glob("runs-*.jsonl")):
+        errs = ST.verify_chain(path)
+        if errs:
+            problems.append(f"{path.name}: {errs[0]}")
+            continue
+        lines += [json.loads(x) for x in path.read_text(encoding="ascii").splitlines() if x.strip()]
+    return lines, problems
+
+
+def decision_logs_as_of(lines: Sequence[Mapping[str, Any]], at: datetime,
+                        accepted: Iterable[str]) -> dict[str, Mapping[str, Any]]:
+    """Each session's decision log known at ``at``: its first ``decide`` run that ended ``OK``, by both of the
+    run end's clocks at or before ``at``, under an accepted producer version. By run id, its ``run_end`` line."""
+    accepted = set(accepted)
+    first: dict[str, Mapping[str, Any]] = {}
+    for r in lines:
+        if r.get("kind") != "run_end" or r.get("mode") != "decide" or r.get("status") != "OK":
+            continue
+        if r["session"] in first or _t(r["at"]) > at or _t(r["ended_db"]) > at:
+            continue
+        first[r["session"]] = r
+    return {r["run_id"]: r for r in first.values() if r.get("producer_version") in accepted}
+
+
+def decision_links(root: Path, at: datetime, accepted: Iterable[str]) -> tuple[dict[str, tuple[E.Link, ...]],
+                                                                                list[str]]:
+    """One ``SECURITY`` link per decided event (module docstring), by accession, as of ``at``; and the problems
+    that withheld links. A file whose chain does not verify withholds every link."""
+    lines, problems = _record_lines(root)
+    if problems:
+        return {}, problems
+    logs = decision_logs_as_of(lines, at, accepted)
+    out: dict[str, list[E.Link]] = {}
+    for r in lines:
+        if r.get("kind") != "decision" or r.get("run_id") not in logs or _t(r["at"]) > at:
+            continue
+        end = logs[r["run_id"]]
+        perma = r.get("perma")
+        decision = {k: r.get(k) for k in ("family", "class", "status", "exclusion_kind", "reason", "sector",
+                                          "day0")}
+        body = {
+            "ids": [f"{PERMA}:{perma}"] if perma else [],
+            "basis": LINK_BASIS["linked"] if perma else LINK_BASIS["unlinked"],
+            "issuer_ids": [f"cik:{c}" for c in r.get("linked_ciks") or []],
+            "decision": decision,
+            "known_at": _t(end["ended_db"]),
+            "known_at_basis": LINK_BASIS["known_at"],
+            "effective": {"value": date.fromisoformat(r["day0"]) if r.get("day0") else None,
+                          "basis": LINK_BASIS["effective"]},
+            "source": {"record": f"{UNIVERSE_RUN} decision log", "session": end["session"], "run_id": r["run_id"],
+                       "producer_version": r["producer_version"], "line_sha256": r["sha256"],
+                       "run_end_sha256": end["sha256"]},
+        }
+        out.setdefault(r["accession"], []).append(E.link(E.SECURITY, event_id(r["accession"]), body))
+    return {k: tuple(sorted(v, key=lambda x: (x.known_at, x.link_id))) for k, v in out.items()}, []
 
 
 def summary(histories: Sequence[E.EventHistory]) -> dict:
-    """Counts only: events by replay status, by exclusion, by family; versions; revised events."""
+    """Counts only: events by replay status, by exclusion, by family and by listing; versions; revised events;
+    security links by basis."""
     fam = Counter((h.current.content["event_type"]["d1_family"] if h.current else "UNREAD") for h in histories)
+    sec = Counter((h.links_of(E.SECURITY)[-1].body["basis"] if h.links_of(E.SECURITY) else "none")
+                  for h in histories)
     return {"events": len(histories), "versions": sum(len(h.versions) for h in histories),
             "revised": sum(h.revised for h in histories),
             "by_status": dict(sorted(Counter(h.status for h in histories).items())),
             "by_exclusion": dict(sorted(Counter(h.exclusion or "none" for h in histories).items())),
-            "by_family": dict(sorted(fam.items()))}
+            "by_family": dict(sorted(fam.items())),
+            "by_listing": dict(sorted(Counter(h.listing or "none" for h in histories).items())),
+            "security_links": dict(sorted(sec.items()))}
 
 
 # ------------------------------------------------------------------------------------------------ command
@@ -193,7 +335,7 @@ def _midnight(d: date) -> datetime:
 
 
 CODE = ("analysis/d1_event_envelopes.py", "analysis/evidence_envelope.py", "ingestion/d1_forward/reader.py",
-        "analysis/d1_ranking.py")
+        "ingestion/d1_forward/store.py", "analysis/d1_ranking.py")
 
 
 def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, accepted: Sequence[str] | None = None,
@@ -202,6 +344,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, acc
     p.add_argument("--from", dest="lo", type=date.fromisoformat, required=True)
     p.add_argument("--to", dest="hi", type=date.fromisoformat, required=True)
     p.add_argument("--at", type=datetime.fromisoformat, default=None, help="the cutoff C (aware ISO instant)")
+    p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
     a = p.parse_args(list(argv) if argv is not None else None)
     out = out or sys.stdout
     if a.hi <= a.lo:
@@ -209,7 +352,6 @@ def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, acc
     if a.at is not None and a.at.tzinfo is None:
         p.error("--at needs a UTC offset")
     from ingestion.d1_forward import qualified_versions as QV
-    from ingestion.d1_forward import store as ST
 
     if accepted is None:
         accepted = QV.producer_versions(QV.load())
@@ -220,9 +362,17 @@ def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, acc
     else:
         at = a.at.astimezone(UTC)
     lo, hi = _midnight(a.lo), _midnight(a.hi)
-    hs = read_histories(engine, lo, hi, at, accepted)
+    root = a.run_dir
+    if root is None:
+        try:
+            root = ST.run_dir()
+        except (ST.D1StoreError, ValueError):  # unset, or the service settings do not load here
+            root = None
+    links, link_problems = decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
+    hs = read_histories(engine, lo, hi, at, accepted, links=links)
     run = {"kind": "run", "schema": E.ENVELOPE_SCHEMA, "rules": RULES_VERSION, "cutoff": at.isoformat(),
            "acceptance_from": lo.isoformat(), "acceptance_to": hi.isoformat(), "accepted_producers": list(accepted),
+           "links_read": root is not None and not link_problems, "link_problems": link_problems,
            "code": ST.code_identity(CODE), "summary": summary(hs)}
     out.write(json.dumps(run, sort_keys=True) + "\n")
     for h in hs:

@@ -69,6 +69,7 @@ def test_stored_8ks_read_back_as_envelopes_and_corrections_add_versions(writer: 
     got = _histories(writer, lo, hi, c1)
     assert set(got) == {f1, f2, amend}  # the Form 25 is not an event
     assert all(h.status == V.VISIBLE and len(h.versions) == 1 and h.exclusion is None for h in got.values())
+    assert {h.listing for h in got.values()} == {DE.LISTED_RECEIPT}
     assert got[f1].current.content["event_type"]["d1_family"] == "D1-F1"
     assert got[f2].current.content["event_type"]["d1_family"] == "D1-F2"
     assert got[amend].current.content["relation"]["kind"] == E.AMENDMENT
@@ -104,6 +105,8 @@ def test_unreceipted_unqualified_and_later_rows_give_no_version(writer: Engine) 
     assert set(got) == {plain, rogue}  # the later filing is not listed at c
     assert (got[plain].status, got[plain].versions, got[plain].exclusion) == \
         (V.UNPROVEN, (), S.EXCLUDED_UNKNOWN_AVAILABILITY)
+    # review note 1: a key listed by stored_at alone says so; one with a receipt visible by c says that
+    assert (got[plain].listing, got[rogue].listing) == (DE.LISTED_STORED_ONLY, DE.LISTED_RECEIPT)
     assert (got[rogue].status, got[rogue].versions) == (V.UNPROVEN, ())
     raw = RD.read_filings(writer, [rogue], c, QUALIFIED)[rogue]
     assert raw.reason == RD.UNQUALIFIED_ROW
@@ -111,3 +114,32 @@ def test_unreceipted_unqualified_and_later_rows_give_no_version(writer: Engine) 
     c2 = ST.db_now(writer)  # every earlier write committed before this instant
     got2 = _histories(writer, lo, hi, c2)
     assert got2[late].status == V.VISIBLE and got2[plain].status == V.UNPROVEN
+
+
+def test_a_receipt_after_the_cutoff_does_not_make_a_key_durably_listed(writer: Engine) -> None:
+    now = ST.db_now(writer)
+    a = now - timedelta(hours=1)
+    acc = "0000999021-26-000001"
+    _store(writer, [_filing(acc, a)], receipt=False)
+    c = ST.db_now(writer)
+    ST.receipt_keys(writer, EC.STORE, [acc], producer_version=EC.PRODUCER_VERSION, run_id="late-receipt")
+    assert DE.receipted_by(writer, [acc], c) == set()
+    assert DE.receipted_by(writer, [acc], ST.db_now(writer)) == {acc}
+    (h,) = DE.read_histories(writer, a - timedelta(hours=1), a + timedelta(hours=1), c, QUALIFIED)
+    assert (h.listing, h.status, h.versions) == (DE.LISTED_STORED_ONLY, V.UNPROVEN, ())
+
+
+def test_links_passed_to_the_read_ride_beside_the_versions(writer: Engine) -> None:
+    now = ST.db_now(writer)
+    a = now - timedelta(hours=1)
+    acc = "0000999031-26-000001"
+    _store(writer, [_filing(acc, a)])
+    c = ST.db_now(writer)
+    body = {"ids": ["tiingo-perma:US000000000031"], "basis": "IDENTITY_RUN_AT_D", "known_at": c,
+            "known_at_basis": "DECISION_LOG_RUN_END_DB_CLOCK", "effective": {"value": None, "basis": "EVENT_DAY0"},
+            "source": {"record": "test"}}
+    x = E.link(E.SECURITY, DE.event_id(acc), body)
+    lo, hi = a - timedelta(hours=1), a + timedelta(hours=1)
+    (h,) = DE.read_histories(writer, lo, hi, c, QUALIFIED, links={acc: (x,)})
+    (plain,) = DE.read_histories(writer, lo, hi, c, QUALIFIED)
+    assert h.links == (x,) and [v.version_id for v in h.versions] == [v.version_id for v in plain.versions]
