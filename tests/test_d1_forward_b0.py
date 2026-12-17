@@ -3,6 +3,10 @@
 Fixtures are real hash-chained run records for two sessions: 2026-12-15, on which only the collector ran and its
 first poll read the feed with a gap, and 2026-12-16, on which all three producers ran on time at their qualified
 versions. B₀ is 2026-12-16; any one producer off the rule or off its qualified code moves it.
+
+The sealed receipt's ``reads`` text names the run_start and run_end lines; the collector's status also reads its
+``coverage`` lines (``COLLECTOR_KINDS``, as ``edgar_collector status`` does). That text is part of the sealed body and
+the script's sha256 is pinned, so it is corrected at the next derive, not here (review note 1 of #1732).
 """
 
 from __future__ import annotations
