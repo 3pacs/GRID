@@ -43,8 +43,16 @@ with the briefings already stored in ``forced_flow_briefings``:
   misses a completed Session, sends nothing and neither opens nor ends an
   episode: it is not evidence either way.
 
-The state is read from the table, so a restart cannot resend. If the table
-cannot be read the run sends as if there were no history.
+The state is read from the table, so a restart cannot resend. The briefing
+is stored before anything is sent, with the e-mail marked "pending", in one
+transaction that one run at a time may hold (:func:`reserve_briefing`): two
+overlapping runs cannot both see "nothing sent yet". After the send the row
+is marked with what the mail relay answered. A row left "pending" (the
+process died, or the mark could not be written) or "uncertain" (the
+connection broke while the message was going out) counts as sent and is not
+sent again; nothing reconciles it with the relay afterwards. Only "not_sent"
+(the relay refused, or mail is off: nothing went out) is tried again by the
+next run. If the table cannot be read or written, nothing is sent.
 
 Options chain. The briefing goes only to the owner (the e-mail to the
 owner's alert mailbox; nothing else reads ``forced_flow_briefings``), so it
@@ -107,6 +115,12 @@ WATERFALL_ALERT_THRESHOLD = 2       # >= N of the independent conditions tripped
 COMPOUND_CONDITION = "compound_regime_catalyst"
 #: Completed Sessions the options chain may miss before the briefing stops alerting on it.
 CHAIN_MAX_SESSIONS_BEHIND = 0
+# pg_advisory_xact_lock key (signed 63-bit): one run at a time decides and reserves an alert.
+ALERT_LOCK_KEY = int.from_bytes(hashlib.sha256(b"forced_flow_briefings.alert").digest()[:8], "big") & 0x7FFFFFFFFFFFFFFF
+# What a row's alert record says of its e-mail. Everything but these two counts as sent.
+DELIVERY_NONE = "none"              # no e-mail was due
+DELIVERY_NOT_SENT = "not_sent"      # the relay refused it, or mail is off: nothing went out
+DELIVERY_BY_OUTCOME = {"sent": "sent", "failed": DELIVERY_NOT_SENT}   # anything else: "uncertain"
 #: Stored briefings read back to decide whether an e-mail is due (about two months of daily runs).
 ALERT_HISTORY_ROWS = 60
 
@@ -286,27 +300,31 @@ class MorningBriefing:
 # ── Table Setup ──────────────────────────────────────────────────────────
 
 
+def _create_tables(conn: Any) -> None:
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS forced_flow_briefings (
+            id SERIAL PRIMARY KEY,
+            generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            regime TEXT NOT NULL,
+            spot DOUBLE PRECISION,
+            gamma_flip DOUBLE PRECISION,
+            waterfall_risk_score INTEGER NOT NULL,
+            tripped_conditions TEXT[],
+            upcoming_events JSONB,
+            posture JSONB,
+            full_briefing JSONB NOT NULL
+        )
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_forced_flow_briefings_generated_at
+        ON forced_flow_briefings (generated_at DESC)
+    """))
+
+
 def _ensure_tables(engine: Engine) -> None:
     """Create forced_flow_briefings table if it does not exist."""
     with engine.begin() as conn:
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS forced_flow_briefings (
-                id SERIAL PRIMARY KEY,
-                generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                regime TEXT NOT NULL,
-                spot DOUBLE PRECISION,
-                gamma_flip DOUBLE PRECISION,
-                waterfall_risk_score INTEGER NOT NULL,
-                tripped_conditions TEXT[],
-                upcoming_events JSONB,
-                posture JSONB,
-                full_briefing JSONB NOT NULL
-            )
-        """))
-        conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS idx_forced_flow_briefings_generated_at
-            ON forced_flow_briefings (generated_at DESC)
-        """))
+        _create_tables(conn)
 
 
 # ── Calendar Computation ─────────────────────────────────────────────────
@@ -766,7 +784,12 @@ def _stored_alert_state(row: Any) -> AlertState:
         alert = json.loads(alert)
     if isinstance(alert, dict):
         usable = alert.get("usable") is True
-        sent = alert.get("decision") if alert.get("sent") is True else None
+        if "delivery" in alert:
+            # "pending", "uncertain", "sent" or anything unrecognised: not sent again.
+            emailed = alert["delivery"] not in (DELIVERY_NONE, DELIVERY_NOT_SENT)
+        else:
+            emailed = alert.get("sent") is True
+        sent = alert.get("decision") if emailed else None
     else:
         usable = regime != "UNKNOWN"
         sent = "alert" if usable and (stored_score or 0) >= WATERFALL_ALERT_THRESHOLD else None
@@ -775,22 +798,26 @@ def _stored_alert_state(row: Any) -> AlertState:
                       usable=usable, sent=sent if sent in ("alert", "cleared") else None)
 
 
+def _read_alert_history(conn: Any, limit: int = ALERT_HISTORY_ROWS) -> list[AlertState]:
+    rows = conn.execute(
+        text("""
+            SELECT generated_at, regime, waterfall_risk_score, tripped_conditions,
+                   full_briefing->'alert' AS alert
+            FROM forced_flow_briefings
+            ORDER BY generated_at DESC, id DESC
+            LIMIT :limit
+        """),
+        {"limit": limit},
+    ).fetchall()
+    return [_stored_alert_state(row) for row in rows]
+
+
 def load_alert_history(engine: Engine, limit: int = ALERT_HISTORY_ROWS) -> list[AlertState]:
     """The stored briefings' states, newest first. Read-only: an absent table is an empty history."""
     with engine.connect() as conn:
         if conn.execute(text("SELECT to_regclass('forced_flow_briefings')")).scalar() is None:
             return []
-        rows = conn.execute(
-            text("""
-                SELECT generated_at, regime, waterfall_risk_score, tripped_conditions,
-                       full_briefing->'alert' AS alert
-                FROM forced_flow_briefings
-                ORDER BY generated_at DESC, id DESC
-                LIMIT :limit
-            """),
-            {"limit": limit},
-        ).fetchall()
-    return [_stored_alert_state(row) for row in rows]
+        return _read_alert_history(conn, limit)
 
 
 def decide_alert(
@@ -875,40 +902,98 @@ def build_morning_briefing(engine: Engine) -> MorningBriefing:
     )
 
 
+def _insert_briefing(conn: Any, briefing: MorningBriefing) -> int:
+    tripped_names = [t.name for t in briefing.thresholds if t.tripped]
+    row = conn.execute(
+        text("""
+            INSERT INTO forced_flow_briefings (
+                generated_at, regime, spot, gamma_flip,
+                waterfall_risk_score, tripped_conditions,
+                upcoming_events, posture, full_briefing
+            ) VALUES (
+                :generated_at, :regime, :spot, :gamma_flip,
+                :risk, :tripped,
+                CAST(:events AS JSONB), CAST(:posture AS JSONB),
+                CAST(:full AS JSONB)
+            )
+            RETURNING id
+        """),
+        {
+            "generated_at": briefing.generated_at,
+            "regime": briefing.regime.regime,
+            "spot": briefing.regime.spot or None,
+            "gamma_flip": briefing.regime.gamma_flip,
+            "risk": briefing.waterfall_risk_score,
+            "tripped": tripped_names,
+            "events": json.dumps([e.to_dict() for e in briefing.upcoming_events]),
+            "posture": json.dumps(briefing.posture),
+            "full": json.dumps(briefing.to_dict()),
+        },
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
 def persist_briefing(engine: Engine, briefing: MorningBriefing) -> int:
     """Store the briefing in forced_flow_briefings and return its row id."""
     _ensure_tables(engine)
-    tripped_names = [t.name for t in briefing.thresholds if t.tripped]
-    payload = briefing.to_dict()
-
     with engine.begin() as conn:
-        row = conn.execute(
+        return _insert_briefing(conn, briefing)
+
+
+def reserve_briefing(
+    engine: Engine,
+    briefing: MorningBriefing,
+    state: AlertState,
+    threshold: int = WATERFALL_ALERT_THRESHOLD,
+) -> tuple[int, AlertDecision]:
+    """Decide the e-mail and store the briefing before anything is sent.
+
+    One transaction under an advisory lock, so one run at a time reads the
+    stored briefings, decides, and writes its own row. A due e-mail is
+    written as ``delivery: "pending"``: the row is its reservation, and the
+    next reader counts it as sent whatever happens to this process
+    afterwards. Raises when the history cannot be read or the row cannot be
+    written; the caller then sends nothing.
+    """
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ALERT_LOCK_KEY})
+        _create_tables(conn)                 # under the lock: two first runs cannot race the CREATE
+        decision = decide_alert(state, _read_alert_history(conn), threshold)
+        briefing.alert = {
+            "decision": decision.kind,
+            "reason": decision.reason,
+            "usable": state.usable,
+            "history_read": True,
+            "sent": False,
+            "delivery": "pending" if decision.kind else DELIVERY_NONE,
+        }
+        row_id = _insert_briefing(conn, briefing)
+        if row_id <= 0:
+            raise RuntimeError("forced_flow_briefings returned no row id")
+    return row_id, decision
+
+
+def record_delivery(engine: Engine, row_id: int, outcome: str) -> str:
+    """Mark a reserved row with what the mail relay answered; returns the stored value.
+
+    ``outcome`` is ``alerts.email``'s: "sent", "failed" (nothing went out) or
+    "uncertain". Anything unrecognised is stored as "uncertain".
+    """
+    delivery = DELIVERY_BY_OUTCOME.get(outcome, "uncertain")
+    with engine.begin() as conn:
+        updated = conn.execute(
             text("""
-                INSERT INTO forced_flow_briefings (
-                    generated_at, regime, spot, gamma_flip,
-                    waterfall_risk_score, tripped_conditions,
-                    upcoming_events, posture, full_briefing
-                ) VALUES (
-                    :generated_at, :regime, :spot, :gamma_flip,
-                    :risk, :tripped,
-                    CAST(:events AS JSONB), CAST(:posture AS JSONB),
-                    CAST(:full AS JSONB)
-                )
-                RETURNING id
+                UPDATE forced_flow_briefings
+                SET full_briefing = jsonb_set(
+                        jsonb_set(full_briefing, '{alert,delivery}', to_jsonb(CAST(:delivery AS TEXT))),
+                        '{alert,sent}', to_jsonb(CAST(:sent AS BOOLEAN)))
+                WHERE id = :id
             """),
-            {
-                "generated_at": briefing.generated_at,
-                "regime": briefing.regime.regime,
-                "spot": briefing.regime.spot or None,
-                "gamma_flip": briefing.regime.gamma_flip,
-                "risk": briefing.waterfall_risk_score,
-                "tripped": tripped_names,
-                "events": json.dumps([e.to_dict() for e in briefing.upcoming_events]),
-                "posture": json.dumps(briefing.posture),
-                "full": json.dumps(payload),
-            },
-        ).fetchone()
-    return int(row[0]) if row else 0
+            {"delivery": delivery, "sent": delivery == "sent", "id": row_id},
+        ).rowcount
+    if updated != 1:
+        raise RuntimeError(f"forced_flow_briefings row {row_id}: {updated} rows marked")
+    return delivery
 
 
 def hermes_cycle_summary(result: dict[str, Any]) -> dict[str, Any]:
@@ -941,11 +1026,12 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
 
 
 def forced_flow_cycle(engine: Engine) -> dict[str, Any]:
-    """Build the briefing, e-mail it when that is due, and store it.
+    """Build the briefing, store it, and e-mail it when that is due.
 
-    The e-mail decision reads the stored briefings (:func:`decide_alert`), so
-    a second run on the same day, or a run after a restart, does not resend.
-    The briefing is stored after the send, with what was sent and why.
+    The e-mail decision reads the stored briefings (:func:`decide_alert`), and
+    the briefing is stored before the send (:func:`reserve_briefing`), so a
+    second run on the same day, an overlapping run, or a run after a restart
+    does not resend. When the briefing cannot be stored nothing is sent.
 
     Returns the full result, private-use values included. It must not be
     stored or served as it is; Hermes calls :func:`run_forced_flow_cycle`.
@@ -957,37 +1043,34 @@ def forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         return {"status": "failed", "error": str(exc)}
 
     state = alert_state(briefing)
-    history_read = True
-    try:
-        history = load_alert_history(engine)
-    except Exception as exc:
-        # An alert that cannot check for a duplicate still goes out.
-        log.warning("forced-flow alert history unreadable, deciding without it: {e}", e=str(exc))
-        history, history_read = [], False
-    decision = decide_alert(state, history)
-    briefing.alert = {
-        "decision": decision.kind,
-        "reason": decision.reason,
-        "usable": state.usable,
-        "history_read": history_read,
-        "sent": False,
-    }
     if state.hold:
         # The hold names the chain's day and how many Sessions it misses: no market value.
         log.warning("Forced flow briefing not alerting: {h}", h=state.hold)
 
-    if decision.kind:
-        try:
-            from alerts.waterfall_watch import send_waterfall_alert
-            briefing.alert["sent"] = send_waterfall_alert(briefing) is True
-        except Exception as exc:
-            log.warning("waterfall_watch alert failed: {e}", e=str(exc))
-
     try:
-        row_id = persist_briefing(engine, briefing)
+        row_id, decision = reserve_briefing(engine, briefing, state)
     except Exception as exc:
-        log.warning("persist_briefing failed: {e}", e=str(exc))
-        row_id = 0
+        # The exception's text can quote the row being written; its class cannot.
+        log.warning("Forced flow briefing not stored, no e-mail: {e}", e=type(exc).__name__)
+        return {"status": "failed", "error": f"briefing not stored, no e-mail ({type(exc).__name__})"}
+
+    if decision.kind:
+        outcome = "failed"                       # nothing went out unless the sender says otherwise
+        try:
+            from alerts.waterfall_watch import deliver_waterfall_alert
+            outcome = deliver_waterfall_alert(briefing)
+        except Exception as exc:
+            outcome = "uncertain"
+            log.warning("waterfall_watch delivery raised: {e}", e=type(exc).__name__)
+        delivery = DELIVERY_BY_OUTCOME.get(outcome, "uncertain")
+        briefing.alert["delivery"], briefing.alert["sent"] = delivery, delivery == "sent"
+        if delivery == "uncertain":
+            log.warning("Forced flow briefing {i}: e-mail outcome unknown; it is not sent again", i=row_id)
+        try:
+            record_delivery(engine, row_id, outcome)
+        except Exception as exc:
+            log.warning("Forced flow briefing {i}: delivery '{d}' not recorded, the row stays 'pending' "
+                        "and is not sent again ({e})", i=row_id, d=delivery, e=type(exc).__name__)
 
     private = briefing.regime.schwab_private is not False
     if private:

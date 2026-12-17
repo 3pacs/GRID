@@ -145,8 +145,13 @@ Every trading morning, [[Hermes Scheduler|Hermes]] runs `run_forced_flow_cycle` 
    gamma), and once, as "cleared", when it falls back under 2. A briefing whose
    options chain misses a completed session, or whose regime is unknown, sends
    nothing and changes nothing
-7. **Persist** — stores the briefing in `forced_flow_briefings`, with what was
-   e-mailed and why; the next run reads that, so a restart does not resend
+7. **Persist** — the briefing is stored in `forced_flow_briefings` before the
+   e-mail goes out, with the e-mail marked `pending`, and marked afterwards
+   with the mail relay's answer (`sent`, `not_sent`, `uncertain`). The next
+   run reads that, so a restart, a crash after the send, or a second run at
+   the same moment does not resend. Only `not_sent` (the relay refused it, or
+   mail is off) is tried again. If the table cannot be read or written,
+   nothing is sent
 
 The score counts conditions. It has not been tested against what the market did
 next, so 3 of 4 is not known to mean more than 2 of 4.

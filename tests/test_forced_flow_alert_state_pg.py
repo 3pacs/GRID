@@ -2,14 +2,16 @@
 
 ``load_alert_history`` reads ``full_briefing->'alert'`` (JSONB) and ``tripped_conditions`` (TEXT[]) from
 ``forced_flow_briefings``; the unit tests in ``tests/test_forced_flow_alert_state.py`` stand in for both. Here
-the monitor's own DDL, its ``persist_briefing`` and its history read run in a throwaway schema, including rows
-of the pre-2026-12-17 shape (no ``alert`` record).
+the monitor's own DDL, its reservation (``reserve_briefing``: advisory lock, history read and insert in one
+transaction), its delivery mark and its history read run in a throwaway schema, including rows of the
+pre-2026-12-17 shape (no ``alert`` record) and two runs at once.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import threading
 from datetime import date, datetime, timezone
 from unittest.mock import patch
 from uuid import uuid4
@@ -78,14 +80,20 @@ def _legacy_row(engine, generated_at: datetime, regime: str, score: int, names: 
         )
 
 
-def _cycle(engine, briefing: MorningBriefing, sent: list[MorningBriefing]) -> dict:
-    def send(b: MorningBriefing) -> bool:
+def _cycle(engine, briefing: MorningBriefing, sent: list[MorningBriefing], outcome: str = "sent") -> dict:
+    def send(b: MorningBriefing) -> str:
         sent.append(b)
-        return True
+        return outcome
 
     with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
-            patch("alerts.waterfall_watch.send_waterfall_alert", side_effect=send):
+            patch("alerts.waterfall_watch.deliver_waterfall_alert", side_effect=send):
         return ffm.forced_flow_cycle(engine)
+
+
+def _alert_records(engine) -> list[dict]:
+    with engine.connect() as conn:
+        return [row[0] for row in conn.execute(
+            text("SELECT full_briefing->'alert' FROM forced_flow_briefings ORDER BY id")).fetchall()]
 
 
 def test_an_empty_table_reads_as_no_history(pg) -> None:
@@ -107,7 +115,8 @@ def test_three_runs_in_one_window_send_one_e_mail_and_store_three_rows(pg) -> No
         stored = conn.execute(text("SELECT full_briefing->'alert', full_briefing->'chain'->>'schwab_private', "
                                    "waterfall_risk_score FROM forced_flow_briefings ORDER BY id")).fetchall()
     assert stored[0][0] == {"decision": "alert", "reason": "new: 3 conditions tripped", "usable": True,
-                            "history_read": True, "sent": True}
+                            "history_read": True, "sent": True, "delivery": "sent"}
+    assert stored[1][0]["delivery"] == "none"
     assert stored[1][0]["decision"] is None and "no worse than the alert sent 2026-12-17" in stored[1][0]["reason"]
     assert [row[1] for row in stored] == ["true"] * 3 and [row[2] for row in stored] == [3] * 3
 
@@ -130,7 +139,92 @@ def test_a_stale_briefing_is_stored_as_held_and_skipped_by_the_next_run(pg) -> N
     sent: list[MorningBriefing] = []
     held = _cycle(pg, _briefing("2026-12-16T06:05:00+00:00", behind=1), sent)
     assert held["alert"] == {"decision": None, "usable": False, "history_read": True, "sent": False,
+                             "delivery": "none",
                              "reason": "held: options chain of 2026-12-16 misses 1 completed Session"}
     fresh = _cycle(pg, _briefing("2026-12-17T06:05:00+00:00"), sent)
     assert fresh["alert"]["decision"] == "alert" and len(sent) == 1
     assert [h.usable for h in ffm.load_alert_history(pg)] == [True, False]
+
+
+def test_two_runs_at_once_send_one_e_mail(pg) -> None:
+    """Both runs hold their briefing before either has stored one; the lock lets one decide at a time."""
+    sent: list[MorningBriefing] = []
+    results: list[dict] = []
+    ready = threading.Barrier(2)
+    real_reserve = ffm.reserve_briefing
+
+    def reserve(engine, briefing, state):
+        ready.wait(timeout=10)                                             # both past the build, neither stored
+        return real_reserve(engine, briefing, state)
+
+    def run() -> None:
+        results.append(ffm.forced_flow_cycle(pg))
+
+    briefings = iter([_briefing("2026-12-17T06:10:00+00:00"), _briefing("2026-12-17T06:10:01+00:00")])
+    hand_out = threading.Lock()
+
+    def build(_engine) -> MorningBriefing:
+        with hand_out:
+            return next(briefings)
+
+    def send(b: MorningBriefing) -> str:
+        sent.append(b)
+        return "sent"
+
+    with patch.object(ffm, "build_morning_briefing", side_effect=build), \
+            patch.object(ffm, "reserve_briefing", side_effect=reserve), \
+            patch("alerts.waterfall_watch.deliver_waterfall_alert", side_effect=send):
+        workers = [threading.Thread(target=run) for _ in range(2)]                # on an empty schema: no table yet
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=30)
+    assert not any(worker.is_alive() for worker in workers)
+    assert sorted(str(r["alert"]["decision"]) for r in results) == ["None", "alert"]
+    assert len(sent) == 1
+    assert sorted(a["delivery"] for a in _alert_records(pg)) == ["none", "sent"]
+
+
+def test_a_run_killed_after_the_send_leaves_a_pending_row_that_is_not_sent_again(pg) -> None:
+    sent: list[MorningBriefing] = []
+    with patch.object(ffm, "record_delivery", side_effect=SystemExit("restart")), pytest.raises(SystemExit):
+        _cycle(pg, _briefing("2026-12-17T06:10:00+00:00"), sent)
+    assert len(sent) == 1 and [a["delivery"] for a in _alert_records(pg)] == ["pending"]
+    assert [h.sent for h in ffm.load_alert_history(pg)] == ["alert"]
+
+    after = _cycle(pg, _briefing("2026-12-17T06:30:00+00:00"), sent)
+    assert after["alert"]["decision"] is None and len(sent) == 1
+
+
+def test_a_refused_send_is_marked_not_sent_and_the_next_run_sends(pg) -> None:
+    sent: list[MorningBriefing] = []
+    refused = _cycle(pg, _briefing("2026-12-17T06:10:00+00:00"), sent, outcome="failed")
+    assert refused["alert"]["delivery"] == "not_sent" and refused["alert"]["sent"] is False
+    assert _alert_records(pg)[0] == {"decision": "alert", "reason": "new: 3 conditions tripped", "usable": True,
+                                     "history_read": True, "sent": False, "delivery": "not_sent"}
+    retried = _cycle(pg, _briefing("2026-12-17T06:30:00+00:00"), sent)
+    assert retried["alert"]["decision"] == "alert" and retried["alert"]["sent"] is True
+    assert [a["delivery"] for a in _alert_records(pg)] == ["not_sent", "sent"]
+
+
+def test_an_uncertain_send_is_stored_as_uncertain_and_not_sent_again(pg) -> None:
+    sent: list[MorningBriefing] = []
+    first = _cycle(pg, _briefing("2026-12-17T06:10:00+00:00"), sent, outcome="uncertain")
+    assert first["alert"]["delivery"] == "uncertain" and _alert_records(pg)[0]["sent"] is False
+    again = _cycle(pg, _briefing("2026-12-17T06:30:00+00:00"), sent)
+    assert again["alert"]["decision"] is None and len(sent) == 1
+
+
+def test_an_unreadable_history_sends_nothing_and_stores_nothing(pg) -> None:
+    sent: list[MorningBriefing] = []
+    ffm._ensure_tables(pg)
+    with patch.object(ffm, "_read_alert_history", side_effect=RuntimeError("canceling statement")):
+        result = _cycle(pg, _briefing("2026-12-17T06:10:00+00:00"), sent)
+    assert result == {"status": "failed", "error": "briefing not stored, no e-mail (RuntimeError)"}
+    assert sent == [] and _alert_records(pg) == []
+
+
+def test_marking_a_row_that_is_not_there_raises(pg) -> None:
+    ffm._ensure_tables(pg)
+    with pytest.raises(RuntimeError):
+        ffm.record_delivery(pg, 999, "sent")

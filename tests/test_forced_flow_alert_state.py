@@ -13,6 +13,7 @@ readings and their combination, built on an options chain two days old. These te
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -252,6 +253,18 @@ def test_a_stored_alert_record_is_read_back(encode):
     assert cleared.sent == "cleared"
 
 
+@pytest.mark.parametrize("delivery,counts_as_sent", [
+    ("sent", True), ("pending", True), ("uncertain", True), ("something new", True), (None, True),
+    ("not_sent", False), ("none", False)])
+def test_only_a_row_marked_not_sent_is_sent_again(delivery, counts_as_sent):
+    """A reserved row whose e-mail may have gone out is never a reason to send it again."""
+    record = {"decision": "alert", "sent": delivery == "sent", "usable": True, "delivery": delivery}
+    state = ffm._stored_alert_state(_row(17, 6, "SHORT_GAMMA", 3, [SHORT, PUT, CATALYST], record))
+    assert (state.sent == "alert") is counts_as_sent
+    again = decide_alert(_state(17, SHORT, PUT, CATALYST), [state])
+    assert (again.kind is None) is counts_as_sent
+
+
 def test_the_first_run_after_the_rework_stays_quiet_on_the_reading_already_e_mailed():
     """2026-12-18 on the stored rows of 12-16 and 12-17: same three conditions, already sent."""
     history = [ffm._stored_alert_state(_row(17, 6, "SHORT_GAMMA", 4, [SHORT, PUT, CATALYST, COMPOUND_CONDITION])),
@@ -263,34 +276,60 @@ def test_the_first_run_after_the_rework_stays_quiet_on_the_reading_already_e_mai
 # ── The cycle: decide, send, store ───────────────────────────────────────
 
 
+class _Conn:
+    def execute(self, *_args, **_kwargs) -> None:                          # the advisory lock
+        return None
+
+
+class _Engine:
+    """Stands in for the engine: one transaction at a time, nothing else."""
+
+    def __init__(self) -> None:
+        self.transactions = 0
+
+    @contextmanager
+    def begin(self):
+        self.transactions += 1
+        yield _Conn()
+
+
 class _Store:
-    """forced_flow_briefings as the cycle sees it: persist appends, the history read returns newest first."""
+    """forced_flow_briefings as the cycle sees it: the insert appends, the history read returns newest first."""
 
     def __init__(self) -> None:
         self.rows: list[tuple] = []
         self.sent: list[MorningBriefing] = []
+        self.marks: list[tuple[int, str]] = []
 
-    def persist(self, _engine, briefing: MorningBriefing) -> int:
+    def insert(self, _conn, briefing: MorningBriefing) -> int:
         payload = json.loads(json.dumps(briefing.to_dict()))               # what the JSONB column holds
         self.rows.append((datetime.fromisoformat(briefing.generated_at), briefing.regime.regime,
                           briefing.waterfall_risk_score, [t.name for t in briefing.thresholds if t.tripped],
                           payload["alert"]))
         return len(self.rows)
 
-    def history(self, _engine, limit: int = ffm.ALERT_HISTORY_ROWS) -> list[AlertState]:
+    def history(self, _conn, limit: int = ffm.ALERT_HISTORY_ROWS) -> list[AlertState]:
         return [ffm._stored_alert_state(row) for row in reversed(self.rows)][:limit]
 
-    def send(self, briefing: MorningBriefing) -> bool:
+    def record(self, _engine, row_id: int, outcome: str) -> str:
+        delivery = ffm.DELIVERY_BY_OUTCOME.get(outcome, "uncertain")
+        self.rows[row_id - 1][4].update(delivery=delivery, sent=delivery == "sent")
+        self.marks.append((row_id, delivery))
+        return delivery
+
+    def send(self, briefing: MorningBriefing) -> str:
         self.sent.append(briefing)
-        return True
+        return "sent"
 
 
-def _run(store: _Store, briefing: MorningBriefing, send=None) -> dict:
+def _run(store: _Store, briefing: MorningBriefing, send=None, record=None, entry=None) -> dict:
     with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
-            patch.object(ffm, "load_alert_history", side_effect=store.history), \
-            patch.object(ffm, "persist_briefing", side_effect=store.persist), \
-            patch("alerts.waterfall_watch.send_waterfall_alert", side_effect=send or store.send):
-        return ffm.forced_flow_cycle(object())
+            patch.object(ffm, "_create_tables"), \
+            patch.object(ffm, "_read_alert_history", side_effect=store.history), \
+            patch.object(ffm, "_insert_briefing", side_effect=store.insert), \
+            patch.object(ffm, "record_delivery", side_effect=record or store.record), \
+            patch("alerts.waterfall_watch.deliver_waterfall_alert", side_effect=send or store.send):
+        return (entry or ffm.forced_flow_cycle)(_Engine())
 
 
 def test_three_runs_after_three_restarts_send_one_e_mail():
@@ -322,49 +361,135 @@ def test_an_episode_from_first_alert_to_cleared():
     assert len(store.sent) == 4
 
 
-def test_the_e_mail_is_sent_before_the_briefing_is_stored_and_the_row_says_so():
+def test_the_briefing_is_stored_as_pending_before_the_e_mail_is_sent():
     store = _Store()
-    seen: list[int] = []
+    seen: list[dict] = []
 
-    def send(briefing: MorningBriefing) -> bool:
-        seen.append(len(store.rows))
+    def send(briefing: MorningBriefing) -> str:
+        seen.append(dict(store.rows[-1][4]))                               # the row exists before the send
         assert briefing.alert["decision"] == "alert" and briefing.alert["reason"].startswith("new")
-        return True
+        return "sent"
 
-    _run(store, _briefing(_dec17_regime(), [OPEX]), send=send)
-    assert seen == [0]
-    assert store.rows[0][4] == {"decision": "alert", "reason": "new: 3 conditions tripped", "usable": True,
-                                "history_read": True, "sent": True}
+    result = _run(store, _briefing(_dec17_regime(), [OPEX]), send=send)
+    reserved = {"decision": "alert", "reason": "new: 3 conditions tripped", "usable": True,
+                "history_read": True, "sent": False, "delivery": "pending"}
+    assert seen == [reserved]
+    assert store.rows[0][4] == result["alert"] == {**reserved, "sent": True, "delivery": "sent"}
+    assert store.marks == [(1, "sent")]
 
 
-def test_a_failed_send_is_stored_as_not_sent_and_tried_on_the_next_run():
+def test_no_e_mail_due_reserves_nothing_and_marks_nothing():
     store = _Store()
-    first = _run(store, _briefing(_dec17_regime(), [OPEX]), send=lambda _b: False)
+    calm = _dec17_regime(regime="NEUTRAL", spot=720.0, gamma_flip=700.0, put_wall=690.0, aggregate_gex=1e8)
+    result = _run(store, _briefing(calm, []))
+    assert result["alert"]["delivery"] == "none" and result["alert"]["decision"] is None
+    assert store.sent == [] and store.marks == []
+
+
+def test_a_refused_send_is_stored_as_not_sent_and_tried_on_the_next_run():
+    store = _Store()
+    first = _run(store, _briefing(_dec17_regime(), [OPEX]), send=lambda _b: "failed")
     assert first["alert"] == {"decision": "alert", "reason": "new: 3 conditions tripped", "usable": True,
-                              "history_read": True, "sent": False}
+                              "history_read": True, "sent": False, "delivery": "not_sent"}
     second = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:30:00+00:00"))
     assert second["alert"]["sent"] is True and len(store.sent) == 1
 
 
-def test_a_send_that_raises_does_not_lose_the_briefing():
+@pytest.mark.parametrize("outcome", ["uncertain", "queued", None])
+def test_an_uncertain_send_is_not_sent_again(outcome):
+    store = _Store()
+    first = _run(store, _briefing(_dec17_regime(), [OPEX]), send=lambda _b: outcome)
+    assert first["status"] == "ok" and first["alert"]["sent"] is False
+    assert first["alert"]["delivery"] == "uncertain" == store.rows[0][4]["delivery"]
+    second = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:30:00+00:00"))
+    assert second["alert"]["decision"] is None and store.sent == []
+
+
+def test_a_send_that_raises_is_uncertain_and_does_not_lose_the_briefing():
     store = _Store()
 
-    def boom(_briefing: MorningBriefing) -> bool:
+    def boom(_briefing: MorningBriefing) -> str:
         raise RuntimeError("smtp")
 
     result = _run(store, _briefing(_dec17_regime(), [OPEX]), send=boom)
-    assert result["status"] == "ok" and result["alert"]["sent"] is False and len(store.rows) == 1
+    assert result["status"] == "ok" and result["alert"]["delivery"] == "uncertain" and len(store.rows) == 1
+    again = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:30:00+00:00"))
+    assert again["alert"]["decision"] is None
 
 
-def test_an_unreadable_history_still_alerts_and_says_so():
+def test_a_process_that_dies_after_the_send_leaves_a_pending_row_and_no_resend():
+    """Sent, then killed before the answer was recorded: the reservation alone stops the next run."""
+    store = _Store()
+
+    def killed(_engine, _row_id, _outcome):
+        raise SystemExit("restart")
+
+    with pytest.raises(SystemExit):
+        _run(store, _briefing(_dec17_regime(), [OPEX]), record=killed)
+    assert len(store.sent) == 1 and store.rows[0][4]["delivery"] == "pending"
+    after = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:30:00+00:00"))
+    assert after["alert"]["decision"] is None and len(store.sent) == 1
+
+
+def test_a_delivery_mark_that_cannot_be_written_leaves_the_row_pending_and_no_resend():
+    store = _Store()
+
+    def unwritable(_engine, _row_id, _outcome):
+        raise RuntimeError("permission denied for table forced_flow_briefings")
+
+    first = _run(store, _briefing(_dec17_regime(), [OPEX]), send=lambda _b: "failed", record=unwritable)
+    assert first["status"] == "ok" and store.rows[0][4]["delivery"] == "pending"
+    after = _run(store, _briefing(_dec17_regime(), [OPEX], generated_at="2026-12-17T06:30:00+00:00"))
+    assert after["alert"]["decision"] is None and store.sent == []
+
+
+@pytest.mark.parametrize("broken", ["_create_tables", "_read_alert_history", "_insert_briefing"])
+def test_nothing_is_sent_when_the_alert_record_cannot_be_read_or_written(broken):
+    """An unread history is not an empty one, and an alert with no stored receipt could be sent twice."""
     briefing = _briefing(_dec17_regime(), [OPEX])
-    with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
-            patch.object(ffm, "load_alert_history", side_effect=RuntimeError("db")), \
-            patch.object(ffm, "persist_briefing", return_value=7), \
-            patch("alerts.waterfall_watch.send_waterfall_alert", return_value=True) as send:
-        result = ffm.forced_flow_cycle(object())
-    send.assert_called_once()
-    assert result["alert"]["history_read"] is False and result["alert"]["sent"] is True
+    parts = {"_create_tables": None, "_read_alert_history": [], "_insert_briefing": 7}
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(ffm, "build_morning_briefing", return_value=briefing))
+        for name, value in parts.items():
+            stack.enter_context(patch.object(ffm, name, side_effect=RuntimeError("db: spot 688.57"))
+                                if name == broken else patch.object(ffm, name, return_value=value))
+        send = stack.enter_context(patch("alerts.waterfall_watch.deliver_waterfall_alert"))
+        mark = stack.enter_context(patch.object(ffm, "record_delivery"))
+        result = ffm.run_forced_flow_cycle(_Engine())
+    send.assert_not_called()
+    mark.assert_not_called()
+    assert result == {"status": "failed", "error": "briefing not stored, no e-mail (RuntimeError)"}
+
+
+def test_a_row_id_of_zero_is_not_a_reservation():
+    briefing = _briefing(_dec17_regime(), [OPEX])
+    with patch.object(ffm, "_create_tables"), patch.object(ffm, "_read_alert_history", return_value=[]), \
+            patch.object(ffm, "_insert_briefing", return_value=0), pytest.raises(RuntimeError):
+        ffm.reserve_briefing(_Engine(), briefing, alert_state(briefing))
+
+
+def test_the_decision_and_the_row_share_one_transaction_under_the_lock():
+    briefing = _briefing(_dec17_regime(), [OPEX])
+    calls: list[str] = []
+
+    class Conn:
+        def execute(self, statement, params=None):
+            calls.append(" ".join(str(statement).split()))
+            assert params == {"key": ffm.ALERT_LOCK_KEY}
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            calls.append("begin")
+            yield Conn()
+            calls.append("commit")
+
+    with patch.object(ffm, "_create_tables"), \
+            patch.object(ffm, "_read_alert_history", side_effect=lambda _c: calls.append("read") or []), \
+            patch.object(ffm, "_insert_briefing", side_effect=lambda _c, _b: calls.append("insert") or 5):
+        row_id, decision = ffm.reserve_briefing(Engine(), briefing, alert_state(briefing))
+    assert calls == ["begin", "SELECT pg_advisory_xact_lock(:key)", "read", "insert", "commit"]
+    assert (row_id, decision.kind) == (5, "alert") and 0 < ffm.ALERT_LOCK_KEY < 2 ** 63
 
 
 def test_a_stale_chain_sends_nothing_and_is_stored_as_held():
@@ -401,12 +526,14 @@ def test_an_unknown_regime_carries_no_chain(mock_engine):
 # ── What Hermes may keep ─────────────────────────────────────────────────
 
 
-def _hermes_run(briefing: MorningBriefing, sent: bool = True) -> dict:
+def _hermes_run(briefing: MorningBriefing, outcome: str = "sent") -> dict:
     with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
-            patch.object(ffm, "load_alert_history", return_value=[]), \
-            patch.object(ffm, "persist_briefing", return_value=148), \
-            patch("alerts.waterfall_watch.send_waterfall_alert", return_value=sent):
-        return ffm.run_forced_flow_cycle(object())
+            patch.object(ffm, "_create_tables"), \
+            patch.object(ffm, "_read_alert_history", return_value=[]), \
+            patch.object(ffm, "_insert_briefing", return_value=148), \
+            patch.object(ffm, "record_delivery"), \
+            patch("alerts.waterfall_watch.deliver_waterfall_alert", return_value=outcome):
+        return ffm.run_forced_flow_cycle(_Engine())
 
 
 def test_hermes_gets_no_schwab_derived_value_from_a_private_use_briefing():
@@ -570,6 +697,27 @@ def test_a_cleared_e_mail_says_cleared():
             patch("alerts.email._send") as send:
         assert ww.send_waterfall_alert(briefing) is True
     assert send.call_args.args[1][0]["accent"] == "green"
+
+
+@pytest.mark.parametrize("relay,expected", [("sent", "sent"), ("failed", "failed"), ("uncertain", "uncertain"),
+                                            ("queued", "uncertain"), (None, "uncertain")])
+def test_delivery_waits_for_the_relay_and_passes_its_answer_on(relay, expected):
+    briefing = _alerted(_briefing(_dec17_regime(), [OPEX]))
+    with patch("alerts.email._send_sync", return_value=relay) as send, patch("alerts.email._send") as threaded:
+        assert ww.deliver_waterfall_alert(briefing) == expected
+    threaded.assert_not_called()                                           # not the fire-and-forget path
+    subject, sections = send.call_args.args
+    assert subject == ww.build_alert_subject(briefing) and sections[0]["accent"] == "red"
+    assert "Why this email" in sections[0]["body"]
+
+
+def test_delivery_that_raises_in_the_sender_is_uncertain_and_one_never_built_is_failed():
+    briefing = _alerted(_briefing(_dec17_regime(), [OPEX]))
+    with patch("alerts.email._send_sync", side_effect=TimeoutError("data phase")):
+        assert ww.deliver_waterfall_alert(briefing) == "uncertain"
+    with patch("alerts.email._send_sync") as send, patch.object(ww, "_build_html_body", side_effect=ValueError("x")):
+        assert ww.deliver_waterfall_alert(briefing) == "failed"
+    send.assert_not_called()
 
 
 def test_the_compound_setup_makes_the_card_red_at_a_score_of_two():

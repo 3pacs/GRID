@@ -284,6 +284,34 @@ def send_waterfall_alert(briefing: "MorningBriefing") -> bool:
         return False
 
 
+def deliver_waterfall_alert(briefing: "MorningBriefing") -> str:
+    """Send the e-mail and wait for the mail relay's answer. Never raises.
+
+    Returns ``alerts.email``'s outcome: "sent" (the relay accepted it),
+    "failed" (mail is off, or it was refused or never reached the relay:
+    nothing went out) or "uncertain" (the connection broke while the message
+    was going out). ``send_waterfall_alert`` hands the message to a thread
+    and cannot tell these apart; the forced-flow cycle, which runs on
+    Hermes's own thread, records the answer.
+    """
+    try:
+        from alerts.email import _send_sync
+
+        subject = build_alert_subject(briefing)
+        accent = "green" if _is_cleared(briefing) else (
+            "red" if briefing.waterfall_risk_score >= 3 or getattr(briefing, "compound_setup", False) else "amber")
+        sections = [{"title": "Waterfall Watch: at a glance", "body": _build_html_body(briefing), "accent": accent}]
+    except Exception as exc:
+        log.warning("waterfall_watch: e-mail not built, nothing sent: {e}", e=type(exc).__name__)
+        return "failed"
+    try:
+        outcome = _send_sync(subject, sections)
+    except Exception as exc:
+        log.warning("waterfall_watch: send raised, outcome unknown: {e}", e=type(exc).__name__)
+        return "uncertain"
+    return outcome if outcome in ("sent", "failed", "uncertain") else "uncertain"
+
+
 def send_waterfall_alert_if_triggered(
     briefing: "MorningBriefing",
     threshold: int = 2,
