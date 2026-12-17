@@ -3,6 +3,10 @@
 Fixtures are real hash-chained run records for two sessions: 2026-12-15, on which only the collector ran and its
 first poll read the feed with a gap, and 2026-12-16, on which all three producers ran on time at their qualified
 versions. B₀ is 2026-12-16; any one producer off the rule or off its qualified code moves it.
+
+The sealed receipt's ``reads`` text names the run_start and run_end lines; the collector's status also reads its
+``coverage`` lines (``COLLECTOR_KINDS``, as ``edgar_collector status`` does). That text is part of the sealed body and
+the script's sha256 is pinned, so it is corrected at the next derive, not here (review note 1 of #1732).
 """
 
 from __future__ import annotations
@@ -10,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -195,9 +199,9 @@ def test_verify_finds_a_missing_records_file(tmp_path: Path) -> None:
 def test_main_derives_and_verifies(tmp_path: Path, capsys, monkeypatch) -> None:
     build(tmp_path)
     monkeypatch.setenv("GRID_D1_RUN_DIR", str(tmp_path))
-    assert B0.main(["--through", "2026-12-16"]) == 0
+    assert B0.main(["--through", "2026-12-16", "--as-of", NOW.isoformat()]) == 0  # no wall clock
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["b0"] == "2026-12-16"
+    assert receipt["b0"] == "2026-12-16" and receipt["records_as_of"] == NOW.isoformat()
     out = tmp_path.parent / f"{tmp_path.name}-receipt.json"
     out.write_text(json.dumps(receipt), encoding="utf-8")
     assert B0.main(["--verify", str(out)]) == 0 and json.loads(capsys.readouterr().out) == {"ok": True, "why": []}
@@ -280,8 +284,8 @@ def test_lines_after_the_cut_are_not_read_even_for_the_collector_status(tmp_path
 
 
 def test_as_of_the_present_it_reads_as_the_producers_own_status(tmp_path: Path) -> None:
-    build(tmp_path)
-    r = B0.derive(tmp_path, S2)
+    build(tmp_path)  # every line is before NOW, so as of NOW the receipt reads what the producers' own status reads
+    r = B0.derive(tmp_path, S2, as_of=NOW)  # an explicit instant: no wall clock (review note 3 of #1732)
     st = EC.session_status(tmp_path, S2)
     col = r["sessions"][-1]["collector"]
     assert (col["status"], col["reason"], col["closing_run_id"]) == (st.status, st.reason, st.closing_run_id)
@@ -291,3 +295,26 @@ def test_as_of_the_present_it_reads_as_the_producers_own_status(tmp_path: Path) 
 def test_a_naive_as_of_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="time-zone aware"):
         B0.derive(build(tmp_path), S2, as_of=datetime(2026, 12, 17))
+
+
+def test_the_cut_keeps_a_line_at_records_as_of_and_drops_one_a_microsecond_later(tmp_path: Path) -> None:
+    """Review note 2 of #1732: the cut is ``at <= records_as_of``, to the microsecond the run records carry."""
+    build(tmp_path)
+    cut = datetime(2026, 12, 17, 2, 0, 0, 123456, tzinfo=UTC)
+    for rid, at in (("cap-at-cut", cut), ("cap-after-cut", cut + timedelta(microseconds=1))):
+        _run(tmp_path, PC.PRODUCER, PC.PRODUCER_VERSION, rid, at,
+             ("run_start", {"mode": "daily", "code": _code(PC.PRODUCER_VERSION)}),
+             ("run_end", {"mode": "daily", "scheduled": False, "session": S2.isoformat(), "status": "OK",
+                          "before_deadline": False}))
+    stamps = {rec["run_id"]: rec["at"] for rec, _ in B0.lines(tmp_path, PC.PRODUCER)}
+    assert stamps["cap-at-cut"] == "2026-12-17T02:00:00.123456Z"  # the store keeps microseconds
+    assert stamps["cap-after-cut"] == "2026-12-17T02:00:00.123457Z"
+    for producer in (EC.PRODUCER, PC.PRODUCER, UR.PRODUCER):
+        at_cut = {rec["run_id"] for rec, _ in B0.lines(tmp_path, producer, as_of=cut)}
+        assert at_cut == {rec["run_id"] for rec, _ in B0.lines(tmp_path, producer)} - {"cap-after-cut"}
+    r = B0.derive(tmp_path, S2, as_of=cut)
+    assert [c["run_id"] for c in r["sessions"][-1]["capture"]["runs"]] == ["cap-1810", "cap-1920", "cap-at-cut"]
+    assert r["b0"] == "2026-12-16" and r["records_as_of"] == "2026-12-17T02:00:00.123456+00:00"
+    assert B0.verify(r, tmp_path) == []
+    one_less = B0.derive(tmp_path, S2, as_of=cut - timedelta(microseconds=1))
+    assert "cap-at-cut" not in [c["run_id"] for c in one_less["sessions"][-1]["capture"]["runs"]]
