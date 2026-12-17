@@ -39,7 +39,7 @@ the last-known one is shown; if they do not all say the same (ids, basis and dec
 | observations | every visible filing version: version id, URL, content hash, and its clocks |
 | inferred links | every link, with its kind, ids, basis and ``known_at`` |
 | catalyst | the filing itself: acceptance (the SEC-public proxy, §2.1) and day 0 |
-| already moved | **unknown in this slice** (basis ``NOT_READ_IN_SLICE_1``). §5.6 puts C₀/P₋₁ − 1 on the card; slice 2 reads it with the identity run's rule |
+| already moved | C₀/P₋₁ − 1 on adjusted closes (§5.6), read **at D** through the qualified reader with the identity run's own rule (``d1_forward_universe.day0_move``), with each bar's content hash; see below |
 | priced in | ``UNKNOWN``: no point-in-time consensus or option-implied move exists for D1 (§5.1's default) |
 | competing explanations | the family's standard alternatives, each ``NOT_CHECKED``: listed so a reviewer sees what was not ruled out |
 | invalidation | concrete evidence conditions, each ``TRIGGERED``, ``NOT_TRIGGERED`` or ``NOT_CHECKED``; no price stop, because no direction is claimed |
@@ -47,6 +47,14 @@ the last-known one is shown; if they do not all say the same (ids, basis and dec
 | ranking | not ranked: §10.9 rule 5's breakpoints are sealed only at window open |
 | outcome | ``PENDING``: an outcome has its own clock (§2.2), and the burn-in reads none |
 | research only | always; the recommendation is ``null`` with basis ``RESEARCH_ONLY_NO_TRADE_RECOMMENDATION`` |
+
+**Already moved (slice 2).** For an event that would be a card, the command reads the bars of P₋₁'s session through
+day 0 with ``reader.read_bars`` **at the event's deadline D**, the instant the identity run read them, and
+recomputes the day-0 move with the identity run's function. It is an input at D, never an outcome: no bar after day
+0 is requested. The read refuses any session in the D1 holdout (2019–2025). If the move does not reproduce (a bar
+late, unproven, revised or missing at D; a zero move; or a day 0 that differs from the decision's), the record
+abstains with ``MOVE_NOT_REPRODUCED``: a setup the decision said was read, contradicted by the card's own read.
+Abstentions are not priced. :func:`card_of` without a move read (``moved=None``) shows it as ``NOT_READ``.
 
 **Command** (read-only; one ``run`` line, then one ``{"kind": "record", "record": ...}`` line per event)::
 
@@ -67,12 +75,16 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from analysis import d1_event_envelopes as DE
+from analysis import d1_forward_rules as FR
 from analysis import d1_forward_universe as FU
+from analysis import d1_selection as S
 from analysis import evidence_envelope as E
+from ingestion.d1_forward import reader as RD
 
 CARD_SCHEMA = "d1-research-card/1"
 RULES_VERSION = "d1-research-cards-v1"
@@ -112,8 +124,13 @@ NOT_DECIDED_BY_CUTOFF = "NOT_DECIDED_BY_CUTOFF"
 NO_SECURITY_AT_D = "NO_SECURITY_AT_D"
 NOT_READ_AT_D = "NOT_READ_AT_D"
 SECURITY_LINKS_DISAGREE = "SECURITY_LINKS_DISAGREE"
+MOVE_NOT_REPRODUCED = "MOVE_NOT_REPRODUCED"
 REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF,
-           SECURITY_LINKS_DISAGREE, NO_SECURITY_AT_D, NOT_READ_AT_D)
+           SECURITY_LINKS_DISAGREE, NO_SECURITY_AT_D, NOT_READ_AT_D, MOVE_NOT_REPRODUCED)
+
+HOLDOUT_LAST = date(2025, 12, 31)  # the D1 holdout is 2019-2025: no session on or before this day is ever read
+MOVE_BASIS = "C0_OVER_P_MINUS_1_ADJUSTED_AT_D (D0 5.6; d1_forward_universe.day0_move)"
+NOT_READ = "NOT_READ"
 
 
 class CardError(ValueError):
@@ -201,18 +218,80 @@ def _invalidation(h: E.EventHistory, sec: E.Link | None) -> list[dict]:
     ]
 
 
-def card_of(h: E.EventHistory, cutoff: datetime) -> dict:
+def move_plan(acceptance: datetime, cal: S.Calendar | None = None) -> tuple[date, datetime, list[date]]:
+    """Day 0, the deadline D and the sessions the day-0 move reads (P₋₁'s session first, day 0 last), as the
+    identity run plans them. Refuses any session in the D1 holdout."""
+    cal = cal or S.RegularCalendar()
+    day0, d = FR.deadline_for(acceptance, cal)
+    s = S.prev_close_date(acceptance, cal)
+    sessions = [x for x in S._sessions_ending(day0, 40, cal) if x >= s]
+    if not sessions or sessions[0] <= HOLDOUT_LAST:
+        raise CardError(f"the day-0 move of an event accepted {acceptance.isoformat()} would read a D1 holdout "
+                        f"session ({sessions[0] if sessions else None}); it is never read")
+    return day0, d, sessions
+
+
+def already_moved_of(day0: date, d: datetime, sessions: Sequence[date], reads: Mapping[date, RD.Read]) -> dict:
+    """The day-0 move from the reader's results at D (pure). ``reproduced`` is True only for a non-zero move."""
+    bars: dict[date, FU.Bar | str] = {}
+    seen = []
+    for x in sessions:
+        rd = reads.get(x)
+        one = rd.one if rd is not None else None
+        bars[x] = (FU.Bar(one["close"], one["volume"], one["div_cash"], one["split_factor"]) if one is not None
+                   else (rd.exclusion or RD.MISSING) if rd is not None else RD.MISSING)
+        seen.append({"session": x, "status": rd.status if rd is not None else RD.MISSING,
+                     "content_sha256": one["row_sha256"] if one is not None else None})
+    move = FU.day0_move(bars, list(sessions))
+    if isinstance(move, Decimal):
+        rounded = round(move, FU.MOVE_PLACES)
+        state = "ZERO" if rounded == 0 else READ
+        value, shown = str(move), str(rounded)
+    else:
+        state, value, shown = f"BAR_{move.upper()}", None, None
+    return {"value": value, "rounded": shown, "state": state, "basis": MOVE_BASIS, "day0": day0, "read_at": d,
+            "sessions": list(sessions), "bars": seen, "reproduced": state == READ}
+
+
+def read_moves(engine: Any, histories: Iterable[E.EventHistory], at: datetime, accepted: Sequence[str],
+               cal: S.Calendar | None = None) -> dict[str, dict]:
+    """The day-0 move of every event that would be a card, by event id (module docstring). Each is read at its D,
+    never after ``at``; abstentions are not priced."""
+    out: dict[str, dict] = {}
+    for h in histories:
+        if abstention_reasons(h):
+            continue
+        sec = _security(h)
+        perma = sec.ids[0].split(":", 1)[1]
+        day0, d, sessions = move_plan(h.current.content["clocks"]["first_public"]["value"], cal)
+        if d > at:  # a decision cannot end before D; if it did, nothing is read after the cutoff
+            out[h.event_id] = {"value": None, "rounded": None, "state": "DEADLINE_AFTER_CUTOFF", "basis": MOVE_BASIS,
+                               "day0": day0, "read_at": None, "sessions": sessions, "bars": [], "reproduced": False}
+            continue
+        got = RD.read_bars(engine, [perma], sessions[0], sessions[-1], sessions, d, accepted)
+        out[h.event_id] = already_moved_of(day0, d, sessions, got.get(perma, {}))
+    return out
+
+
+def card_of(h: E.EventHistory, cutoff: datetime, moved: Mapping[str, Any] | None = None) -> dict:
     """The research record (card or abstention) of one envelope history at ``cutoff`` (module docstring). Every
-    version and link it uses must be known by ``cutoff``."""
+    version and link it uses must be known by ``cutoff``, and a move read (``moved``) must have been read by it."""
     if not isinstance(cutoff, datetime) or cutoff.tzinfo is None:
         raise CardError("the cutoff must be an aware datetime")
     for v in h.versions:
         E.check_known_by(v, cutoff)
     for x in h.links:
         E.check_link_known_by(x, cutoff)
+    if moved is not None and moved.get("read_at") is not None and moved["read_at"] > cutoff:
+        raise CardError(f"{h.event_id}: the day-0 move was read at {moved['read_at'].isoformat()}, after the cutoff")
     cid = card_id(h.event_id)
     reasons = abstention_reasons(h)
     sec = _security(h)
+    if not reasons and moved is not None:
+        dec_day0 = sec.body["decision"].get("day0")
+        if not moved["reproduced"] or moved["day0"].isoformat() != dec_day0:
+            reasons.append({"reason": MOVE_NOT_REPRODUCED, "state": moved["state"],
+                            "day0": moved["day0"].isoformat(), "decision_day0": dec_day0})
     cur = h.current
     clocks = cur.content["clocks"] if cur else None
     et = cur.content["event_type"] if cur else None
@@ -245,7 +324,9 @@ def card_of(h: E.EventHistory, cutoff: datetime) -> dict:
                             "known_at": x.known_at} for x in h.links],
         "catalyst": {"filing_acceptance": first, "basis": DE.BASIS["first_public"],
                      "day0": (sec.body["decision"].get("day0") if sec else None)},
-        "already_moved": {"value": None, "basis": "NOT_READ_IN_SLICE_1"},
+        "already_moved": (dict(moved) if moved is not None else
+                          {"value": None, "state": NOT_READ,
+                           "basis": "PRICED_ONLY_FOR_AN_EVENT_READ_AT_D" if reasons else "NOT_READ"}),
         "priced_in": {"value": "UNKNOWN", "basis": "NO_PIT_CONSENSUS_OR_OPTION_IMPLIED_MOVE (D0 5.1 default)"},
         "competing_explanations": [{"explanation": c, "state": NOT_CHECKED} for c in COMPETING.get(family, ())],
         "invalidation": _invalidation(h, sec),
@@ -267,9 +348,12 @@ def card_of(h: E.EventHistory, cutoff: datetime) -> dict:
             "read": {"cutoff": E.canonical({"t": cutoff})["t"], "stored_to_cutoff_us": _us(stored, cutoff)}}
 
 
-def cards(histories: Iterable[E.EventHistory], cutoff: datetime) -> list[dict]:
-    """One record per history, in event-id order. A history that cannot give an honest record raises."""
-    return [card_of(h, cutoff) for h in sorted(histories, key=lambda h: h.event_id)]
+def cards(histories: Iterable[E.EventHistory], cutoff: datetime,
+          moves: Mapping[str, Mapping[str, Any]] | None = None) -> list[dict]:
+    """One record per history, in event-id order, each with its day-0 move when ``moves`` has one. A history that
+    cannot give an honest record raises."""
+    moves = moves or {}
+    return [card_of(h, cutoff, moves.get(h.event_id)) for h in sorted(histories, key=lambda h: h.event_id)]
 
 
 def summary(records: Sequence[Mapping[str, Any]]) -> dict:
@@ -317,7 +401,8 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
         except (ST.D1StoreError, ValueError):  # unset, or the service settings do not load here
             root = None
     links, link_problems = DE.decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
-    records = cards(DE.read_histories(engine, lo, hi, at, accepted, links=links), at)
+    histories = list(DE.read_histories(engine, lo, hi, at, accepted, links=links))
+    records = cards(histories, at, read_moves(engine, histories, at, accepted))
     code = ST.code_identity(CODE)
     rec_result: dict | None = None
     if a.record:
