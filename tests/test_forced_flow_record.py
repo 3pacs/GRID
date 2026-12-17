@@ -213,7 +213,7 @@ AT = datetime(2026, 12, 17, 3, 0, tzinfo=UTC)
 def test_the_command_reads_one_batch_at_the_cutoff_and_prints_its_record(monkeypatch, capsys) -> None:
     stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
     _patch(monkeypatch, stub)
-    assert F.main(["--at", AT.isoformat()], engine=object()) == 0
+    assert F.main(["--at", AT.isoformat()], engine=object(), now=AT) == 0
     line = json.loads(capsys.readouterr().out)
     assert line["status"] == "OK" and line["version_id"] == rec()["version_id"]
     # On or before the cutoff's trading day (as compute_latest_completed_gex_profile reads); the batch it returns
@@ -292,11 +292,29 @@ def test_the_rate_is_the_engine_s_default() -> None:
     assert rec(r=0.03)["body"]["estimated"]["risk_free_rate"] == "0.0300"
 
 
-@pytest.mark.parametrize(("at", "past"), [(AT, False), (AT - timedelta(minutes=4), False),
-                                          (AT - timedelta(minutes=6), True), (AT - timedelta(days=30), True)])
-def test_the_command_says_what_its_selection_is(monkeypatch, capsys, at, past) -> None:
-    _patch(monkeypatch, _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt()))
+@pytest.mark.parametrize("at", [AT, AT - timedelta(minutes=4), AT + timedelta(minutes=4),
+                                AT - timedelta(minutes=5), AT + timedelta(minutes=5)])
+def test_a_cutoff_at_the_run_is_read_and_says_what_its_selection_is(monkeypatch, capsys, at) -> None:
+    stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
+    _patch(monkeypatch, stub)
     assert F.main(["--at", at.isoformat()], engine=object(), now=AT) == 0
     line = json.loads(capsys.readouterr().out)
-    assert line["selection"] == {"basis": F.SELECTION_BASIS, "past_cutoff": past}
+    assert line["selection"] == {"basis": F.SELECTION_BASIS}
     assert line["version_id"] == rec()["version_id"]  # the selection's label is outside the record's hash
+    assert stub.calls[0][3] == at  # the batch is selected at the cutoff given
+
+
+@pytest.mark.parametrize("at", [AT - timedelta(minutes=5, microseconds=1), AT - timedelta(days=30),
+                                AT + timedelta(minutes=5, microseconds=1), AT + timedelta(days=1)])
+def test_a_cutoff_away_from_the_run_is_refused_before_anything_is_read(monkeypatch, capsys, at) -> None:
+    stub = _Stub((DAY, "b-1"), chain(CALL_HEAVY), receipt())
+    _patch(monkeypatch, stub)
+    assert F.main(["--at", at.isoformat()], engine=object(), now=AT) == 4
+    line = json.loads(capsys.readouterr().out)
+    assert line["status"] == F.REFUSED and line["why"] == F.SELECTION_BASIS and "body" not in line
+    assert stub.calls == []  # no batch selected, loaded or priced
+
+
+def test_a_past_cutoff_is_refused_without_a_database(capsys) -> None:
+    assert F.main(["--at", (AT - timedelta(days=2)).isoformat()], now=AT) == 4  # engine=None: never built
+    assert json.loads(capsys.readouterr().out)["status"] == F.REFUSED

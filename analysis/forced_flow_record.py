@@ -39,11 +39,14 @@ near a level is not forced buying or selling (#1130 item 5).
     python -m analysis.forced_flow_record [--ticker SPY] [--at ISO-INSTANT]
 
 It selects the latest capture batch completed by ``--at`` (default: now) with ``DealerGammaEngine``'s own read, loads
-that batch with the same cutoff, and takes the spot receipt known before the capture completed. It writes nothing. The
-line's ``selection`` says what that selection is: the live selector bounds a batch by its completion and registration,
-which does not prove the batch was visible at a past cutoff. A cutoff more than five minutes before the run is marked
-``past_cutoff``: a replay, not a point-in-time read. A batch or spot that is not available prints an ``UNAVAILABLE`` line and exits 3. Only SPY has a verified
-spot receipt today (``DealerGammaEngine._get_spot_receipt``).
+that batch with the same cutoff, and takes the spot receipt known before the capture completed. It writes nothing.
+
+**Only a cutoff at the run is read.** The selector bounds a batch by its completion and registration times, which, as
+its own docstring says, does not prove the batch was visible at a past cutoff. So a ``--at`` more than five minutes
+from the run (before or after) is refused before anything is read: one ``REFUSED_CUTOFF_NOT_AT_RUN`` line, exit 4.
+A historical record needs a selector that proves visibility, which ``physics/dealer_gamma.py`` does not have. The line's
+``selection`` names the selector used. A batch or spot that is not available prints an ``UNAVAILABLE`` line and exits
+3. Only SPY has a verified spot receipt today (``DealerGammaEngine._get_spot_receipt``).
 """
 
 from __future__ import annotations
@@ -95,8 +98,10 @@ IV_FILL_BASIS = "ASSUMED_IV_FOR_A_CONTRACT_WITHOUT_A_POSITIVE_IV (DealerGammaEng
 
 #: What the command's batch selection is (#1762 note 3).
 SELECTION_BASIS = ("LIVE_SELECTOR: DealerGammaEngine.latest_completed_capture_batch bounds the batch by completion "
-                   "and registration at or before the cutoff; it does not prove the batch was visible then")
-PAST_CUTOFF = timedelta(minutes=5)  # a cutoff earlier than this before the run is a replay, not a live read
+                   "and registration at or before the cutoff, read at the run; it does not prove visibility at a past "
+                   "cutoff, so none is read")
+AT_RUN = timedelta(minutes=5)  # how far --at may be from the run before it is refused
+REFUSED = "REFUSED_CUTOFF_NOT_AT_RUN"
 
 
 class RecordError(ValueError):
@@ -265,6 +270,12 @@ def main(argv: Sequence[str] | None = None, *, engine: Any = None, now: datetime
         at = datetime.fromisoformat(args.at)
         if at.tzinfo is None:
             ap.error("--at needs a zone")
+    ran = datetime.now(UTC) if now is None else now
+    if abs(at - ran) > AT_RUN:  # #1762 note 3: a past cutoff cannot be proven point in time, so it is not read
+        print(json.dumps({"kind": "forced_flow_record", "status": REFUSED, "ticker": args.ticker,
+                          "at": E.canonical({"t": at})["t"], "ran": E.canonical({"t": ran})["t"],
+                          "why": SELECTION_BASIS}, sort_keys=True))
+        return 4
     if engine is None:
         from analysis.d1_event_envelopes import read_engine
 
@@ -275,8 +286,7 @@ def main(argv: Sequence[str] | None = None, *, engine: Any = None, now: datetime
                           "at": E.canonical({"t": at})["t"], "why": why}, sort_keys=True))
         return 3
     rec = record_of(args.ticker, chain, receipt)
-    ran = datetime.now(UTC) if now is None else now
-    selection = {"basis": SELECTION_BASIS, "past_cutoff": at < ran - PAST_CUTOFF}
+    selection = {"basis": SELECTION_BASIS}
     print(json.dumps({"kind": "forced_flow_record", "status": "OK", "at": E.canonical({"t": at})["t"],
                       "selection": selection, **rec}, sort_keys=True))
     return 0
