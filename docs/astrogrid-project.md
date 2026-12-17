@@ -154,6 +154,38 @@ Build a question-driven Oracle that:
   - `POST /api/v1/astrogrid/learning-loop/run`
   - `GET /api/v1/astrogrid/universe`
 
+### Route Access
+
+On the main GRID API (`api/routers/astrogrid*.py`) every AstroGrid route requires
+a bearer token (`require_auth`) except three, which the public AstroGrid site
+calls without credentials:
+
+- `POST /api/v1/astrogrid/guru/ask` and `GET /api/v1/astrogrid/predictions/latest`:
+  public on purpose, by the owner's decision of 2026-12-17.
+- `GET /api/v1/astrogrid/insights`: public since it was added; that decision did
+  not cover it and its access is unchanged.
+
+`GET /api/v1/astrogrid/postmortems` requires a token since that decision. It had
+none before, and no frontend or script in the repository called it. A request
+without a valid token gets `401`.
+
+`tests/test_astrogrid_route_access.py` lists the public routes and fails when any
+other AstroGrid route lacks the dependency.
+
+The standalone app under `astrogrid_api/` keeps its own copy of these routers
+and serves the same `/postmortems` route. The decision covers that copy too: it
+takes the standalone app's own `require_auth` and answers `401` without a valid
+token. The deploy workflow does not restart the standalone app, so that copy
+changes only once the app is restarted on code that includes the change.
+
+Nothing else about the standalone app's access was decided. These routes of it
+are unauthenticated today and were not covered by the 2026-12-17 decision:
+`GET /health`, `GET /ready`, `GET /overview`, `GET /snapshot`, `POST /guru/ask`,
+`GET /insights`, `GET /predictions/latest`, `GET /weights/current`,
+`GET /review/latest` and `GET /predictions/{prediction_id}` (all under
+`/api/v1/astrogrid`). `tests/test_astrogrid_standalone_route_access.py` records
+that set as the current state, not as approved, and fails when it changes.
+
 ## Architecture
 
 ### Canonical AstroGrid Storage

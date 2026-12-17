@@ -1041,7 +1041,7 @@ def test_postmortems_returns_store_payload(mock_store_factory) -> None:
     mock_store.list_postmortems.return_value = [{"prediction_id": "pred-1", "postmortem": {"state": "pending"}}]
     mock_store_factory.return_value = mock_store
 
-    response = client.get("/api/v1/astrogrid/postmortems")
+    response = client.get("/api/v1/astrogrid/postmortems", headers=_auth_header())
     assert response.status_code == 200
     data = response.json()
     assert data["postmortems"][0]["postmortem"]["state"] == "pending"
