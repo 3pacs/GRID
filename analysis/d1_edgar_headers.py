@@ -297,7 +297,8 @@ def _source(r: Mapping[str, Any]) -> dict:
 
 def header_links(root: Path, at: datetime) -> tuple[dict[str, tuple[E.Link, ...]], list[str]]:
     """By accession: an ``EVENT_TIME`` link for each recorded header (the period, or none with its basis) and an
-    ``AMENDS`` link for each 8-K/A with a period (module docstring), all known by ``at``; and the problems that
+    ``AMENDS`` link for each 8-K/A with a period (module docstring), with an ``AMENDED_BY`` link on each original it
+    names (the same basis, known_at and source; the amendment's id), all known by ``at``; and the problems that
     withheld them (then none: a record that does not verify up to ``at`` gives no link)."""
     heads, problems = recorded(root, at)
     if problems:
@@ -328,6 +329,9 @@ def header_links(root: Path, at: datetime) -> tuple[dict[str, tuple[E.Link, ...]
                 "effective": {"value": date.fromisoformat(r["period"]), "basis": PERIOD},
                 "source": {**_source(r), "originals": [_source(o) for o in cand]}}
         out.setdefault(r["accession"], []).append(E.link(E.AMENDS, DE.event_id(r["accession"]), body))
+        for acc in names:  # the same inference, on each original it names (#1130 item 3: a counterexample there)
+            back = {**body, "ids": [DE.event_id(r["accession"])]}
+            out.setdefault(acc, []).append(E.link(E.AMENDED_BY, DE.event_id(acc), back))
     return {k: tuple(sorted(v, key=lambda x: (x.known_at, x.kind, x.link_id))) for k, v in out.items()}, []
 
 
