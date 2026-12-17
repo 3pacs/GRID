@@ -1,14 +1,15 @@
-# Forward D1: the schedule requests for the collector, the price capture and the universe run (v0, a proposal)
+# Forward D1: the timers for the collector, the price capture and the universe run (v0)
 
-GRID #1129, plan §6 items 4, 5 and 6. **A proposal: nothing here is installed, enabled or run.** Installing any unit
-below is the owner's approval of that item. The producers are qualified in `docs/research/d1-qualified-versions.json`:
+GRID #1129, plan §6 items 4, 5 and 6. This note proposed the units; installing a unit was the owner's approval of
+its item. The repository installs, enables and runs nothing. The producers are qualified in `docs/research/d1-qualified-versions.json`:
 `d1-edgar-collector-v1` and `d1-price-capture-v1` (verdict 7722365001, re-confirmed unchanged since), and
 `d1-universe-run-v2`. What each producer does is `docs/research/d1-forward-producers-v0.md` §2 (collector), §3
 (capture) and §4 (universe run); this note is only how they are run.
 
-*Status, 2026-12-16:* items 4 and 5 were approved and installed from this note's units. The collector timers have run
-since 2026-12-15, and the capture timer since 2026-12-16 (after the warm-up). **Item 6, the universe run, is the
-proposal in this revision** (§10).
+*Status, 2026-12-16:* **all three items are installed** from this note's units. The collector timers have run since
+2026-12-15, and the capture timer since 2026-12-16 (after the warm-up). The universe-run timers (item 6, §10; #1722,
+reviewed ACCEPT_WITH_NOTES) were installed and enabled on 2026-12-16 at 17:50 New York time; their first scheduled
+runs are that session's 19:52 snapshot and 20:01 decide.
 
 ## 1. The units
 
@@ -150,9 +151,9 @@ still records the revision and the file hashes (§5, verify).
 ## 5. Install runbook (owner-approved steps only, in order)
 
 Run on the server, by the operator, after an explicit approval of item 4, item 5 or item 6. The commands for one
-item only are marked. Items 4 and 5 are installed (2026-12-15 and 2026-12-16); for item 6, steps 1 to 3 are already
-done: check them (step 1 and the two `d1run` lines of step 3), reuse the run directory and the env file, and create
-nothing new.
+item only are marked. Items 4, 5 and 6 are installed (2026-12-15, 2026-12-16 and 2026-12-16). Item 6 reused steps 1
+to 3 of items 4 and 5: it checked them (step 1 and the two `d1run` lines of step 3), reused the run directory and the
+env file, and created nothing new. The steps stay here for a reinstall.
 
 1. **The checkout.** The release tree is at the commit that merged this proposal or later, and it is clean:
    ```bash
@@ -244,6 +245,16 @@ nothing new.
 - Collector, the first session after enabling: `d1run ingestion.d1_forward.edgar_collector status --session <S>` reads `OK` after the 19:45 poll.
 - Run records: `d1run ingestion.d1_forward.edgar_collector verify-records`, `d1run ingestion.d1_forward.price_capture verify-records` and `d1run ingestion.d1_forward.universe_run verify-records` print `{"broken": {}}`.
 - Item 6, the first session after enabling: `journalctl -u grid-d1-universe-snapshot -u grid-d1-universe-decide --since today` shows the snapshot starting after the closing poll's `Finished` line and ending before 20:00 (its `run_end` has `before_deadline: true`), then decide starting at 20:01 or later with one JSON line, `"status": "OK"`. Its `run_end` in `universe_run/runs-<date>.jsonl` has `decision_log: true` and the counts by family, class and kind.
+- **Item 6: the decision log is trusted** (N1 of the #1722 review). The script above prints `dirty` for no producer, so
+  check S's decision log with the record's own audit (reads only):
+  ```bash
+  d1run ingestion.d1_forward.qualified_versions audit-run --session <S>   # {"trusted": true, "why": []}, exit 0
+  d1run ingestion.d1_forward.qualified_versions tally --session <S>       # the session's counts (optional)
+  ```
+  `audit-run` finds S's decision log (its first decide that ended `OK`) and checks its `run_start`: a version the
+  record names, the record's qualified set as `--qualified`, the recorded file hashes, and `dirty: false`. Anything
+  else prints `"trusted": false` with the reasons, and exits 1. A session with no decision log prints
+  `"why": ["no decision log"]`.
 - Weekly: `sudo du -sh /data/grid_v4/d1-forward/*/raw` (the §4 size check).
 
 **Stop** (any time; nothing is deleted, the run records stay). `disable --now` stops the *schedule*; a run already
@@ -323,7 +334,17 @@ With `d1run` from §5 step 3:
 - **Never** `systemctl start grid-d1-price-capture.service` (it is refused: `RefuseManualStart=yes`), and **never** `price_capture daily --scheduled` by hand. A hand capture, if ever needed, is `daily` without `--scheduled` (it stores bars and matures nothing).
 - `d1run ingestion.d1_forward.universe_run verify-records`: the universe run's chain.
 - **A missed or failed decide (writes a run record):** after D, `d1run ingestion.d1_forward.universe_run decide --session <S> --qualified "$(d1run ingestion.d1_forward.qualified_versions versions)"`, with **no `--rerun`**. It replays at C = D, so it is valid whenever it runs; if no earlier decide ended `OK`, its first `OK` run is S's decision log. It refuses (exit 1) if S already has its log.
-- **A missed snapshot (writes):** `d1run ingestion.d1_forward.universe_run snapshot --session <S>`. Before D, and after the closing poll has ended, it is S's snapshot like the timer's. After D it is stored late: S's events read late input (`EXCLUDED_LATE_INPUT`) either way, but it is on record. Take it before the hand decide.
+- **A missed snapshot (writes):** run it under the collector lock, as the timer does, so no collector run is storing 8-Ks while it reads (N4 of the #1722 review). `d1run` puts the interpreter first, so the command is written out with `flock` inside the run, as `grid` (as the warm-up's is, §6). Root cannot take that lock: the lock files in `/tmp` belong to `grid`, and `fs.protected_regular` refuses root's `flock` on them.
+  ```bash
+  sudo systemd-run --quiet --uid=grid --gid=grid --pipe --wait --collect \
+    -p WorkingDirectory=/data/grid_v4/grid_release \
+    -p EnvironmentFile=/home/grid/grid_v4/grid_repo/.env -p EnvironmentFile=/etc/grid/d1-forward.env \
+    -p Environment=PYTHONPATH=/data/grid_v4/grid_release -p Environment=PYTHONUNBUFFERED=1 -p UMask=0077 \
+    /usr/bin/flock -w 600 /tmp/grid-d1-edgar-collector.lock /usr/bin/flock -w 600 /tmp/grid-d1-universe-run.lock \
+    /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.universe_run snapshot --session <S>
+  ```
+  A wait that runs out (exit 1) runs nothing. Before D, and after the closing poll has ended, it is S's snapshot like the timer's. After D it is stored late: S's events read late input (`EXCLUDED_LATE_INPUT`) either way, but it is on record. Take it before the hand decide.
+- **No hand collector run between 19:45 New York time and D** (N4 of the #1722 review). No timer stores an 8-K between the snapshot and D, but a hand poll or reconcile could: its filer would then be missing from S's snapshot, and the event would read (a) instead of late.
 - **`--rerun` is never routine.** A rerun records another run with `rerun_of`; it is not the log the selection reads. Use it only on the owner's word, for a reason recorded in #1129.
 - **Never** `systemctl start grid-d1-universe-snapshot.service` or `grid-d1-universe-decide.service` (both are refused).
 
@@ -343,15 +364,15 @@ From the #1698 and #1699 reviews and the qualification verdict 7722365001:
 | #1699 note 5: response size grows toward the full range for a candidate with a hole Tiingo never fills | **Sized with `raw/` (§4).** The request count is unchanged; the weekly `du` shows it. A warm-up start no earlier than needed (100 sessions, §6) keeps it small. |
 | 7722365001: a test of the warm-up origin; the E2 `--also` builder | **Listed, not timer work.** Both are code: a capture test, and the E2 builder for ids that left the company list. Neither blocks the timers. Until the builder exists, scheduled runs pass no `--also`. |
 | The backup window (03:30–10:30 UTC, `tests/test_systemd_template_invariants.py`) | **Listed for the approval.** In summer (EDT), the 06:00 and 06:15 ET polls and the 06:15 ET reconcile are 10:00–10:15 UTC, inside the nightly `pg_dump` window. They are short insert-only jobs, like the `grid-market-diary` exception. **Accepted by the owner.** `tests/test_systemd_template_invariants.py` now checks New York calendars at both UTC offsets and lists these two calendar lines as reviewed exceptions, by their exact text. |
+| #1722 review follow-up: a missed universe run leaves no failed unit | **Listed, not built.** With `Persistent=false`, a 19:52 or 20:01 trigger missed because the host was down leaves no failed unit and no journal line. A morning check that yesterday's session has a trusted decision log (`qualified_versions audit-run --session <yesterday>`, exit 0) would surface it, and the §7 hand decide repairs it. Until it exists, the burn-in report checks `audit-run` for every session. |
 | `deploy-sync: managed` | **Deliberately absent.** A deploy that changes these templates must not reinstall a running D1 unit without the owner. The drift check reports a difference; the operator reinstalls by hand. |
 
 ## 9. Not here
 
-- This note installs, enables and starts nothing; items 4 and 5 were installed by the operator on their approvals.
+- This note installs, enables and starts nothing; items 4, 5 and 6 were installed by the operator on their approvals.
 - No env file or run directory is created; item 6 reuses both.
 - No run against griddb, and no 2019–2025 D1 price or outcome read.
 - No contract, pin, key or record change.
-- No universe-run unit is installed, enabled or run, and no decide or snapshot is run by hand.
 - The venue-history load (`d1-venue-history-v2`, producers §7) is its own approval and qualification; §10 says only what
   it means for the universe run's decisions.
 
@@ -359,6 +380,12 @@ From the #1698 and #1699 reviews and the qualification verdict 7722365001:
 
 What the run does is producers §4. It has two steps per session S, and D is 20:00 New York time on S
 (`universe_run.deadline`, `analysis.d1_selection.DEADLINE_ET`).
+
+**D stays 20:00 on early closes** (N2 of the #1722 review). `DEADLINE_ET` is fixed; only the 8-K acceptance range uses
+the session's actual close (`acceptance_bounds`). On an early close (13:00 New York) the range ends at 13:00, so an 8-K
+accepted after 13:00 has its day 0 on the next session. The 19:45 closing poll, the 19:52 snapshot and the 20:01 decide
+all stand. The first early close in the window is **2026-12-24** (D at 01:00 UTC on 12-25; 12-25 is a holiday and
+skipped, and the next session is 12-28). The next is 2027-11-26.
 
 ### The snapshot at 19:52, after the closing poll has ended
 
@@ -461,10 +488,17 @@ A hand snapshot before D repairs that (§7); after D it is late.
   after the load, with no unit change. Running now gives the burn-in its
   shakedown of the timing, the order, the snapshot and decide's counts, and the late counts. Waiting would repair
   nothing, since a session before the load reads the same whenever it is decided.
-- **For the owner** (plan §5, the burn-in): its counts measure the exclusion rate (fix the cause if it is over 10 %).
-  Sessions whose D is before the venue-history load overstate (a). So the proposal is to count the
-  61-session burn-in from the first session decided after that, and to report the earlier sessions separately, as an
-  operational shakedown. Each decide's `run_end` counts by family, class and kind show which sessions those are.
+- **The burn-in, in rule 2's terms** (contract §10.9 rule 2; N3 of the #1722 review):
+  - **B₀ does not move.** Rule 2 fixes it: the first session on which all three qualified producers run (collector,
+    capture, universe run), recorded by a sealed receipt. The owner ruled that the agent records that start
+    automatically and then tells him. The venue load does not change B₀, and no recommendation here does.
+  - **The venue load works through the final span.** A final span is 61 consecutive burn-in sessions ending at the
+    session tested, and the window opens only if its input exclusions are at most 10 %. Sessions whose D is before the
+    load overstate (a), so a span that holds them cannot meet the limit and the burn-in continues. The load is the
+    recorded fix: a new final span is counted from it, and the first session whose D is after the load's receipts may
+    begin a span but not continue one.
+  - **Reporting.** The pre-load sessions stay in the burn-in and its counts. They may be reported separately, as the
+    stretch before the fix. Each decide's `run_end` counts by family, class and kind show which sessions those are.
 
 ## 11. The morning check (not a producer; the follow-up of the #1722 review)
 

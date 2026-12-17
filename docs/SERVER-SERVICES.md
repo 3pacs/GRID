@@ -399,8 +399,8 @@ Facts verified read-only on 2026-11-25 around 03:10Z. Each is a dated observatio
 ## Forward D1 producers (host timers)
 
 GRID #1129, plan §6 items 4, 5 and 6. Templates in `deploy/systemd/`. Installing them is the owner's approval of each
-item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16; item 6 (the universe run) is proposed, NOT
-installed. Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.md`.
+item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the universe run) on 2026-12-16
+(17:50 New York time). Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.md`.
 
 | Unit (`.service` + `.timer`) | Runs | When (New York time) |
 |---|---|---|
@@ -408,8 +408,8 @@ installed. Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.
 | `grid-d1-edgar-closing-poll` | the same poll (the session's scheduled run) | 19:45, Mon–Fri |
 | `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday>` | 06:15, Tue–Sat |
 | `grid-d1-price-capture` | `python -m ingestion.d1_forward.price_capture daily --scheduled` | 18:10 and 19:20, sessions only |
-| `grid-d1-universe-snapshot` (item 6, proposed) | `python -m ingestion.d1_forward.universe_run snapshot --session <today>` | 19:52, sessions only, after the closing poll has ended |
-| `grid-d1-universe-decide` (item 6, proposed) | `universe_run decide --session <today> --qualified <the record's versions>` | 20:01, sessions only, after the snapshot |
+| `grid-d1-universe-snapshot` (item 6) | `python -m ingestion.d1_forward.universe_run snapshot --session <today>` | 19:52, sessions only, after the closing poll has ended |
+| `grid-d1-universe-decide` (item 6) | `universe_run decide --session <today> --qualified <the record's versions>` | 20:01, sessions only, after the snapshot |
 
 - **How they run.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the units, so there is no `py314.conf` drop-in).
 - **Environment.** The repo `.env`, plus `/etc/grid/d1-forward.env` (`root:root 0600`) with `GRID_D1_RUN_DIR` and `GRID_D1_WRITER_PASSWORD`.
