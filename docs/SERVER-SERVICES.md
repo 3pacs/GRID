@@ -416,6 +416,8 @@ item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the
 - **Run records.** `/data/grid_v4/d1-forward` (`grid:grid 0700`).
 - **Gates.** Every run refuses on a dirty release tree, or on code whose hashes differ from `docs/research/d1-qualified-versions.json`.
 - **Stop.** `sudo systemctl disable --now <unit>.timer`.
+- **Morning check** (proposed, NOT installed): `grid-d1-morning-check`, 07:00 New York time on weekdays, checks the previous
+  session's D1 runs, reading only, and texts through `/home/grid/bin/push-anik` on red. Not a producer. Timers doc §11.
 
 ## Cron Jobs
 
