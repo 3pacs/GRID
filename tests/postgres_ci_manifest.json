@@ -1,0 +1,417 @@
+{
+  "_about": "Read by tests/postgres_ci.py (see its docstring). 'run': test files the PostgreSQL tests job runs, each entry in a fresh database ('empty', or 'migrated' = schema.sql plus every alembic revision); any skipped or failed test in them fails the job. 'not_run': the other test files whose PostgreSQL tests no job runs, with the number of such tests and why (measured on 2026-12-17). Nothing here is an expected-failure list: the job tolerates no failure.",
+  "run": [
+    {
+      "files": [
+        "tests/contracts/test_migration.py",
+        "tests/contracts/test_dead_letter.py"
+      ],
+      "database": "empty",
+      "note": "one database, in this order: the dead-letter tests need the tables the migration test creates"
+    },
+    {
+      "files": [
+        "tests/test_acquisition_decomposition.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_actor_provenance_router_wiring_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_actor_universe_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_actors_provenance_columns_migration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_api_precomputed_results_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_backfill_actor_provenance_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_canvas_api.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_capital_flow_rollups.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_capital_flow_rollups_pg.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_capital_flow_ttm_fingerprint_coverage.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_collapse_earnings_vintages_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_conviction_scorer_reads_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_count_release_before_vintage_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_crypto_daily_close_backfill.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_d1_edgar_headers_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_edge_report_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_enrich_connections_actor_names.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_etf_flow_window_numbers.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_etf_flow_windows.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_fundamental_divergence_pg.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_gdelt_bulk.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_goal_queue.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_hermes_health_pull_log_failures.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_hypothesis_registry_labels_migration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_intel_network_icij_schema_fix_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_intelligence_risk_concentration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_intelligence_risk_map_series_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_intelligence_search.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_investigation_evidence.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_journal.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_legacy_crypto_rescore.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_monitor_pg_activity_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_options_digest_calls_migration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_oracle_calibration_exploratory_migration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_oracle_forward_health.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_oracle_forward_retry.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_oracle_no_direction_abstention_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_parse_datasets_signals.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_pit.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_pit_window_cache_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_publication_guard_binding.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_rebuild_gdelt_history.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_resolver.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
+        "tests/test_save_actor_evidence_gate_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_sector_health_upsert_ordering_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_seed_known_actors_provenance_guard_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_ticker_metrics_bridge_sql_pg.py"
+      ],
+      "database": "empty"
+    }
+  ],
+  "not_run": [
+    {
+      "file": "tests/test_canvas_graph_state_store.py",
+      "kind": "fails",
+      "tests": 3,
+      "reason": "2 of its 3 database tests fail: they hand a plain (non-async) route function to run_until_complete (TypeError)"
+    },
+    {
+      "file": "tests/test_canvas_predict.py",
+      "kind": "fails",
+      "tests": 7,
+      "reason": "6 of its 7 database tests fail on a fresh database: the route reads investigation_boards, which this file does not create, and the failed statement aborts the transaction"
+    },
+    {
+      "file": "tests/test_oracle_null_policy_pg.py",
+      "kind": "fails",
+      "tests": 9,
+      "reason": "all 9 fail on a fresh database: oracle_predictions and oracle_models are created by the Oracle engine at run time, not by schema.sql or a migration, and this file does not create them"
+    },
+    {
+      "file": "tests/test_outcome_rescore_tables_migration_pg.py",
+      "kind": "fails",
+      "tests": 3,
+      "reason": "1 of 3 fails: it asserts the connected role holds only SELECT and INSERT on the rescore tables, and this job connects as the owner of those tables"
+    },
+    {
+      "file": "tests/test_crypto_signals.py",
+      "kind": "needs-setup",
+      "tests": 3,
+      "reason": "still skips: its engine fixture has a fixed development URL (localhost:5432, role grid_user, database grid) and does not read GRID_TEST_DB_URL"
+    },
+    {
+      "file": "tests/test_hypothesis_kills.py",
+      "kind": "needs-setup",
+      "tests": 12,
+      "reason": "still skips: its engine fixture has a fixed development URL (localhost:5432, role grid_user, database grid) and does not read GRID_TEST_DB_URL"
+    },
+    {
+      "file": "tests/test_holder_deal_overlap.py",
+      "kind": "needs-setup",
+      "tests": 7,
+      "reason": "still skips: needs public.institutional_holdings, which neither schema.sql nor a migration creates"
+    },
+    {
+      "file": "tests/test_hermes_inspect_source_latest_failure_pg.py",
+      "kind": "needs-setup",
+      "tests": 7,
+      "reason": "still skips: has its own opt-in (GRID_HERMES_FAILURE_PG_OPT_IN) and requires a target-binding document"
+    },
+    {
+      "file": "tests/test_fred_short_transactions_pg.py",
+      "kind": "needs-setup",
+      "tests": 4,
+      "reason": "errors at setup: requires a database and role with fixed names of its own (fred805_safety_test)"
+    },
+    {
+      "file": "tests/test_daily_intel_scale_pg.py",
+      "kind": "opt-in",
+      "tests": 1,
+      "reason": "scale test: seeds well over a million rows and runs only with GRID_SCALE_TESTS=1"
+    },
+    {
+      "file": "tests/test_sec_financial_periods_pg.py",
+      "kind": "opt-in",
+      "tests": 207,
+      "reason": "starts a private cluster from PostgreSQL server binaries (SEC_TEST_POSTGRES_BIN), not a database on a running server"
+    },
+    {
+      "file": "tests/test_market_state_readiness_postgres.py",
+      "kind": "opt-in",
+      "tests": 12,
+      "reason": "reads its own variable (GRID_STATE_TEST_DB_URL)"
+    },
+    {
+      "file": "tests/test_options_capture_panel_pg.py",
+      "kind": "opt-in",
+      "tests": 8,
+      "reason": "reads its own variable (D2_PANEL_TEST_URL)"
+    },
+    {
+      "file": "tests/test_av_transcript_pg.py",
+      "kind": "opt-in",
+      "tests": 6,
+      "reason": "reads its own variable (GRID_AV_TEST_PG_ROOT)"
+    },
+    {
+      "file": "tests/test_options_capture_pg14_scratch.py",
+      "kind": "opt-in",
+      "tests": 3,
+      "reason": "reads its own variable (GRID_GEX_SCRATCH_DSN) and is written for PostgreSQL 14"
+    },
+    {
+      "file": "tests/test_gem_entrypoint_extra_pg14.py",
+      "kind": "opt-in",
+      "tests": 2,
+      "reason": "marked skip unconditionally: a PostgreSQL 14 check of a retired contract, kept for local use"
+    },
+    {
+      "file": "tests/test_astrogrid_insights_native.py",
+      "kind": "opt-in",
+      "tests": 1,
+      "reason": "reads its own variable (ASTROGRID_INSIGHT_TEST_DB_URL)"
+    },
+    {
+      "file": "tests/test_astrogrid_order_flow_native.py",
+      "kind": "opt-in",
+      "tests": 1,
+      "reason": "reads its own variable (ASTROGRID_FLOW_TEST_DB_URL)"
+    },
+    {
+      "file": "tests/test_reasoning_bank.py",
+      "kind": "opt-in",
+      "tests": 1,
+      "reason": "one test behind its own switch (GRID_PG_INTEGRATION=1)"
+    },
+    {
+      "file": "tests/test_wing_iv_migration_pg.py",
+      "kind": "opt-in",
+      "tests": 1,
+      "reason": "reads its own variable (GRID_WING_IV_TEST_DSN)"
+    }
+  ]
+}
