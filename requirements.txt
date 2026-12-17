@@ -53,7 +53,7 @@ seaborn>=0.13.2
 
 # Utilities
 python-dotenv>=1.2.4
-schedule>=1.2.0
+schedule>=1.2.2
 pytz>=2024.1  # schedule.at(..., "UTC") timezone support
 pydantic>=2.14.4
 pydantic-settings>=2.1.0
