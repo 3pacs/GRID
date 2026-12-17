@@ -480,9 +480,11 @@ def test_waterfall_cycle_no_alert_when_regime_unknown_from_missing_spot(mock_eng
         return_value=CalendarWindow(ref_date=date(2026, 9, 24), horizon=date(2026, 10, 8), events=[],
                                     early_closes=[], provenance={}),
     ), patch(
-        "intelligence.forced_flow_monitor.persist_briefing", return_value=1,
+        "intelligence.forced_flow_monitor._read_alert_history", return_value=[],
     ), patch(
-        "alerts.waterfall_watch.send_waterfall_alert"
+        "intelligence.forced_flow_monitor._insert_briefing", return_value=1,
+    ), patch(
+        "alerts.waterfall_watch.deliver_waterfall_alert"
     ) as mock_alert:
         result = run_forced_flow_cycle(mock_engine)
 
