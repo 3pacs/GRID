@@ -511,3 +511,107 @@ def test_the_sec_rule_names_the_collector_s_lock_and_its_hours() -> None:
     assert sorted(cal) == ["OnCalendar=Mon..Fri *-*-* 06..18:00/15:00 America/New_York",
                            "OnCalendar=Mon..Fri *-*-* 19:00,15,30:00 America/New_York",
                            "OnCalendar=Mon..Fri *-*-* 19:45:00 America/New_York"]  # the hours the rule names
+
+
+def test_sec_fetches_go_at_one_a_second_by_default_and_never_faster_than_the_collector(
+        tmp_path: Path, store: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    # #1757 review: SEC's 10 requests a second are shared by every caller; this step takes 1 by default
+    made: list[float] = []
+
+    def make(identity=None, *, interval_s: float) -> FakeSEC:
+        made.append(interval_s)
+        return FakeSEC({})
+
+    monkeypatch.setattr(HD.EAB, "make_http_fetch", make)
+    args = ["--from", "2026-12-15", "--to", "2026-12-18", "--run-dir", str(tmp_path), "--sec"]
+    assert HD.main(args, engine=object(), accepted=["v"], out=io.StringIO()) == 0
+    assert made == [1.0] and HD.SEC_INTERVAL_S == 1.0 and HD.MIN_SEC_INTERVAL_S == HD.EAB.DEFAULT_INTERVAL_S == 0.2
+    assert HD.main([*args, "--sec-interval", "0.5"], engine=object(), accepted=["v"], out=io.StringIO()) == 0
+    assert made == [1.0, 0.5]
+    for bad in ("0.1", "0", "nan", "-1"):
+        with pytest.raises(SystemExit):
+            HD.main([*args, "--sec-interval", bad], engine=object(), accepted=["v"], out=io.StringIO())
+    assert made == [1.0, 0.5]
+
+
+# ------------------------------------------------------------------------------------------------ the venue load
+
+VSTART = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
+
+
+def _venue(root: Path, run_id: str, start: datetime, *, ended: bool) -> None:
+    """A venue_history run as ``store.RunLog`` writes it: a run_start, and a run_end only if it ended."""
+    with ST.RunLog(root, HD.VENUE, "venue-v", run_id, clock=Clock(start)) as log:
+        log.write("run_start", mode="load")
+        if ended:
+            log.write("run_end", mode="load", status="OK")
+
+
+def _sec_run(root: Path, store: dict, now: datetime) -> tuple[dict, FakeSEC]:
+    """The command with --sec, a row whose kept bytes are missing, and SEC holding the matching page."""
+    ih = page(A8K, "8-K", T0)
+    if A8K not in store["rows"]:
+        _setup(root, store, kept=False)
+    sec = FakeSEC({url(A8K): ih})
+    out = io.StringIO()
+    assert HD.main(["--from", "2026-12-15", "--to", "2026-12-18", "--run-dir", str(root), "--sec"], engine=object(),
+                   accepted=["v"], fetch=sec, out=out, now=lambda: now) == 0
+    return json.loads(out.getvalue()), sec
+
+
+@pytest.mark.parametrize(("runs", "after", "skipped"), [
+    ([], timedelta(hours=1), False),  # no venue load ever
+    ([("v1", True)], timedelta(hours=1), False),  # ended
+    ([("v1", False)], timedelta(hours=1), True),  # running
+    ([("v1", False)], timedelta(hours=71), True),  # running long
+    ([("v1", False)], timedelta(hours=73), False),  # older than 72 h: crashed
+    ([("v1", True), ("v2", False)], timedelta(hours=1), True),  # the last run is open
+    ([("v1", False), ("v2", True)], timedelta(hours=1), False),  # an earlier one crashed, the last ended
+])
+def test_no_sec_page_is_read_while_a_venue_history_run_is_open(tmp_path: Path, store: dict, runs, after,
+                                                                skipped: bool) -> None:
+    # #1757 review, R1 (a): the venue load fetches at the collector's rate; together they would take SEC's limit
+    for n, (run_id, ended) in enumerate(runs):
+        _venue(tmp_path, run_id, VSTART + timedelta(minutes=n), ended=ended)
+    line, sec = _sec_run(tmp_path, store, VSTART + after)
+    if skipped:
+        assert line["sec"]["status"] == HD.SKIPPED_VENUE and "has no run_end" in line["sec"]["why"]
+        assert sec.asked == [] and line["run"]["counts"] == {HD.NO_BYTES: 1, "written": 1}
+    else:
+        assert "sec" not in line and sec.asked == [url(A8K)] and line["run"]["counts"] == {HD.SEC: 1, "written": 1}
+
+
+def test_a_venue_record_that_cannot_be_read_counts_as_open(tmp_path: Path, store: dict) -> None:
+    (tmp_path / HD.VENUE).mkdir()
+    (tmp_path / HD.VENUE / "runs-2026-12-17.jsonl").write_bytes(b"{not json\n")
+    line, sec = _sec_run(tmp_path, store, VSTART)
+    assert line["sec"]["status"] == HD.SKIPPED_VENUE and "cannot be read" in line["sec"]["why"] and sec.asked == []
+    assert HD.venue_open(tmp_path / "none", VSTART) is None
+    bare = tmp_path / "bare"
+    (bare / HD.VENUE).mkdir(parents=True)
+    (bare / HD.VENUE / "runs-2026-12-17.jsonl").write_text('{"kind": "run_start", "run_id": "v9"}\n')
+    assert "no readable start" in HD.venue_open(bare, VSTART)
+
+
+def test_without_sec_the_venue_record_is_not_read(tmp_path: Path, store: dict, monkeypatch) -> None:
+    _setup(tmp_path, store)
+    monkeypatch.setattr(HD, "venue_open", lambda *a: pytest.fail("read without --sec"))
+    out = io.StringIO()
+    assert HD.main(["--from", "2026-12-15", "--to", "2026-12-18", "--run-dir", str(tmp_path)], engine=object(),
+                   accepted=["v"], out=out) == 0
+    assert "sec" not in json.loads(out.getvalue())
+
+
+def test_a_later_unread_version_does_not_blank_the_date(tmp_path: Path, store: dict) -> None:
+    # note 1 on #1757: a dated link, then a later undated one (version 2's bytes never verify)
+    _setup(tmp_path, store)
+    _run(tmp_path, store)
+    ih = page(A8K, "8-K", T0)
+    store["rows"][A8K].append(row(A8K, "8-K", T0, ih, b"v2", n=2))
+    _run(tmp_path, store, run_id="h2")
+    links = _links(tmp_path)[A8K]
+    dated, undated = links
+    assert dated.known_at < undated.known_at and undated.body["effective"]["value"] is None
+    h = E.EventHistory(DE.event_id(A8K), "MISSING", (), None, "", links, "")
+    got = E.canonical(RC.card_of(h, FAR)["body"]["catalyst"]["event_time"])
+    assert got == {"value": "2026-12-15", "basis": HD.PERIOD, "link_id": dated.link_id}

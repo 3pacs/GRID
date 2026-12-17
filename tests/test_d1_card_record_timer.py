@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time as time_mod
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
@@ -140,6 +141,9 @@ def tree(tmp_path: Path) -> dict:
     (fake / "date").write_text('#!/bin/sh\nif [ "$1" = "+%H%M" ] && [ -n "${STUB_HM-}" ]; then echo "$STUB_HM"; '
                                'exit 0; fi\nexec /usr/bin/date "$@"\n')
     (fake / "date").chmod(0o755)
+    (fake / "systemctl").write_text('#!/bin/sh\necho "$*" >> "$STUB_LOG.systemctl"\n'
+                                    '[ -n "${STUB_UNITS-}" ] && echo "$STUB_UNITS"\nexit "${STUB_SYSTEMCTL:-0}"\n')
+    (fake / "systemctl").chmod(0o755)
     env["PATH"] = f"{fake}:{env['PATH']}"
     env["D1_EDGAR_COLLECTOR_LOCK"] = str(tmp_path / "collector.lock")
     locks = tmp_path / "locks"
@@ -221,7 +225,7 @@ def test_sec_is_read_only_under_the_collector_s_lock_and_outside_poll_hours(tree
 
 def test_the_header_run_waits_for_the_collector_and_fails_alone_when_it_cannot_get_the_lock(tree: dict) -> None:
     script = (tree["real"] / "scripts" / SCRIPT.name).read_text()
-    assert '/usr/bin/flock -w 1800 "$LOCK" "$PY" -m analysis.d1_edgar_headers' in script
+    assert "/usr/bin/flock -w 1800 9 || exit 1" in script and ') 9>>"$LOCK" ;;' in script
     assert "LOCK=${D1_EDGAR_COLLECTOR_LOCK-/tmp/grid-d1-edgar-collector.lock}" in script
     for unit in SYSTEMD.glob("grid-d1-edgar-*.service.template"):  # the lock every collector unit takes
         assert "/tmp/grid-d1-edgar-collector.lock" in unit.read_text(), unit.name
@@ -277,3 +281,64 @@ def test_the_runbook_section_installs_verifies_stops_and_rolls_back() -> None:
         assert line in sec, line
     assert "no writer password" in sec and "before 09:30" in sec and "`sent` line" in sec
     assert "After a hand decide" in sec
+
+
+
+def _venue_lock(tree: dict) -> Path:
+    path = Path(tree["env"]["GRID_D1_RUN_DIR"]) / "venue_history" / ".lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    return path
+
+
+@pytest.mark.parametrize("why", ["unit", "activating", "run_lock", "systemctl_fails"])
+def test_no_sec_page_is_read_while_a_venue_load_runs_and_the_rest_still_runs(tree: dict, why: str) -> None:
+    # #1757 review: the venue load and this step must never share SEC's rate
+    stub: dict[str, str] = {}
+    holder = None
+    if why == "unit":
+        stub["units"] = "grid-d1-venue-load-full.service loaded active running GRID D1 venue load"
+    elif why == "activating":
+        stub["units"] = "grid-d1-venue-load-full.service loaded activating start GRID D1 venue load"
+    elif why == "systemctl_fails":
+        stub["systemctl"] = "1"
+    else:
+        holder = subprocess.Popen(["/usr/bin/flock", str(_venue_lock(tree)), "sleep", "30"])
+        for _ in range(100):  # wait until the holder has it
+            if subprocess.run(["/usr/bin/flock", "-n", str(_venue_lock(tree)), "true"],
+                              check=False).returncode:
+                break
+            time_mod.sleep(0.05)
+    try:
+        code, ran, out = _run(tree, **stub)
+    finally:
+        if holder:
+            holder.kill()
+            holder.wait()
+    assert code == 0 and len(ran) == 3, out
+    assert re.fullmatch(r"RAN -m analysis\.d1_edgar_headers --from \S+ --to \S+ LOCK_HELD=yes", ran[0]), ran[0]
+    assert '"status": "SKIPPED_VENUE_LOAD_ACTIVE"' in out
+    asked = Path(f"{tree['log']}.systemctl").read_text()
+    assert "list-units --plain --no-legend --state=active,activating grid-d1-venue-load*" in asked
+
+
+def test_a_free_venue_run_lock_and_no_venue_unit_allow_sec(tree: dict) -> None:
+    lock = _venue_lock(tree)
+    code, ran, out = _run(tree)
+    assert code == 0 and ran[0].endswith(" --sec LOCK_HELD=yes") and "SKIPPED" not in out
+    free = subprocess.run(["/usr/bin/flock", "-n", str(lock), "true"], check=False)
+    assert free.returncode == 0  # left as it was
+
+
+def test_outside_the_sec_hours_the_venue_load_is_not_even_asked(tree: dict) -> None:
+    code, ran, out = _run(tree, hm="1200", units="grid-d1-venue-load-full.service loaded active running x")
+    assert code == 0 and ran[0].endswith(" LOCK_HELD=no") and "SKIPPED" not in out
+    assert not Path(f"{tree['log']}.systemctl").exists()
+
+
+def test_the_rate_arithmetic_in_the_script_matches_the_module() -> None:
+    from analysis import d1_edgar_headers as HD
+
+    script = SCRIPT.read_text()
+    assert "one request a second" in script and HD.SEC_INTERVAL_S == 1.0
+    assert "--sec-interval" not in script  # the script takes the module's default

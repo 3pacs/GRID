@@ -586,6 +586,20 @@ runs `scripts/d1_card_record_run.sh`, which has three steps:
    /tmp/grid-d1-edgar-collector.lock`, the lock every collector unit takes). At any other time (a hand start after a
    hand decide, a catch-up run at boot) it reads only the kept bytes and takes no lock; the next 20:15 run fetches
    what is missing. A failure here does not stop step 1: the cards then show clock 1 as unknown.
+   **SEC's limit is shared, and nothing caps the total**, so the step keeps well inside it:
+   - It fetches at **one request a second** (`--sec-interval`, default 1.0; never faster than the collector's 0.2 s).
+   - Once it holds the collector's lock, it reads **no SEC page while a venue history load runs**: any
+     `grid-d1-venue-load*` unit active or activating, or the `venue_history` run lock (`<run dir>/venue_history/.lock`)
+     held, or either of those cannot be checked. It then reads only the kept bytes, prints
+     `{"kind": "edgar_headers_sec", "status": "SKIPPED_VENUE_LOAD_ACTIVE"}`, and exits 0.
+   - The command makes the same call from the record: while the `venue_history` record's last run has no `run_end`
+     and started less than 72 hours ago (older counts as crashed), or the record cannot be read, it fetches nothing
+     and its line carries `"sec": {"status": "SKIPPED_VENUE_LOAD_ACTIVE", "why": ...}`.
+   - The arithmetic (SEC's limit is 10 requests a second): the collector (poll, closing poll, reconcile) and the venue
+     load each fetch at 5 a second; this step at 1. It never runs beside the collector (their shared lock), and it
+     does not start its fetches beside a venue load. The most it can add to D1's SEC rate is a venue load that starts
+     while it is already fetching: 5 + 1 = 6 a second. The 10 a second of a venue load during a daytime poll is not
+     this step's, and SEC callers outside D1 are not counted here.
 1. **The record.** `python -m analysis.d1_research_cards --from <14 days ago> --to <tomorrow> --record` (New York
    dates; `D1_CARD_WINDOW_DAYS` sets the width). It replays the 8-Ks accepted in the window at the database clock,
    with the record's qualified versions, and appends to `<run dir>/research_cards/` only the card versions that

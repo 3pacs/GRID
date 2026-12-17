@@ -11,8 +11,8 @@ bytes. This module reads them back.
 database clock), it reads the kept bytes and checks ``sha256(index-headers + document)`` against the row's
 ``body_sha256``. Only when the kept bytes are missing or do not match, and only with ``--sec``, does it fetch the
 same page from the row's ``source_url`` (and the primary document, when the page alone does not match), through
-the collector's own fetcher (``edgar_acceptance_backfill.make_http_fetch``: the SEC identity, half the SEC's
-request rate, bounded retries, a stop on HTTP 403). Bytes that do not hash to ``body_sha256`` are never read: the
+the collector's own fetcher (``edgar_acceptance_backfill.make_http_fetch``: the SEC identity, bounded retries, a
+stop on HTTP 403), at one request a second by default (``--sec-interval``; never faster than the collector's five). Bytes that do not hash to ``body_sha256`` are never read: the
 line says so (``bytes``) and holds no period. So clock 1 is exactly what the stored row's own bytes said.
 
 **Clock 1** is the SGML header's ``<PERIOD>`` (``CONFORMED PERIOD OF REPORT``), a date, basis
@@ -50,7 +50,11 @@ together can reach the SEC's whole rate. So ``--sec`` runs only under the collec
 ``flock -w 1800 /tmp/grid-d1-edgar-collector.lock``, which every collector unit takes, and only when no poll is due:
 after the 19:45 New York closing poll and before the 06:00 first poll. The 15-minute poll takes that lock with
 ``-n`` and would skip its slot rather than wait. A first backfill over many days follows the same rule. Without
-``--sec`` the command reads only kept files and needs no lock.
+``--sec`` the command reads only kept files and needs no lock. With ``--sec`` it also fetches nothing while a venue
+history load may be running (:func:`venue_open`: the ``venue_history`` record's last run has no ``run_end`` and
+started less than 72 hours ago, or the record cannot be read): the venue load fetches at the collector's rate too, so
+together they would take SEC's whole limit (#1757 review). It then reads only kept files, and its line says
+``SKIPPED_VENUE_LOAD_ACTIVE`` and why. Its own fetches go at one a second (``--sec-interval``).
 """
 
 from __future__ import annotations
@@ -64,7 +68,7 @@ import sys
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +100,11 @@ AMENDS_NONE = "NO_EARLIER_8K_SAME_FILER_SAME_PERIOD"
 AMENDS_MANY = "AMBIGUOUS_SAME_FILER_SAME_PERIOD"
 AMENDS_UNSURE = "UNVERIFIED_EARLIER_8K_SAME_FILER"
 KNOWN_AT = "HEADER_RECORD_RUN_END_DB_CLOCK"
+SEC_INTERVAL_S = 1.0  # one SEC request a second: a fifth of the collector's rate (#1757 review)
+MIN_SEC_INTERVAL_S = EAB.DEFAULT_INTERVAL_S  # never faster than the collector
+VENUE = "venue_history"  # the venue load's run record: it fetches from SEC at the collector's rate
+VENUE_STALE = timedelta(hours=72)  # an open venue run older than this counts as crashed
+SKIPPED_VENUE = "SKIPPED_VENUE_LOAD_ACTIVE"
 
 _PERIOD = re.compile(r"\d{8}")
 
@@ -342,14 +351,41 @@ def summary(root: Path) -> dict:
             "by_period_basis": dict(sorted(Counter(h["period_basis"] for h in heads.values()).items()))}
 
 
+def venue_open(root: Path, now: datetime) -> str | None:
+    """Why a venue history load may be fetching from SEC now, or None (#1757 review, R1 (a)). A run is open when the
+    record's last ``run_start`` has no ``run_end`` of its run id and started within :data:`VENUE_STALE` of ``now``
+    (an older one counts as crashed). A record that cannot be read counts as open."""
+    try:
+        lines = ST.read_records(root, VENUE)
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError and JSON errors are ValueErrors
+        return f"the {VENUE} record cannot be read ({type(exc).__name__})"
+    starts = [r for r in lines if r.get("kind") == "run_start"]
+    if not starts:
+        return None
+    last = starts[-1]
+    if any(r.get("kind") == "run_end" and r.get("run_id") == last.get("run_id") for r in lines):
+        return None
+    try:
+        began = DE._t(last["at"])
+    except (KeyError, TypeError, ValueError):
+        return f"the {VENUE} run {last.get('run_id')} has no readable start"
+    if now - began > VENUE_STALE:
+        return None
+    return f"the {VENUE} run {last.get('run_id')} started {_iso(began)} and has no run_end"
+
+
 def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Sequence[str] | None = None,
-         fetch: Fetch | None = None, out: Any = None) -> int:
+         fetch: Fetch | None = None, out: Any = None, now: Callable[[], datetime] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m analysis.d1_edgar_headers", description=__doc__.split("\n")[0])
     p.add_argument("--from", dest="lo", type=date.fromisoformat, required=True)
     p.add_argument("--to", dest="hi", type=date.fromisoformat, required=True)
     p.add_argument("--sec", action="store_true", help="fetch from SEC a page whose kept bytes are missing or wrong")
+    p.add_argument("--sec-interval", type=float, default=SEC_INTERVAL_S,
+                   help=f"seconds between SEC requests (default {SEC_INTERVAL_S}, at least {MIN_SEC_INTERVAL_S})")
     p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
     a = p.parse_args(list(argv) if argv is not None else None)
+    if not a.sec_interval >= MIN_SEC_INTERVAL_S:  # NaN too
+        p.error(f"--sec-interval must be at least {MIN_SEC_INTERVAL_S} seconds")
     out = out or sys.stdout
     if a.hi <= a.lo:
         p.error("--to must be after --from")
@@ -358,14 +394,20 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
     accepted = list(accepted) if accepted is not None else list(QV.producer_versions(QV.load()))
     root = a.run_dir or ST.run_dir()
     engine = engine or DE.read_engine()
-    if a.sec and fetch is None:
-        fetch = EAB.make_http_fetch()
-    run_id = f"headers-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
     line: dict[str, Any] = {"kind": "edgar_headers", "record_version": RECORD_VERSION}
+    sec = a.sec
+    if sec:
+        why = venue_open(root, (now or (lambda: datetime.now(UTC)))())
+        if why is not None:  # no SEC page beside a venue load: SEC's limit is shared by every caller
+            line["sec"] = {"status": SKIPPED_VENUE, "why": why}
+            sec = False
+    if sec and fetch is None:
+        fetch = EAB.make_http_fetch(interval_s=a.sec_interval)
+    run_id = f"headers-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
     rc = 0
     try:
         line["run"] = run(engine, root, DE._midnight(a.lo), DE._midnight(a.hi), run_id=run_id, accepted=accepted,
-                          fetch=fetch if a.sec else None)
+                          fetch=fetch if sec else None)
     except (HeaderRecordError, ST.D1StoreError, EAB.Blocked) as exc:
         line["error"] = f"{type(exc).__name__}: {exc}"
         rc = 1
