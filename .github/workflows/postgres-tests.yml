@@ -12,9 +12,14 @@ name: PostgreSQL tests
 # tests/postgres_ci.py runs each listed file in a database of its own on the
 # service container below, either empty or a copy of a template built the
 # documented way (schema.sql, then every alembic revision: the same commands
-# as migration-replay.yml). A skipped test fails the job exactly like a failed
-# one, and there is no expected-failure list. The manifest's "not_run" section
-# names the files this job still leaves out, and why.
+# as migration-replay.yml). 49 files in 48 databases: the migration and
+# dead-letter contract tests share one on purpose, because the second needs
+# the tables the first creates. Each pytest run gets GRID_TEST_DB_URL, DB_*
+# and the libpq PG* variables for its own database, so the PGDATABASE this
+# job exports for the template never reaches a test. A skipped test fails the
+# job exactly like a failed one, and there is no expected-failure list. The
+# manifest's "not_run" section names the files this job still leaves out, and
+# why.
 #
 # Hosted runner and a job-scoped service container only: never a persistent
 # or production database. The password below is a throwaway for a container
@@ -104,7 +109,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -q -c "CREATE ROLE grid_d1_writer NOLOGIN"
           python -m alembic upgrade head
 
-      - name: PostgreSQL tests, one database per file (a skip fails)
+      - name: PostgreSQL tests, one database per manifest entry (a skip fails)
         env:
           DB_PORT: ${{ job.services.postgres.ports[5432] }}
         run: |

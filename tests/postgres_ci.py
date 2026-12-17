@@ -8,13 +8,21 @@ large part of those tests against a real database. The rest skipped in every
 automatic run. ``tests/postgres_ci_manifest.json`` names them:
 
 * ``run``: the files this module runs. Each entry gets a database of its own,
-  created for it and dropped afterwards, so one file's tables never meet
+  created for it and dropped afterwards, so one entry's tables never meet
   another's. ``"database": "empty"`` is a database with nothing in it (the
   file creates what it needs); ``"migrated"`` is a copy of the template the
   workflow builds the documented way (``schema.sql``, then every alembic
-  revision). The whole file runs with ``GRID_TEST_DB_URL`` and ``DB_*``
-  pointing at that database. A skipped test, a failed test, an error or an
-  entry that ran nothing fails the run. There is no expected-failure list.
+  revision). The whole file runs with ``GRID_TEST_DB_URL``, ``DB_*`` and the
+  libpq ``PG*`` variables all naming that database, whatever the caller's
+  environment said. A skipped test, a failed test, an error or an entry that
+  ran nothing fails the run. There is no expected-failure list.
+
+  An entry is one file, with one intended exception, so the manifest is 49
+  files in 48 databases: ``tests/contracts/test_migration.py`` and
+  ``tests/contracts/test_dead_letter.py`` share a database, in that order,
+  because the dead-letter tests need the tables the migration test creates.
+  Roles belong to the server, not to a database, so a role one file creates
+  is visible to the files after it.
 * ``not_run``: the files this module does not run, each with the reason.
   They are listed so the gap stays visible; nothing reads them at run time.
 
@@ -90,9 +98,16 @@ class Server:
 
 @dataclass
 class Verdict:
-    """What one entry's pytest run showed. ``problems`` empty means every test ran and passed."""
+    """What one entry's pytest run showed. ``problems`` empty means every test ran and passed.
 
+    ``tests``, ``passed``, ``skipped`` and ``failed`` count the test cases in the entry's JUnit report
+    (``failed`` includes errors); a problem without a test case, such as a missing report, counts in none.
+    """
+
+    tests: int = 0
     passed: int = 0
+    skipped: int = 0
+    failed: int = 0
     problems: list[str] = field(default_factory=list)
 
 
@@ -179,12 +194,18 @@ def judge(junit: Path, returncode: int) -> Verdict:
         verdict.problems.append(f"no test ran (pytest exit {returncode})")
         return verdict
     for case in cases:
+        verdict.tests += 1
         bad = [child for child in case if child.tag in ("skipped", "failure", "error")]
         if not bad:
             verdict.passed += 1
             continue
         first = bad[0]
-        label = "SKIPPED" if first.tag == "skipped" else "FAILED"
+        if first.tag == "skipped":
+            label = "SKIPPED"
+            verdict.skipped += 1
+        else:
+            label = "FAILED"
+            verdict.failed += 1
         verdict.problems.append(f"{label} {_case_id(case)}: {_one_line(first.get('message') or first.text)}")
     if returncode != 0 and not verdict.problems:
         verdict.problems.append(f"pytest exit {returncode} with no failing test in the report")
@@ -192,16 +213,26 @@ def judge(junit: Path, returncode: int) -> Verdict:
 
 
 def child_environment(server: Server, database: str, base: dict[str, str] | None = None) -> dict[str, str]:
-    """The environment for one entry's pytest: every database setting names that entry's own database."""
+    """The environment for one entry's pytest: every database setting names that entry's own database.
+
+    That includes the libpq variables. A caller may export ``PGDATABASE`` for its own ``psql`` (the workflow
+    does, for the template); left in place, a connection opened without an explicit database, by libpq or by
+    ``psql``, would reach that database instead of the entry's. ``base`` is copied, never changed.
+    """
     env = dict(os.environ if base is None else base)
-    env.update(
-        GRID_TEST_DB_URL=server.url(database),
-        DB_HOST=server.host,
-        DB_PORT=str(server.port),
-        DB_NAME=database,
-        DB_USER=server.user,
-        DB_PASSWORD=server.password,
-    )
+    env.update({
+        "GRID_TEST_DB_URL": server.url(database),
+        "DB_HOST": server.host,
+        "DB_PORT": str(server.port),
+        "DB_NAME": database,
+        "DB_USER": server.user,
+        "DB_PASSWORD": server.password,
+        "PGHOST": server.host,
+        "PGPORT": str(server.port),
+        "PGDATABASE": database,
+        "PGUSER": server.user,
+        "PGPASSWORD": server.password,
+    })
     return env
 
 
@@ -257,10 +288,14 @@ def run(manifest: Manifest, server: Server, migrated_template: str, report_dir: 
         print("nothing selected")
         return 1
     failed: list[tuple[RunEntry, Verdict]] = []
-    passed = files = 0
+    total = Verdict()
+    files = 0
     for index, entry in entries:
         verdict = run_entry(entry, index, server, migrated_template, report_dir)
-        passed += verdict.passed
+        total.tests += verdict.tests
+        total.passed += verdict.passed
+        total.skipped += verdict.skipped
+        total.failed += verdict.failed
         files += len(entry.files)
         status = "FAIL" if verdict.problems else "ok  "
         print(f"{status} {verdict.passed:4d} passed  {entry.database:8s} {' '.join(entry.files)}", flush=True)
@@ -270,10 +305,7 @@ def run(manifest: Manifest, server: Server, migrated_template: str, report_dir: 
     for entry, verdict in failed:
         for problem in verdict.problems:
             print(f"::error::{' '.join(entry.files)}: {problem}")
-    summary = (
-        f"PostgreSQL tests: {passed} passed in {files} files ({len(entries)} databases), "
-        f"{sum(len(v.problems) for _, v in failed)} skipped or failed"
-    )
+    summary = summary_line(total, files, len(entries), sum(len(v.problems) for _, v in failed))
     print(summary)
     step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary:
@@ -282,13 +314,22 @@ def run(manifest: Manifest, server: Server, migrated_template: str, report_dir: 
     return 1 if failed else 0
 
 
+def summary_line(total: Verdict, files: int, databases: int, problems: int) -> str:
+    """The run's last line: the JUnit totals over every entry, and how many problems were reported."""
+    return (
+        f"PostgreSQL tests: {files} files in {databases} databases; "
+        f"JUnit totals: tests={total.tests} passed={total.passed} skipped={total.skipped} failed={total.failed}; "
+        f"problems={problems}"
+    )
+
+
 def _list(manifest: Manifest) -> int:
     for entry in manifest.run:
         print(f"run      {entry.database:8s} {' '.join(entry.files)}")
     for item in manifest.not_run:
         print(f"not run  {item.kind:11s} {item.file} ({item.tests} tests): {item.reason}")
     print(
-        f"{sum(len(e.files) for e in manifest.run)} files run, "
+        f"{sum(len(e.files) for e in manifest.run)} files run in {len(manifest.run)} databases, "
         f"{len(manifest.not_run)} files ({sum(i.tests for i in manifest.not_run)} tests) not run"
     )
     return 0

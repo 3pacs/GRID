@@ -69,6 +69,25 @@ def test_every_listed_file_is_gated_on_a_database() -> None:
     assert ungated == []
 
 
+def test_one_file_per_database_except_the_contracts_pair() -> None:
+    """The dead-letter tests need the tables the migration test creates: one database, in that order."""
+    manifest = pgci.load_manifest()
+    shared = [entry for entry in manifest.run if len(entry.files) > 1]
+    assert [entry.files for entry in shared] == [("tests/contracts/test_migration.py", "tests/contracts/test_dead_letter.py")]
+    assert shared[0].database == "empty" and shared[0].note
+
+
+def test_the_documented_counts_are_the_manifest_s() -> None:
+    manifest = pgci.load_manifest()
+    files, databases = sum(len(entry.files) for entry in manifest.run), len(manifest.run)
+    assert files == databases + 1
+    said = f"{files} files in {databases} databases"
+    assert said in " ".join((pgci.__doc__ or "").split())
+    assert said in json.loads(pgci.MANIFEST.read_text(encoding="utf-8"))["_about"]
+    workflow_text = (WORKFLOWS / "postgres-tests.yml").read_text(encoding="utf-8")
+    assert said in " ".join(line.strip().lstrip("# ") for line in workflow_text.splitlines())
+
+
 def test_the_manifest_has_no_expected_failure_list() -> None:
     raw = json.loads(pgci.MANIFEST.read_text(encoding="utf-8"))
     assert set(raw) == {"_about", "run", "not_run"}
@@ -139,6 +158,7 @@ PASSED = '<testcase classname="tests.test_a" name="test_one"/>'
 def test_all_passed_is_clean(tmp_path: Path) -> None:
     verdict = pgci.judge(_junit(tmp_path, PASSED + '<testcase classname="tests.test_a" name="test_two"/>'), 0)
     assert (verdict.passed, verdict.problems) == (2, [])
+    assert (verdict.tests, verdict.skipped, verdict.failed) == (2, 0, 0)
 
 
 def test_a_skip_is_a_problem(tmp_path: Path) -> None:
@@ -149,6 +169,7 @@ def test_a_skip_is_a_problem(tmp_path: Path) -> None:
     verdict = pgci.judge(_junit(tmp_path, body), 0)
     assert verdict.passed == 1
     assert verdict.problems == ["SKIPPED tests.test_a::test_db: PostgreSQL not available"]
+    assert (verdict.tests, verdict.skipped, verdict.failed) == (2, 1, 0)
 
 
 def test_an_expected_failure_mark_is_a_problem_too(tmp_path: Path) -> None:
@@ -162,11 +183,21 @@ def test_a_failure_or_an_error_is_a_problem(tmp_path: Path, tag: str) -> None:
     verdict = pgci.judge(_junit(tmp_path, body), 1)
     assert verdict.passed == 1
     assert verdict.problems == ["FAILED tests.test_a::test_db: boom again"]
+    assert (verdict.tests, verdict.skipped, verdict.failed) == (2, 0, 1)
 
 
 def test_setup_and_teardown_errors_of_one_test_count_once(tmp_path: Path) -> None:
     body = '<testcase classname="tests.test_a" name="test_db"><error message="setup"/><error message="teardown"/></testcase>'
-    assert pgci.judge(_junit(tmp_path, body), 1).problems == ["FAILED tests.test_a::test_db: setup"]
+    verdict = pgci.judge(_junit(tmp_path, body), 1)
+    assert verdict.problems == ["FAILED tests.test_a::test_db: setup"]
+    assert (verdict.tests, verdict.passed, verdict.skipped, verdict.failed) == (1, 0, 0, 1)
+
+
+def test_the_last_line_gives_the_junit_totals() -> None:
+    total = pgci.Verdict(tests=12, passed=10, skipped=1, failed=1)
+    assert pgci.summary_line(total, files=3, databases=2, problems=2) == (
+        "PostgreSQL tests: 3 files in 2 databases; JUnit totals: tests=12 passed=10 skipped=1 failed=1; problems=2"
+    )
 
 
 def test_nothing_ran_is_a_problem(tmp_path: Path) -> None:
@@ -222,8 +253,19 @@ def test_each_entry_gets_a_disposable_database_name() -> None:
 
 
 def test_every_database_setting_of_the_child_names_its_own_database() -> None:
+    """The workflow exports PGDATABASE for the template; a test's implicit libpq or psql connection must not go there."""
     server = pgci.Server("grid", "testpass", "127.0.0.1", 55432, "postgres")
-    env = pgci.child_environment(server, "pgci_003_test", base={"DB_NAME": "elsewhere", "KEEP": "1"})
+    parent = {
+        "DB_NAME": "pgci_migrated_template",
+        "PGDATABASE": "pgci_migrated_template",
+        "PGHOST": "elsewhere",
+        "PGPORT": "5432",
+        "PGUSER": "someone",
+        "PGPASSWORD": "other",
+        "KEEP": "1",
+    }
+    before = dict(parent)
+    env = pgci.child_environment(server, "pgci_003_test", base=parent)
     assert env == {
         "KEEP": "1",
         "GRID_TEST_DB_URL": "postgresql://grid:testpass@127.0.0.1:55432/pgci_003_test",
@@ -232,7 +274,14 @@ def test_every_database_setting_of_the_child_names_its_own_database() -> None:
         "DB_NAME": "pgci_003_test",
         "DB_USER": "grid",
         "DB_PASSWORD": "testpass",
+        "PGHOST": "127.0.0.1",
+        "PGPORT": "55432",
+        "PGDATABASE": "pgci_003_test",
+        "PGUSER": "grid",
+        "PGPASSWORD": "testpass",
     }
+    assert "pgci_migrated_template" not in env.values()
+    assert parent == before  # the caller's mapping is copied, never changed
 
 
 def test_the_pytest_command_reports_skips_and_runs_in_one_process(tmp_path: Path) -> None:
