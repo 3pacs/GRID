@@ -298,6 +298,8 @@ MAX_SIGNAL_AGE_DAYS = 4
 # inside this window; with nothing new, nothing is sent.
 RESEND_COOLDOWN_HOURS = 24
 
+# How many rows are priced on the live chain in one run (each costs provider
+# calls). Which rows take the places is decided by ``_rows_to_verify``.
 VERIFY_CAP = 15
 
 _GATE_TEXT = {
@@ -320,6 +322,37 @@ def _selection_gate(opp: Any, today: date) -> str | None:
     if isinstance(sig_date, date) and (today - sig_date).days > MAX_SIGNAL_AGE_DAYS:
         return "stale_signal"
     return None
+
+
+def _score_order(opp: Any) -> tuple[float, str, str]:
+    """Sort key: score descending; equal scores by ticker, then direction, ascending.
+
+    The scanner emits at most one row per ticker, so the key is total and the
+    order never depends on the order the rows arrived in.
+    """
+    return (-opp.score, str(opp.ticker), str(opp.direction))
+
+
+def _rows_to_verify(selected: list[Any], cap: int | None = None) -> list[Any]:
+    """The rows that take the verification places, returned in ``_score_order``.
+
+    Product decision: the cap never drops a 100x row in favour of another
+    row. 100x rows take the places first, in ``_score_order``; the places
+    left go to the other rows in ``_score_order``. The cap still bounds the
+    run: when the 100x rows alone outnumber it, the lowest-ranked of them are
+    left out and no other row is priced. Ties at the boundary are settled by
+    ``_score_order``, so the same rows are chosen whatever the input order.
+
+    This is only about the cap. A 100x row is still subject to every gate
+    before it (``_sanity_check``, ``_selection_gate``, which withholds the
+    whole tier while ``SUPPRESS_100X`` is set) and after it (no quoted
+    contract, LLM review, re-send window).
+    """
+    if cap is None:
+        cap = VERIFY_CAP
+    by_priority = sorted(
+        selected, key=lambda o: (not bool(getattr(o, "is_100x", False)), _score_order(o)))
+    return sorted(by_priority[:cap], key=_score_order)
 
 
 # ── Call economics ─────────────────────────────────────────────────────────
@@ -1069,11 +1102,13 @@ def run_100x_digest(force: bool = False) -> dict[str, Any]:
     Returns at once with ``reason`` set when the digest is paused; ``force`` does not override a
     pause (it only sends a digest that has nothing to report).
 
-    1. Scanner rows sorted by score; ``_sanity_check`` drops garbage data.
+    1. Scanner rows sorted by score (ties: ``_score_order``); ``_sanity_check``
+       drops garbage data.
     2. ``_selection_gate`` withholds the measured losers (100x tier, CALLs,
        stale signal rows) before any network call.
-    3. Up to 15 are priced on the live chain; a call with no quoted contract
-       >= MIN_DTE_DAYS is withheld.
+    3. Up to 15 are priced on the live chain, chosen by ``_rows_to_verify``
+       (100x rows that passed step 2 first, then by score); a call with no
+       quoted contract >= MIN_DTE_DAYS is withheld.
     4. LLM review (FAIL drops).
     5. Contracts emailed in the last RESEND_COOLDOWN_HOURS are withheld.
     6. Each remaining call is written to options_digest_calls, then emailed
@@ -1102,7 +1137,7 @@ def run_100x_digest(force: bool = False) -> dict[str, Any]:
         scanner_failed = True
         opportunities = []
 
-    all_opps = sorted(opportunities, key=lambda o: -o.score)
+    all_opps = sorted(opportunities, key=_score_order)
     log.info("100x Digest: {total} scanned, {hx} flagged 100x",
              total=len(opportunities), hx=sum(1 for o in opportunities if o.is_100x))
 
@@ -1134,7 +1169,7 @@ def run_100x_digest(force: bool = False) -> dict[str, Any]:
 
     # Step 3: price each on the live chain.
     verified_opps, verifications = [], []
-    for opp in selected[:VERIFY_CAP]:
+    for opp in _rows_to_verify(selected):
         log.info("Verifying {t} {d}...", t=opp.ticker, d=opp.direction)
         opp_dict = {
             "ticker": opp.ticker,
@@ -1288,7 +1323,7 @@ def run_100x_digest(force: bool = False) -> dict[str, Any]:
         "run_id": run_id,
         "total_scanned": len(opportunities),
         "opportunities": len(calls),
-        "100x_count": 0,
+        "100x_count": sum(1 for o, _ in calls if o.get("is_100x")),
         "rejected_sanity": len(rejected),
         "gated": {k: len(v) for k, v in gated.items()},
         "verified": sum(1 for _, v in calls if v.get("verified")),

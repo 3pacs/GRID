@@ -7,6 +7,7 @@ status of each step. The script runs here with a stub interpreter in a throwaway
 
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
 import subprocess
@@ -155,11 +156,24 @@ def _today() -> date:
     return datetime.now(NY).date()
 
 
+def _window_of(tree: dict, width: int, **stub: str) -> tuple[int, list[str], str, date, date]:
+    """Run it, and read the window it recorded. Note 4 on #1750: the script reads New York's date itself, so a
+    run that crosses midnight may use either day; the window must be ``width`` days back from one of them, through the
+    next day."""
+    before = _today()
+    code, ran, out = _run(tree, **stub)
+    after = _today()
+    m = re.search(r"--from (\S+) --to (\S+) ", ran[0]) if ran else None
+    assert m, (ran, out)
+    lo, hi = (date.fromisoformat(x) for x in m.groups())
+    assert hi - lo == timedelta(days=width + 1) and hi - timedelta(days=1) in {before, after}, (lo, hi)
+    return code, ran, out, lo, hi
+
+
 def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dict) -> None:
-    code, ran, out = _run(tree)
+    code, ran, out, lo, hi = _window_of(tree, 14)
     assert code == 0, out
     rec, wit = ran
-    lo, hi = _today() - timedelta(days=14), _today() + timedelta(days=1)
     assert rec.startswith(f"RAN -m analysis.d1_research_cards --from {lo} --to {hi} --record CWD=")
     assert f"CWD={tree['real'].resolve()} PYTHONPATH={tree['real'].resolve()} " in rec
     assert rec.endswith(f"RUN_DIR={tree['tmp'] / 'runs'}")
@@ -187,8 +201,8 @@ def test_a_gate_refuses_and_nothing_runs(tree: dict, why: str) -> None:
 
 
 def test_the_window_can_be_set_and_a_bad_window_runs_nothing(tree: dict) -> None:
-    code, ran, _ = _run(tree, days="3")
-    assert code == 0 and f"--from {_today() - timedelta(days=3)} " in ran[0]
+    code, ran, _, _, _ = _window_of(tree, 3, days="3")
+    assert code == 0
     tree["log"].unlink()
     for bad in ("x", "", "-1", "3d"):
         code, ran, _ = _run(tree, days=bad)

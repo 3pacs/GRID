@@ -9,7 +9,8 @@ current service inventory. Read matching history when recovering a scoped task.
 ## Recover the current task
 
 - Inspect Git status, branch, base commit, applicable nested instructions,
-  `.coordination.md`, and recent relevant reports before editing.
+  the coordination entries (`.coordination/`, and `.coordination.md` for
+  history up to 2026-12-17), and recent relevant reports before editing.
 - Check overlapping PRs and the canonical vault's active claims before taking
   shared ownership. Use the current lane/claim workflow. Do not preempt another
   writer or treat a claim as deployment authorization.
@@ -126,9 +127,21 @@ details.
   unrelated edits, stage explicit paths, and do not restart shared services or
   deploy outside task authorization and applicable gates.
 - Record material decisions, exact bases, verification and remaining work in
-  `.coordination.md` and the appropriate dated report. File through the available
-  fleet reporter and inspect its delivery receipt. Put open work in the canonical
-  task list. Keep this entry file concise; do not append session transcripts here.
-- `.coordination.md` entries append at the bottom, so PRs that each add one
-  conflict there when they merge in a batch. Rebase onto current main and keep
-  every entry when resolving; never drop another PR's entry.
+  the pull request's own coordination file (next item) and the appropriate dated
+  report. File through the available fleet reporter and inspect its delivery
+  receipt. Put open work in the canonical task list. Keep this entry file
+  concise; do not append session transcripts here.
+- Coordination entries are one file per pull request, so two pull requests
+  never edit the same file: `.coordination/<YYYY-MM-DD>-<branch-slug>.md`. The
+  date is the UTC date the entry is first written; it does not change later.
+  The slug is the branch name in lower case, with each run of characters other
+  than `a-z` and `0-9` replaced by one hyphen. The content keeps the shape
+  entries always had: date, agent, branch, base, what changed, what was
+  verified, what is left. Later work in the same pull request edits that file.
+  Never edit another pull request's file. Read the directory in file-name
+  order, or search it with `git grep`.
+- `.coordination.md` is frozen history (2026-12-17). Add no entry to it, and do
+  not rewrite or reorder its lines. A pull request that already appends there
+  moves that entry to its own file the next time its branch changes.
+  `tests/test_coordination_entries.py` fails on an entry dated after the freeze
+  in the old file and on a misnamed file in the directory.

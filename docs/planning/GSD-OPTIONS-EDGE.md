@@ -182,4 +182,4 @@ PHASE 4 — Speed & Scale:
 - Options recommendations MUST pass all 5 sanity layers before surfacing
 - Trust scores are immutable history (append-only, never edit past scores)
 - No live trading until paper-trading validation shows consistent edge
-- Check .coordination.md before every commit
+- Check `.coordination/` and `.coordination.md` before every commit
