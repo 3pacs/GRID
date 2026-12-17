@@ -19,8 +19,10 @@ those rows a reader may see. The rule:
   decision 2026-12-17, :func:`owner_only_reads_schwab`). The first one is the
   forced-flow briefing and its waterfall e-mail
   (``intelligence/forced_flow_monitor.py``): the e-mail goes to the owner's
-  alert mailbox and no route or other module reads ``forced_flow_briefings``
-  (``tests/test_options_provenance.py`` pins both);
+  alert mailbox, no route or other module reads ``forced_flow_briefings``,
+  and the value Hermes stores from the run (``analytical_snapshots``, which
+  routes serve) carries none of its numbers
+  (``tests/test_options_provenance.py`` pins all three);
 * every other reader -- a contributor request, and every consumer that is not
   a request at all (e-mail digests, AstroGrid publication in
   ``oracle/publish.py``, chat/LLM context, scanners and engines whose output is

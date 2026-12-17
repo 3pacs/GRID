@@ -1220,6 +1220,14 @@ alert mailbox, and `forced_flow_briefings` has no other reader
 (`tests/test_options_provenance.py` fails when one appears, or when another
 module uses the flag). Each briefing records `chain.schwab_private`.
 
+Hermes saves each task's return value in `analytical_snapshots`, which
+`/hermes-status` and the snapshots routes serve. For a private-use briefing
+that value is the row id, the calendar count and whether an e-mail went out;
+the regime, score, conditions and reason stay in `forced_flow_briefings`, and
+the monitor's log line says only that the briefing was stored. The e-mail's
+subject (count, regime label, chain day) is still written to the host journal
+by the shared sender's "Newsletter sent" line.
+
 There is no deploy order: the release that reads Schwab rows is the only code
 that sees the result. To turn it off, set `GRID_OWNER_SCHWAB=off` in
 grid-hermes's environment and restart grid-hermes; the briefing then falls back

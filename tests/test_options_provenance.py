@@ -704,6 +704,20 @@ def test_nothing_else_reads_the_forced_flow_briefings() -> None:
     assert readers == ["intelligence/forced_flow_monitor.py"]
 
 
+def test_hermes_calls_the_reduced_entry_point_and_nothing_else_runs_the_cycle() -> None:
+    """Hermes stores its tasks' return values in analytical_snapshots, which API routes serve.
+
+    ``run_forced_flow_cycle`` returns the reduced summary of a private-use briefing;
+    ``forced_flow_cycle`` returns everything. Only the former may be called outside the monitor.
+    """
+    full = re.compile(r"(?<![A-Za-z_])forced_flow_cycle\b")
+    callers = sorted(rel for rel, source in _production_sources().items()
+                     if rel != "intelligence/forced_flow_monitor.py" and full.search(source))
+    assert callers == []
+    hermes = (ROOT / "scripts" / "hermes_operator.py").read_text(encoding="utf-8")
+    assert "from intelligence.forced_flow_monitor import run_forced_flow_cycle" in hermes
+
+
 # ── The engine tags what it built from Schwab rows ────────────────────
 
 

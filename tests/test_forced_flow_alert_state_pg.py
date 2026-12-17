@@ -85,7 +85,7 @@ def _cycle(engine, briefing: MorningBriefing, sent: list[MorningBriefing]) -> di
 
     with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
             patch("alerts.waterfall_watch.send_waterfall_alert", side_effect=send):
-        return ffm.run_forced_flow_cycle(engine)
+        return ffm.forced_flow_cycle(engine)
 
 
 def test_an_empty_table_reads_as_no_history(pg) -> None:

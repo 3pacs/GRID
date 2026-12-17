@@ -290,7 +290,7 @@ def _run(store: _Store, briefing: MorningBriefing, send=None) -> dict:
             patch.object(ffm, "load_alert_history", side_effect=store.history), \
             patch.object(ffm, "persist_briefing", side_effect=store.persist), \
             patch("alerts.waterfall_watch.send_waterfall_alert", side_effect=send or store.send):
-        return ffm.run_forced_flow_cycle(object())
+        return ffm.forced_flow_cycle(object())
 
 
 def test_three_runs_after_three_restarts_send_one_e_mail():
@@ -362,7 +362,7 @@ def test_an_unreadable_history_still_alerts_and_says_so():
             patch.object(ffm, "load_alert_history", side_effect=RuntimeError("db")), \
             patch.object(ffm, "persist_briefing", return_value=7), \
             patch("alerts.waterfall_watch.send_waterfall_alert", return_value=True) as send:
-        result = ffm.run_forced_flow_cycle(object())
+        result = ffm.forced_flow_cycle(object())
     send.assert_called_once()
     assert result["alert"]["history_read"] is False and result["alert"]["sent"] is True
 
@@ -396,6 +396,66 @@ def test_an_unknown_regime_carries_no_chain(mock_engine):
     with patch.object(ffm, "check_gamma_regime", return_value=unknown):
         briefing = ffm.build_morning_briefing(mock_engine)
     assert briefing.chain == {} and alert_state(briefing).hold.startswith("regime unknown")
+
+
+# ── What Hermes may keep ─────────────────────────────────────────────────
+
+
+def _hermes_run(briefing: MorningBriefing, sent: bool = True) -> dict:
+    with patch.object(ffm, "build_morning_briefing", return_value=briefing), \
+            patch.object(ffm, "load_alert_history", return_value=[]), \
+            patch.object(ffm, "persist_briefing", return_value=148), \
+            patch("alerts.waterfall_watch.send_waterfall_alert", return_value=sent):
+        return ffm.run_forced_flow_cycle(object())
+
+
+def test_hermes_gets_no_schwab_derived_value_from_a_private_use_briefing():
+    """Hermes saves this return value in analytical_snapshots, which API routes serve."""
+    result = _hermes_run(_briefing(_dec17_regime(), [OPEX]))
+    assert result == {"status": "ok", "briefing_id": 148, "upcoming_event_count": 1, "email_sent": True,
+                      "private_use": "schwab", "detail": "forced_flow_briefings (owner only)"}
+    text = json.dumps(result)
+    for leak in ("SHORT_GAMMA", "short_gamma", "put_wall", "tripped", "688", "713", "700", "conditions"):
+        assert leak not in text
+
+
+def test_hermes_keeps_the_full_result_of_a_public_briefing():
+    result = _hermes_run(_briefing(_dec17_regime(schwab_private=False), [OPEX]))
+    assert result["schwab_private"] is False and result["regime"] == "SHORT_GAMMA"
+    assert result["waterfall_risk_score"] == 3 and result["alert"]["decision"] == "alert"
+
+
+@pytest.mark.parametrize("marker", [True, None, "false", 0, "missing"])
+def test_the_summary_fails_closed_unless_the_briefing_is_marked_public(marker):
+    full = {"status": "ok", "briefing_id": 9, "regime": "SHORT_GAMMA", "waterfall_risk_score": 3,
+            "tripped_conditions": [SHORT], "upcoming_event_count": 2,
+            "alert": {"decision": "alert", "reason": "new: 3 conditions tripped", "sent": False}}
+    if marker != "missing":
+        full["schwab_private"] = marker
+    assert ffm.hermes_cycle_summary(full) == {
+        "status": "ok", "briefing_id": 9, "upcoming_event_count": 2, "email_sent": False,
+        "private_use": "schwab", "detail": "forced_flow_briefings (owner only)"}
+
+
+def test_a_failed_cycle_is_reported_as_it_is():
+    with patch.object(ffm, "build_morning_briefing", side_effect=RuntimeError("calendar")):
+        assert ffm.run_forced_flow_cycle(object()) == {"status": "failed", "error": "calendar"}
+
+
+def test_the_log_line_of_a_private_use_briefing_carries_no_market_value():
+    from loguru import logger
+
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="INFO", format="{message}")
+    try:
+        _hermes_run(_briefing(_dec17_regime(), [OPEX]))
+        _hermes_run(_briefing(_dec17_regime(schwab_private=False), [OPEX]))
+    finally:
+        logger.remove(sink)
+    private, public = [line for line in lines if line.startswith("Forced flow briefing")]
+    assert private.strip() == ("Forced flow briefing stored: id=148 events=1 email=sent "
+                               "(private use; see forced_flow_briefings)")
+    assert "regime=SHORT_GAMMA score=3" in public
 
 
 # ── How old the chain is ─────────────────────────────────────────────────
