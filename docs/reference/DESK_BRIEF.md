@@ -82,7 +82,8 @@ already reads, and adds it to the end of that section (`desk_measure` in `analys
   own tests (same hash, same expected counts), so the brief and the paper record's monthly readout cannot drift apart
   unnoticed.
 - A queue-wide look (a module row with no trades) is named apart with how many candidates cleared and is never
-  counted as a module.
+  counted as a module. One whose record differs from its source keeps its place in that list, reads unresolved
+  and says "source disputed; counts withheld" in place of the counts.
 - While no look is spent the line reads 0 throughout and says "no look has been spent".
 - It follows the section: a summary written after the brief's clock drops the measure with the rest.
 - Not in it: runs that never reached the paper record (a factory run with no live slot), and session coverage.

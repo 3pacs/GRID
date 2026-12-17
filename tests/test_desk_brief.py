@@ -352,46 +352,51 @@ def test_paper_record_refuses_wrong_schema_or_not_paper(tmp_path):
 # byte, in 3pacs/gex agentic-20261105/tests/test_desk_measure.py and 3pacs/GRID tests/test_desk_brief.py: the
 # monthly readout and the desk brief must count one synthetic summary the same way. Change it in both or in neither.
 PARITY_JSON = (
-    '[{"grades":{"graded":100},"look":{"have":100,"id":"p-pass","looked_at":"2026-11-03T21:00:00+00:00","need'
-    '":100,"result":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/pass","name":"p/pass","stats'
-    '":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"pe'
-    'rm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p-fail","looked_at":"2026-1'
-    '1-10T21:00:00+00:00","need":100,"result":"FAIL","status":"SPENT","unit":"graded days"},"module_id":"p/fa'
-    'il","name":"p/fail","stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n"'
-    ':100,"null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p'
-    '-under","looked_at":"2026-10-28T21:00:00+00:00","need":100,"result":"UNDERPOWERED","status":"SPENT","uni'
-    't":"graded days"},"module_id":"p/under","name":"p/under","stats":{"excess_boot_lb":0.031,"excess_mean_r"'
-    ':0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"gr'
-    'aded":100},"look":{"citable":false,"have":100,"id":"p-lapsed","looked_at":"2026-10-20T21:00:00+00:00","n'
-    'eed":100,"result":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/lapsed","name":"p/lapsed"'
-    ',"stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":'
-    '0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"agrees_with_source":false,"have":100'
-    ',"id":"p-disputed","looked_at":"2026-11-05T21:00:00+00:00","need":100,"result":"PASS","status":"SPENT","'
-    'unit":"graded days"},"module_id":"p/disputed","name":"p/disputed","stats":{"excess_boot_lb":0.2109,"exce'
-    'ss_mean_r":0.511,"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":12'
-    '0},{"grades":{"graded":100},"look":{"have":100,"id":"p-open","need":100,"status":"COLLECTING","unit":"gr'
-    'aded days"},"module_id":"p/open","name":"p/open","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,'
-    '"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"gr'
-    'aded":100},"look":{"due":"decision look","have":100,"id":"p-due","need":100,"status":"LOOK DUE","unit":"'
-    'graded days"},"module_id":"p/due","name":"p/due","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,'
-    '"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"gr'
-    'aded":100},"look":{"have":100,"id":"p-nolook","need":100,"status":"NO LOOK","unit":"graded days"},"modul'
-    'e_id":"p/nolook","name":"p/nolook","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,"level":0.975,'
-    '"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"graded":100},"lo'
-    'ok":{"cleared":0,"have":100,"id":"q-L1","k":12,"looked_at":"2026-11-12T22:00:00+00:00","need":100,"resul'
-    't":"LOOK TAKEN","status":"SPENT","unit":"graded days"},"module_id":"q/L1","name":"q/L1","stats":null,"tr'
-    'ades":null}]'
+    '[{"grades":{"graded":100},"look":{"have":100,"id":"p-pass","looked_at":"2026-11-03T21:00:00+00:00","need"'
+    ':100,"result":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/pass","name":"p/pass","stats":'
+    '{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"perm_'
+    'p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p-fail","looked_at":"2026-11-10'
+    'T21:00:00+00:00","need":100,"result":"FAIL","status":"SPENT","unit":"graded days"},"module_id":"p/fail","'
+    'name":"p/fail","stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"'
+    'null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p-under"'
+    ',"looked_at":"2026-10-28T21:00:00+00:00","need":100,"result":"UNDERPOWERED","status":"SPENT","unit":"grad'
+    'ed days"},"module_id":"p/under","name":"p/under","stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"le'
+    'vel":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100}'
+    ',"look":{"citable":false,"have":100,"id":"p-lapsed","looked_at":"2026-10-20T21:00:00+00:00","need":100,"r'
+    'esult":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/lapsed","name":"p/lapsed","stats":{"e'
+    'xcess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"perm_p":'
+    '0.004},"trades":120},{"grades":{"graded":100},"look":{"agrees_with_source":false,"have":100,"id":"p-dispu'
+    'ted","looked_at":"2026-11-05T21:00:00+00:00","need":100,"result":"PASS","status":"SPENT","unit":"graded d'
+    'ays"},"module_id":"p/disputed","name":"p/disputed","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511'
+    ',"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"gr'
+    'aded":100},"look":{"have":100,"id":"p-open","need":100,"status":"COLLECTING","unit":"graded days"},"modul'
+    'e_id":"p/open","name":"p/open","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,"level":0.975,"mean'
+    '_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"graded":100},"look":{"'
+    'due":"decision look","have":100,"id":"p-due","need":100,"status":"LOOK DUE","unit":"graded days"},"module'
+    '_id":"p/due","name":"p/due","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,"level":0.975,"mean_r"'
+    ':0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"graded":100},"look":{"hav'
+    'e":100,"id":"p-nolook","need":100,"status":"NO LOOK","unit":"graded days"},"module_id":"p/nolook","name":'
+    '"p/nolook","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,"level":0.975,"mean_r":0.4321,"n":77,"n'
+    'ull_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"graded":100},"look":{"cleared":0,"have":10'
+    '0,"id":"q-L1","k":12,"looked_at":"2026-11-12T22:00:00+00:00","need":100,"result":"LOOK TAKEN","status":"S'
+    'PENT","unit":"graded days"},"module_id":"q/L1","name":"q/L1","stats":null,"trades":null},{"grades":{"grad'
+    'ed":100},"look":{"agrees_with_source":false,"citable":false,"cleared":4177,"have":100,"id":"q-L2","k":931'
+    '1,"looked_at":"2026-11-19T22:00:00+00:00","need":100,"result":"LOOK TAKEN","source_suspect":true,"status"'
+    ':"SPENT","unit":"graded days"},"module_id":"q/L2","name":"q/L2","stats":null,"trades":null}]'
 )
-PARITY_SHA256 = '61d1103c06cc6b4bc175001a41989c78b3c4aa54e88583470341e034533dca49'
+PARITY_SHA256 = '31395d9acd4f44637103e293bc57dca3d0af177c30ef9e00bd039f25be8c37a9'
 PARITY_MONTH = '2026-11'
 PARITY_EXPECTED = {
     'passed': ['p/pass'], 'retired': ['p/fail', 'p/lapsed'], 'unresolved': ['p/under', 'p/disputed'],
     'in_month': {'passed': 1, 'retired': 1, 'unresolved': 1},
     'thesis': {'p/pass': 'strengthened', 'p/fail': 'weakened', 'p/under': 'unresolved', 'p/lapsed': 'unresolved',
                'p/disputed': 'unresolved'},
-    'queue': {'q/L1': 'unresolved'},
-    # figures the fixture gives only to rows whose R must stay out: the disputed look and every look not spent
-    'kept_out': ['0.4321', '0.432', '0.0789', '0.079', '0.511', '0.2109', '0.211', '0.0017'],
+    # q/L2 stored a positive cleared count, but its source disputes it: unresolved, counts withheld
+    'queue': {'q/L1': 'unresolved', 'q/L2': 'unresolved'},
+    'queue_counts': {'q/L1': (0, 12), 'q/L2': (None, None)},
+    # figures the fixture gives only to rows whose R or counts must stay out: the disputed look, the disputed
+    # queue-wide look and every look not spent
+    'kept_out': ['0.4321', '0.432', '0.0789', '0.079', '0.511', '0.2109', '0.211', '0.0017', '4177', '9311'],
 }
 
 
@@ -477,6 +482,7 @@ def test_desk_measure_parity_fixture_counts_as_the_monthly_readout_counts_it(tmp
     assert {r["module_id"]: r["thesis"] for key in ("passed", "retired", "unresolved")
             for r in facts[key]["modules"]} == PARITY_EXPECTED["thesis"]
     assert {q["module_id"]: q["thesis"] for q in facts["queue_looks"]} == PARITY_EXPECTED["queue"]
+    assert {q["module_id"]: (q["cleared"], q["k"]) for q in facts["queue_looks"]} == PARITY_EXPECTED["queue_counts"]
     out = "\n".join(lines) + json.dumps(facts)
     for figure in PARITY_EXPECTED["kept_out"]:
         assert figure not in out                                    # an open result's R stays out of the new lines
@@ -512,6 +518,31 @@ def test_desk_measure_names_a_queue_wide_look_apart(tmp_path):
     again = S.paper_record(_paper(tmp_path, modules=[lab]), "post_close", POST, month="2026-12")
     assert again.facts["measure"]["queue_looks"][0]["thesis"] == "strengthened"
     assert not any(line.startswith("results logged") for line in again.lines)               # looked in November
+
+
+def test_desk_measure_withholds_the_counts_of_a_queue_wide_look_its_source_disputes():
+    """The paper record marks a look copied from a lab whose source is flagged SPENT with agrees_with_source false
+    and keeps the stored candidate counts. The measure names it apart, unresolved, without those counts."""
+    def lab(n, day, **look):
+        return {"module_id": f"exit-lab/L{n}", "name": f"exit lab, look {n}", "trades": None, "stats": None,
+                "look": {"id": f"exit-lab-L{n}", "status": "SPENT", "result": "LOOK TAKEN", "looked_at": f"2026-11-{day}T22:00:00Z",
+                         **look}}
+    passed = {"module_id": "a/pass", "name": "a pass", "trades": 120,
+              "look": {"id": "a-pass", "status": "SPENT", "result": "PASS", "looked_at": "2026-11-03T21:00:00Z"}}
+    modules = [lab(1, 12, cleared=4177, k=9311, source_suspect=True, citable=False, agrees_with_source=False),
+               lab(2, 13, cleared=3, k=12), passed]
+    lines, facts = S.desk_measure(modules, "2026-11")
+    assert lines[0] == ("desk measure, 2026-11 (to date in brackets): forward looks passed 1 (1), modules retired 0 (0), "
+                        "looks closed unresolved 0 (0)")                          # the trade totals are unchanged
+    assert lines[2] == ("queue-wide looks taken (not modules): exit lab, look 1 (2026-11-12, source disputed; counts "
+                        "withheld); exit lab, look 2 (2026-11-13, cleared 3 of 12)")
+    assert lines[3] == "results logged in 2026-11: a pass strengthened; exit lab, look 1 unresolved; exit lab, look 2 strengthened"
+    assert [(q["module_id"], q["look_id"], q["looked_at"], q["cleared"], q["k"], q["thesis"], q["differs_from_source"])
+            for q in facts["queue_looks"]] == [
+        ("exit-lab/L1", "exit-lab-L1", "2026-11-12T22:00:00Z", None, None, "unresolved", True),
+        ("exit-lab/L2", "exit-lab-L2", "2026-11-13T22:00:00Z", 3, 12, "strengthened", False)]
+    for leaked in ("4177", "9311"):
+        assert leaked not in "\n".join(lines) + json.dumps(facts)
 
 
 def test_desk_measure_is_dropped_with_the_section_when_the_summary_is_after_the_clock(tmp_path):
