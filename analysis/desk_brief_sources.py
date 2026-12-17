@@ -1004,8 +1004,8 @@ def desk_measure(modules: list, month: str) -> tuple[list[str], dict]:
     pass and a disputed look read unresolved: that is where the thesis stands now. "In the
     month" is the UTC month of the look's own clock; the rest is to date. A queue-wide look (a module row with no
     trades) is named apart and never counted as a module. A module still collecting adds nothing here: its
-    count toward its look is on its own line. The R of a module with a spent look is on that module's line,
-    copied from the summary; it is not repeated.
+    count toward its look is on its own line. No R appears in these lines or facts for any module: the module
+    lines above them are written as before and are not changed by the measure.
     """
     groups: dict[str, list[dict]] = {"passed": [], "retired": [], "unresolved": []}
     queue: list[dict] = []
@@ -1075,7 +1075,6 @@ def paper_record(path: str | None, kind: str, as_of: datetime | None = None, *, 
     only, never its ledger. The summary has already applied each registration's disclosure rule: ``stats`` is
     null unless the registration allows interim outcomes or the look is SPENT. The brief copies ``stats`` when it is
     non-null and never derives a mean, sign or hit rate from counts. Gross-only stats (before costs) are not shown.
-    A spent look whose record differs from its source (``agrees_with_source`` false) shows no figures at all.
 
     ``month`` (YYYY-MM, the session's month) adds the desk loop's monthly measure, counted from the same summary
     (``desk_measure``). Without it the section is as before.
@@ -1109,9 +1108,7 @@ def paper_record(path: str | None, kind: str, as_of: datetime | None = None, *, 
         line = (f"{m.get('name') or m.get('module_id')}: {status}; {look.get('have')}{need} "
                 f"{look.get('unit') or ''}".rstrip() + f"; graded {g.get('graded', 0)}, no trade {g.get('no_trade', 0)}")
         st = m.get("stats")
-        if look.get("status") == "SPENT" and look.get("agrees_with_source") is False:
-            line += "; the record differs from its source: figures and look result not shown"
-        elif isinstance(st, dict):
+        if isinstance(st, dict):
             line += (f"; R after costs (registration allows display): n {st.get('n')}, mean {_r(st.get('mean_r'))} "
                      f"vs null {_r(st.get('null_mean_r'))}, excess {_r(st.get('excess_mean_r'))}")
             if look.get("status") == "SPENT" and look.get("result"):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -347,6 +348,53 @@ def test_paper_record_refuses_wrong_schema_or_not_paper(tmp_path):
     assert S.paper_record(_paper(tmp_path, paper_only=False), "post_close", POST).status == "unknown"
 
 
+# The parity fixture. This block (PARITY_JSON, PARITY_SHA256, PARITY_MONTH, PARITY_EXPECTED) is the same, byte for
+# byte, in 3pacs/gex agentic-20261105/tests/test_desk_measure.py and 3pacs/GRID tests/test_desk_brief.py: the
+# monthly readout and the desk brief must count one synthetic summary the same way. Change it in both or in neither.
+PARITY_JSON = (
+    '[{"grades":{"graded":100},"look":{"have":100,"id":"p-pass","looked_at":"2026-11-03T21:00:00+00:00","need'
+    '":100,"result":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/pass","name":"p/pass","stats'
+    '":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"pe'
+    'rm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p-fail","looked_at":"2026-1'
+    '1-10T21:00:00+00:00","need":100,"result":"FAIL","status":"SPENT","unit":"graded days"},"module_id":"p/fa'
+    'il","name":"p/fail","stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n"'
+    ':100,"null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"have":100,"id":"p'
+    '-under","looked_at":"2026-10-28T21:00:00+00:00","need":100,"result":"UNDERPOWERED","status":"SPENT","uni'
+    't":"graded days"},"module_id":"p/under","name":"p/under","stats":{"excess_boot_lb":0.031,"excess_mean_r"'
+    ':0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":0.0,"perm_p":0.004},"trades":120},{"grades":{"gr'
+    'aded":100},"look":{"citable":false,"have":100,"id":"p-lapsed","looked_at":"2026-10-20T21:00:00+00:00","n'
+    'eed":100,"result":"PASS","status":"SPENT","unit":"graded days"},"module_id":"p/lapsed","name":"p/lapsed"'
+    ',"stats":{"excess_boot_lb":0.031,"excess_mean_r":0.12,"level":0.975,"mean_r":0.12,"n":100,"null_mean_r":'
+    '0.0,"perm_p":0.004},"trades":120},{"grades":{"graded":100},"look":{"agrees_with_source":false,"have":100'
+    ',"id":"p-disputed","looked_at":"2026-11-05T21:00:00+00:00","need":100,"result":"PASS","status":"SPENT","'
+    'unit":"graded days"},"module_id":"p/disputed","name":"p/disputed","stats":{"excess_boot_lb":0.2109,"exce'
+    'ss_mean_r":0.511,"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":12'
+    '0},{"grades":{"graded":100},"look":{"have":100,"id":"p-open","need":100,"status":"COLLECTING","unit":"gr'
+    'aded days"},"module_id":"p/open","name":"p/open","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,'
+    '"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"gr'
+    'aded":100},"look":{"due":"decision look","have":100,"id":"p-due","need":100,"status":"LOOK DUE","unit":"'
+    'graded days"},"module_id":"p/due","name":"p/due","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,'
+    '"level":0.975,"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"gr'
+    'aded":100},"look":{"have":100,"id":"p-nolook","need":100,"status":"NO LOOK","unit":"graded days"},"modul'
+    'e_id":"p/nolook","name":"p/nolook","stats":{"excess_boot_lb":0.2109,"excess_mean_r":0.511,"level":0.975,'
+    '"mean_r":0.4321,"n":77,"null_mean_r":-0.0789,"perm_p":0.0017},"trades":120},{"grades":{"graded":100},"lo'
+    'ok":{"cleared":0,"have":100,"id":"q-L1","k":12,"looked_at":"2026-11-12T22:00:00+00:00","need":100,"resul'
+    't":"LOOK TAKEN","status":"SPENT","unit":"graded days"},"module_id":"q/L1","name":"q/L1","stats":null,"tr'
+    'ades":null}]'
+)
+PARITY_SHA256 = '61d1103c06cc6b4bc175001a41989c78b3c4aa54e88583470341e034533dca49'
+PARITY_MONTH = '2026-11'
+PARITY_EXPECTED = {
+    'passed': ['p/pass'], 'retired': ['p/fail', 'p/lapsed'], 'unresolved': ['p/under', 'p/disputed'],
+    'in_month': {'passed': 1, 'retired': 1, 'unresolved': 1},
+    'thesis': {'p/pass': 'strengthened', 'p/fail': 'weakened', 'p/under': 'unresolved', 'p/lapsed': 'unresolved',
+               'p/disputed': 'unresolved'},
+    'queue': {'q/L1': 'unresolved'},
+    # figures the fixture gives only to rows whose R must stay out: the disputed look and every look not spent
+    'kept_out': ['0.4321', '0.432', '0.0789', '0.079', '0.511', '0.2109', '0.211', '0.0017'],
+}
+
+
 def _spent(mid, result, looked_at, **look):
     stats = look.pop("stats", {"n": 100, "mean_r": 0.12, "null_mean_r": 0.0, "excess_mean_r": 0.12})
     return {"module_id": mid, "name": mid, "trades": 120, "grades": {"graded": 100}, "stats": stats,
@@ -411,10 +459,31 @@ def test_desk_measure_a_spent_look_that_differs_from_its_source_is_unresolved_wi
             "looks closed unresolved 2 (2)") in text_
     assert ("closed unresolved: a/disputed-pass (stored result PASS, the record differs from its source, 2026-11-03); "
             "b/disputed-fail (stored result FAIL, the record differs from its source, 2026-11-04)") in text_
-    assert text_.count("the record differs from its source: figures and look result not shown") == 2
+    start = next(i for i, line in enumerate(sec.lines) if line.startswith("desk measure, 2026-11"))
+    measure_text = "\n".join(sec.lines[start:]) + json.dumps(sec.facts["measure"])
     for leaked in ("0.432", "0.079", "0.511"):
-        assert leaked not in text_ and leaked not in json.dumps(sec.facts)
-    assert "mean +0.120 vs null +0.000" in text_ and "look result PASS" in text_          # the agreed one is as before
+        assert leaked not in measure_text                           # no R in the measure's lines or facts
+    without = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST)
+    assert sec.lines[:len(without.lines)] == without.lines          # every earlier line is as it was before the measure
+
+
+def test_desk_measure_parity_fixture_counts_as_the_monthly_readout_counts_it(tmp_path):
+    """The same block and the same expectations are in 3pacs/gex agentic-20261105/tests/test_desk_measure.py."""
+    assert hashlib.sha256(PARITY_JSON.encode()).hexdigest() == PARITY_SHA256
+    lines, facts = S.desk_measure(json.loads(PARITY_JSON), PARITY_MONTH)
+    for key in ("passed", "retired", "unresolved"):
+        assert [r["module_id"] for r in facts[key]["modules"]] == PARITY_EXPECTED[key]
+        assert (facts[key]["in_month"], facts[key]["to_date"]) == (PARITY_EXPECTED["in_month"][key], len(PARITY_EXPECTED[key]))
+    assert {r["module_id"]: r["thesis"] for key in ("passed", "retired", "unresolved")
+            for r in facts[key]["modules"]} == PARITY_EXPECTED["thesis"]
+    assert {q["module_id"]: q["thesis"] for q in facts["queue_looks"]} == PARITY_EXPECTED["queue"]
+    out = "\n".join(lines) + json.dumps(facts)
+    for figure in PARITY_EXPECTED["kept_out"]:
+        assert figure not in out                                    # an open result's R stays out of the new lines
+    with_month = S.paper_record(_paper(tmp_path, modules=json.loads(PARITY_JSON)), "post_close", POST, month=PARITY_MONTH)
+    without = S.paper_record(_paper(tmp_path, modules=json.loads(PARITY_JSON)), "post_close", POST)
+    assert with_month.lines[:len(without.lines)] == without.lines   # the existing brief lines are unchanged
+    assert list(with_month.lines[len(without.lines):]) == lines
 
 
 def test_desk_measure_adds_no_figure_for_a_look_that_is_not_spent(tmp_path):

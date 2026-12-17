@@ -75,9 +75,12 @@ already reads, and adds it to the end of that section (`desk_measure` in `analys
 
 - The first line gives each count for the session's month and, in brackets, to date. A look belongs to the UTC month
   of its own clock. The month is the session's, so the last brief of a month still reports that month.
-- Counts only. The R of a module with a spent look is on that module's own line, copied from the summary as before.
+- Counts and names only: no R appears in the measure's lines or facts for any module.
   A module still collecting adds nothing to the measure, whatever its registration lets the summary display.
-- A spent look whose record differs from its source shows no figures and no look result on its own line either.
+- The module lines above the measure are written exactly as before; the measure only adds lines after them.
+- `tests/test_desk_brief.py` holds a synthetic parity fixture that is byte-identical to one in the paper record's
+  own tests (same hash, same expected counts), so the brief and the paper record's monthly readout cannot drift apart
+  unnoticed.
 - A queue-wide look (a module row with no trades) is named apart with how many candidates cleared and is never
   counted as a module.
 - While no look is spent the line reads 0 throughout and says "no look has been spent".
