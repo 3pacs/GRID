@@ -123,9 +123,13 @@ def _timer(name: str) -> dict[str, list[str]]:
     return _parse(SYSTEMD / f"{name}.timer.template")
 
 
+#: Not a producer: it reads the run records and has its own tests (tests/test_d1_forward_morning_check.py).
+CHECKS = {"grid-d1-morning-check"}
+
+
 def test_the_proposal_is_exactly_six_units_and_their_timers() -> None:
     names = {p.name for p in SYSTEMD.glob("grid-d1-*")}
-    assert names == {f"{u}.{k}.template" for u in UNITS for k in ("service", "timer")}
+    assert names == {f"{u}.{k}.template" for u in {*UNITS, *CHECKS} for k in ("service", "timer")}
 
 
 @pytest.mark.parametrize("name", sorted(UNITS))
