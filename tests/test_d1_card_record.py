@@ -14,6 +14,7 @@ import pytest
 
 from analysis import d1_card_record as CR
 from analysis import d1_event_envelopes as DE
+from analysis import d1_forward_universe as FU
 from analysis import d1_research_cards as RC
 from ingestion.d1_forward import morning_check as MC
 from ingestion.d1_forward import store as ST
@@ -144,6 +145,73 @@ def test_a_card_with_no_day0_is_recorded_with_no_window(tmp_path: Path) -> None:
     (v,) = next(iter(CR.recorded(tmp_path)[0].values()))
     assert (v["outcome_window_opens"], v["before_outcome_window"]) == (None, None)
     assert CR.summary(CR.recorded(tmp_path)[0])["first_version_vs_outcome_window"] == {"NO_DAY0": 1}
+
+
+def test_the_summary_judges_the_first_dated_version_too(tmp_path: Path) -> None:
+    # note 1 on #1747: first recorded undecided (no day 0), then decided before the window, then changed after it
+    opens = datetime(2026, 12, 17, 14, 30, tzinfo=UTC)
+    undecided = RC.card_of(hist(), AT)
+    decided = card(tmp_path)
+    changed = RC.card_of(hist(tmp_path / "l3", dec=decision(ACC1, PERMA, **{"class": FU.EXCLUDED, "reason": "R"})),
+                         AT)
+    for n, (c, start) in enumerate(((undecided, AT), (decided, AT + timedelta(minutes=5)),
+                                    (changed, opens + timedelta(minutes=1)))):
+        write(tmp_path, [c], f"c{n}", start=start)
+    versions = CR.recorded(tmp_path)[0]
+    assert [v["before_outcome_window"] for v in versions[decided["card_id"]]] == [None, True, False]
+    got = CR.summary(versions)
+    assert got["first_version_vs_outcome_window"] == {"NO_DAY0": 1}
+    assert got["first_dated_version_vs_outcome_window"] == {"BEFORE": 1}
+    assert CR.summary({"x": [versions[decided["card_id"]][0]]})["first_dated_version_vs_outcome_window"] == {
+        "NO_DAY0": 1}  # never dated
+
+
+def test_a_card_recorded_exactly_at_the_open_is_not_before_outcomes(tmp_path: Path) -> None:
+    # note 4 on #1747: the window is half-open; 09:30:00.000000 itself is too late
+    opens = datetime(2026, 12, 17, 14, 30, tzinfo=UTC)
+    c = card(tmp_path)
+    write(tmp_path, [c], start=opens - timedelta(seconds=2))  # started 09:29:59, ended 09:30:00 exactly
+    (v,) = CR.recorded(tmp_path)[0][c["card_id"]]
+    assert v["recorded_at"] == v["outcome_window_opens"] == opens and v["before_outcome_window"] is False
+
+
+def _run(root: Path, run_id: str, c: dict, *, cutoff: datetime, status: str | None) -> None:
+    """A run written by hand: a card line, then a run end with ``status`` (or none at all)."""
+    with ST.RunLog(root, CR.PRODUCER, CR.RECORD_VERSION, run_id, clock=Clock(AT)) as log:
+        log.write("run_start", cutoff=ST._iso(cutoff))
+        log.write("card", card_id=c["card_id"], version_id=c["version_id"], card_kind=c["kind"], supersedes=None,
+                  day0="2026-12-16", outcome_window_opens=None, body=c["body"], read=c["read"])
+        if status is not None:
+            log.write("run_end", ended_db=ST._iso(AT + timedelta(seconds=5)), status=status)
+
+
+def test_a_run_that_did_not_end_ok_records_nothing(tmp_path: Path) -> None:
+    # note 4 on #1747: record() never writes a non-OK end, but a reader must not trust one
+    _run(tmp_path, "failed", card(tmp_path), cutoff=AT, status="FAILED")
+    assert CR.recorded(tmp_path) == ({}, [])
+
+
+# ------------------------------------------------------------------------------------------------ cutoffs
+
+def test_a_cutoff_earlier_than_the_latest_recorded_one_is_refused_before_any_line(tmp_path: Path) -> None:
+    # note 2 on #1747: supersedes is record order, so a replay of older knowledge must not supersede newer
+    later = AT + timedelta(hours=1)
+    c = card(tmp_path)
+    write(tmp_path, [c], "c1", start=AT + timedelta(hours=2), cutoff=later)
+    before = len(lines(tmp_path))
+    with pytest.raises(CR.CardRecordError, match="earlier than the latest recorded cutoff"):
+        write(tmp_path, [RC.card_of(hist(), AT)], "c2", start=AT + timedelta(hours=3), cutoff=AT)
+    assert len(lines(tmp_path)) == before
+    same = write(tmp_path, [c], "c3", start=AT + timedelta(hours=3), cutoff=later)
+    assert same["unchanged"] == 1  # the same cutoff again is allowed
+
+
+@pytest.mark.parametrize("status", [None, "FAILED"])
+def test_only_runs_that_ended_ok_set_the_latest_cutoff(tmp_path: Path, status) -> None:
+    _run(tmp_path, "unfinished", card(tmp_path), cutoff=AT + timedelta(hours=5), status=status)
+    assert CR.last_cutoff(lines(tmp_path)) is None
+    got = write(tmp_path, [card(tmp_path)], "c2", start=AT + timedelta(minutes=5))
+    assert got["new"] == 1 and CR.last_cutoff(lines(tmp_path)) == AT
 
 
 # ------------------------------------------------------------------------------------------------ refusals
