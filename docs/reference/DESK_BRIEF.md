@@ -68,15 +68,16 @@ already reads, and adds it to the end of that section (`desk_measure` in `analys
 
 | Line | Counted from the summary as |
 |---|---|
-| forward looks passed | a trade module whose registered look is SPENT with result PASS, and whose source has not marked the pass as no longer citable. This is the milestone's "confirmed out of sample" |
-| modules retired | a look SPENT with result FAIL, or a PASS its source says is no longer citable |
-| looks closed unresolved | a look SPENT with any other result |
-| results logged in the month | PASS reads strengthened, FAIL weakened, anything else unresolved |
+| forward looks passed | a trade module whose registered look is SPENT with result PASS, whose source has not marked the pass as no longer citable, and whose record agrees with its source. This is the milestone's "confirmed out of sample" |
+| modules retired | a look SPENT with result FAIL, or a PASS its source says is no longer citable (it keeps its stored PASS) |
+| looks closed unresolved | a look SPENT with any other result, and any spent look whose record differs from its source: never passed or retired |
+| results logged in the month | PASS reads strengthened, FAIL weakened, anything else unresolved; a lapsed pass and a look that differs from its source read unresolved |
 
 - The first line gives each count for the session's month and, in brackets, to date. A look belongs to the UTC month
   of its own clock. The month is the session's, so the last brief of a month still reports that month.
 - Counts only. The R of a module with a spent look is on that module's own line, copied from the summary as before.
   A module still collecting adds nothing to the measure, whatever its registration lets the summary display.
+- A spent look whose record differs from its source shows no figures and no look result on its own line either.
 - A queue-wide look (a module row with no trades) is named apart with how many candidates cleared and is never
   counted as a module.
 - While no look is spent the line reads 0 throughout and says "no look has been spent".

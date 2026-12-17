@@ -389,11 +389,42 @@ def test_desk_measure_counts_pass_fail_unresolved_and_a_lapsed_pass(tmp_path):
     m = sec.facts["measure"]
     assert [(k, m[k]["in_month"], m[k]["to_date"]) for k in ("passed", "retired", "unresolved")] == [
         ("passed", 1, 2), ("retired", 1, 2), ("unresolved", 0, 1)]
-    assert [r["thesis"] for r in m["retired"]["modules"]] == ["weakened", "strengthened"]
+    assert [(r["result"], r["thesis"]) for r in m["retired"]["modules"]] == [("FAIL", "weakened"), ("PASS", "unresolved")]
     assert not any("0.77" in line for line in tail)                 # the measure adds no figure of its own
     october = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST, month="2026-10")
-    assert october.lines[-1] == ("results logged in 2026-10: e/citable strengthened; d/lapsed strengthened; "
-                                 "c/under unresolved")
+    assert october.lines[-1] == ("results logged in 2026-10: e/citable strengthened; d/lapsed unresolved; "
+                                 "c/under unresolved")           # a lapsed pass keeps its PASS; its thesis is unresolved now
+
+
+def test_desk_measure_a_spent_look_that_differs_from_its_source_is_unresolved_with_no_figures(tmp_path):
+    odd = {"n": 100, "mean_r": 0.4321, "null_mean_r": -0.0789, "excess_mean_r": 0.511}
+    mods = [_spent("a/disputed-pass", "PASS", "2026-11-03T21:00:00Z", agrees_with_source=False, stats=odd),
+            _spent("b/disputed-fail", "FAIL", "2026-11-04T21:00:00Z", agrees_with_source=False, stats=odd),
+            _spent("c/agreed", "PASS", "2026-11-05T21:00:00Z", agrees_with_source=True)]
+    sec = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST, month="2026-11")
+    text_ = "\n".join(sec.lines)
+    m = sec.facts["measure"]
+    assert [r["module_id"] for r in m["passed"]["modules"]] == ["c/agreed"] and m["retired"]["to_date"] == 0
+    assert [(r["module_id"], r["thesis"]) for r in m["unresolved"]["modules"]] == [
+        ("a/disputed-pass", "unresolved"), ("b/disputed-fail", "unresolved")]
+    assert ("desk measure, 2026-11 (to date in brackets): forward looks passed 1 (1), modules retired 0 (0), "
+            "looks closed unresolved 2 (2)") in text_
+    assert ("closed unresolved: a/disputed-pass (stored result PASS, the record differs from its source, 2026-11-03); "
+            "b/disputed-fail (stored result FAIL, the record differs from its source, 2026-11-04)") in text_
+    assert text_.count("the record differs from its source: figures and look result not shown") == 2
+    for leaked in ("0.432", "0.079", "0.511"):
+        assert leaked not in text_ and leaked not in json.dumps(sec.facts)
+    assert "mean +0.120 vs null +0.000" in text_ and "look result PASS" in text_          # the agreed one is as before
+
+
+def test_desk_measure_adds_no_figure_for_a_look_that_is_not_spent(tmp_path):
+    """COLLECTING, LOOK DUE and NO LOOK: the measure counts nothing and names nothing, whatever the summary carries."""
+    odd = {"n": 77, "mean_r": 0.4321, "null_mean_r": -0.0789, "excess_mean_r": 0.511}
+    mods = [{"module_id": f"m/{i}", "name": f"m/{i}", "trades": 77, "grades": {}, "stats": odd,
+             "look": {"status": status, "have": 77, "need": 100}} for i, status in enumerate(("COLLECTING", "LOOK DUE", "NO LOOK"))]
+    sec = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST, month="2026-11")
+    assert sec.lines[-1].endswith("looks closed unresolved 0 (0); no look has been spent")
+    assert "0.432" not in sec.lines[-1] and "0.432" not in json.dumps(sec.facts["measure"])
 
 
 def test_desk_measure_names_a_queue_wide_look_apart(tmp_path):
