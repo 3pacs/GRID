@@ -843,6 +843,20 @@ jobs:
       # log tail this workflow also prints below, or otherwise), never an
       # automatic pass. See scripts/scheduler_activation_gate.sh (tested in
       # tests/test_scheduler_activation_gate.py) for the actual decision.
+      #
+      # One automatic activation was approved by the owner on 2026-12-17:
+      # weekly, Sunday 02:00 UTC, onto the live release. It lives in a
+      # separate workflow, .github/workflows/scheduler-weekly-activation.yml
+      # (this one has no schedule trigger and builds a release on every run),
+      # and for now that workflow is proof-only: it reports what a restart
+      # run would do and restarts nothing, because nothing the scheduler
+      # exposes proves it is idle -- the same gap the paragraph above
+      # describes. So every activation still needs this manual dispatch with
+      # the acknowledgement, and nothing in this file changed: a push never
+      # activates the scheduler. The weekly workflow consults the same gate
+      # script and carries copies of the two verify steps and the record
+      # refresh below; tests/test_scheduler_weekly_activation.py fails when
+      # the copies drift, so change both together.
       - name: Report grid-scheduler activation status
         if: ${{ inputs.activate_scheduler != true }}
         run: |
@@ -850,6 +864,7 @@ jobs:
             echo "grid-scheduler was NOT restarted this run (activate_scheduler was not set)."
             echo "It continues running its existing checkout, independent of the release tree this run deployed."
             echo "**Scheduler activation remains pending.** To activate: run this workflow via workflow_dispatch with activate_scheduler=true and acknowledge_scheduler_interruption=true."
+            echo "The weekly run (scheduler-weekly-activation.yml, Sunday 02:00 UTC) is proof-only: it reports how far behind the scheduler is and restarts nothing."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Purely informational -- makes no claim about current idleness. Shown

@@ -29,11 +29,11 @@ never shown.
 | security ids | none in the version, basis ``NOT_IN_SOURCE_ROW``: the filing names no security. The security comes as a dated link (below) |
 | counterparty ids | none, basis ``NOT_EXTRACTED``: the header names no counterparty |
 | source | ``source_url``, ``body_sha256`` (the bytes read), ``row_sha256`` (the claimed content) and the claim span: the header fields the row was read from |
-| clock 1, event time | unknown, basis ``NOT_CAPTURED``: collector v1 does not store the 8-K's period of report |
+| clock 1, event time | unknown in the version, basis ``NOT_CAPTURED``: collector v1 does not store the 8-K's period of report. It comes later as an ``EVENT_TIME`` link (below) |
 | clock 2, first public | ``acceptance_utc``, basis ``EDGAR_ACCEPTANCE``: the SEC-public proxy of contract §2.1, not the first announcement |
 | clock 3, retrieved | ``retrieved_at``, on the database clock after the response arrived |
 | stored | ``stored_at``, the database-stamped start of the row's transaction |
-| relation | an 8-K is ``ORIGINAL``; an 8-K/A is an ``AMENDMENT`` of an event the row does not name (basis ``UNLINKED``) |
+| relation | an 8-K is ``ORIGINAL``; an 8-K/A is an ``AMENDMENT`` of an event the row does not name (basis ``UNLINKED``). The inferred original comes later as an ``AMENDS`` link (below) |
 
 Clock 4 (durable visibility) is the history's ``status`` at C, beside the versions.
 
@@ -68,6 +68,12 @@ contract §2.1, never outcomes (§2.2): no price after day 0's close enters them
 median dollar volume, per-bar price states) are not carried.
 
 Only F1 and F2 8-Ks get a decision, at their own D. Any other event, or one not yet decided at C, has no link.
+
+**Clock 1 and the amended 8-K** (``analysis/d1_edgar_headers.py``). A header record, read the same way up to C,
+gives each 8-K and 8-K/A an ``EVENT_TIME`` link (the header's period of report, read only from the bytes the row's
+``body_sha256`` commits to) and each 8-K/A an ``AMENDS`` link (the earlier 8-K of the same filer and period: an
+inference, with its basis). :func:`all_links` merges both records; each one that does not verify withholds only its
+own links, and the run line names it.
 
 **Command** (read-only; prints JSON lines: one ``run`` line, then one line per event)::
 
@@ -341,6 +347,18 @@ def decision_links(root: Path, at: datetime, accepted: Iterable[str]) -> tuple[d
     return {k: tuple(sorted(v, key=lambda x: (x.known_at, x.link_id))) for k, v in out.items()}, []
 
 
+def all_links(root: Path, at: datetime, accepted: Iterable[str]) -> tuple[dict[str, tuple[E.Link, ...]],
+                                                                           list[str]]:
+    """Every link known at ``at``, by accession: the security links of the decision log and the clock-1 and
+    amendment links of the header record (``analysis/d1_edgar_headers.py``). Each record fails closed on its own:
+    one that does not verify withholds only its own links, and its problems are named."""
+    from analysis import d1_edgar_headers as HD
+
+    sec, p1 = decision_links(root, at, accepted)
+    heads, p2 = HD.header_links(root, at)
+    return HD.merge_links(sec, heads), [f"{UNIVERSE_RUN}: {p}" for p in p1] + [f"{HD.PRODUCER}: {p}" for p in p2]
+
+
 def summary(histories: Sequence[E.EventHistory]) -> dict:
     """Counts only: events by replay status, by exclusion, by family and by listing; versions; revised events;
     security links by basis."""
@@ -376,7 +394,8 @@ def _midnight(d: date) -> datetime:
 
 
 CODE = ("analysis/d1_event_envelopes.py", "analysis/evidence_envelope.py", "ingestion/d1_forward/reader.py",
-        "ingestion/d1_forward/store.py", "analysis/d1_ranking.py")
+        "ingestion/d1_forward/store.py", "analysis/d1_ranking.py", "analysis/d1_edgar_headers.py",
+        "ingestion/d1_forward/edgar_collector.py")
 
 
 def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, accepted: Sequence[str] | None = None,
@@ -409,7 +428,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Engine | None = None, acc
             root = ST.run_dir()
         except (ST.D1StoreError, ValueError):  # unset, or the service settings do not load here
             root = None
-    links, link_problems = decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
+    links, link_problems = all_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
     hs = read_histories(engine, lo, hi, at, accepted, links=links)
     run = {"kind": "run", "schema": E.ENVELOPE_SCHEMA, "rules": RULES_VERSION, "cutoff": at.isoformat(),
            "acceptance_from": lo.isoformat(), "acceptance_to": hi.isoformat(), "accepted_producers": list(accepted),
