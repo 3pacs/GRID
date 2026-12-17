@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import inspect
 from pathlib import Path
@@ -12,9 +14,13 @@ import types
 from typing import Any, Callable
 import unittest
 
+from scripts.hermes_repair_ledger import Refuse, RepairLedger, source_key
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXERS = ROOT / "scripts/hermes_fixers.py"
-SCHEDULER = ROOT / "ingestion/smart_scheduler.py"
+# One Pull run's build/call/judge/freshness rules (moved out of
+# ingestion/smart_scheduler.py and hermes_fixers.py on 2026-12-03).
+PULLER_RUN = ROOT / "ingestion/puller_run.py"
 OPTIONS = ROOT / "ingestion/options.py"
 
 
@@ -65,32 +71,47 @@ class Engine:
         return Observation()
 
 
-def project(fixers: Path, scheduler: Path, importer):
-    env = {"Any": Any, "Callable": Callable, "OperatorState": Any,
+def project(fixers: Path, puller_run: Path, importer):
+    env = {"Any": Any, "Callable": Callable, "Mapping": Mapping, "dataclass": dataclass,
+           "OperatorState": Any,
            "date": date, "datetime": datetime, "timezone": timezone,
            "inspect": inspect, "threading": threading, "log": Log(),
            "time": types.SimpleNamespace(monotonic=lambda: 10.0),
            "MAX_PULL_RETRIES": 3, "REPAIR_LOOKBACK_DAYS": 7,
-           "_REPAIRS_LOCK": threading.RLock(), "_REPAIRS_IN_FLIGHT": {},
-           "_repair_token_seq": 0,
+           # The in-flight claim is the repair ledger's (slice B, PR 1): a
+           # real RepairLedger, imported here, outside the rejecting importer.
+           "_ledger": lambda: env["ledger"], "ledger": RepairLedger(holds=lambda: {}),
+           "_utcnow": lambda: datetime(2026, 10, 27, 15, tzinfo=timezone.utc),
+           "Refuse": Refuse, "_normalize_source_key": source_key,
            "__builtins__": dict(vars(builtins), __import__=importer)}
-    scheduler_names = {"_puller_owns_catalog", "_result_children", "_materialization_accounting",
-                       "_extract_rows", "_aggregate_coverage", "_classify_outcome"}
+    run_names = {"puller_owns_catalog", "_result_children", "_materialization_accounting",
+                 "extract_rows", "_aggregate_coverage", "classify_outcome",
+                 "MissingApiKey", "build_puller", "settings_then_env_key", "accepted_params",
+                 # "env"-mode key rule (2026-12-03, PR 2 review).
+                 "ApiKeySourceRefused", "env_mode_key", "_settings_key", "_process_environment_key",
+                 "resolve_kwargs", "prepare_call", "writer_identity", "PullRun", "conclude",
+                 "PostgresFreshness", "publish_freshness",
+                 "expects_spy_refusal", "writer_expects_spy_refusal"}
     constant_names = {"_ROW_COUNT_KEYS", "_RESULT_KEYS", "OUTCOME_SUCCESS", "OUTCOME_NO_NEW_DATA",
-                      "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL"}
+                      "OUTCOME_SKIPPED", "OUTCOME_FAILED", "OUTCOME_PARTIAL", "OUTCOMES",
+                      "MISSING_API_KEY_PREFIX", "API_KEY_MODES", "IDENTITY_CHANGED_NOTE",
+                      "_IDENTITY_UNCHECKED", "KEY_MISSING_IN_ENVIRONMENT", "KEY_SOURCE_CONFLICT",
+                      "_KEY_REFUSAL_TEXT"}
     selected = []
-    for node in ast.parse(scheduler.read_text()).body:
-        if isinstance(node, ast.FunctionDef) and node.name in scheduler_names:
+    for node in ast.parse(puller_run.read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in run_names:
             selected.append(node)
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(isinstance(n, ast.Name) and n.id in constant_names for n in targets):
                 selected.append(node)
-    exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), "<actual-classifier>", "exec"), env)
-    names = {"_FunctionPuller", "_resolve_puller", "_retry_source", "_next_repair_token",
-             "_thread_is_alive", "retry_not_fresh_reason", "_retry_target_matches",
+    exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), "<actual-puller-run>", "exec"), env)
+    # hermes_fixers reaches the module as ``puller_run.<name>``.
+    env["puller_run"] = types.SimpleNamespace(**{n: env[n] for n in run_names | constant_names})
+    names = {"_FunctionPuller", "_resolve_puller", "_retry_source",
+             "retry_not_fresh_reason", "_retry_target_matches",
              # api_key_mode-aware construction (2026-11-04).
-             "MissingRetryApiKey", "_lookup_retry_api_key", "_construct_retry_puller",
+             "MissingRetryApiKey", "_construct_retry_puller",
              "NoRetryHandler",
              # _resolve_puller's registry lookup, moved out unchanged so the
              # too-slow-for-a-repair rule resolves a source the same way (2026-11-27).
@@ -101,7 +122,8 @@ def project(fixers: Path, scheduler: Path, importer):
             selected.append(node)
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(n, ast.Name) and n.id in {"_CATALOG_TO_REGISTRY", "_NOT_FRESH_OUTCOMES"} for n in targets):
+            if any(isinstance(n, ast.Name) and n.id in {"_CATALOG_TO_REGISTRY", "_NOT_FRESH_OUTCOMES"} | names
+                   for n in targets):
                 selected.append(node)
     exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), "<actual-fixers>", "exec"), env)
     # Project only the actual policy helper, with its dependencies supplied by
@@ -145,7 +167,7 @@ class Harness:
         # Functions capture their builtins at definition time: install the
         # rejecting importer before compiling either production projection.
         self.rejecting_import = fake_import
-        self.env = project(FIXERS, SCHEDULER, fake_import)
+        self.env = project(FIXERS, PULLER_RUN, fake_import)
         def getenv(name, default):
             assert name == "GRID_OPTIONS_AUTOMATIC_WRITER_POLICY"
             return default if self.policy is None else self.policy
@@ -314,7 +336,10 @@ class SourceIdentityTests(unittest.TestCase):
     def test_14_superseded_actual_token_cannot_join_other_attempt_result(self):
         self.h.add("requested", "requested")
         def callback(puller, kwargs):
-            self.h.env["_REPAIRS_IN_FLIGHT"]["requested"]["token"] += 1
+            # Another attempt takes the source's claim over.
+            ledger = self.h.env["ledger"]
+            ledger.release("requested", ledger.view("requested").in_flight.token)
+            ledger.claim("requested", datetime(2026, 10, 27, 15, tzinfo=timezone.utc))
             return {"status": "SUCCESS", "rows_inserted": 3}
         self.h.callback = callback
         result = self.h.retry("requested")
@@ -359,7 +384,7 @@ class SourceIdentityTests(unittest.TestCase):
             self.h.retry("requested")
         self.assertNotIn("SYNTHETIC_PRIVATE_VALUE", repr(self.h.env["log"].entries))
         self.assertEqual(self.h.engine.formed_updates, [])
-        self.assertEqual(self.h.env["_REPAIRS_IN_FLIGHT"], {})
+        self.assertIsNone(self.h.env["ledger"].view("requested").in_flight)
 
     def test_19_function_route_without_catalog_contract_refuses_before_invocation(self):
         self.h.registry["function_route"] = {"mod": "synthetic.functions", "fn": "run"}
@@ -446,8 +471,7 @@ class SourceIdentityTests(unittest.TestCase):
                 self.assertEqual(h.calls, [])
                 self.assertEqual(h.imports, [])
                 self.assertEqual(h.engine.formed_updates, [])
-                self.assertEqual(h.env["_REPAIRS_IN_FLIGHT"], {})
-                self.assertEqual(h.env["_repair_token_seq"], 0)
+                self.assertEqual(h.env["ledger"].sources(), [], "no claim was ever taken")
                 self.assertEqual(h.engine.observed_sql[0][0], "SET TRANSACTION READ ONLY")
 
     def test_27_unknown_metadata_cannot_become_fallback_or_freshness(self):
@@ -480,7 +504,7 @@ class SourceIdentityTests(unittest.TestCase):
         result = self.h.retry("options")
         self.assertEqual(result["reason"], "invalid_options_writer_policy")
         self.assertEqual(getattr(self.h.engine, "observations", 0), 0)
-        self.assertEqual(self.h.env["_repair_token_seq"], 0)
+        self.assertEqual(self.h.env["ledger"].sources(), [], "no claim was ever taken")
         self.assertEqual(self.h.calls + self.h.constructed, [])
 
     def test_30_allowlist_does_not_admit_options_module_or_provider_imports(self):
@@ -503,13 +527,13 @@ class SourceIdentityTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixers", type=Path)
-    parser.add_argument("--scheduler", type=Path)
+    parser.add_argument("--puller-run", type=Path)
     parser.add_argument("--options", type=Path)
     args, remaining = parser.parse_known_args()
     if args.fixers:
         FIXERS = args.fixers
-    if args.scheduler:
-        SCHEDULER = args.scheduler
+    if args.puller_run:
+        PULLER_RUN = args.puller_run
     if args.options:
         OPTIONS = args.options
     unittest.main(argv=[__file__, *remaining], verbosity=2)

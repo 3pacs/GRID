@@ -101,7 +101,7 @@ def test_contributors_get_no_model_state(db, monkeypatch) -> None:
     for row in views["models"]:
         assert row["weight"] is None and row["sharpe"] is None
     assert [r["name"] for r in views["models"]] == ["m1", "m2"]  # by name, not by weight
-    assert views["scorecard"]["basis"].endswith("public cohort")
+    assert views["scorecard"]["basis"].startswith("oracle_predictions dedup_keep, public cohort")
     admin = _views(db, monkeypatch, admin=True)
     assert all(r["weight"] is not None for r in admin["scorecard"]["models"])
     assert [r["name"] for r in admin["models"]] == ["m2", "m1"]  # weight order for the owner

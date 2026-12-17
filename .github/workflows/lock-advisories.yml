@@ -1,0 +1,166 @@
+# Advisory gate for the production pins of Dependabot-ignored pip packages.
+#
+# .github/dependabot.yml ignores floor bumps that need Python >=3.11 (requirements.txt
+# must stay installable on 3.10.12). Ignore rules may also filter Dependabot security
+# updates, and neither requirements.txt (>= floors) nor
+# deploy/python314/constraints-3.14.txt (the lock production installs; not in
+# GitHub's dependency graph) raises an advisory for these packages. This workflow is
+# the path from an advisory to a lock update.
+#
+# Vulnerability source: OSV (https://osv.dev), selected explicitly with
+# `pip-audit -s osv`. pip-audit's own default service is PyPI.
+#
+# Job `audit` (read-only, runs on PRs, weekly and by hand) audits the exact lock
+# pins of every ignored package. scripts/ignored_dependency_pins.py classifies each
+# run as exactly one outcome:
+#   clean     report parsed, every pin audited, no advisory          -> job passes
+#   findings  report parsed, every pin audited, at least one advisory -> job fails
+#   error     no usable report (tool install, pin list, OSV outage,
+#             a pin skipped or missing)                              -> job fails
+# An advisory is reported only from a parsed, complete report. An error is never
+# reported as an advisory.
+#
+# Job `report` runs only on the weekly schedule and is the only job holding
+# `issues: write`. It opens or updates one issue per outcome, assigned to the
+# repository owner:
+#   findings -> "Advisory against an ignored pin in constraints-3.14.txt"
+#               fix: bump that pin in deploy/python314/constraints-3.14.txt
+#               (Python 3.14 allows the fixed release), then deploy so
+#               grid_venv-314 is rebuilt.
+#   error    -> "Lock advisory scan could not run"
+#               fix: the scan itself (see the run log); no lock change.
+name: Lock advisories (ignored pins)
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/dependabot.yml
+      - .github/workflows/lock-advisories.yml
+      - deploy/python314/constraints-3.14.txt
+      - scripts/ignored_dependency_pins.py
+      - tests/test_ignored_dependency_pins.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: pip-audit ignored pins (OSV)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.classify.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install pip-audit
+        run: python -m pip install --disable-pip-version-check "pip-audit==2.10.1" "PyYAML>=6.0" "packaging>=24"
+
+      - name: Collect the lock pins of ignored packages
+        run: python scripts/ignored_dependency_pins.py pins "$RUNNER_TEMP/ignored-pins.txt"
+
+      # Never fails by itself: its exit code goes to the classifier, which decides.
+      - name: pip-audit -s osv
+        id: audit
+        if: always()
+        run: |
+          rc=0
+          pip-audit -s osv -r "$RUNNER_TEMP/ignored-pins.txt" --no-deps --disable-pip \
+            --progress-spinner off --desc on -f json -o "$RUNNER_TEMP/audit.json" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Classify the run (clean / findings / error)
+        id: classify
+        if: always()
+        env:
+          AUDIT_RC: ${{ steps.audit.outputs.rc }}
+        run: |
+          outcome=$(python scripts/ignored_dependency_pins.py classify \
+            "$RUNNER_TEMP/ignored-pins.txt" "$RUNNER_TEMP/audit.json" "${AUDIT_RC:--1}" \
+            "$RUNNER_TEMP/summary.md") || outcome=error
+          case "$outcome" in
+            clean|findings|error) ;;
+            *) outcome=error ;;
+          esac
+          if [ ! -s "$RUNNER_TEMP/summary.md" ]; then
+            echo "Could not scan: the classifier produced no summary. This is not an advisory." > "$RUNNER_TEMP/summary.md"
+          fi
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          { echo "### Lock advisories: $outcome"; echo; cat "$RUNNER_TEMP/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the summary for the scheduled reporter
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lock-advisories-summary
+          path: ${{ runner.temp }}/summary.md
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Fail unless clean
+        if: always()
+        env:
+          OUTCOME: ${{ steps.classify.outputs.outcome }}
+        run: |
+          echo "outcome: ${OUTCOME:-none}"
+          [ "$OUTCOME" = clean ]
+
+  report:
+    name: Weekly issue (findings or scan error)
+    needs: audit
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Fetch the audit summary
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: lock-advisories-summary
+          path: ${{ runner.temp }}/summary
+
+      - name: Open or update the issue for this outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ needs.audit.outputs.outcome }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "$OUTCOME" in
+            clean)
+              echo "clean: no issue"; exit 0 ;;
+            findings)
+              title="Advisory against an ignored pin in constraints-3.14.txt"
+              lead="The weekly OSV audit found a known advisory against the lock pin of a package that .github/dependabot.yml ignores. Dependabot will not raise this. Fix: bump the pin in deploy/python314/constraints-3.14.txt, then deploy so grid_venv-314 is rebuilt." ;;
+            *)
+              title="Lock advisory scan could not run"
+              lead="The weekly OSV audit of the Dependabot-ignored lock pins did not produce a usable report (outcome: ${OUTCOME:-none}). This is not an advisory and needs no lock change. Fix the scan: tool install, the pin list, or an outage of the OSV service. See the run log." ;;
+          esac
+          body="$RUNNER_TEMP/issue.md"
+          {
+            echo "$lead"
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            cat "$RUNNER_TEMP/summary/summary.md" 2>/dev/null || echo "(no audit summary; see the run log)"
+          } > "$body"
+          export TITLE="$title"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" \
+            --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body" --assignee "$OWNER"
+          fi

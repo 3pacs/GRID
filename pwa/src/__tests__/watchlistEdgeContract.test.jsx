@@ -35,6 +35,22 @@ describe('watchlist edge contract', () => {
         expect(screen.getByText('Lever and actor enrichment is unavailable in this read-only view.')).toBeInTheDocument();
     });
 
+    it('says congressional trades are a retired feed, not a quiet one', () => {
+        const retired = { status: 'retired', vendor: 'QuiverQuant', retired_on: '2026-12-06' };
+        const { rerender } = render(<InsiderEdgePanel edgeData={{
+            status: 'partial', congressional: [{ member: 'A', action: 'BUY' }],
+            availability: { congressional: retired },
+        }} loading={false} />);
+        expect(screen.getByTestId('congress-feed-retired')).toHaveTextContent(
+            'Congressional trades: feed retired 2026-12-06 (QuiverQuant cancelled). Trades shown are history; no new ones will arrive.');
+
+        rerender(<InsiderEdgePanel edgeData={{
+            status: 'partial', congressional: [], insider: [{ name: 'B', action: 'SELL' }],
+            availability: { congressional: retired },
+        }} loading={false} />);
+        expect(screen.getByTestId('congress-feed-retired')).toHaveTextContent('No new trades will arrive.');
+    });
+
     it('presents persisted trust without implying calibrated confidence', () => {
         const edgeData = {
             status: 'partial',

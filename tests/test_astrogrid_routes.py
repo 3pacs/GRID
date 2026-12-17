@@ -111,7 +111,7 @@ def test_astrogrid_scorecard_returns_shape_with_minimal_data(
             "misses": 0,
             "partials": 0,
             "accuracy": 0.0,
-            "avg_pnl": 0.0,
+            "mean_signed_return_pct": None,
             "total_pnl": 0.0,
         },
         "by_symbol": [],

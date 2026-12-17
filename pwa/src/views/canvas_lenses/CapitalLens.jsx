@@ -14,7 +14,10 @@ import { sankey as d3Sankey, sankeyLinkHorizontal } from 'd3-sankey';
 import { AlertTriangle } from 'lucide-react';
 import { colors, tokens } from '../../styles/shared.js';
 import { api } from '../../api.js';
-import { finiteNumberOrNull } from '../../utils/numbers.js';
+import {
+    IV_BASIS_MEASURED, SUB_CENT_PRICE, fractionOrNull, ivBasisText, priceOrNull, strikeText,
+    subCentNote, subCentTicketFields,
+} from '../../utils/numbers.js';
 
 const MONO = colors.mono;
 const SANS = colors.sans;
@@ -135,6 +138,7 @@ const S = {
     ticketMeta: { display: 'flex', gap: '4px' },
     ticketMetaK: { color: colors.textMuted },
     ticketMetaV: { color: colors.text },
+    ivBasisNote: { fontSize: '10px', fontWeight: 700, color: colors.yellow, fontFamily: MONO },
     lcti: { display: 'flex', flexDirection: 'column', gap: '4px' },
     lctiRow: { fontSize: '10px', color: colors.textDim, fontFamily: SANS, lineHeight: 1.4 },
     lctiLabel: { fontWeight: 700, color: colors.accentLight, fontFamily: MONO, marginRight: '4px' },
@@ -204,13 +208,18 @@ function buildSankey(period, actorLabel, width, height) {
 // ── Component ─────────────────────────────────────────────────
 // ── Ticket card: LEVER/CONDITION/THESIS/INVALIDATION trade ticket ────
 // A ticket field that is missing or not a number is not reported; never 0, $0.00 or NaN (#959).
+// A ticket price outside (0, 1e9] reads n/a, not $0.00 or $1e+308 (#1583). A price below one cent
+// reads "<$0.01", not "$0.00"; the card flags it as a data issue.
 export function ticketMoney(value) {
-    const n = finiteNumberOrNull(value);
-    return n === null ? 'n/a' : '$' + n.toFixed(2);
+    const n = priceOrNull(value);
+    if (n === null) return 'n/a';
+    if (n < SUB_CENT_PRICE) return '<$0.01';
+    return '$' + n.toFixed(2);
 }
 export function ticketKellyConfText(kelly, confidence, kellyBasis) {
-    const k = finiteNumberOrNull(kelly);
-    const c = finiteNumberOrNull(confidence);
+    // A fraction outside [0, 1] is not reported, not scaled to "Infinity%" (#1583).
+    const k = fractionOrNull(kelly);
+    const c = fractionOrNull(confidence);
     const kellyText = k === null
         ? 'Kelly not reported'
         : 'Kelly ' + (k * 100).toFixed(1) + '%' + (kellyBasis === 'default_no_history' ? ' (default, no history)' : '');
@@ -221,13 +230,14 @@ export function ticketKellyConfText(kelly, confidence, kellyBasis) {
 export function TicketCard({ ticket }) {
     const parsed = parseThesis(ticket.thesis) || {};
     const dir = ticket.direction || 'short';
-    const kelly = finiteNumberOrNull(ticket.kelly_size) ?? 0;   // bar width only; the label says not reported
+    const kelly = fractionOrNull(ticket.kelly_size) ?? 0;   // bar width only; the label says not reported
     const instrument = (ticket.instrument || '').toUpperCase();
+    const subCent = subCentNote(subCentTicketFields(ticket));
     return (
         <div style={S.ticketCard(dir)}>
             <div style={S.ticketTop}>
                 <div style={S.ticketTicker}>
-                    {String(ticket.ticker || '').toUpperCase()} {instrument} ${ticket.strike}
+                    {String(ticket.ticker || '').toUpperCase()} {instrument} {strikeText(ticket.strike)}
                 </div>
                 <div style={S.ticketDirBadge(dir)}>{dir.toUpperCase()}</div>
             </div>
@@ -253,6 +263,14 @@ export function TicketCard({ ticket }) {
                     <span style={S.ticketMetaV}>{ticketMoney(ticket.invalidation_price)}</span>
                 </div>
             </div>
+            {ticket.iv_basis !== IV_BASIS_MEASURED && (
+                // Priced on the default IV (or a basis the API did not state): said on the card (#1583).
+                <div style={S.ivBasisNote} data-testid="ticket-iv-basis">{ivBasisText(ticket.iv_basis)}</div>
+            )}
+            {subCent && (
+                // A sub-cent price is bad data: shown and flagged, never hidden (#1583).
+                <div style={S.ivBasisNote} data-testid="ticket-sub-cent">{subCent}</div>
+            )}
             <div style={S.lcti}>
                 {parsed.lever && (
                     <div style={S.lctiRow}><span style={S.lctiLabel}>LEVER</span>{parsed.lever}</div>

@@ -322,6 +322,8 @@ def get_ticker_conviction(
             vol_30d=vol_30d,
             horizon_days=horizon_days,
             instrument=instrument,
+            caller="api_conviction_ticker",
+            price_source="operator_query_parameter",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug("conviction /ticker/{t}: should_i_trade raised: {e}", t=symbol, e=exc)
@@ -373,6 +375,8 @@ def get_top_conviction(
 
     Wraps ``intelligence.universe_ranker.rank_universe``. Returns a
     fully-serialized ``UniverseRankingReport.to_dict()`` payload.
+    Ranking only (GRID #1423): no ticket is attempted for any ticker; a
+    ticket needs ``/ticker/{ticker}`` with an operator-supplied price.
     """
     universe_upper = (universe or "").strip().upper()
     if universe_upper not in _ALLOWED_UNIVERSES:
@@ -391,6 +395,7 @@ def get_top_conviction(
             account_size_usd=account_size_usd,
             top_k=k,
             parallel=parallel,
+            caller="api_conviction_top",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug("conviction /top: rank_universe raised: {e}", e=exc)
@@ -561,6 +566,7 @@ def get_ticker_narrative(
             symbol,
             account_size_usd=account_size_usd,
             horizon_days=horizon_days,
+            caller="api_conviction_narrative",
         )
     except Exception as exc:  # noqa: BLE001
         log.debug(

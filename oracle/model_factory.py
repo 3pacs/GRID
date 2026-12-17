@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -319,7 +320,7 @@ class ModelFactory:
                 f"z_score, confidence, valid_from, valid_until, metadata "
                 f"FROM signal_registry WHERE {where} ORDER BY valid_from DESC"
             ), params).mappings().all()
-        return [dict(r) for r in rows]
+        return latest_session_only([dict(r) for r in rows])
 
     def list_active_models(self) -> list[ModelSpec]:
         with self.engine.connect() as conn:
@@ -338,6 +339,130 @@ class ModelFactory:
             if result.rowcount == 0:
                 raise KeyError(f"Model '{model_name}' not found")
         log.info("ModelFactory: retired '{name}'", name=model_name)
+
+
+#: The factor sources whose rows a model counts once per ticker: the two
+#: equity momentum factors, which describe one session's cross-section
+#: (``metadata.session_date``, written by ``publish_all_alpha_signals`` since
+#: GRID#1541). ``vol_price_divergence`` carries the same field but keeps its
+#: copies, and their weight toward each model's three-signal minimum, as
+#: before.
+SESSION_BOUNDED_FACTOR_SOURCES = frozenset({
+    "alpha_research:dual_horizon_equity",
+    "alpha_research:vol_regime_equity",
+})
+
+
+#: How a row of a session-bounded source reads its session.
+DATED, UNDATED, MALFORMED = "dated", "undated", "malformed"
+
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _session_date(row: dict[str, Any]) -> tuple[str, str | None] | None:
+    """``(DATED, day)``, ``(UNDATED, None)`` or ``(MALFORMED, None)``; ``None`` if not bounded.
+
+    UNDATED is a row written before GRID#1541: metadata without a
+    ``session_date`` key (or with it null). DATED needs the publisher's exact
+    form, ``date.isoformat()`` (``YYYY-MM-DD``, a real calendar day), on or
+    before the UTC day the row was published (``valid_from``): a session is
+    only ranked once it has completed. Anything else is MALFORMED: metadata
+    that is not a JSON object, a non-string or non-canonical value
+    (``2026-11-30T00:00:00``, ``20261130``, ``2026-02-30``, ``"zzzz"``), or a
+    session after its own publish day.
+    """
+    if row.get("source_module") not in SESSION_BOUNDED_FACTOR_SOURCES:
+        return None
+    meta = row.get("metadata")
+    if meta is None:
+        return UNDATED, None
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return MALFORMED, None
+    if not isinstance(meta, dict):
+        return MALFORMED, None
+    value = meta.get("session_date")
+    if value is None:
+        return UNDATED, None
+    if not isinstance(value, str) or not _ISO_DAY.fullmatch(value):
+        return MALFORMED, None
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return MALFORMED, None
+    published = row.get("valid_from")
+    if isinstance(published, datetime):
+        if published.tzinfo is not None:
+            published = published.astimezone(UTC)
+        if day > published.date():
+            return MALFORMED, None
+    return DATED, value
+
+
+def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per (source_module, ticker) for a session-bounded momentum factor.
+
+    ``publish_all_alpha_signals`` republishes each ticker's rank about every
+    10 minutes, each copy valid for 24 h, and records the session the rank
+    describes as ``metadata.session_date``. Every copy stays valid, so at a
+    morning pass a model would count the rows of two sessions together (the
+    previous day's publishes of D-2 and the overnight ones of D-1), and n
+    identical copies of one observation give sqrt(n) times its strength
+    (strength is |sum(w*z)| / sqrt(sum(w^2))). The copy count differs by
+    ticker, so the vote would weight tickers by publication count, not
+    evidence, and the older session's copies can outvote the newer one's
+    direction. Keep, per (source_module, ticker) of
+    ``SESSION_BOUNDED_FACTOR_SOURCES``, the single row with the newest
+    ``session_date`` and, among those, the newest ``valid_from``. Once such a
+    key has a dated row, its undated rows (published before GRID#1541 and
+    still valid for up to 24 h) are dropped too, so a changeover counts one
+    vote; a key with no dated row keeps its undated rows as before.
+
+    A row whose session cannot be read (see ``_session_date``) never votes
+    and never ranks: it cannot displace a valid dated row, and it is not
+    counted as an undated one either. Every other source's rows are
+    unchanged, including their copies.
+    """
+    best: dict[tuple[Any, Any], tuple[str, Any, int]] = {}
+    states: list[tuple[str, str | None] | None] = []
+    malformed = 0
+    for i, row in enumerate(rows):
+        state = _session_date(row)
+        states.append(state)
+        if state is None or state[0] != DATED:
+            malformed += state is not None and state[0] == MALFORMED
+            continue
+        key = (row.get("source_module"), row.get("ticker"))
+        rank = (state[1], row.get("valid_from"), -i)
+        held = best.get(key)
+        if held is None or _newer(rank, held):
+            best[key] = rank
+    if malformed:
+        log.warning(
+            "latest_session_only: {n} momentum row(s) with an unreadable session_date left out of the vote",
+            n=malformed,
+        )
+    keep = {-rank[2] for rank in best.values()}
+    return [
+        row for i, row in enumerate(rows)
+        if i in keep
+        or states[i] is None
+        or (states[i][0] == UNDATED
+            and (row.get("source_module"), row.get("ticker")) not in best)
+    ]
+
+
+def _newer(a: tuple[str, Any, int], b: tuple[str, Any, int]) -> bool:
+    """Newer session date, then newer publish time, then the earlier row (ties)."""
+    if a[0] != b[0]:
+        return a[0] > b[0]
+    if a[1] != b[1] and a[1] is not None and b[1] is not None:
+        return a[1] > b[1]
+    if a[1] is not None and b[1] is None:
+        return True
+    return False
 
 
 def migrate_default_models(engine: Engine) -> None:

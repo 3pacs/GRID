@@ -346,6 +346,28 @@ def test_the_stored_account_tells_a_failed_capture_from_no_candidate(db) -> None
     assert (health["level"], health["retry"]["quick"], health["retry"]["reason"]) == ("failing", False, "not_waiting")
 
 
+def test_the_newest_accounts_no_vote_reasons_reach_the_admin_answer_and_change_no_plan(db) -> None:
+    """2026-11-30: every pass no_result. The stored account now says how the models left each ticker."""
+    first, second = OPEN + timedelta(minutes=1), OPEN + timedelta(minutes=61)
+    older = {"SPY": {"too_few_signals/no_families": 305}}
+    newest = {"SPY": {"too_few_signals/no_families": 191, "no_direction/registry": 114},
+              "QQQ": {"too_few_signals/no_families": 191, "no_direction/registry": 114}}
+    with db.begin() as conn:
+        for clock, reasons in ((first, older), (second, newest)):
+            _attempt(conn, clock)
+            conn.execute(text("INSERT INTO oracle_iterations VALUES (:at, 0, 0, :note)"), {
+                "at": _at(clock + timedelta(seconds=20)),
+                "note": fh.outcome_note("no_result", clock, {"SPY": "no_vote", "QQQ": "no_vote"}, reasons)})
+    with db.connect() as conn:
+        health = fh.forward_health(conn, now=second + timedelta(minutes=1), include_schwab=True)
+        public = fh.forward_health(conn, now=second + timedelta(minutes=1), include_schwab=False)
+    assert health["no_vote_reasons"] == newest                   # the newest attempt's account only
+    assert health["ticker_outcomes"] == {"SPY": "no_vote", "QQQ": "no_vote"}
+    assert (health["retry"]["quick"], health["retry"]["reason"]) == (False, "not_waiting")
+    assert "no_vote_reasons" not in public                       # oracle_iterations is admin-only
+    assert "SPY, newest pass, how the models left it: 191 too_few_signals/no_families" in fh.local_report(health)
+
+
 def test_no_quote_then_a_qualified_quote_with_no_vote_stops_the_retry_from_the_stored_record(db, ho, monkeypatch) -> None:
     """The control for review 6089033512, from stored rows only, as a restarted operator reads them."""
     first, second = OPEN + timedelta(minutes=1), OPEN + timedelta(minutes=11)
@@ -973,3 +995,15 @@ def test_the_kind_the_engine_writes_is_the_one_the_plan_reads() -> None:
 
     assert (policy.ABSTENTION_KIND_KEY, policy.ABSTENTION_NO_QUALIFIED_QUOTE) == (
         "abstention_kind", "no_qualified_quote")
+
+
+def test_optional_bad_no_vote_metadata_cannot_break_retry_outcome() -> None:
+    """Codex hold 6138158116: a malformed why.* count is discarded; the ticker outcomes retry reads stand."""
+    note = fh.outcome_note("partial", ATTEMPT_CLOCK, {"SPY": "no_capture", "QQQ": "forecast"})
+    malformed = note + "|why.SPY=unicode:\u00b2,overlong:" + "9" * 5000 + ",zero:0,no_vol:1"
+    parsed = fh.parse_outcome_note(malformed)
+    assert parsed["tickers"] == fh.parse_outcome_note(note)["tickers"]
+    assert parsed["no_vote_reasons"] == {"SPY": {"no_vol": 1}}
+    # Nothing valid left: the optional key is absent and the outcome still parses.
+    only_bad = fh.parse_outcome_note(note + "|why.QQQ=unicode:\u00b2")
+    assert "no_vote_reasons" not in only_bad and only_bad["tickers"] == {"SPY": "no_capture", "QQQ": "forecast"}

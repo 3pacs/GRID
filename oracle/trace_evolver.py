@@ -443,17 +443,18 @@ class TraceAnalyzer:
                            COUNT(*) FILTER (WHERE verdict = 'miss') AS misses,
                            COUNT(*) FILTER (WHERE verdict = 'partial') AS partials,
                            COUNT(*) AS total,
-                           AVG(CASE WHEN pnl_pct IS NOT NULL THEN pnl_pct ELSE 0 END) AS avg_pnl
+                           AVG(pnl_pct) AS avg_pnl
                     FROM oracle_predictions
                     WHERE scored_at >= :cutoff
-                      AND verdict IS NOT NULL
+                      AND verdict IN ('hit', 'miss', 'partial')
                       AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
                     GROUP BY model_name
                 """), {"cutoff": cutoff}).fetchall()
             return {
                 r[0]: {"hits": r[1], "misses": r[2], "partials": r[3],
-                       "total": r[4], "avg_pnl": float(r[5] or 0)}
+                       # No recorded pnl is unknown, not 0 (#1583): AVG ignores NULL.
+                       "total": r[4], "avg_pnl": float(r[5]) if r[5] is not None else None}
                 for r in rows
             }
         except Exception as e:
@@ -915,7 +916,8 @@ class TargetedMutator:
                     SELECT model_name,
                            COUNT(*) FILTER (WHERE verdict = 'hit') * 1.0 / NULLIF(COUNT(*), 0) AS hr
                     FROM oracle_predictions
-                    WHERE verdict IS NOT NULL
+                    WHERE verdict IN ('hit', 'miss', 'partial')
+                      AND dedup_keep = TRUE
                       AND id NOT LIKE 'astrogrid:%'
                     GROUP BY model_name
                     HAVING COUNT(*) >= :min_preds

@@ -43,6 +43,14 @@ Verified read-only on 2026-09-11 (ops-exec runs
 | `ExecStart` | `/usr/bin/python3 scripts/hermes_operator.py` |
 | `/proc/<MainPID>/cwd` | `/data/grid_v4/grid_repo` |
 
+Interpreter since 2026-11-04: `/data/grid_v4/grid_venv-314/bin/python` (CPython 3.14), set by the `py314.conf`
+drop-in from `deploy/python314/cutover.sh`; the base units in `server_setup/` name the same interpreter. The
+`/usr/bin/python3` above is the OS's 3.10, which GRID no longer runs on. Verified read-only on 2026-12-03:
+`readlink /proc/<MainPID>/exe` for grid-api and grid-hermes is `cpython-3.14.9/bin/python3.14`. Install those five
+base units with `deploy/python314/install_base_units.sh` (`check`, then `apply`; `restore RUN_DIR` rolls back): it
+captures all five, refuses any difference beyond the interpreter swap and its comment, keeps a unique before-image per
+run, restores on a partial write, and only daemon-reloads (no restart).
+
 Note this is `…/grid_repo`, **not** `…/grid_repo/grid/` as older rows on this
 page say.
 
@@ -118,10 +126,10 @@ the CLI prints a ready-to-paste retry line per failure. Because every insert is
 | 1 | **PostgreSQL + TimescaleDB** | 5432 | Docker container `grid_db` | `~/grid_v4/grid_repo/grid/docker-compose.yml` |
 | 2 | **llama.cpp (Qwen3.8-27B, RTX 3090)** | 127.0.0.1:18081 | `grid-hermes-3090-oracle.service` (`llama-server`, CUDA) | `/data/fleet-software/llama.cpp/v0.4.0/build/bin/llama-server` (`100.75.185.36:8086` is `grid-oracle-forward-z4.socket`, a proxy to gridz4, not this GPU) |
 | 3 | **Crucix** | 3117 | Node.js app | `~/grid_v4/Crucix/` (has own `.env`) |
-| 4 | **GRID API (uvicorn)** | 8000 | `python3 -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
-| 5 | **Hermes Operator** | — | `python3 scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
+| 4 | **GRID API (uvicorn)** | 8000 | `grid_venv-314/bin/python -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
+| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
 | 6 | **Compute Coordinator** | 8100 | `uvicorn scripts.compute_coordinator:app` | `~/grid_v4/grid_repo/grid/` |
-| 7 | **Compute Worker** | — | `python3 scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
+| 7 | **Compute Worker** | — | `grid_venv-314/bin/python scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
 
 ## Start Commands (Manual)
 
@@ -385,8 +393,34 @@ Facts verified read-only on 2026-11-25 around 03:10Z. Each is a dated observatio
   `latest_snapshot.json` in the board dir.
 - **Version:** `e2-v1`, cost model `e2-costs-v1`. The E2 code last changed at `d00a24ab` (2026-10-01).
 - **Last success:** 2026-11-24 23:15Z (`Result=success`). Vault witness commits land twice daily.
-- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 scoring of D2-H1. See
-  `docs/research/e2-options-cost-class-proposal-v0.md` (a proposal only; no version bump).
+- **Known gap:** `e2-costs-v1` has no options class, which D0 §6.3 requires before D3 can score D2 through E2. The
+  class is implemented as the sibling release `e2-v2` (`evals/e2v2/`, cost model `e2-costs-v2`; draft, merge
+  pending). It has no ledger writer and no `run` command. This job does not use it: it stays `e2-v1` with
+  `e2-costs-v1`. Pointing any scoreboard job at v2 is a scorer-version change and an owner proposal. See
+  `docs/research/e2-options-cost-class-proposal-v0.md`.
+
+## Forward D1 producers (host timers)
+
+GRID #1129, plan §6 items 4, 5 and 6. Templates in `deploy/systemd/`. Installing them is the owner's approval of each
+item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the universe run) on 2026-12-16
+(17:50 New York time). Runbook, choices and open notes: `docs/research/d1-forward-timers-v0.md`.
+
+| Unit (`.service` + `.timer`) | Runs | When (New York time) |
+|---|---|---|
+| `grid-d1-edgar-poll` | `python -m ingestion.d1_forward.edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri |
+| `grid-d1-edgar-closing-poll` | the same poll (the session's scheduled run) | 19:45, Mon–Fri |
+| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday>` | 06:15, Tue–Sat |
+| `grid-d1-price-capture` | `python -m ingestion.d1_forward.price_capture daily --scheduled` | 18:10 and 19:20, sessions only |
+| `grid-d1-universe-snapshot` (item 6) | `python -m ingestion.d1_forward.universe_run snapshot --session <today>` | 19:52, sessions only, after the closing poll has ended |
+| `grid-d1-universe-decide` (item 6) | `universe_run decide --session <today> --qualified <the record's versions>` | 20:01, sessions only, after the snapshot |
+
+- **How they run.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the units, so there is no `py314.conf` drop-in).
+- **Environment.** The repo `.env`, plus `/etc/grid/d1-forward.env` (`root:root 0600`) with `GRID_D1_RUN_DIR` and `GRID_D1_WRITER_PASSWORD`.
+- **Run records.** `/data/grid_v4/d1-forward` (`grid:grid 0700`).
+- **Gates.** Every run refuses on a dirty release tree, or on code whose hashes differ from `docs/research/d1-qualified-versions.json`.
+- **Stop.** `sudo systemctl disable --now <unit>.timer`.
+- **Morning check** (proposed, NOT installed): `grid-d1-morning-check`, 07:00 New York time on weekdays, checks the previous
+  session's D1 runs, reading only, and texts through `/home/grid/bin/push-anik` on red. Not a producer. Timers doc §11.
 
 ## Cron Jobs
 

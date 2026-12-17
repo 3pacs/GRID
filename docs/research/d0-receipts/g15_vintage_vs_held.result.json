@@ -1,0 +1,1001 @@
+{
+ "ambiguous_ticker": 750,
+ "compared": {
+  "after_deadline": {
+   "first_value": {
+    "agree": 400790,
+    "buckets": {
+     "<= 0.01": 1,
+     "<= 1e-09": 400790,
+     "> 0.1": 37
+    },
+    "n": 400828
+   },
+   "latest_value": {
+    "agree": 400790,
+    "buckets": {
+     "<= 0.01": 1,
+     "<= 1e-09": 400790,
+     "> 0.1": 37
+    },
+    "n": 400828
+   }
+  },
+  "same_evening": {
+   "first_value": {
+    "agree": 55061,
+    "buckets": {
+     "<= 0.01": 2,
+     "<= 0.1": 3,
+     "<= 1e-09": 55061
+    },
+    "n": 55066
+   },
+   "latest_value": {
+    "agree": 55061,
+    "buckets": {
+     "<= 0.01": 2,
+     "<= 0.1": 3,
+     "<= 1e-09": 55061
+    },
+    "n": 55066
+   },
+   "value_at_d": {
+    "agree": 55061,
+    "buckets": {
+     "<= 0.01": 2,
+     "<= 0.1": 3,
+     "<= 1e-09": 55061
+    },
+    "n": 55066
+   }
+  }
+ },
+ "disagreeing_tickers": [
+  "CSBB",
+  "DYNR",
+  "FMCC",
+  "FNMA",
+  "KPTI",
+  "SUPN"
+ ],
+ "disagreements": [
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.88,
+   "obs_date": "2026-09-28",
+   "perma": "US000000002711",
+   "rel": 0.17309417040358743,
+   "ticker": "SUPN",
+   "vintage": 44.6
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.88,
+   "obs_date": "2026-09-28",
+   "perma": "US000000002711",
+   "rel": 0.17309417040358743,
+   "ticker": "SUPN",
+   "vintage": 44.6
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.19,
+   "obs_date": "2026-09-22",
+   "perma": "US000000002711",
+   "rel": 0.17280000000000006,
+   "ticker": "SUPN",
+   "vintage": 43.75
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.19,
+   "obs_date": "2026-09-22",
+   "perma": "US000000002711",
+   "rel": 0.17280000000000006,
+   "ticker": "SUPN",
+   "vintage": 43.75
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.91,
+   "obs_date": "2026-09-23",
+   "perma": "US000000002711",
+   "rel": 0.17238995160175163,
+   "ticker": "SUPN",
+   "vintage": 43.39
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.91,
+   "obs_date": "2026-09-23",
+   "perma": "US000000002711",
+   "rel": 0.17238995160175163,
+   "ticker": "SUPN",
+   "vintage": 43.39
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.51,
+   "obs_date": "2026-09-10",
+   "perma": "US000000002711",
+   "rel": 0.17222355480930684,
+   "ticker": "SUPN",
+   "vintage": 41.69
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.51,
+   "obs_date": "2026-09-10",
+   "perma": "US000000002711",
+   "rel": 0.17222355480930684,
+   "ticker": "SUPN",
+   "vintage": 41.69
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.49,
+   "obs_date": "2026-09-11",
+   "perma": "US000000002711",
+   "rel": 0.17170989433237271,
+   "ticker": "SUPN",
+   "vintage": 41.64
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.49,
+   "obs_date": "2026-09-11",
+   "perma": "US000000002711",
+   "rel": 0.17170989433237271,
+   "ticker": "SUPN",
+   "vintage": 41.64
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.22,
+   "obs_date": "2026-09-15",
+   "perma": "US000000002711",
+   "rel": 0.17102713178294582,
+   "ticker": "SUPN",
+   "vintage": 41.28
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.22,
+   "obs_date": "2026-09-15",
+   "perma": "US000000002711",
+   "rel": 0.17102713178294582,
+   "ticker": "SUPN",
+   "vintage": 41.28
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.35,
+   "obs_date": "2026-09-16",
+   "perma": "US000000002711",
+   "rel": 0.16988883518608022,
+   "ticker": "SUPN",
+   "vintage": 41.38
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.35,
+   "obs_date": "2026-09-16",
+   "perma": "US000000002711",
+   "rel": 0.16988883518608022,
+   "ticker": "SUPN",
+   "vintage": 41.38
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.88,
+   "obs_date": "2026-09-18",
+   "perma": "US000000002711",
+   "rel": 0.1695238095238094,
+   "ticker": "SUPN",
+   "vintage": 42.0
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.88,
+   "obs_date": "2026-09-18",
+   "perma": "US000000002711",
+   "rel": 0.1695238095238094,
+   "ticker": "SUPN",
+   "vintage": 42.0
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.53,
+   "obs_date": "2026-09-21",
+   "perma": "US000000002711",
+   "rel": 0.16947171575502573,
+   "ticker": "SUPN",
+   "vintage": 42.78
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.53,
+   "obs_date": "2026-09-21",
+   "perma": "US000000002711",
+   "rel": 0.16947171575502573,
+   "ticker": "SUPN",
+   "vintage": 42.78
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.47,
+   "obs_date": "2026-09-14",
+   "perma": "US000000002711",
+   "rel": 0.16919739696312375,
+   "ticker": "SUPN",
+   "vintage": 41.49
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.47,
+   "obs_date": "2026-09-14",
+   "perma": "US000000002711",
+   "rel": 0.16919739696312375,
+   "ticker": "SUPN",
+   "vintage": 41.49
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.69,
+   "obs_date": "2026-09-17",
+   "perma": "US000000002711",
+   "rel": 0.16845293569431508,
+   "ticker": "SUPN",
+   "vintage": 42.92
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.69,
+   "obs_date": "2026-09-17",
+   "perma": "US000000002711",
+   "rel": 0.16845293569431508,
+   "ticker": "SUPN",
+   "vintage": 42.92
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.0,
+   "obs_date": "2026-09-24",
+   "perma": "US000000002711",
+   "rel": 0.16839916839916835,
+   "ticker": "SUPN",
+   "vintage": 43.29
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.0,
+   "obs_date": "2026-09-24",
+   "perma": "US000000002711",
+   "rel": 0.16839916839916835,
+   "ticker": "SUPN",
+   "vintage": 43.29
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.59,
+   "obs_date": "2026-09-29",
+   "perma": "US000000002711",
+   "rel": 0.16784171025699335,
+   "ticker": "SUPN",
+   "vintage": 43.97
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.59,
+   "obs_date": "2026-09-29",
+   "perma": "US000000002711",
+   "rel": 0.16784171025699335,
+   "ticker": "SUPN",
+   "vintage": 43.97
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.85,
+   "obs_date": "2026-09-30",
+   "perma": "US000000002711",
+   "rel": 0.1670539033457249,
+   "ticker": "SUPN",
+   "vintage": 43.04
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.85,
+   "obs_date": "2026-09-30",
+   "perma": "US000000002711",
+   "rel": 0.1670539033457249,
+   "ticker": "SUPN",
+   "vintage": 43.04
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.9,
+   "obs_date": "2026-10-06",
+   "perma": "US000000002711",
+   "rel": 0.1618024749007705,
+   "ticker": "SUPN",
+   "vintage": 42.83
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.9,
+   "obs_date": "2026-10-06",
+   "perma": "US000000002711",
+   "rel": 0.1618024749007705,
+   "ticker": "SUPN",
+   "vintage": 42.83
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.38,
+   "obs_date": "2026-10-01",
+   "perma": "US000000002711",
+   "rel": 0.16121384542437167,
+   "ticker": "SUPN",
+   "vintage": 42.18
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.38,
+   "obs_date": "2026-10-01",
+   "perma": "US000000002711",
+   "rel": 0.16121384542437167,
+   "ticker": "SUPN",
+   "vintage": 42.18
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.13,
+   "obs_date": "2026-10-07",
+   "perma": "US000000002711",
+   "rel": 0.16074332171893135,
+   "ticker": "SUPN",
+   "vintage": 43.05
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.13,
+   "obs_date": "2026-10-07",
+   "perma": "US000000002711",
+   "rel": 0.16074332171893135,
+   "ticker": "SUPN",
+   "vintage": 43.05
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.82,
+   "obs_date": "2026-09-25",
+   "perma": "US000000002711",
+   "rel": 0.16033755274261596,
+   "ticker": "SUPN",
+   "vintage": 42.66
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.82,
+   "obs_date": "2026-09-25",
+   "perma": "US000000002711",
+   "rel": 0.16033755274261596,
+   "ticker": "SUPN",
+   "vintage": 42.66
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.83,
+   "obs_date": "2026-10-09",
+   "perma": "US000000002711",
+   "rel": 0.16029997656433104,
+   "ticker": "SUPN",
+   "vintage": 42.67
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.83,
+   "obs_date": "2026-10-09",
+   "perma": "US000000002711",
+   "rel": 0.16029997656433104,
+   "ticker": "SUPN",
+   "vintage": 42.67
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.33,
+   "obs_date": "2026-10-22",
+   "perma": "US000000002711",
+   "rel": 0.16020917518421685,
+   "ticker": "SUPN",
+   "vintage": 42.07
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.33,
+   "obs_date": "2026-10-22",
+   "perma": "US000000002711",
+   "rel": 0.16020917518421685,
+   "ticker": "SUPN",
+   "vintage": 42.07
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.45,
+   "obs_date": "2026-10-08",
+   "perma": "US000000002711",
+   "rel": 0.1587565258661604,
+   "ticker": "SUPN",
+   "vintage": 42.14
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.45,
+   "obs_date": "2026-10-08",
+   "perma": "US000000002711",
+   "rel": 0.1587565258661604,
+   "ticker": "SUPN",
+   "vintage": 42.14
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.99,
+   "obs_date": "2026-10-05",
+   "perma": "US000000002711",
+   "rel": 0.15832553788587456,
+   "ticker": "SUPN",
+   "vintage": 42.76
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.99,
+   "obs_date": "2026-10-05",
+   "perma": "US000000002711",
+   "rel": 0.15832553788587456,
+   "ticker": "SUPN",
+   "vintage": 42.76
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 36.06,
+   "obs_date": "2026-10-12",
+   "perma": "US000000002711",
+   "rel": 0.15767344078486334,
+   "ticker": "SUPN",
+   "vintage": 42.81
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 36.06,
+   "obs_date": "2026-10-12",
+   "perma": "US000000002711",
+   "rel": 0.15767344078486334,
+   "ticker": "SUPN",
+   "vintage": 42.81
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.25,
+   "obs_date": "2026-10-29",
+   "perma": "US000000002711",
+   "rel": 0.1575047801147228,
+   "ticker": "SUPN",
+   "vintage": 41.84
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.25,
+   "obs_date": "2026-10-29",
+   "perma": "US000000002711",
+   "rel": 0.1575047801147228,
+   "ticker": "SUPN",
+   "vintage": 41.84
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.71,
+   "obs_date": "2026-10-02",
+   "perma": "US000000002711",
+   "rel": 0.15738555922605002,
+   "ticker": "SUPN",
+   "vintage": 42.38
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.71,
+   "obs_date": "2026-10-02",
+   "perma": "US000000002711",
+   "rel": 0.15738555922605002,
+   "ticker": "SUPN",
+   "vintage": 42.38
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.42,
+   "obs_date": "2026-10-13",
+   "perma": "US000000002711",
+   "rel": 0.15686741252082825,
+   "ticker": "SUPN",
+   "vintage": 42.01
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.42,
+   "obs_date": "2026-10-13",
+   "perma": "US000000002711",
+   "rel": 0.15686741252082825,
+   "ticker": "SUPN",
+   "vintage": 42.01
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.77,
+   "obs_date": "2026-10-20",
+   "perma": "US000000002711",
+   "rel": 0.15668202764976946,
+   "ticker": "SUPN",
+   "vintage": 41.23
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.77,
+   "obs_date": "2026-10-20",
+   "perma": "US000000002711",
+   "rel": 0.15668202764976946,
+   "ticker": "SUPN",
+   "vintage": 41.23
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 35.37,
+   "obs_date": "2026-10-30",
+   "perma": "US000000002711",
+   "rel": 0.1562500000000001,
+   "ticker": "SUPN",
+   "vintage": 41.92
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 35.37,
+   "obs_date": "2026-10-30",
+   "perma": "US000000002711",
+   "rel": 0.1562500000000001,
+   "ticker": "SUPN",
+   "vintage": 41.92
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.79,
+   "obs_date": "2026-10-21",
+   "perma": "US000000002711",
+   "rel": 0.15578743023537978,
+   "ticker": "SUPN",
+   "vintage": 41.21
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.79,
+   "obs_date": "2026-10-21",
+   "perma": "US000000002711",
+   "rel": 0.15578743023537978,
+   "ticker": "SUPN",
+   "vintage": 41.21
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.77,
+   "obs_date": "2026-10-28",
+   "perma": "US000000002711",
+   "rel": 0.15360272638753636,
+   "ticker": "SUPN",
+   "vintage": 41.08
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.77,
+   "obs_date": "2026-10-28",
+   "perma": "US000000002711",
+   "rel": 0.15360272638753636,
+   "ticker": "SUPN",
+   "vintage": 41.08
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.47,
+   "obs_date": "2026-10-23",
+   "perma": "US000000002711",
+   "rel": 0.15307125307125313,
+   "ticker": "SUPN",
+   "vintage": 40.7
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.47,
+   "obs_date": "2026-10-23",
+   "perma": "US000000002711",
+   "rel": 0.15307125307125313,
+   "ticker": "SUPN",
+   "vintage": 40.7
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.72,
+   "obs_date": "2026-10-27",
+   "perma": "US000000002711",
+   "rel": 0.15234375,
+   "ticker": "SUPN",
+   "vintage": 40.96
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.72,
+   "obs_date": "2026-10-27",
+   "perma": "US000000002711",
+   "rel": 0.15234375,
+   "ticker": "SUPN",
+   "vintage": 40.96
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.56,
+   "obs_date": "2026-10-26",
+   "perma": "US000000002711",
+   "rel": 0.152317880794702,
+   "ticker": "SUPN",
+   "vintage": 40.77
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.56,
+   "obs_date": "2026-10-26",
+   "perma": "US000000002711",
+   "rel": 0.152317880794702,
+   "ticker": "SUPN",
+   "vintage": 40.77
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 33.62,
+   "obs_date": "2026-10-15",
+   "perma": "US000000002711",
+   "rel": 0.15036643922163262,
+   "ticker": "SUPN",
+   "vintage": 39.57
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 33.62,
+   "obs_date": "2026-10-15",
+   "perma": "US000000002711",
+   "rel": 0.15036643922163262,
+   "ticker": "SUPN",
+   "vintage": 39.57
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 33.87,
+   "obs_date": "2026-10-19",
+   "perma": "US000000002711",
+   "rel": 0.14984939759036153,
+   "ticker": "SUPN",
+   "vintage": 39.84
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 33.87,
+   "obs_date": "2026-10-19",
+   "perma": "US000000002711",
+   "rel": 0.14984939759036153,
+   "ticker": "SUPN",
+   "vintage": 39.84
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 34.16,
+   "obs_date": "2026-10-14",
+   "perma": "US000000002711",
+   "rel": 0.14982578397212554,
+   "ticker": "SUPN",
+   "vintage": 40.18
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 34.16,
+   "obs_date": "2026-10-14",
+   "perma": "US000000002711",
+   "rel": 0.14982578397212554,
+   "ticker": "SUPN",
+   "vintage": 40.18
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 32.45,
+   "obs_date": "2026-10-16",
+   "perma": "US000000002711",
+   "rel": 0.14334741288278774,
+   "ticker": "SUPN",
+   "vintage": 37.88
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 32.45,
+   "obs_date": "2026-10-16",
+   "perma": "US000000002711",
+   "rel": 0.14334741288278774,
+   "ticker": "SUPN",
+   "vintage": 37.88
+  },
+  {
+   "class": "same_evening",
+   "field": "first_value",
+   "grid": 0.411,
+   "obs_date": "2026-11-13",
+   "perma": "US000000037227",
+   "rel": 0.06590909090909092,
+   "ticker": "DYNR",
+   "vintage": 0.44
+  },
+  {
+   "class": "same_evening",
+   "field": "latest_value",
+   "grid": 0.411,
+   "obs_date": "2026-11-13",
+   "perma": "US000000037227",
+   "rel": 0.06590909090909092,
+   "ticker": "DYNR",
+   "vintage": 0.44
+  },
+  {
+   "class": "same_evening",
+   "field": "value_at_d",
+   "grid": 0.411,
+   "obs_date": "2026-11-13",
+   "perma": "US000000037227",
+   "rel": 0.06590909090909092,
+   "ticker": "DYNR",
+   "vintage": 0.44
+  },
+  {
+   "class": "same_evening",
+   "field": "first_value",
+   "grid": 0.42,
+   "obs_date": "2026-11-10",
+   "perma": "US000000037227",
+   "rel": 0.021897810218977964,
+   "ticker": "DYNR",
+   "vintage": 0.41100000000000003
+  },
+  {
+   "class": "same_evening",
+   "field": "latest_value",
+   "grid": 0.42,
+   "obs_date": "2026-11-10",
+   "perma": "US000000037227",
+   "rel": 0.021897810218977964,
+   "ticker": "DYNR",
+   "vintage": 0.41100000000000003
+  },
+  {
+   "class": "same_evening",
+   "field": "value_at_d",
+   "grid": 0.42,
+   "obs_date": "2026-11-10",
+   "perma": "US000000037227",
+   "rel": 0.021897810218977964,
+   "ticker": "DYNR",
+   "vintage": 0.41100000000000003
+  },
+  {
+   "class": "same_evening",
+   "field": "first_value",
+   "grid": 4.35,
+   "obs_date": "2026-11-11",
+   "perma": "US000000009691",
+   "rel": 0.018058690744921058,
+   "ticker": "FNMA",
+   "vintage": 4.43
+  },
+  {
+   "class": "same_evening",
+   "field": "latest_value",
+   "grid": 4.35,
+   "obs_date": "2026-11-11",
+   "perma": "US000000009691",
+   "rel": 0.018058690744921058,
+   "ticker": "FNMA",
+   "vintage": 4.43
+  },
+  {
+   "class": "same_evening",
+   "field": "value_at_d",
+   "grid": 4.35,
+   "obs_date": "2026-11-11",
+   "perma": "US000000009691",
+   "rel": 0.018058690744921058,
+   "ticker": "FNMA",
+   "vintage": 4.43
+  },
+  {
+   "class": "same_evening",
+   "field": "first_value",
+   "grid": 4.77,
+   "obs_date": "2026-09-18",
+   "perma": "US000000001726",
+   "rel": 0.00845665961945019,
+   "ticker": "FMCC",
+   "vintage": 4.73
+  },
+  {
+   "class": "same_evening",
+   "field": "latest_value",
+   "grid": 4.77,
+   "obs_date": "2026-09-18",
+   "perma": "US000000001726",
+   "rel": 0.00845665961945019,
+   "ticker": "FMCC",
+   "vintage": 4.73
+  },
+  {
+   "class": "same_evening",
+   "field": "value_at_d",
+   "grid": 4.77,
+   "obs_date": "2026-09-18",
+   "perma": "US000000001726",
+   "rel": 0.00845665961945019,
+   "ticker": "FMCC",
+   "vintage": 4.73
+  },
+  {
+   "class": "same_evening",
+   "field": "first_value",
+   "grid": 76.36,
+   "obs_date": "2026-11-17",
+   "perma": "US000000042613",
+   "rel": 0.00831168831168827,
+   "ticker": "CSBB",
+   "vintage": 77.0
+  },
+  {
+   "class": "same_evening",
+   "field": "latest_value",
+   "grid": 76.36,
+   "obs_date": "2026-11-17",
+   "perma": "US000000042613",
+   "rel": 0.00831168831168827,
+   "ticker": "CSBB",
+   "vintage": 77.0
+  },
+  {
+   "class": "same_evening",
+   "field": "value_at_d",
+   "grid": 76.36,
+   "obs_date": "2026-11-17",
+   "perma": "US000000042613",
+   "rel": 0.00831168831168827,
+   "ticker": "CSBB",
+   "vintage": 77.0
+  },
+  {
+   "class": "after_deadline",
+   "field": "first_value",
+   "grid": 0.0601,
+   "obs_date": "2026-11-05",
+   "perma": "US000000151010",
+   "rel": 0.0016666666666667052,
+   "ticker": "KPTI",
+   "vintage": 0.06
+  },
+  {
+   "class": "after_deadline",
+   "field": "latest_value",
+   "grid": 0.0601,
+   "obs_date": "2026-11-05",
+   "perma": "US000000151010",
+   "rel": 0.0016666666666667052,
+   "ticker": "KPTI",
+   "vintage": 0.06
+  }
+ ],
+ "disagreements_total": 91,
+ "ended_2026": {
+  "companies_compared": 87,
+  "companies_compared_in_tail": 52,
+  "companies_disagreeing_in_tail": [
+   "KPTI",
+   "SUPN"
+  ],
+  "companies_ended_2026_with_a_file": 696,
+  "keys_compared_in_tail": 1639,
+  "keys_disagreeing_in_tail": 38
+ },
+ "generation": "g-55610e7331c3126c",
+ "hash_mismatches": 0,
+ "keys_outside_window": 0,
+ "keys_read": 457038,
+ "no_vintage_row": 394,
+ "panel_manifest_sha256": "6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea",
+ "receipt": "g15_vintage_vs_held",
+ "tickers_compared": 2726,
+ "tolerance_rel": 1e-09,
+ "unmatched_ticker": 0,
+ "unmatched_tickers": 0,
+ "window": [
+  "2026-01-01",
+  "2026-11-19"
+ ]
+}

@@ -18,6 +18,7 @@ from .helpers import (
     _get_series_latest,
     compute_changes,
     dominant_confidence,
+    retire_cut_feed_node,
 )
 from .types import FlowLayer, FlowNode
 
@@ -311,7 +312,7 @@ def build_retail_layer(engine: Engine, as_of: date | None = None) -> FlowLayer:
         _build_consumer_sentiment_node(engine, as_of),
         _build_retail_fund_flows_node(engine, as_of),
         _build_prediction_markets_node(engine, as_of),
-        _build_qq_wsb_sentiment(engine, as_of),
+        retire_cut_feed_node(_build_qq_wsb_sentiment(engine, as_of)),
     ]
 
     conf = dominant_confidence(nodes)

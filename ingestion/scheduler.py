@@ -280,7 +280,7 @@ def _extract_rows_inserted(result: Any) -> int | None:
     Materialization totals preserve unknown commit counts as None; a SUMMARY
     may not hide deferred leaves or promote a known subtotal to a full total.
     """
-    from ingestion.smart_scheduler import _extract_rows
+    from ingestion.puller_run import extract_rows as _extract_rows
 
     return _extract_rows(result)
 
@@ -335,12 +335,22 @@ def _get_incremental_start(db_engine: Engine, source_name: str, overlap_days: in
 # the pull onto its own daemon thread, started from its own schedule slot,
 # so even a slow run can never hold the loop again.
 #
-# 23:30 UTC is 19:30 EDT / 18:30 EST: after the 18:00 ET cut-off
-# pull_incremental uses to decide the day's EOD bar should exist, year
-# round. Weekdays only; a holiday run finds every ticker current and ends
-# in seconds. grid-hermes' SmartScheduler "tiingo" entry (4h) is the
-# backstop for a missed slot; both share one advisory lock.
-TIINGO_PRICES_SLOT_UTC = "23:30"
+# 20:05 America/New_York (00:05 UTC in EDT, 01:05 UTC in EST), Monday to
+# Friday on the New York calendar. It was 23:30 UTC (19:30 EDT / 18:30 EST)
+# until 2026-12-15: that put the whole run inside the forward-D1 price
+# capture's 18:10 ET run in winter and beside its 19:20 run in summer, on the
+# same Tiingo key (~4 req/s here plus up to 5 req/s there, above Tiingo's ~5
+# req/s guidance; GRID #1129, owner decision on the #1709 review). 20:05 is
+# after D (20:00 ET), when the capture has ended, after the 18:00 ET cut-off
+# pull_incremental uses to decide the day's EOD bar should exist, and outside
+# the 03:30-10:30 UTC pg_dump window, year round. A holiday run finds every
+# ticker current and ends in seconds. grid-hermes' SmartScheduler "tiingo"
+# entry (4h) is the backstop for a missed slot; both share one advisory lock,
+# and the backstop is held 18:00-20:15 New York
+# (smart_scheduler.tiingo_backstop_held) so it does not do the pull inside
+# the capture's window instead.
+TIINGO_PRICES_SLOT = "20:05"
+TIINGO_PRICES_SLOT_TZ = "America/New_York"
 TIINGO_PRICES_JOB = "Tiingo_Prices"
 
 _tiingo_worker: threading.Thread | None = None
@@ -407,7 +417,7 @@ def run_tiingo_prices(db_engine: Engine, puller: Any | None = None) -> dict[str,
                             "FAILED", 0, f"{type(exc).__name__}: {exc}")
         return {"status": "FAILED", "error": str(exc)}
 
-    from ingestion.smart_scheduler import _classify_outcome
+    from ingestion.puller_run import classify_outcome as _classify_outcome
 
     status, rows, note = _classify_outcome(result)
     normalized = dict(result) if isinstance(result, dict) else {}
@@ -477,8 +487,8 @@ def start_tiingo_prices_worker(db_engine: Engine) -> bool:
 #     tracked under server_setup/). Operator receipt 2026-10-19T06:53Z: it is
 #     ENABLED and ACTIVE (LIVE), last run 06:30:56Z SUCCESS. Until it is
 #     disabled it keeps writing old-semantics rows every 30 minutes.
-# This job (weekdays 23:15 UTC, after the 22:00Z domestic slot, 15 min before
-# the 23:30Z Tiingo slot, outside the 03:30-10:30Z pg_dump window) is a
+# This job (weekdays 23:15 UTC, after the 22:00Z domestic slot, before the
+# 20:05 New York Tiingo slot, outside the 03:30-10:30Z pg_dump window) is a
 # scheduler-native caller, not a claim that it is the only one. The budget
 # matches Hermes's SQL-class task budget (DAILY_INTEL_SQL_TASK_BUDGET_S = 60):
 # sync_all runs on a worker thread so a hung statement can never hold the
@@ -918,7 +928,7 @@ def run_pull_group(
                 #                   error_message; last_pull_at untouched;
                 #   PARTIAL      -> preserved with committed rows, nonfresh;
                 #   SUCCESS      -> complete coverage with positive writes.
-                from ingestion.smart_scheduler import _classify_outcome
+                from ingestion.puller_run import classify_outcome as _classify_outcome
 
                 outcome, rows, note = _classify_outcome(result)
                 ctx.record_rows(rows)
@@ -950,7 +960,7 @@ def run_pull_group(
                 summary["partial_count"] = summary.get("partial_count", 0) + 1
                 continue
 
-            from ingestion.smart_scheduler import _puller_owns_catalog
+            from ingestion.puller_run import puller_owns_catalog as _puller_owns_catalog
             if not _puller_owns_catalog(source_name or puller_name, puller_instance):
                 _touch_source_catalog_last_pull(
                     db_engine,
@@ -1111,10 +1121,18 @@ def _get_pullers_for_group(
             pullers.append(("NYFed", NYFedPuller(db_engine), "pull_all", {}))
         except Exception as exc:
             log.warning("NYFed puller init failed: {err}", err=str(exc))
-        # Congressional trading disclosures (daily check, ~45-day lag)
+        # Congressional trading disclosures (daily check, ~45-day lag).
+        # Honors the SmartScheduler registry hold (retired 2026-12-06: the
+        # trades came from QuiverQuant, which the owner cancelled; see
+        # ingestion/retired_feeds.py). Lift the "congressional" hold to restore.
         try:
-            from ingestion.altdata.congressional import CongressionalTradingPuller
-            pullers.append(("Congress_Trading", CongressionalTradingPuller(db_engine), "pull_all", {"days_back": 7}))
+            from ingestion.smart_scheduler import hold_reason_for
+            _congress_hold = hold_reason_for("congressional")
+            if _congress_hold:
+                log.info("Congressional trading held: {r}", r=_congress_hold)
+            else:
+                from ingestion.altdata.congressional import CongressionalTradingPuller
+                pullers.append(("Congress_Trading", CongressionalTradingPuller(db_engine), "pull_all", {"days_back": 7}))
         except Exception as exc:
             log.warning("Congressional trading puller init failed: {err}", err=str(exc))
         # Congress.gov legislation tracker — bills, hearings, votes (daily)
@@ -2226,7 +2244,7 @@ def _run_yfinance_daily(
         # here) — each item now also carries an "outcome" key (Check 1a,
         # fable-hermes-repair-bound follow-up review, 2026-09-19):
         # "inserted" | "duplicate_only" | "no_data" | "error".
-        from ingestion.smart_scheduler import _classify_outcome
+        from ingestion.puller_run import classify_outcome as _classify_outcome
         from ingestion.pull_context import PullContext
         # Target attribution describes intent, not proof of a qualified raw row.
         attribution = (
@@ -2626,8 +2644,8 @@ def start_scheduler() -> None:
     - Weekly SEC velocity on Sundays at 10:00 AM
 
     Tiingo daily prices:
-    - Weekdays at TIINGO_PRICES_SLOT_UTC on their own worker thread (never
-      inside the sequential loop; see start_tiingo_prices_worker)
+    - Weekdays at TIINGO_PRICES_SLOT New York time (20:05) on their own worker
+      thread (never inside the sequential loop; see start_tiingo_prices_worker)
 
     International/trade/physical:
     - Daily at 8:00 PM ET on weekdays (ECB, BCB, MAS, AKShare, EDINET, etc.)
@@ -2740,9 +2758,11 @@ def start_scheduler() -> None:
             )
 
         # Tiingo daily prices: own slot, own worker thread (never blocks
-        # this loop -- see TIINGO_PRICES_SLOT_UTC).
+        # this loop -- see TIINGO_PRICES_SLOT). The weekday is New York's:
+        # schedule (1.2.2, the pinned version) computes the day and the time
+        # in the slot's zone, so Friday 20:05 New York fires on Saturday UTC.
         for day in ["monday", "tuesday", "wednesday", "thursday", "friday"]:
-            getattr(schedule.every(), day).at(TIINGO_PRICES_SLOT_UTC, "UTC").do(
+            getattr(schedule.every(), day).at(TIINGO_PRICES_SLOT, TIINGO_PRICES_SLOT_TZ).do(
                 start_tiingo_prices_worker, ext_engine
             )
 

@@ -6,6 +6,8 @@
 #   bash cutover.sh plan        read-only: each unit's current ExecStart and the 3.14 one (default)
 #   bash cutover.sh apply       write the drop-ins, daemon-reload, restart the units that are active now
 #   bash cutover.sh rollback    remove every py314.conf drop-in, daemon-reload, restart the units that are active now
+#                               (grid-api, grid-hermes, grid-scheduler, grid-coordinator and grid-worker stay on 3.14:
+#                               their base units in server_setup/ name the venv interpreter themselves)
 #   bash cutover.sh status      which units carry the drop-in, their state and restart counts
 #
 # Run on grid-svr as grid (apply/rollback use the grid user's sudo for the drop-ins and systemctl). The unit list is

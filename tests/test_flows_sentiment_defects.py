@@ -66,6 +66,7 @@ def _make_engine(*, preserve_ts_text: bool = False):
     )
     Table(
         "raw_series", md,
+        Column("id", Integer, primary_key=True),  # production has one; the ETF read's id tiebreak uses it
         Column("series_id", String, nullable=False),
         Column("source_id", Integer, ForeignKey("source_catalog.id"), nullable=False),
         Column("obs_date", Date, nullable=False),
@@ -471,7 +472,7 @@ def test_unsigned_darkpool_and_etf_are_neutral_unless_signed_measure_exists():
         payload={"ticker": "QQQ", "net_flow": -350_000_000.0},
     )
 
-    etf_flows = dollar_flows._normalize_etf_flows(engine, days=30)
+    etf_flows = dollar_flows._normalize_etf_flows(engine, days=30, as_of=dollar_flows._utc_today())
     assert len(etf_flows) == 2
     by_t = {f["ticker"]: f for f in etf_flows}
     assert by_t["SPY"]["direction"] == "neutral"

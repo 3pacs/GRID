@@ -1,6 +1,13 @@
 {
   "schema": "m2-outcome-lineage-map/0",
-  "status": "DRAFT_UNREVIEWED",
+  "status": "ADOPTED",
+  "adoption": {
+    "adopted_on": "2026-12-11",
+    "decision": "https://github.com/3pacs/GRID/issues/960#issuecomment-7531556855",
+    "research_owner": "Claude",
+    "reviewer_pass": {"review": "6034359855", "head": "cbc734ee"},
+    "reviewed_text_from": "## 1. What already exists"
+  },
   "issue": "https://github.com/3pacs/GRID/issues/960",
   "document": "docs/research/m2-outcome-lineage-protocol-v0.md",
   "authorises": [],

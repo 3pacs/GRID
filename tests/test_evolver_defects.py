@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from oracle import model_families
 from oracle.model_evolver import ModelEvolver
 from oracle.trace_evolver import (
     EvolutionGate,
@@ -291,6 +292,18 @@ def _pred_id(index: int, pred: dict[str, Any]) -> str:
     return str(pred.get("id") or f"op-{index}")
 
 
+#: Readable features per family for these offline evolvers: every family the
+#: fixtures use can be read and vote (tests/test_model_families.py covers
+#: families that cannot).
+_READABLE = {f: model_families.FamilyReach(features=10, directional=5)
+             for f in ("credit", "equity", "flows", "rates", "sentiment", "vol")}
+
+
+@pytest.fixture(autouse=True)
+def _readable_families(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_families, "family_reach", lambda engine, as_of=None: dict(_READABLE))
+
+
 def _seed_two_active_models(db: FakeDB) -> None:
     db.models["flow_momentum"] = {
         "name": "flow_momentum",
@@ -444,6 +457,20 @@ class TestDefect2FunctionalClones:
         assert db.inserts == []
 
     def test_model_evolver_from_hypothesis_refuses_empty_signal_families(self):
+        """Sources that measure no readable family give empty families: nothing is staged."""
+        db = FakeDB()
+        _seed_two_active_models(db)
+        db.hypotheses = [
+            ("hyp-001", "Sleuth leads equities", json.dumps([{"source": "sleuth"}]), 0.8),
+        ]
+        evolver = ModelEvolver(db)  # type: ignore[arg-type]
+
+        created = evolver._from_hypothesis()
+        assert created is None
+        assert db.inserts == []
+
+    def test_model_evolver_from_hypothesis_derives_families_from_its_sources(self):
+        """2026-12-01: hypothesis seeds were written with signal_families = []; now they read what they measure."""
         db = FakeDB()
         _seed_two_active_models(db)
         db.hypotheses = [
@@ -452,8 +479,9 @@ class TestDefect2FunctionalClones:
         evolver = ModelEvolver(db)  # type: ignore[arg-type]
 
         created = evolver._from_hypothesis()
-        assert created is None
-        assert db.inserts == []
+        assert created == "hyp_hyp-001"
+        _sql, params = db.inserts[0]
+        assert json.loads(params["fam"]) == ["rates"]
 
     def test_trace_evolver_refuses_adjust_horizon_in_gate_and_apply(self):
         db = FakeDB()

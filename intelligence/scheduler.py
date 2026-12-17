@@ -467,6 +467,9 @@ def run_intelligence_loop() -> None:
         drifted apart, so the names the Long Plays board exists to
         surface could never earn sweep coverage: the board's coverage
         gate asked the sweep about tickers the sweep had never scored.
+
+        Ranking only (GRID #1423): the sweep has no point-in-time price,
+        so it never attempts the ticket stage and never issues a ticket.
         """
         try:
             from db import get_engine as _ge

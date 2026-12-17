@@ -392,6 +392,7 @@ def test_sector_detail_adds_provenance_without_changing_fields(api_engine, monke
     assert set(out["sector_metrics"]) == {
         "relative_strength_1m", "etf_flow_5d", "dark_pool_signal", "dark_pool_as_of",
         "dark_pool_reason", "congressional_activity", "insider_activity",
+        "etf_flow_5d_date", "etf_flow_5d_unit",                 # additive (slice F PR 2)
     }
     _assert_envelope(out, flows._PROV_SECTOR_DETAIL)
 
@@ -434,10 +435,31 @@ def test_congressional_future_rows_are_counted_not_treated_as_fresh():
 
 
 def test_future_dated_rows_do_not_hide_an_old_table():
+    # congressional_trades' feed (QuiverQuant) is retired, so an old table reads
+    # "retired"; the rule itself is unchanged for every other table.
     engine = FakeEngine({"congressional_trades": (300, TODAY - timedelta(days=12), CREATED, 41)})
     p = _prov(engine, "congressional_trades")
-    assert (p["unavailable"], p["reason"], p["age_days"]) == (True, "stale", 12)
+    assert (p["unavailable"], p["reason"], p["age_days"]) == (True, "retired", 12)
     assert p["future_dated_rows"] == 41
+
+
+def test_a_table_whose_feed_was_cut_reads_retired_not_stale():
+    """Owner 2026-12-06: QuiverQuant cancelled (ingestion/retired_feeds.py). Once
+    congressional_trades ages past its window it says the feed is retired, when
+    and why, and still reports what is there."""
+    engine = FakeEngine({"congressional_trades": (300, TODAY - timedelta(days=30), CREATED, 0)})
+    p = _prov(engine, "congressional_trades")
+    assert (p["unavailable"], p["reason"], p["age_days"]) == (True, "retired", 30)
+    assert p["feed"]["status"] == "retired" and p["feed"]["retired_on"] == "2026-12-06"
+    assert p["row_count"] == 300
+    # Within its window it is simply current history, with no feed note.
+    mp.clear_cache()
+    fresh = _prov(FakeEngine({"congressional_trades": (5, TODAY - timedelta(days=1), CREATED, 0)}),
+                  "congressional_trades")
+    assert fresh["reason"] is None and "feed" not in fresh
+    # Tables with a live feed keep the stale rule.
+    old = _prov(FakeEngine({"insider_trades": (5, TODAY - timedelta(days=30), CREATED)}), "insider_trades")
+    assert old["reason"] == "stale" and "feed" not in old
 
 
 def test_only_future_dated_rows_is_unavailable_not_fresh():

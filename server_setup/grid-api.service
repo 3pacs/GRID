@@ -1,14 +1,16 @@
 [Unit]
 Description=GRID Intelligence API
-After=network.target postgresql.service grid-llamacpp.service
+After=network.target postgresql.service grid-llamacpp-oracle.service
 Requires=postgresql.service
 
 [Service]
 Type=simple
 User=grid
-WorkingDirectory=/data/grid_v4/astrogrid_dedup
-EnvironmentFile=/data/grid_v4/astrogrid_dedup/.env
-ExecStart=/usr/bin/python3 -m uvicorn api.main:app --host 0.0.0.0 --port 8000
+WorkingDirectory=/home/grid/grid_v4/grid_repo
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+# Python 3.14 venv (deploy/python314). /usr/bin/python3 is the OS's 3.10, which GRID no longer supports; the
+# py314.conf drop-in repeats this line, so installing this file changes nothing on a host that has it.
+ExecStart=/data/grid_v4/grid_venv-314/bin/python -m uvicorn api.main:app --host 0.0.0.0 --port 8000
 Restart=always
 RestartSec=10
 StandardOutput=append:/data/grid/logs/api.log

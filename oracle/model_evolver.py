@@ -26,6 +26,14 @@ With 305 active models, one cycle could retire up to 255 through the cap alone.
 Whether the cycle should do this is Anik's decision before it is enabled.
 tests/test_evolver_defects.py::TestModelEvolverRosterPin pins the behaviour, so
 a change has to be deliberate.
+
+Feature families (2026-12-01): every model this evolver stages has feature
+families the engine can read. A hypothesis seed, and a mutation of a parent
+without families, derive them from the model's signal sources
+(``oracle.model_families.derive_families``); every insert is refused unless
+its families give at least 3 readable signals and one with a direction
+(``model_fitness``, the engine's own exits). Until then hypothesis seeds were
+written with ``signal_families = []`` (303 of 305 active models on 12-01).
 """
 
 from __future__ import annotations
@@ -36,6 +44,8 @@ from dataclasses import dataclass, field
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+from oracle import model_families
 
 MAX_ACTIVE_MODELS = 50
 MIN_PREDICTIONS_TO_SCORE = 10
@@ -86,7 +96,19 @@ class EvolveResult:
 
 
 class ModelEvolver:
-    def __init__(self, engine: Engine): self.engine = engine
+    def __init__(self, engine: Engine):
+        self.engine = engine
+        self._reach: dict | None = None
+
+    def _family_reach(self) -> dict:
+        """Readable features per family, read once per evolver (empty on error: nothing can be staged)."""
+        if self._reach is None:
+            try:
+                self._reach = model_families.family_reach(self.engine)
+            except Exception as e:
+                log.warning("ModelEvolver: family reach unavailable (failing closed): {e}", e=str(e))
+                self._reach = {}
+        return self._reach
 
     def evolve_cycle(self) -> dict:
         r = EvolveResult()
@@ -190,10 +212,13 @@ class ModelEvolver:
             rm = random.choice(new)
             new.remove(rm)
             note = f"removed {rm}"
+        # A parent without families (a pre-2026-12-01 hypothesis seed) gives its
+        # mutation the families its new sources measure.
+        families = parent_families or model_families.derive_families(new, self._family_reach())
         name = f"{_trunc(parent_name)}_mut_{_rand()}"
         inserted = self._insert(
             name=name, desc=f"Mutation of {parent_name}: {note}", sources=new,
-            families=parent_families, parent=parent_name,
+            families=families, parent=parent_name,
             created_by="evolver:mutation", parent_families=parent_families,
         )
         return name if inserted else None
@@ -222,7 +247,8 @@ class ModelEvolver:
         return name if inserted else None
 
     def _from_hypothesis(self) -> str | None:
-        # Fails closed (families=[] is refused as empty, creating nothing); the 301 existing evolver:hypothesis models are untouched.
+        # Families come from what the evidence's sources measure; a hypothesis whose
+        # sources measure no readable family is refused (nothing is staged).
         try:
             with self.engine.connect() as conn:
                 rows = conn.execute(text("""
@@ -248,7 +274,8 @@ class ModelEvolver:
             if not sources: sources = self._available_sources()[:3]
             inserted = self._insert(
                 name=name, desc=f"Hypothesis {str(hid)[:12]}: {str(thesis)[:100]}",
-                sources=sources, families=[], parent=None, created_by="evolver:hypothesis",
+                sources=sources, families=model_families.derive_families(sources, self._family_reach()),
+                parent=None, created_by="evolver:hypothesis",
             )
             if inserted:
                 return name
@@ -324,6 +351,15 @@ class ModelEvolver:
         is_clone, reason = self._is_functional_clone(families, parent_families=parent_families)
         if is_clone:
             log.info("ModelEvolver: refusing to create '{n}' — {r}", n=name, r=reason)
+            return False
+        fitness = model_families.model_fitness(families, self._family_reach())
+        if not fitness.can_vote:
+            log.info(
+                "ModelEvolver: refusing to create '{n}' — families {f} give {k} readable signal(s), "
+                "{d} directional (needs >= {m} and one directional)",
+                n=name, f=list(fitness.families), k=fitness.features, d=fitness.directional,
+                m=model_families.MIN_SIGNALS,
+            )
             return False
         shadow_desc = _tag_shadow_description(desc)
         canon_families = list(_canonical_families(families))

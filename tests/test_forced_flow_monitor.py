@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
 
 from intelligence.forced_flow_monitor import (
-    FOMC_DATES_2026,
+    CalendarCoverageError,
     CalendarEvent,
+    CalendarWindow,
+    FomcSchedule,
     ForcedFlowThreshold,
     GammaRegimeSnapshot,
     MorningBriefing,
-    _last_business_day,
     _third_friday,
-    _trading_days_between,
     build_morning_briefing,
+    calendar_window,
+    load_fomc_schedule,
     build_posture,
     check_gamma_regime,
     run_forced_flow_cycle,
@@ -45,37 +47,6 @@ def test_third_friday_always_friday():
     """The computed date is always a Friday across all 12 months of 2026."""
     for month in range(1, 13):
         assert _third_friday(2026, month).weekday() == 4
-
-
-@pytest.mark.unit
-def test_last_business_day_skips_weekends():
-    """Last business day of May 2026 — May 31 is Sunday, so should be Fri May 29."""
-    result = _last_business_day(2026, 5)
-    assert result == date(2026, 5, 29)
-    assert result.weekday() < 5
-
-
-@pytest.mark.unit
-def test_last_business_day_end_of_year():
-    """Dec 2026 last biz day: Dec 31 2026 is a Thursday, should be Dec 31."""
-    result = _last_business_day(2026, 12)
-    assert result == date(2026, 12, 31)
-
-
-@pytest.mark.unit
-def test_trading_days_between_basic():
-    """Mon → Fri is 4 trading days."""
-    mon = date(2026, 4, 13)  # Monday
-    fri = date(2026, 4, 17)  # Friday
-    assert _trading_days_between(mon, fri) == 4
-
-
-@pytest.mark.unit
-def test_trading_days_between_skips_weekend():
-    """Fri → Mon is 1 trading day (weekend skipped)."""
-    fri = date(2026, 4, 17)
-    mon = date(2026, 4, 20)
-    assert _trading_days_between(fri, mon) == 1
 
 
 # ── Calendar enumeration ────────────────────────────────────────────────
@@ -112,12 +83,103 @@ def test_upcoming_events_includes_jheqx_roll():
 
 @pytest.mark.unit
 def test_upcoming_events_includes_fomc():
-    """FOMC dates from the hardcoded 2026 list appear when in range."""
-    # Pick a ref date 5 days before a known FOMC
-    fomc = FOMC_DATES_2026[0]  # Jan 28
-    ref = date(fomc.year, fomc.month, fomc.day - 5)
-    events = upcoming_calendar_events(ref_date=ref, lookahead_days=10)
-    assert any(e.kind == "FOMC" and e.event_date == fomc for e in events)
+    """FOMC statement days come from the Fed-sourced release-dates file."""
+    events = upcoming_calendar_events(ref_date=date(2026, 1, 23), lookahead_days=10)
+    assert any(e.kind == "FOMC" and e.event_date == date(2026, 1, 28) for e in events)
+
+
+# ── Calendar sources (D0 gap G12): XNYS Sessions and the FOMC table ────────
+
+
+def _fomc(*days: date, start: date = date(2026, 1, 1)) -> FomcSchedule:
+    return FomcSchedule(days=tuple(days), covers_from=start, covers_through=max(days),
+                        source="test", sha256="0" * 64)
+
+
+@pytest.mark.unit
+def test_a_holiday_is_not_a_trading_day():
+    """Thanksgiving 2026-11-26 is skipped: the FOMC statement on 12-09 is the 10th Session after 11-24,
+    where weekday arithmetic counted 11 and the 10-day window would have missed it."""
+    w = calendar_window(date(2026, 11, 24), 10)
+    assert w.horizon == date(2026, 12, 9)
+    fomc = next(e for e in w.events if e.kind == "FOMC")
+    assert (fomc.event_date, fomc.trading_days_out) == (date(2026, 12, 9), 10)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("ref", "expiry", "kind"), [
+    (date(2027, 6, 10), date(2027, 6, 17), "QUARTERLY_OPEX"),   # Juneteenth observed Fri 2027-06-18
+    (date(2025, 4, 10), date(2025, 4, 17), "MONTHLY_OPEX"),     # Good Friday 2025-04-18
+])
+def test_opex_moves_to_the_session_before_a_closed_third_friday(ref, expiry, kind):
+    events = upcoming_calendar_events(ref, 10)
+    assert [e.event_date for e in events if e.kind == kind] == [expiry]
+    assert _third_friday(expiry.year, expiry.month) == expiry + timedelta(days=1)
+
+
+@pytest.mark.unit
+def test_an_early_close_is_carried_from_the_manifest():
+    """The day after Thanksgiving closes at 13:00 ET; the window lists it and an event on it says so."""
+    w = calendar_window(date(2026, 11, 24), 10)
+    assert w.early_closes == [{"date": "2026-11-27", "close_et": "13:00"}]
+    assert all(e.close_et == "16:00" for e in w.events)
+    ev = upcoming_calendar_events(date(2026, 11, 24), 10, fomc=_fomc(date(2026, 11, 27), date(2026, 12, 9)))
+    early = next(e for e in ev if e.event_date == date(2026, 11, 27))
+    assert (early.close_et, early.trading_days_out) == ("13:00", 2)
+    assert early.label.endswith("early close 13:00 ET")
+    assert early.to_dict()["close_et"] == "13:00"
+
+
+@pytest.mark.unit
+def test_the_window_crosses_a_year_boundary():
+    """From 2026-12-28: the 2026 Q4 roll on 12-31, New Year's Day closed, January OPEX in 2027."""
+    w = calendar_window(date(2026, 12, 28), 15)
+    assert w.horizon == date(2027, 1, 20)          # 15 Sessions: Jan 1 and MLK day (Jan 18) skipped
+    got = {(e.kind, e.event_date, e.trading_days_out) for e in w.events}
+    assert ("JHEQX_ROLL", date(2026, 12, 31), 3) in got
+    assert ("MONTHLY_OPEX", date(2027, 1, 15), 13) in got   # weekdays would say 14
+
+
+@pytest.mark.unit
+def test_a_window_past_the_fomc_table_refuses():
+    """Past the last listed statement day the FOMC answer is unknown, never "no FOMC"."""
+    table = _fomc(date(2026, 12, 9))
+    assert [e.event_date for e in upcoming_calendar_events(date(2026, 11, 24), 10, fomc=table)
+            if e.kind == "FOMC"] == [date(2026, 12, 9)]
+    with pytest.raises(CalendarCoverageError, match="FOMC schedule covers"):
+        upcoming_calendar_events(date(2026, 11, 25), 10, fomc=table)
+    with pytest.raises(CalendarCoverageError, match="FOMC schedule covers"):
+        upcoming_calendar_events(date(2026, 11, 24), 10, fomc=_fomc(date(2026, 12, 9), start=date(2026, 11, 25)))
+
+
+@pytest.mark.unit
+def test_the_real_fomc_table_refuses_past_its_last_listed_day():
+    table = load_fomc_schedule()
+    assert table.days[0] >= table.covers_from and table.covers_through == table.days[-1]
+    assert {date(2026, 12, 9), date(2024, 11, 7), date(2020, 4, 29)} <= set(table.days)
+    with pytest.raises(CalendarCoverageError):
+        table.between(table.covers_through - timedelta(days=5), table.covers_through + timedelta(days=1))
+
+
+@pytest.mark.unit
+def test_a_window_past_the_xnys_manifests_refuses():
+    with pytest.raises(CalendarCoverageError, match="outside the pinned XNYS calendar"):
+        calendar_window(date(2028, 1, 3), 10, fomc=_fomc(date(2028, 6, 1)))
+    with pytest.raises(CalendarCoverageError, match="run past the pinned XNYS calendar"):
+        calendar_window(date(2027, 12, 20), 10, fomc=_fomc(date(2028, 6, 1)))
+
+
+@pytest.mark.unit
+def test_an_fomc_day_that_is_not_a_session_refuses():
+    with pytest.raises(CalendarCoverageError, match="not an XNYS Session"):
+        upcoming_calendar_events(date(2026, 11, 24), 10, fomc=_fomc(date(2026, 11, 26), date(2026, 12, 9)))
+
+
+@pytest.mark.unit
+def test_lookahead_is_a_positive_session_count():
+    for bad in (0, -1, 1.5):
+        with pytest.raises(ValueError):
+            calendar_window(date(2026, 11, 24), bad)
 
 
 @pytest.mark.unit
@@ -413,8 +475,9 @@ def test_waterfall_cycle_no_alert_when_regime_unknown_from_missing_spot(mock_eng
         "intelligence.forced_flow_monitor.check_gamma_regime",
         return_value=unknown_regime,
     ), patch(
-        "intelligence.forced_flow_monitor.upcoming_calendar_events",
-        return_value=[],
+        "intelligence.forced_flow_monitor.calendar_window",
+        return_value=CalendarWindow(ref_date=date(2026, 9, 24), horizon=date(2026, 10, 8), events=[],
+                                    early_closes=[], provenance={}),
     ), patch(
         "intelligence.forced_flow_monitor.persist_briefing", return_value=1,
     ), patch(

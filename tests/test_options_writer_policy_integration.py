@@ -92,10 +92,13 @@ class IntegrationTests(unittest.TestCase):
         modules.start()
         self.addCleanup(modules.stop)
         self.adapter = definitions('ingestion/smart_scheduler.py', ['_OptionsSchedulerAdapter'], {})['_OptionsSchedulerAdapter']
-        self.lock = MagicMock()
-        self.lock.__enter__.side_effect = AssertionError('repair admitted')
+        # Repair admission is the repair ledger's in-flight claim (slice B, PR 1).
+        self.ledger = MagicMock()
+        self.ledger.claim.side_effect = AssertionError('repair admitted')
+        from scripts.hermes_repair_ledger import Refuse, source_key
         self.h = definitions('scripts/hermes_fixers.py', ['_retry_source', 'retry_not_fresh_reason'], {
-            '_REPAIRS_LOCK': self.lock,
+            '_ledger': lambda: self.ledger, '_utcnow': lambda: self.now,
+            'Refuse': Refuse, '_normalize_source_key': source_key,
             '_NOT_FRESH_OUTCOMES': frozenset({'SKIPPED', 'FAILED', 'PARTIAL', 'NO_NEW_DATA'}),
         })
 
@@ -179,7 +182,7 @@ class IntegrationTests(unittest.TestCase):
             r = self.h['_retry_source'](source, SyntheticEngine(), attempt=3, state=object())
             self.assert_refused(r)
             self.assertEqual(self.h['retry_not_fresh_reason'](r), 'puller reported SKIPPED')
-        self.lock.__enter__.assert_not_called()
+        self.ledger.claim.assert_not_called()
         self.constructor.assert_not_called()
 
     def test_legacy_hermes_reaches_existing_repair_admission(self):
@@ -223,7 +226,7 @@ class IntegrationTests(unittest.TestCase):
         for r in results:
             self.assert_refused(r)
         self.constructor.assert_not_called()
-        self.lock.__enter__.assert_not_called()
+        self.ledger.claim.assert_not_called()
 
     def puller(self, results=None, publish=True):
         obj = SimpleNamespace(engine=object(), _pull_ticker=MagicMock(), _mark_catalog_pulled=MagicMock(return_value=publish))

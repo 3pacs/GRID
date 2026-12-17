@@ -89,7 +89,7 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger as log
 
-from ingestion.market_calendar import ManifestCalendar
+from ingestion.market_calendar import LIVE_XNYS, MANIFEST_ROOT, SessionManifest
 
 SCHEMA = "desk-source-receipt-v1"
 LOG_ID = "grid-desk-source-receipts"
@@ -100,11 +100,11 @@ PAYLOAD_DIR = "payloads"
 WITNESS_DIR = "05-GRID/Paper-Log/desk-receipts"
 DELIVERY_DIR = "witness-delivery"   # this host's notes of heads handed to the witness
 
-# The pinned XNYS session manifest (the one ``ingestion.gex_native_volume``
-# pins). Sessions and closes come from it alone; a date outside it is refused.
-CALENDAR_PATH = (Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests"
-                 / "xnys-rth-20261001-20271231.json")
-CALENDAR_SHA256 = "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad"
+# The live Session manifest (``ingestion.market_calendar.LIVE_XNYS``, the one
+# ``ingestion.gex_native_volume`` reads). Sessions and closes come from it alone;
+# a date outside its Coverage is refused.
+CALENDAR_PATH = MANIFEST_ROOT / LIVE_XNYS[0]
+CALENDAR_SHA256 = LIVE_XNYS[1]
 STATE_AS_OF_READ = "read"           # payloads are the state at the read clocks, not at the close
 
 DELIVERED = "delivered"
@@ -225,8 +225,8 @@ def check_anchors(path: Path, heads: list[str]) -> tuple[str | None, int]:
 
 
 @functools.lru_cache(maxsize=1)
-def _calendar() -> ManifestCalendar:
-    return ManifestCalendar(CALENDAR_PATH, CALENDAR_SHA256)
+def _calendar() -> SessionManifest:
+    return SessionManifest(((CALENDAR_PATH.name, CALENDAR_SHA256),), CALENDAR_PATH.parent)
 
 
 def session_cutoff(session: date) -> datetime:

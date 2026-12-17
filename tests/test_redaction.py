@@ -226,3 +226,103 @@ def test_log_location_and_prose_stay_readable() -> None:
                 "token refresh scheduled", "no CF Radar token configured"):
         assert redact_secrets(msg) == msg
     assert "v4lue" not in redact_secrets("token: v4lue") and "v5lue" not in redact_secrets('{"secret": "v5lue"}')
+
+
+# 2026-12-03: forms the daily layout relayed before (a key word, a space, then the value; vendor-shaped keys;
+# PEM blocks). Values are fake and built at runtime.
+_FAKE_GHP = "ghp_" + "Fake0Test0" * 4
+_FAKE_AWS = "AKIA" + "FAKE0TEST0KEY000"
+
+
+@pytest.mark.parametrize(
+    "text, secret",
+    [
+        ("upstream said API key abc123 was rejected", "abc123"),
+        ("login failed: password hunter2", "hunter2"),
+        ("the password is hunter22", "hunter22"),
+        ("client secret xyz789abc refused", "xyz789abc"),
+        ('token "two words 42"', "words 42"),
+        ("decoded " + "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWc" + " here", "ZmFrZS1zaWc"),
+        ("clone with " + _FAKE_GHP + " failed", _FAKE_GHP),
+        ("github_pat_" + "Fake0Test0_" * 3, "Fake0Test0_Fake0Test0"),
+        ("AWS rejected " + _FAKE_AWS, _FAKE_AWS),
+        ("openai said " + "sk-" + "fake" * 6, "fake" * 6),
+        ("stripe " + "sk_live_" + "Fake0Test" * 2, "Fake0Test" * 2),
+        ("slack " + "xoxb-" + "1234567890-fake-test", "1234567890-fake-test"),
+        ("maps " + "AIza" + "FakeTestKey0" * 3, "FakeTestKey0" * 3),
+        ("-----BEGIN PRIVATE KEY-----\nMIIfakeTEST0\n-----END PRIVATE KEY-----", "MIIfakeTEST0"),
+    ],
+)
+def test_spaced_and_vendor_credential_forms_are_removed(text: str, secret: str) -> None:
+    assert secret not in redact_secrets(text)
+
+
+def test_several_spaced_credentials_in_one_text_are_all_removed() -> None:
+    out = redact_secrets("API key aaa111\npassword bbb222 and token ccc333, then " + _FAKE_GHP)
+    for secret in ("aaa111", "bbb222", "ccc333", _FAKE_GHP):
+        assert secret not in out
+
+
+def test_credential_words_without_a_value_stay_readable() -> None:
+    for msg in ("no API key configured for FRED", "password reset required before the next pull",
+                "token budget 4096 of 8192 used", "max tokens 8192 reached", "token refreshed at 2026-12-03T13:30:00Z",
+                "the key levels for SPY are 736.93", "merged at 5d7a3b5a1e2f3c4d5e6f708192a3b4c5d6e7f809",
+                "risk-adjusted desk-brief sk-learn", "password file /etc/grid/db2.pass is missing"):
+        assert redact_secrets(msg) == msg
+
+
+# 2026-12-03 (Codex hold on #1558): a backslash-escaped quote inside a quoted value does not close it. Before, the
+# recognizers took the escaped quote as the end, so the rest of the value (here "leakedtail9") stayed. Values are
+# benign markers: "testpass" is the credential guard's placeholder and the tails are plain words.
+_ESC = "\\"
+
+
+@pytest.mark.parametrize(
+    "text, tail",
+    [
+        # JSON quoted in an error message (a request or response body)
+        ('400: body {"password": "testpass' + _ESC + '" leakedtail9"} rejected', "leakedtail9"),
+        ('{"api_key": "testpass' + _ESC + '"' + _ESC + '" leakedtail9", "ok": 1}', "leakedtail9"),
+        # a Python repr with an escaped single quote
+        ("kwargs={'client_secret': 'testpass" + _ESC + "' leakedtail9'}", "leakedtail9"),
+        # key=value and the spaced form
+        ('secret="testpass' + _ESC + '" leakedtail9" next', "leakedtail9"),
+        ('password "testpass' + _ESC + '" leakedtail9" next', "leakedtail9"),
+        # a quoted Authorization header
+        ('headers {"Authorization": "Token testpass' + _ESC + '" leakedtail9"}', "leakedtail9"),
+        # cut at its length limit right after the escape: runs to the end
+        ('token: "testpass leakedtail9' + _ESC, "leakedtail9"),
+    ],
+)
+def test_an_escaped_quote_does_not_close_a_quoted_value(text: str, tail: str) -> None:
+    out = redact_secrets(text)
+    assert "testpass" not in out and tail not in out, out
+    assert "[REDACTED]" in out
+
+
+def test_text_after_a_properly_closed_escaped_value_stays_readable() -> None:
+    out = redact_secrets('{"password": "testpass' + _ESC + '" more", "ticker": "SPY"} done')
+    assert "testpass" not in out and "more" not in out
+    assert '"ticker": "SPY"} done' in out
+
+
+# 2026-12-03 (automated security review of e211bbf8): the escape branch took any character except a line break, so
+# a backslash right before a line break inside a quoted value stopped the match and the whole value leaked (the
+# pre-#1558 recognizer redacted it). An escape now covers a line break too; the line-bounded spaced form ends the
+# value at the break and still redacts it.
+@pytest.mark.parametrize(
+    "text, gone",
+    [
+        ('password="testpass' + _ESC + '\nleakedtail9" x', ("testpass", "leakedtail9")),
+        ("{'api_key': 'testpass" + _ESC + "\r\nleakedtail9'}", ("testpass", "leakedtail9")),
+        ('token: "testpass' + _ESC + '\n', ("testpass",)),
+        ('password "testpass' + _ESC + '\nnext line', ("testpass",)),
+        ('password "testpass\nnext line', ("testpass",)),
+        ('{"Authorization": "Token testpass' + _ESC + '\nnext"}', ("testpass",)),
+    ],
+)
+def test_a_backslash_before_a_line_break_does_not_leak_the_value(text: str, gone: tuple[str, ...]) -> None:
+    out = redact_secrets(text)
+    for word in gone:
+        assert word not in out, out
+    assert "[REDACTED]" in out

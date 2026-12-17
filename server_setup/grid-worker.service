@@ -1,6 +1,6 @@
 [Unit]
 Description=GRID Compute Worker (edge node)
-After=grid-coordinator.service grid-llamacpp.service
+After=grid-coordinator.service grid-llamacpp-oracle.service
 Wants=grid-coordinator.service
 
 [Service]
@@ -8,7 +8,10 @@ Type=simple
 User=grid
 WorkingDirectory=/home/grid/grid_v4/grid_repo
 EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
-ExecStart=/usr/bin/python3 scripts/worker.py --coordinator http://localhost:8100
+# Python 3.14 venv (deploy/python314). /usr/bin/python3 is the OS's 3.10, which GRID no longer supports; the
+# py314.conf and zz-s4-concurrency.conf drop-ins replace this line (the latter adds --max-concurrent 1), so
+# installing this file changes nothing on a host that has them.
+ExecStart=/data/grid_v4/grid_venv-314/bin/python scripts/worker.py --coordinator http://localhost:8100
 Restart=always
 RestartSec=15
 StandardOutput=append:/data/grid/logs/worker.log

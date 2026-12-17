@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import Predictions, { PredictionCard, EvidencePanel } from '../views/Predictions.jsx';
+import Predictions, { PredictionCard, EvidencePanel, verdictBasisText } from '../views/Predictions.jsx';
 import { api } from '../api.js';
 
 vi.mock('../api.js', () => ({
@@ -264,5 +264,39 @@ describe('Prediction operator lifecycle', () => {
         render(<Predictions />);
         expect(await screen.findByText('No measured strict-hit outcomes for calibration.')).toBeInTheDocument();
         expect(screen.queryByText('Brier: 0.000')).not.toBeInTheDocument();
+    });
+});
+
+describe('Scoreboard verdict basis (#1583)', () => {
+    it('says how many scored rows read a rescore', () => {
+        const b = verdictBasisText({ rescored: 1013, stored: 20000, rescore_versions: ['oracle_expiry_close_v3'] }, 21013);
+        expect(b.verdicts).toBe('21013 verdicts: 20000 official, 1013 rescored');
+        expect(b.note).toContain('oracle_expiry_close_v3');
+        expect(b.note).toContain('not official verdicts');
+    });
+
+    it('keeps the official wording when nothing is rescored or the basis is missing', () => {
+        for (const basis of [undefined, null, { rescored: 0, stored: 3 }]) {
+            const b = verdictBasisText(basis, 3);
+            expect(b.verdicts).toBe('3 official verdicts');
+            expect(b.outcomes).toBe('Gross official outcomes');
+            expect(b.note).toBeNull();
+        }
+    });
+
+    it('shows the basis on the scoreboard', async () => {
+        api.getOracleEvidence.mockResolvedValue(EVIDENCE);
+        api.getOracleLatest.mockResolvedValue({ streak: {}, recent_scored: [] });
+        api.getOraclePredictions.mockResolvedValue({ predictions: [], total: 0 });
+        api.getOracleForwardHealth.mockResolvedValue({ status: 'ok', level: 'ok', tickers: {} });
+        api.getOracleScoreboard.mockResolvedValue({
+            overall: { scored: 3, hits: 2, misses: 1, partials: 0, accuracy: 0.667, mean_signed_return_pct: 1.5,
+                verdict_basis: { rescored: 1, stored: 2, rescore_versions: ['oracle_expiry_close_v3'], official: false } },
+            models: [], by_ticker: [], calibration: {},
+        });
+        render(<Predictions />);
+        expect(await screen.findByTestId('scoreboard-verdict-basis')).toHaveTextContent('1 scored predictions read a rescore');
+        expect(screen.getByText(/3 verdicts: 2 official, 1 rescored/)).toBeInTheDocument();
+        expect(screen.queryByText(/3 official verdicts/)).not.toBeInTheDocument();
     });
 });

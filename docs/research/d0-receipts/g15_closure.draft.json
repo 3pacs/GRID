@@ -1,0 +1,1029 @@
+{
+ "schema": "d0-gap-closure/1",
+ "gap": "G15",
+ "state": "DRAFT",
+ "closed_at": null,
+ "contract": "d0-contract-v0",
+ "contract_revision": 9,
+ "issue": "#1129",
+ "drafted_by": "Claude (research owner)",
+ "drafted_at": "2026-12-11",
+ "design": "docs/research/d0-g15-price-exception-v0.md",
+ "exception": "price_only",
+ "source": "Tiingo end-of-day prices (/tiingo/daily/<permaTicker>/prices) through GRID's existing key, as held in the research owner's Tiingo small-cap store, manifest input tiingo.eod_incl_delisted (registered with G3, 2026-12-11)",
+ "source_version": "the sealed panel generation g-55610e7331c3126c of that store (panel-manifest.json sha256 6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea, 9,471 price files, every file's size and sha256 listed): one pull as docs/reference/SMALLCAP_UNIVERSE.md records the store (no request log retained), one request per included company by Tiingo permanent id, startDate 2009-01-02 and no endDate (the store predates the end-date rule; bind-existing later recorded start 2009-01-02, the store's last bar 2026-11-19 as its vintage and the company list sha256 a44c63ce4f08e3bb3cf822bc18898a090fea728b8cf45f0500ffd890099b8138 in fetch-state.json, asking Tiingo nothing; when each request was made is not receipted); files cut to each company's traded life, read-only, content-addressed (analysis/d1_price_snapshot.py GENERATION and PANEL_MANIFEST_SHA256; generation_file_errors checks a file against them before it is read). Each event reads only its own request from its company's file: the 61-close volatility window ending at P-1, then every session after P-1 through day 0 (the session skipped when day 0 is the second session after P-1 is required too; required_sessions), nothing later (file_input_rows parses no other line; the D1 look gate must call generation_file_errors first), so no price after an event's own day 0 is in that event's input rows; the rule is per request, not per store, and every outcome is computed only from a separately identified outcome read, never from the input rows. A look's input rows are identified by the generation and the sha256 of every request's canonical rows (snapshot_digest). Development rows (2012-2018) are read as D1 inputs only after G15 is CLOSED; holdout rows (2019-2025) only inside a look the D1 look gate opened. GRID's stored raw_series rows and the contract 7.7 repaired panel are not the version The D1 look gate must also check that the manifest's own generation id is GENERATION: generation_file_errors checks only the manifest's sha256, and the module does not tie the two constants together.",
+ "price_basis": "Tiingo adjClose from one company's file in that generation, used only as within-file ratios: C0/P-1 and the close-to-close returns of the 60-session volatility window ending at P-1; never a price level, level threshold or dollar amount; on an ex-date the ratio is the vendor's own adjustment for that action (not claimed as total return); a judged D1 look takes its price inputs only from this generation, never from the contract 7.7 repaired panel",
+ "scope": "the exception's own scope: exchange-listed US common stocks with an official closing auction; FX pairs, futures and OTC securities excluded. Operator ruling 2026-12-11 (#1129, 'go with both recommendations'): not widened to OTC closes; a D1 event is read under the exception only when the venue rule shows its company listed on an exchange throughout the event's price request, and every other event is refused and counted (design doc 2.9)",
+ "argued_not_receipted": [
+  "the official close is the listing exchange's closing print, public at O, at least four hours before D (seven on a 13:00 early close); that Tiingo's close equals that print is assumed, not measured",
+  "the ratios read from the generation's 2012-2025 rows equal the adjusted ratios available at D except for vendor revisions; measured only on 2026 rows (the generation's own consistency and its agreement with closes GRID held), never on 2012-2025 rows"
+ ],
+ "clocks_not_established": [
+  "clock 2 (first public availability) per historical close: the market print at O is argued in general, not receipted for any 2012-2025 close (halts, missing closing auctions, late or corrected trades, vendor publication time are unobserved)",
+  "clock 3 (retrieval): GRID did not retrieve 2012-2025 closes at the time; a read made today is not a retrieval by D",
+  "clock 4 (durable visibility): no exact-version post-commit visibility receipt exists for these values (G13 open), and a current-view vendor cannot provide one"
+ ],
+ "forbidden_claims": [
+  "any timeliness or latency claim: that GRID, Tiingo or any vendor had a given historical close by D or by any time",
+  "any historical EXCLUDED_LATE_INPUT rate or miss rate; it stays unknown (contract 5.1)",
+  "that GRID could have acted on a historical event, or that an executable order existed at D + 15 minutes",
+  "anything beyond price: volume, liquidity, universe membership, sector, identity, acceptance time and every other input keep their own clocks and gaps",
+  "any use of adjClose as a price level or level threshold",
+  "that the 2026 revision measurement proves the absence of revisions in 2012-2025",
+  "any forward-period substitution: forward C0 still needs retrieval and durable visibility at or before D",
+  "that a close of a company the venue rule does not show listed at the event is covered as an official exchange close (such an event is refused, not read), or that a company's last bar in the generation is its own last trade"
+ ],
+ "revision_rule": "a judged look reads its input rows from the named generation only; one re-read of the look's own requests (same permanent ids and date ranges, each ending at its day 0) from Tiingo is required after the look opens and no earlier than 20 sessions after the vintage, and its comparison (events whose direction, eligibility or quintile would differ) is published before the next judged historical D1 look may open; a later differing read is a new coverage observation (contract 8), never an overwrite or re-score; above 0.5% of events in any judged cell the exception lapses for new looks until re-measured and re-qualified as v1; every look also reports the generation id and manifest sha256, its snapshot_digest, events refused by payload_errors by reason, and events with a dividend or split ex-date after P-1 and at or before day 0, and events whose day 0 is the company's last bar in the generation (reported, not excluded: an input exclusion would select on the company's future end), and events refused by the venue rule by status and reason; a look whose required re-read has not been done is reported as missing it; a revision is never back-dated into the evidence of an earlier qualification",
+ "measured": {
+  "window": "2026 obs_dates only (no D1 data, no event, no outcome; prices only): 2026-01-01..2026-11-25 for the store and re-read receipts (measured 2026-12-08), 2026-01-01..2026-11-19 for the named generation's checks (measured 2026-12-11). Every difference in the 2026-12-08 receipts is dated on or before 2026-09-24; in the 2026-12-11 receipts differences fall as late as 2026-11-17 (CSBB), inside the forward period only if it is read from revision 6's signing (2026-11-14)",
+  "refetch_same_evening_close": {
+   "sample_tickers": 578,
+   "fetched": 573,
+   "keys": 9166,
+   "agree_exact": 9158,
+   "agreement_rate": 0.99913,
+   "revised": 8,
+   "revised_tickers": [
+    "ADRNY",
+    "KRYAY",
+    "LKNCY"
+   ],
+   "revised_group": "otc",
+   "revision_rel_max": 0.0069
+  },
+  "refetch_stored_close_any_pull": {
+   "tickers": 584,
+   "exchange_listed_keys": 79867,
+   "exchange_listed_first_differs": 3,
+   "exchange_listed_latest_differs": 1,
+   "exchange_listed_differing_ticker": "SGML",
+   "fixed_sample_exchange_listed_differs": 0,
+   "otc_keys": 2458,
+   "otc_first_differs": 12
+  },
+  "refetch_no_action_ratio": {
+   "pairs": 7282,
+   "within_1e-9": 7279,
+   "beyond_1e-6": 2
+  },
+  "refetch_dividend_sessions": 55,
+  "refetch_split_sessions": 0,
+  "repull_changed_keys": {
+   "total": 106,
+   "fx": 100,
+   "otc": 4,
+   "exchange_listed": 2,
+   "exchange_listed_ticker": "SGML"
+  },
+  "store_same_evening_close": {
+   "note": "78,283 same-evening keys; 75,587 have no row after D and agree by construction, so only the re-pulled keys are a revision test",
+   "keys_repulled_after_d": 2696,
+   "agree_exact": 2689,
+   "agreement_rate": 0.9974,
+   "revised": 7,
+   "revised_groups": [
+    "otc",
+    "fx"
+   ],
+   "revision_rel_max": 0.2509
+  },
+  "pre_close_first_pulls": {
+   "keys": 433,
+   "all_fx": true
+  },
+  "vintage_ratio_check": {
+   "generation": "g-55610e7331c3126c",
+   "panel_manifest_sha256": "6bc80fe543b30dc42cb82d1d885f3767b799af1d2caec8022dd50319ee6625ea",
+   "files_hashed": 9471,
+   "hash_mismatches": 0,
+   "rows_2026": 1150804,
+   "no_action_pairs": 1138726,
+   "no_action_within_1e-12": 1138726,
+   "no_action_pairs_before_a_later_2026_split": 38420,
+   "no_action_pairs_before_a_later_2026_split_within_1e-12": 38420,
+   "split_days": 385,
+   "split_days_within_1e-12": 378,
+   "dividend_pairs_compared": 6114,
+   "dividend_pairs_within_1e-3": 5960,
+   "dividend_pairs_beyond_1e-2": 23
+  },
+  "vintage_vs_held": {
+   "generation": "g-55610e7331c3126c",
+   "window": [
+    "2026-01-01",
+    "2026-11-19"
+   ],
+   "tolerance_rel": 1e-09,
+   "keys_read": 457038,
+   "tickers_compared": 2726,
+   "unmatched_ticker": 0,
+   "ambiguous_ticker": 750,
+   "no_vintage_row": 394,
+   "compared": {
+    "after_deadline": {
+     "first_value": {
+      "agree": 400790,
+      "buckets": {
+       "<= 0.01": 1,
+       "<= 1e-09": 400790,
+       "> 0.1": 37
+      },
+      "n": 400828
+     },
+     "latest_value": {
+      "agree": 400790,
+      "buckets": {
+       "<= 0.01": 1,
+       "<= 1e-09": 400790,
+       "> 0.1": 37
+      },
+      "n": 400828
+     }
+    },
+    "same_evening": {
+     "first_value": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     },
+     "latest_value": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     },
+     "value_at_d": {
+      "agree": 55061,
+      "buckets": {
+       "<= 0.01": 2,
+       "<= 0.1": 3,
+       "<= 1e-09": 55061
+      },
+      "n": 55066
+     }
+    }
+   },
+   "disagreements_total": 91,
+   "disagreeing_tickers": [
+    "CSBB",
+    "DYNR",
+    "FMCC",
+    "FNMA",
+    "KPTI",
+    "SUPN"
+   ],
+   "hash_mismatches": 0,
+   "ended_2026": {
+    "companies_compared": 87,
+    "companies_compared_in_tail": 52,
+    "companies_disagreeing_in_tail": [
+     "KPTI",
+     "SUPN"
+    ],
+    "companies_ended_2026_with_a_file": 696,
+    "keys_compared_in_tail": 1639,
+    "keys_disagreeing_in_tail": 38
+   }
+  },
+  "venue": {
+   "receipt": "g15_venue.result.json",
+   "rule": "d1-g15-venue-rule-v1",
+   "d1_events": 417870,
+   "single_filer": [
+    {
+     "family": "D1-F1",
+     "n": 13307,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F1",
+     "n": 3104,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F1",
+     "n": 1761,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F1",
+     "n": 13339,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F1",
+     "n": 3001,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F1",
+     "n": 1475,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F1",
+     "n": 13635,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F1",
+     "n": 3046,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F1",
+     "n": 1542,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F1",
+     "n": 13899,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 2921,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 1508,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F1",
+     "n": 13521,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 2787,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 1393,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F1",
+     "n": 13389,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 2585,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 1301,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F1",
+     "n": 13326,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 2352,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 1353,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 6014,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 4667,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 1807,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2012
+    },
+    {
+     "family": "D1-F2",
+     "n": 5933,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 4745,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 1797,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2013
+    },
+    {
+     "family": "D1-F2",
+     "n": 6215,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 4790,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 1849,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2014
+    },
+    {
+     "family": "D1-F2",
+     "n": 6396,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 4403,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 1697,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2015
+    },
+    {
+     "family": "D1-F2",
+     "n": 6191,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 3932,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 1460,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2016
+    },
+    {
+     "family": "D1-F2",
+     "n": 6282,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 3735,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 1510,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2017
+    },
+    {
+     "family": "D1-F2",
+     "n": 6120,
+     "status": "LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 3329,
+     "status": "NOT_LISTED",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F2",
+     "n": 1505,
+     "status": "UNKNOWN",
+     "window": "development",
+     "year": 2018
+    },
+    {
+     "family": "D1-F1",
+     "n": 13527,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F1",
+     "n": 2057,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F1",
+     "n": 1094,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F1",
+     "n": 14606,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F1",
+     "n": 1854,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F1",
+     "n": 752,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F1",
+     "n": 15215,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F1",
+     "n": 1773,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F1",
+     "n": 991,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F1",
+     "n": 16225,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F1",
+     "n": 1551,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F1",
+     "n": 668,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F1",
+     "n": 15823,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F1",
+     "n": 1456,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F1",
+     "n": 650,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F1",
+     "n": 15184,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F1",
+     "n": 1354,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F1",
+     "n": 642,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F1",
+     "n": 14665,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2025
+    },
+    {
+     "family": "D1-F1",
+     "n": 1306,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2025
+    },
+    {
+     "family": "D1-F1",
+     "n": 621,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2025
+    },
+    {
+     "family": "D1-F2",
+     "n": 6090,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F2",
+     "n": 3062,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F2",
+     "n": 1270,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2019
+    },
+    {
+     "family": "D1-F2",
+     "n": 7357,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F2",
+     "n": 2827,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F2",
+     "n": 1087,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2020
+    },
+    {
+     "family": "D1-F2",
+     "n": 7856,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F2",
+     "n": 3445,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F2",
+     "n": 1697,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2021
+    },
+    {
+     "family": "D1-F2",
+     "n": 6927,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F2",
+     "n": 2521,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F2",
+     "n": 845,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2022
+    },
+    {
+     "family": "D1-F2",
+     "n": 7692,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F2",
+     "n": 2418,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F2",
+     "n": 749,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2023
+    },
+    {
+     "family": "D1-F2",
+     "n": 7923,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F2",
+     "n": 2227,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F2",
+     "n": 773,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2024
+    },
+    {
+     "family": "D1-F2",
+     "n": 7936,
+     "status": "LISTED",
+     "window": "holdout",
+     "year": 2025
+    },
+    {
+     "family": "D1-F2",
+     "n": 2138,
+     "status": "NOT_LISTED",
+     "window": "holdout",
+     "year": 2025
+    },
+    {
+     "family": "D1-F2",
+     "n": 875,
+     "status": "UNKNOWN",
+     "window": "holdout",
+     "year": 2025
+    }
+   ],
+   "co_registrant": [
+    {
+     "all": "all_listed",
+     "any": "any_listed",
+     "n": 1850,
+     "window": "development"
+    },
+    {
+     "all": "not_all_listed",
+     "any": "any_listed",
+     "n": 1269,
+     "window": "development"
+    },
+    {
+     "all": "not_all_listed",
+     "any": "none_listed",
+     "n": 1846,
+     "window": "development"
+    },
+    {
+     "all": "all_listed",
+     "any": "any_listed",
+     "n": 1987,
+     "window": "holdout"
+    },
+    {
+     "all": "not_all_listed",
+     "any": "any_listed",
+     "n": 796,
+     "window": "holdout"
+    },
+    {
+     "all": "not_all_listed",
+     "any": "none_listed",
+     "n": 1471,
+     "window": "holdout"
+    }
+   ],
+   "venue_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066",
+   "validation_handcheck": {
+    "AGREE": 63,
+    "CONSERVATIVE": 15,
+    "file": "g15_venue_validation.handcheck.json",
+    "documents": 78,
+    "proof_readings": {
+     "agree": 12,
+     "documents": 12,
+     "note": "the two cover readings that make an event kind (b) under contract revision 9 draft, 10.8 rule 4"
+    }
+   },
+   "annual_validation_handcheck": {
+    "AGREE": 77,
+    "CONSERVATIVE": 18,
+    "WRONG": 1,
+    "file": "g15_venue_annual_validation.handcheck.json",
+    "documents": 96
+   }
+  }
+ },
+ "retained_evidence": [
+  {
+   "path": "docs/research/d0-g15-price-exception-v0.md",
+   "sha256": "c747e334bd7510ce53108345e529debd2fcf38d7826455cef02bd478ff2ef784"
+  },
+  {
+   "path": "analysis/d1_price_snapshot.py",
+   "sha256": "8557655d7edbaf60583c63de3302224473980293360a7fc2a6bb9f420088a535"
+  },
+  {
+   "path": "tests/test_d1_price_snapshot.py",
+   "sha256": "60e0c0476e60a7fbbdbabd19f69682a63807361c16bdd501be036f43eb787c23"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.py",
+   "sha256": "4e75dec861bd015df09457dbec5fe35c64e72857c5596dd7abff9771ead5f4cf"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch.result.json",
+   "sha256": "44b596dc6f8cd00bf84fa2fcb4aed8034d815b973b966409ad35c1af080de074"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch_stored.py",
+   "sha256": "5d20e715058ba5e09896f59628026a43803e553f2a0b771c1f2afdae89cfbbf6"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_refetch_stored.result.json",
+   "sha256": "b92060f316e4e39d2723af283ad7b60f69b66320b9971b1f15557c84d638b91b"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_repull_changed.sql",
+   "sha256": "33d26622ad1c388ff351f24a4f05ba2230208b2729ac59e5dfa5ab69b7a5ad75"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_repull_changed.result.jsonl",
+   "sha256": "17b82528db2e92111638a09cf789af8386333277bec9a00b055a4c1b88416607"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.sql",
+   "sha256": "6691796c263c846363d178365a91c1eae5058c9f0c320618786e3f00505e10ad"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_run.sh",
+   "sha256": "6c5ea2087c347b501719fa9026be6efb744d058ffdef6f4195bd4a646d591cc5"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening_combine.py",
+   "sha256": "d73d9d361f408f9841b81f19292b286af1759ab52726cb15268c7f26a60173e3"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_same_evening.result.json",
+   "sha256": "4b860d71dd0ae327440a8bfe6f4a4f85faffe4302b3fab2e1ffe44898ad0ec82"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.sql",
+   "sha256": "02bac5ddfb35f3560cc2b6f647508acca2fb4ee95162a5364717b56de278b816"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_tiingo_before_close_symbols.result.json",
+   "sha256": "87cd6b776828bd220b4e0c31fe6304debc5d4fc1c5389517952da4e18b4d9968"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_ratio_check.py",
+   "sha256": "f02e560c746a6f2f7747a1ee4a5e4b4de43fe1de53b2d6fb8f90cc92f2d30536"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_ratio_check.result.json",
+   "sha256": "3d2b2d0ccf258d873c3c08026d09fc7bab9859a3b0eef7727bb3a42fac0f4f52"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held.sql",
+   "sha256": "65b74bb6f581a96011dde6ddbb62d3a3c9041c48844ba47956a4e1e4e33d7f10"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held_run.sh",
+   "sha256": "52749196fb3dadaa394611cd7853ade6d443bfa2a7c2ba4bd0ba8f0dcfbe0f00"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held_combine.py",
+   "sha256": "7b72e992dd29e38745ea6f24016ce5b75910291e7b1372e64a5bc580f2c261b9"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_vintage_vs_held.result.json",
+   "sha256": "5db6e9062b00d2f4bd35c15435c61a3999c75971055299eded2840ec75a9e8d2"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_supn_reread.py",
+   "sha256": "ed516e507d9b723423216302a87610688869bf8e97d3092cb8d80806cb4982b1"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_supn_reread.result.json",
+   "sha256": "6fd681f62e90bc99795014a6f21fbd46a38b31aa73726b4e838d9d0ac95ce448"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_context.py",
+   "sha256": "69db0443ccf3440c949754ab43b83020879d0cd35b3d71ec989ee8e8174fe1ed"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_context.sql",
+   "sha256": "afb9a0ad482adb5a2fe1710972d7c09ccecd0eeaeb04173a3dab7358354dba9e"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_context.result.json",
+   "sha256": "d4ba8aaeba39b3e284ba6307d9510cdc4464ffc08ce21ee0d0469e7aee46e22d"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_context.result.tsv",
+   "sha256": "1e7679cd8d1f590e9bb2b882ae5788d2d0f368c3b13413edde628d6dba471dc6"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_companies_csv.py",
+   "sha256": "a5b96c1f538741dfac904168b941ce2af36609b26c6f1003d25e90c9f2774063"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_companies_csv.result.json",
+   "sha256": "b583b4dfd8a4dd2cfd46b3aa9687a249e99179e0da2939f8e99e251389068572"
+  },
+  {
+   "path": "analysis/d1_listing_venue.py",
+   "sha256": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597"
+  },
+  {
+   "path": "tests/test_d1_listing_venue.py",
+   "sha256": "3c0e544d1b3dc2fe3a02f764dbabf9856f6fbadaa1d74fa81a64f70f98a9e176"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_filings.py",
+   "sha256": "dbd42e5376f695f0a96f23bb688e505b69e5fb8dff62e20b0c1bb199456c1e6a"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_fetch.py",
+   "sha256": "1daf264b377fe8d6ae6c29161754164319072841618d380cc992c6a05bba6047"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_receipt.py",
+   "sha256": "c33773c06fab413427ed8f01611c144f6b5a219f3d0f3461eaf15ed8c86a0e4a"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue.result.json",
+   "sha256": "56627473cade5de8f60d7d6ce5d44386043d99ef40e39999af5d85f227f106ac"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_validation.handcheck.json",
+   "sha256": "d134aefe7b2aee715a5c4ea833c6b085221df91d7a85d8a8051141bfe6876a54"
+  },
+  {
+   "path": "docs/research/d0-contract-revision-9-draft.json",
+   "sha256": "ef5e2b81dc72e0d82d9f4a9b9b3e3cac04908a80aac6960c3b237ba715dead94"
+  },
+  {
+   "path": "docs/research/d0-contract-revision-9.statement",
+   "sha256": "429f76936767d9307c3c0e36510d0ccd072a135892a8559d60ee00061c6ac7e7"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_first_validation.handcheck.json",
+   "sha256": "2c32b460290aa297f3e13479923ab1a56da871183f7e7ce4733bfbb98e8093a0"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_proof.handcheck.json",
+   "sha256": "21b61e15058148df98b3a0201fa5f0a98dde3618c787e6bc2192b33acc50876c"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_after_removal.handcheck.json",
+   "sha256": "2e4e22d7f3d32ad7e9511e7e79aab38d831da6ac181902d3bb02e69fbc9fa7e7"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_annual_audit.handcheck.json",
+   "sha256": "dea3592f8d3a81317f055079c24745e60b641756791520e6ccbc740af7e09b91"
+  },
+  {
+   "path": "docs/research/d0-receipts/g15_venue_annual_validation.handcheck.json",
+   "sha256": "92e66ac5b6b70b22f41ce1b28599ab7c26f458ac57f7974c18488b75f3d52a66"
+  }
+ ],
+ "qualified": false,
+ "qualified_by": null,
+ "clock_backfill": false,
+ "outcome_read": false,
+ "draft_revision": 3,
+ "venue_rule": "analysis/d1_listing_venue.py, RULE_VERSION d1-g15-venue-rule-v1: SEC EDGAR filings accepted before the event's acceptance only, under the company's CIK: Form 8-A12B (common registered on a named exchange), Form 25 / 25-NSE (common removed from a named exchange), and from 2019-05-02 the 8-K cover's 12(b) table (sets the common's exchanges exactly; None or an OTC venue means not listed), and from 2010 the 10-K / 10-KT cover's 12(b) table (fourth source, operator ruling 2026-12-11 'Yes, add 10-K covers': sets the exchanges as of its acceptance, overridden by any later filing; an unreadable cover or one with no 12(b) table leaves the state as it was; amendments are not read; never proof of (b)); 10-12B, 8-K12B, 15-12B and unreadable or missing listing documents make the state unknown. LISTED only if listed at the start of the 61-close window and after every filing accepted from then to the acceptance; UNKNOWN and NOT_LISTED are refused, never assumed listed. Counts over all D1 events in g15_venue.result.json; counts among universe members are reported with every look",
+ "route": "operator ruling 2026-12-11 (#1129): for price-only closes, a qualified G15's checks (the pinned generation snapshot, the per-request window fence, the agreement checks) stand in place of the clock-2 and clock-4 receipts of contract 5.4 and 8; clocks 2-4 stay unknown and are reported so. In effect only once contract revision 9 (docs/research/d0-contract-revision-9-draft.json) is applied: after the operator's SSH signature of docs/research/d0-contract-revision-9.statement and an independent reviewer's ACCEPT of the draft (contract 10.7)"
+}

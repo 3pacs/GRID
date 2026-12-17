@@ -16,13 +16,16 @@ Designed to be called by hermes_operator on a recurring schedule.
 from __future__ import annotations
 
 import json
+import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from evaluation.realized_outcomes import REASON_NO_PRICE, STATUS_PENDING, STATUS_VERDICT
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, VISIBLE_SNAPSHOTS, visible_sql
 
 
@@ -49,6 +52,40 @@ _LEARNING_RATE = 0.15
 _MIN_SCORED_FOR_UPDATE = 5  # need at least N scored recs using a signal
 
 
+# ── Market date and settlement basis (#1583) ───────────────────────────
+
+_NY = ZoneInfo("America/New_York")
+
+# What an expired recommendation settled on (``options_recommendations.settle_basis``).
+# The settled close of the expiry session under the live grading rule
+# (``evaluation/realized_outcomes.py``) is the price; the other three are the old
+# chain, used only when no settled close exists after SETTLE_CLOSE_GRACE_DAYS.
+SETTLE_BASIS_CLOSE = "settled_close"
+# The newest visible options_daily_signals spot within the settle gap: often the expiry day's last
+# capture (intraday, not the close), but it can be an earlier visible day (see the 2026-12-09 OPEN
+# entry in .coordination.md).
+SETTLE_BASIS_CAPTURE = "options_capture"
+SETTLE_BASIS_RAW_CLOSE = "raw_close_window"     # raw_series YF close within the settle gap, may be an earlier day
+SETTLE_BASIS_YFINANCE = "yfinance_download"     # live yfinance close within the settle gap
+SETTLE_BASES = (SETTLE_BASIS_CLOSE, SETTLE_BASIS_CAPTURE, SETTLE_BASIS_RAW_CLOSE, SETTLE_BASIS_YFINANCE)
+# Same grace the oracle grader gives a missing close before it becomes No data.
+SETTLE_CLOSE_GRACE_DAYS = 4
+
+
+def market_date(now: datetime | None = None) -> date:
+    """The New York market date at ``now`` (default: the current instant).
+
+    The scorer's "before today" and the portfolio reader's open count both use
+    it (#1583), so a recommendation is open through its expiry date and
+    settleable from the next New York date, whatever the server's time zone.
+    A naive ``now`` is UTC.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(_NY).date()
+
+
 # ── Table setup ────────────────────────────────────────────────────────
 
 def _ensure_scanner_weights_table(engine: Engine) -> None:
@@ -71,110 +108,221 @@ def _ensure_scanner_weights_table(engine: Engine) -> None:
 
 # ── 1. Score expired recommendations ──────────────────────────────────
 
-def score_expired_recommendations(engine: Engine) -> dict[str, Any]:
-    """Score all recommendations whose expiry has passed but outcome is NULL.
+# Why a recommendation cannot be scored. The row keeps ``outcome`` and
+# ``actual_return`` NULL (missing stays missing, #1583) and is retried on
+# the next cycle, so a price that arrives later still scores it.
+UNPRICED_NO_ENTRY = "entry premium missing"
+UNPRICED_NO_STRIKE = "strike missing"
+UNPRICED_NO_DIRECTION = "direction is not CALL or PUT"
+UNPRICED_NO_SETTLE = "no underlying price at expiry"
+# The oracle grader refused the expiry session's close (final; never priced by the fallback).
+UNPRICED_SETTLE_REFUSED = "settled close refused"
+# No settled close, and a split since the recommendation was generated: the fallback prices are as
+# stored, not on the strike's share basis.
+UNPRICED_SPLIT_SINCE_GENERATION = "split since generation, no settled close"
+
+
+def _finite_positive(value: Any) -> float | None:
+    """``value`` as a float when it is finite and > 0, else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and f > 0 else None
+
+
+def _contract_unpriced_reason(direction: Any, strike: Any, entry: Any) -> str | None:
+    """Why the recommendation's own fields cannot be scored, or None."""
+    if _finite_positive(entry) is None:
+        return UNPRICED_NO_ENTRY
+    if _finite_positive(strike) is None:
+        return UNPRICED_NO_STRIKE
+    if direction not in ("CALL", "PUT"):
+        return UNPRICED_NO_DIRECTION
+    return None
+
+
+def score_option_at_expiry(
+    direction: Any, strike: Any, entry: Any, settle_price: Any,
+) -> dict[str, Any]:
+    """Score one long option held to expiry. Pure.
+
+    Returns ``{"status": "SCORED", "outcome", "return", "intrinsic"}`` or
+    ``{"status": "UNPRICED", "reason"}``. A missing, zero, negative or
+    non-finite premium, strike or settlement price, or a direction other
+    than CALL/PUT, is UNPRICED: no return and no WIN/LOSS/EXPIRED label is
+    made up for it. ``return`` is (intrinsic - entry) / entry, a fraction
+    (-1.0 = the premium is gone).
+    """
+    why = _contract_unpriced_reason(direction, strike, entry)
+    if why is not None:
+        return {"status": "UNPRICED", "reason": why}
+    entry_f = float(entry)
+    strike_f = float(strike)
+    settle_f = _finite_positive(settle_price)
+    if settle_f is None:
+        return {"status": "UNPRICED", "reason": UNPRICED_NO_SETTLE}
+
+    if direction == "CALL":
+        intrinsic = max(0.0, settle_f - strike_f)
+    else:
+        intrinsic = max(0.0, strike_f - settle_f)
+    actual_return = (intrinsic - entry_f) / entry_f
+    if intrinsic <= 0:
+        outcome = "EXPIRED"
+    elif actual_return > 0:
+        outcome = "WIN"
+    else:
+        outcome = "LOSS"
+    return {"status": "SCORED", "outcome": outcome, "return": actual_return,
+            "intrinsic": intrinsic}
+
+
+def score_expired_recommendations(engine: Engine, now: datetime | None = None) -> dict[str, Any]:
+    """Score all recommendations whose expiry day is over but outcome is NULL.
+
+    Only expiries before the New York market date are scored (#1583,
+    :func:`market_date`): on the expiry day itself the newest price can be
+    the previous session or an intraday capture, and a scored row is never
+    revisited. Same rule as the digest scorer (``expiry < as_of``); the
+    portfolio's open count is its complement (``expiry >= market date``).
 
     For each expired recommendation:
-      - Look up actual closing price at expiry via options_daily_signals
-        or raw_series (yfinance close), or live yfinance as last resort.
-      - Compute actual return relative to entry_price.
-      - Determine outcome: WIN / LOSS / EXPIRED.
-      - Update the DB row with outcome, actual_return, closed_at.
+      - Settle on the expiry session's settled close under the live grading
+        rule (:func:`_settled_close_at_expiry`), on the share basis of the day
+        the recommendation was generated. ``settle_basis = settled_close``.
+      - With no settled close yet, wait (``awaiting_close``) until
+        SETTLE_CLOSE_GRACE_DAYS after the session settled; then, only when
+        there is simply no close (``no_price``) and no split since generation,
+        fall back to :func:`_get_price_at_date` and record which leg priced it
+        (``options_capture``, ``raw_close_window`` or ``yfinance_download``).
+        A close the grader refuses (sources disagree, no Tiingo anchor, a split
+        on an instrument that cannot split, generated after the session closed)
+        stays unpriced, as the grader's No data does. A settled-close read that
+        fails is not a missing close: the row waits (``settle_read_failed``)
+        and is never scored on the fallback for it.
+      - ``score_option_at_expiry``: WIN / LOSS / EXPIRED and the return
+        relative to entry_price.
+      - Update the DB row with outcome, actual_return, closed_at, settle_basis.
+
+    A recommendation that cannot be priced (``score_option_at_expiry``
+    UNPRICED) is not written: ``outcome`` and ``actual_return`` stay NULL.
+    It is counted in ``unpriced`` and ``unpriced_reasons``. Those counts are
+    the rows still unpriced on this run, not new ones: an unpriced row is
+    counted again on every run until it can be scored.
 
     Returns:
-        dict with keys: scored, wins, losses, expired, total_pnl
+        dict with keys: scored, wins, losses, expired, total_pnl, unpriced,
+        unpriced_reasons, awaiting_close, settle_read_failed, settle_basis
+        (count of scored rows per basis)
     """
-    today = date.today()
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:  # a naive instant is UTC, as in market_date
+        now = now.replace(tzinfo=timezone.utc)
+    today = market_date(now)
     summary: dict[str, Any] = {
         "scored": 0, "wins": 0, "losses": 0, "expired": 0, "total_pnl": 0.0,
+        "unpriced": 0, "unpriced_reasons": {},
+        "awaiting_close": 0, "settle_read_failed": 0, "settle_basis": {},
     }
 
-    with engine.begin() as conn:
+    def _unpriced(rec_id: Any, reason: str) -> None:
+        summary["unpriced"] += 1
+        summary["unpriced_reasons"][reason] = summary["unpriced_reasons"].get(reason, 0) + 1
+        log.debug("Not scoring rec {id}: {why}", id=rec_id, why=reason)
+
+    # Read the rows, then settle each in its own short transaction: the settled-close
+    # reads use their own connections and the yfinance leg is a network call.
+    with engine.connect() as conn:
         rows = conn.execute(text("""
             SELECT id, ticker, direction, strike, expiry,
-                   entry_price, target_price, stop_loss
+                   entry_price, target_price, stop_loss, generated_at
             FROM options_recommendations
-            WHERE expiry <= :today AND outcome IS NULL
+            WHERE expiry < :today AND outcome IS NULL
             ORDER BY expiry
         """), {"today": today}).fetchall()
 
-        if not rows:
-            log.info("No expired recommendations to score")
-            return summary
+    if not rows:
+        log.info("No expired recommendations to score")
+        return summary
 
-        log.info("Scoring {n} expired recommendations", n=len(rows))
+    log.info("Scoring {n} expired recommendations", n=len(rows))
 
-        for r in rows:
-            rec_id, ticker, direction, strike, expiry, entry_price, target_price, stop_loss = r
+    for r in rows:
+        rec_id, ticker, direction, strike, expiry, entry_price, target_price, stop_loss, generated_at = r
 
-            # Skip if entry_price is missing or zero
-            if not entry_price or float(entry_price) <= 0:
-                log.debug("Skipping rec {id}: no entry_price", id=rec_id)
-                continue
+        # Refuse on the recommendation's own fields before any price read.
+        why = _contract_unpriced_reason(direction, strike, entry_price)
+        if why is not None:
+            _unpriced(rec_id, why)
+            continue
 
-            entry = float(entry_price)
-            strike_f = float(strike) if strike else 0.0
+        try:
+            settle = _settled_close_at_expiry(engine, ticker, expiry, generated_at, now)
+        except Exception as exc:  # a failed read is not a missing close: never fall back on it
+            summary["settle_read_failed"] += 1
+            log.warning("Settled close read failed for rec {id}: {t}: {e}",
+                        id=rec_id, t=type(exc).__name__, e=str(exc)[:200])
+            continue
+        if settle.status == STATUS_VERDICT:
+            actual_price, basis = settle.price, SETTLE_BASIS_CLOSE
+        elif settle.status == STATUS_PENDING:
+            summary["awaiting_close"] += 1
+            continue
+        elif settle.reason != REASON_NO_PRICE:
+            # The grader refused the session's close (sources disagree, no Tiingo close
+            # establishes the split basis, a split on an instrument that cannot split, or
+            # generated after the session closed): final, never priced by the fallback.
+            _unpriced(rec_id, f"{UNPRICED_SETTLE_REFUSED}: {settle.reason}")
+            continue
+        elif settle.split_since_basis:
+            # The fallback legs are as stored, not on the strike's share basis.
+            _unpriced(rec_id, UNPRICED_SPLIT_SINCE_GENERATION)
+            continue
+        else:
+            fallback = _get_price_at_date(engine, ticker, expiry)
+            actual_price, basis = fallback if fallback is not None else (None, None)
+        result = score_option_at_expiry(direction, strike, entry_price, actual_price)
+        if result["status"] == "UNPRICED":
+            _unpriced(rec_id, result["reason"])
+            continue
 
-            # Get actual closing price at expiry
-            actual_price = _get_price_at_date(engine, ticker, expiry)
-            if actual_price is None:
-                log.debug(
-                    "Skipping rec {id} ({t}): no price data at expiry {e}",
-                    id=rec_id, t=ticker, e=expiry,
-                )
-                continue
-
-            # Determine option P&L
-            # For CALL: option has value if actual > strike, else expired worthless
-            # For PUT: option has value if actual < strike, else expired worthless
-            if direction == "CALL":
-                intrinsic = max(0.0, actual_price - strike_f)
-            elif direction == "PUT":
-                intrinsic = max(0.0, strike_f - actual_price)
-            else:
-                intrinsic = 0.0
-
-            # Actual return = (intrinsic - premium_paid) / premium_paid
-            if entry > 0:
-                actual_return = (intrinsic - entry) / entry
-            else:
-                actual_return = 0.0
-
-            # Classify outcome
-            if intrinsic <= 0:
-                outcome = "EXPIRED"
-                summary["expired"] += 1
-            elif actual_return > 0:
-                outcome = "WIN"
-                summary["wins"] += 1
-            else:
-                outcome = "LOSS"
-                summary["losses"] += 1
-
-            summary["total_pnl"] += actual_return
-            summary["scored"] += 1
-
-            # Update the recommendation row
-            conn.execute(text("""
+        outcome = result["outcome"]
+        actual_return = result["return"]
+        with engine.begin() as conn:
+            written = conn.execute(text("""
                 UPDATE options_recommendations
-                SET outcome      = :outcome,
+                SET outcome       = :outcome,
                     actual_return = :actual_return,
-                    closed_at     = :closed_at
-                WHERE id = :id
+                    closed_at     = :closed_at,
+                    settle_basis  = :settle_basis
+                WHERE id = :id AND outcome IS NULL
             """), {
                 "outcome": outcome,
                 "actual_return": round(actual_return, 6),
                 "closed_at": datetime.now(timezone.utc),
+                "settle_basis": basis,
                 "id": rec_id,
-            })
+            }).rowcount
+        if written == 0:  # scored by another run since the read: not counted twice
+            continue
+        summary[{"WIN": "wins", "LOSS": "losses", "EXPIRED": "expired"}[outcome]] += 1
+        summary["total_pnl"] += actual_return
+        summary["scored"] += 1
+        summary["settle_basis"][basis] = summary["settle_basis"].get(basis, 0) + 1
 
     summary["total_pnl"] = round(summary["total_pnl"], 4)
 
     log.info(
-        "Scored {s} recommendations: {w}W / {l}L / {e}E  |  Total P&L: {p:+.2%}",
+        "Scored {s} recommendations: {w}W / {l}L / {e}E  |  Total P&L: {p:+.2%}"
+        "  |  not scored, no price: {u} {why}  |  awaiting a settled close: {a}"
+        "  |  settled-close read failed: {f}  |  basis: {b}",
         s=summary["scored"], w=summary["wins"],
         l=summary["losses"], e=summary["expired"],
-        p=summary["total_pnl"],
+        p=summary["total_pnl"], u=summary["unpriced"], why=summary["unpriced_reasons"],
+        a=summary["awaiting_close"], f=summary["settle_read_failed"], b=summary["settle_basis"],
     )
 
     return summary
@@ -192,9 +340,15 @@ def compute_signal_scores(engine: Engine) -> dict[str, Any]:
       - avg_return: mean actual_return when signal was present
       - contribution: avg_return for winners minus avg_return for losers
 
+    A recommendation with no finite ``actual_return`` is left out and
+    counted in ``unpriced``; it is never averaged in as a 0% return
+    (#1583). A statistic with no input is None, not 0.0: ``win_rate`` and
+    ``avg_return`` when ``count`` is 0, ``contribution`` unless there is at
+    least one winner and one loser.
+
     Returns:
         dict mapping signal_name -> {win_rate, avg_return, count,
-        contribution, winners, losers}
+        contribution, winners, losers, unpriced}
     """
     signal_scores: dict[str, dict[str, Any]] = {}
 
@@ -217,6 +371,7 @@ def compute_signal_scores(engine: Engine) -> dict[str, Any]:
         wins: list[float] = []
         losses: list[float] = []
         all_returns: list[float] = []
+        unpriced = 0
 
         for r in rows:
             rec_id, ticker, direction, outcome, actual_return, sanity_status, conf, thesis = r
@@ -227,7 +382,10 @@ def compute_signal_scores(engine: Engine) -> dict[str, Any]:
             if not signal_active:
                 continue
 
-            ret = float(actual_return) if actual_return is not None else 0.0
+            ret = _finite_or_none(actual_return)
+            if ret is None:
+                unpriced += 1
+                continue
             all_returns.append(ret)
 
             if outcome == "WIN":
@@ -238,40 +396,42 @@ def compute_signal_scores(engine: Engine) -> dict[str, Any]:
         total = len(all_returns)
         if total == 0:
             signal_scores[signal_name] = {
-                "win_rate": 0.0, "avg_return": 0.0, "count": 0,
-                "contribution": 0.0, "winners": 0, "losers": 0,
+                "win_rate": None, "avg_return": None, "count": 0,
+                "contribution": None, "winners": 0, "losers": 0,
+                "unpriced": unpriced,
             }
             continue
 
-        win_rate = len(wins) / total if total > 0 else 0.0
-        avg_return = sum(all_returns) / total if total > 0 else 0.0
-        avg_win = sum(wins) / len(wins) if wins else 0.0
-        avg_loss = sum(losses) / len(losses) if losses else 0.0
-        contribution = avg_win - avg_loss  # positive = signal helps
+        win_rate = len(wins) / total
+        avg_return = sum(all_returns) / total
+        # Winners minus losers needs both sides; a missing side is not a 0% mean.
+        contribution = (
+            sum(wins) / len(wins) - sum(losses) / len(losses)
+            if wins and losses else None
+        )  # positive = signal helps
 
         signal_scores[signal_name] = {
             "win_rate": round(win_rate, 4),
             "avg_return": round(avg_return, 4),
             "count": total,
-            "contribution": round(contribution, 4),
+            "contribution": round(contribution, 4) if contribution is not None else None,
             "winners": len(wins),
             "losers": len(losses),
+            "unpriced": unpriced,
         }
 
-    # Rank by contribution
-    ranked = sorted(signal_scores.items(), key=lambda x: x[1]["contribution"], reverse=True)
+    # Rank by contribution; a signal with no measured contribution ranks last.
+    ranked = sorted(
+        signal_scores.items(),
+        key=lambda x: (x[1]["contribution"] is not None, x[1]["contribution"] or 0.0),
+        reverse=True,
+    )
     log.info(
         "Signal scores computed for {n} signals across {t} scored recommendations",
         n=len(signal_scores), t=len(rows),
     )
     for rank, (name, scores) in enumerate(ranked, 1):
-        log.debug(
-            "  #{r} {s}: win_rate={wr:.1%}, avg_return={ar:+.2%}, "
-            "contribution={c:+.4f}, n={n}",
-            r=rank, s=name, wr=scores["win_rate"],
-            ar=scores["avg_return"], c=scores["contribution"],
-            n=scores["count"],
-        )
+        log.debug("  #{r} {s}: {line}", r=rank, s=name, line=_signal_line(scores))
 
     return dict(ranked)
 
@@ -303,15 +463,16 @@ def generate_improvement_report(engine: Engine) -> str:
 
     # Aggregate stats
     outcomes = [r[6] for r in rows]
-    returns = [float(r[7]) for r in rows if r[7] is not None]
-    [r[0] for r in rows]
+    returns = [v for v in (_finite_or_none(r[7]) for r in rows) if v is not None]
+    no_return = len(rows) - len(returns)
 
     total = len(outcomes)
     wins = outcomes.count("WIN")
     losses = outcomes.count("LOSS")
     expired = outcomes.count("EXPIRED")
     win_rate = wins / total if total > 0 else 0.0
-    avg_return = sum(returns) / len(returns) if returns else 0.0
+    # No finite return in the window: the average is unknown, not 0%.
+    avg_return = sum(returns) / len(returns) if returns else None
 
     # Per-ticker breakdown
     ticker_stats: dict[str, dict[str, Any]] = {}
@@ -325,21 +486,24 @@ def generate_improvement_report(engine: Engine) -> str:
             ticker_stats[t]["losses"] += 1
         else:
             ticker_stats[t]["expired"] += 1
-        if r[7] is not None:
-            ticker_stats[t]["returns"].append(float(r[7]))
+        ret = _finite_or_none(r[7])
+        if ret is not None:
+            ticker_stats[t]["returns"].append(ret)
 
-    # Best/worst tickers
+    # Best/worst tickers, among tickers with at least one finite return
     ticker_perf = {
-        t: sum(s["returns"]) / len(s["returns"]) if s["returns"] else 0.0
-        for t, s in ticker_stats.items()
+        t: sum(s["returns"]) / len(s["returns"])
+        for t, s in ticker_stats.items() if s["returns"]
     }
     best_ticker = max(ticker_perf, key=ticker_perf.get) if ticker_perf else "N/A"  # type: ignore[arg-type]
     worst_ticker = min(ticker_perf, key=ticker_perf.get) if ticker_perf else "N/A"  # type: ignore[arg-type]
 
     # Signal scores for the report
     signal_scores = compute_signal_scores(engine)
-    best_signal = next(iter(signal_scores), "N/A") if signal_scores else "N/A"
-    worst_signal = list(signal_scores.keys())[-1] if signal_scores else "N/A"
+    # Best/worst only among signals with a measured contribution (ranked order).
+    measured = [n for n, s in signal_scores.items() if s.get("contribution") is not None]
+    best_signal = measured[0] if measured else "N/A"
+    worst_signal = measured[-1] if measured else "N/A"
 
     # Per-direction breakdown
     call_wins = sum(1 for r in rows if r[1] == "CALL" and r[6] == "WIN")
@@ -359,7 +523,8 @@ def generate_improvement_report(engine: Engine) -> str:
         f"Period:          Last 30 days ({cutoff} to {date.today()})",
         f"Total scored:    {total}",
         f"Win rate:        {win_rate:.1%}  ({wins}W / {losses}L / {expired}E)",
-        f"Avg return:      {avg_return:+.2%}",
+        f"Avg return:      {_pct(avg_return)}"
+        + (f"  ({no_return} scored without a return, left out)" if no_return else ""),
         "",
         "── Direction Breakdown ──",
         f"  CALL:  {call_wins}/{call_total} wins ({call_wins / call_total:.1%})" if call_total else "  CALL:  no data",
@@ -369,19 +534,14 @@ def generate_improvement_report(engine: Engine) -> str:
     ]
 
     for name, scores in signal_scores.items():
-        lines.append(
-            f"  {name:20s}  win_rate={scores['win_rate']:.1%}  "
-            f"avg_ret={scores['avg_return']:+.2%}  "
-            f"contribution={scores['contribution']:+.4f}  "
-            f"n={scores['count']}"
-        )
+        lines.append(f"  {name:20s}  {_signal_line(scores)}")
 
     lines.extend([
         "",
         f"Best signal:     {best_signal}",
         f"Worst signal:    {worst_signal}",
-        f"Best ticker:     {best_ticker} (avg {ticker_perf.get(best_ticker, 0):+.2%})",
-        f"Worst ticker:    {worst_ticker} (avg {ticker_perf.get(worst_ticker, 0):+.2%})",
+        f"Best ticker:     {best_ticker} (avg {_pct(ticker_perf.get(best_ticker))})",
+        f"Worst ticker:    {worst_ticker} (avg {_pct(ticker_perf.get(worst_ticker))})",
         "",
     ])
 
@@ -401,15 +561,11 @@ def generate_improvement_report(engine: Engine) -> str:
         lines.append("  [!] Win rate below 40% — consider raising min_score threshold.")
     if expired > total * 0.3:
         lines.append("  [!] >30% expired worthless — strikes may be too far OTM.")
-    if signal_scores:
-        top_sig = next(iter(signal_scores))
-        top_data = signal_scores[top_sig]
-        if top_data["contribution"] > 0.05:
-            lines.append(f"  [+] Signal '{top_sig}' is a strong winner — increase its weight.")
-        bot_sig = list(signal_scores.keys())[-1]
-        bot_data = signal_scores[bot_sig]
-        if bot_data["contribution"] < -0.02:
-            lines.append(f"  [-] Signal '{bot_sig}' is a net detractor — reduce its weight.")
+    if measured:
+        if signal_scores[best_signal]["contribution"] > 0.05:
+            lines.append(f"  [+] Signal '{best_signal}' is a strong winner — increase its weight.")
+        if signal_scores[worst_signal]["contribution"] < -0.02:
+            lines.append(f"  [-] Signal '{worst_signal}' is a net detractor — reduce its weight.")
     if call_total > 0 and put_total > 0:
         call_wr = call_wins / call_total
         put_wr = put_wins / put_total
@@ -461,8 +617,13 @@ def update_scanner_weights(
             reasons[signal_name] = f"insufficient data (n={count})"
             continue
 
-        win_rate = scores.get("win_rate", 0.5)
-        contribution = scores.get("contribution", 0.0)
+        win_rate = scores.get("win_rate")
+        contribution = scores.get("contribution")
+        if win_rate is None or contribution is None:
+            # No measured contribution (only winners or only losers): keep the weight.
+            new_weights[signal_name] = current_w
+            reasons[signal_name] = f"no measured contribution (n={count})"
+            continue
 
         # Target weight based on performance:
         # win_rate 0.5 + positive contribution → weight > 1.0
@@ -564,38 +725,106 @@ def run_improvement_cycle(engine: Engine) -> dict[str, Any]:
 
 # ── Internal helpers ───────────────────────────────────────────────────
 
-def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> float | None:
-    """Get the closing price for a ticker at or near a specific date.
+def _finite_or_none(value: Any) -> float | None:
+    """``value`` as a float when it is a finite number, else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
-    Checks (in order):
-      1. options_daily_signals.spot_price
-      2. raw_series with YF close data
-      3. Live yfinance fetch (last resort)
+
+def _pct(value: float | None) -> str:
+    """Signed percent, or "n/a" for a missing value (never "+0.00%")."""
+    return "n/a" if value is None else f"{value:+.2%}"
+
+
+def _signal_line(scores: dict[str, Any]) -> str:
+    """One signal's scores as text; a missing statistic reads "n/a"."""
+    wr = scores.get("win_rate")
+    c = scores.get("contribution")
+    line = (
+        f"win_rate={'n/a' if wr is None else f'{wr:.1%}'}  "
+        f"avg_ret={_pct(scores.get('avg_return'))}  "
+        f"contribution={'n/a' if c is None else f'{c:+.4f}'}  "
+        f"n={scores.get('count', 0)}"
+    )
+    if scores.get("unpriced"):
+        line += f"  (no return: {scores['unpriced']})"
+    return line
+
+
+def _settled_close_at_expiry(
+    engine: Engine, ticker: str, expiry: date, generated_at: Any, now: datetime,
+) -> Any:
+    """The expiry session's settled close as the oracle grader reads it (an ``ExpiryClose``).
+
+    ``realized_outcomes.expiry_close`` under ``LIVE_RULE`` at ``now``: the
+    expiry date's session (or the last session before a non-trading expiry),
+    settled vintages only, Tiingo-anchored, sources agreeing, nothing after the
+    session; the price on the share basis of the New York date the
+    recommendation was generated (the basis of its strike). Status VERDICT
+    carries the price; PENDING means no close yet within the grace; NO_DATA
+    names why (a refusal such as ``sources_disagree`` is final). Read errors
+    propagate.
+    """
+    from evaluation import realized_outcomes as ro  # module object for the rule and the market
+
+    with engine.connect() as conn:
+        return ro.expiry_close(ro.PostgresSettledMarket(conn), ticker, expiry, created_at=generated_at,
+                               now=now, rule=ro.LIVE_RULE, grace_days=SETTLE_CLOSE_GRACE_DAYS)
+
+
+def _get_price_at_date(engine: Engine, ticker: str, target_date: date) -> tuple[float, str] | None:
+    """The fallback settle price for a ticker at or shortly before a date, with its basis.
+
+    Used only when no settled close exists after the grace period
+    (:func:`_settled_close_at_expiry`). Checks (in order):
+      1. options_daily_signals.spot_price (``options_capture``: the newest
+         visible spot within the gap; often the expiry day's last capture,
+         intraday and not the official close, but it can be an earlier day)
+      2. raw_series with YF close data (``raw_close_window``)
+      3. Live yfinance fetch, last resort (``yfinance_download``)
+
+    Known limit: a Yahoo close (leg 2 pulled after a later split, or leg 3) is
+    adjusted for splits up to its pull, so a split after the session can move
+    it off the strike's basis. The scorer blocks only splits between generation
+    and the session (``ExpiryClose.split_since_basis``).
+
+    Each source is bounded to [target_date - _SETTLE_MAX_GAP_DAYS, target_date]
+    (#1583): a ticker whose data stopped weeks earlier would otherwise
+    "settle" at its old price, which scores a stale price as a real outcome.
 
     Returns:
-        float price or None if unavailable.
+        ``(price, basis)`` or None if unavailable.
     """
+    lo = target_date - timedelta(days=_SETTLE_MAX_GAP_DAYS)
     with engine.connect() as conn:
         # 1. Try options_daily_signals
         row = conn.execute(visible_sql("""
             SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
+            WHERE ticker = :t AND signal_date <= :d AND signal_date >= :lo
+              AND spot_price > 0
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "d": target_date}).fetchone()
+        """), {"t": ticker, "d": target_date, "lo": lo}).fetchone()
         if row:
-            return float(row[0])
+            return float(row[0]), SETTLE_BASIS_CAPTURE
 
         # 2. Try raw_series (yfinance close)
         row = conn.execute(text("""
             SELECT value FROM raw_series
-            WHERE series_id = :sid AND obs_date <= :d AND pull_status = 'SUCCESS'
-            ORDER BY obs_date DESC LIMIT 1
-        """), {"sid": f"YF:{ticker}:close", "d": target_date}).fetchone()
+            WHERE series_id = :sid AND obs_date <= :d AND obs_date >= :lo
+              AND pull_status = 'SUCCESS'
+            ORDER BY obs_date DESC, pull_timestamp DESC LIMIT 1
+        """), {"sid": f"YF:{ticker}:close", "d": target_date, "lo": lo}).fetchone()
         if row:
-            return float(row[0])
+            return float(row[0]), SETTLE_BASIS_RAW_CLOSE
 
     # 3. Last resort: live yfinance
-    return _fetch_yfinance_price(ticker, target_date)
+    price = _fetch_yfinance_price(ticker, target_date)
+    return None if price is None else (price, SETTLE_BASIS_YFINANCE)
 
 
 def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
@@ -621,10 +850,13 @@ def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
         )
         if df.empty:
             return None
-        # Get the closest date <= target_date
-        valid = df[df.index.date <= target_date]  # type: ignore[union-attr]
+        # The closest date <= target_date, within the settle gap. Nothing after
+        # target_date is used: a post-expiry close is not the expiry price (#1583).
+        dates = df.index.date  # type: ignore[union-attr]
+        lo = target_date - timedelta(days=_SETTLE_MAX_GAP_DAYS)
+        valid = df[(dates <= target_date) & (dates >= lo)]
         if valid.empty:
-            valid = df  # take whatever we have
+            return None
         close_col = "Close"
         if close_col not in valid.columns:
             return None
@@ -725,22 +957,18 @@ def _get_llm_improvement_analysis(
     wins = outcomes.count("WIN")
     losses = outcomes.count("LOSS")
     expired = outcomes.count("EXPIRED")
-    returns = [float(r[7]) for r in rows if r[7] is not None]
-    avg_ret = sum(returns) / len(returns) if returns else 0.0
+    returns = [v for v in (_finite_or_none(r[7]) for r in rows) if v is not None]
+    avg_ret = sum(returns) / len(returns) if returns else None
 
     signal_summary = "\n".join(
-        f"  {name}: win_rate={s.get('win_rate', 0):.1%}, "
-        f"avg_return={s.get('avg_return', 0):+.2%}, "
-        f"contribution={s.get('contribution', 0):+.4f}, "
-        f"n={s.get('count', 0)}"
-        for name, s in signal_scores.items()
+        f"  {name}: {_signal_line(s)}" for name, s in signal_scores.items()
     )
 
     # Sample of recent trades (up to 10)
     trade_lines = []
     for r in rows[:10]:
         ticker, direction, strike, expiry, entry, target, outcome, ret, conf = r[:9]
-        ret_str = f"{float(ret):+.2%}" if ret is not None else "N/A"
+        ret_str = _pct(_finite_or_none(ret))
         trade_lines.append(
             f"  {ticker} {direction} ${float(strike):.0f} exp={expiry} "
             f"entry=${float(entry):.2f} outcome={outcome} return={ret_str} "
@@ -753,7 +981,7 @@ def _get_llm_improvement_analysis(
         f"You are analyzing options trading recommendation outcomes for GRID.\n\n"
         f"Last 30 days: {total} recommendations scored.\n"
         f"Results: {wins} wins, {losses} losses, {expired} expired worthless.\n"
-        f"Average return: {avg_ret:+.2%}\n\n"
+        f"Average return: {_pct(avg_ret)}\n\n"
         f"Signal performance (ranked by contribution):\n{signal_summary}\n\n"
         f"Recent trades:\n{trades_str}\n\n"
         f"What patterns do you see? What specific changes would improve outcomes? "
@@ -811,24 +1039,32 @@ def score_contract_outcome(
 
     ``return`` is value / entry - 1 (−1.0 = the premium is gone).
     """
-    if entry is None or entry <= 0:
+    # A missing, zero, negative or non-finite price is missing (#1583).
+    entry_f = _finite_positive(entry)
+    if entry_f is None:
         return {"status": "UNPRICED", "return": None, "value": None,
                 "detail": "entry premium missing"}
+    strike_f = _finite_positive(strike)
+    if strike_f is None:
+        return {"status": "UNPRICED", "return": None, "value": None,
+                "detail": "strike missing"}
     if expiry < as_of:
-        if settle_spot is None or settle_spot <= 0:
+        settle_f = _finite_positive(settle_spot)
+        if settle_f is None:
             return {"status": "UNPRICED", "return": None, "value": None,
                     "detail": "no underlying price near expiry"}
         if direction == "CALL":
-            value = max(0.0, settle_spot - strike)
+            value = max(0.0, settle_f - strike_f)
         else:
-            value = max(0.0, strike - settle_spot)
-        return {"status": "SETTLED", "return": value / entry - 1.0, "value": value,
-                "detail": f"intrinsic at spot {settle_spot:.2f}"}
-    if mark_mid is None or mark_mid < 0:
+            value = max(0.0, strike_f - settle_f)
+        return {"status": "SETTLED", "return": value / entry_f - 1.0, "value": value,
+                "detail": f"intrinsic at spot {settle_f:.2f}"}
+    mid = _finite_or_none(mark_mid)
+    if mid is None or mid < 0:
         return {"status": "UNPRICED", "return": None, "value": None,
                 "detail": "no quote for the contract since the call"}
-    return {"status": "OPEN", "return": mark_mid / entry - 1.0, "value": mark_mid,
-            "detail": f"mid {mark_mid:.2f}"}
+    return {"status": "OPEN", "return": mid / entry_f - 1.0, "value": mid,
+            "detail": f"mid {mid:.2f}"}
 
 
 def _settlement_spot(

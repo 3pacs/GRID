@@ -58,17 +58,37 @@ from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 # ── Contagion-specific tunables ────────────────────────────────────────────
 
 MIN_ABS_MARGIN_IMPACT: float = 0.01
+# A margin impact is a fraction (-0.023 = -2.3%). The expiry is |margin| x DTE_SCALE_BY_IMPACT (180)
+# days out, so the bound is a horizon bound: at 1.0 (a 100% margin hit) a ticket is at most ~186 days
+# out (180, snapped to a Friday), inside listed-option horizons. Measured read-only on 2026-12-11
+# (#1583): the largest |margin_impact_pct| among all 2,496 stored contagion victims is 0.079 (227 at
+# or above the 0.01 floor; 99.9th percentile 0.078), so 1.0 leaves ~12x headroom. The old bound of 10
+# let a 9.9 margin pick an expiry ~1,780 days out; a huge finite value made pick_expiry overflow and
+# the route return 500.
+MAX_ABS_MARGIN_IMPACT: float = 1.0
+# Dealer-context levels read as prices: finite, else None (an infinite call wall must not pick the
+# strike, and a NaN level must not reach the journal's JSON).
+_DEALER_LEVEL_KEYS = ("gamma_wall", "put_wall", "call_wall", "flip_level", "spot")
 DEFAULT_CONFIDENCE_NO_HISTORY: float = 0.55
 
 # Where a ticket's confidence and kelly size come from (#959). Only a measured backtest accuracy is a
 # confidence; the no-history default is a sizing policy, never a measurement.
 CONFIDENCE_BASIS_BACKTEST = "backtest_accuracy"
 CONFIDENCE_BASIS_DEFAULT = "default_no_history"
+
+# Premiums are priced from the ATM implied vol of the latest options_daily_signals row. When that
+# IV is NULL the premium is priced at this default and the ticket still issues, flagged by
+# ``iv_basis`` (owner's ruling on #1583, 2026-12-11: "flag the no-IV tickets instead of refusing
+# them"). The default and the pricing are unchanged; only the label is new.
+DEFAULT_IV_ATM: float = 0.30
+IV_BASIS_MEASURED = "measured"
+IV_BASIS_DEFAULT = "default_0.30"
 JOURNAL_BASIS_UNKNOWN = "unknown"
 
 
 def journal_ticket_basis(contradiction_flags: Any, key: str = "confidence_basis") -> str:
-    """The basis of a journaled ticket's confidence (or kelly, with ``key="kelly_basis"``).
+    """The basis of a journaled ticket's confidence (or kelly, with ``key="kelly_basis"``; or the IV its
+    premiums were priced at, with ``key="iv_basis"``).
 
     Journal rows written before the basis keys existed have none: they count as ``"unknown"``, never as
     measured. Anything that is not a recognised basis string also reads as ``"unknown"``.
@@ -81,7 +101,9 @@ def journal_ticket_basis(contradiction_flags: Any, key: str = "confidence_basis"
     if not isinstance(contradiction_flags, dict):
         return JOURNAL_BASIS_UNKNOWN
     basis = contradiction_flags.get(key)
-    return basis if basis in (CONFIDENCE_BASIS_BACKTEST, CONFIDENCE_BASIS_DEFAULT) else JOURNAL_BASIS_UNKNOWN
+    known = ((IV_BASIS_MEASURED, IV_BASIS_DEFAULT) if key == "iv_basis"
+             else (CONFIDENCE_BASIS_BACKTEST, CONFIDENCE_BASIS_DEFAULT))
+    return basis if basis in known else JOURNAL_BASIS_UNKNOWN
 INVALIDATION_SHORT_UP_PCT: float = 0.02
 INVALIDATION_LONG_DOWN_PCT: float = 0.02
 FLOW_THESIS_TAG: str = "contagion_derived"
@@ -209,7 +231,8 @@ def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
         "max_pain": float(row[3]) if row[3] is not None else None,
         "iv_skew": float(row[4]) if row[4] is not None else None,
         "spot_price": spot,
-        "iv_atm": float(row[6]) if row[6] is not None else 0.30,
+        # None when the row has no IV: the ticket builder prices it at DEFAULT_IV_ATM and says so.
+        "iv_atm": float(row[6]) if row[6] is not None else None,
         "near_expiry": row[7],
     }
 
@@ -358,11 +381,12 @@ def _build_thesis(
     path = victim.get("path") or []
     chain_descr = " → ".join(path) if path else f"{prediction.shock_node} → {ticker}"
     price_move_pct = abs(margin_pct) * 2.0
-    magnitude_pct = prediction.magnitude * 100.0
+    magnitude = _finite_float(prediction.magnitude)
+    magnitude_txt = "n/a" if magnitude is None else f"{magnitude * 100.0:.0f}%"
 
     return (
         f"LEVER: {prediction.shock_node} {shock_type_h} "
-        f"(magnitude {magnitude_pct:.0f}%, shock_node={prediction.shock_node}). "
+        f"(magnitude {magnitude_txt}, shock_node={prediction.shock_node}). "
         f"CONDITION: {ticker} exposed via supply chain "
         f"({chain_descr}). "
         f"THESIS: {margin_pct:+.1f}% margin hit translates to "
@@ -371,6 +395,29 @@ def _build_thesis(
         f"{'reclaims' if direction == 'short' else 'breaks'} "
         f"${invalidation_price:.2f}."
     )
+
+
+def _finite_float(value: Any) -> float | None:
+    """``value`` as a float when it is a finite number, else None (never a substituted 0)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _finite_dealer_context(ctx: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A copy of ``ctx`` whose price levels are finite positive numbers or None."""
+    if not isinstance(ctx, dict):
+        return None
+    out = dict(ctx)
+    for key in _DEALER_LEVEL_KEYS:
+        if key in out:
+            f = _finite_float(out[key])
+            out[key] = f if f is not None and f > 0 else None
+    return out
 
 
 def _build_single_ticket(
@@ -386,7 +433,13 @@ def _build_single_ticket(
         return None, "victim missing id"
     ticker = raw_id.upper()
 
-    margin = float(victim.get("margin_impact_pct", 0.0))
+    # A margin that is not a finite number is refused, not read as a direction (#1583): NaN < 0 is
+    # False, so it used to become a LONG ticket.
+    margin = _finite_float(victim.get("margin_impact_pct"))
+    if margin is None:
+        return None, "margin_impact not a finite number"
+    if abs(margin) > MAX_ABS_MARGIN_IMPACT:
+        return None, f"margin_impact out of range ({margin:.4g})"
     if abs(margin) < MIN_ABS_MARGIN_IMPACT:
         return None, f"margin_impact too small ({margin:.4f})"
 
@@ -396,11 +449,24 @@ def _build_single_ticket(
 
     # GEX-7: unified dealer-context loader — crypto goes through dealer_flow,
     # equity through dealer_gamma. Schema is identical so no downstream change.
-    gamma_ctx = _load_dealer_context(engine, ticker)
+    gamma_ctx = _finite_dealer_context(_load_dealer_context(engine, ticker))
 
-    spot = float(signal["spot_price"])
-    iv_atm = float(signal.get("iv_atm") or 0.30)
-    max_pain = signal.get("max_pain")
+    spot = _finite_float(signal.get("spot_price"))
+    if spot is None or spot <= 0:
+        return None, "spot price not a finite positive number"
+    # A stored IV that is not a finite positive number (NaN, infinite, 0, negative) is refused: it
+    # cannot price a premium. Before #1583 a stored 0 was silently priced at the 0.30 default. A
+    # missing IV (NULL) is priced at DEFAULT_IV_ATM and the ticket says so in ``iv_basis``.
+    raw_iv = signal.get("iv_atm")
+    if raw_iv is None:
+        iv_atm: float | None = DEFAULT_IV_ATM
+        iv_basis = IV_BASIS_DEFAULT
+    else:
+        iv_atm = _finite_float(raw_iv)
+        iv_basis = IV_BASIS_MEASURED
+    if iv_atm is None or iv_atm <= 0:
+        return None, "iv_atm not a finite positive number"
+    max_pain = _finite_float(signal.get("max_pain"))
 
     direction = "short" if margin < 0 else "long"
     instrument = "put" if direction == "short" else "call"
@@ -411,6 +477,13 @@ def _build_single_ticket(
     entry_premium, target_premium, stop_premium = estimate_premium(
         spot, iv_atm, dte
     )
+    # The pricing helpers return 0.0 for inputs they cannot price (a zero IV, say). A 0.0 strike or
+    # premium is not a price, so the ticket is refused rather than stated at $0.00 (#1583).
+    for name, value in (("strike", strike), ("entry_premium", entry_premium),
+                        ("target_premium", target_premium), ("stop_premium", stop_premium)):
+        f = _finite_float(value)
+        if f is None or f <= 0:
+            return None, f"{name} not a finite positive price"
 
     if direction == "short":
         invalidation_price = round(spot * (1 + INVALIDATION_SHORT_UP_PCT), 2)
@@ -456,6 +529,9 @@ def _build_single_ticket(
         "kelly_size": kelly,
         "invalidation_price": invalidation_price,
         "underlying_price": round(spot, 2),
+        # The IV the premiums were priced at, and whether it was measured or the default.
+        "iv_atm": round(iv_atm, 4),
+        "iv_basis": iv_basis,
         "dealer_gamma_context": {
             "gamma_wall": gamma_ctx.get("gamma_wall") if gamma_ctx else None,
             "max_pain": max_pain,
@@ -562,6 +638,10 @@ def write_ticket_to_journal(
         "dealer_gamma_context": ticket.get("dealer_gamma_context"),
         "confidence_basis": confidence_basis,
         "kelly_basis": kelly_basis,
+        # Whether the premiums were priced on a measured IV or the default (#1583). Older rows have
+        # no such key: read them as unknown, not measured.
+        "iv_basis": ticket.get("iv_basis") or JOURNAL_BASIS_UNKNOWN,
+        "iv_atm": ticket.get("iv_atm"),
     }
 
     try:

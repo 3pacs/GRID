@@ -4,7 +4,9 @@ GRID congressional trading disclosure ingestion module.
 Pulls congressional stock trading disclosures from public sources:
 1. House Financial Disclosures via clerk.house.gov/public_disc
 2. Senate STOCK Act filings via efts.sec.gov (Senate eFD)
-3. QuiverQuant API (free tier) as alternative/fallback
+3. QuiverQuant API — RETIRED 2026-12-06 (owner cancelled the subscription):
+   ``_fetch_quiverquant`` makes no request while ``ingestion.retired_feeds``
+   lists QuiverQuant, and the scheduled ``congressional`` job is held.
 
 Congressional trades are disclosed with a ~45-day lag. Research shows
 certain members have statistically significant alpha — the trust scoring
@@ -28,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, retry_on_failure
+from ingestion.retired_feeds import QUIVERQUANT, is_retired
 
 # ---- API URLs ----
 _HOUSE_DISC_URL: str = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs"
@@ -304,6 +307,9 @@ class CongressionalTradingPuller(BasePuller):
         Raises:
             requests.RequestException: On HTTP errors after retries.
         """
+        if is_retired(QUIVERQUANT.key):
+            log.debug("QuiverQuant retired {d} — no request", d=QUIVERQUANT.retired_on.isoformat())
+            return []
         if not self.qq_api_key:
             log.debug("QuiverQuant API key not available — skipping")
             return []

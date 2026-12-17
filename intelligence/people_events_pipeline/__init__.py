@@ -21,6 +21,8 @@ Layers, each pure and separately tested:
               refuses the 03:30-10:30Z backup window and ``raw_series``.
 ``dryrun``    the dry-run report the CLI (``scripts/people_events_dry_run.py``)
               prints. It never writes.
+``visibility`` clock-4 receipt design scaffolding (gap G13): the row-state hash and
+              the receipt-gated replay rule. Pure; imported by nothing.
 
 Nothing in this package writes to any database. The writer that applies a
 write plan depends on the ``people_events_v2`` migration and ships with it.

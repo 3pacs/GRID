@@ -18,6 +18,7 @@ from ingestion.altdata.quiverquant_identity import calendar_dated_leftover_sql
 from .helpers import (
     _get_series_latest,
     dominant_confidence,
+    retire_cut_feed_node,
 )
 from .types import FlowLayer, FlowNode
 
@@ -285,8 +286,8 @@ def build_corporate_layer(engine: Engine, as_of: date | None = None) -> FlowLaye
         _build_dividend_node(as_of),
         _build_ma_node(engine, as_of),
         _build_ipo_node(engine, as_of),
-        _build_qq_lobbying(engine, as_of),
-        _build_qq_gov_contracts(engine, as_of),
+        retire_cut_feed_node(_build_qq_lobbying(engine, as_of)),
+        retire_cut_feed_node(_build_qq_gov_contracts(engine, as_of)),
     ]
 
     total = sum(n.value for n in nodes if n.value is not None)

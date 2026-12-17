@@ -5,6 +5,9 @@ Congressional trading, insider filings, lobbying, corporate flights,
 WSB sentiment. All stored in raw_series with actor auto-discovery.
 
 Run: python scripts/quiver_bulk_download.py
+
+RETIRED 2026-12-06 (owner cancelled QuiverQuant): ``main`` refuses to run while
+``ingestion.retired_feeds`` lists QuiverQuant, and makes no request.
 """
 
 from __future__ import annotations
@@ -210,6 +213,11 @@ class QQBulkPuller(BasePuller):
 
 
 def main():
+    from ingestion.retired_feeds import QUIVERQUANT, is_retired
+
+    if is_retired(QUIVERQUANT.key):
+        print(f"QuiverQuant retired {QUIVERQUANT.retired_on.isoformat()}: {QUIVERQUANT.reason}; nothing pulled")
+        return 1
     api_key = os.environ.get("QUIVERQUANT_API_KEY", "")
     if not api_key:
         # Try from .env
@@ -247,4 +255,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

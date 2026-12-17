@@ -813,13 +813,85 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # _oracle_forward_next_gap helper (600 s after an all-abstained or
         # capture-less pass, else hourly). No SEC, FINRA or dispatch-prefix
         # change. Needs reviewer acceptance like the prior pins.
-        # OPER re-pinned c40aaf76 -> 0062f9f7 (GRID #1536): metadata-only
-        # Oracle forward receipt and its two existing result-count projections.
-        # No SEC/FINRA prefix, scheduler, cadence, or alert behavior changes.
+        # OPER re-pinned c40aaf76 -> eca7cbd1 (2026-12-01,
+        # claude/oracle-no-vote-reasons-20261201): reporting only. The forward
+        # pass carries pass_outcome's new no_vote_reasons (how the models left
+        # each ticker without a forecast) into its no_result log line, its
+        # result dict, and _record_oracle_forward_outcome, which gains a
+        # keyword-only no_vote_reasons argument passed to outcome_note. No
+        # status, gate, interval, SEC, FINRA or dispatch-prefix change.
+        # Needs reviewer acceptance like the prior pins.
         # PR1102 (9fe8b16b) replaces the ordinary Oracle slot with a bounded
         # forward pass and adds its helpers and budget. The SEC dispatch
         # prefix and entire smart_scheduler.py match parent 18e49822.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','0062f9f7fc869c52ca4a6c223a913b064780a4ca7d21c9619a084da0eb63491a'),(SCHED,'\nimport calendar\n','bb3f67d02233d956f54c3634367f95dfd4e458b4c5e7589576cadd510d63ec6b')]:
+        # SCHED re-pinned bb3f67d0 -> 70fb4aa6 (2026-12-03,
+        # claude/puller-run-pr1-31151e, on main 1cfce51b): "run one puller
+        # once" PR 1, a move with identical behaviour. The outcome classifier
+        # (_ROW_COUNT_KEYS through _classify_outcome, OUTCOME_* constants),
+        # MISSING_API_KEY_PREFIX and MissingPullerApiKey move unchanged to
+        # ingestion/puller_run.py and stay here as import aliases under the
+        # old names; _run_puller builds its kwargs with
+        # puller_run.prepare_call and judges with puller_run.conclude (same
+        # resolution, stop wiring, SPY normalization and freshness rule);
+        # _build_puller_instance calls puller_run.build_puller with an
+        # environ lookup; _update_last_pull writes through
+        # puller_run.PostgresFreshness (LOWER(name) = LOWER(:name), same row
+        # for every ASCII catalog name); fred, fed_liquidity and uk_companies
+        # write their existing api_key_mode "first" explicitly. No SEC, FINRA,
+        # options-adapter or tick change. Needs reviewer acceptance like the
+        # prior pins.
+        # SCHED re-pinned 70fb4aa6 -> 75a0401a and OPER eca7cbd1 -> 2b3de739
+        # (2026-12-03, claude/puller-run-pr2, on main 59d1ff75 after #1557): "run one
+        # puller once" PR 2, behaviour. SmartScheduler: _run_puller calls
+        # _build_puller_instance(puller, cls) without os.environ, so keys
+        # come from settings then the environment (an explicit environ
+        # mapping is still honoured), drops its now-unused local os import,
+        # records the writer's SOURCE_NAME before dispatch and passes the
+        # writer and that identity to puller_run.conclude (a writer that
+        # declares another row after the call is FAILED, never fresh), and
+        # its constructor calls puller_run.preload_settings() so config is
+        # first imported at start-up, never inside a Pull run. Operator:
+        # the stale-refresh _retry_source call passes
+        # deadline_at=cycle_deadline; nothing else. No SEC, FINRA, options-
+        # adapter or tick change. Needs reviewer acceptance like the prior
+        # pins.
+        # OPER re-pinned 2b3de739 -> 8671125f (2026-12-04,
+        # claude/repair-ledger-pr1-20261204): slice B PR 1, one per-source
+        # repair ledger (scripts/hermes_repair_ledger.py). The fixers import
+        # list drops fill_data_gaps (deleted, no non-test caller),
+        # _record_deterministic_failure, repair_deterministically_blocked and
+        # note_repair_failure/note_repair_recovered, and gains
+        # _sync_repair_store, settle_repair and the hermes_repair_ledger
+        # module; _STALE_NO_HANDLER is gone; _stale_refresh_not_actionable
+        # asks the ledger's admit() (held incl. repair_hold_reason, too slow,
+        # skip, cooldown, in flight) instead of the deterministic skip and the
+        # no-handler set, and logs once per source and reason; step 2b moves
+        # unchanged in bounds (15 admitted retries, cycle_deadline, attempt=1,
+        # deadline_at) into the new _refresh_stale_sources(), which syncs the
+        # ledger once and records every outcome through settle_repair instead
+        # of state.cooldowns / note_repair_* / _record_deterministic_failure.
+        # No SEC, FINRA, dispatch-prefix, schedule or step-order change. Needs
+        # reviewer acceptance like the prior pins.
+        # SCHED re-pinned 75a0401a -> c5c72b6c (2026-12-06,
+        # claude/cut-quiver-twelve-b9d1a4): PULLER_REGISTRY data only. The
+        # quiverquant and congressional entries gain a dated hold_reason (owner
+        # decision 2026-12-06: QuiverQuant cancelled; see
+        # ingestion/retired_feeds.py); the quiverquant entry's trailing comment
+        # moves inside the dict with no text change. No SEC, FINRA, options-
+        # adapter, tick or dispatch change. Needs reviewer acceptance like the
+        # prior pins.
+        # SCHED re-pinned c5c72b6c -> ee965eb8 (2026-12-15,
+        # claude/tiingo-prices-after-d-20261215, GRID #1129): the tiingo
+        # backstop is held 18:00-20:15 New York. New TIINGO_BACKSTOP_HOLD_ET and
+        # tiingo_backstop_held() before _cftc_cot_is_due, one early "not due"
+        # return for name == "tiingo" in SmartScheduler._is_due, and one comment
+        # line on the tiingo PULLER_REGISTRY entry. No SEC, FINRA, options-
+        # adapter, tick or dispatch change; no other puller's due rule changes.
+        # Needs reviewer acceptance like the prior pins.
+        # OPER re-pinned 8671125f -> c5a082a4 (GRID #1536): metadata-only
+        # Oracle forward receipt and its two existing result-count projections.
+        # No SEC/FINRA prefix, scheduler, cadence, or alert behavior changes.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','c5a082a4038adc7db94846cc324fca77e229f07a5af381ca3e0264c1ce8f6e7e'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
@@ -829,7 +901,8 @@ class CurrentSecDefaultTests(unittest.TestCase):
         mutations=[
             ('stale_attempted >= 15','stale_attempted >= 16'),
             (' or time.monotonic() >= cycle_deadline',''),
-            ('if state.cooldowns.can_retry(src):','if True:'),
+            ('if _stale_refresh_not_actionable(stale):','if False:'),
+            ('if isinstance(verdict, hermes_repair_ledger.Refuse):','if False:'),
             ('Oracle forward receipt {receipt}', 'mutated receipt {receipt}'),
             ('def git_pull() -> dict[str, Any]:','def unintended_git_pull() -> dict[str, Any]:'),
             ('_run_oracle_forward_step(engine, state, dry_run, cycle_result, cycle_deadline)',

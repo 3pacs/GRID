@@ -5,7 +5,7 @@ Full Universe Data Pull — every thread, every source.
 Pulls ALL available data across ALL APIs for the model universe:
   1. Price data (Tiingo, yfinance — split-adjusted EOD)
   2. Fundamentals (AlphaVantage — shares outstanding, float, insider txns)
-  3. Splits history (TwelveData — exact split dates & ratios)
+  3. (retired) Splits history -- Twelve Data, cancelled 2026-12-06
   4. Market cap / PE / PB (Tiingo daily fundamentals)
   5. News sentiment per ticker (Tiingo news, NewsAPI, WorldNews)
   6. Crypto social metrics (CoinGecko — github, twitter, reddit, telegram)
@@ -14,6 +14,9 @@ Pulls ALL available data across ALL APIs for the model universe:
   9. Insider transactions (AlphaVantage)
   10. Earnings surprises (AlphaVantage)
 
+Twelve Data was cancelled on 2026-12-06 (Anik; ``ingestion/retired_feeds.py``):
+the splits and statistics legs are gone and ``--splits`` only prints a note.
+
 Everything goes into raw_series with proper source attribution.
 The resolver handles dedup/conflict. Downstream consumers get clean data.
 
@@ -21,7 +24,7 @@ Usage:
   python3 scripts/full_universe_pull.py --equities     # Price + fundamentals for 250 tickers
   python3 scripts/full_universe_pull.py --crypto        # CoinGecko social + market data
   python3 scripts/full_universe_pull.py --news          # News sentiment scan
-  python3 scripts/full_universe_pull.py --splits        # Historical split dates (TwelveData)
+  python3 scripts/full_universe_pull.py --splits        # Retired: prints a note, calls nothing
   python3 scripts/full_universe_pull.py --all           # Everything
   python3 scripts/full_universe_pull.py --status        # Show what we have vs what we need
 """
@@ -50,7 +53,6 @@ from sqlalchemy import text
 # API Keys
 _TIINGO_KEY = os.getenv("TIINGO_API_KEY", "")
 _AV_KEY = os.getenv("ALPHAVANTAGE_API_KEY", "")
-_TWELVE_KEY = os.getenv("TWELVEDATA_API_KEY", "")
 _COINGECKO_KEY = os.getenv("COINGECKO_API_KEY", "")
 _NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 _WORLDNEWS_KEY = os.getenv("WORLDNEWS_API_KEY", "")
@@ -130,51 +132,6 @@ def av_earnings(ticker: str) -> list[dict]:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 2. TWELVEDATA — Splits history, Statistics
-# ═══════════════════════════════════════════════════════════════════
-
-def twelve_splits(ticker: str) -> list[dict]:
-    """Get historical split dates and ratios."""
-    if not _TWELVE_KEY:
-        return []
-    url = "https://api.twelvedata.com/splits"
-    params = {"symbol": ticker, "apikey": _TWELVE_KEY}
-    try:
-        r = requests.get(url, params=params, timeout=15)
-        data = r.json() if r.ok else {}
-        return data.get("splits", [])
-    except Exception:
-        return []
-
-
-def twelve_statistics(ticker: str) -> dict:
-    """Get statistics including shares outstanding, float, short ratio."""
-    if not _TWELVE_KEY:
-        return {}
-    url = "https://api.twelvedata.com/statistics"
-    params = {"symbol": ticker, "apikey": _TWELVE_KEY}
-    try:
-        r = requests.get(url, params=params, timeout=15)
-        return r.json() if r.ok else {}
-    except Exception:
-        return {}
-
-
-def twelve_dividends(ticker: str) -> list[dict]:
-    """Historical dividend payments."""
-    if not _TWELVE_KEY:
-        return []
-    url = "https://api.twelvedata.com/dividends"
-    params = {"symbol": ticker, "apikey": _TWELVE_KEY}
-    try:
-        r = requests.get(url, params=params, timeout=15)
-        data = r.json() if r.ok else {}
-        return data.get("dividends", [])
-    except Exception:
-        return []
-
-
-# ═══════════════════════════════════════════════════════════════════
 # 3. COINGECKO — Crypto social + market metrics
 # ═══════════════════════════════════════════════════════════════════
 
@@ -207,6 +164,12 @@ def coingecko_market_chart(coin_id: str, days: int = 365) -> dict:
         return r.json() if r.ok else {}
     except Exception:
         return {}
+
+
+SPLITS_RETIRED_NOTE = (
+    "--splits is retired: Twelve Data was cancelled on 2026-12-06 (ingestion/retired_feeds.py); "
+    "no call made"
+)
 
 
 CRYPTO_ID_MAP = {
@@ -260,8 +223,8 @@ def newsapi_articles(query: str, days_back: int = 7) -> list[dict]:
 # ═══════════════════════════════════════════════════════════════════
 
 def pull_equity_fundamentals(engine, tickers: list[str]) -> dict[str, Any]:
-    """Pull fundamentals from AlphaVantage + TwelveData for all tickers."""
-    results = {"av_overview": 0, "av_earnings": 0, "twelve_stats": 0, "twelve_splits": 0}
+    """Pull fundamentals from AlphaVantage for all tickers (Twelve Data retired 2026-12-06)."""
+    results = {"av_overview": 0, "av_earnings": 0}
 
     for i, ticker in enumerate(tickers):
         log.info("[{i}/{n}] Pulling fundamentals for {t}...", i=i + 1, n=len(tickers), t=ticker)
@@ -281,27 +244,6 @@ def pull_equity_fundamentals(engine, tickers: list[str]) -> dict[str, Any]:
                 _store_fundamentals(engine, ticker, overview)
 
             time.sleep(12.5)  # AV free tier: 5/min
-
-        # TwelveData splits
-        if _TWELVE_KEY:
-            splits = twelve_splits(ticker)
-            if splits:
-                log.info("  12D: {n} historical splits", n=len(splits))
-                for s in splits:
-                    log.info("    {d} ratio={r}", d=s.get("date"), r=s.get("description", s.get("ratio")))
-                results["twelve_splits"] += 1
-
-            stats = twelve_statistics(ticker)
-            if stats and "statistics" in stats:
-                st = stats["statistics"]
-                shares_out = st.get("shares_outstanding")
-                short_ratio = st.get("short_ratio")
-                if shares_out:
-                    log.info("  12D: shares_outstanding={s} short_ratio={sr}",
-                             s=shares_out, sr=short_ratio)
-                results["twelve_stats"] += 1
-
-            time.sleep(1)  # 12D: 8/min free
 
     return results
 
@@ -505,7 +447,7 @@ def main() -> None:
     parser.add_argument("--equities", action="store_true", help="Pull equity prices + fundamentals")
     parser.add_argument("--crypto", action="store_true", help="Pull crypto social/market from CoinGecko")
     parser.add_argument("--news", action="store_true", help="Pull news sentiment per ticker")
-    parser.add_argument("--splits", action="store_true", help="Pull historical split dates")
+    parser.add_argument("--splits", action="store_true", help="Retired (Twelve Data cancelled 2026-12-06)")
     parser.add_argument("--all", action="store_true", help="Pull everything")
     parser.add_argument("--status", action="store_true", help="Show data status")
     parser.add_argument("-n", type=int, default=30, help="Max tickers per category")
@@ -549,15 +491,8 @@ def main() -> None:
                 log.info("  {t}: {n} articles", t=ticker, n=len(articles))
             time.sleep(0.3)
 
-    if args.all or args.splits:
-        if _TWELVE_KEY:
-            from scripts.expand_universe import SP500_CORE
-            for ticker in SP500_CORE[:args.n]:
-                splits = twelve_splits(ticker)
-                if splits:
-                    log.info("{t}: {n} splits — {s}", t=ticker, n=len(splits),
-                             s=[(s.get("date"), s.get("description")) for s in splits])
-                time.sleep(1)
+    if args.splits:
+        log.warning(SPLITS_RETIRED_NOTE)
 
     log.info("\nDone.")
 

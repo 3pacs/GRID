@@ -39,6 +39,7 @@ from typing import Any, Iterable
 from loguru import logger as log
 from sqlalchemy import text
 
+from ingestion.retired_feeds import feed_for_source_type
 from utils.ttl_cache import TTLCache
 
 STATEMENT_TIMEOUT_MS = 5000
@@ -284,7 +285,14 @@ def _probe(engine: Any, spec: TableSpec, now: datetime) -> dict[str, Any]:
         return base
     base["age_days"] = age
     if age > spec.stale_after_days:
-        base.update(unavailable=True, reason="stale")
+        # A table whose only feed was cut (ingestion/retired_feeds.py:
+        # congressional_trades <- QuiverQuant, 2026-12-06) stops on purpose:
+        # "retired" with the feed's status, never "stale".
+        feed = feed_for_source_type(spec.source_signal_type)
+        if feed is not None:
+            base.update(unavailable=True, reason="retired", feed=feed.status())
+        else:
+            base.update(unavailable=True, reason="stale")
     return base
 
 

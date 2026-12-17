@@ -1,0 +1,35 @@
+# TEMPLATE — NOT INSTALLED. Installing this unit (and its .timer) adds one read-only run each
+# weekday morning that writes a decision-time read receipt for the GEX-levels v1 paper log's
+# pre-open (scripts/run_gex_levels_read_receipt.py): which version of SPY's daily options row the
+# pre-open read, and which capture batch wrote it. It changes nothing the trial owns (pinned code,
+# cron line, log, registration) and never takes the trial's lock. Outside its opening window
+# (a weekday 08:30:00 to 08:44:30 New York) a run exits 0 with a GEX_LEVELS_READ_RECEIPT REFUSED
+# line and touches nothing. Install steps: deploy/systemd/README.md ("grid-gex-levels-read-receipt").
+#   sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.service.template /etc/systemd/system/grid-gex-levels-read-receipt.service
+#   sudo install -m 0644 deploy/systemd/grid-gex-levels-read-receipt.timer.template   /etc/systemd/system/grid-gex-levels-read-receipt.timer
+#   sudo systemctl daemon-reload
+#   (prove the refusal through the installed unit, README; only then:)
+#   sudo systemctl enable --now grid-gex-levels-read-receipt.timer
+# deploy-sync: managed  (deploys reinstall this unit when the template changes; see deploy/systemd/README.md)
+
+[Unit]
+Description=GRID GEX-levels v1 paper log: decision-time read receipt for the pre-open (reads only)
+After=network.target postgresql.service
+
+[Service]
+Type=oneshot
+User=grid
+# The deployed release tree (same tree grid-api and grid-scheduler run from).
+WorkingDirectory=/data/grid_v4/grid_release
+# The DB settings only. The runner needs no provider switch: it requests nothing from any provider.
+EnvironmentFile=/home/grid/grid_v4/grid_repo/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/data/grid_v4/grid_venv-314/bin/python /data/grid_v4/grid_release/scripts/run_gex_levels_read_receipt.py
+# The timer fires at 08:43 New York and the runner stops waiting for the pre-open's record at 08:55.
+TimeoutStartSec=20min
+TimeoutStopSec=30s
+KillMode=control-group
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal

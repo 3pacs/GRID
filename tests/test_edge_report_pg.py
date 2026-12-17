@@ -17,6 +17,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
+from evaluation.signal_outcomes import SESSION_EVALUATION_VERSION
+
 UTC = timezone.utc
 
 DDL = [
@@ -54,7 +56,7 @@ DDL = [
         scored_at TIMESTAMPTZ NOT NULL, verdict TEXT, raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb)""",
 ]
 
-V = "sig-eval-4-sessions"
+V = SESSION_EVALUATION_VERSION
 
 
 @pytest.fixture()

@@ -1,16 +1,13 @@
 """Actual function/query, SQLite dialect-adapted synthetic rows; PostgreSQL UNRUN."""
-import argparse
-import ast
 import contextlib
 import datetime as dt
 import json
-import re
 from pathlib import Path
 import sqlite3
 import sys
-import threading
 import types
 import unittest
+from unittest import mock
 
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'scripts/hermes_fixers.py'
@@ -22,36 +19,30 @@ class Log:
  def __init__(self):self.records=[]
  def info(self,template,**kwargs):self.records.append(('INFO',template.format(**kwargs)))
  def warning(self,template,**kwargs):self.records.append(('WARNING',template.format(**kwargs)))
+ def debug(self,template,**kwargs):pass
 
 def row(source=1,hours=1,error='SYNTH_NEW',status='FAILED'):
  return (source,status,(NOW-dt.timedelta(hours=hours)).isoformat(),error)
 
-def projection(path):
- tree=ast.parse(path.read_bytes())
- projected=('_normalize_source_key','_classify_pull_failure','_recovered_after','_held_source_names','_report_unrouted_failures','diagnose_and_fix_pulls')
- functions={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in projected}
- if set(functions)!=set(projected):raise AssertionError('MISSING_PROJECTED_DIAGNOSTIC_DEPENDENCY')
- # The actual no-route reason constant (a module-level assignment).
- constants=[n for n in tree.body if isinstance(n,ast.Assign) and [getattr(t,'id',None) for t in n.targets]==['UNROUTED_GUEST_REASON']]
- if len(constants)!=1:raise AssertionError('MISSING_UNROUTED_GUEST_REASON')
-
- # The optional-relation probe is the actual hermes_health helper.
- health=ast.parse(HEALTH.read_bytes())
- probe=[n for n in health.body if isinstance(n,ast.FunctionDef) and n.name=='_relation_exists']
- if len(probe)!=1:raise AssertionError('MISSING_RELATION_PROBE')
- future=ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0)
- mod=ast.fix_missing_locations(ast.Module(body=[future,*probe,*constants,*(functions[name] for name in projected)],type_ignores=[]))
- # _guest_pull_log_names imports the scheduler registry; this fixture names
- # the one guest it derives today (tests/test_hermes_fixers_guest_attribution.py
- # pins the real helper to the same set).
- log=Log();ns={'log':log,'json':json,'re':re,'datetime':dt.datetime,'timezone':dt.timezone,'_REPAIR_SCHEDULE_LOCK':threading.Lock(),'_REPAIR_RECOVERED_AT':{},
-  '_UNROUTED_FAILURES_REPORTED':{},'_guest_pull_log_names':lambda:GUEST_PULL_LOG_NAMES,
-  # No fixture source is a scheduler registry entry, so none is too slow for a repair
-  # (tests/test_hermes_repair_slow_source_20261127.py covers the real helper).
-  '_slow_repair_reason':lambda source,engine:None,
-  # The durable repair store (2026-11-28): none here; tests/test_hermes_repair_store_20261128.py covers it.
-  '_sync_repair_store':lambda engine,state:None};exec(compile(mod,str(path),'exec'),ns)
- return ns['diagnose_and_fix_pulls'],log
+def projection(path=None):
+ """The real diagnose_and_fix_pulls (scripts/hermes_fixers.py), its log
+ captured, each call on a fresh in-memory repair ledger (real registry holds,
+ no too-slow policy: no fixture source is a scheduler registry entry;
+ tests/test_hermes_repair_slow_source_20261127.py covers that rule) and an
+ empty report memo, as a new process has them. Before slice B this compiled
+ the function and its helpers out of the source into stand-ins."""
+ from scripts import hermes_fixers as hf
+ from scripts import hermes_repair_ledger as rl
+ from scripts.hermes_repair_store import MemoryEventStore
+ import ingestion.source_freshness  # noqa: F401  (imported now: the call runs under a stand-in sqlalchemy)
+ holds=rl.held_source_names()
+ log=Log()
+ def fn(*args,**kwargs):
+  ledger=rl.RepairLedger(open_store=lambda _engine:MemoryEventStore(),holds=lambda:holds)
+  with mock.patch.object(rl,'LEDGER',ledger),mock.patch.object(hf,'log',log),\
+       mock.patch.dict(hf._UNROUTED_FAILURES_REPORTED,clear=True):
+   return hf.diagnose_and_fix_pulls(*args,**kwargs)
+ return fn,log
 
 GUEST_PULL_LOG_NAMES=frozenset({'smart:finra_dix'})
 
@@ -166,11 +157,12 @@ class LatestFailureTests(unittest.TestCase):
   self.assertTrue(all(query.startswith('SELECT ') for query in a.raw_queries))
 
  def test_projection_uses_source_helpers_not_classifier_stubs(self):
-  fn,_=projection(SOURCE)
-  for name in ('_normalize_source_key','_classify_pull_failure'):
-   self.assertEqual(fn.__globals__[name].__code__.co_filename,str(SOURCE))
-  self.assertEqual(fn.__globals__['_normalize_source_key']('Baltic-Exchange'),'baltic_exchange')
-  classify=fn.__globals__['_classify_pull_failure']
+  from scripts import hermes_fixers as hf
+  from scripts import hermes_repair_ledger as rl
+  self.assertEqual(hf._classify_pull_failure.__code__.co_filename,str(SOURCE))
+  self.assertIs(hf._normalize_source_key,rl.source_key)   # one key for every repair table (Q4)
+  self.assertEqual(hf._normalize_source_key('Baltic-Exchange'),'baltic_exchange')
+  classify=hf._classify_pull_failure
   self.assertEqual(classify('HTTP 401 Unauthorized'),'provider_auth_or_quota')
   self.assertEqual(classify('RetryError[JSONDecodeError]'),'unknown')
 
@@ -370,6 +362,4 @@ class GuestPullLogTests(unittest.TestCase):
   self.assertEqual([r[0] for r in a.rows],['smart:finra_dix'])
 
 if __name__=='__main__':
- parser=argparse.ArgumentParser();parser.add_argument('--source',type=Path,default=SOURCE)
- args,rest=parser.parse_known_args();SOURCE=args.source
- unittest.main(argv=[__file__]+rest,verbosity=2)
+ unittest.main(verbosity=2)

@@ -4,7 +4,8 @@
 One Schwab ``/quotes`` and one ``/pricehistory`` call per run, read-only. Each
 regular-session run also appends (receipt time, quote totalVolume) to a private
 per-session file beside the snapshot (``quote-samples-<session>.jsonl``, 0600),
-which the VWAP weighting reads back (see ``ingestion.gex_native_volume``). The
+of which the scope gate reads back the pre-open one (see ``ingestion.gex_native_volume``;
+the VWAP has been the bars' own again since 2026-12-16, and the samples stay as evidence). The
 last run before the bell (within ``PRE_OPEN_WINDOW_S``) makes one ``/quotes``
 call only and appends that reading as the pre-open sample; it writes no snapshot.
 The snapshot is written atomically (mkstemp + fsync + os.replace) into a

@@ -103,10 +103,13 @@ def test_expected_latest_session(now, expected) -> None:
 
 
 def test_scheduler_slot_is_after_the_eod_cutoff_in_both_edt_and_est() -> None:
-    hh, mm = (int(x) for x in sched.TIINGO_PRICES_SLOT_UTC.split(":"))
+    from zoneinfo import ZoneInfo
+
+    hh, mm = (int(x) for x in sched.TIINGO_PRICES_SLOT.split(":"))
     for day in (date(2026, 7, 1), date(2026, 12, 2)):  # EDT, EST (both Wednesdays)
-        at = datetime(day.year, day.month, day.day, hh, mm, tzinfo=timezone.utc)
-        assert expected_latest_session(at) == day
+        at = datetime(day.year, day.month, day.day, hh, mm, tzinfo=ZoneInfo(sched.TIINGO_PRICES_SLOT_TZ))
+        assert at.astimezone(timezone.utc).date() == day + timedelta(days=1)  # already the next UTC day
+        assert expected_latest_session(at.astimezone(timezone.utc)) == day
 
 
 # ── pull_incremental ─────────────────────────────────────────────────────
@@ -347,14 +350,14 @@ def _registered_jobs(monkeypatch) -> schedule.Scheduler:
     return jobs
 
 
-def test_tiingo_has_its_own_weekday_utc_slot(monkeypatch) -> None:
+def test_tiingo_has_its_own_weekday_new_york_slot(monkeypatch) -> None:
     jobs = _registered_jobs(monkeypatch)
     tiingo = [j for j in jobs.jobs if j.job_func.func is sched.start_tiingo_prices_worker]
     assert sorted(j.start_day for j in tiingo) == sorted(
         ["monday", "tuesday", "wednesday", "thursday", "friday"])
     for j in tiingo:
-        assert j.at_time.strftime("%H:%M") == sched.TIINGO_PRICES_SLOT_UTC
-        assert j.at_time_zone.zone == "UTC"
+        assert j.at_time.strftime("%H:%M") == sched.TIINGO_PRICES_SLOT == "20:05"
+        assert j.at_time_zone.zone == sched.TIINGO_PRICES_SLOT_TZ == "America/New_York"
     daily_groups = [j for j in jobs.jobs
                     if j.job_func.func is sched.run_pull_group and j.job_func.args[0] == "daily"]
     assert len(daily_groups) == 5

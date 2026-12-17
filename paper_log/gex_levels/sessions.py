@@ -2,10 +2,11 @@
 
 Reuses ``ingestion.market_calendar`` (the repo's existing holiday/weekend
 calendar — grepped for before writing this, per CLAUDE.md's "grep before
-you build" rule) for `is_market_open` / `last_trading_day`. That module has
-no concept of *early closes*, which this job needs for an honest
-`bars_missing` denominator ("more than 10% of the expected 5-minute bars
-are missing ... early closes use the bars that exist").
+you build" rule) for `is_market_open` / `last_trading_day`. When this job was
+written that module had no concept of *early closes* (it now has
+`market_close_time`), so the job keeps its own early-close rule below, which
+it needs for an honest `bars_missing` denominator ("more than 10% of the
+expected 5-minute bars are missing ... early closes use the bars that exist").
 
 NYSE's early-close days are 1:00pm ET close and, by long-standing exchange
 policy, always one of: the Friday after Thanksgiving, and (when they fall

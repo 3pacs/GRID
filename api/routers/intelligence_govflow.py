@@ -134,6 +134,7 @@ def get_dollar_flows(
             get_flows_by_sector,
             get_aggregate_flows,
             get_biggest_movers,
+            get_etf_turnover_proxies,
         )
 
         engine = get_db_engine()
@@ -158,10 +159,13 @@ def get_dollar_flows(
 
         aggregates = get_aggregate_flows(engine, days=days)
         movers = get_biggest_movers(engine, days=min(days, 7))
+        # Transactions and ETF turnover proxies are different units: listed apart.
+        etf_proxies = get_etf_turnover_proxies(engine, days=min(days, 7))
 
         return {
             "aggregates": aggregates,
             "biggest_movers": movers,
+            "etf_turnover_proxies": etf_proxies,
             "days": days,
         }
 

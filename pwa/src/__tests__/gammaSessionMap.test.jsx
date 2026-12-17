@@ -109,7 +109,8 @@ it('places distinct SPY flag markers at their confirmed time and recorded strike
     const {rerender}=render(<GammaSessionMap map={data} ledger={ledger}/>);
     const first=screen.getByRole('button',{name:'First cross · 09:31:00 ET · red 750 → target 751'});
     const second=screen.getByRole('button',{name:'Failed reclaim · 09:34:00 ET · red 750 → target 749'});
-    expect(parseFloat(first.style.left)).toBeCloseTo(100/390,8);
+    // jsdom 31 rounds a serialized percentage to 5 decimals; 4 still tells minute 1 (0.2564%) from minute 2 (0.5128%).
+    expect(parseFloat(first.style.left)).toBeCloseTo(100/390,4);
     expect(first.style.top).toBe('50%');
     expect(first.textContent).not.toBe(second.textContent);
     fireEvent.click(second);

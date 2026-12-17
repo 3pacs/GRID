@@ -1,0 +1,102 @@
+{
+  "schema": "d0-contract-revision-8-draft/1",
+  "status": "APPLIED_AT_SIGNING_2026-12-08",
+  "drafted": "2026-12-08",
+  "authority": "operator, 2026-12-08: 'Move signer to Claude' (drafting; signing and pinning need an independent reviewer's ACCEPT of this draft and the operator's separate go)",
+  "base_revision": 7,
+  "base_body_sha256": "9bcb00213bc2bfef0f0dcfecc3e0bcc3ef698a1f84ef8a6ab203bde2ff899665",
+  "placeholders": {
+    "{SIGNED_AT}": "the signing date",
+    "{OPERATOR_GO}": "the operator's exact words authorising signature",
+    "{REVIEWED_HEAD}": "the exact head the independent reviewer accepted"
+  },
+  "changes": [
+    {
+      "section": "Title",
+      "anchor": "v0 (revision 7 owner-signed 2026-11-26)",
+      "replacement": "v0 (revision 8 owner-signed {SIGNED_AT})",
+      "why": "version label"
+    },
+    {
+      "section": "Header Version row (label)",
+      "anchor": "**revision 7** (revision 7: D2-H1 struck, §10.6;",
+      "replacement": "**revision 8** (revision 8: the independent reviewer is an independent Claude reviewer session, §10.7; revision 7: D2-H1 struck, §10.6;",
+      "why": "version label"
+    },
+    {
+      "section": "Header Version row (signature)",
+      "anchor": "— **revision 7 signed by the research owner 2026-11-26** (§10.6); revision 6 was signed 2026-11-14 (§10.5) and is superseded.",
+      "replacement": "— **revision 8 signed by the research owner {SIGNED_AT}** (§10.7); revision 7 was signed 2026-11-26 (§10.6) and revision 6 on 2026-11-14 (§10.5), both superseded.",
+      "why": "signature display"
+    },
+    {
+      "section": "Header Research owner row",
+      "anchor": "after the reviewer's scoped ACCEPT of the draft at `b35d7928`. The body hash",
+      "replacement": "after the reviewer's scoped ACCEPT of the draft at `b35d7928`. **Revision 8 signed {SIGNED_AT}** on the operator's \"{OPERATOR_GO}\", after the independent reviewer's ACCEPT of the draft at `{REVIEWED_HEAD}`. The body hash",
+      "why": "signature display"
+    },
+    {
+      "section": "Header Independent reviewer row",
+      "anchor": "| Independent reviewer (signs the admission manifest) | **Codex** (named by the operator 2026-11-12).",
+      "replacement": "| Independent reviewer (signs the admission manifest) | **An independent Claude reviewer session** (named by the operator 2026-12-08, revision 8; §10.7 sets who qualifies and the key rules). Reviewer for revisions 1 to 7 and the G14 source reviews to 2026-11-25, kept as history: **Codex** (named by the operator 2026-11-12).",
+      "why": "the operator's decision"
+    },
+    {
+      "section": "Status paragraph",
+      "anchor": "The research owner signed revision 7 of this body on 2026-11-26\n(revision 6 was signed 2026-11-14 and is superseded) and revision 7's hash is pinned",
+      "replacement": "The research owner signed revision 8 of this body on {SIGNED_AT}\n(revisions 6 and 7, signed 2026-11-14 and 2026-11-26, are superseded) and revision 8's hash is pinned",
+      "why": "signature display"
+    },
+    {
+      "section": "§8 reviewer pointer",
+      "anchor": "The independent reviewer then:",
+      "replacement": "The independent reviewer (§10.7: a fresh-context Claude session that did not author the work it reviews) then:",
+      "why": "who may review"
+    },
+    {
+      "section": "§9 G14 row",
+      "anchor": "| every admission, so every look | Claude (research owner), reviewed by Codex |",
+      "replacement": "| every admission, so every look | Claude (research owner), reviewed by the independent reviewer (§10.7; Codex to 2026-11-25) |",
+      "why": "reviewer"
+    },
+    {
+      "section": "§9 G15 row",
+      "anchor": "| every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed by Codex |",
+      "replacement": "| every judged historical D1 result; the D1 holdout stays unopened | Claude (research owner), reviewed and qualified by the independent reviewer (§10.7) |",
+      "why": "reviewer"
+    },
+    {
+      "section": "§10.7 (new)",
+      "anchor": "an ADMITTED row for either is refused as unsupported.\n\n<!-- D0-CONTRACT-BODY-END -->",
+      "replacement": "an ADMITTED row for either is refused as unsupported.\n\n### 10.7 Revision 8: the independent reviewer is an independent Claude reviewer session ({SIGNED_AT})\n\nThe operator decided on 2026-12-08 (\"Move signer to Claude\") that the independent reviewer, who reviews owner work, qualifies G15 and signs the admission manifest, is an independent Claude reviewer session, no longer Codex. Codex reviewed revisions 1 to 7 and the G14 source changes up to 2026-11-25. Those reviews and acceptances stand as history, and this revision reopens nothing they accepted.\n\n| Change | Where |\n|---|---|\n| The reviewer row names an independent Claude reviewer session; Codex's record is kept as history | header |\n| G14 and G15 are reviewed, and G15 is qualified, by the independent reviewer of this section | §9 |\n| §8 points to this section for who may review | §8 |\n\n**Rules for the independent reviewer (binding from this revision):**\n\n1. **Who.** For each review, qualification or signature, the reviewer is a Claude Code session that was started with fresh context. It never acted as research owner for the work under review, and never authored, edited or committed any of it. Author sessions record their session ids on the pull request or issue where the work lives. The reviewer records its own session id and the exact head it reviewed, and states that its id is not among the authors'. The brief that starts a reviewer names the artifacts and exact heads, not conclusions, and the reviewer posts its own verdict. For a manifest signature, the reviewer's session id goes in the manifest `reviewer.session_id`, which is inside the manifest digest, so both signatures commit to it. The verifier does not itself require `session_id`: this rule is procedural, and a test checks the committed manifest. Before the operator signs an admission, the operator confirms that `reviewer.session_id` names a session whose ACCEPT is posted where the work lives, at that exact head and manifest digest, and that the session is not among the authors.\n2. **Separation of duties.** No session that acted as research owner for the work under review, or authored, edited or committed it, reviews it, signs as reviewer or uses the reviewer key. A reviewer never edits the work it reviews. An author session fixes each finding, and a reviewer re-reviews at the new exact head.\n3. **Verdicts are kept.** Every verdict is posted where the work lives before any later review of the same work. A negative verdict (HOLD or REQUEST_CHANGES) at a head is cleared only in one of two ways: by a fix at a new head that a reviewer then accepts, or by a later reviewer who answers each earlier finding in writing. No verdict is withdrawn, deleted or ignored.\n4. **Keys.** Each principal adds its own key, as G14 already requires.\n   - **Reviewer key.** A dedicated key for the `reviewer` principal is created once by a reviewer session, with the operator's one-time approval: the operator chose \"Reviewer session signs\" on 2026-12-08. No reviewer key exists before that approval. It is kept outside the repository, at a location only reviewer sessions use, and it signs only reviewer statements. Its public key is added under `reviewer` in a reviewed commit.\n   - **Rotation.** If the reviewer key is lost or exposed, the operator removes its line from `allowed_signers` in a reviewed commit. A replacement key needs a fresh one-time approval from the operator. Removing the line makes every reviewer signature made with that key fail verification, so each hypothesis admitted with it is refused until a reviewer re-checks it at its exact head and signs it again with the replacement key. The operator's signature stays valid only if the manifest is unchanged; if the re-check changes the manifest, the operator signs again too. Each signature file carries the public key that made it, so the record of which key signed what is kept.\n   - **Operator key.** The operator generates, holds and adds the `operator` key. It is passphrase-protected or hardware-backed, and no agent can use it.\n   - **No shared key.** No key is listed under both principals, unchanged from G14.\n5. **Known limit.**\n   - Agents run as the operator's OS user, so keeping the reviewer key away from other sessions is procedural, not enforced. A reviewer signature proves the reviewer key signed; it does not prove the signing session was independent.\n   - Independence comes from separate context and authorship, not from a different vendor or model.\n   - The operator's signature, from a key no agent can use, is the only cryptographically separate party, and every admission requires it.\n6. **Unchanged.** Every rule, threshold, window, floor and horizon in sections 1 to 8 is unchanged, except that §8 now points here for who may review. So are the frozen admission spec in `analysis/d0_admission.py` and the typed G15 closure shape. No outcome has been read, and nothing is admitted.\n\n<!-- D0-CONTRACT-BODY-END -->",
+      "why": "revision log and reviewer rules"
+    }
+  ],
+  "at_signing_not_in_this_draft": [
+    "manifest: revision 8; revised_at the signing date; reviewer.agent 'Claude (independent reviewer session)', named_at 2026-12-08, a reviewer.session_id field; Codex's agent, named_at, pickup_confirmed and first_pass moved to reviewer.history",
+    "manifest: research_owner.signature becomes the revision 8 signature; contract_body_sha256 and signed_at updated",
+    "analysis/d0_manifest.py D0_CONTRACT_BODY_SHA256 re-pinned to the revision 8 body",
+    "key-model documents reconciled with §10.7 rule 4 (no body or FROZEN_SPEC change): the analysis/d0_admission.py docstring, docs/research/d0-admission/README.md and the allowed_signers header comment, which say each principal adds its own key, with the reviewer key created by a reviewer session on the operator's one-time approval and the operator key passphrase-protected or hardware-backed",
+    "a test that a committed manifest whose reviewer.signed is true carries a non-empty reviewer.session_id (rule 1, procedural)",
+    "tests/test_d0_contract_revision7.py and tests/test_d0_contract_revision8_draft.py become history; a revision 8 test checks the signed body directly",
+    "docs/research/d0-contract-revision-8-draft.json and .md marked APPLIED history, as revision 7's were"
+  ],
+  "not_changed": [
+    "sections 1 to 8 except the one §8 pointer sentence",
+    "FROZEN_SPEC and FROZEN_SPEC_SHA256 in analysis/d0_admission.py",
+    "VERIFIER_ACCEPTED and allowed_signers"
+  ],
+  "revision_of_draft": 2,
+  "draft_history": [
+    "7a2fe02e: first draft; independent review REQUEST_CHANGES (key custody; verdict shopping; authorship check; procedural session id; at-signing list)",
+    "draft 2: key custody per operator choice 2026-12-08 ('Reviewer session signs'); rules 1-6 rewritten; at-signing list completed",
+    "draft 3: the independent ACCEPT_WITH_NOTES at 527667c2 notes 1-3 folded in (the operator checks the reviewer's verdict before signing, the key approval quoted, a rotation clause); note 5 test hardening (exact line pairs)",
+    "draft 4: rotation sentence corrected per the REQUEST_CHANGES at a113297d (removing the key invalidates its signatures; re-check and re-sign; operator re-signs if the manifest changes)"
+  ],
+  "note": "Applied: this record is history. The signed body is the contract file; tests/test_d0_contract_revision8.py checks the signed body directly. Placeholders were filled at signing: {SIGNED_AT}=2026-12-08, {OPERATOR_GO}=Yes, both, {REVIEWED_HEAD}=eb8babcb.",
+  "filled_at_signing": {
+    "{SIGNED_AT}": "2026-12-08",
+    "{OPERATOR_GO}": "Yes, both",
+    "{REVIEWED_HEAD}": "eb8babcb"
+  }
+}

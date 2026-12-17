@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from ingestion import options, pull_context, scheduler, smart_scheduler as ss
 from scripts import hermes_fixers as hf
+from tests.hermes_ledger_support import in_flight
 
 
 def _engine():
@@ -277,7 +278,7 @@ def test_composed_options_callers(capture, monkeypatch, caller, case, expected, 
         status = observed["outcome"]
         assert observed["rows_inserted"] == rows
         assert (hf.retry_not_fresh_reason(observed) is None) == (expected == "SUCCESS")
-        assert "options" not in hf._REPAIRS_IN_FLIGHT
+        assert not in_flight("options")
         assert _logs(engine) == []  # repair itself has no pull_log contract
     assert status == expected
     assert len(capture["calls"]) == n_calls
@@ -369,4 +370,4 @@ def test_retry_refuses_undeclared_options_alias(capture, monkeypatch):
         hf._retry_source("Options_Alias", engine)
     provider.assert_not_called()
     engine.begin.assert_not_called()
-    assert "options_alias" not in hf._REPAIRS_IN_FLIGHT
+    assert not in_flight("options_alias")

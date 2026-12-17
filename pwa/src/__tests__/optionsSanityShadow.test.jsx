@@ -28,7 +28,10 @@ describe('Options sanity dots: shadow verdicts', () => {
         render(<TickerRecommendations ticker="AAPL" />);
         const dot = await screen.findByTitle('Cross asset: FAIL (shadow, recorded, not a gate)');
         expect(dot).toHaveAttribute('data-shadow', 'true');
-        expect(dot.style.background).toBe('transparent');
+        // Hollow = no fill colour and no fill image. Read the longhands: jsdom 31
+        // serializes the `background: transparent` shorthand back as "none".
+        expect(dot.style.backgroundColor).toBe('transparent');
+        expect(dot.style.backgroundImage).toBe('none');
         expect(dot.style.border).toContain('dashed');
         expect(screen.queryByTitle('Cross asset: FAIL')).toBeNull();
     });
@@ -40,7 +43,8 @@ describe('Options sanity dots: shadow verdicts', () => {
             }));
             const view = render(<TickerRecommendations ticker="AAPL" />);
             const dot = await screen.findByTitle(`Cross asset: ${status} (shadow, recorded, not a gate)`);
-            expect(dot.style.background).toBe('transparent');
+            expect(dot.style.backgroundColor).toBe('transparent');
+            expect(dot.style.backgroundImage).toBe('none');
             view.unmount();
         }
     });
@@ -53,8 +57,10 @@ describe('Options sanity dots: shadow verdicts', () => {
         render(<TickerRecommendations ticker="AAPL" />);
         const gate = await screen.findByTitle('Dealer flow: FAIL');
         expect(gate).not.toHaveAttribute('data-shadow');
-        expect(gate.style.background).not.toBe('transparent');
-        expect(gate.style.background).not.toBe('');
+        // Longhand, not the shorthand: on jsdom 31 a transparent shorthand reads back
+        // as "none", which would let this pass even if the gate dot went hollow.
+        expect(gate.style.backgroundColor).not.toBe('transparent');
+        expect(gate.style.backgroundColor).not.toBe('');
     });
 
     it('leaves a row without the flag as it was (CROSS_ASSET gated before #1400)', async () => {
@@ -64,6 +70,7 @@ describe('Options sanity dots: shadow verdicts', () => {
         render(<TickerRecommendations ticker="AAPL" />);
         const dot = await screen.findByTitle('Cross asset: PASS');
         expect(dot).not.toHaveAttribute('data-shadow');
-        expect(dot.style.background).not.toBe('transparent');
+        expect(dot.style.backgroundColor).not.toBe('transparent');
+        expect(dot.style.backgroundColor).not.toBe('');
     });
 });

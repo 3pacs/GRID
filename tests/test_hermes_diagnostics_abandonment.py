@@ -37,6 +37,8 @@ import pytest
 from loguru import logger as loguru_logger
 
 from scripts import hermes_fixers as hf
+from scripts import hermes_repair_ledger as ledger_mod
+from tests.hermes_ledger_support import in_flight, install_ledger
 from scripts import hermes_operator as ho
 from scripts.hermes_health import OperatorState
 
@@ -105,12 +107,9 @@ _HEALTH: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def _clean_module_state():
-    """_REPAIRS_IN_FLIGHT and _DIAGNOSTICS_TOKEN are module-level globals
-    shared with production code — never leak state between tests."""
-    hf._REPAIRS_IN_FLIGHT.clear()
-    yield
-    hf._REPAIRS_IN_FLIGHT.clear()
+def ledger(monkeypatch):
+    """A fresh in-memory repair ledger (in-flight claims, cooldowns) per test."""
+    return install_ledger(monkeypatch)
 
 
 def _patch_llm(monkeypatch, response: str) -> None:
@@ -201,7 +200,7 @@ class TestActionLoopAbandonmentBySupersession:
             assert started_event.wait(2), "worker never reached the blocking action"
 
             # action 1's provider call is still in flight.
-            assert hf._REPAIRS_IN_FLIGHT.get("src1") is not None, (
+            assert in_flight("src1"), (
                 "in-flight registry must still hold action 1's source while "
                 "its provider call is running"
             )
@@ -238,21 +237,20 @@ class TestActionLoopAbandonmentBySupersession:
             assert state.repair_backlog == {}
             assert state.repair_last_check == {}
             assert state.repair_uncovered == {}
-            assert state.cooldowns.get_status("src1") is None
-            assert state.cooldowns.get_status("src2") is None
-            assert state.cooldowns.get_status("src3") is None
+            for name in ("src1", "src2", "src3"):
+                view = ledger_mod.LEDGER.view(name)
+                assert view is None or view.last_attempt is None
 
             # The in-flight entry for src1 is removed once the worker
             # actually exits (its own finally), same guarantee as
             # TestAbandonmentUnderRealOuterTimeout in
             # test_hermes_repair_bounded.py.
             deadline2 = time.monotonic() + 5
-            while "src1" in hf._REPAIRS_IN_FLIGHT and time.monotonic() < deadline2:
+            while in_flight("src1") and time.monotonic() < deadline2:
                 time.sleep(0.02)
-            assert "src1" not in hf._REPAIRS_IN_FLIGHT
+            assert not in_flight("src1")
         finally:
             loguru_logger.remove(sink_id)
-            hf._REPAIRS_IN_FLIGHT.pop("src1", None)
 
 
 class TestActionLoopAbandonmentByDeadlineAlone:

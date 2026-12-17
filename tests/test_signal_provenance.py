@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from features.per_signal_brier import (
     SignalScorecard,
@@ -14,6 +16,7 @@ from intelligence import signal_provenance as sp_module
 from intelligence.signal_convergence_scanner import ConvergenceReport
 from tests.test_provenance_stack_defects import _every_family_receipted
 from intelligence.signal_provenance import (
+    CONFIDENCE_SATURATED_BAND,
     CausationChain,
     SignalEvidence,
     TradeProvenanceReport,
@@ -21,6 +24,7 @@ from intelligence.signal_provenance import (
     _extract_causation,
     _extract_signal_contributions,
     _verdict_from_aggregate,
+    _verdict_reason,
     build_provenance_report,
     compute_aggregate_conviction,
 )
@@ -166,20 +170,64 @@ class TestVerdict:
         assert _verdict_from_aggregate(1.0, 0.55) == "high"
         assert _verdict_from_aggregate(1.0, 0.85) == "high"
 
-    def test_saturated_confidence_falls_to_medium(self):
-        # Confidence > 0.85 (the saturated 0.95-cap cluster) currently
-        # lands MEDIUM — keeps HIGH bucket measurement honest until the
-        # upstream confidence caps get replaced with per-model reliability.
-        assert _verdict_from_aggregate(1.0, 0.90) == "medium"
-        assert _verdict_from_aggregate(1.0, 0.95) == "medium"
-        assert _verdict_from_aggregate(1.4, 0.99) == "medium"
+    def test_saturated_confidence_is_low(self):
+        # GRID #1421 (Anik, 2026-12-11, option A): confidence above 0.85 (the
+        # saturated 0.95-cap cluster, 16.8 % strict hit on 678 scored rows)
+        # is LOW, no longer a coverage-free MEDIUM.
+        assert _verdict_from_aggregate(1.0, 0.90) == "low"
+        assert _verdict_from_aggregate(1.0, 0.95) == "low"
+        assert _verdict_from_aggregate(1.4, 0.99) == "low"
+        assert _verdict_from_aggregate(0.8, 0.86) == "low"
 
-    def test_medium_default(self):
-        # Confidence just above the calibrated ceiling lands MEDIUM.
-        assert _verdict_from_aggregate(0.8, 0.86) == "medium"
-        # Conf in [0.55, 0.85] now lands HIGH; conf<0.55 still LOW.
+    @pytest.mark.parametrize("conf,expected", [
+        (0.85, "high"),           # the boundary is inside the calibrated band
+        (0.8500001, "low"),
+        (0.8501, "low"),
+        (0.92, "low"),
+        (1.0, "low"),
+    ])
+    def test_the_085_boundary(self, conf, expected):
+        full = dict(layer_coverage_ratio=1.0, evidence_coverage=1.0, eligible_directional_evidence=1)
+        assert _verdict_from_aggregate(1.0, conf, **full) == expected
+
+    @pytest.mark.parametrize("conf", [0.8501, 0.9, 0.95, 0.99])
+    def test_above_085_is_low_even_with_full_coverage_and_evidence(self, conf):
+        assert _verdict_from_aggregate(
+            1.4, conf, layer_coverage_ratio=1.0, evidence_coverage=1.0,
+            eligible_directional_evidence=5,
+        ) == "low"
+        reason = _verdict_reason(
+            "low", 1.4, conf, layer_coverage_ratio=1.0, evidence_coverage=1.0,
+            eligible_directional_evidence=5,
+        )
+        assert reason.startswith(f"{CONFIDENCE_SATURATED_BAND}: confidence {conf:.2f}")
+
+    def test_a_nan_confidence_is_low_with_the_band_reason(self):
+        nan = float("nan")
+        assert _verdict_from_aggregate(1.0, nan, layer_coverage_ratio=1.0, evidence_coverage=1.0) == "low"
+        assert _verdict_reason(
+            "low", 1.0, nan, layer_coverage_ratio=1.0, evidence_coverage=1.0,
+        ).startswith(CONFIDENCE_SATURATED_BAND)
+
+    @pytest.mark.parametrize("conf", [0.55, 0.6, 0.7, 0.8, 0.85])
+    @pytest.mark.parametrize("layers,evidence,expected", [
+        (1.0, 1.0, "high"),
+        (0.6, 0.5, "high"),       # exactly at both coverage floors
+        (0.59, 1.0, "low"),
+        (1.0, 0.49, "low"),
+    ])
+    def test_the_calibrated_band_is_unchanged(self, conf, layers, evidence, expected):
+        assert _verdict_from_aggregate(
+            1.0, conf, layer_coverage_ratio=layers, evidence_coverage=evidence,
+            eligible_directional_evidence=1,
+        ) == expected
+
+    def test_below_the_calibrated_band_is_unchanged(self):
         assert _verdict_from_aggregate(1.0, 0.55) == "high"
         assert _verdict_from_aggregate(1.0, 0.54) == "low"
+        assert _verdict_from_aggregate(0.69, 0.7) == "low"
+        assert _verdict_from_aggregate(0.29, 0.7) == "no_trade"
+        assert _verdict_from_aggregate(1.0, 0.7, eligible_directional_evidence=0) == "low"
 
 
 # ── _extract_signal_contributions ────────────────────────────────────────

@@ -30,7 +30,30 @@ def test_module_imports_without_live_db():
     import scripts.backfill_smallcap_coverage as mod
 
     assert mod._POLYGON_NEWS_URL.startswith("https://")
-    assert mod._TWELVEDATA_TS_URL.startswith("https://")
+
+
+def test_the_hourly_job_makes_no_twelve_data_call():
+    """Owner 2026-12-06: Twelve Data cancelled (ingestion/retired_feeds.py). This
+    script runs hourly on grid-gem-watchlist-coverage.timer and was the last
+    caller of Twelve Data's time_series; its price leg is gone."""
+    import scripts.backfill_smallcap_coverage as mod
+
+    source = Path(mod.__file__).read_text(encoding="utf-8")
+    assert "api.twelvedata.com" not in source
+    assert "TWELVEDATA_API_KEY" not in source
+    assert "ticker_metrics_daily" not in source.split('"""', 2)[2]   # no price write outside the docstring
+    assert not hasattr(mod, "_fetch_twelvedata_eod") and not hasattr(mod, "_upsert_prices")
+
+
+def test_prices_only_does_nothing(monkeypatch):
+    import scripts.backfill_smallcap_coverage as mod
+
+    def no_engine(*_a, **_k):
+        raise AssertionError("--prices-only must not open the database")
+
+    monkeypatch.setattr(mod, "create_engine", no_engine)
+    monkeypatch.setattr(sys, "argv", ["backfill_smallcap_coverage.py", "--tickers", "FLUT", "--prices-only"])
+    assert mod.main() == 0
 
 
 def test_filter_tickers_keeps_valid_symbols_only():

@@ -1,0 +1,17 @@
+# TEMPLATE — NOT INSTALLED, DISABLED BY DEFAULT. The operator installs it; see grid-daily-layout.service.template.
+# Weekdays 05:30 America/Los_Angeles (13:30Z in winter, 12:30Z in summer): after the overnight pulls and the 05:00Z
+# freshness audit, before the owner's 06:00 PT morning brief, and before the 06:30 ET open (the layout is pre-market).
+# systemd interprets the zone name (v249 on grid-svr: `systemd-analyze calendar` shows the next elapse).
+# A weekday market holiday still runs: the layout then names the next session and says so. Persistent=false: a run
+# missed while the host was down is not caught up, because a layout built after the open names the next session.
+[Unit]
+Description=Run the GRID pre-market daily layout once a weekday at 05:30 PT
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 05:30:00 America/Los_Angeles
+RandomizedDelaySec=60
+Persistent=false
+Unit=grid-daily-layout.service
+
+[Install]
+WantedBy=timers.target

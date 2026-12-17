@@ -427,14 +427,22 @@ def test_missing_edge_counts_as_skipped() -> None:
 
 def test_batch_postmortem_limit_caps_narration_and_recording_is_bounded_separately():
     """Since 2026-11-27 ``limit`` caps the rows NARRATED per run (the LLM phase). The record
-    phase selects every unrecorded failure in the window, bounded per source by
+    phase selects every unrecorded recordable miss in the window, bounded per source by
     RECORD_PHASE_MAX_ROWS; ``limit`` <= 0 means no narration cap (the old off-switch).
     """
+    from datetime import datetime, timezone
     from unittest.mock import MagicMock, patch
     import intelligence.postmortem as pm_mod
+    from intelligence.miss_population import InMemoryMissStore
     from intelligence.postmortem import batch_postmortem
 
     captured: list[dict] = []
+    record_calls: list[dict] = []
+
+    class _SpyPopulation(InMemoryMissStore):
+        def unrecorded(self, source, window, *, limit=None):
+            record_calls.append({"source": source, "limit": limit})
+            return super().unrecorded(source, window, limit=limit)
 
     class _SpyConn:
         def __enter__(self):
@@ -453,23 +461,15 @@ def test_batch_postmortem_limit_caps_narration_and_recording_is_bounded_separate
         def connect(self):
             return _SpyConn()
 
-    def _calls():
-        record = [c for c in captured
-                  if (c["sql"].startswith("SELECT id FROM options_recommendations")
-                      or c["sql"].startswith("SELECT id FROM (SELECT"))]
-        narrate = [c for c in captured if c["sql"].startswith("SELECT tp.id")]
-        return record, narrate
-
+    now = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
     with patch("intelligence.postmortem._ensure_tables"):
         for limit, expect_lim in ((None, None), (20, 20), (0, None), (-3, None)):
             captured.clear()
-            batch_postmortem(_SpyEngine(), days=30, limit=limit)
-            record, narrate = _calls()
-            assert len(record) == 2  # one trades, one predictions
-            for call in record:
-                assert "LIMIT :rec_lim" in call["sql"]
-                assert call["params"]["rec_lim"] == pm_mod.RECORD_PHASE_MAX_ROWS
-                assert "lim" not in call["params"]
+            record_calls.clear()
+            batch_postmortem(_SpyEngine(), days=30, limit=limit, now=now, population=_SpyPopulation())
+            narrate = [c for c in captured if c["sql"].startswith("SELECT tp.id")]
+            assert sorted(c["source"] for c in record_calls) == ["predictions", "trades"]
+            assert all(c["limit"] == pm_mod.RECORD_PHASE_MAX_ROWS for c in record_calls)
             assert len(narrate) == 1
             assert narrate[0]["params"].get("lim") == expect_lim
             assert ("LIMIT :lim" in narrate[0]["sql"]) is (expect_lim is not None)

@@ -1,34 +1,24 @@
 #!/usr/bin/env python3
 """
-Score Oracle Trades — fix directions, score expired predictions.
+Score Oracle Trades -- CLI caller of the realized-outcome grader.
 
-Invoked by the hourly catch-up script as well as the CLI. The Hermes Oracle
-engine imports the same completed-close helpers for its own scoring cycle.
-Both writers guard the pending-to-final transition before counting a result.
+Grading (which settled close counts, the return on the entry's split basis,
+the Verdict, the guarded pending-to-final write, Held / No data) lives in
+``evaluation/realized_outcomes.py``. This CLI runs one
+``grade_due_predictions`` pass under its LIVE_RULE, writes lessons for the
+Verdicts it won after each commit, and prints a scorecard. It is invoked by
+the hourly catch-up script as well as by hand.
 
-Steps:
-1. Load settled expiry closes from raw_series through store/observations.py
-   (EXPIRY_CLOSE_RULE: SUCCESS rows, latest vintage, raw close, nothing dated
-   after the expiry; weekend/holiday expiry = previous trading close)
-2. Count (never backfill) missing/invalid entry_price -- HISTORICAL-WRITE
-   HOLD: a non-null 0/negative entry_price is a legacy row and is left
-   exactly as it is; a NULL entry_price is a new-policy row and is never
-   fabricated with a price discovered after the fact.
-3. Map BULLISH→CALL, NEUTRAL→no_data verdict
-4. Score expired predictions (expiry <= today)  ← CHUNKED since 2026-05-13
-5. Print scorecard
+Direction is read, never rewritten: BULLISH is graded as CALL, BEARISH as
+PUT, anything else is closed as No data "Direction not gradeable".
 
-Step 4 (the only one that touches large row counts) runs in chunks of
-``--chunk-size`` rows, each chunk in its own short transaction. This
-prevents the single-transaction lock-and-OOM failure mode that would
-otherwise hit when scoring large expiry waves (e.g. the 2026-05-15
-window where ~2.27M predictions expire at once).
-
-``--rescore-no-data`` is a separate mode (Steps 1-5 do not run): it
-re-prices the rows the pre-2026-11 bug closed as "No price data at expiry"
-under EXPIRY_CLOSE_RULE and reports a projection. Dry run unless ``--apply``;
-with ``--apply`` it only appends to ``oracle_prediction_rescores`` (marked
-exploratory hindsight, never official) and never updates oracle_predictions.
+``--rescore-no-data`` and ``--rescore-splits`` are frozen history: the
+hindsight rescores of 2026-11 (bug-closed no_data rows, split-spanning
+verdicts) under oracle_expiry_close_v2 (the read_window reader). They keep
+their own close lookup below so their recorded projections stay
+reproducible; nothing new calls them. Dry run unless ``--apply``; with ``--apply`` they only append to
+``oracle_prediction_rescores`` (exploratory hindsight, never official) and
+never update oracle_predictions.
 """
 
 import argparse
@@ -54,11 +44,20 @@ from sqlalchemy.engine import Engine
 # does not import itself but which must be equally unaffected by anything
 # this import does to sys.path).
 from config import settings
-from ingestion.market_calendar import is_market_open, market_close_time
-from oracle.entry_price_policy import (
-    NULL_WRITE_POLICY,
-    SCORE_NOTE_ENTRY_NULL,
-    entry_price_score_note,
+from evaluation.realized_outcomes import (
+    NO_DATA_TAG_OPEN,
+    NOTE_NO_PRICE,
+    NOTE_NO_SESSION,
+    SPLIT_RULE,
+    V2_1,
+    close_series_id,
+    expiry_session_date,
+    grade_due_predictions,
+    is_crypto,
+    session_close_utc,
+    session_settled_utc,
+    verdict_for,
+    yf_symbol,
 )
 from store.observations import (
     Observation,
@@ -101,20 +100,14 @@ from store.observations import (
 if __name__ == "__main__" and importlib.util.find_spec("config") is None:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Ticker → yfinance-style symbol used in the ``YF:{symbol}:close`` series id.
-YF_MAP = {
-    "BTC": "BTC-USD",
-    "ETH": "ETH-USD",
-    "SOL": "SOL-USD",
-    "DXY": "DX-Y.NYB",
-    "BRK-B": "BRK-B",
-}
-
 def get_yf_symbol(ticker: str) -> str:
-    return YF_MAP.get(ticker, ticker)
+    return yf_symbol(ticker)
 
 
-# ── Expiry close lookup ─────────────────────────────────────────────────────
+# ── Frozen: the v2 expiry close lookup used by the 2026-11 rescores ────────
+#
+# Live grading reads through evaluation/realized_outcomes.py. What follows is
+# kept only for rescore_no_data / rescore_splits (frozen history).
 #
 # Root cause this replaces (measured on griddb 2026-11-06, read only): every
 # one of the 15,792 dedup_keep rows noted "No price data at expiry" was
@@ -128,8 +121,9 @@ def get_yf_symbol(ticker: str) -> str:
 # The closes were there: raw_series held TIINGO/yfinance closes for the same
 # tickers and dates (e.g. SPY 2026-11-03 754.35, pulled 23:35Z that day).
 #
-# The rule below (EXPIRY_CLOSE_RULE) is what both the live scorer and the
-# hindsight rescore use:
+# The rule below (EXPIRY_CLOSE_RULE) is what the live scorer used until it
+# moved to evaluation/realized_outcomes.py (as oracle_expiry_close_v2_1, read
+# through read_completed_closes), and what the hindsight rescores use:
 #
 # * Prices come only from ``raw_series`` through ``store/observations.py``:
 #   SUCCESS rows, the latest vintage per obs_date, ``YF:{symbol}:close`` (raw,
@@ -155,11 +149,7 @@ def get_yf_symbol(ticker: str) -> str:
 EXPIRY_CLOSE_RULE = "oracle_expiry_close_v2"
 PRICE_SOURCES: tuple[str, ...] = ("TIINGO", "yfinance")
 EXPIRY_CLOSE_GRACE_DAYS = 4
-NOTE_NO_PRICE = "No price data at expiry"
-NOTE_NO_SESSION = "No trading session closed between creation and expiry"
 _NY = ZoneInfo("America/New_York")
-_SETTLED_NY = time(17, 0)
-_CRYPTO_SYMBOLS = frozenset({"BTC-USD", "ETH-USD", "SOL-USD"})
 # Longest US equity closure is 4 calendar days (e.g. Good Friday weekend
 # plus margin); a gap longer than this is missing data, not a holiday.
 _MAX_SESSION_LOOKBACK_DAYS = 7
@@ -177,44 +167,8 @@ SplitBook = dict[str, list[SplitEvent]]
 # splits dated after the creation date and on/before the session date are
 # applied (never a split that had not happened by the expiry), and a yfinance
 # vintage pulled after a later split is first restored to as-traded.
-# SPLIT_RULE is stamped into score_notes whenever a factor != 1 was applied.
-SPLIT_RULE = "split_adjusted_v1"
-
-
-def close_series_id(ticker: str) -> str:
-    """The raw (unadjusted) close series for ``ticker``. Never ``adj_close``."""
-    return f"YF:{get_yf_symbol(ticker)}:close"
-
-
-def _is_crypto(ticker: str) -> bool:
-    return get_yf_symbol(ticker) in _CRYPTO_SYMBOLS
-
-
-def is_trading_day(ticker: str, d: date) -> bool:
-    return True if _is_crypto(ticker) else is_market_open(d)
-
-
-def expiry_session_date(ticker: str, expiry: date) -> date | None:
-    """The session whose close is the price at ``expiry`` (never after it)."""
-    for back in range(_MAX_SESSION_LOOKBACK_DAYS + 1):
-        d = expiry - timedelta(days=back)
-        if is_trading_day(ticker, d):
-            return d
-    return None
-
-
-def session_close_utc(ticker: str, d: date) -> datetime:
-    """The cash-equity session close, including half-days; crypto: UTC day end."""
-    if _is_crypto(ticker):
-        return datetime.combine(d + timedelta(days=1), time.min, timezone.utc)
-    return datetime.combine(d, market_close_time(d), _NY).astimezone(timezone.utc)
-
-
-def session_settled_utc(ticker: str, d: date) -> datetime:
-    """Earliest pull time at which a vintage of ``d``'s close is accepted."""
-    if _is_crypto(ticker):
-        return session_close_utc(ticker, d)
-    return datetime.combine(d, _SETTLED_NY, _NY).astimezone(timezone.utc)
+# SPLIT_RULE (evaluation.realized_outcomes) is stamped into score_notes
+# whenever a factor != 1 was applied.
 
 
 def _as_utc(ts: Any) -> datetime | None:
@@ -277,7 +231,7 @@ def load_split_book(
     """Recorded splits per ticker (``YF:{symbol}:split_factor``), as known at ``as_of_ts``."""
     book: SplitBook = {}
     for ticker in sorted(set(tickers)):
-        if _is_crypto(ticker):
+        if is_crypto(ticker):
             continue
         events = read_splits(conn, get_yf_symbol(ticker), as_of_ts=as_of_ts)
         if events:
@@ -359,21 +313,13 @@ def resolve_expiry_close(
 def classify_outcome(
     direction: str, entry: float, actual: float, expected: float | None,
 ) -> tuple[str, float, float] | None:
-    """``(verdict, actual_move_pct, pnl_pct)`` or None for a non-directional row."""
-    actual_move = (actual - entry) / entry * 100
-    if direction == "CALL":
-        hit, pnl = actual > entry, actual_move
-    elif direction == "PUT":
-        hit, pnl = actual < entry, -actual_move
-    else:
+    """``(verdict, actual_move_pct, pnl_pct)`` or None for a non-CALL/PUT row (frozen v2).
+
+    The thresholds are v2's, unchanged in oracle_expiry_close_v2_1.
+    """
+    if direction not in ("CALL", "PUT"):
         return None
-    # A stated zero is a direction-only threshold, not a missing estimate.
-    exp_move = expected if expected is not None else 1.0
-    if hit and abs(actual_move) >= abs(exp_move) * 0.5:
-        return "hit", actual_move, pnl
-    if hit:
-        return "partial", actual_move, pnl
-    return "miss", actual_move, pnl
+    return verdict_for(direction, entry, actual, expected, V2_1)
 
 
 def _score_note(entry: float, res: ExpiryClose, actual_move: float, factor: float = 1.0) -> str:
@@ -390,269 +336,7 @@ def _score_note(entry: float, res: ExpiryClose, actual_move: float, factor: floa
     )
 
 
-def _parse_signals_blob(blob: Any) -> dict[str, Any] | None:
-    """Coerce the oracle_predictions.signals JSONB into a dict for the
-    ReasoningBank fingerprint builder. Returns None on any failure so the
-    caller can fall back to a thin fingerprint without crashing scoring.
-    """
-    if blob is None:
-        return None
-    if isinstance(blob, dict):
-        return blob
-    if isinstance(blob, str):
-        try:
-            parsed = json.loads(blob)
-            return parsed if isinstance(parsed, dict) else None
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return None
-    return None
-
-
-def _record_success_lesson_safe(
-    *,
-    engine: Engine,
-    prediction_id: str,
-    ticker: str,
-    direction: str,
-    verdict: str,
-    confidence: float | None,
-    expected_move_pct: float | None,
-    actual_move_pct: float,
-    pnl_pct: float,
-    signals_blob: Any,
-    created_at: Any,
-    expiry: Any,
-    model: str | None,
-) -> None:
-    """Persist a success-side ReasoningLesson for a hit/partial prediction.
-
-    Defensive at every step — failure to record a lesson must NEVER block
-    scoring. Lazy-imports postmortem so this script is still runnable in
-    environments where the intelligence subpackage isn't installed.
-    """
-    try:
-        from intelligence.postmortem import record_success_lesson
-    except Exception as exc:
-        log.debug("score: skipped success lesson (import failed): {e}", e=str(exc))
-        return
-
-    try:
-        data_at_decision = _parse_signals_blob(signals_blob)
-
-        horizon_days: int | None = None
-        try:
-            if created_at is not None and expiry is not None:
-                start = created_at.date() if hasattr(created_at, "date") else created_at
-                horizon_days = max(0, (expiry - start).days)
-        except Exception:
-            horizon_days = None
-
-        thesis = (
-            f"Oracle {model or '?'} predicted {direction} on {ticker} "
-            f"(confidence={confidence:.2f}, expected_move={expected_move_pct:.2f}%)"
-            if confidence is not None and expected_move_pct is not None
-            else f"Oracle {model or '?'} predicted {direction} on {ticker}"
-        )
-        what_worked = (
-            f"realized {actual_move_pct:+.2f}% pnl={pnl_pct:+.2f}% over "
-            f"{horizon_days}d horizon" if horizon_days is not None else
-            f"realized {actual_move_pct:+.2f}% pnl={pnl_pct:+.2f}%"
-        )
-        takeaway = (
-            f"{ticker} {direction} setup at this fingerprint paid out as "
-            f"{verdict}; reuse weighting if same regime/horizon recurs."
-        )
-
-        record_success_lesson(
-            engine,
-            trade_id_or_prediction_id=prediction_id,
-            ticker=ticker,
-            direction=direction,
-            outcome=verdict,
-            data_at_decision=data_at_decision,
-            thesis_at_decision=thesis,
-            what_worked=what_worked,
-            generalizable_takeaway=takeaway,
-            horizon_days=horizon_days,
-        )
-    except Exception as exc:
-        log.debug("score: success lesson capture failed for {p}: {e}",
-                  p=prediction_id, e=str(exc))
-
-
-_ALLOWED_VERDICT_COLS: frozenset[str] = frozenset({"hits", "partials", "misses"})
-
-
-def score_one_chunk(
-    conn,
-    *,
-    engine: Engine,
-    prices: PriceBook,
-    today: date,
-    chunk_size: int,
-    now: datetime | None = None,
-    after: tuple[Any, str] | None = None,
-    splits: SplitBook | None = None,
-    verdicts_after_commit: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Score one chunk of expired-and-scoreable pending predictions.
-
-    Returns counters {scored, hits, misses, partials, skipped, no_data,
-    pending_price, fetched, cursor} for the chunk. The caller accumulates
-    across chunks and passes ``cursor`` back as ``after``.
-
-    ``prices`` is a :data:`PriceBook` from :func:`load_expiry_closes`;
-    ``splits`` (from :func:`load_split_book`) puts the expiry close on the
-    entry's share basis when a split falls between creation and expiry;
-    ``now`` (default: midnight UTC starting ``today``) is the instant the
-    grace window in :func:`resolve_expiry_close` is measured against.
-
-    Rows are walked in ``(expiry, id)`` order from ``after`` (keyset). A row
-    whose close has not arrived yet stays 'pending' and is not refetched by
-    a later chunk of the same run -- without the cursor such rows would sit at
-    the head of every chunk and the run would never finish.
-
-    Each call must run inside its own ``engine.begin()`` block — that
-    way the row-level locks released between chunks instead of being
-    held for the entire 2.27M-row scoring run.
-
-    Lessons are queued in ``verdicts_after_commit`` when supplied. The
-    caller must emit them only after its transaction committed; this
-    function never writes a lesson on another connection before commit.
-    """
-    if now is None:
-        now = datetime.combine(today, time.min, timezone.utc)
-    after_expiry, after_id = after if after is not None else (None, None)
-    chunk = conn.execute(text("""
-        SELECT id, ticker, direction, target_price, entry_price, expiry,
-               confidence, expected_move_pct, model_name,
-               signals, created_at
-        FROM oracle_predictions
-        WHERE verdict = 'pending'
-          AND expiry <= :today
-          AND entry_price IS NOT NULL
-          AND entry_price > 0
-          AND (:after_expiry IS NULL OR expiry > :after_expiry
-               OR (expiry = :after_expiry AND id > :after_id))
-        ORDER BY expiry, id
-        LIMIT :chunk_size
-    """), {
-        "today": today, "chunk_size": int(chunk_size),
-        "after_expiry": after_expiry, "after_id": after_id,
-    }).fetchall()
-
-    counters: dict[str, Any] = {
-        "scored": 0, "hits": 0, "misses": 0, "partials": 0,
-        "skipped": 0, "no_data": 0, "fetched": len(chunk),
-        # Rows the chunk WHERE should already have excluded. Counted
-        # separately from `skipped` so a non-zero value is visible as
-        # the defect it would be, rather than hiding in the noise.
-        "unscorable_entry_price": 0,
-        # Expired rows whose expiry close has not been captured yet and
-        # are still inside the grace window: left 'pending', nothing
-        # written (the bug this replaces wrote verdict='no_data' here).
-        "pending_price": 0,
-        "cursor": (chunk[-1][5], chunk[-1][0]) if chunk else None,
-    }
-
-    for r in chunk:
-        (
-            pred_id, ticker, direction, target, entry, expiry,
-            conf, expected, model, signals_blob, created_at,
-        ) = r
-
-        if direction not in ("CALL", "PUT"):
-            counters["skipped"] += 1
-            continue
-
-        # Belt-and-braces against a future edit to the chunk WHERE above.
-        # Settled BEFORE the division: a NULL entry is not a zero entry, a
-        # zero entry is not a 0% move, and neither is an infinite one. The
-        # row is closed with the reason rather than skipped silently, so it
-        # cannot sit 'pending' forever, and the two reasons stay distinct.
-        entry_note = entry_price_score_note(entry)
-        if entry_note is not None:
-            closed = conn.execute(text("""
-                UPDATE oracle_predictions
-                SET verdict = 'no_data', scored_at = NOW(),
-                    score_notes = :notes
-                WHERE id = :id AND verdict = 'pending'
-                RETURNING id
-            """), {"id": pred_id, "notes": entry_note}).fetchone()
-            if closed is not None:
-                counters["unscorable_entry_price"] += 1
-                counters["no_data"] += 1
-            continue
-
-        res = resolve_expiry_close(prices, ticker, expiry, created_at=created_at, now=now)
-        if res.status == "pending":
-            counters["pending_price"] += 1
-            continue
-        if res.status != "priced":
-            closed = conn.execute(text("""
-                UPDATE oracle_predictions
-                SET verdict = 'no_data', scored_at = NOW(),
-                    score_notes = :notes
-                WHERE id = :id AND verdict = 'pending'
-                RETURNING id
-            """), {"id": pred_id, "notes": res.note}).fetchone()
-            if closed is not None:
-                counters["no_data"] += 1
-            continue
-
-        actual, factor = split_adjusted_close(
-            splits, ticker, res.price, res.session_date, created_at=created_at,
-            source=res.source, pull_timestamp=res.pull_timestamp,
-        )
-        outcome = classify_outcome(direction, entry, actual, expected)
-        if outcome is None:
-            counters["skipped"] += 1
-            continue
-        verdict, actual_move, pnl = outcome
-        updated = conn.execute(text("""
-            UPDATE oracle_predictions
-            SET verdict = :v, actual_price = :ap, actual_move_pct = :am,
-                pnl_pct = :pnl, scored_at = NOW(),
-                score_notes = :notes
-            WHERE id = :id AND verdict = 'pending'
-            RETURNING id
-        """), {
-            "v": verdict, "ap": actual, "am": round(actual_move, 2),
-            "pnl": round(pnl, 2), "id": pred_id,
-            "notes": _score_note(entry, res, actual_move, factor),
-        }).fetchone()
-        if updated is None:
-            continue
-        counters[{"hit": "hits", "partial": "partials", "miss": "misses"}[verdict]] += 1
-        if abs(factor - 1.0) > 1e-9:
-            counters["split_adjusted"] = counters.get("split_adjusted", 0) + 1
-        counters["scored"] += 1
-
-        if verdicts_after_commit is not None:
-            verdicts_after_commit.append({
-                "prediction_id": pred_id, "ticker": ticker, "direction": direction,
-                "verdict": verdict, "model": model, "created_at": created_at,
-                "expiry": expiry, "actual_move": actual_move, "pnl": pnl,
-            })
-
-        col_map = {"hit": "hits", "partial": "partials", "miss": "misses"}
-        verdict_col = col_map.get(verdict)
-        if verdict_col:
-            assert verdict_col in _ALLOWED_VERDICT_COLS, \
-                f"Blocked DDL: verdict_col '{verdict_col}' not in allowed set"
-            conn.execute(text(f"""
-                UPDATE oracle_models
-                SET {verdict_col} = {verdict_col} + 1,
-                    predictions_made = predictions_made + 1,
-                    cumulative_pnl = cumulative_pnl + :pnl,
-                    last_updated = NOW()
-                WHERE name = :model
-            """), {"pnl": pnl, "model": model})
-
-    return counters
-
-
-# ── Hindsight rescore of the bug-closed no_data rows ───────────────────────
+# ── Hindsight rescore of the bug-closed no_data rows (frozen history) ─────
 #
 # The rows the old lookup closed as NOTE_NO_PRICE are final in
 # oracle_predictions and stay exactly as they are: prediction/score rows are
@@ -671,6 +355,10 @@ RESCORE_TABLE = "oracle_prediction_rescores"
 RESCORE_SCORING_VERSION = "oracle_rescore_hindsight_v1"
 RESCORE_SCORE_CLASS = "exploratory_hindsight"
 
+# The table's shape is owned by migration op_rescores_no_data_20261203 (No data rows,
+# status / reason / evidence, append-only triggers). This frozen DDL only creates the
+# earlier shape on a database that has neither; its inserts do not name status and
+# land as Verdicts through the column default.
 _RESCORE_DDL = """
 CREATE TABLE IF NOT EXISTS oracle_prediction_rescores (
     prediction_id TEXT NOT NULL,
@@ -712,13 +400,16 @@ ON CONFLICT (prediction_id, scoring_version) DO NOTHING
 """
 
 # Only rows the price-lookup bug closed: a NEUTRAL row or a NULL/zero entry is
-# unscorable for its own reason and is not a candidate.
+# unscorable for its own reason and is not a candidate. The grader in
+# evaluation/realized_outcomes.py stores the same legacy note followed by a
+# " [rule, reason=..., session=...]" tag, so the note matches bare or tagged:
+# exactly the rows this query matched before the tag existed.
 _RESCORE_CANDIDATES = """
 SELECT p.id, p.ticker, p.direction, p.entry_price, p.expiry,
        p.expected_move_pct, p.created_at, p.dedup_keep, p.verdict, p.score_notes
 FROM oracle_predictions p
 WHERE p.verdict = 'no_data'
-  AND p.score_notes = :note
+  AND (p.score_notes = :note OR p.score_notes LIKE :note_tagged)
   AND p.entry_price > 0
   AND p.direction IN ('CALL', 'PUT')
 ORDER BY p.expiry, p.id
@@ -743,7 +434,9 @@ def rescore_no_data(engine: Engine, *, apply: bool, now: datetime | None = None)
         if pg:
             conn.execute(text("SET TRANSACTION READ ONLY"))
             conn.execute(text("SET LOCAL statement_timeout = '600s'"))
-        candidates = conn.execute(text(_RESCORE_CANDIDATES), {"note": NOTE_NO_PRICE}).fetchall()
+        candidates = conn.execute(text(_RESCORE_CANDIDATES), {
+            "note": NOTE_NO_PRICE, "note_tagged": NOTE_NO_PRICE + NO_DATA_TAG_OPEN + "%",
+        }).fetchall()
         already: set[str] = set()
         if _rescore_table_exists(conn):
             already = {
@@ -1012,13 +705,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument(
         "--max-rows", type=int, default=None,
-        help="Stop after scoring this many rows (default: score every "
-             "expired-and-scoreable pending). Useful for a probe run "
-             "before the full sweep.",
-    )
-    ap.add_argument(
-        "--progress-every", type=int, default=10,
-        help="Log progress every N chunks (default 10).",
+        help="Stop after reading this many due pending rows (default: "
+             "all). Useful for a probe run before the full sweep.",
     )
     ap.add_argument(
         "--rescore-no-data", action="store_true",
@@ -1059,266 +747,25 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(projection, indent=2, default=str))
         return
 
-    with engine.begin() as conn:
-        # ── Step 0: Get all pending predictions ──
-        rows = conn.execute(text("""
-            SELECT id, ticker, direction, entry_price, created_at::date, expiry,
-                   null_write_policy
-            FROM oracle_predictions
-            WHERE verdict = 'pending'
-            ORDER BY created_at
-        """)).fetchall()
+    # Lessons use the same two-sided writer as Hermes, for the Verdicts this
+    # run won, after each chunk committed.
+    from oracle.engine import OracleEngine
 
-        log.info("\n{}", '='*60)
-        log.info("ORACLE TRADE SCORER")
-        log.info("{}", '='*60)
-        log.info("Total pending predictions: {}", len(rows))
-        if not rows:
-            log.info("Nothing pending -- done.")
-            return
+    lesson_writer = OracleEngine.__new__(OracleEngine)
+    lesson_writer.engine = engine
 
-        # Get unique tickers and date range
-        tickers = sorted(set(r[1] for r in rows))
-        min_date = min(r[4] for r in rows)
-        max_expiry = max(r[5] for r in rows)
-        # griddb and the cron host run Etc/UTC; the grace window in
-        # resolve_expiry_close is measured against this instant.
-        now = datetime.now(timezone.utc)
-        today = now.date()
-
-        log.info("Tickers: {}", len(tickers))
-        log.info("Date range: {} to {}", min_date, max_expiry)
-        log.info("Today: {}", today)
-
-        # ── Step 1: Load expiry closes ──
-        # raw_series through store.observations (SUCCESS, latest vintage,
-        # settled sessions only, nothing dated after today). Bounded to the
-        # tickers and dates the expired pending rows can actually need.
-        log.info("\n--- STEP 1: Load Expiry Closes ({}) ---", EXPIRY_CLOSE_RULE)
-        scoreable = [r for r in rows if r[5] <= today]
-        prices: PriceBook = {}
-        if scoreable:
-            price_start = min(r[5] for r in scoreable) - timedelta(days=_MAX_SESSION_LOOKBACK_DAYS)
-            prices = load_expiry_closes(
-                conn, sorted({r[1] for r in scoreable}), price_start, today, as_of_ts=now,
-            )
-        log.info("  closes loaded for {} of {} tickers", len(prices),
-                 len({r[1] for r in scoreable}))
-        splits: SplitBook = load_split_book(
-            conn, sorted({r[1] for r in scoreable}), as_of_ts=now,
-        ) if scoreable else {}
-        log.info("  recorded splits for {} tickers ({})", len(splits), SPLIT_RULE)
-
-        # ── Step 2: Backfill entry prices ──
-        # HISTORICAL-WRITE HOLD: this step used to backfill a missing/zero
-        # entry_price with a historical close looked up just now. That is
-        # repair of an already-published row, which is on hold for both
-        # cases below:
-        #   * entry_price is a non-null 0/negative value -- only possible on
-        #     a legacy row written before oracle_pred_nullable_0918 made the
-        #     column nullable. Never updated, closed, rescored or
-        #     re-labelled; left exactly as it is.
-        #   * entry_price IS NULL -- a new-policy row: nothing was measured
-        #     at publish time. Writing a price discovered after the fact
-        #     would be exactly the fabrication the new policy exists to
-        #     avoid, so it is never backfilled either.
-        # This step therefore only counts what it is holding; it writes
-        # nothing to oracle_predictions.
-        #
-        # A NULL entry_price is split further by null_write_policy (item
-        # (a)'s provenance boundary): NULL alone does not prove the row was
-        # written under the honest-NULL policy, only the stamp does. An
-        # entry_price IS NULL row whose null_write_policy does NOT match
-        # NULL_WRITE_POLICY is unmarked -- held like a legacy row, not
-        # closed in Step 3.5 below, and should be structurally impossible
-        # today (both writers stamp every INSERT).
-        log.info("\n--- STEP 2: Backfill Entry Prices (historical-write hold) ---")
-        held_legacy = 0
-        held_new_policy = 0
-        held_unmarked_null = 0
-
-        for r in rows:
-            pred_id, ticker, direction, entry_price, created_date, expiry, null_write_policy = r
-
-            if entry_price is not None and entry_price > 0:
-                continue  # Already has a price
-
-            if entry_price is None and null_write_policy == NULL_WRITE_POLICY:
-                held_new_policy += 1
-            elif entry_price is None:
-                held_unmarked_null += 1
-            else:
-                held_legacy += 1
-
-        log.info("  Held (legacy, non-null invalid entry_price): {}", held_legacy)
-        log.info("  Held (new-policy, entry_price IS NULL, stamped): {}", held_new_policy)
-        if held_unmarked_null:
-            log.warning(
-                "  Held (UNMARKED entry_price IS NULL, null_write_policy "
-                "does not prove the honest-NULL policy): {} -- should be "
-                "structurally impossible; investigate the writer",
-                held_unmarked_null,
-            )
-
-        # ── Step 3: Fix direction mapping ──
-        log.info("\n--- STEP 3: Fix Direction Mapping ---")
-
-        # BULLISH → CALL
-        res = conn.execute(text("""
-            UPDATE oracle_predictions
-            SET direction = 'CALL'
-            WHERE verdict = 'pending' AND direction = 'BULLISH'
-        """))
-        log.info("  BULLISH → CALL: {}", res.rowcount)
-
-        # BEARISH → PUT (just in case)
-        res = conn.execute(text("""
-            UPDATE oracle_predictions
-            SET direction = 'PUT'
-            WHERE verdict = 'pending' AND direction = 'BEARISH'
-        """))
-        log.info("  BEARISH → PUT: {}", res.rowcount)
-
-        # NEUTRAL → no_data (unscorable)
-        res = conn.execute(text("""
-            UPDATE oracle_predictions
-            SET verdict = 'no_data',
-                score_notes = 'NEUTRAL direction is unscorable',
-                scored_at = NOW()
-            WHERE verdict = 'pending' AND direction = 'NEUTRAL'
-        """))
-        log.info("  NEUTRAL → no_data: {}", res.rowcount)
-
-        # No entry price measured → no_data. Only entry_price IS NULL AND
-        # null_write_policy proving the honest-NULL policy is closed here: a
-        # new-policy row where nothing was measured at publish time, so it
-        # would otherwise sit 'pending' forever, neither scored nor
-        # accounted for. Not repaired — the row is closed and the note says
-        # why. A bare `entry_price IS NULL` is NOT sufficient on its own
-        # (item (a)'s provenance boundary exists precisely because the
-        # nullable schema alone cannot prove this) -- the stamp is what
-        # proves it.
-        #
-        # HISTORICAL-WRITE HOLD: a non-null 0/negative entry_price can only
-        # be a legacy row written before oracle_pred_nullable_0918 made the
-        # column nullable (the new publish path writes NULL, never 0/neg,
-        # when nothing was measured). That row is deliberately excluded from
-        # this WHERE — historical rescoring/repair is on hold, so it is
-        # never updated, closed, rescored or re-labelled here. Likewise, an
-        # entry_price IS NULL row whose null_write_policy does not match
-        # NULL_WRITE_POLICY (unmarked provenance) is excluded and stays
-        # pending, exactly as it was before this branch.
-        res = conn.execute(text("""
-            UPDATE oracle_predictions
-            SET verdict = 'no_data',
-                score_notes = :note_null,
-                scored_at = NOW()
-            WHERE verdict = 'pending'
-              AND entry_price IS NULL
-              AND null_write_policy = :policy
-        """), {
-            "note_null": SCORE_NOTE_ENTRY_NULL,
-            "policy": NULL_WRITE_POLICY,
-        })
-        log.info("  no usable entry_price → no_data: {}", res.rowcount)
-
-    # ── Step 4: Score expired predictions (CHUNKED) ──
-    log.info("\n--- STEP 4: Score Expired Predictions ---")
-
-    # Pre-count so progress logs have a denominator.
-    with engine.connect() as conn:
-        total_scoreable = int(conn.execute(text("""
-            SELECT COUNT(*) FROM oracle_predictions
-            WHERE verdict = 'pending'
-              AND expiry <= :today
-              AND entry_price IS NOT NULL
-              AND entry_price > 0
-        """), {"today": today}).scalar() or 0)
-
-    log.info("  Expired & scoreable: {:,}", total_scoreable)
-    log.info(
-        "  Chunked: chunk-size={:,}, max-rows={}",
-        args.chunk_size,
-        args.max_rows if args.max_rows is not None else "all",
+    log.info("\n{}", '='*60)
+    log.info("ORACLE TRADE SCORER")
+    log.info("{}", '='*60)
+    run = grade_due_predictions(
+        engine,
+        on_committed=lesson_writer._write_graded_lessons,
+        chunk_size=args.chunk_size,
+        max_rows=args.max_rows,
     )
-
-    # unscorable_entry_price is score_one_chunk's own belt-and-braces
-    # counter (rows its WHERE should already have excluded -- see that
-    # function). Listed explicitly so a reader sees every key the chunk
-    # loop can report, but the accumulation below never assumes this is
-    # the complete set: a chunk counters dict growing a new key must never
-    # crash main() with a KeyError, it should just be accumulated.
-    totals = {"scored": 0, "hits": 0, "misses": 0, "partials": 0,
-              "skipped": 0, "no_data": 0, "unscorable_entry_price": 0,
-              "pending_price": 0}
-    processed = 0
-    chunk_idx = 0
-    cursor = None
-    while True:
-        chunk_size = args.chunk_size
-        if args.max_rows is not None:
-            remaining = args.max_rows - processed
-            if remaining <= 0:
-                break
-            chunk_size = min(chunk_size, remaining)
-
-        committed_verdicts: list[dict[str, Any]] = []
-        with engine.begin() as chunk_conn:
-            chunk_counters = score_one_chunk(
-                chunk_conn,
-                engine=engine,
-                prices=prices,
-                today=today,
-                chunk_size=chunk_size,
-                now=now,
-                after=cursor,
-                splits=splits,
-                verdicts_after_commit=committed_verdicts,
-            )
-
-        # Use the same two-sided lesson writer as Hermes. Reaching this
-        # point proves commit; rollback/commit failure cannot emit a lesson.
-        if committed_verdicts:
-            from oracle.engine import OracleEngine
-
-            lesson_writer = OracleEngine.__new__(OracleEngine)
-            lesson_writer.engine = engine
-            lesson_writer._write_verdict_lessons(committed_verdicts)
-
-        chunk_idx += 1
-        fetched = chunk_counters.pop("fetched", 0)
-        cursor = chunk_counters.pop("cursor", None)
-        # .get(k, 0) rather than totals[k]: score_one_chunk's counters dict
-        # is not required to carry exactly the keys totals was seeded
-        # with -- a chunk reporting a key totals does not already have
-        # must be accumulated, not raise KeyError (this crashed main() on
-        # the very first chunk that reported unscorable_entry_price before
-        # this fix).
-        for k, v in chunk_counters.items():
-            totals[k] = totals.get(k, 0) + v
-        processed += fetched
-
-        # No more pending rows past the cursor — done.
-        if fetched == 0 or cursor is None:
-            break
-
-        if chunk_idx % args.progress_every == 0 or fetched < chunk_size:
-            pct = (processed / total_scoreable * 100) if total_scoreable else 0.0
-            log.info(
-                "  chunk {} done: processed {:,}/{:,} ({:.1f}%) "
-                "[hits={:,}, partials={:,}, misses={:,}, no_data={:,}, skipped={:,}]",
-                chunk_idx, processed, total_scoreable, pct,
-                totals["hits"], totals["partials"], totals["misses"],
-                totals["no_data"], totals["skipped"],
-            )
-
-    total_scored = totals["hits"] + totals["misses"] + totals["partials"]
-    log.info(
-        "  Scored: {:,} (Hits: {:,}, Miss: {:,}, Partial: {:,}, "
-        "No-data: {:,}, Skipped: {:,}, Awaiting close: {:,}) across {} chunks",
-        total_scored, totals["hits"], totals["misses"], totals["partials"],
-        totals["no_data"], totals["skipped"], totals["pending_price"], chunk_idx,
-    )
+    summary = run.summary()
+    log.info("{}", json.dumps(summary, indent=2, default=str))
+    today = run.graded_at.date()
 
     # Re-open a connection for the scorecard reads.
     with engine.connect() as conn:

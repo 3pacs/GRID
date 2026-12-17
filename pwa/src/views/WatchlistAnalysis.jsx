@@ -328,6 +328,7 @@ export function InsiderEdgePanel({ edgeData, loading }) {
             smart_money, lever_pullers, leads, convergence, edge_summary, availability } = edgeData;
     const enrichmentUnavailable = availability?.lever_pullers?.status === 'unavailable'
         || availability?.actor_context?.status === 'unavailable';
+    const congressRetired = availability?.congressional?.status === 'retired';
 
     const hasSignals = (congressional?.length || insider?.length || dark_pool ||
         whale_flow?.length || prediction_markets?.length || smart_money?.length ||
@@ -397,6 +398,12 @@ export function InsiderEdgePanel({ edgeData, loading }) {
                             border: `1px solid ${dirColor}20`,
                         }}>
                             {edge_summary}
+                        </div>
+                    )}
+                    {congressRetired && (
+                        <div data-testid="congress-feed-retired" style={{ fontSize: '10px', color: colors.textMuted, marginBottom: '10px', fontFamily: colors.sans }}>
+                            Congressional trades: feed retired {availability.congressional.retired_on} ({availability.congressional.vendor} cancelled).
+                            {congressional?.length ? ' Trades shown are history; no new ones will arrive.' : ' No new trades will arrive.'}
                         </div>
                     )}
                     {edgeData.status === 'partial' && enrichmentUnavailable && (

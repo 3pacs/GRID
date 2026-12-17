@@ -90,14 +90,24 @@ class TestCadenceForSource:
 class TestIsExcluded:
     def test_exclusion_set_holds_only_owner_retired_sources(self):
         # Populated only with owner sign-off (audit §5 item 4):
-        # tiingo_fundamentals was retired by the owner on 2026-11-08.
-        assert cadence.RETIRED_SOURCE_EXCLUSIONS == frozenset({"tiingo_fundamentals"})
+        # tiingo_fundamentals was retired by the owner on 2026-11-08; the
+        # QuiverQuant and Twelve Data catalog rows on 2026-12-06 (owner:
+        # "cut quiver, turn off both pullers"; ingestion/retired_feeds.py).
+        assert cadence.RETIRED_SOURCE_EXCLUSIONS == frozenset({
+            "tiingo_fundamentals",
+            "quiverquant", "quiverquant_bulk", "congress_trading",
+            "twelvedata", "twelvedata_stats", "twelvedata_splits", "twelvedata_dividends",
+        })
         assert cadence.is_excluded(" TIINGO_FUNDAMENTALS ") is True
+        assert cadence.is_excluded("CONGRESS_TRADING") is True
+        assert cadence.is_excluded("TWELVEDATA") is True
 
     def test_nothing_else_is_excluded(self):
         assert cadence.is_excluded("GDELT_BULK") is False
         assert cadence.is_excluded("any_source") is False
         assert cadence.is_excluded("TIINGO") is False
+        assert cadence.is_excluded("SEC_INSIDER") is False      # the free Form 4 stand-in stays watched
+        assert cadence.is_excluded("CONGRESS_GOV") is False     # legislation, not trades
 
 
 class TestHfArchiveCadence:
@@ -244,3 +254,29 @@ def test_live_catalog_monthly_and_weekly_rows_resolve_from_latency_class():
     # 2026-11-04 although healthy: update_frequency='DAILY' masked them.
     assert cadence.cadence_for_source("Comtrade", update_frequency="DAILY", latency_class="MONTHLY") is cadence.MONTHLY
     assert cadence.cadence_for_source("ecb_ilm_ltro", update_frequency="DAILY", latency_class="WEEKLY") is cadence.WEEKLY
+
+
+# ── DAILY on New York dates (tiingo, GRID #1129) ─────────────────────────
+
+
+def test_tiingo_is_daily_on_new_york_dates() -> None:
+    got = cadence.cadence_for_source("tiingo")
+    assert got is cadence.DAILY_NEW_YORK
+    assert (got.kind, got.grace_hours, got.business_day_aware, got.day_tz) == ("DAILY", 30.0, True, "America/New_York")
+
+
+def test_a_friday_run_that_ends_on_saturday_utc_is_not_stale_on_monday() -> None:
+    # Tiingo_Prices at 20:05 New York: Friday's run ends 01:20 Saturday UTC (EST); Monday's ends 01:20 Tuesday UTC.
+    friday = datetime(2026, 12, 12, 1, 20, tzinfo=timezone.utc)
+    before_mondays_run_ends = datetime(2026, 12, 15, 1, 19, tzinfo=timezone.utc)
+    assert not cadence.is_stale(friday, before_mondays_run_ends, cadence.DAILY_NEW_YORK)
+    # by UTC dates only Sunday is excused: the case DAILY_NEW_YORK exists for
+    assert cadence.is_stale(friday, before_mondays_run_ends, cadence.DAILY)
+    # a source that really missed Monday's run is still caught
+    assert cadence.is_stale(friday, datetime(2026, 12, 16, 7, 30, tzinfo=timezone.utc), cadence.DAILY_NEW_YORK)
+
+
+def test_new_york_dates_keep_a_weekday_gap_at_the_plain_daily_grace() -> None:
+    tue = datetime(2026, 12, 16, 1, 20, tzinfo=timezone.utc)  # Tuesday's run, ended 20:20 EST
+    assert not cadence.is_stale(tue, tue + timedelta(hours=30), cadence.DAILY_NEW_YORK)
+    assert cadence.is_stale(tue, tue + timedelta(hours=30, minutes=1), cadence.DAILY_NEW_YORK)

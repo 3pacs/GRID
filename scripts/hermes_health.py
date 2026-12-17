@@ -235,7 +235,15 @@ def export_issues(engine: Any, days_back: int = 30) -> list[dict[str, Any]]:
 # ─── State ───────────────────────────────────────────────────────────
 
 class SourceCooldown:
-    """Track per-source retry state to prevent retry spam."""
+    """Retry pacing for Hermes's own tasks and steps (oracle_cycle,
+    signal_classification, a step that timed out, ...).
+
+    A data source's repair cooldown is not kept here: every repair path
+    reads and records it in the repair ledger (scripts/hermes_repair_ledger.py),
+    which uses this class's numbers (SOURCE_COOLDOWN_MINUTES,
+    SOURCE_MAX_CONSECUTIVE_FAILS, TIMEOUT_BLACKLIST_HOURS). Reports list both
+    (``sources_in_cooldown``, ``sources_blacklisted``).
+    """
 
     def __init__(self) -> None:
         # canonical source key → {last_attempt, consecutive_fails, last_error}
@@ -326,6 +334,29 @@ class SourceCooldown:
                     "last_error": info.get("last_error"),
                 })
         return result
+
+
+def _repair_key(name: Any) -> str:
+    """The repair ledger's one source key (snapshots written before it lowercased only)."""
+    from scripts.hermes_repair_ledger import source_key
+
+    return source_key(name)
+
+
+def sources_in_cooldown(cooldowns: Any) -> list[str]:
+    """Task cooldowns plus every source the repair ledger is pacing now."""
+    from scripts import hermes_repair_ledger
+
+    now = datetime.now(timezone.utc)
+    return sorted(set(cooldowns.skipped_sources()) | set(hermes_repair_ledger.LEDGER.cooling_sources(now)))
+
+
+def sources_blacklisted(cooldowns: Any) -> list[dict[str, Any]]:
+    """Task blacklists plus the repair ledger's source blacklists."""
+    from scripts import hermes_repair_ledger
+
+    now = datetime.now(timezone.utc)
+    return [*cooldowns.blacklisted_sources(), *hermes_repair_ledger.LEDGER.blacklisted_sources(now)]
 
 
 class OperatorState:
@@ -516,7 +547,8 @@ class OperatorState:
         self.capital_flow_ttm_watermark: str | None = None
 
         # Bounded-repair backlog (fable-hermes-repair-bound, 2026-09-19):
-        # source_key (lowercased source_catalog name) -> list of tickers/ids
+        # source_key (the repair ledger's key, hermes_repair_ledger.source_key:
+        # lowercased, spaces and hyphens as underscores) -> list of tickers/ids
         # not yet attempted, left over when a repair pull in
         # scripts/hermes_fixers.py::_retry_source stops early because
         # REPAIR_BUDGET_SECONDS ran out. Persisted so the NEXT repair
@@ -591,8 +623,8 @@ class OperatorState:
             "pulls_retried": self.pulls_retried,
             "hypotheses_tested": self.hypotheses_tested,
             "errors_diagnosed": self.errors_diagnosed,
-            "sources_in_cooldown": self.cooldowns.skipped_sources(),
-            "sources_blacklisted": self.cooldowns.blacklisted_sources(),
+            "sources_in_cooldown": sources_in_cooldown(self.cooldowns),
+            "sources_blacklisted": sources_blacklisted(self.cooldowns),
             "last_hypothesis_discovery": self.last_hypothesis_discovery.isoformat() if self.last_hypothesis_discovery else None,
             "last_rag_index": self.last_rag_index.isoformat() if self.last_rag_index else None,
             "last_trust_cycle": self.last_trust_cycle.isoformat() if self.last_trust_cycle else None,
@@ -701,21 +733,21 @@ class OperatorState:
         backlog = op_state.get("repair_backlog")
         if isinstance(backlog, dict) and not self.repair_backlog:
             self.repair_backlog = {
-                str(k): list(v) for k, v in backlog.items() if isinstance(v, list)
+                _repair_key(k): list(v) for k, v in backlog.items() if isinstance(v, list)
             }
             hydrated_any = hydrated_any or bool(self.repair_backlog)
 
         last_check = op_state.get("repair_last_check")
         if isinstance(last_check, dict) and not self.repair_last_check:
             self.repair_last_check = {
-                str(k): v for k, v in last_check.items() if isinstance(v, dict)
+                _repair_key(k): v for k, v in last_check.items() if isinstance(v, dict)
             }
             hydrated_any = hydrated_any or bool(self.repair_last_check)
 
         uncovered = op_state.get("repair_uncovered")
         if isinstance(uncovered, dict) and not self.repair_uncovered:
             self.repair_uncovered = {
-                str(k): v for k, v in uncovered.items() if isinstance(v, dict)
+                _repair_key(k): v for k, v in uncovered.items() if isinstance(v, dict)
             }
             hydrated_any = hydrated_any or bool(self.repair_uncovered)
 

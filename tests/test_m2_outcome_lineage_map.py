@@ -1,14 +1,15 @@
-"""Hold the M2 outcome-lineage draft (#960) to the code it cites.
+"""Hold the adopted M2 outcome-lineage protocol (#960) to the code it cites.
 
 The protocol document and its JSON companion describe existing machinery. These
 tests fail when that machinery moves or changes shape (a verdict or claim type is
 added, a cited file is renamed, the packet stops flagging missing decision
-vintages), so the draft is revised instead of silently going stale. They read
+vintages), so a new version is written instead of the text going stale. They read
 files only: no database, network or model.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -46,12 +47,60 @@ def doc() -> str:
     return DOC_PATH.read_text(encoding="utf-8")
 
 
-def test_status_is_draft_and_authorises_nothing(lineage: dict, doc: str) -> None:
-    assert lineage["status"] == "DRAFT_UNREVIEWED"
+# §6.3 adoption pins (2026-12-11). Any later edit to the protocol is a new version
+# with a new file name and its own review, never a re-pin of these values.
+ADOPTED_FILE_SHA256 = "79dc0bddf2b0022320bbfb5f3bd894312fcdc99913e06c8701f7cdbea760c405"
+# sha256 of the text from "## 1. What already exists" to the end, as reviewed at cbc734ee.
+REVISION_7_TEXT_SHA256 = "4ce37df5a616a11aa285d63f480610475b35d1f4b4893ecb24b6941335d2532e"
+# sha256 of the companion at cbc734ee without "status" (and without the later "adoption"),
+# as compact sorted JSON.
+REVISION_7_MAP_CORE_SHA256 = "06bef7121952df513ff44158770d9ead129d0fb25e101478018a6c174d7e0e9e"
+REVIEWED_TEXT_START = "## 1. What already exists"
+
+
+def _map_core_sha256(lineage: dict) -> str:
+    core = {k: v for k, v in lineage.items() if k not in ("status", "adoption")}
+    blob = json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def test_status_is_adopted_and_authorises_no_job(lineage: dict, doc: str) -> None:
+    assert lineage["status"] == "ADOPTED"
     assert lineage["authorises"] == []
     assert lineage["revision"] == 7
-    assert "DRAFT v0, revision 7" in doc and "authorises nothing" in doc
     assert lineage["document"] == str(DOC_PATH.relative_to(ROOT))
+    assert lineage["adoption"] == {
+        "adopted_on": "2026-12-11",
+        "decision": "https://github.com/3pacs/GRID/issues/960#issuecomment-7531556855",
+        "research_owner": "Claude",
+        "reviewer_pass": {"review": "6034359855", "head": "cbc734ee"},
+        "reviewed_text_from": REVIEWED_TEXT_START,
+    }
+    assert doc.splitlines()[0].endswith("v0 (adopted)")
+    assert "**Status: ADOPTED v0, revision 7, 2026-12-11.**" in doc
+    assert "DRAFT v0" not in doc and "draft, unreviewed" not in doc
+
+
+def test_adopted_file_is_pinned() -> None:
+    assert hashlib.sha256(DOC_PATH.read_bytes()).hexdigest() == ADOPTED_FILE_SHA256
+
+
+def test_adoption_changed_only_title_and_status() -> None:
+    text = DOC_PATH.read_bytes()
+    marker = ("\n" + REVIEWED_TEXT_START).encode("utf-8")
+    assert text.count(marker) == 1
+    reviewed = text[text.index(marker) + 1 :]
+    assert hashlib.sha256(reviewed).hexdigest() == REVISION_7_TEXT_SHA256
+
+
+def test_companion_matches_the_reviewed_revision(lineage: dict) -> None:
+    assert _map_core_sha256(lineage) == REVISION_7_MAP_CORE_SHA256
+
+
+def test_pins_are_not_inside_the_pinned_files() -> None:
+    for pin in (ADOPTED_FILE_SHA256, REVISION_7_TEXT_SHA256, REVISION_7_MAP_CORE_SHA256):
+        assert pin not in DOC_PATH.read_text(encoding="utf-8")
+        assert pin not in MAP_PATH.read_text(encoding="utf-8")
 
 
 def _cited_paths(lineage: dict) -> set[str]:

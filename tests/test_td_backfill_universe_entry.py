@@ -1,10 +1,12 @@
 """``scripts/td_backfill_universe.py`` is the unit's entry point and now only
-delegates to ``scripts/close_backfill_universe.py universe``.
+delegates to ``scripts/close_backfill_universe.py`` for the universe, then the
+gem cohort; ``scripts/td_backfill_gem_tickers.py`` only delegates for the gem
+cohort.
 
-The systemd unit names this file, so the file stays; the Twelve Data code in it
-is gone (owner decision 2026-11-23: "drop the twelve stuff, get it from our
-other sources instead"). The gem cohort is not cut over and these tests pin
-that. Local only: no network, no database.
+The systemd units name these files, so the files stay; the Twelve Data code in
+them is gone (owner decisions 2026-11-23: "drop the twelve stuff, get it from
+our other sources instead", and 2026-12-06: the subscription is cancelled,
+``ingestion/retired_feeds.py``). Local only: no network, no database.
 """
 
 from __future__ import annotations
@@ -30,38 +32,55 @@ def _imported_modules(path: Path) -> set[str]:
     return names
 
 
-def _load_entry(monkeypatch):
+def _load_entry(monkeypatch, path: Path = ENTRY):
     """Load the file the way the unit runs it: by path, repo root not on sys.path."""
     monkeypatch.setattr(sys, "path", [p for p in sys.path if Path(p or ".").resolve() != ROOT])
     monkeypatch.delitem(sys.modules, "scripts", raising=False)
     monkeypatch.delitem(sys.modules, "scripts.close_backfill_universe", raising=False)
-    spec = importlib.util.spec_from_file_location("td_backfill_universe_entry", ENTRY)
+    spec = importlib.util.spec_from_file_location(f"entry_{path.stem}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)  # type: ignore[union-attr]
     return mod
 
 
-def test_entry_delegates_to_the_stored_close_backfill_for_the_universe(monkeypatch):
-    mod = _load_entry(monkeypatch)
+def _fake(mod, monkeypatch, codes: dict[str, int]) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def fake_main(argv=None):
         calls.append(list(argv))
-        return 7
+        return codes[argv[0]]
 
     monkeypatch.setattr(mod.close_backfill_universe, "main", fake_main)
+    return calls
+
+
+def test_entry_delegates_the_universe_then_the_gem_cohort(monkeypatch):
+    mod = _load_entry(monkeypatch)
+    calls = _fake(mod, monkeypatch, {"universe": 0, "gem": 0})
+    assert mod.main() == 0
+    assert calls == [["universe"], ["gem"]]
+
+
+def test_a_failed_universe_run_still_runs_the_gem_cohort_and_fails_the_unit(monkeypatch):
+    mod = _load_entry(monkeypatch)
+    calls = _fake(mod, monkeypatch, {"universe": 1, "gem": 0})
+    assert mod.main() == 1 and calls == [["universe"], ["gem"]]
+    calls = _fake(mod, monkeypatch, {"universe": 0, "gem": 1})
+    assert mod.main() == 1
+
+
+def test_gem_entry_delegates_to_the_stored_close_backfill_for_the_gem_cohort(monkeypatch):
+    mod = _load_entry(monkeypatch, GEM)
+    calls = _fake(mod, monkeypatch, {"gem": 7})
     assert mod.main() == 7
-    assert calls == [["universe"]]
+    assert calls == [["gem"]]
 
 
-def test_entry_has_no_twelve_data_or_database_client_code():
-    imported = _imported_modules(ENTRY)
-    assert not imported & {"requests", "psycopg2", "urllib", "httpx", "time"}
-    source = ENTRY.read_text(encoding="utf-8")
-    assert "os.environ" not in source and "api.twelvedata" not in source
-    assert "source_catalog" not in source.replace("``source_catalog``", "")
-
-
-def test_gem_cohort_is_not_cut_over():
-    assert "requests" in _imported_modules(GEM)
-    assert "twelvedata" in GEM.read_text(encoding="utf-8").lower()
+def test_entries_have_no_twelve_data_or_database_client_code():
+    for path in (ENTRY, GEM):
+        imported = _imported_modules(path)
+        assert not imported & {"requests", "psycopg2", "urllib", "httpx", "time", "os"}, path
+        source = path.read_text(encoding="utf-8")
+        assert "os.environ" not in source and "api.twelvedata" not in source, path
+        assert "TWELVEDATA_API_KEY" not in source.replace("``TWELVEDATA_API_KEY``", ""), path
+        assert "source_catalog" not in source.replace("``source_catalog``", ""), path

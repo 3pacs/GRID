@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Backfill news + price coverage for small/mid-cap gem-watchlist tickers.
+"""Backfill news coverage for small/mid-cap gem-watchlist tickers.
 
 Why this exists
 ---------------
@@ -10,6 +10,13 @@ insider-cluster score gate (0.83-0.99) but get rejected because the broad
 pullers (Polygon /news with no ticker filter, Twelve Data macro pulls)
 under-cover them. This script targets them directly.
 
+Prices are no longer fetched here (owner decision 2026-12-06: Twelve Data is
+cancelled, ``ingestion/retired_feeds.py``). Every watchlist ticker is a
+gem-alert ticker, so it is on the routine Tiingo list
+(``TiingoPuller.gem_tickers``) and ``scripts/close_backfill_universe.py gem``
+(run daily by ``grid-td-universe-backfill.service``) copies its completed
+closes into ``ticker_metrics_daily``. ``--prices-only`` now does nothing.
+
 What it does
 ------------
 For each ticker on the watchlist:
@@ -17,12 +24,8 @@ For each ticker on the watchlist:
      over the last ``--days`` window. Upsert into ``news_articles`` with
      normalized sentiment, dedup on sha256(url)[:32]. Re-uses the same
      parsing logic as ``ingestion/altdata/polygon_news.py``.
-  2. Prices: GET Twelve Data /time_series?symbol=<TICKER>&interval=1day
-     over the same window. Upsert into ``ticker_metrics_daily`` keyed on
-     (ticker, obs_date) — only fills close_price + source.
 
-Idempotent (ON CONFLICT DO NOTHING on news, ON CONFLICT (ticker, obs_date)
-DO UPDATE on prices).
+Idempotent (ON CONFLICT DO NOTHING on news).
 
 Usage
 -----
@@ -61,23 +64,13 @@ from config import settings  # noqa: E402
 from sqlalchemy import create_engine  # noqa: E402
 
 _POLYGON_API_KEY = os.getenv("POLYGON_API_KEY", "")
-_TWELVEDATA_API_KEY = os.getenv("TWELVEDATA_API_KEY", "")
 _POLYGON_NEWS_URL = "https://api.polygon.io/v2/reference/news"
-_TWELVEDATA_TS_URL = "https://api.twelvedata.com/time_series"
 _REQUEST_TIMEOUT = 30
 _RATE_LIMIT_DELAY = 0.3  # courtesy delay between requests
-# Twelve Data free/cheap tier: 8 credits/minute. /time_series = 1 credit/call.
-# Stay well under: 7.5 sec spacing = ~8/min hard ceiling.
-_TWELVEDATA_MIN_INTERVAL_S = 8.0
-_LAST_TWELVEDATA_CALL = [0.0]  # mutable singleton; updated in _throttle_twelvedata
-
-
-def _throttle_twelvedata() -> None:
-    """Sleep enough to respect Twelve Data's per-minute credit cap."""
-    elapsed = time.monotonic() - _LAST_TWELVEDATA_CALL[0]
-    if elapsed < _TWELVEDATA_MIN_INTERVAL_S:
-        time.sleep(_TWELVEDATA_MIN_INTERVAL_S - elapsed)
-    _LAST_TWELVEDATA_CALL[0] = time.monotonic()
+PRICES_RETIRED_NOTE = (
+    "prices are not fetched here: Twelve Data retired 2026-12-06 (owner); gem/watchlist closes come from "
+    "Tiingo via scripts/close_backfill_universe.py gem"
+)
 
 
 def _polygon_get_with_retry(url: str, params: dict, max_retries: int = 4) -> dict | None:
@@ -219,77 +212,6 @@ def _upsert_news(conn, art: dict, target_ticker: str) -> bool:
     return res.rowcount == 1
 
 
-# --- Twelve Data price helpers ---
-
-def _fetch_twelvedata_eod(ticker: str, days: int) -> list[dict]:
-    """Fetch daily OHLC from Twelve Data /time_series for last ``days`` days."""
-    if not _TWELVEDATA_API_KEY:
-        log.warning("TWELVEDATA_API_KEY missing; skipping prices for {t}", t=ticker)
-        return []
-    end_dt = datetime.now(timezone.utc).date()
-    start_dt = end_dt - timedelta(days=days)
-    params = {
-        "symbol": ticker,
-        "interval": "1day",
-        "start_date": start_dt.isoformat(),
-        "end_date": end_dt.isoformat(),
-        "format": "JSON",
-        "apikey": _TWELVEDATA_API_KEY,
-    }
-    # Twelve Data quota: 8 credits / min on our tier. Self-throttle, and on
-    # explicit rate-limit error, sleep 60s and retry once.
-    for attempt in range(2):
-        _throttle_twelvedata()
-        try:
-            resp = requests.get(_TWELVEDATA_TS_URL, params=params, timeout=_REQUEST_TIMEOUT)
-            resp.raise_for_status()
-            body = resp.json()
-            if body.get("status") == "error":
-                msg = body.get("message", "")
-                if "API credits" in msg or "limit" in msg.lower():
-                    if attempt == 0:
-                        log.info("Twelvedata quota hit for {t}; sleep 65s then retry", t=ticker)
-                        time.sleep(65)
-                        continue
-                log.warning("Twelvedata error for {t}: {m}", t=ticker, m=msg)
-                return []
-            return body.get("values", []) or []
-        except Exception as exc:
-            log.warning("Twelvedata HTTP error for {t}: {e}", t=ticker, e=str(exc))
-            return []
-    return []
-
-
-def _upsert_prices(conn, ticker: str, rows: list[dict]) -> int:
-    inserted = 0
-    for r in rows:
-        obs_date_str = r.get("datetime")
-        close_str = r.get("close")
-        if not obs_date_str or not close_str:
-            continue
-        try:
-            obs_date = datetime.fromisoformat(obs_date_str.split("T")[0]).date()
-            close = float(close_str)
-        except (ValueError, TypeError):
-            continue
-        if close <= 0:
-            continue
-        res = conn.execute(
-            text(
-                "INSERT INTO ticker_metrics_daily (ticker, obs_date, close_price, source) "
-                "VALUES (:t, :d, :c, :s) "
-                "ON CONFLICT (ticker, obs_date) DO UPDATE "
-                "  SET close_price = COALESCE(ticker_metrics_daily.close_price, EXCLUDED.close_price), "
-                "      source = COALESCE(ticker_metrics_daily.source, EXCLUDED.source), "
-                "      as_of = now()"
-            ),
-            {"t": ticker.upper(), "d": obs_date, "c": close, "s": "twelvedata_backfill"},
-        )
-        if res.rowcount >= 1:
-            inserted += 1
-    return inserted
-
-
 # --- Driver ---
 
 def _load_watchlist(path: str) -> list[str]:
@@ -329,12 +251,12 @@ def main() -> int:
     ap.add_argument(
         "--news-only",
         action="store_true",
-        help="Skip price backfill",
+        help="Kept for old callers; news is all this script does now",
     )
     ap.add_argument(
         "--prices-only",
         action="store_true",
-        help="Skip news backfill",
+        help="Kept for old callers; does nothing (prices come from close_backfill_universe.py gem)",
     )
     args = ap.parse_args()
 
@@ -352,18 +274,20 @@ def main() -> int:
         return 2
 
     log.info(
-        "Backfill starting — {n} tickers, {d}-day window, news={ne}, prices={pe}",
+        "Backfill starting — {n} tickers, {d}-day window, news={ne}; {note}",
         n=len(tickers),
         d=args.days,
         ne=not args.prices_only,
-        pe=not args.news_only,
+        note=PRICES_RETIRED_NOTE,
     )
+    if args.prices_only:
+        return 0
 
     engine = create_engine(settings.DB_URL)
 
     stats: dict[str, dict[str, int]] = {}
     for ticker in tickers:
-        s = {"news_inserted": 0, "news_seen": 0, "prices_inserted": 0}
+        s = {"news_inserted": 0, "news_seen": 0}
 
         if not args.prices_only:
             articles = _fetch_polygon_news(ticker, args.days)
@@ -375,29 +299,19 @@ def main() -> int:
                             s["news_inserted"] += 1
             time.sleep(_RATE_LIMIT_DELAY)
 
-        if not args.news_only:
-            rows = _fetch_twelvedata_eod(ticker, args.days)
-            if rows:
-                with engine.begin() as conn:
-                    s["prices_inserted"] = _upsert_prices(conn, ticker, rows)
-            time.sleep(_RATE_LIMIT_DELAY)
-
         stats[ticker] = s
         log.info(
-            "  {t}: +{ni} news (of {ns} seen), +{pi} prices",
+            "  {t}: +{ni} news (of {ns} seen)",
             t=ticker,
             ni=s["news_inserted"],
             ns=s["news_seen"],
-            pi=s["prices_inserted"],
         )
 
     total_news = sum(v["news_inserted"] for v in stats.values())
-    total_prices = sum(v["prices_inserted"] for v in stats.values())
     log.info(
-        "DONE — {n} tickers, +{ni} news rows, +{pi} price rows",
+        "DONE — {n} tickers, +{ni} news rows",
         n=len(tickers),
         ni=total_news,
-        pi=total_prices,
     )
     return 0
 

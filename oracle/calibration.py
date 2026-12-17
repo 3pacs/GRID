@@ -20,6 +20,7 @@ import numpy as np
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from evaluation.realized_outcomes import GRADEABLE_DIRECTION_SQL
 from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
 
 
@@ -1192,7 +1193,7 @@ _OFFICIAL_OUTCOMES_SQL = """
       AND p.dedup_keep = TRUE
       AND p.id NOT LIKE 'astrogrid:%'
       AND p.confidence IS NOT NULL
-      AND p.direction IN ('CALL', 'PUT')
+      AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
       AND p.expiry <= :as_of_date
       AND p.created_at <= :as_of_ts
       AND p.scored_at <= :as_of_ts
@@ -1209,7 +1210,7 @@ _RESCORE_OUTCOMES_SQL = """
       AND p.dedup_keep = TRUE
       AND p.id NOT LIKE 'astrogrid:%'
       AND p.confidence IS NOT NULL
-      AND p.direction IN ('CALL', 'PUT')
+      AND p.direction IN """ + GRADEABLE_DIRECTION_SQL + """
       AND p.expiry <= :as_of_date
       AND p.created_at <= :as_of_ts
       AND r.rescored_at <= :as_of_ts

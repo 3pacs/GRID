@@ -431,53 +431,66 @@ class TestMCPSignalSources:
 
 class TestMCPWealthFlows:
 
+    # The SQL (distinct flows, no future dates, names, kinds, trends) is
+    # proven on PostgreSQL in tests/test_wealth_flows_reader_pg.py; these
+    # check the endpoint's wiring only.
+
+    @staticmethod
+    def _flows(flows, **extra):
+        return {"as_of": "2026-12-11", "start": "2026-11-12", "flows": flows,
+                "count": len(flows), "distinct_flows": len(flows), "rows_read": 9,
+                "volume_flows": 2, "future_dated_flows": 1, **extra}
+
+    @patch("intelligence.wealth_tracker.flow_trends")
+    @patch("intelligence.wealth_tracker.read_flows")
+    @patch("intelligence.wealth_tracker.resolve_actor_ids")
     @patch("api.routers.mcp_export.get_db_engine")
-    def test_flows_all(self, mock_engine):
-        rows = [
-            (date(2026, 3, 15), "BlackRock", "Vanguard SPY",
-             Decimal("5000000000"), "high", "ETF rebalancing"),
-            (date(2026, 3, 10), "Fed", "Treasury Bonds",
-             Decimal("20000000000"), "confirmed", "QT runoff"),
-        ]
-        _mock_engine_ctx(mock_engine, rows=rows)
+    def test_flows_all(self, mock_engine, resolve, read, trends):
+        flow = {"date": "2026-12-01", "kind": "gov_contract", "side": None,
+                "from": "us_government", "from_name": "US Federal Government",
+                "to": "corp_LMT", "to_name": "LOCKHEED MARTIN CORP",
+                "amount_usd": 1.5e10, "confidence": "confirmed", "implication": "Gov contract"}
+        read.return_value = self._flows([flow])
+        trends.return_value = {"trends": []}
+        _mock_engine_ctx(mock_engine, rows=[])
 
-        resp = client.get(
-            f"{MCP_PREFIX}/wealth-flows",
-            headers=_auth_header(),
-        )
-        data = resp.json()
-        assert data["ok"] is True
-        assert data["count"] == 2
-        assert data["flows"][0]["from"] == "BlackRock"
-        assert data["flows"][0]["to"] == "Vanguard SPY"
-
-    @patch("api.routers.mcp_export.get_db_engine")
-    def test_flows_by_actor(self, mock_engine):
-        rows = [
-            (date(2026, 3, 1), "Buffett", "Apple Inc",
-             Decimal("1000000000"), "confirmed", "13F filing"),
-        ]
-        _mock_engine_ctx(mock_engine, rows=rows)
-
-        resp = client.get(
-            f"{MCP_PREFIX}/wealth-flows?actor=Buffett",
-            headers=_auth_header(),
-        )
+        resp = client.get(f"{MCP_PREFIX}/wealth-flows", headers=_auth_header())
         data = resp.json()
         assert data["ok"] is True
         assert data["count"] == 1
+        assert data["flows"][0]["to_name"] == "LOCKHEED MARTIN CORP"
+        assert data["future_dated_flows"] == 1
+        assert data["volume_flows"] == 2
+        assert data["trend"] == {"trends": []}
+        assert data["actor_ids"] is None
+        resolve.assert_not_called()
+        kwargs = read.call_args.kwargs
+        assert kwargs["days"] == 30 and kwargs["actor_ids"] is None
+        assert kwargs["order"] == "amount" and kwargs["limit"] == 20
+        assert trends.call_args.kwargs == {"days": 30, "actor_ids": None}
 
+    @patch("intelligence.wealth_tracker.flow_trends")
+    @patch("intelligence.wealth_tracker.read_flows")
+    @patch("intelligence.wealth_tracker.resolve_actor_ids")
     @patch("api.routers.mcp_export.get_db_engine")
-    def test_flows_empty(self, mock_engine):
+    def test_flows_by_actor_resolve_the_name_to_ids(self, mock_engine, resolve, read, trends):
+        resolve.return_value = ["ins_buffett_warren"]
+        read.return_value = self._flows([])
+        trends.return_value = {"trends": []}
         _mock_engine_ctx(mock_engine, rows=[])
 
         resp = client.get(
-            f"{MCP_PREFIX}/wealth-flows",
+            f"{MCP_PREFIX}/wealth-flows?actor=Warren Buffett&lookback_days=90",
             headers=_auth_header(),
         )
         data = resp.json()
         assert data["ok"] is True
-        assert data["count"] == 0
+        assert data["actor_ids"] == ["ins_buffett_warren"]
+        assert resolve.call_args.args[1] == "Warren Buffett"
+        kwargs = read.call_args.kwargs
+        assert kwargs["actor_ids"] == ["ins_buffett_warren"]
+        assert kwargs["days"] == 90 and kwargs["order"] == "recent"
+        assert trends.call_args.kwargs == {"days": 90, "actor_ids": ["ins_buffett_warren"]}
 
 
 # ── 8. Regime ────────────────────────────────────────────────────────────

@@ -383,3 +383,114 @@ class ManifestCalendar:
         if not self.start <= day <= self.end:
             raise ValueError("calendar date outside verified bounds")
         return self._by_key.get(f"XNYS:{day.isoformat()}:RTH")
+
+
+# ── The live Session manifest ─────────────────────────────────────────────────
+#
+# Terms are gex's (GLOSSARY.md): a **Session manifest** is the pinned, generated list of every **Session**
+# in a date range with each one's open and close; its **Coverage** is the date range it answers for. Inside
+# Coverage the manifest is the truth: a date with no Session is definitely not one, and an **Early close**
+# (13:00 ET) is whatever close the manifest carries. The rule calendar above (``is_market_open``,
+# ``market_close_time``) is checked against every pinned XNYS manifest over its whole Coverage
+# (``tests/test_session_manifest.py``).
+#
+# ``SessionManifest`` is the one place that loads and stitches the pinned XNYS parts the live code reads:
+# the market-state record's session ages (``intelligence.regime.market_state.xnys_sessions``), the factory's
+# live calendar (``analysis.factory_session_calendar.FactoryCalendar(pins=PINS)``), the native-volume job
+# (``ingestion.gex_native_volume``) and the Desk's source receipts (``intelligence.desk_source_receipts``).
+# Each caller still chooses its parts, because each records the version it counted on. The pin literals
+# ``PINS`` and ``PRESCREEN_PINS`` stay in ``analysis/factory_session_calendar.py``: the deploy's
+# ``scripts/prepare_factory_calendars.py`` reads them from that file's syntax tree.
+#
+# Outside Coverage the answer is unknown, and every live caller refuses such a date; none falls back to the
+# rule calendar (owner's decision 2026-12-02, "Keep refusing"). The guard is the runway test in
+# ``tests/test_session_manifest.py``: it runs each live caller on every day of the next 90, lookback
+# included, and fails on the first refusal, so the next manifest is pinned while the current one still
+# answers and starts early enough to carry the history the callers read back.
+#
+# Sealed research readers keep their own parsers and pins and do not come through here (the edge_stream data
+# module, paper_log gex_levels sessions, prereg-defined sessions, evals/e2, factory_prescreen's OlderCalendar,
+# panel_insider_density_v9, holdout_basis_probe, collectors/gamma_watch).
+
+MANIFEST_ROOT = Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests"
+#: The live recorder's Session manifest, pinned by name and sha256. The native-volume job and the Desk's
+#: source receipts read it, and only it; the factory's forward part is a slice of it. Its successor must
+#: start early enough for their lookback on the day it is pinned (native volume's ten prior Sessions, the
+#: receipts' walk back to the last closed Session), so in practice it overlaps this manifest. A successor
+#: that starts on its first day of use fails the runway test; the synthetic rollover tests show both cases.
+LIVE_XNYS = ("xnys-rth-20261001-20271231.json",
+             "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad")
+
+
+def _session_day(session: MarketSession) -> date:
+    return date.fromisoformat(session.key.split(":")[1])
+
+
+class SessionManifest:
+    """Pinned XNYS manifest parts, loaded and stitched into one Session manifest over their joint Coverage.
+
+    ``pins``: ``(file name, sha256)`` pairs in date order, read from ``root`` (default ``MANIFEST_ROOT``)
+    through ``ManifestCalendar``, so every part passes its pin, size, schema and permission checks. Parts must
+    be contiguous (each starts the day after the one before ends). With ``overlap=True`` a part may also
+    start inside the one before, provided both carry exactly the same Sessions, opens and closes on every day
+    they share; a gap is still refused. Nothing is cached here: a caller that wants a file replaced on disk to
+    be noticed builds a new instance.
+
+    The query surface matches ``ManifestCalendar`` (``for_date``, ``__call__``, ``prior_sessions``) so a caller
+    that read one part can read several. ``version`` is ``"pinned XNYS: <sha>,<sha>,..."``.
+    """
+
+    def __init__(self, pins: tuple[tuple[str, str], ...], root: str | Path | None = None, *,
+                 overlap: bool = False) -> None:
+        base = Path(root) if root is not None else MANIFEST_ROOT
+        pins = tuple(pins)
+        if not pins:
+            raise ValueError("at least one pinned manifest part is required")
+        self.parts = tuple(ManifestCalendar(base / name, sha) for name, sha in pins)
+        sessions = list(self.parts[0].sessions)
+        end = self.parts[0].end
+        for part in self.parts[1:]:
+            if not overlap:
+                if part.start != end + timedelta(days=1):
+                    raise ValueError("calendar parts must have contiguous date coverage")
+                sessions.extend(part.sessions)
+            else:
+                if part.start > end + timedelta(days=1):
+                    raise ValueError(f"XNYS calendar gap between {end} and {part.start}")
+                ours = [(s.key, s.opens, s.closes) for s in sessions if _session_day(s) >= part.start]
+                theirs = [(s.key, s.opens, s.closes) for s in part.sessions if _session_day(s) <= end]
+                if ours != theirs:
+                    raise ValueError(f"XNYS calendar parts disagree between {part.start} and {end}")
+                sessions.extend(s for s in part.sessions if _session_day(s) > end)
+            end = max(end, part.end)
+        self.start, self.end = self.parts[0].start, end
+        self.sessions = tuple(sessions)
+        self.days = tuple(_session_day(s) for s in self.sessions)
+        self.version = "pinned XNYS: " + ",".join(sha for _, sha in pins)
+        self._by_key = {s.key: s for s in self.sessions}
+        self._index = {s.key: i for i, s in enumerate(self.sessions)}
+
+    def covers(self, day: date) -> bool:
+        """Whether ``day`` is inside Coverage."""
+        return self.start <= day <= self.end
+
+    def for_date(self, day: date) -> MarketSession | None:
+        """The Session on ``day``; None means a known closed day. Raises ValueError outside Coverage."""
+        if not self.covers(day):
+            raise ValueError("calendar date outside verified bounds")
+        return self._by_key.get(f"XNYS:{day.isoformat()}:RTH")
+
+    def __call__(self, key: str) -> MarketSession:
+        if not isinstance(key, str) or key not in self._by_key:
+            raise ValueError("unknown/closed/out-of-range manifest session")
+        return self._by_key[key]
+
+    def prior_sessions(self, key: str, count: int = 10) -> tuple[MarketSession, ...]:
+        """The ``count`` Sessions before ``key``, oldest first; raises when Coverage holds fewer."""
+        self(key)
+        if type(count) is not int or not 1 <= count <= 60:
+            raise ValueError("bounded prior-session count required")
+        i = self._index[key]
+        if i < count:
+            raise ValueError("insufficient manifest history")
+        return self.sessions[i - count : i]

@@ -15,18 +15,10 @@ Payload (``grid.native-volume.v1``), regular session only, completed bars only:
 * ``cumulative_shares``: sum of today's completed exchange regular-session bar volumes.
   A bar counts as completed once ``RECEIPT_GUARD_S`` seconds past its end at
   receipt (the reader requires ``latest_receipt_at >= end + 5``).
-* ``bar_vwap_estimate``: the bars' HLC3, weighted by Schwab's quote ``totalVolume``
-  increments, never exact trade VWAP (``exact_trade_vwap`` False). The bars carry
-  only ~81-88 % of the day's volume and miss it unevenly (about two-thirds of the
-  last half hour, in lumps), so bar volume under-weights late minutes: measured
-  2026-11-13..17, the bar-weighted figure sat up to $0.28 from Polygon's
-  consolidated VWAP, all of it from weights and none from prices. Each run the
-  runner keeps the quote's day counter; the bars that first became complete in a
-  run form a block whose weight is the counter's rise since the previous run and
-  whose price is the bars' own volume-weighted HLC3. On 2026-11-17 that matched
-  Polygon within $0.004 at every checkpoint. A block with no earlier sample (the
-  day's first, or after a gap with a falling or missing counter) is weighted by
-  its bar volume instead (``WEIGHTING`` in the module).
+* ``bar_vwap_estimate``: sum(HLC3 x volume) / sum(volume) over those bars, never
+  exact trade VWAP (``exact_trade_vwap`` False). Bars only: the price of the
+  trades Schwab's bars carry. From 2026-11-19 the weights were the quote
+  counter's rises instead; see "Bars only" below for why that is proposed to end.
 * ``rvol``: ``cumulative_shares / baseline_median_shares`` exactly, where the
   baseline is the median cumulative through the same minute of the previous
   ``BASELINE_SESSIONS`` expected exchange sessions in the same response.
@@ -70,9 +62,34 @@ a usable pre-open sample (missed run, older than ``PRE_OPEN_MAX_AGE_S``, or a
 counter that did not rise) the whole-day gate above applies, unchanged. The
 whole-day figure stays ``relative_difference`` (the operator log's ``diff=``);
 the since-open one is ``since_open_difference`` and ``gate_basis`` says which
-judged. The same sample is the base of the first block's VWAP weight, and
-in-session samples taken before the first bar can complete (the 09:30 run's,
-which already contains the opening cross) are not used for weighting.
+judged.
+
+Bars only (proposed 2026-12-16; the owner's decision the same day). On 12
+sessions (2026-11-12..25, 12-14, 12-15) Polygon's regular-session minute
+aggregates show 15-67 minutes a day whose own VWAP is outside that minute's
+high-low range, 2 to 25 dollars from the market. Those minutes hold 11-43 % of
+the day's shares; that is all shares in those minutes, not the isolated
+off-market prints. Such prints count toward volume and cannot set a high or low
+(Massive documents the rule with a 1.35 M-share SPY qualified contingent
+trade). Polygon's regular-session shares were within 1 % of the quote counter
+on 12-14 and 12-15, and 23 of the 25 minutes where the counter jumped past the
+bars had the shares in Polygon's volume. That the trades Schwab's bars omit are
+exactly the ineligible ones is not proved.
+Weighting the bars by the counter's rise therefore put shares that traded away
+from the market onto the minute's market price. Against a bars-only VWAP the
+quote-weighted figure sat 0.08-0.21 off at its worst on lighter days and
+0.42-0.78 off on heavy ones (11-19, 11-20, 12-14, 12-15); before 11-19 the two
+agreed within 0.02. The 2026-11-13..17 measurement that led to the weighting
+compared against Polygon HLC3 weighted by Polygon volume, which has the same
+construction. An all-trades VWAP (Polygon ``vw`` weighted by volume) is no
+yardstick either: it ended those days 0.07 to 2.66 from the bars-only figure.
+So the estimate is proposed to be the bars' own again. This changes the price
+basis only: it restores no bar, moves no call off its present source and
+completes no validation of the share counts. The runner still keeps the quote samples:
+the scope gate's pre-open base needs one, and the rest are evidence. Not
+established: that Schwab's bars are exactly the trades eligible to set high
+and low (an ordinary minute's bar is about 87 % of Polygon's volume; consistent,
+not proof). That needs trades with their sale conditions.
 """
 
 from __future__ import annotations
@@ -82,28 +99,27 @@ import json
 import math
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
-from pathlib import Path
 from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ingestion.market_calendar import ManifestCalendar, MarketSession
+from ingestion.market_calendar import LIVE_XNYS, MANIFEST_ROOT, MarketSession, SessionManifest
 
 SCHEMA = "grid.native-volume.v1"
 ENVELOPE_SCHEMA = "grid.native-volume.snapshot.v1"
 SYMBOL = "SPY"
 SOURCE = "schwab_pricehistory"
-CALENDAR_PATH = (Path(__file__).resolve().parents[1] / "docs/reference/calendar-manifests/"
-                 "xnys-rth-20261001-20271231.json")
-CALENDAR_SHA256 = "efa8897e2fd94afd4f9f9b29951f142b97aece83812aca7403026df1ec4eb8ad"
+CALENDAR_PATH = MANIFEST_ROOT / LIVE_XNYS[0]     # the live Session manifest (ingestion.market_calendar)
+CALENDAR_SHA256 = LIVE_XNYS[1]
 CALENDAR_VERSION = (f"manifest:{CALENDAR_SHA256}:exchange_calendars:4.11.2:pandas:2.3.3:"
                     "numpy:2.5.4:tzdata:2026.6:XNYS:2026-01-01:2027-12-31")
 # Must match gex-watch grid_native_volume (VWAP_BASIS, RVOL_BASIS, INTEGRITY_SCOPE,
 # and this producer's entry in its accepted producer set).
 PRODUCER = "GRID Schwab pricehistory snapshot"
-VWAP_BASIS = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
-              "(bar volume where no earlier sample); not trade VWAP")
-VWAP_BASIS_V1 = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"   # before 2026-11-19
+VWAP_BASIS = "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
+# In use from 2026-11-19 until the proposed bars-only change is rolled out; the reader accepts both strings.
+VWAP_BASIS_QUOTE_WEIGHTED = ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
+                             "(bar volume where no earlier sample); not trade VWAP")
 RVOL_BASIS = "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
 INTEGRITY_SCOPE = "content integrity only; trust requires verified local producer and owner-only custody"
 BASELINE_SESSIONS = 10
@@ -147,16 +163,16 @@ def _bars(body: Mapping[str, Any]) -> list[tuple[float, float, float, float, int
     return out
 
 
-def _calendar() -> ManifestCalendar:
+def _calendar() -> SessionManifest:
     # Revalidate each invocation; a missing/corrupt/replaced file must not leave
     # a previously cached schedule usable. The digest is pinned in source.
-    calendar = ManifestCalendar(CALENDAR_PATH, CALENDAR_SHA256)
-    if calendar.version != CALENDAR_VERSION:
+    calendar = SessionManifest(((CALENDAR_PATH.name, CALENDAR_SHA256),), CALENDAR_PATH.parent)
+    if calendar.parts[0].version != CALENDAR_VERSION:
         raise ValueError("calendar provenance mismatch")
     return calendar
 
 
-def calendar_window(now: float) -> tuple[ManifestCalendar, MarketSession | None, tuple[MarketSession, ...]]:
+def calendar_window(now: float) -> tuple[SessionManifest, MarketSession | None, tuple[MarketSession, ...]]:
     """Current open session + exact ten prior sessions, or closed/unknown.
 
     None current means known closed. Unknown coverage or insufficient preceding
@@ -180,18 +196,12 @@ def pre_open_session(now: float) -> MarketSession | None:
     return session
 
 
-def split_samples(samples: list[tuple[float, int]], session: MarketSession) -> tuple[tuple[float, int] | None, list[tuple[float, int]]]:
-    """(the pre-open sample or None, the samples the VWAP weighting uses).
-
-    The pre-open sample is the latest valid one in [bell - ``PRE_OPEN_MAX_AGE_S``, bell). Weighting uses it plus the
-    in-session samples taken once the first bar can be complete; earlier in-session ones would split the opening
-    minute (the 09:30 run's counter already holds the opening cross, which belongs to the 09:30 bar)."""
+def pre_open_quote(samples: list[tuple[float, int]], session: MarketSession) -> tuple[float, int] | None:
+    """The scope gate's since-open base: the latest valid (receipt time, quote totalVolume) sample taken in
+    [bell - ``PRE_OPEN_MAX_AGE_S``, bell), or None. Pure."""
     opens = session.opens.timestamp()
-    valid = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
-    pre = [s for s in valid if opens - PRE_OPEN_MAX_AGE_S <= s[0] < opens]
-    first = opens + BAR_SECONDS + RECEIPT_GUARD_S
-    pre_sample = pre[-1] if pre else None
-    return pre_sample, ([pre_sample] if pre_sample else []) + [s for s in valid if s[0] >= first]
+    pre = sorted(s for s in samples if type(s[1]) is int and s[1] > 0 and opens - PRE_OPEN_MAX_AGE_S <= s[0] < opens)
+    return pre[-1] if pre else None
 
 
 def _session(ts: float) -> date:
@@ -218,49 +228,13 @@ def _payload(now: float, status: str, reason: str | None, **fields: Any) -> dict
     return base
 
 
-def quote_weighted_vwap(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]]) -> tuple[float, dict[str, int]]:
-    """VWAP of ``bars`` (today's completed regular bars) with each block of bars weighted by the quote counter's rise.
-
-    ``samples``: (receipt time, quote totalVolume) of today's runs, oldest first, the current run last. A bar
-    belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it first
-    counted as complete). A block's price is its bars' volume-weighted HLC3; its weight is the counter's rise
-    since the previous sample, or its bar volume when there is no earlier sample or the counter did not rise.
-    Pure."""
-    blocks: list[list] = []
-    j = 0
-    samples = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
-    for b in bars:
-        done = b[0] + BAR_SECONDS + RECEIPT_GUARD_S
-        while j < len(samples) and samples[j][0] < done:
-            j += 1
-        key = j if j < len(samples) else None
-        if not blocks or blocks[-1][0] != key:
-            blocks.append([key, []])
-        blocks[-1][1].append(b)
-    num = den = 0.0
-    used = {"quote_weighted_blocks": 0, "bar_weighted_blocks": 0}
-    for key, bs in blocks:
-        vol = sum(x[4] for x in bs)
-        price = (sum((x[1] + x[2] + x[3]) / 3.0 * x[4] for x in bs) / vol) if vol > 0 else sum((x[1] + x[2] + x[3]) / 3.0 for x in bs) / len(bs)
-        rise = samples[key][1] - samples[key - 1][1] if key is not None and key >= 1 else None
-        if rise is not None and rise > 0:
-            w = float(rise)
-            used["quote_weighted_blocks"] += 1
-        else:
-            w = float(vol)
-            used["bar_weighted_blocks"] += 1
-        num += price * w
-        den += w
-    return (num / den if den > 0 else float("nan")), used
-
-
 def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: float,
             receipt_at: float, quote_samples: list[tuple[float, int]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Schwab body + quote + verified local calendar -> (payload, info).
 
-    ``quote_samples``: today's earlier (receipt time, quote totalVolume) pairs kept by the runner; this run's quote
-    is added to them. ``info`` carries the scope-gap reconciliation, the VWAP weighting used and the bars consulted
-    (for the envelope's provenance); none of it is part of the payload.
+    ``quote_samples``: today's earlier (receipt time, quote totalVolume) pairs kept by the runner; only the
+    pre-open one is used (the scope gate's since-open base). ``info`` carries the scope-gap reconciliation and
+    the bars consulted (for the envelope's provenance); none of it is part of the payload.
     """
     now, receipt_at = _micro(now), _micro(receipt_at)
     bars = _bars(history)
@@ -294,14 +268,10 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     cum = sum(b[4] for b in today_reg)
     if cum <= 0:
         return _payload(now, "unavailable", "zero_volume"), info
-    samples = list(quote_samples or [])
-    if type(quote_total_volume) is int and quote_total_volume > 0:
-        samples.append((receipt_at, quote_total_volume))
-    pre_open, weighting_samples = split_samples(samples, current)
-    vwap, weighting = quote_weighted_vwap(today_reg, weighting_samples)
-    info["vwap_weighting"] = weighting
-    if not math.isfinite(vwap):
+    vwap = sum((b[1] + b[2] + b[3]) / 3.0 * b[4] for b in today_reg) / cum       # bars only, see "Bars only"
+    if not math.isfinite(vwap):                 # each bar is finite, their weighted sum need not be: nothing is ready
         return _payload(now, "unavailable", "zero_volume"), info
+    pre_open = pre_open_quote(list(quote_samples or []), current)
 
     # Calendar-selected sessions, never the newest ten nonempty data dates.
     # An early close is comparable only while every exact prior session can

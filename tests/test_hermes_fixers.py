@@ -97,7 +97,13 @@ def test_fix_output_dirs_skill_creates_common_output_directories(tmp_path, monke
         assert str(tmp_path / rel_path) in result["paths"][str(Path(rel_path))]
 
 
-def test_cooldown_source_skill_pauses_noisy_source() -> None:
+def test_cooldown_source_skill_pauses_noisy_source(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    from scripts.hermes_repair_ledger import COOLDOWN, Refuse
+    from tests.hermes_ledger_support import install_ledger
+
+    ledger = install_ledger(monkeypatch)
     state = _FakeState()
 
     result = hermes_fixers._execute_hermes_repair_command(
@@ -113,7 +119,12 @@ def test_cooldown_source_skill_pauses_noisy_source() -> None:
         "source": "Baltic_Exchange",
         "cooldown": "timeout_blacklist",
     }
-    assert state.cooldowns.blacklisted == ["Baltic_Exchange"]
+    # The blacklist is the source's repair cooldown in the ledger, so every
+    # repair path honours it, not only the ones that read state.cooldowns.
+    assert state.cooldowns.blacklisted == []
+    verdict = ledger.admit("baltic exchange", datetime.now(timezone.utc))
+    assert isinstance(verdict, Refuse) and verdict.reason == COOLDOWN
+    assert "blacklisted until" in verdict.detail
 
 
 def test_check_task_failures_skill_summarizes_failed_operator_tasks() -> None:

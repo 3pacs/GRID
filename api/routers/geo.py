@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import bisect
 import json
+import math
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from loguru import logger as log
 from sqlalchemy import text
 
 from api.auth import require_auth
@@ -42,6 +46,152 @@ FINANCIAL_CENTERS: dict[str, dict[str, Any]] = {
 }
 
 
+# Name fragments that place an actor at a financial center when its metadata
+# does not, checked in this order. /actors prefilters on these in SQL too
+# (_PREFILTER, via _locatable_params), so the two cannot drift apart.
+NAME_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("federal reserve", "fed ", "treasury", "sec ", "congress"), "US"),
+    (("bank of england", "boe", "ftse"), "UK"),
+    (("bank of japan", "boj", "nikkei"), "JP"),
+    (("pboc", "china", "shanghai"), "CN"),
+    (("ecb", "european central"), "DE"),
+)
+
+# /actors reads each influence scale in rank order from a streamed cursor and
+# keeps the rows _extract_geo places, stopping once the answer is settled (see
+# get_geo_actors). The SQL prefilter only keeps the read off the ~2 million
+# 0-1 rows that cannot be placed; it is a superset of what _extract_geo
+# places, never the final word:
+#   - metadata that is a JSON string (_extract_geo decodes it);
+#   - an object with both "lat" and "lng" keys, whatever their values;
+#   - any one of jurisdiction / country / headquarters_country whose first two
+#     letters are a FINANCIAL_CENTERS key. _extract_geo uses the first truthy
+#     key, so testing each key on its own also keeps a row whose earlier key
+#     is null, false, 0 or "";
+#   - a NAME_HINTS fragment in the lower-cased name.
+# A row the prefilter keeps but _extract_geo cannot place (a bad, non-finite
+# or out-of-range coordinate, an earlier unknown country, junk in an encoded
+# string) is skipped and does not take a slot. Both queries are literals (no string building), with the
+# prefilter written out in each. Ordering by score alone lets the index scan
+# stop as soon as the cursor stops; LIMIT :max_scan bounds the work and keeps
+# the planner on that index (an id tiebreak made PostgreSQL read every row of
+# a tied score, and most 0-1 rows share a few values).
+_PCT_SQL = """
+    SELECT id, name, category, tier, net_worth_estimate, metadata, influence_score,
+           LEAST(influence_score / 100.0, 1) AS influence_01
+    FROM actors
+    WHERE influence_score > 1 AND influence_score < 'Infinity'
+      AND influence_score >= :min_pct
+      AND (:cat IS NULL OR category = :cat)
+      AND (jsonb_typeof(metadata) = 'string'
+           OR (jsonb_typeof(metadata) = 'object' AND metadata ?& ARRAY['lat', 'lng'])
+           OR upper(left(metadata->>'jurisdiction', 2)) = ANY(:center_codes)
+           OR upper(left(metadata->>'country', 2)) = ANY(:center_codes)
+           OR upper(left(metadata->>'headquarters_country', 2)) = ANY(:center_codes)
+           OR lower(name) LIKE ANY(:name_like))
+    ORDER BY influence_score DESC
+    LIMIT :max_scan
+"""
+
+_FRAC_SQL = """
+    SELECT id, name, category, tier, net_worth_estimate, metadata, influence_score,
+           influence_score AS influence_01
+    FROM actors
+    WHERE influence_score <= 1 AND influence_score >= :min_inf
+      AND influence_score > :above
+      AND (:cat IS NULL OR category = :cat)
+      AND (jsonb_typeof(metadata) = 'string'
+           OR (jsonb_typeof(metadata) = 'object' AND metadata ?& ARRAY['lat', 'lng'])
+           OR upper(left(metadata->>'jurisdiction', 2)) = ANY(:center_codes)
+           OR upper(left(metadata->>'country', 2)) = ANY(:center_codes)
+           OR upper(left(metadata->>'headquarters_country', 2)) = ANY(:center_codes)
+           OR lower(name) LIKE ANY(:name_like))
+    ORDER BY influence_score DESC
+    LIMIT :max_scan
+"""
+
+# Most candidate rows one query may return (a stop cuts the answer where the
+# read ended and sets "truncated", see get_geo_actors), and rows per cursor
+# fetch: small, since every extra 0-1 row fetched means more index read.
+_MAX_SCAN = 20_000
+_FETCH = 50
+
+
+def _locatable_params() -> dict[str, list[str]]:
+    """Binds for the prefilter, from FINANCIAL_CENTERS and NAME_HINTS."""
+    fragments = [x for patterns, _ in NAME_HINTS for x in patterns]
+    return {
+        "center_codes": list(FINANCIAL_CENTERS),
+        "name_like": [f"%{x}%" for x in fragments],
+    }
+
+
+def _rank(row: Any) -> tuple[Any, Any]:
+    """Map order: influence_01, then the stored score, both descending.
+
+    Within one scale this is the queries' ORDER BY; across scales a
+    percent row beats a 0-1 row at the same influence_01, as before. Rows
+    with the same stored score tie; at the last slot either may be shown.
+    """
+    return (row["influence_01"], row["influence_score"])
+
+
+def _walk_placed(
+    conn: Any,
+    sql: str,
+    params: dict[str, Any],
+    limit: int,
+    ahead: list[tuple[Any, Any]],
+) -> tuple[list[tuple[Any, dict[str, float]]], tuple[Any, Any] | None]:
+    """Rows _extract_geo places from one branch, in rank order, until settled.
+
+    `ahead` holds the ascending ranks of rows already placed from the other
+    branch. The read stops once the rows it placed plus those of `ahead`
+    that outrank the last one fill `limit`: nothing further down can get in.
+    Returns (placed rows with their geo, frontier). The frontier is the rank
+    of the last row read when the query ran out at _MAX_SCAN rows, else None:
+    no row of the branch left unread ranks above it.
+    """
+    placed: list[tuple[Any, dict[str, float]]] = []
+    stmt = text(sql).bindparams(**params, max_scan=_MAX_SCAN)
+    result = conn.execute(stmt.execution_options(stream_results=True, yield_per=_FETCH))
+    try:
+        read = 0
+        last = None
+        for r in result.mappings():
+            read += 1
+            last = r
+            geo = _extract_geo(r.get("metadata"), r.get("name", ""))
+            if geo:
+                placed.append((r, geo))
+                outranked_by = len(ahead) - bisect.bisect_right(ahead, _rank(r))
+                if len(placed) + outranked_by >= limit:
+                    return placed, None
+        if read >= _MAX_SCAN and last is not None:
+            return placed, _rank(last)
+        return placed, None
+    finally:
+        result.close()
+
+
+def _coordinate(value: Any, bound: float) -> float | None:
+    """A finite number in [-bound, bound], or None.
+
+    Accepts an int, float or numeric string (0 included); rejects booleans,
+    "NaN", "Infinity" and anything out of range, which would otherwise put an
+    actor off the map or break strict JSON.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(number) or not -bound <= number <= bound:
+        return None
+    return number
+
+
 def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
     """Extract geographic coordinates from actor metadata or infer from name/jurisdiction."""
     if metadata:
@@ -52,12 +202,12 @@ def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
                 metadata = {}
 
         if isinstance(metadata, dict):
-            # Direct coordinates
-            if metadata.get("lat") and metadata.get("lng"):
-                try:
-                    return {"lat": float(metadata["lat"]), "lng": float(metadata["lng"])}
-                except (ValueError, TypeError):
-                    pass
+            # Direct coordinates, only when both are real map positions;
+            # otherwise fall through to the country and name inference.
+            lat = _coordinate(metadata.get("lat"), 90)
+            lng = _coordinate(metadata.get("lng"), 180)
+            if lat is not None and lng is not None:
+                return {"lat": lat, "lng": lng}
 
             # Jurisdiction/country code
             country = (
@@ -73,21 +223,10 @@ def _extract_geo(metadata: Any, name: str) -> dict[str, float] | None:
 
     # Infer from common names/patterns
     name_lower = (name or "").lower()
-    if any(x in name_lower for x in ["federal reserve", "fed ", "treasury", "sec ", "congress"]):
-        fc = FINANCIAL_CENTERS["US"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["bank of england", "boe", "ftse"]):
-        fc = FINANCIAL_CENTERS["UK"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["bank of japan", "boj", "nikkei"]):
-        fc = FINANCIAL_CENTERS["JP"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["pboc", "china", "shanghai"]):
-        fc = FINANCIAL_CENTERS["CN"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
-    if any(x in name_lower for x in ["ecb", "european central"]):
-        fc = FINANCIAL_CENTERS["DE"]
-        return {"lat": fc["lat"], "lng": fc["lng"]}
+    for patterns, code in NAME_HINTS:
+        if any(x in name_lower for x in patterns):
+            fc = FINANCIAL_CENTERS[code]
+            return {"lat": fc["lat"], "lng": fc["lng"]}
 
     return None
 
@@ -182,39 +321,70 @@ def get_geo_actors(
     _=Depends(require_auth),
 ):
     """Get actors with geographic coordinates for map scatter plot."""
-    actors: list[dict[str, Any]] = []
+    # influence_score is stored on two scales: almost every row is 0-1, but
+    # one import (2026-07-12) wrote tier defaults as percents (35-95). The
+    # map ranks, filters and shows one 0-1 value, influence_01:
+    #   - 0 <= score <= 1: the score itself;
+    #   - 1 < score < Infinity: score / 100, at most 1.
+    # NULL, NaN, +/-Infinity and negative scores are not returned. PostgreSQL
+    # sorts NaN above Infinity, so "< 'Infinity'" drops both.
+    #
+    # The answer is the top `limit` actors _extract_geo places, by _rank. Only
+    # a placed actor takes a slot. Placeable 0-1 rows are sparse (about 5,300
+    # of 2 million at 0.3 on 2026-12-11), so the percent rows go first: they
+    # are few and almost all placeable. If `limit` of them are placed, the
+    # lowest sets a floor the 0-1 read stays above, since a 0-1 row at or below
+    # it ranks under every one of them; the 0-1 read also stops as soon as the
+    # rows above it fill `limit`.
+    # Decimal, not float: 0.55 * 100.0 is 55.00000000000001, which would
+    # drop a stored NUMERIC 55 at the exact threshold while 0.55 passes.
+    threshold = Decimal(str(min_influence))
+    common: dict[str, Any] = {"cat": category or None, **_locatable_params()}
 
     with engine.connect() as conn:
-        query = """
-            SELECT id, name, category, tier, influence_score, net_worth_estimate, metadata
-            FROM actors
-            WHERE influence_score >= :min_inf
-        """
-        params: dict[str, Any] = {"min_inf": min_influence, "lim": limit}
+        pct, pct_stop = _walk_placed(
+            conn, _PCT_SQL, {**common, "min_pct": threshold * 100}, limit, []
+        )
+        if len(pct) >= limit:
+            above = pct[-1][0]["influence_01"]
+        elif pct_stop is not None:
+            above = pct_stop[0]
+        else:
+            above = Decimal(-1)
+        frac, frac_stop = _walk_placed(
+            conn,
+            _FRAC_SQL,
+            {**common, "min_inf": threshold, "above": above},
+            limit,
+            sorted(_rank(r) for r, _ in pct),
+        )
 
-        if category:
-            query += " AND category = :cat"
-            params["cat"] = category
+    ranked = sorted(pct + frac, key=lambda p: _rank(p[0]), reverse=True)
+    stops = [s for s in (pct_stop, frac_stop) if s is not None]
+    if stops:
+        # A query ran out early: anything below where it stopped could be
+        # outranked by a row it never returned, so the answer ends there.
+        cut = max(stops)
+        ranked = [p for p in ranked if _rank(p[0]) >= cut]
+        log.warning(
+            "geo/actors: read stopped at {} rows (min_influence={}, category={}, limit={})",
+            _MAX_SCAN, min_influence, category, limit,
+        )
 
-        query += " ORDER BY influence_score DESC NULLS LAST LIMIT :lim"
-
-        rows = conn.execute(text(query).bindparams(**params)).mappings().all()
-
-        for r in rows:
-            geo = _extract_geo(r.get("metadata"), r.get("name", ""))
-            if geo:
-                actors.append({
-                    "id": r["id"],
-                    "name": r["name"],
-                    "lat": geo["lat"],
-                    "lng": geo["lng"],
-                    "category": r.get("category"),
-                    "tier": r.get("tier"),
-                    "influence": r.get("influence_score", 0),
-                    "net_worth": r.get("net_worth_estimate"),
-                })
-
-    return {"actors": actors, "count": len(actors)}
+    actors = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "lat": geo["lat"],
+            "lng": geo["lng"],
+            "category": r.get("category"),
+            "tier": r.get("tier"),
+            "influence": float(r["influence_01"]),
+            "net_worth": r.get("net_worth_estimate"),
+        }
+        for r, geo in ranked[:limit]
+    ]
+    return {"actors": actors, "count": len(actors), "truncated": bool(stops)}
 
 
 @router.get("/signals/density")

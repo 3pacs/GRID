@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from evaluation import signal_outcomes as so
 from intelligence import trust_scorer as ts
 
 
@@ -122,7 +123,7 @@ def test_legacy_basis_reads_signal_sources_outcome(monkeypatch):
 def _corrected_handler(scored, neutral):
     def handler(sql, params):
         if "FROM signal_source_outcomes o" in sql and "IN ('CORRECT', 'WRONG')" in sql:
-            assert params["version"] == "sig-eval-4-sessions"
+            assert params["version"] == so.SESSION_EVALUATION_VERSION
             return scored
         if "FROM signal_source_outcomes o" in sql and "IN ('NO_MOVE', 'INELIGIBLE')" in sql:
             return neutral
@@ -138,7 +139,7 @@ def test_corrected_basis_no_move_and_ineligible_count_as_neither(monkeypatch):
                ("insider", "a", "INELIGIBLE", 3, TODAY - timedelta(days=2))]
     result = ts.compute_trust_scores(_Engine(_corrected_handler(scored, neutral)), today=TODAY)
     (src,) = result["sources"]
-    assert result["outcome_basis"] == "corrected:sig-eval-4-sessions"
+    assert result["outcome_basis"] == f"corrected:{so.SESSION_EVALUATION_VERSION}"
     assert (src["hit_count"], src["miss_count"]) == (1, 1)  # 8 NO_MOVE + 3 INELIGIBLE are neither
     assert src["no_move_count"] == 8 and src["ineligible_count"] == 3
     assert src["win_rate"] == 0.5
@@ -183,7 +184,7 @@ def test_update_trust_scores_propagates_corrected_aggregates(monkeypatch):
 
     engine = _Engine(handler)
     result = ts.update_trust_scores(engine)
-    assert result["outcome_basis"] == "corrected:sig-eval-4-sessions"
+    assert result["outcome_basis"] == f"corrected:{so.SESSION_EVALUATION_VERSION}"
     assert len(updates) == 1 and (updates[0]["hc"], updates[0]["mc"]) == (1, 0)
     assert result["sources"][0]["propagated_rows"] == 1
 
@@ -203,7 +204,7 @@ def test_get_trusted_sources_corrected_filter(monkeypatch):
     out = ts.get_trusted_sources(_Engine(handler))
     assert "signal_source_outcomes" in seen["sql"] and "outcome IN ('CORRECT', 'WRONG')" in seen["sql"]
     assert "WHERE outcome IN" not in seen["sql"]
-    assert seen["params"]["version"] == "sig-eval-4-sessions"
+    assert seen["params"]["version"] == so.SESSION_EVALUATION_VERSION
     assert out[0].win_rate == 0.7
 
 
@@ -236,7 +237,7 @@ def test_detect_convergence_corrected_excludes_only_corrected_wrong(monkeypatch)
     events = ts.detect_convergence(_Engine(handler), ticker="NVDA")
     assert "NOT EXISTS" in seen["sql"] and "o.outcome = 'WRONG'" in seen["sql"]
     assert "'PENDING'" not in seen["sql"] and "s.ticker = :ticker" in seen["sql"]
-    assert seen["params"]["ticker"] == "NVDA" and seen["params"]["version"] == "sig-eval-4-sessions"
+    assert seen["params"]["ticker"] == "NVDA" and seen["params"]["version"] == so.SESSION_EVALUATION_VERSION
     assert len(events) == 1 and events[0]["source_count"] == 3
 
 

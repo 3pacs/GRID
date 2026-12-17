@@ -10,7 +10,10 @@ import * as d3 from 'd3';
 import { api } from '../api.js';
 import { buildRouteHash, parseHashRoute } from '../routing.js';
 import { colors, tokens, shared } from '../styles/shared.js';
-import { finiteNumberOrNull } from '../utils/numbers.js';
+import {
+    IV_BASIS_MEASURED, finiteNumberOrNull, fractionOrNull, ivBasisText, strikeText, subCentNote,
+    subCentTicketFields,
+} from '../utils/numbers.js';
 import ActorProfileDrawer from '../components/ActorProfileDrawer.jsx';
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -1034,7 +1037,10 @@ function darkPoolNote(metrics, prov) {
 function congressionalNote(prov) {
     if (!prov) return null;
     const parts = [];
-    const table = provenanceNote(prov);
+    // The feed (QuiverQuant) was cut 2026-12-06: say so instead of "table stale".
+    const table = prov.reason === 'retired' && prov.feed
+        ? `feed retired ${prov.feed.retired_on} (${prov.feed.vendor} cancelled); history only`
+        : provenanceNote(prov);
     if (table) parts.push(table);
     if (prov.future_dated_rows > 0) parts.push(`${prov.future_dated_rows} future-dated not shown`);
     return parts.length ? parts.join(' · ') : null;
@@ -1559,17 +1565,17 @@ export function featureSnapshotNotice(snapshot) {
 
 // ── Intelligence Feed (unified timeline) ─────────────────────────────
 // A trade ticket that states no kelly size is not a 0.0% bet, and one that states no
-// confidence is not "inferred" (#959): anything that is not a number reads as not reported
-// (finiteNumberOrNull: utils/numbers.js, never `Number()` on an unchecked shape).
+// confidence is not "inferred" (#959): anything that is not a fraction in [0, 1] reads as not
+// reported (fractionOrNull: utils/numbers.js, never `Number()` on an unchecked shape; #1583).
 export { finiteNumberOrNull };
 export function ticketKellyText(kelly, basis) {
-    const n = finiteNumberOrNull(kelly);
+    const n = fractionOrNull(kelly);
     if (n === null) return 'kelly not reported';
     // With no measured accuracy the size is a policy default, not a measurement.
     return `kelly ${(n * 100).toFixed(1)}%${basis === 'default_no_history' ? ' (default, no history)' : ''}`;
 }
 export function ticketConfidenceTier(confidence) {
-    const n = finiteNumberOrNull(confidence);
+    const n = fractionOrNull(confidence);
     if (n === null) return 'unknown';
     return n >= 0.6 ? 'derived' : 'inferred';
 }
@@ -1585,7 +1591,7 @@ export function IntelligenceFeed({ insider, congress, convergence, levers, trade
                 source: 'ticket',
                 ticker: tk.toUpperCase(),
                 actor: String(t.shock_node || 'contagion').toUpperCase(),
-                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} $${t.strike} exp ${t.expiry} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}`,
+                action: `${(t.direction || '').toUpperCase()} ${(t.instrument || '').toUpperCase()} ${strikeText(t.strike)} exp ${t.expiry || 'n/a'} · ${ticketKellyText(t.kelly_size, t.kelly_basis)}${t.iv_basis === IV_BASIS_MEASURED ? '' : ' · ' + ivBasisText(t.iv_basis)}${subCentTicketFields(t).length ? ' · ' + subCentNote(subCentTicketFields(t)) : ''}`,
                 date: t.generated_at,
                 confidence: ticketConfidenceTier(t.confidence),
             });

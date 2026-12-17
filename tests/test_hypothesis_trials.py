@@ -250,8 +250,9 @@ def test_run_trial_ranks_against_the_crowd_without_the_ticker() -> None:
     assert "S3" not in test.call_args.args[1] and len(test.call_args.args[1]) == 299
 
 
-def test_scorer_version_names_v4() -> None:
-    assert ht.SCORER_VERSION == "hypothesis-trials/4"
+def test_scorer_version_names_v5_split_basis() -> None:
+    # /5: ticker closes on evaluated_at's share basis (tests/test_split_basis_readers.py)
+    assert ht.SCORER_VERSION == "hypothesis-trials/5"
     assert ht.TICKER_MOVE_HELD is False
 
 
@@ -353,6 +354,32 @@ def test_a_hypothesis_is_tested_once() -> None:
     with pytest.raises(ValueError, match="twice"):
         lse.record_hypothesis_batch(ledger, scorer_version="t", evaluated_at="y",
                                     trials=[_trial("b", 0.5), _trial("b", 0.5)])
+
+
+def test_scorer_version_bump_neither_voids_nor_repeats_a_look(monkeypatch) -> None:
+    # /4 -> /5 (split-basis closes). Nothing is registered under a version: a
+    # hypothesis is declared once, at its look, under whatever version runs
+    # then. The one-look rule is keyed by hypothesis id across every batch, and
+    # the plan identity does not include the version. So a /4 verdict stays
+    # final and is never re-tested, and a hypothesis still active under /4
+    # keeps exactly one look, which /5 takes.
+    ledger = ht.dry_run_ledger()
+    lse.record_hypothesis_batch(ledger, scorer_version="hypothesis-trials/4", evaluated_at="x",
+                                trials=[_trial("a", 0.5)])
+    with pytest.raises(ValueError, match="one look"):
+        lse.record_hypothesis_batch(ledger, scorer_version="hypothesis-trials/5", evaluated_at="y",
+                                    trials=[_trial("a", 0.001)])
+    out = lse.record_hypothesis_batch(ledger, scorer_version="hypothesis-trials/5", evaluated_at="y",
+                                      trials=[_trial("b", 0.5)])
+    assert out["record"]["scorer_version"] == "hypothesis-trials/5"
+    seen = lse.hypothesis_batch_trials(ledger)
+    assert set(seen) == {"a", "b"} and seen["a"]["verdict"] == "invalidated"
+
+    crit = {"ticker": "nvda", "expected_direction": "CALL", "window_days": 7}
+    monkeypatch.setattr(ht, "SCORER_VERSION", "hypothesis-trials/4")
+    before = ht.plan_trial("h", "convergence", crit, _created()).identity_sha256
+    monkeypatch.setattr(ht, "SCORER_VERSION", "hypothesis-trials/5")
+    assert ht.plan_trial("h", "convergence", crit, _created()).identity_sha256 == before
 
 
 def test_ledger_refuses_misstated_verdicts_and_bad_trials() -> None:

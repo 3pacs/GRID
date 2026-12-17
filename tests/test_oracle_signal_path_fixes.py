@@ -33,7 +33,7 @@ import pytest
 from loguru import logger as log
 
 from oracle import engine as oe
-from store.observations import Observation, SplitEvent
+from store.observations import SplitEvent
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 20, 16, 0, tzinfo=timezone.utc)
@@ -961,7 +961,8 @@ def test_defect8_rejects_with_no_vol_when_realized_vol_unavailable(monkeypatch) 
 
 
 def test_defect8_get_realized_daily_vol_uses_pit_closes_and_handles_splits(monkeypatch) -> None:
-    import scripts.score_oracle_trades as sot
+    """Realized vol reads Settled closes through the grading seam, on one split basis."""
+    import evaluation.realized_outcomes as ro
 
     oracle = oe.OracleEngine.__new__(oe.OracleEngine)
     conn = MagicMock()
@@ -973,7 +974,7 @@ def test_defect8_get_realized_daily_vol_uses_pit_closes_and_handles_splits(monke
     # 21 settled trading days alternating +1% / -1% around a 10:1 split on day 10
     base_day = date(2026, 10, 20)
     split_day = base_day + timedelta(days=10)
-    raw_closes: dict[date, Observation] = {}
+    vintages: list[ro.CloseVintage] = []
     price = 1000.0
     true_prices = []
     for i in range(21):
@@ -984,34 +985,38 @@ def test_defect8_get_realized_daily_vol_uses_pit_closes_and_handles_splits(monke
         true_prices.append(price)
         # Simulate raw as-traded TIINGO close dividing by 10 on/after split_day
         stored_val = price / 10.0 if d >= split_day else price
-        raw_closes[d] = Observation(
-            "YF:NVDA:close", d, stored_val,
-            datetime(d.year, d.month, d.day, 22, 0, tzinfo=timezone.utc),
-            "TIINGO",
-        )
+        vintages.append(ro.CloseVintage(
+            "NVDA", d, stored_val, "TIINGO", ro.session_settled_utc("NVDA", d) + timedelta(minutes=5),
+        ))
+    # Received after the decision instant: never read (lookahead).
+    vintages.append(ro.CloseVintage("NVDA", NOW.date(), 1.0, "TIINGO", NOW + timedelta(hours=8)))
 
     expected_vol = float(np.std(np.diff(np.log(np.asarray(true_prices))), ddof=1))
-
+    split = SplitEvent("NVDA", split_day, 10.0, "TIINGO")
     captured_kwargs: dict = {}
 
-    def fake_load_closes(c, tickers, start, end, *, as_of_ts=None):
-        captured_kwargs.update(tickers=tickers, start=start, end=end, as_of_ts=as_of_ts)
-        return {"NVDA": raw_closes}
+    class FakeMarket:
+        closes = vintages
 
-    monkeypatch.setattr(sot, "load_expiry_closes", fake_load_closes)
-    monkeypatch.setattr(
-        sot,
-        "load_split_book",
-        lambda c, tickers, as_of_ts=None: {"NVDA": [SplitEvent("NVDA", split_day, 10.0, "TIINGO")]},
-    )
+        def __init__(self, c):
+            assert c is conn
+
+        def close_vintages(self, ticker, **kw):
+            captured_kwargs.update(ticker=ticker, **kw)
+            return list(self.closes)
+
+        def split_events(self, ticker, *, known_at):
+            captured_kwargs["splits_known_at"] = known_at
+            return [split]
+
+    monkeypatch.setattr(ro, "PostgresSettledMarket", FakeMarket)
 
     vol = oracle._get_realized_daily_vol("NVDA", as_of=NOW, window=20)
     assert vol is not None
     assert vol == pytest.approx(expected_vol, rel=1e-4)
-    assert captured_kwargs["as_of_ts"] == NOW
+    assert captured_kwargs["known_at"] == NOW and captured_kwargs["splits_known_at"] == NOW
     assert captured_kwargs["end"] == NOW.date()
 
     # Fewer than 21 sessions -> fails closed (None)
-    short_closes = dict(list(raw_closes.items())[:15])
-    monkeypatch.setattr(sot, "load_expiry_closes", lambda *a, **kw: {"NVDA": short_closes})
+    monkeypatch.setattr(FakeMarket, "closes", vintages[:15])
     assert oracle._get_realized_daily_vol("NVDA", as_of=NOW, window=20) is None

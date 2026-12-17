@@ -65,7 +65,7 @@ signal_cooccurrence=410, regime_brier=0 (blocked on oracle enrichment), meta_lea
 **Trust inputs and pruning (S16, 2026-11-06, both flags default off).** The convergence
 layer's per-stream trust comes from `signal_sources.trust_score`, which
 `trust_scorer.update_trust_scores` writes. With `GRID_TRUST_USE_CORRECTED_OUTCOMES=true`
-it scores from `signal_source_outcomes` (`sig-eval-4-sessions`): CORRECT is a hit, WRONG a
+it scores from `signal_source_outcomes` at `SESSION_EVALUATION_VERSION` (`sig-eval-5-split-basis` since #1550): CORRECT is a hit, WRONG a
 miss, and NO_MOVE / INELIGIBLE count as neither. With `GRID_TRUST_PRUNE_NO_EDGE=true` and an
 operator-approved `GRID_TRUST_PRUNE_LIST_PATH`, streams that the pre-registered `prune_rule_v1`
 (`docs/research/prune-rule-v1-preregistration.md`) marks NO_EDGE / ANTI_EDGE get weight 0

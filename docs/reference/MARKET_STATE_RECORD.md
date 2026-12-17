@@ -1,4 +1,4 @@
-# Market-state record (market-state/3)
+# Market-state record (market-state/4)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -26,7 +26,7 @@ gives the age, unit, limit and basis. `stale` outranks both `ok` and `no_baselin
 
 | Inputs | Max age | Why |
 |---|---|---|
-| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
+| VIX, VIX/VIX3M, HY, IG, curve, fed funds, real fed funds, DIX, short volume, variance risk premium, stock-bond correlation | 2 sessions | posted the next business day: 1 session old, 2 when a federal holiday falls on a trading day |
 | SPY trend, the three news readings | 1 session | read for the session itself; one missed session allowed |
 | dealer gamma, spot vs flip, `gamma_state` | 0 sessions | positioning changes every session with open interest and expiries |
 | weekly and monthly inputs | period + declared lag − 1 days | claims 12, net liquidity 9, labor 72, CPI and industrial production 80, sentiment 90 |
@@ -123,8 +123,10 @@ display only (owner's decision, bring-up plan rev 100).
 ## As-of join and #1191's timing clause
 
 - **Join rule.** A consumer uses a row only once it was written. It joins on `computed_at` at or before the decision
-  time, never on the session the row describes. The desk brief's reader (`analysis/desk_brief_sources.market_state`)
-  is the only reader of `market_state_daily` outside the writer and the spells fold, and it joins this way.
+  time, never on the session the row describes. The statement lives once, in
+  `intelligence/regime/market_state_reader.py`. Two readers of `market_state_daily` outside the writer and the spells
+  fold bind it: the desk brief (`analysis/desk_brief_sources.market_state`) and the regime classifier
+  (`read_decision_record`, #1305; see "Classifier inputs" below).
   `tests/test_market_state_asof_join.py` holds #1191's 2026-11-16 acceptance tests:
   - a same-day decision before the close refuses that session's later row;
   - the next session's decision accepts a row written between the close and its open;
@@ -137,6 +139,64 @@ display only (owner's decision, bring-up plan rev 100).
   21:15Z, with every read cut at the close. The decision record keeps its next-evening schedule (23:15Z on D+1) and
   is not judged against the clause. The ruling changes what counts as evidence, not what decides. The provisional
   record stays display only, and every other part of #1191's done-when still applies to it.
+
+## Classifier inputs (#1305)
+
+The served regime classification (`/regime` and the `regime_analogs` precompute) takes its credit, volatility, trend
+and curve inputs from this record: `intelligence/regime/classifier.py`, `classify_regime(sv, market_state=...)`.
+It is the first consumer that decides something from `market_state_daily`.
+
+- **Row.** The newest session on or before the state vector's date whose version had been written by the decision
+  time (now), read through `read_decision_record`. A row more than 2 NYSE sessions behind that date is not used: its
+  `ok` statuses were judged against its own session. Two is what the write schedule gives every day (session D's
+  record is written on the evening of the next weekday), counted on the pinned XNYS calendar, so it holds across
+  weekends and holidays. One missed nightly run leaves the inputs missing until the writer catches up.
+- **Inputs.** `vix`, `vix_term`, `hy_spread`, `ig_spread`, `yield_curve`, `spy_vs_50d`, `spy_vs_200d`. An input is
+  used only when its status is `ok` and its value is a finite number. `stale`, `no_baseline`, `unavailable` and
+  absent inputs are missing. A missing input is never replaced by the state vector's version of it.
+- **Rules.** The z cut-offs sit on this record's own label bands (robust z of 1 and 2); the percentile cuts and
+  the score cuts that pick a label are carried over from the old rules. Inversion is the sign of the
+  10y−2y spread; steep is a positive spread at least 1 z above its trailing normal. Trend is SPY against both
+  averages on the day, and needs both distances. VIX above VIX3M counts toward stress.
+- **Payload.** `regime.input_basis` is `market_state_record+state_vector` when at least one record input was used,
+  and `state_vector (market-state inputs missing)` when none was. In both cases `regime.market_state` names the row's
+  date, `computed_at`, rule and, for each input, its source, status, observation date and whether it was used.
+- **Not changed.** Monetary policy, the unemployment and production parts of the cycle, RSI and data credibility
+  still read the state vector. `/regime/history` classifies stored state vectors alone
+  (`input_basis: state_vector`), about every fifth day.
+- **Tests.** `tests/test_regime_classifier_market_state.py`, with a fixture from the stored 2026-11-19 inputs.
+
+## Composite and transitions (#1306)
+
+- **Composite.** `regime.composite_label` is the four regime axes: risk appetite, monetary policy, economic cycle
+  and stress. Data credibility measures the pipeline, not the market, so it is reported beside the composite in
+  `regime.data_credibility` and is no longer part of the label. `regime.axes` still lists all five for display.
+- **Transition state.** `classify_regime(sv, market_state, read_rsi=False)`: the served rules without `spy_rsi`.
+  Every historical session and the current one are labelled this way, so the counts are on one basis. The served
+  composite still reads `spy_rsi`; `transitions.state_matches_composite` says when the two differ. On the 420
+  sessions since 2019 that have their own stored vector, reading `spy_rsi` changes the label on 55 (read-only
+  measurement, 2026-12-13).
+- **Daily history.** One label per NYSE session from 2019-01-02 (`daily_state_history`): the session's own record,
+  read through `read_decision_history` as it stood at the reader's clock, and the newest stored state vector on or
+  before the session, at most 7 calendar days old. From a carried vector the label takes only the policy and cycle
+  inputs. A session with no usable record or no vector within 7 days is left out and counted in
+  `transitions.history.dropped`. Measured 2026-12-13: 1,899 labelled sessions, 95 left out for want of a vector,
+  38 distinct states.
+- **Step.** One NYSE session (`TRANSITION_STEP_SESSIONS`), counted on session ordinals of the pinned XNYS calendar
+  by `intelligence/hmm_regime_transitions.count_step_transitions`. A weekend or holiday is one step. A missing
+  session is never bridged: the pair on each side of it is not counted (`history.pairs_skipped`).
+- **Counts.** `transitions.next` lists each following state with its count and probability; `from_count` is the
+  number behind them. Below 30 (`MIN_FROM_COUNT`) the status is `insufficient_history`, the probabilities are
+  withheld and only `next_counts` is shown. `regime.transition_probabilities` is filled only when the status is
+  `ok`. On 2026-12-13, 20 states had 30 or more counts, covering 1,669 of the 1,899 sessions.
+- **What the history is.** Every record before 2026-11-13 was written in 2026 as a backfill, and
+  `regime_state_vectors` keeps one row per date with no archive. The block therefore answers "what do we know now"
+  (`read_mode: now`): it describes what followed a state in today's reconstruction of those sessions. It is not a
+  record of what was known then and is not a grading read. `history.sessions_written_after_the_fact` counts the
+  backfilled sessions.
+- **Not shown.** Nothing here measures whether the labels or the probabilities forecast anything. The 30-count
+  floor and the 7-day carry were fixed from the stores' coverage before any count was read.
+- **Tests.** `tests/test_regime_transitions_daily.py`.
 
 ## Revisions (#1191, `market_state_revs_20261125`)
 
@@ -272,8 +332,11 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | policy | fed_path_next_meeting, fed_path_change_5d (market-state/3) | Kalshi KXFED strike ladder for the next FOMC meeting (`intelligence/regime/policy_path.py`); change within one meeting's contract | daily fast |
 | policy | fed_priced_move_next_meeting (market-state/3) | fed_path_next_meeting − DFEDTARU, refused until FRED prints the target after a decision | daily fast |
 | policy_response | stress_front_end_eased / _partly_eased / _not_eased / no_stress / unknown | VIX z beside mean easing z of ust_2y_change_5d and fed_path_change_5d, one window of closes; descriptive | — |
+| volatility | variance_risk_premium (market-state/4) | CBOE:VIX² − 252 × mean squared SPY log return over the trailing 21 returns (22 closes) × 100², squared vol points; trailing, not a forecast | daily fast |
+| cross_asset | stock_bond_corr (market-state/4) | 60-session correlation of SPY and TLT daily returns, each return taken between consecutive dates on which both closes are stored; TLT = `YF:TLT:adj_close`, TIINGO only (yfinance's TLT rows hold another instrument's prices). The legs are on different price bases (SPY on the record's `spy_basis`, TLT on Tiingo's adjusted close), so dividends can enter one leg and not the other; on daily returns the gap is small but not zero | daily fast |
+| pending | breadth (#1311) | share of S&P 500 members above their 50-session average: `features/true_breadth.py` computes it, but the record has no known-at constituent price panel to read yet | — |
 
-Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise.
+Pending (listed in every record as `pending`): release surprise (no consensus source yet), earnings surprise, breadth.
 
 A variable with some history but less than its baseline needs is `no_baseline`: value and observation date, no z or
 label. Dealer gamma reads that way until ~120 sessions of registered captures exist (around spring 2027).

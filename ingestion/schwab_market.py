@@ -251,7 +251,7 @@ class _TokenFileLock:
         self.path = token_file.with_name(token_file.name + ".lock")
         self._fd: int | None = None
 
-    def __enter__(self) -> _TokenFileLock:  # noqa: PYI034 -- typing.Self needs 3.11; grid-svr runs 3.10
+    def __enter__(self) -> _TokenFileLock:  # noqa: PYI034 -- explicit name; grid-svr runs 3.14, so Self would work too
         _require_posix()
         _check_private_dir(self.path.parent)
         try:

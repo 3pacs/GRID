@@ -20,13 +20,15 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger as log
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
+
+from store.etf_flow_windows import read_etf_flow_window
 
 from ingestion.altdata.congressional import (
     _midpoint_amount,
@@ -830,76 +832,69 @@ def sync_dark_pool_weekly(engine: Engine) -> int:
 
 # ── Sync: etf_flows ──────────────────────────────────────────────────────
 
-# Ticker-dates refreshed by one sync_etf_flows run (newest first).
-_ETF_FLOW_SYNC_LIMIT: int = 20000
+# Exchange sessions refreshed by one sync_etf_flows run, per ETF (about seven
+# years; the old 20,000 ticker-date limit over 11 ETFs was about 1,800 each).
+_ETF_FLOW_SYNC_SESSIONS: int = 1800
 
 
-def sync_etf_flows(engine: Engine) -> int:
-    """Read raw_series WHERE series_id LIKE 'ETF_FLOW:%' for volume-based
-    proxy data, upsert into etf_flows with source='proxy' and
-    confidence='estimated'.
+def _utc_today() -> date:
+    """Today's UTC date: the default ``as_of`` of the ETF sync. One name so a test can set it."""
+    return datetime.now(timezone.utc).date()
+
+
+def sync_etf_flows(engine: Engine, *, as_of: date | None = None) -> int:
+    """Materialize each ETF's ``ETF_FLOW:<T>:5d`` value per date into ``etf_flows``
+    (source='proxy', confidence='estimated').
 
     The ETF flow series are stored by InstitutionalFlowsPuller as:
       ETF_FLOW:{ticker}:5d   — 5-day rolling dollar volume flow
       ETF_FLOW:{ticker}:20d  — 20-day rolling dollar volume flow
       ETF_FLOW:{ticker}:accel — flow acceleration
 
-    We materialize the 5d series as the primary flow_value.
+    We materialize the 5d series as the primary flow_value: unsigned dollar
+    volume in USD (``store.etf_flow_windows.UNITS["5d"]``), one row per date,
+    so the table's readers must not add consecutive dates' values.
+
+    The values come from ``store.etf_flow_windows.read_etf_flow_window``: the
+    ``_ETF_FLOW_SYNC_SESSIONS`` New York sessions ending ``as_of`` (default
+    today's UTC date; no host clock), each date's newest SUCCESS vintage
+    pulled by the end of that UTC day, ties by the higher id.
 
     ``etf_flows`` is a current view, not a history: it holds one value per
     ticker and date, the newest vintage, with no record of when that value
     was received. A raw date can carry more than one vintage (the writer
     revises a recent date whose value changed), and a sync overwrites the
     row. It must not be used to answer what was known on a past date; read
-    ``raw_series`` through ``store.observations.read_window_known_at`` for
-    that. Each sync refreshes the newest ``_ETF_FLOW_SYNC_LIMIT``
-    ticker-dates; older ones keep what an earlier sync wrote.
+    ``raw_series`` through ``store.etf_flow_windows`` for that. Dates before
+    the window keep what an earlier sync wrote.
 
     Returns:
         Number of rows upserted.
     """
     _ensure_tables(engine)
     rows_upserted = 0
+    as_of = as_of or _utc_today()
 
     with engine.begin() as conn:
-        # One row per series and date, the newest vintage, chosen before the
-        # LIMIT: limiting raw rows first would spend the limit on older
-        # vintages and silently cover fewer dates.
-        rs_rows = conn.execute(text(
-            "SELECT r.series_id, r.obs_date, r.value "
-            "FROM raw_series r WHERE r.series_id LIKE :prefix "
-            "AND r.series_id LIKE :suffix "
-            "AND r.pull_status = 'SUCCESS' "
-            "AND NOT EXISTS ("
-            "  SELECT 1 FROM raw_series n "
-            "  WHERE n.series_id = r.series_id AND n.obs_date = r.obs_date "
-            "  AND n.pull_status = 'SUCCESS' "
-            "  AND (n.pull_timestamp > r.pull_timestamp "
-            "       OR (n.pull_timestamp = r.pull_timestamp AND n.id > r.id))"
-            ") "
-            "ORDER BY r.obs_date DESC, r.series_id ASC LIMIT :limit"
-        ), {"prefix": "ETF_FLOW:%", "suffix": "%:5d", "limit": _ETF_FLOW_SYNC_LIMIT}).fetchall()
+        window = read_etf_flow_window(conn, as_of=as_of, metric="5d", sessions=_ETF_FLOW_SYNC_SESSIONS)
 
-        if not rs_rows:
+        if not window.by_ticker:
             log.info("flow_materializer: no ETF flow series found")
             return 0
 
         batch: list[dict] = []
-        for r in rs_rows:
-            parts = str(r[0]).split(":")
-            if len(parts) < 2:
-                continue
-            ticker = parts[1].upper()
-            val = _safe_float(r[2])
-            if val == 0.0:
-                continue
-            batch.append({
-                "ticker": ticker,
-                "flow_date": r[1],
-                "flow_value": val,
-                "source": "proxy",
-                "confidence": "estimated",
-            })
+        for ticker, values in window.by_ticker.items():
+            for held in values:
+                val = _safe_float(held.value)
+                if val == 0.0:
+                    continue
+                batch.append({
+                    "ticker": ticker.upper(),
+                    "flow_date": held.obs_date,
+                    "flow_value": val,
+                    "source": "proxy",
+                    "confidence": "estimated",
+                })
 
         if batch:
             conn.execute(

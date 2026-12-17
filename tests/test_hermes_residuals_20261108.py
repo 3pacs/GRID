@@ -110,22 +110,27 @@ def test_wikimedia_requests_carry_contact_details():
 
 @pytest.fixture
 def recovered(monkeypatch):
-    table: dict = {}
-    monkeypatch.setattr(hf, "_REPAIR_RECOVERED_AT", table)
-    monkeypatch.setattr(hf, "_REPEATED_FAILURES", {})
-    return table
+    from scripts.hermes_repair_ledger import held_source_names
+    from tests.hermes_ledger_support import install_ledger
+
+    return install_ledger(monkeypatch, holds=held_source_names)
 
 
 def test_repair_recovery_after_the_failure_clears_it(recovered):
-    failed_at = datetime.now(timezone.utc) - timedelta(minutes=5)
-    assert not hf._recovered_after("OppInsights", failed_at)
-    hf.note_repair_recovered("OppInsights")
-    assert hf._recovered_after("OppInsights", failed_at)
-    assert hf._recovered_after("oppinsights", failed_at.replace(tzinfo=None))
-    assert hf._recovered_after("OppInsights", failed_at.isoformat())
-    # A failure after the recovery is a new failure.
-    assert not hf._recovered_after("OppInsights", datetime.now(timezone.utc) + timedelta(seconds=1))
-    assert not hf._recovered_after("OppInsights", None)
+    from scripts.hermes_repair_ledger import RECOVERED_SINCE, Admit, Refuse
+
+    now = datetime.now(timezone.utc)
+    failed_at = now - timedelta(minutes=5)
+    assert isinstance(recovered.admit("OppInsights", now, failed_at=failed_at), Admit)
+    hf.settle_repair("OppInsights", {"status": "ok", "outcome": "NO_NEW_DATA"}, now=now)
+    later = now + timedelta(hours=1)  # past the ordinary cooldown
+    for spelling, stamp in (("OppInsights", failed_at), ("oppinsights", failed_at.replace(tzinfo=None)),
+                            ("OppInsights", failed_at.isoformat())):
+        verdict = recovered.admit(spelling, later, failed_at=stamp)
+        assert isinstance(verdict, Refuse) and verdict.reason == RECOVERED_SINCE
+    # A failure after the recovery is a new failure; no failure time, no rule.
+    assert isinstance(recovered.admit("OppInsights", later, failed_at=now + timedelta(seconds=1)), Admit)
+    assert isinstance(recovered.admit("OppInsights", later), Admit)
 
 
 def test_held_sources_cover_every_alias():
@@ -157,7 +162,7 @@ def test_diagnosis_skips_held_and_repaired_sources(recovered, monkeypatch):
         ("TIINGO_FUNDAMENTALS", 2, now - timedelta(hours=6), "status 400"),
         ("OppInsights", 2, now - timedelta(hours=6), "4 of 5 items completed"),
     ]
-    hf.note_repair_recovered("OppInsights")
+    hf.settle_repair("OppInsights", {"status": "ok", "outcome": "NO_NEW_DATA"})
     monkeypatch.setattr(hf, "_relation_exists", lambda conn, name: True)
     engine = SimpleNamespace(connect=lambda: _Conn(rows))
     warnings: list[str] = []

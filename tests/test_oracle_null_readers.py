@@ -8,10 +8,9 @@ on this branch so it stays a safe rollback target once such a row exists:
 * a NULL entry price is **not scorable** — never fetched into the scorer's
   chunk, never divided by, never turned into a 0% return, and it leaves no
   ``pnl_pct`` behind;
-* a **measured** ``0.0`` entry price keeps the contract the code already had:
-  ``scripts/score_oracle_trades.py`` requires ``entry_price > 0`` before it
-  divides, so a zero entry is swept to ``no_data`` rather than dividing by
-  zero. That behaviour is unchanged here — only NULL is newly named;
+* a **measured** ``0.0`` entry price is never divided by: the grader
+  (``evaluation/realized_outcomes.py``) holds it -- a legacy row, never
+  closed or relabelled -- and holds an unstamped NULL the same way;
 * a NULL confidence is excluded from calibration, reliability and every
   average, while a **measured** ``0.0`` confidence is counted as ``0.0``;
 * nothing substitutes ``0``, ``0.5`` or ``0.7`` for a missing value.
@@ -22,7 +21,6 @@ the column being nullable, only on their own NULL handling.
 
 from __future__ import annotations
 
-import re
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -30,17 +28,6 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, event, text
 
-# oracle.* must be imported BEFORE scripts.score_oracle_trades. That module
-# does `sys.path.insert(0, "/data/grid_v4/grid_repo")` (a compute-node
-# checkout path, pre-existing on main, out of scope here) whose own `oracle`
-# package predates entry_price_policy.py. On a host where that directory
-# exists, importing score_oracle_trades first caches THAT `oracle` package
-# in sys.modules, and every `oracle.*` import anywhere in this file after
-# that point -- including the lazy `from oracle.engine import OracleEngine`
-# further down -- resolves from it instead of this repo's real package,
-# raising ModuleNotFoundError for oracle.entry_price_policy. Importing the
-# real submodules first caches the correct `oracle` package in sys.modules,
-# so nothing later in the process (this file or otherwise) can be shadowed.
 import oracle.engine  # noqa: F401
 from oracle.calibration import compute_calibration
 from oracle.entry_price_policy import (
@@ -49,27 +36,22 @@ from oracle.entry_price_policy import (
     SCORE_NOTE_ENTRY_ZERO,
 )
 
-import scripts.score_oracle_trades as sot
+import evaluation.realized_outcomes as ro
 from intelligence import source_quality_ablation as sqa
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _book(closes: dict[str, dict[date, float]]) -> dict:
-    """A settled expiry-close PriceBook (pulled the morning after each close)."""
-    from store.observations import Observation
-
-    return {
-        t: {
-            d: Observation(
-                sot.close_series_id(t), d, v,
-                datetime.combine(d + timedelta(days=1), time(6), timezone.utc),
-                "TIINGO",
-            )
+def _market(closes: dict[str, dict[date, float]]):
+    """An in-memory seam with one settled TIINGO vintage per (ticker, session)."""
+    return ro.InMemorySettledMarket({
+        t: [
+            ro.CloseVintage(t, d, v, "TIINGO",
+                            ro.session_settled_utc(t, d) + timedelta(minutes=1))
             for d, v in by_date.items()
-        }
+        ]
         for t, by_date in closes.items()
-    }
+    })
 
 
 # ── In-memory fixture ──────────────────────────────────────────────────────
@@ -169,14 +151,14 @@ def _insert(conn, **kw) -> None:
 
 # ── The scorer ─────────────────────────────────────────────────────────────
 
-class TestScorerNullEntry:
-    """``score_one_chunk`` must not see, score or price a NULL entry."""
+class TestGraderNullEntry:
+    """The grader must not price or divide by a NULL or zero entry."""
 
     def _seed(self, engine) -> date:
         today = date(2026, 9, 18)
         expiry = today - timedelta(days=1)
         with engine.begin() as conn:
-            # (a) nothing measured either field
+            # (a) nothing measured either field, no policy stamp
             _insert(
                 conn, id="null-entry", ticker="AAA", direction="CALL",
                 entry_price=None, confidence=None, expiry=expiry,
@@ -193,125 +175,54 @@ class TestScorerNullEntry:
             )
         return today
 
-    def test_null_entry_is_never_fetched_and_never_scored(self, engine):
+    def test_null_and_zero_entries_are_held_and_never_priced(self, engine):
         today = self._seed(engine)
-        # The scorable row loses, which keeps the success-lesson writer (it
-        # opens its own connection, which SQLite shares with ours) out of the
-        # way. What is under test here is the entry-price gate, not lessons.
-        prices = _book({
-            "AAA": {today - timedelta(days=1): 110.0},
-            "BBB": {today - timedelta(days=1): 110.0},
-            "CCC": {today - timedelta(days=1): 90.0},
-        })
-        with engine.begin() as conn:
-            counters = sot.score_one_chunk(
-                conn, engine=engine, prices=prices, today=today,
-                chunk_size=100,
-            )
+        expiry = today - timedelta(days=1)
+        reads: list[str] = []
+        market = _market({"AAA": {expiry: 110.0}, "BBB": {expiry: 110.0},
+                          "CCC": {expiry: 90.0}})
 
-        # Only the two rows with a usable entry price are even fetched: the
-        # chunk WHERE says `entry_price IS NOT NULL AND entry_price > 0`, and
-        # `entry_price > 0` on its own is NULL (not false) for a NULL row.
-        assert counters["fetched"] == 1, counters
-        assert counters["scored"] == 1, counters
+        class Recording:
+            def close_vintages(self, ticker, **kw):
+                reads.append(ticker)
+                return market.close_vintages(ticker, **kw)
+
+            def split_events(self, ticker, **kw):
+                return market.split_events(ticker, **kw)
+
+        run = ro.grade_due_predictions(
+            engine, now=datetime(2026, 9, 18, 12, tzinfo=timezone.utc),
+            market_factory=lambda conn: Recording(),
+        ).summary()
+        # Only the measured row is priced; the market is never read for the others.
+        assert reads == ["CCC"]
+        assert run["total"] == 1 and run["misses"] == 1
+        assert run["held_unmarked_null_entry_price"] == 1
+        assert run["held_legacy_entry_price"] == 1
 
         with engine.connect() as conn:
-            rows = dict(
-                conn.execute(text(
-                    "SELECT id, verdict FROM oracle_predictions"
-                )).fetchall()
-            )
-            pnl = dict(
-                conn.execute(text(
-                    "SELECT id, pnl_pct FROM oracle_predictions"
-                )).fetchall()
-            )
-
-        # Untouched: still pending, and no P&L was invented for it.
-        assert rows["null-entry"] == "pending"
-        assert pnl["null-entry"] is None
-        # The measured zero entry is equally not scorable — and crucially the
-        # scorer did not divide by it.
-        assert rows["zero-entry"] == "pending"
-        assert pnl["zero-entry"] is None
+            rows = {r[0]: (r[1], r[2]) for r in conn.execute(text(
+                "SELECT id, verdict, pnl_pct FROM oracle_predictions"))}
+        # Untouched: still pending, and no P&L was invented for either.
+        assert rows["null-entry"] == ("pending", None)
+        assert rows["zero-entry"] == ("pending", None)
         # The ordinary row scored normally: (90 - 100) / 100 = -10% on a CALL.
-        assert rows["normal"] == "miss"
-        assert pnl["normal"] == pytest.approx(-10.0)
+        assert rows["normal"][0] == "miss"
+        assert rows["normal"][1] == pytest.approx(-10.0)
 
-    def test_belt_and_braces_skip_survives_a_widened_where(self, engine):
-        """If the chunk WHERE ever loses its guard, the loop still refuses.
-
-        The in-loop `entry is None or entry <= 0` check is the second line of
-        defence. Exercised here by driving the loop with a widened query.
-        """
+    def test_without_a_close_the_measured_row_waits_and_nothing_is_closed(self, engine):
         today = self._seed(engine)
-        with engine.begin() as conn:
-            # Simulate the pre-guard query by scoring with prices present for
-            # every ticker and a chunk that (hypothetically) included them.
-            counters = sot.score_one_chunk(
-                conn, engine=engine, prices={}, today=today, chunk_size=100,
-            )
-        # No price data at all -> the one scorable row is still inside the
-        # expiry-close grace window, so it stays pending (it used to be
-        # closed to no_data here, which is the S1 bug: see
-        # tests/test_score_oracle_trades_expiry_close.py). The NULL and zero
-        # rows were never candidates in the first place.
-        assert counters["no_data"] == 0
-        assert counters["pending_price"] == 1
-        assert counters["skipped"] == 0
+        run = ro.grade_due_predictions(
+            engine, now=datetime.combine(today, time(12), timezone.utc),
+            market_factory=lambda conn: _market({}),
+        ).summary()
+        # The one scorable row is inside the grace window: still pending (it
+        # used to be closed to no_data here, which is the S1 bug).
+        assert (run["no_data"], run["pending_price"], run["total"]) == (0, 1, 0)
         with engine.connect() as conn:
-            verdicts = dict(conn.execute(text(
-                "SELECT id, verdict FROM oracle_predictions"
-            )).fetchall())
-        assert verdicts["null-entry"] == "pending"
-        assert verdicts["normal"] == "pending"
-
-
-def test_no_data_sweep_names_null_explicitly() -> None:
-    """The sweep must name NULL: `entry_price = 0` is NULL for a NULL row.
-
-    Without this the sweep silently skips a price-less prediction, which then
-    sits 'pending' forever — neither scored nor accounted for — because the
-    chunk query excludes it too.
-
-    HISTORICAL-WRITE HOLD: the sweep's WHERE must select only
-    ``entry_price IS NULL`` (a new-policy row nothing measured). It must NOT
-    also sweep a non-null 0/negative entry_price — that can only be a legacy
-    row written before the column was nullable, and historical
-    rescoring/repair of those rows is on hold: they are left 'pending',
-    never updated/closed/rescored/re-labelled here.
-    """
-    src = (REPO_ROOT / "scripts" / "score_oracle_trades.py").read_text(
-        encoding="utf-8"
-    )
-    sweep = re.search(
-        r"SET verdict = 'no_data',\s*\n\s*score_notes = :note_null,.*?\"\"\"\)",
-        src,
-        re.S,
-    )
-    assert sweep is not None, "the no_data sweep no longer names NULL"
-    body = sweep.group(0)
-    assert "WHERE verdict = 'pending'" in body
-    assert "AND entry_price IS NULL" in body
-    # The hold: a non-null invalid entry (0 or negative) must never be part
-    # of this sweep's WHERE — that would touch a legacy row.
-    assert "entry_price <= 0" not in body
-    assert "entry_price = 0" not in body
-    # And it must not have grown a placeholder.
-    assert "COALESCE(entry_price" not in body
-
-
-def test_scorer_chunk_and_precount_agree_on_scorability() -> None:
-    """Step 4's precount and the chunk query must select the same rows.
-
-    If the precount counted rows the chunk cannot fetch, the run loops
-    forever waiting for a chunk that never arrives.
-    """
-    src = (REPO_ROOT / "scripts" / "score_oracle_trades.py").read_text(
-        encoding="utf-8"
-    )
-    assert src.count("AND entry_price IS NOT NULL") == 2
-    assert src.count("AND entry_price > 0") == 2
+            verdicts = {r[0] for r in conn.execute(text(
+                "SELECT verdict FROM oracle_predictions"))}
+        assert verdicts == {"pending"}
 
 
 # ── Calibration and averages ───────────────────────────────────────────────
@@ -517,10 +428,10 @@ def test_postmortem_timing_check_tolerates_an_unmeasured_entry():
 class TestEngineScoringLoopEntryPrice:
     """``OracleEngine.score_expired_predictions`` closes what it cannot score.
 
-    Unlike the scorer's chunk query, the engine's own SELECT has no
-    entry-price filter at all — every pending expired row reaches the loop.
-    So this is the path where a NULL raises TypeError and a measured 0 raises
-    ZeroDivisionError, and the one that has to settle both before dividing.
+    The grader's SELECT has no entry-price filter at all — every pending
+    expired row reaches ``realize``. So this is the path where a NULL would
+    raise TypeError and a measured 0 ZeroDivisionError, and the one that has
+    to settle both before dividing.
     """
 
     def _engine_under_test(self, engine, prices: dict, monkeypatch):
@@ -534,11 +445,9 @@ class TestEngineScoringLoopEntryPrice:
         oe.models = []
         oe._last_guard_verdicts = []
         expiry = date.today() - timedelta(days=1)
-        session = sot.expiry_session_date("SPY", expiry)
-        monkeypatch.setattr(sot, "load_expiry_closes", lambda *a, **k: _book({
-            ticker: {session: price} for ticker, price in prices.items()
-        }))
-        monkeypatch.setattr(sot, "load_split_book", lambda *a, **k: {})
+        session = ro.expiry_session_date("SPY", expiry)
+        market = _market({ticker: {session: price} for ticker, price in prices.items()})
+        monkeypatch.setattr(ro, "PostgresSettledMarket", lambda conn: market)
         return oe
 
     def _seed(self, engine) -> date:
@@ -616,7 +525,8 @@ class TestEngineScoringLoopEntryPrice:
         # The MARKED new-policy NULL row is closed — not left 'pending'
         # forever, and not folded into the miss column.
         assert rows["null-entry"][0] == "no_data"
-        assert rows["null-entry"][1] == SCORE_NOTE_ENTRY_NULL
+        assert rows["null-entry"][1] == (
+            SCORE_NOTE_ENTRY_NULL + " [oracle_expiry_close_v3, reason=entry_not_measured]")
         assert rows["null-entry"][2] is None
 
         # The legacy non-null-invalid rows are held: still 'pending', no
@@ -776,7 +686,8 @@ class TestClosedInvalidEntryRowsCountNowhere:
     calibration sample — even when it carries a measured confidence — because
     every aggregate keys on ``verdict IN ('hit','miss','partial')`` and never
     on ``pnl_pct`` being present. This pins the closed row against the real
-    aggregation SQL, extracted from the scorer, and against calibration.
+    aggregation SQL, extracted from the scorer CLI's scorecard, and against
+    calibration.
     """
 
     def _seed(self, engine) -> None:
@@ -835,15 +746,14 @@ class TestClosedInvalidEntryRowsCountNowhere:
         assert tickers == {"AAA", "BBB"}
 
     def test_closed_rows_are_final_and_untouched_by_the_scorer(self, engine):
-        """The chunk query requires a usable entry price; the sweep only
-        re-labels rows still 'pending'. A closed row keeps its verdict, note
-        and NULL pnl through another run."""
+        """The grader only selects and writes rows still 'pending'. A closed
+        row keeps its verdict, note and NULL pnl through another run."""
         self._seed(engine)
-        src = (REPO_ROOT / "scripts" / "score_oracle_trades.py").read_text(
-            encoding="utf-8"
+        run = ro.grade_due_predictions(
+            engine, now=datetime(2026, 9, 18, tzinfo=timezone.utc),
+            market_factory=lambda conn: _market({}),
         )
-        assert "AND entry_price IS NOT NULL" in src and "AND entry_price > 0" in src
-        assert "verdict = 'pending'" in src or "verdict='pending'" in src
+        assert run.processed == 0
         with engine.connect() as conn:
             row = conn.execute(text(
                 "SELECT verdict, score_notes, pnl_pct FROM oracle_predictions "

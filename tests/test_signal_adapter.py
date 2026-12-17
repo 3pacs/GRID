@@ -263,18 +263,28 @@ def test_publish_all_alpha_signals_orchestrates_factor_and_regime_publish(
     engine = _RecordingEngine()
     calls: list[tuple[str, Any]] = []
     prices = pd.DataFrame(
-        {"AAPL": [100.0, 101.0], "MSFT": [50.0, 51.0]},
+        {
+            "AAPL": [100.0, 101.0],
+            "MSFT": [50.0, 51.0],
+            "NVDA": [80.0, 81.0],
+            "TSLA": [200.0, 199.0],
+            "META": [300.0, 301.0],
+        },
         index=pd.to_datetime(["2026-06-14", "2026-06-15"]),
     )
 
-    def build_price_panel(engine_arg: Any, start_date: date, end_date: date) -> pd.DataFrame:
-        calls.append(("build_price_panel", (engine_arg, start_date, end_date)))
+    def build_price_panel(
+        engine_arg: Any, start_date: date, end_date: date, as_of_date: date,
+    ) -> pd.DataFrame:
+        calls.append(("build_price_panel", (engine_arg, start_date, end_date, as_of_date)))
         return prices
 
     def factor(name: str) -> Any:
         def compute(prices_arg: pd.DataFrame) -> pd.DataFrame:
+            # A factor panel is shaped like the prices it was computed on.
             calls.append((name, prices_arg))
-            return _factor_panel()
+            latest = _factor_panel().iloc[-1]
+            return pd.DataFrame([latest] * len(prices_arg), index=prices_arg.index)
 
         return compute
 
@@ -332,7 +342,7 @@ def test_publish_all_alpha_signals_orchestrates_factor_and_regime_publish(
     }
     assert calls[0] == (
         "build_price_panel",
-        (engine, AS_OF - timedelta(days=120), AS_OF),
+        (engine, AS_OF - timedelta(days=120), AS_OF, AS_OF),  # PIT read pinned to the decision date
     )
     assert [name for name, _ in calls] == [
         "build_price_panel",

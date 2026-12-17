@@ -42,9 +42,15 @@ transaction. A history that still shows the threshold reached with no long
 skip after it (a long-skip row lost some other way) is replayed as the live
 code would have acted: the skip is rebuilt from the failure's time.
 
-The ordinary per-source cooldown (scripts/hermes_health.SourceCooldown, the
-30-minute retry pacing) is not stored and not restored: it stays process
-memory, as before this table, and every operator clear drops it. A restarted
+The repair ledger (scripts/hermes_repair_ledger.py) is the live side: it
+folds every event it stores through ``apply_event``, the function ``replay``
+folds the stored ones with, so the running process and a restarted one apply
+one rule. ``MemoryEventStore`` is this class's contract in one process (the
+ledger's second adapter, for tests).
+
+The ordinary per-source cooldown (the ledger's 30-minute retry pacing) is not
+stored and not restored: it stays process memory, as before this table, and
+every operator clear drops it. A restarted
 Hermes may therefore retry a source sooner than one process would have, and
 never later. Keeping it exactly in step across a restart would need every
 ordinary attempt stored, including those that store no outcome (a missing
@@ -105,7 +111,7 @@ class SourceHistory:
     """One source's bookkeeping as the live code would hold it now."""
 
     source_name: str
-    repeated: list[Any] | None = None          # [fingerprint, count, strikes], as _REPEATED_FAILURES
+    repeated: list[Any] | None = None          # [fingerprint, count, strikes]
     skip_until: datetime | None = None
     skip_reason: str | None = None
     recovered_at: datetime | None = None
@@ -138,53 +144,68 @@ def _utc(value: Any) -> datetime | None:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def replay(events: list[RepairEvent], now: datetime, *, rules: Rules) -> Replayed:
-    """The bookkeeping these events leave at ``now``, by the live rules.
+def apply_event(hist: SourceHistory, ev: RepairEvent, *, rules: Rules) -> SourceHistory:
+    """Fold one stored event into one source's bookkeeping: the one rule.
 
-    Mirrors hermes_fixers.note_repair_failure / note_repair_recovered: a
-    fingerprint unlike the current one restarts the count and keeps the
+    The live ledger (scripts/hermes_repair_ledger.py) folds each event it
+    stores through this same function, and ``replay`` folds the stored ones
+    in order, so a running process and a restarted one cannot disagree.
+
+    A fingerprint unlike the current one restarts the count and keeps the
     strikes; the failure that reaches the threshold trips a long skip, which
     resets the count and adds a strike; a recovery drops the count and
-    strikes and stamps the recovery (it does not end a long skip in force, as
-    in the live code); a clear drops everything for the source.
+    strikes and stamps the recovery (it does not end a long skip in force); a
+    clear drops everything for the source except its recovery time.
 
-    The skip is tripped here on the failure itself, with the live formula
+    The skip is tripped here on the failure itself, with the rule's formula
     and the failure's time, and the ``long_skip`` row written with it in the
-    same transaction then sets the exact end and strikes the live code
-    used. So a history whose long-skip row is missing still holds. A skip
-    that has ended by ``now`` is not returned.
+    same transaction then sets the exact end and strikes. So a history whose
+    long-skip row is missing still holds. Returns the history to keep (a
+    clear returns a new one). ``seq`` 0 (an event not stored yet) leaves the
+    source's newest stored number alone.
     """
+    at = _utc(ev.recorded_at)
+    if ev.event == "repair_failed":
+        entry = hist.repeated
+        if entry is None or entry[0] != ev.fingerprint:
+            entry = [ev.fingerprint, 0, entry[2] if entry is not None else 0]
+        entry[1] += 1
+        if entry[1] >= rules.threshold:
+            hist.skip_until = at + timedelta(seconds=rules.long_skip_seconds(entry[2]))
+            hist.skip_reason = f"same failure {entry[1]}x in a row: {str(ev.reason or '')[:160]}"
+            entry[1] = 0
+            entry[2] += 1
+        hist.repeated = entry
+    elif ev.event == "long_skip":
+        entry = hist.repeated or [ev.fingerprint, 0, 0]
+        entry[1] = 0
+        entry[2] = int(ev.strikes or 0)
+        hist.repeated = entry
+        hist.skip_until, hist.skip_reason = _utc(ev.skip_until), ev.reason
+    elif ev.event == "recovered":
+        hist.repeated = None
+        hist.recovered_at = _utc(ev.occurred_at) or at
+    elif ev.event == "cleared":
+        hist = SourceHistory(source_name=ev.source_name, recovered_at=hist.recovered_at,
+                             last_seq=hist.last_seq)
+    else:
+        raise ValueError(f"unknown repair event {ev.event!r}")
+    hist.source_name = ev.source_name
+    if ev.seq:
+        hist.last_seq = ev.seq
+    return hist
+
+
+def replay(events: list[RepairEvent], now: datetime, *, rules: Rules) -> Replayed:
+    """The bookkeeping these events leave at ``now``: ``apply_event`` over
+    each source's events in stored (``seq``) order. A skip that has ended by
+    ``now`` is not returned."""
     out = Replayed()
     for ev in sorted(events, key=lambda e: (e.source_key, e.seq, e.id)):
-        hist = out.sources.setdefault(ev.source_key, SourceHistory(source_name=ev.source_name))
-        hist.source_name = ev.source_name
-        at = _utc(ev.recorded_at)
-        hist.last_seq = ev.seq
-        if ev.event == "repair_failed":
-            entry = hist.repeated
-            if entry is None or entry[0] != ev.fingerprint:
-                entry = [ev.fingerprint, 0, entry[2] if entry is not None else 0]
-            entry[1] += 1
-            if entry[1] >= rules.threshold:
-                hist.skip_until = at + timedelta(seconds=rules.long_skip_seconds(entry[2]))
-                hist.skip_reason = f"same failure {entry[1]}x in a row: {str(ev.reason or '')[:160]}"
-                entry[1] = 0
-                entry[2] += 1
-            hist.repeated = entry
-        elif ev.event == "long_skip":
-            entry = hist.repeated or [ev.fingerprint, 0, 0]
-            entry[1] = 0
-            entry[2] = int(ev.strikes or 0)
-            hist.repeated = entry
-            hist.skip_until, hist.skip_reason = _utc(ev.skip_until), ev.reason
-        elif ev.event == "recovered":
-            hist.repeated = None
-            hist.recovered_at = _utc(ev.occurred_at) or at
-        elif ev.event == "cleared":
+        hist = out.sources.get(ev.source_key) or SourceHistory(source_name=ev.source_name)
+        if ev.event == "cleared":
             out.clear_ids.add(ev.id)
-            out.sources[ev.source_key] = SourceHistory(
-                source_name=ev.source_name, recovered_at=hist.recovered_at, last_seq=ev.seq,
-            )
+        out.sources[ev.source_key] = apply_event(hist, ev, rules=rules)
     now_utc = _utc(now)
     for hist in out.sources.values():
         if hist.skip_until is not None and hist.skip_until <= now_utc:
@@ -315,8 +336,80 @@ class RepairEventStore:
         return self._read("event = 'cleared' AND recorded_at > :since", {"since": since})
 
 
+class MemoryEventStore:
+    """``RepairEventStore``'s contract over a list in this process.
+
+    The repair ledger's second adapter: the same calls, the same per-source
+    ``seq`` order, the same all-or-nothing batch and the same redaction, with
+    no database. Tests use it to drive every repair path through the ledger;
+    two ledgers sharing one of these behave like two Hermes processes sharing
+    the table. ``clock`` stamps ``recorded_at`` (the table's clock_timestamp()).
+    """
+
+    def __init__(self, clock: Any = None) -> None:
+        import threading
+
+        self.events: list[RepairEvent] = []
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._lock = threading.RLock()
+
+    def available(self) -> bool:
+        return True
+
+    def record(self, event: str, source_key: str, source_name: str, **fields: Any) -> int:
+        return self.record_many([dict(event=event, source_key=source_key,
+                                      source_name=source_name, **fields)])[0][0]
+
+    def record_many(self, events: list[dict[str, Any]]) -> list[tuple[int, int]]:
+        with self._lock:
+            return self.insert(None, events)
+
+    @contextmanager
+    def locked(self, source_key: str) -> Iterator[Any]:
+        with self._lock:
+            yield None
+
+    def read_clears_for(self, _conn: Any, source_key: str, since: datetime) -> list[RepairEvent]:
+        with self._lock:
+            return [e for e in self.events if e.event == "cleared" and e.source_key == source_key
+                    and e.recorded_at > since]
+
+    def insert(self, _conn: Any, events: list[dict[str, Any]]) -> list[tuple[int, int]]:
+        from utils.redaction import redact_secrets
+
+        for ev in events:
+            if ev.get("event") not in EVENTS:
+                raise ValueError(f"unknown repair event {ev.get('event')!r}")
+        with self._lock:
+            made: list[RepairEvent] = []
+            for ev in events:
+                key = ev["source_key"]
+                seq = 1 + max((e.seq for e in [*self.events, *made] if e.source_key == key), default=0)
+                reason = redact_secrets(ev.get("reason"))
+                made.append(RepairEvent(
+                    len(self.events) + len(made) + 1, self._clock(), key, ev["source_name"],
+                    ev["event"], redact_secrets(ev.get("fingerprint")),
+                    None if reason is None else str(reason)[:300], ev.get("skip_until"),
+                    ev.get("strikes"), ev.get("occurred_at"), seq,
+                ))
+            self.events.extend(made)
+            return [(e.id, e.seq) for e in made]
+
+    def read_since(self, since: datetime) -> list[RepairEvent]:
+        with self._lock:
+            return sorted((e for e in self.events if e.recorded_at > since),
+                          key=lambda e: (e.source_key, e.seq))
+
+    def read_clears_since(self, since: datetime) -> list[RepairEvent]:
+        with self._lock:
+            return sorted((e for e in self.events if e.event == "cleared" and e.recorded_at > since),
+                          key=lambda e: (e.source_key, e.seq))
+
+
 def _normalize(source: str) -> str:
-    return source.strip().lower().replace(" ", "_").replace("-", "_")
+    from scripts.hermes_repair_ledger import source_key
+
+    return source_key(source)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -333,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from db import get_engine
-    from scripts.hermes_fixers import repair_rules
+    from scripts.hermes_repair_ledger import repair_rules
 
     store = RepairEventStore(get_engine())
     if not store.available():

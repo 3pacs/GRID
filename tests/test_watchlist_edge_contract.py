@@ -83,6 +83,17 @@ def test_edge_reads_persisted_signal_types_and_marks_unscored_convergence(monkey
     assert payload["availability"]["actor_context"]["status"] == "available"
 
 
+def test_edge_marks_congressional_trades_as_a_retired_feed():
+    # Owner 2026-12-06: QuiverQuant (the only congressional-trade source) cancelled.
+    # The history still lists; the section says no new trades will come.
+    payload = watchlist_overview.get_ticker_edge("test", user={}, engine=_Engine())
+
+    retired = payload["availability"]["congressional"]
+    assert retired["status"] == "retired" and retired["retired_on"] == "2026-12-06"
+    assert retired["vendor"] == "QuiverQuant" and "11-15 FAIL" in retired["reason"]
+    assert payload["congressional"][0]["member"] == "A"  # history is not hidden
+
+
 def test_edge_missing_signal_sources_is_explicitly_unavailable():
     class MissingConnection:
         def execute(self, *_args, **_kwargs):
@@ -103,3 +114,4 @@ def test_edge_missing_signal_sources_is_explicitly_unavailable():
     assert payload["status"] == "unavailable"
     assert payload["reason"] == "signal_sources_unavailable"
     assert payload["convergence"]["status"] == "unavailable"
+    assert payload["availability"]["congressional"]["status"] == "retired"

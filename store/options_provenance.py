@@ -363,6 +363,24 @@ def withheld_capture_note(conn: Any, ticker: str, *, as_of: Any) -> str | None:
     )
 
 
+def schwab_batch_on_day(conn: Any, ticker: str, snap_date: Any) -> bool:
+    """A batch the reader filter counts as Schwab is registered for ``ticker`` on ``snap_date``.
+
+    The same predicate as ``VISIBLE_DAILY_SIGNALS`` and its siblings
+    (``_SCHWAB_BATCH``), asked by a writer instead of a reader. When it is
+    true, ordinary readers already cannot see that ticker's day, so one more
+    Schwab batch changes nothing for them. When it is false, a first Schwab
+    batch would hide whatever they can see of that day.
+    """
+    from sqlalchemy import text
+
+    statement = text(
+        "SELECT 1 FROM options_capture_batches schwab_pb WHERE schwab_pb.ticker = :ticker"
+        " AND schwab_pb.snap_date = :snap_date AND " + _SCHWAB_BATCH + " LIMIT 1"
+    ).bindparams(schwab_from=SCHWAB_POSSIBLE_FROM.isoformat())
+    return conn.execute(statement, {"ticker": ticker, "snap_date": snap_date}).fetchone() is not None
+
+
 def provider_is_schwab(spot_provider: Any, clock_metadata: Any = None) -> bool:
     """True when either provider field of a capture names Schwab (the writer's check)."""
     return (str(spot_provider or "").strip().lower() == SCHWAB_PROVIDER

@@ -18,6 +18,14 @@ import pytest
 from ingestion.altdata import quiverquant as qq
 from ingestion.altdata import quiverquant_identity as ident
 
+
+@pytest.fixture(autouse=True)
+def _quiverquant_feed_live(monkeypatch):
+    """These tests exercise the fetch path QuiverQuant had while it was paid for.
+    The feed is retired (ingestion/retired_feeds.py; tests/test_retired_feeds_20261206.py
+    pins that no request is made), so mark it live here to keep that path tested."""
+    monkeypatch.setattr(qq, "is_retired", lambda key: False)
+
 # ── a minimal engine that behaves like the signal_sources upsert ────────────
 
 

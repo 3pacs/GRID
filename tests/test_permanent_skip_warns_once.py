@@ -81,6 +81,8 @@ def test_quiverquant_transition_hold(monkeypatch, warnings_captured):
     from ingestion.altdata import quiverquant as mod
 
     monkeypatch.setattr(mod, "_WARNED_HOLD_REASONS", set())
+    # The transition guard as it worked while the feed was live (retired 2026-12-06).
+    monkeypatch.setattr(mod, "is_retired", lambda key: False)
     monkeypatch.setattr(mod, "transition_guard_blocks", lambda key: key == "gov_contracts")
     fetch = MagicMock(side_effect=AssertionError("held job must not call the paid API"))
     monkeypatch.setattr(mod, "_fetch_endpoint", fetch)
@@ -90,6 +92,20 @@ def test_quiverquant_transition_hold(monkeypatch, warnings_captured):
         assert all("transition marker" in r["skipped_reason"] for r in results)
     held = [w for w in warnings_captured if "QuiverQuant pull SKIPPED" in w]
     assert len(held) == 1
+
+
+@pytest.mark.unit
+def test_quiverquant_retired_hold_warns_once(monkeypatch, warnings_captured):
+    from ingestion.altdata import quiverquant as mod
+
+    monkeypatch.setattr(mod, "_WARNED_HOLD_REASONS", set())
+    fetch = MagicMock(side_effect=AssertionError("a retired feed must not call the paid API"))
+    monkeypatch.setattr(mod, "_fetch_endpoint", fetch)
+    for _ in range(5):
+        results = mod.pull_all(MagicMock())
+        assert {r["status"] for r in results} == {"SKIPPED"}
+        assert all("QuiverQuant retired 2026-12-06" in r["skipped_reason"] for r in results)
+    assert len([w for w in warnings_captured if "QuiverQuant pull SKIPPED" in w]) == 1
 
 
 @pytest.mark.unit

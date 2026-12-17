@@ -75,8 +75,7 @@ def test_ready_payload_is_exactly_the_readers_contract():
     for k in ("historical_request", "signal_confirmation", "exact_trade_vwap", "cross_source_reconciled", "live"):
         assert p[k] is False, k
     assert p["baseline_errors"] == {}
-    assert p["vwap_basis"] == ("HLC3 of native one-minute bars weighted by Schwab quote totalVolume increments "
-                               "(bar volume where no earlier sample); not trade VWAP")
+    assert p["vwap_basis"] == "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
     assert p["rvol_basis"] == "Cumulative shares / median same-elapsed shares of exact prior ten sessions"
     assert p["cumulative_shares"] == 60 * 150_000 and type(p["cumulative_shares"]) is int
     assert p["completed_minutes"] == 60 and len(p["source_revisions"]) == 60
@@ -292,7 +291,7 @@ def _scheduled_history(day: date, count: int) -> dict:
 
 def test_pinned_calendar_identity_and_dst_boundaries():
     cal = nv._calendar()
-    assert cal.version == nv.CALENDAR_VERSION
+    assert cal.parts[0].version == nv.CALENDAR_VERSION
     assert hashlib.sha256(nv.CALENDAR_PATH.read_bytes()).hexdigest() == nv.CALENDAR_SHA256
     assert cal.for_date(date(2026, 10, 30)).opens.hour == 13
     assert cal.for_date(date(2026, 11, 2)).opens.hour == 14
@@ -503,44 +502,27 @@ def test_runner_open_session_still_uses_one_quote_and_one_history_call(monkeypat
 
 
 
-# ---------------------------------------------------------------- quote-volume weighting (2026-11-19)
+# ---------------------------------------------------------------- bars-only VWAP (2026-12-16; quote weighting 11-19..12-16)
 
-def _bar(d: date, hh: int, mm: int, v: int, px: float):
-    t = _ts(d, hh, mm)
-    return (t, px + 0.3, px - 0.3, px + 0.1, v)          # HLC3 = px + 1/30
-
-
-def test_without_earlier_samples_the_vwap_is_the_bar_weighted_one():
-    bars = [_bar(TODAY, 9, 30 + i, 100 + 50 * i, 700.0 + i) for i in range(5)]
-    vwap, used = nv.quote_weighted_vwap(bars, [(_ts(TODAY, 9, 35, 7), 10_000)])
-    bar_vwap = sum((b[1] + b[2] + b[3]) / 3 * b[4] for b in bars) / sum(b[4] for b in bars)
-    assert abs(vwap - bar_vwap) < 1e-12 and used == {"quote_weighted_blocks": 0, "bar_weighted_blocks": 1}
-
-
-def test_blocks_are_weighted_by_the_counters_rise_since_the_previous_run():
-    # runs at 09:31:07, 09:32:07, 09:33:07: bars 09:30, 09:31, 09:32 each complete in one run
-    bars = [_bar(TODAY, 9, 30, 100, 700.0), _bar(TODAY, 9, 31, 100, 701.0), _bar(TODAY, 9, 32, 100, 702.0)]
-    samples = [(_ts(TODAY, 9, 31, 7), 5_000), (_ts(TODAY, 9, 32, 7), 5_300), (_ts(TODAY, 9, 33, 7), 6_200)]
-    vwap, used = nv.quote_weighted_vwap(bars, samples)
-    p = [700.0 + 1 / 30, 701.0 + 1 / 30, 702.0 + 1 / 30]
-    want = (p[0] * 100 + p[1] * 300 + p[2] * 900) / 1300           # first block by its bar volume, then the rises
-    assert abs(vwap - want) < 1e-9 and used == {"quote_weighted_blocks": 2, "bar_weighted_blocks": 1}
-
-
-def test_a_missed_run_merges_its_bars_and_a_falling_counter_falls_back_to_bar_volume():
-    bars = [_bar(TODAY, 9, 30, 100, 700.0), _bar(TODAY, 9, 31, 300, 701.0), _bar(TODAY, 9, 32, 100, 702.0)]
-    samples = [(_ts(TODAY, 9, 31, 7), 5_000), (_ts(TODAY, 9, 33, 7), 4_000)]       # 09:32:07 missed; counter fell
-    vwap, used = nv.quote_weighted_vwap(bars, samples)
-    p1 = ((701.0 + 1 / 30) * 300 + (702.0 + 1 / 30) * 100) / 400
-    assert abs(vwap - ((700.0 + 1 / 30) * 100 + p1 * 400) / 500) < 1e-9 and used["bar_weighted_blocks"] == 2
-
-
-def test_compute_uses_the_samples_and_keeps_the_payload_contract():
+def test_the_vwap_is_the_bars_own_whatever_the_quote_counter_did():
+    # one minute where the counter jumps 2 M shares the bars never show: the estimate must not move
     hist = _history()
-    early = [(_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, 1_000_000 + 200_000 * i) for i in range(59)]
-    pl, info = nv.compute(hist, _quote(60 * 150_000), now=NOW, receipt_at=RECEIPT, quote_samples=early)
-    assert pl["status"] == "ready" and set(pl) == READER_FIELDS and pl["vwap_basis"] == nv.VWAP_BASIS
-    assert info["vwap_weighting"]["quote_weighted_blocks"] >= 58
+    for i, c in enumerate(c for c in hist["candles"] if c["datetime"] >= int(_ts(TODAY, 9, 30) * 1000)):
+        c.update(high=700.3 + i, low=699.7 + i, close=700.1 + i)            # HLC3 = 700 + i + 1/30, 150 000 shares each
+    want = 700.0 + 1 / 30 + sum(range(60)) / 60
+    quiet = [(_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, 1_000_000 + 176_000 * i) for i in range(59)]
+    lumpy = [(t, q + (2_000_000 if i >= 40 else 0)) for i, (t, q) in enumerate(quiet)]
+    day, since = _quote(60 * 150_000), _since_open_quote(0.13)      # a counter the gate accepts on either basis
+    for samples, quote in (([], day), (quiet, day), (lumpy, day), ([PRE_OPEN] + lumpy, since)):
+        pl, info = nv.compute(hist, quote, now=NOW, receipt_at=RECEIPT, quote_samples=samples)
+        assert pl["status"] == "ready" and set(pl) == READER_FIELDS
+        assert pl["bar_vwap_estimate"] == round(want, 4) and "vwap_weighting" not in info
+
+
+def test_the_basis_string_is_the_readers_bars_only_one():
+    pl, _ = _run()
+    assert pl["vwap_basis"] == nv.VWAP_BASIS == "Volume-weighted HLC3 of native one-minute OHLCV; not trade VWAP"
+    assert nv.VWAP_BASIS_QUOTE_WEIGHTED != nv.VWAP_BASIS and pl["exact_trade_vwap"] is False
 
 
 def test_the_runner_keeps_todays_samples_privately_and_reads_them_back(tmp_path, monkeypatch):
@@ -625,23 +607,13 @@ def test_an_unusable_pre_open_sample_leaves_the_whole_day_gate(sample):
     assert p["status"] == "ready" and info["reconciliation"]["gate_basis"] == "whole_day"
 
 
-def test_split_samples_keeps_the_pre_open_base_and_drops_the_opening_minute_sample():
+def test_pre_open_quote_is_the_latest_valid_sample_in_the_window_before_the_bell():
     session = nv.calendar_window(NOW)[1]
-    samples = [(_ts(TODAY, 9, 20, 9), 1), PRE_OPEN, (_ts(TODAY, 9, 30, 10), 5_600_000), (_ts(TODAY, 9, 31, 7), 6_000_000)]
-    pre, kept = nv.split_samples(samples, session)
-    assert pre == PRE_OPEN and kept == [PRE_OPEN, (_ts(TODAY, 9, 31, 7), 6_000_000)]
-
-
-def test_the_opening_bar_is_weighted_from_the_pre_open_sample():
-    # The 09:30 run's counter already holds the opening cross; without dropping it the 09:30 bar would be
-    # weighted by 09:30:10..09:31:07 only.
-    bars = [_bar(TODAY, 9, 30, 100, 700.0), _bar(TODAY, 9, 31, 100, 701.0)]
-    pre = (PRE_OPEN[0], 5_000)
-    _, kept = nv.split_samples([pre, (_ts(TODAY, 9, 30, 10), 5_900), (_ts(TODAY, 9, 31, 7), 6_000),
-                                (_ts(TODAY, 9, 32, 7), 6_200)], nv.calendar_window(_ts(TODAY, 9, 32, 7))[1])
-    vwap, used = nv.quote_weighted_vwap(bars, kept)
-    want = ((700.0 + 1 / 30) * 1000 + (701.0 + 1 / 30) * 200) / 1200
-    assert abs(vwap - want) < 1e-9 and used == {"quote_weighted_blocks": 2, "bar_weighted_blocks": 0}
+    samples = [(_ts(TODAY, 9, 20, 9), 1), (_ts(TODAY, 9, 28, 30), 4_900_000), PRE_OPEN, (_ts(TODAY, 9, 29, 40), 0),
+               (_ts(TODAY, 9, 30, 10), 5_600_000), (_ts(TODAY, 9, 31, 7), 6_000_000)]
+    assert nv.pre_open_quote(samples, session) == PRE_OPEN
+    assert nv.pre_open_quote([s for s in samples if s[0] >= _ts(TODAY, 9, 30)], session) is None
+    assert nv.pre_open_quote([(_ts(TODAY, 9, 27, 59), 5_000_000)], session) is None      # older than PRE_OPEN_MAX_AGE_S
 
 
 @pytest.mark.parametrize(("hh", "mm", "ss", "expected"), [
@@ -705,3 +677,14 @@ def test_ready_log_lines_keep_the_form_the_burn_in_jobs_parse(monkeypatch, capsy
     assert snap.main(["--dry-run"]) == 0
     line = capsys.readouterr().out.strip()
     assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", line), line
+
+
+def test_a_nonfinite_weighted_sum_of_finite_bars_is_never_ready():
+    # every bar passes the parser's finite check; their volume-weighted sum overflows to infinity
+    h = _history()
+    for c in h["candles"]:
+        if c["datetime"] >= _ts(TODAY, 9, 30) * 1000:
+            c["open"] = c["high"] = c["low"] = c["close"] = 1.5e308
+    p, info = nv.compute(h, _since_open_quote(0.13), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    assert (p["status"], p["reason"]) == ("unavailable", "zero_volume")
+    assert p.get("bar_vwap_estimate") is None and p.get("rvol") is None and p.get("cumulative_shares") is None

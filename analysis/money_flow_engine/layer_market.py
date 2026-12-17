@@ -13,8 +13,10 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from .etf_flow_evidence import RAW_SOURCE, is_historical, known_5d_flows, utc_today
+from .etf_flow_evidence import RAW_SOURCE, utc_today
+from .helpers import retire_cut_feed_node
 from .types import FlowLayer, FlowNode
+from store.etf_flow_windows import read_etf_flow_span, sessions_in_span
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # ── Constants ────────────────────────────────────────────────────────────
@@ -130,76 +132,44 @@ def _build_price_node(
     )
 
 
-def _build_etf_flows(engine: Engine, as_of: date) -> FlowNode:
-    """Sum recent ETF flow data.
+_ETF_FLOW_LOOKBACK_DAYS = 7
 
-    For today the node reads its current views, the ``etf_flows`` table and
-    then ``dollar_flows``, as before. Both keep only the newest value of a
-    date with no record of when it was received, so for a past ``as_of``
-    neither is read: the node takes the same quantity from the raw series,
-    limited to what was held by the end of ``as_of``
-    (``etf_flow_evidence.known_5d_flows``), and has no value when nothing was.
+
+def _build_etf_flows(engine: Engine, as_of: date) -> FlowNode:
+    """ETF dollar volume over the last week: each ETF's latest 5d value, summed over ETFs.
+
+    One read for every ``as_of`` (``store.etf_flow_windows.read_etf_flow_span``,
+    owner decisions Q2-Q4, 2026-12-03): the week's sessions on the New York
+    calendar, each ETF's latest 5d value held by the end of UTC day ``as_of``,
+    never a sum of one ETF's overlapping 5d windows. The unit is unsigned
+    dollar volume in USD, named in ``metadata["unit"]``; the ``etf_flows`` and
+    ``dollar_flows`` current views (the latter in the 0.3% amount contract)
+    are not read, so no unit is mixed and no later vintage reaches a past
+    date. The ETFs are whatever the writer stored. No value when no ETF has one.
     """
     value: float | None = None
-    source_used = ""
-    lookback = as_of - timedelta(days=7)
-
-    if is_historical(as_of):
-        try:
-            with engine.connect() as conn:
-                held = known_5d_flows(conn, as_of, lookback)
-            # etf_flows carries one row per ticker and date and skips zeros.
-            values = [o.value for observations in held.values() for o in observations if o.value != 0.0]
-            if values:
-                value = sum(values)
-                source_used = RAW_SOURCE
-        except Exception as exc:
-            log.warning("etf_flows receipt-aware read failed: {}", exc)
-        return FlowNode(
-            id="etf_flows",
-            label="ETF Flows",
-            layer=LAYER_ID,
-            value=value,
-            confidence="derived",
-            source=source_used or RAW_SOURCE,
-            metadata={"lookback_days": 7, "evidence": "held_by_as_of", "current_views_withheld": True},
-        )
+    metadata: dict[str, Any] = {
+        "lookback_days": _ETF_FLOW_LOOKBACK_DAYS,
+        "evidence": "held_by_as_of",
+        "current_views_withheld": True,
+    }
 
     try:
         with engine.connect() as conn:
-            # Try etf_flows table first
-            row = conn.execute(
-                text("""
-                    SELECT SUM(flow_value) AS total
-                    FROM etf_flows
-                    WHERE flow_date >= :start AND flow_date <= :end
-                """),
-                {"start": lookback, "end": as_of},
-            ).fetchone()
-            if row and row[0] is not None:
-                value = float(row[0])
-                source_used = "etf_flows"
-    except Exception:
-        pass  # table may not exist; fall through
-
-    if value is None:
-        try:
-            with engine.connect() as conn:
-                row = conn.execute(
-                    text("""
-                        SELECT SUM(amount_usd) AS total
-                        FROM dollar_flows
-                        WHERE source_type = 'etf_flow'
-                          AND flow_date >= :start
-                          AND flow_date <= :end
-                    """),
-                    {"start": lookback, "end": as_of},
-                ).fetchone()
-                if row and row[0] is not None:
-                    value = float(row[0])
-                    source_used = "dollar_flows:etf_flow"
-        except Exception as exc:
-            log.warning("etf_flows query failed: {}", exc)
+            span = read_etf_flow_span(
+                conn, as_of=as_of, sessions=sessions_in_span(as_of, _ETF_FLOW_LOOKBACK_DAYS),
+            )
+        value = span.total()
+        metadata.update({
+            "unit": span.unit,
+            "metric": span.metric,
+            "span_sessions": span.span_sessions,
+            "rule": span.rule,
+            "etf_count": len(span.latest),
+            "latest_dates": {t: v.obs_date.isoformat() for t, v in sorted(span.latest.items())},
+        })
+    except Exception as exc:
+        log.warning("etf_flows receipt-aware read failed: {}", exc)
 
     return FlowNode(
         id="etf_flows",
@@ -207,8 +177,8 @@ def _build_etf_flows(engine: Engine, as_of: date) -> FlowNode:
         layer=LAYER_ID,
         value=value,
         confidence="derived",
-        source=source_used or "etf_flows|dollar_flows",
-        metadata={"lookback_days": 7, "evidence": "current_view"},
+        source=RAW_SOURCE,
+        metadata=metadata,
     )
 
 
@@ -375,7 +345,7 @@ def build_market_layer(engine: Engine, as_of: date | None = None) -> FlowLayer:
         _build_etf_flows(engine, as_of),
         _build_options_positioning(engine, as_of),
         _build_dark_pool_activity(engine, as_of),
-        _build_qq_offexchange(engine, as_of),
+        retire_cut_feed_node(_build_qq_offexchange(engine, as_of)),
     )
 
     nodes = price_nodes + signal_nodes

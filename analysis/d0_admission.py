@@ -9,7 +9,10 @@ that verifier. It is fail-closed in three independent ways:
 2. Every admission needs SSH signatures (``ssh-keygen -Y verify``, namespace
    :data:`NAMESPACE`) from each principal in :data:`REQUIRED_PRINCIPALS`, checked against
    the committed ``allowed_signers`` file. That file ships with no keys. The reviewer and
-   the operator each add their own key; this module never creates or registers one.
+   the operator each add their own key; this module never creates or registers one. Under
+   contract revision 8 (section 10.7) the reviewer key is created once by an independent Claude
+   reviewer session on the operator's one-time approval, and the operator key is passphrase-protected
+   or hardware-backed so that no agent can use it. Removing a key makes every signature it made fail.
 3. Every other prerequisite is checked against bytes on disk, not against strings that
    claim them.
 
@@ -95,8 +98,10 @@ VISIBILITY_OK = {"qualified", "not_applicable"}
 VISIBILITY_STATES = VISIBILITY_OK | {"applicable"}
 
 #: Set to True only after the reviewer has accepted this verifier (contract §9 G14), as its
-#: own reviewed commit on the operator's go. Until then nothing can be ADMITTED.
-VERIFIER_ACCEPTED = False
+#: own reviewed commit on the operator's go. Accepted: ACCEPT_ACTIVATION at 567d4c05 (#1129),
+#: operator go 2026-12-08. On its own this admits nothing: an ADMITTED row still needs keys
+#: in ``allowed_signers`` and both principals' signatures.
+VERIFIER_ACCEPTED = True
 
 #: Frozen admission spec per supported hypothesis, transcribed from the owner-signed contract
 #: body (pinned in ``analysis/d0_manifest.D0_CONTRACT_BODY_SHA256``). The verifier reads the
@@ -319,6 +324,26 @@ def file_receipt_errors(rec: Any, repo_root: Path, label: str) -> list[str]:
     return []
 
 
+def tree_path_errors(repo_root: Path, rel: Path | str, label: str) -> list[str]:
+    """Why a file the verifier reads under the root is not a plain path inside that root.
+
+    The contract, the manifest, ``allowed_signers``, the signatures and the look ledger are read
+    from fixed repository-relative paths. A symlink at any component would let the bytes come from
+    outside the committed tree (G14 activation review on #1129, first-admission note 2), so the
+    path is refused when resolving it moves it at all. A missing file is not this function's
+    concern: its reader reports that.
+    """
+    root = Path(repo_root).resolve()
+    full = root / rel
+    try:
+        resolved = full.resolve()
+    except (OSError, RuntimeError) as exc:  # a symlink loop cannot be resolved
+        return [f"{label}: {rel} cannot be resolved ({type(exc).__name__})"]
+    if resolved != full:
+        return [f"{label}: {rel} is, or passes through, a symlink (it must be a plain path inside the repository)"]
+    return []
+
+
 def receipt_json(rec: Any, repo_root: Path, label: str) -> tuple[dict[str, Any] | None, list[str]]:
     """A verified file receipt's content as a JSON object; (None, reasons) when it is not one."""
     errs = file_receipt_errors(rec, repo_root, label)
@@ -538,6 +563,9 @@ def reviewer_signed_on(manifest: dict[str, Any]) -> date | None:
 
 
 def _owner_errors(manifest: dict[str, Any], repo_root: Path, today: date) -> list[str]:
+    errs = tree_path_errors(repo_root, M.CONTRACT_PATH, "contract")
+    if errs:  # the body is not read through a symlink
+        return errs
     errs = list(M.contract_pin_errors(manifest, repo_root=repo_root))
     owner = manifest.get("research_owner")
     if not isinstance(owner, dict) or owner.get("signed") is not True:
@@ -726,9 +754,14 @@ def hypothesis_errors(hyp: dict[str, Any], manifest: dict[str, Any], repo_root: 
 
     statement = admission_statement(manifest, hid)
     root = Path(repo_root)
+    signer_path = tree_path_errors(root, ALLOWED_SIGNERS, "allowed_signers")
     for principal in REQUIRED_PRINCIPALS:
-        why = verify_signature(statement, root / SIGNATURE_DIR / f"{hid}.{principal}.sig", principal,
-                               root / ALLOWED_SIGNERS)
+        sig_rel = SIGNATURE_DIR / f"{hid}.{principal}.sig"
+        escaped = signer_path + tree_path_errors(root, sig_rel, "signature")
+        if escaped:  # neither the signer list nor a signature is read through a symlink
+            errs += [f"{hid}: {e}" for e in escaped]
+            continue
+        why = verify_signature(statement, root / sig_rel, principal, root / ALLOWED_SIGNERS)
         if why:
             errs.append(f"{hid}: {why}")
     return errs
@@ -784,6 +817,24 @@ def identity_errors(manifest: dict[str, Any]) -> list[str]:
         status = h.get("status") if isinstance(h, dict) else None
         if isinstance(status, str) and status != "ADMITTED" and status.strip().upper() == "ADMITTED":
             errs.append(f"{h.get('id')}: status {status!r} is not exactly 'ADMITTED' (near spellings are refused)")
+    return errs
+
+
+def recorded_closure_errors(manifest: dict[str, Any], repo_root: Path = M.REPO,
+                            today: date | None = None) -> list[str]:
+    """Every gap that records a typed closure must verify as committed, admitted or not (#1617 review N7).
+
+    :func:`admission_errors` checks a closure only for a hypothesis being ADMITTED, against its admission
+    date. A closure is a claim in its own right as soon as it is committed: a broken receipt, a wrong gap or
+    a date in the future must fail the manifest check now, not at the first admission.
+    """
+    today = today or _today()
+    errs: list[str] = []
+    for gap in manifest.get("gaps") or []:
+        if isinstance(gap, dict) and "closure" in gap:
+            gid = str(gap.get("id"))
+            _sha, gerrs = gap_closure_errors(gid, gap, repo_root, admitted_on=today, today=today)
+            errs += [f"recorded closure of {gid}: {e}" for e in gerrs]
     return errs
 
 

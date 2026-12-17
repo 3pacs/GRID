@@ -72,7 +72,10 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 # market-state/3 = market-state/2 plus the policy-path variables (2-year yield change, the Kalshi KXFED path at the
 # next FOMC meeting and its same-contract change, the priced move against DFEDTARU) and the ``policy_response`` block
 # (Neon's PRFD "is the Fed put alive?" composite, VIX + front-end legs only, research tracking, #1311).
-RECORD_RULE = "market-state/3"
+# market-state/4 = market-state/3 plus two cross-asset state variables (#1311): the variance risk premium (VIX squared
+# minus SPY's trailing realized variance) and the 60-session stock-bond return correlation (SPY against TLT). Breadth
+# is listed in PENDING until a known-at constituent price panel exists.
+RECORD_RULE = "market-state/4"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -118,13 +121,18 @@ LAGS: dict[str, PublicationLag | None] = {
     "finra:dix_sp500": _NEXT_BD,
     "DGS2": _NEXT_BD,
     "DFEDTARU": _NEXT_BD,
+    # Long-Treasury ETF, split/dividend-adjusted, TIINGO only: yfinance's YF:TLT:close holds wrong-instrument rows
+    # (TLT 414.95 = GLD's price around 2026-03-30; intelligence/regime/episode_matcher.py). Late on purpose: next day.
+    "YF:TLT:adj_close": _NEXT_BD,
 }
-SOURCES: dict[str, str] = {"CBOE:VIX": "CBOE", "CBOE:VIX3M": "CBOE"}
+SOURCES: dict[str, str] = {"CBOE:VIX": "CBOE", "CBOE:VIX3M": "CBOE", "YF:TLT:adj_close": "TIINGO"}
 
 # Inputs a later record version adds; listed in every record so a reader sees what is not there yet.
 PENDING: dict[str, str] = {
     "release_surprise": "actual minus consensus per scheduled release; GRID has no consensus source yet",
     "earnings_surprise": "mega-cap EPS actual vs estimate (FMP), read point in time",
+    "breadth": "share of S&P 500 members above their 50-session average: features/true_breadth.py computes it from a "
+               "known-at constituent price panel, which the record cannot read yet (#1311)",
 }
 
 
@@ -372,6 +380,52 @@ def _spy_ma_distance(n: int) -> Callable[[_Reads], pd.Series]:
         p = r.spy()
         return (p / p.rolling(n).mean() - 1.0).dropna()
     return f
+
+
+VRP_WINDOW = 21                 # sessions of SPY returns in the realized variance (about one month, VIX's horizon)
+STOCK_BOND_WINDOW = 60          # sessions in the stock-bond return correlation
+TREASURY_PRICE = "YF:TLT:adj_close"
+
+
+def variance_risk_premium(vix: pd.Series, spy: pd.Series, window: int = VRP_WINDOW) -> pd.Series:
+    """VIX squared minus SPY's annualized realized variance over the trailing ``window`` close-to-close returns.
+
+    Both legs in squared volatility points (VIX 20 = 400). Realized variance is the mean squared daily log return
+    times 252, times 100 squared; it uses returns between consecutive stored closes at or before each date, so it is
+    known when that day's close is. The premium is reported on the dates both legs have, each known by then; it is
+    not a forecast of the realized variance to come.
+    """
+    if vix.empty or len(spy) < window + 1:
+        return pd.Series(dtype=float)
+    p = spy[spy > 0]
+    r = np.log(p).diff().dropna()
+    rv = (r ** 2).rolling(window, min_periods=window).mean() * 252.0 * 1e4
+    both = pd.concat([vix.rename("vix"), rv.rename("rv")], axis=1, join="inner").dropna()
+    return (both["vix"] ** 2 - both["rv"]).astype(float)
+
+
+def stock_bond_correlation(spy: pd.Series, bond: pd.Series, window: int = STOCK_BOND_WINDOW) -> pd.Series:
+    """Rolling ``window``-session correlation of SPY and long-Treasury daily returns.
+
+    Returns are taken between consecutive dates on which BOTH closes are known, so the two legs always span the same
+    interval. Positive: stocks and bonds move together (an inflation-driven market, bonds do not hedge); negative:
+    bonds hedge equity drawdowns (a growth-driven market). A window whose returns are constant has no correlation.
+    """
+    both = pd.concat([spy.rename("s"), bond.rename("b")], axis=1, join="inner").dropna()
+    both = both[(both["s"] > 0) & (both["b"] > 0)]
+    if len(both) < window + 1:
+        return pd.Series(dtype=float)
+    r = both.pct_change().dropna()
+    c = r["s"].rolling(window, min_periods=window).corr(r["b"])
+    return c[np.isfinite(c.to_numpy())].astype(float)
+
+
+def _vrp(r: "_Reads") -> pd.Series:
+    return variance_risk_premium(r.series("CBOE:VIX"), r.spy())
+
+
+def _stock_bond(r: "_Reads") -> pd.Series:
+    return stock_bond_correlation(r.spy(), r.series(TREASURY_PRICE))
 
 
 def net_liquidity(walcl: pd.Series, tga: pd.Series, rrp: pd.Series) -> pd.Series:
@@ -779,6 +833,12 @@ VARIABLES: list[VarSpec] = [
     VarSpec("consumer_sentiment", "growth", "monthly", _level("UMCSENT"), "index"),
     VarSpec("spy_vs_50d", "trend", "daily_fast", _spy_ma_distance(50), "SPY / 50-day average - 1"),
     VarSpec("spy_vs_200d", "trend", "daily_fast", _spy_ma_distance(200), "SPY / 200-day average - 1"),
+    VarSpec("variance_risk_premium", "volatility", "daily_fast", _vrp,
+            "VIX^2 - SPY realized variance over 21 returns, annualized (squared vol points)",
+            "CBOE:VIX and the SPY close; realized variance is trailing, so this is not a forecast"),
+    VarSpec("stock_bond_corr", "cross_asset", "daily_fast", _stock_bond,
+            "60-session correlation of SPY and TLT daily returns",
+            "YF:TLT:adj_close (TIINGO); positive = stocks and bonds move together, negative = bonds hedge"),
     VarSpec("short_volume_ratio", "flow", "daily_fast", _level("finra:short_volume_agg:market_ratio"),
             "short / total off-exchange volume, all symbols", "FINRA aggregate; GRID history from 2025-11"),
     VarSpec("dix", "flow", "daily_fast", _level("finra:dix_sp500"),
@@ -867,6 +927,9 @@ MAX_AGE: dict[str, MaxAge] = {
     "consumer_sentiment": _after_next_release("UMCSENT", _LONGEST_MONTH),
     "spy_vs_50d": _SAME_SESSION,
     "spy_vs_200d": _SAME_SESSION,
+    # Their newest date is the newest date every leg has; VIX and TLT are posted the next business day.
+    "variance_risk_premium": _NEXT_SESSION,
+    "stock_bond_corr": _NEXT_SESSION,
     "short_volume_ratio": _NEXT_SESSION,
     "dix": _NEXT_SESSION,
     "dix_change_5d": _NEXT_SESSION,
@@ -885,10 +948,11 @@ if set(MAX_AGE) != set(VAR_NAMES):
     raise RuntimeError(f"MAX_AGE must cover exactly VARIABLES: {sorted(set(MAX_AGE) ^ set(VAR_NAMES))}")
 
 
-# Session ages count real NYSE sessions from the hash-pinned XNYS manifests in docs/reference/calendar-manifests,
-# never the approximate scheduler helpers in ingestion.market_calendar. Those close Juneteenth before it existed
-# (2020, 2021) and miss one-off closures such as 2025-01-09, so they misjudge ages both ways. The parts are
-# analysis/factory_session_calendar.PRESCREEN_PINS then PINS: the same lists the deploy's
+# Session ages count real NYSE sessions from the hash-pinned XNYS Session manifests in
+# docs/reference/calendar-manifests, loaded and stitched by ingestion.market_calendar.SessionManifest. Inside their
+# Coverage the manifests are the truth; the rule calendar in that module (is_market_open, market_close_time) is
+# checked against every pinned manifest day by day (tests/test_session_manifest.py), but ages are never counted
+# on it. The parts are analysis/factory_session_calendar.PRESCREEN_PINS then PINS: the same lists the deploy's
 # scripts/prepare_factory_calendars.py normalizes, so a deployed tree can always open them. Prescreen ends
 # 2022-11-11 and the factory parts start 2022-11-01: the overlap must agree.
 _MANIFEST_ROOT = Path(__file__).resolve().parents[2] / "docs/reference/calendar-manifests"
@@ -904,23 +968,10 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
     global _xnys_cache
     if _xnys_cache is None:
         from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
-        from ingestion.market_calendar import ManifestCalendar
+        from ingestion.market_calendar import SessionManifest
 
-        pins = tuple(PRESCREEN_PINS) + tuple(PINS)
-        days: set[date] = set()
-        start = end = None
-        for name, sha in pins:
-            part = ManifestCalendar(_MANIFEST_ROOT / name, sha)
-            own = {date.fromisoformat(s.key.split(":")[1]) for s in part.sessions}
-            if end is not None:
-                if part.start > end + timedelta(days=1):
-                    raise ValueError(f"XNYS calendar gap between {end} and {part.start}")
-                if {d for d in days if d >= part.start} != {d for d in own if d <= end}:
-                    raise ValueError(f"XNYS calendar parts disagree between {part.start} and {end}")
-            days |= own
-            start = part.start if start is None else start
-            end = part.end if end is None else max(end, part.end)
-        _xnys_cache = (start, end, tuple(sorted(days)), "pinned XNYS: " + ",".join(sha for _, sha in pins))
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        _xnys_cache = (manifest.start, manifest.end, manifest.days, manifest.version)
     return _xnys_cache
 
 
