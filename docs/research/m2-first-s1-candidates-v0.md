@@ -70,16 +70,20 @@ The E3A ledger (`evals/e3/ledger.py`) has no production instance. So S1 binds by
 proposed registration act for any one candidate is:
 
 1. **The owner's go**, in their own words, on #960, naming the candidate ID.
-2. **The record is fixed.** The research owner commits a copy of that candidate's JSON record with `status: REGISTERED`
+2. **Only a registrable record.** A candidate whose JSON record has `registration_hold.registrable: false`
+   (M2-DUR-1 today) is refused here, before any record is committed; clearing the hold needs a reviewed revision of the record.
+3. **The record is fixed.** The research owner commits a copy of that candidate's JSON record with `status: REGISTERED`
    and its concrete dates (§2.1), and pins its sha256 with a test the house way (as D0 does). Any later edit is a
    new registration on new data, never a re-pin.
-3. **Only a registrable record.** A candidate whose JSON record has `registration_hold.registrable: false`
-   (M2-DUR-1 today) is refused at this step; clearing the hold needs a reviewed revision of the record.
 4. **The study code is pinned.** It is a separate PR, tested on fixtures only (the S3 canaries below), reviewed by
    the independent reviewer session. Its tree sha256 goes into the registration before W₀. A code change after W₀
    abandons the study, and abandonment counts as a failure (M2 S1).
 5. **Optional E3A record.** If the owner wants the E3A ledger used, its genesis and a `proposed` record are the
    owner's decision. They are not required here.
+
+**Registered so far:** M2-PUB-1, on the owner's go of 2026-12-17
+([#960](https://github.com/3pacs/GRID/issues/960#issuecomment-7822688203)); the record is
+`docs/research/m2-pub-1-registration.json`.
 
 ### 2.1 Dates
 
@@ -90,7 +94,9 @@ by the same rule:
 - the window keeps its length, and caps keep their span from W₀;
 - R keeps its offset from the window end.
 
-The registration commit states the concrete values.
+The registration commit states the concrete values. Read exactly, a merge dated 2026-12-31 already shifts W₀ to
+2027-01-05, since only one session (2027-01-04) lies between them; the dates stand for a merge on or before
+2026-12-30.
 
 ## 3. Shared definitions
 

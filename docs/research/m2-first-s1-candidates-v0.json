@@ -123,12 +123,21 @@
     "nothing promotes (M2 S8)",
     "files in d1-qualified-versions.json, the pinned M2 protocol and its pin test untouched"
   ],
+  "registrations": {
+    "M2-PUB-1": {
+      "record": "docs/research/m2-pub-1-registration.json",
+      "go": "https://github.com/3pacs/GRID/issues/960#issuecomment-7822688203"
+    }
+  },
+  "post_merge_edits": [
+    "2026-12-17: registration_path refusal step moved before the REGISTERED commit step (reviewer nit on #1773); registrations map added; no candidate record changed"
+  ],
   "registration_path": {
     "binding": "POLICY (M2 §3 S1): the edge stream and hypothesis scoring v2 do not fit these shapes; E3A has no production instance",
     "steps": [
       "owner's go on #960 naming the candidate ID",
-      "research owner commits that record with status REGISTERED and concrete dates, sha256 pinned by a test; later edit = new registration on new data",
       "refuse any candidate whose registration_hold.registrable is false (M2-DUR-1 today); clearing the hold needs a reviewed revision of the record",
+      "research owner commits that record with status REGISTERED and concrete dates, sha256 pinned by a test; later edit = new registration on new data",
       "study code PR, fixture-tested (S3 canaries), reviewed by the independent reviewer session; tree sha256 recorded before W0; code change after W0 = abandonment = failure",
       "optional E3A genesis and proposed record: the owner's decision"
     ],
