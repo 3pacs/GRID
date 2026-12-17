@@ -154,6 +154,26 @@ Build a question-driven Oracle that:
   - `POST /api/v1/astrogrid/learning-loop/run`
   - `GET /api/v1/astrogrid/universe`
 
+### Route Access
+
+On the main GRID API (`api/routers/astrogrid*.py`) every AstroGrid route requires
+a bearer token (`require_auth`) except three, which the public AstroGrid site
+calls without credentials:
+
+- `POST /api/v1/astrogrid/guru/ask` and `GET /api/v1/astrogrid/predictions/latest`:
+  public on purpose, by the owner's decision of 2026-12-17.
+- `GET /api/v1/astrogrid/insights`: public since it was added; that decision did
+  not cover it and its access is unchanged.
+
+`GET /api/v1/astrogrid/postmortems` requires a token since that decision. It had
+none before, and no frontend or script in the repository called it. A request
+without a valid token gets `401`.
+
+`tests/test_astrogrid_route_access.py` lists the public routes and fails when any
+other AstroGrid route lacks the dependency. The standalone app under
+`astrogrid_api/` keeps its own copy of these routers with its own access rules;
+this list does not describe it.
+
 ## Architecture
 
 ### Canonical AstroGrid Storage
