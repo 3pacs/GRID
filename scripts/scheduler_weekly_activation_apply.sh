@@ -8,7 +8,6 @@
 # So nothing the plan found is trusted here. Every condition is checked again
 # in this process, before its first write, against what the plan saw:
 #
-#   window     the clock is inside the restart window
 #   live       the live link still resolves to the plan's release directory,
 #              a direct child of the release root, at the plan's commit
 #   scheduler  grid-scheduler is active with the SAME MainPID the plan saw
@@ -16,6 +15,10 @@
 #   gate       scripts/scheduler_activation_gate.sh accepts the acknowledgement
 #              (the same gate script as deploy.yml's manual path)
 #   idle       an idle proof confirms the scheduler's jobs are idle or drained
+#   window     the clock is inside the restart window. Read last: the other
+#              checks take time (the idle proof may take up to a minute), and
+#              the clock must be the final thing looked at before a write or
+#              a restart, not the first.
 #
 # Modes:
 #   proof-only  Runs every check once, reports each result and what a restart
@@ -129,13 +132,6 @@ run_checks() { # run_checks <when>
   FAILED=()
   summary "Checks ${1}:"
 
-  CHECK_EPOCH="$(swa_now_epoch)"
-  if swa_window_ok "$CHECK_EPOCH" "$WINDOW_DOW" "$WINDOW_OPEN" "$WINDOW_CLOSE"; then
-    note window ok "$(swa_clock_text "$CHECK_EPOCH"), inside weekday ${WINDOW_DOW} ${WINDOW_OPEN}-${WINDOW_CLOSE} UTC"
-  else
-    note window REFUSED "$SWA_REASON"
-  fi
-
   if ! swa_resolve_live "$DEPLOY_PATH"; then
     note live REFUSED "$SWA_REASON"
   elif [ "$SWA_LIVE_RELEASE" != "$EXPECT_LIVE" ]; then
@@ -180,6 +176,14 @@ run_checks() { # run_checks <when>
     else
       note idle REFUSED "not proven: $IDLE_PROOF exited $rc"
     fi
+  fi
+
+  # The clock, last. Nothing but the decision follows this read.
+  CHECK_EPOCH="$(swa_now_epoch)"
+  if swa_window_ok "$CHECK_EPOCH" "$WINDOW_DOW" "$WINDOW_OPEN" "$WINDOW_CLOSE"; then
+    note window ok "$(swa_clock_text "$CHECK_EPOCH"), inside weekday ${WINDOW_DOW} ${WINDOW_OPEN}-${WINDOW_CLOSE} UTC"
+  else
+    note window REFUSED "$SWA_REASON"
   fi
 }
 

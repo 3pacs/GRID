@@ -988,6 +988,38 @@ class TestWeeklyActivationApply:
         assert "window:" in outputs["reasons"] and "02:46:00 UTC" in outputs["reasons"]
         sandbox.assert_zero_writes_and_zero_restarts()
 
+    @pytest.mark.parametrize(("slow_call", "wrote"), [(1, False), (2, True)])
+    def test_window_closing_while_the_idle_proof_runs(self, sandbox, slow_call, wrote):
+        """The idle proof may take up to a minute. The clock is read after it,
+        so a proof that returns past the close cannot carry the run across:
+        before the first write that is zero writes; at the restart boundary
+        the drop-in is put back. Either way no restart."""
+        plan = sandbox.planned(now=_epoch(20, 2, 44))
+        sandbox.set_clock(_epoch(20, 2, 44, 30))
+        slow_proof = sandbox.root / "slow-idle-proof.sh"
+        slow_proof.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$1" >> {sandbox.shim}/idle-proof.log\n'
+            f'if [ "$(wc -l < {sandbox.shim}/idle-proof.log)" -ge {slow_call} ]; then\n'
+            f"  echo {_epoch(20, 2, 45, 10)} > {sandbox.shim}/clock\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        result = sandbox.apply(plan, mode="restart", idle_proof=slow_proof)
+        assert result.returncode == 1
+        outputs = _outputs(result)
+        assert "window:" in outputs["reasons"] and "02:45:10 UTC" in outputs["reasons"]
+        assert sandbox.restarts() == []
+        if wrote:
+            assert outputs["outcome"] == "refused-at-restart-boundary"
+            assert outputs["dropin_withdrawn"] == "yes"
+            assert sandbox.dropin.read_text() == sandbox.prior_dropin
+            assert sandbox.effective_workdir() == str(sandbox.old)
+            assert not sandbox.restart_ts.exists()
+        else:
+            assert outputs["outcome"] == "refused"
+            sandbox.assert_zero_writes_and_zero_restarts()
+
     def test_changed_pid_after_the_plan(self, sandbox):
         """Something restarted the scheduler after the plan. The plan was
         about a process that no longer exists."""
