@@ -98,3 +98,14 @@ def test_counts_result_has_counts_only_and_no_host_paths() -> None:
         for k in ("entry_1500", "exit_1550", "exit_1555"):
             assert set(row[k]) == {"minute", "src"}
     assert out["D2-H2"]["traded_sessions"] == 21 and out["D2-H3"]["qualifying_sessions"] == 0
+
+
+def test_excluded_input_causes_cover_exactly_the_excluded_sessions() -> None:
+    prep = _hyp(_manifest(), "D2-H2")["admission_prep"]
+    excluded = [s.split(" ", 1)[0] for s in prep["excluded_input_sessions"]]
+    causes = prep["excluded_input_causes"]
+    assert sorted(causes) == sorted(excluded)  # one cause per excluded session, none for any other day
+    rows = {r["day"]: r for r in json.loads(RESULT.read_text(encoding="utf-8"))["D2-H2"]["rows"]}
+    for day, why in causes.items():
+        assert date.fromisoformat(day).weekday() < 5 and rows[day]["status"] != "traded"
+        assert why.strip()
