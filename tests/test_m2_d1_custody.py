@@ -5,16 +5,19 @@ No database is needed: the PostgreSQL proof of condition 2 is ``tests/test_m2_d1
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
-from analysis import d1_visibility as V
 from analysis import m2_d1_custody as C
 from evals.e2v3.d1_outcome import Bar
 from ingestion.d1_forward import reader as D1R
+
+V = D1R.V  # the reader's statuses; analysis.d1_visibility is reserved for the producers and the reader
 
 W0 = date(2027, 1, 4)
 AT = datetime(2027, 7, 15, 12, 0, tzinfo=UTC)
@@ -79,6 +82,12 @@ def test_request_before_w0_or_2026_raises(first, w0) -> None:
     with pytest.raises(C.CustodyError, match="condition 3"):
         C.read_fund_bars(eng, ["SPY"], [first, *S], at=AT, w0=w0, accepted=["p"], reader=lambda *a: {})
     assert eng.connects == 0
+
+
+def test_custody_never_imports_the_reserved_visibility_module() -> None:
+    src = (Path(C.__file__)).read_text(encoding="utf-8")
+    assert not re.search(r"(import|from analysis) .*d1_visibility\b", src)
+    assert C.VISIBLE == V.VISIBLE == "VISIBLE"
 
 
 def test_twelve_funds_are_the_capture_list() -> None:

@@ -31,7 +31,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from analysis import d1_visibility as V
 from evals.e2v3.d1_outcome import Bar, total_return
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as D1R
@@ -42,6 +41,9 @@ CUSTODY_FLOOR = date(2026, 1, 1)
 D1_WRITER_ROLE = "grid_d1_writer"
 UNAVAILABLE_PRICE = "UNAVAILABLE_PRICE"
 REVISED_BAR_REPORTED = "REVISED_BAR_REPORTED"
+#: The reader's own VISIBLE status, taken through the reader (``analysis.d1_visibility`` is reserved for the forward
+#: producers and the reader; this module never imports it).
+VISIBLE = D1R.V.VISIBLE
 
 _ROLE = text("SELECT current_user AS cu, session_user AS su, "
              "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS cu_super, "
@@ -110,7 +112,7 @@ def _bar(row: Mapping[str, Any]) -> Bar:
 
 def first_stored(ticker: str, session: date, read: Any) -> FundBar:
     """Condition 2's version rule for one reader ``Read``: ``rows[0]`` of a ``VISIBLE`` key, never ``Read.one``."""
-    if read is None or read.status != V.VISIBLE or not read.rows:
+    if read is None or read.status != VISIBLE or not read.rows:
         return FundBar(ticker, session, UNAVAILABLE_PRICE, status=getattr(read, "status", D1R.MISSING))
     first = min(read.rows, key=lambda r: r["row_id"])
     revised = len(read.stored) > 1 or len(read.rows) > 1
