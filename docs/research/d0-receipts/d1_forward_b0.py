@@ -29,9 +29,13 @@ B₀ is the first session that passes. Every earlier session is listed with why 
 the ``run_start`` and ``run_end`` lines it read: file, line number, ``seq`` and the line's own chain ``sha256``. The
 receipt is sealed with the sha256 of its canonical body (``receipt_sha256``).
 
+**As of the seal.** Every derivation reads the records as of one instant, ``records_as_of`` (the moment it ran,
+unless given): a line whose ``at`` is later is not read, for the collector's status and the decision log too. So a
+later run (a hand capture, a later snapshot, a rerun) never changes what the receipt derives.
+
 **Re-verifying.** ``--verify RECEIPT`` checks the seal, re-reads every cited line and re-hashes it by the chain rule
-(``store._line_sha``), then derives the receipt again from the records with the receipt's own ``through`` and compares
-everything except ``derived_at``. It exits 0 when all of that holds.
+(``store._line_sha``), then derives the receipt again from the records with the receipt's own ``through`` and
+``records_as_of`` and compares everything but the seal. It exits 0 when all of that holds.
 
 Run from a checkout (repository root on ``PYTHONPATH``):
 ``GRID_D1_RUN_DIR=<run dir> python docs/research/d0-receipts/d1_forward_b0.py --through 2026-12-16``.
@@ -60,6 +64,7 @@ from ingestion.d1_forward import universe_run as UR
 SCHEMA = "d1-forward-b0/1"
 ENDED = ("OK", "PARTIAL")
 KINDS = ("run_start", "run_end")
+COLLECTOR_KINDS = ("run_start", "coverage", "run_end")  # what the collector's status reads
 SCRIPT = Path(__file__).resolve()
 RULE = ("contract §10.9 rule 2: the burn-in starts at B₀, the first session on which the three forward producers "
         "run under the forward clock rule, each at a producer version the independent reviewer has qualified (§10.7)")
@@ -77,11 +82,13 @@ def seal(body: Mapping[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------------- the records
 
 
-def lines(root: Path, producer: str, kinds: Iterable[str] = KINDS) -> Iterator[tuple[dict, dict]]:
+def lines(root: Path, producer: str, kinds: Iterable[str] = KINDS, *,
+          as_of: datetime | None = None) -> Iterator[tuple[dict, dict]]:
     """``(record, where)`` for each line of ``kinds`` in a producer's run records, streamed file by file in date
-    order. ``where`` cites the line: file (relative to the run directory), line number, ``seq`` and its ``sha256``.
-    A capture warm-up file holds about a million lines, so only lines naming one of ``kinds`` are parsed (the
-    records are compact, sorted-key JSON); the parsed ``kind`` still decides."""
+    order, leaving out any line whose ``at`` is after ``as_of``. ``where`` cites the line: file (relative to the run
+    directory), line number, ``seq`` and its ``sha256``. A capture warm-up file holds about a million lines, so only
+    lines naming one of ``kinds`` are parsed (the records are compact, sorted-key JSON); the parsed ``kind`` still
+    decides."""
     marks = [f'"kind":"{k}"' for k in kinds]
     want = set(kinds)
     for path in sorted((Path(root) / producer).glob("runs-*.jsonl")):
@@ -89,15 +96,17 @@ def lines(root: Path, producer: str, kinds: Iterable[str] = KINDS) -> Iterator[t
             for n, line in enumerate(fh, start=1):
                 if any(m in line for m in marks):
                     rec = json.loads(line)
-                    if rec.get("kind") in want:
+                    if rec.get("kind") in want and (as_of is None or R._ts(rec["at"]) <= as_of):
                         yield rec, {"file": f"{producer}/{path.name}", "line": n, "seq": rec.get("seq"),
                                     "sha256": rec.get("sha256")}
 
 
-def _runs(root: Path, producer: str) -> dict[str, dict]:
+def _runs(pairs: Iterable[tuple[dict, dict]]) -> dict[str, dict]:
     """Each run's ``run_start`` and ``run_end`` with where each was read, by run id."""
     out: dict[str, dict] = {}
-    for rec, where in lines(root, producer):
+    for rec, where in pairs:
+        if rec.get("kind") not in KINDS:
+            continue
         run = out.setdefault(rec["run_id"], {})
         run.setdefault(rec["kind"], (rec, where))  # a run writes one of each; the first is the one cited
     return out
@@ -134,9 +143,10 @@ def _version(record: Mapping, run: Mapping, version: str, *, need_dirty: bool) -
             "qualified": not why, "why": why, "run_start_line": where_start, "run_end_line": where_end}
 
 
-def check_collector(root: Path, record: Mapping, runs: Mapping[str, dict], session: date,
+def check_collector(records: list[dict], record: Mapping, runs: Mapping[str, dict], session: date,
                     cal: S.Calendar) -> dict:
-    st = EC.session_status(root, session)
+    # ``edgar_collector status``: EC.session_status, fed the same lines as of the seal.
+    st = R.session_collector_status(R.polls_from_records(records), session, cal)
     d = datetime.combine(session, S.DEADLINE_ET, tzinfo=S.ET).astimezone(UTC)
     since = R._close(R._prev_session(session, cal), cal) - S.ACCEPTANCE_MARGIN
     relied = []
@@ -173,7 +183,15 @@ def check_capture(record: Mapping, runs: Mapping[str, dict], session: date) -> d
     return {"ok": ok, "why": why, "runs": found}
 
 
-def check_universe(root: Path, record: Mapping, runs: Mapping[str, dict], session: date) -> dict:
+def decision_log(ends: Iterable[dict], session: date) -> str | None:
+    """``universe_run.decision_log`` on the lines as of the seal: the session's first decide that ended OK."""
+    for r in ends:
+        if r.get("mode") == "decide" and r.get("session") == session.isoformat() and r.get("status") == "OK":
+            return r["run_id"]
+    return None
+
+
+def check_universe(ends: list[dict], record: Mapping, runs: Mapping[str, dict], session: date) -> dict:
     snaps, decides = [], []
     for run in runs.values():
         end = run.get("run_end", (None,))[0]
@@ -187,7 +205,7 @@ def check_universe(root: Path, record: Mapping, runs: Mapping[str, dict], sessio
         elif end.get("mode") == "decide":
             decides.append({**v, "status": end.get("status"), "decision_log": end.get("decision_log"),
                             "events": end.get("events")})
-    log_id = UR.decision_log(root, session)
+    log_id = decision_log(ends, session)
     decide = next((d for d in decides if d["run_id"] == log_id), None)
     why: list[str] = []
     if not any(s["counts"] for s in snaps):
@@ -220,19 +238,28 @@ def candidate_sessions(all_runs: Mapping[str, Mapping[str, dict]], through: date
     return out
 
 
-def derive(root: Path, through: date, *, record_path: Path | None = None, cal: S.Calendar | None = None,
-           now: datetime | None = None) -> dict:
-    """The sealed B₀ receipt from the run records under ``root``, examining sessions through ``through``."""
+def derive(root: Path, through: date, *, as_of: datetime | None = None, record_path: Path | None = None,
+           cal: S.Calendar | None = None) -> dict:
+    """The sealed B₀ receipt from the run records under ``root`` as of ``as_of`` (default: now), examining sessions
+    through ``through``."""
     cal = cal or S.RegularCalendar()
+    if as_of is not None and as_of.tzinfo is None:
+        raise ValueError("as_of must be time-zone aware")
+    as_of = (as_of or datetime.now(UTC)).astimezone(UTC)
     record_path = Path(record_path or QV.RECORD_PATH)
     record = QV.load(record_path)
-    all_runs = {p: _runs(root, p) for p in (EC.PRODUCER, PC.PRODUCER, UR.PRODUCER)}
+    col = list(lines(root, EC.PRODUCER, COLLECTOR_KINDS, as_of=as_of))
+    uni = list(lines(root, UR.PRODUCER, as_of=as_of))
+    all_runs = {EC.PRODUCER: _runs(col), PC.PRODUCER: _runs(lines(root, PC.PRODUCER, as_of=as_of)),
+                UR.PRODUCER: _runs(uni)}
+    col_records = [r for r, _ in col]
+    uni_ends = [r for r, _ in uni if r.get("kind") == "run_end"]
     sessions, b0 = [], None
     for s in candidate_sessions(all_runs, through, cal):
         row = {"session": s.isoformat(),
-               "collector": check_collector(root, record, all_runs[EC.PRODUCER], s, cal),
+               "collector": check_collector(col_records, record, all_runs[EC.PRODUCER], s, cal),
                "capture": check_capture(record, all_runs[PC.PRODUCER], s),
-               "universe_run": check_universe(root, record, all_runs[UR.PRODUCER], s)}
+               "universe_run": check_universe(uni_ends, record, all_runs[UR.PRODUCER], s)}
         row["all_three"] = all(row[k]["ok"] for k in ("collector", "capture", "universe_run"))
         sessions.append(row)
         if row["all_three"]:
@@ -249,7 +276,7 @@ def derive(root: Path, through: date, *, record_path: Path | None = None, cal: S
         "script_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
         "reads": "the three producers' run records (run_start and run_end lines) and the qualified-versions record; "
                  "no database, no price, no outcome, no holdout; writes nothing",
-        "derived_at": (now or datetime.now(UTC)).isoformat(),
+        "records_as_of": as_of.isoformat(),
         "sessions": sessions,
     })
 
@@ -305,8 +332,9 @@ def verify(receipt: Mapping, root: Path, *, record_path: Path | None = None, cal
                 if not left:
                     break
         why += [f"{rel}:{n}: no such line" for n in sorted(left)]
-    again = derive(root, date.fromisoformat(receipt["through"]), record_path=record_path, cal=cal)
-    strip = ("receipt_sha256", "derived_at", "script_sha256")
+    again = derive(root, date.fromisoformat(receipt["through"]), as_of=datetime.fromisoformat(receipt["records_as_of"]),
+                   record_path=record_path, cal=cal)
+    strip = ("receipt_sha256", "script_sha256")
     if {k: v for k, v in again.items() if k not in strip} != {k: v for k, v in receipt.items() if k not in strip}:
         why.append("the records derive a different receipt")
     if again["script_sha256"] != receipt.get("script_sha256"):
@@ -318,6 +346,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=None, help="the D1 run directory (default: $GRID_D1_RUN_DIR)")
     ap.add_argument("--through", type=date.fromisoformat, help="the last session to examine (derive)")
+    ap.add_argument("--as-of", type=datetime.fromisoformat, help="read the records as of this instant (derive; "
+                    "default: now)")
     ap.add_argument("--verify", type=Path, help="a receipt to verify against the records")
     args = ap.parse_args(list(argv) if argv is not None else None)
     root = args.root or (Path(os.environ["GRID_D1_RUN_DIR"]) if os.environ.get("GRID_D1_RUN_DIR") else None)
@@ -329,7 +359,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0 if not why else 1
     if args.through is None:
         ap.error("--through is required to derive")
-    print(json.dumps(derive(root, args.through), indent=1, ensure_ascii=False))
+    print(json.dumps(derive(root, args.through, as_of=args.as_of), indent=1, ensure_ascii=False))
     return 0
 
 

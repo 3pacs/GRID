@@ -41,9 +41,9 @@
    "intelligence/people_events_pipeline/rules.py": "b3d6b86c4dda5cc5ed5f7c1a3d59be2b8137f1d28c00d48adbdf9439a50d0167"
   }
  },
- "script_sha256": "c954e72c8b7d31abb5e44616da51f20b7f961f6f001cda615682520fd0f01042",
+ "script_sha256": "370bae21e7878d19f63f95a9a401280b25aa703c2ae628ab4063d0d103bc134d",
  "reads": "the three producers' run records (run_start and run_end lines) and the qualified-versions record; no database, no price, no outcome, no holdout; writes nothing",
- "derived_at": "2026-12-17T01:08:21.624453+00:00",
+ "records_as_of": "2026-12-17T01:14:14.268879+00:00",
  "sessions": [
   {
    "session": "2026-12-15",
@@ -2521,5 +2521,5 @@
    "all_three": true
   }
  ],
- "receipt_sha256": "7240bcec06f3be62cd43b0599a0efe00b0ceca43473b8794cebcf8aa51239532"
+ "receipt_sha256": "ddf297c034442da380645cb3dce34b1195e931b3b15b81e5935df34dd4644921"
 }

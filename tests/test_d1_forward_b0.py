@@ -90,7 +90,7 @@ def build(root: Path, *, capture: dict | None = None, capture_code: dict | None 
 
 
 def _derive(root: Path, through: date = S2) -> dict:
-    return B0.derive(root, through, now=NOW)
+    return B0.derive(root, through, as_of=NOW)
 
 
 # --------------------------------------------------------------------------------------------- B₀ = 2026-12-16
@@ -137,6 +137,8 @@ def test_it_stops_at_b0_and_a_short_through_finds_none(tmp_path: Path) -> None:
     ({"snapshot": {"before_deadline": False}}, "universe_run", "no OK snapshot before D"),
     ({"snap_code": {"files_sha256": {}, "revision": "c" * 40, "dirty": True}}, "universe_run",
      "no OK snapshot before D"),
+    ({"snap_code": _code(UR.PRODUCER_VERSION, dirty=True)}, "universe_run", "no OK snapshot before D"),
+    ({"snap_code": _code(UR.PRODUCER_VERSION)}, "universe_run", "no OK snapshot before D"),  # dirty unknown
     ({"skip": ("snapshot",)}, "universe_run", "no snapshot"),
     ({"skip": ("decide",)}, "universe_run", "no decide"),
     ({"decide_start": {"code": {"files_sha256": {}, "revision": "c" * 40, "dirty": True}}}, "universe_run",
@@ -229,8 +231,63 @@ def test_the_sealed_result_holds_its_seal_and_names_b0() -> None:
     body = {k: v for k, v in r.items() if k != "receipt_sha256"}
     assert r["receipt_sha256"] == hashlib.sha256(B0.canonical(body)).hexdigest()
     assert r["schema"] == B0.SCHEMA and r["b0"] == "2026-12-16" and r["through"] == "2026-12-16"
+    assert datetime.fromisoformat(r["records_as_of"]) > datetime(2026, 12, 17, 1, 1, tzinfo=UTC)
     assert r["script_sha256"] == hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
     assert [s["session"] for s in r["sessions"]] == ["2026-12-15", "2026-12-16"]
     assert [s["all_three"] for s in r["sessions"]] == [False, True]
     for v, named in r["record_named_files"].items():
         assert named == QV.entry(REC, v)["named_files"]
+
+
+# --------------------------------------------------------------------------------------------- as of the seal (R1)
+
+
+def test_a_later_run_leaves_the_receipt_verified(tmp_path: Path) -> None:
+    r = _derive(build(tmp_path))
+    later = datetime(2026, 12, 18, 15, 0, tzinfo=UTC)
+    # a hand capture of 12-15, and a later capture, snapshot, decide rerun and poll for 12-16, all after the seal
+    for rid, sess, sched in (("hand-1215", S1, False), ("hand-1216", S2, True)):
+        _run(tmp_path, PC.PRODUCER, PC.PRODUCER_VERSION, rid, later,
+             ("run_start", {"mode": "daily", "code": _code(PC.PRODUCER_VERSION)}),
+             ("run_end", {"mode": "daily", "scheduled": sched, "session": sess.isoformat(), "status": "FAILED",
+                          "before_deadline": False}))
+    _run(tmp_path, UR.PRODUCER, UR.PRODUCER_VERSION, "snap-late", later,
+         ("run_start", {"mode": "snapshot", "session": S2.isoformat(), "code": _code(UR.PRODUCER_VERSION, dirty=True)}),
+         ("run_end", {"mode": "snapshot", "session": S2.isoformat(), "status": "OK", "before_deadline": False}))
+    _poll(tmp_path, "poll-late", "2026-12-18T15:00:00+00:00", "2026-12-18T15:00:09+00:00", continuous=False)
+    assert B0.verify(r, tmp_path) == []
+    # derived now, the later runs are read (and the receipt differs), so the cut is what keeps it
+    now = B0.derive(tmp_path, S2, as_of=datetime(2026, 12, 19, tzinfo=UTC))
+    assert now["b0"] == "2026-12-16" and now["sessions"] != r["sessions"]
+
+
+def test_a_cited_line_edit_still_fails_verify_after_later_runs(tmp_path: Path) -> None:
+    r = _derive(build(tmp_path))
+    _poll(tmp_path, "poll-late", "2026-12-18T15:00:00+00:00", "2026-12-18T15:00:09+00:00")
+    path = next((tmp_path / PC.PRODUCER).glob("runs-*.jsonl"))
+    path.write_text(path.read_text(encoding="ascii").replace('"stored_new":10451', '"stored_new":10452'),
+                    encoding="ascii")
+    why = B0.verify(r, tmp_path)
+    assert any("does not hash as cited" in w for w in why) and "the records derive a different receipt" in why
+
+
+def test_lines_after_the_cut_are_not_read_even_for_the_collector_status(tmp_path: Path) -> None:
+    build(tmp_path, skip=("closing",))
+    _poll(tmp_path, "poll-1216-1945", "2026-12-17T00:45:05+00:00", "2026-12-17T00:45:12+00:00")  # at its own start
+    before = B0.derive(tmp_path, S2, as_of=datetime(2026, 12, 17, 0, 45, tzinfo=UTC))
+    after = B0.derive(tmp_path, S2, as_of=NOW)
+    assert before["sessions"][-1]["collector"]["status"] == "NOT_RUN" and after["b0"] == "2026-12-16"
+
+
+def test_as_of_the_present_it_reads_as_the_producers_own_status(tmp_path: Path) -> None:
+    build(tmp_path)
+    r = B0.derive(tmp_path, S2)
+    st = EC.session_status(tmp_path, S2)
+    col = r["sessions"][-1]["collector"]
+    assert (col["status"], col["reason"], col["closing_run_id"]) == (st.status, st.reason, st.closing_run_id)
+    assert r["sessions"][-1]["universe_run"]["decision_log_run_id"] == UR.decision_log(tmp_path, S2)
+
+
+def test_a_naive_as_of_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="time-zone aware"):
+        B0.derive(build(tmp_path), S2, as_of=datetime(2026, 12, 17))
