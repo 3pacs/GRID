@@ -87,7 +87,8 @@ from analysis import evidence_envelope as E
 from ingestion.d1_forward import reader as RD
 
 CARD_SCHEMA = "d1-research-card/1"
-RULES_VERSION = "d1-research-cards-v2"  # v2: the catalyst carries clock 1 from an EVENT_TIME link
+RULES_VERSION = "d1-research-cards-v3"  # v2: clock 1 from an EVENT_TIME link; v3: links that disagree give none
+EVENT_TIMES_DISAGREE = "EVENT_TIME_LINKS_DISAGREE"
 CARD = "CARD"
 ABSTENTION = "ABSTENTION"
 FAMILIES = ("D1-F1", "D1-F2")
@@ -274,12 +275,19 @@ def read_moves(engine: Any, histories: Iterable[E.EventHistory], at: datetime, a
 
 
 def _event_time(h: E.EventHistory) -> dict:
-    """Clock 1, the event date: from the last-known ``EVENT_TIME`` link (the filing's own period of report, read
-    from bytes its row commits to; ``analysis/d1_edgar_headers.py``), else unknown with the envelope's basis."""
+    """Clock 1, the event date: from the ``EVENT_TIME`` links (the filing's own period of report, read from bytes
+    its row commits to; ``analysis/d1_edgar_headers.py``), else unknown with the envelope's basis.
+
+    A revised event has a link per version. Links that read a date and disagree give no date
+    (``EVENT_TIME_LINKS_DISAGREE``; note 3 on #1751): neither version wins by order. Otherwise the last-known link
+    that read the date is shown; with no date read, the last-known link says why."""
     got = h.links_of(E.EVENT_TIME)
     if not got:
         return {"value": None, "basis": DE.BASIS["event_time"], "link_id": None}
-    x = max(got, key=lambda y: (y.known_at, y.link_id))
+    dated = [y for y in got if y.body["effective"]["value"] is not None]
+    if len({y.body["effective"]["value"] for y in dated}) > 1:
+        return {"value": None, "basis": EVENT_TIMES_DISAGREE, "link_id": None}
+    x = max(dated or got, key=lambda y: (y.known_at, y.link_id))
     return {"value": x.body["effective"]["value"], "basis": x.body["basis"], "link_id": x.link_id}
 
 

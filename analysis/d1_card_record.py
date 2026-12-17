@@ -51,8 +51,10 @@ it was posted again with its new hash (the earlier anchor still holds the old on
 
 The anchor proves a hash, and the time the hub received it (its ``created_at``, the hub's clock): the cards of a
 run are proven recorded before their outcome window only if the hub had the run's hash before that window opened.
-``--check-vault`` counts the cards whose record says "before" but whose anchor came later (``unproven_cards``,
-``anchored_after_window``). It reports them and does not fail on them: a hub outage makes them too.
+``--check-vault`` counts the cards whose record says "before" but whose anchor does not prove it
+(``unproven_cards``): those of runs anchored too late (``anchored_late``) and those of runs not anchored at all
+(``not_anchored``). It reports them and does not fail on them: a hub outage makes them too. A report that says
+cards were "recorded before outcomes" should count only ``proven_before_window`` and show the rest beside it.
 
 **Command** (it prints what is recorded, and how many run ends wait for the hub)::
 
@@ -442,7 +444,8 @@ def main(argv: Iterable[str] | None = None, *, out: Any = None, reporter: Report
         check = check_anchors(root, vault_texts(a.check_vault))
         line["anchors"] = {k: check[k] for k in ("counts", "unknown_runs", "intact", "problems", "unproven_cards")}
         line["anchors"]["not_anchored"] = [r["run_id"] for r in check["runs"] if r["state"] != ANCHORED]
-        line["anchors"]["anchored_after_window"] = [r["run_id"] for r in check["runs"] if r["timing"]["unproven"]]
+        line["anchors"]["anchored_late"] = [r["run_id"] for r in check["runs"]  # note 1 on #1752
+                                            if r["state"] == ANCHORED and r["timing"]["unproven"]]
         rc = rc or (0 if check["intact"] else 1)
     out.write(json.dumps(line, sort_keys=True, default=str) + "\n")
     return rc

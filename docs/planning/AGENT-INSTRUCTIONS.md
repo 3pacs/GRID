@@ -140,12 +140,12 @@ You are the reasoning engine. Here's what you get asked to do:
 
 ## For Codex Agent (AstroGrid)
 
-Check .coordination.md before touching any files.
+Check `.coordination/` (and `.coordination.md`, frozen history up to 2026-12-17) before touching any files.
 Your branch: `codex/astrogrid-dedup`
 Your domain: `astrogrid/`, `astrogrid_web/`, `astrogrid_shared/`
 
 When ready to merge:
-1. Update .coordination.md
+1. Add or update the pull request's own file under `.coordination/` (rule in `AGENTS.md`); add nothing to `.coordination.md`
 2. Create PR targeting main
 3. Claude Code will review and merge
 
@@ -159,5 +159,5 @@ When ready to merge:
 4. **Trust scores are earned, not assigned**: accuracy over time determines weight
 5. **The system improves itself**: scanner weights, thesis models, source priorities all evolve
 6. **Never present estimates as facts**: LLM guesses are clearly labeled
-7. **Check .coordination.md before every commit**: don't step on other agents
+7. **Check `.coordination/` and `.coordination.md` before every commit**: don't step on other agents
 8. **Graceful degradation**: if an LLM/API/DB is down, continue with what you have
