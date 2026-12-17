@@ -286,7 +286,10 @@ def test_an_amendment_links_to_the_one_earlier_8k_of_its_filer_and_period(tmp_pa
     assert x.ids == (DE.event_id(A8K),) and x.body["basis"] == HD.AMENDS_ONE
     assert x.body["effective"] == {"value": date(2026, 12, 15), "basis": HD.PERIOD}
     assert [o["row_sha256"] for o in x.body["source"]["originals"]] == [store["rows"][A8K][0]["row_sha256"]]
-    assert [y.kind for y in _links(tmp_path)[A8K]] == [E.EVENT_TIME]  # the original gains no link
+    back = [y for y in _links(tmp_path)[A8K] if y.kind == E.AMENDED_BY]  # the original sees it too
+    assert sorted(y.kind for y in _links(tmp_path)[A8K]) == [E.AMENDED_BY, E.EVENT_TIME]
+    assert [(y.ids, y.body["basis"], y.known_at) for y in back] == [((DE.event_id(A8KA),), HD.AMENDS_ONE, x.known_at)]
+    assert back[0].link_class == E.INFERRED and x.link_class == E.INFERRED
 
 
 @pytest.mark.parametrize("case", ["other_period", "other_filer", "later_8k", "none"])
@@ -401,7 +404,7 @@ def test_the_card_carries_clock_1_from_the_link(tmp_path: Path, store: dict) -> 
     got = RC.card_of(with_link, FAR)
     assert E.canonical(got["body"]["catalyst"]["event_time"]) == {
         "value": "2026-12-15", "basis": HD.PERIOD, "link_id": x.link_id}
-    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v3"
+    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v4"
     with pytest.raises(E.EnvelopeError):
         RC.card_of(with_link, x.known_at - timedelta(seconds=1))  # a link known after the cutoff is refused
 
@@ -615,3 +618,18 @@ def test_a_later_unread_version_does_not_blank_the_date(tmp_path: Path, store: d
     h = E.EventHistory(DE.event_id(A8K), "MISSING", (), None, "", links, "")
     got = E.canonical(RC.card_of(h, FAR)["body"]["catalyst"]["event_time"])
     assert got == {"value": "2026-12-15", "basis": HD.PERIOD, "link_id": dated.link_id}
+
+
+
+def test_an_ambiguous_amendment_puts_an_amended_by_link_on_every_candidate(tmp_path: Path, store: dict) -> None:
+    _setup(tmp_path, store)
+    _setup(tmp_path, store, acc=A8K2, t=T0 + timedelta(hours=2))
+    _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
+    _run(tmp_path, store)
+    links = _links(tmp_path)
+    for acc in (A8K, A8K2):
+        (back,) = [y for y in links[acc] if y.kind == E.AMENDED_BY]
+        assert back.ids == (DE.event_id(A8KA),) and back.body["basis"] == HD.AMENDS_MANY
+    _setup(tmp_path, store, acc=A8KA2, form="8-K/A", t=T0 + timedelta(days=2), period="20261201")
+    _run(tmp_path, store, run_id="h2")
+    assert not [y for y in _links(tmp_path).get(A8KA2, ()) if y.kind == E.AMENDED_BY]  # an amendment is no original

@@ -36,6 +36,11 @@ with a basis), what it is effective for, and the exact record it came from. A li
 version id read before the link exists is the same after it, and history stays a prefix of later history. A link
 is content-addressed (``link_id``) like a version.
 
+**What a link is** (#1130 item 2). Each kind has one class (:data:`LINK_CLASS`): observed in the source, joined
+from reference data, ownership, financing, or merely inferred. A link has a source record, the instant it was known,
+what it is effective for, and a basis that says how strong it is. A read at C uses only links known by C, so history
+never sees a relationship discovered later. A link is never causal evidence by itself.
+
 **Point in time.** :func:`check_known_by` refuses a version with a clock after the read's cutoff, and
 :func:`check_link_known_by` a link known after it. Clock 1 (event time) is exempt: a filing may announce an event
 dated after the cutoff, and that date is known at the cutoff (review note 3 on #1742). The adapter reads only
@@ -281,12 +286,28 @@ def is_prefix(earlier: EventHistory, later: EventHistory) -> bool:
 
 #: Link kinds. ``SECURITY``: the security an event's filers are linked to. ``EVENT_TIME``: clock 1 read later from
 #: the source's own bytes (``effective.value`` is the event date, or None with the basis saying why). ``AMENDS``: the
-#: earlier event an amendment is taken to amend (``ids``), with the basis of that inference.
+#: earlier event an amendment is taken to amend (``ids``), with the basis of that inference. ``AMENDED_BY``: the same
+#: inference seen from the original, so the original's own history knows an amendment may name it.
 SECURITY = "SECURITY"
 EVENT_TIME = "EVENT_TIME"
 AMENDS = "AMENDS"
-LINK_KINDS = (SECURITY, EVENT_TIME, AMENDS)
+AMENDED_BY = "AMENDED_BY"
+LINK_KINDS = (SECURITY, EVENT_TIME, AMENDS, AMENDED_BY)
 LINK_REQUIRED = ("ids", "basis", "known_at", "known_at_basis", "effective", "source")
+
+#: What kind of relationship a link records (#1130 item 2). ``OBSERVED``: read from the source document itself.
+#: ``REFERENCE``: joined from reference data as of a date (the security master an issuer's filers map to). ``OWNERSHIP``
+#: and ``FINANCING``: a holding or a lending relationship, observed in a filing; no v1 link is either (D0 §5.1 leaves
+#: business, ownership and financing relationships out of D1 v1), and the names are reserved so no link claims them
+#: loosely. ``INFERRED``: a rule's candidate, never observed. The class follows from the kind, so it is not part of a
+#: link's body and does not change its id.
+OBSERVED = "OBSERVED"
+REFERENCE = "REFERENCE"
+OWNERSHIP = "OWNERSHIP"
+FINANCING = "FINANCING"
+INFERRED = "INFERRED"
+LINK_CLASSES = (OBSERVED, REFERENCE, OWNERSHIP, FINANCING, INFERRED)
+LINK_CLASS = {SECURITY: REFERENCE, EVENT_TIME: OBSERVED, AMENDS: INFERRED, AMENDED_BY: INFERRED}
 
 
 @dataclass(frozen=True)
@@ -306,9 +327,13 @@ class Link:
     def known_at(self) -> datetime:
         return self.body["known_at"]
 
+    @property
+    def link_class(self) -> str:
+        return LINK_CLASS[self.kind]
+
     def record(self) -> dict:
-        return {"schema": ENVELOPE_SCHEMA, "link_id": self.link_id, "kind": self.kind, "subject": self.subject,
-                "body": canonical(self.body)}
+        return {"schema": ENVELOPE_SCHEMA, "link_id": self.link_id, "kind": self.kind, "class": self.link_class,
+                "subject": self.subject, "body": canonical(self.body)}
 
 
 def link_problems(kind: str, subject: str, body: Mapping[str, Any]) -> list[str]:

@@ -73,14 +73,17 @@ def test_clock_1_and_the_amendment_come_from_the_kept_bytes_and_show_only_after_
     assert got["counts"] == {HD.DISK: 2, "written": 2}
     links, problems = DE.all_links(tmp_path, ST.db_now(db) + timedelta(seconds=5), [EC.PRODUCER_VERSION])
     assert problems == []
-    (et,) = links[ACC]
-    assert et.kind == E.EVENT_TIME and et.body["effective"]["value"].isoformat() == "2027-02-26"
+    (et,) = [x for x in links[ACC] if x.kind == E.EVENT_TIME]
+    assert et.body["effective"]["value"].isoformat() == "2027-02-26"
     amends = [x for x in links[ACCA] if x.kind == E.AMENDS]
     assert [x.ids for x in amends] == [(DE.event_id(ACC),)] and amends[0].body["basis"] == HD.AMENDS_ONE
+    (back,) = [x for x in links[ACC] if x.kind == E.AMENDED_BY]  # the original learns of its amendment
+    assert back.ids == (DE.event_id(ACCA),) and back.known_at == amends[0].known_at
     at = max(x.known_at for v in links.values() for x in v) + timedelta(seconds=5)
     hs = {h.event_id: h for h in DE.read_histories(db, lo, hi, at, [EC.PRODUCER_VERSION], links=links)}
     card = RC.card_of(hs[DE.event_id(ACC)], at)
     assert E.canonical(card["body"]["catalyst"]["event_time"])["value"] == "2027-02-26"
+    assert [c["kind"] for c in card["body"]["mechanism"]["counterexamples"]] == ["AN_8K_A_MAY_AMEND_IT"]
     early, _ = DE.all_links(tmp_path, before, [EC.PRODUCER_VERSION])
     assert early == {}  # a read before the header run knows no period
 
