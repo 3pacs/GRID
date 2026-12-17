@@ -377,8 +377,7 @@ read from a published schedule. A date the session table cannot derive is left o
   one-day-early start when the second Friday before a meeting is a federal holiday is not modelled; no stored
   meeting from 2017 on meets it.
 - **Backfilled rows.** The session table is the calendar as known now. A forward record lists what was known that
-  day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09) or an expiry
-  moved by a holiday that did not exist yet (Juneteenth before 2022).
+  day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09).
 - **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, and the FOMC list runs
   to 2027-11-17 while the six FRED lists end in December 2026. From January 2027 `events.status` stays `ok` with no
   CPI, PPI, payrolls, GDP, PCE or retail-sales date ahead. `release_coverage` shows it sooner: on the checked-in

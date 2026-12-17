@@ -30,8 +30,7 @@ statement days before 2017 get no window. The policy also starts the window a da
 before the meeting is a federal holiday; no stored meeting from 2017 on meets that case, and it is not modelled.
 
 The session table is today's knowledge of the calendar. For a forward record that is what was known; in a backfilled
-record ``flow_events`` can list a closure that had not been announced on that day (2018-12-05, 2025-01-09) or an
-expiry moved by a holiday that did not exist yet (Juneteenth before 2022).
+record ``flow_events`` can list a closure that had not been announced on that day (2018-12-05, 2025-01-09).
 
 Not here, because each needs a published source rather than a rule: the Treasury refunding and auction schedule and
 official release times of day.
