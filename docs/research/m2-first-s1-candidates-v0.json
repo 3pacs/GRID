@@ -128,6 +128,7 @@
     "steps": [
       "owner's go on #960 naming the candidate ID",
       "research owner commits that record with status REGISTERED and concrete dates, sha256 pinned by a test; later edit = new registration on new data",
+      "refuse any candidate whose registration_hold.registrable is false (M2-DUR-1 today); clearing the hold needs a reviewed revision of the record",
       "study code PR, fixture-tested (S3 canaries), reviewed by the independent reviewer session; tree sha256 recorded before W0; code change after W0 = abandonment = failure",
       "optional E3A genesis and proposed record: the owner's decision"
     ],
@@ -375,7 +376,7 @@
     },
     {
       "id": "M2-DUR-1",
-      "status": "PROPOSED",
+      "status": "PROPOSED_ON_HOLD",
       "registration_hold": {
         "state": "HOLD_PENDING_TLT_SOURCE",
         "registrable": false,
@@ -405,20 +406,8 @@
         "decision_instant": "15 min before the open of t+1"
       },
       "lever": {
-        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1 from YF:TLT:adj_close (source not yet named: see registration_hold); each label its latest SUCCESS vintage pulled at or before the decision instant (LATEST_AS_OF, as read_window_known_at); label t's vintage must be a completed close pulled after t's close (read_completed_closes boundary); otherwise EXCLUDED_INPUT",
-        "why_not_one_pull": "yfinance_pull rewrites an earlier label only when its value or payload changed, so a pull after t's close normally carries t alone; metadata only (labels, sources, pull timestamps, no values), 239 sessions of 2026: one pull held t and t-1 between t's close and the next decision instant on 38",
-        "availability_measured": {
-          "2026_sessions": 239,
-          "t_completed_by_next_decision_instant": 155,
-          "jan_feb": "0 of 39 (before the daily capture)",
-          "sep_to_mid_dec": "71 of 75",
-          "oct_to_mid_dec": "53 of 53"
-        },
-        "ex_dividend_rule": "Tiingo restates earlier adj_close when a dividend goes ex; the writer rewrites changed labels, so the pull that first holds t's completed close also rewrites t-1 on TLT's ex-date and the two latest vintages share a basis; checked at the look from pull timestamps only: a t-1 vintage pulled before t's and rewritten by a later pull (after the decision instant) is BASIS_RESTATED_LATE, counted, fire kept as decided",
-        "sensitivities": [
-          "drop BASIS_RESTATED_LATE fires",
-          "drop fires decided on the first NYSE session of a calendar month (TLT's usual ex-date; assumed, not read)"
-        ],
+        "x_t": "TLT daily total return on t; source, vintage rule, completed-close boundary and dividend handling not yet defined (see registration_hold); no usable value at the decision instant -> EXCLUDED_INPUT",
+        "withdrawn": "revision 2 sub-rules (one-pull analysis, 2026 yfinance availability counts, ex-dividend rewrite rule and BASIS_RESTATED_LATE) do not hold for either 2027 writer; the source-naming revision replaces them and re-measures availability from metadata",
         "z_t": "trailing-robust/1 daily-fast robust z vs the same-rule returns of the 252 sessions strictly before t (min 120), as known at the decision instant (intelligence/regime/baseline.py)",
         "fire": "|z_t| >= 1.0"
       },
@@ -470,7 +459,7 @@
           "custody fixtures (shared.d1_custody): a non-fund request, a write, and a request starting before W0 each raise; TLT is a non-fund request; the beta window never reaches before W0",
           "a second stored version of a fund bar leaves the result unchanged",
           "two pulls with the same labels: latest at or before the instant",
-          "an ex-date pull rewriting t-1 alongside t gives the same-basis ratio; a late restatement after the instant counts BASIS_RESTATED_LATE"
+          "the dividend-basis fixture comes with the revision that names the source"
         ],
         "clocks": "TLT label t (1), its pull (3, standing in for availability forward, D0 §2.3), decision instant (6)"
       },
@@ -769,7 +758,10 @@
   ],
   "recommendation": {
     "first": "M2-PUB-1",
-    "second": "M2-DUR-1",
+    "second": {
+      "id": "M2-DUR-1",
+      "pending": "the TLT source (registration_hold); not registrable until cleared by a reviewed revision"
+    },
     "third": "M2-LIQ-1",
     "why": [
       "fixed look 2027-07-15, about seven months after registration, against 18-36 months for the others",
