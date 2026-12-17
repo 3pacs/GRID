@@ -642,6 +642,11 @@ sudo systemctl enable --now grid-d1-research-cards.timer
   `d1run analysis.d1_card_record --check-vault <clone>`. `anchors.intact` is `true` when every run end is anchored
   with its own hash. `MISMATCH` is a run end rewritten after it was anchored; `UNKNOWN_RUN` is an anchored run that
   the record no longer has. Both are red: stop, and keep the files as they are.
+- **The anchors' times.** The same line gives `anchors.unproven_cards` and `anchors.anchored_after_window`: cards the
+  record says were written before their outcome window opened, but whose run's hash reached the hub (its post's
+  `created_at`) only after that. This does not make the command fail: a hub outage or a late hand start makes it too.
+  It is the owner's call who runs this check and how often. A non-zero count on a run posted on time is a reason to
+  look at that run before using its cards.
 
 **After a hand decide** (§7), start the unit by hand at once (`sudo systemctl start grid-d1-research-cards.service`),
 so the session's cards are on record before the next open, not at the next 20:15. A hand start is allowed: it writes

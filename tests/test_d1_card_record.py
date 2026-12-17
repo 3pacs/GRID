@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from analysis import d1_research_cards as RC
 from ingestion.d1_forward import morning_check as MC
 from ingestion.d1_forward import store as ST
 from ingestion.d1_forward import universe_run as UR
-from tests.test_d1_event_envelopes import ACC1, decide_run, decision, read, row
+from tests.test_d1_event_envelopes import ACC1, SESSION, decide_run, decision, read, row
 from tests.test_d1_research_cards import AT, PERMA, hist
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -490,3 +491,113 @@ def test_the_command_posts_pending_ends_and_checks_the_vault(tmp_path: Path) -> 
     out = io.StringIO()
     assert CR.main(["--run-dir", str(tmp_path), "--witness"], out=out, reporter=Hub(spool=True)) == 1
     assert json.loads(out.getvalue())["witness"]["failed"] == ["c3"]
+
+
+def test_a_record_rewritten_and_posted_again_under_the_same_run_id_still_mismatches(tmp_path: Path) -> None:
+    # note 1 on #1750: rewrite the record, delete the witness notes, and the witness posts the new hash under the
+    # same run id; the earlier anchor holding the old hash is the whole defence
+    two_runs(tmp_path)
+    first = Hub()
+    CR.deliver(tmp_path, first, run_id="w1")
+    (path,) = (tmp_path / CR.PRODUCER).glob("runs-*.jsonl")
+
+    def flip(body: dict) -> None:
+        if body.get("kind") == "card" and body["run_id"] == "c2":
+            body["card_kind"] = RC.ABSTENTION
+
+    _rewrite(path, flip)
+    shutil.rmtree(tmp_path / CR.WITNESS)
+    second = Hub()
+    assert CR.deliver(tmp_path, second, run_id="w2")["delivered"] == ["c1", "c2"]
+    assert CR.check_anchors(tmp_path, _texts(second))["intact"] is True  # the new posts alone agree with the disk
+    got = CR.check_anchors(tmp_path, _texts(first) + _texts(second))
+    assert [r["state"] for r in got["runs"]] == [CR.ANCHORED, CR.MISMATCH] and got["intact"] is False
+
+
+def _vault(tmp_path: Path, posts: dict[str, str], created: str = "2026-12-17T02:00:00Z") -> Path:
+    vault = tmp_path / "vault"
+    for slug, text in posts.items():
+        f = vault / "00-Agent-Reports" / "2026-12-17" / f"{CR.WITNESS_AGENT}__host-a__{slug}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(framed(text, created), encoding="utf-8")
+    return vault
+
+
+def framed(text: str, created: str) -> str:
+    """A post as the vault holds it: the hub's front matter, then the body."""
+    return f"---\nagent: {CR.WITNESS_AGENT}\nhost: host-a\nslug: s\ncreated_at: {created}\n---\n\n{text}"
+
+
+def test_only_this_record_s_posts_are_read_from_the_vault(tmp_path: Path) -> None:
+    # note 3 on #1750: another agent's report that quotes an anchor line is not an anchor
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    vault = _vault(tmp_path, hub.posts)
+    ends, _ = CR.run_ends(tmp_path)
+    forged = CR.anchor_line({**ends[1], "run_end_sha256": "0" * 64})
+    day = vault / "00-Agent-Reports" / "2026-12-17"
+    (day / "codex__host-b__review-of-card-record-c2.md").write_text(framed(f"quoted:\n{forged}\n", "x"))
+    (day / f"{CR.WITNESS_AGENT}__host-a__notes.md").write_text(framed(forged, "x"))  # not a run-end post
+    assert len(CR.vault_texts(vault)) == 2
+    assert CR.check_anchors(tmp_path, CR.vault_texts(vault))["intact"] is True
+
+
+def test_the_anchor_proves_a_card_recorded_before_its_window_only_if_the_hub_had_it_first(tmp_path: Path) -> None:
+    # note 2 on #1750: c1's card has no day 0 (no window); c2's card's window opens 09:30 New York on 2026-12-17
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    opens = CR.outcome_window_opens(SESSION)
+    for created, proven in ((opens - timedelta(minutes=1), 1), (opens, 0), (opens + timedelta(hours=1), 0)):
+        texts = [framed(t, ST._iso(created)) for t in _texts(hub)]
+        got = CR.check_anchors(tmp_path, texts)
+        c1, c2 = (r["timing"] for r in got["runs"])
+        assert c1 == {"anchored_at": ST._iso(created), "cards": 1, "claimed_before_window": 0,
+                      "proven_before_window": 0, "unproven": 0}
+        assert c2["claimed_before_window"] == 1 and c2["proven_before_window"] == proven
+        assert got["unproven_cards"] == 1 - proven and got["intact"] is True  # a hash check, not a time check
+    got = CR.check_anchors(tmp_path, _texts(hub))  # no front matter: no time proven
+    assert got["runs"][1]["timing"]["anchored_at"] is None and got["unproven_cards"] == 1
+
+
+@pytest.mark.parametrize("front", ["---\ncreated_at: 2026-12-17T02:00:00\n---\n", "---\ncreated_at: soon\n---\n",
+                                   "created_at: 2026-12-17T02:00:00Z\n", ("---\nslug: s\n---\ncreated_at: "
+                                   "2026-12-17T02:00:00Z\n")])
+def test_only_a_utc_created_at_in_the_front_matter_times_an_anchor(front: str) -> None:
+    assert CR._created_at(front + "body") is None
+    assert CR._created_at("---\na: b\ncreated_at: 2026-12-17T02:00:00Z\n---\nbody") == datetime(
+        2026, 12, 17, 2, 0, tzinfo=UTC)
+
+
+def test_the_command_lists_runs_anchored_after_their_window_and_still_passes(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    late = ST._iso(CR.outcome_window_opens(SESSION) + timedelta(days=1))
+    out = io.StringIO()
+    assert CR.main(["--run-dir", str(tmp_path), "--check-vault", str(_vault(tmp_path, hub.posts, late))],
+                   out=out) == 0
+    got = json.loads(out.getvalue())["anchors"]
+    assert got["anchored_after_window"] == ["c2"] and got["unproven_cards"] == 1 and got["intact"] is True
+
+
+def test_a_run_is_timed_by_its_earliest_anchor_of_the_current_hash_and_a_mismatch_is_not_timed(
+        tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    opens = CR.outcome_window_opens(SESSION)
+    early, late = ST._iso(opens - timedelta(hours=1)), ST._iso(opens + timedelta(hours=1))
+    posts = _texts(hub)
+    got = CR.check_anchors(tmp_path, [framed(t, late) for t in posts] + [framed(t, early) for t in posts])
+    assert got["runs"][1]["timing"]["anchored_at"] == early and got["unproven_cards"] == 0  # a repost is no later
+    (path,) = (tmp_path / CR.PRODUCER).glob("runs-*.jsonl")
+    _rewrite(path, lambda body: body.update(card_kind=RC.ABSTENTION) if body.get("run_id") == "c2"
+             and body.get("kind") == "card" else None)
+    shutil.rmtree(tmp_path / CR.WITNESS)
+    again = Hub()
+    CR.deliver(tmp_path, again, run_id="w2")
+    got = CR.check_anchors(tmp_path, [framed(t, early) for t in posts] + [framed(t, late) for t in _texts(again)])
+    c2 = got["runs"][1]
+    assert c2["state"] == CR.MISMATCH and c2["timing"]["anchored_at"] is None and c2["timing"]["unproven"] == 1
