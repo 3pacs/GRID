@@ -24,6 +24,10 @@ outside the hash.
   D found every input proven by D, the security listed and above the floor, and a non-zero day-0 move.
 
 Otherwise the record is an abstention, and every reason that applies is listed, in a fixed order.
+``NOT_DECIDED_BY_CUTOFF`` is listed only for an event the universe run could decide: an event already out on its
+form or family is never decided, so it does not count there too. When an event has more than one security link,
+the last-known one is shown; if they do not all say the same (ids, basis and decision), the record abstains with
+``SECURITY_LINKS_DISAGREE``.
 
 **What a record carries** (#1131's first acceptance item; contract §5.1 and §5.6):
 
@@ -46,9 +50,11 @@ Otherwise the record is an abstention, and every reason that applies is listed, 
 
 **Command** (read-only; one ``run`` line, then one ``{"kind": "record", "record": ...}`` line per event)::
 
-    python -m analysis.d1_research_cards --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR]
+    python -m analysis.d1_research_cards --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR] [--record]
 
-Arguments as for ``python -m analysis.d1_event_envelopes``.
+Arguments as for ``python -m analysis.d1_event_envelopes``. ``--record`` also appends every new card version to the
+durable card record (``analysis/d1_card_record.py``) under the run directory, and the run line reports what was
+written; without it nothing is written. A record that cannot be written exits 1 after printing the records.
 """
 
 from __future__ import annotations
@@ -57,6 +63,7 @@ import argparse
 import hashlib
 import json
 import sys
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -104,8 +111,9 @@ NOT_A_D1_FAMILY = "NOT_A_D1_FAMILY"
 NOT_DECIDED_BY_CUTOFF = "NOT_DECIDED_BY_CUTOFF"
 NO_SECURITY_AT_D = "NO_SECURITY_AT_D"
 NOT_READ_AT_D = "NOT_READ_AT_D"
-REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF, NO_SECURITY_AT_D,
-           NOT_READ_AT_D)
+SECURITY_LINKS_DISAGREE = "SECURITY_LINKS_DISAGREE"
+REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF,
+           SECURITY_LINKS_DISAGREE, NO_SECURITY_AT_D, NOT_READ_AT_D)
 
 
 class CardError(ValueError):
@@ -127,8 +135,16 @@ def _us(a: datetime | None, b: datetime | None) -> int | None:
 
 
 def _security(h: E.EventHistory) -> E.Link | None:
+    """The last-known security link (the latest ``known_at``, then the link id), whatever order the links came
+    in. :func:`abstention_reasons` refuses a card when the links do not all say the same thing."""
     links = h.links_of(E.SECURITY)
-    return links[-1] if links else None
+    return max(links, key=lambda x: (x.known_at, x.link_id)) if links else None
+
+
+def _says(x: E.Link) -> str:
+    """What a security link says about the event: its ids, basis and decision (not its run or line hashes)."""
+    return json.dumps(E.canonical({"ids": list(x.ids), "basis": x.body["basis"], "decision": x.body["decision"]}),
+                      sort_keys=True)
 
 
 def abstention_reasons(h: E.EventHistory) -> list[dict]:
@@ -147,9 +163,17 @@ def abstention_reasons(h: E.EventHistory) -> list[dict]:
         if et["d1_family"] not in FAMILIES:
             out.append({"reason": NOT_A_D1_FAMILY, "family": et["d1_family"], "items": et["items"]})
     sec = _security(h)
+    structural = any(r["reason"] in (NOT_AN_8K, NOT_A_D1_FAMILY) for r in out)
     if sec is None:
-        out.append({"reason": NOT_DECIDED_BY_CUTOFF})
+        # The universe run decides only 8-Ks in a D1 family, so an event already out on its form or family is
+        # never decided: listing NOT_DECIDED_BY_CUTOFF for it too would inflate that count (note 4 on #1746).
+        if not structural:
+            out.append({"reason": NOT_DECIDED_BY_CUTOFF})
     else:
+        says = {_says(x) for x in h.links_of(E.SECURITY)}
+        if len(says) > 1:
+            out.append({"reason": SECURITY_LINKS_DISAGREE, "links": len(h.links_of(E.SECURITY)),
+                        "distinct": len(says)})
         d = sec.body["decision"]
         if not sec.ids:
             out.append({"reason": NO_SECURITY_AT_D, "class": d.get("class"), "decision_reason": d.get("reason")})
@@ -257,7 +281,7 @@ def summary(records: Sequence[Mapping[str, Any]]) -> dict:
             "cards_by_family": dict(sorted(fam.items()))}
 
 
-CODE = (*DE.CODE, "analysis/d1_research_cards.py")
+CODE = (*DE.CODE, "analysis/d1_research_cards.py", "analysis/d1_card_record.py")
 
 
 def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Sequence[str] | None = None,
@@ -267,6 +291,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
     p.add_argument("--to", dest="hi", type=date.fromisoformat, required=True)
     p.add_argument("--at", type=datetime.fromisoformat, default=None, help="the cutoff C (aware ISO instant)")
     p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
+    p.add_argument("--record", action="store_true", help="append new card versions to the durable card record")
     a = p.parse_args(list(argv) if argv is not None else None)
     out = out or sys.stdout
     if a.hi <= a.lo:
@@ -293,14 +318,28 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
             root = None
     links, link_problems = DE.decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
     records = cards(DE.read_histories(engine, lo, hi, at, accepted, links=links), at)
+    code = ST.code_identity(CODE)
+    rec_result: dict | None = None
+    if a.record:
+        from analysis import d1_card_record as CR
+
+        if root is None:
+            rec_result = {"error": "NO_RUN_DIR"}
+        else:
+            run_id = f"cards-{at.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+            try:
+                rec_result = CR.record(root, records, run_id=run_id, cutoff=at, db_now=lambda: ST.db_now(engine),
+                                       code=code, accepted=accepted)
+            except (CR.CardRecordError, ST.D1StoreError) as exc:  # Busy is a D1StoreError
+                rec_result = {"error": f"{type(exc).__name__}: {exc}"}
     run = {"kind": "run", "schema": CARD_SCHEMA, "rules": RULES_VERSION, "cutoff": at.isoformat(),
            "acceptance_from": lo.isoformat(), "acceptance_to": hi.isoformat(), "accepted_producers": list(accepted),
            "links_read": root is not None and not link_problems, "link_problems": link_problems,
-           "code": ST.code_identity(CODE), "summary": summary(records)}
+           "code": code, "summary": summary(records), "recorded": rec_result}
     out.write(json.dumps(run, sort_keys=True) + "\n")
     for r in records:
         out.write(json.dumps({"kind": "record", "record": r}, sort_keys=True) + "\n")
-    return 0
+    return 1 if rec_result is not None and "error" in rec_result else 0
 
 
 if __name__ == "__main__":  # pragma: no cover
