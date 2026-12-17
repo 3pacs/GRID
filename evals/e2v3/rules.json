@@ -1,0 +1,47 @@
+{
+  "version": "e2-v3",
+  "status": "PROPOSAL",
+  "approved_by": "PENDING",
+  "builds_on": "e2-v1",
+  "contract": "d0-contract-v0 revision 10, section 10.9 rules 6, 7 and 8; section 5.3",
+  "registration_note": "A proposal: nothing here is activated. The rule is fixed by this version's released manifest hash before W0 (rule 8). e2-v1's rules, streams and cost model are unchanged and are not repeated here.",
+  "rules": {
+    "d1.top_minus_declare_all.v1": {
+      "applies_to": "call.kind == d1_event; one cell = (family, horizon), read once at its registered look (rule 7)",
+      "statistic": "mean net excess return of the cell's resolved top-quintile events minus the mean over all its resolved read events (declare-all)",
+      "net_excess_return": "side * (stock total return - sector ETF total return) - 2 * cost; SPY-relative is reported alongside, the same way",
+      "return_basis": "total return from the entry open (day +1) to the exit close (day +h) on raw bars; a split or cash dividend counts only if its ex-date is after the entry session and on or before the exit session; a split multiplies the shares held, a cash dividend is reinvested at its ex-date close",
+      "cost_bp_per_side": 10,
+      "sensitivity_cost_bp_per_side": 25,
+      "top_quintile": 5,
+      "bootstrap": {
+        "method": "two_way_cluster_pigeonhole",
+        "clusters": ["event_week", "issuer_cik"],
+        "n_boot": 10000,
+        "seed": 20261107,
+        "rng": "e2-v1 splitmix64 started at the seed; replicate b uses draws b*(W+I) .. b*(W+I)+W+I-1: the first W pick weeks, the next I pick issuers, each index = draw mod its count; weeks and issuers in ascending order",
+        "one_sided_level": "0.9875",
+        "lower_bound": "the order statistic floor(0.0125 * (n_boot - 1)) of the replicates sorted ascending; a replicate with no top-quintile weight sorts lowest"
+      },
+      "event_week": "the Monday-to-Sunday calendar week that contains the event's day 0 (rule 6)",
+      "floors": {"top_quintile_events": 200, "top_quintile_event_weeks": 60},
+      "exclusion_limit": "0.10",
+      "economic_threshold": {"5": "0.005", "20": "0.01"},
+      "capacity_share_of_median_dollar_volume": "0.01"
+    }
+  },
+  "streams": {
+    "d1_forward_v1": {
+      "format": "e2-stream-v1",
+      "adapter": null,
+      "adapter_note": "No adapter is wired: reading the live log, under e2-v1's chain verification, is a later version and an owner activation step.",
+      "prereg_sha256": "abf712c4c18ce6bfe3a3c562d9b9118d82f1aed06b5ba257d0f355c845f7c5dc",
+      "prereg_source": "docs/research/d0-contract-revision-10.applied.json body_sha256 (revision 10, signed 2026-12-13)",
+      "hypotheses": {"D1-F1": "D1-F1-FWD", "D1-F2": "D1-F2-FWD"},
+      "horizons": [5, 20],
+      "rule_id": "d1.top_minus_declare_all.v1",
+      "disclosure": "sealed_until_look",
+      "disclosure_note": "Each family x horizon cell is read once, at the first session its registered trigger is met (rule 7). No outcome, mean or bound of a cell is published before its look; activity counts may be."
+    }
+  }
+}

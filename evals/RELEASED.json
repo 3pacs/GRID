@@ -234,6 +234,17 @@
       "released_in": "GRID #1730 (draft; merge pending)",
       "approved_by": "Anik (owner) signed off 2026-12-16: E2 v2, cost model e2-costs-v2 with the options class us_equity_option_0dte (\"yea sign off\", after the standing reviewer's code accept at 9852efec); not activated: switching the live scoreboard from e2-v1 to e2-v2 remains a separate owner decision",
       "note": "E2 v2: cost model e2-costs-v2 = every e2-costs-v1 class unchanged plus us_equity_option_0dte (cash per share; fee 0.0003 USD per share per leg-side = 0.03 USD per contract at the 100 multiplier; short opens at bid and closes at ask, long the reverse, never the mid; MODELED_BBO; quoted_close charges 2 leg-sides per leg, intrinsic_proxy 1 and is never judged; EXCLUDED_INPUT is never a zero; missing exit quotes exclude unless the registered fly-shadow/1 (fe8318a) substitution is named). Float order and values match the fly-shadow/1 grader (blob 8cfa03b1) and edge6 price() on synthetic fixtures. Sibling of evals/e2, which stays e2-v1 (the live grid-e2-scoreboard job, e2-costs-v1); v2 imports the frozen v1 scorer, verifies its manifest, and has no ledger writer or run command."
+    },
+    {
+      "seq": 18,
+      "kind": "suite",
+      "suite": "e2",
+      "version": "e2-v3",
+      "path": "evals/e2v3",
+      "manifest_sha256": "a9ad58661e93ffc8bd56e4ecfb3b105fca1c77f195ff8b54ca615f8113cbe994",
+      "released_in": "GRID PR pending (proposal; merge pending)",
+      "approved_by": "PENDING: Anik (owner) signs off after the standing reviewer's accept, as with E2 v2; not activated",
+      "note": "E2 v3 (proposal): the forward D1 rule d1.top_minus_declare_all.v1 (D0 contract section 10.9 rule 8: top quintile minus declare-all, net of 10 bp per side, two-way cluster bootstrap by event week and issuer CIK, B 10 000, seed 20261107, one-sided 0.9875; total return entry open to exit close on raw bars) and the d1_forward_v1 e2-stream-v1 decision-log registration (prereg = revision 10 signed body abf712c4). Sibling of evals/e2 (e2-v1, live) and evals/e2v2 (e2-v2), both unchanged; v3 imports e2-v1's splitmix64 and manifest code and verifies the e2-v1 manifest. No ledger writer, no run command, no adapter wired, no file read or written."
     }
   ]
 }

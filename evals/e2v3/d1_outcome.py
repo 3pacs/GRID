@@ -1,0 +1,114 @@
+"""Outcome returns for forward D1 (D0 contract §10.9 rule 8, "Return basis"): pure arithmetic on raw bars.
+
+Each return is the total return from the entry open (day +1) to the exit close (day +h), for the stock, its sector
+ETF and SPY alike, from raw Tiingo daily bars (open, close, cash dividend, split factor; adjusted prices are never
+read). A split or a cash dividend counts only if its ex-date is after the entry session and on or before the exit
+session: one whose ex-date is the entry session is already in the entry open. A counted split multiplies the
+shares held by its factor (new shares per old share), which is the same as scaling every earlier price down. A
+counted cash dividend is reinvested at the close of its ex-date. So, holding one share bought at the entry open::
+
+    shares = 1
+    for each session u after the entry session, through the exit session:
+        shares = shares * split_u
+        shares = shares + shares * div_u / close_u
+    return = shares * close_exit / open_entry - 1
+
+Each step multiplies the position by (close_u + div_u) / (close_{u-1} / split_u), the daily return of rule 5.
+
+The caller gives the sessions of the span (the market calendar's, entry through exit) and the bars it is allowed to
+use: for each key, the first version stored in ``d1_price_bars`` that has its receipts (rule 8, "Which version").
+This module does not choose versions, read a store or decide maturity. A bar missing from the span makes the
+horizon ``UNAVAILABLE``; so does a company that stopped trading before its exit session, with the cause a filing
+stored by the look states (acquired, delisted or unknown).
+
+Arithmetic is decimal (34 significant digits), so the result does not depend on float order; it is converted to
+float only for the cell's bootstrap.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Context, Decimal
+
+from evals.e2v3.d1_stream import READ, Decision
+
+CTX = Context(prec=34)
+RESOLVED = "RESOLVED"
+UNAVAILABLE = "UNAVAILABLE"
+STOP_CAUSES = ("acquired", "delisted", "unknown")
+MISSING_BAR = "missing_bar"
+
+
+class BarError(ValueError):
+    """A bar that cannot be a raw daily bar (a contract break by the caller, not an outcome)."""
+
+
+@dataclass(frozen=True)
+class Bar:
+    open_price: Decimal | None
+    close: Decimal
+    div_cash: Decimal = Decimal(0)
+    split_factor: Decimal = Decimal(1)
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One event x horizon outcome: returns when ``RESOLVED``, a cause when ``UNAVAILABLE``."""
+
+    prediction_id: str
+    state: str
+    stock: Decimal | None = None
+    sector_etf: Decimal | None = None
+    spy: Decimal | None = None
+    cause: str | None = None
+
+
+def _check(bar: Bar, *, entry: bool) -> None:
+    values = [bar.close, bar.div_cash, bar.split_factor] + ([bar.open_price] if entry else [])
+    if any(not isinstance(v, Decimal) or not v.is_finite() for v in values):
+        raise BarError("a bar value is missing or not a finite decimal")
+    if bar.close <= 0 or bar.split_factor <= 0 or bar.div_cash < 0 or (entry and bar.open_price <= 0):
+        raise BarError("a bar has a non-positive price or split factor, or a negative dividend")
+
+
+def total_return(bars: Mapping[date, Bar], sessions: Sequence[date]) -> Decimal:
+    """Total return from the open of ``sessions[0]`` to the close of ``sessions[-1]``.
+
+    Raises ``KeyError`` (with the session) when a bar of the span is missing, :class:`BarError` for a bar that
+    cannot be read."""
+    if not sessions or list(sessions) != sorted(set(sessions)):
+        raise ValueError("sessions must be a non-empty ascending list of distinct dates")
+    first = bars[sessions[0]]
+    _check(first, entry=True)
+    shares = Decimal(1)
+    for day in sessions[1:]:
+        bar = bars[day]
+        _check(bar, entry=False)
+        shares = CTX.multiply(shares, bar.split_factor)
+        if bar.div_cash:
+            shares = CTX.add(shares, CTX.divide(CTX.multiply(shares, bar.div_cash), bar.close))
+    last = bars[sessions[-1]]
+    return CTX.subtract(CTX.divide(CTX.multiply(shares, last.close), first.open_price), Decimal(1))
+
+
+def outcome(decision: Decision, sessions: Sequence[date], stock: Mapping[date, Bar], sector_etf: Mapping[date, Bar],
+            spy: Mapping[date, Bar], *, stopped: str | None = None) -> Outcome:
+    """The outcome of one read event's horizon over ``sessions`` (entry through exit, the calendar's).
+
+    ``stopped`` is the cause, from a filing stored by the look, when the company stopped trading before its exit
+    session."""
+    if decision.cls != READ:
+        raise ValueError("only a read event has an outcome")
+    if len(sessions) != decision.horizon or sessions[0] != decision.entry_date or sessions[-1] != decision.exit_date:
+        raise ValueError("sessions must run from the decision's entry date to its exit date, one per session")
+    if stopped is not None:
+        if stopped not in STOP_CAUSES:
+            raise ValueError(f"stopped must be one of {STOP_CAUSES}")
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=stopped)
+    try:
+        r_stock, r_etf, r_spy = (total_return(b, sessions) for b in (stock, sector_etf, spy))
+    except KeyError:
+        return Outcome(decision.prediction_id, UNAVAILABLE, cause=MISSING_BAR)
+    return Outcome(decision.prediction_id, RESOLVED, stock=r_stock, sector_etf=r_etf, spy=r_spy)

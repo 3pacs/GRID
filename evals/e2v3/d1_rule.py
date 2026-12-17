@@ -1,0 +1,217 @@
+"""``d1.top_minus_declare_all.v1``: §5.3's statistic for one forward D1 cell (D0 contract §10.9 rules 6-8).
+
+A cell is one family x horizon. Its look reads exactly the events whose horizon is matured at the look (rule 7);
+the caller passes those decisions and an :class:`~evals.e2v3.d1_outcome.Outcome` for every read one. This module
+computes, over them:
+
+* **Net excess return** of a resolved read event: ``side * (stock - sector ETF) - 2 * cost``, cost 10 bp per side.
+  SPY-relative is computed the same way and reported alongside. Costs are 25 bp per side in the sensitivity.
+* **The statistic**: the mean over the resolved top-quintile events (quintile 5) minus the mean over all resolved
+  read events (declare-all). Every event pays the same cost, so the cost cancels in the statistic; it does not
+  cancel in the top quintile's own mean, which the economic threshold reads.
+* **Bootstrap**: two-way cluster ("pigeonhole") bootstrap by event week and issuer. Each replicate draws the cell's
+  W event weeks with replacement and, independently, its I issuers with replacement; an event's weight is the
+  number of times its week was drawn times the number of times its issuer was drawn; the replicate statistic is
+  the weighted top-quintile mean minus the weighted declare-all mean. B 10 000, e2-v1's splitmix64 stream started
+  at seed 20261107 (``rules.json`` says the draw order). The one-sided 0.9875 lower bound is the order statistic
+  ``floor(0.0125 * (B - 1))`` of the sorted replicates. A replicate whose draw gives the top quintile no weight has
+  no statistic and sorts lowest, so it can only lower the bound; their count is reported.
+* **Checks** (§5.3, §10.9 rules 6, 7 and 9): at least 200 resolved top-quintile events and 60 distinct event weeks
+  among them; input exclusions (``EXCLUDED`` decisions) at most 10 % of eligible events (read plus input-excluded);
+  outcome exclusions (``UNAVAILABLE`` read events, by cause) at most 10 % of read events; the statistic above 0
+  with its lower bound above 0; the top quintile's mean net excess at least 0.5 % at +5 or 1 % at +20.
+
+It reports the checks and does not give a verdict: the cell's look, its trigger and the family's §5.4 verdict are
+the contract's, taken outside E2. The issuer is the decision's ``issuer_cik``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from evals.e2 import scoring as _v1
+from evals.e2v3 import RULE_ID, STREAM, VERSION
+from evals.e2v3.d1_outcome import RESOLVED, UNAVAILABLE, Outcome
+from evals.e2v3.d1_stream import (
+    EXCLUDED,
+    NOT_ELIGIBLE,
+    OUTSIDE_BELOW_FLOOR,
+    OUTSIDE_NOT_LISTED,
+    READ,
+    Decision,
+)
+
+PACKAGE = Path(__file__).resolve().parent
+BP = Decimal("0.0001")
+#: Bound on replicates x events held at once (memory only; the draws do not depend on it).
+CHUNK_CELLS = 2_000_000
+
+
+def rules() -> dict:
+    return json.loads((PACKAGE / "rules.json").read_text(encoding="utf-8"))
+
+
+def rule() -> dict:
+    return rules()["rules"][RULE_ID]
+
+
+def event_week(day0: date) -> date:
+    """The Monday of the Monday-to-Sunday week containing day 0 (rule 6)."""
+    return day0 - timedelta(days=day0.weekday())
+
+
+def net_excess(side: int, stock: Decimal, benchmark: Decimal, cost_bp_per_side: int) -> Decimal:
+    return side * (stock - benchmark) - 2 * cost_bp_per_side * BP
+
+
+def bootstrap_lower_bound(values: Sequence[float], top: Sequence[bool], weeks: Sequence[int], issuers: Sequence[int],
+                          *, n_weeks: int, n_issuers: int, n_boot: int, seed: int, level: Decimal) -> dict:
+    """Two-way cluster bootstrap of (weighted top mean - weighted mean); ``weeks``/``issuers`` are 0-based ids."""
+    x = np.asarray(values, dtype=float)
+    is_top = np.asarray(top, dtype=bool)
+    wk = np.asarray(weeks, dtype=np.int64)
+    iss = np.asarray(issuers, dtype=np.int64)
+    n, width = len(x), n_weeks + n_issuers
+    chunk = max(1, min(n_boot, CHUNK_CELLS // max(n, width)))
+    stats = []
+    for start in range(0, n_boot, chunk):
+        rows = min(chunk, n_boot - start)
+        draws = _v1.splitmix64(seed, rows * width, offset=start * width).reshape(rows, width)
+        pick_w = (draws[:, :n_weeks] % np.uint64(n_weeks)).astype(np.int64)
+        pick_i = (draws[:, n_weeks:] % np.uint64(n_issuers)).astype(np.int64)
+        row = np.repeat(np.arange(rows), n_weeks)
+        count_w = np.zeros((rows, n_weeks))
+        np.add.at(count_w, (row, pick_w.ravel()), 1.0)
+        row = np.repeat(np.arange(rows), n_issuers)
+        count_i = np.zeros((rows, n_issuers))
+        np.add.at(count_i, (row, pick_i.ravel()), 1.0)
+        weight = count_w[:, wk] * count_i[:, iss]
+        w_all, w_top = weight.sum(axis=1), weight[:, is_top].sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            stat = (weight[:, is_top] @ x[is_top]) / w_top - (weight @ x) / w_all
+        stats.append(np.where(w_top > 0, stat, -np.inf))
+    ordered = np.sort(np.concatenate(stats))
+    q = (Decimal(1) - level) * (n_boot - 1)
+    lb = float(ordered[math.floor(q)])
+    return {"lower_bound": lb if math.isfinite(lb) else None,
+            "undefined_replicates": int(np.count_nonzero(~np.isfinite(ordered)))}
+
+
+def _mean(values: Sequence[Decimal]) -> float | None:
+    return float(sum(values) / len(values)) if values else None
+
+
+def cell(decisions: Sequence[Decision], outcomes: Mapping[str, Outcome]) -> dict:
+    """The rule's result for one cell's look: counts, means, the bootstrap bound and the checks."""
+    spec = rule()
+    cells = {d.cell for d in decisions}
+    if len(cells) != 1:
+        raise ValueError(f"one cell's decisions only, got {sorted(cells)}")
+    ((family, horizon),) = cells
+    if len({d.prediction_id for d in decisions}) != len(decisions):
+        raise ValueError("a prediction id appears twice")
+    ids = {d.prediction_id for d in decisions if d.cls == READ}
+    if set(outcomes) - ids:
+        raise ValueError("an outcome names no read decision of this cell")
+    if ids - set(outcomes):
+        raise ValueError("a read decision has no outcome: a pending horizon is not in a look (rule 7)")
+    cost, stress = int(spec["cost_bp_per_side"]), int(spec["sensitivity_cost_bp_per_side"])
+    top_q = int(spec["top_quintile"])
+    boot = spec["bootstrap"]
+
+    counts = Counter(d.cls for d in decisions)
+    kinds = Counter(d.exclusion_kind for d in decisions if d.cls == EXCLUDED)
+    resolved = [d for d in decisions if d.cls == READ and outcomes[d.prediction_id].state == RESOLVED]
+    unavailable = Counter(outcomes[d.prediction_id].cause for d in decisions
+                          if d.cls == READ and outcomes[d.prediction_id].state == UNAVAILABLE)
+    for d in decisions:
+        if d.cls == READ and outcomes[d.prediction_id].state not in (RESOLVED, UNAVAILABLE):
+            raise ValueError(f"{d.prediction_id}: outcome state must be {RESOLVED} or {UNAVAILABLE}")
+
+    def nets(c: int, bench: str) -> list[Decimal]:
+        return [net_excess(d.side, outcomes[d.prediction_id].stock, getattr(outcomes[d.prediction_id], bench), c)
+                for d in resolved]
+
+    is_top = [d.quintile == top_q for d in resolved]
+    sector10, sector25, spy10 = nets(cost, "sector_etf"), nets(stress, "sector_etf"), nets(cost, "spy")
+
+    def means(xs: list[Decimal]) -> dict:
+        top = [x for x, t in zip(xs, is_top) if t]
+        mt, ma = _mean(top), _mean(xs)
+        return {"top_quintile_mean": mt, "declare_all_mean": ma,
+                "statistic": float(sum(top) / len(top) - sum(xs) / len(xs)) if top else None}
+
+    week_keys = sorted({event_week(d.day0) for d in resolved})
+    issuer_keys = sorted({d.issuer_cik for d in resolved})
+    top_weeks = {event_week(d.day0) for d, t in zip(resolved, is_top) if t}
+    n_top = sum(is_top)
+    level = Decimal(boot["one_sided_level"])
+    if n_top:
+        w_ix = {k: i for i, k in enumerate(week_keys)}
+        i_ix = {k: i for i, k in enumerate(issuer_keys)}
+        bound = bootstrap_lower_bound([float(x) for x in sector10], is_top, [w_ix[event_week(d.day0)] for d in resolved],
+                                      [i_ix[d.issuer_cik] for d in resolved], n_weeks=len(week_keys),
+                                      n_issuers=len(issuer_keys), n_boot=int(boot["n_boot"]), seed=int(boot["seed"]),
+                                      level=level)
+    else:
+        bound = {"lower_bound": None, "undefined_replicates": None}
+
+    read_n, excluded_n = counts[READ], counts[EXCLUDED]
+    eligible = read_n + excluded_n
+    limit = Decimal(spec["exclusion_limit"])
+    main = means(sector10)
+    top10 = [x for x, t in zip(sector10, is_top) if t]
+    threshold = Decimal(spec["economic_threshold"][str(horizon)])
+    floors = spec["floors"]
+    caps = sorted(d.median_dollar_volume for d, t in zip(resolved, is_top) if t)
+    capacity = (float(Decimal(spec["capacity_share_of_median_dollar_volume"]) * _median(caps)) if caps else None)
+    checks = {
+        "top_quintile_events_floor": n_top >= int(floors["top_quintile_events"]),
+        "top_quintile_event_weeks_floor": len(top_weeks) >= int(floors["top_quintile_event_weeks"]),
+        "input_exclusions_within_limit": eligible > 0 and Decimal(excluded_n) <= limit * eligible,
+        "outcome_exclusions_within_limit": read_n > 0 and Decimal(sum(unavailable.values())) <= limit * read_n,
+        "statistic_above_zero_with_bound_above_zero": bool(main["statistic"] is not None and main["statistic"] > 0
+                                                           and bound["lower_bound"] is not None
+                                                           and bound["lower_bound"] > 0),
+        "economic_threshold_met": bool(top10 and sum(top10) / len(top10) >= threshold),
+    }
+    return {
+        "e2_version": VERSION, "rule_id": RULE_ID, "stream": STREAM, "family": family, "horizon": horizon,
+        "counts": {"decisions": len(decisions), "read": read_n, "input_excluded": excluded_n,
+                   "input_excluded_by_kind": dict(sorted(kinds.items())), "eligible": eligible,
+                   "not_eligible_zero_move": counts[NOT_ELIGIBLE], "outside_not_listed": counts[OUTSIDE_NOT_LISTED],
+                   "outside_below_floor": counts[OUTSIDE_BELOW_FLOOR], "resolved": len(resolved),
+                   "outcome_unavailable_by_cause": dict(sorted(unavailable.items())),
+                   "top_quintile_resolved": n_top, "top_quintile_event_weeks": len(top_weeks),
+                   "event_weeks": len(week_keys), "issuers": len(issuer_keys)},
+        "net_excess_vs_sector_etf": {**main, "cost_bp_per_side": cost},
+        "sensitivity_cost": {**means(sector25), "cost_bp_per_side": stress},
+        "net_excess_vs_spy": {**means(spy10), "cost_bp_per_side": cost},
+        "bootstrap": {"method": boot["method"], "clusters": boot["clusters"], "n_boot": int(boot["n_boot"]),
+                      "seed": int(boot["seed"]), "one_sided_level": str(level), **bound},
+        "economic_threshold": str(threshold),
+        "capacity_usd": capacity,
+        "checks": checks,
+        "verdict": None,
+        "verdict_note": "E2 reports the checks; the look, its trigger and the section 5.4 verdict are the contract's.",
+    }
+
+
+def _median(sorted_values: Sequence[Decimal]) -> Decimal:
+    n = len(sorted_values)
+    mid = n // 2
+    return sorted_values[mid] if n % 2 else (sorted_values[mid - 1] + sorted_values[mid]) / 2
+
+
+def as_json(result: Mapping[str, Any]) -> str:
+    """Canonical JSON (no NaN or infinity), as the e2 ledger writes."""
+    return json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False)
