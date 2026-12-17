@@ -1,4 +1,4 @@
-# Weekly automatic grid-scheduler activation.
+# Weekly grid-scheduler activation: scheduled, and proof-only for now.
 #
 # A merge to main deploys a new release (deploy.yml), and grid-api and the
 # other push-restarted services move to it. grid-scheduler does not: it keeps
@@ -8,38 +8,63 @@
 # path in deploy.yml for why it is gated). Left to that alone, the scheduler
 # has sat many merges behind the code everything else runs.
 #
-# This workflow is the one automatic activation, approved by the owner on
-# 2026-12-17: once a week, Sunday 02:00 UTC, it moves a running grid-scheduler
-# onto the live release. Any other activation still needs the manual dispatch
-# with the acknowledgement; deploy.yml's own triggers and steps are unchanged.
+# The owner approved one automatic activation on 2026-12-17: once a week,
+# Sunday 02:00 UTC, onto the live release. This workflow is where it runs.
+# It does NOT restart anything yet. ACTIVATION_MODE below is proof-only: each
+# run works out what a restart run would do, checks every condition, writes
+# the result to the job summary and stops. Until restarts are enabled, every
+# activation still needs the manual dispatch with the acknowledgement, and
+# deploy.yml's own triggers and steps are unchanged.
+#
+# Why restarts are off. A restart cuts whatever the scheduler is running, and
+# nothing the scheduler exposes today proves it is idle (see
+# scripts/scheduler_weekly_activation_apply.sh). A schedule event and elapsed
+# time are not that proof: the scheduler's own Sunday 02:00 cleanup starts in
+# the same minute as this cron, and its weekly pull group starts at 03:00.
+# Enabling restarts takes a reviewed follow-up change that does both of:
+#   1. set ACTIVATION_MODE to restart, and
+#   2. set IDLE_PROOF_SCRIPT to a script that proves the scheduler's jobs are
+#      idle or drained.
+# Either one alone restarts nothing. Both are constants in this file, pinned
+# by tests/test_scheduler_weekly_activation.py, so neither can change without
+# a pull request; there is no repository variable or input to flip.
 #
 # Why a separate workflow and not a `schedule:` trigger on deploy.yml: on a
 # schedule event every `inputs.*` value is empty, so deploy.yml's
 # `inputs.activate_scheduler == true` conditions are false and its
 # unconditional steps (build and swap a release, verify grid-api) would still
 # run. Making that file "activation only" on a schedule means re-gating every
-# other step in it. Here nothing builds or swaps a release, and the only
-# service restarted is grid-scheduler.
+# other step in it. Here nothing builds or swaps a release, and
+# grid-scheduler is the only service the restart path can touch.
 #
 # What a run does:
 #   - waits until no deploy run is queued or in progress, then enters the
 #     deploy concurrency group, so it never overlaps a deploy;
-#   - does nothing, successfully, when the scheduler's working directory
-#     already is the live release (scripts/scheduler_weekly_activation_plan.sh);
-#   - otherwise goes through the same acknowledgement gate script and the same
-#     restart, verify and record-refresh steps as the manual path. Those four
-#     steps are copies of deploy.yml's; tests/test_scheduler_weekly_activation.py
-#     fails when the copies and the originals differ in anything but the
-#     commit they expect (the manual path expects the commit it just deployed;
-#     this one reads the live release's own HEAD);
-#   - fails the run when a check refuses, the restart fails or a verification
-#     fails. There is no retry and no rollback.
+#   - plans, read-only (scripts/scheduler_weekly_activation_plan.sh): a no-op
+#     when the scheduler's working directory already is the live release;
+#   - otherwise hands the plan to scripts/scheduler_weekly_activation_apply.sh,
+#     which checks everything again in its own process: the UTC window, the
+#     exact live release and commit, the same scheduler PID, no unfinished
+#     deploy, the acknowledgement gate script and the idle proof. In
+#     proof-only mode it reports and stops. In restart mode a refusal is a
+#     failed run with zero writes; otherwise it writes the drop-in, checks
+#     everything once more at the restart boundary, and restarts;
+#   - after a restart, runs deploy.yml's own post-restart checks and record
+#     refresh. Those three steps are copies; the tests fail when a copy and
+#     its original differ in anything but the commit they expect (the manual
+#     path expects the commit it just deployed; this one the live release's
+#     own HEAD).
+#
+# Run results. No-op: success. Proof-only: success, whatever it would have
+# done (a refusal shows as a warning and in the summary). Restart mode: a
+# refusal, a failed restart or a failed post-restart check fails the run.
+# Nothing is retried, and the scheduler is never rolled back.
 #
 # The trigger list is the authorization: schedule only. There is no push,
 # workflow_dispatch or workflow_call trigger, and the gate receives
 # `github.event_name == 'schedule'`, so adding a trigger does not add a way
 # to activate.
-name: Weekly grid-scheduler activation
+name: Weekly grid-scheduler activation (proof-only)
 
 on:
   schedule:
@@ -51,13 +76,20 @@ permissions:
 
 env:
   DEPLOY_PATH: /data/grid_v4/grid_release
+  # proof-only: report what a restart run would do; write and restart nothing.
+  # restart:    restart grid-scheduler when every check holds.
+  # Changing this is the reviewed switch described at the top of this file.
+  ACTIVATION_MODE: proof-only
+  # Path, in this repository, of a script that exits 0 only when the
+  # scheduler's jobs are proven idle or drained. None exists. While this is
+  # empty the idle check refuses, in either mode.
+  IDLE_PROOF_SCRIPT: ""
   # The only UTC slot a restart may happen in: weekday in cron numbering
   # (0 = Sunday), first minute, and the first minute that is too late. It
   # opens at the cron minute above. GitHub can start a scheduled run late and
-  # the run may wait for a deploy first; a run that reaches its decision after
-  # the slot closes fails without restarting. The close sits before the
-  # scheduler's own Sunday 03:00 weekly pull group (ingestion/scheduler.py),
-  # which has no catch-up when interrupted.
+  # the run may wait for a deploy first, so the window is checked at the
+  # plan, again before the first write, and again at the restart itself.
+  # Being inside it is necessary, not sufficient: it is not the idle proof.
   RESTART_WINDOW_DOW: "0"
   RESTART_WINDOW_OPEN: "0200"
   RESTART_WINDOW_CLOSE: "0245"
@@ -93,12 +125,12 @@ jobs:
             echo "${busy} deploy run(s) queued or in progress (check ${attempt} of 40); waiting 30s."
             sleep 30
           done
-          echo "::error::deploy runs were still queued or in progress after 20 minutes; grid-scheduler was NOT activated this week"
-          echo "**Weekly grid-scheduler activation did not run:** deploy runs were still queued or in progress after 20 minutes. Nothing was restarted." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::deploy runs were still queued or in progress after 20 minutes; the weekly grid-scheduler run did not start"
+          echo "**The weekly grid-scheduler run did not start:** deploy runs were still queued or in progress after 20 minutes. Nothing was restarted." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
   activate:
-    name: Activate grid-scheduler onto the live release
+    name: Plan, then report or activate grid-scheduler
     needs: [wait-for-deploys]
     if: github.event_name == 'schedule'
     runs-on: [self-hosted, grid-svr]
@@ -114,76 +146,83 @@ jobs:
       # commit this workflow file was read from. $DEPLOY_PATH is not touched.
       - uses: actions/checkout@v7
 
-      # Reads state only. On a refusal the script exits 1, this step fails
-      # and nothing below runs.
-      - name: Decide (no-op when grid-scheduler already runs the live release)
+      # Reads state only. A refusal fails the run in restart mode; in
+      # proof-only mode it is the finding, reported as a warning.
+      - name: Plan (read-only; no-op when grid-scheduler already runs the live release)
         id: plan
         run: |
           set -euo pipefail
           state="$(systemctl is-active grid-scheduler || true)"
           pid="$(systemctl show -p MainPID --value grid-scheduler)"
           plan="$RUNNER_TEMP/scheduler-weekly-activation-plan"
+          rc=0
           bash scripts/scheduler_weekly_activation_plan.sh "$DEPLOY_PATH" "$state" "$pid" \
-            "$RESTART_WINDOW_DOW" "$RESTART_WINDOW_OPEN" "$RESTART_WINDOW_CLOSE" > "$plan"
+            "$RESTART_WINDOW_DOW" "$RESTART_WINDOW_OPEN" "$RESTART_WINDOW_CLOSE" > "$plan" || rc=$?
           cat "$plan"
           cat "$plan" >> "$GITHUB_OUTPUT"
-          if grep -qx 'action=noop' "$plan"; then
+          action="$(sed -n 's/^action=//p' "$plan")"
+          if [ "$rc" -eq 0 ] && [ "$action" = "noop" ]; then
             echo "**No-op:** grid-scheduler already runs the live release ($(sed -n 's/^live_release=//p' "$plan"), commit $(sed -n 's/^live_sha=//p' "$plan")). Nothing was restarted." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" -eq 0 ] && [ "$action" = "activate" ]; then
+            echo "Plan: grid-scheduler is behind the live release. Mode: ${ACTIVATION_MODE}." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" -eq 1 ] && [ "$action" = "refuse" ] && [ "$ACTIVATION_MODE" = "proof-only" ]; then
+            reason="$(sed -n 's/^reason=//p' "$plan")"
+            echo "::warning::proof-only: the plan refused: ${reason}"
+            echo "**Proof-only result: the plan refused** (${reason}). A restart run would have failed here. Nothing was written or restarted." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$(( rc == 0 ? 1 : rc ))"
           fi
 
-      # Purely informational, as in the manual path; it gates nothing.
+      # Purely informational, as in the manual path. A log tail shows what
+      # already happened; it is not the idle proof and it gates nothing.
       - name: Show recent grid-scheduler activity
         if: ${{ steps.plan.outputs.action == 'activate' }}
         run: journalctl -u grid-scheduler -n 20 --no-pager -q || true
 
-      # The same gate script as the manual path. There the argument is the
-      # acknowledge_scheduler_interruption input; here it is whether this run
-      # is the approved weekly schedule, so any other event is refused.
-      - name: Require explicit interruption acknowledgment
+      # The mutation step. Every check, the gate script included, runs inside
+      # this one process, before its first write and again at the restart;
+      # there is no separate acknowledgement step to drift from. In proof-only
+      # mode the script reports and writes nothing.
+      - name: Re-validate, then report (proof-only) or restart
+        id: apply
         if: ${{ steps.plan.outputs.action == 'activate' }}
-        run: bash "$DEPLOY_PATH/scripts/scheduler_activation_gate.sh" "${{ github.event_name == 'schedule' }}"
-
-      # The four steps below are deploy.yml's, copied. Only the expected
-      # commit differs: the live release's own HEAD, read by the plan step.
-      - name: Restart grid-scheduler (weekly activation)
-        if: ${{ steps.plan.outputs.action == 'activate' }}
+        env:
+          LIVE_RELEASE: ${{ steps.plan.outputs.live_release }}
+          LIVE_SHA: ${{ steps.plan.outputs.live_sha }}
+          SCHEDULER_PID: ${{ steps.plan.outputs.scheduler_pid }}
+          # The acknowledgement the gate script receives: true only for the
+          # approved weekly schedule event.
+          ACKNOWLEDGED: ${{ github.event_name == 'schedule' }}
         run: |
           set -euo pipefail
-          # Recorded so the later verify step can search only logs from this
-          # restart onward -- the pre-restart process already had the same
-          # pool override (pool-budget.conf is untouched by this PR), so a
-          # relative "last N minutes" search could match its old log line
-          # and falsely confirm the NEW process initialized when it hadn't.
-          date -u +%s > "$RUNNER_TEMP/grid-scheduler-restart-ts"
-          sudo mkdir -p /etc/systemd/system/grid-scheduler.service.d
-          # Preserve whatever is already there (if anything) so rollback can
-          # restore the exact prior state rather than assuming "delete" is
-          # correct -- true only if this is genuinely the first activation.
-          DROPIN=/etc/systemd/system/grid-scheduler.service.d/zz-release-worktree.conf
-          if [ -f "$DROPIN" ]; then
-            BACKUP="${DROPIN}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
-            sudo cp -a "$DROPIN" "$BACKUP"
-            echo "Existing drop-in backed up to $BACKUP"
-            echo "Prior scheduler drop-in backup: $BACKUP. Restoration requires a separate code/schema/writer decision; this file may contain a mutable path." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No pre-existing drop-in at $DROPIN (first activation)."
-            echo "No prior scheduler drop-in. Restoration requires a separate code/schema/writer decision; removing this drop-in may expose a different base-unit path." | tee -a "$GITHUB_STEP_SUMMARY"
+          out="$RUNNER_TEMP/scheduler-weekly-activation-apply"
+          rc=0
+          bash scripts/scheduler_weekly_activation_apply.sh \
+            --mode "$ACTIVATION_MODE" \
+            --deploy-path "$DEPLOY_PATH" \
+            --live-release "$LIVE_RELEASE" \
+            --live-sha "$LIVE_SHA" \
+            --scheduler-pid "$SCHEDULER_PID" \
+            --window-dow "$RESTART_WINDOW_DOW" \
+            --window-open "$RESTART_WINDOW_OPEN" \
+            --window-close "$RESTART_WINDOW_CLOSE" \
+            --acknowledged "$ACKNOWLEDGED" \
+            --dropin /etc/systemd/system/grid-scheduler.service.d/zz-release-worktree.conf \
+            --restart-ts-file "$RUNNER_TEMP/grid-scheduler-restart-ts" \
+            --idle-proof "$IDLE_PROOF_SCRIPT" \
+            --summary-file "$GITHUB_STEP_SUMMARY" > "$out" || rc=$?
+          cat "$out"
+          cat "$out" >> "$GITHUB_OUTPUT"
+          if grep -qx 'outcome=would-refuse' "$out"; then
+            echo "::warning::proof-only: a restart run would have refused: $(sed -n 's/^reasons=//p' "$out")"
           fi
-          # A mutable release link would select new code on any later
-          # Restart=always recovery, even without activate_scheduler=true.
-          # Keep future restarts on this exact reviewed release directory.
-          SCHEDULER_RELEASE="$(readlink -f -- "$DEPLOY_PATH")"
-          RELEASES_ROOT="$(readlink -f -- "${DEPLOY_PATH}.releases")"
-          test -d "$SCHEDULER_RELEASE"
-          test "$(dirname -- "$SCHEDULER_RELEASE")" = "$RELEASES_ROOT"
-          test "$(git -C "$SCHEDULER_RELEASE" rev-parse HEAD)" = "${{ steps.plan.outputs.live_sha }}"
-          printf '%s\n' '[Service]' "WorkingDirectory=$SCHEDULER_RELEASE" | sudo tee "$DROPIN" >/dev/null
-          sudo systemctl daemon-reload
-          test "$(systemctl show -p WorkingDirectory --value grid-scheduler)" = "$SCHEDULER_RELEASE"
-          sudo systemctl restart grid-scheduler
+          exit "$rc"
 
+      # The three steps below are deploy.yml's, copied. They run only after a
+      # restart was issued. Only the expected commit differs: the live
+      # release's own HEAD, read by the plan step and re-checked above.
       - name: Verify grid-scheduler runs the deployed tree
-        if: ${{ steps.plan.outputs.action == 'activate' }}
+        if: ${{ steps.apply.outputs.outcome == 'restarted' }}
         run: |
           set -euo pipefail
           for attempt in {1..30}; do
@@ -204,7 +243,7 @@ jobs:
           ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ steps.plan.outputs.live_sha }}"
 
       - name: Verify effective pool config and clean initialization
-        if: ${{ steps.plan.outputs.action == 'activate' }}
+        if: ${{ steps.apply.outputs.outcome == 'restarted' }}
         run: |
           set -euo pipefail
           pid="$(systemctl show -p MainPID --value grid-scheduler)"
@@ -232,13 +271,13 @@ jobs:
           echo "**grid-scheduler activated successfully** (effective pool config and clean initialization verified)." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Refresh runtime preservation record (weekly activation)
-        if: ${{ steps.plan.outputs.action == 'activate' }}
+        if: ${{ steps.apply.outputs.outcome == 'restarted' }}
         run: |
           set -euo pipefail
           bash "$DEPLOY_PATH/scripts/deploy_refresh_runtime_preservation.sh" "$DEPLOY_PATH" "${{ steps.plan.outputs.live_sha }}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Report the activation
-        if: ${{ success() && steps.plan.outputs.action == 'activate' }}
+        if: ${{ success() && steps.apply.outputs.outcome == 'restarted' }}
         env:
           FROM_RELEASE: ${{ steps.plan.outputs.scheduler_release }}
           LIVE_RELEASE: ${{ steps.plan.outputs.live_release }}
@@ -246,16 +285,19 @@ jobs:
         run: |
           echo "**Weekly activation done:** grid-scheduler moved from ${FROM_RELEASE} to the live release ${LIVE_RELEASE} (commit ${LIVE_SHA})." | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # A failed run is the alert. Say what is known; retry nothing.
+      # A failed run is the alert. Say what is known; retry and undo nothing.
       - name: Report failure
         if: failure()
         env:
           PLAN_ACTION: ${{ steps.plan.outputs.action }}
+          PLAN_REASON: ${{ steps.plan.outputs.reason }}
+          APPLY_OUTCOME: ${{ steps.apply.outputs.outcome }}
+          APPLY_REASONS: ${{ steps.apply.outputs.reasons }}
         run: |
-          echo "::error::Weekly grid-scheduler activation FAILED -- see the failed step above"
+          echo "::error::Weekly grid-scheduler run FAILED (mode ${ACTIVATION_MODE}) -- see the failed step above"
           {
-            echo "**Weekly grid-scheduler activation FAILED.** See the failed step for the reason."
-            echo "Decision before the failure: ${PLAN_ACTION:-none (a check refused, or the decision step itself failed; nothing was restarted)}."
+            echo "**Weekly grid-scheduler run FAILED** (mode ${ACTIVATION_MODE}). See the failed step for the reason."
+            echo "Plan: ${PLAN_ACTION:-none (the plan step itself failed)}${PLAN_REASON:+ -- ${PLAN_REASON}}. Mutation step: ${APPLY_OUTCOME:-not reached}${APPLY_REASONS:+ -- ${APPLY_REASONS}}."
             echo "grid-scheduler now: state=$(systemctl is-active grid-scheduler || true), WorkingDirectory=$(systemctl show -p WorkingDirectory --value grid-scheduler || true)."
-            echo "Nothing is retried or rolled back automatically. Until next week's run, an activation needs deploy.yml's manual dispatch with activate_scheduler=true and acknowledge_scheduler_interruption=true."
+            echo "Nothing is retried, and the scheduler is not rolled back. An activation needs deploy.yml's manual dispatch with activate_scheduler=true and acknowledge_scheduler_interruption=true."
           } | tee -a "$GITHUB_STEP_SUMMARY"

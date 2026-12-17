@@ -89,25 +89,68 @@ journalctl -u grid-hermes -f | grep -iE 'Resolution|Resolver'
 
 A merge to `main` does **not** move `grid-scheduler`. It runs from one fixed release
 directory (a `zz-release-worktree.conf` drop-in names it) and keeps running that release
-until an activation restarts it onto the live one. There are two ways:
+until an activation restarts it onto the live one.
 
-- **Manual, any time:** dispatch `.github/workflows/deploy.yml` with `activate_scheduler=true`
-  and `acknowledge_scheduler_interruption=true`. The restart interrupts whatever the
-  scheduler is running; the comments in that workflow say why it is gated.
-- **Automatic, once a week** (approved by the owner on 2026-12-17):
-  `.github/workflows/scheduler-weekly-activation.yml`, Sunday 02:00 UTC. It builds and swaps
-  nothing and restarts no other service. It does nothing when the scheduler's working
-  directory already is the live release. Otherwise it runs the same gate script, restart,
-  post-restart checks and record refresh as the manual path, inside the deploy concurrency
-  group. It refuses, and the run fails, when the scheduler is stopped, a deploy left
-  `.activation-in-progress` behind, the live release is not a descendant of the scheduler's
-  commit, or the run reaches its decision outside Sunday 02:00–02:45 UTC (GitHub can start
-  a scheduled run late; the scheduler's own weekly pull group starts at 03:00). A failed
-  run is the alert: nothing is retried or rolled back.
+- **Manual, the only way today:** dispatch `.github/workflows/deploy.yml` with
+  `activate_scheduler=true` and `acknowledge_scheduler_interruption=true`. The restart
+  interrupts whatever the scheduler is running; the comments in that workflow say why it
+  is gated.
+- **Weekly, proof-only** (one automatic activation was approved by the owner on
+  2026-12-17): `.github/workflows/scheduler-weekly-activation.yml`, Sunday 02:00 UTC. It
+  builds and swaps nothing. Each run plans (a no-op when the scheduler's working directory
+  already is the live release), then checks the UTC window, the live release and commit,
+  the scheduler PID, the activation marker, the gate script and the idle proof, and writes
+  what a restart run would have done to the job summary. **It restarts nothing.**
 
-Any other activation still needs the manual dispatch with the acknowledgement. To see
-where the scheduler runs: `systemctl show grid-scheduler -p MainPID -p WorkingDirectory`,
-then `readlink /proc/<MainPID>/cwd` against `readlink -f /data/grid_v4/grid_release`.
+To see where the scheduler runs: `systemctl show grid-scheduler -p MainPID -p
+WorkingDirectory`, then `readlink /proc/<MainPID>/cwd` against
+`readlink -f /data/grid_v4/grid_release`. The weekly run's job summary says the same.
+
+### Why the weekly run does not restart yet
+
+Nothing the scheduler exposes proves that no job is running:
+
+| Signal | Why it is not proof |
+|---|---|
+| The service log (what the manual path prints before the acknowledgement) | It shows what already happened. A completion line does not show that nothing started after it. |
+| `pull_log` rows with status `RUNNING` | Only pullers run through `PullContext` write one. Worker-thread jobs write a single row at completion, the candle cleanup and the TPS refresh write none, a killed process leaves its `RUNNING` row behind, and another service writes to the same table under the same node name. |
+| `scheduler_last_run.json` | Dates of completed monthly and annual runs only. |
+| The clock | Start times are registered; durations are not. One job runs every 6 hours counted from process start, so it has no fixed time at all. |
+
+A schedule event is not such a signal either. So restarts stay off until a reviewed change
+does both of these in the workflow file: sets `ACTIVATION_MODE` to `restart`, and sets
+`IDLE_PROOF_SCRIPT` to a script that proves the scheduler's jobs are idle or drained (for
+example a signal the scheduler itself holds while any job runs and that cannot outlive
+the process). Either one alone restarts nothing. Both are constants pinned by
+`tests/test_scheduler_weekly_activation.py`; there is no repository variable to flip.
+
+When restarts are on, a refusal before the first write is a failed run with zero changes,
+and nothing is retried. The script takes back only its own drop-in write, and only if the
+second check refuses before the restart is issued. After a restart nothing is undone.
+
+### grid-scheduler's registered jobs (UTC)
+
+From `ingestion/scheduler.py` (`start_scheduler`); the host clock is UTC. New York slots
+are shown for winter (UTC-5); in summer they are one hour earlier.
+
+| When | Job |
+|---|---|
+| Every day 05:15, 05:35 | yfinance morning slot, ETF flows (both act only after a US session) |
+| Every day 06:00, 06:30, 09:00 | monthly extended, annual and monthly BLS checks (each acts once per period) |
+| Every day 10:00, 11:00 | TPS refresh |
+| Every day 14:30 (09:30 New York), 16:00, 20:00, 22:00 | daily pulls; 20:00 also the Binance daily close |
+| Mon–Fri 20:00 | daily pull group |
+| Mon–Fri 23:15 | flow materialization (worker thread) |
+| Tue–Sat 01:05 (Mon–Fri 20:05 New York) | Tiingo prices (worker thread) |
+| Sun 02:00 | realtime-candle cleanup |
+| Sun 03:00 | weekly pull group (no catch-up if interrupted) |
+| Sun 10:00 | weekly SEC velocity |
+| Every 6 hours from process start | business-news analysis (no fixed time) |
+
+The longest stretches with no registered start: Sun 22:00 → Mon 05:15 (7 h 15), Tue–Sat
+01:05 → 05:15 (4 h 10; 5 h 10 in summer), Sat 22:00 → Sun 02:00 (4 h) and every day
+16:00 → 20:00 (4 h). A gap between start times is not an idle scheduler: it says nothing
+about how long the job before it runs.
 
 ## Resolver Catch-Up Runbook
 
