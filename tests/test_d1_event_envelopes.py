@@ -225,8 +225,8 @@ def decision(acc: str, perma: str | None, **over) -> dict:
 
 
 def decide_run(root: Path, run_id: str, decisions: list[dict], *, ended: datetime = ENDED, status: str = "OK",
-               version: str = UR.PRODUCER_VERSION, session: str = SESSION) -> None:
-    t = [ended - timedelta(seconds=30)]
+               version: str = UR.PRODUCER_VERSION, session: str = SESSION, lines_from: datetime | None = None) -> None:
+    t = [lines_from or ended - timedelta(seconds=30)]
 
     def clock() -> datetime:
         t[0] += timedelta(milliseconds=1)
@@ -322,3 +322,96 @@ def test_the_command_reads_links_from_the_run_dir(monkeypatch, tmp_path: Path) -
     assert (run["links_read"], run["link_problems"]) == (True, [])
     assert run["summary"]["security_links"] == {"IDENTITY_RUN_AT_D": 1}
     assert ev["links"][0]["body"]["ids"] == ["tiingo-perma:US000000000001"] and set(got["links"]) == {ACC1}
+
+
+# ------------------------------------------------------------------------------------------------ #1744 review notes
+
+
+def test_an_unaccepted_first_log_is_not_replaced_by_an_accepted_rerun(tmp_path: Path) -> None:
+    # note 1: the session's decision log is its first OK decide run, whatever its version; if that version is not
+    # accepted the session has no log. A later accepted rerun is still a rerun, never the log.
+    decide_run(tmp_path, "first", [decision(ACC1, "US000000000001")], version="d1-universe-run-UNQUALIFIED")
+    decide_run(tmp_path, "rerun", [decision(ACC1, "US000000000002")], ended=ENDED + timedelta(minutes=5))
+    assert UR.decision_log(tmp_path, date.fromisoformat(SESSION)) == "first"
+    assert DE.decision_links(tmp_path, ENDED + timedelta(days=1), [UR.PRODUCER_VERSION]) == ({}, [])
+    lines = ST.read_records(tmp_path, UR.PRODUCER)
+    assert DE.decision_logs_as_of(lines, ENDED + timedelta(days=1), [UR.PRODUCER_VERSION]) == {}
+
+
+def test_a_run_end_line_written_after_the_cutoff_is_not_known_even_if_its_db_clock_is_earlier(tmp_path: Path) -> None:
+    # note 2: both of the run end's clocks must be at or before C
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")], lines_from=ENDED + timedelta(seconds=10))
+    c = ENDED + timedelta(seconds=1)  # ended_db <= c < every line's at
+    lines = ST.read_records(tmp_path, UR.PRODUCER)
+    end = next(r for r in lines if r["kind"] == "run_end")
+    assert DE._t(end["ended_db"]) <= c < DE._t(end["at"])
+    assert DE.decision_logs_as_of(lines, c, [UR.PRODUCER_VERSION]) == {}  # the rule itself, on every line
+    assert DE.decision_links(tmp_path, c, [UR.PRODUCER_VERSION]) == ({}, [])
+    assert set(DE.decision_links(tmp_path, DE._t(end["at"]), [UR.PRODUCER_VERSION])[0]) == {ACC1}
+
+
+def _tamper(path: Path, seq: int) -> None:
+    out = []
+    for line in path.read_text(encoding="ascii").splitlines():
+        body = json.loads(line)
+        if body["seq"] == seq:
+            body["reason"] = "TAMPERED"
+        out.append(json.dumps(body, sort_keys=True, separators=(",", ":")))
+    path.write_text("\n".join(out) + "\n", encoding="ascii")
+
+
+def test_a_break_written_after_the_cutoff_does_not_change_an_earlier_read(tmp_path: Path) -> None:
+    # note 4: each file is read and checked only up to its first line after C
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    decide_run(tmp_path, "later", [decision(ACC2, "US000000000002")], session="2026-12-17",
+               ended=ENDED + timedelta(hours=2))  # 22:01 New York: the same file, two hours on
+    (path,) = (tmp_path / UR.PRODUCER).glob("runs-*.jsonl")
+    c = ENDED + timedelta(minutes=1)
+    before = DE.decision_links(tmp_path, c, [UR.PRODUCER_VERSION])
+    last = max(json.loads(x)["seq"] for x in path.read_text(encoding="ascii").splitlines())
+    _tamper(path, last)  # a line written after c
+    assert ST.verify_chain(path) != []  # the whole file no longer verifies
+    assert DE.decision_links(tmp_path, c, [UR.PRODUCER_VERSION]) == before and set(before[0]) == {ACC1}
+    links, problems = DE.decision_links(tmp_path, ENDED + timedelta(days=2), [UR.PRODUCER_VERSION])
+    assert links == {} and "sha256" in problems[0]  # a read after the break still fails closed
+    _tamper(path, 2)  # a line written before c
+    links, problems = DE.decision_links(tmp_path, c, [UR.PRODUCER_VERSION])
+    assert links == {} and problems == [f"{path.name}: line 2: sha256 does not hash the line"]
+
+
+@pytest.mark.parametrize("damage,needle", [
+    (lambda ls: ls[:1] + [""] + ls[1:], "blank"),
+    (lambda ls: ls[:1] + ["{not json"] + ls[1:], "not a run-record line"),
+    (lambda ls: ls[:1] + ls[2:], "prev_sha256"),
+    (lambda ls: [ls[0], ls[0]] + ls[1:], "prev_sha256"),
+])
+def test_the_prefix_check_finds_the_faults_the_store_s_check_finds(tmp_path: Path, damage, needle) -> None:
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001"), decision(ACC2, None)])
+    path = next((tmp_path / UR.PRODUCER).glob("runs-*.jsonl"))
+    ok, fault = DE._chain_prefix(path, ENDED + timedelta(days=1))
+    assert fault is None and len(ok) == len(path.read_text(encoding="ascii").splitlines())
+    path.write_text("\n".join(damage(path.read_text(encoding="ascii").splitlines())) + "\n", encoding="ascii")
+    try:
+        assert ST.verify_chain(path) != []  # the store's whole-file check finds it too
+    except json.JSONDecodeError:
+        pass  # ... or raises on a line that is not JSON; the prefix check reports it instead
+    _, fault = DE._chain_prefix(path, ENDED + timedelta(days=1))
+    assert fault is not None and needle in fault
+
+
+def test_a_link_decision_carries_states_at_d_and_no_price_numbers(tmp_path: Path) -> None:
+    # note 3: BELOW_FLOOR / ZERO_DAY0_MOVE are inputs at D; their numbers are not carried
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001", **{"class": "OUTSIDE_BELOW_FLOOR",
+                                                                  "status": "OUTSIDE_BELOW_FLOOR",
+                                                                  "reason": "BELOW_FLOOR"}),
+                                decision(ACC2, "US000000000002", **{"class": "NOT_ELIGIBLE", "status": "NOT_ELIGIBLE",
+                                                                  "reason": "ZERO_DAY0_MOVE"},
+                                         price_states={"US000000000002": "late"})])
+    links, _ = DE.decision_links(tmp_path, ENDED, [UR.PRODUCER_VERSION])
+    assert links[ACC1][0].body["decision"]["reason"] == "BELOW_FLOOR"
+    assert links[ACC2][0].body["decision"]["reason"] == "ZERO_DAY0_MOVE"
+    for x in (links[ACC1][0], links[ACC2][0]):
+        assert set(x.body["decision"]) == {"family", "class", "status", "exclusion_kind", "reason", "sector", "day0"}
+    assert "OUTCOME" not in json.dumps([x.record() for v in links.values() for x in v]).upper()
+    doc = DE.__doc__
+    assert "never outcomes" in doc and "BELOW_FLOOR" in doc and "ZERO_DAY0_MOVE" in doc
