@@ -15,7 +15,10 @@ updates:
     # never pass CI (#1445, #1446, #1549, #1591, #1594, #1597, #1614; #1443
     # earlier). Production installs newer versions through
     # deploy/python314/constraints-3.14.txt, which Dependabot does not manage.
-    # Remove an entry when CI drops 3.10.12.
+    # Remove an entry when CI drops 3.10.12. fastapi is also capped on purpose:
+    # tests/test_requirements.py keeps it below 0.140 until each newer minor
+    # passes the routing/OpenAPI/ws re-check, so an upgrade is its own reviewed
+    # PR that moves the cap and the lock pin together (#1719).
     # Ignore rules can also filter security updates. Advisories against these
     # packages are caught by .github/workflows/lock-advisories.yml instead: it
     # pip-audits their constraints-3.14.txt pins against OSV (-s osv) on every
@@ -30,6 +33,10 @@ updates:
         versions: [">=1.2.6"]    # 1.2.6+ requires Python >=3.11; last 3.10 release 1.2.5
       - dependency-name: "akshare"
         versions: [">=1.18.90"]  # 1.18.90+ requires Python >=3.11; last 3.10 release 1.18.88
+      - dependency-name: "fastapi"
+        versions: [">=0.140"]    # deliberate <0.140 cap (above); 0.162.6+ also requires Python >=3.11
+      - dependency-name: "polars"
+        versions: [">=2.1"]      # 2.1.0+ requires Python >=3.11; last 3.10 release 2.0.0; lock already pins 2.1.0 (#1626)
       - dependency-name: "scipy"
         versions: [">=1.16"]     # 1.16.0+ requires Python >=3.11; last 3.10 release 1.15.3
       - dependency-name: "uvicorn"
