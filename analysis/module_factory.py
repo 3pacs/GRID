@@ -167,6 +167,7 @@ from zoneinfo import ZoneInfo
 from analysis import factory_macro as fm
 from analysis import factory_options as fo
 from analysis import ledger_steered_exploration as lse
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.factory_session_calendar import FactoryCalendar, FactoryEvents
 from analysis.factory_stats import (
     COFIRING_MEASURES,
@@ -634,6 +635,7 @@ class RunFile:
             raise RunFileError("sides are 'long' and/or 'short'")
         if not self.z_thresholds or any(not (0 < k <= Z_CAP) for k in self.z_thresholds):
             raise RunFileError(f"z thresholds lie in (0, {Z_CAP}]")
+        self._check_threshold_names(self.z_thresholds)
         for name, values in (("decision_times", self.decision_times), ("horizons", self.horizons),
                              ("features", self.features), ("z_thresholds", self.z_thresholds),
                              ("sides", self.sides)):
@@ -660,8 +662,6 @@ class RunFile:
             raise RunFileError("skip_windows leaves no window")
         if self.tape_history < 10:
             raise RunFileError("tape_history >= 10")
-        if self.class_shares is not None:
-            self._check_class_shares()
         archive = bool(set(self.features) & set(fo.ARCHIVE_FEATURES))
         sha = self.oi_archive_sha256
         if archive != (sha is not None) or (sha is not None and not (
@@ -685,8 +685,21 @@ class RunFile:
         if any(not (0 < k <= Z_CAP) for k in self.pair_z_thresholds) or \
                 len(set(self.pair_z_thresholds)) != len(self.pair_z_thresholds):
             raise RunFileError(f"pair z thresholds are unique and lie in (0, {Z_CAP}]")
+        self._check_threshold_names(self.pair_z_thresholds)
         if not isinstance(self.singles, bool) or (not self.singles and not self.pairs):
             raise RunFileError("singles is true or false; a run without singles needs pairs")
+        if self.class_shares is not None:  # last: it reads the modules, so the pairs must already be known good
+            self._check_class_shares()
+
+    @staticmethod
+    def _check_threshold_names(thresholds) -> None:
+        """A module's name carries its threshold as ``%g`` text and the row builder reads the threshold back from
+        the name. A value that text does not hold exactly would run at another threshold than the one declared, and
+        two such values would share one name: both are refused."""
+        for k in thresholds:
+            if float(f"{k:g}") != k:
+                raise RunFileError(f"z threshold {k!r} is not held exactly by its name ('z>={k:g}'): "
+                                   "use at most six significant digits")
 
     def class_counts(self) -> dict[str, int]:
         """Modules per feature class (every family holds the same modules)."""
@@ -1730,6 +1743,17 @@ def main(argv=None) -> int:
     w.add_argument("--ledger", required=True, type=Path)
     w.add_argument("--anchor", required=True, type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "summary":  # reads only
+        return _dispatch(a)
+    try:
+        with ledger_lock(a.ledger):  # every other command may append: one writer per ledger, taken before it is opened
+            return _dispatch(a)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
+
+
+def _dispatch(a) -> int:
     if a.cmd == "verdicts-witness":
         try:
             ledger = lse.Ledger(a.ledger, anchor=a.anchor)

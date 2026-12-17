@@ -11,14 +11,16 @@ import pytest
 from analysis import ledger_steered_exploration as lse
 from analysis import module_factory as mf
 from analysis import module_factory_queue as Q
-from tests.test_module_factory import file_ledger, staged
+from analysis.ledger_lock import LedgerBusy
+from tests.test_module_factory import file_ledger, run_file, staged
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def small_queue(days, **defaults) -> dict:
-    base = {"version": 1, "status": "queued", "idea": "an idea", "source": "a test", "differs_from": "nothing earlier"}
-    return {"schema": Q.SCHEMA,
+    base = {"version": 1, "status": "queued", "idea": "an idea", "source": "a test", "differs_from": "nothing earlier",
+            "overlaps": []}
+    return {"schema": Q.SCHEMA, "batch": {"max_queued_entries": 5, "max_queued_modules": 1000},
             "defaults": {"first_session": days[0], "last_session": days[-1], "decision_times": ["14:00"], "horizons": ["60m"],
                          "z_thresholds": [1.0], "perms": 199, "seed": 1, "min_n": 30, "z_history": 20, **defaults},
             "entries": [
@@ -34,19 +36,31 @@ def write(root, q):
     return p
 
 
-def test_the_real_queue_loads_and_every_queued_entry_is_a_run_the_factory_accepts():
+def args_for(qp, data, lp, ap, out):
+    return qp, Q.sha256_file(qp), data, lp, ap, out
+
+
+def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_accepts():
     q = Q.load_queue()
     ids = [e["id"] for e in q["entries"]]
     assert len(ids) == len(set(ids))
+    assert q["batch"] == {"max_queued_entries": 1, "max_queued_modules": 64}  # one small question at a time
     queued = [e for e in q["entries"] if e["status"] == "queued"]
-    assert queued
+    assert len(queued) <= 1
     for e in queued:
         body = Q.run_file(q, e)
         run = mf.RunFile.from_dict(body)
         assert run.run_id == f"mfq-{e['id']}-v{e['version']}" and run.first_session >= mf.DEV_FIRST
         assert Q.run_file(q, e) == body                                    # the same entry gives the same file
         assert not run.oi_archive_sha256 and not run.macro_sha256          # a queued entry needs no file nobody staged
-    assert all(row["modules"] > 0 for row in Q.status(q) if row["status"] == "queued")
+        assert not any(mf.FEATURE_CLASS[f] == "tape" for f in run.features)  # tape waits for a qualified volume history
+        assert not any("unqualified" in mf.REGISTRY[f].get("measurement", "") for f in run.features)
+        assert isinstance(e["overlaps"], list) and run.trial_count() <= 64
+    rows = Q.status(q)
+    assert all(r["why"] for r in rows if r["status"] == "blocked")
+    burden = Q.search(q)
+    assert burden["queue_modules"] == sum(r["modules"] for r in rows) > 10_000 and not burden["uncounted_entries"]
+    assert burden["queue_entries"] == len(rows) and burden["ledger_modules_declared"] is None
 
 
 @pytest.mark.parametrize("change", [
@@ -63,6 +77,16 @@ def test_the_real_queue_loads_and_every_queued_entry_is_a_run_the_factory_accept
     lambda q: q["defaults"].pop("decision_times"),
     lambda q: q["defaults"].update(bogus=1),
     lambda q: q.update(schema="other/1"),
+    lambda q: q.pop("batch"),
+    lambda q: q.update(extra=1),
+    lambda q: q["batch"].update(max_queued_entries=1),                     # two entries are queued
+    lambda q: q["batch"].update(max_queued_modules=7),                     # the first entry has 8 modules
+    lambda q: q["batch"].update(max_queued_modules="many"),
+    lambda q: q["entries"][0].update(part_of="no-such-entry"),
+    lambda q: q["entries"][0].pop("overlaps"),                             # a queued entry says what it overlaps
+    lambda q: q["entries"][0].update(overlaps="factory1"),
+    lambda q: q["entries"][0].update(overlaps=["a", "a"]),
+    lambda q: q["entries"][0].update(part_of="first"),
 ])
 def test_queue_files_it_refuses(tmp_path, change):
     q = small_queue(["2023-01-03", "2024-03-01"])
@@ -156,20 +180,184 @@ def test_an_entry_that_needs_a_frozen_input_is_refused_until_it_is_passed(tmp_pa
     assert not lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"]
 
 
+def test_an_unchanged_refusal_is_said_once_and_declares_nothing(tmp_path):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    q["entries"][0].update(features=["OIR1A"], oi_archive_sha256="a" * 64)   # needs a file nobody passed
+    qp = write(tmp_path, q)
+    lp, ap = file_ledger(tmp_path)
+    before = lp.read_bytes()
+    code, first = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 2 and first["held"] and not first["repeat"] and first["kind"] == "refused_before_declaring"
+    assert first["run_id"] == "mfq-first-v1" and "frozen side input" in first["refused"]
+    code, second = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 2 and second["repeat"] and second["fingerprint"] == first["fingerprint"]
+    fixed = tmp_path / "fixed.json"
+    fixed.write_text(json.dumps(small_queue(days)))                        # a new reviewed file does not lift the hold
+    code, third = Q.run_once(*args_for(fixed, data, lp, ap, tmp_path / "elsewhere"))
+    assert code == 2 and third["repeat"] and third["fingerprint"] == first["fingerprint"]
+    assert lp.read_bytes() == before and not (tmp_path / "elsewhere").exists()   # nothing declared, nothing started
+
+    hold = Q.read_hold(lp)
+    assert hold["schema"] == Q.HOLD_SCHEMA and hold["ledger_id"] == "factory-test" and hold["genesis_sha256"]
+    assert hold["queue_sha256"] == Q.sha256_file(qp) and hold["run_file_sha256"] and not hold["oi_archive_passed"]
+    assert hold["data_manifest_sha256"] == Q.sha256_file(data / "MANIFEST.json")
+    for wrong in ("0" * 12, hold["fingerprint"][:8]):
+        with pytest.raises(Q.QueueError):
+            Q.release(lp, wrong)
+    done = Q.release(lp, hold["fingerprint"][:12])
+    assert (lp.parent / done["kept_as"]).exists() and Q.read_hold(lp) is None
+    code, line = Q.run_once(*args_for(fixed, data, lp, ap, tmp_path / "runs"))
+    assert code == 0 and line["run_id"] == "mfq-first-v1" and "not evidence across the queue" in line["note"]
+    assert line["search"] == {"queue_entries": 3, "queue_modules": 16, "uncounted_entries": [], "ledger_modules_declared": 8}
+
+
+def test_two_out_roots_on_one_ledger_cannot_both_run(tmp_path):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    lp, ap = file_ledger(tmp_path)
+    before = lp.read_bytes()
+    rf, _body = run_file(tmp_path, days, run_id="by-hand-1")
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time\nsys.path.insert(0, sys.argv[2])\n"
+                               "from analysis.ledger_lock import ledger_lock\n"
+                               "with ledger_lock(sys.argv[1]):\n    print('locked', flush=True)\n    time.sleep(120)\n",
+         str(lp), str(ROOT)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"                 # another process is mid-run on this ledger
+        code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "other-root"))
+        assert code == 75 and line["busy"] and "held" not in line
+        assert mf.main(["run", "--run-file", str(rf), "--data-dir", str(data), "--ledger", str(lp), "--anchor", str(ap),
+                        "--out", str(tmp_path / "by-hand")]) == 75          # a run by hand meets the same lock
+        with pytest.raises(LedgerBusy):
+            Q.release(lp, "0" * 12)
+        assert lp.read_bytes() == before and Q.read_hold(lp) is None
+        assert not (tmp_path / "other-root").exists() and not (tmp_path / "by-hand").exists()
+    finally:
+        holder.kill()
+        holder.wait()
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "other-root"))
+    assert code == 0 and line["run_id"] == "mfq-first-v1"                  # the lock went with its holder
+
+
+def test_a_run_left_open_stops_the_queue_until_a_person_closes_it(tmp_path, monkeypatch):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    lp, ap = file_ledger(tmp_path)
+    args = args_for(qp, data, lp, ap, tmp_path / "runs")
+
+    def stopped(*_a, **_k):
+        raise KeyboardInterrupt                                            # the process dies after the declaration
+
+    monkeypatch.setattr(mf, "build_rows", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        Q.run_once(*args)
+    monkeypatch.undo()
+    left = lp.read_bytes()
+    assert Q.declared(lse.Ledger(lp, anchor=ap)) == {"mfq-first-v1": "open"} and Q.read_hold(lp) is None
+
+    code, line = Q.run_once(*args)
+    assert code == 2 and line["kind"] == "open_run" and line["run_id"] == "mfq-first-v1" and not line["repeat"]
+    assert "close-open" in line["next"]
+    code, again = Q.run_once(*args)
+    assert code == 2 and again["repeat"] and lp.read_bytes() == left       # no retry, no next entry
+    Q.release(lp, line["fingerprint"])                                     # lifting the hold alone changes nothing
+    code, line = Q.run_once(*args)
+    assert code == 2 and line["kind"] == "open_run" and not line["repeat"] and lp.read_bytes() == left
+    with pytest.raises(Q.QueueError, match="open run is mfq-first-v1"):
+        Q.close_open(lp, ap, "mfq-second-v1", "wrong run")
+    with pytest.raises(Q.QueueError, match="say why"):
+        Q.close_open(lp, ap, "mfq-first-v1", "  ")
+    assert Q.close_open(lp, ap, "mfq-first-v1", "the process was stopped")["closed"] == "mfq-first-v1"
+    code, held = Q.run_once(*args)
+    assert code == 2 and held["repeat"]                                    # closed, and still held until released
+    Q.release(lp, held["fingerprint"])
+    code, line = Q.run_once(*args)
+    assert code == 0 and line["run_id"] == "mfq-second-v1"                 # the stopped entry is not run again
+    runs = Q.declared(lse.Ledger(lp, anchor=ap))
+    assert runs == {"mfq-first-v1": "abandoned", "mfq-second-v1": "result"}
+
+
+def test_an_abandoned_run_holds_the_queue_too(tmp_path):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    lp, ap = file_ledger(tmp_path)
+    args = args_for(qp, data, lp, ap, tmp_path / "runs")
+    bars = data / mf.DATA_FILE
+    original = bars.read_bytes()
+    bars.write_bytes(original + b"x")                                       # the staged file no longer matches its manifest
+    code, line = Q.run_once(*args)
+    assert code == 2 and line["kind"] == "abandoned" and line["run_id"] == "mfq-first-v1" and not line["repeat"]
+    bars.write_bytes(original)
+    code, again = Q.run_once(*args)
+    assert code == 2 and again["repeat"]                                   # the data is whole again; a person still decides
+    assert lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"] == 1
+    Q.release(lp, line["fingerprint"])
+    code, line = Q.run_once(*args)
+    assert code == 0 and line["run_id"] == "mfq-second-v1"
+
+
+def test_an_entry_is_bound_to_the_earlier_runs_it_overlaps(tmp_path):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    again = {**q["entries"][0], "id": "again", "features": ["F10", "F11"], "horizons": ["60m", "30m"]}
+    q["entries"] = [q["entries"][0], again]                                # shares F10 at 14:00+60m with the first run
+    qp = write(tmp_path, q)
+    lp, ap = file_ledger(tmp_path)
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 0 and line["run_id"] == "mfq-first-v1"
+    recorded = lp.read_bytes()
+    ledger = lse.Ledger(lp, anchor=ap)
+    body = Q.run_file(q, again)
+    assert Q.overlapping_runs(ledger, body) == ["mfq-first-v1"]
+    assert Q.overlapping_runs(ledger, {**body, "features": ["F11"]}) == []                    # no shared feature
+    assert Q.overlapping_runs(ledger, {**body, "horizons": ["30m"]}) == []                    # no shared window
+    assert Q.overlapping_runs(ledger, {**body, "horizons": ["120m"]}) == []
+    assert Q.overlapping_runs(ledger, {**body, "decision_times": ["15:00"], "horizons": ["close"]}) == []
+    late = {"features": ["F10"], "decision_times": ["15:00"]}
+    assert Q._windows({**late, "horizons": ["60m"]}) == Q._windows({**late, "horizons": ["close"]})  # one and the same hold
+    assert Q.status(q, ledger)[1]["overlaps_on_ledger"] == ["mfq-first-v1"]
+
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))                   # it names none
+    assert code == 2 and line["kind"] == "refused_before_declaring" and "the ledger shows ['mfq-first-v1']" in line["refused"]
+    assert lp.read_bytes() == recorded
+    Q.release(lp, line["fingerprint"])
+    again["overlaps"] = ["mfq-first-v1"]
+    qp.write_text(json.dumps(q))
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 0 and line["run_id"] == "mfq-again-v1"
+
+
+def test_only_the_reviewed_queue_file_runs(tmp_path):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    lp, ap = file_ledger(tmp_path)
+    before = lp.read_bytes()
+    reviewed = Q.sha256_file(qp)
+    other = small_queue(days)
+    other["entries"][0]["features"] = ["F11"]
+    qp.write_text(json.dumps(other))                                       # the file changed after its review
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 78 and line["config"] and line["queue_sha256"] == Q.sha256_file(qp) != reviewed
+    code, line = Q.run_once(tmp_path / "missing.json", reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 78 and line["config"]
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, tmp_path / "no-ledger.jsonl", ap, tmp_path / "runs")
+    assert code == 78 and line["config"]
+    assert lp.read_bytes() == before and Q.read_hold(lp) is None and not (tmp_path / "runs").exists()
+
+
 def test_command_line_and_the_scheduler_script(tmp_path):
     data, days = staged(tmp_path)
     one = small_queue(days)
     one["entries"] = one["entries"][:1]
     qp = write(tmp_path, one)
     lp, ap = file_ledger(tmp_path)
-    argv = ["run", "--queue", str(qp), "--data-dir", str(data), "--ledger", str(lp), "--anchor", str(ap),
-            "--out-root", str(tmp_path / "runs")]
+    argv = ["run", "--queue", str(qp), "--queue-sha256", Q.sha256_file(qp), "--data-dir", str(data), "--ledger", str(lp),
+            "--anchor", str(ap), "--out-root", str(tmp_path / "runs")]
     assert Q.main(argv) == 0 and Q.main(argv) == 0                         # the second call is idle
     assert Q.main(["status", "--queue", str(qp), "--ledger", str(lp), "--anchor", str(ap)]) == 0
-    bad = tmp_path / "bad-queue.json"
-    bad.write_text(json.dumps({"schema": "other/1"}))
-    assert Q.main(["run", "--queue", str(bad), "--data-dir", str(data), "--ledger", str(lp), "--anchor", str(ap),
-                   "--out-root", str(tmp_path / "runs")]) == 2
+    assert Q.main(["release", "--ledger", str(lp), "--fingerprint", "0" * 12]) == 2          # there is no hold
+    assert Q.main(["close-open", "--ledger", str(lp), "--anchor", str(ap), "--run-id", "x", "--reason", "y"]) == 2
 
     script = ROOT / "scripts" / "module_factory_queue_nightly.sh"
     env = {k: v for k, v in os.environ.items() if not k.startswith("FACTORY_")}
@@ -183,17 +371,36 @@ def test_command_line_and_the_scheduler_script(tmp_path):
     env.update(FACTORY_PYTHON=sys.executable, FACTORY_DATA_DIR=str(data), FACTORY_LEDGER=str(lp2), FACTORY_ANCHOR=str(ap2),
                FACTORY_OUT_ROOT=str(tmp_path / "nightly"), FACTORY_QUEUE_LOG=str(tmp_path / "queue.log"),
                FACTORY_QUEUE_NOTIFY=str(note), FACTORY_QUEUE=str(qp))
+    unpinned = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert unpinned.returncode == 78 and "FACTORY_QUEUE_SHA256 is not set" in unpinned.stderr
+    env["FACTORY_QUEUE_SHA256"] = Q.sha256_file(qp)
+
+    def notices():
+        return (tmp_path / "notified.txt").read_text().splitlines() if (tmp_path / "notified.txt").exists() else []
+
     ran = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr
     line = (tmp_path / "queue.log").read_text().strip().splitlines()[-1]
     assert line in ran.stdout and '"run_id": "mfq-first-v1"' in line and '"idle": false' in line
-    assert (tmp_path / "notified.txt").read_text().count("mfq-first-v1") == 1
+    assert len(notices()) == 1 and "mfq-first-v1" in notices()[0]
     assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_recorded"] == 1
     idle = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert idle.returncode == 0 and '"idle": true' in idle.stdout
-    assert (tmp_path / "notified.txt").read_text().count("\n") == 1          # an idle night notifies nobody
-    env["FACTORY_QUEUE"] = str(bad)
-    refused = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-    assert refused.returncode == 2 and '"ok": false' in refused.stdout
-    assert (tmp_path / "notified.txt").read_text().count("\n") == 2          # a refusal does
-    assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_declared"] == 1
+    assert len(notices()) == 1                                             # an idle night notifies nobody
+
+    two = small_queue(days)                                                # a reviewed file whose next entry cannot start
+    two["entries"][2].update(features=["OIR1A"], oi_archive_sha256="a" * 64)
+    qp.write_text(json.dumps(two))
+    for _night in range(2):                                                # the pin is stale: said once, then quiet
+        stale = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        assert stale.returncode == 78 and '"config": true' in stale.stdout
+    assert len(notices()) == 2
+    env["FACTORY_QUEUE_SHA256"] = Q.sha256_file(qp)
+    for _night in range(3):                                                # the refusal: one notice, then a quiet hold
+        held = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        assert held.returncode == 2 and '"held": true' in held.stdout
+    assert len(notices()) == 3 and '"repeat": false' in notices()[2] and "mfq-second-v1" in notices()[2]
+    assert '"repeat": true' in held.stdout
+    assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_declared"] == 1  # three nights, nothing declared
+    assert not (tmp_path / "nightly" / ".queue.lock").exists()              # the lock is the ledger's, not the out root's
+    assert (lp2.parent / (lp2.name + ".lock")).exists()

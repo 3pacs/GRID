@@ -52,6 +52,7 @@ import numpy as np
 import pandas as pd
 
 from analysis import ledger_steered_exploration as lse
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.offline_research_proof import digest, write_once
 
 STATE = "CROSS_SECTION_DEV_RANKING_ONLY"
@@ -1400,7 +1401,11 @@ def main(argv=None) -> int:
     r.add_argument("--genesis", metavar="LEDGER_ID", help="create the factory ledger first (once)")
     a = ap.parse_args(argv)
     try:
-        rep = run(a.run_file, a.data_dir, a.state_db, open_ledger(a.ledger, a.anchor, a.genesis), a.out)
+        with ledger_lock(a.ledger):  # one writer per ledger, taken before it is opened
+            rep = run(a.run_file, a.data_dir, a.state_db, open_ledger(a.ledger, a.anchor, a.genesis), a.out)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
     except RunFileError as e:
         print(json.dumps({"ok": False, "refused": str(e)}))
         return 2

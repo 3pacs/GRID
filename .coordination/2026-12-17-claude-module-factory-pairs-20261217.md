@@ -4,3 +4,11 @@
   - **Queue:** three pair entries after the four single-feature ones: options state with price, volume with range position, cross-asset dials with SPY's own move. Each tests pairs only, at threshold 0.5.
   - **Limits, stated in the code and the reference page:** pairs fire far less often, so strict thresholds and rare event flags do not reach `min_n`. The pre-screen refuses a pair and the live slot family cannot grade one: a selected pair is research-only until a live family can.
   - **Tests:** `tests/test_module_factory_pairs.py`, 16 cases (names, counts, classes; refusals; a pair fires exactly when both singles fire, row by row; a pairs-only run through ranking, report, clusters and ledger). Every existing factory suite unchanged: 324 passed on 3.14.
+  - **Second head, after review (source hold on threshold names):**
+    - *Exact threshold names.* A module's name carries its threshold as `%g` text and the row builder reads it back from the name. A threshold that text does not hold exactly is now refused, for the run's thresholds and for pair thresholds, so no module runs at another value than the one declared and no two share a name. Names of earlier runs are unchanged.
+    - *Class shares checked last*, after the pairs are known good: an unknown pair member is a clean refusal.
+    - *Overlap binding.* A queued entry names in `overlaps` every earlier run that judged any of its features in any of its windows. `run` works the list out from the ledger's declarations and refuses the entry when the two differ. This records the overlap; it does not correct for it.
+    - *Queue.* The three broad pair entries are `blocked` (exploratory and over the bound; the gamma features are measurement-unqualified in the registry; the tape features wait for a qualified volume history). One entry is queued: `intraday-momentum-into-close`, 8 modules, one window (15:00 to the close), F1 with F1_shift30 at 0.5, bound to the three earlier runs that ranked those features there.
+    - Merged the queue branch's second head (ledger lock, holds, pinned and bounded queue).
+    - **Tests:** pairs 23 cases, queue 36 cases; passed on 3.14 in a clean clone.
+

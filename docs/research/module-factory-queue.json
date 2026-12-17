@@ -1,6 +1,9 @@
 {
- "schema": "module-factory-idea-queue/1",
- "note": "Ideas for the intraday module factory, run one at a time in this order (analysis/module_factory_queue.py). An entry is reviewed before it is merged. A run is a development-days ranking; a selected module is a candidate, never a finding. A changed entry is a new version.",
+ "schema": "module-factory-idea-queue/2",
+ "batch": {
+  "max_queued_entries": 1,
+  "max_queued_modules": 64
+ },
  "defaults": {
   "first_session": "2022-11-14",
   "last_session": "2026-11-10",
@@ -52,7 +55,7 @@
   {
    "id": "price-minutes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "A stretched price or cross-asset dial corrects or carries on within minutes, before a 15-minute hold can show it.",
    "source": "coverage gap: no recorded run has judged a module over less than 15 minutes",
    "differs_from": "factory2-price-class-20261119 ran the same 17 dials at the same times over 15m, 30m, 60m and the close; this holds 5 and 10 minutes",
@@ -79,12 +82,13 @@
     "5m",
     "10m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "tape-minutes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "Unusual volume, range or effort without result is followed by a move in the next 5 to 10 minutes that is gone by 15.",
    "source": "coverage gap: no recorded run has judged a tape module over less than 15 minutes",
    "differs_from": "factory3-tape-calendar-20261119 ran the same 7 tape features over 15m, 30m, 60m and the close; this holds 5 and 10 minutes and leaves the calendar flags out",
@@ -101,12 +105,13 @@
     "5m",
     "10m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "price-tape-extremes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "Only a rare extreme (z of 3) or a moderate stretch (z of 1.5) carries information; the two thresholds tried so far sit either side of both.",
    "source": "coverage gap: thresholds 1 and 2 (all classes) and 0.25 and 0.5 (four dials) are the only ones on the ledger",
    "differs_from": "factory2 and factory3 used z 1 and 2 on these features; factory-frequent-price-20261120 used 0.25 and 0.5 on four of them; this uses 1.5 and 3",
@@ -139,12 +144,13 @@
    "z_thresholds": [
     1.5,
     3.0
-   ]
+   ],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "morning-to-afternoon",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "A morning reading says something about the next two to three hours that neither the next hour nor the close captures.",
    "source": "coverage gap: the only holds longer than 60 minutes on the ledger run to the close",
    "differs_from": "earlier runs held 15m, 30m, 60m or to the close from every half hour; this holds 120 and 180 minutes from 10:00 to 12:00",
@@ -185,12 +191,13 @@
     "120m",
     "180m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "gamma-state-x-price",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "What a stretched price does next depends on the options book: with net modeled gamma lower than usual, or spot further below the flip than usual, a stretch carries on; with the opposite it fades.",
    "source": "the regime reading the levels page already shows, never tested together with a price reading",
    "differs_from": "factory4-options-positioning-20261119 ranked NGEX and FLIP alone and factory2 ranked the price dials alone; no recorded run has required two readings at once",
@@ -230,12 +237,13 @@
    "singles": false,
    "pair_z_thresholds": [
     0.5
-   ]
+   ],
+   "blocked_reason": "exploratory: a broad sweep, not one stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first. NGEX and FLIP are measurement-unqualified in the factory's own registry (a modeled gamma with an assumed dealer sign); they wait for that qualification."
   },
   {
    "id": "volume-x-range-position",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "Heavy volume, or effort without result, means something different at the edge of the day's or the prior day's range than in the middle of it.",
    "source": "the effort-and-result reading of the tape, which is about where price is when the volume arrives",
    "differs_from": "factory3-tape-calendar-20261119 ranked the tape features alone and factory1 and factory2 ranked range position alone",
@@ -275,12 +283,13 @@
    "singles": false,
    "pair_z_thresholds": [
     0.5
-   ]
+   ],
+   "blocked_reason": "exploratory: a broad sweep, not one stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first. Its tape features also wait until the staged volume history is qualified for them."
   },
   {
    "id": "cross-asset-x-price",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "A move in SPY since the prior close that volatility, credit, breadth, bonds or the Nasdaq do not confirm behaves differently from one they do.",
    "source": "confirmation and divergence across markets, the reason the cross-asset dials exist",
    "differs_from": "factory2-price-class-20261119 ranked each cross-asset dial alone and F1 alone; none was required together with SPY's own move",
@@ -317,7 +326,42 @@
    "singles": false,
    "pair_z_thresholds": [
     0.5
-   ]
+   ],
+   "blocked_reason": "exploratory: a broad sweep, not one stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first."
+  },
+  {
+   "id": "intraday-momentum-into-close",
+   "version": 1,
+   "status": "queued",
+   "idea": "When the day's move since the prior close and the last half hour's move point the same way at 15:00, the final hour carries on in that direction; when they disagree it does not. Two robust z readings, each beyond 0.5, are required together.",
+   "source": "Gao, Han, Li and Zhou (2018), Market intraday momentum, Journal of Financial Economics: the day's early move measured from the prior close, and the half hour before the last, each predict the direction of the last half hour. The stated reasons are late rebalancing and late-informed trading. This entry is the nearest form the factory's times allow: the last decision time is 15:00, so the hold is the final hour, and the day's move is measured to 15:00.",
+   "differs_from": "The three runs named in overlaps ranked F1 and F1_shift30 one at a time at 15:00 to the close, at thresholds 1, 2, 0.25 and 0.5. No run has required the two together. Eight modules, one window.",
+   "overlaps": [
+    "factory1-spy-1500-close-20261114",
+    "factory2-price-class-20261119",
+    "factory-frequent-price-20261120"
+   ],
+   "features": [
+    "F1",
+    "F1_shift30"
+   ],
+   "pairs": [
+    [
+     "F1",
+     "F1_shift30"
+    ]
+   ],
+   "singles": false,
+   "pair_z_thresholds": [
+    0.5
+   ],
+   "decision_times": [
+    "15:00"
+   ],
+   "horizons": [
+    "close"
+   ],
+   "skip_windows": []
   }
  ]
 }

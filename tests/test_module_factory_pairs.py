@@ -52,11 +52,31 @@ def test_names_counts_and_classes():
     {"pairs": [["F10", "F1"]], "pair_z_thresholds": [1.0, 1.0]},
     {"pairs": [["F10", "F1"]], "pair_z_thresholds": [9.0]},
     {"singles": False},                                          # nothing left to test
+    {"z_thresholds": [0.5000001]},                               # its name says z>=0.5: it would run at another value
+    {"z_thresholds": [0.5000001, 0.5000002]},                    # two values, one name
+    {"pairs": [["F10", "F1"]], "pair_z_thresholds": [0.5000001]},
+    {"pairs": [["F10", "F1"]], "pair_z_thresholds": [0.5000001, 0.5000002]},
+    {"pairs": [["F10", "F1"]], "z_thresholds": [1.0000001]},     # a pair inherits the run's thresholds
+    {"pairs": [["F10", "NOPE"]], "class_shares": {"price": 1.0}},  # refused as a bad pair, not a lookup error
     {"pairs": [["F10", "F1"]], "singles": "no"},
 ])
 def test_run_files_it_refuses(over):
     with pytest.raises(mf.RunFileError):
         mf.RunFile.from_dict(body_for(["2023-01-03", "2024-03-01"], **over))
+
+
+def test_every_threshold_is_read_back_from_its_name_exactly():
+    days = ["2023-01-03", "2024-03-01"]
+    run = mf.RunFile.from_dict(body_for(days, z_thresholds=[1, 0.25, 1.5, 2.0, 0.123456], pairs=[["F10", "F1"]],
+                                        pair_z_thresholds=[0.5, 3]))
+    names = run.modules()
+    assert len(set(names)) == len(names) == run.trial_count() // len(run.families())
+    for name in names:
+        for rule in name.split("|")[1].split("&"):
+            assert float(rule[3:]) in (run.pair_z_thresholds if "&" in name else run.z_thresholds)
+    assert "F1|z>=1|long" in names and "F1|z<=0.25|short" in names          # the names runs already carry are unchanged
+    with pytest.raises(mf.RunFileError, match="not held exactly by its name"):
+        mf.RunFile.from_dict(body_for(days, z_thresholds=[0.5000001]))
 
 
 def test_a_pair_fires_exactly_when_both_of_its_rules_fire(tmp_path):

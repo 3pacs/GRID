@@ -8,7 +8,7 @@ has (`docs/reference/CROSS_SECTION_FACTORY.md`, "The queue of published effects"
 
 Until now each factory run was a run file written and launched by hand. Every feature class has been ranked once, and
 then nothing ran. The queue makes the search continuous: an idea is added by a reviewed change, and a scheduled job
-runs the next one. Nobody has to remember to launch it, and nothing is searched that was not written down first.
+runs the next one. Nothing is searched that was not written down and reviewed first.
 
 ## An entry
 
@@ -16,6 +16,8 @@ runs the next one. Nobody has to remember to launch it, and nothing is searched 
 |---|---|
 | `id`, `version` | The run id is `mfq-<id>-v<version>`. A changed entry is a new version, never an edit. |
 | `status` | `queued`, `blocked` (with `blocked_reason`) or `retired` (with `retired_reason`). |
+| `part_of` | Optional: the id of the larger entry this one was split from. |
+| `overlaps` | Required when `queued`: the run ids of every earlier run that judged any of this entry's features in any of its windows. `[]` if none. |
 | `idea` | What might pay and why, in a sentence. |
 | `source` | Where the idea came from: a coverage gap, a paper, an observation. |
 | `differs_from` | How it differs from the runs already on the ledger. |
@@ -25,40 +27,96 @@ The reader refuses a file with an unknown key, a missing sentence, a repeated `(
 run file the factory itself would refuse. The development window and the refusal of older (holdout) days are therefore
 the factory's own checks, not a second copy.
 
+## Bounds, and what the search has cost
+
+The file's `batch` states how many entries may be `queued` at once and how many modules a queued entry may hold. The
+reader refuses a file beyond its own bounds. The bounds are one entry and 64 modules: one small, stated question at
+a time. A larger idea stays `blocked` until it is split into such questions; a part names the entry it came from in
+`part_of`.
+
+Splitting does not shrink the search. `search` in every status and result line counts the modules of every entry of
+the file, whatever its status, and everything the ledger ever declared. A part and the entry it was split from are
+both counted.
+
+## Overlap with earlier runs
+
+`run` works out, from the declarations on the ledger, which earlier runs judged any of the entry's features in any of
+its windows (a hold to the close and a timed hold that ends at 16:00 are the same window). It refuses the entry when
+that list and the entry's `overlaps` differ. `status` with a ledger shows the list for each entry not yet run.
+
+Naming the overlap is a record, not a correction. The max-T bar covers the modules of one run. A candidate reached
+after several overlapping runs has had several looks, and nothing in this file adjusts for that.
+
 ## One look per entry
 
 `run` takes the first `queued` entry whose run id the ledger has not declared. A declared run is never run again,
-whether it ended in a result or was abandoned, so a failing entry cannot loop: fix it and give it a new version.
+whether it ended in a result or was abandoned. A changed entry is a new version.
 
 ## What a run means
 
-A run is a ranking on the development days under its own max-T bar. A selected module is a candidate for the
-pre-screen and a live slot. It is not a finding, and nothing here registers, promotes or trades anything. Each run adds
-its modules to the ledger's running count of everything declared, which is the record of how wide the search has been.
-The wider the search, the less a single selected module means on its own; the forward test is the evidence.
+A run is a ranking on the development days under that run's own max-T bar. The bar covers one run; it is not evidence
+across the queue. A selected module is a candidate for the pre-screen and the separate forward test. It is not a
+finding, and nothing here registers, promotes or trades anything.
 
 Do not run a real queue entry against the staged data on a scratch ledger "to try it". That is the same look taken
 off the record. Rehearse with the synthetic data the tests build.
+
+## One writer per ledger
+
+`run` takes the ledger's lock before it opens the ledger and keeps it until the run has its result or abandonment on
+the ledger (`analysis/ledger_lock.py`: an exclusive lock on `<ledger file>.lock`). A second `run` on the same ledger
+is refused with exit 75 and declares nothing, whatever out root it uses. The factory's own commands that may append
+(`module_factory` run, verdicts, pre-screen; `cross_section_factory` run; `cross_section_queue` run) take the same
+lock. Code that calls the ledger's Python API directly has to take it too.
+
+## Nothing repeats
+
+`run` ends in one of three ways.
+
+| Ending | Exit | What happens next |
+|---|---|---|
+| A result on the ledger, or nothing queued | 0 | The next call takes the next entry. |
+| Configuration: no ledger file, or the queue file is not the one whose sha256 was named | 78 | Nothing was opened. Fix the configuration. |
+| Anything else | 2 | A hold is written. Every later call says `"repeat": true` and does nothing. |
+
+"Anything else" is a refusal before the declaration (a missing side input, a bad staged manifest, a leftover run
+folder), a run the factory abandoned, or a run the ledger shows declared with no result because its process stopped.
+The hold is `<ledger file>.queue-hold.json`. It records the ledger, the entry and version, the sha256 of the reviewed
+queue file and of the staged manifest, and the reason; its fingerprint is the hash of those.
+
+A hold is never lifted by a changed input. A person reads it and then:
+
+```bash
+python -m analysis.module_factory_queue status --ledger L.jsonl --anchor A.jsonl          # shows the hold
+python -m analysis.module_factory_queue close-open --ledger L.jsonl --anchor A.jsonl --run-id ID --reason "why"
+python -m analysis.module_factory_queue release --ledger L.jsonl --fingerprint FIRST-12-OR-MORE
+```
+
+`close-open` is needed only for a run left open: it records that run's abandonment, for exactly the run named.
+`release` renames the hold file, so the record is kept. If the cause is still there, the next call writes a new hold.
 
 ## Commands
 
 ```bash
 python -m analysis.module_factory_queue status [--ledger L.jsonl --anchor A.jsonl]
-python -m analysis.module_factory_queue run --data-dir DIR --ledger L.jsonl --anchor A.jsonl --out-root ROOT
+python -m analysis.module_factory_queue run --queue-sha256 HEX --data-dir DIR --ledger L.jsonl --anchor A.jsonl --out-root ROOT
 ```
 
-`run` prints one JSON line. Exit 0: a run was recorded, or nothing is queued (`"idle": true`). Exit 2: refused before
-anything was declared.
+`status` prints the file's sha256, its bounds, every entry with its module count, the search count and the hold.
+`run` prints one JSON line.
 
 An entry that names `oi_archive_sha256` or `macro_sha256` runs only when `--oi-archive` or `--macro` passes the frozen
-file. Until that file is staged, mark the entry `blocked` so it does not hold the queue.
+file. Until that file is staged, the entry is `blocked`.
 
 ## Scheduling it
 
-`scripts/module_factory_queue_nightly.sh` is the entry point for a scheduler. One call runs at most one entry. It takes
-every path from the environment and has no defaults, holds a lock, prints and optionally logs one line, and can call a
-notifier after a recorded run or a refusal. Installing a schedule for it is a host change and is decided separately;
-merging this file schedules nothing.
+`scripts/module_factory_queue_nightly.sh` is the entry point for a scheduler. One call runs at most one entry. It
+takes every path from the environment and has no defaults. `FACTORY_QUEUE_SHA256` is required: a scheduler runs the
+queue file that was reviewed and no other, so a merged change to the queue does nothing until the schedule's own pin
+is changed to match. The script prints and optionally logs one line. Its notifier is called for a recorded run, a new
+hold, a configuration refusal or a failure, and never twice running for the same line.
+
+Installing a schedule is a host change and is decided separately; merging this file schedules nothing.
 
 ## Two features at once
 
@@ -74,5 +132,6 @@ needs a live family of its own before it can be tested forward.
 ## Adding an idea
 
 Add an entry at the end of the queue in a pull request. Say the idea, its source and how it differs from earlier runs.
-`python -m analysis.module_factory_queue status` shows how many modules it declares. Keep entries small enough that the
-bar of one run means something: a few thousand modules, one question.
+State the mechanism: why this reading should move price, and which way. A gap in what has been tried is a reason to
+park an entry as `blocked`, not to queue it. `python -m analysis.module_factory_queue status` shows the module count
+and the search count.
