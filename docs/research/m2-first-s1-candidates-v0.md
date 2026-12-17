@@ -1,11 +1,14 @@
-# M2 first evaluation studies: three S1 candidates, v0 (PROPOSED, none registered)
+# M2 first evaluation studies: three S1 candidates, v0 (PROPOSED, none registered; M2-DUR-1 on HOLD)
 
 Issues: [#960](https://github.com/3pacs/GRID/issues/960) (M2), [#1129](https://github.com/3pacs/GRID/issues/1129) (D0).
 Protocol: [`m2-outcome-lineage-protocol-v0.md`](m2-outcome-lineage-protocol-v0.md), adopted v0 rev 7 (cited as M2 §n).
 Machine-readable companion: [`m2-first-s1-candidates-v0.json`](m2-first-s1-candidates-v0.json). It carries the same
 records field by field; where the two differ, the JSON is the record and this text is wrong.
 
-**Status: PROPOSED, revision 2.** Drafted 2026-12-17 by the research owner (Claude). Revision 2 answers the
+**Status: PROPOSED, revision 3.** M2-PUB-1 and M2-LIQ-1 are PROPOSED. **M2-DUR-1 is PROPOSED on HOLD**: it is not
+registrable until its TLT source is settled (§4.2, review note A). Drafted 2026-12-17 by the research owner (Claude).
+Revision 3 answers the second review, REQUEST_CHANGES at `4f3c57b3`
+([verdict](https://github.com/3pacs/GRID/pull/1773#issuecomment-7821377193)); §8 is its change map. Revision 2 answers the
 independent reviewer's REQUEST_CHANGES at `5ad7ab07`
 ([verdict](https://github.com/3pacs/GRID/pull/1773#issuecomment-7820699795)) and writes in the reviewer's D1
 custody ruling ([ruling](https://github.com/3pacs/GRID/pull/1773#issuecomment-7820736898)); §7 is the change
@@ -120,6 +123,10 @@ The registration commit states the concrete values.
 
   **Which version.** Each bar used is the **first version stored** for its key, as D0 §10.9 rule 8 has it for D1's
   outcomes. It is read through `ingestion/d1_forward/reader.read_bars` at R, with D1's qualified producer versions.
+  - The bar used is **`rows[0]`** of a key whose status at R is `VISIBLE`: the visible version with the lowest
+    `row_id`. It is never `Read.one`, which is `None` when the key has a second visible version (its exclusion is
+    then `EXCLUDED_REVISED_INPUT`). So a revised key still yields its first stored bar; it does not become
+    `UNAVAILABLE_PRICE`.
   - A key whose status at R is not `VISIBLE` (missing, `UNPROVEN` or `INCONSISTENT`) is `UNAVAILABLE_PRICE`.
   - A later version of a key is reported (`REVISED_BAR_REPORTED`) and never used.
   - Every S3 fixture below includes a revised-bar case: a second version of a stored bar must not change the
@@ -132,7 +139,8 @@ The registration commit states the concrete values.
      capture's `FUNDS`). M2 never reads a permanent id, a snapshot, a filing or a D1 log. A fixture shows that a
      request for anything else raises before any query is sent.
   2. **Through `ingestion/d1_forward/reader.py`**, imported unedited. The engine handed to `read_bars` opens
-     `READ ONLY` transactions under a research role, never as `grid_d1_writer`, and a fixture shows a write
+     `READ ONLY` transactions under a research role that is neither `grid_d1_writer` nor a superuser (a superuser
+     bypasses every grant), and a fixture shows a write
      through it fails. The bar used is the first stored version (D0 §10.9 rule 8), and a missing bar is
      `UNAVAILABLE_PRICE`.
   3. **From W₀ onward only**, and never before 2026-01-01. The request's first date is max(W₀, 2026-01-01); a
@@ -195,7 +203,7 @@ allows for forward studies.
 | Uncertainty (S5) | Blocks are the ISO week of the publication date; seeds 20270104 (C1a), 20270105 (C1b). **BH family F_PUB = {C1a, C1b}**, q 0.05, one-sided > 0. **C2** is outside the discovery family, and a percentile bootstrap is not used for its rare-event share. Each of the 9 C2 cells takes a **Wilson score bound** at one-sided 1 − 0.025/9 on its refuted share. The bound uses an effective n = n / DÊ, where DÊ = 1 + (m̄ − 1) × ICĈ, from the one-way ANOVA estimator over publication-day clusters, computed at the look and floored at 1 |
 | Regimes (S6) | From the decision record at each row's `stated_at`: VIX label {low, below} / normal / {above, high}, and the sign of `spy_vs_200d`. Each is reported per regime with n; there is no verdict per regime |
 | Fixed look (S7) | One look at R, on the frozen set |
-| Minimum sample and power | **C1a and C1b**: ≥ 100 eligible publication days with at least one matured denominator row (C1b: at least one tradable position), across ≥ 20 ISO weeks. The placeholders assume a day-level SD of d of 0.5, a 3-day overlap design effect of 1.5, and BH worst case α = 0.025. That gives a C1a MDE of about 0.17 score points (about 17 points of hit rate). For C1b, a 3-session SPY return SD of 1.6 % gives an MDE of about 0.55 % a position. **C2**: ≥ 500 matured figure claims and ≥ 60 publication days per cell. Under the declared Wilson method, a true refuted share of 1 % with DÊ = 2 gives an upper bound of about 4.7 % at n = 500, so a PASS is reachable. (At n = 250 it is about 7.4 %, so a PASS is not; the normal approximation's 3.4 % is not the declared method.) At the measured rates (about 3.2 ^VIX figure claims a day and about 9 in all), only **C2-ALL** (about 1 600) and **^VIX** (about 570) are expected to reach their floors. The other instrument cells are expected to be `UNDERPOWERED` and are reported with their counts. **C3**: floor 100 per cell, reported as `UNDERPOWERED` below it; at about 0.6 a day no C3 cell is expected to reach it |
+| Minimum sample and power | **C1a and C1b**: ≥ 100 eligible publication days with at least one matured denominator row (C1b: at least one tradable position), across ≥ 20 ISO weeks. The placeholders assume a day-level SD of d of 0.5, a 3-day overlap design effect of 1.5, and BH worst case α = 0.025. That gives a C1a MDE of about 0.17 score points (about 17 points of hit rate). For C1b, a 3-session SPY return SD of 1.6 % gives an MDE of about 0.55 % a position. **C2**: ≥ 500 matured figure claims and ≥ 60 publication days per cell. Under the declared Wilson method, a true refuted share of 1 % with DÊ = 2 gives an upper bound of about 4.7 % at n = 500, so a PASS is reachable. (At n = 250 it is about 7.55 %, so a PASS is not; the normal approximation's 3.4 % is not the declared method.) At the measured rates (about 3.2 ^VIX figure claims a day and about 9 in all), only **C2-ALL** (about 1 600) and **^VIX** (about 570) are expected to reach their floors. The other instrument cells are expected to be `UNDERPOWERED` and are reported with their counts. **C3**: floor 100 per cell, reported as `UNDERPOWERED` below it; at about 0.6 a day no C3 cell is expected to reach it |
 | Effect and economic threshold | C1a: mean d > 0. C1b: mean net per day > 0, **and ≥ +15 bp** for GO. C2: refuted share ≤ 5 % (PASS when the Wilson upper bound is ≤ 5 %; FAIL when the Wilson lower bound, at the same level, is > 5 %; otherwise `HOLD_QUALITY`) |
 | GO / HOLD / RETIRE (first match) | 1 **HOLD**: exclusions above 10 %. That is, `DAY_INELIGIBLE` + `DAY_FORKED` above 10 % of cohort days; `NOT_ASSESSED`, `UNAVAILABLE` or `CONTROL_UNPARSEABLE`, each above 10 % of C1's matured rows; `UNAVAILABLE_PRICE` above 10 % of C1b positions; or `UNKNOWN` above 1 % of C1 rows (a grader-owner defect). 2 **HOLD**: C1a or C1b `UNDERPOWERED`. 3 **RETIRE**: C1a and C1b both FAIL. This is a report recommending that the thesis direction never be cited as a forecast; it stays published as narrative. 4 **GO**: C1a and C1b both PASS and C1b ≥ +15 bp. This is a candidate report: the owner may register thesis direction as an E2 stream (L6, a new E2 version). 5 **HOLD** (catch-all): every other case, including the two disagreeing and C1b below +15 bp. C2 verdicts are reported alongside and never enter this list |
 | Expected rows, runtime, output (§4) | About 700 run rows; frozen claim rows about 6 500 (declared cap 15 000); about 130 SPY bars; about 180 market-state records; about 360 receipt files. Runtime ≤ 10 min; output ≤ 30 MB with sha256 receipts. Over 2× any figure: `HOLD_BUDGET` |
@@ -204,6 +212,30 @@ allows for forward studies.
 | Known before any outcome (from code) | The figure grader's unscorable causes (`"<label>: GRID holds no … capture"`, `"… unreadable"`) start with none of M2 §2.2's recognised prefixes, so they derive `UNKNOWN_CAUSE`. C2 shows them on their own line. The C2 cell is `HOLD_QUALITY` if they exceed 10 % of it. This is gap L4, for the grader owner, and needs no change to this study |
 
 ### 4.2 M2-DUR-1: rate-shock duration playbook with a selector
+
+> **HOLD: not registrable until its TLT source is settled** (second review, note A). The record below is kept as
+> drafted, and its lever row is not valid as written.
+> - **Two writers.** `yfinance_pull.py` (source `yfinance`) and `tiingo_pull.py` (source `TIINGO`) both write
+>   `YF:TLT:adj_close`, so `read_window_known_at` without a `source` raises `MixedSourceError`. The market-state
+>   record reads it from TIINGO only, because yfinance's `YF:TLT` rows hold wrong-instrument values.
+> - **TIINGO** writes each label once and never rewrites it, and stores no dividend series and no payload. The
+>   ex-dividend rule below (a rewrite of t−1 on the ex-date) cannot happen on its rows, and `BASIS_RESTATED_LATE`
+>   can never fire.
+> - **yfinance** stamps every 2027 capture `capture_state = UNKNOWN`, because the completed-close boundary is
+>   defined for 2026 only. `read_completed_closes` skips such rows, so x_t would be `EXCLUDED_INPUT` on every 2027
+>   session. The 2026 availability figures in the lever row do not carry over to 2027.
+>
+> A revision must name the source and define the 2027 completed-close boundary explicitly, for example from the
+> pinned XNYS session close. It must also state a dividend rule the chosen writer supports, and re-measure
+> availability from metadata on that source. The reviewer's two routes:
+> - (a) TIINGO's insert-once `adj_close`, with a declared basis rule (a session whose t−1 vintage predates TLT's
+>   ex-date is `BASIS_MISMATCH`, which needs ex-dates from a declared source), or price return on ex-dates
+>   accepted as a declared, bounded bias of about one ex-date a month;
+> - (b) TLT's raw `close` plus a dividend series, built as D1 builds fund total returns, with no D1 store
+>   (custody condition 4).
+>
+> The TIINGO writer stores no dividend series, so route (b) needs a TLT dividend source declared first. M2-PUB-1
+> and M2-LIQ-1 do not depend on any of this.
 
 **Mechanism.**
 
@@ -221,7 +253,7 @@ on new data.
 | Field | Record |
 |---|---|
 | Decision unit | NYSE session t from W₀ = **2027-01-04**. The decision instant is 15 min before the open of t+1 |
-| Lever x_t | TLT total return on t = `adj_close`(t) / `adj_close`(t−1) − 1 from `YF:TLT:adj_close`, which is the same series the market-state record's `stock_bond_corr` reads. **Each label takes its latest `SUCCESS` vintage pulled at or before the decision instant**, the `LATEST_AS_OF` rule of `read_window_known_at`. Label t's vintage must also be a completed close, pulled after t's close (`read_completed_closes` boundary). Without one, x_t is `EXCLUDED_INPUT`.
+| Lever x_t | TLT total return on t = `adj_close`(t) / `adj_close`(t−1) − 1 from `YF:TLT:adj_close` (**source not yet named; see the HOLD box above**). **Each label takes its latest `SUCCESS` vintage pulled at or before the decision instant**, the `LATEST_AS_OF` rule of `read_window_known_at`. Label t's vintage must also be a completed close, pulled after t's close (`read_completed_closes` boundary). Without one, x_t is `EXCLUDED_INPUT`.
   - **Why not one pull.** Requiring both labels from one pull (the first draft) fails. The writer (`yfinance_pull`) rewrites an earlier label only when its value or payload changed, so a pull after t's close normally carries t alone. Measured from metadata only (labels, sources and pull timestamps, no values) on 239 sessions of 2026: a single pull held t and t−1 in the window after t's close and before the next decision instant on only **38** sessions.
   - **Availability under the latest-vintage rule.** t's completed close was pulled by the next decision instant on 155 of 239 sessions in 2026. The misses are the early-2026 months, before the daily capture: 0 of 39 in January and February. Since then it has held on 71 of 75 sessions from September to mid-December, and on 53 of 53 from October.
   - **Ex-dividend rule.** Tiingo restates every earlier `adj_close` when a dividend goes ex. Because the writer rewrites a label whose value changed, the pull that first holds t's completed close also rewrites t−1 when t is TLT's ex-date. The two latest vintages then share one basis.
@@ -266,7 +298,7 @@ historically, and its rule text does not say whether net liquidity was one. Forw
 | Decision unit | H.4.1 week w with its Wednesday level date d_w, from the first d_w on or after **2027-01-06** |
 | Lever z_w | ΔNL₄w = NL(d_w) − NL(d_w − 28 days), with each part read through `read_window_known_at` at the decision instant, as `market_state.net_liquidity` defines it. z_w is the trailing-robust/1 weekly robust z against the previous 260 values (minimum 104). The market-state record's `net_liquidity_4w` is compared as a check only |
 | Decision instant and entry | Entry session s_w is the first NYSE session whose open is at least 15 min after the latest `pull_timestamp` of the three inputs for d_w, and after the H.4.1 release (Thursday 16:30 ET). Usually this is Friday. If the inputs are not in by the next Wednesday, the week is `EXCLUDED_INPUT` |
-| Links (observable, clock, lag window, coverage) | **Link days.** The NYSE sessions s_w .. s_w+4 that are not Federal Reserve holidays (`pandas.tseries.holiday.USFederalHolidayCalendar`). This drops Columbus Day and Veterans Day, when the stock market is open and FRED's funding and credit series do not print. They are numbered j = 0, 1, …, J (J ≤ 4). The 5 link days before s_w form the pre-window, counted by the same rule.
+| Links (observable, clock, lag window, coverage) | **Link days.** The NYSE sessions s_w .. s_w+4 that are not Federal Reserve holidays, by the Federal Reserve's own observance: the eleven holidays of `pandas.tseries.holiday.USFederalHolidayCalendar`, except that a holiday on a Saturday is **not** moved to the Friday (Reserve Banks are open that Friday), and a holiday on a Sunday is observed on the Monday. So 2027-12-31, a Friday and an NYSE session, is a link day, although pandas' default calendar would drop it. This drops Columbus Day and Veterans Day, when the stock market is open and FRED's funding and credit series do not print. They are numbered j = 0, 1, …, J (J ≤ 4). The 5 link days before s_w form the pre-window, counted by the same rule.
   - **L1 funding, per link day.** L1_j = mean(SOFR − IORB) over link days 0..j, minus the pre-window mean, in bp; FRED daily. Δf = L1_J.
   - **L2 credit, per link day.** L2_k = `BAMLH0A0HYM2` on link day k minus on the last pre-window link day, in bp; FRED daily. Δc = L2_J. **Terminal T**: SPY total return from the open of s_w to the close of s_w+4, less SOFR × 5/360, from `d1_price_bars` under the §3 D1 custody conditions. Coverage counts only if each series has a `SUCCESS` observation for every link day of the window and pre-window, pulled by R, shown by a receipt |
 | Predicted signs | A drain (z < 0) raises Δf, widens Δc and lowers T; an add does the reverse |
@@ -302,8 +334,9 @@ historically, and its rule text does not say whether net liquidity was one. Forw
 4. **It answers a standing question.** The thesis direction and the briefing figures are published every day. Whether
    they hold, and whether the thesis beats "always bullish", is the first thing the owner can act on.
 
-If a second registration is wanted, **M2-DUR-1** is next. It is the owner's preferred shape (lever, playbook,
-selector), has the larger expected sample, and exercises §3.1. **M2-LIQ-1** is best kept as a slow mechanism study.
+If a second registration is wanted, **M2-DUR-1** is next once its TLT source is settled (§4.2 HOLD box); until
+then it cannot be registered. It is the owner's preferred shape (lever, playbook, selector), has the larger
+expected sample, and exercises §3.1. **M2-LIQ-1** is best kept as a slow mechanism study.
 Its chain counts and funding link will say something; its trade likely will not.
 
 ## 6. What this document does not do
@@ -322,4 +355,14 @@ spend. It changes no file pinned by D0, D1 or M2, and amends nothing D0 fixes.
 | 5. Bar version; beta history | §3 sets the first stored version, through `reader.read_bars`, as D0 §10.9 rule 8 does, and every S3 fixture has a revised-bar case. DUR's beta comes from `d1_price_bars` first-stored versions from W₀ onward (custody condition 3), with at least 120 sessions; before that a fire is `BETA_UNAVAILABLE` |
 | Custody ruling ([7820736898](https://github.com/3pacs/GRID/pull/1773#issuecomment-7820736898)) | §3 states the five conditions and binds DUR, LIQ and PUB's C1b to them: the 12 funds by ticker; `reader.py` unedited in a `READ ONLY` transaction, never as `grid_d1_writer`; window bars only, never before 2026-01-01; no D1 producer change; capture gaps as `UNAVAILABLE_PRICE` toward each 10 % HOLD. Each S3 row runs the custody fixtures. |
 | 6. LIQ's crossing session | L1_j and L2_k are defined per link day: NYSE sessions that are not Federal Reserve holidays. j* and k* are the first crossings, and CONFIRMED needs k* ≥ j* |
-| 7. C2's bound; re-grade days | C2 uses a Wilson score bound on an effective n, with a design effect estimated at the look, at level 1 − 0.025/9. Floors are now 500 claims and 60 days, with a pooled C2-ALL cell. At n 500 and DE 2 the bound is about 4.7 %; at 250 it is 7.4 %. The R row now says day D is graded on D+1 .. D+10 |
+| 7. C2's bound; re-grade days | C2 uses a Wilson score bound on an effective n, with a design effect estimated at the look, at level 1 − 0.025/9. Floors are now 500 claims and 60 days, with a pooled C2-ALL cell. At n 500 and DE 2 the bound is about 4.7 %; at 250 it is about 7.55 % (revision 3 corrects 7.4 %). The R row now says day D is graded on D+1 .. D+10 |
+
+## 8. Revision 3 change map (answers REQUEST_CHANGES at `4f3c57b3`)
+
+| Note | Change |
+|---|---|
+| A. DUR's TLT input (blocking) | M2-DUR-1 is marked **PROPOSED on HOLD**, not registrable. §4.2 opens with a box naming the two writers, why neither works as written in 2027, and what a revision must do. The lever row no longer claims to be the market-state series. M2-PUB-1 and M2-LIQ-1 do not read TLT and are unaffected |
+| B. Which row is "first stored" | §3: the bar used is `rows[0]` (lowest `row_id`) of a `VISIBLE` key, never `Read.one`, so a revised key keeps its first bar |
+| C. Saturday holidays | LIQ's link days use the Federal Reserve's own observance: a Saturday holiday is not moved to the Friday. 2027-12-31 is a link day |
+| D. Reading role | Custody condition 2: the role is neither `grid_d1_writer` nor a superuser |
+| C2 figure | The Wilson bound at n 250, DE 2 is about 7.55 %, not 7.4 % |

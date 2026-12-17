@@ -1,7 +1,18 @@
 {
   "schema": "m2-s1-candidates/1",
   "status": "PROPOSED",
-  "revision": 2,
+  "revision": 3,
+  "answers_review_r3": {
+    "verdict": "REQUEST_CHANGES at 4f3c57b3",
+    "url": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7821377193",
+    "changes": {
+      "A": "M2-DUR-1 marked HOLD_PENDING_TLT_SOURCE, not registrable; findings and required revision recorded in its registration_hold field",
+      "B": "bar used is rows[0] of a VISIBLE key, never Read.one",
+      "C": "LIQ link days use the Federal Reserve's own observance; 2027-12-31 is a link day",
+      "D": "custody condition 2: reading role neither grid_d1_writer nor a superuser",
+      "C2_figure": "Wilson bound at n 250, DE 2 is about 7.55 %, not 7.4 %"
+    }
+  },
   "answers_review": {
     "verdict": "REQUEST_CHANGES at 5ad7ab07",
     "url": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7820699795",
@@ -87,14 +98,14 @@
       ],
       "conditions": [
         "1 funds only, by ticker: SPY XLB XLC XLE XLF XLI XLK XLP XLRE XLU XLV XLY (D1 price_capture FUNDS); never a permanent id, snapshot, filing or D1 log; a fixture shows any other request raises before a query is sent",
-        "2 through ingestion/d1_forward/reader.py imported unedited; the engine opens READ ONLY transactions under a research role, never grid_d1_writer, and a fixture shows a write fails; first stored version (D0 §10.9 rule 8); missing bar -> UNAVAILABLE_PRICE",
+        "2 through ingestion/d1_forward/reader.py imported unedited; the engine opens READ ONLY transactions under a research role that is neither grid_d1_writer nor a superuser, and a fixture shows a write fails; first stored version (D0 §10.9 rule 8); missing bar -> UNAVAILABLE_PRICE",
         "3 from W0 onward only, never before 2026-01-01: first date = max(W0, 2026-01-01), earlier sessions filtered, and a fixture shows an earlier request raises; M2-PUB-1 W0 = 2027-01-04; DUR's beta uses window bars only",
         "4 no D1 producer change for M2: no TLT, no added fund, no --also, no warm-up; TLT stays a store series via store/observations.py",
         "5 D1 capture gaps are UNAVAILABLE_PRICE, counted toward each record's 10 % HOLD (rule 1 in each); M2 never asks D1 to re-run or backfill"
       ],
       "fallback": "a separate M2-owned price capture is not wanted; none planned"
     },
-    "bar_version": "first version stored for its key (as D0 §10.9 rule 8), read through ingestion/d1_forward/reader.read_bars at R with D1's qualified producer versions; status other than VISIBLE (missing, UNPROVEN, INCONSISTENT) -> UNAVAILABLE_PRICE; a later version is REVISED_BAR_REPORTED, never used; every S3 fixture has a revised-bar case",
+    "bar_version": "first version stored for its key (as D0 §10.9 rule 8): rows[0] (lowest row_id) of a VISIBLE key, never Read.one (None for a revised key, exclusion EXCLUDED_REVISED_INPUT), so a revised key keeps its first bar; read through ingestion/d1_forward/reader.read_bars at R with D1's qualified producer versions; status other than VISIBLE (missing, UNPROVEN, INCONSISTENT) -> UNAVAILABLE_PRICE; a later version is REVISED_BAR_REPORTED, never used; every S3 fixture has a revised-bar case",
     "regime_reader": "intelligence/regime/market_state_reader.read_decision_record at the decision instant; usable only with status ok and a finite value; else REGIME_UNKNOWN",
     "uncertainty": "block bootstrap B 10000, percentile intervals; one-sided p = share of bootstrap means on the wrong side of 0; verdict on BH q over the declared family (offline_research_proof.bh_adjusted)",
     "power": "placeholder variances, flagged; floors fixed regardless; MDE at 80 % power, worst-case BH level",
@@ -320,7 +331,7 @@
         "C2": {
           "claims_per_cell": 500,
           "days_per_cell": 60,
-          "note": "Wilson upper bound about 4.7 % at a true 1 % refuted share, DE 2, n 500 (PASS reachable); at n 250 about 7.4 % (not reachable); normal approximation 3.4 % is not the declared method",
+          "note": "Wilson upper bound about 4.7 % at a true 1 % refuted share, DE 2, n 500 (PASS reachable); at n 250 about 7.55 % (not reachable); normal approximation 3.4 % is not the declared method",
           "expected": "only C2-ALL (about 1600) and ^VIX (about 570) reach their floors; other instrument cells expected UNDERPOWERED"
         },
         "C3": {
@@ -365,6 +376,26 @@
     {
       "id": "M2-DUR-1",
       "status": "PROPOSED",
+      "registration_hold": {
+        "state": "HOLD_PENDING_TLT_SOURCE",
+        "registrable": false,
+        "review": "https://github.com/3pacs/GRID/pull/1773#issuecomment-7821377193 note A",
+        "findings": [
+          "two writers (yfinance, TIINGO) write YF:TLT:adj_close; read_window_known_at without a source raises MixedSourceError; the market-state record reads TIINGO only (yfinance YF:TLT has wrong-instrument values)",
+          "TIINGO writes each label once, never rewrites, stores no dividend series and no payload: the ex-dividend rewrite rule cannot occur and BASIS_RESTATED_LATE can never fire",
+          "yfinance 2027 captures are capture_state UNKNOWN (completed-close boundary defined for 2026 only), so read_completed_closes skips them: x_t EXCLUDED_INPUT on every 2027 session; the 2026 availability figures do not carry over"
+        ],
+        "revision_must": [
+          "name the source",
+          "define the 2027 completed-close boundary explicitly (e.g. from the pinned XNYS session close)",
+          "state a dividend rule the chosen writer supports",
+          "re-measure availability from metadata on the chosen source"
+        ],
+        "routes": [
+          "(a) TIINGO insert-once adj_close with a declared basis rule (BASIS_MISMATCH when t-1's vintage predates the ex-date, ex-dates from a declared source), or price return on ex-dates as a declared bounded bias (~1 ex-date a month)",
+          "(b) TLT raw close plus a declared dividend source, built as D1 builds fund total returns, no D1 store (custody condition 4); the TIINGO writer stores no dividend series"
+        ]
+      },
       "title": "Rate-shock duration playbook with a stock-bond-correlation selector",
       "mechanism": "Lever: long-Treasury price move (Treasury supply, Fed path). Utilities and real estate are long-duration equities priced off the discount rate. Selector: the effect should be larger when stocks and bonds move together (discount-rate regime) than when bonds hedge (growth regime), where a bond rally carries growth news an SPY hedge mostly removes.",
       "unspent": "closed 'bonds' traded SPY itself intraday on the bond move; credit-lead, stress-kind and the lever map are SPY next-session or intraday history tests; this is a sector-relative 5-session forward test on new data",
@@ -374,7 +405,7 @@
         "decision_instant": "15 min before the open of t+1"
       },
       "lever": {
-        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1 from YF:TLT:adj_close (the series stock_bond_corr reads); each label its latest SUCCESS vintage pulled at or before the decision instant (LATEST_AS_OF, as read_window_known_at); label t's vintage must be a completed close pulled after t's close (read_completed_closes boundary); otherwise EXCLUDED_INPUT",
+        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1 from YF:TLT:adj_close (source not yet named: see registration_hold); each label its latest SUCCESS vintage pulled at or before the decision instant (LATEST_AS_OF, as read_window_known_at); label t's vintage must be a completed close pulled after t's close (read_completed_closes boundary); otherwise EXCLUDED_INPUT",
         "why_not_one_pull": "yfinance_pull rewrites an earlier label only when its value or payload changed, so a pull after t's close normally carries t alone; metadata only (labels, sources, pull timestamps, no values), 239 sessions of 2026: one pull held t and t-1 between t's close and the next decision instant on 38",
         "availability_measured": {
           "2026_sessions": 239,
@@ -576,7 +607,7 @@
       "entry": "s_w = first NYSE session whose open is >= 15 min after the latest pull_timestamp of the three inputs for d_w and after the H.4.1 release (Thu 16:30 ET); inputs not in by the next Wednesday -> EXCLUDED_INPUT",
       "chain_3_2": {
         "applies": true,
-        "link_days": "NYSE sessions s_w..s_w+4 that are not Federal Reserve holidays (pandas.tseries.holiday.USFederalHolidayCalendar), numbered j = 0..J (J <= 4); the pre-window is the 5 link days before s_w by the same rule",
+        "link_days": "NYSE sessions s_w..s_w+4 that are not Federal Reserve holidays by the Fed's own observance (the eleven USFederalHolidayCalendar holidays, but a Saturday holiday is not moved to Friday; a Sunday holiday is observed Monday; so 2027-12-31 is a link day), numbered j = 0..J (J <= 4); the pre-window is the 5 link days before s_w by the same rule",
         "links": [
           {
             "id": "L1",
