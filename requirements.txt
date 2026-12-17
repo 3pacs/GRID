@@ -111,7 +111,7 @@ bcrypt>=4.0,<4.1
 httpx>=0.26.0
 
 # Durable event streaming (Redpanda / Kafka)
-kafka-python-ng>=2.2.0
+kafka-python-ng>=2.2.3
 
 # Object storage
 minio>=7.2.20
