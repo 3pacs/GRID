@@ -1,0 +1,217 @@
+"""The research-card record's timer (GRID #1131 item 4; review note 3 on #1747): docs/research/d1-forward-timers-v0.md §12.
+
+The unit ``deploy/systemd/grid-d1-research-cards`` and its run script ``scripts/d1_card_record_run.sh`` are checked
+against the runbook: the command, the gates, the order after decide, the New York calendar, the window, and the exit
+status of each step. The script runs here with a stub interpreter in a throwaway git tree, as the unit runs it.
+"""
+
+from __future__ import annotations
+
+import shlex
+import shutil
+import subprocess
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+
+import pytest
+
+from analysis import d1_card_record as CR
+from tests.test_d1_forward_timers import DOC, NY, PY, RELEASE, SYSTEMD, _elapses, _parse
+
+REPO = Path(__file__).resolve().parent.parent
+NAME = "grid-d1-research-cards"
+SCRIPT = REPO / "scripts" / "d1_card_record_run.sh"
+LOCK = "/tmp/grid-d1-research-cards.lock"
+EXEC = (f"/bin/sh -c 'R=$$(/usr/bin/readlink -f {RELEASE}) && cd \"$$R\" && export PYTHONPATH=\"$$R\" "
+        "&& /usr/bin/git diff --quiet HEAD -- "
+        f"&& {PY} -m ingestion.d1_forward.qualified_versions check "
+        f"&& exec /usr/bin/flock -w 1800 {LOCK} /bin/sh scripts/d1_card_record_run.sh {PY}'")
+
+
+def _service() -> dict[str, list[str]]:
+    return _parse(SYSTEMD / f"{NAME}.service.template")
+
+
+def _timer() -> dict[str, list[str]]:
+    return _parse(SYSTEMD / f"{NAME}.timer.template")
+
+
+# ------------------------------------------------------------------------------------------------- the unit
+
+
+def test_the_service_records_then_posts_as_a_gated_oneshot_without_the_writer_password() -> None:
+    s = _service()
+    assert s["Type"] == ["oneshot"] and s["User"] == ["grid"] and s["Group"] == ["grid"]
+    assert s["WorkingDirectory"] == [RELEASE] and s["UMask"] == ["0077"]
+    # it writes no row: the service's own (read-only) database settings and the run directory, never the writer env
+    assert s["EnvironmentFile"] == ["/home/grid/grid_v4/grid_repo/.env"]
+    assert "GRID_D1_RUN_DIR=/data/grid_v4/d1-forward" in s["Environment"]
+    assert not any(e.startswith(("PYTHONPATH=", "GRID_D1_WRITER_PASSWORD")) for e in s["Environment"])
+    assert s["ExecStart"] == [EXEC] and "ExecStartPre" not in s and "ExecCondition" not in s
+    assert "qualified_versions versions" not in s["ExecStart"][0]  # no gate 3: not a qualified producer
+    assert "agent-report" not in s["ExecStart"][0]  # the wrapper is found on systemd's PATH, by its own name
+    assert "RefuseManualStart" not in s  # a hand start after a hand decide records that session at once
+    assert s["TimeoutStartSec"] == ["90min"] and s["StandardOutput"] == ["journal"]
+    assert f"sudo systemctl disable --now {NAME}.timer" in (SYSTEMD / f"{NAME}.service.template").read_text()
+
+
+def test_it_starts_after_decide_and_the_timer_is_2015_new_york_on_weekdays() -> None:
+    after = [u for v in _service()["After"] for u in v.split()]
+    assert "grid-d1-universe-decide.service" in after
+    t = _timer()
+    assert t["OnCalendar"] == ["Mon..Fri *-*-* 20:15:00 America/New_York"]
+    assert t["Persistent"] == ["true"] and t["Unit"] == [f"{NAME}.service"] and t["WantedBy"] == ["timers.target"]
+    assert "RandomizedDelaySec" not in t
+    decide = _parse(SYSTEMD / "grid-d1-universe-decide.timer.template")["OnCalendar"]
+    assert decide == ["Mon..Fri *-*-* 20:01:00 America/New_York"]  # before it, by the clock too
+
+
+def test_the_default_reporter_is_the_wrapper_by_name() -> None:
+    import inspect
+
+    assert 'p.add_argument("--reporter", default="agent-report"' in inspect.getsource(CR.main)
+
+
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+@pytest.mark.parametrize("monday", [date(2026, 1, 12), date(2026, 7, 13)], ids=["winter", "summer"])
+def test_every_elapse_is_2015_new_york_and_before_the_next_open(monday: date) -> None:
+    base = datetime.combine(monday, time(0), NY).astimezone(UTC) - timedelta(seconds=1)
+    got = [e for e in _elapses(_timer()["OnCalendar"][0], base, 10) if e.astimezone(UTC) < base + timedelta(days=7)]
+    assert [(e.date(), e.time()) for e in got] == [(monday + timedelta(days=i), time(20, 15)) for i in range(5)]
+
+
+@pytest.mark.parametrize("on", [date(2026, 7, 15), date(2026, 12, 16)], ids=["EDT", "EST"])
+def test_the_timer_is_outside_the_backup_window_and_the_invariants_read_it(on: date) -> None:
+    import tests.test_systemd_template_invariants as INV
+
+    utc = datetime.combine(on, time(20, 15), NY).astimezone(UTC)
+    assert not time(3, 30) <= utc.time() < time(10, 30)
+    path = SYSTEMD / f"{NAME}.timer.template"
+    assert path in INV._all_timer_units() and f"{NAME}.timer.template" not in INV.BACKUP_WINDOW_EXEMPT_ZONED
+    INV.test_zoned_timer_oncalendar_avoids_nightly_backup_window(path)
+    INV.test_service_template_runs_from_release_tree(SYSTEMD / f"{NAME}.service.template")
+
+
+# ------------------------------------------------------------------------------- the run, in the unit's own shell
+
+STUB = """#!/bin/sh
+case "$*" in
+  *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
+  *"analysis.d1_research_cards"*)
+    echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH RUN_DIR=$GRID_D1_RUN_DIR" >> "$STUB_LOG"
+    echo '{"kind": "run", "recorded": {"written": 3}}'
+    echo '{"kind": "record", "record": "A-CARD-LINE"}'
+    exit "${STUB_REC:-0}" ;;
+  *"analysis.d1_card_record --witness"*)
+    echo "RAN $*" >> "$STUB_LOG"
+    echo '{"kind": "card_record", "witness": {"delivered": []}}'
+    exit "${STUB_WIT:-0}" ;;
+  *) echo "UNEXPECTED $*" >> "$STUB_LOG"; exit 99 ;;
+esac
+"""
+
+
+@pytest.fixture()
+def tree(tmp_path: Path) -> dict:
+    """A clean git tree that holds the run script, behind a symlink (the release path), and a stub interpreter."""
+    if shutil.which("git") is None or not Path("/usr/bin/flock").exists():
+        pytest.skip("needs git and /usr/bin/flock")
+    real = tmp_path / "release-abc123"
+    (real / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, real / "scripts" / SCRIPT.name)
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+           "TMPDIR": str(tmp_path), "GRID_D1_RUN_DIR": str(tmp_path / "runs")}
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"], ["git", "commit", "-qm", "c"]):
+        subprocess.run(cmd, cwd=real, env=env, check=True)
+    link = tmp_path / "grid_release"
+    link.symlink_to(real)
+    py = tmp_path / "py"
+    py.write_text(STUB)
+    py.chmod(0o755)
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    return {"real": real, "link": link, "py": py, "locks": locks, "log": tmp_path / "ran.log", "env": env,
+            "tmp": tmp_path}
+
+
+def _run(tree: dict, **stub: str) -> tuple[int, list[str], str]:
+    (value,) = _service()["ExecStart"]
+    argv = shlex.split(value.replace("$$", "$"))
+    assert argv[:2] == ["/bin/sh", "-c"] and len(argv) == 3
+    script = argv[2].replace("/tmp/grid-d1-", f"{tree['locks']}/grid-d1-")
+    script = script.replace(PY, str(tree["py"])).replace(RELEASE, str(tree["link"]))
+    env = {**tree["env"], "STUB_LOG": str(tree["log"]), **{f"STUB_{k.upper()}": v for k, v in stub.items()
+                                                           if k != "days"}}
+    if "days" in stub:
+        env["D1_CARD_WINDOW_DAYS"] = stub["days"]
+    got = subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True, check=False,
+                         timeout=60)
+    ran = tree["log"].read_text().splitlines() if tree["log"].exists() else []
+    return got.returncode, ran, got.stdout + got.stderr
+
+
+def _today() -> date:
+    return datetime.now(NY).date()
+
+
+def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dict) -> None:
+    code, ran, out = _run(tree)
+    assert code == 0, out
+    rec, wit = ran
+    lo, hi = _today() - timedelta(days=14), _today() + timedelta(days=1)
+    assert rec.startswith(f"RAN -m analysis.d1_research_cards --from {lo} --to {hi} --record CWD=")
+    assert f"CWD={tree['real'].resolve()} PYTHONPATH={tree['real'].resolve()} " in rec
+    assert rec.endswith(f"RUN_DIR={tree['tmp'] / 'runs'}")
+    assert wit == "RAN -m analysis.d1_card_record --witness"
+    assert '"kind": "run"' in out and "A-CARD-LINE" not in out and '"witness"' in out  # the cards stay in the record
+    assert [p.name for p in tree["tmp"].glob("tmp.*")] == []  # the scratch output is removed
+
+
+@pytest.mark.parametrize(("rec", "wit", "want"), [("1", "0", 2), ("1", "1", 2), ("0", "1", 5), ("0", "0", 0)])
+def test_the_witness_runs_even_when_the_record_failed_and_each_failure_has_its_status(
+        tree: dict, rec: str, wit: str, want: int) -> None:
+    code, ran, _ = _run(tree, rec=rec, wit=wit)
+    assert code == want and len(ran) == 2 and ran[1] == "RAN -m analysis.d1_card_record --witness"
+
+
+@pytest.mark.parametrize("why", ["dirty", "check"])
+def test_a_gate_refuses_and_nothing_runs(tree: dict, why: str) -> None:
+    stub: dict[str, str] = {}
+    if why == "dirty":
+        (tree["real"] / "scripts" / SCRIPT.name).write_text("#!/bin/sh\nexit 0\n")
+    else:
+        stub["check"] = "1"
+    code, ran, _ = _run(tree, **stub)
+    assert code == 1 and ran == []
+
+
+def test_the_window_can_be_set_and_a_bad_window_runs_nothing(tree: dict) -> None:
+    code, ran, _ = _run(tree, days="3")
+    assert code == 0 and f"--from {_today() - timedelta(days=3)} " in ran[0]
+    tree["log"].unlink()
+    for bad in ("x", "", "-1", "3d"):
+        code, ran, _ = _run(tree, days=bad)
+        assert code == 2 and ran == [], bad
+
+
+def test_a_second_run_waits_for_its_own_lock() -> None:
+    (value,) = _service()["ExecStart"]
+    assert f"/usr/bin/flock -w 1800 {LOCK} " in value
+    assert LOCK not in {"/tmp/grid-d1-edgar-collector.lock", "/tmp/grid-d1-price-capture.lock",
+                        "/tmp/grid-d1-universe-run.lock"}  # its own: it never holds up a producer
+
+
+# ------------------------------------------------------------------------------------------------ the runbook
+
+
+def test_the_runbook_section_installs_verifies_stops_and_rolls_back() -> None:
+    sec = DOC[DOC.index("## 12. The research-card record"):]
+    for line in (f"sudo install -m 0644 {NAME}.service.template /etc/systemd/system/{NAME}.service",
+                 f"sudo install -m 0644 {NAME}.timer.template   /etc/systemd/system/{NAME}.timer",
+                 f"sudo systemctl enable --now {NAME}.timer", f"sudo systemctl disable --now {NAME}.timer",
+                 f"sudo systemctl start {NAME}.service", f"sudo rm -f /etc/systemd/system/{NAME}.timer",
+                 "d1run analysis.d1_card_record", "--check-vault"):
+        assert line in sec, line
+    assert "no writer password" in sec and "before 09:30" in sec and "`sent` line" in sec
+    assert "After a hand decide" in sec

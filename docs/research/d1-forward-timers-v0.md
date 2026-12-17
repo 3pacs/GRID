@@ -571,3 +571,89 @@ sudo systemctl stop grid-d1-morning-check.service
 sudo rm -f /etc/systemd/system/grid-d1-morning-check.timer /etc/systemd/system/grid-d1-morning-check.service
 sudo systemctl daemon-reload
 ```
+
+## 12. The research-card record and its hub anchor (not a producer; #1131 item 4, note 3 on #1747)
+
+`grid-d1-research-cards`, at **20:15 New York time, Monday to Friday**, `After=grid-d1-universe-decide.service`. It
+runs `scripts/d1_card_record_run.sh`, which has two steps:
+
+1. **The record.** `python -m analysis.d1_research_cards --from <14 days ago> --to <tomorrow> --record` (New York
+   dates; `D1_CARD_WINDOW_DAYS` sets the width). It replays the 8-Ks accepted in the window at the database clock,
+   with the record's qualified versions, and appends to `<run dir>/research_cards/` only the card versions that
+   changed (`analysis/d1_card_record.py`). A wide window costs nothing in the record: an unchanged card writes no line.
+   It picks up a session decided late, and any later version or link of an event. Only the command's run line goes to
+   the journal; the cards are in the record.
+2. **The anchor.** `python -m analysis.d1_card_record --witness` posts each run end that ended `OK` and has no
+   delivery note, oldest first, through the `agent-report` wrapper (found on systemd's default `PATH`). A post holds
+   the run id, the `run_end` sha256 and the number of cards written: no ticker, card or value. The wrapper exits 0
+   even when it only spooled a post, so a post counts only when the wrapper prints its `sent` line for that post's
+   slug (`card-record-<run id>`). The host then notes the delivery in `<run dir>/research_cards_witness/`, and never
+   posts that run end again. This step runs even when step 1 failed, so a run end still waiting (a hand `--record`
+   run's, say) is posted.
+
+**Why 20:15, and why it is in time.** A card of session S must be on record before 09:30 New York time of the next
+session, when the outcome window of S's events opens (every registered horizon enters at that open). S's decision
+log is written by the 20:01 decide; `After=` holds this unit while decide is still running, so it reads the log as
+decide left it. That leaves over 13 hours to the open. An 8-K accepted after S's deadline has its day 0 on the next
+session; it is recorded now as an abstention with no day 0, and as decided at the next session's 20:15, still before
+its own window opens. The record's own summary says whether each card's first dated version was on record before its
+window (`first_dated_version_vs_outcome_window`); a late record is never hidden, only counted `NOT_BEFORE`.
+
+**It writes no row and needs no writer password.** It reads the stores on the service's own database settings, every
+transaction `READ ONLY`, so the unit reads only the repository `.env` and sets `GRID_D1_RUN_DIR` itself (as the
+morning check does). It does not read `/etc/grid/d1-forward.env`.
+
+**The gates.** Gates 1 and 2 of §3 (no tracked change; every recorded file has its sha256), in the run's own shell.
+There is no gate 3: the card record is not a qualified producer and has no version in the record. A deploy that
+changes a recorded file stops it with the producers.
+
+**Its own lock** (`/tmp/grid-d1-research-cards.lock`, `flock -w 1800`): a hand run and the timer never overlap, and it
+never holds up a producer. The card record's own run lock (`Busy`) stays behind it.
+
+**Failures are visible.** Exit 1 for a gate or a lock wait that ran out, 2 when the record failed (whatever the
+anchor did), 5 when only the anchor failed. A failed unit turns the next morning check red (check 6, any failed
+`grid-d1-*` unit), and check 5 verifies both run records' chains with the producers'. A failed post stays pending and
+is posted by the next run: the hub outage costs a day's delay of the anchor, never the record.
+
+**`Persistent=true`.** A run missed while the host was down runs at boot. Unlike the producers, a late run changes
+nothing it should not: the cutoff is the database clock, and the record refuses a cutoff earlier than its last.
+
+**Install** (after the owner's approval; it reuses the run directory and creates nothing else):
+```bash
+cd /data/grid_v4/grid_release/deploy/systemd
+sudo install -m 0644 grid-d1-research-cards.service.template /etc/systemd/system/grid-d1-research-cards.service
+sudo install -m 0644 grid-d1-research-cards.timer.template   /etc/systemd/system/grid-d1-research-cards.timer
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/grid-d1-research-cards.service /etc/systemd/system/grid-d1-research-cards.timer
+sudo systemctl enable --now grid-d1-research-cards.timer
+```
+
+**Verify.**
+- `systemctl list-timers grid-d1-research-cards.timer` shows the next 20:15 New York elapse.
+- **The first run, by hand** (it records, and posts every run end still pending, the first live run's included):
+  `sudo systemctl start grid-d1-research-cards.service`, then `journalctl -u grid-d1-research-cards -n 5`. The run
+  line's `recorded` names the run id and its counts; the anchor line's `witness.delivered` lists the run ids posted and
+  `witness.failed` none.
+- **The service user can post.** If `witness.failed` is not empty, the wrapper did not print its `sent` line as
+  `grid`: check that the wrapper's hub token is readable by `grid`. The record itself is unaffected, and the next run
+  posts the run ends again.
+- `d1run analysis.d1_card_record` prints the record's counts and `witness.pending` (0 after a good run).
+- **The anchors hold.** Clone the private vault where `grid` can read it, then
+  `d1run analysis.d1_card_record --check-vault <clone>`. `anchors.intact` is `true` when every run end is anchored
+  with its own hash. `MISMATCH` is a run end rewritten after it was anchored; `UNKNOWN_RUN` is an anchored run that
+  the record no longer has. Both are red: stop, and keep the files as they are.
+
+**After a hand decide** (§7), start the unit by hand at once (`sudo systemctl start grid-d1-research-cards.service`),
+so the session's cards are on record before the next open, not at the next 20:15. A hand start is allowed: it writes
+only what changed.
+
+**Stop** (the record and the notes stay): `sudo systemctl disable --now grid-d1-research-cards.timer`.
+
+**Rollback** (stop, then remove the units; `research_cards/` and `research_cards_witness/` stay, and nothing a producer
+reads changes):
+```bash
+sudo systemctl disable --now grid-d1-research-cards.timer
+sudo systemctl stop grid-d1-research-cards.service
+sudo rm -f /etc/systemd/system/grid-d1-research-cards.timer /etc/systemd/system/grid-d1-research-cards.service
+sudo systemctl daemon-reload
+```
