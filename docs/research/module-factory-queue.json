@@ -1,6 +1,9 @@
 {
- "schema": "module-factory-idea-queue/1",
- "note": "Ideas for the intraday module factory, run one at a time in this order (analysis/module_factory_queue.py). An entry is reviewed before it is merged. A run is a development-days ranking; a selected module is a candidate, never a finding. A changed entry is a new version.",
+ "schema": "module-factory-idea-queue/2",
+ "batch": {
+  "max_queued_entries": 1,
+  "max_queued_modules": 64
+ },
  "defaults": {
   "first_session": "2022-11-14",
   "last_session": "2026-11-10",
@@ -52,7 +55,7 @@
   {
    "id": "price-minutes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "A stretched price or cross-asset dial corrects or carries on within minutes, before a 15-minute hold can show it.",
    "source": "coverage gap: no recorded run has judged a module over less than 15 minutes",
    "differs_from": "factory2-price-class-20261119 ran the same 17 dials at the same times over 15m, 30m, 60m and the close; this holds 5 and 10 minutes",
@@ -79,12 +82,13 @@
     "5m",
     "10m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "tape-minutes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "Unusual volume, range or effort without result is followed by a move in the next 5 to 10 minutes that is gone by 15.",
    "source": "coverage gap: no recorded run has judged a tape module over less than 15 minutes",
    "differs_from": "factory3-tape-calendar-20261119 ran the same 7 tape features over 15m, 30m, 60m and the close; this holds 5 and 10 minutes and leaves the calendar flags out",
@@ -101,12 +105,13 @@
     "5m",
     "10m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "price-tape-extremes",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "Only a rare extreme (z of 3) or a moderate stretch (z of 1.5) carries information; the two thresholds tried so far sit either side of both.",
    "source": "coverage gap: thresholds 1 and 2 (all classes) and 0.25 and 0.5 (four dials) are the only ones on the ledger",
    "differs_from": "factory2 and factory3 used z 1 and 2 on these features; factory-frequent-price-20261120 used 0.25 and 0.5 on four of them; this uses 1.5 and 3",
@@ -139,12 +144,13 @@
    "z_thresholds": [
     1.5,
     3.0
-   ]
+   ],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   },
   {
    "id": "morning-to-afternoon",
    "version": 1,
-   "status": "queued",
+   "status": "blocked",
    "idea": "A morning reading says something about the next two to three hours that neither the next hour nor the close captures.",
    "source": "coverage gap: the only holds longer than 60 minutes on the ledger run to the close",
    "differs_from": "earlier runs held 15m, 30m, 60m or to the close from every half hour; this holds 120 and 180 minutes from 10:00 to 12:00",
@@ -185,7 +191,8 @@
     "120m",
     "180m"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
   }
  ]
 }

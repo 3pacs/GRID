@@ -3,44 +3,62 @@
 ``analysis/cross_section_queue.py`` does this for the cross-section factory; this is the same thing for
 ``analysis/module_factory.py``. Each entry in ``docs/research/module-factory-queue.json`` is one idea to rank on the
 development days: what it is, where it came from, how it differs from the runs already on the ledger, and the run
-file terms that test it (features, thresholds, decision times, horizons). An entry is reviewed like any other change
-before it is merged; a scheduled job then needs no person to launch it.
+file terms that test it (features, thresholds, decision times, horizons). An entry is reviewed like any other change.
 
-The order is the queue's: ``next`` is the first entry whose status is ``queued`` and whose run the ledger has not
-declared. An entry's run id carries its version (``mfq-<id>-v<version>``); a run the ledger declared is never run
-again, whether it ended in a result or was abandoned, so an entry gets one look per version and a failing entry can
-not loop. A changed entry is a new version, never an edit.
+What a run is, and is not: a development-days ranking under that run's own max-T bar. The bar covers one run. It is
+not evidence across the queue, and splitting a question into entries does not shrink the search: ``search`` in every
+status and result line counts the modules of the whole queue file and everything the ledger ever declared. A selected
+module is a candidate for the pre-screen and the separate forward test, never a finding.
 
-What a run is, and is not: a development-days ranking under the run's own max-T bar. A selected module is a candidate
-for the pre-screen and a live slot, never a finding (``module_factory`` report ``note``). Every run adds to the
-ledger's count of modules declared, which is the record of how wide the search has been.
+Order and bounds. ``next`` is the first entry whose status is ``queued`` and whose run the ledger has not declared.
+An entry's run id carries its version (``mfq-<id>-v<version>``); a declared run is never run again, so an entry gets
+one look per version. A changed entry is a new version, never an edit. The file's ``batch`` states how many entries
+may be queued at once and how many modules each may hold; a file beyond its own bounds is refused.
+
+One writer. ``run`` takes the ledger's lock (``analysis.ledger_lock``) before it opens the ledger and keeps it until
+the run has its result or abandonment on the ledger. A second ``run`` on the same ledger, from any out root, is
+refused (exit 75) and declares nothing.
+
+Nothing repeats. ``run`` ends in one of three ways:
+
+- a result on the ledger, or nothing queued (exit 0);
+- a configuration refusal: no ledger file, or the queue file is not the one whose sha256 the caller named (exit 78);
+- anything else: a refusal before the declaration, a run the factory abandoned, or a run the ledger shows declared
+  with no result. That writes a **hold** next to the ledger (``<ledger>.queue-hold.json``) and exits 2. While the
+  hold is there, ``run`` does nothing but say so (``"repeat": true``), whatever changed in the meantime. A person
+  reads it and releases it by its fingerprint; a run left open is closed first with ``close-open``.
 
     python -m analysis.module_factory_queue status [--queue Q] [--ledger L --anchor A]
-    python -m analysis.module_factory_queue run --data-dir DIR --ledger L --anchor A --out-root ROOT [--queue Q] \\
-        [--oi-archive FILE] [--macro FILE]
+    python -m analysis.module_factory_queue run --queue-sha256 HEX --data-dir DIR --ledger L --anchor A \\
+        --out-root ROOT [--queue Q] [--oi-archive FILE] [--macro FILE]
+    python -m analysis.module_factory_queue close-open --ledger L --anchor A --run-id ID --reason TEXT
+    python -m analysis.module_factory_queue release --ledger L --fingerprint HEX
 
-``run`` prints one JSON line. Exit 0: a run was recorded, or nothing is queued (``"idle": true``). Exit 2: refused
-before anything was declared. An entry that needs a frozen side input (``oi_archive_sha256``, ``macro_sha256``) runs
-only when that file is passed; until it is staged, mark the entry ``blocked`` so it does not hold the queue.
+Every command prints one JSON document. An entry that needs a frozen side input (``oi_archive_sha256``,
+``macro_sha256``) runs only when that file is passed; until it is staged, the entry is ``blocked``.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from analysis import ledger_steered_exploration as lse
 from analysis import module_factory as mf
 from analysis.cross_section_queue import declared
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.offline_research_proof import write_once
 
-SCHEMA = "module-factory-idea-queue/1"
+SCHEMA = "module-factory-idea-queue/2"
+HOLD_SCHEMA = "module-factory-queue-hold/1"
 DEFAULT_QUEUE = Path(__file__).resolve().parent.parent / "docs" / "research" / "module-factory-queue.json"
 STATUSES = ("queued", "blocked", "retired")
 # run file terms an entry or the defaults may set; run_id is derived, symbol is the factory's own
 RUN_KEYS = set(mf.RunFile.__dataclass_fields__) - {"run_id", "symbol"}
-NOTE_KEYS = {"id", "version", "status", "blocked_reason", "retired_reason", "idea", "source", "differs_from"}
+NOTE_KEYS = {"id", "version", "status", "blocked_reason", "retired_reason", "idea", "source", "differs_from", "part_of"}
 REQUIRED_RUN = ("first_session", "last_session", "decision_times", "horizons", "features", "z_thresholds")
 
 
@@ -73,6 +91,8 @@ def _entry_problem(e: dict) -> str | None:
     for need in ("idea", "source", "differs_from"):
         if not (isinstance(e.get(need), str) and e[need].strip()):
             return f"{need} is required: say it in a sentence"
+    if "part_of" in e and not isinstance(e["part_of"], str):
+        return "part_of is another entry's id"
     if e["status"] == "blocked" and not e.get("blocked_reason"):
         return "a blocked entry says why"
     if e["status"] == "retired" and not e.get("retired_reason"):
@@ -89,6 +109,11 @@ def load_queue(path: Path = DEFAULT_QUEUE) -> dict:
         raise QueueError(f"not a {SCHEMA} file")
     if set(q["defaults"]) - RUN_KEYS:
         raise QueueError(f"defaults may set run file terms only: {sorted(set(q['defaults']) - RUN_KEYS)}")
+    batch = q.get("batch")
+    if set(q) - {"schema", "batch", "defaults", "entries"} or not isinstance(batch, dict) \
+            or set(batch) != {"max_queued_entries", "max_queued_modules"} \
+            or any(type(v) is not int or v < 0 for v in batch.values()):
+        raise QueueError("batch states max_queued_entries and max_queued_modules, whole numbers")
     seen = set()
     for e in q["entries"]:
         why = _entry_problem(e)
@@ -103,10 +128,37 @@ def load_queue(path: Path = DEFAULT_QUEUE) -> dict:
             if missing:
                 raise QueueError(f"entry {e['id']}: no {missing} in the entry or the defaults")
             try:
-                mf.RunFile.from_dict(body)
+                modules = mf.RunFile.from_dict(body).trial_count()
             except (mf.RunFileError, TypeError) as exc:
                 raise QueueError(f"entry {e['id']}: the factory refuses its run file ({exc})") from exc
+            if modules > batch["max_queued_modules"]:
+                raise QueueError(f"entry {e['id']}: {modules} modules, over the file's own bound of "
+                                 f"{batch['max_queued_modules']} for a queued entry")
+    ids = {e["id"] for e in q["entries"]}
+    for e in q["entries"]:
+        if "part_of" in e and (e["part_of"] not in ids or e["part_of"] == e["id"]):
+            raise QueueError(f"entry {e['id']}: part_of names another entry of this file")
+    if sum(e["status"] == "queued" for e in q["entries"]) > batch["max_queued_entries"]:
+        raise QueueError(f"more than {batch['max_queued_entries']} queued entries, over the file's own bound")
     return q
+
+
+def _modules(queue: dict, e: dict) -> int | None:
+    """An entry's module count; ``None`` when the factory does not accept its run file as written (a blocked or
+    retired entry may wait for a side input's hash)."""
+    try:
+        return mf.RunFile.from_dict(run_file(queue, e)).trial_count()
+    except (mf.RunFileError, TypeError, KeyError):
+        return None
+
+
+def search(queue: dict, ledger: lse.Ledger | None = None) -> dict:
+    """How wide the search is: the modules of every entry of the file, whatever its status, and everything the
+    ledger ever declared. A part and the entry it was split from are both counted."""
+    counts = {e["id"]: _modules(queue, e) for e in queue["entries"]}
+    return {"queue_entries": len(counts), "queue_modules": sum(v for v in counts.values() if v is not None),
+            "uncounted_entries": sorted(k for k, v in counts.items() if v is None),
+            "ledger_modules_declared": None if ledger is None else lse.declared_trial_count(ledger)}
 
 
 def status(queue: dict, ledger: lse.Ledger | None = None) -> list[dict]:
@@ -115,8 +167,9 @@ def status(queue: dict, ledger: lse.Ledger | None = None) -> list[dict]:
     for e in queue["entries"]:
         row = {"id": e["id"], "version": e["version"], "status": e["status"], "run_id": run_id(e),
                "run": runs.get(run_id(e)), "why": e.get("blocked_reason") or e.get("retired_reason")}
-        if e["status"] == "queued":
-            row["modules"] = mf.RunFile.from_dict(run_file(queue, e)).trial_count()
+        row["modules"] = _modules(queue, e)
+        if "part_of" in e:
+            row["part_of"] = e["part_of"]
         out.append(row)
     return out
 
@@ -154,6 +207,125 @@ def run_next(queue_path: Path, data_dir: Path, ledger: lse.Ledger, out_root: Pat
     return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro)
 
 
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def hold_path(ledger_path: Path) -> Path:
+    return Path(str(Path(ledger_path).resolve()) + ".queue-hold.json")
+
+
+def read_hold(ledger_path: Path) -> dict | None:
+    path = hold_path(ledger_path)
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _hold(ledger_path: Path, *, kind: str, reason: str, run: str | None, context: dict) -> dict:
+    """Write the hold (the caller holds the ledger's lock and saw no hold). Its fingerprint names what was refused:
+    the ledger, the entry and version, the reviewed queue file and the inputs as they were."""
+    what = {"kind": kind, "reason": reason, "run_id": run, **context}
+    body = {"schema": HOLD_SCHEMA, **what,
+            "fingerprint": hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest(),
+            "held_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    write_once(hold_path(ledger_path), body)
+    return body
+
+
+def _held_line(hold: dict, repeat: bool) -> dict:
+    return {"ok": False, "held": True, "repeat": repeat, "kind": hold["kind"], "run_id": hold["run_id"],
+            "refused": hold["reason"], "fingerprint": hold["fingerprint"][:16],
+            "next": "read it, fix or block the entry, then release the hold by its fingerprint"
+                    + ("; close the open run first (close-open)" if hold["kind"] == "open_run" else "")}
+
+
+def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: Path, anchor_path: Path, out_root: Path,
+             oi_archive: Path | None = None, macro_snapshot: Path | None = None) -> tuple[int, dict]:
+    """One call of the scheduler: (exit code, the line to print). See the module docstring for the three endings."""
+    ledger_path, anchor_path = Path(ledger_path), Path(anchor_path)
+    if not ledger_path.is_file() or not anchor_path.is_file():
+        return 78, {"ok": False, "config": True, "refused": "no ledger or anchor file at the paths given"}
+    try:
+        actual = sha256_file(queue_path)
+    except OSError as e:
+        return 78, {"ok": False, "config": True, "refused": f"the queue file cannot be read ({type(e).__name__})"}
+    if actual != queue_sha256:
+        return 78, {"ok": False, "config": True, "queue_sha256": actual,
+                    "refused": "the queue file is not the reviewed one: its sha256 differs from the one named"}
+    try:
+        with ledger_lock(ledger_path):
+            hold = read_hold(ledger_path)
+            if hold is not None:
+                return 2, _held_line(hold, repeat=True)
+            context = {"ledger_file": ledger_path.name, "queue_sha256": actual, "ledger_id": None, "genesis_sha256": None,
+                       "data_manifest_sha256": None, "oi_archive_passed": oi_archive is not None,
+                       "macro_passed": macro_snapshot is not None}
+            manifest = Path(data_dir) / "MANIFEST.json"
+            if manifest.is_file():
+                context["data_manifest_sha256"] = sha256_file(manifest)
+            rid = None
+            try:
+                ledger = mf.open_ledger(ledger_path, anchor_path, None)
+                context.update(ledger_id=ledger.genesis.get("ledger_id"), genesis_sha256=ledger.line_sha(0))
+                left_open = lse.factory_open_run(ledger)
+                if left_open is not None:
+                    rid = left_open[0].get("run_id")
+                    return 2, _held_line(_hold(ledger_path, kind="open_run", run=rid, context=context,
+                                               reason=f"run {rid} is declared on the ledger and has no result"), False)
+                q = load_queue(queue_path)
+                e = next_entry(q, ledger)
+                if e is None:
+                    return 0, {"ok": True, "idle": True, "search": search(q, ledger)}
+                rid = run_id(e)
+                context["run_file_sha256"] = hashlib.sha256(json.dumps(run_file(q, e), sort_keys=True).encode()).hexdigest()
+                rep = run_next(queue_path, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
+            except Exception as exc:  # whatever it was, the queue stops here until a person has read it
+                state = None
+                try:
+                    state = declared(lse.Ledger(ledger_path, anchor=anchor_path)).get(rid) if rid else None
+                except Exception:
+                    state = "unreadable"
+                kind = {None: "refused_before_declaring", "abandoned": "abandoned", "open": "open_run"}.get(state, "ledger")
+                return 2, _held_line(_hold(ledger_path, kind=kind, run=rid, context=context,
+                                           reason=f"{type(exc).__name__}: {exc}"[:600]), False)
+            return 0, {"ok": True, "idle": False, "run_id": rep["run_id"], "modules": rep["trial_count"],
+                       "tested": rep["tested"], "selected": len(rep["selected"]),
+                       "critical_t": rep["max_t"].get("critical_t"), "search": search(q, lse.Ledger(ledger_path, anchor=anchor_path)),
+                       "note": "a development ranking under this run's own bar; not evidence across the queue"}
+    except LedgerBusy as e:
+        return 75, {"ok": False, "busy": True, "refused": str(e)}
+
+
+def close_open(ledger_path: Path, anchor_path: Path, rid: str, reason: str) -> dict:
+    """A person closes the run a stopped process left open: an abandonment, for exactly the run they name."""
+    with ledger_lock(ledger_path):
+        ledger = mf.open_ledger(ledger_path, anchor_path, None)
+        left_open = lse.factory_open_run(ledger)
+        if left_open is None or left_open[0].get("run_id") != rid:
+            raise QueueError(f"the ledger's open run is {left_open[0].get('run_id') if left_open else 'none'}, not {rid}")
+        if not reason.strip():
+            raise QueueError("say why in a sentence")
+        lse.record_factory_abandoned(ledger, reason=f"closed by an operator: {reason.strip()}")
+        return {"ok": True, "closed": rid, "head_sha256": ledger.head}
+
+
+def release(ledger_path: Path, fingerprint: str) -> dict:
+    """A person lifts the hold they read, named by at least 12 characters of its fingerprint. The file is kept."""
+    with ledger_lock(ledger_path):
+        hold = read_hold(ledger_path)
+        if hold is None:
+            raise QueueError("there is no hold on this ledger's queue")
+        if len(fingerprint) < 12 or not hold["fingerprint"].startswith(fingerprint):
+            raise QueueError("that is not this hold's fingerprint (at least 12 characters of it)")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        kept = hold_path(ledger_path).with_name(f"{Path(ledger_path).resolve().name}.queue-hold.released-{stamp}-"
+                                                f"{hold['fingerprint'][:12]}.json")
+        if kept.exists():
+            raise QueueError("a hold with this fingerprint was released at this very instant: try again")
+        hold_path(ledger_path).rename(kept)
+        return {"ok": True, "released": hold["fingerprint"][:16], "kind": hold["kind"], "run_id": hold["run_id"],
+                "kept_as": kept.name}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -163,27 +335,41 @@ def main(argv=None) -> int:
     s.add_argument("--anchor", type=Path)
     r = sub.add_parser("run")
     r.add_argument("--queue", type=Path, default=DEFAULT_QUEUE)
+    r.add_argument("--queue-sha256", required=True, help="sha256 of the reviewed queue file; any other file is refused")
     for name in ("--data-dir", "--ledger", "--anchor", "--out-root"):
         r.add_argument(name, required=True, type=Path)
     r.add_argument("--oi-archive", type=Path, help="frozen OCC archive copy, for entries that name oi_archive_sha256")
     r.add_argument("--macro", type=Path, help="frozen factory-macro/1 snapshot, for entries that name macro_sha256")
+    c = sub.add_parser("close-open", help="record the abandonment of the run a stopped process left open")
+    c.add_argument("--ledger", required=True, type=Path)
+    c.add_argument("--anchor", required=True, type=Path)
+    c.add_argument("--run-id", required=True)
+    c.add_argument("--reason", required=True)
+    x = sub.add_parser("release", help="lift the hold on this ledger's queue, named by its fingerprint")
+    x.add_argument("--ledger", required=True, type=Path)
+    x.add_argument("--fingerprint", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "run":
+        code, line = run_once(a.queue, a.queue_sha256, a.data_dir, a.ledger, a.anchor, a.out_root,
+                              oi_archive=a.oi_archive, macro_snapshot=a.macro)
+        print(json.dumps(line))
+        return code
     try:
         if a.cmd == "status":
             ledger = mf.open_ledger(a.ledger, a.anchor, None) if a.ledger else None
-            print(json.dumps(status(load_queue(a.queue), ledger), indent=1))
+            q = load_queue(a.queue)
+            print(json.dumps({"queue_sha256": sha256_file(a.queue), "batch": q["batch"], "entries": status(q, ledger),
+                              "search": search(q, ledger), "hold": read_hold(a.ledger) if a.ledger else None}, indent=1))
             return 0
-        rep = run_next(a.queue, a.data_dir, mf.open_ledger(a.ledger, a.anchor, None), a.out_root,
-                       oi_archive=a.oi_archive, macro_snapshot=a.macro)
-    except (QueueError, mf.RunFileError) as e:
+        done = close_open(a.ledger, a.anchor, a.run_id, a.reason) if a.cmd == "close-open" \
+            else release(a.ledger, a.fingerprint)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
+    except (QueueError, mf.RunFileError, ValueError, OSError) as e:
         print(json.dumps({"ok": False, "refused": str(e)}))
         return 2
-    if rep is None:
-        print(json.dumps({"ok": True, "idle": True}))
-        return 0
-    print(json.dumps({"ok": True, "idle": False, "run_id": rep["run_id"], "modules": rep["trial_count"],
-                      "tested": rep["tested"], "selected": len(rep["selected"]),
-                      "critical_t": rep["max_t"].get("critical_t")}))
+    print(json.dumps(done))
     return 0
 
 

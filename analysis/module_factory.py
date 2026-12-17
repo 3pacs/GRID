@@ -159,6 +159,7 @@ from zoneinfo import ZoneInfo
 from analysis import factory_macro as fm
 from analysis import factory_options as fo
 from analysis import ledger_steered_exploration as lse
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.factory_session_calendar import FactoryCalendar, FactoryEvents
 from analysis.factory_stats import (
     COFIRING_MEASURES,
@@ -1669,6 +1670,17 @@ def main(argv=None) -> int:
     w.add_argument("--ledger", required=True, type=Path)
     w.add_argument("--anchor", required=True, type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "summary":  # reads only
+        return _dispatch(a)
+    try:
+        with ledger_lock(a.ledger):  # every other command may append: one writer per ledger, taken before it is opened
+            return _dispatch(a)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
+
+
+def _dispatch(a) -> int:
     if a.cmd == "verdicts-witness":
         try:
             ledger = lse.Ledger(a.ledger, anchor=a.anchor)
