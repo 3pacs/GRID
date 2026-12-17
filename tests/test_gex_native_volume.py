@@ -679,6 +679,138 @@ def test_ready_log_lines_keep_the_form_the_burn_in_jobs_parse(monkeypatch, capsy
     assert re.match(r"^(\S+) ready - bars=(\d+) quote=(\d+) diff=([0-9.]+)$", line), line
 
 
+# ---------------------------------------------------------------- the typical minute above the scope band (2026-12-16)
+# Synthetic sessions shaped like the recorded ones: ordinary minutes where the bars carry about 85 % of the counter's
+# rise, and a few minutes where the counter jumps by trades the bars leave out. No provider data.
+
+def _gate_run(block_gap, jumps=None, *, minutes: int = 60, pre_open: bool = True, before_open: int = PRE_OPEN[1]):
+    """compute() on ``minutes`` bars of 150 000 shares with one quote sample per minute.
+
+    ``block_gap(i)``: minute i's gap between the counter's rise and its bar. ``jumps``: {minute: extra shares the
+    counter gains in that minute and the bars never show}. ``before_open``: the counter at the bell."""
+    jumps = jumps or {}
+    receipt = _ts(TODAY, 9, 30) + 60 * minutes + 7
+    counter, samples = before_open, ([PRE_OPEN] if pre_open else [])
+    for i in range(minutes):
+        counter += round(150_000 / (1 - block_gap(i))) + jumps.get(i, 0)
+        if i < minutes - 1:                                   # the last minute's sample is this run's own quote
+            samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+    p, info = nv.compute(_history(today_minutes=minutes), counter, now=receipt + 1.5, receipt_at=receipt,
+                         quote_samples=samples)
+    return p, info["reconciliation"]
+
+
+def test_block_gaps_are_the_counters_rise_the_bars_do_not_show():
+    session = nv.calendar_window(NOW)[1]
+    bars = [(_ts(TODAY, 9, 30 + i), 700.3, 699.7, 700.1, v) for i, v in enumerate((100, 300, 100))]
+    samples = [(_ts(TODAY, 9, 30, 10), 4_900), (_ts(TODAY, 9, 31, 7), 5_000), (_ts(TODAY, 9, 32, 7), 5_400),
+               (_ts(TODAY, 9, 33, 7), 6_400)]
+    assert nv.block_gaps(bars, samples, session) == [None, 0.25, 0.9]     # no base for the first block: not judged
+    pre = (_ts(TODAY, 9, 29, 9), 4_000)
+    assert nv.block_gaps(bars, [pre] + samples, session) == [0.9, 0.25, 0.9]     # the 09:30:10 sample is not used
+    flat = samples[:3] + [(samples[3][0], 5_300)]                     # a counter that did not rise is not judged
+    assert nv.block_gaps(bars, flat, session) == [None, 0.25, None]
+    assert nv.block_gaps(bars, samples[:2], session) == [None]        # bars no sample has reached join no block
+    assert nv.block_gaps(bars, [], session) == []
+
+
+def test_trades_the_bars_leave_out_do_not_shut_a_reconciling_session():
+    # 2026-12-15 in small: three minutes take the since-open gap to 0.35 while every other minute sits at 0.15
+    p, r = _gate_run(lambda i: 0.15, {26: 1_100_000, 27: 1_100_000, 40: 1_100_000})
+    assert 0.34 < r["since_open_difference"] < 0.36 and r["gate_basis"] == "since_open"
+    assert (p["status"], p["reason"]) == ("partial", "cumulative_gap_above_scope_band") and set(p) == READER_FIELDS
+    assert p["signal_confirmation"] is False and p["cross_source_reconciled"] is False
+    assert p["rvol"] == p["cumulative_shares"] / p["baseline_median_shares"] and p["bar_vwap_estimate"] > 0
+    assert r["minute_gate"]["passed"] is True and r["minute_gate"]["blocks_judged"] == 60
+    assert math.isclose(r["minute_gate"]["block_gap_median"], 0.15, abs_tol=1e-4)
+    assert p["cumulative_shares"] == 60 * 150_000              # the payload still counts only what the bars carry
+
+
+def test_no_size_of_excluded_trades_shuts_it_while_the_ordinary_minute_reconciles():
+    p, r = _gate_run(lambda i: 0.15, {20: 4_000_000, 30: 4_000_000, 40: 4_000_000})
+    assert r["since_open_difference"] > 0.55 and p["status"] == "partial" and r["minute_gate"]["passed"] is True
+
+
+def test_bars_short_in_every_minute_still_fail():
+    p, r = _gate_run(lambda i: 0.35)                           # the same cumulative gap, spread over all minutes
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["minute_gate"]["passed"] is False and math.isclose(r["minute_gate"]["block_gap_median"], 0.35, abs_tol=1e-4)
+
+
+def test_bars_short_in_most_minutes_still_fail():
+    p, r = _gate_run(lambda i: 0.50 if i % 2 == 0 or i == 59 else 0.15)     # 31 of 60 minutes at half volume
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["minute_gate"]["block_gap_median"] > nv.SCOPE_GAP_MAX
+
+
+def test_jumps_do_not_excuse_bars_above_the_counter_in_ordinary_minutes():
+    p, r = _gate_run(lambda i: -0.05, {10: 2_400_000, 30: 2_400_000})      # Yahoo-like minutes plus two jumps
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["minute_gate"]["block_gap_median"] < 0
+
+
+def test_too_few_judged_blocks_cannot_excuse_a_gap():
+    # only the pre-open sample and this run's quote: one block, nothing to take a median over
+    p, info = nv.compute(_history(), _since_open_quote(0.35), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    r = info["reconciliation"]
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["minute_gate"]["passed"] is False and r["minute_gate"]["blocks_judged"] == 1
+    p, r = _gate_run(lambda i: 0.15, {5: 900_000, 6: 900_000}, minutes=nv.MINUTE_GAP_MIN_BLOCKS - 1)
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX and p["status"] == "unreconciled"
+    p, r = _gate_run(lambda i: 0.15, {5: 900_000, 6: 900_000}, minutes=nv.MINUTE_GAP_MIN_BLOCKS)
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX and p["status"] == "partial"
+
+
+def test_the_median_is_over_the_latest_blocks_not_the_session():
+    # a clean first 70 minutes do not excuse a latest hour that is short in every minute
+    p, r = _gate_run(lambda i: 0.10 if i < 70 else 0.45, minutes=140)
+    assert r["since_open_difference"] > nv.SCOPE_GAP_MAX
+    assert (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+    assert r["minute_gate"]["blocks_judged"] == nv.MINUTE_GAP_WINDOW_BLOCKS and r["minute_gate"]["block_gap_median"] > 0.44
+
+
+def test_the_minute_test_also_runs_on_the_whole_day_basis():
+    # no usable pre-open sample: the counter's 500 000 pre-market shares stay in the gap, and the floor is 0.05
+    p, r = _gate_run(lambda i: 0.15, {26: 1_100_000, 27: 1_100_000, 40: 1_100_000}, pre_open=False, before_open=500_000)
+    assert r["gate_basis"] == "whole_day" and r["relative_difference"] > nv.SCOPE_GAP_MAX
+    assert p["status"] == "partial" and r["minute_gate"]["passed"] is True and r["minute_gate"]["blocks_judged"] == 59
+
+
+def test_inside_the_band_the_minute_test_is_not_consulted():
+    p, r = _gate_run(lambda i: 0.15, {26: 600_000})
+    assert p["status"] == "ready" and r["since_open_difference"] <= nv.SCOPE_GAP_MAX and r["minute_gate"] is None
+    _, info = nv.compute(_history(), _since_open_quote(-0.05), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
+    assert info["reconciliation"]["minute_gate"] is None      # the floor is not the minute test's business
+
+
+def test_a_minute_gate_pass_is_logged_as_partial_with_its_own_line(monkeypatch, capsys):
+    import re
+    import sys
+    from types import ModuleType
+
+    import scripts.gex_native_volume_snapshot as snap
+
+    def run_once(client, out, memory=None):
+        receipt = _ts(TODAY, 10, 30, 7)
+        counter, samples = PRE_OPEN[1], [PRE_OPEN]
+        for i in range(60):
+            counter += round(150_000 / 0.85) + (1_100_000 if i in (26, 27, 40) else 0)
+            samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+        payload, info = nv.compute(_history(), counter, now=receipt + 1.5, receipt_at=receipt, quote_samples=samples[:-1])
+        return nv.envelope(payload, nv.provenance(info["bars"])), info
+
+    fake = ModuleType("ingestion.schwab_market")
+    fake.SchwabError, fake.SchwabMarketClient = RuntimeError, object
+    monkeypatch.setitem(sys.modules, "ingestion.schwab_market", fake)
+    monkeypatch.setattr(snap, "run_once", run_once)
+    assert snap.main(["--dry-run"]) == 0
+    io = capsys.readouterr()
+    assert re.match(r"^(\S+) partial cumulative_gap_above_scope_band bars=(\d+) quote=(\d+) diff=([0-9.]+) since_open=0\.3\d+$", io.out.strip()), io.out
+    assert re.match(r"^\S+ minute_gate passed basis=since_open gap=0\.3\d+ block_median=0\.15\d* blocks=60 above=3$", io.err.strip()), io.err
+
+
 def test_a_nonfinite_weighted_sum_of_finite_bars_is_never_ready():
     # every bar passes the parser's finite check; their volume-weighted sum overflows to infinity
     h = _history()
@@ -688,3 +820,78 @@ def test_a_nonfinite_weighted_sum_of_finite_bars_is_never_ready():
     p, info = nv.compute(h, _since_open_quote(0.13), now=NOW, receipt_at=RECEIPT, quote_samples=[PRE_OPEN])
     assert (p["status"], p["reason"]) == ("unavailable", "zero_volume")
     assert p.get("bar_vwap_estimate") is None and p.get("rvol") is None and p.get("cumulative_shares") is None
+
+
+def test_a_third_of_blocks_mostly_missing_is_refused_though_the_median_reconciles():
+    # Review counterexample (Codex, 2026-12-16): 31 ordinary blocks and 29 where the bars show 5 % of the rise.
+    # The median is 0.15; the two-thirds rule is what refuses it.
+    p, r = _gate_run(lambda i: 0.95 if i % 2 == 1 and i < 58 else 0.15)
+    g = r["minute_gate"]
+    assert math.isclose(g["block_gap_median"], 0.15, abs_tol=1e-4) and g["blocks_above_block_max"] == 29
+    assert g["passed"] is False and (p["status"], p["reason"]) == ("unreconciled", "bars_missing_volume")
+
+
+def test_a_fifth_of_blocks_holding_excluded_trades_still_passes():
+    # the recorded worst hour had 20 % of its blocks above 0.50 (2026-12-15)
+    p, r = _gate_run(lambda i: 0.15, {i: 400_000 for i in range(3, 60, 5)})
+    g = r["minute_gate"]
+    assert g["blocks_above_block_max"] == 12 and g["passed"] is True and p["status"] == "partial"
+
+
+def test_blocks_that_cannot_be_judged_do_not_stretch_the_window_back():
+    # 70 clean minutes, then an hour in which the counter stands still for 45 minutes and is short in the rest:
+    # the window is the latest 60 blocks by position, so the clean first hour cannot stand in for it
+    session = nv.calendar_window(NOW)[1]
+    bars = [(_ts(TODAY, 9, 30) + 60 * i, 700.3, 699.7, 700.1, 100) for i in range(130)]
+    counter, samples = 1_000, [(_ts(TODAY, 9, 29, 9), 1_000)]
+    for i in range(130):
+        counter += 118 if i < 70 else (0 if i < 115 else 250)
+        samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+    gaps = nv.block_gaps(bars, samples, session)
+    assert len(gaps) == 130 and gaps[70:115] == [None] * 45
+    g = nv.minute_gate(gaps)
+    assert g["blocks_judged"] == 15 and g["passed"] is False
+
+
+def test_ready_still_means_the_gap_is_inside_the_band():
+    # every status the producer can give, over a spread of jump sizes and ordinary gaps: above the cap, never ready
+    for jump in (0, 700_000, 1_100_000, 4_000_000):
+        for gap in (0.15, 0.35, -0.05):
+            p, r = _gate_run(lambda i: gap, {26: jump, 27: jump, 40: jump} if jump else None)
+            above = (r["since_open_difference"] if r["gate_basis"] == "since_open" else r["relative_difference"]) > nv.SCOPE_GAP_MAX
+            if above:
+                assert (p["status"], p["reason"]) in (("partial", "cumulative_gap_above_scope_band"),
+                                                      ("unreconciled", "bars_missing_volume")), (jump, gap, p["status"])
+            else:
+                assert p["status"] in ("ready", "unreconciled") and r["minute_gate"] is None, (jump, gap, p["status"])
+
+
+def test_a_reader_that_does_not_name_partial_refuses_it(tmp_path):
+    """The sibling gex reader, whichever version: a partial payload is partial to a reader that names it and
+    unavailable to one that does not. It is never projected as ready."""
+    import importlib.util
+    from scripts.gex_native_volume_snapshot import write_private
+
+    reader_path = os.environ.get("GEX_NATIVE_READER")
+    if not reader_path:
+        pytest.skip("Set GEX_NATIVE_READER to the sibling GEX grid_native_volume.py")
+    spec = importlib.util.spec_from_file_location("gex_native_reader_partial", reader_path)
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    receipt = _ts(TODAY, 10, 30, 7)
+    counter, samples = PRE_OPEN[1], [PRE_OPEN]
+    for i in range(60):
+        counter += round(150_000 / 0.85) + (1_100_000 if i in (26, 27, 40) else 0)
+        samples.append((_ts(TODAY, 9, 30) + 60 * (i + 1) + 7, counter))
+    p, info = nv.compute(_history(), counter, now=receipt + 1.5, receipt_at=receipt, quote_samples=samples[:-1])
+    assert p["status"] == "partial"
+    directory = tmp_path / "snapshot"
+    directory.mkdir(mode=0o700)
+    path = directory / "snapshot.json"
+    write_private(path, nv.envelope(p, nv.provenance(info["bars"])))
+    projected = reader.read_private_snapshot(str(path), receipt + 1.5)
+    knows = "partial" in getattr(reader, "STATUSES", ())
+    assert projected["status"] == ("partial" if knows else "unavailable"), projected
+    assert projected["signal_confirmation"] is False and projected["exact_trade_vwap"] is False
+    if not knows:
+        assert projected.get("rvol") is None and projected.get("bar_vwap_estimate") is None

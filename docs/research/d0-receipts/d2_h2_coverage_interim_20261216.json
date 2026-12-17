@@ -1,0 +1,21 @@
+{
+ "schema": "d0-coverage-receipt/1",
+ "hypothesis": "D2-H2",
+ "scope": {
+  "window": "forward_from",
+  "range": "2026-11-12"
+ },
+ "unit": "traded_sessions",
+ "inputs": [
+  "ledger.fly_shadow_1.fly_days",
+  "live.schwab.chains_quotes_bars"
+ ],
+ "measured_n": 21,
+ "measured_at": "2026-12-16",
+ "interim": true,
+ "interim_note": "Interim count for admission prep, measured through the 2026-12-16 session. It is below the frozen floor (100), so the verifier refuses it for admission by design; the admission receipt is a new one, measured on or after the session that reaches the floor and before the reviewer signs (contract section 8). Counts only: no outcome column was read.",
+ "counts_receipt": {
+  "path": "docs/research/d0-receipts/d2_forward_counts.result.json",
+  "sha256": "39d94eb3504aebcf4d7ef5c1ed8bc4c6a15ce513475119c56188ab7f17ebe0b5"
+ }
+}

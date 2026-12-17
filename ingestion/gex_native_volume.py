@@ -90,6 +90,55 @@ the scope gate's pre-open base needs one, and the rest are evidence. Not
 established: that Schwab's bars are exactly the trades eligible to set high
 and low (an ordinary minute's bar is about 87 % of Polygon's volume; consistent,
 not proof). That needs trades with their sale conditions.
+
+Typical minute (2026-12-16; the owner: the panel must not shut off for this).
+Since the shares outside the bars are trades the bars leave out on purpose, a
+cumulative gap above ``SCOPE_GAP_MAX`` says how many such trades there were,
+not that the bars are short. It took the afternoons of 2026-11-20 and
+2026-12-15 off the page (the since-open gap reached 0.30) while every minute
+was present. What a short feed looks like is different: the ordinary minute's
+bar falls behind the counter. So above ``SCOPE_GAP_MAX`` the gate asks that
+instead, over the latest ``MINUTE_GAP_WINDOW_BLOCKS`` blocks (a block is the
+bars that became complete between two quote samples; its gap is
+(counter's rise - block's bar volume) / counter's rise):
+
+* the median block gap is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``
+  (a few jumps do not move a median; bars short in most minutes do), and
+* at most ``MINUTE_GAP_MAX_SHARE_ABOVE`` of the judged blocks are above
+  ``MINUTE_GAP_BLOCK_MAX`` (a third of the minutes mostly absent is refused even
+  when the other minutes reconcile).
+
+The window is the latest blocks by position; a block that cannot be judged (no
+earlier sample, or a counter that did not rise) stays in it and is not judged,
+so a stale good hour cannot stand in for the latest one. With fewer than
+``MINUTE_GAP_MIN_BLOCKS`` judged blocks the old answer stands
+(``bars_missing_volume``). There is no second cumulative bound: the owner's
+instruction is that the size of the excluded trades alone must not shut the
+panel. At or below ``SCOPE_GAP_MAX`` nothing changes, and the floor (bars at or
+above the counter) is untouched. The result is in ``info`` (``minute_gate``),
+never in the payload.
+
+Partial (review, 2026-12-16). A pass above ``SCOPE_GAP_MAX`` is not ``ready``.
+The payload then has status ``PARTIAL_STATUS`` and reason ``PARTIAL_REASON``
+with the same figures: bar shares, the bars-only estimate and bars-against-bars
+relative volume. ``ready`` keeps its old meaning (the cumulative gap inside the
+band), so nothing that trusts ``ready`` sees a wider set of minutes. A reader
+takes the pair only if it names it; the gex reader before its own partial
+change projects it as unavailable, which is what the page showed before. The
+figures are a partial count for a labelled private display, never a
+consolidated volume and never a signal input.
+
+Measured before the numbers were set (so they are not blind): on the runner's
+own minute log for 2026-12-14..16 the trailing-60 median never passed 0.18 and
+at most 20 % of an hour's blocks were above 0.50 (32 % were above 0.30, which is
+why the second rule does not use 0.30). Against Polygon's minute volume on nine
+sessions (2026-11-17..25, 12-14, 12-15) the median never passed 0.16.
+
+What this cannot do (review, 2026-12-16): the counter and the bars alone cannot
+tell trades the bars leave out from volume a short feed lost in the same
+minutes. A shortfall confined to under a third of an hour's minutes passes, and
+``cumulative_shares`` and ``rvol`` would then read low. Only an independent
+consolidated minute count settles that; none is wired in.
 """
 
 from __future__ import annotations
@@ -127,6 +176,14 @@ HISTORY_CALENDAR_DAYS = 21          # >= 10 prior sessions plus holidays
 SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, see the module docstring
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
+MINUTE_GAP_WINDOW_BLOCKS = 60       # above SCOPE_GAP_MAX the per-block gap is judged at its median over this many latest blocks
+# Above SCOPE_GAP_MAX with the minute test passed: the same figures under their own status and reason, never "ready".
+# A reader that does not know this pair must refuse it (gex-watch grid_native_volume before the partial change does).
+PARTIAL_STATUS = "partial"
+PARTIAL_REASON = "cumulative_gap_above_scope_band"
+MINUTE_GAP_BLOCK_MAX = 0.50         # a block above this is mostly absent from the bars
+MINUTE_GAP_MAX_SHARE_ABOVE = 1 / 3  # at most this share of the judged blocks may be above MINUTE_GAP_BLOCK_MAX
+MINUTE_GAP_MIN_BLOCKS = 20          # fewer judged blocks cannot excuse a gap (the first twenty minutes, or sparse samples)
 PRE_OPEN_WINDOW_S = 90              # the runner's last run before the bell (timer at :08 -> 09:29:08) samples the quote
 PRE_OPEN_MAX_AGE_S = 120            # a pre-open sample counts only if taken this close before the bell
 BAR_SECONDS = 60
@@ -202,6 +259,57 @@ def pre_open_quote(samples: list[tuple[float, int]], session: MarketSession) -> 
     opens = session.opens.timestamp()
     pre = sorted(s for s in samples if type(s[1]) is int and s[1] > 0 and opens - PRE_OPEN_MAX_AGE_S <= s[0] < opens)
     return pre[-1] if pre else None
+
+
+def block_gaps(bars: list[tuple[float, float, float, float, int]], samples: list[tuple[float, int]],
+               session: MarketSession) -> list[float | None]:
+    """Per block, oldest first: (counter's rise since the previous sample - the block's bar volume) / that rise,
+    or None for a block that cannot be judged.
+
+    ``bars``: today's completed regular bars. ``samples``: today's (receipt time, quote totalVolume) pairs, this run's
+    included. A bar belongs to the first sample taken at least ``RECEIPT_GUARD_S`` after its end (the run in which it
+    first counted as complete); the bars of one sample are a block. The base of the first block is the pre-open
+    sample; in-session samples taken before the first bar can be complete are not used (the 09:30 run's counter
+    already holds the opening cross, which belongs to the 09:30 bar). A block with no earlier sample, or whose
+    counter did not rise, is None. Bars no sample has reached join no block. An ordinary block sits near the scope gap, a block holding trades the bars leave out is near
+    1, and a block whose bars exceed the rise is negative. Pure."""
+    opens = session.opens.timestamp()
+    valid = sorted(s for s in samples if type(s[1]) is int and s[1] > 0)
+    pre = pre_open_quote(valid, session)
+    used = ([pre] if pre else []) + [s for s in valid if s[0] >= opens + BAR_SECONDS + RECEIPT_GUARD_S]
+    blocks: list[list] = []                     # [sample index or None, the block's bar volume]
+    j = 0
+    for b in bars:
+        done = b[0] + BAR_SECONDS + RECEIPT_GUARD_S
+        while j < len(used) and used[j][0] < done:
+            j += 1
+        key = j if j < len(used) else None
+        if not blocks or blocks[-1][0] != key:
+            blocks.append([key, 0])
+        blocks[-1][1] += b[4]
+    out: list[float | None] = []
+    for key, vol in blocks:
+        if key is None:
+            continue
+        rise = used[key][1] - used[key - 1][1] if key >= 1 else 0
+        out.append((rise - vol) / rise if rise > 0 else None)
+    return out
+
+
+def minute_gate(gaps: list[float | None]) -> dict[str, Any]:
+    """Whether the ordinary minute still reconciles when the cumulative gap is above ``SCOPE_GAP_MAX`` (module
+    docstring, "Typical minute"). ``gaps``: ``block_gaps``. The window is the latest ``MINUTE_GAP_WINDOW_BLOCKS``
+    entries by position; the None ones are not judged. Passes when at least ``MINUTE_GAP_MIN_BLOCKS`` were judged,
+    their median is inside ``SCOPE_GAP_MIN_SINCE_OPEN``..``SCOPE_GAP_MAX``, and at most
+    ``MINUTE_GAP_MAX_SHARE_ABOVE`` of them are above ``MINUTE_GAP_BLOCK_MAX``. Pure."""
+    judged = [g for g in gaps[-MINUTE_GAP_WINDOW_BLOCKS:] if g is not None]
+    mid = float(median(judged)) if judged else None
+    above = sum(1 for g in judged if g > MINUTE_GAP_BLOCK_MAX)
+    passed = (len(judged) >= MINUTE_GAP_MIN_BLOCKS and SCOPE_GAP_MIN_SINCE_OPEN <= mid <= SCOPE_GAP_MAX
+              and above <= MINUTE_GAP_MAX_SHARE_ABOVE * len(judged))
+    return {"passed": passed, "block_gap_median": None if mid is None else round(mid, 6), "blocks_judged": len(judged),
+            "blocks_above_block_max": above, "window_blocks": MINUTE_GAP_WINDOW_BLOCKS,
+            "min_blocks": MINUTE_GAP_MIN_BLOCKS}
 
 
 def _session(ts: float) -> date:
@@ -319,7 +427,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     day_bars = sum(b[4] for b in today_all)
     recon = {"quote_total_volume": quote_total_volume, "bars_total_volume": day_bars,
              "scope_gap_band": [SCOPE_GAP_MIN, SCOPE_GAP_MAX], "relative_difference": None,
-             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None}
+             "gate_basis": "whole_day", "pre_open_quote_total_volume": None, "since_open_difference": None,
+             "minute_gate": None}
     info["reconciliation"] = recon
     if type(quote_total_volume) is not int or quote_total_volume <= 0:
         return _payload(now, "unreconciled", "quote_total_volume_unavailable", **fields), info
@@ -335,7 +444,13 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
     if gap < low:
         return _payload(now, "unreconciled", "bars_at_or_above_quote_total", **fields), info
     if gap > SCOPE_GAP_MAX:
-        return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # Many trades the bars leave out, or bars short in the ordinary minute? ("Typical minute")
+        samples = list(quote_samples or []) + [(receipt_at, quote_total_volume)]
+        recon["minute_gate"] = minute_gate(block_gaps(today_reg, samples, current))
+        if not recon["minute_gate"]["passed"]:
+            return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # Never ``ready``: a count this far under the counter is partial, whatever the minutes say ("Partial").
+        return _payload(now, PARTIAL_STATUS, PARTIAL_REASON, **fields), info
     return _payload(now, "ready", None, **fields), info
 
 
