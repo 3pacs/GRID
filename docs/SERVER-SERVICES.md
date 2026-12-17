@@ -85,6 +85,30 @@ sudo systemctl restart grid-hermes
 journalctl -u grid-hermes -f | grep -iE 'Resolution|Resolver'
 ```
 
+## Deploy Path (grid-scheduler)
+
+A merge to `main` does **not** move `grid-scheduler`. It runs from one fixed release
+directory (a `zz-release-worktree.conf` drop-in names it) and keeps running that release
+until an activation restarts it onto the live one. There are two ways:
+
+- **Manual, any time:** dispatch `.github/workflows/deploy.yml` with `activate_scheduler=true`
+  and `acknowledge_scheduler_interruption=true`. The restart interrupts whatever the
+  scheduler is running; the comments in that workflow say why it is gated.
+- **Automatic, once a week** (approved by the owner on 2026-12-17):
+  `.github/workflows/scheduler-weekly-activation.yml`, Sunday 02:00 UTC. It builds and swaps
+  nothing and restarts no other service. It does nothing when the scheduler's working
+  directory already is the live release. Otherwise it runs the same gate script, restart,
+  post-restart checks and record refresh as the manual path, inside the deploy concurrency
+  group. It refuses, and the run fails, when the scheduler is stopped, a deploy left
+  `.activation-in-progress` behind, the live release is not a descendant of the scheduler's
+  commit, or the run reaches its decision outside Sunday 02:00–02:45 UTC (GitHub can start
+  a scheduled run late; the scheduler's own weekly pull group starts at 03:00). A failed
+  run is the alert: nothing is retried or rolled back.
+
+Any other activation still needs the manual dispatch with the acknowledgement. To see
+where the scheduler runs: `systemctl show grid-scheduler -p MainPID -p WorkingDirectory`,
+then `readlink /proc/<MainPID>/cwd` against `readlink -f /data/grid_v4/grid_release`.
+
 ## Resolver Catch-Up Runbook
 
 `resolved_series` is the PIT table every analytical surface reads. Its per-cycle

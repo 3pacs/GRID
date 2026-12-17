@@ -113,6 +113,11 @@ details.
 - Merges to main need Codex's accept at the exact head, green CI, the merge
   coordinator's ACK and Anik's own typed word. Releases, shared-service
   restarts, migrations and activations are Anik's alone.
+- One activation is automatic, approved by the owner on 2026-12-17:
+  `.github/workflows/scheduler-weekly-activation.yml` moves a running
+  `grid-scheduler` onto the live release once a week (Sunday 02:00 UTC), through
+  the same gate script and post-restart checks as the manual path. Any other
+  activation still needs the manual dispatch with the acknowledgement.
 - Verify the running service's actual checkout, revision and working directory.
   Use `docs/SERVER-SERVICES.md` and the current deployment workflow. Historical
   `grid_repo`, `astrogrid_dedup` or other tree names are not proof of live source.

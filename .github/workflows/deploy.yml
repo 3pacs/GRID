@@ -843,6 +843,17 @@ jobs:
       # log tail this workflow also prints below, or otherwise), never an
       # automatic pass. See scripts/scheduler_activation_gate.sh (tested in
       # tests/test_scheduler_activation_gate.py) for the actual decision.
+      #
+      # One automatic activation exists beside this path, approved by the
+      # owner on 2026-12-17: .github/workflows/scheduler-weekly-activation.yml
+      # moves a running grid-scheduler onto the live release once a week
+      # (Sunday 02:00 UTC). It is a separate workflow -- this one has no
+      # schedule trigger and builds a release on every run -- that calls the
+      # same gate script and copies the restart, verify and record-refresh
+      # steps below (tests/test_scheduler_weekly_activation.py fails when the
+      # copies drift, so change both together). Any other activation still
+      # needs this manual dispatch with the acknowledgement, and nothing in
+      # this file changed with it: a push never activates the scheduler.
       - name: Report grid-scheduler activation status
         if: ${{ inputs.activate_scheduler != true }}
         run: |
@@ -850,6 +861,7 @@ jobs:
             echo "grid-scheduler was NOT restarted this run (activate_scheduler was not set)."
             echo "It continues running its existing checkout, independent of the release tree this run deployed."
             echo "**Scheduler activation remains pending.** To activate: run this workflow via workflow_dispatch with activate_scheduler=true and acknowledge_scheduler_interruption=true."
+            echo "Otherwise the weekly automatic activation (scheduler-weekly-activation.yml, Sunday 02:00 UTC) moves it onto the live release."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Purely informational -- makes no claim about current idleness. Shown

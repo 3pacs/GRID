@@ -52,7 +52,8 @@ it only stops that.
 
 grid-scheduler runs from a pinned release, so the `Congress_Trading` hold reaches
 it only through the deploy workflow's one-time activation
-(`activate_scheduler=true`, `acknowledge_scheduler_interruption=true`). Until then
+(`activate_scheduler=true`, `acknowledge_scheduler_interruption=true`) or, since
+2026-12-17, the weekly automatic activation (Sunday 02:00 UTC). Until then
 it keeps calling QuiverQuant's congresstrading endpoint once a day, and gets an
 auth error once the subscription ends.
 
