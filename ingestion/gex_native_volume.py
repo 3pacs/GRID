@@ -118,6 +118,16 @@ panel. At or below ``SCOPE_GAP_MAX`` nothing changes, and the floor (bars at or
 above the counter) is untouched. The result is in ``info`` (``minute_gate``),
 never in the payload.
 
+Partial (review, 2026-12-16). A pass above ``SCOPE_GAP_MAX`` is not ``ready``.
+The payload then has status ``PARTIAL_STATUS`` and reason ``PARTIAL_REASON``
+with the same figures: bar shares, the bars-only estimate and bars-against-bars
+relative volume. ``ready`` keeps its old meaning (the cumulative gap inside the
+band), so nothing that trusts ``ready`` sees a wider set of minutes. A reader
+takes the pair only if it names it; the gex reader before its own partial
+change projects it as unavailable, which is what the page showed before. The
+figures are a partial count for a labelled private display, never a
+consolidated volume and never a signal input.
+
 Measured before the numbers were set (so they are not blind): on the runner's
 own minute log for 2026-12-14..16 the trailing-60 median never passed 0.18 and
 at most 20 % of an hour's blocks were above 0.50 (32 % were above 0.30, which is
@@ -167,6 +177,10 @@ SCOPE_GAP_MIN = 0.05                # (quote totalVolume - bars) / totalVolume, 
 SCOPE_GAP_MAX = 0.30
 SCOPE_GAP_MIN_SINCE_OPEN = 0.0      # since the bell there are no pre-07:00 shares in the counter, see "Since the open"
 MINUTE_GAP_WINDOW_BLOCKS = 60       # above SCOPE_GAP_MAX the per-block gap is judged at its median over this many latest blocks
+# Above SCOPE_GAP_MAX with the minute test passed: the same figures under their own status and reason, never "ready".
+# A reader that does not know this pair must refuse it (gex-watch grid_native_volume before the partial change does).
+PARTIAL_STATUS = "partial"
+PARTIAL_REASON = "cumulative_gap_above_scope_band"
 MINUTE_GAP_BLOCK_MAX = 0.50         # a block above this is mostly absent from the bars
 MINUTE_GAP_MAX_SHARE_ABOVE = 1 / 3  # at most this share of the judged blocks may be above MINUTE_GAP_BLOCK_MAX
 MINUTE_GAP_MIN_BLOCKS = 20          # fewer judged blocks cannot excuse a gap (the first twenty minutes, or sparse samples)
@@ -435,6 +449,8 @@ def compute(history: Mapping[str, Any], quote_total_volume: int | None, *, now: 
         recon["minute_gate"] = minute_gate(block_gaps(today_reg, samples, current))
         if not recon["minute_gate"]["passed"]:
             return _payload(now, "unreconciled", "bars_missing_volume", **fields), info
+        # Never ``ready``: a count this far under the counter is partial, whatever the minutes say ("Partial").
+        return _payload(now, PARTIAL_STATUS, PARTIAL_REASON, **fields), info
     return _payload(now, "ready", None, **fields), info
 
 
