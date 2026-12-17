@@ -1,0 +1,307 @@
+"""Research cards and abstentions for D1 8-K events (GRID #1131, slice 1; research only, no trade advice).
+
+#1131 asks for an inspectable research queue: a bounded shortlist of cards, or an explicit abstention, under
+stable ids and before any outcome. This slice builds one record for **every** 8-K event the evidence envelope
+lists at a cutoff C (``analysis/d1_event_envelopes.py``). It is a ``CARD`` when the event was read at its
+deadline D, and an ``ABSTENTION`` with its reasons otherwise. Nothing is selected for having worked, because
+nothing here reads an outcome.
+
+It is pure over envelope histories (:func:`card_of`). The command reads those histories with the envelope
+module's own read (the qualified forward reader and the universe run's decision log, both as of C) and prints
+JSON lines. It adds no store, table or producer, and it writes nothing.
+
+**One record per event, under a stable id.** ``card_id`` is ``d1-card:<accession>``, the same at every cutoff.
+``version_id`` is the sha256 of the record's canonical body. The body holds what was known, never the cutoff
+itself: two reads that know the same things give the same version, and a later read that knows more gives a new
+version of the same card. The cutoff and the time from storage to it sit in the record's ``read`` section,
+outside the hash.
+
+**A card**, rather than an abstention, needs all of these at C:
+
+* exactly one visible version of the filing (no revised input), stored and proven visible by C;
+* an 8-K (not an 8-K/A) in family D1-F1 or D1-F2;
+* a security link from the session's decision log whose decision class is ``READ``, meaning the identity run at
+  D found every input proven by D, the security listed and above the floor, and a non-zero day-0 move.
+
+Otherwise the record is an abstention, and every reason that applies is listed, in a fixed order.
+
+**What a record carries** (#1131's first acceptance item; contract §5.1 and §5.6):
+
+| Field | This slice |
+|---|---|
+| instrument | the linked Tiingo permanent id, with the link's id, basis and ``known_at`` |
+| horizons | +5 and +20 sessions, entry at the open of day +1, exit at the close (§5.1) |
+| mechanism | the family and its 8-K Items (the F2 item set is recorded, §5.1) and a one-line statement |
+| observations | every visible filing version: version id, URL, content hash, and its clocks |
+| inferred links | every link, with its kind, ids, basis and ``known_at`` |
+| catalyst | the filing itself: acceptance (the SEC-public proxy, §2.1) and day 0 |
+| already moved | **unknown in this slice** (basis ``NOT_READ_IN_SLICE_1``). §5.6 puts C₀/P₋₁ − 1 on the card; slice 2 reads it with the identity run's rule |
+| priced in | ``UNKNOWN``: no point-in-time consensus or option-implied move exists for D1 (§5.1's default) |
+| competing explanations | the family's standard alternatives, each ``NOT_CHECKED``: listed so a reviewer sees what was not ruled out |
+| invalidation | concrete evidence conditions, each ``TRIGGERED``, ``NOT_TRIGGERED`` or ``NOT_CHECKED``; no price stop, because no direction is claimed |
+| freshness / coverage | the replay status, the listing basis, the counts, and microsecond latencies from first public to retrieved to stored to link (and, in ``read``, to the cutoff) |
+| ranking | not ranked: §10.9 rule 5's breakpoints are sealed only at window open |
+| outcome | ``PENDING``: an outcome has its own clock (§2.2), and the burn-in reads none |
+| research only | always; the recommendation is ``null`` with basis ``RESEARCH_ONLY_NO_TRADE_RECOMMENDATION`` |
+
+**Command** (read-only; one ``run`` line, then one ``{"kind": "record", "record": ...}`` line per event)::
+
+    python -m analysis.d1_research_cards --from YYYY-MM-DD --to YYYY-MM-DD [--at ISO-INSTANT] [--run-dir DIR]
+
+Arguments as for ``python -m analysis.d1_event_envelopes``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from analysis import d1_event_envelopes as DE
+from analysis import d1_forward_universe as FU
+from analysis import evidence_envelope as E
+
+CARD_SCHEMA = "d1-research-card/1"
+RULES_VERSION = "d1-research-cards-v1"
+CARD = "CARD"
+ABSTENTION = "ABSTENTION"
+FAMILIES = ("D1-F1", "D1-F2")
+READ = FU.READ  # the identity run's class for an event read at D
+
+TRIGGERED, NOT_TRIGGERED, NOT_CHECKED = "TRIGGERED", "NOT_TRIGGERED", "NOT_CHECKED"
+
+HORIZONS = (
+    {"label": "+5", "entry": "OPEN_OF_DAY_PLUS_1", "exit": "CLOSE_OF_DAY_PLUS_5", "basis": "D0_5_1"},
+    {"label": "+20", "entry": "OPEN_OF_DAY_PLUS_1", "exit": "CLOSE_OF_DAY_PLUS_20", "basis": "D0_5_1"},
+)
+MECHANISM = {
+    "D1-F1": "An earnings release (8-K Item 2.02) is first SEC-public at acceptance; the registered rule follows "
+             "the day-0 move's sign over the horizons (continuation, §5.1).",
+    "D1-F2": "A material agreement, completed deal or terminated agreement (8-K Items 1.01 / 2.01 / 1.02) is first "
+             "SEC-public at acceptance; the registered rule follows the day-0 move's sign over the horizons "
+             "(continuation, §5.1).",
+}
+COMPETING = {
+    "D1-F1": ("a market-wide move on day 0", "a sector move on day 0 (the SIC sector ETF)",
+              "other issuer news on day 0, before or after acceptance",
+              "the release was public before EDGAR acceptance (a wire or the company site)"),
+    "D1-F2": ("a market-wide move on day 0", "a sector move on day 0 (the SIC sector ETF)",
+              "other issuer news on day 0, before or after acceptance",
+              "the agreement was reported before EDGAR acceptance (deal news, a press release)"),
+}
+
+# Abstention reasons, in the order they are listed.
+NO_VISIBLE_VERSION = "NO_VISIBLE_VERSION"
+REVISED_INPUT = "REVISED_INPUT"
+NOT_AN_8K = "NOT_AN_8K"
+NOT_A_D1_FAMILY = "NOT_A_D1_FAMILY"
+NOT_DECIDED_BY_CUTOFF = "NOT_DECIDED_BY_CUTOFF"
+NO_SECURITY_AT_D = "NO_SECURITY_AT_D"
+NOT_READ_AT_D = "NOT_READ_AT_D"
+REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF, NO_SECURITY_AT_D,
+           NOT_READ_AT_D)
+
+
+class CardError(ValueError):
+    """A record that cannot be built honestly (a link or clock after the cutoff, a history of another source)."""
+
+
+def card_id(event_id: str) -> str:
+    source, _, key = event_id.partition(":")
+    if source != DE.SOURCE or not key:
+        raise CardError(f"{event_id!r} is not an 8-K event id")
+    return f"d1-card:{key}"
+
+
+def _us(a: datetime | None, b: datetime | None) -> int | None:
+    """Microseconds from ``a`` to ``b`` (an integer, so the record has no float), or None."""
+    if a is None or b is None:
+        return None
+    return (b - a) // timedelta(microseconds=1)
+
+
+def _security(h: E.EventHistory) -> E.Link | None:
+    links = h.links_of(E.SECURITY)
+    return links[-1] if links else None
+
+
+def abstention_reasons(h: E.EventHistory) -> list[dict]:
+    """Every reason the event is not a card at the history's cutoff (empty: it is a card), in :data:`REASONS`
+    order. Each reason carries the detail it rests on."""
+    out: list[dict] = []
+    if h.current is None:
+        out.append({"reason": NO_VISIBLE_VERSION, "status": h.status, "exclusion": h.exclusion,
+                    "detail": h.reason or None})
+    elif h.revised:
+        out.append({"reason": REVISED_INPUT, "versions": len(h.versions), "exclusion": h.exclusion})
+    if h.current is not None:
+        et = h.current.content["event_type"]
+        if et["form"] != "8-K":
+            out.append({"reason": NOT_AN_8K, "form": et["form"]})
+        if et["d1_family"] not in FAMILIES:
+            out.append({"reason": NOT_A_D1_FAMILY, "family": et["d1_family"], "items": et["items"]})
+    sec = _security(h)
+    if sec is None:
+        out.append({"reason": NOT_DECIDED_BY_CUTOFF})
+    else:
+        d = sec.body["decision"]
+        if not sec.ids:
+            out.append({"reason": NO_SECURITY_AT_D, "class": d.get("class"), "decision_reason": d.get("reason")})
+        elif d.get("class") != READ:
+            out.append({"reason": NOT_READ_AT_D, "class": d.get("class"), "status": d.get("status"),
+                        "exclusion_kind": d.get("exclusion_kind"), "decision_reason": d.get("reason")})
+    return out
+
+
+def _invalidation(h: E.EventHistory, sec: E.Link | None) -> list[dict]:
+    def state(cond: bool | None) -> str:
+        return NOT_CHECKED if cond is None else TRIGGERED if cond else NOT_TRIGGERED
+
+    form = h.current.content["event_type"]["form"] if h.current else None
+    return [
+        {"condition": "a second version of the filing becomes visible (revised input, §10.9 rule 3)",
+         "state": state(h.revised if h.current else None)},
+        {"condition": "the filing is an amendment, or an 8-K/A amends it",
+         "state": TRIGGERED if form == "8-K/A" else NOT_CHECKED,
+         "basis": "an 8-K/A in the store does not name the filing it amends"},
+        {"condition": "the identity run at D links no single listed security",
+         "state": state(None if sec is None else not sec.ids)},
+        {"condition": "the event was not read at D (outside the universe, not eligible, or an input not proven by D)",
+         "state": state(None if sec is None else sec.body["decision"].get("class") != READ)},
+    ]
+
+
+def card_of(h: E.EventHistory, cutoff: datetime) -> dict:
+    """The research record (card or abstention) of one envelope history at ``cutoff`` (module docstring). Every
+    version and link it uses must be known by ``cutoff``."""
+    if not isinstance(cutoff, datetime) or cutoff.tzinfo is None:
+        raise CardError("the cutoff must be an aware datetime")
+    for v in h.versions:
+        E.check_known_by(v, cutoff)
+    for x in h.links:
+        E.check_link_known_by(x, cutoff)
+    cid = card_id(h.event_id)
+    reasons = abstention_reasons(h)
+    sec = _security(h)
+    cur = h.current
+    clocks = cur.content["clocks"] if cur else None
+    et = cur.content["event_type"] if cur else None
+    family = et["d1_family"] if et else (sec.body["decision"].get("family") if sec else None)
+    first = clocks["first_public"]["value"] if clocks else None
+    retrieved = clocks["retrieved"]["value"] if clocks else None
+    stored = clocks["stored"]["value"] if clocks else None
+    body = {
+        "schema": CARD_SCHEMA, "rules": RULES_VERSION, "card_id": cid,
+        "kind": ABSTENTION if reasons else CARD,
+        "research_only": True,
+        "recommendation": {"value": None, "basis": "RESEARCH_ONLY_NO_TRADE_RECOMMENDATION"},
+        "abstention": {"reasons": reasons},
+        "event": {"event_id": h.event_id, "status": h.status, "exclusion": h.exclusion, "listing": h.listing,
+                  "version_ids": [v.version_id for v in h.versions],
+                  "current_version_id": cur.version_id if cur else None},
+        "instrument": ({"ids": list(sec.ids), "basis": sec.body["basis"], "link_id": sec.link_id,
+                        "known_at": sec.known_at} if sec else
+                       {"ids": [], "basis": NOT_DECIDED_BY_CUTOFF, "link_id": None, "known_at": None}),
+        "horizons": [dict(x) for x in HORIZONS],
+        "mechanism": {"family": family, "items": et["items"] if et else None,
+                      "statement": MECHANISM.get(family) if family else None, "basis": "D0_5_1_FAMILY"},
+        "observations": [
+            {"kind": "SEC_8K", "version_id": v.version_id, "url": v.content["source"]["url"],
+             "content_sha256": v.content["source"]["content_sha256"],
+             "first_public": v.content["clocks"]["first_public"]["value"],
+             "retrieved": v.content["clocks"]["retrieved"]["value"],
+             "stored": v.content["clocks"]["stored"]["value"]} for v in h.versions],
+        "inferred_links": [{"link_id": x.link_id, "kind": x.kind, "ids": list(x.ids), "basis": x.body["basis"],
+                            "known_at": x.known_at} for x in h.links],
+        "catalyst": {"filing_acceptance": first, "basis": DE.BASIS["first_public"],
+                     "day0": (sec.body["decision"].get("day0") if sec else None)},
+        "already_moved": {"value": None, "basis": "NOT_READ_IN_SLICE_1"},
+        "priced_in": {"value": "UNKNOWN", "basis": "NO_PIT_CONSENSUS_OR_OPTION_IMPLIED_MOVE (D0 5.1 default)"},
+        "competing_explanations": [{"explanation": c, "state": NOT_CHECKED} for c in COMPETING.get(family, ())],
+        "invalidation": _invalidation(h, sec),
+        "price_invalidation": {"value": None, "basis": "NO_DIRECTION_CLAIMED_IN_SLICE_1"},
+        "freshness": {
+            "replay_status": h.status, "listing": h.listing,
+            "latency_us": {"first_public_to_retrieved": _us(first, retrieved),
+                           "retrieved_to_stored": _us(retrieved, stored),
+                           "stored_to_link": _us(stored, sec.known_at if sec else None)},
+        },
+        "coverage": {"versions": len(h.versions), "links": len(h.links)},
+        "ranking": {"value": None, "basis": "NOT_RANKED: breakpoints are sealed at window open (§10.9 rule 5)"},
+        "outcome": {"status": "PENDING", "basis": "OUTCOME_CLOCK_SEPARATE (§2.2); NONE_READ_IN_BURN_IN"},
+    }
+    canon = E.canonical(body)
+    vid = hashlib.sha256(json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                         .encode("ascii")).hexdigest()
+    return {"card_id": cid, "version_id": vid, "kind": canon["kind"], "body": canon,
+            "read": {"cutoff": E.canonical({"t": cutoff})["t"], "stored_to_cutoff_us": _us(stored, cutoff)}}
+
+
+def cards(histories: Iterable[E.EventHistory], cutoff: datetime) -> list[dict]:
+    """One record per history, in event-id order. A history that cannot give an honest record raises."""
+    return [card_of(h, cutoff) for h in sorted(histories, key=lambda h: h.event_id)]
+
+
+def summary(records: Sequence[Mapping[str, Any]]) -> dict:
+    """Counts only: records by kind, abstentions by reason (each reason that applies), cards by family."""
+    reasons = Counter(r["reason"] for x in records for r in x["body"]["abstention"]["reasons"])
+    fam = Counter(x["body"]["mechanism"]["family"] or "UNKNOWN" for x in records if x["kind"] == CARD)
+    return {"records": len(records), "by_kind": dict(sorted(Counter(x["kind"] for x in records).items())),
+            "abstention_reasons": {k: reasons[k] for k in REASONS if reasons[k]},
+            "cards_by_family": dict(sorted(fam.items()))}
+
+
+CODE = (*DE.CODE, "analysis/d1_research_cards.py")
+
+
+def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Sequence[str] | None = None,
+         out: Any = None) -> int:
+    p = argparse.ArgumentParser(prog="python -m analysis.d1_research_cards", description=__doc__.split("\n")[0])
+    p.add_argument("--from", dest="lo", type=date.fromisoformat, required=True)
+    p.add_argument("--to", dest="hi", type=date.fromisoformat, required=True)
+    p.add_argument("--at", type=datetime.fromisoformat, default=None, help="the cutoff C (aware ISO instant)")
+    p.add_argument("--run-dir", type=Path, default=None, help="the forward-D1 run-record root (GRID_D1_RUN_DIR)")
+    a = p.parse_args(list(argv) if argv is not None else None)
+    out = out or sys.stdout
+    if a.hi <= a.lo:
+        p.error("--to must be after --from")
+    if a.at is not None and a.at.tzinfo is None:
+        p.error("--at needs a UTC offset")
+    from ingestion.d1_forward import qualified_versions as QV
+    from ingestion.d1_forward import store as ST
+
+    if accepted is None:
+        accepted = QV.producer_versions(QV.load())
+    engine = engine or DE.read_engine()
+    if a.at is None:
+        with engine.connect() as conn:
+            at = conn.execute(DE._DB_NOW).scalar_one().astimezone(UTC)
+    else:
+        at = a.at.astimezone(UTC)
+    lo, hi = DE._midnight(a.lo), DE._midnight(a.hi)
+    root = a.run_dir
+    if root is None:
+        try:
+            root = ST.run_dir()
+        except (ST.D1StoreError, ValueError):  # unset, or the service settings do not load here
+            root = None
+    links, link_problems = DE.decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
+    records = cards(DE.read_histories(engine, lo, hi, at, accepted, links=links), at)
+    run = {"kind": "run", "schema": CARD_SCHEMA, "rules": RULES_VERSION, "cutoff": at.isoformat(),
+           "acceptance_from": lo.isoformat(), "acceptance_to": hi.isoformat(), "accepted_producers": list(accepted),
+           "links_read": root is not None and not link_problems, "link_problems": link_problems,
+           "code": ST.code_identity(CODE), "summary": summary(records)}
+    out.write(json.dumps(run, sort_keys=True) + "\n")
+    for r in records:
+        out.write(json.dumps({"kind": "record", "record": r}, sort_keys=True) + "\n")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
