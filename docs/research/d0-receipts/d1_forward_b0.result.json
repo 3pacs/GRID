@@ -1,0 +1,2525 @@
+{
+ "schema": "d1-forward-b0/1",
+ "issue": "https://github.com/3pacs/GRID/issues/1129",
+ "rule": "contract §10.9 rule 2: the burn-in starts at B₀, the first session on which the three forward producers run under the forward clock rule, each at a producer version the independent reviewer has qualified (§10.7)",
+ "b0": "2026-12-16",
+ "through": "2026-12-16",
+ "producer_versions": {
+  "edgar_collector": "d1-edgar-collector-v1",
+  "price_capture": "d1-price-capture-v1",
+  "universe_run": "d1-universe-run-v2"
+ },
+ "record_sha256": "3a09390c44f84bd0d6f090fe3a3f4a5e444cc484227f32ed835979696cda39db",
+ "record_named_files": {
+  "d1-edgar-collector-v1": {
+   "ingestion/d1_forward/edgar_collector.py": "13126e62de855177bd2c410aece1a650741f157100c6b227997253689052ff1b",
+   "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+   "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+   "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+   "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+   "ingestion/edgar_acceptance_backfill.py": "46c30b1983357ee380a2192c1a45cb3ce12dab01eaf3880cec5a4106a28cbbfa"
+  },
+  "d1-price-capture-v1": {
+   "ingestion/d1_forward/price_capture.py": "7662de73eda04449cacf7f5e1b417d9898ab286ec6a45b22a6521f703458becb",
+   "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+   "analysis/smallcap_universe.py": "fc509f81786788439b58361cc39e49529b4529a41cbb80b93f77553c1080c5c1",
+   "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+   "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c"
+  },
+  "d1-universe-run-v2": {
+   "ingestion/d1_forward/universe_run.py": "2bdcb896dd4223cb7bb71b797615db2bd123f8c541140f23afcf81e76a4ac915",
+   "ingestion/d1_forward/reader.py": "192cb9d368643914dc8b6d21b75adafeee497bcb051efb1f4670237a347120d2",
+   "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+   "analysis/d1_forward_universe.py": "72967d24dc12d6770a69a25a5c8b2e2618eb26894112b0f160598f130da0d776",
+   "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+   "analysis/d1_universe.py": "4ef3ac453b4f70ec42978697d058236a899c5d7b2ec7015c7ee8ba1951b6b8e5",
+   "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+   "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+   "ingestion/d1_forward/price_capture.py": "7662de73eda04449cacf7f5e1b417d9898ab286ec6a45b22a6521f703458becb",
+   "analysis/d1_selection.py": "4736621d8c2446b98a28dd970f9c9b0c962123bf5d74a53f94c22964d276dce5",
+   "analysis/smallcap_universe.py": "fc509f81786788439b58361cc39e49529b4529a41cbb80b93f77553c1080c5c1",
+   "intelligence/people_events_pipeline/rules.py": "b3d6b86c4dda5cc5ed5f7c1a3d59be2b8137f1d28c00d48adbdf9439a50d0167"
+  }
+ },
+ "script_sha256": "c954e72c8b7d31abb5e44616da51f20b7f961f6f001cda615682520fd0f01042",
+ "reads": "the three producers' run records (run_start and run_end lines) and the qualified-versions record; no database, no price, no outcome, no holdout; writes nothing",
+ "derived_at": "2026-12-17T01:08:21.624453+00:00",
+ "sessions": [
+  {
+   "session": "2026-12-15",
+   "collector": {
+    "ok": false,
+    "why": [
+     "status FAILED: poll edgar_collector-poll-20261215T203007Z-c38ce4dc read the feed with a gap"
+    ],
+    "status": "FAILED",
+    "reason": "poll edgar_collector-poll-20261215T203007Z-c38ce4dc read the feed with a gap",
+    "closing_run_id": null,
+    "polls": [
+     {
+      "run_id": "edgar_collector-poll-20261215T203007Z-c38ce4dc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1,
+       "seq": 1,
+       "sha256": "639be5b61da9140f621e8b132c3a20710737709ab40282bd6903cff0669319bb"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1014,
+       "seq": 1014,
+       "sha256": "8567e143e234e40548e9fedf5affa7b59956f762c84edda0b0c05fe1ec687b28"
+      },
+      "status": "OK",
+      "continuous": false,
+      "started_db": "2026-12-15T20:30:07.577556Z",
+      "ended_db": "2026-12-15T20:36:25.684230Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T204506Z-a14a0040",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1015,
+       "seq": 1015,
+       "sha256": "3b57b47a041ad3fd62f1cd9667d331366d50b5c67bbce4a257fc803e78f2e5fe"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1023,
+       "seq": 1023,
+       "sha256": "105b2598599ec45c69029ac18c26813f8ade7b60568d0b968d187de93ac17fbb"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T20:45:06.204778Z",
+      "ended_db": "2026-12-15T20:45:11.120860Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T210006Z-9c69eb80",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1024,
+       "seq": 1024,
+       "sha256": "4ce4847a4ee49443682eaf4284cad0452ffb1ca331ffca302f105797daeb6023"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1035,
+       "seq": 1035,
+       "sha256": "e81be392812cf5f974edf8d1486fc71a10f18ed13422572b4877135edfaee2ca"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:00:06.512829Z",
+      "ended_db": "2026-12-15T21:00:18.682687Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T211507Z-7e18a1a7",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1036,
+       "seq": 1036,
+       "sha256": "3054c81e4ed28a026fd220b19e38e7cf0355678a73e25bbf386ff16299405799"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1185,
+       "seq": 1185,
+       "sha256": "cf9652dbfa4f917da73d80fb9392ecde7d3b5703846fb117dcb9e3fca26c7969"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:15:07.269576Z",
+      "ended_db": "2026-12-15T21:16:16.125785Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T213006Z-e78d63cc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1186,
+       "seq": 1186,
+       "sha256": "71959082c195d41899edf03a4880bbac36ae02ced0daf214232a185dbe48e4e8"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1287,
+       "seq": 1287,
+       "sha256": "05b1f6756926ee30d4749ea9bd2c9ef096eebe2e51a976935479d5d28c57fabe"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:30:06.879446Z",
+      "ended_db": "2026-12-15T21:30:42.655285Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T214506Z-41d9df6a",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1288,
+       "seq": 1288,
+       "sha256": "043570fcd5a273e056f5fb16170ee624d3cfdcb2ec023b97551c870eb7bfd67b"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1395,
+       "seq": 1395,
+       "sha256": "863785c6f2c9751ce4cea9f4fad12bb02ea9e0a5fe705b669fb2a8abcb82caf8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:45:06.715574Z",
+      "ended_db": "2026-12-15T21:46:00.844310Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T220006Z-c3c7a773",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1396,
+       "seq": 1396,
+       "sha256": "3a93a9d3698b99dbf5f3893cfb1f47535bddd713dcb183aae330ffe9bd4df566"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1434,
+       "seq": 1434,
+       "sha256": "dd3ffd1eeaf95c5994c557526f07007321078e68e4fe22417e337a7ee02c18b8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:00:06.866320Z",
+      "ended_db": "2026-12-15T22:00:23.780935Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T221509Z-f1e38798",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1435,
+       "seq": 1435,
+       "sha256": "740c32a360cb5c755417cea4d5aef9624d7536875f9d74da8055fde98dd922f5"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1479,
+       "seq": 1479,
+       "sha256": "fcc9b290f3bd3ce1b070c2b3e530b268513a748b6d43073a70d9553276c29f06"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:15:09.732840Z",
+      "ended_db": "2026-12-15T22:16:06.038005Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T223006Z-a5ec9a69",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1480,
+       "seq": 1480,
+       "sha256": "5ddfce06441e38ec4ad273d727b4da71dabf246674f46d666aed4b7de3aa750d"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1524,
+       "seq": 1524,
+       "sha256": "9542d19c153c14ab8b344643bc8b1fd0980965d0c1e59b63161fadf23f68a09c"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:30:06.691689Z",
+      "ended_db": "2026-12-15T22:30:57.599636Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T224506Z-c17eb8ee",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1525,
+       "seq": 1525,
+       "sha256": "322ac8acedec28936bf00b0bada339c1116662fd63fab70157613b027e9bb7cc"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1530,
+       "seq": 1530,
+       "sha256": "26db36f2075ef094ecfaa0b1448a66e0c444e2dc0d7f69c5b860fe25d4fdd0ed"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:45:06.614797Z",
+      "ended_db": "2026-12-15T22:45:32.241656Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T230006Z-5d559c1d",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1531,
+       "seq": 1531,
+       "sha256": "272eeeccc97d09ba02a74e22af93c5a956e50a31444dd388290c83794b3c6367"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1533,
+       "seq": 1533,
+       "sha256": "6896719b131069b98980b2225ddfaf932b8586d555eeb80b4d1d2341fd472db4"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:00:06.786810Z",
+      "ended_db": "2026-12-15T23:00:12.263806Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T231506Z-95b08b5b",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1534,
+       "seq": 1534,
+       "sha256": "a85bd51896aa30c0fb8271d7a994ad594051648ebee0003d2afc96a61f4652c2"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1536,
+       "seq": 1536,
+       "sha256": "6ebda44a3cec9889b7850d53cbd6a6321e63ccd76ee296c64ac2bbe6b1efbdb9"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:15:06.993941Z",
+      "ended_db": "2026-12-15T23:15:34.604435Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T233007Z-04e4bb44",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1537,
+       "seq": 1537,
+       "sha256": "ac707a8f653acbae2aeba3853a896122b37ffe7d839e238acdc56a98cd6af8da"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1539,
+       "seq": 1539,
+       "sha256": "5b94b6114845d22bfe9c6d6771980ef109044f67a7b208a22f86858afec173b2"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:30:07.220933Z",
+      "ended_db": "2026-12-15T23:30:12.342070Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T234506Z-70d33142",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1540,
+       "seq": 1540,
+       "sha256": "2e471e1ab561d272a0bb3077b93ea58d4a3d54a220513653b8eb18460c9e7362"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1542,
+       "seq": 1542,
+       "sha256": "b75d2604f67fdf41ffdcdfbc8c8c80a0fc82f26171fdff2ede2c969caca5a9c0"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:45:06.827137Z",
+      "ended_db": "2026-12-15T23:45:11.139977Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T000006Z-618d4f25",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1543,
+       "seq": 1543,
+       "sha256": "052612084f9acd7e4aebe410290142bf2fb757c6da3c56ec25b1f1ca01e19e20"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1545,
+       "seq": 1545,
+       "sha256": "3251007983f420a0437bea9eddfa1366fc8931c8b3e3f392a9c10fa815f565a2"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:00:07.011435Z",
+      "ended_db": "2026-12-16T00:00:08.952683Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T001505Z-049114a7",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1546,
+       "seq": 1546,
+       "sha256": "65fa388fb5155878c2cd1d8dce5b042ae2cdfc21355ac36a6464c13a17344b9c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1548,
+       "seq": 1548,
+       "sha256": "673294260d43bd94cc703b1e65c5307c0c545907c0bf370883705769838521dd"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:15:06.040465Z",
+      "ended_db": "2026-12-16T00:15:13.769442Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T003006Z-cb1cd712",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1549,
+       "seq": 1549,
+       "sha256": "244814d3d194f5c9ac21e101eb4fef3ea642832378d5c4475557d6198e59b21a"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1551,
+       "seq": 1551,
+       "sha256": "97b3f79913a5f1aea19b14665ecb8cab3b8fac67fc2a5f3d6ebfd229c9f8ab0b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:30:06.915549Z",
+      "ended_db": "2026-12-16T00:30:09.184840Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T004506Z-7d08dafc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1552,
+       "seq": 1552,
+       "sha256": "a58fb4c7939034f640a5292dd65d1d85ad9b6ee8172402c1852cf09d4aebd3d9"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1554,
+       "seq": 1554,
+       "sha256": "27c5d8d5167ba9a55ef112458863e09c47109c3ffd0da6d686ef051fbf254e86"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:45:06.826115Z",
+      "ended_db": "2026-12-16T00:45:07.330507Z",
+      "closing": false
+     }
+    ]
+   },
+   "capture": {
+    "ok": false,
+    "why": [
+     "no scheduled daily capture of the session"
+    ],
+    "runs": []
+   },
+   "universe_run": {
+    "ok": false,
+    "why": [
+     "no snapshot",
+     "no decide"
+    ],
+    "snapshots": [],
+    "decision_log_run_id": null,
+    "decide": null
+   },
+   "all_three": false
+  },
+  {
+   "session": "2026-12-16",
+   "collector": {
+    "ok": true,
+    "why": [],
+    "status": "OK",
+    "reason": "closing poll OK with gap-free coverage",
+    "closing_run_id": "edgar_collector-poll-20261217T004505Z-475a113f",
+    "polls": [
+     {
+      "run_id": "edgar_collector-poll-20261215T210006Z-9c69eb80",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1024,
+       "seq": 1024,
+       "sha256": "4ce4847a4ee49443682eaf4284cad0452ffb1ca331ffca302f105797daeb6023"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1035,
+       "seq": 1035,
+       "sha256": "e81be392812cf5f974edf8d1486fc71a10f18ed13422572b4877135edfaee2ca"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:00:06.512829Z",
+      "ended_db": "2026-12-15T21:00:18.682687Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T211507Z-7e18a1a7",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1036,
+       "seq": 1036,
+       "sha256": "3054c81e4ed28a026fd220b19e38e7cf0355678a73e25bbf386ff16299405799"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1185,
+       "seq": 1185,
+       "sha256": "cf9652dbfa4f917da73d80fb9392ecde7d3b5703846fb117dcb9e3fca26c7969"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:15:07.269576Z",
+      "ended_db": "2026-12-15T21:16:16.125785Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T213006Z-e78d63cc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1186,
+       "seq": 1186,
+       "sha256": "71959082c195d41899edf03a4880bbac36ae02ced0daf214232a185dbe48e4e8"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1287,
+       "seq": 1287,
+       "sha256": "05b1f6756926ee30d4749ea9bd2c9ef096eebe2e51a976935479d5d28c57fabe"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:30:06.879446Z",
+      "ended_db": "2026-12-15T21:30:42.655285Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T214506Z-41d9df6a",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1288,
+       "seq": 1288,
+       "sha256": "043570fcd5a273e056f5fb16170ee624d3cfdcb2ec023b97551c870eb7bfd67b"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1395,
+       "seq": 1395,
+       "sha256": "863785c6f2c9751ce4cea9f4fad12bb02ea9e0a5fe705b669fb2a8abcb82caf8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T21:45:06.715574Z",
+      "ended_db": "2026-12-15T21:46:00.844310Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T220006Z-c3c7a773",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1396,
+       "seq": 1396,
+       "sha256": "3a93a9d3698b99dbf5f3893cfb1f47535bddd713dcb183aae330ffe9bd4df566"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1434,
+       "seq": 1434,
+       "sha256": "dd3ffd1eeaf95c5994c557526f07007321078e68e4fe22417e337a7ee02c18b8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:00:06.866320Z",
+      "ended_db": "2026-12-15T22:00:23.780935Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T221509Z-f1e38798",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1435,
+       "seq": 1435,
+       "sha256": "740c32a360cb5c755417cea4d5aef9624d7536875f9d74da8055fde98dd922f5"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1479,
+       "seq": 1479,
+       "sha256": "fcc9b290f3bd3ce1b070c2b3e530b268513a748b6d43073a70d9553276c29f06"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:15:09.732840Z",
+      "ended_db": "2026-12-15T22:16:06.038005Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T223006Z-a5ec9a69",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1480,
+       "seq": 1480,
+       "sha256": "5ddfce06441e38ec4ad273d727b4da71dabf246674f46d666aed4b7de3aa750d"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1524,
+       "seq": 1524,
+       "sha256": "9542d19c153c14ab8b344643bc8b1fd0980965d0c1e59b63161fadf23f68a09c"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:30:06.691689Z",
+      "ended_db": "2026-12-15T22:30:57.599636Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T224506Z-c17eb8ee",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1525,
+       "seq": 1525,
+       "sha256": "322ac8acedec28936bf00b0bada339c1116662fd63fab70157613b027e9bb7cc"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1530,
+       "seq": 1530,
+       "sha256": "26db36f2075ef094ecfaa0b1448a66e0c444e2dc0d7f69c5b860fe25d4fdd0ed"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T22:45:06.614797Z",
+      "ended_db": "2026-12-15T22:45:32.241656Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T230006Z-5d559c1d",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1531,
+       "seq": 1531,
+       "sha256": "272eeeccc97d09ba02a74e22af93c5a956e50a31444dd388290c83794b3c6367"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1533,
+       "seq": 1533,
+       "sha256": "6896719b131069b98980b2225ddfaf932b8586d555eeb80b4d1d2341fd472db4"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:00:06.786810Z",
+      "ended_db": "2026-12-15T23:00:12.263806Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T231506Z-95b08b5b",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1534,
+       "seq": 1534,
+       "sha256": "a85bd51896aa30c0fb8271d7a994ad594051648ebee0003d2afc96a61f4652c2"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1536,
+       "seq": 1536,
+       "sha256": "6ebda44a3cec9889b7850d53cbd6a6321e63ccd76ee296c64ac2bbe6b1efbdb9"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:15:06.993941Z",
+      "ended_db": "2026-12-15T23:15:34.604435Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T233007Z-04e4bb44",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1537,
+       "seq": 1537,
+       "sha256": "ac707a8f653acbae2aeba3853a896122b37ffe7d839e238acdc56a98cd6af8da"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1539,
+       "seq": 1539,
+       "sha256": "5b94b6114845d22bfe9c6d6771980ef109044f67a7b208a22f86858afec173b2"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:30:07.220933Z",
+      "ended_db": "2026-12-15T23:30:12.342070Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261215T234506Z-70d33142",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1540,
+       "seq": 1540,
+       "sha256": "2e471e1ab561d272a0bb3077b93ea58d4a3d54a220513653b8eb18460c9e7362"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1542,
+       "seq": 1542,
+       "sha256": "b75d2604f67fdf41ffdcdfbc8c8c80a0fc82f26171fdff2ede2c969caca5a9c0"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-15T23:45:06.827137Z",
+      "ended_db": "2026-12-15T23:45:11.139977Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T000006Z-618d4f25",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1543,
+       "seq": 1543,
+       "sha256": "052612084f9acd7e4aebe410290142bf2fb757c6da3c56ec25b1f1ca01e19e20"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1545,
+       "seq": 1545,
+       "sha256": "3251007983f420a0437bea9eddfa1366fc8931c8b3e3f392a9c10fa815f565a2"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:00:07.011435Z",
+      "ended_db": "2026-12-16T00:00:08.952683Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T001505Z-049114a7",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1546,
+       "seq": 1546,
+       "sha256": "65fa388fb5155878c2cd1d8dce5b042ae2cdfc21355ac36a6464c13a17344b9c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1548,
+       "seq": 1548,
+       "sha256": "673294260d43bd94cc703b1e65c5307c0c545907c0bf370883705769838521dd"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:15:06.040465Z",
+      "ended_db": "2026-12-16T00:15:13.769442Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T003006Z-cb1cd712",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1549,
+       "seq": 1549,
+       "sha256": "244814d3d194f5c9ac21e101eb4fef3ea642832378d5c4475557d6198e59b21a"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1551,
+       "seq": 1551,
+       "sha256": "97b3f79913a5f1aea19b14665ecb8cab3b8fac67fc2a5f3d6ebfd229c9f8ab0b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:30:06.915549Z",
+      "ended_db": "2026-12-16T00:30:09.184840Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T004506Z-7d08dafc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1552,
+       "seq": 1552,
+       "sha256": "a58fb4c7939034f640a5292dd65d1d85ad9b6ee8172402c1852cf09d4aebd3d9"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-15.jsonl",
+       "line": 1554,
+       "seq": 1554,
+       "sha256": "27c5d8d5167ba9a55ef112458863e09c47109c3ffd0da6d686ef051fbf254e86"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T00:45:06.826115Z",
+      "ended_db": "2026-12-16T00:45:07.330507Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T110007Z-903b9771",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 1,
+       "seq": 1,
+       "sha256": "24de26b038e9b9d64f3bf162e0571db4acde2fe54ad14318d37c3c800284a2a6"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 3,
+       "seq": 3,
+       "sha256": "d599fcf512aa5b254c6abe821e085df1b357771ab137d2692c015c3df0cd667b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T11:00:07.482208Z",
+      "ended_db": "2026-12-16T11:00:07.829520Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T113006Z-74192d92",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 6,
+       "seq": 6,
+       "sha256": "b3408ee5e43f328a85f78b4e903b4f469e8249c36774a13011a27605d9f37153"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 71,
+       "seq": 71,
+       "sha256": "b745cff117306810c6e854c674c809e45a7d1edfacab9294de2e7998fa33969b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T11:30:06.532610Z",
+      "ended_db": "2026-12-16T11:30:39.854093Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T114506Z-ed4cebbd",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 72,
+       "seq": 72,
+       "sha256": "f21df281bee75bb250aadb75231e3fe4929cb741ea5060a2f6a45ed02e40ac0c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 77,
+       "seq": 77,
+       "sha256": "0059a11b376833ed6b70107782edd7186c7dbfee244118fb3ed18b13fb8fbf32"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T11:45:06.953798Z",
+      "ended_db": "2026-12-16T11:45:08.118968Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T120006Z-8e3e8f1c",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 78,
+       "seq": 78,
+       "sha256": "b8f6e0418c31699d74b7cd1881643aaa1ee220f1eeb072715889d2888a504a41"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 89,
+       "seq": 89,
+       "sha256": "405507c2acbe73d8423ce3d0f852d81e91c8b0ad972c256fb2f1ab62697635d6"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T12:00:07.029161Z",
+      "ended_db": "2026-12-16T12:00:10.561846Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T121506Z-2ea25ff0",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 90,
+       "seq": 90,
+       "sha256": "ce83cc2a683550f0deccdb917a5c5d783e57ae7ebf72f1f4330b0289fa95b3e5"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 125,
+       "seq": 125,
+       "sha256": "37cddae690a5244149f7bd838ef6ac8613a57f86addf3db8f7d9d2cc2308cc05"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T12:15:06.710717Z",
+      "ended_db": "2026-12-16T12:15:14.614842Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T123006Z-60e5f49d",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 126,
+       "seq": 126,
+       "sha256": "06427de62ffdbfae128da6782acc44287234a6ed16a3835ea989597d84fa5426"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 128,
+       "seq": 128,
+       "sha256": "a881ab03af71b7e195490fef736305b3c3b3accdef45a8cd3e066b7efc26a76a"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T12:30:06.659217Z",
+      "ended_db": "2026-12-16T12:30:08.164898Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T124507Z-e3d30bb0",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 129,
+       "seq": 129,
+       "sha256": "3fc9e05d8fc067e84efdd8f8fbc501d8876b2055334bf3e4f18b00af910826ba"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 146,
+       "seq": 146,
+       "sha256": "4f8c6913bfab5c4b47dbcb9e021af444a4a7766790bf75e8c067cb001ea46a8d"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T12:45:07.310454Z",
+      "ended_db": "2026-12-16T12:45:14.583650Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T130006Z-a6ba9391",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 147,
+       "seq": 147,
+       "sha256": "da7c7ce911ef1e168696546721630c0eb2d4f384c760988a1c075e708016ee6f"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 149,
+       "seq": 149,
+       "sha256": "a1c65d05b6fe090bcfca800e05f70e3e030c0f9f43bc60dfbf83fafc95e9ecb9"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T13:00:06.610903Z",
+      "ended_db": "2026-12-16T13:00:08.004971Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T131506Z-c7dfd81d",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 150,
+       "seq": 150,
+       "sha256": "9866bd7679ba412c77577c7af20448b9e57a8cf5b6d9f1414c2ecf26f9997660"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 188,
+       "seq": 188,
+       "sha256": "6616a634bb41a3ec74ca1c58d2e04c564f02052a28e743e85600c4b235a74be8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T13:15:06.358542Z",
+      "ended_db": "2026-12-16T13:15:17.523128Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T133006Z-5519afca",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 189,
+       "seq": 189,
+       "sha256": "aa51a0615e3aaa8379960ef671ded4654dc847408667d10066dc76dbe37c751f"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 200,
+       "seq": 200,
+       "sha256": "277a04666a97ae2441da91f848e63b2df574897f905611c6b447324569367b79"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T13:30:06.608470Z",
+      "ended_db": "2026-12-16T13:30:09.402381Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T134506Z-d2aae0e3",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "a8d72841789467d48ad4b5eba9e63202381f7d49",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 201,
+       "seq": 201,
+       "sha256": "5d63e039b5a325c6fbf157a084b31985470150c826f747777e3d9d410a804d81"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 227,
+       "seq": 227,
+       "sha256": "fc8311f0593744c138e4031617130afbe0d480a273f9b84d860d2d8d487941ef"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T13:45:06.771299Z",
+      "ended_db": "2026-12-16T13:45:23.697960Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T140006Z-d55708df",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 228,
+       "seq": 228,
+       "sha256": "c43514da67867662cc2260313422246934fdab4d62a2731932146474cb73050d"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 236,
+       "seq": 236,
+       "sha256": "bc6d039b7ccabc280575b4186705243be14db808ef6e9d320ab7f569bc6399be"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T14:00:06.996251Z",
+      "ended_db": "2026-12-16T14:00:13.098530Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T141507Z-49b08623",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 237,
+       "seq": 237,
+       "sha256": "03d1d512c34466489989b9b1d59655300c0503b658e25ce1c9702d832f4492df"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 257,
+       "seq": 257,
+       "sha256": "f36c43a9d97486edcdc1fbc1894fb46e7a9ef429cd5c4d4d4d3227d6a5e43c9d"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T14:15:07.099514Z",
+      "ended_db": "2026-12-16T14:15:20.073061Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T143006Z-83eec22d",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 258,
+       "seq": 258,
+       "sha256": "375f32598c2bdab42c1c9f9c9bd37b2043863afd9e727ad9e143997d0110c7f6"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 275,
+       "seq": 275,
+       "sha256": "03d290e2a72f0b8610e2d1a865bf08cf1308f0c42459ae26826a5eb6f3a5ebda"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T14:30:06.952036Z",
+      "ended_db": "2026-12-16T14:30:13.756787Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T144506Z-595f1396",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 276,
+       "seq": 276,
+       "sha256": "5b331aaf2787a87d8e236e9754620849a5dd1126850ba0b72e0277dc28b67a1c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 278,
+       "seq": 278,
+       "sha256": "477057e3354fa79b9341885d04cce68f927e2a94c7993868604facfe9e14274d"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T14:45:06.098372Z",
+      "ended_db": "2026-12-16T14:45:06.944232Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T150008Z-173f6316",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 279,
+       "seq": 279,
+       "sha256": "fcde1859ce05b5783bde450abfbd41f4c6180815f5983cef331e0ea35694475a"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 284,
+       "seq": 284,
+       "sha256": "91ffde95b0a49f3c7ed14c9377b398796bd4fb0d5b24e0fbd13a20882c398a6e"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T15:00:08.272349Z",
+      "ended_db": "2026-12-16T15:00:15.911065Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T151506Z-9dd7c2b7",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 285,
+       "seq": 285,
+       "sha256": "e18b6ec0c1b710dd71230dd9fddf118fa9086799d7867172d3bc387536ebd6a6"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 287,
+       "seq": 287,
+       "sha256": "48c77501e034ab8f2932671fa70f0a089fd4893921064f8b12a10d44f47fec60"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T15:15:06.667604Z",
+      "ended_db": "2026-12-16T15:15:10.291796Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T153006Z-37179a7e",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 288,
+       "seq": 288,
+       "sha256": "10952db564f21ef7ba87db51f876c7f3a59867f33ba1c07d3b2ca24f96a61a6c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 293,
+       "seq": 293,
+       "sha256": "b377b22b55970e980b52320f19998fe047a8d4fea97c241dadac0236b420b2a3"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T15:30:06.657657Z",
+      "ended_db": "2026-12-16T15:30:17.173815Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T154506Z-5b97cc03",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 294,
+       "seq": 294,
+       "sha256": "2b78aaad2dd48d1c8dc85fc4be2e92cbd12d4ce71c0729441a90c6e67dc227e6"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 302,
+       "seq": 302,
+       "sha256": "3917899bbc91892721c032f8531e1b594d198a1716bfd99c97bafc1f384146f4"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T15:45:06.123705Z",
+      "ended_db": "2026-12-16T15:46:10.455675Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T160006Z-f49ec9cb",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 303,
+       "seq": 303,
+       "sha256": "ede887c1ba0e1ba2fe6ecf617a647dd5c27ef70724f852ee80134894855f0e37"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 311,
+       "seq": 311,
+       "sha256": "53f6702f22142967c22396cd3923b6561c148fd5daee3fcacbe67220834d8c36"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T16:00:06.855659Z",
+      "ended_db": "2026-12-16T16:00:33.441128Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T161506Z-f2b12684",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 312,
+       "seq": 312,
+       "sha256": "08910367c9f51bced5dc380994f6a8dcedbb539a1f162aa06933473a6fede291"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 317,
+       "seq": 317,
+       "sha256": "efe08eeab827ed23e561babd19e3719afb0a37dbe5e953e157183690e1e3a8db"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T16:15:06.277144Z",
+      "ended_db": "2026-12-16T16:15:14.268542Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T163008Z-9d6b1650",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 318,
+       "seq": 318,
+       "sha256": "dc2a5af697675e37bed48798bfaa65fe75b9770680dcd7b02a371ac2e8835e49"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 326,
+       "seq": 326,
+       "sha256": "40fd8a00daa4949ec5f08b084a2289c210a59ad45546552f3e797067e1a9c45a"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T16:30:08.770428Z",
+      "ended_db": "2026-12-16T16:30:18.761208Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T164506Z-17049116",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 327,
+       "seq": 327,
+       "sha256": "826c105104ad6b13c1d7406db937fdcc60047db3707b4063a19f5a008b4ddf20"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 329,
+       "seq": 329,
+       "sha256": "d9f0d731542f343c749063fc7b9b638982e9fc73bae121824db9cd38b22b0e3b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T16:45:06.709172Z",
+      "ended_db": "2026-12-16T16:45:09.080850Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T170006Z-a9ae0e83",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 330,
+       "seq": 330,
+       "sha256": "b821c6353f85359a654934522d079f2f1219d54af64dcd7410bdac952afb671a"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 335,
+       "seq": 335,
+       "sha256": "5437f70d5aacac24decdf976ee19351ac072975077973ef6d9ddc065940ecd27"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T17:00:06.623471Z",
+      "ended_db": "2026-12-16T17:00:16.609473Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T171506Z-c8bc26ff",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 336,
+       "seq": 336,
+       "sha256": "4281527fb91d04a38f90f477eff185e04c53bd68af79b16b4946bfef6c6e927f"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 341,
+       "seq": 341,
+       "sha256": "5d6509ad042c4e5774a061e71627334963f43d4240885cc9c59affa784aaf80b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T17:15:06.110935Z",
+      "ended_db": "2026-12-16T17:15:08.061953Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T173007Z-985a47ba",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 342,
+       "seq": 342,
+       "sha256": "8ecbf947be796c5d23fef4fc1a9e193280edca4b2b9d2275a80d9e66958b765c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 350,
+       "seq": 350,
+       "sha256": "28556562ae2c0c7e36f01a1f0dcb2441054d3af2fecddb70fd29e0e0f50a169d"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T17:30:07.317148Z",
+      "ended_db": "2026-12-16T17:30:26.314762Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T174506Z-7735f194",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 351,
+       "seq": 351,
+       "sha256": "94465f9109d97570730979ebf3cc1c263f2bac5afd0c8cb51e641e66094d1a52"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 359,
+       "seq": 359,
+       "sha256": "558adc88205bd4e4eaa7b810ce3d4b881f6c57eb7cbe801a3a140535e5c65b9c"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T17:45:06.681078Z",
+      "ended_db": "2026-12-16T17:45:09.058739Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T180006Z-26a9eb5a",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 360,
+       "seq": 360,
+       "sha256": "2aea237484554be68087b6523b139a0ed94d6af0fbe00b4a064571c64347ed27"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 365,
+       "seq": 365,
+       "sha256": "aba5a55197f013c55d375c4d2f54093e4712ffd10bdfd1fe1294050b4e7f774e"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T18:00:06.404868Z",
+      "ended_db": "2026-12-16T18:00:17.193420Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T181506Z-bd7021cd",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 366,
+       "seq": 366,
+       "sha256": "f25b74ea1d29cb9c40ba14ec05f292eb3dc485b5779f60853ee6a0b6ef46074b"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 377,
+       "seq": 377,
+       "sha256": "dd891ae93ff4c2ca17e34be24a3d2629c4fe0c55ad10ce4ab4bc44f9c59ed5c9"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T18:15:06.615232Z",
+      "ended_db": "2026-12-16T18:15:21.682080Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T183006Z-272c223e",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 378,
+       "seq": 378,
+       "sha256": "7d28edbc44173e4c11b43b756c7cfdf685b0de215202ba1e54fe73533163be43"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 386,
+       "seq": 386,
+       "sha256": "ad12d42a2a5c9f8708984a693af6b820d3733be2bf2debfe606bf12dbda7e5a4"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T18:30:06.622558Z",
+      "ended_db": "2026-12-16T18:30:31.505694Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T184506Z-1eca2ca9",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 387,
+       "seq": 387,
+       "sha256": "cbb4dc6d1040747bf630e3b84100ea416e61d130a14bbaaa4536f18fcbd7d906"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 395,
+       "seq": 395,
+       "sha256": "e09c7b8cdaef15c61c1f6b568dbfe1686c826dc244ef47349dec177b35cf586b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T18:45:06.725687Z",
+      "ended_db": "2026-12-16T18:45:12.763743Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T190007Z-cb3fdfd6",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 396,
+       "seq": 396,
+       "sha256": "3d987379c67967ea80f05be983723be319d7c413bef608a5350cd9dc28e28139"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 401,
+       "seq": 401,
+       "sha256": "91c7285bd070314049afcb1364ccdaa2bb9e8c91c4290803110ef063f3d9d735"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T19:00:07.281797Z",
+      "ended_db": "2026-12-16T19:00:26.749937Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T191506Z-d9c9d0b6",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 402,
+       "seq": 402,
+       "sha256": "393479c05498fedffd44aed985f8c15ea48dfff28dd35ba6f3959ecbf3eaa213"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 419,
+       "seq": 419,
+       "sha256": "bb5364a86524cca573969e64b256fc394b2e94cd4b40526197133439ba7c0ab0"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T19:15:06.742393Z",
+      "ended_db": "2026-12-16T19:15:22.646215Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T193007Z-25c468b0",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 420,
+       "seq": 420,
+       "sha256": "18bbfa1acc57362701cf919c8c172dc905437a13f45e1811dbb744c46c0f761c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 434,
+       "seq": 434,
+       "sha256": "affdb408161ca9185c6e07bacf243bc2c013b64088dde9dc1b5ead307b2255b1"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T19:30:07.286838Z",
+      "ended_db": "2026-12-16T19:30:11.326615Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T194506Z-56c40bdc",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 435,
+       "seq": 435,
+       "sha256": "cbdfca9c393980804db5c6712d186d6b65c478f731a01a08f72c43dcc2bed3ef"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 440,
+       "seq": 440,
+       "sha256": "0f4a596e4ea7757ad8efc79d90da8cf6def5f609c15610b55556fd42d5efc29b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T19:45:06.148262Z",
+      "ended_db": "2026-12-16T19:45:08.864303Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T200006Z-de2a4474",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 441,
+       "seq": 441,
+       "sha256": "a9a27940be1ea9327d497b165c37c406777b6253499fe000c92ca7bb7decd600"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 446,
+       "seq": 446,
+       "sha256": "ba45cf7d88a3b4a143c91b219d7b9081506f0e74918b8a413af2e9cfb564fd46"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T20:00:06.794114Z",
+      "ended_db": "2026-12-16T20:00:21.310841Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T201507Z-060d6db8",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 447,
+       "seq": 447,
+       "sha256": "e2f2ac6b5aa4abb33375a29ed73bf940a3420661bb40552b4d9eccbf1ae9b224"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 455,
+       "seq": 455,
+       "sha256": "9d2721756500c77340ced1be25f12913d80b8b25e913341c87b9e0cd8db8aea3"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T20:15:07.119972Z",
+      "ended_db": "2026-12-16T20:15:27.355183Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T203008Z-52ea9c67",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 456,
+       "seq": 456,
+       "sha256": "5844b71217df5ff581b160e5b54732bb08261ba013b3d8ac13b749d1d43cbc6a"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 461,
+       "seq": 461,
+       "sha256": "7eccb0c494ab53862b3b7e4d558fab1d3e2271f9867a7ae8f12150bb490eecec"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T20:30:08.808918Z",
+      "ended_db": "2026-12-16T20:30:24.205597Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T204506Z-992d76cb",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 462,
+       "seq": 462,
+       "sha256": "f596c8e9c21e371c0175128dab84118fbe12134f7a940bf66ed8567bfca6a2d3"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 470,
+       "seq": 470,
+       "sha256": "6f1099abed719c013874b196f83296014d1376421a3248ed868e07999341d8d7"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T20:45:06.817930Z",
+      "ended_db": "2026-12-16T20:45:12.852603Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T210007Z-ae6e9537",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 471,
+       "seq": 471,
+       "sha256": "3e1b55e7a0e3be7c742b8b1afc008722369a71331cadda4cf101be8a2dd156fa"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 479,
+       "seq": 479,
+       "sha256": "307a7933ca3ac9dde439f9aa92ea5c3977e489abdb0f1a0abb62b20f10fbb83e"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T21:00:07.665945Z",
+      "ended_db": "2026-12-16T21:00:12.973785Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T211506Z-29bbaebb",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 480,
+       "seq": 480,
+       "sha256": "67d9a9bee0121e70c1db08139e9c20fa89f95ffa358f9d61114fb82ef5eb442c"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 590,
+       "seq": 590,
+       "sha256": "832faed8eae905720eb3f062252084b3080d110ddc4015618c53656ffe064f0f"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T21:15:06.923977Z",
+      "ended_db": "2026-12-16T21:15:33.511221Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T213007Z-42f30b0e",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 591,
+       "seq": 591,
+       "sha256": "1d684fee0ba3e5c1be07aa679a7a9b3b2bcacaeafc7530737cf74ccbc3beed51"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 668,
+       "seq": 668,
+       "sha256": "a317264e99546c906ef9c796fcfe4359449f83fa16c578ff25996c71c1d6694b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T21:30:07.231836Z",
+      "ended_db": "2026-12-16T21:30:27.408222Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T214506Z-bb7a6cde",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 669,
+       "seq": 669,
+       "sha256": "149bef741d8f0900adcca69343073a559407b8316e7876f45b9b6981d79b3188"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 719,
+       "seq": 719,
+       "sha256": "607e82e4e62340f624a7dc58dd259790fb184a1c6be08ac76b6a0f797ef75fc8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T21:45:06.481680Z",
+      "ended_db": "2026-12-16T21:45:31.171668Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T220006Z-c469abb9",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 720,
+       "seq": 720,
+       "sha256": "d9a5ed041fe4b6869bb49970bf2f3032d55e3c6f1aee514aa4c208751adb89ef"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 761,
+       "seq": 761,
+       "sha256": "f52012b15038b564612f2485f5a7ae221e46f7c1b4676afed9a8c4d9c3c603c2"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T22:00:06.328582Z",
+      "ended_db": "2026-12-16T22:01:02.708961Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T221507Z-b98a8df6",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 762,
+       "seq": 762,
+       "sha256": "a4f0b2de596b0041a9114dc9b7ba848ffb800de83a395add048a009112e0d29b"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 833,
+       "seq": 833,
+       "sha256": "c93c35ac08695bbf3a53758e2dfaf122ba7c6865c48b442bff6ea2743702a22c"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T22:15:07.281957Z",
+      "ended_db": "2026-12-16T22:15:36.679492Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T223006Z-4c0f405e",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 834,
+       "seq": 834,
+       "sha256": "d2829027a32e98a79964f5e317fb4722e264a11d5938e1627ff2372a1c2a8bb6"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 869,
+       "seq": 869,
+       "sha256": "62f3bd2f02cdf1a149dd6e67a35f284b2f5e5191de7d8695c6b76995523816be"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T22:30:06.726470Z",
+      "ended_db": "2026-12-16T22:30:26.465064Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T224506Z-eba8ac57",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "b1124ebfd6fcfd095c87900c69bef34b46040bc7",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 870,
+       "seq": 870,
+       "sha256": "0c9d4e5cb1bf8cbc9a91e616fe3ba5d71a3fbd2c8459d60d20195c23e0cb5e91"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 875,
+       "seq": 875,
+       "sha256": "dd0d8bda81cf5574bcf525e1d7d88324e0e5ace06bdbc0cf1d4f82aa0046676b"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T22:45:06.480870Z",
+      "ended_db": "2026-12-16T22:45:23.359282Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T230006Z-d4701ab0",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "4cb76acce71da59122c16e93294c7164ed986388",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 876,
+       "seq": 876,
+       "sha256": "bf8020dde6db04337c5dccb5b8b9e6776729939a4fba7dd3f6471a705efc0c46"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 878,
+       "seq": 878,
+       "sha256": "5b62862ccc289369626c28c09d78fe60fd0ca341e101babc1191410933282d32"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T23:00:06.658325Z",
+      "ended_db": "2026-12-16T23:00:48.217558Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T231506Z-b94c34ce",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "4cb76acce71da59122c16e93294c7164ed986388",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 879,
+       "seq": 879,
+       "sha256": "c17cd5427da03e830df9a9212faecf7375839cf58631d2f0212b43f8f96a3dcd"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 881,
+       "seq": 881,
+       "sha256": "ed688cfd1c0b4287833f7c1e861216dccd68cbe17251d0357c9b46553bd431d0"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T23:15:06.504137Z",
+      "ended_db": "2026-12-16T23:15:26.580712Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T233006Z-89d52652",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "4ac75ee9567bab347eeb0f57b5771a7ef533db9d",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 882,
+       "seq": 882,
+       "sha256": "d7ef0e41fec17acfbabc70851489c4c46b8c3d1c436b7767de426e59a62efe05"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 884,
+       "seq": 884,
+       "sha256": "72ec804f9b2af47c0524970af3a57fbf7da57f266e9e89f432c7a0d8caa2dbba"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T23:30:06.080767Z",
+      "ended_db": "2026-12-16T23:30:22.460174Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261216T234506Z-425f3eb3",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "c7a8daf1f4d0589e4d668ab626a7d0b4712b41ed",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 885,
+       "seq": 885,
+       "sha256": "03b13622b210a0c8949356f035143830cac0ffc5585230b063eec63e70010949"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 887,
+       "seq": 887,
+       "sha256": "42b468d14dacd37f3a975e15c3ce5c3ad1662f551060ef39a99b5a2ff9607ae9"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-16T23:45:06.641570Z",
+      "ended_db": "2026-12-16T23:45:28.784930Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261217T000006Z-5a70e1b6",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "c7a8daf1f4d0589e4d668ab626a7d0b4712b41ed",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 888,
+       "seq": 888,
+       "sha256": "d2ae30b821fc75924020c4ac46c456efedf31325a70b61cc5841a419f35f47ff"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 890,
+       "seq": 890,
+       "sha256": "1e5d714354c9f60ec1df53dc76b3f420c0bd50d51ae902adbda87992b5d99d89"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-17T00:00:06.342765Z",
+      "ended_db": "2026-12-17T00:00:11.813469Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261217T001506Z-78e941f6",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "c7a8daf1f4d0589e4d668ab626a7d0b4712b41ed",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 891,
+       "seq": 891,
+       "sha256": "1b5ce18c789270c573e4ab6d75cb0abb09b442e1249a665f8957e6f926ab8e6b"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 893,
+       "seq": 893,
+       "sha256": "c92b93a20ba0540d517f6f7a8ffa75b03209ee7301f54f7f645b6c6ab8ecd0db"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-17T00:15:06.515793Z",
+      "ended_db": "2026-12-17T00:15:07.466861Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261217T003007Z-6900b225",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "ec6f58c8d0abb130b708c5c2c5b01aadd3519caf",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 894,
+       "seq": 894,
+       "sha256": "41361852454b7e29d1581ce138913f4b39bb17664794bc955245eb2cac949650"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 896,
+       "seq": 896,
+       "sha256": "95cabf396676ac9b5cf548410ec85e11f86607bc0339715984b200bf9bd94ac8"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-17T00:30:07.586725Z",
+      "ended_db": "2026-12-17T00:30:14.666654Z",
+      "closing": false
+     },
+     {
+      "run_id": "edgar_collector-poll-20261217T004505Z-475a113f",
+      "producer_version": "d1-edgar-collector-v1",
+      "revision": "050941b4dc979b4cc3c9f2fcf5845581c8025046",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 897,
+       "seq": 897,
+       "sha256": "194d228f6f3d1708fdb31c8af6a2345357d5aef34415e1ffcc229c365e3a6b8e"
+      },
+      "run_end_line": {
+       "file": "edgar_collector/runs-2026-12-16.jsonl",
+       "line": 899,
+       "seq": 899,
+       "sha256": "88f089af1ab959f1d4a2b0b565e3251a29dc494471f6ced671c7bb65d0769ec6"
+      },
+      "status": "OK",
+      "continuous": true,
+      "started_db": "2026-12-17T00:45:05.974745Z",
+      "ended_db": "2026-12-17T00:45:09.694308Z",
+      "closing": true
+     }
+    ]
+   },
+   "capture": {
+    "ok": true,
+    "why": [],
+    "runs": [
+     {
+      "run_id": "price_capture-daily-20261216T231011Z-4e6df2b6",
+      "producer_version": "d1-price-capture-v1",
+      "revision": "4cb76acce71da59122c16e93294c7164ed986388",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "price_capture/runs-2026-12-16.jsonl",
+       "line": 1,
+       "seq": 1,
+       "sha256": "64e67e467a40c1d8b94d0c5652fbf676c4ef98f647b51802f12d34e29ea11016"
+      },
+      "run_end_line": {
+       "file": "price_capture/runs-2026-12-16.jsonl",
+       "line": 21522,
+       "seq": 21522,
+       "sha256": "d2c131b9ddefbda78074a623ef7f77199cf00b95d6a05657d8f5b02ff8a742e5"
+      },
+      "scheduled": true,
+      "status": "OK",
+      "before_deadline": true,
+      "stored_new": 10451,
+      "failed": 0,
+      "counts": true
+     },
+     {
+      "run_id": "price_capture-daily-20261217T002010Z-62005581",
+      "producer_version": "d1-price-capture-v1",
+      "revision": "839e23447696329c43916b704aa38996068bbc8e",
+      "dirty": null,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "price_capture/runs-2026-12-16.jsonl",
+       "line": 21523,
+       "seq": 21523,
+       "sha256": "60f11b67a678730060754154b6d4fda54fbcccd40e9c75f84c1a98f54c74bc93"
+      },
+      "run_end_line": {
+       "file": "price_capture/runs-2026-12-16.jsonl",
+       "line": 22141,
+       "seq": 22141,
+       "sha256": "3f70fe79f91f634c3e3b1c96b7aeaf1a889c02c8bdd2e1ab7561e506b35280ec"
+      },
+      "scheduled": true,
+      "status": "OK",
+      "before_deadline": true,
+      "stored_new": 0,
+      "failed": 0,
+      "counts": true
+     }
+    ]
+   },
+   "universe_run": {
+    "ok": true,
+    "why": [],
+    "snapshots": [
+     {
+      "run_id": "universe_run-snapshot-20261217T005210Z-546394e5",
+      "producer_version": "d1-universe-run-v2",
+      "revision": "050941b4dc979b4cc3c9f2fcf5845581c8025046",
+      "dirty": false,
+      "files_match_record": true,
+      "qualified": true,
+      "why": [],
+      "run_start_line": {
+       "file": "universe_run/runs-2026-12-16.jsonl",
+       "line": 1,
+       "seq": 1,
+       "sha256": "4a81d74dc5bed982aac8d7a813de2636beecf47b65637aa094b3955704dbda61"
+      },
+      "run_end_line": {
+       "file": "universe_run/runs-2026-12-16.jsonl",
+       "line": 4,
+       "seq": 4,
+       "sha256": "25b25a93d66e5ac2eafeada8cd43eb121a8c03aff0487ed8bb35a73aa10ef76e"
+      },
+      "status": "OK",
+      "before_deadline": true,
+      "counts": true
+     }
+    ],
+    "decision_log_run_id": "universe_run-decide-20261217T010113Z-b4db36b8",
+    "decide": {
+     "run_id": "universe_run-decide-20261217T010113Z-b4db36b8",
+     "producer_version": "d1-universe-run-v2",
+     "revision": "b99cab4d5bfa81b9121533b35da4b3d10380d6e3",
+     "dirty": false,
+     "files_match_record": true,
+     "qualified": true,
+     "why": [],
+     "run_start_line": {
+      "file": "universe_run/runs-2026-12-16.jsonl",
+      "line": 5,
+      "seq": 5,
+      "sha256": "c8f94ffb51c692e47850af81c410fe73541d3d3c4647241ba3590e6f1a58611e"
+     },
+     "run_end_line": {
+      "file": "universe_run/runs-2026-12-16.jsonl",
+      "line": 59,
+      "seq": 59,
+      "sha256": "84614a5d881c20affe48cc09d5789c793359d9052f276f6397594b753959d470"
+     },
+     "status": "OK",
+     "decision_log": true,
+     "events": 51,
+     "audit_why": []
+    }
+   },
+   "all_three": true
+  }
+ ],
+ "receipt_sha256": "7240bcec06f3be62cd43b0599a0efe00b0ceca43473b8794cebcf8aa51239532"
+}
