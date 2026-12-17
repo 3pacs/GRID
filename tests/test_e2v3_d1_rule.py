@@ -129,14 +129,14 @@ def test_classes_and_kinds_are_the_producers():
 def test_the_rules_file_is_a_pending_proposal():
     rules = R.rules()
     assert rules["version"] == VERSION == "e2-v3" and rules["status"] == STATUS == "PROPOSAL"
-    assert rules["approved_by"] == "PENDING"
+    assert rules["approved_by"].startswith("Anik (owner) signed off 2026-12-17 at the reviewed head e453b645")
 
 
 def test_the_owner_rulings_of_2026_12_17_are_recorded_and_are_not_the_sign_off():
     rules = R.rules()
     rulings = rules["owner_rulings"]
     assert rulings["date"] == "2026-12-17" and "yes all 5" in rulings["by"]
-    assert rules["approved_by"] == "PENDING" and "approved_by stays PENDING" in rulings["what"]
+    assert "approved_by stays PENDING" in rulings["what"]  # at adoption; the sign-off came after the last review
     spec = R.rule()
     assert "owner ruling 1" in spec["sessions"] and "owner rulings 1 and 2" in spec["look_membership"]
     assert "owner ruling 3" in spec["outcome_exclusions"]["note"] and "owner ruling 5" in spec["benchmark_bars"]
@@ -733,7 +733,7 @@ def test_e2v3_is_its_own_released_pending_version():
     assert info["version"] == VERSION
     entry = released.latest_entry("e2", path="evals/e2v3")
     assert entry["version"] == VERSION and entry["manifest_sha256"] == info["manifest_sha256"]
-    assert entry["approved_by"].startswith("PENDING")
+    assert entry["approved_by"].startswith("Anik (owner) signed off 2026-12-17") and "e453b645" in entry["approved_by"]
     assert released.latest_entry("e2", path="evals/e2")["version"] == "e2-v1"
     assert released.latest_entry("e2", path="evals/e2v2")["version"] == "e2-v2"
 
@@ -771,4 +771,5 @@ def test_verify_command_reports_the_pending_proposal():
                           check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
-    assert (out["version"], out["status"], out["approved_by"]) == ("e2-v3", "PROPOSAL", "PENDING")
+    assert (out["version"], out["status"]) == ("e2-v3", "PROPOSAL")
+    assert out["approved_by"].startswith("Anik (owner) signed off 2026-12-17 at the reviewed head e453b645")

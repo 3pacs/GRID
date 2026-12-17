@@ -1,7 +1,7 @@
 {
   "version": "e2-v3",
   "status": "PROPOSAL",
-  "approved_by": "PENDING",
+  "approved_by": "Anik (owner) signed off 2026-12-17 at the reviewed head e453b645 (\"Yes, sign e453b645\", after the standing reviewer's accept), with ruling 3 read as: a company that stops trading (acquired, delisted, unknown) is an UNAVAILABLE outcome exclusion, counted toward the cell's 10 % outcome limit and reported apart by cause. Not activated.",
   "builds_on": "e2-v1",
   "contract": "d0-contract-v0 revision 10, section 10.9 rules 6, 7 and 8; section 5.3",
   "owner_rulings": {
