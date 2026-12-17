@@ -1,0 +1,673 @@
+{
+  "schema": "m2-s1-candidates/1",
+  "status": "PROPOSED",
+  "drafted": "2026-12-17",
+  "drafted_by": "research owner (Claude)",
+  "issues": [
+    "https://github.com/3pacs/GRID/issues/960",
+    "https://github.com/3pacs/GRID/issues/1129"
+  ],
+  "document": "docs/research/m2-first-s1-candidates-v0.md",
+  "protocol": {
+    "path": "docs/research/m2-outcome-lineage-protocol-v0.md",
+    "sha256": "79dc0bddf2b0022320bbfb5f3bd894312fcdc99913e06c8701f7cdbea760c405",
+    "version": "adopted v0 revision 7"
+  },
+  "precedence": "the JSON is the record; where the text differs, the text is wrong",
+  "authorises": [],
+  "drafting_receipt": {
+    "outcome_read": false,
+    "queried": [
+      "research_findings_current: family, area, kind, status, window, rule text (no effect, interval, t or verdict column)",
+      "publication_review_runs / publication_claim_verdicts: counts, publication days, column names, distinct claims by claim_type x channel x instrument (no verdict, evidence or root cause)",
+      "raw_series: counts, last observation date and pull times for FRED and ETF inputs (no values)",
+      "market_state_daily: row count, date range, variable names (no values)"
+    ],
+    "not_read": [
+      "any return, price value, verdict, effect or outcome of a registered look",
+      "any D1 holdout outcome (2019-2025)",
+      "any D1 forward store row"
+    ],
+    "measured_counts": {
+      "publication_days": 43,
+      "from": "2026-11-04",
+      "to": "2026-12-16",
+      "review_runs": 132,
+      "thesis_direction_claims_per_day": 7.2,
+      "figure_claims_per_day": 9,
+      "llm_direction_or_level_claims_per_day": 0.6
+    }
+  },
+  "shared": {
+    "calendar": "pinned XNYS manifests (factory_session_calendar.PINS)",
+    "iso_week": "ISO week of a New York date",
+    "costs": {
+      "model": "e2-costs-v1",
+      "class": "us_equity_etf_large",
+      "bp_per_side": 3.0,
+      "bp_round_trip_per_leg": 6,
+      "sensitivity": "2x"
+    },
+    "fund_total_returns": "d1_price_bars raw bars (close, open, cash dividend, split factor) for SPY and the 11 Select Sector SPDRs, evals/e2v3/d1_outcome.total_return arithmetic; missing bar -> UNAVAILABLE_PRICE, counted, never filled",
+    "regime_reader": "intelligence/regime/market_state_reader.read_decision_record at the decision instant; usable only with status ok and a finite value; else REGIME_UNKNOWN",
+    "uncertainty": "block bootstrap B 10000, percentile intervals; one-sided p = share of bootstrap means on the wrong side of 0; verdict on BH q over the declared family (offline_research_proof.bh_adjusted)",
+    "power": "placeholder variances, flagged; floors fixed regardless; MDE at 80 % power, worst-case BH level",
+    "cell_verdicts": {
+      "UNDERPOWERED": "below floor, never FAIL",
+      "PASS": "floor met, BH q <= 0.05, declared sign",
+      "FAIL": "floor met, not PASS"
+    },
+    "one_look": "outcomes read once at R; interim reads labelled, logged, change nothing; every verdict published"
+  },
+  "untouchable": [
+    "forward data only, opened after registration",
+    "no new provider, timer, Hermes job or spend (M2 §4)",
+    "no D1 or D2 estimand; no D1 event security read",
+    "nothing promotes (M2 S8)",
+    "files in d1-qualified-versions.json, the pinned M2 protocol and its pin test untouched"
+  ],
+  "registration_path": {
+    "binding": "POLICY (M2 §3 S1): the edge stream and hypothesis scoring v2 do not fit these shapes; E3A has no production instance",
+    "steps": [
+      "owner's go on #960 naming the candidate ID",
+      "research owner commits that record with status REGISTERED and concrete dates, sha256 pinned by a test; later edit = new registration on new data",
+      "study code PR, fixture-tested (S3 canaries), reviewed by the independent reviewer session; tree sha256 recorded before W0; code change after W0 = abandonment = failure",
+      "optional E3A genesis and proposed record: the owner's decision"
+    ],
+    "date_rule": "dates assume registration on main by 2026-12-31; later: W0 = first NYSE session at least two sessions after the registration commit, windows keep their length, caps keep their span from W0, R keeps its offset; the registration commit states the values"
+  },
+  "candidates": [
+    {
+      "id": "M2-PUB-1",
+      "status": "PROPOSED",
+      "title": "Publication claim outcomes by claim type x instrument x horizon",
+      "question": "How often do GRID's published sentences hold, by claim type x instrument x horizon; does the thesis direction beat a no-skill control and would following it have paid net of costs. Describes published sentences, not GRID's reasoning (M2 §2.4.5; L1, L5 open).",
+      "why_forward_only": "Every historical run is VISIBILITY_UNKNOWN until L8 closes (M2 §2.2); stored verdicts may have been read in operations or S0. The study's own read at R is its visibility witness.",
+      "cohort": {
+        "channels": [
+          "thesis_snapshots",
+          "market_briefings",
+          "market_diary"
+        ],
+        "published_ny_date_from": "2027-01-04",
+        "published_ny_date_to": "2027-06-30",
+        "sessions": 123
+      },
+      "frozen_setup": {
+        "grader": "grid/grade_publication_review-v3-range-pairing",
+        "extraction_version": "extract-v3",
+        "tier": "REASON",
+        "rule": "values in force on main at registration are recorded; C1 and C2 are deterministic extractions (stored overall_direction; figure regex table); C3 also pins the run's extraction_models, other sets are OUT_OF_SETUP for C3 only, counted"
+      },
+      "read_instant_R": "2027-07-15T12:00:00Z",
+      "read_and_witness": {
+        "transaction": "REPEATABLE READ READ ONLY on the primary, snapshot acquired at or after R",
+        "step_1_identities": "all publication_review_runs rows for cohort days (id, review_sha256, graded_at, publication_day, supersedes_run_id) = positive witnesses; then claim identities of the selected runs (publication_id, claim_sha256, channel, claim_type, instrument, stated_at, horizon_end); written and hashed as the frozen run and claim set",
+        "step_2_outcomes": "verdict, evidence, root_cause for exactly the frozen set, same snapshot"
+      },
+      "run_per_day": "head of the supersession chain among runs returned at R; two heads -> DAY_FORKED (counted); no substitution after R",
+      "day_eligibility": "producer receipt.json exists and a grader receipt (WRITTEN or UNCHANGED) carries an ingest_confirmation whose run_id and review_sha256 equal the selected head run's; else DAY_INELIGIBLE (counted); late captures reported apart",
+      "outcome_definition": {
+        "states": "M2 §2.2 derived at R",
+        "matured_denominator": [
+          "CONFIRMED",
+          "REFUTED",
+          "PARTIAL",
+          "UNAVAILABLE"
+        ],
+        "counted_beside": [
+          "PENDING",
+          "NOT_ASSESSED",
+          "UNMEASURABLE",
+          "UNKNOWN",
+          "NOT_VISIBLE",
+          "VISIBILITY_UNKNOWN"
+        ]
+      },
+      "cells": [
+        {
+          "id": "C1a",
+          "role": "confirmatory",
+          "claim_type": "direction",
+          "instrument": "SPY",
+          "horizon": "first session on/after stated NY date + 3 calendar days",
+          "channel": "thesis_snapshots",
+          "rule": "row score s: confirmed 1, partially_confirmed 0.5, refuted 0, UNAVAILABLE 0; control K1 (always bullish) scored on the grader's recorded move for the row; day value d = mean(s - s_K1) over the day's denominator rows",
+          "sensitivity": "partial scored 0",
+          "effect": "mean d > 0"
+        },
+        {
+          "id": "C1b",
+          "role": "confirmatory",
+          "claim_type": "direction",
+          "instrument": "SPY",
+          "horizon": "row's horizon session",
+          "channel": "thesis_snapshots",
+          "rule": "each matured bullish/bearish row: side +-1 in SPY, entry first SPY close strictly after stated_at, exit the horizon-session close, close-to-close total return from d1_price_bars, net = side x TR - 6 bp; exit <= entry session -> NOT_TRADABLE; neutral -> NEUTRAL_NO_TRADE; day value = mean over positions",
+          "effect": "mean net per day > 0",
+          "economic_threshold_bp": 15
+        },
+        {
+          "id": "C2",
+          "role": "quality",
+          "claim_type": "data_quality",
+          "horizon": "at statement (stated_at + 1 min)",
+          "instruments": [
+            "^VIX",
+            "^GSPC",
+            "^VIX9D",
+            "^VIX3M",
+            "^IXIC",
+            "T10Y2Y",
+            "DGS2",
+            "OTHER"
+          ],
+          "rule": "refuted share of matured figure claims",
+          "verdict": "PASS if one-sided upper bound <= 5 %; FAIL if lower bound > 5 %; else HOLD_QUALITY; HOLD_QUALITY also if UNKNOWN rows exceed 10 % of the cell"
+        },
+        {
+          "id": "C3",
+          "role": "descriptive",
+          "claim_type": [
+            "direction",
+            "level"
+          ],
+          "extraction": "LLM",
+          "horizons": [
+            "close",
+            "next_close",
+            "week"
+          ],
+          "rule": "counts and rates only, no verdict"
+        },
+        {
+          "id": "UNMEASURABLE_COUNTS",
+          "role": "descriptive",
+          "rule": "event and causal claims and withheld narratives reported as UNMEASURABLE counts per channel"
+        }
+      ],
+      "controls": {
+        "K1": "always bullish, on the grader's recorded move; unparseable -> CONTROL_UNPARSEABLE, dropped from both arms, counted",
+        "K2": "persistence: sign of SPY over the 3 sessions ending at the baseline session, +-0.5 % band; reported, not judged",
+        "economic": "same SPY holds long on every row, net; reported"
+      },
+      "split_S2": "forward cohort registered before it exists; no fitting",
+      "leakage_S3": {
+        "canary": [
+          "K2 fed a close dated after stated_at must raise (assert_no_lookahead)",
+          "C1b entry at a close at or before stated_at must raise"
+        ],
+        "fixture": [
+          "run committed after R never enters the frozen set",
+          "head run graded before a row's horizon -> NOT_ASSESSED",
+          "duplicate claim_sha256 in one publication counted once (DUPLICATE_CLAIM)",
+          "missing endpoint graded after the horizon -> UNAVAILABLE, in the denominator"
+        ],
+        "disclosed_limits": [
+          "close evidence dated by observation date (L7)",
+          "grader baseline is the last close before publication, so C1a credits intraday moves before stated_at; C1b removes it and the gap is reported as pre-publication drift"
+        ]
+      },
+      "costs_S4": {
+        "model": "e2-costs-v1 us_equity_etf_large",
+        "C1b_bp_per_position": 6,
+        "sensitivity_bp": 12,
+        "C1a_C2": "accuracy measures, no trade, cannot make GO alone"
+      },
+      "uncertainty_S5": {
+        "method": "block bootstrap, percentile",
+        "B": 10000,
+        "blocks": {
+          "C1a": "ISO week of publication date",
+          "C1b": "ISO week of publication date",
+          "C2": "publication day"
+        },
+        "seeds": {
+          "C1a": 20270104,
+          "C1b": 20270105,
+          "C2": 20270106
+        },
+        "bh_family": {
+          "name": "F_PUB",
+          "members": [
+            "C1a",
+            "C1b"
+          ],
+          "q": 0.05,
+          "sides": "one-sided > 0"
+        },
+        "C2_bound": "one-sided at 1 - 0.025/8, per instrument cell, outside the discovery family"
+      },
+      "regimes_S6": {
+        "splits": [
+          "VIX label {low, below} / normal / {above, high} from read_decision_record at the decision instant (at stated_at)",
+          "sign of spy_vs_200d"
+        ],
+        "unusable": "REGIME_UNKNOWN, counted",
+        "verdict_per_regime": false
+      },
+      "fixed_look_S7": {
+        "kind": "fixed",
+        "R": "2027-07-15T12:00:00Z",
+        "interim": "none planned; any interim read labelled, logged, changes nothing"
+      },
+      "min_sample": {
+        "C1a": {
+          "days": 100,
+          "iso_weeks": 20,
+          "mde": "about 0.17 score points"
+        },
+        "C1b": {
+          "days_with_position": 100,
+          "iso_weeks": 20,
+          "mde": "about 0.55 % per position"
+        },
+        "C2": {
+          "claims_per_instrument": 250,
+          "days_per_instrument": 40,
+          "note": "upper bound about 4.4 % at a true 1 % refuted share, design effect 2"
+        },
+        "C3": {
+          "per_cell": 100,
+          "note": "not expected to be reached at about 0.6 claims a day"
+        },
+        "placeholders": {
+          "day_sd_of_d": 0.5,
+          "design_effect": 1.5,
+          "spy_3_session_sd_pct": 1.6,
+          "alpha_worst_case": 0.025,
+          "power": 0.8,
+          "flag": "assumed, not estimated; floors fixed regardless"
+        }
+      },
+      "go_hold_retire": {
+        "note": "first matching rule wins (D0 §5.4 form)",
+        "rules": [
+          "HOLD: DAY_INELIGIBLE + DAY_FORKED > 10 % of cohort days, or NOT_ASSESSED > 10 % of C1 matured rows, or UNAVAILABLE_PRICE > 10 % of C1b positions, or UNKNOWN > 1 % of C1 rows",
+          "HOLD: C1a or C1b UNDERPOWERED",
+          "RETIRE: C1a FAIL and C1b FAIL (report: thesis direction is not cited as a forecast; stays published as narrative)",
+          "GO: C1a PASS and C1b PASS and C1b mean net >= +15 bp (candidate report: the owner may register thesis direction as an E2 stream, L6, new E2 version)",
+          "HOLD: C1a and C1b disagree, or C1b below +15 bp"
+        ],
+        "outside": "C2 verdicts reported alongside, never in this list"
+      },
+      "budget_S4_section4": {
+        "run_rows": 700,
+        "claim_rows_expected": 6500,
+        "claim_rows_cap": 15000,
+        "spy_bars": 130,
+        "market_state_records": 180,
+        "receipt_files": 360,
+        "runtime_max_min": 10,
+        "output_max_mb": 30,
+        "overrun": "over 2x any figure -> HOLD_BUDGET"
+      },
+      "cofiring_3_1": "not applicable: claims are not trading signals; near-duplicate thesis snapshots handled by the day unit",
+      "chain_3_2": "not applicable",
+      "known_before_outcome_from_code": "figure grader unscorable causes ('<label>: GRID holds no ... capture', '... unreadable') match none of M2 §2.2's recognised prefixes and derive UNKNOWN_CAUSE; shown on their own line in C2 (gap L4, grader owner)"
+    },
+    {
+      "id": "M2-DUR-1",
+      "status": "PROPOSED",
+      "title": "Rate-shock duration playbook with a stock-bond-correlation selector",
+      "mechanism": "Lever: long-Treasury price move (Treasury supply, Fed path). Utilities and real estate are long-duration equities priced off the discount rate. Selector: the effect should be larger when stocks and bonds move together (discount-rate regime) than when bonds hedge (growth regime), where a bond rally carries growth news an SPY hedge mostly removes.",
+      "unspent": "closed 'bonds' traded SPY itself intraday on the bond move; credit-lead, stress-kind and the lever map are SPY next-session or intraday history tests; this is a sector-relative 5-session forward test on new data",
+      "decision_unit": {
+        "unit": "NYSE session t",
+        "W0": "2027-01-04",
+        "decision_instant": "15 min before the open of t+1"
+      },
+      "lever": {
+        "x_t": "TLT total return on t = adj_close(t)/adj_close(t-1) - 1, both labels from one GRID pull of YF:TLT:adj_close: the latest SUCCESS pull at or before the decision instant, after t's close, carrying both labels; none -> EXCLUDED_INPUT",
+        "z_t": "trailing-robust/1 daily-fast robust z vs the same-rule returns of the 252 sessions strictly before t (min 120), as known at the decision instant (intelligence/regime/baseline.py)",
+        "fire": "|z_t| >= 1.0"
+      },
+      "playbook": [
+        {
+          "id": "P1",
+          "position": "0.5 XLU + 0.5 XLRE less SPY",
+          "side": "sign(x_t)",
+          "representative": true
+        },
+        {
+          "id": "P2",
+          "position": "XLF less SPY",
+          "side": "-sign(x_t)"
+        },
+        {
+          "id": "P3",
+          "position": "XLK less SPY",
+          "side": "sign(x_t)"
+        }
+      ],
+      "hold": "open of t+1 to close of t+5, equal notional, total returns from d1_price_bars (e2v3 arithmetic)",
+      "sensitivity": "beta-hedged P1, trailing 252-session beta known at the decision instant; costs at 2x",
+      "selector": {
+        "input": "stock_bond_corr (60-session SPY-TLT return correlation) from read_decision_record at the decision instant",
+        "POS": "> 0",
+        "NEG": "<= 0",
+        "else": "REGIME_UNKNOWN"
+      },
+      "controls": [
+        "same holds on every session, unconditional (reported)",
+        "fire sessions with sides drawn by seed 20270107 (reported)"
+      ],
+      "outcome_definition": "net signed relative total return per fire, bp",
+      "split_S2": "forward window is the holdout; no parameter estimated from outcomes; the 252-session lever baseline is input history only",
+      "leakage_S3": {
+        "canary": [
+          "TLT label dated t+1 offered at the decision instant must raise",
+          "a pull stamped after the decision instant must be invisible",
+          "a market-state row with computed_at after the decision instant must be refused by read_decision_record"
+        ],
+        "fixture": [
+          "late TLT pull -> EXCLUDED_INPUT",
+          "revised adj_close vintage after the instant ignored",
+          "missing fund bar -> UNAVAILABLE_PRICE",
+          "two pulls with the same labels: latest at or before the instant"
+        ],
+        "clocks": "TLT label t (1), its pull (3, standing in for availability forward, D0 §2.3), decision instant (6)"
+      },
+      "costs_S4": {
+        "model": "e2-costs-v1 us_equity_etf_large",
+        "bp_per_fire": 12,
+        "legs": 2,
+        "note": "the 0.5/0.5 basket counts as one leg",
+        "sensitivity_bp": 24
+      },
+      "cofiring_3_1": {
+        "applies": true,
+        "tool": "analysis.factory_stats.cofiring",
+        "by": "jaccard",
+        "threshold": 0.5,
+        "clusters": [
+          [
+            "P1",
+            "P2",
+            "P3"
+          ]
+        ],
+        "trials_counted": 1,
+        "forward_slots": 1,
+        "representative_rule": "most fires in the window, ties by ledger order (outcome-independent) -> P1",
+        "incremental": {
+          "family": "F_DUR_INC",
+          "members": [
+            "P2-inc",
+            "P3-inc"
+          ],
+          "test": "intercept of P_k net on P1 net across fires",
+          "q": 0.05,
+          "can_make_go": false
+        }
+      },
+      "uncertainty_S5": {
+        "method": "block bootstrap, percentile",
+        "B": 10000,
+        "blocks": "ISO week of entry",
+        "seeds": {
+          "T1": 20270108,
+          "T2": 20270109,
+          "incremental": 20270110
+        },
+        "bh_family": {
+          "name": "F_DUR",
+          "members": [
+            "T1",
+            "T2"
+          ],
+          "q": 0.05,
+          "sides": "one-sided"
+        },
+        "tests": {
+          "T1": "P1 mean net per fire > 0",
+          "T2": "P1 mean net in POS minus in NEG > 0"
+        }
+      },
+      "regimes_S6": {
+        "splits": [
+          "selector POS / NEG",
+          "VIX label {low, below} / normal / {above, high} from read_decision_record at the decision instant"
+        ],
+        "verdict_per_regime": "only the declared T2 contrast"
+      },
+      "fixed_look_S7": {
+        "kind": "count trigger with cap",
+        "trigger": "first Monday 12:00Z at least 10 calendar days after the exit session of the fire that meets every floor (counts read levers and regimes only)",
+        "cap": "fires with t <= 2028-12-21 (exits by 2028-12-29)",
+        "R_cap": "2029-01-08T12:00:00Z"
+      },
+      "min_sample": {
+        "T1": {
+          "fires": 120,
+          "iso_weeks": 40,
+          "mde": "about 0.63 % per fire"
+        },
+        "T2": {
+          "fires_POS": 40,
+          "fires_NEG": 40,
+          "mde": "about 1.5 %"
+        },
+        "placeholders": {
+          "dur_minus_spy_5_session_sd_pct": 2.0,
+          "design_effect": 1.5,
+          "alpha_worst_case": 0.025,
+          "power": 0.8,
+          "expected_fires_per_year": 75,
+          "flag": "assumed, not estimated; floors fixed regardless"
+        }
+      },
+      "effect_and_threshold": {
+        "T1": "mean net > 0 and >= +20 bp per fire",
+        "GO_SELECTED": "POS-regime mean net >= +20 bp as well"
+      },
+      "go_hold_retire": {
+        "note": "first matching rule wins (D0 §5.4 form)",
+        "rules": [
+          "HOLD: EXCLUDED_INPUT + UNAVAILABLE_PRICE > 10 % of fire sessions, or REGIME_UNKNOWN > 10 % of fires (T2)",
+          "HOLD: T1 or T2 UNDERPOWERED",
+          "RETIRE: T1 FAIL and T2 FAIL",
+          "GO-SELECTED: T1 PASS, T2 PASS, POS mean net >= +20 bp (playbook entry 'P1 in POS only', candidate report)",
+          "GO-PLAY: T1 PASS, >= +20 bp, T2 FAIL (P1 unconditional; selector not shown)",
+          "HOLD-REGIME: T1 FAIL, T2 PASS (a regime-only play is a new registration on new data)",
+          "HOLD: below the economic threshold"
+        ]
+      },
+      "budget_S4_section4": {
+        "tlt_vintage_rows": 6000,
+        "fund_bars": 2600,
+        "market_state_records": 510,
+        "runtime_max_min": 10,
+        "output_max_mb": 20,
+        "overrun": "over 2x -> HOLD_BUDGET"
+      },
+      "chain_3_2": "not applicable"
+    },
+    {
+      "id": "M2-LIQ-1",
+      "status": "PROPOSED",
+      "title": "Net-liquidity lever and its funding -> credit -> equity chain",
+      "mechanism": "Treasury (TGA), Fed (balance sheet) and money funds (RRP) change net liquidity NL = WALCL - WTREGEN - RRP and so bank reserves; fewer reserves raise repo rates over IORB (L1), tighter funding widens credit spreads (L2), risk assets fall (terminal).",
+      "unspent": "no catalogue family names net liquidity; the desk lever map weighed 'eleven rule-bound flows' historically without naming them; forward weeks are new data either way",
+      "decision_unit": {
+        "unit": "H.4.1 week w, Wednesday level date d_w",
+        "first_d_w": "2027-01-06"
+      },
+      "lever": {
+        "delta_nl_4w": "NL(d_w) - NL(d_w - 28 days), parts read through read_window_known_at at the decision instant, as market_state.net_liquidity defines NL (RRPONTSYD x 1000, $M)",
+        "z_w": "trailing-robust/1 weekly robust z vs the previous 260 values (min 104)",
+        "check": "market-state record net_liquidity_4w compared, not used"
+      },
+      "entry": "s_w = first NYSE session whose open is >= 15 min after the latest pull_timestamp of the three inputs for d_w and after the H.4.1 release (Thu 16:30 ET); inputs not in by the next Wednesday -> EXCLUDED_INPUT",
+      "chain_3_2": {
+        "applies": true,
+        "links": [
+          {
+            "id": "L1",
+            "name": "funding",
+            "observable": "mean(SOFR - IORB) over s_w..s_w+4 minus mean over the 5 sessions before s_w, bp",
+            "clock": "FRED daily",
+            "lag_window_sessions": [
+              0,
+              4
+            ],
+            "predicted": "rises on a drain",
+            "move_bp": 1
+          },
+          {
+            "id": "L2",
+            "name": "credit",
+            "observable": "BAMLH0A0HYM2 at s_w+4 minus at s_w-1, bp",
+            "clock": "FRED daily",
+            "lag_window_sessions": [
+              0,
+              4
+            ],
+            "predicted": "widens on a drain",
+            "move_bp": 5,
+            "order": "first crossing session k >= L1's j"
+          },
+          {
+            "id": "T",
+            "name": "terminal",
+            "observable": "SPY total return open s_w -> close s_w+4 less SOFR x 5/360",
+            "source": "d1_price_bars",
+            "predicted": "falls on a drain"
+          }
+        ],
+        "coverage": "a SUCCESS observation for every session of the window, pulled by R, shown by a receipt",
+        "events": "A-weeks: |z_w| >= 1",
+        "states": {
+          "CONFIRMED": "L1 then L2 then T in order, predicted signs, inside windows",
+          "BROKEN_LINK": "matured window with receipted coverage only",
+          "LINK_PENDING": "window not matured",
+          "LINK_UNOBSERVABLE": "coverage unverified or gapped"
+        },
+        "counter_cases": [
+          "non-A weeks with |T| >= 1 % (terminal without chain)",
+          "A-weeks with a confirmed chain and T of the wrong sign"
+        ],
+        "terminal_alone_confirms": false
+      },
+      "effects": {
+        "beta_1": "OLS slope of delta_f on z_w",
+        "beta_2": "slope of delta_c on z_w",
+        "beta_3": "slope of T on z_w",
+        "E": "A-weeks: SPY side = sign(z_w), net = side x T - 6 bp"
+      },
+      "controls": [
+        "all weeks unconditional for T and E (always long), reported",
+        "A-week rule on a lever shifted one week (placebo), reported"
+      ],
+      "split_S2": "forward window is the holdout; no fitting; the 260-week baseline is input history only",
+      "leakage_S3": {
+        "canary": [
+          "an H.4.1 value pulled after the decision instant must be invisible to read_window_known_at",
+          "an entry at an open before the pull must raise"
+        ],
+        "fixture": [
+          "late H.4.1 -> EXCLUDED_INPUT",
+          "revised WALCL vintage after the instant ignored",
+          "missing SOFR session -> LINK_UNOBSERVABLE",
+          "duplicate pull: latest at or before the instant"
+        ],
+        "clocks": "d_w (1), H.4.1 release (2), pull (3), decision instant (6); SOFR, IORB, HY OAS are outcome clocks read at R (D0 §2.2)"
+      },
+      "costs_S4": {
+        "model": "e2-costs-v1 us_equity_etf_large",
+        "bp_per_A_week": 6,
+        "sensitivity_bp": 12,
+        "betas": "effect sizes labelled gross; cannot pass alone"
+      },
+      "uncertainty_S5": {
+        "method": "block bootstrap, percentile",
+        "B": 10000,
+        "blocks": "4 consecutive weeks (delta_nl_4w overlaps 4 weeks)",
+        "seed": 20270111,
+        "bh_family": {
+          "name": "F_LIQ",
+          "members": [
+            "beta_1",
+            "beta_2",
+            "beta_3",
+            "E"
+          ],
+          "q": 0.05,
+          "sides": "one-sided in the predicted signs"
+        }
+      },
+      "regimes_S6": {
+        "splits": [
+          "VIX label {low, below} / normal / {above, high} from read_decision_record at the decision instant",
+          "sign of yield_curve (inverted or not)"
+        ],
+        "verdict_per_regime": false
+      },
+      "fixed_look_S7": {
+        "kind": "count trigger with cap",
+        "trigger": "first Monday 12:00Z at least 10 calendar days after the exit session of the week that meets every floor (counts read levers and calendars only)",
+        "cap": "weeks with d_w <= 2029-12-26 (156 weeks)",
+        "R_cap": "2030-01-14T12:00:00Z"
+      },
+      "min_sample": {
+        "betas": {
+          "matured_weeks": 104,
+          "four_week_blocks": 26
+        },
+        "E": {
+          "A_weeks": 30,
+          "four_week_blocks": 15
+        },
+        "mde": {
+          "beta_3": "about 0.8 % a week per 1 z",
+          "beta_1": "about 0.5 bp per z",
+          "E": "about 1.4 %"
+        },
+        "placeholders": {
+          "weekly_spy_excess_sd_pct": 2.3,
+          "weekly_delta_f_sd_bp": 1.5,
+          "design_effect": 1.3,
+          "alpha_worst_case": 0.0125,
+          "power": 0.8,
+          "flag": "assumed, not estimated; floors fixed regardless"
+        },
+        "stated_now": "terminal and E cells likely end UNDERPOWERED or FAIL; the funding link is the part most likely to be measured"
+      },
+      "economic_threshold": {
+        "E_bp_per_A_week": 25
+      },
+      "go_hold_retire": {
+        "note": "first matching rule wins (D0 §5.4 form)",
+        "rules": [
+          "HOLD: EXCLUDED_INPUT, unavailable bars or baseline unavailable > 10 % of weeks",
+          "HOLD: beta_3 or E UNDERPOWERED",
+          "RETIRE: beta_3 FAIL and E FAIL (net liquidity retired as a trading lever; stays a descriptive state variable)",
+          "GO: beta_3 PASS, E PASS, E >= +25 bp, and the chain CONFIRMED in >= 50 % of A-weeks with every link observable; without the chain HOLD (mechanism not shown, §3.2.5)",
+          "HOLD: the cells disagree"
+        ]
+      },
+      "budget_S4_section4": {
+        "weekly_rows": 840,
+        "daily_rows": 5200,
+        "spy_bars": 800,
+        "market_state_records": 160,
+        "total_rows_about": 10000,
+        "runtime_max_min": 5,
+        "output_max_mb": 10,
+        "overrun": "over 2x -> HOLD_BUDGET"
+      },
+      "cofiring_3_1": "not applicable: one lever; the family members are links of one chain"
+    }
+  ],
+  "recommendation": {
+    "first": "M2-PUB-1",
+    "second": "M2-DUR-1",
+    "third": "M2-LIQ-1",
+    "why": [
+      "fixed look 2027-07-15, about seven months after registration, against 18-36 months for the others",
+      "builds the M2 §2.2 states, own-read visibility witness, frozen run and claim set and day eligibility that later studies reuse",
+      "no trading stake, nothing new to run but one read-only script; C1 and C2 avoid L2",
+      "answers whether the daily thesis direction and briefing figures hold"
+    ]
+  }
+}
