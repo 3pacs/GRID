@@ -131,6 +131,20 @@ def test_leftovers_from_an_attempt_the_ledger_never_saw(tmp_path):
     assert Q.run_next(qp, data, ledger, runs)["run_id"] == "mfq-first-v1"   # the same run file is reused as written
 
 
+def test_an_entry_may_queue_two_feature_modules(tmp_path):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    q["entries"] = [{**q["entries"][0], "id": "pairs", "features": ["F1", "F10"], "pairs": [["F10", "F1"]], "singles": False}]
+    qp = write(tmp_path, q)
+    lp, ap = file_ledger(tmp_path)
+    assert Q.status(Q.load_queue(qp))[0]["modules"] == 8
+    rep = Q.run_next(qp, data, lse.Ledger(lp, anchor=ap), tmp_path / "runs")
+    assert rep["run_id"] == "mfq-pairs-v1" and set(rep["classes"]) == {"pair:price+price"}
+    q["entries"][0]["pairs"] = [["F10", "F2"]]                             # F2 is not among the entry's features
+    with pytest.raises(Q.QueueError, match="the factory refuses its run file"):
+        Q.load_queue(write(tmp_path, q))
+
+
 def test_an_entry_that_needs_a_frozen_input_is_refused_until_it_is_passed(tmp_path):
     data, days = staged(tmp_path)
     q = small_queue(days)

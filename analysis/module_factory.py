@@ -77,6 +77,14 @@ modules the run file implies; the report adds a class table and every bucket's
 hit rate against chance. ``skip_windows`` leaves out a decision window, such as
 15:00+60m, which is the same trade as 15:00+close.
 
+Two-feature modules. ``pairs`` in a run file lists ``[feature, feature]`` from the run's own features. Each pair adds
+the modules ``A&B|ruleA&ruleB|side``: every rule of A with every rule of B, at ``pair_z_thresholds`` when set, else
+``z_thresholds``. Such a module fires only when both rules hold at the same decision; it is otherwise judged, ranked
+and clustered like any other module, under the same max-T bar. Its class is ``pair:<class>+<class>``.
+``singles: false`` leaves the one-feature modules out, for features already ranked alone. Two rules hold together
+far less often than one, so pairs need lower thresholds to reach ``min_n``. The live slot family and the pre-screen
+know one-feature modules only: a selected pair is research-only until a live family can grade it.
+
 Factory 4 (3pacs/GRID#1158) adds the options-positioning class (:data:`OPTIONS_SPECS`), built by
 :mod:`analysis.factory_options` through the live GEX Levels page's own book function (gex
 ``levels.horizon_book`` / ``levels.position_levels``, vendored byte for byte and hash-pinned):
@@ -514,6 +522,24 @@ REGISTRY = {**{f: {**s, "class": "price", "kind": "level"} for f, s in SPECS.ite
             **{f: {**s, "class": "macro"} for f, s in MACRO_SPECS.items()}}
 KNOWN_FEATURES = tuple(REGISTRY)
 FLAGS = frozenset(f for f, s in REGISTRY.items() if s["kind"] == "flag")
+PAIR = "&"  # joins the two features, and their two rules, in the name of a two-feature module
+PAIR_CLASS = "pair:"  # a two-feature module's class: "pair:" + its two feature classes, sorted, joined by "+"
+
+
+def module_features(name: str) -> tuple[str, ...]:
+    """The feature or the two features of a module (or of its ``feature`` part alone)."""
+    return tuple(name.split("|")[0].split(PAIR))
+
+
+def module_class(name: str) -> str:
+    """A one-feature module's class is its feature's; a two-feature module's is ``pair:<class>+<class>``."""
+    classes = [FEATURE_CLASS[f] for f in module_features(name)]
+    return classes[0] if len(classes) == 1 else PAIR_CLASS + "+".join(sorted(classes))
+
+
+def _member_spec(name: str, key: str) -> str:
+    """One registry field for a module: the feature's own, or both features' joined for a two-feature module."""
+    return f" {PAIR} ".join(str(REGISTRY[f].get(key, FEATURE_CLASS[f])) for f in module_features(name))
 CLASSES = ("price", "tape", "calendar", "options", "macro")
 W1_VOLUME_MULTIPLE, W1_BARS, W1_FROM = 3.0, 30, "09:45"  # edge8 catalog_edge8.detect: W1 rule, 30-bar extremes
 TAPE_QUANTITIES = ("vol30", "cumvol", "range30")
@@ -559,6 +585,9 @@ class RunFile:
     oi_archive_sha256: str | None = None  # the frozen OCC archive copy the OI-archive features read (factory 4)
     macro_sha256: str | None = None  # the frozen factory-macro/1 snapshot the macro features read (factory 5)
     macro_stale_days: int = 7  # a macro value whose newest observation became known longer ago than this is None
+    pairs: tuple[tuple[str, str], ...] = ()  # two-feature modules: each fires only when both features' rules hold
+    pair_z_thresholds: tuple[float, ...] = ()  # the thresholds inside pairs; empty means z_thresholds
+    singles: bool = True  # False: the run's modules are its pairs only (its features are then read, not tested alone)
 
     @classmethod
     def from_dict(cls, value: dict) -> RunFile:
@@ -566,8 +595,13 @@ class RunFile:
         unknown = set(value) - known
         if unknown:
             raise RunFileError(f"unknown run file keys: {sorted(unknown)}")
-        tuples = ("decision_times", "horizons", "features", "z_thresholds", "sides", "skip_windows")
-        run = cls(**{k: tuple(v) if k in tuples else v for k, v in value.items()})
+        tuples = ("decision_times", "horizons", "features", "z_thresholds", "sides", "skip_windows", "pair_z_thresholds")
+        pairs = value.get("pairs", ())
+        if not isinstance(pairs, (list, tuple)) or any(
+                not isinstance(p, (list, tuple)) or len(p) != 2 or not all(isinstance(f, str) for f in p) for p in pairs):
+            raise RunFileError("pairs is a list of [feature, feature]")
+        run = cls(**{k: tuple(v) if k in tuples else v for k, v in value.items() if k != "pairs"},
+                  pairs=tuple((p[0], p[1]) for p in pairs))
         run.validate()
         return run
 
@@ -641,12 +675,24 @@ class RunFile:
             raise RunFileError("macro_sha256 (64 hex) is required with, and only with, macro features")
         if not isinstance(self.macro_stale_days, int) or not 1 <= self.macro_stale_days <= 30:
             raise RunFileError("macro_stale_days in [1, 30]")
+        for a, b in self.pairs:
+            if a == b or {a, b} - set(self.features):
+                raise RunFileError(f"pair [{a}, {b}] names two different features of this run's features")
+        if len({frozenset(p) for p in self.pairs}) != len(self.pairs):
+            raise RunFileError("pairs must be unique (a pair is the same whichever feature is named first)")
+        if self.pair_z_thresholds and not self.pairs:
+            raise RunFileError("pair_z_thresholds is set with, and only with, pairs")
+        if any(not (0 < k <= Z_CAP) for k in self.pair_z_thresholds) or \
+                len(set(self.pair_z_thresholds)) != len(self.pair_z_thresholds):
+            raise RunFileError(f"pair z thresholds are unique and lie in (0, {Z_CAP}]")
+        if not isinstance(self.singles, bool) or (not self.singles and not self.pairs):
+            raise RunFileError("singles is true or false; a run without singles needs pairs")
 
     def class_counts(self) -> dict[str, int]:
         """Modules per feature class (every family holds the same modules)."""
         out: dict[str, int] = {}
         for name in self.modules():
-            cls = FEATURE_CLASS[name.split("|")[0]]
+            cls = module_class(name)
             out[cls] = out.get(cls, 0) + len(self.families())
         return out
 
@@ -671,14 +717,23 @@ class RunFile:
 
     def modules(self) -> tuple[str, ...]:
         """Signal names, the same in every family: feature | z rule | side; a flag feature's rule is ``on``
-        (it fires when the flag is 1)."""
+        (it fires when the flag is 1). After the one-feature modules come the two-feature ones,
+        ``A&B | ruleA&ruleB | side``: every rule of A with every rule of B (at ``pair_z_thresholds`` when set);
+        such a module fires only when both rules hold at the same decision."""
         out = []
-        for f in self.features:
+        for f in self.features if self.singles else ():
             if f in FLAGS:
                 out += [f"{f}|on|{side}" for side in self.sides]
             else:
                 out += [f"{f}|z{op}{k:g}|{side}" for k in self.z_thresholds for op in (">=", "<=")
                         for side in self.sides]
+        ks = self.pair_z_thresholds or self.z_thresholds
+
+        def rules(f):
+            return ["on"] if f in FLAGS else [f"z{op}{k:g}" for k in ks for op in (">=", "<=")]
+
+        for a, b in self.pairs:
+            out += [f"{a}{PAIR}{b}|{ra}{PAIR}{rb}|{side}" for ra in rules(a) for rb in rules(b) for side in self.sides]
         return tuple(out)
 
     def trial_count(self) -> int:
@@ -1055,7 +1110,9 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
     parsed = []
     for name in modules:
         feature, rule, side = name.split("|")
-        parsed.append((name, feature, rule, side, None if rule == "on" else float(rule[3:]), rule[1:3] == ">="))
+        conds = tuple((f, None if r == "on" else float(r[3:]), r[1:3] == ">=")
+                      for f, r in zip(feature.split(PAIR), rule.split(PAIR), strict=True))
+        parsed.append((name, conds, side))
     families = {f: [] for f in run.families()}
     skipped_no_label = skipped_no_scale = 0
     diag = {(f, t): {"rows": 0, "z": 0, "raw_by_year": {}, "z_by_year": {}} for f in run.features for t in run.decision_times}
@@ -1158,12 +1215,16 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
             entry_bar = _hm(_minutes(t) + 1)
             entry = session.bars[entry_bar][0] if entry_bar in session.bars else None
             signals = {}
-            for name, feature, rule, side, k, ge in parsed:
-                if k is None:
-                    fires = raw[feature] == 1.0
-                else:
-                    zf = z[feature]
-                    fires = zf is not None and (zf >= k if ge else zf <= -k)
+            for name, conds, side in parsed:
+                fires = True
+                for feature, k, ge in conds:  # one condition, or two that must both hold
+                    if k is None:
+                        fires = raw[feature] == 1.0
+                    else:
+                        zf = z[feature]
+                        fires = zf is not None and (zf >= k if ge else zf <= -k)
+                    if not fires:
+                        break
                 signals[name] = {"value": SIDES[side] if fires else None, "known_at": decided.isoformat()}
             for h in run.horizons:
                 if f"{t}+{h}" in skip:
@@ -1327,7 +1388,7 @@ def buckets(run: RunFile, trials: list[dict]) -> dict:
     run with macro features their basis (spy-bars, unrevised-latest, alfred-vintage) and group. Reported
     for every bucket, never only the good ones; trials are correlated, so chance is a rough guide, not a test."""
     keys = {
-        "class": lambda t: FEATURE_CLASS[t["feature"].split("|")[0]],
+        "class": lambda t: module_class(t["feature"]),
         "decision_time": lambda t: t["family"].split("|")[2].split("+")[0],
         "horizon": lambda t: t["family"].split("+")[1],
         "feature": lambda t: t["feature"].split("|")[0],
@@ -1335,9 +1396,9 @@ def buckets(run: RunFile, trials: list[dict]) -> dict:
         "side": lambda t: t["feature"].split("|")[2],
     }
     if any(FEATURE_CLASS[f] in ("options", "macro") for f in run.features):
-        keys["basis"] = lambda t: REGISTRY[t["feature"].split("|")[0]].get("basis", FEATURE_CLASS[t["feature"].split("|")[0]])
+        keys["basis"] = lambda t: _member_spec(t["feature"], "basis")
     if any(FEATURE_CLASS[f] == "macro" for f in run.features):
-        keys["group"] = lambda t: REGISTRY[t["feature"].split("|")[0]].get("group", FEATURE_CLASS[t["feature"].split("|")[0]])
+        keys["group"] = lambda t: _member_spec(t["feature"], "group")
     out = {}
     for by, key in keys.items():
         groups: dict[str, list] = {}
@@ -1368,13 +1429,13 @@ def class_table(run: RunFile, trials: list[dict]) -> dict:
     total = sum(counts.values())
     declared = run.class_shares or {}
     out = {}
-    for cls in CLASSES:
-        if cls not in counts:
-            continue
-        members = [t for t in trials if FEATURE_CLASS[t["feature"].split("|")[0]] == cls]
+    names = run.modules()
+    for cls in [c for c in CLASSES if c in counts] + sorted(c for c in counts if c.startswith(PAIR_CLASS)):
+        members = [t for t in trials if module_class(t["feature"]) == cls]
         tested = [t for t in members if t["status"] == "tested"]
         out[cls] = {
-            "features": [f for f in run.features if FEATURE_CLASS[f] == cls],
+            "features": sorted({n.split("|")[0] for n in names if module_class(n) == cls},
+                               key=[n.split("|")[0] for n in names].index),
             "modules": counts[cls],
             "share": round(counts[cls] / total, 4),
             "share_declared": declared.get(cls),
@@ -1397,7 +1458,7 @@ def report(run: RunFile, frozen: dict, coverage: dict, families: dict, top: int 
         families, trials, signal_name, by=run.cluster_by, threshold=run.cluster_threshold)
     for t in trials:
         t["cluster"], t["representative"] = membership[t["trial_id"]]
-        t["class"] = FEATURE_CLASS[t["feature"].split("|")[0]]
+        t["class"] = module_class(t["feature"])
     by_id = {t["trial_id"]: t for t in trials}
 
     def rep_row(trial_id):
@@ -1405,7 +1466,7 @@ def report(run: RunFile, frozen: dict, coverage: dict, families: dict, top: int 
             return None
         t = by_id[trial_id]
         return {**{k: t[k] for k in RANKED}, "class": t["class"],
-                "live_source": REGISTRY[t["feature"].split("|")[0]]["live_source"]}
+                "live_source": " AND ".join(REGISTRY[f]["live_source"] for f in module_features(t["feature"]))}
 
     cluster_rows = [{**c, "representative": rep_row(c["representative"])} for c in clusters]
     tested = sorted((t for t in trials if t["status"] == "tested"), key=lambda t: -t["t"])

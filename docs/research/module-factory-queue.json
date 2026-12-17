@@ -186,6 +186,138 @@
     "180m"
    ],
    "skip_windows": []
+  },
+  {
+   "id": "gamma-state-x-price",
+   "version": 1,
+   "status": "queued",
+   "idea": "What a stretched price does next depends on the options book: with net modeled gamma lower than usual, or spot further below the flip than usual, a stretch carries on; with the opposite it fades.",
+   "source": "the regime reading the levels page already shows, never tested together with a price reading",
+   "differs_from": "factory4-options-positioning-20261119 ranked NGEX and FLIP alone and factory2 ranked the price dials alone; no recorded run has required two readings at once",
+   "features": [
+    "NGEX",
+    "FLIP",
+    "F1",
+    "F10",
+    "F1_shift30"
+   ],
+   "pairs": [
+    [
+     "NGEX",
+     "F1"
+    ],
+    [
+     "NGEX",
+     "F10"
+    ],
+    [
+     "NGEX",
+     "F1_shift30"
+    ],
+    [
+     "FLIP",
+     "F1"
+    ],
+    [
+     "FLIP",
+     "F10"
+    ],
+    [
+     "FLIP",
+     "F1_shift30"
+    ]
+   ],
+   "singles": false,
+   "pair_z_thresholds": [
+    0.5
+   ]
+  },
+  {
+   "id": "volume-x-range-position",
+   "version": 1,
+   "status": "queued",
+   "idea": "Heavy volume, or effort without result, means something different at the edge of the day's or the prior day's range than in the middle of it.",
+   "source": "the effort-and-result reading of the tape, which is about where price is when the volume arrives",
+   "differs_from": "factory3-tape-calendar-20261119 ranked the tape features alone and factory1 and factory2 ranked range position alone",
+   "features": [
+    "VR30",
+    "VRDAY",
+    "EWR30",
+    "F10",
+    "F11"
+   ],
+   "pairs": [
+    [
+     "VR30",
+     "F10"
+    ],
+    [
+     "VR30",
+     "F11"
+    ],
+    [
+     "VRDAY",
+     "F10"
+    ],
+    [
+     "VRDAY",
+     "F11"
+    ],
+    [
+     "EWR30",
+     "F10"
+    ],
+    [
+     "EWR30",
+     "F11"
+    ]
+   ],
+   "singles": false,
+   "pair_z_thresholds": [
+    0.5
+   ]
+  },
+  {
+   "id": "cross-asset-x-price",
+   "version": 1,
+   "status": "queued",
+   "idea": "A move in SPY since the prior close that volatility, credit, breadth, bonds or the Nasdaq do not confirm behaves differently from one they do.",
+   "source": "confirmation and divergence across markets, the reason the cross-asset dials exist",
+   "differs_from": "factory2-price-class-20261119 ranked each cross-asset dial alone and F1 alone; none was required together with SPY's own move",
+   "features": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6"
+   ],
+   "pairs": [
+    [
+     "F2",
+     "F1"
+    ],
+    [
+     "F3",
+     "F1"
+    ],
+    [
+     "F4",
+     "F1"
+    ],
+    [
+     "F5",
+     "F1"
+    ],
+    [
+     "F6",
+     "F1"
+    ]
+   ],
+   "singles": false,
+   "pair_z_thresholds": [
+    0.5
+   ]
   }
  ]
 }

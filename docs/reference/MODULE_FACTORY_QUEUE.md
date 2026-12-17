@@ -60,6 +60,17 @@ every path from the environment and has no defaults, holds a lock, prints and op
 notifier after a recorded run or a refusal. Installing a schedule for it is a host change and is decided separately;
 merging this file schedules nothing.
 
+## Two features at once
+
+An entry may name `pairs`: `[feature, feature]` from its own `features`. A pair module fires only when both
+features' rules hold at the same decision (`analysis/module_factory.py`, "Two-feature modules"). With
+`"singles": false` the entry tests its pairs only, which is the usual case when the features were already ranked
+alone. Two rules hold together far less often than one: use `pair_z_thresholds` of about 0.5, and avoid pairs with
+rare event flags, which cannot reach `min_n` on the development days.
+
+A selected pair is research-only for now. The pre-screen and the live slot family grade one-feature modules; a pair
+needs a live family of its own before it can be tested forward.
+
 ## Adding an idea
 
 Add an entry at the end of the queue in a pull request. Say the idea, its source and how it differs from earlier runs.
