@@ -1,4 +1,4 @@
-"""Research cards and abstentions for D1 8-K events (GRID #1131, slice 1). Pure: envelope histories are built by
+"""Research cards and abstentions for D1 8-K events (GRID #1131, slices 1 and 2). Pure: envelope histories are built by
 hand through ``analysis.d1_event_envelopes.history_from_read``; links come from real run records written by
 ``store.RunLog`` (the helpers of ``tests/test_d1_event_envelopes.py``)."""
 
@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import timedelta
+import re
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,15 @@ from analysis import evidence_envelope as E
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as RD
 from ingestion.d1_forward import universe_run as UR
-from tests.test_d1_event_envelopes import ACC1, ENDED, decide_run, decision, read, row
+from tests.test_d1_event_envelopes import (
+    ACC1,
+    ENDED,
+    A,
+    decide_run,
+    decision,
+    read,
+    row,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PERMA = "US000000000001"
@@ -70,7 +80,7 @@ def test_a_card_is_research_only_with_no_outcome_price_or_ranking(tmp_path: Path
     assert b["research_only"] is True
     assert b["recommendation"] == {"value": None, "basis": "RESEARCH_ONLY_NO_TRADE_RECOMMENDATION"}
     assert b["priced_in"]["value"] == "UNKNOWN"
-    assert b["already_moved"] == {"value": None, "basis": "NOT_READ_IN_SLICE_1"}
+    assert b["already_moved"] == {"value": None, "state": RC.NOT_READ, "basis": "NOT_READ"}  # no move read given
     assert b["price_invalidation"]["value"] is None and b["ranking"]["value"] is None
     assert b["outcome"]["status"] == "PENDING"
     text = json.dumps(b, default=str)
@@ -266,9 +276,10 @@ def test_the_command_writes_a_run_line_then_one_record_per_event(monkeypatch, tm
 
     def fake(engine, lo, hi, at, accepted, links=None):
         got.update(at=at, links=links)
-        return [DE.history_from_read(read([row(ACC1)]), at, links=(links or {}).get(ACC1, ()))]
+        return [DE.history_from_read(read([row_at()]), at, links=(links or {}).get(ACC1, ()))]
 
     monkeypatch.setattr(DE, "read_histories", fake)
+    monkeypatch.setattr(RD, "read_bars", fake_bars({DAY_PREV: "100", DAY0: "105"}))
     out = io.StringIO()
     assert RC.main(["--from", "2026-12-16", "--to", "2026-12-17", "--at", AT.isoformat(), "--run-dir",
                     str(tmp_path)], engine=object(), accepted=[UR.PRODUCER_VERSION], out=out) == 0
@@ -277,6 +288,7 @@ def test_the_command_writes_a_run_line_then_one_record_per_event(monkeypatch, tm
     assert run["kind"] == "run" and run["schema"] == RC.CARD_SCHEMA and run["links_read"] is True
     assert run["summary"]["by_kind"] == {"CARD": 1} and set(run["code"]["files_sha256"]) == set(RC.CODE)
     assert line["kind"] == "record" and rec["card_id"] == f"d1-card:{ACC1}" and rec["body"]["kind"] == RC.CARD
+    assert rec["body"]["already_moved"]["value"] == "0.05" and rec["body"]["already_moved"]["state"] == RC.READ
     assert got["at"] == AT and set(got["links"]) == {ACC1}
     with pytest.raises(SystemExit):
         RC.main(["--from", "2026-12-16", "--to", "2026-12-16"], engine=object(), accepted=[], out=io.StringIO())
@@ -310,5 +322,145 @@ def test_no_qualified_file_changes_and_the_module_reads_nothing_but_the_envelope
     named = {p for e in rec["entries"] for p in QV.files_of(e)}
     assert "analysis/d1_research_cards.py" not in named
     src = (ROOT / "analysis/d1_research_cards.py").read_text(encoding="utf-8")
-    assert "d1_visibility" not in src and "text(" not in src and "read_bars" not in src
+    assert "d1_visibility" not in src and re.search(r"(?<![\w.])text\(", src) is None
     assert "INSERT" not in src.upper().replace("INSERTED", "")
+    # slice 2 reads bars once, through the qualified reader, at each event's deadline D (never at the cutoff)
+    assert src.count("read_bars(") == 1
+    assert "RD.read_bars(engine, [perma], sessions[0], sessions[-1], sessions, d, accepted)" in src
+
+
+# ------------------------------------------------------------------------------------------------ already moved (slice 2)
+
+EARLY = A - timedelta(hours=2)  # 14:05 New York on 2026-12-16: day 0 is that day, D is 20:00 New York
+DAY_PREV, DAY0 = date(2026, 12, 15), date(2026, 12, 16)
+D = datetime(2026, 12, 17, 1, 0, tzinfo=UTC)
+
+
+def row_at(acc: str = ACC1, accepted: datetime = EARLY, **kw) -> dict:
+    r = row(acc, **kw)
+    r["acceptance_utc"] = accepted
+    r["row_sha256"] = V.row_sha256("d1_edgar_filings", r)
+    return r
+
+
+def bar(day: date, close: str, *, split: str = "1", div: str = "0") -> dict:
+    return {"perma_ticker": PERMA, "session_date": day, "close": Decimal(close), "volume": Decimal(1000),
+            "div_cash": Decimal(div), "split_factor": Decimal(split), "row_sha256": f"{day.day:02d}" * 32}
+
+
+def bar_read(day: date, close: str | None, status: str = V.VISIBLE, **kw) -> RD.Read:
+    if close is None:
+        return RD.Read(f"{PERMA}|{day}", RD.MISSING)
+    b = bar(day, close, **kw)
+    return RD.Read(f"{PERMA}|{day}", status, (b,) if status == V.VISIBLE else (), (b,))
+
+
+def fake_bars(closes: dict, calls: list | None = None):
+    def read_bars(engine, ids, first, last, sessions, at, accepted):
+        if calls is not None:
+            calls.append({"ids": list(ids), "first": first, "last": last, "sessions": list(sessions), "at": at})
+        return {PERMA: {d: bar_read(d, c) for d, c in closes.items()}}
+    return read_bars
+
+
+def linked(tmp_path: Path, **over) -> E.EventHistory:
+    return hist(tmp_path, rows=[row_at()], dec=decision(ACC1, PERMA, **over))
+
+
+def test_the_move_plan_is_the_identity_run_s() -> None:
+    assert RC.move_plan(EARLY) == (DAY0, D, [DAY_PREV, DAY0])
+    assert RC.move_plan(A) == (date(2026, 12, 17), D + timedelta(days=1), [DAY0, date(2026, 12, 17)])  # after close
+    fri = datetime(2026, 12, 18, 23, 0, tzinfo=UTC)  # Friday evening: day 0 is Monday, P-1 is Friday
+    assert RC.move_plan(fri)[2] == [date(2026, 12, 18), date(2026, 12, 21)]
+
+
+@pytest.mark.parametrize("accepted", [datetime(2025, 6, 10, 15, 0, tzinfo=UTC),
+                                      datetime(2026, 1, 2, 15, 0, tzinfo=UTC)])  # P-1 is 2025-12-31
+def test_no_d1_holdout_session_is_ever_read(accepted) -> None:
+    with pytest.raises(RC.CardError, match="holdout"):
+        RC.move_plan(accepted)
+
+
+@pytest.mark.parametrize("reads,value,state", [
+    ({DAY_PREV: bar_read(DAY_PREV, "100"), DAY0: bar_read(DAY0, "105")}, "0.05", RC.READ),
+    ({DAY_PREV: bar_read(DAY_PREV, "100"), DAY0: bar_read(DAY0, "52.5", split="2")}, "0.05", RC.READ),
+    ({DAY_PREV: bar_read(DAY_PREV, "100"), DAY0: bar_read(DAY0, "100")}, "0E+1", "ZERO"),
+    ({DAY_PREV: bar_read(DAY_PREV, "100"), DAY0: bar_read(DAY0, "105", V.NOT_VISIBLE)}, None, "BAR_LATE"),
+    ({DAY_PREV: bar_read(DAY_PREV, "100"), DAY0: bar_read(DAY0, "105", V.UNPROVEN)}, None, "BAR_UNKNOWN"),
+    ({DAY_PREV: bar_read(DAY_PREV, "100")}, None, "BAR_MISSING"),
+    ({DAY_PREV: bar_read(DAY_PREV, "0"), DAY0: bar_read(DAY0, "105")}, None, "BAR_MISSING"),
+])
+def test_the_move_is_the_identity_run_s_rule(reads, value, state) -> None:
+    m = RC.already_moved_of(DAY0, D, [DAY_PREV, DAY0], reads)
+    assert m["state"] == state and m["reproduced"] is (state == RC.READ)
+    if state == RC.READ:
+        assert Decimal(m["value"]) == Decimal(value) and m["rounded"] == str(round(Decimal(m["value"]), 10))
+    elif state == "ZERO":
+        assert Decimal(m["value"]) == 0
+    else:
+        assert m["value"] is None
+    assert m["read_at"] == D and [b["session"] for b in m["bars"]] == [DAY_PREV, DAY0]
+
+
+def test_a_card_carries_the_move_and_its_bars(tmp_path: Path) -> None:
+    m = RC.already_moved_of(DAY0, D, [DAY_PREV, DAY0], {DAY_PREV: bar_read(DAY_PREV, "100"),
+                                                         DAY0: bar_read(DAY0, "105")})
+    h = linked(tmp_path)
+    rec = RC.card_of(h, AT, m)
+    a = rec["body"]["already_moved"]
+    assert rec["kind"] == RC.CARD and a["value"] == "0.05" and a["read_at"] == "2026-12-17T01:00:00.000000Z"
+    assert [b["content_sha256"] for b in a["bars"]] == ["15" * 32, "16" * 32] and a["basis"] == RC.MOVE_BASIS
+    assert rec["version_id"] != RC.card_of(h, AT)["version_id"]  # the move is knowledge: a new version
+    assert rec["body"]["outcome"]["status"] == "PENDING" and rec["body"]["recommendation"]["value"] is None
+
+
+@pytest.mark.parametrize("closes,state", [({DAY_PREV: "100", DAY0: "100"}, "ZERO"),
+                                          ({DAY_PREV: "100", DAY0: None}, "BAR_MISSING")])
+def test_a_move_that_does_not_reproduce_contradicts_the_decision(tmp_path: Path, closes, state) -> None:
+    m = RC.already_moved_of(DAY0, D, [DAY_PREV, DAY0], {d: bar_read(d, c) for d, c in closes.items()})
+    rec = RC.card_of(linked(tmp_path), AT, m)
+    (r,) = rec["body"]["abstention"]["reasons"]
+    assert rec["kind"] == RC.ABSTENTION and (r["reason"], r["state"]) == (RC.MOVE_NOT_REPRODUCED, state)
+
+
+def test_a_day0_that_differs_from_the_decision_s_contradicts_it(tmp_path: Path) -> None:
+    m = RC.already_moved_of(DAY0, D, [DAY_PREV, DAY0], {DAY_PREV: bar_read(DAY_PREV, "100"),
+                                                         DAY0: bar_read(DAY0, "105")})
+    rec = RC.card_of(linked(tmp_path, day0="2026-12-17"), AT, m)
+    (r,) = rec["body"]["abstention"]["reasons"]
+    assert (r["reason"], r["day0"], r["decision_day0"]) == (RC.MOVE_NOT_REPRODUCED, "2026-12-16", "2026-12-17")
+
+
+def test_a_move_read_after_the_cutoff_is_refused(tmp_path: Path) -> None:
+    m = RC.already_moved_of(DAY0, AT + timedelta(seconds=1), [DAY_PREV, DAY0], {})
+    with pytest.raises(RC.CardError, match="after the cutoff"):
+        RC.card_of(linked(tmp_path), AT, m)
+
+
+def test_moves_are_read_at_d_only_for_would_be_cards(monkeypatch, tmp_path: Path) -> None:
+    calls: list = []
+    monkeypatch.setattr(RD, "read_bars", fake_bars({DAY_PREV: "100", DAY0: "105"}, calls))
+    card_h = linked(tmp_path / "a")
+    abst = hist(tmp_path / "b", rows=[row_at()], dec=decision(ACC1, None))
+    later = AT + timedelta(days=3)
+    got = RC.read_moves(object(), [card_h, abst], later, [UR.PRODUCER_VERSION])
+    assert set(got) == {card_h.event_id} and len(calls) == 1
+    assert calls[0] == {"ids": [PERMA], "first": DAY_PREV, "last": DAY0, "sessions": [DAY_PREV, DAY0], "at": D}
+    assert got[card_h.event_id]["reproduced"] is True
+    recs = RC.cards([card_h], later, got)
+    assert recs[0]["kind"] == RC.CARD
+
+
+def test_an_abstention_is_not_priced(tmp_path: Path) -> None:
+    rec = RC.card_of(hist(tmp_path, dec=decision(ACC1, None)), AT)
+    assert rec["body"]["already_moved"] == {"value": None, "state": RC.NOT_READ,
+                                            "basis": "PRICED_ONLY_FOR_AN_EVENT_READ_AT_D"}
+
+
+def test_a_deadline_after_the_cutoff_reads_nothing(monkeypatch, tmp_path: Path) -> None:
+    calls: list = []
+    monkeypatch.setattr(RD, "read_bars", fake_bars({}, calls))
+    h = hist(tmp_path, dec=decision(ACC1, PERMA))  # accepted after the close: D is a day after AT
+    got = RC.read_moves(object(), [h], AT, [UR.PRODUCER_VERSION])
+    assert calls == [] and got[h.event_id]["state"] == "DEADLINE_AFTER_CUTOFF"
+    assert RC.card_of(h, AT, got[h.event_id])["kind"] == RC.ABSTENTION
