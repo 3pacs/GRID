@@ -379,7 +379,44 @@ def test_a_break_written_after_the_cutoff_does_not_change_an_earlier_read(tmp_pa
     assert links == {} and problems == [f"{path.name}: line 2: sha256 does not hash the line"]
 
 
+def test_the_cut_comes_before_the_hash_check_at_the_first_line_after_the_cutoff(tmp_path: Path) -> None:
+    # note 2 on #1745: tamper the first line after c (the later run's run_start); the read at c never checks it
+    decide_run(tmp_path, "r1", [decision(ACC1, "US000000000001")])
+    decide_run(tmp_path, "later", [decision(ACC2, "US000000000002")], session="2026-12-17",
+               ended=ENDED + timedelta(hours=2))
+    (path,) = (tmp_path / UR.PRODUCER).glob("runs-*.jsonl")
+    c = ENDED + timedelta(minutes=1)
+    lines = [json.loads(x) for x in path.read_text(encoding="ascii").splitlines()]
+    first_after = next(r for r in lines if DE._t(r["at"]) > c)
+    assert first_after["kind"] == "run_start" and first_after["run_id"] == "later"
+    _tamper(path, first_after["seq"])
+    links, problems = DE.decision_links(tmp_path, c, [UR.PRODUCER_VERSION])
+    assert problems == [] and set(links) == {ACC1}
+    ok, fault = DE._chain_prefix(path, c)
+    assert fault is None and ok[-1]["seq"] == first_after["seq"] - 1
+
+
+def _rechain(lines: list[str], change) -> list[str]:
+    """The lines with ``change`` applied to each body, then every ``prev_sha256`` and ``sha256`` recomputed, so
+    the chain's hashes are right whatever ``change`` did."""
+    out, prev = [], ST.GENESIS
+    for line in lines:
+        body = json.loads(line)
+        body.pop("sha256")
+        change(body)
+        body["prev_sha256"] = prev
+        body["sha256"] = prev = ST._line_sha(body)
+        out.append(json.dumps(body, sort_keys=True, separators=(",", ":")))
+    return out
+
+
+def _bad_seq(body: dict) -> None:
+    if body["seq"] == 2:
+        body["seq"] = 7
+
+
 @pytest.mark.parametrize("damage,needle", [
+    (lambda ls: _rechain(ls, _bad_seq), "seq 7 after 1"),  # note 1 on #1745: hashes right, seq wrong
     (lambda ls: ls[:1] + [""] + ls[1:], "blank"),
     (lambda ls: ls[:1] + ["{not json"] + ls[1:], "not a run-record line"),
     (lambda ls: ls[:1] + ls[2:], "prev_sha256"),

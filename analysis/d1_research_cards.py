@@ -24,6 +24,10 @@ outside the hash.
   D found every input proven by D, the security listed and above the floor, and a non-zero day-0 move.
 
 Otherwise the record is an abstention, and every reason that applies is listed, in a fixed order.
+``NOT_DECIDED_BY_CUTOFF`` is listed only for an event the universe run could decide: an event already out on its
+form or family is never decided, so it does not count there too. When an event has more than one security link,
+the last-known one is shown; if they do not all say the same (ids, basis and decision), the record abstains with
+``SECURITY_LINKS_DISAGREE``.
 
 **What a record carries** (#1131's first acceptance item; contract §5.1 and §5.6):
 
@@ -104,8 +108,9 @@ NOT_A_D1_FAMILY = "NOT_A_D1_FAMILY"
 NOT_DECIDED_BY_CUTOFF = "NOT_DECIDED_BY_CUTOFF"
 NO_SECURITY_AT_D = "NO_SECURITY_AT_D"
 NOT_READ_AT_D = "NOT_READ_AT_D"
-REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF, NO_SECURITY_AT_D,
-           NOT_READ_AT_D)
+SECURITY_LINKS_DISAGREE = "SECURITY_LINKS_DISAGREE"
+REASONS = (NO_VISIBLE_VERSION, REVISED_INPUT, NOT_AN_8K, NOT_A_D1_FAMILY, NOT_DECIDED_BY_CUTOFF,
+           SECURITY_LINKS_DISAGREE, NO_SECURITY_AT_D, NOT_READ_AT_D)
 
 
 class CardError(ValueError):
@@ -127,8 +132,16 @@ def _us(a: datetime | None, b: datetime | None) -> int | None:
 
 
 def _security(h: E.EventHistory) -> E.Link | None:
+    """The last-known security link (the latest ``known_at``, then the link id), whatever order the links came
+    in. :func:`abstention_reasons` refuses a card when the links do not all say the same thing."""
     links = h.links_of(E.SECURITY)
-    return links[-1] if links else None
+    return max(links, key=lambda x: (x.known_at, x.link_id)) if links else None
+
+
+def _says(x: E.Link) -> str:
+    """What a security link says about the event: its ids, basis and decision (not its run or line hashes)."""
+    return json.dumps(E.canonical({"ids": list(x.ids), "basis": x.body["basis"], "decision": x.body["decision"]}),
+                      sort_keys=True)
 
 
 def abstention_reasons(h: E.EventHistory) -> list[dict]:
@@ -147,9 +160,17 @@ def abstention_reasons(h: E.EventHistory) -> list[dict]:
         if et["d1_family"] not in FAMILIES:
             out.append({"reason": NOT_A_D1_FAMILY, "family": et["d1_family"], "items": et["items"]})
     sec = _security(h)
+    structural = any(r["reason"] in (NOT_AN_8K, NOT_A_D1_FAMILY) for r in out)
     if sec is None:
-        out.append({"reason": NOT_DECIDED_BY_CUTOFF})
+        # The universe run decides only 8-Ks in a D1 family, so an event already out on its form or family is
+        # never decided: listing NOT_DECIDED_BY_CUTOFF for it too would inflate that count (note 4 on #1746).
+        if not structural:
+            out.append({"reason": NOT_DECIDED_BY_CUTOFF})
     else:
+        says = {_says(x) for x in h.links_of(E.SECURITY)}
+        if len(says) > 1:
+            out.append({"reason": SECURITY_LINKS_DISAGREE, "links": len(h.links_of(E.SECURITY)),
+                        "distinct": len(says)})
         d = sec.body["decision"]
         if not sec.ids:
             out.append({"reason": NO_SECURITY_AT_D, "class": d.get("class"), "decision_reason": d.get("reason")})

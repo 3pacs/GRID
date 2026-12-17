@@ -251,7 +251,11 @@ def _chain_prefix(path: Path, at: datetime) -> tuple[list[dict], str | None]:
     """The lines of one run-record file up to the first line whose ``at`` is after ``at``, each checked as
     ``store.verify_chain`` checks it (its ``sha256``, ``prev_sha256`` and ``seq``), and the first fault among them.
     Lines after that point are neither read nor checked, so a break written after ``at`` never changes a read at
-    ``at`` (review note 4 on #1744)."""
+    ``at`` (review note 4 on #1744).
+
+    The cut assumes that line clocks rise within a file, as a producer's run log writes them. If a clock stepped
+    back, the lines after the first line past ``at`` are dropped even when their own ``at`` is earlier: the read
+    then knows less, never more (review note 3 on #1745)."""
     out: list[dict] = []
     prev, seq = ST.GENESIS, 0
     for n, line in enumerate(path.read_text(encoding="ascii").splitlines(), start=1):

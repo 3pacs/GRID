@@ -145,6 +145,52 @@ def test_an_invalid_envelope_abstains() -> None:
     assert reasons(RC.card_of(bad, AT))[0] == RC.NO_VISIBLE_VERSION
 
 
+def test_an_event_out_on_its_form_or_family_is_not_also_counted_as_undecided() -> None:
+    # note 4 on #1746: the universe run decides only family 8-Ks, so these are never decided
+    fam = RC.card_of(hist(rows=[row(ACC1, items=("5.02",))]), AT)
+    form = RC.card_of(hist(rows=[row(ACC1, form="8-K/A")]), AT)
+    assert reasons(fam) == [RC.NOT_A_D1_FAMILY] and reasons(form) == [RC.NOT_AN_8K]
+    assert RC.summary([fam, form])["abstention_reasons"] == {RC.NOT_AN_8K: 1, RC.NOT_A_D1_FAMILY: 1}
+
+
+def _again(x: E.Link, later: timedelta, **decision_over) -> E.Link:
+    """The same link as a second run would make it: known ``later``, from another run, maybe saying otherwise."""
+    body = json.loads(json.dumps(x.body, default=str))
+    body["known_at"] = x.known_at + later
+    body["effective"]["value"] = x.body["effective"]["value"]
+    body["source"]["run_id"] = "r2"
+    body["decision"].update(decision_over)
+    return E.link(E.SECURITY, x.subject, body)
+
+
+def test_of_two_agreeing_security_links_the_last_known_is_shown(tmp_path: Path) -> None:
+    # note 2 on #1746: whatever order the links come in
+    (x,) = links_for(tmp_path, [decision(ACC1, PERMA)])[ACC1]
+    y = _again(x, timedelta(minutes=5))
+    at = y.known_at
+    for order in ((x, y), (y, x)):
+        h = DE.history_from_read(read([row(ACC1)]), at, links=order)
+        rec = RC.card_of(h, at)
+        assert rec["kind"] == RC.CARD and rec["body"]["instrument"]["link_id"] == y.link_id
+
+
+def test_security_links_that_disagree_abstain(tmp_path: Path) -> None:
+    (x,) = links_for(tmp_path, [decision(ACC1, PERMA)])[ACC1]
+    y = _again(x, timedelta(minutes=5), **{"class": FU.EXCLUDED, "reason": "R"})
+    rec = RC.card_of(DE.history_from_read(read([row(ACC1)]), y.known_at, links=(x, y)), y.known_at)
+    assert reasons(rec) == [RC.SECURITY_LINKS_DISAGREE, RC.NOT_READ_AT_D]
+    assert rec["body"]["instrument"]["link_id"] == y.link_id
+
+
+def test_a_card_refuses_a_version_stored_after_its_cutoff() -> None:
+    # note 1 on #1746: a history read at a later cutoff, carded at an earlier one
+    h = hist()
+    stored = h.current.content["clocks"]["stored"]["value"]
+    with pytest.raises(E.EnvelopeError, match="after the cutoff"):
+        RC.card_of(h, stored - timedelta(microseconds=1))
+    assert RC.card_of(h, stored)["kind"] == RC.ABSTENTION
+
+
 def test_an_f2_card_names_its_items_and_mechanism(tmp_path: Path) -> None:
     rec = RC.card_of(hist(tmp_path, rows=[row(ACC1, items=("1.01",))], dec=decision(ACC1, PERMA, family="D1-F2")),
                      AT)
