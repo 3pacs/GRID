@@ -303,34 +303,126 @@
     {
       "id": "live.schwab.chains_quotes_bars",
       "track": "D2",
-      "provider": "Schwab Market Data (read-only)",
-      "identity": "OCC symbol",
+      "provider": "Schwab Market Data (read-only), with the thinkorswim RTD collector as the fallback leg; recorded by the GEX lane's gex-watch process (private gex repository), not by GRID",
+      "identity": "OCC contract as strike key per expiry (C<strike>/P<strike>) in the 0DTE option-mids lines; SPY minute bars; dte0 levels-book regime samples",
       "units": "USD",
       "basis": "raw",
       "clocks": {
-        "observation": "provider quoteTime",
-        "first_availability": "provider quoteTime",
-        "ingestion": "GRID receipt time (vintage)",
-        "calculation": "n/a",
-        "durable_visibility": null
+        "observation": "Schwab chain/quote response for the minute (provider quoteTime per contract is not stored in the private lines); RTD lines carry the collector's receipt time",
+        "first_availability": "forward only: the receipt minute stands in for first availability (contract section 2.3). A line's t is the UTC minute floor of the first admitted broker cycle in that minute, so a line stamped 15:00 holds quotes received at or after 15:00:00 within that minute, not 'in force at or before' the mark (contract section 6.3); D2-H2 keeps fe8318a's own fill rule (section 6.4)",
+        "first_availability_receipt": {
+          "path": "docs/research/d0-receipts/d2_forward_counts.result.json",
+          "sha256": "39d94eb3504aebcf4d7ef5c1ed8bc4c6a15ce513475119c56188ab7f17ebe0b5"
+        },
+        "ingestion": "gex-watch broker cycle time (seconds-level in memory; only the minute is written)",
+        "calculation": "option mids and minute bars computed in gex-watch at receipt; dte0 regime computed by gex-watch's levels book and sampled by gex-signals (level_snap_meta ts_utc)",
+        "durable_visibility": {
+          "state": "applicable",
+          "reason": "The lines and samples are appended to private files on one host, with no per-day seal: nothing held shows that the file a grader read at 21:30Z is the one written during the session. A per-day sha256 seal of each day's option-mids, bars and dte0 sample set, written after the close and before grading, would give a durable-visibility receipt from the day it starts; the 2026-12-16 counts receipt hashes neither file. Not qualified; the input cannot be ADMITTED until the reviewer qualifies a receipt for this clock.",
+          "receipt": null
+        }
       },
       "coverage": {
-        "start": "live",
-        "end": "live"
+        "start": "2026-11-12",
+        "end": "2026-12-16",
+        "sessions": 24,
+        "half_days": [
+          "2026-11-27"
+        ],
+        "option_mids_entry_line_1500": "22 of 23 full sessions (none on 2026-12-01: the 0DTE expiry was missing from the 08:40 ET re-centre universe installed 08:53 ET, so no 0DTE line after 08:53 ET)",
+        "option_mids_exit_line_1555": "21 of 23 full sessions (none on 2026-12-01, as above, and none on 2026-11-20: lines stop at 15:51 ET while the RTD leg served a strike core 700-769 with spot near 688, so the $6 band had no usable quote)",
+        "src_at_judged_marks": "entry 15:00: Schwab on all 22 present; exit 15:55: Schwab on 20, thinkorswim RTD on 1 (2026-11-25)",
+        "minute_bars_1529_and_1559": "present on all 23 full sessions (Schwab-derived, some minutes from the RTD leg)",
+        "dte0_regime_samples_1400_and_1530": "present on 21 of 23 full sessions; none after 09:29 ET on Fridays 2026-12-04 and 2026-12-11 (the 'week' horizon kept sampling)",
+        "measured": "2026-12-16T23:20:31Z, docs/research/d0-receipts/d2_forward_counts.py (counts only)"
       },
-      "missingness": "no aggressor side; bars ~81-88% of totalVolume",
+      "missingness": "measured 2026-12-16 over 23 full sessions from 2026-11-12: option-mids 15:00 entry line missing on 1 (2026-12-01), 15:55 exit line missing on 2 (2026-11-20, 2026-12-01); minute bars missing at 15:29 or 15:59 on 0; dte0 regime sample missing at 14:00 and 15:30 on 2 (2026-12-04, 2026-12-11). The early close 2026-11-27 is out of scope (section 6.1), not missing.",
       "latency": "seconds",
       "entitlement": "personal API; redistribution forbidden",
       "storage_limits": "process-local only, persist_allowed=False",
       "admission_status": "FORWARD_ONLY",
       "blocked_hypotheses": [],
-      "notes": "feeds fly-shadow/1 and bounce-shadow/1",
+      "notes": "feeds fly-shadow/1 (D2-H2: option-mids lines at 15:00 and 15:50/15:55; minute bars only for the unjudged settle) and bounce-shadow/1 (D2-H3: minute bars 09:30-15:59, dte0 regime samples at 14:00 and 15:30; option-mids only for the unjudged call proxy). The dte0 regime is a gex-signals derivative of the same live chains, counted under this frozen input id (contract section 6.2 'live dte0 regime plus bars'). Evidence added 2026-12-16 for admission prep; not reviewed.",
       "receipts": {
-        "query_sha256": null,
-        "snapshot": null,
-        "source_version": null,
-        "receipt_sha256": null,
-        "exclusions": null
+        "query": "docs/research/d0-receipts/d2_forward_counts.py",
+        "query_sha256": "f93aaa5e0d6743481019c2e079ce3b7df5fd82c164ca032e2d1c6870e44e58b8",
+        "snapshot": "docs/research/d0-receipts/d2_forward_counts.result.json",
+        "receipt_sha256": "39d94eb3504aebcf4d7ef5c1ed8bc4c6a15ce513475119c56188ab7f17ebe0b5",
+        "source_version": "gex-watch as deployed on the GRID server 2026-11-12..12-16 (gex repository main and its D6 amendments 1, 3, 4, 5); gex-signals level_snap_meta; GRID ingestion/market_calendar.py sha256 165260bc for sessions",
+        "exclusions": "per-session in d2_forward_counts.result.json inputs_by_session"
+      },
+      "custody": {
+        "writer": "gex-watch (systemd service on the GRID server, private gex repository src/gex-watch): option_mids.py writes one private 0DTE line per minute (and a next-expiry file), spot_bars.py one private minute bar per receipt minute; gex-signals samples gex-watch's dte0 levels book into signals.db level_snap_meta. Files are mode 0600, never served or synced. GRID code does not write or read them.",
+        "persist_rule": "D6 amendments of the GEX lane plan (Anik): amendment 1/Tier 1 item 1.6 bid/ask quotes in the mids lines, amendment 3 next-expiry file, amendment 4 Schwab minute bars, amendment 5 (installed 2026-11-23 05:31Z) the nearest 8 listed strikes each side beside the $6 band. persist_allowed stays False everywhere else",
+        "contract_universe": "gex-watch contracts.json, rewritten by the roll-auto timers (daily ring, weekly roll, weekday 08:40 ET re-centre). It decides which strikes and expiries are read",
+        "code_revisions_in_window": "gex-watch was redeployed many times between 2026-11-12 and 2026-12-16 (backups named claude-src-<UTC time>); files touching these inputs: broker.py, schwab_leg.py, levels.py, option_mids.py (2026-11-23 amendment 5), spot_bars.py (2026-12-02 and 12-03, RTD clock parse). Two deploys fell inside 09:30-16:00 ET on a session: 2026-11-12 13:46 ET (page files levels.css, levels.js) and 2026-11-20 13:40 ET (levels.js, server.py); roll-auto installs contracts.json at about 08:40-08:53 ET on weekdays. The deployed tree is checked against the gex repository by its own --check and drift guard; this manifest records no per-day code hash for gex-watch (see known_defects)"
+      },
+      "known_defects": [
+        "2026-12-01: the weekday 08:40 ET re-centre package (roll-auto recentre-20261201, gex config commit 4c87ae8) left out the same-day 2026-12-01 expiry; installed 08:53 ET, it stopped every 0DTE line for the day. The next-expiry file kept writing. Re-centres on 12-09 and 12-16 kept the same-day expiry; the cause is not isolated (first re-centre after gex 032ee4e, 'next session and recentre from sessions.py').",
+        "Fridays 2026-12-04 and 2026-12-11: gex-signals stopped writing dte0 levels-book samples at 09:29 ET while the 'week' horizon continued; Fridays 11-13 and 11-20 were complete. Cause not isolated; first seen after the 2026-12-01 21:10Z gex-watch deploy (levels.py, broker.py, schwab_leg.py) and the contract-universe/1 change of 2026-12-02. Expected to recur each Friday until fixed.",
+        "2026-11-20 15:51 ET: the RTD fallback leg listed only the 700-769 core with spot near 688, so option-mids wrote no line from 15:52; fixed for later days by D6 amendment 5 (2026-11-23).",
+        "Before 2026-12-02 (gex de3bf4c): RTD receipt clocks carry 7 fractional digits, which Python 3.10 could not parse, so spot_bars stamped RTD-sourced minutes with now(); this moves a bar's receipt clock by seconds, not its minute key.",
+        "The Schwab app allowance is shared with GRID writers (grid-scheduler options pull, grid-hermes options pull, the 15:54 ET options closing capture installed 2026-12-11, the gamma-time recorder). One 429 on a gex-watch call within 15:47-15:56 ET on each of 2 sessions (12-09, 12-14) and within 14:58-15:02 ET on each of 5 (12-02, 12-08, 12-09, 12-10, 12-16); none removed a judged line. The call ledger keeps about 14 days, so 11-12..12-01 cannot be attributed.",
+        "No per-session thin-open-interest record (section 6.1, edge4 rule): gex-watch drops zero-OI contracts per contract, which is not the session rule."
+      ]
+    },
+    {
+      "id": "ledger.fly_shadow_1.fly_days",
+      "track": "D2",
+      "provider": "fly-shadow/1 grader (GEX lane, private gex repository agentic-20261105/fly-shadow), run by cron on the GRID server; not GRID custody",
+      "identity": "one row per ET session day (PRIMARY KEY day), version 'fly-shadow/1'; status traded / skipped / ungraded with a reason; days before 2026-11-12 go to a separate pre_registration table and never count",
+      "units": "USD per share (credit, exits); not read by this manifest",
+      "basis": "graded from the live option-mids lines and minute bars of live.schwab.chains_quotes_bars",
+      "custody": {
+        "writer": "cron 21:30 UTC on weekdays, fly_shadow.py --notify, insert-only SQLite file (mode 0600) with BEFORE UPDATE and BEFORE DELETE triggers that abort",
+        "code": "registration fe8318a (2026-11-12); grader 07e3f54 (fly_shadow.py sha256 075e054a2e94242cf11353dc95d9ed55ebe104600e30ea1736ed3b6e4e89a3ec) graded 2026-11-12..11-19; from 2026-11-20 21:10Z the early-close correction (FLY-SHADOW-CORRECTION-EARLY-CLOSE-20261120.md, registered before the first early close): fly_shadow.py sha256 53476b27a61a96164ec130822bfe0686c8d973626c0bab6a3f00f38975207d91 with early_close.py sha256 4afdee79137513ed1580c1f9399f87d17df9f1c06a468966a7fca7543299e893, equal to gex main ccb936e. The two grader versions differ only by the early-close skip; no early close fell before the change",
+        "same_rows_other_looks": "amendments 1-4 (fly_x4, fly_gate, fly_netgamma, fly_netgamma2 tables in the same file) register further looks on the same traded sessions; they are not D0 hypotheses and are disclosed for the section 4 / 6.4 program count",
+        "interim_reads": "the registration sends a daily ntfy line with the day's exits and the running X2 count and mean, and --status prints them; contract section 7.3 allows interim reads labelled interim that change no threshold. This manifest and its receipt read neither"
+      },
+      "clocks": {
+        "observation": "the ET session day graded",
+        "first_availability": "forward only: graded_at (UTC, written in the row, 21:30 UTC each weekday) stands in for availability (contract section 2.3)",
+        "first_availability_receipt": {
+          "path": "docs/research/d0-receipts/d2_forward_counts.result.json",
+          "sha256": "39d94eb3504aebcf4d7ef5c1ed8bc4c6a15ce513475119c56188ab7f17ebe0b5"
+        },
+        "ingestion": "graded_at",
+        "calculation": "graded_at (one row per day, committed at once)",
+        "durable_visibility": {
+          "state": "applicable",
+          "reason": "Insert-only triggers stop an UPDATE or DELETE through SQLite but not a replaced file. The first external anchor is the 2026-12-16 counts receipt (sha256 of the ledger file as read and every counted row's day, status, reason and graded_at); rows before it have no external seal. A reviewer-qualified receipt for this clock (for example a per-evening seal of the new row set, or the reviewer checking later snapshots extend this one) is needed before the input can be ADMITTED.",
+          "receipt": null
+        }
+      },
+      "coverage": {
+        "start": "2026-11-12",
+        "end": "2026-12-16",
+        "rows": 24,
+        "traded": 21,
+        "skipped": {
+          "early_close:calendar": 1,
+          "no_entry_line": 1
+        },
+        "ungraded": {
+          "x2_no_line": 1
+        },
+        "sessions_without_row": 0,
+        "measured": "2026-12-16T23:20:31Z, docs/research/d0-receipts/d2_forward_counts.py (day, version, status, reason, graded_at only)"
+      },
+      "missingness": "measured 2026-12-16: 24 rows for the 24 NYSE sessions 2026-11-12..12-16 (no session without a row, no row on a closed day); 21 traded, 1 early close skipped by the registered correction (2026-11-27), 2 input exclusions: 2026-11-20 ungraded x2_no_line, 2026-12-01 skipped no_entry_line (2 of 23 full sessions, 8.7 %)",
+      "latency": "graded the same evening, 21:30 UTC",
+      "entitlement": "private research ledger; values derived from Schwab data stay off GRID (no redistribution)",
+      "storage_limits": "one SQLite file on the GRID server; not in griddb; not in this repository",
+      "admission_status": "FORWARD_ONLY",
+      "blocked_hypotheses": [],
+      "notes": "Registered in the manifest 2026-12-16 for D2-H2 admission prep (frozen required input of D2-H2). Not reviewed.",
+      "receipts": {
+        "query": "docs/research/d0-receipts/d2_forward_counts.py",
+        "query_sha256": "f93aaa5e0d6743481019c2e079ce3b7df5fd82c164ca032e2d1c6870e44e58b8",
+        "snapshot": "docs/research/d0-receipts/d2_forward_counts.result.json",
+        "receipt_sha256": "39d94eb3504aebcf4d7ef5c1ed8bc4c6a15ce513475119c56188ab7f17ebe0b5",
+        "source_version": "fly-shadow/1 as above; snapshot sha256 of the ledger file in the counts receipt",
+        "exclusions": "2026-11-20 x2_no_line; 2026-12-01 no_entry_line; 2026-11-27 early_close:calendar (out of scope)"
       }
     },
     {
@@ -1412,8 +1504,47 @@
       "n_floor": 100,
       "one_sided_level": 0.95,
       "look": "one at 100 traded sessions",
-      "status": "COLLECTING (0 judged rows on 2026-11-12)",
-      "note": "adopted unchanged; registered test and level not regraded by D0"
+      "status": "COLLECTING: 21 of 100 traded sessions through 2026-12-16 (interim count, not judged); not admitted",
+      "note": "adopted unchanged; registered test and level not regraded by D0",
+      "required_inputs": [
+        "ledger.fly_shadow_1.fly_days",
+        "live.schwab.chains_quotes_bars"
+      ],
+      "blocking_gaps": [],
+      "coverage": {
+        "measured_n": 21,
+        "receipt": {
+          "path": "docs/research/d0-receipts/d2_h2_coverage_interim_20261216.json",
+          "sha256": "ba3342295e70932db5e7d456ed03882b07fdfe07d1baf342f022e6aecbaa049d"
+        }
+      },
+      "admission_prep": {
+        "prepared_at": "2026-12-16",
+        "author_session": "a1973365-d4da-4ddf-bdcb-187358064f61",
+        "doc": "docs/research/d2-admission-prep-v0.md",
+        "sessions_since_start": 24,
+        "full_sessions": 23,
+        "traded_sessions": 21,
+        "excluded_input_sessions": [
+          "2026-11-20 ungraded x2_no_line",
+          "2026-12-01 skipped no_entry_line"
+        ],
+        "out_of_scope_sessions": [
+          "2026-11-27 early close (skipped early_close:calendar)"
+        ],
+        "excluded_share_of_full_sessions": 0.087,
+        "projected_floor_session": "about 2027-04-26 at the observed 21 per 23 full sessions (2027-04-14 if every full session trades)",
+        "counted_rows_rule_and_inputs": "all 21 traded rows carry version fly-shadow/1, graded by the registered grader (07e3f54) or its early-close correction, which differ only on early-close days; entry lines Schwab on all 21, the 15:55 exit line Schwab on 20 and thinkorswim RTD on 1 (2026-11-25); on every traded day from 2026-11-23 the four entry legs lay inside the original $6 band, so D6 amendment 5 changed no counted entry",
+        "frozen_scope": "calendar: the 24 ledger days are exactly the NYSE sessions of ingestion/market_calendar.py; half day 2026-11-27 skipped by the registered early-close correction (gex-watch calendar.json, not market_calendar.py, decides it in the grader). Thin-open-interest rule (section 6.1): not applied and not recorded per session; section 6.4 keeps fe8318a's own inclusion rule, so whether section 6.1's rule binds an adopted-unchanged hypothesis is for the reviewer",
+        "remaining_for_admission": [
+          "coverage at or above 100 traded sessions, measured on or after the 100th, before the reviewer signs (an interim receipt cannot admit)",
+          "both inputs ADMITTED: a reviewer-qualified durable-visibility receipt for each (clock 4 is applicable and unqualified for both)",
+          "the section 6.7 traceable and refusal examples (the refusal can be 2026-12-01 no_entry_line; the traceable example should be a pre-registration row so that no counted outcome is read)",
+          "the reviewer's section 8 checks, reviewer.session_id, reviewer.signed_at and manifest_sha256",
+          "keys under reviewer and operator in allowed_signers and both signatures of the D2-H2 statement",
+          "admission.signed_at, then a look registered for a date strictly after the registration day"
+        ]
+      }
     },
     {
       "id": "D2-H3",
@@ -1425,8 +1556,52 @@
       "n_floor": 50,
       "one_sided_level": 0.95,
       "look": "one at 50 qualifying sessions",
-      "status": "COLLECTING (0 judged rows on 2026-11-12)",
-      "note": "adopted unchanged; registered test and level not regraded by D0"
+      "status": "COLLECTING: 0 of 50 qualifying sessions through 2026-12-16 (interim count, not judged); not admitted",
+      "note": "adopted unchanged; registered test and level not regraded by D0",
+      "required_inputs": [
+        "live.schwab.chains_quotes_bars"
+      ],
+      "blocking_gaps": [],
+      "coverage": {
+        "measured_n": 0,
+        "receipt": {
+          "path": "docs/research/d0-receipts/d2_h3_coverage_interim_20261216.json",
+          "sha256": "d0558b11675cc1354d47f07e3710aa6531e3672c665d504641ef277086809b5b"
+        }
+      },
+      "admission_prep": {
+        "prepared_at": "2026-12-16",
+        "author_session": "a1973365-d4da-4ddf-bdcb-187358064f61",
+        "doc": "docs/research/d2-admission-prep-v0.md",
+        "ledger": "bounce-shadow/1 'days' table (insert-only SQLite, GEX lane, registration f8b3874, grader 31ab033; early-close correction 2026-11-20, bounce_shadow.py sha256 806a705965707152c680997b6459948119cfdd44ff2684b5c475f856c374aba4 = gex main 1bbc1b8). It is not a frozen required input of D2-H3; its rows are counted in the receipt",
+        "sessions_since_start": 24,
+        "full_sessions": 23,
+        "qualifying_sessions": 0,
+        "no_setup": {
+          "low_before_1300": 8,
+          "bounce_below_0.30": 6,
+          "gamma_not_negative": 7
+        },
+        "excluded_input_sessions": [
+          "2026-12-04 ungraded missing_regime",
+          "2026-12-11 ungraded missing_regime"
+        ],
+        "out_of_scope_sessions": [
+          "2026-11-27 early close (ungraded early_close:calendar)"
+        ],
+        "rows_on_non_sessions": [
+          "2026-11-26 ungraded missing_bars (Thanksgiving, market closed; not counted)"
+        ],
+        "excluded_share_of_full_sessions": 0.087,
+        "projected_floor_session": "not projectable from 0 observed; at the registration's historical rate of about 21 a year, about 2029-05",
+        "frozen_scope": "calendar as D2-H2; half day 2026-11-27 ungraded by the registered early-close correction. The thin-open-interest rule does not apply to a shares trade; the section 6.3 quote rules are option rules (the option proxy is reported, not judged)",
+        "remaining_for_admission": [
+          "fix the Friday dte0 regime gap before it pushes input exclusions over 10 % (the 2026-12-18 Friday would make it 3 of 24)",
+          "coverage at or above 50 qualifying sessions, measured after the 50th and before the reviewer signs",
+          "live.schwab.chains_quotes_bars ADMITTED (durable-visibility receipt qualified)",
+          "the reviewer's section 8 checks and signature, both keys and both signatures of the D2-H3 statement, admission.signed_at, then a registered look"
+        ]
+      }
     }
   ],
   "gaps": [
