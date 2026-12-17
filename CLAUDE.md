@@ -111,6 +111,11 @@ This enforces grep-before-create discipline and prevents the duplication documen
   through the deploy workflow on Anik's word (see `AGENTS.md`). `grid-llamacpp` (and
   `grid-llamacpp-batch`, `grid-llamacpp-oracle`) still have unit files in
   `/etc/systemd/system` but are disabled and inactive; don't start or restart them.
+- **Weekly scheduler activation** (approved by the owner on 2026-12-17; proof-only for now):
+  `.github/workflows/scheduler-weekly-activation.yml` runs every Sunday at 02:00 UTC and
+  reports whether `grid-scheduler` is behind the live release and what a restart run would
+  do. It restarts nothing. Every activation still needs the manual dispatch with the
+  acknowledgement. See "Deploy Path (grid-scheduler)" in `docs/SERVER-SERVICES.md`.
 - **Public URL**: `https://grid.stepdad.finance` (Cloudflare Tunnel)
 - **Role-based auth**: admin (master password) and contributor (user accounts)
 - Full reference: `docs/SERVER-SERVICES.md`
