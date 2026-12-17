@@ -88,10 +88,19 @@ def test_a_date_the_table_cannot_derive_is_left_out_not_guessed():
 @pytest.mark.parametrize("statement, start, end", [
     (date(2025, 1, 29), date(2025, 1, 18), date(2025, 1, 30)),     # the Fed's published window for Jan 28-29
     (date(2026, 12, 9), date(2026, 11, 28), date(2026, 12, 10)),
+    (date(2024, 11, 7), date(2024, 10, 26), date(2024, 11, 8)),     # a Thursday statement: ends Friday, not a week on
+    (date(2018, 11, 8), date(2018, 10, 27), date(2018, 11, 9)),
 ])
 def test_blackout_window(statement, start, end):
     assert FC.blackout_window(statement) == (start, end)
-    assert start.weekday() == 5 and end.weekday() == 3
+    assert start.weekday() == 5 and end == statement + timedelta(days=1)
+
+
+def test_blackout_ends_the_day_after_a_thursday_statement():
+    days = [date(2024, 11, 7), date(2024, 12, 18)]
+    assert FC.blackout_state(date(2024, 11, 8), days)["status"] == "in_blackout"
+    after = FC.blackout_state(date(2024, 11, 9), days)
+    assert after["status"] == "not_in_blackout" and after["next_meeting"] == "2024-12-18"
 
 
 def test_blackout_state_inside_between_and_unknown():
@@ -152,9 +161,26 @@ def test_flow_state_never_reads_a_day_as_its_own_next():
 def test_flow_state_near_and_past_the_end_of_the_table():
     near = FC.flow_state(date(2027, 12, 20), TABLE, CAL)
     assert near["status"] == "ok" and "vix_expiry" in near["no_next"] and "opex_monthly" in near["no_next"]
+    # Christmas 2027 is a Saturday, so Friday the 24th is closed: a holiday, and no half-day is left in the table.
+    assert near["next"]["market_holiday"]["date"] == "2027-12-24" and "half_day" in near["no_next"]
+    assert near["next"]["month_end"]["date"] == "2027-12-31"
     past = FC.flow_state(TABLE.end + timedelta(days=1), TABLE, CAL)
     assert past["status"] == "unavailable" and "outside the session table" in past["reason"]
     assert past["release_coverage"]["status"] == "stale" and "today" not in past
+
+
+def test_next_is_looked_for_to_the_end_of_the_table_not_a_fixed_window():
+    # From the day after Thanksgiving 2021 the next half-day is a year away (2022-11-25); it is still found.
+    st = FC.flow_state(date(2021, 11, 26), TABLE, CAL)
+    assert st["today"] == ["half_day"] and st["next"]["half_day"] == {"date": "2022-11-25", "days_away": 364}
+    assert st["no_next"] == []
+
+
+def test_the_session_table_follows_a_reset_of_the_pinned_calendar_cache(monkeypatch):
+    first = M.session_table()
+    monkeypatch.setattr(M, "_xnys_cache", None)
+    second = M.session_table()
+    assert second is not first and second == first and M.session_table() is second
 
 
 def test_a_non_session_day_has_no_today_kinds_but_holiday():

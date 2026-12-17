@@ -364,19 +364,26 @@ read from a published schedule. A date the session table cannot derive is left o
 | Field | Meaning |
 |---|---|
 | `today` | the kinds that fall on `as_of` |
-| `next` | per kind, its first later date and `days_away` (looked for up to 120 days ahead) |
+| `next` | per kind, its first later date and `days_away`, looked for to the end of the session table |
 | `no_next` | kinds with no later date inside the session table |
 | `within_14d` | every flow date in the next 14 days |
 | `fomc_blackout` | `in_blackout` (with `meeting`, `start`, `end`), `not_in_blackout` (with the next window's start) or `unknown` |
 | `release_coverage` | per release list in `config/econ_release_dates.json`, the last date it holds; `ended` names the lists with no date after `as_of`; status `ok`, `partial` or `stale` |
 
-- **Blackout basis.** The window runs from the second Saturday before a meeting to the Thursday after it (the
-  FOMC's external-communications policy, in this form since January 2017). GRID stores each meeting's statement day
-  only, so the meeting is assumed to start the day before it; every reading says so in `basis`. Meetings before
-  2017 get no window.
+- **Blackout basis.** The window runs from the second Saturday before a meeting to the day after the meeting ends
+  (the FOMC's external-communications policy, in this form since January 2017): a Thursday after a Wednesday
+  statement, a Friday after a Thursday one. GRID stores each meeting's statement day only, so the meeting is assumed
+  to start the day before it; every reading says so in `basis`. Meetings before 2017 get no window. The policy's
+  one-day-early start when the second Friday before a meeting is a federal holiday is not modelled; no stored
+  meeting from 2017 on meets it.
+- **Backfilled rows.** The session table is the calendar as known now. A forward record lists what was known that
+  day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09) or an expiry
+  moved by a holiday that did not exist yet (Juneteenth before 2022).
 - **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, and the FOMC list runs
   to 2027-11-17 while the six FRED lists end in December 2026. From January 2027 `events.status` stays `ok` with no
-  CPI, PPI, payrolls, GDP, PCE or retail-sales date ahead. `release_coverage` reports that as `partial`. Rebuilding
+  CPI, PPI, payrolls, GDP, PCE or retail-sales date ahead. `release_coverage` shows it sooner: on the checked-in
+  file it reads `partial` from 2026-12-04, the last payrolls date, and all six FRED lists have ended from
+  2026-12-23. Rebuilding
   the file (`scripts/build_econ_release_dates.py`, a FRED read) is the fix; it is not part of this change.
 - **Not included.** The Treasury refunding and auction schedule and official release times of day: each needs a
   published source, not a rule.

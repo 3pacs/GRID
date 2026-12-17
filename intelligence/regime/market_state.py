@@ -979,22 +979,26 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
     return _xnys_cache
 
 
-_session_table_cache: FC.SessionTable | None = None
+_session_table_cache: tuple[Any, FC.SessionTable] | None = None
 REGULAR_SESSION = timedelta(hours=6, minutes=30)
 
 
 def session_table() -> FC.SessionTable:
     """The pinned XNYS sessions with their early closes, for the flow calendar (same parts as ``xnys_sessions``)."""
     global _session_table_cache
-    if _session_table_cache is None:
+    pinned = xnys_sessions()
+    # Keyed on the xnys_sessions() result itself, so resetting that cache rebuilds this table with it.
+    if _session_table_cache is None or _session_table_cache[0] is not pinned:
         from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
         from ingestion.market_calendar import SessionManifest
 
         manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        if (manifest.start, manifest.end, manifest.days) != pinned[:3]:
+            raise ValueError("the session table and xnys_sessions() read different calendars")
         early = frozenset(day for day, s in zip(manifest.days, manifest.sessions)
                           if s.closes - s.opens < REGULAR_SESSION)
-        _session_table_cache = FC.SessionTable(manifest.start, manifest.end, manifest.days, early)
-    return _session_table_cache
+        _session_table_cache = (pinned, FC.SessionTable(manifest.start, manifest.end, manifest.days, early))
+    return _session_table_cache[1]
 
 
 def sessions_after(obs_date: date, as_of: date) -> tuple[int, bool]:

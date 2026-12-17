@@ -22,10 +22,16 @@ exchange moves it:
 ==================  ===================================================================================
 
 The FOMC blackout is a window, not a date. The Federal Reserve's external-communications policy (in this form since
-January 2017) starts it on the second Saturday before a meeting and ends it on the Thursday after. GRID stores each
-meeting's statement day only, so the first day is taken as the day before the statement day: scheduled meetings have
-been two-day meetings since 2012. That assumption is stated in every reading (``basis``), and statement days before
-2017 get no window.
+January 2017) starts it on the second Saturday before a meeting and ends it at the end of the day after the meeting
+(a Thursday for a meeting that ends on a Wednesday, a Friday for one that ends on a Thursday). GRID stores each
+meeting's statement day only, so the first day is taken as the day before the statement day: every scheduled meeting
+the rule covers (2017 on) has been a two-day meeting. That assumption is stated in every reading (``basis``), and
+statement days before 2017 get no window. The policy also starts the window a day early when the second Friday
+before the meeting is a federal holiday; no stored meeting from 2017 on meets that case, and it is not modelled.
+
+The session table is today's knowledge of the calendar. For a forward record that is what was known; in a backfilled
+record ``flow_events`` can list a closure that had not been announced on that day (2018-12-05, 2025-01-09) or an
+expiry moved by a holiday that did not exist yet (Juneteenth before 2022).
 
 Not here, because each needs a published source rather than a rule: the Treasury refunding and auction schedule and
 official release times of day.
@@ -46,10 +52,8 @@ KINDS: tuple[str, ...] = ("opex_monthly", "quad_witching", "vix_expiry", "month_
 QUARTER_MONTHS = (3, 6, 9, 12)
 #: The second-Saturday rule dates from the FOMC's January 2017 policy; earlier meetings used another window.
 BLACKOUT_RULE_FROM = date(2017, 1, 1)
-BLACKOUT_BASIS = ("rule: second Saturday before the meeting to the Thursday after it (FOMC external-communications "
+BLACKOUT_BASIS = ("rule: second Saturday before the meeting to the day after it ends (FOMC external-communications "
                   "policy); the meeting is assumed to start the day before its statement day")
-#: How far ahead a "next" date is looked for. Every kind but a holiday recurs at least quarterly.
-LOOKAHEAD_DAYS = 120
 
 
 @dataclass(frozen=True)
@@ -156,8 +160,7 @@ def blackout_window(statement_day: date) -> tuple[date, date] | None:
     # Saturday is weekday 5. The nearest Saturday strictly before the meeting, then one week earlier.
     nearest = first_day - timedelta(days=(first_day.weekday() - 5) % 7 or 7)
     start = nearest - timedelta(days=7)
-    end = statement_day + timedelta(days=(3 - statement_day.weekday()) % 7 or 7)
-    return start, end
+    return start, statement_day + timedelta(days=1)
 
 
 def blackout_state(as_of: date, fomc_days: list[date]) -> dict[str, Any]:
@@ -199,8 +202,9 @@ def flow_state(as_of: date, table: SessionTable, calendar: dict[str, list[date]]
                horizon_days: int = 14) -> dict[str, Any]:
     """The record's ``flow_events`` block at ``as_of``.
 
-    ``today`` lists the kinds that fall on ``as_of``; ``next`` gives each kind's first later date (a kind with none
-    inside the session table is listed in ``no_next``); ``within_14d`` lists every date in the horizon.
+    ``today`` lists the kinds that fall on ``as_of``; ``next`` gives each kind's first later date, looked for to the
+    end of the session table (a kind with none there is listed in ``no_next``); ``within_14d`` lists every date in
+    the horizon.
     """
     coverage = release_coverage(as_of, calendar)
     blackout = blackout_state(as_of, calendar.get("fomc") or [])
@@ -208,7 +212,7 @@ def flow_state(as_of: date, table: SessionTable, calendar: dict[str, list[date]]
     if not table.covers(as_of):
         return {**base, "status": "unavailable",
                 "reason": f"as_of is outside the session table ({table.start.isoformat()}..{table.end.isoformat()})"}
-    dates = flow_dates(as_of, as_of + timedelta(days=LOOKAHEAD_DAYS), table)
+    dates = flow_dates(as_of, table.end, table)
     today = [k for k in KINDS if as_of in dates[k]]
     nxt: dict[str, dict[str, Any]] = {}
     for kind in KINDS:
