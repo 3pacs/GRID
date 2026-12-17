@@ -279,9 +279,13 @@ def is_prefix(earlier: EventHistory, later: EventHistory) -> bool:
 
 # ------------------------------------------------------------------------------------------------ links
 
-#: Link kinds.
+#: Link kinds. ``SECURITY``: the security an event's filers are linked to. ``EVENT_TIME``: clock 1 read later from
+#: the source's own bytes (``effective.value`` is the event date, or None with the basis saying why). ``AMENDS``: the
+#: earlier event an amendment is taken to amend (``ids``), with the basis of that inference.
 SECURITY = "SECURITY"
-LINK_KINDS = (SECURITY,)
+EVENT_TIME = "EVENT_TIME"
+AMENDS = "AMENDS"
+LINK_KINDS = (SECURITY, EVENT_TIME, AMENDS)
 LINK_REQUIRED = ("ids", "basis", "known_at", "known_at_basis", "effective", "source")
 
 

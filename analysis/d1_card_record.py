@@ -46,7 +46,15 @@ value. A run counts as handed over only when the wrapper prints its ``sent`` lin
 wrapper exits 0 even when it only spooled the post). This host then notes the delivery in its own run record,
 ``research_cards_witness``, and never posts that run again; a failed post stays pending and is posted next time.
 A delivery note is this host's claim, not proof: :func:`check_anchors` compares the record's run ends with the
-anchors read from the vault. A run whose anchor names another hash was rewritten after it was anchored.
+anchors read from the vault. A run whose anchor names another hash was rewritten after it was anchored, even if
+it was posted again with its new hash (the earlier anchor still holds the old one).
+
+The anchor proves a hash, and the time the hub received it (its ``created_at``, the hub's clock): the cards of a
+run are proven recorded before their outcome window only if the hub had the run's hash before that window opened.
+``--check-vault`` counts the cards whose record says "before" but whose anchor does not prove it
+(``unproven_cards``): those of runs anchored too late (``anchored_late``) and those of runs not anchored at all
+(``not_anchored``). It reports them and does not fail on them: a hub outage makes them too. A report that says
+cards were "recorded before outcomes" should count only ``proven_before_window`` and show the rest beside it.
 
 **Command** (it prints what is recorded, and how many run ends wait for the hub)::
 
@@ -80,6 +88,7 @@ WITNESS = "research_cards_witness"  # this host's notes of run ends handed to th
 WITNESS_AGENT = "d1-card-record"
 ANCHOR_SCHEMA = "d1-card-record-anchor/1"
 _ANCHOR = re.compile(r"d1-card-record-anchor/1 run_id=(\S+) run_end_sha256=([0-9a-f]{64}) written=(\d+)")
+_CREATED = re.compile(r"\A---\n(?:.*\n)*?created_at: *(\S+) *\n(?:.*\n)*?---\n")  # the hub's front matter
 ANCHORED, MISMATCH, UNANCHORED, UNKNOWN_RUN = "ANCHORED", "MISMATCH", "UNANCHORED", "UNKNOWN_RUN"
 OPEN = time(9, 30)
 
@@ -328,10 +337,47 @@ def deliver(root: Path, reporter: Reporter, *, run_id: str) -> dict:
     return {"delivered": sent, "failed": failed}
 
 
+def _created_at(text: str) -> datetime | None:
+    """The hub's ``created_at`` from a post's front matter (the hub's clock, not this host's); None if absent or
+    not a UTC instant."""
+    m = _CREATED.match(text)
+    if m is None:
+        return None
+    try:
+        t = datetime.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+    return t.astimezone(UTC) if t.tzinfo is not None else None
+
+
 def parse_anchors(texts: Iterable[str]) -> list[dict]:
-    """Every anchor line in ``texts`` (the vault's copies of the hub posts)."""
-    return [{"run_id": m.group(1), "run_end_sha256": m.group(2), "written": int(m.group(3))}
-            for t in texts for m in _ANCHOR.finditer(t)]
+    """Every anchor line in ``texts`` (the vault's copies of the hub posts), with the post's hub ``created_at``."""
+    out = []
+    for t in texts:
+        created = _created_at(t)
+        out += [{"run_id": m.group(1), "run_end_sha256": m.group(2), "written": int(m.group(3)),
+                 "created_at": created} for m in _ANCHOR.finditer(t)]
+    return out
+
+
+def _cards_by_run(root: Path) -> dict[str, list[dict]]:
+    lines, _problems = _lines(root)
+    out: dict[str, list[dict]] = {}
+    for v in _versions(lines).values():
+        for x in v:
+            out.setdefault(x["run_id"], []).append(x)
+    return out
+
+
+def _anchor_timing(anchored_at: datetime | None, cards: Sequence[Mapping[str, Any]]) -> dict:
+    """What the anchor proves about time (note 2 on #1750). The record's own clock claims a card was recorded
+    before its outcome window opened; the anchor proves it only if the hub received the run end's hash before
+    then. ``unproven`` counts the cards whose claim the anchor does not back (a late post, a hub outage, or a
+    record written after the fact)."""
+    claimed = [c for c in cards if c["before_outcome_window"]]
+    proven = [c for c in claimed if anchored_at is not None and anchored_at < c["outcome_window_opens"]]
+    return {"anchored_at": _iso(anchored_at), "cards": len(cards), "claimed_before_window": len(claimed),
+            "proven_before_window": len(proven), "unproven": len(claimed) - len(proven)}
 
 
 def check_anchors(root: Path, texts: Iterable[str]) -> dict:
@@ -341,6 +387,7 @@ def check_anchors(root: Path, texts: Iterable[str]) -> dict:
     nothing mismatches or is unknown."""
     ends, problems = run_ends(root)
     anchors = parse_anchors(texts)
+    cards = _cards_by_run(root) if not problems else {}
     by_run: dict[str, set[str]] = {}
     for a in anchors:
         by_run.setdefault(a["run_id"], set()).add(a["run_end_sha256"])
@@ -349,14 +396,18 @@ def check_anchors(root: Path, texts: Iterable[str]) -> dict:
         held = by_run.get(r["run_id"], set())
         state = (MISMATCH if held - {r["run_end_sha256"]} else ANCHORED if r["run_end_sha256"] in held
                  else UNANCHORED)
-        runs.append({**r, "state": state})
+        # Only an ANCHORED run is timed, and every anchor of an ANCHORED run holds its current hash.
+        times = [a["created_at"] for a in anchors if a["run_id"] == r["run_id"] and a["created_at"] is not None]
+        at = min(times) if times and state == ANCHORED else None
+        runs.append({**r, "state": state, "timing": _anchor_timing(at, cards.get(r["run_id"], []))})
     known = {r["run_id"] for r in ends}
     unknown = sorted(set(by_run) - known)
     counts = Counter(r["state"] for r in runs)
     if unknown:
         counts[UNKNOWN_RUN] = len(unknown)
     return {"problems": problems, "runs": runs, "unknown_runs": unknown, "counts": dict(sorted(counts.items())),
-            "intact": not problems and not unknown and all(r["state"] == ANCHORED for r in runs)}
+            "intact": not problems and not unknown and all(r["state"] == ANCHORED for r in runs),
+            "unproven_cards": sum(r["timing"]["unproven"] for r in runs)}
 
 
 def vault_texts(vault: Path) -> list[str]:
@@ -391,8 +442,10 @@ def main(argv: Iterable[str] | None = None, *, out: Any = None, reporter: Report
             rc = 1
     if a.check_vault is not None:
         check = check_anchors(root, vault_texts(a.check_vault))
-        line["anchors"] = {k: check[k] for k in ("counts", "unknown_runs", "intact", "problems")}
+        line["anchors"] = {k: check[k] for k in ("counts", "unknown_runs", "intact", "problems", "unproven_cards")}
         line["anchors"]["not_anchored"] = [r["run_id"] for r in check["runs"] if r["state"] != ANCHORED]
+        line["anchors"]["anchored_late"] = [r["run_id"] for r in check["runs"]  # note 1 on #1752
+                                            if r["state"] == ANCHORED and r["timing"]["unproven"]]
         rc = rc or (0 if check["intact"] else 1)
     out.write(json.dumps(line, sort_keys=True, default=str) + "\n")
     return rc

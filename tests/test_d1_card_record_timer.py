@@ -7,9 +7,11 @@ status of each step. The script runs here with a stub interpreter in a throwaway
 
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
 import subprocess
+import time as time_mod
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
@@ -97,6 +99,11 @@ def test_the_timer_is_outside_the_backup_window_and_the_invariants_read_it(on: d
 STUB = """#!/bin/sh
 case "$*" in
   *"qualified_versions check"*) exit "${STUB_CHECK:-0}" ;;
+  *"analysis.d1_edgar_headers"*)
+    if /usr/bin/flock -n "$D1_EDGAR_COLLECTOR_LOCK" true; then held=no; else held=yes; fi
+    echo "RAN $* LOCK_HELD=$held" >> "$STUB_LOG"
+    echo '{"kind": "edgar_headers"}'
+    exit "${STUB_HDR:-0}" ;;
   *"analysis.d1_research_cards"*)
     echo "RAN $* CWD=$(pwd -P) PYTHONPATH=$PYTHONPATH RUN_DIR=$GRID_D1_RUN_DIR" >> "$STUB_LOG"
     echo '{"kind": "run", "recorded": {"written": 3}}'
@@ -129,6 +136,16 @@ def tree(tmp_path: Path) -> dict:
     py = tmp_path / "py"
     py.write_text(STUB)
     py.chmod(0o755)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "date").write_text('#!/bin/sh\nif [ "$1" = "+%H%M" ] && [ -n "${STUB_HM-}" ]; then echo "$STUB_HM"; '
+                               'exit 0; fi\nexec /usr/bin/date "$@"\n')
+    (fake / "date").chmod(0o755)
+    (fake / "systemctl").write_text('#!/bin/sh\necho "$*" >> "$STUB_LOG.systemctl"\n'
+                                    '[ -n "${STUB_UNITS-}" ] && echo "$STUB_UNITS"\nexit "${STUB_SYSTEMCTL:-0}"\n')
+    (fake / "systemctl").chmod(0o755)
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    env["D1_EDGAR_COLLECTOR_LOCK"] = str(tmp_path / "collector.lock")
     locks = tmp_path / "locks"
     locks.mkdir()
     return {"real": real, "link": link, "py": py, "locks": locks, "log": tmp_path / "ran.log", "env": env,
@@ -141,6 +158,7 @@ def _run(tree: dict, **stub: str) -> tuple[int, list[str], str]:
     assert argv[:2] == ["/bin/sh", "-c"] and len(argv) == 3
     script = argv[2].replace("/tmp/grid-d1-", f"{tree['locks']}/grid-d1-")
     script = script.replace(PY, str(tree["py"])).replace(RELEASE, str(tree["link"]))
+    stub.setdefault("hm", "2015")  # the timer's own time unless a test says otherwise
     env = {**tree["env"], "STUB_LOG": str(tree["log"]), **{f"STUB_{k.upper()}": v for k, v in stub.items()
                                                            if k != "days"}}
     if "days" in stub:
@@ -155,11 +173,26 @@ def _today() -> date:
     return datetime.now(NY).date()
 
 
+def _window_of(tree: dict, width: int, **stub: str) -> tuple[int, list[str], str, date, date]:
+    """Run it, and read the window it recorded. Note 4 on #1750: the script reads New York's date itself, so a
+    run that crosses midnight may use either day; the window must be ``width`` days back from one of them, through the
+    next day."""
+    before = _today()
+    code, ran, out = _run(tree, **stub)
+    after = _today()
+    rec = [x for x in ran if "analysis.d1_research_cards" in x]
+    m = re.search(r"--from (\S+) --to (\S+) ", rec[0]) if rec else None
+    assert m, (ran, out)
+    lo, hi = (date.fromisoformat(x) for x in m.groups())
+    assert hi - lo == timedelta(days=width + 1) and hi - timedelta(days=1) in {before, after}, (lo, hi)
+    return code, ran, out, lo, hi
+
+
 def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dict) -> None:
-    code, ran, out = _run(tree)
+    code, ran, out, lo, hi = _window_of(tree, 14)
     assert code == 0, out
-    rec, wit = ran
-    lo, hi = _today() - timedelta(days=14), _today() + timedelta(days=1)
+    hdr, rec, wit = ran
+    assert hdr == f"RAN -m analysis.d1_edgar_headers --from {lo} --to {hi} --sec LOCK_HELD=yes"
     assert rec.startswith(f"RAN -m analysis.d1_research_cards --from {lo} --to {hi} --record CWD=")
     assert f"CWD={tree['real'].resolve()} PYTHONPATH={tree['real'].resolve()} " in rec
     assert rec.endswith(f"RUN_DIR={tree['tmp'] / 'runs'}")
@@ -168,11 +201,44 @@ def test_it_records_the_window_then_posts_and_prints_only_the_run_line(tree: dic
     assert [p.name for p in tree["tmp"].glob("tmp.*")] == []  # the scratch output is removed
 
 
-@pytest.mark.parametrize(("rec", "wit", "want"), [("1", "0", 2), ("1", "1", 2), ("0", "1", 5), ("0", "0", 0)])
-def test_the_witness_runs_even_when_the_record_failed_and_each_failure_has_its_status(
-        tree: dict, rec: str, wit: str, want: int) -> None:
-    code, ran, _ = _run(tree, rec=rec, wit=wit)
-    assert code == want and len(ran) == 2 and ran[1] == "RAN -m analysis.d1_card_record --witness"
+@pytest.mark.parametrize(("hdr", "rec", "wit", "want"), [
+    ("0", "1", "0", 2), ("0", "1", "1", 2), ("1", "1", "1", 2), ("0", "0", "1", 5), ("1", "0", "1", 5),
+    ("1", "0", "0", 6), ("0", "0", "0", 0)])
+def test_every_step_runs_whatever_failed_before_and_each_failure_has_its_status(
+        tree: dict, hdr: str, rec: str, wit: str, want: int) -> None:
+    code, ran, _ = _run(tree, hdr=hdr, rec=rec, wit=wit)
+    assert code == want and len(ran) == 3
+    assert "analysis.d1_edgar_headers" in ran[0] and "analysis.d1_research_cards" in ran[1]
+    assert ran[2] == "RAN -m analysis.d1_card_record --witness"
+
+
+@pytest.mark.parametrize(("hm", "sec"), [("2004", False), ("2005", True), ("2015", True), ("2359", True),
+                                         ("0000", True), ("0359", True), ("0400", False), ("0559", False),
+                                         ("0600", False), ("1200", False), ("1945", False), ("1959", False)])
+def test_sec_is_read_only_under_the_collector_s_lock_and_outside_poll_hours(tree: dict, hm: str, sec: bool) -> None:
+    # note 4 on #1751: the SEC rate is per process, so --sec shares the collector's lock when no poll is due
+    code, ran, _ = _run(tree, hm=hm)
+    assert code == 0
+    want = r" --sec LOCK_HELD=yes" if sec else r" LOCK_HELD=no"
+    assert re.fullmatch(r"RAN -m analysis\.d1_edgar_headers --from \S+ --to \S+" + want, ran[0]), ran[0]
+
+
+def test_the_header_run_waits_for_the_collector_and_fails_alone_when_it_cannot_get_the_lock(tree: dict) -> None:
+    script = (tree["real"] / "scripts" / SCRIPT.name).read_text()
+    assert "/usr/bin/flock -w 1800 9 || exit 1" in script and ') 9>>"$LOCK" ;;' in script
+    assert "LOCK=${D1_EDGAR_COLLECTOR_LOCK-/tmp/grid-d1-edgar-collector.lock}" in script
+    for unit in SYSTEMD.glob("grid-d1-edgar-*.service.template"):  # the lock every collector unit takes
+        assert "/tmp/grid-d1-edgar-collector.lock" in unit.read_text(), unit.name
+    holder = subprocess.Popen(["/usr/bin/flock", tree["env"]["D1_EDGAR_COLLECTOR_LOCK"], "sleep", "30"])
+    try:
+        script_fast = script.replace("flock -w 1800", "flock -w 1")
+        (tree["real"] / "scripts" / SCRIPT.name).write_text(script_fast)
+        subprocess.run(["git", "commit", "-qam", "fast"], cwd=tree["real"], env=tree["env"], check=True)
+        code, ran, _ = _run(tree)
+        assert code == 6 and len(ran) == 2  # no header run; the record and the witness still ran
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 @pytest.mark.parametrize("why", ["dirty", "check"])
@@ -187,8 +253,8 @@ def test_a_gate_refuses_and_nothing_runs(tree: dict, why: str) -> None:
 
 
 def test_the_window_can_be_set_and_a_bad_window_runs_nothing(tree: dict) -> None:
-    code, ran, _ = _run(tree, days="3")
-    assert code == 0 and f"--from {_today() - timedelta(days=3)} " in ran[0]
+    code, ran, _, _, _ = _window_of(tree, 3, days="3")
+    assert code == 0
     tree["log"].unlink()
     for bad in ("x", "", "-1", "3d"):
         code, ran, _ = _run(tree, days=bad)
@@ -215,3 +281,64 @@ def test_the_runbook_section_installs_verifies_stops_and_rolls_back() -> None:
         assert line in sec, line
     assert "no writer password" in sec and "before 09:30" in sec and "`sent` line" in sec
     assert "After a hand decide" in sec
+
+
+
+def _venue_lock(tree: dict) -> Path:
+    path = Path(tree["env"]["GRID_D1_RUN_DIR"]) / "venue_history" / ".lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    return path
+
+
+@pytest.mark.parametrize("why", ["unit", "activating", "run_lock", "systemctl_fails"])
+def test_no_sec_page_is_read_while_a_venue_load_runs_and_the_rest_still_runs(tree: dict, why: str) -> None:
+    # #1757 review: the venue load and this step must never share SEC's rate
+    stub: dict[str, str] = {}
+    holder = None
+    if why == "unit":
+        stub["units"] = "grid-d1-venue-load-full.service loaded active running GRID D1 venue load"
+    elif why == "activating":
+        stub["units"] = "grid-d1-venue-load-full.service loaded activating start GRID D1 venue load"
+    elif why == "systemctl_fails":
+        stub["systemctl"] = "1"
+    else:
+        holder = subprocess.Popen(["/usr/bin/flock", str(_venue_lock(tree)), "sleep", "30"])
+        for _ in range(100):  # wait until the holder has it
+            if subprocess.run(["/usr/bin/flock", "-n", str(_venue_lock(tree)), "true"],
+                              check=False).returncode:
+                break
+            time_mod.sleep(0.05)
+    try:
+        code, ran, out = _run(tree, **stub)
+    finally:
+        if holder:
+            holder.kill()
+            holder.wait()
+    assert code == 0 and len(ran) == 3, out
+    assert re.fullmatch(r"RAN -m analysis\.d1_edgar_headers --from \S+ --to \S+ LOCK_HELD=yes", ran[0]), ran[0]
+    assert '"status": "SKIPPED_VENUE_LOAD_ACTIVE"' in out
+    asked = Path(f"{tree['log']}.systemctl").read_text()
+    assert "list-units --plain --no-legend --state=active,activating grid-d1-venue-load*" in asked
+
+
+def test_a_free_venue_run_lock_and_no_venue_unit_allow_sec(tree: dict) -> None:
+    lock = _venue_lock(tree)
+    code, ran, out = _run(tree)
+    assert code == 0 and ran[0].endswith(" --sec LOCK_HELD=yes") and "SKIPPED" not in out
+    free = subprocess.run(["/usr/bin/flock", "-n", str(lock), "true"], check=False)
+    assert free.returncode == 0  # left as it was
+
+
+def test_outside_the_sec_hours_the_venue_load_is_not_even_asked(tree: dict) -> None:
+    code, ran, out = _run(tree, hm="1200", units="grid-d1-venue-load-full.service loaded active running x")
+    assert code == 0 and ran[0].endswith(" LOCK_HELD=no") and "SKIPPED" not in out
+    assert not Path(f"{tree['log']}.systemctl").exists()
+
+
+def test_the_rate_arithmetic_in_the_script_matches_the_module() -> None:
+    from analysis import d1_edgar_headers as HD
+
+    script = SCRIPT.read_text()
+    assert "one request a second" in script and HD.SEC_INTERVAL_S == 1.0
+    assert "--sec-interval" not in script  # the script takes the module's default

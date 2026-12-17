@@ -87,7 +87,8 @@ from analysis import evidence_envelope as E
 from ingestion.d1_forward import reader as RD
 
 CARD_SCHEMA = "d1-research-card/1"
-RULES_VERSION = "d1-research-cards-v1"
+RULES_VERSION = "d1-research-cards-v3"  # v2: clock 1 from an EVENT_TIME link; v3: links that disagree give none
+EVENT_TIMES_DISAGREE = "EVENT_TIME_LINKS_DISAGREE"
 CARD = "CARD"
 ABSTENTION = "ABSTENTION"
 FAMILIES = ("D1-F1", "D1-F2")
@@ -273,6 +274,23 @@ def read_moves(engine: Any, histories: Iterable[E.EventHistory], at: datetime, a
     return out
 
 
+def _event_time(h: E.EventHistory) -> dict:
+    """Clock 1, the event date: from the ``EVENT_TIME`` links (the filing's own period of report, read from bytes
+    its row commits to; ``analysis/d1_edgar_headers.py``), else unknown with the envelope's basis.
+
+    A revised event has a link per version. Links that read a date and disagree give no date
+    (``EVENT_TIME_LINKS_DISAGREE``; note 3 on #1751): neither version wins by order. Otherwise the last-known link
+    that read the date is shown; with no date read, the last-known link says why."""
+    got = h.links_of(E.EVENT_TIME)
+    if not got:
+        return {"value": None, "basis": DE.BASIS["event_time"], "link_id": None}
+    dated = [y for y in got if y.body["effective"]["value"] is not None]
+    if len({y.body["effective"]["value"] for y in dated}) > 1:
+        return {"value": None, "basis": EVENT_TIMES_DISAGREE, "link_id": None}
+    x = max(dated or got, key=lambda y: (y.known_at, y.link_id))
+    return {"value": x.body["effective"]["value"], "basis": x.body["basis"], "link_id": x.link_id}
+
+
 def card_of(h: E.EventHistory, cutoff: datetime, moved: Mapping[str, Any] | None = None) -> dict:
     """The research record (card or abstention) of one envelope history at ``cutoff`` (module docstring). Every
     version and link it uses must be known by ``cutoff``, and a move read (``moved``) must have been read by it."""
@@ -323,7 +341,8 @@ def card_of(h: E.EventHistory, cutoff: datetime, moved: Mapping[str, Any] | None
         "inferred_links": [{"link_id": x.link_id, "kind": x.kind, "ids": list(x.ids), "basis": x.body["basis"],
                             "known_at": x.known_at} for x in h.links],
         "catalyst": {"filing_acceptance": first, "basis": DE.BASIS["first_public"],
-                     "day0": (sec.body["decision"].get("day0") if sec else None)},
+                     "day0": (sec.body["decision"].get("day0") if sec else None),
+                     "event_time": _event_time(h)},
         "already_moved": (dict(moved) if moved is not None else
                           {"value": None, "state": NOT_READ,
                            "basis": "PRICED_ONLY_FOR_AN_EVENT_READ_AT_D" if reasons else "NOT_READ"}),
@@ -400,7 +419,7 @@ def main(argv: Iterable[str] | None = None, *, engine: Any = None, accepted: Seq
             root = ST.run_dir()
         except (ST.D1StoreError, ValueError):  # unset, or the service settings do not load here
             root = None
-    links, link_problems = DE.decision_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
+    links, link_problems = DE.all_links(root, at, accepted) if root is not None else ({}, ["NO_RUN_DIR"])
     histories = list(DE.read_histories(engine, lo, hi, at, accepted, links=links))
     records = cards(histories, at, read_moves(engine, histories, at, accepted))
     code = ST.code_identity(CODE)
