@@ -37,7 +37,7 @@ the last-known one is shown; if they do not all say the same (ids, basis and dec
 | horizons | +5 and +20 sessions, entry at the open of day +1, exit at the close (§5.1) |
 | mechanism | the family and its 8-K Items (the F2 item set is recorded, §5.1) and a one-line statement; the **chain** of four steps (filing visible, D1 family, security at D, day-0 move at D), each with what it requires, the records it rests on, ``CONFIRMED``, ``BROKEN`` or ``PENDING`` at the cutoff, and ``because`` (the abstention reasons that broke it); the **counterexamples** known by the cutoff (a revised filing, disagreeing links or dates, a move that does not reproduce, an 8-K/A taken to amend it); no second-order path (D0 §5.1 has none in v1); and ``causal_claim`` false: a link is never causal evidence (#1130 item 3) |
 | observations | every visible filing version: version id, URL, content hash, and its clocks |
-| inferred links | every link, with its kind, **class** (observed, reference, ownership, financing or inferred; #1130 item 2), ids, basis, ``known_at``, what it is effective for, and when it held: from ``known_at`` until a later link of its kind, or open at the cutoff |
+| inferred links | every link, with its kind, **class** (observed, reference, ownership, financing or inferred; #1130 item 2), ids, basis, ``known_at``, what it is effective for, and when it held: from ``known_at`` until a later link of its kind replaced it, or open at the cutoff. ``AMENDED_BY`` accumulates (two 8-K/As may each be taken to amend one 8-K), so one closes only at a later link naming the same amendment |
 | catalyst | the filing itself: acceptance (the SEC-public proxy, §2.1) and day 0 |
 | already moved | C₀/P₋₁ − 1 on adjusted closes (§5.6), read **at D** through the qualified reader with the identity run's own rule (``d1_forward_universe.day0_move``), with each bar's content hash; see below |
 | priced in | ``UNKNOWN``: no point-in-time consensus or option-implied move exists for D1 (§5.1's default) |
@@ -216,7 +216,9 @@ def abstention_reasons(h: E.EventHistory) -> list[dict]:
 def _amendment_line(h: E.EventHistory, form: str | None) -> dict:
     """"The filing is an amendment, or an 8-K/A amends it" (#1761 note 1). ``TRIGGERED`` only for the filing being
     an 8-K/A, or for an ``AMENDED_BY`` link whose inference is settled (one candidate of the same filer and
-    period). An ambiguous or unverified inference is not a fact: it stays ``NOT_CHECKED``, with its bases shown."""
+    period). An ambiguous or unverified inference is not a fact: it stays ``NOT_CHECKED``, with its bases shown.
+    With a settled and an unsettled one together, the line is ``TRIGGERED`` and ``amended_by`` lists only the
+    settled amendment(s); the unsettled ones still appear among the card's counterexamples, each with its basis."""
     cond = "the filing is an amendment, or an 8-K/A amends it"
     if form == "8-K/A":
         return {"condition": cond, "state": TRIGGERED, "basis": "THE_FILING_IS_AN_8K_A"}
