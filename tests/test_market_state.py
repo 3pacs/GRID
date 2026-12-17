@@ -1,4 +1,4 @@
-"""intelligence.regime.market_state: the standardized daily market-state record (market-state/4).
+"""intelligence.regime.market_state: the standardized daily market-state record (market-state/5).
 
 Fixture: real ``raw_series`` + ``source_catalog`` on in-memory SQLite, every row backfilled by one pull (the way
 griddb looks), plus a few rows pulled later to prove a later publication never changes an earlier record.
@@ -90,7 +90,7 @@ CAL = {"cpi": [date(2025, 6, 11), date(2025, 7, 15)], "fomc": [date(2025, 6, 18)
 def test_record_is_complete_and_every_reading_is_standardized(engine):
     _seed(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/4" and st["baseline_rule"] == "trailing-robust/1"
+    assert st["rule"] == "market-state/5" and st["baseline_rule"] == "trailing-robust/1"
     assert st["freshness_rule"] == "max-age/1" and st["coverage"]["stale"] == 0
     missing = {k: v.get("reason") for k, v in st["variables"].items() if v["status"] != "ok"}
     # No vintages stored in this fixture: the three news variables are unavailable, not guessed. No DGS2 or KXFED
@@ -140,6 +140,27 @@ def test_net_liquidity_is_walcl_minus_tga_minus_rrp_in_millions_as_of_each_walcl
     assert M.net_liquidity(walcl, pd.Series(dtype=float), rrp).empty
 
 
+def test_record_carries_flow_events_beside_an_unchanged_events_block(engine):
+    """market-state/5 (#1310): the flow dates sit under their own key, so ``events`` still speaks of releases only."""
+    day = date(2025, 6, 20)                      # a quad witching: no release is scheduled in CAL that day
+    st = M.compute_market_state(engine, day, calendar=CAL).to_dict()
+    assert st["events"] == M.events_state(day, CAL) and st["events"]["scheduled_day"] is False
+    flow = st["flow_events"]
+    assert flow["rule"] == "flow-calendar/1" and flow["status"] == "ok"
+    assert flow["today"] == ["opex_monthly", "quad_witching"]
+    assert flow["release_coverage"]["covers_to"] == {k: max(v).isoformat() for k, v in CAL.items()}
+    json.dumps(st, default=str)                  # the block is plain JSON, like the rest of the record
+
+
+def test_a_flow_calendar_failure_reads_unavailable_and_never_sinks_the_record(engine, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("calendar")
+    monkeypatch.setattr(M.FC, "flow_state", boom)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
+    assert st["flow_events"] == {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: RuntimeError"}
+    assert st["events"]["status"] == "ok" and st["coverage"]["total"] == len(M.VARIABLES)
+
+
 def test_events_today_next_and_coverage():
     ev = M.events_state(date(2025, 6, 11), CAL)
     assert ev["today"] == ["cpi"] and ev["scheduled_day"] is True
@@ -167,7 +188,7 @@ def test_storage_is_insert_only_unless_replace(engine):
     assert M.store_market_state(engine, st, replace=M.MarketStateReplacement("test: recompute", "test-run")) is True
     with engine.connect() as c:
         rows = c.execute(text("SELECT as_of_date, rule, record FROM market_state_daily")).fetchall()
-    assert len(rows) == 1 and rows[0][1] == "market-state/4"
+    assert len(rows) == 1 and rows[0][1] == "market-state/5"
     assert json.loads(rows[0][2])["as_of"] == AS_OF.isoformat()
 
 

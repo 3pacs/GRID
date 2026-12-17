@@ -1,4 +1,4 @@
-# Market-state record (market-state/4)
+# Market-state record (market-state/5)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -327,6 +327,7 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | news | news_uncertainty, equity_news_uncertainty | USEPUINDXD, WLEMUINDXD: 7-day mean of days t-9..t-3, as FRED showed them on t | daily fast |
 | news | news_first_print | USEPUINDXD: newest weekday first print, compared only with past first prints | daily fast |
 | events | today, next, within_14d | FRED release dates (CPI, PPI, NFP, GDP, PCE, retail sales) + Fed calendar (FOMC) | — |
+| flow_events (market-state/5) | today, next, within_14d, fomc_blackout, release_coverage | rule-derived on the pinned XNYS sessions (`intelligence/regime/flow_calendar.py`, flow-calendar/1); see "Flow dates" | — |
 | news_shock | elevated_uncertainty / not_elevated | news_first_print z ≥ 2; calendar co-occurrence separate, attribution unverified | — |
 | rates | ust_2y_change_5d (market-state/3) | DGS2, change over 5 sessions | daily fast |
 | policy | fed_path_next_meeting, fed_path_change_5d (market-state/3) | Kalshi KXFED strike ladder for the next FOMC meeting (`intelligence/regime/policy_path.py`); change within one meeting's contract | daily fast |
@@ -340,6 +341,52 @@ Pending (listed in every record as `pending`): release surprise (no consensus so
 
 A variable with some history but less than its baseline needs is `no_baseline`: value and observation date, no z or
 label. Dealer gamma reads that way until ~120 sessions of registered captures exist (around spring 2027).
+
+## Flow dates (flow-calendar/1, market-state/5, #1310)
+
+`flow_events` holds the dates that move positioning and flows. It is a separate key, so `events` keeps its meaning:
+`scheduled_day`, `next` and `within_14d` there still speak of macro releases only. Code:
+`intelligence/regime/flow_calendar.py` (pure), fed by `market_state.session_table()`.
+
+Every kind is derived from a rule and counted on the record's pinned XNYS sessions (`freshness_calendar`), never
+read from a published schedule. A date the session table cannot derive is left out and its kind is listed in
+`no_next`; it is never guessed.
+
+| Kind | Rule |
+|---|---|
+| `opex_monthly` | third Friday of the month; the session before when that Friday is closed (Good Friday, Juneteenth) |
+| `quad_witching` | the March, June, September and December `opex_monthly` days; the S&P quarterly rebalance takes effect after that close |
+| `vix_expiry` | Cboe's rule: the Wednesday 30 days before the third Friday of the following month; the session before that Wednesday when it or that Friday is closed |
+| `month_end`, `quarter_end` | the last session of the month; of March, June, September and December |
+| `market_holiday` | a weekday with no session |
+| `half_day` | a session shorter than 6.5 hours |
+
+| Field | Meaning |
+|---|---|
+| `today` | the kinds that fall on `as_of` |
+| `next` | per kind, its first later date and `days_away`, looked for to the end of the session table |
+| `no_next` | kinds with no later date inside the session table |
+| `within_14d` | every flow date in the next 14 days |
+| `fomc_blackout` | `in_blackout` (with `meeting`, `start`, `end`), `not_in_blackout` (with the next window's start) or `unknown` |
+| `release_coverage` | per release list in `config/econ_release_dates.json`, the last date it holds; `ended` names the lists with no date after `as_of`; status `ok`, `partial` or `stale` |
+
+- **Blackout basis.** The window runs from the second Saturday before a meeting to the day after the meeting ends
+  (the FOMC's external-communications policy, in this form since January 2017): a Thursday after a Wednesday
+  statement, a Friday after a Thursday one. GRID stores each meeting's statement day only, so the meeting is assumed
+  to start the day before it; every reading says so in `basis`. Meetings before 2017 get no window. The policy's
+  one-day-early start when the second Friday before a meeting is a federal holiday is not modelled; no stored
+  meeting from 2017 on meets it.
+- **Backfilled rows.** The session table is the calendar as known now. A forward record lists what was known that
+  day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09).
+- **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, and the FOMC list runs
+  to 2027-11-17 while the six FRED lists end in December 2026. From January 2027 `events.status` stays `ok` with no
+  CPI, PPI, payrolls, GDP, PCE or retail-sales date ahead. `release_coverage` shows it sooner: on the checked-in
+  file it reads `partial` from 2026-12-04, the last payrolls date, and all six FRED lists have ended from
+  2026-12-23. Rebuilding
+  the file (`scripts/build_econ_release_dates.py`, a FRED read) is the fix; it is not part of this change.
+- **Not included.** The Treasury refunding and auction schedule and official release times of day: each needs a
+  published source, not a rule.
+- Rows written before market-state/5 have no `flow_events`.
 
 ## News and vintages
 

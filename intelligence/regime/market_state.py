@@ -64,6 +64,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.regime import flow_calendar as FC
 from intelligence.regime import policy_path as PP
 from intelligence.regime.baseline import BASELINE_RULE, standardize_last, window_for
 from store.observations import MixedSourceError, PublicationLag, read_window_known_at
@@ -75,7 +76,10 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 # market-state/4 = market-state/3 plus two cross-asset state variables (#1311): the variance risk premium (VIX squared
 # minus SPY's trailing realized variance) and the 60-session stock-bond return correlation (SPY against TLT). Breadth
 # is listed in PENDING until a known-at constituent price panel exists.
-RECORD_RULE = "market-state/4"
+# market-state/5 = market-state/4 plus the ``flow_events`` block (#1310, intelligence/regime/flow_calendar.py): the
+# rule-derived market-flow dates (monthly expiry, quad witching, VIX expiry, month and quarter end, exchange holidays
+# and half-days), the FOMC blackout window and how far each release list runs. ``events`` is unchanged.
+RECORD_RULE = "market-state/5"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -975,6 +979,28 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
     return _xnys_cache
 
 
+_session_table_cache: tuple[Any, FC.SessionTable] | None = None
+REGULAR_SESSION = timedelta(hours=6, minutes=30)
+
+
+def session_table() -> FC.SessionTable:
+    """The pinned XNYS sessions with their early closes, for the flow calendar (same parts as ``xnys_sessions``)."""
+    global _session_table_cache
+    pinned = xnys_sessions()
+    # Keyed on the xnys_sessions() result itself, so resetting that cache rebuilds this table with it.
+    if _session_table_cache is None or _session_table_cache[0] is not pinned:
+        from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
+        from ingestion.market_calendar import SessionManifest
+
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        if (manifest.start, manifest.end, manifest.days) != pinned[:3]:
+            raise ValueError("the session table and xnys_sessions() read different calendars")
+        early = frozenset(day for day, s in zip(manifest.days, manifest.sessions)
+                          if s.closes - s.opens < REGULAR_SESSION)
+        _session_table_cache = (pinned, FC.SessionTable(manifest.start, manifest.end, manifest.days, early))
+    return _session_table_cache[1]
+
+
 def sessions_after(obs_date: date, as_of: date) -> tuple[int, bool]:
     """NYSE sessions strictly after ``obs_date`` up to and including ``as_of``, and whether that is a lower bound.
 
@@ -1067,6 +1093,7 @@ class MarketState:
     as_of: date
     variables: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, Any] = field(default_factory=dict)
+    flow_events: dict[str, Any] = field(default_factory=dict)
     news_shock: dict[str, Any] = field(default_factory=dict)
     gamma_state: dict[str, Any] = field(default_factory=dict)
     policy_response: dict[str, Any] = field(default_factory=dict)
@@ -1089,6 +1116,7 @@ class MarketState:
             "availability": "date-bounded with source-specific availability rules; modeled-lag backfills may use revised vintages",
             "variables": self.variables,
             "events": self.events,
+            "flow_events": self.flow_events,
             "news_shock": self.news_shock,
             "gamma_state": self.gamma_state,
             "policy_response": self.policy_response,
@@ -1159,6 +1187,11 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     state.spy_basis = reads.spy_basis
     cal = load_calendar() if calendar is None else calendar
     state.events = events_state(as_of, cal)
+    try:
+        state.flow_events = FC.flow_state(as_of, session_table(), cal)
+    except Exception as exc:  # the block reports unknown; it never sinks the record
+        log.warning("market_state: flow calendar failed at {d}: {e}", d=as_of, e=str(exc))
+        state.flow_events = {"rule": FC.FLOW_RULE, "status": "unavailable", "reason": f"error: {type(exc).__name__}"}
     state.news_shock = news_shock(state.variables.get("news_first_print", {}),
                                   reads.first_print_obs.get("USEPUINDXD"), cal)
     state.gamma_state = gamma_state(reads.gex_rows(), as_of)
