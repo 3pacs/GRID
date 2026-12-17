@@ -306,6 +306,39 @@ The load must land before B₀, not only before W₀. Otherwise the burn-in's ev
 - `unnamed_deciding_files`: none known; the reviewer confirms;
 - `reviewed_commit`, `verdict`, `verdict_url`, `reviewer_session`.
 
+### 7.1 `d1-venue-history-v3` (`ingestion/d1_forward/venue_history_v3.py`): 1994–1995 headers
+
+**Why.** The first full load under v2 (`venue_history-load-20261217T053729Z-9c2adcff`) recorded 204 `HeaderError` failures, all "no SGML header". Every one is a 1994 or 1995 8-A12B, 8-A12B/A, 10-12B or 10-12B/A. Those years' `.hdr.sgml` pages wrap the header in `<IMS-HEADER>` instead of `<SEC-HEADER>`. Of the 204 pages, 203 were read on 2026-12-17: each holds exactly one `<IMS-HEADER>` block with the same SGML tags and no `ACCEPTANCE-DATETIME`, and v2's own `parse_hdr_sgml` reads every block. The last page returned SEC 5xx twice. The same run's 79 `BackfillError` failures are SEC 502 and 504 responses after four retries. They need no code change, only a retry.
+
+**A new file, so no qualified hash changes.** `venue_history.py` and every file the qualified-versions record pins stay byte for byte. v3 imports v2 and adds one path. Its `CODE` is `venue_history_v3.py` plus v2's `CODE`. No producer's entry names the new file, so merging it stops nothing. v3's rows read `UNPROVEN` until a reviewer qualifies `d1-venue-history-v3` under §10.7 and it is added to the record.
+
+**What v3 does, per filing:**
+1. v2's `fetch_venue_filing`, unchanged. Wherever it returns a row, v3 returns exactly v2's row, raw bytes, basis and `date_only`, with the same requests in the same order. This is tested on every real page of both versions' fixtures and on synthetic index-headers and `<SEC-HEADER>` pages. It was also measured on the 213 real filings of the v2 qualification sample.
+2. Only when v2 refuses, and the `.hdr.sgml` page it read has no `<SEC-HEADER>` and exactly one `<IMS-HEADER>` block, v3 takes the IMS path:
+   - the block's text is read by v2's `parse_hdr_sgml`, with the same refusals, the same `sic_code` rule and the same date-only instant and marker;
+   - the primary document is v2's, through `LV.document_url` (the full submission `.txt` for these filings), read by `venue_reading` under the same `RULE_VERSION`;
+   - `source_url` is the `.hdr.sgml` URL, and `body_sha256` hashes the page's own bytes followed by the document's bytes;
+   - the `fetched` line's basis is `hdr.sgml/ims`.
+3. Anything else is v2's failure, recorded unchanged.
+
+**The rest is v2's.** These come through v2's own functions:
+- the companies, links and selection;
+- the date-only guard, which refuses a date-only filing within a year of `--until`;
+- the order of a run: a `load` refuses unless `dirty` is `false`, then the input checks, and only then the sweep;
+- idempotence: an accession stored by any version is never fetched again, so no key gets a second version.
+
+v3 writes under `producer: venue_history`, so its run record and run lock are v2's (`<run dir>/venue_history/`). A v3 run therefore never overlaps a v2 run, and the SEC-header step's `venue_open` check sees it.
+
+**`--retry-of RUN_ID`** reads only the CIKs in that run's `run_end.incomplete_ciks`. It refuses unless that run is a `venue_history` load that ended `OK` or `PARTIAL`, with the same `--company-list` and `--until`. A `BLOCKED` or `FAILED` run did not read every CIK. The narrowing only saves requests.
+
+**The record entry it needs once qualified** (do not add it before the verdict):
+- `version`: `d1-venue-history-v3`; `kind`: `producer`; `producer`: `venue_history`;
+- `named_files`: every file of `venue_history_v3.CODE`, each with its sha256 at the reviewed commit. The 11 files shared with v2 carry v2's recorded hashes.
+- `unnamed_deciding_files`: none known; the reviewer confirms;
+- `reviewed_commit`, `verdict`, `verdict_url`, `reviewer_session`.
+
+`tests/test_d1_forward_qualified_versions.py` pins the record's versions to the code's. The PR that records v3 adds `venue_history_v3` to that check.
+
 ## 8. Not built here
 
 - **The timers** (plan §6 items 4–6), **reviewer qualification** of each producer version (§10.7), and **the burn-in** (item 9) are each a separate owner approval.
