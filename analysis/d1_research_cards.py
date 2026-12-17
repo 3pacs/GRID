@@ -35,7 +35,7 @@ the last-known one is shown; if they do not all say the same (ids, basis and dec
 |---|---|
 | instrument | the linked Tiingo permanent id, with the link's id, basis and ``known_at`` |
 | horizons | +5 and +20 sessions, entry at the open of day +1, exit at the close (§5.1) |
-| mechanism | the family and its 8-K Items (the F2 item set is recorded, §5.1) and a one-line statement; the **chain** of four steps (filing visible, D1 family, security at D, day-0 move at D), each with what it requires, the records it rests on, and ``CONFIRMED``, ``BROKEN`` or ``PENDING`` at the cutoff; the **counterexamples** known by the cutoff (a revised filing, disagreeing links or dates, a move that does not reproduce, an 8-K/A taken to amend it); no second-order path (D0 §5.1 has none in v1); and ``causal_claim`` false: a link is never causal evidence (#1130 item 3) |
+| mechanism | the family and its 8-K Items (the F2 item set is recorded, §5.1) and a one-line statement; the **chain** of four steps (filing visible, D1 family, security at D, day-0 move at D), each with what it requires, the records it rests on, ``CONFIRMED``, ``BROKEN`` or ``PENDING`` at the cutoff, and ``because`` (the abstention reasons that broke it); the **counterexamples** known by the cutoff (a revised filing, disagreeing links or dates, a move that does not reproduce, an 8-K/A taken to amend it); no second-order path (D0 §5.1 has none in v1); and ``causal_claim`` false: a link is never causal evidence (#1130 item 3) |
 | observations | every visible filing version: version id, URL, content hash, and its clocks |
 | inferred links | every link, with its kind, **class** (observed, reference, ownership, financing or inferred; #1130 item 2), ids, basis, ``known_at``, what it is effective for, and when it held: from ``known_at`` until a later link of its kind, or open at the cutoff |
 | catalyst | the filing itself: acceptance (the SEC-public proxy, §2.1) and day 0 |
@@ -79,6 +79,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from analysis import d1_edgar_headers as HD
 from analysis import d1_event_envelopes as DE
 from analysis import d1_forward_rules as FR
 from analysis import d1_forward_universe as FU
@@ -87,9 +88,12 @@ from analysis import evidence_envelope as E
 from ingestion.d1_forward import reader as RD
 
 CARD_SCHEMA = "d1-research-card/1"
-RULES_VERSION = "d1-research-cards-v4"  # v2: clock 1 from EVENT_TIME; v3: disagreeing dates give none; v4: below
+RULES_VERSION = "d1-research-cards-v5"  # v2: clock 1 from EVENT_TIME; v3: disagreeing dates give none; v4: below
 #: v4 (#1130 items 2 and 3): each link's class and validity, the mechanism chain with what each step requires and
 #: its state, the counterexamples known by the cutoff, and an 8-K/A naming this event in its invalidation.
+#: v5 (#1761 review): only a settled AMENDED_BY (one candidate, same period) triggers the amendment invalidation;
+#: an AMENDED_BY link closes only at a later one naming the same amendment; a non-reproduced move rests on its bars;
+#: each broken chain step says which abstention reasons broke it.
 EVENT_TIMES_DISAGREE = "EVENT_TIME_LINKS_DISAGREE"
 CARD = "CARD"
 ABSTENTION = "ABSTENTION"
@@ -209,6 +213,27 @@ def abstention_reasons(h: E.EventHistory) -> list[dict]:
     return out
 
 
+def _amendment_line(h: E.EventHistory, form: str | None) -> dict:
+    """"The filing is an amendment, or an 8-K/A amends it" (#1761 note 1). ``TRIGGERED`` only for the filing being
+    an 8-K/A, or for an ``AMENDED_BY`` link whose inference is settled (one candidate of the same filer and
+    period). An ambiguous or unverified inference is not a fact: it stays ``NOT_CHECKED``, with its bases shown."""
+    cond = "the filing is an amendment, or an 8-K/A amends it"
+    if form == "8-K/A":
+        return {"condition": cond, "state": TRIGGERED, "basis": "THE_FILING_IS_AN_8K_A"}
+    back = h.links_of(E.AMENDED_BY)
+    settled = sorted(i for x in back if x.body["basis"] == HD.AMENDS_ONE for i in x.ids)
+    if settled:
+        return {"condition": cond, "state": TRIGGERED, "amended_by": settled,
+                "basis": (f"an 8-K/A of the same filer and period is recorded and it is the only candidate "
+                          f"({HD.AMENDS_ONE}; inferred: an 8-K/A does not name the filing it amends)")}
+    if back:
+        return {"condition": cond, "state": NOT_CHECKED, "amended_by": sorted(i for x in back for i in x.ids),
+                "basis": ("an 8-K/A of the same filer may amend it, not settled: "
+                          + ", ".join(sorted({x.body["basis"] for x in back})))}
+    return {"condition": cond, "state": NOT_CHECKED,
+            "basis": "no 8-K/A known by the cutoff is taken to amend it; one not yet read may"}
+
+
 def _invalidation(h: E.EventHistory, sec: E.Link | None) -> list[dict]:
     def state(cond: bool | None) -> str:
         return NOT_CHECKED if cond is None else TRIGGERED if cond else NOT_TRIGGERED
@@ -217,11 +242,7 @@ def _invalidation(h: E.EventHistory, sec: E.Link | None) -> list[dict]:
     return [
         {"condition": "a second version of the filing becomes visible (revised input, §10.9 rule 3)",
          "state": state(h.revised if h.current else None)},
-        {"condition": "the filing is an amendment, or an 8-K/A amends it",
-         "state": TRIGGERED if form == "8-K/A" or h.links_of(E.AMENDED_BY) else NOT_CHECKED,
-         "basis": ("an 8-K/A of the same filer and period is recorded (AMENDED_BY, inferred: an 8-K/A does not name "
-                   "the filing it amends)" if h.links_of(E.AMENDED_BY) else
-                   "no 8-K/A known by the cutoff is taken to amend it; one not yet read may")},
+        _amendment_line(h, form),
         {"condition": "the identity run at D links no single listed security",
          "state": state(None if sec is None else not sec.ids)},
         {"condition": "the event was not read at D (outside the universe, not eligible, or an input not proven by D)",
@@ -301,17 +322,23 @@ def _event_time(h: E.EventHistory) -> dict:
     return {"value": x.body["effective"]["value"], "basis": x.body["basis"], "link_id": x.link_id}
 
 
+#: Link kinds of which several stand at once: two different 8-K/As may each be taken to amend one 8-K.
+ACCUMULATING = (E.AMENDED_BY,)
+
+
 def _links_shown(h: E.EventHistory) -> list[dict]:
     """Every link with its class (#1130 item 2) and when it held: from its ``known_at`` until the next link of the
-    same kind was known, or open at the cutoff."""
+    same kind was known (for an accumulating kind, the next one naming the same ids), or open at the cutoff."""
     out = []
     for x in h.links:
-        later = sorted(y.known_at for y in h.links_of(x.kind) if y.known_at > x.known_at)
+        later = sorted(y.known_at for y in h.links_of(x.kind) if y.known_at > x.known_at
+                       and (x.kind not in ACCUMULATING or y.ids == x.ids))
         out.append({"link_id": x.link_id, "kind": x.kind, "class": x.link_class, "ids": list(x.ids),
                     "basis": x.body["basis"], "known_at": x.known_at,
                     "effective": {"value": x.body["effective"]["value"], "basis": x.body["effective"]["basis"]},
                     "valid": {"from": x.known_at, "until": later[0] if later else None,
-                              "until_basis": "A_LATER_LINK_OF_THIS_KIND" if later else OPEN_AT_CUTOFF}})
+                              "until_basis": (OPEN_AT_CUTOFF if not later else "A_LATER_LINK_WITH_THE_SAME_IDS"
+                                              if x.kind in ACCUMULATING else "A_LATER_LINK_OF_THIS_KIND")}})
     return out
 
 
@@ -320,6 +347,10 @@ def _chain(h: E.EventHistory, sec: E.Link | None, moved: Mapping[str, Any] | Non
     """The direct mechanism, step by step (#1130 item 3): what each step requires, the record it rests on, and its
     state at the cutoff. ``CONFIRMED`` holds, ``BROKEN`` does not, ``PENDING`` is not known yet."""
     why = {r["reason"] for r in reasons}
+
+    def because(*codes: str) -> list[str]:  # the abstention reasons that broke a step (#1761 note 4)
+        return [c for c in REASONS if c in why and c in codes]
+
     cur = h.current
     et = cur.content["event_type"] if cur else None
     filing = (BROKEN if cur is None or h.revised else CONFIRMED)
@@ -333,27 +364,38 @@ def _chain(h: E.EventHistory, sec: E.Link | None, moved: Mapping[str, Any] | Non
         move = PENDING
     else:
         move = BROKEN if MOVE_NOT_REPRODUCED in why else CONFIRMED if moved["reproduced"] else BROKEN
-    return [
+    steps = [
         {"step": "FILING_VISIBLE", "requires": "exactly one version of the filing proven visible by the cutoff",
-         "rests_on": [v.version_id for v in h.versions], "state": filing},
+         "rests_on": [v.version_id for v in h.versions], "state": filing,
+         "because": because(NO_VISIBLE_VERSION, REVISED_INPUT)},
         {"step": "D1_FAMILY", "requires": "an 8-K whose Items put it in D1-F1 or D1-F2 (D0 5.1)",
-         "rests_on": [cur.version_id] if cur else [], "state": family},
-        {"step": "SECURITY_AT_D", "requires": "one listed security, read at D by the session's decision log",
-         "rests_on": [x.link_id for x in h.links_of(E.SECURITY)], "state": security},
+         "rests_on": [cur.version_id] if cur else [], "state": family, "because": because(NOT_AN_8K, NOT_A_D1_FAMILY)},
+        {"step": "SECURITY_AT_D", "requires": ("one listed security linked by the session's decision log, and the "
+                                               "event read at D with it (class READ)"),
+         "rests_on": [x.link_id for x in h.links_of(E.SECURITY)], "state": security,
+         "because": because(SECURITY_LINKS_DISAGREE, NO_SECURITY_AT_D, NOT_READ_AT_D)},
         {"step": "DAY0_MOVE_AT_D", "requires": "the day-0 move reproduces at D, non-zero, on the decision's day 0",
-         "rests_on": [b["content_sha256"] for b in moved["bars"] if b.get("content_sha256")] if moved else [],
-         "state": move},
+         "rests_on": _bar_hashes(moved), "state": move,
+         "because": because(MOVE_NOT_REPRODUCED) or ([f"MOVE_{moved['state']}"] if move == BROKEN and moved else [])},
     ]
+    return steps
 
 
-def _counterexamples(h: E.EventHistory, reasons: Sequence[Mapping[str, Any]]) -> list[dict]:
-    """What known by the cutoff argues against the setup: each with the record it rests on."""
+def _bar_hashes(moved: Mapping[str, Any] | None) -> list[str]:
+    return [b["content_sha256"] for b in moved["bars"] if b.get("content_sha256")] if moved else []
+
+
+def _counterexamples(h: E.EventHistory, reasons: Sequence[Mapping[str, Any]],
+                     moved: Mapping[str, Any] | None = None) -> list[dict]:
+    """What known by the cutoff argues against the setup: each with the records it rests on."""
     out = []
     if h.revised:
         out.append({"kind": REVISED_INPUT, "rests_on": [v.version_id for v in h.versions]})
     for r in reasons:
-        if r["reason"] in (SECURITY_LINKS_DISAGREE, MOVE_NOT_REPRODUCED):
+        if r["reason"] == SECURITY_LINKS_DISAGREE:
             out.append({"kind": r["reason"], "rests_on": [x.link_id for x in h.links_of(E.SECURITY)]})
+        elif r["reason"] == MOVE_NOT_REPRODUCED:  # the bars read at D, as the chain's move step (#1761 note 3)
+            out.append({"kind": r["reason"], "rests_on": _bar_hashes(moved)})
     et = _event_time(h)
     if et["basis"] == EVENT_TIMES_DISAGREE:
         out.append({"kind": EVENT_TIMES_DISAGREE, "rests_on": [x.link_id for x in h.links_of(E.EVENT_TIME)]})
@@ -406,7 +448,7 @@ def card_of(h: E.EventHistory, cutoff: datetime, moved: Mapping[str, Any] | None
                       "statement": MECHANISM.get(family) if family else None, "basis": "D0_5_1_FAMILY",
                       "chain": _chain(h, sec, moved, reasons),
                       "second_order": {"steps": [], "basis": NO_SECOND_ORDER},
-                      "counterexamples": _counterexamples(h, reasons),
+                      "counterexamples": _counterexamples(h, reasons, moved),
                       "causal_claim": {"value": False, "basis": NOT_CAUSAL}},
         "observations": [
             {"kind": "SEC_8K", "version_id": v.version_id, "url": v.content["source"]["url"],
