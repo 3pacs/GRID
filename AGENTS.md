@@ -80,6 +80,32 @@ evidence and live use. `store.observations.read_window_known_at`, with
 `as_of_ts` for an instant, is one receipt-aware reader; another store
 qualifies when it proves an equivalent receipt contract.
 
+## Reading and running the data (owner, 2026-12-16)
+
+The owner, 2026-12-16: "i want all the different agents to be able to run all the gex/grid data and have access
+to all of it. its just data on there, no live trading anyways". The same day: "just say its partial and keep
+going. lets see what we can do with what we have instead of waiting for perfect conditions".
+
+- Any fleet agent may read GRID's stores on the server and run tests, replays and analysis on them without
+  asking for each run. Work in a folder you made, under processes you started.
+- Read the database read-only: `PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=60000"
+  psql -X -d griddb`. The server login can write, so read-only is the reader's job. Other databases on the
+  same server are not GRID's: never connect to them.
+- Where things are: the Reference Index in `CLAUDE.md` for each subsystem and its ledger, `docs/MODULE_INVENTORY.md`
+  for code. The map of server paths, the GEX stores and the forward records is private; it is in the gex
+  repository's `README.md`, "Data and analysis map".
+- Before testing a trading rule, look it up: `docs/reference/RESEARCH_FINDINGS.md`
+  (`GET /api/v1/research/findings`). A second test of a closed question spends data.
+- Show data that is incomplete with a label that says so (partial, estimate, delayed) rather than withhold
+  it. A label never upgrades: `docs/reference/AVAILABILITY_CONTRACT.md` still decides what a missing, modelled
+  or stale number may be called.
+- The statement names reading and running. It does not name merges, releases, restarts, migrations,
+  activations, ingestion, backfills, scheduler changes, production writes, paid providers or trading.
+  "Preserve the system's guarantees" and "Deployment and handoff" stand as written for all of those.
+- A registered trial is read only as its registration allows before its look, and a holdout store only by
+  its registered use. Access to the data does not change what counts as a look.
+- This repository is public. Results written here carry no private values, paths, account details or names.
+
 ## Development and verification
 
 - Use the project's `.venv` and current dependency contracts. Python 3.14 setup
