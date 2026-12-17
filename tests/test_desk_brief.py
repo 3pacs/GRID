@@ -347,6 +347,107 @@ def test_paper_record_refuses_wrong_schema_or_not_paper(tmp_path):
     assert S.paper_record(_paper(tmp_path, paper_only=False), "post_close", POST).status == "unknown"
 
 
+def _spent(mid, result, looked_at, **look):
+    stats = look.pop("stats", {"n": 100, "mean_r": 0.12, "null_mean_r": 0.0, "excess_mean_r": 0.12})
+    return {"module_id": mid, "name": mid, "trades": 120, "grades": {"graded": 100}, "stats": stats,
+            "look": {"id": mid.replace("/", "-"), "status": "SPENT", "have": 100, "need": 100, "unit": "graded days",
+                     "result": result, "looked_at": looked_at, **look}}
+
+
+def test_paper_record_without_a_month_is_unchanged(tmp_path):
+    sec = S.paper_record(_paper(tmp_path), "post_close", POST)
+    assert "measure" not in sec.facts and not any("desk measure" in line for line in sec.lines)
+
+
+def test_desk_measure_with_no_spent_look_is_zero_and_says_so(tmp_path):
+    """Collecting, look-due and no-look modules add nothing to the measure; a displayed running mean is not a pass."""
+    sec = S.paper_record(_paper(tmp_path), "post_close", POST, month="2026-11")
+    assert sec.lines[-1] == ("desk measure, 2026-11 (to date in brackets): forward looks passed 0 (0), "
+                             "modules retired 0 (0), looks closed unresolved 0 (0); no look has been spent")
+    m = sec.facts["measure"]
+    assert (m["month"], m["passed"]["to_date"], m["retired"]["to_date"], m["unresolved"]["to_date"]) == ("2026-11", 0, 0, 0)
+    assert m["queue_looks"] == []
+
+
+def test_desk_measure_counts_pass_fail_unresolved_and_a_lapsed_pass(tmp_path):
+    mods = [_spent("a/pass", "PASS", "2026-11-03T21:00:00+00:00"),
+            _spent("b/fail", "FAIL", "2026-11-10T21:00:00+00:00"),
+            _spent("c/under", "UNDERPOWERED", "2026-10-28T21:00:00+00:00"),
+            _spent("d/lapsed", "PASS", "2026-10-20T21:00:00+00:00", citable=False),
+            _spent("e/citable", "PASS", "2026-10-21T21:00:00+00:00", citable=True),
+            {"module_id": "f/collect", "name": "f/collect", "trades": 3, "grades": {},
+             "look": {"status": "COLLECTING", "have": 3, "need": 100}, "stats": {"n": 3, "mean_r": 0.77}}]
+    sec = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST, month="2026-11")
+    tail = sec.lines[-5:]
+    assert tail[0] == ("desk measure, 2026-11 (to date in brackets): forward looks passed 1 (2), "
+                       "modules retired 1 (2), looks closed unresolved 0 (1)")
+    assert tail[1] == "passed its forward look: a/pass (2026-11-03); e/citable (2026-10-21)"
+    assert tail[2] == "retired: b/fail (look failed, 2026-11-10); d/lapsed (pass no longer citable, 2026-10-20)"
+    assert tail[3] == "closed unresolved: c/under (UNDERPOWERED, 2026-10-28)"
+    assert tail[4] == "results logged in 2026-11: a/pass strengthened; b/fail weakened"
+    assert sec.lines[-6].startswith("desk: 3 modules")              # the measure follows the summary's own desk line
+    m = sec.facts["measure"]
+    assert [(k, m[k]["in_month"], m[k]["to_date"]) for k in ("passed", "retired", "unresolved")] == [
+        ("passed", 1, 2), ("retired", 1, 2), ("unresolved", 0, 1)]
+    assert [r["thesis"] for r in m["retired"]["modules"]] == ["weakened", "strengthened"]
+    assert not any("0.77" in line for line in tail)                 # the measure adds no figure of its own
+    october = S.paper_record(_paper(tmp_path, modules=mods), "post_close", POST, month="2026-10")
+    assert october.lines[-1] == ("results logged in 2026-10: e/citable strengthened; d/lapsed strengthened; "
+                                 "c/under unresolved")
+
+
+def test_desk_measure_names_a_queue_wide_look_apart(tmp_path):
+    lab = {"module_id": "exit-lab/L1", "name": "exit lab, look 1", "trades": None, "grades": {}, "stats": None,
+           "look": {"id": "exit-lab-L1", "status": "SPENT", "result": "LOOK TAKEN", "looked_at": "2026-11-12T22:00:00Z",
+                    "cleared": 0, "k": 12, "sessions": 60, "sessions_need": 60}}
+    due = {"module_id": "exit-lab/L2", "name": "exit lab, look 2", "trades": None, "grades": {}, "stats": None,
+           "look": {"status": "LOOK DUE", "sessions": 121, "sessions_need": 120}}
+    sec = S.paper_record(_paper(tmp_path, modules=[lab, due]), "post_close", POST, month="2026-11")
+    assert sec.lines[-3].startswith("desk measure, 2026-11 (to date in brackets): forward looks passed 0 (0), "
+                                    "modules retired 0 (0), looks closed unresolved 0 (0)")
+    assert "no look has been spent" not in sec.lines[-3]
+    assert sec.lines[-2] == "queue-wide looks taken (not modules): exit lab, look 1 (2026-11-12, cleared 0 of 12)"
+    assert sec.lines[-1] == "results logged in 2026-11: exit lab, look 1 unresolved"
+    lab["look"]["cleared"] = 2
+    again = S.paper_record(_paper(tmp_path, modules=[lab]), "post_close", POST, month="2026-12")
+    assert again.facts["measure"]["queue_looks"][0]["thesis"] == "strengthened"
+    assert not any(line.startswith("results logged") for line in again.lines)               # looked in November
+
+
+def test_desk_measure_is_dropped_with_the_section_when_the_summary_is_after_the_clock(tmp_path):
+    late = S.paper_record(_paper(tmp_path, as_of="2026-11-21T07:40:00Z", modules=[_spent("a/pass", "PASS", "2026-11-03T21:00:00Z")]),
+                          "post_close", POST, month="2026-11")
+    b = B.build_brief("post_close", SESSION, POST, [late], [], as_of_registered=True, generated_at=POST)
+    assert b["sections"][0]["status"] == "after_clock" and b["sections"][0]["facts"] == {}
+
+
+def test_desk_measure_wording_does_not_trip_the_finding_words(tmp_path):
+    """The local wording is dropped when it uses a word that states a finding; the measure's own lines use none."""
+    sec = S.paper_record(_paper(tmp_path, modules=[_spent("a/pass", "PASS", "2026-11-03T21:00:00Z"),
+                                                   _spent("b/fail", "FAIL", "2026-11-10T21:00:00Z")]),
+                         "post_close", POST, month="2026-11")
+    for line in sec.lines[-4:]:
+        assert B.FINDING_WORDS.search(line) is None, line
+
+
+def test_collect_gives_the_paper_record_the_session_month(tmp_path, monkeypatch):
+    from scripts import desk_brief as CLI
+
+    seen = {}
+    monkeypatch.setattr(S, "paper_record", lambda path, kind, as_of, **kw: seen.update(kw) or B.Section(
+        "paper_record", "Paper", "not_supplied", "x"))
+    for name in ("market_state", "desk_sector_state", "calendar", "desk_evening", "receipts", "gex_state", "desk_health"):
+        monkeypatch.setattr(S, name, lambda *a, **k: B.Section("s", "S", "not_supplied", "x"))
+    monkeypatch.setattr(S, "records", lambda *a, **k: (B.Section("records", "R", "not_supplied", "x"), []))
+    month_end = B.SessionTimes(date(2026, 11, 30), datetime(2026, 11, 30, 14, 30, tzinfo=UTC),
+                               datetime(2026, 11, 30, 21, 0, tzinfo=UTC))
+    as_of = B.default_as_of("post_close", month_end)
+    assert as_of.strftime("%Y-%m") == "2026-12"                    # the clock is already in the next UTC month
+    cfg = {"desk_evening_dir": "x", "records_url": "x", "receipts_dir": "x", "gex_state_url": "x", "desk_health_dir": "x"}
+    CLI.collect("post_close", month_end, date(2026, 11, 27), as_of, cfg, None)
+    assert seen == {"month": "2026-11"}
+
+
 # ── market state (sqlite engine: same table and writer as production) ────────
 
 def test_market_state_latest_before_clock(tmp_path):
