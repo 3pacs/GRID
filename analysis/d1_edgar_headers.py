@@ -23,7 +23,11 @@ amends an earlier report of the same event, so it carries that report's period f
 (:func:`header_links`) names every 8-K with a header line in this record whose filer CIKs meet the 8-K/A's, whose
 period is the same and whose acceptance is earlier. One gives basis ``SAME_FILER_SAME_PERIOD``; none gives no ids
 (``NO_EARLIER_8K_SAME_FILER_SAME_PERIOD``: the original may predate the forward store); more than one names them
-all (``AMBIGUOUS_SAME_FILER_SAME_PERIOD``). It is a candidate for a reader to weigh, never an observed link.
+all (``AMBIGUOUS_SAME_FILER_SAME_PERIOD``). An earlier 8-K of the same filer whose period is unknown (its bytes not
+verified, or no period in its header) could be the original, so it is never left out: the link then names it with
+the candidates and says ``UNVERIFIED_EARLIER_8K_SAME_FILER`` (note 1 on #1751), and never claims one or none. Only
+8-Ks are originals: a second 8-K/A amends the 8-K, not the first amendment. The link is a candidate for a reader to
+weigh, never an observed link.
 
 **A run record, write once.** Each run writes, with ``store.RunLog`` (append-only, fsynced, hash-chained, one
 writer), a ``header`` line for each visible row with no line yet. A row whose bytes were not verified gets a new
@@ -40,6 +44,13 @@ It reads no price, no outcome and no D1 holdout (2019-2025) data: only 8-K heade
 **Command**::
 
     python -m analysis.d1_edgar_headers --from YYYY-MM-DD --to YYYY-MM-DD [--sec] [--run-dir DIR]
+
+**SEC's rate is shared (note 4 on #1751).** The fetcher's limit is per process: run beside a collector poll, the two
+together can reach the SEC's whole rate. So ``--sec`` runs only under the collector's own lock,
+``flock -w 1800 /tmp/grid-d1-edgar-collector.lock``, which every collector unit takes, and only when no poll is due:
+after the 19:45 New York closing poll and before the 06:00 first poll. The 15-minute poll takes that lock with
+``-n`` and would skip its slot rather than wait. A first backfill over many days follows the same rule. Without
+``--sec`` the command reads only kept files and needs no lock.
 """
 
 from __future__ import annotations
@@ -83,6 +94,7 @@ REFUSED = "HEADER_REFUSED"
 AMENDS_ONE = "SAME_FILER_SAME_PERIOD"
 AMENDS_NONE = "NO_EARLIER_8K_SAME_FILER_SAME_PERIOD"
 AMENDS_MANY = "AMBIGUOUS_SAME_FILER_SAME_PERIOD"
+AMENDS_UNSURE = "UNVERIFIED_EARLIER_8K_SAME_FILER"
 KNOWN_AT = "HEADER_RECORD_RUN_END_DB_CLOCK"
 
 _PERIOD = re.compile(r"\d{8}")
@@ -287,16 +299,21 @@ def header_links(root: Path, at: datetime) -> tuple[dict[str, tuple[E.Link, ...]
         body = {"ids": [], "basis": r["period_basis"], "known_at": r["known_at"], "known_at_basis": KNOWN_AT,
                 "effective": {"value": period, "basis": r["period_basis"]}, "source": _source(r)}
         out.setdefault(r["accession"], []).append(E.link(E.EVENT_TIME, DE.event_id(r["accession"]), body))
-    originals = [r for r in heads.values() if r["form"] == "8-K" and r["period"]]
+    originals = [r for r in heads.values() if r["form"] == "8-K"]  # an 8-K/A is never an original (note 2)
     for r in heads.values():
         if r["form"] != "8-K/A" or not r["period"]:
             continue
         ciks = set(r["filer_ciks"])
-        cand = sorted((o for o in originals if set(o["filer_ciks"]) & ciks and o["period"] == r["period"]
-                       and DE._t(o["acceptance_utc"]) < DE._t(r["acceptance_utc"])),
+        earlier = [o for o in originals if set(o["filer_ciks"]) & ciks
+                   and DE._t(o["acceptance_utc"]) < DE._t(r["acceptance_utc"])]
+        known = {o["accession"] for o in earlier if o["period"]}  # some version's period was read
+        cand = sorted((o for o in earlier if o["period"] == r["period"]
+                       or (not o["period"] and o["accession"] not in known)),
                       key=lambda o: (o["accession"], o["row_sha256"]))
         names = sorted({o["accession"] for o in cand})
-        basis = AMENDS_ONE if len(names) == 1 else AMENDS_NONE if not names else AMENDS_MANY
+        unsure = any(not o["period"] for o in cand)
+        basis = (AMENDS_UNSURE if unsure else AMENDS_ONE if len(names) == 1 else AMENDS_NONE if not names
+                 else AMENDS_MANY)
         body = {"ids": [DE.event_id(a) for a in names], "basis": basis,
                 "known_at": max([r["known_at"], *(o["known_at"] for o in cand)]), "known_at_basis": KNOWN_AT,
                 "effective": {"value": date.fromisoformat(r["period"]), "basis": PERIOD},

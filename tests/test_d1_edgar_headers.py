@@ -28,6 +28,7 @@ from tests.d1_forward_support import FakeSEC, index_headers
 ET = EC.ET
 CIK, OTHER = "0000999001", "0000999002"
 A8K, A8KA, A8K2 = "0000999001-26-000010", "0000999001-26-000011", "0000999001-26-000012"
+A8KA2 = "0000999001-26-000013"
 T0 = datetime(2026, 12, 16, 16, 30, tzinfo=ET)
 
 
@@ -311,6 +312,56 @@ def test_two_candidates_are_named_and_marked_ambiguous(tmp_path: Path, store: di
     assert x.ids == (DE.event_id(A8K), DE.event_id(A8K2)) and x.body["basis"] == HD.AMENDS_MANY
 
 
+@pytest.mark.parametrize("case", ["not_kept", "no_period"])
+def test_an_earlier_8k_of_the_filer_with_an_unknown_period_is_named_and_the_link_is_unsure(
+        tmp_path: Path, store: dict, case: str) -> None:
+    # note 1 on #1751: an original whose period was not read is not invisible; ONE or NONE would overclaim
+    _setup(tmp_path, store)
+    if case == "not_kept":
+        _setup(tmp_path, store, acc=A8K2, t=T0 + timedelta(hours=2), kept=False)
+    else:
+        ih = page(A8K2, "8-K", T0 + timedelta(hours=2), period=None)
+        r = row(A8K2, "8-K", T0 + timedelta(hours=2), ih)
+        keep(tmp_path, r, ih)
+        store["rows"][A8K2] = [r]
+    _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
+    _run(tmp_path, store)
+    x = _amends(tmp_path)
+    assert x.ids == (DE.event_id(A8K), DE.event_id(A8K2)) and x.body["basis"] == HD.AMENDS_UNSURE
+    assert len(x.body["source"]["originals"]) == 2
+
+
+def test_an_unsure_original_alone_is_not_none(tmp_path: Path, store: dict) -> None:
+    _setup(tmp_path, store, kept=False)
+    _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
+    _run(tmp_path, store)
+    x = _amends(tmp_path)
+    assert x.ids == (DE.event_id(A8K),) and x.body["basis"] == HD.AMENDS_UNSURE
+
+
+def test_an_8k_whose_period_is_read_and_differs_is_not_named_even_if_another_version_is_unread(
+        tmp_path: Path, store: dict) -> None:
+    _setup(tmp_path, store, period="20261201")
+    ih = page(A8K, "8-K", T0, period="20261201")
+    store["rows"][A8K].append(row(A8K, "8-K", T0, ih, b"v2", n=2))  # its second version's bytes do not match
+    _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
+    _run(tmp_path, store)
+    assert sorted(str(h["period"]) for h in HD.recorded(tmp_path)[0].values() if h["accession"] == A8K) == [
+        "2026-12-01", "None"]
+    x = _amends(tmp_path)
+    assert x.ids == () and x.body["basis"] == HD.AMENDS_NONE
+
+
+def test_a_second_amendment_amends_the_8k_not_the_first_amendment(tmp_path: Path, store: dict) -> None:
+    # note 2 on #1751: only 8-Ks are originals
+    _setup(tmp_path, store)
+    _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
+    _setup(tmp_path, store, acc=A8KA2, form="8-K/A", t=T0 + timedelta(days=2))
+    _run(tmp_path, store)
+    (x,) = [y for y in _links(tmp_path)[A8KA2] if y.kind == E.AMENDS]
+    assert x.ids == (DE.event_id(A8K),) and x.body["basis"] == HD.AMENDS_ONE
+
+
 def test_an_amendment_is_known_only_once_its_original_is(tmp_path: Path, store: dict) -> None:
     _setup(tmp_path, store, acc=A8KA, form="8-K/A", t=T0 + timedelta(days=1))
     _run(tmp_path, store)
@@ -350,7 +401,7 @@ def test_the_card_carries_clock_1_from_the_link(tmp_path: Path, store: dict) -> 
     got = RC.card_of(with_link, FAR)
     assert E.canonical(got["body"]["catalyst"]["event_time"]) == {
         "value": "2026-12-15", "basis": HD.PERIOD, "link_id": x.link_id}
-    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v2"
+    assert got["body"]["rules"] == RC.RULES_VERSION == "d1-research-cards-v3"
     with pytest.raises(E.EnvelopeError):
         RC.card_of(with_link, x.known_at - timedelta(seconds=1))  # a link known after the cutoff is refused
 
@@ -404,3 +455,59 @@ def test_a_run_end_that_is_not_ok_records_nothing(tmp_path: Path, store: dict) -
         t = store["clock"]().isoformat()
         log.write("run_end", started_db=t, ended_db=t, status="FAILED")
     assert HD.recorded(tmp_path) == ({}, []) and _links(tmp_path) == {}
+
+
+def _two_versions(tmp_path: Path, store: dict, second: str | None) -> tuple:
+    """A revised 8-K: version 1's bytes are kept (period 2026-12-15), version 2's come from SEC."""
+    _setup(tmp_path, store)
+    ih = page(A8K, "8-K", T0, period=second)
+    store["rows"][A8K].append(row(A8K, "8-K", T0, ih, n=2))
+    _run(tmp_path, store, sec=FakeSEC({url(A8K): ih}))
+    links = _links(tmp_path)[A8K]
+    assert len(links) == 2
+    return links, E.EventHistory(DE.event_id(A8K), "MISSING", (), None, "", links, "")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_event_time_links_that_disagree_give_no_date(tmp_path: Path, store: dict, reverse: bool) -> None:
+    # note 3 on #1751: neither version's period wins by order
+    links, h = _two_versions(tmp_path, store, "20261214")
+    assert {x.body["effective"]["value"] for x in links} == {date(2026, 12, 15), date(2026, 12, 14)}
+    if reverse:
+        h = E.EventHistory(h.event_id, "MISSING", (), None, "", tuple(reversed(links)), "")
+    assert RC.card_of(h, FAR)["body"]["catalyst"]["event_time"] == {
+        "value": None, "basis": RC.EVENT_TIMES_DISAGREE, "link_id": None}
+
+
+def test_versions_that_agree_or_a_version_unread_keep_the_date(tmp_path: Path, store: dict) -> None:
+    _setup(tmp_path, store)
+    _run(tmp_path, store)  # version 1 first, then version 2 in a later run: the later link is shown
+    ih = page(A8K, "8-K", T0, period="20261215")
+    store["rows"][A8K].append(row(A8K, "8-K", T0, ih, b"v2", n=2))
+    _run(tmp_path, store, sec=FakeSEC({url(A8K): ih + b"v2"}), run_id="h2")
+    links = _links(tmp_path)[A8K]
+    h = E.EventHistory(DE.event_id(A8K), "MISSING", (), None, "", links, "")
+    got = E.canonical(RC.card_of(h, FAR)["body"]["catalyst"]["event_time"])
+    assert got["value"] == "2026-12-15" and got["basis"] == HD.PERIOD
+    assert got["link_id"] == max(links, key=lambda y: y.known_at).link_id and links[0].known_at < links[1].known_at
+    store["rows"].clear()
+    root2 = tmp_path / "other"
+    store["rows"].clear()
+    links, h = _two_versions(root2, store, None)  # version 2 has no period in its header
+    dated = next(x for x in links if x.body["effective"]["value"] is not None)
+    got = E.canonical(RC.card_of(h, FAR)["body"]["catalyst"]["event_time"])
+    assert got == {"value": "2026-12-15", "basis": HD.PERIOD, "link_id": dated.link_id}
+
+
+def test_the_sec_rule_names_the_collector_s_lock_and_its_hours() -> None:
+    # note 4 on #1751: the fetcher's rate is per process, so --sec shares the collector's lock outside poll hours
+    doc = HD.__doc__
+    lock = "/tmp/grid-d1-edgar-collector.lock"
+    units = sorted(Path(__file__).resolve().parents[1].glob("deploy/systemd/grid-d1-edgar-*.service.template"))
+    assert units and all(lock in u.read_text() for u in units)  # every collector unit takes it
+    assert f"flock -w 1800 {lock}" in doc and "19:45" in doc and "06:00" in doc
+    timers = {u.name: u.read_text() for u in units[0].parent.glob("grid-d1-edgar-*poll.timer.template")}
+    cal = [ln for t in timers.values() for ln in t.splitlines() if ln.startswith("OnCalendar=")]
+    assert sorted(cal) == ["OnCalendar=Mon..Fri *-*-* 06..18:00/15:00 America/New_York",
+                           "OnCalendar=Mon..Fri *-*-* 19:00,15,30:00 America/New_York",
+                           "OnCalendar=Mon..Fri *-*-* 19:45:00 America/New_York"]  # the hours the rule names
