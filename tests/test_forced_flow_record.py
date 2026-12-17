@@ -315,6 +315,14 @@ def test_a_cutoff_away_from_the_run_is_refused_before_anything_is_read(monkeypat
     assert stub.calls == []  # no batch selected, loaded or priced
 
 
-def test_a_past_cutoff_is_refused_without_a_database(capsys) -> None:
-    assert F.main(["--at", (AT - timedelta(days=2)).isoformat()], now=AT) == 4  # engine=None: never built
+def test_a_past_cutoff_is_refused_before_an_engine_is_built(monkeypatch, capsys) -> None:
+    from analysis import d1_event_envelopes as DE
+
+    def boom(*a, **k):  # create_engine never connects, so building one must itself fail the test (#1763 note 1)
+        raise AssertionError("an engine was built for a refused cutoff")
+
+    monkeypatch.setattr(DE, "read_engine", boom)
+    assert F.main(["--at", (AT - timedelta(days=2)).isoformat()], now=AT) == 4
     assert json.loads(capsys.readouterr().out)["status"] == F.REFUSED
+    with pytest.raises(AssertionError, match="engine was built"):  # the patch is live: an accepted cutoff reaches it
+        F.main(["--at", AT.isoformat()], now=AT)

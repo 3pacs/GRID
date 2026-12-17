@@ -245,3 +245,20 @@ def test_a_broken_step_says_which_reasons_broke_it(tmp_path: Path) -> None:
     assert broken["because"] == [RC.MOVE_NOT_REPRODUCED]
     amendment = RC.card_of(hist(rows=[row(ACC1, form="8-K/A")]), AT)["body"]["mechanism"]["chain"][1]
     assert amendment["because"] == [RC.NOT_AN_8K]
+
+
+
+# ------------------------------------------------------------------------------------------------ #1763 review notes
+
+
+def test_a_security_link_naming_another_security_replaces_the_earlier_one(tmp_path: Path) -> None:
+    h = linked(tmp_path)
+    (sec,) = h.links_of(E.SECURITY)
+    other = E.link(E.SECURITY, h.event_id, {**sec.body, "ids": ["tiingo-perma:OTHER0000"],
+                                            "known_at": sec.known_at + timedelta(minutes=5)})
+    card = RC.card_of(with_links(h, other), AT + timedelta(minutes=10))
+    shown = {x["link_id"]: x["valid"] for x in card["body"]["inferred_links"]}
+    t = lambda x: E.canonical({"t": x})["t"]
+    assert shown[sec.link_id] == {"from": t(sec.known_at), "until": t(other.known_at),
+                                  "until_basis": "A_LATER_LINK_OF_THIS_KIND"}  # replaced, though the ids differ
+    assert shown[other.link_id]["until"] is None
