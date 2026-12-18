@@ -66,11 +66,12 @@ lock. Code that calls the ledger's Python API directly has to take it too.
 | Ending | Exit | What happens next |
 |---|---|---|
 | A result on the ledger, or nothing queued | 0 | The next call takes the next entry. |
-| Configuration: no ledger file, or the queue file is not the one whose sha256 was named | 78 | Nothing was opened. Fix the configuration. |
+| Configuration: no ledger file, or the queue file is not the one whose sha256 was named | 78 | Nothing was run or written. Fix the configuration. |
 | Anything else | 2 | A hold is written. Every later call says `"repeat": true` and does nothing. |
 
-"Anything else" is a refusal before the declaration (a missing side input, a bad staged manifest, a leftover run
-folder), a run the factory abandoned, or a run the ledger shows declared with no result because its process stopped.
+"Anything else" is a queue file or staged manifest that cannot be read or parsed, a refusal before the declaration (a
+missing side input, a bad staged manifest, a leftover run folder), a run the factory abandoned, or a run the ledger
+shows declared with no result because its process stopped.
 The hold is `<ledger file>.queue-hold.json`. It records the ledger, the entry and version, the sha256 of the reviewed
 queue file and of the staged manifest, and the reason; its fingerprint is the hash of those.
 
@@ -97,6 +98,14 @@ python -m analysis.module_factory_queue run --queue-sha256 HEX --data-dir DIR --
 
 An entry that names `oi_archive_sha256` or `macro_sha256` runs only when `--oi-archive` or `--macro` passes the frozen
 file. Until that file is staged, the entry is `blocked`.
+
+## One read of the queue
+
+`run` takes the ledger's lock first. Under it, it reads the queue file once. Those bytes are hashed against the
+sha256 the caller named, parsed, and run: the chosen entry's run file is built from them and handed to the factory
+directly. The queue's path is not opened a second time, and the `<run id>.run.json` written to the out root is a
+record, not an input (a different file already at that name is refused before any declaration). A queue file replaced
+after the read changes nothing in that call; the next call sees a file whose hash no longer matches and refuses.
 
 ## Scheduling it
 

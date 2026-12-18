@@ -15,16 +15,17 @@ An entry's run id carries its version (``mfq-<id>-v<version>``); a declared run 
 one look per version. A changed entry is a new version, never an edit. The file's ``batch`` states how many entries
 may be queued at once and how many modules each may hold; a file beyond its own bounds is refused.
 
-One writer. ``run`` takes the ledger's lock (``analysis.ledger_lock``) before it opens the ledger and keeps it until
-the run has its result or abandonment on the ledger. A second ``run`` on the same ledger, from any out root, is
+One writer, one read. ``run`` takes the ledger's lock (``analysis.ledger_lock``) before it reads anything and keeps
+it until the run has its result or abandonment on the ledger. Under the lock it reads the queue file once: those
+bytes are hashed against the pin, parsed and run, and the path is not opened again. A second ``run`` on the same ledger, from any out root, is
 refused (exit 75) and declares nothing.
 
 Nothing repeats. ``run`` ends in one of three ways:
 
 - a result on the ledger, or nothing queued (exit 0);
 - a configuration refusal: no ledger file, or the queue file is not the one whose sha256 the caller named (exit 78);
-- anything else: a refusal before the declaration, a run the factory abandoned, or a run the ledger shows declared
-  with no result. That writes a **hold** next to the ledger (``<ledger>.queue-hold.json``) and exits 2. While the
+- anything else: a queue or staged manifest that cannot be read, a refusal before the declaration, a run the
+  factory abandoned, or a run the ledger shows declared with no result. That writes a **hold** next to the ledger (``<ledger>.queue-hold.json``) and exits 2. While the
   hold is there, ``run`` does nothing but say so (``"repeat": true``), whatever changed in the meantime. A person
   reads it and releases it by its fingerprint; a run left open is closed first with ``close-open``.
 
@@ -101,9 +102,17 @@ def _entry_problem(e: dict) -> str | None:
 
 
 def load_queue(path: Path = DEFAULT_QUEUE) -> dict:
-    """The queue, checked: every entry well formed, (id, version) unique, and every queued entry's run file one the
-    factory accepts (so the development window and the holdout refusal are the factory's own)."""
-    q = json.loads(Path(path).read_text())
+    """The queue file at ``path``, read once and checked (:func:`parse_queue`)."""
+    return parse_queue(Path(path).read_bytes())
+
+
+def parse_queue(raw: bytes | str) -> dict:
+    """The queue in ``raw``, checked: every entry well formed, (id, version) unique, and every queued entry's run
+    file one the factory accepts (so the development window and the holdout refusal are the factory's own)."""
+    try:
+        q = json.loads(raw)
+    except ValueError as exc:
+        raise QueueError(f"the queue is not JSON ({exc})") from exc
     if not isinstance(q, dict) or q.get("schema") != SCHEMA or not isinstance(q.get("entries"), list) \
             or not isinstance(q.get("defaults"), dict):
         raise QueueError(f"not a {SCHEMA} file")
@@ -181,12 +190,20 @@ def next_entry(queue: dict, ledger: lse.Ledger | None) -> dict | None:
 
 def run_next(queue_path: Path, data_dir: Path, ledger: lse.Ledger, out_root: Path, oi_archive: Path | None = None,
              macro_snapshot: Path | None = None) -> dict | None:
-    """Run the next queued entry through the factory; ``None`` when nothing is queued. Writes ``<run id>.run.json``
-    once, then the factory's output in ``<out_root>/<run id>/``. Returns the factory's report."""
+    """Read the queue file once and run its next queued entry through the factory; ``None`` when nothing is
+    queued. For callers that hold no pin (tests, a run by hand); the scheduler's path is :func:`run_once`."""
     q = load_queue(queue_path)
     e = next_entry(q, ledger)
     if e is None:
         return None
+    return run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
+
+
+def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Path, oi_archive: Path | None = None,
+              macro_snapshot: Path | None = None) -> dict:
+    """Run one entry of an already checked queue. Nothing is read from the queue's path here: the run file is built
+    from ``q`` and ``e`` and handed to the factory as it is. Writes ``<run id>.run.json`` once as the record, then
+    the factory's output in ``<out_root>/<run id>/``. Returns the factory's report."""
     body = run_file(q, e)
     spec = mf.RunFile.from_dict(body)
     # the side inputs are passed with, and only with, the entries that name them (module_factory.run checks the hashes)
@@ -204,7 +221,7 @@ def run_next(queue_path: Path, data_dir: Path, ledger: lse.Ledger, out_root: Pat
         write_once(rf, body)
     if (out_root / run_id(e)).exists():
         raise QueueError(f"{run_id(e)}/ exists although the ledger never declared that run: look at it, then move it away")
-    return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro)
+    return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro, body=body)
 
 
 def sha256_file(path: Path) -> str:
@@ -245,25 +262,23 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
     if not ledger_path.is_file() or not anchor_path.is_file():
         return 78, {"ok": False, "config": True, "refused": "no ledger or anchor file at the paths given"}
     try:
-        actual = sha256_file(queue_path)
-    except OSError as e:
-        return 78, {"ok": False, "config": True, "refused": f"the queue file cannot be read ({type(e).__name__})"}
-    if actual != queue_sha256:
-        return 78, {"ok": False, "config": True, "queue_sha256": actual,
-                    "refused": "the queue file is not the reviewed one: its sha256 differs from the one named"}
-    try:
         with ledger_lock(ledger_path):
             hold = read_hold(ledger_path)
             if hold is not None:
                 return 2, _held_line(hold, repeat=True)
-            context = {"ledger_file": ledger_path.name, "queue_sha256": actual, "ledger_id": None, "genesis_sha256": None,
+            context = {"ledger_file": ledger_path.name, "queue_sha256": None, "ledger_id": None, "genesis_sha256": None,
                        "data_manifest_sha256": None, "oi_archive_passed": oi_archive is not None,
                        "macro_passed": macro_snapshot is not None}
-            manifest = Path(data_dir) / "MANIFEST.json"
-            if manifest.is_file():
-                context["data_manifest_sha256"] = sha256_file(manifest)
             rid = None
             try:
+                # The queue is read once, under the lock. These bytes are the ones hashed against the pin, parsed,
+                # and run; the path is not opened again, so a file put in its place later changes nothing here.
+                raw = Path(queue_path).read_bytes()
+                context["queue_sha256"] = hashlib.sha256(raw).hexdigest()
+                if context["queue_sha256"] != queue_sha256:
+                    return 78, {"ok": False, "config": True, "queue_sha256": context["queue_sha256"],
+                                "refused": "the queue file is not the reviewed one: its sha256 differs from the one named"}
+                context["data_manifest_sha256"] = sha256_file(Path(data_dir) / "MANIFEST.json")
                 ledger = mf.open_ledger(ledger_path, anchor_path, None)
                 context.update(ledger_id=ledger.genesis.get("ledger_id"), genesis_sha256=ledger.line_sha(0))
                 left_open = lse.factory_open_run(ledger)
@@ -271,13 +286,13 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
                     rid = left_open[0].get("run_id")
                     return 2, _held_line(_hold(ledger_path, kind="open_run", run=rid, context=context,
                                                reason=f"run {rid} is declared on the ledger and has no result"), False)
-                q = load_queue(queue_path)
+                q = parse_queue(raw)
                 e = next_entry(q, ledger)
                 if e is None:
                     return 0, {"ok": True, "idle": True, "search": search(q, ledger)}
                 rid = run_id(e)
                 context["run_file_sha256"] = hashlib.sha256(json.dumps(run_file(q, e), sort_keys=True).encode()).hexdigest()
-                rep = run_next(queue_path, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
+                rep = run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
             except Exception as exc:  # whatever it was, the queue stops here until a person has read it
                 state = None
                 try:

@@ -1559,13 +1559,14 @@ def open_ledger(ledger_path: Path, anchor_path: Path, genesis: str | None) -> ls
 
 
 def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None = None,
-        macro_snapshot: Path | None = None) -> dict:
+        macro_snapshot: Path | None = None, *, body: dict | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
 
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
     file's ``oi_archive_sha256`` (checked after the declaration and before it is read). ``macro_snapshot``: the
     frozen factory-macro/1 snapshot, for runs with macro features, checked the same way against ``macro_sha256``."""
-    body = json.loads(Path(run_file).read_text())
+    if body is None:  # a caller that already holds the checked run file passes it, and the path is not read again
+        body = json.loads(Path(run_file).read_text())
     spec = RunFile.from_dict(body)
     calendar = FactoryCalendar()
     calendar.validate_window(spec.first_session, spec.last_session)
