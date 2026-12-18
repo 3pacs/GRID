@@ -75,7 +75,7 @@ def test_the_qualified_v2_file_is_untouched() -> None:
     v2 = next(e for e in rec["entries"] if e["version"] == VH.PRODUCER_VERSION)
     for rel, want in v2["named_files"].items():
         assert hashlib.sha256((Path(__file__).parents[1] / rel).read_bytes()).hexdigest() == want, rel
-    assert "ingestion/d1_forward/venue_history_v3.py" not in json.dumps(rec)  # not qualified: no entry yet
+    assert "ingestion/d1_forward/venue_history_v3.py" not in v2["named_files"]  # v2's entry never names v3's file
 
 
 class _AsV2(ast.NodeTransformer):
