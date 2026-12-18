@@ -20,9 +20,9 @@ that still name `/usr/bin/python3`).
 
 | Unit (`.service` + `.timer`) | Command | When (New York time) | `Persistent` | `AccuracySec` | `TimeoutStartSec` |
 |---|---|---|---|---|---|
-| `grid-d1-edgar-poll` | `edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
-| `grid-d1-edgar-closing-poll` | `edgar_collector poll` | 19:45, Mon–Fri | true | 1s | 30min |
-| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
+| `grid-d1-edgar-poll` | `edgar_collector_v2 poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
+| `grid-d1-edgar-closing-poll` | `edgar_collector_v2 poll` | 19:45, Mon–Fri | true | 1s | 30min |
+| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
 | `grid-d1-price-capture` | `price_capture daily --scheduled` | 18:10 and 19:20, on sessions | false | 1s | 110min |
 | `grid-d1-universe-snapshot` | `universe_run snapshot --session <today, ET>` | 19:52, on sessions, after the closing poll has ended | false | 1s | 30min |
 | `grid-d1-universe-decide` | `universe_run decide --session <today, ET> --qualified <the record's versions>` | 20:01, on sessions, after the snapshot (and any capture still running) | false | 1s | 90min |
@@ -177,7 +177,7 @@ env file, and created nothing new. The steps stay here for a reinstall.
      -p Environment=PYTHONPATH=/data/grid_v4/grid_release -p Environment=PYTHONUNBUFFERED=1 -p UMask=0077 \
      /data/grid_v4/grid_venv-314/bin/python -m "$@"; }
    d1run ingestion.d1_forward.qualified_versions check      # every entry stands, no mismatch
-   d1run ingestion.d1_forward.qualified_versions versions   # names d1-edgar-collector-v1 and d1-price-capture-v1 (item 6: and d1-universe-run-v2)
+   d1run ingestion.d1_forward.qualified_versions versions   # names d1-edgar-collector-v2 and d1-price-capture-v1 (item 6: and d1-universe-run-v2)
    ```
 4. **Copy the templates of the approved item only** (N2 of the #1709 review: installing a unit is the approval).
    Item 4, the collector:
@@ -229,7 +229,7 @@ env file, and created nothing new. The steps stay here for a reinstall.
   import json, pathlib, subprocess
   rec = json.loads(pathlib.Path("/data/grid_v4/grid_release/docs/research/d1-qualified-versions.json").read_text())
   head = subprocess.run(["git", "-C", "/data/grid_v4/grid_release", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-  for producer, version in (("edgar_collector", "d1-edgar-collector-v1"), ("price_capture", "d1-price-capture-v1"),
+  for producer, version in (("edgar_collector", "d1-edgar-collector-v2"), ("price_capture", "d1-price-capture-v1"),
                             ("universe_run", "d1-universe-run-v2")):
       files = sorted(pathlib.Path("/data/grid_v4/d1-forward", producer).glob("runs-*.jsonl"))
       starts = [json.loads(l) for f in files for l in f.read_text().splitlines() if '"kind":"run_start"' in l]
@@ -287,6 +287,23 @@ A session whose collector runs stopped reads `NOT_RUN` or `FAILED`, and its late
 conservative reading, and it is on record. Item 6 alone rolls back with the last two names only; a session after
 it has no snapshot and no decision log, which the run record shows.
 
+### 5.1 Switching the collector units to `d1-edgar-collector-v2`
+
+v2 (`docs/research/d1-forward-producers-v0.md` §2.1) is v1 plus one path for an index-headers page whose acceptance
+is empty. It shares v1's run record, lock and high-water mark, so the switch needs no state change: the first v2 poll
+reads back from v1's mark, and ruling (c) reads v1's and v2's polls as one stream. Only after v2's record entry is on
+`main` and deployed (each unit's gate refuses an unrecorded version, so a unit switched early only fails visibly):
+1. Check the release tree: `d1run ingestion.d1_forward.qualified_versions versions` names `d1-edgar-collector-v2`.
+2. Copy the three switched services only (`grid-d1-edgar-{poll,closing-poll,reconcile}.service.template`, as in
+   step 4); the timers do not change. Then `sudo systemctl daemon-reload`. Do it outside 19:30–20:05 New York time,
+   so no closing poll straddles the switch.
+3. The next poll's `run_start` shows `producer_version: d1-edgar-collector-v2` and its `files_sha256` equal to the
+   v2 entry's `named_files` (the check above, with the v2 pair). `edgar_collector status --session <S>` reads `OK`
+   after the 19:45 poll.
+
+To go back, copy the v1 templates from the commit before the switch and reload: v1 continues v2's mark the same way.
+v1's entry stays in the record, so its rows and receipts stay accepted.
+
 ## 6. The one-time warm-up (item 5, an operator command, not a timer)
 
 Rule 9 needs 60 stored bars before A, and the volatility window needs more. The warm-up loads each candidate's
@@ -330,7 +347,7 @@ With `d1run` from §5 step 3:
 - `d1run ingestion.d1_forward.edgar_collector status --session <S>`: S's scheduled collector run (ruling (c)).
 - `d1run ingestion.d1_forward.price_capture matured --exit-session <X>`: the capture that matures X (rule 7).
 - `d1run ingestion.d1_forward.<producer> verify-records`: the run-record chains.
-- **A missed reconcile (writes):** `d1run ingestion.d1_forward.edgar_collector reconcile --date <YYYY-MM-DD>`. It is never a scheduled run.
+- **A missed reconcile (writes):** `d1run ingestion.d1_forward.edgar_collector_v2 reconcile --date <YYYY-MM-DD>`, the version the units run. It is never a scheduled run.
 - **Never** `systemctl start grid-d1-price-capture.service` (it is refused: `RefuseManualStart=yes`), and **never** `price_capture daily --scheduled` by hand. A hand capture, if ever needed, is `daily` without `--scheduled` (it stores bars and matures nothing).
 - `d1run ingestion.d1_forward.universe_run verify-records`: the universe run's chain.
 - **A missed or failed decide (writes a run record):** after D, `d1run ingestion.d1_forward.universe_run decide --session <S> --qualified "$(d1run ingestion.d1_forward.qualified_versions versions)"`, with **no `--rerun`**. It replays at C = D, so it is valid whenever it runs; if no earlier decide ended `OK`, its first `OK` run is S's decision log. It refuses (exit 1) if S already has its log.
