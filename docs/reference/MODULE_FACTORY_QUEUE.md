@@ -207,7 +207,9 @@ was retrieved, the sha256 of its bytes, the request as sent (consolidated feed, 
 end), the session's open and close, how many minutes the session has, the exact minutes that are absent, and each
 bar's share count. The bar's volume-weighted price is kept beside it for validation and no feature reads it.
 Nothing is filled. A payload that repeats a minute, holds a bar outside its session, has pages left or does not
-match its request is recorded with that reason and keeps no minutes.
+match its request is recorded with that reason and keeps no minutes. The same holds for a payload with no retrieval
+time taken after the session's close, and for a request that names a field twice. Every time in a payload must
+carry its own UTC offset; a time without one is refused and is never read in the time zone of the machine.
 
 | Feature | Reads, for a decision at T | For 15:00 |
 |---|---|---|
@@ -231,8 +233,11 @@ Timing. The side file is development history only, and both features are `measur
 - An exact-15:00 claim needs a live record first: for every minute, the time each version of the bar was first
   received, to the second, and every later version with its own time. The value at T is the sum of the last
   versions received strictly before T. That series is then compared minute by minute with the finalized one, and
-  the size and frequency of the differences is the evidence. A side file can carry a first-received time per bar;
-  a bar first received at or after T is then not available to a decision at T.
+  the size and frequency of the differences is the evidence.
+- A payload may carry a first-received time per bar, on every bar or on none. With none it is finalized
+  development data, read as it is. With one, a bar counts at T only when it was received at or after its own
+  minute's end and strictly before T. A receipt before the minute ended is an invalid witness; a receipt at or
+  after T is unavailable. The report counts the two separately, and neither as a missing minute.
 
 ## Adding an idea
 

@@ -14,7 +14,10 @@ read here and never mixed in.
 
 Nothing is filled. A payload that does not match its request, has pages left, repeats a minute, is out of order,
 holds a bar outside its session, or holds a bar without a positive whole share count is recorded with that reason
-and none of its minutes are kept: the session can never be read. A session no payload was saved for is recorded as
+and none of its minutes are kept: the session can never be read. So is a payload without a retrieval time taken
+after the session's close (``bad_provenance``), and one with a bar time that cannot be read (``bad_timestamp``).
+Every time in a payload must carry its own UTC offset: a time without one is refused, never read in the time zone
+of the machine. A request that names a field twice is refused. A session no payload was saved for is recorded as
 such. An absent minute stays absent.
 
 The features (fixed here, never in a run file). At a decision time T on session D:
@@ -48,15 +51,20 @@ Timing: development history only.
 * Before any claim about what was known at exactly T, a live recorder would have to store, for every minute, the
   time each version of the bar was first received (to the second) and every later version with its own time. The
   value at T is then the sum, over the minutes read, of the last version received strictly before T, and it is
-  compared with the finalized series minute by minute. A snapshot can carry a first-received time per bar
-  (``first_seen_utc``); when it does, a bar first received at or after T is not available to a decision at T and
-  the feature is not known. Later versions are not modelled here: one row per minute.
+  compared with the finalized series minute by minute. Later versions are not modelled here: one row per minute.
+* A payload may carry a first-received time per bar (``first_seen``), on every bar or on none. Without it the
+  payload is finalized development data and the bars are read as they are. With it, a bar counts for a decision
+  at T only when it was received at or after its own minute's end and strictly before T. A receipt before the
+  minute ended cannot be a receipt of the finished bar: the witness is invalid and the feature is not known
+  (``first_seen_before_bar_end``). A receipt at or after T is not available at T
+  (``first_seen_after_cutoff``). Neither is counted as a missing minute.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import statistics
 import sys
@@ -77,22 +85,37 @@ FEATURES = {"CVRDAY": 1, "CVRDAY_LAG1": 2}
 # what the saved request must say: the consolidated feed, 1-minute bars, no adjustment
 REQUEST_TERMS = {"feed": "sip", "timeframe": "1Min", "adjustment": "raw"}
 UNITS = "shares per 1-minute bar as the provider reports them: consolidated tape, unadjusted, regular session"
-REFUSALS = ("not_pulled", "wrong_request", "pages_left", "unordered_or_off_minute", "duplicate_minutes",
-            "bar_outside_session", "non_positive_shares")
-COUNTS = ("decisions", "value", "history", "closed_by_cutoff", "missing_minutes", "first_seen_after_cutoff",
-          "session_refused", "not_in_snapshot")
+REFUSALS = ("not_pulled", "wrong_request", "bad_provenance", "pages_left", "bad_timestamp",
+            "unordered_or_off_minute", "duplicate_minutes", "bar_outside_session", "non_positive_shares")
+COUNTS = ("decisions", "value", "history", "closed_by_cutoff", "missing_minutes", "first_seen_before_bar_end",
+          "first_seen_after_cutoff", "session_refused", "not_in_snapshot")
 
 
 class VolumeDataError(ValueError):
     """A payload folder or a snapshot the adapter refuses."""
 
 
+_FRACTION = re.compile(r"(?<=:\d\d)\.(\d+)")
+
+
 def _utc(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone.utc)
+    """An ISO time that names its own offset, in UTC. A time without an offset is refused: it is never read in
+    the machine's time zone. Fractions of a second are cut to microseconds (older Pythons read 3 or 6 digits only)."""
+    if not isinstance(stamp, str):
+        raise ValueError("a time is a string")
+    stamp = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), stamp.replace("Z", "+00:00"))
+    dt = datetime.fromisoformat(stamp)
+    if dt.utcoffset() is None:
+        raise ValueError("offset required")
+    return dt.astimezone(timezone.utc)
 
 
 def _z(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _zf(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _hm(moment: datetime) -> str:
@@ -123,17 +146,33 @@ def read_payload(raw: bytes, opens: datetime, closes: datetime) -> dict:
         request, payload = doc["request"], doc["payload"]
         bars = payload["bars"] or []
         out.update(request=request, fetched_at=doc.get("fetched_at"), bars=len(bars))
-        asked = {k: v[0] for k, v in parse_qs(request).items()}
+        if not isinstance(request, str):
+            return out
+        asked = parse_qs(request, keep_blank_values=True)
+        if any(len(v) != 1 for v in asked.values()):
+            return out  # a field named twice: which value was sent is not ours to choose
+        asked = {k: v[0] for k, v in asked.items()}
         out.update(start=asked.get("start"), end=asked.get("end"))
         if payload.get("symbol") != SYMBOL or any(asked.get(k) != v for k, v in REQUEST_TERMS.items()):
             return out
         if _utc(asked["start"]) != opens or not closes - timedelta(minutes=1) < _utc(asked["end"]) <= closes:
             return out  # the request was not for this whole session
-        if payload.get("next_page_token"):
-            return {**out, "status": "pages_left"}
-        stamps = [_utc(b["t"]) for b in bars]
     except (KeyError, TypeError, ValueError, AttributeError):
         return out
+    try:
+        if _utc(doc.get("fetched_at")) < closes:
+            return {**out, "status": "bad_provenance"}  # retrieved before the session closed: not its final bars
+    except ValueError:
+        return {**out, "status": "bad_provenance"}  # no retrieval time, or one without an offset
+    if payload.get("next_page_token"):
+        return {**out, "status": "pages_left"}
+    try:
+        stamps = [_utc(b["t"]) for b in bars]
+        seen = [None if b.get("first_seen") is None else _utc(b["first_seen"]) for b in bars]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {**out, "status": "bad_timestamp"}
+    if any(s is None for s in seen) and any(s is not None for s in seen):
+        return {**out, "status": "bad_provenance"}  # a first-received time on some bars only
     if any(t.second or t.microsecond for t in stamps) or any(a > b for a, b in zip(stamps, stamps[1:])):
         return {**out, "status": "unordered_or_off_minute"}
     if len(set(stamps)) != len(stamps):
@@ -144,10 +183,9 @@ def read_payload(raw: bytes, opens: datetime, closes: datetime) -> dict:
         return {**out, "status": "non_positive_shares"}
     have = {_hm(t) for t in stamps}
     expected = [_hm(opens + timedelta(minutes=k)) for k in range(int((closes - opens).total_seconds() // 60))]
-    seen = [b.get("first_seen") for b in bars]
     try:
         minutes = [(_hm(t), b["v"], None if b.get("vw") is None else float(b["vw"]),
-                    None if b.get("n") is None else int(b["n"]), None if s is None else _z(_utc(s)))
+                    None if b.get("n") is None else int(b["n"]), None if s is None else _zf(s))
                    for t, b, s in zip(stamps, bars, seen)]
     except (TypeError, ValueError):
         return out
@@ -179,8 +217,8 @@ def build_snapshot(raw_dir: Path, out: Path, first: str = DEV_FIRST, last: str =
             raw = path.read_bytes()
             got, sha = read_payload(raw, s.opens, s.closes), hashlib.sha256(raw).hexdigest()
             raw_set.update(f"{day}|{sha}\n".encode())
-            if got["fetched_at"]:
-                fetched.append(got["fetched_at"])
+            if got["status"] == "ok":  # an accepted payload has a retrieval time that names its offset
+                fetched.append((_utc(got["fetched_at"]), got["fetched_at"]))
         sessions.append((day, _z(s.opens), _z(s.closes), _hm(s.opens), _hm(s.closes),
                          int((s.closes - s.opens).total_seconds() // 60), got["status"], sha, got["fetched_at"],
                          got["request"], got["start"], got["end"], got["bars"],
@@ -199,12 +237,14 @@ def build_snapshot(raw_dir: Path, out: Path, first: str = DEV_FIRST, last: str =
         "request_terms": REQUEST_TERMS,
         "units": UNITS,
         "raw_set_sha256": raw_set.hexdigest(),
-        "retrieved": {"first": min(fetched, default=None), "last": max(fetched, default=None)},
+        "retrieved": {"first": min(fetched, default=(None, None))[1], "last": max(fetched, default=(None, None))[1]},
         "sessions": len(sessions),
         "sessions_by_status": dict(sorted(by_status.items())),
         "sessions_with_absent_minutes": {r[0]: json.loads(r[13]) for r in sessions if r[13] not in (None, "[]")},
         "minutes": len(minutes),
         "minutes_with_first_seen": sum(m[5] is not None for m in minutes),
+        "first_seen": "absent on every bar of a session: finalized development data. Present: the bar counts at T "
+                      "only if received at or after its minute's end and strictly before T",
         "vintage": "the provider's finalized series as served at the retrieval times; development history only",
     }
     con = sqlite3.connect(out)
@@ -245,9 +285,16 @@ class VolumeSnapshot:
             raise VolumeDataError(f"{self.path}: rows do not match the snapshot's content_sha256")
         self.days = [r[0] for r in sessions]
         self.sessions = {r[0]: {"opens_hm": r[3], "closes_hm": r[4], "status": r[6]} for r in sessions}
-        self.minutes: dict[str, dict[str, tuple[int, str | None]]] = {}
-        for day, hm, shares, _vwap, _trades, first_seen in minutes:
-            self.minutes.setdefault(day, {})[hm] = (shares, first_seen)
+        self.minutes: dict[str, dict[str, tuple[int, datetime | None]]] = {}
+        try:
+            for r in sessions:
+                if r[6] == "ok" and _utc(r[8]) < _utc(r[2]):
+                    raise ValueError("retrieved before the session's close")
+            for day, hm, shares, _vwap, _trades, first_seen in minutes:
+                self.minutes.setdefault(day, {})[hm] = (shares, None if first_seen is None else _utc(first_seen))
+        except ValueError as e:
+            raise VolumeDataError(f"{self.path}: a readable session without a usable retrieval or receipt time "
+                                  f"({e})") from None
 
 
 def _clock(hm: str) -> int:
@@ -286,8 +333,13 @@ class VolumeInputs:
         span = [_minute(session["opens_hm"], k) for k in range(_clock(t) - lag - _clock(session["opens_hm"]) + 1)]
         if not span or any(m not in held for m in span):
             return "missing_minutes"
+        # A first-received time, where the payload has one: the bar was in hand at T only if it was received
+        # at or after its own minute's end (an earlier receipt is not a receipt of the finished bar) and before T.
+        ends = {m: datetime.fromisoformat(f"{day}T{m}").replace(tzinfo=NY) + timedelta(minutes=1) for m in span}
+        if any(held[m][1] is not None and held[m][1] < ends[m] for m in span):
+            return "first_seen_before_bar_end"
         decided = datetime.fromisoformat(f"{day}T{t}").replace(tzinfo=NY)
-        if any(held[m][1] is not None and _utc(held[m][1]) >= decided for m in span):
+        if any(held[m][1] is not None and held[m][1] >= decided for m in span):
             return "first_seen_after_cutoff"
         return float(sum(held[m][0] for m in span))
 
@@ -328,14 +380,15 @@ class VolumeInputs:
             "snapshot": {k: meta.get(k) for k in ("schema", "content_sha256", "window", "calendar", "units",
                                                   "request_terms", "raw_set_sha256", "retrieved", "sessions",
                                                   "sessions_by_status", "sessions_with_absent_minutes", "minutes",
-                                                  "minutes_with_first_seen", "vintage")},
+                                                  "minutes_with_first_seen", "first_seen", "vintage")},
             "baseline_sessions": BASELINE_SESSIONS,
             "pit": {
                 "span": "the session's open through the bar stamped T-1 (CVRDAY) or T-2 (CVRDAY_LAG1); no later "
                         "minute is read",
                 "baseline": f"median over the {BASELINE_SESSIONS} eligible sessions before the day, same clock",
                 "not_known": "a session closed by T, an absent minute in the span, a refused or unsaved session, "
-                             "a bar first received at or after T, or too few earlier sessions: None, never zero",
+                             "a bar whose first-received time is before its minute's end or at or after T, or too "
+                             "few earlier sessions: None, never zero",
                 "vintage": meta.get("vintage"),
             },
             "sessions_refused_by_reason": dict(sorted(self.refused.items())),
@@ -346,18 +399,22 @@ class VolumeInputs:
 
 def eligibility(snapshot: VolumeSnapshot, t: str = "15:00") -> dict:
     """Counts only, for a manifest candidate: per feature, the sessions with a share count at ``t`` and the
-    sessions that also have the baseline, with every reason a session has none."""
-    out = {}
+    sessions that also have the baseline, with every reason a session has none; and how the features overlap."""
+    out, known = {}, {}
     for f, lag in FEATURES.items():
         inputs = VolumeInputs(snapshot)
-        known = [d for d in snapshot.days if inputs.features_at(d, t, (f,))[f] is not None]
+        known[f] = [d for d in snapshot.days if inputs.features_at(d, t, (f,))[f] is not None]
         c = inputs.counts[f]
         out[f] = {"decision_time": t, "last_bar": _minute(t, -lag), "sessions": c["decisions"],
                   "with_share_count": c["value"] + c["history"], "with_baseline": c["value"],
-                  "first_with_baseline": known[0] if known else None, "last_with_baseline": known[-1] if known else None,
+                  "first_with_baseline": known[f][0] if known[f] else None,
+                  "last_with_baseline": known[f][-1] if known[f] else None,
                   "no_value_by_reason": {k: c[k] for k in COUNTS[2:] if c[k]},
                   "sessions_refused_by_reason": dict(sorted(inputs.refused.items()))}
-    return out
+    a, b = (set(known[f]) for f in FEATURES)
+    first, second = FEATURES
+    return {"features": out, "overlap": {"both": len(a & b), f"{first}_only": len(a - b), f"{second}_only": len(b - a),
+                                         "neither": len(snapshot.days) - len(a | b)}}
 
 
 def main(argv=None) -> int:
@@ -378,7 +435,8 @@ def main(argv=None) -> int:
         if a.cmd == "counts":
             snap = VolumeSnapshot(a.snapshot)
             print(json.dumps({"ok": True, "sha256": hashlib.sha256(a.snapshot.read_bytes()).hexdigest(),
-                              "content_sha256": snap.meta["content_sha256"], "eligibility": eligibility(snap, a.time)},
+                              "content_sha256": snap.meta["content_sha256"], "calendar": snap.meta["calendar"],
+                              "raw_set_sha256": snap.meta["raw_set_sha256"], **eligibility(snap, a.time)},
                              indent=1))
             return 0
         meta = build_snapshot(a.raw, a.out, first=a.first, last=a.last)

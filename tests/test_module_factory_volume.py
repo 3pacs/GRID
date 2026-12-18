@@ -3,15 +3,19 @@
 Seam: saved per-session payloads + the pinned calendar -> ``factory_volume.build_snapshot`` -> a run file naming
 the snapshot's sha256 -> factory ledger and report. Plus what the class promises: a refused or incomplete session
 is visible and never read; a value is the session's shares over the median of the 20 eligible sessions before it
-and nothing later moves it; not known is None, never zero; a bar first received at or after the decision is not
-available to it; a wrong or missing file is refused before the declaration; a pinned run reads its own copy.
+and nothing later moves it; not known is None, never zero; every time names its own offset, whatever the machine's
+time zone; a payload without a retrieval time is refused; a first-received time counts only from the bar's end and
+only before the decision; a wrong or missing file is refused before the declaration; a pinned run reads its own
+copy.
 """
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import statistics
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -49,14 +53,15 @@ def bars_for(s, shares=1000, drop=(), seen_after=None):
         v = shares(hm) if callable(shares) else shares
         bar = {"t": z(t), "o": 400.0, "h": 400.5, "l": 399.5, "c": 400.1, "v": v, "vw": 400.05, "n": 50}
         if seen_after is not None:
-            bar["first_seen"] = z(t + timedelta(seconds=seen_after(hm) if callable(seen_after) else seen_after))
+            after = seen_after(hm) if callable(seen_after) else seen_after
+            bar["first_seen"] = (t + timedelta(seconds=after)).astimezone(timezone.utc).isoformat()
         out.append(bar)
     return out
 
 
-def write_payload(raw, day, s, bars, *, feed="sip", token=None, fetched="2026-12-18T09:00:00+00:00"):
-    request = urlencode({"feed": feed, "timeframe": "1Min", "adjustment": "raw", "start": z(s.opens),
-                         "end": z(s.closes - timedelta(seconds=1)), "limit": 1000})
+def write_payload(raw, day, s, bars, *, feed="sip", token=None, fetched="2026-12-18T09:00:00+00:00", request=None):
+    request = request or urlencode({"feed": feed, "timeframe": "1Min", "adjustment": "raw", "start": z(s.opens),
+                                    "end": z(s.closes - timedelta(seconds=1)), "limit": 1000})
     raw.mkdir(parents=True, exist_ok=True)
     (raw / f"{day}.json").write_text(json.dumps({
         "request": request, "fetched_at": fetched, "pages": 1,
@@ -153,6 +158,13 @@ def test_the_builder_keeps_provenance_and_shows_every_session_it_cannot_use(tmp_
     assert c["decisions"] == len(cal) == sum(c[k] for k in fv.COUNTS if k != "decisions")
     assert c["value"] == len(cal) - 28 and cov["baseline_sessions"] == 20
 
+    counted = fv.eligibility(fv.VolumeSnapshot(path))
+    assert counted["overlap"] == {"both": len(cal) - 28, "CVRDAY_only": 0, "CVRDAY_LAG1_only": 0, "neither": 28}
+    assert counted["features"]["CVRDAY"]["with_baseline"] == len(cal) - 28
+    assert counted["features"]["CVRDAY_LAG1"]["no_value_by_reason"] == {
+        "history": 20, "closed_by_cutoff": 1, "missing_minutes": 1, "session_refused": 6}
+    assert fv.main(["counts", "--snapshot", str(path)]) == 0
+
     with pytest.raises(fv.VolumeDataError, match="another session calendar"):
         fv.VolumeInputs(fv.VolumeSnapshot(path), calendar_version="some other calendar")
     with pytest.raises(fv.VolumeDataError, match="holdout refused"):
@@ -230,33 +242,157 @@ def test_a_value_is_the_days_shares_over_the_20_eligible_days_before_and_nothing
     assert twice == pytest.approx(2 * got[day]["CVRDAY"], rel=1e-12)     # the day is not in its own baseline
 
 
-def test_a_bar_first_received_at_or_after_the_decision_is_not_available_to_it(tmp_path):
-    """A live-style capture: every bar is first received one second after its minute ends, so the bar stamped
-    14:59 arrives at 15:00:01. The feature through 14:59 is then not known at 15:00; the one through 14:58 is."""
-    cal, days = sessions(), sorted(sessions())
-    late_day, exact_day = days[40], days[42]
+def test_a_first_received_time_counts_from_the_bars_end_and_only_before_the_decision(tmp_path):
+    """A live-style capture: every bar is first received a millisecond after its minute ends, so the bar stamped
+    14:59 arrives at 15:00:00.001 and the bar stamped 14:58 at 14:59:00.001. At 15:00 the feature through 14:59
+    is not known and the one through 14:58 is. A receipt before the bar's own minute ended is not a receipt of
+    the finished bar: an invalid witness, a different thing from a late one and from a missing minute."""
+    cal = sessions(FIRST, "2023-06-30")
+    days = sorted(cal)
+    early_59, exact, early_58, plain = days[24], days[25], days[26], days[27]
 
     def seen(day):
-        if day == late_day:                                              # 14:58 itself arrives late, at 15:00:30
-            return lambda hm: 150 if hm == "14:58" else 61
-        if day == exact_day:                                             # 14:59 arrives at 15:00:00 exactly
-            return lambda hm: 60 if hm == "14:59" else 61
-        return 61
+        if day == early_59:                                              # 14:59 "received" at 14:59:59
+            return lambda hm: 59 if hm == "14:59" else 60.001
+        if day == exact:                                                 # 14:59 received at 15:00:00 exactly
+            return lambda hm: 60 if hm == "14:59" else 60.001
+        if day == early_58:                                              # 14:58 "received" at 14:58:59.999
+            return lambda hm: 59.999 if hm == "14:58" else 60.001
+        return 60.001
 
     for day, s in cal.items():
         write_payload(tmp_path / "raw", day, s, bars_for(s, 1000, seen_after=seen(day)))
-    path, meta = snapshot(tmp_path, tmp_path / "raw")
-    assert meta["minutes_with_first_seen"] == meta["minutes"] > 0
+    path, meta = snapshot(tmp_path, tmp_path / "raw", last="2023-06-30")
+    assert meta["minutes_with_first_seen"] == meta["minutes"] > 0 and meta["sessions_by_status"] == {"ok": len(days)}
     inputs = fv.VolumeInputs(fv.VolumeSnapshot(path))
     got = {d: inputs.features_at(d, "15:00", ("CVRDAY", "CVRDAY_LAG1")) for d in days}
+
     assert all(got[d]["CVRDAY"] is None for d in days)                   # the 14:59 bar was never in hand at 15:00
-    assert inputs.shares(exact_day, "15:00", 1) == "first_seen_after_cutoff"         # at T is not before T
-    assert inputs.counts["CVRDAY"]["first_seen_after_cutoff"] == len(days) - 1       # the half day closed earlier
-    assert inputs.shares(late_day, "15:00", 2) == "first_seen_after_cutoff" and got[late_day]["CVRDAY_LAG1"] is None
-    assert got[exact_day]["CVRDAY_LAG1"] == pytest.approx(1.0) and got[days[41]]["CVRDAY_LAG1"] == pytest.approx(1.0)
-    assert inputs.counts["CVRDAY_LAG1"]["value"] == len(days) - 22       # 20 for history, the half day, the late day
-    assert inputs.shares(days[41], "14:00", 1) == "first_seen_after_cutoff"          # the same holds at any clock
-    assert inputs.shares(days[41], "14:00", 2) == 269_000.0              # 09:30..13:58, all in hand before 14:00
+    assert inputs.shares(early_59, "15:00", 1) == "first_seen_before_bar_end"        # 14:59:59: invalid
+    assert inputs.shares(exact, "15:00", 1) == "first_seen_after_cutoff"             # 15:00:00: at T is not before T
+    assert inputs.shares(plain, "15:00", 1) == "first_seen_after_cutoff"             # 15:00:00.001: unavailable
+    c = inputs.counts["CVRDAY"]
+    assert (c["first_seen_before_bar_end"], c["first_seen_after_cutoff"]) == (2, len(days) - 2)
+    assert (c["missing_minutes"], c["value"], c["history"], c["session_refused"]) == (0, 0, 0, 0)
+
+    assert inputs.shares(plain, "15:00", 2) == 329_000.0                 # 14:58 received 14:59:00.001: in hand
+    assert got[plain]["CVRDAY_LAG1"] == pytest.approx(1.0) and got[exact]["CVRDAY_LAG1"] == pytest.approx(1.0)
+    assert got[early_59]["CVRDAY_LAG1"] == pytest.approx(1.0)            # its 14:59 bar is not read through 14:58
+    assert inputs.shares(early_58, "15:00", 2) == "first_seen_before_bar_end" and got[early_58]["CVRDAY_LAG1"] is None
+    c = inputs.counts["CVRDAY_LAG1"]
+    assert (c["first_seen_before_bar_end"], c["first_seen_after_cutoff"], c["missing_minutes"]) == (1, 0, 0)
+    assert (c["history"], c["value"]) == (20, len(days) - 21)
+
+    # a minute later the 14:59 bar has arrived; the invalid witness stays invalid; the 15:00 bar is the late one
+    assert inputs.shares(plain, "15:01", 2) == 330_000.0 and inputs.shares(exact, "15:01", 2) == 330_000.0
+    assert inputs.shares(early_59, "15:01", 2) == "first_seen_before_bar_end"
+    assert inputs.shares(plain, "15:01", 1) == "first_seen_after_cutoff"
+    assert "first_seen_before_bar_end" in fv.COUNTS and "before its minute's end" in inputs.coverage()["pit"]["not_known"]
+
+
+def test_every_time_names_its_offset_and_a_payload_without_provenance_is_refused(tmp_path, monkeypatch):
+    cal = sessions(FIRST, "2023-05-26")
+    days = sorted(cal)
+    good = days[0]
+
+    def naive(moment):                                                   # the same instant, written without an offset
+        return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def build(name):
+        raw = tmp_path / name
+        want = {}
+        for i, (day, s) in enumerate(cal.items()):
+            bars, kw = bars_for(s), {}
+            terms = {"feed": "sip", "timeframe": "1Min", "adjustment": "raw", "start": z(s.opens),
+                     "end": z(s.closes - timedelta(seconds=1)), "limit": 1000}
+            if i == 1:                                                   # bar times without an offset
+                bars = [{**b, "t": b["t"][:-1]} for b in bars]
+                want[day] = "bad_timestamp"
+            elif i == 2:                                                 # the request's window without an offset
+                kw["request"] = urlencode({**terms, "start": naive(s.opens), "end": naive(s.closes - timedelta(seconds=1))})
+                want[day] = "wrong_request"
+            elif i == 3:                                                 # no retrieval time
+                kw["fetched"] = None
+                want[day] = "bad_provenance"
+            elif i == 4:                                                 # a retrieval time without an offset
+                kw["fetched"] = "2026-12-18T09:00:00"
+                want[day] = "bad_provenance"
+            elif i == 5:                                                 # not a time
+                kw["fetched"] = "yesterday"
+                want[day] = "bad_provenance"
+            elif i == 6:                                                 # retrieved while the session was open
+                kw["fetched"] = z(s.closes - timedelta(minutes=30))
+                want[day] = "bad_provenance"
+            elif i == 7:                                                 # the feed named twice, two answers
+                kw["request"] = urlencode(terms) + "&feed=iex"
+                want[day] = "wrong_request"
+            elif i == 8:                                                 # the other order: the first is not chosen
+                kw["request"] = "feed=iex&" + urlencode(terms)
+                want[day] = "wrong_request"
+            elif i == 9:                                                 # a first-received time on some bars only
+                bars[10]["first_seen"] = "2023-06-01T00:00:00+00:00"
+                want[day] = "bad_provenance"
+            else:
+                want[day] = "ok"
+            write_payload(raw, day, s, bars, **kw)
+        return raw, want
+
+    original = os.environ.get("TZ")
+    digests = set()
+    try:
+        for zone in ("UTC", "America/New_York", "Asia/Tokyo"):
+            monkeypatch.setenv("TZ", zone)
+            time.tzset()
+            raw, want = build(f"raw-{zone.replace('/', '-')}")
+            path, meta = snapshot(tmp_path, raw, f"{zone.replace('/', '-')}.db", last="2023-05-26")
+            con = sqlite3.connect(path)
+            status = dict(con.execute("select day, status from sessions"))
+            kept = dict(con.execute("select day, count(*) from minutes group by day"))
+            con.close()
+            assert status == want and len(want) == 10 and set(kept) == {good}      # a refused session keeps no minute
+            assert meta["sessions_by_status"] == {"bad_provenance": 5, "bad_timestamp": 1, "ok": 1, "wrong_request": 3}
+            assert meta["retrieved"] == {"first": "2026-12-18T09:00:00+00:00", "last": "2026-12-18T09:00:00+00:00"}
+            inputs = fv.VolumeInputs(fv.VolumeSnapshot(path))
+            assert inputs.shares(good, "15:00", 1) == 330_000.0
+            for day in days[1:]:
+                assert inputs.features_at(day, "15:00", ("CVRDAY",)) == {"CVRDAY": None}
+            assert inputs.refused == {"bad_provenance": 5, "bad_timestamp": 1, "wrong_request": 3}   # the loss shows
+            assert inputs.counts["CVRDAY"]["session_refused"] == 9
+            digests.add(meta["content_sha256"])
+    finally:
+        monkeypatch.undo()
+        if original is None:
+            os.environ.pop("TZ", None)
+        time.tzset()
+    assert len(digests) == 1                                             # the machine's time zone changes nothing
+
+    s = cal[good]
+    for stamp, ok in (("2026-12-18T09:00:00.619291+00:00", True), ("2026-12-18T09:00:00.61929Z", True),
+                      ("2026-12-18T04:00:00.1234567-05:00", True), ("2026-12-18T09:00:00.5", False), (17, False)):
+        doc = json.dumps({"request": urlencode({"feed": "sip", "timeframe": "1Min", "adjustment": "raw",
+                                                "start": z(s.opens), "end": z(s.closes - timedelta(seconds=1))}),
+                          "fetched_at": stamp, "payload": {"bars": bars_for(s), "next_page_token": None, "symbol": "SPY"}})
+        assert fv.read_payload(doc.encode(), s.opens, s.closes)["status"] == ("ok" if ok else "bad_provenance"), stamp
+    bad = bars_for(s)
+    bad[3]["first_seen"] = "2023-05-15T13:34:00.001"                     # a receipt time without an offset
+    doc = json.dumps({"request": urlencode({"feed": "sip", "timeframe": "1Min", "adjustment": "raw", "start": z(s.opens),
+                                            "end": z(s.closes - timedelta(seconds=1))}),
+                      "fetched_at": "2026-12-18T09:00:00Z", "payload": {"bars": bad, "next_page_token": None, "symbol": "SPY"}})
+    assert fv.read_payload(doc.encode(), s.opens, s.closes)["status"] == "bad_timestamp"
+
+    # a snapshot whose readable session lost its retrieval time is refused by the reader too
+    path = tmp_path / "UTC.db"
+    stripped = tmp_path / "stripped.db"
+    shutil.copyfile(path, stripped)
+    con = sqlite3.connect(stripped)
+    con.execute("update sessions set fetched_at = '2026-12-18T09:00:00' where day = ?", (good,))
+    rows = con.execute("select * from sessions order by day").fetchall()
+    con.execute("update meta set value = ? where key = 'content_sha256'",
+                (json.dumps(fv.content_digest(rows, con.execute("select * from minutes order by day, hm").fetchall())),))
+    con.commit()
+    con.close()
+    with pytest.raises(fv.VolumeDataError, match="retrieval or receipt time"):
+        fv.VolumeSnapshot(stripped)
 
 
 # --- the run: declared, ranked, ledgered; a wrong or missing file is refused first --------------------------------
