@@ -159,6 +159,7 @@ from zoneinfo import ZoneInfo
 from analysis import factory_macro as fm
 from analysis import factory_options as fo
 from analysis import ledger_steered_exploration as lse
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.factory_session_calendar import FactoryCalendar, FactoryEvents
 from analysis.factory_stats import (
     COFIRING_MEASURES,
@@ -1558,13 +1559,14 @@ def open_ledger(ledger_path: Path, anchor_path: Path, genesis: str | None) -> ls
 
 
 def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None = None,
-        macro_snapshot: Path | None = None) -> dict:
+        macro_snapshot: Path | None = None, *, body: dict | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
 
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
     file's ``oi_archive_sha256`` (checked after the declaration and before it is read). ``macro_snapshot``: the
     frozen factory-macro/1 snapshot, for runs with macro features, checked the same way against ``macro_sha256``."""
-    body = json.loads(Path(run_file).read_text())
+    if body is None:  # a caller that already holds the checked run file passes it, and the path is not read again
+        body = json.loads(Path(run_file).read_text())
     spec = RunFile.from_dict(body)
     calendar = FactoryCalendar()
     calendar.validate_window(spec.first_session, spec.last_session)
@@ -1669,6 +1671,17 @@ def main(argv=None) -> int:
     w.add_argument("--ledger", required=True, type=Path)
     w.add_argument("--anchor", required=True, type=Path)
     a = ap.parse_args(argv)
+    if a.cmd == "summary":  # reads only
+        return _dispatch(a)
+    try:
+        with ledger_lock(a.ledger):  # every other command may append: one writer per ledger, taken before it is opened
+            return _dispatch(a)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
+
+
+def _dispatch(a) -> int:
     if a.cmd == "verdicts-witness":
         try:
             ledger = lse.Ledger(a.ledger, anchor=a.anchor)

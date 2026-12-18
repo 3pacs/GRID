@@ -1,0 +1,198 @@
+{
+ "schema": "module-factory-idea-queue/2",
+ "batch": {
+  "max_queued_entries": 1,
+  "max_queued_modules": 64
+ },
+ "defaults": {
+  "first_session": "2022-11-14",
+  "last_session": "2026-11-10",
+  "decision_times": [
+   "10:00",
+   "10:30",
+   "11:00",
+   "11:30",
+   "12:00",
+   "12:30",
+   "13:00",
+   "13:30",
+   "14:00",
+   "14:30",
+   "15:00"
+  ],
+  "horizons": [
+   "15m",
+   "30m",
+   "60m",
+   "close"
+  ],
+  "skip_windows": [
+   "15:00+60m"
+  ],
+  "z_thresholds": [
+   1.0,
+   2.0
+  ],
+  "sides": [
+   "long",
+   "short"
+  ],
+  "cost_per_share": 0.04,
+  "alpha": 0.05,
+  "perms": 10000,
+  "seed": 20261217,
+  "min_n": 30,
+  "z_history": 60,
+  "target_unit": "vol",
+  "vol_history": 20,
+  "cluster_by": "jaccard",
+  "cluster_threshold": 0.5,
+  "tape_history": 20,
+  "stale_minutes": 10,
+  "beta_history": 60
+ },
+ "entries": [
+  {
+   "id": "price-minutes",
+   "version": 1,
+   "status": "blocked",
+   "idea": "A stretched price or cross-asset dial corrects or carries on within minutes, before a 15-minute hold can show it.",
+   "source": "coverage gap: no recorded run has judged a module over less than 15 minutes",
+   "differs_from": "factory2-price-class-20261119 ran the same 17 dials at the same times over 15m, 30m, 60m and the close; this holds 5 and 10 minutes",
+   "features": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F10",
+    "F11",
+    "S6",
+    "F1_shift30",
+    "F2_shift30",
+    "F3_shift30",
+    "F4_shift30",
+    "F5_shift30",
+    "F6_shift30",
+    "F10_shift30",
+    "F11_shift30"
+   ],
+   "horizons": [
+    "5m",
+    "10m"
+   ],
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. It is over the file's bound for a queued entry and would be split into stated questions first."
+  },
+  {
+   "id": "tape-minutes",
+   "version": 1,
+   "status": "blocked",
+   "idea": "Unusual volume, range or effort without result is followed by a move in the next 5 to 10 minutes that is gone by 15.",
+   "source": "coverage gap: no recorded run has judged a tape module over less than 15 minutes",
+   "differs_from": "factory3-tape-calendar-20261119 ran the same 7 tape features over 15m, 30m, 60m and the close; this holds 5 and 10 minutes and leaves the calendar flags out",
+   "features": [
+    "VR30",
+    "VRDAY",
+    "RR30",
+    "EWR30",
+    "VWAP",
+    "W1L",
+    "W1H"
+   ],
+   "horizons": [
+    "5m",
+    "10m"
+   ],
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
+  },
+  {
+   "id": "price-tape-extremes",
+   "version": 1,
+   "status": "blocked",
+   "idea": "Only a rare extreme (z of 3) or a moderate stretch (z of 1.5) carries information; the two thresholds tried so far sit either side of both.",
+   "source": "coverage gap: thresholds 1 and 2 (all classes) and 0.25 and 0.5 (four dials) are the only ones on the ledger",
+   "differs_from": "factory2 and factory3 used z 1 and 2 on these features; factory-frequent-price-20261120 used 0.25 and 0.5 on four of them; this uses 1.5 and 3",
+   "features": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F10",
+    "F11",
+    "S6",
+    "F1_shift30",
+    "F2_shift30",
+    "F3_shift30",
+    "F4_shift30",
+    "F5_shift30",
+    "F6_shift30",
+    "F10_shift30",
+    "F11_shift30",
+    "VR30",
+    "VRDAY",
+    "RR30",
+    "EWR30",
+    "VWAP",
+    "W1L",
+    "W1H"
+   ],
+   "z_thresholds": [
+    1.5,
+    3.0
+   ],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
+  },
+  {
+   "id": "morning-to-afternoon",
+   "version": 1,
+   "status": "blocked",
+   "idea": "A morning reading says something about the next two to three hours that neither the next hour nor the close captures.",
+   "source": "coverage gap: the only holds longer than 60 minutes on the ledger run to the close",
+   "differs_from": "earlier runs held 15m, 30m, 60m or to the close from every half hour; this holds 120 and 180 minutes from 10:00 to 12:00",
+   "features": [
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F10",
+    "F11",
+    "S6",
+    "F1_shift30",
+    "F2_shift30",
+    "F3_shift30",
+    "F4_shift30",
+    "F5_shift30",
+    "F6_shift30",
+    "F10_shift30",
+    "F11_shift30",
+    "VR30",
+    "VRDAY",
+    "RR30",
+    "EWR30",
+    "VWAP",
+    "W1L",
+    "W1H"
+   ],
+   "decision_times": [
+    "10:00",
+    "10:30",
+    "11:00",
+    "11:30",
+    "12:00"
+   ],
+   "horizons": [
+    "120m",
+    "180m"
+   ],
+   "skip_windows": [],
+   "blocked_reason": "exploratory: a coverage gap, not a stated mechanism. Not part of the first batch; it is counted in the search all the same. Its tape features also wait until the staged volume history is qualified for them. It is over the file's bound for a queued entry and would be split into stated questions first."
+  }
+ ]
+}
