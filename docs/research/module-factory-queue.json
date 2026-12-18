@@ -412,11 +412,18 @@
   {
    "id": "high-vix-momentum-into-close",
    "version": 1,
-   "status": "blocked",
-   "blocked_reason": "Stated, and waiting for its input: VIX comes from a frozen macro snapshot, a side file that is not part of the staged data. The hash named here is the snapshot the macro run on the ledger declared; it is named so the entry's modules are counted. A queued entry needs no side file, so this one waits until the snapshot is staged and its use reviewed.",
+   "status": "queued",
    "idea": "At 15:00 into the close, trade with the day's move when the VIX level is high against its own recent history. Long when VIX reads at least 0.5 robust z above and SPY's move since the prior close (F1) at least 0.5 above; short when VIX reads at least 0.5 above and F1 at least 0.5 below. Two modules and no others.",
-   "source": "Gao, Han, Li and Zhou (2018), Market intraday momentum, Journal of Financial Economics: the momentum into the last half hour is stronger on volatile days. The paper sorts on the first half hour's realized volatility; the newest published VIX close is the nearest qualified reading the factory holds. One of four conditional forms of the momentum-into-the-close idea written on 2026-12-18, after its unconditional form (intraday-momentum-into-close v1) had been run and its result read. That choice was made knowing the result; the four are counted in the search like every other entry, and the run's own bar does not adjust for the earlier look.",
+   "source": "Gao, Han, Li and Zhou (2018), Market intraday momentum, Journal of Financial Economics: the momentum into the last half hour is stronger on volatile days. The paper sorts on the first half hour's realized volatility; the newest published VIX close is the nearest qualified reading the factory holds. One of four conditional forms of the momentum-into-the-close idea written on 2026-12-18, after its unconditional form (intraday-momentum-into-close v1) had been run and its result read. That choice was made knowing the result; the four are counted in the search like every other entry, and the run's own bar does not adjust for the earlier look. Queued later the same day, after a second conditional form (vol-confirmed-momentum-into-close v1) had also been run and its result read, and after the snapshot's bytes, its dates against the staged SPY sessions and its 15:00 timing had been checked: the reading used is the newest close the factory's publication rule allows, normally from two sessions back, never the same day's.",
    "differs_from": "factory5-macro-20261119 ranked VIX alone and factory2-price-class-20261119 ranked F1 alone at every window; no run has required the two together.",
+   "overlaps": [
+    "factory1-spy-1500-close-20261114",
+    "factory2-price-class-20261119",
+    "factory5-macro-20261119",
+    "factory-frequent-price-20261120",
+    "mfq-intraday-momentum-into-close-v1",
+    "mfq-vol-confirmed-momentum-into-close-v1"
+   ],
    "features": [
     "VIX",
     "F1"

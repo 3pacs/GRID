@@ -109,6 +109,15 @@ python -m analysis.module_factory_queue run --queue-sha256 HEX --data-manifest-s
 An entry that names `oi_archive_sha256` or `macro_sha256` runs only when `--oi-archive` or `--macro` passes the frozen
 file. Until that file is staged, the entry is `blocked`.
 
+One side file is reviewed for a queued entry: the frozen `factory-macro/1` snapshot with sha256 `7348dce4…ecae2`, the
+one the macro run on the ledger declared, and of its series only the VIX close. The review checked the file's bytes,
+its dates against the staged SPY sessions, and its timing at 15:00: under the factory's publication rule the reading
+used is normally the close of two sessions back and never the same day's. The same series from the staged FRED copy
+agrees on every date, which shows consistency and is not a second source. Any other side file, and any other series
+of this one, keeps its entry `blocked` until it has its own review; the real file's test holds that line. A run of
+such an entry passes the file with `--macro` (`FACTORY_MACRO`), and a pinned run checks and reads its own private
+copy of it.
+
 ## One read of the queue
 
 `run` takes the ledger's lock first. Under it, it reads the queue file once. Those bytes are hashed against the
