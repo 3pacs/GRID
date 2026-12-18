@@ -371,7 +371,8 @@
   {
    "id": "vol-confirmed-momentum-into-close",
    "version": 1,
-   "status": "queued",
+   "status": "retired",
+   "retired_reason": "Run once on 2026-12-18 as mfq-vol-confirmed-momentum-into-close-v1; the declaration and the result are on the ledger. The entry stays in the file so its modules stay in the search count.",
    "part_of": "cross-asset-x-price",
    "idea": "At 15:00 into the close, trade with the day's move only when the volatility market confirms it. Short when SPY's move since the prior close (F1) reads at least 0.5 robust z below its own recent history and VIXY has risen more than its beta to SPY explains (F2 at least 0.5 above); long when F1 reads at least 0.5 above and F2 at least 0.5 below. Two modules and no others. The mechanism is hedging demand: when protection is bid on a down day, or sold on an up day, the hedges of those who took the other side trade in the direction of the move late in the session. Both readings are robust z against their own prior medians, so this tests standardized readings, not the raw signs of the two moves.",
    "source": "Baltussen, Da, Lammers and Martens (2021), Hedging demand and market intraday momentum, Journal of Financial Economics: the return to the last half hour follows the rest of the day's return, more so when hedgers must trade with the move. Gao, Han, Li and Zhou (2018) report the same momentum as stronger on volatile days. The paper measures hedging demand from option positions; this entry uses the beta-adjusted move of a volatility product as a stand-in built from staged prices, which is a weaker measurement of the same thing. One of four conditional forms of the momentum-into-the-close idea written on 2026-12-18, after its unconditional form (intraday-momentum-into-close v1) had been run and its result read. That choice was made knowing the result; the four are counted in the search like every other entry, and the run's own bar does not adjust for the earlier look.",

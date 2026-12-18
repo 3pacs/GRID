@@ -1,0 +1,5 @@
+- 2026-12-18 claude, branch `claude/module-factory-queue-retire-batch2-20261218`, base origin/main 0a787c07 (the queue file and one test; no source change, nothing run, no ledger touched, no schedule): retire the second batch's one runnable entry after its run.
+  - **Why:** `vol-confirmed-momentum-into-close` v1 ran once as `mfq-vol-confirmed-momentum-into-close-v1`; its declaration and result are on the ledger. The file still said `queued`.
+  - **Change:** `docs/research/module-factory-queue.json`: that entry is `retired` with the run it became, and stays in the file so its two modules stay in the search count. No entry is added and none is queued: the three follow-ups stay `blocked` until their inputs qualify.
+  - **Tests:** the real file's second-batch test now expects the retired entry, its run id in the reason, and no queued entry.
+  - **Not done:** nothing was run. The file's hash is new, so no existing pin matches it; with no queued entry a run would be idle anyway.

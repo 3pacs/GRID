@@ -79,11 +79,11 @@ def test_the_pilot_is_exactly_its_two_side_matched_modules():
     assert "standardized" in e["idea"].lower() and "raw sign" in e["idea"]
 
 
-def test_the_second_batch_states_one_direction_each_and_only_the_qualified_one_is_queued():
+def test_the_second_batch_states_one_direction_each_and_the_qualified_one_has_run():
     q = Q.load_queue()
     by = {e["id"]: e for e in q["entries"]}
     stated = {                                                             # id: (status, the two names and no others)
-        "vol-confirmed-momentum-into-close": ("queued", ("F2&F1|z>=0.5&z<=0.5|short", "F2&F1|z<=0.5&z>=0.5|long")),
+        "vol-confirmed-momentum-into-close": ("retired", ("F2&F1|z>=0.5&z<=0.5|short", "F2&F1|z<=0.5&z>=0.5|long")),
         "high-vix-momentum-into-close": ("blocked", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
         "negative-gamma-momentum-into-close": ("blocked", ("NGEX&F1|z<=0.5&z>=0.5|long", "NGEX&F1|z<=0.5&z<=0.5|short")),
         "high-volume-momentum-into-close": ("blocked", ("VRDAY&F1|z>=0.5&z>=0.5|long", "VRDAY&F1|z>=0.5&z<=0.5|short")),
@@ -95,12 +95,13 @@ def test_the_second_batch_states_one_direction_each_and_only_the_qualified_one_i
         assert "after its unconditional form" in e["source"]               # chosen knowing the first result: said so
         general = mf.RunFile.from_dict({**Q.run_file(q, e), "only_modules": []}).modules()
         assert len(general) == 8 and set(modules) < set(general)           # six combinations are left out, by name
-    queued = by["vol-confirmed-momentum-into-close"]
-    assert queued["part_of"] == "cross-asset-x-price" and "mfq-intraday-momentum-into-close-v1" in queued["overlaps"]
+    ran = by["vol-confirmed-momentum-into-close"]
+    assert ran["part_of"] == "cross-asset-x-price" and "mfq-intraday-momentum-into-close-v1" in ran["overlaps"]
+    assert "mfq-vol-confirmed-momentum-into-close-v1" in ran["retired_reason"]                    # it ran once
     assert by["negative-gamma-momentum-into-close"]["part_of"] == "gamma-state-x-price"
     for name in ("high-vix-momentum-into-close", "negative-gamma-momentum-into-close", "high-volume-momentum-into-close"):
         assert "waiting for its" in by[name]["blocked_reason"]
-    assert [r["id"] for r in Q.status(q) if r["status"] == "queued"] == ["vol-confirmed-momentum-into-close"]
+    assert not [r["id"] for r in Q.status(q) if r["status"] == "queued"]     # nothing is runnable until an input qualifies
 
 
 @pytest.mark.parametrize("change", [
