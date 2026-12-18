@@ -361,6 +361,41 @@ def _try(ih: bytes, hdr: bytes | None) -> tuple[FakeSEC, object]:
         return sec, exc
 
 
+#: Every page shape v1 reads (review note 1 of #1806): the empty path must read the document as v1 does on each.
+SHAPES = {
+    "8-K, items, filer and subject": {"subjects": ((CIK2, "BETA", "[1311]"),), "items": ("2.02", "9.01")},
+    "8-K/A, read by no rule": {"form": "8-K/A"},
+    "25-NSE filed by an exchange": {"form": "25-NSE", "filed_by": ((CIK3, "NYSE", None),), "items": (),
+                                    "documents": ((None, 1, "f25.htm"),)},
+    "15-12B, a break": {"form": "15-12B", "items": ()},
+    "8-A12B on paper": {"form": "8-A12B", "items": (), "documents": ((None, 1, "x.paper"),)},
+    "10-K whose document is missing": {"form": "10-K", "items": (), "documents": ((None, 1, "gone.htm"),)},
+    "8-K with no document": {"documents": ()},
+    "8-K whose primary document is not sequence 1": {"documents": (("EX-99.1", 1, "ex.htm"), (None, 2, "d1.htm"))},
+}
+
+
+@pytest.mark.parametrize("shape", list(SHAPES.values()), ids=list(SHAPES))
+def test_on_every_shape_v1_reads_the_empty_path_reads_the_document_as_v1_does(shape: dict) -> None:
+    """The empty path against v1 on the same page filled in: the same row (but for the hash, which also covers the
+    .hdr.sgml), the same document reading and status, and v1's requests with the .hdr.sgml after the page."""
+    kw = {"form": "8-K", "filers": ((CIK, "ALFA", "[4911]"),), "subjects": (), "filed_by": (), "items": ("2.02",),
+          "documents": ((None, 1, "d1.htm"),)} | shape
+    v1_sec = FakeSEC({IH_URL: _page(**kw)} | SERVED)
+    v1 = EC.fetch_filing(v1_sec, ACC, CIK, _now)
+    hb = _hdr(form=kw["form"], filers=tuple(c for c, _, _ in kw["filers"]),
+              subjects=tuple(c for c, _, _ in kw["subjects"]), filed_by=tuple(c for c, _, _ in kw["filed_by"]),
+              items=kw["items"])
+    sec, f = _try(_page(b"", **kw), hb)
+    assert isinstance(f, EC.Fetched) and C2.basis(f) == C2.EMPTY_ACCEPTANCE
+    assert {k: v for k, v in f.row.items() if k != "body_sha256"} == {k: v for k, v in v1.row.items()
+                                                                      if k != "body_sha256"}
+    assert (f.document_status, f.document_sha256) == (v1.document_status, v1.document_sha256)
+    assert {k: v for k, v in f.raw.items() if k not in ("hdr.sgml", "index-headers.html")} == {
+        k: v for k, v in v1.raw.items() if k != "index-headers.html"}
+    assert sec.asked == [IH_URL, HDR_URL, *v1_sec.asked[1:]]
+
+
 def test_a_synthetic_empty_value_is_read_from_the_hdr_sgml() -> None:
     ih, hb = _page(b""), _hdr()
     sec, f = _try(ih, hb)
@@ -391,6 +426,8 @@ def test_the_same_filing_described_in_another_order_or_with_a_filed_by_block_is_
     (_hdr(acc_tags=2), "no single full ACCEPTANCE-DATETIME"),      # two values
     (_hdr(acc="0000999001-18-000002"), "not accession"),           # another filing's header
     (_hdr(form="8-K/A"), "does not name form 8-K alone"),          # another form
+    (_hdr().replace(b"<TYPE>8-K\n", b"<TYPE>8-K\n<TYPE>8-K/A\n", 1), "does not name form 8-K alone"),  # two forms
+    (_hdr("2018100106051"), "no single full ACCEPTANCE-DATETIME"),  # thirteen digits
     (_hdr(filers=(CIK2,)), "filers"),                              # other filers
     (_hdr(filers=(CIK, CIK2)), "filers"),                          # a strict superset
     (_hdr(items=("2.02", "9.01")), "ITEMS"),                       # other Items
