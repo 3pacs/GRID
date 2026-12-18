@@ -8,11 +8,12 @@ GRID #1129, contract §10.7 and §10.9 rules 2 and 3.
 
 ## What it holds
 
-One entry for each version a reviewer qualified. Every field is taken from the verdicts on #1129 and #1131:
+One entry for each version a reviewer qualified. Every field is taken from the verdicts on #1129, #1130 and #1131:
 
 | Version | Reviewed at | Verdict |
 |---|---|---|
 | `d1-edgar-collector-v1` | `906ce4d1`, re-confirmed unchanged at `c614ec95` | [7722365001](https://github.com/3pacs/GRID/issues/1129#issuecomment-7722365001), QUALIFIED_WITH_NOTES |
+| `d1-edgar-collector-v2` | `bea5b710` | [#1130 7855676323](https://github.com/3pacs/GRID/issues/1130#issuecomment-7855676323), QUALIFIED_WITH_NOTES |
 | `d1-price-capture-v1` | `906ce4d1`, re-confirmed unchanged at `c614ec95` | [7722365001](https://github.com/3pacs/GRID/issues/1129#issuecomment-7722365001), QUALIFIED_WITH_NOTES |
 | `d1-universe-run-v2` | `c614ec95` | [7723061145](https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145), QUALIFIED_WITH_NOTES |
 | `d1-venue-history-v2` | `9093ed4f` | [7727667047](https://github.com/3pacs/GRID/issues/1129#issuecomment-7727667047), QUALIFIED_WITH_NOTES |
@@ -23,7 +24,7 @@ One entry for each version a reviewer qualified. Every field is taken from the v
 Each entry also holds the file hashes:
 - `named_files` are the files its `CODE` names, each with its sha256.
 - `unnamed_deciding_files` are the other files that decide its output, as both verdicts asked:
-  - `analysis/d1_selection.py`, for the collector and the capture;
+  - `analysis/d1_selection.py`, for both collector versions and the capture;
   - `ingestion/market_calendar.py` (holidays, special closures, early closes) and `analysis/d1_ranking.py` (`VOL_CLOSES`), for all three producers.
 
 ## The rule
@@ -39,7 +40,7 @@ The rule is item 6 of the 7723061145 verdict.
 
 | Command | What it does |
 |---|---|
-| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-price-capture-v1,d1-universe-run-v2,d1-venue-history-v2,d1-venue-history-v3,d1-venue-history-v4` (six versions since the v4 record entry; five since the v3 entry; four since #1706). If any entry's file differs, it exits 1 and prints nothing. |
+| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-edgar-collector-v2,d1-price-capture-v1,d1-universe-run-v2,d1-venue-history-v2,d1-venue-history-v3,d1-venue-history-v4` (seven versions since the collector v2 entry; six since the venue v4 entry; five since the v3 entry; four since #1706). If any entry's file differs, it exits 1 and prints nothing. |
 | `… check` | Shows each entry, whether it stands, and every mismatch. |
 | `… audit-run --session S` | Applies the rule to session S's decision-log `run_start`. |
 | `… tally --session S` | Counts S's decision log for the burn-in and window-open counts (see below). |
