@@ -158,12 +158,15 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import contextlib
 import hashlib
 import json
 import math
+import shutil
 import sqlite3
 import statistics
 import sys
+import tempfile
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -1392,6 +1395,27 @@ def verify_data(data_dir: Path, manifest: dict, needed=(DATA_FILE,)) -> None:
             raise RunFileError(f"{name} does not match its manifest sha256")
 
 
+def private_copy(source: Path, target: Path, sha256: str, refusal: str) -> Path:
+    """Copy ``source`` to ``target`` and check the copy, not the source, against ``sha256``. The copy is what a
+    pinned run reads afterwards, so the bytes that were checked are the bytes that are loaded."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    if sha256_file(target) != sha256:
+        raise RunFileError(refusal)
+    target.chmod(0o400)
+    return target
+
+
+def snapshot_data(data_dir: Path, manifest: dict, needed, into: Path) -> Path:
+    """A private copy, under ``into``, of the staged files a run reads, each checked against the manifest."""
+    files = {f["path"]: f for f in manifest["files"]}
+    for name in needed:
+        if name not in files:
+            raise RunFileError(f"{name} is not in the staged manifest")
+        private_copy(data_dir / name, into / name, files[name]["sha256"], f"{name} does not match its manifest sha256")
+    return into
+
+
 def dollars_net(families: dict, trials: list[dict], cost: float) -> dict:
     """trial_id -> mean net in dollars per share over its fires (side * change - cost)."""
     out = {}
@@ -1657,12 +1681,25 @@ def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archiv
         expected_manifest_sha256: str | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
 
-    ``expected_manifest_sha256``: the approved stage. When given, a staged manifest with another sha256 is refused,
-    and the staged files the run needs are checked against the manifest, both before the declaration.
+    ``expected_manifest_sha256``: the approved stage, for a pinned run. A staged manifest with another sha256 is
+    refused. The staged files the run needs, and any side input passed, are then copied to a private folder beside
+    ``out``, the copies are checked against their hashes, and the run reads the copies and nothing else. All of that
+    happens before the declaration. A stage changed after the check therefore changes nothing in the run, and a stage
+    changed during the copy is refused with nothing declared. The private folder is removed when the run ends.
 
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
-    file's ``oi_archive_sha256`` (checked after the declaration and before it is read). ``macro_snapshot``: the
-    frozen factory-macro/1 snapshot, for runs with macro features, checked the same way against ``macro_sha256``."""
+    file's ``oi_archive_sha256`` (in a run that is not pinned: checked after the declaration and before it is read).
+    ``macro_snapshot``: the frozen factory-macro/1 snapshot, for runs with macro features, checked the same way
+    against ``macro_sha256``."""
+    with contextlib.ExitStack() as cleanup:
+        return _run(run_file, data_dir, ledger, out, oi_archive, macro_snapshot, body=body,
+                    expected_manifest_sha256=expected_manifest_sha256, cleanup=cleanup)
+
+
+def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None,
+         macro_snapshot: Path | None, *, body: dict | None, expected_manifest_sha256: str | None,
+         cleanup: contextlib.ExitStack) -> dict:
+    """The body of :func:`run`; ``cleanup`` removes the private folder of a pinned run when it ends."""
     if body is None:  # a caller that already holds the checked run file passes it, and the path is not read again
         body = json.loads(Path(run_file).read_text())
     spec = RunFile.from_dict(body)
@@ -1678,26 +1715,36 @@ def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archiv
     manifest, manifest_sha = check_data(Path(data_dir))
     need_gexhist = bool(options_wanted - set(fo.ARCHIVE_FEATURES))
     needed = (DATA_FILE, fo.DATA_FILE) if need_gexhist else (DATA_FILE,)
+    out = Path(out)
+    stage = Path(data_dir)  # where the run reads its staged files from
     if expected_manifest_sha256 is not None:
         if manifest_sha != expected_manifest_sha256:
             raise RunFileError("the staged manifest is not the approved one: its sha256 differs from the one named")
-        verify_data(Path(data_dir), manifest, needed=needed)  # the stage's files, before anything is declared
-    out = Path(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        private = Path(tempfile.mkdtemp(prefix=f".{out.name}.stage-", dir=out.parent))  # mode 0700, this process only
+        cleanup.callback(shutil.rmtree, private, ignore_errors=True)
+        stage = snapshot_data(Path(data_dir), manifest, needed, private / "stage")
+        if oi_archive is not None:
+            oi_archive = private_copy(Path(oi_archive), private / "oi-archive", spec.oi_archive_sha256,
+                                      "the OCC archive copy does not match the run file's oi_archive_sha256")
+        if macro_snapshot is not None:
+            macro_snapshot = private_copy(Path(macro_snapshot), private / "macro", spec.macro_sha256,
+                                          "the macro snapshot does not match the run file's macro_sha256")
     out.mkdir(parents=True, exist_ok=False)
     lse.record_factory_declared(
         ledger, run_id=spec.run_id, run_file=body, data_manifest_sha256=manifest_sha,
         trial_count=spec.trial_count(),
     )
     try:
-        verify_data(Path(data_dir), manifest, needed=needed)
+        verify_data(stage, manifest, needed=needed)
         options = None
         if options_wanted:
             if oi_archive is not None and sha256_file(Path(oi_archive)) != spec.oi_archive_sha256:
                 raise RunFileError("the OCC archive copy does not match the run file's oi_archive_sha256")
             options = fo.OptionsInputs(
-                fo.GexHist(Path(data_dir) / fo.DATA_FILE, spec.decision_times) if need_gexhist else None,
+                fo.GexHist(stage / fo.DATA_FILE, spec.decision_times) if need_gexhist else None,
                 fo.OIArchive(Path(oi_archive)) if oi_archive is not None else None, levels=levels)
-        bars = load_bars(Path(data_dir) / DATA_FILE, spec)
+        bars = load_bars(stage / DATA_FILE, spec)
         sessions = bars.pop(spec.symbol)
         macro = None
         if spec.macro_sha256:

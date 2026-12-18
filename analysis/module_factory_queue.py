@@ -469,7 +469,8 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             ledger = mf.open_ledger(a.ledger, a.anchor, None) if a.ledger else None
             q = load_queue(a.queue)
-            pins = {"queue_sha256": sha256_file(a.queue), "code_sha256": code_digest(),
+            pins = {"interpreter": {"executable": str(Path(sys.executable).resolve()), "version": sys.version.split()[0]},
+                    "queue_sha256": sha256_file(a.queue), "code_sha256": code_digest(),
                     "code_files": [f.relative_to(ROOT).as_posix() for f in code_files()]}
             if a.data_dir:  # the stage as a run would check it: the manifest's hash, then its files against it
                 manifest, pins["data_manifest_sha256"] = mf.check_data(a.data_dir)

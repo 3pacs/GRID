@@ -503,6 +503,72 @@ def test_a_wrong_code_stage_or_ledger_pin_changes_nothing(tmp_path, monkeypatch)
     assert lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"] == 1
 
 
+def test_a_pinned_run_reads_only_its_own_checked_copy_of_the_stage(tmp_path, monkeypatch):
+    def fresh(name):
+        (tmp_path / name).mkdir()
+        data, days = staged(tmp_path / name)
+        qp = write(tmp_path / name, small_queue(days))
+        lp, ap = file_ledger(tmp_path / name)
+        pins = dict(data_manifest_sha256=mf.check_data(data)[1], code_sha256=Q.code_digest(),
+                    ledger_head_sha256=lse.Ledger(lp, anchor=ap).head)
+        return data, qp, lp, ap, pins, tmp_path / name / "runs"
+
+    def result_of(lp, ap):
+        return [r for r in lse.Ledger(lp, anchor=ap).records if r["kind"] == lse.FACTORY_RESULT][-1]
+
+    def leftovers(runs):
+        return [p.name for p in runs.glob(".*stage-*")]
+
+    data, qp, lp, ap, pins, runs = fresh("clean")                          # the reference: nothing changes
+    seen = []
+    real_load = mf.load_bars
+    monkeypatch.setattr(mf, "load_bars", lambda path, spec: (seen.append(Path(path)), real_load(path, spec))[1])
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, lp, ap, runs, **pins)
+    assert code == 0 and leftovers(runs) == []
+    assert len(seen) == 1 and data not in seen[0].parents and seen[0].parent.parent.name == "stage"   # the copy was read
+    clean = result_of(lp, ap)
+
+    # the staged file is replaced right after the declaration, before any loader opens it: the checked bytes run
+    data, qp, lp, ap, pins2, runs = fresh("swapped")
+    assert pins2["data_manifest_sha256"] == pins["data_manifest_sha256"]   # the same stage, byte for byte
+    real_declare = lse.record_factory_declared
+
+    def declare_then_swap(ledger, **kw):
+        real_declare(ledger, **kw)
+        (data / mf.DATA_FILE).write_bytes(b"not the staged bars")
+    monkeypatch.setattr(lse, "record_factory_declared", declare_then_swap)
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, lp, ap, runs, **pins2)
+    monkeypatch.setattr(lse, "record_factory_declared", real_declare)
+    assert code == 0 and (data / mf.DATA_FILE).read_bytes() == b"not the staged bars" and leftovers(runs) == []
+    swapped = result_of(lp, ap)
+    assert (swapped["report_sha256"], swapped["frozen_sha256"]) == (clean["report_sha256"], clean["frozen_sha256"])
+
+    # the bytes change while the copy is made: refused before the declaration, nothing written, nothing left behind
+    data, qp, lp, ap, pins3, runs = fresh("torn")
+    before = (lp.read_bytes(), ap.read_bytes())
+    real_copy = mf.shutil.copyfile
+
+    def torn_copy(source, target):
+        real_copy(source, target)
+        with open(target, "ab") as stream:
+            stream.write(b"\0")
+    monkeypatch.setattr(mf.shutil, "copyfile", torn_copy)
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, lp, ap, runs, **pins3)
+    monkeypatch.setattr(mf.shutil, "copyfile", real_copy)
+    assert code == 2 and line["kind"] == "refused_before_declaring" and "does not match its manifest" in line["refused"]
+    assert (lp.read_bytes(), ap.read_bytes()) == before and leftovers(runs) == []
+    assert not (runs / "mfq-first-v1").exists()
+
+    # a run that is not pinned reads the stage in place, as before: the same swap ends as an abandoned run
+    data, days = staged(tmp_path / "torn" / "unpinned")
+    lp, ap = file_ledger(tmp_path / "torn" / "unpinned")
+    ledger = lse.Ledger(lp, anchor=ap)
+    monkeypatch.setattr(lse, "record_factory_declared", lambda ledger, **kw: (real_declare(ledger, **kw), (data / mf.DATA_FILE).write_bytes(b"x"))[0])
+    with pytest.raises(mf.RunFileError, match="does not match its manifest"):
+        mf.run(run_file(tmp_path / "torn" / "unpinned", days)[0], data, ledger, tmp_path / "torn" / "unpinned" / "out")
+    assert lse.summarize(lse.Ledger(lp, anchor=ap))["runs_abandoned"] == 1
+
+
 def test_the_code_digest_follows_the_loaded_source(tmp_path, monkeypatch):
     package = tmp_path / "pinned_pkg_for_digest"
     package.mkdir()

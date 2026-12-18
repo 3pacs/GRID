@@ -130,12 +130,20 @@ files are byte-for-byte unchanged.
 | `--code-sha256` | the factory code: one digest over the source file of every module the process loaded from this tree | always |
 | `--ledger-head-sha256` | the exact ledger state: the hash of its last record | a one-time run |
 
-The stage is checked twice. `run` compares the manifest's hash to the pin, and the factory, reading the manifest
-itself, compares again and then checks the staged files it will read against the manifest. With the stage named, all
-of that happens before the declaration, so a folder swapped for another valid stage, or a staged file changed under
-an untouched manifest, is refused with nothing on the ledger.
+The stage is checked twice, and then it is copied. `run` compares the manifest's hash to the pin, and the factory,
+reading the manifest itself, compares again. The factory then copies the staged files the run needs, and any side
+input passed, into a private folder beside the run's output (mode 0700, a new random name), checks the copies against
+their hashes, and reads the copies and nothing else. All of that happens before the declaration. So:
 
-`status` prints the pins of the tree it is run from: `queue_sha256`, `code_sha256` with the list of files behind it,
+- a folder swapped for another valid stage, or a staged file changed under an untouched manifest, is refused with
+  nothing on the ledger;
+- a staged file changed while it is being copied is refused the same way;
+- a staged file changed after the check changes nothing: the run reads its own checked copy.
+
+The ledger's lock does not protect the stage, which is why the run does not read it in place. The private folder is
+removed when the run ends, whatever the ending. The copy costs the size of the files read, once per run.
+
+`status` prints the interpreter it ran under and the pins of the tree it is run from: `queue_sha256`, `code_sha256` with the list of files behind it,
 and, given `--data-dir` and `--ledger`, `data_manifest_sha256` (after checking the staged files) and
 `ledger_head_sha256`. Read them from the exact tree that will run. A different release of this repository has a
 different code digest whenever any of those files changed, and the same queue file under it is refused.
@@ -157,6 +165,11 @@ for the same line. It receives a receipt of the run id and the ending (`recorded
 
 Installing a schedule is a host change and is decided separately; merging this file schedules nothing. A first run of
 a new kind is made once by hand, from a release directory named by its commit, with all four pins.
+
+A command that runs the script on another host keeps the script's own exit status: end the remote command with
+`; rc=$?; printf "exit %s\n" "$rc"; exit "$rc"`, inside the remote quoting. Exit 0 alone is not a receipt, since an
+idle call also exits 0. The receipt of a run is the line with `"idle": false` and the run's id, and a read of the
+ledger afterwards.
 
 ## Two features at once
 
