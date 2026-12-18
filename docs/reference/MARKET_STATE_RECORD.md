@@ -378,12 +378,11 @@ read from a published schedule. A date the session table cannot derive is left o
   meeting from 2017 on meets it.
 - **Backfilled rows.** The session table is the calendar as known now. A forward record lists what was known that
   day. A backfilled record can list a closure not yet announced on its date (2018-12-05, 2025-01-09).
-- **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, and the FOMC list runs
-  to 2027-11-17 while the six FRED lists end in December 2026. From January 2027 `events.status` stays `ok` with no
-  CPI, PPI, payrolls, GDP, PCE or retail-sales date ahead. `release_coverage` shows it sooner: on the checked-in
-  file it reads `partial` from 2026-12-04, the last payrolls date, and all six FRED lists have ended from
-  2026-12-23. Rebuilding
-  the file (`scripts/build_econ_release_dates.py`, a FRED read) is the fix; it is not part of this change.
+- **Why `release_coverage` exists.** `events.status` reads the latest date across all lists, so one long list hides
+  the others ending. On the file as it stood until 2026-12-18, the FOMC list ran to 2027-11-17 while the six FRED
+  lists ended in December 2026: from January 2027 `events.status` would have stayed `ok` with no CPI, PPI, payrolls,
+  GDP, PCE or retail-sales date ahead. `release_coverage` showed it sooner: it read `partial` from 2026-12-04, the
+  last payrolls date. The next item describes the file since then.
 - **The 2026-12-18 rebuild.** FRED still listed no 2027 date for any of the six lists, so the builder now also reads
   two agency schedules: BEA's release-dates file for GDP and PCE, and the Census Bureau's advance retail table for
   retail sales. It adds an agency date only when it is later than FRED's last date for that list, and only after

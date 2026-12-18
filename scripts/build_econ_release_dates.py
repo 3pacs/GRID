@@ -141,7 +141,10 @@ def bea_dates(doc: dict, name: str) -> list[str]:
     rows = (entry.get("release_dates") if isinstance(entry, dict) else None) or []
     if not rows:
         raise ValueError(f"BEA schedule has no release named {name!r}")
-    return sorted({datetime.fromisoformat(x).astimezone(EASTERN).date().isoformat() for x in rows})
+    instants = [datetime.fromisoformat(x) for x in rows]
+    if any(t.utcoffset() is None for t in instants):
+        raise ValueError(f"BEA schedule for {name!r} holds a time with no offset, so its Eastern day is unknown")
+    return sorted({t.astimezone(EASTERN).date().isoformat() for t in instants})
 
 
 def census_advance_retail_dates(html: str, name: str = "Advance Monthly Retail Trade Report") -> list[str]:

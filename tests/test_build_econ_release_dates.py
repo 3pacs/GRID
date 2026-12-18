@@ -23,6 +23,7 @@ CENSUS = """
 <table><caption>Advance Monthly Retail Trade Report</caption>
 <tr><th>Data Month</th><th>Release Date at 8:30 am</th></tr>
 <tr><td>October 2026</td><td>November 17, 2026</td></tr>
+<script>var note = "March 3, 2031";</script><style>.d:after{content:"April 4, 2031"}</style>
 <tr><td>November 2026</td><td>December 16, 2026</td></tr>
 <tr><td>December 2026</td><td>January 15,
    2027</td></tr>
@@ -58,6 +59,9 @@ def test_bea_dates_are_eastern_days() -> None:
         b.bea_dates(doc, "Personal Income and Outlays")
     with pytest.raises(ValueError, match="no release named"):
         b.bea_dates(doc, "file_last_updated")
+    for bare in ("2027-01-28T08:30:00", "2027-01-28"):   # no offset: the Eastern day cannot be known
+        with pytest.raises(ValueError, match="no offset"):
+            b.bea_dates({"Gross Domestic Product": {"release_dates": [bare]}}, "Gross Domestic Product")
 
 
 FRED = ["2026-10-15", "2026-11-17", "2026-12-10", "2026-12-16"]   # 12-10 stands for a FRED-only revision date
