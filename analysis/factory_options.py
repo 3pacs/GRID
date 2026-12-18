@@ -65,8 +65,9 @@ Contract identity and quote age (the two things the staged store cannot show):
   when the store holds an affirmative standard flag for every contract it counts, a publication time for every
   open-interest row, and the provenance of its quote rows; otherwise the session has no open interest, no mark and
   no feature value, with the reasons named. Beyond the session, strict gives a decision's modeled gamma only when
-  every contract with open interest inside the position window has a usable IV at its mark
-  (:func:`strict_gamma_block`); with one missing it gives none, and no lower share of the window is accepted. The
+  every contract with open interest in the book has a usable IV at its mark (:func:`strict_gamma_block`): the
+  book sums every such contract, at any distance from spot, into the walls, the flip and the net gamma, and
+  models one without an IV as zero. With one missing strict gives none, and no lower share is accepted. The
   open-interest levels do not depend on quotes and are given either way. Strict is a check of what the inputs
   show. It says nothing about who holds the contracts: the dealer sign stays assumed, and no session is called
   qualified here. Neither the strict reader nor any input bytes are qualified by the synthetic tests that hold
@@ -866,33 +867,38 @@ def _usable_iv(iv) -> bool:
     return isinstance(iv, (int, float)) and not isinstance(iv, bool) and math.isfinite(iv) and iv > 0
 
 
-def strict_window_gaps(rows: list[dict], spot: float, window_pct: float) -> list[dict]:
-    """The rows with open interest inside the position window (spot +/- ``window_pct``, both endpoints and the
-    strike at spot included) that have no finite IV above zero. Pure."""
-    win = spot * window_pct / 100.0
-    return [r for r in rows if r["oi"] > 0 and spot - win <= r["strike"] <= spot + win and not _usable_iv(r["iv"])]
+def strict_book_gaps(rows: list[dict]) -> list[dict]:
+    """The rows with open interest that have no finite IV above zero, at any strike. Pure."""
+    return [r for r in rows if r["oi"] > 0 and not _usable_iv(r["iv"])]
 
 
 def strict_gamma_block(rows: list[dict], spot: float, window_pct: float) -> str | None:
     """Strict profile: why a decision's rows give no modeled gamma, or None when they may. Pure.
 
-    The book models a contract without an IV as zero gamma. The compatibility read accepts that once ten strikes
-    on each side carry an IV (:func:`gamma_ok`), so a book can come out with its largest contract missing. Strict
-    asks for the whole window instead:
+    The pinned book sums every unexpired row with open interest into its per-strike table, and the walls, the flip
+    and the net gamma are taken over that whole table: the position window is the filter of the open-interest
+    levels and of the ten-strike count, not the domain of the gamma. The book models a row without an IV as zero
+    gamma. The compatibility read accepts that once ten strikes each side carry an IV (:func:`gamma_ok`), so its
+    net gamma can come out with a large contract missing, near spot or far from it. Strict asks for the whole
+    book instead:
 
     * ``no_quote_at_mark``: no row has a usable IV (no mark, or no quote at it that passed).
-    * ``too_few_iv_strikes``: :func:`gamma_ok` fails, as it would in the compatibility read.
-    * ``window_iv_incomplete``: a contract with open interest inside the window has no usable IV, whatever the
+    * ``too_few_iv_strikes``: :func:`gamma_ok` fails, as it would in the compatibility read. Kept as the minimum
+      near spot; it is not what makes a book whole.
+    * ``book_iv_incomplete``: a row with open interest has no usable IV, whatever its strike and whatever the
       reason its quote gave none (unknown provenance, stale, late, ambiguous, an invalid book, an IV that does not
-      solve). One is enough; no share of the window below all of it is accepted.
+      solve, no quote). One is enough; no share of the book below all of it is accepted.
 
-    Rows outside the window are not asked for an IV: there the book is as the compatibility read models it."""
+    The rows are those of :func:`dte0_rows`: one expiry, the session's own, each with open interest above zero. A
+    decision is taken before that expiry's 16:00 settlement, so the book consumes every one of them; at or after
+    it the book has no row and no value at all. The book is not narrowed to the window here: that would change
+    what the features mean."""
     if not any(_usable_iv(r["iv"]) for r in rows):
         return "no_quote_at_mark"
     if not gamma_ok(rows, spot, window_pct):
         return "too_few_iv_strikes"
-    if strict_window_gaps(rows, spot, window_pct):
-        return "window_iv_incomplete"
+    if strict_book_gaps(rows):
+        return "book_iv_incomplete"
     return None
 
 
@@ -938,7 +944,7 @@ class OptionsInputs:
         self.strict_decisions_without_value = 0        # strict profile: decisions on a session it does not read
         self.strict_reasons: dict[str, int] = {}       # ... by reason (a session may have several)
         self.strict_gamma_absent: dict[str, int] = {}  # strict profile: decisions of a passing session without
-        self.strict_window_gaps = 0                    # modeled gamma, by reason; and window contracts lacking an IV
+        self.strict_book_gaps = 0                      # modeled gamma, by reason; and contracts of those books without an IV
 
     def _session(self, day: str) -> OptionDay | None:
         if self._day[0] != day:
@@ -1018,11 +1024,11 @@ class OptionsInputs:
         if total > 0:
             self.iv_coverage.append(sum(r["oi"] for r in near if r["iv"]) / total)
         out = _levels_features(book, spot)
-        if strict:                    # before the walls: the whole window must carry an IV, or no modeled gamma
+        if strict:                    # before the walls: the whole book must carry an IV, or no modeled gamma
             why = strict_gamma_block(rows, spot, self.levels.POSITION_WINDOW_PCT)
             if why is not None:
                 absent(why)
-                self.strict_window_gaps += len(strict_window_gaps(rows, spot, self.levels.POSITION_WINDOW_PCT))
+                self.strict_book_gaps += len(strict_book_gaps(rows))
                 return out            # the open-interest levels stand: they read no quote
         if gamma_ok(rows, spot, self.levels.POSITION_WINDOW_PCT):
             c["gamma"] += 1
@@ -1073,11 +1079,11 @@ class OptionsInputs:
                     "decisions_without_value": self.strict_decisions_without_value,
                     "decisions_without_value_by_reason": dict(sorted(self.strict_reasons.items())),
                     "modeled_gamma": {
-                        "rule": "every contract with open interest inside the position window has a finite IV "
-                                "above zero at the mark; no lower share is accepted",
+                        "rule": "every contract with open interest in the book, at any strike, has a finite IV above "
+                                "zero at the mark; no lower share is accepted",
                         "decisions_with": self.counts["gamma"],
                         "decisions_without_by_reason": dict(sorted(self.strict_gamma_absent.items())),
-                        "window_contracts_without_iv": self.strict_window_gaps},
+                        "book_contracts_without_iv": self.strict_book_gaps},
                     "strict_says": "what the inputs show; the dealer sign stays assumed; passing synthetic tests "
                                    "qualifies neither this reader nor any input"}
                    if self.gexhist.policy is not None else {})},

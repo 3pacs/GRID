@@ -726,13 +726,16 @@ def test_the_strict_policy_is_bound_to_one_file_and_is_never_a_default(tmp_path)
             fo.StrictPolicy.from_dict({**manifest, **change})
 
 
-# --- strict modeled gamma: the whole position window, or no value -----------------------------------------------
+# --- strict modeled gamma: the whole book, or no value ----------------------------------------------------------
 
 class Bars500(Bars):
     bars = {"09:30": (500.0,)}
 
     def close(self, _hm):
         return 500.0
+
+
+WIN = LEVELS.POSITION_WINDOW_PCT
 
 
 def thin_rows(dominant_iv):
@@ -747,26 +750,46 @@ def test_the_ten_strike_count_passes_with_the_dominant_contract_missing_and_stri
     rows = thin_rows(iv)
     covered = sum(r["oi"] for r in rows if fo._usable_iv(r["iv"]))
     assert (covered, sum(r["oi"] for r in rows)) == (20.0, 1020.0)
-    assert fo.gamma_ok(rows, 500.0, LEVELS.POSITION_WINDOW_PCT)                       # the compatibility count: passes
-    assert fo.strict_gamma_block(rows, 500.0, LEVELS.POSITION_WINDOW_PCT) == "window_iv_incomplete"
-    assert [r["strike"] for r in fo.strict_window_gaps(rows, 500.0, LEVELS.POSITION_WINDOW_PCT)] == [500.0]
+    assert fo.gamma_ok(rows, 500.0, WIN)                                              # the compatibility count: passes
+    assert fo.strict_gamma_block(rows, 500.0, WIN) == "book_iv_incomplete"
+    assert [r["strike"] for r in fo.strict_book_gaps(rows)] == [500.0]
 
 
-def test_the_strict_window_is_whole_endpoints_and_the_strike_at_spot_included():
-    win = LEVELS.POSITION_WINDOW_PCT
-    assert win == 5.0 and fo.strict_gamma_block(thin_rows(0.9), 500.0, win) is None   # a full window: may be modeled
+def test_the_strict_book_is_whole_at_spot_at_the_window_edge_and_far_outside_it():
+    assert WIN == 5.0 and fo.strict_gamma_block(thin_rows(0.9), 500.0, WIN) is None   # a full book: may be modeled
 
     def extra(strike, iv=None, oi=1.0):
         return [*thin_rows(0.9), {"strike": strike, "side": "call", "oi": oi, "iv": iv}]
-    for strike in (475.0, 525.0, 500.0, 499.5, 512.0):                                # both endpoints, at spot, inside
-        assert fo.strict_gamma_block(extra(strike), 500.0, win) == "window_iv_incomplete"
-        assert fo.strict_gamma_block(extra(strike, 0.8), 500.0, win) is None
-        assert fo.strict_gamma_block(extra(strike, oi=0.0), 500.0, win) is None       # no open interest: not asked
-    for strike in (474.99, 525.01, 400.0):                                            # outside: as compatibility
-        assert fo.strict_gamma_block(extra(strike), 500.0, win) is None
-    assert fo.strict_gamma_block(thin_rows(0.9)[:19] + thin_rows(0.9)[20:], 500.0, win) == "too_few_iv_strikes"
-    assert fo.strict_gamma_block([{**r, "iv": None} for r in thin_rows(0.9)], 500.0, win) == "no_quote_at_mark"
-    assert fo.strict_gamma_block([], 500.0, win) == "no_quote_at_mark"
+    for strike in (500.0, 499.5, 512.0, 475.0, 525.0, 474.99, 525.01, 525.5, 400.0, 900.0):   # inside, edge, outside
+        assert fo.strict_gamma_block(extra(strike), 500.0, WIN) == "book_iv_incomplete"
+        assert fo.strict_gamma_block(extra(strike, 0.8), 500.0, WIN) is None
+        assert fo.strict_gamma_block(extra(strike, oi=0.0), 500.0, WIN) is None       # no open interest: not asked
+    assert fo.strict_gamma_block(thin_rows(0.9)[:19] + thin_rows(0.9)[20:], 500.0, WIN) == "too_few_iv_strikes"
+    assert fo.strict_gamma_block([{**r, "iv": None} for r in thin_rows(0.9)], 500.0, WIN) == "no_quote_at_mark"
+    assert fo.strict_gamma_block([], 500.0, WIN) == "no_quote_at_mark"
+
+
+def far_put_rows(iv):
+    """Spot 500 at 15:00: twenty call strikes inside the window with an IV, and one put far above spot, outside it."""
+    calls = [{"expiry": DAY, "strike": float(k), "side": "call", "oi": 100.0, "gamma": None, "iv": 0.2, "volume": None,
+              "volume_src": None, "src": "gexhist"} for k in (*range(490, 500), *range(501, 511))]
+    return [*calls, {**calls[0], "strike": 525.5, "side": "put", "oi": 50_000.0, "iv": iv}]
+
+
+def test_the_pinned_book_sums_a_contract_outside_the_window_and_strict_asks_for_its_iv():
+    """The window filters the open-interest levels and the ten-strike count; the gamma is summed over every row.
+    A synthetic book, not market evidence: a put outside the window with no IV is modeled as zero gamma."""
+    decided = fo.et(DAY, "15:00")
+    assert abs(525.5 - 500.0) > 500.0 * WIN / 100.0                                   # outside the window
+    without, with_iv = far_put_rows(None), far_put_rows(2.0)
+    a = fo.wall_features(LEVELS.horizon_book(without, 500.0, decided, "dte0", DAY), 500.0)
+    b = fo.wall_features(LEVELS.horizon_book(with_iv, 500.0, decided, "dte0", DAY), 500.0)
+    assert fo.gamma_ok(without, 500.0, WIN) and fo.gamma_ok(with_iv, 500.0, WIN)      # the ten-strike count passes both
+    assert a["NGEX"] == 1.0 and b["NGEX"] < 0                                         # ... and the net gamma flips
+    assert (a["PWALL"], a["HWALL"]) != (b["PWALL"], b["HWALL"]) and b["PWALL"] == (500.0 - 525.5) / 500.0
+    assert a["FLIP"] is None and b["FLIP"] is not None
+    assert fo.strict_gamma_block(without, 500.0, WIN) == "book_iv_incomplete"
+    assert fo.strict_gamma_block(with_iv, 500.0, WIN) is None
 
 
 T_OK, R_OK = at("13:54:00"), at("13:54:01")
@@ -780,28 +803,33 @@ DOMINANT = {                                      # the 1000-lot contract's own 
     "no row": (None, "no_update"),
     "iv does not solve": ((495, T_OK, R_OK, 1.0, 1.1, 0), "ok"),       # an in-the-money call quoted under its intrinsic value
 }
+FAR = ("P", 525.5)                                # a put outside the window (spot 500, window 475..525)
 
 
-def dominant_store(path, case):
-    """Spot 500. Inside the window: puts 490..499 and calls 501..510, open interest 1 each, all quoted and marked.
-    Outside it: ten strikes each side with open interest 1 and no quote (the options class needs twenty strikes
-    with open interest each side of the open). And one call with open interest 1000, quoted as ``case`` says."""
+def dominant_store(path, case, far=None):
+    """Spot 500. Inside the window: puts 490..499 and calls 501..510. Outside it: ten strikes each side (the options
+    class needs twenty strikes with open interest each side of the open). Open interest 1 each, all quoted and
+    marked. One call with open interest 1000, quoted as ``case`` says. ``far``: also the put :data:`FAR` with open
+    interest 5000, ``"quoted"`` or ``"unquoted"``."""
     row, _status = DOMINANT[case]
     big = 495 if row is not None and row[0] == 495 else 500
-    inside = [("P", k) for k in range(490, 500)] + [("C", k) for k in range(501, 511)]
-    outside = [("P", k) for k in range(465, 475)] + [("C", k) for k in range(526, 536)]
-    contracts = [*inside, *outside, ("C", big)]
-    ins = [(i, "SPY", DAY, cp, k * 1000, 100, at("04:00"), at("04:00"), 0) for i, (cp, k) in enumerate(contracts, 1)]
-    oi = [(i, 1000 if i == len(contracts) else 1, at("06:30")) for i in range(1, len(contracts) + 1)]
+    small = [("P", k) for k in range(490, 500)] + [("C", k) for k in range(501, 511)] \
+        + [("P", k) for k in range(465, 475)] + [("C", k) for k in range(526, 536)]
+    contracts = [*small, ("C", big), *([FAR] if far else [])]
+    size = {("C", big): 1000, FAR: 5000}
+    ins = [(i, "SPY", DAY, cp, round(k * 1000), 100, at("04:00"), at("04:00"), 0) for i, (cp, k) in enumerate(contracts, 1)]
+    oi = [(i, size.get(c, 1), at("06:30")) for i, c in enumerate(contracts, 1)]
 
-    def fair(cp, k):
-        return price(k, cp == "C", spot=500.0, iv=1.0)
-    quotes = [(i, T_OK, R_OK, 0.99 * fair(cp, k), 1.01 * fair(cp, k), i, 5, 5, "X", 0, 0)
-              for i, (cp, k) in enumerate(inside, 1)]
+    def two_sided(i, cp, k, carried=0):
+        fair = price(k, cp == "C", spot=500.0, iv=2.0 if (cp, k) == FAR else 1.0)
+        return (i, T_OK, R_OK, 0.99 * fair, 1.01 * fair, i, 5, 5, "X", 0, carried)
+    quotes = [two_sided(i, cp, k) for i, (cp, k) in enumerate(small, 1)]
     if row is not None:
         _k, event, recv, bid, ask, carried = row
-        bid, ask = (0.99 * fair("C", big), 1.01 * fair("C", big)) if bid is None else (bid, ask)
-        quotes.append((len(contracts), event, recv, bid, ask, 999, 5, 5, "X", 0, carried))
+        own = two_sided(len(small) + 1, "C", big, carried)
+        quotes.append((own[0], event, recv, *((own[3], own[4]) if bid is None else (bid, ask)), *own[5:]))
+    if far == "quoted":
+        quotes.append(two_sided(len(contracts), *FAR))
     return exact_store(path, ins, oi, quotes, adjusted=True, published=True, extra=True)
 
 
@@ -810,50 +838,72 @@ def features500(gex):
     return opt.features_at(DAY, Bars500(), "14:00", fo.et(DAY, "14:00"), fo.DTE0_FEATURES), opt
 
 
+def assert_no_modeled_gamma(old, opt_old, new, opt_new, gaps=1):
+    """Strict gave no modeled gamma value of any kind, with the reason; the levels and every count are unchanged."""
+    assert {f: new[f] for f in fo.GAMMA_FEATURES} == dict.fromkeys(fo.GAMMA_FEATURES)
+    assert {f: new[f] for f in ("OIR1", "OIS1", "OIMID")} == {f: old[f] for f in ("OIR1", "OIS1", "OIMID")}
+    assert old["OIR1"] is not None and opt_new.counts == {**opt_old.counts, "gamma": 0}
+    gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
+    assert gamma["decisions_with"] == 0 and gamma["decisions_without_by_reason"] == {"book_iv_incomplete": 1}
+    assert gamma["book_contracts_without_iv"] == gaps
+
+
 @pytest.mark.parametrize("case", [c for c in DOMINANT if c != "valid"])
-def test_strict_gives_no_modeled_gamma_when_the_dominant_window_contract_has_no_iv(tmp_path, case):
+def test_strict_gives_no_modeled_gamma_when_the_dominant_contract_has_no_iv(tmp_path, case):
     path = dominant_store(tmp_path / "x.db", case)
     plain, exact = fo.GexHist(path, ("14:00",)), strict(path)
     od = exact.day(DAY)
     assert od.unqualified == () and sum(od.oi.values()) == 1040 and max(od.oi.values()) == 1000    # the fields pass
-    status = dict(od.quote_status["13:55"])
-    assert status.pop(DOMINANT[case][1]) >= 1 and sum(status.values()) + 1 <= 41                   # statuses are kept
-    assert od.quote_status["13:55"].get("ok", 0) == (21 if case == "iv does not solve" else 20)
-    assert od.quote_status["13:55"]["no_update"] == (21 if case == "no row" else 20)
+    ok_rows = 41 if case == "iv does not solve" else 40                                            # statuses are kept
+    assert od.quote_status["13:55"] == {"ok": ok_rows, **({} if ok_rows == 41 else {DOMINANT[case][1]: 1})}
     (old, opt_old), (new, opt_new) = features500(plain), features500(exact)
     # compatibility is as it was: ten strikes each side carry an IV, so it models the book without its largest contract
     assert opt_old.counts["gamma"] == 1 and all(old[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
-    # strict: no modeled gamma value of any kind, with the reason; the open-interest levels are the same as before
-    assert {f: new[f] for f in fo.GAMMA_FEATURES} == dict.fromkeys(fo.GAMMA_FEATURES)
-    assert {f: new[f] for f in ("OIR1", "OIS1", "OIMID")} == {f: old[f] for f in ("OIR1", "OIS1", "OIMID")}
-    assert opt_new.counts == {**opt_old.counts, "gamma": 0}                           # every other count is unchanged
+    assert_no_modeled_gamma(old, opt_old, new, opt_new)
     if case == "unmarked, no warrant":             # the one status the profiles read differently, by design
-        assert opt_old.quotes_by_status == {"ok": 21, "no_update": 20}
-        assert opt_new.quotes_by_status == {"ok": 20, "no_update": 20, "unknown_provenance": 1}
+        assert opt_old.quotes_by_status == {"ok": 41}
+        assert opt_new.quotes_by_status == {"ok": 40, "unknown_provenance": 1}
     else:
         assert opt_new.quotes_by_status == opt_old.quotes_by_status
-    gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
-    assert gamma["decisions_with"] == 0 and gamma["decisions_without_by_reason"] == {"window_iv_incomplete": 1}
-    assert gamma["window_contracts_without_iv"] == 1
     census = fo.strict_census(exact, {DAY: Bars500()}, LEVELS)
     assert census["session_schema"]["passes"] == 1                                    # the session, and apart from it
     assert census["decisions"] == {"decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 0,
                                    "not_judged_without_bars": 0,
-                                   "gamma_book_fails_by_reason": {"window_iv_incomplete": 1}}     # ... the decision
+                                   "gamma_book_fails_by_reason": {"book_iv_incomplete": 1}}       # ... the decision
 
 
-def test_strict_gives_the_compatibility_gamma_when_the_whole_window_is_quoted(tmp_path):
+def test_strict_gives_the_compatibility_gamma_when_the_whole_book_is_quoted(tmp_path):
     path = dominant_store(tmp_path / "x.db", "valid")
     (old, opt_old), (new, opt_new) = features500(fo.GexHist(path, ("14:00",))), features500(strict(path))
     assert new == old and all(new[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL", "OIR1", "OIS1"))
     assert opt_new.counts == opt_old.counts and opt_new.counts["gamma"] == 1
     gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
-    assert (gamma["decisions_with"], gamma["decisions_without_by_reason"], gamma["window_contracts_without_iv"]) == (1, {}, 0)
+    assert (gamma["decisions_with"], gamma["decisions_without_by_reason"], gamma["book_contracts_without_iv"]) == (1, {}, 0)
     assert fo.strict_census(strict(path), {DAY: Bars500()}, LEVELS)["decisions"]["gamma_book_qualifies"] == 1
     # the same store read without a warrant for unmarked rows, when the dominant row alone is unmarked, differs only there
     other = dominant_store(tmp_path / "y.db", "unmarked, no warrant")
     warranted = fo.GexHist.strict(other, ("14:00",), fo.StrictPolicy(fo.file_sha256(other), True, WARRANT))
     assert features500(warranted)[0] == old
+
+
+def test_a_contract_outside_the_window_without_an_iv_leaves_strict_without_walls_flip_or_net_gamma(tmp_path):
+    """The whole near-spot book is quoted; only a put outside the position window is not. Through the store."""
+    bare, quoted = dominant_store(tmp_path / "a.db", "valid", "unquoted"), dominant_store(tmp_path / "b.db", "valid", "quoted")
+    od = strict(bare).day(DAY)
+    assert od.unqualified == () and od.oi[FAR] == 5000 and od.quote_status["13:55"] == {"ok": 41, "no_update": 1}
+    (old_a, opt_old_a), (new_a, opt_new_a) = features500(fo.GexHist(bare, ("14:00",))), features500(strict(bare))
+    (old_b, opt_old_b), (new_b, opt_new_b) = features500(fo.GexHist(quoted, ("14:00",))), features500(strict(quoted))
+    # missing IV: compatibility still gives numbers (the put counts as zero gamma); strict gives none of them
+    assert all(old_a[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
+    assert_no_modeled_gamma(old_a, opt_old_a, new_a, opt_new_a)
+    assert fo.strict_census(strict(bare), {DAY: Bars500()}, LEVELS)["decisions"]["gamma_book_fails_by_reason"] == {
+        "book_iv_incomplete": 1}
+    # valid IV: strict gives every one of them, the same numbers as compatibility on the same store
+    assert new_b == old_b and all(new_b[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
+    assert opt_new_b.counts == opt_old_b.counts and opt_new_b.counts["gamma"] == 1
+    # and the put was never negligible: with its IV the net gamma and the put wall are other numbers
+    assert new_b["NGEX"] != old_a["NGEX"] and new_b["PWALL"] == (500.0 - FAR[1]) / 500.0 != old_a["PWALL"]
+    assert {f: new_b[f] for f in ("OIR1", "OIS1", "OIMID")} == {f: old_a[f] for f in ("OIR1", "OIS1", "OIMID")}
 
 
 def test_a_session_whose_fields_pass_and_whose_quote_set_is_empty_is_not_a_qualifying_mark(tmp_path):
