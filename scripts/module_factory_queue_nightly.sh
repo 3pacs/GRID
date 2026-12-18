@@ -15,12 +15,18 @@
 #   FACTORY_LEDGER        factory ledger file           FACTORY_ANCHOR   its anchor file
 #   FACTORY_OUT_ROOT      folder for run files and run output
 #   FACTORY_QUEUE_SHA256  sha256 of the reviewed queue file
+#   FACTORY_DATA_MANIFEST_SHA256  sha256 of the approved stage's MANIFEST.json
+#   FACTORY_CODE_SHA256   digest of the approved factory code (`status` prints it as code_sha256)
 # Optional:
 #   FACTORY_QUEUE                       the queue file (default: this tree's docs/research/module-factory-queue.json);
 #                                       it is held to FACTORY_QUEUE_SHA256 like the default
 #   FACTORY_OI_ARCHIVE, FACTORY_MACRO   frozen side inputs, for entries that name their hashes
 #   FACTORY_QUEUE_LOG                   append the result line here as well as printing it
-#   FACTORY_QUEUE_NOTIFY                executable called with the result line as its one argument. It is called for a
+#   FACTORY_LEDGER_HEAD_SHA256          for a one-time run: the ledger head the run was approved on; any other head
+#                                       is refused. A standing schedule cannot set it, since every run moves the head.
+#   FACTORY_QUEUE_NOTIFY                executable called with one argument, a receipt of the run id and the ending
+#                                       ("recorded", "held", "configuration refused" or "failed") and nothing from
+#                                       the result. It is called for a
 #                                       recorded run, a new hold, a configuration refusal or a failure, and never
 #                                       twice running for the same line: not when idle, not for a hold already
 #                                       reported ("repeat": true), not when another writer holds the lock. Its
@@ -32,7 +38,8 @@ set -u
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 
-for name in FACTORY_PYTHON FACTORY_DATA_DIR FACTORY_LEDGER FACTORY_ANCHOR FACTORY_OUT_ROOT FACTORY_QUEUE_SHA256; do
+for name in FACTORY_PYTHON FACTORY_DATA_DIR FACTORY_LEDGER FACTORY_ANCHOR FACTORY_OUT_ROOT FACTORY_QUEUE_SHA256 \
+            FACTORY_DATA_MANIFEST_SHA256 FACTORY_CODE_SHA256; do
     if [[ -z "${!name:-}" ]]; then
         echo "[$(date -u +%FT%TZ)] module-factory-queue: ${name} is not set" >&2
         exit 78
@@ -44,8 +51,10 @@ if [[ ! -x "${FACTORY_PYTHON}" ]]; then
 fi
 mkdir -p "${FACTORY_OUT_ROOT}" || exit 78
 
-args=(run --queue-sha256 "${FACTORY_QUEUE_SHA256}" --data-dir "${FACTORY_DATA_DIR}" --ledger "${FACTORY_LEDGER}"
+args=(run --queue-sha256 "${FACTORY_QUEUE_SHA256}" --data-manifest-sha256 "${FACTORY_DATA_MANIFEST_SHA256}"
+      --code-sha256 "${FACTORY_CODE_SHA256}" --data-dir "${FACTORY_DATA_DIR}" --ledger "${FACTORY_LEDGER}"
       --anchor "${FACTORY_ANCHOR}" --out-root "${FACTORY_OUT_ROOT}")
+[[ -n "${FACTORY_LEDGER_HEAD_SHA256:-}" ]] && args+=(--ledger-head-sha256 "${FACTORY_LEDGER_HEAD_SHA256}")
 [[ -n "${FACTORY_QUEUE:-}" ]] && args+=(--queue "${FACTORY_QUEUE}")
 [[ -n "${FACTORY_OI_ARCHIVE:-}" ]] && args+=(--oi-archive "${FACTORY_OI_ARCHIVE}")
 [[ -n "${FACTORY_MACRO:-}" ]] && args+=(--macro "${FACTORY_MACRO}")
@@ -66,7 +75,16 @@ if [[ -n "${FACTORY_QUEUE_NOTIFY:-}" && -x "${FACTORY_QUEUE_NOTIFY}" && "${rc}" 
       && "${line}" != *'"idle": true'* && "${line}" != *'"repeat": true'* ]]; then
     if [[ ! -f "${last}" || "$(cat "${last}")" != "${line}" ]]; then
         printf '%s\n' "${line}" > "${last}"
-        "${FACTORY_QUEUE_NOTIFY}" "${line}" >/dev/null 2>&1 || true
+        # The notice says which run and how it ended. Nothing from the result leaves this host through it.
+        run="no run"
+        [[ "${line}" =~ \"run_id\":\ \"([A-Za-z0-9._-]+)\" ]] && run="${BASH_REMATCH[1]}"
+        case "${rc}" in
+            0) ending="recorded" ;;
+            2) ending="held" ;;
+            78) ending="configuration refused" ;;
+            *) ending="failed" ;;
+        esac
+        "${FACTORY_QUEUE_NOTIFY}" "module-factory-queue: ${run}: ${ending}" >/dev/null 2>&1 || true
     fi
 fi
 exit "${rc}"

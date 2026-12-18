@@ -100,7 +100,7 @@ python -m analysis.module_factory_queue release --ledger L.jsonl --fingerprint F
 
 ```bash
 python -m analysis.module_factory_queue status [--ledger L.jsonl --anchor A.jsonl]
-python -m analysis.module_factory_queue run --queue-sha256 HEX --data-dir DIR --ledger L.jsonl --anchor A.jsonl --out-root ROOT
+python -m analysis.module_factory_queue run --queue-sha256 HEX --data-manifest-sha256 HEX --code-sha256 HEX --data-dir DIR --ledger L.jsonl --anchor A.jsonl --out-root ROOT [--ledger-head-sha256 HEX]
 ```
 
 `status` prints the file's sha256, its bounds, every entry with its module count, the search count and the hold.
@@ -117,15 +117,59 @@ directly. The queue's path is not opened a second time, and the `<run id>.run.js
 record, not an input (a different file already at that name is refused before any declaration). A queue file replaced
 after the read changes nothing in that call; the next call sees a file whose hash no longer matches and refuses.
 
+## What a run is pinned to
+
+A run names what it was approved with, and `run` compares each under the ledger's lock before the ledger is written.
+A mismatch is a configuration refusal (exit 78): nothing is declared, no hold is written, the ledger and anchor
+files are byte-for-byte unchanged.
+
+| Pin | What it fixes | Required |
+|---|---|---|
+| `--queue-sha256` | the queue file: which ideas, in which order | always |
+| `--data-manifest-sha256` | the stage: the `MANIFEST.json` of the data folder | always |
+| `--code-sha256` | the factory code: one digest over the source file of every module the process loaded from this tree | always |
+| `--ledger-head-sha256` | the exact ledger state: the hash of its last record | a one-time run |
+
+The stage is checked twice, and then it is copied. `run` compares the manifest's hash to the pin, and the factory,
+reading the manifest itself, compares again. The factory then copies the staged files the run needs, and any side
+input passed, into a private folder beside the run's output (mode 0700, a new random name), checks the copies against
+their hashes, and reads the copies and nothing else. All of that happens before the declaration. So:
+
+- a folder swapped for another valid stage, or a staged file changed under an untouched manifest, is refused with
+  nothing on the ledger;
+- a staged file changed while it is being copied is refused the same way;
+- a staged file changed after the check changes nothing: the run reads its own checked copy.
+
+The ledger's lock does not protect the stage, which is why the run does not read it in place. The private folder is
+removed when the run ends, whatever the ending. The copy costs the size of the files read, once per run.
+
+`status` prints the interpreter it ran under and the pins of the tree it is run from: `queue_sha256`, `code_sha256` with the list of files behind it,
+and, given `--data-dir` and `--ledger`, `data_manifest_sha256` (after checking the staged files) and
+`ledger_head_sha256`. Read them from the exact tree that will run. A different release of this repository has a
+different code digest whenever any of those files changed, and the same queue file under it is refused.
+
+The ledger-head pin makes a run one-time: once the run is recorded the head has moved, and the same command is
+refused. A standing schedule cannot use it.
+
 ## Scheduling it
 
-`scripts/module_factory_queue_nightly.sh` is the entry point for a scheduler. One call runs at most one entry. It
-takes every path from the environment and has no defaults. `FACTORY_QUEUE_SHA256` is required: a scheduler runs the
-queue file that was reviewed and no other, so a merged change to the queue does nothing until the schedule's own pin
-is changed to match. The script prints and optionally logs one line. Its notifier is called for a recorded run, a new
-hold, a configuration refusal or a failure, and never twice running for the same line.
+`scripts/module_factory_queue_nightly.sh` is the entry point for a scheduler or for one run by hand. One call runs at
+most one entry. It takes every path and pin from the environment and has no defaults. `FACTORY_QUEUE_SHA256`,
+`FACTORY_DATA_MANIFEST_SHA256` and `FACTORY_CODE_SHA256` are required, so a merged change to the queue or to the
+factory code, or a restaged data folder, does nothing until the caller's own pins are changed to match.
+`FACTORY_LEDGER_HEAD_SHA256` is for a one-time run. The script prints and optionally logs one line.
 
-Installing a schedule is a host change and is decided separately; merging this file schedules nothing.
+Its notifier is called for a recorded run, a new hold, a configuration refusal or a failure, and never twice running
+for the same line. It receives a receipt of the run id and the ending (`recorded`, `held`, `configuration refused`,
+`failed`) and nothing from the result: counts, selections and thresholds stay in the out root on the host.
+
+Installing a schedule is a host change and is decided separately; merging this file schedules nothing. A first run of
+a new kind is made once by hand, from a release directory named by its commit, with all four pins.
+
+A command that runs the script on another host keeps the script's own exit status: end the remote command with
+`; rc=$?; printf "exit %s\n" "$rc"; exit "$rc"`, inside the remote quoting. Exit 0 alone is not a receipt, since an
+idle call also exits 0. The receipt of a run is the line with `"idle": false` and the run's id, and a read of the
+ledger afterwards.
 
 ## Two features at once
 
