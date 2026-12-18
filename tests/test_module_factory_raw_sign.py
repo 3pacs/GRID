@@ -97,7 +97,8 @@ def existing_names():
     """Module names the factory made before this rule: z thresholds as run files hold them, flags, pairs, and
     every name the repository's queue generates today."""
     bodies = [
-        body_for(DAYS, features=["F1", "F10", "F11", "F1_shift30"], z_thresholds=[1, 0.25, 1.5, 2.0, 0.123456, 4],
+        body_for(DAYS, features=["F1", "F10", "F11", "F1_shift30"],
+                 z_thresholds=[1, 0.25, 1.5, 2.0, 0.123456, 4, 0.00001, 0.000123],     # %g writes 1e-05 and 0.000123
                  pairs=[["F10", "F1"]], pair_z_thresholds=[0.5, 3]),
         body_for(DAYS, features=["F10", "VR30", "MON", "W1L"], z_thresholds=[1.0], pairs=[["VR30", "F10"], ["MON", "F10"]]),
         body_for(DAYS, features=["NGEX", "FLIP", "F1"], pairs=[["NGEX", "F1"], ["FLIP", "F1"]]),
@@ -115,7 +116,9 @@ def existing_names():
 def test_every_existing_rule_name_reads_exactly_as_before():
     names = existing_names()
     rules = {r for n in names for r in n.split("|")[1].split("&") if r != RAW}
-    assert {"on", "z>=1", "z<=1", "z>=0.25", "z<=0.123456", "z>=4", "z<=0.5", "z>=3", "z>=1.5", "z<=2"} <= rules
+    assert {"on", "z>=1", "z<=1", "z>=0.25", "z<=0.123456", "z>=4", "z<=0.5", "z>=3", "z>=1.5", "z<=2",
+            "z>=1e-05", "z<=1e-05", "z>=0.000123"} <= rules                  # the exponent form %g writes is a name too
+    assert mf.rule_condition("z>=1e-05") == ("z>=", 1e-05) and mf.rule_condition(f"z<={mf.Z_CAP:g}") == ("z<=", mf.Z_CAP)
     assert len(names) > 300 and len(rules) >= 15
     for rule in rules:
         kind, k = mf.rule_condition(rule)
@@ -126,7 +129,10 @@ def test_every_existing_rule_name_reads_exactly_as_before():
 
 
 @pytest.mark.parametrize("rule", ["raw<0.5", "raw<=0", "raw>0", "raw<", "RAW<0", "raw<0 ", "sign<0", "z>0.5", "z=1",
-                                  "z>=", "z>=abc", "z<=1e", "", "ON", "on ", "raw<0&z>=1", "x>=1"])
+                                  "z>=", "z>=abc", "z<=1e", "", "ON", "on ", "raw<0&z>=1", "x>=1",
+                                  # a threshold no run file can generate: not finite, not above zero, above the cap
+                                  "z>=nan", "z<=nan", "z>=inf", "z<=inf", "z>=-inf", "z>=0", "z<=0", "z>=-1",
+                                  "z<=-0.5", "z>=4.0001", "z<=5", "z>=1e9"])
 def test_anything_else_is_not_a_rule(rule):
     with pytest.raises(mf.RunFileError, match="is not a rule"):
         mf.rule_condition(rule)
@@ -219,11 +225,61 @@ def test_the_rule_does_not_wait_for_or_read_the_z_history(tmp_path):
     assert cov1["raw_sign"]["decisions"]["NGEX@14:00"]["not_negative"] == 0           # not known is not "false"
 
 
+def wave(i):
+    return math.sin(i * 0.7) + (0.1 if i % 5 else -0.3)
+
+
+def built_watching_z(tmp_path, monkeypatch, script, **over):
+    """As :func:`built`, also returning every NGEX call of the factory's z: (value, its history, the z), in order."""
+    calls, real = [], mf.robust_z
+
+    def watched(x, hist):
+        z = real(x, hist)
+        calls.append((x, tuple(hist), z))
+        return z
+
+    monkeypatch.setattr(mf, "robust_z", watched)
+    out = built(tmp_path, script, **over)
+    monkeypatch.setattr(mf, "robust_z", real)
+    assert out[0].features == ("NGEX", "F1") and len(calls) == 2 * len(out[1])       # one call per feature per row
+    return (*out, calls[0::2])
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "+inf", "-inf"])
+def test_a_value_the_rule_calls_unknown_is_unknown_to_the_z_rules_and_to_every_history(tmp_path, monkeypatch, bad):
+    """Mixed rules on a warmed history. The capped z of a value that is not a finite number is +/- the cap, so a z
+    rule beside the raw-sign rule would fire on the very input the raw-sign rule calls unknown, and the value
+    would sit in the history of the sessions after it. It is set aside before both."""
+    at = 40
+    terms = {"pairs": [["NGEX", "F1"]], "raw_sign_features": ["NGEX"]}
+    run, rows, cov, by_day, calls = built_watching_z(tmp_path / "bad", monkeypatch,
+                                                     lambda i: bad if i == at else wave(i), **terms)
+    _run, ref_rows, ref_cov, _by, ref_calls = built_watching_z(tmp_path / "ref", monkeypatch,
+                                                              lambda i: None if i == at else wave(i), **terms)
+    day = sorted(by_day)[at]
+    r = next(i for i, row in enumerate(rows) if row["decision_at"][:10] == day)
+    x, hist, z = calls[r]
+    assert len(hist) == run.z_history and len(set(hist)) > 5 and calls[r - 1][2] not in (None, 0.0)     # warmed
+    assert abs(mf.robust_z(bad, mf.deque(hist, maxlen=len(hist)))) == mf.Z_CAP      # what its z would have been
+    assert mf.raw_negative(bad) is None and (x, z) == (None, None)                  # unknown to the z as well
+    assert not any(fired(rows[r], m) for m in run.modules() if "NGEX" in m)         # no rule of it fires: neither z
+    assert {m for m in run.modules() if "NGEX" in m} >= {                           # direction, nor the raw sign
+        "NGEX|z>=0.5|long", "NGEX|z<=0.5|long", "NGEX|raw<0|long", "NGEX&F1|z>=0.5&z>=0.5|long", LONG}
+    assert all(math.isfinite(h) for _x, history, _z in calls for h in history)      # and it enters no later history
+    # the sessions after it read as if the value had been missing: the next valid z, and every one after it
+    assert calls == ref_calls and calls[r + 1][2] == ref_calls[r + 1][2] is not None and calls[r + 1][0] is not None
+    assert rows == ref_rows and cov == ref_cov
+    assert cov["raw_sign"]["decisions"]["NGEX@14:00"]["not_known"] == 1
+    # a run that does not ask for the rule is not touched: its value reaches the z as it always did
+    _run, _rows, plain_cov, _by, plain_calls = built_watching_z(tmp_path / "plain", monkeypatch,
+                                                              lambda i: bad if i == at else wave(i),
+                                                              pairs=[["NGEX", "F1"]])
+    assert plain_calls[r][0] is bad and "raw_sign" not in plain_cov
+
+
 def test_a_run_that_does_not_ask_for_the_rule_is_built_exactly_as_before(tmp_path):
-    def script(i):
-        return math.sin(i * 0.7) + (0.1 if i % 5 else -0.3)
-    plain, rows_a, cov_a, _ = built(tmp_path / "a", script, pairs=[["NGEX", "F1"]])
-    asked, rows_b, cov_b, _ = built(tmp_path / "b", script, pairs=[["NGEX", "F1"]], raw_sign_features=["NGEX"])
+    plain, rows_a, cov_a, _ = built(tmp_path / "a", wave, pairs=[["NGEX", "F1"]])
+    asked, rows_b, cov_b, _ = built(tmp_path / "b", wave, pairs=[["NGEX", "F1"]], raw_sign_features=["NGEX"])
     assert "raw_sign" not in cov_a and {k: v for k, v in cov_b.items() if k != "raw_sign"} == cov_a
     assert len(rows_a) == len(rows_b) and any(fired(r, m) for r in rows_a for m in plain.modules() if "NGEX|z" in m)
     for a, b in zip(rows_a, rows_b):

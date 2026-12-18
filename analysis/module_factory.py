@@ -93,8 +93,9 @@ do not generate is refused.
 
 Raw-sign rule. ``raw_sign_features`` lists features of the run that also get the rule ``raw<0``
 (:data:`RAW_SIGN_RULE`): it fires when the feature's own raw value at the decision is known and strictly below zero.
-It is not a z rule and reads no z history: zero does not fire, and a value that is not known is neither negative nor
-not negative, so it does not fire either and is counted apart (``coverage["raw_sign"]``). It is allowed only for a
+It is not a z rule and reads no z history: zero does not fire, and a value that is not known (missing or not a finite
+number) is neither negative nor not negative, so it does not fire either and is counted apart
+(``coverage["raw_sign"]``); for a feature listed here such a value is not known to its z rules or their history either. It is allowed only for a
 feature that declares what its sign means (:data:`RAW_SIGN`) and refused for every other. Its modules are generated
 after the feature's z rules, alone and inside its pairs, and are counted, ranked and bounded like any module; in a
 pair the other feature keeps its own rule and its own history requirement. The name cannot be read as a z rule: a
@@ -816,16 +817,19 @@ def rule_condition(rule: str) -> tuple[str, float | None]:
     """One rule of a module name as ``(kind, threshold)``: ``("on", None)`` for a flag, ``("z>=", k)`` or
     ``("z<=", k)`` for a z rule (``z<=k`` holds at z <= -k), ``(RAW_SIGN_RULE, None)`` for the raw-sign rule. Any
     other text is refused: a rule is never read as a z rule because its fourth character onwards looks like a
-    number."""
+    number, and a z threshold is taken only when it is finite and in (0, :data:`Z_CAP`], as every generated name
+    is."""
     if rule == "on":
         return "on", None
     if rule == RAW_SIGN_RULE:
         return RAW_SIGN_RULE, None
     if rule[:3] in ("z>=", "z<="):
         try:
-            return rule[:3], float(rule[3:])
+            k = float(rule[3:])
         except ValueError:
-            pass
+            k = math.nan
+        if math.isfinite(k) and 0 < k <= Z_CAP:
+            return rule[:3], k
     raise RunFileError(f"{rule!r} is not a rule: 'on', 'z>=k', 'z<=k' or {RAW_SIGN_RULE!r}")
 
 
@@ -1293,6 +1297,11 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
             if macro_wanted:
                 raw.update(macro.features_at(day, decided, macro_wanted, prior_day=prior_day))
             raw = {f: raw.get(f) for f in run.features}
+            for f in run.raw_sign_features:
+                # A value the raw-sign rule calls not known is not known to any rule: it is set aside here, once,
+                # before the z, the z history and the diagnostics, so the feature's own z rules cannot fire on it.
+                if raw_negative(raw[f]) is None:
+                    raw[f] = None
             z = {f: None if f in FLAGS else robust_z(raw[f], history[(f, t)]) for f in run.features}
             for f in run.features:
                 d = diag[(f, t)]
