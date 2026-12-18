@@ -55,7 +55,8 @@ Contract identity and quote age (the two things the staged store cannot show):
   carries a dated definition per instrument and an event and receive time per quote. :class:`Contract` is its
   key: root, expiry, side and strike in thousandths. Reading mark ``m`` from it takes the instant ``m:00`` as the
   mark and ``m`` + 1 minute as the receive cutoff (the clock above), which is at or before the stored mark's own
-  instant under either reading of it.
+  instant under either reading of it. Rows are never ordered by where they sit in the file: two rows that cannot
+  be ordered by their own fields and disagree are a conflict, reported as one, not settled by storage order.
 
 Measurement status (#1158 wall-hardening checklist, not done): #1132 (measurement) and #1108
 (canonical snapshots) are open, so walls and the signed dealer gamma are diagnostics:
@@ -71,6 +72,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import math
 import re
 import sqlite3
 import statistics
@@ -118,7 +120,15 @@ IV_LO, IV_HI, IV_ITERS = 1e-4, 5.0, 80  # edge4 bisection bounds
 IV_COVERAGE_PCT = 1.0  # coverage diagnostic: share of OI within this % of spot whose contract has an IV
 OI_ARCHIVE_ROOT = "SPY"
 STANDARD_MULTIPLIER = 100  # an exact store's contract enters the book only with this deliverable; never assumed
-QUOTE_STALE_SECONDS = 300  # exact store: a quote last updated more than one mark step before its mark is stale
+# Exact store: a quote whose last genuine update is older than this before its mark is ``stale``. An exploratory
+# value (one mark step), passed to GexHist and overridable; nothing here claims it is the right bound for any use.
+EXPLORATORY_STALE_SECONDS = 300
+QUOTE_OPTIONAL = ("seq", "bid_size", "ask_size", "venue", "flags", "carried")  # exact store: optional quote columns
+AGE_BANDS_SECONDS = (1, 10, 60, 300)  # ok quotes are counted by the age of their last genuine update, in these bands
+UNKNOWN_OI_TIME = ("UNKNOWN: the store holds no publication time for its open interest; the default clock is applied "
+                   "and is not proof the values were available then")
+UNKNOWN_STANDARD = ("UNKNOWN: the store carries no adjusted-contract flag; a multiplier of 100 alone does not show a "
+                    "standard contract")
 UNKNOWN_IDENTITY = "UNKNOWN: root and expiry are implied by the store's builder, not stored; whole-dollar strikes only"
 UNKNOWN_MULTIPLIER = "UNKNOWN: the store holds no multiplier and cannot tell a standard contract from an adjusted one"
 UNKNOWN_QUOTE_AGE = ("UNKNOWN: the store keeps no quote event or receive time; a mark may be a carried-forward quote "
@@ -275,8 +285,9 @@ def _whole(strike) -> int:
 class OptionDay:
     """One session's 0DTE inputs: OI {(cp, strike): oi}, its known_at, and marks {hm: {(cp, strike): (bid, ask)}}.
     From an exact store also: ``contracts`` {(cp, strike): :class:`Contract`}, ``excluded`` {reason: instruments
-    kept out of the book}, ``quote_status`` {hm: {status: contracts}} and ``quote_times`` {hm: {(cp, strike):
-    (last update, its receive time)}} in nanoseconds. A mark holds only quotes whose status is ``ok``."""
+    kept out of the book}, ``quote_status`` {hm: {status: contracts}}, ``quote_detail`` {hm: {(cp, strike):
+    :class:`QuoteDetail`}} and ``age_bands`` {hm: {band: ok quotes}}. A mark holds only quotes whose status is
+    ``ok``. ``oi_time`` says whether ``known_at`` rests on stored publication times or on the default clock."""
     day: str
     oi: dict
     known_at: datetime
@@ -284,7 +295,9 @@ class OptionDay:
     contracts: dict = field(default_factory=dict)
     excluded: dict = field(default_factory=dict)
     quote_status: dict = field(default_factory=dict)
-    quote_times: dict = field(default_factory=dict)
+    quote_detail: dict = field(default_factory=dict)
+    age_bands: dict = field(default_factory=dict)
+    oi_time: str = UNKNOWN_OI_TIME
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -295,21 +308,30 @@ def _connect(path: Path) -> sqlite3.Connection:
 class GexHist:
     """The staged gexhist store, read-only, one session at a time; only the marks a run's decisions may read."""
 
-    def __init__(self, path: Path, decision_times: tuple[str, ...], root: str = OI_ARCHIVE_ROOT):
-        self.path, self.root = Path(path), root
+    def __init__(self, path: Path, decision_times: tuple[str, ...], root: str = OI_ARCHIVE_ROOT,
+                 stale_seconds: float = EXPLORATORY_STALE_SECONDS):
+        self.path, self.root, self.stale_seconds = Path(path), root, stale_seconds
         self.wanted = sorted({m for m in (mark_for(t) for t in decision_times) if m is not None})
         con = _connect(self.path)
         try:
             lo, hi, n = con.execute("select min(day), max(day), count(*) from sessions").fetchone()
             self.exact = con.execute("select 1 from sqlite_master where type = 'table' and name = 'instruments'"
                                      ).fetchone() is not None
+            self.columns = {name: {row[1] for row in con.execute(f"pragma table_info({name})")}
+                            for name in ("instruments", "oi", "quotes")} if self.exact else {}
         finally:
             con.close()
         self.identity, self.multiplier, self.quote_age = (
             ("stored per instrument: root, expiry, side, strike in thousandths",
              f"stored per instrument: only a multiplier of {STANDARD_MULTIPLIER} enters the book",
-             f"stored per quote: event and receive time; stale beyond {QUOTE_STALE_SECONDS} seconds")
+             f"stored per quote: event and receive time; stale beyond {self.stale_seconds:g} s (exploratory)")
             if self.exact else (UNKNOWN_IDENTITY, UNKNOWN_MULTIPLIER, UNKNOWN_QUOTE_AGE))
+        self.standardness = ("stored per instrument: an adjusted or unflagged contract stays out of the book"
+                             if "adjusted" in self.columns.get("instruments", ()) else UNKNOWN_STANDARD)
+        self.oi_time = ("stored per open-interest row: its publication time; a row without one stays out of the book"
+                        if "published" in self.columns.get("oi", ()) else UNKNOWN_OI_TIME)
+        have = self.columns.get("quotes", ())
+        self.quote_fields = {c: "stored" if c in have else "UNKNOWN: not in the store" for c in QUOTE_OPTIONAL}
         if lo is None or lo < DEV_FIRST:
             raise OptionsDataError(f"{self.path} holds sessions before dev ({lo}): holdout refused")
         self.first, self.last, self.sessions = lo, hi, n
@@ -335,103 +357,237 @@ class GexHist:
         return OptionDay(day, oi, oi_known_at(day), marks)
 
     def _exact_day(self, con: sqlite3.Connection, day: str) -> OptionDay:
-        """One session from an exact store. Tables beside ``sessions``:
+        """One session from an exact store. Tables beside ``sessions`` (columns marked optional may be absent; what
+        an absent column would have shown is reported as UNKNOWN, never guessed):
 
-        * ``instruments(instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received)``: dated
-          definitions. An instrument's definition is the newest one that was both effective and received by the
-          session's open-interest clock (:func:`oi_known_at`); one that arrives later is not used that day.
-        * ``oi(day, instrument_id, oi)`` and ``quotes(day, instrument_id, ts_event, ts_recv, bid, ask)``, one row
-          per quote update, with the provider's event time and the capture's receive time.
+        * ``instruments(instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received
+          [, adjusted])``: dated definitions. An instrument's definition is the newest one that was both effective
+          and received by the default open-interest clock (:func:`oi_known_at` with no publication time); one
+          that arrives later is not used that day. Two usable definitions with the same effective time that
+          differ are a conflict: no documented order settles it, so the instrument is ``ambiguous_definition``.
+          ``adjusted`` is 0 for a standard contract and 1 for an adjusted one.
+        * ``oi(day, instrument_id, oi [, published])``: ``published`` is when that value became available. It is
+          checked apart from the definition: with the column, a row without a readable time stays out, and the
+          session's ``known_at`` is the latest publication in the book (never before the default clock). Without
+          the column the default clock is applied and ``oi_time`` says it is UNKNOWN.
+        * ``quotes(day, instrument_id, ts_event, ts_recv, bid, ask [, seq, bid_size, ask_size, venue, flags,
+          carried])``: one row per quote event, with the provider's event time and the capture's receive time.
+          ``seq`` is the replay source's own order of events (used only to order rows that share an event time);
+          ``carried`` is 1 on a row that only repeats the book in force (a snapshot), which is not an update.
+          Sizes, ``venue`` and ``flags`` are kept with the quote and not interpreted. A store without ``carried``
+          cannot tell a snapshot from an update: every row is then read as an update, and coverage says so.
 
-        The book holds the instruments of this store's root that expire on ``day`` with a multiplier of
-        :data:`STANDARD_MULTIPLIER`; every other instrument with open interest is counted in ``excluded`` under
-        one reason and never assumed standard. For a mark ``m`` (instant ``m:00``, receive cutoff ``m`` + 1 minute)
-        a contract's quote is the newest update at or before the instant that had been received by the cutoff.
-        A row that repeats the bid and ask in force is not a new update: the quote keeps the time of the row
-        that set it. Each contract gets one status per mark, and only ``ok`` enters the mark:
-
-        ``ok``; ``no_update`` (nothing at or before the instant: unknown, never imputed from a later row or
-        another mark); ``late_delivery`` (updates exist but none was received by the cutoff); ``unknown_time`` (a
-        row that could be the quote in force has no usable event or receive time, or was received before it
-        happened); ``invalid_book`` (a side missing, bid below zero, ask not above zero, or crossed);
-        ``stale`` (last update more than :data:`QUOTE_STALE_SECONDS` before the instant)."""
-        known_at = oi_known_at(day)
-        cutoff = int(known_at.timestamp()) * 10 ** 9
-        defs: dict = {}
-        for iid, root, expiry, cp, milli, mult, eff, rec in con.execute(
-                "select instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received "
-                "from instruments order by rowid"):
+        The book holds the instruments of this store's root that expire on ``day``, with a multiplier of
+        :data:`STANDARD_MULTIPLIER` and, when the store flags it, not adjusted; every other instrument with open
+        interest is counted in ``excluded`` under one reason and never assumed standard. Two instruments that
+        claim one contract are both left out (``ambiguous_identity``), as is an instrument whose open-interest rows
+        for the day differ (``ambiguous_open_interest``); identical stored copies of a row are one row. A
+        contract's quote at a mark is worked out by :func:`quote_at`; only ``ok`` enters the mark."""
+        clock = oi_known_at(day)
+        cutoff = int(clock.timestamp()) * 10 ** 9
+        adjusted_col = "adjusted" in self.columns["instruments"]
+        usable: dict = {}
+        for iid, root, expiry, cp, milli, mult, eff, rec, adj in con.execute(
+                "select instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received, "
+                f"{'adjusted' if adjusted_col else 'null'} from instruments"):
             eff_ns, rec_ns = _ns(eff), _ns(rec)
-            if eff_ns is None or rec_ns is None or eff_ns > cutoff or rec_ns > cutoff:
-                continue
-            if iid not in defs or eff_ns >= defs[iid][0]:
-                defs[iid] = (eff_ns, root, expiry, cp, milli, mult)
-        oi, contracts, ids, excluded = {}, {}, {}, {}
-        for iid, value in con.execute("select instrument_id, oi from oi where day = ? order by rowid", (day,)):
-            d = defs.get(iid)
-            if d is None:
+            if eff_ns is not None and rec_ns is not None and eff_ns <= cutoff and rec_ns <= cutoff:
+                usable.setdefault(iid, []).append((eff_ns, (root, expiry, cp, milli, mult, adj)))
+        published_col = "published" in self.columns["oi"]
+        book, excluded, latest = {}, {}, cutoff
+        for iid, value, pub in con.execute(
+                f"select instrument_id, oi, {'published' if published_col else 'null'} from oi where day = ?",
+                (day,)):
+            newest = max((e for e, _d in usable.get(iid, ())), default=None)
+            found = {d for e, d in usable.get(iid, ()) if e == newest}
+            d = next(iter(found)) if len(found) == 1 else None
+            pub_ns = _ns(pub)
+            if not found:
                 why = "no_definition_by_cutoff"
-            elif d[1] != self.root:
+            elif d is None:
+                why = "ambiguous_definition"
+            elif d[0] != self.root:
                 why = "other_root"
-            elif d[2] != day:
+            elif d[1] != day:
                 why = "other_expiry"
-            elif d[5] is None:
+            elif d[4] is None:
                 why = "multiplier_unknown"
-            elif d[5] != STANDARD_MULTIPLIER:
+            elif d[4] != STANDARD_MULTIPLIER:
                 why = "adjusted_multiplier"
-            elif d[3] not in ("C", "P") or isinstance(d[4], bool) or not isinstance(d[4], int) or d[4] <= 0:
+            elif adjusted_col and d[5] == 1:
+                why = "adjusted_contract"
+            elif adjusted_col and d[5] != 0:
+                why = "standardness_unknown"
+            elif d[2] not in ("C", "P") or isinstance(d[3], bool) or not isinstance(d[3], int) or d[3] <= 0:
                 why = "malformed_definition"
+            elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                why = "malformed_open_interest"
+            elif published_col and pub_ns is None:
+                why = "oi_time_unknown"
             else:
-                c = Contract(d[1], d[2], d[3], d[4])
-                if c.key in oi:
-                    raise OptionsDataError(f"{self.path}: two instruments claim {c} on {day}")
-                oi[c.key], contracts[c.key], ids[iid] = int(value), c, c.key
+                book.setdefault(Contract(d[0], d[1], d[2], d[3]), set()).add((iid, value, pub_ns))
                 continue
             excluded[why] = excluded.get(why, 0) + 1
+        oi, contracts, ids = {}, {}, {}
+        for c, claims in sorted(book.items()):
+            if len(claims) > 1:        # identical stored copies are one claim; anything else is left unsettled
+                why = "ambiguous_identity" if len({i for i, _v, _p in claims}) > 1 else "ambiguous_open_interest"
+                excluded[why] = excluded.get(why, 0) + len(claims)
+                continue
+            iid, value, pub_ns = next(iter(claims))
+            oi[c.key], contracts[c.key], ids[iid] = value, c, c.key
+            latest = max(latest, pub_ns or cutoff)
+        seconds, rest = divmod(latest, 10 ** 9)            # rounded up to the microsecond, never down
+        known_at = (datetime.fromtimestamp(seconds, NY) + timedelta(microseconds=-(-rest // 1000))
+                    if latest > cutoff else clock)
+        cols = ", ".join(c if c in self.columns["quotes"] else "null" for c in QUOTE_OPTIONAL)
         per: dict = {key: [] for key in oi}
-        for iid, ev, rc, bid, ask in con.execute(
-                "select instrument_id, ts_event, ts_recv, bid, ask from quotes where day = ? order by rowid", (day,)):
+        for iid, ev, rc, bid, ask, *rest in con.execute(
+                f"select instrument_id, ts_event, ts_recv, bid, ask, {cols} from quotes where day = ?",
+                (day,)):
             if iid in ids:
-                per[ids[iid]].append((_ns(ev), _ns(rc), bid, ask))
-        marks, status, times = {}, {}, {}
+                per[ids[iid]].append(QuoteRow(_ns(ev), _ns(rc), bid, ask, *rest))
+        marks, status, detail, bands = {}, {}, {}, {}
         for m in self.wanted:
             at = int(et(day, m).timestamp()) * 10 ** 9
-            marks[m], status[m], times[m] = {}, {}, {}
+            marks[m], status[m], detail[m], bands[m] = {}, {}, {}, {}
             for key, rows in per.items():
-                why, quote = _quote_at(rows, at, at + 60 * 10 ** 9)
+                why, quote = quote_at(rows, at, at + 60 * 10 ** 9, self.stale_seconds)
                 status[m][why] = status[m].get(why, 0) + 1
                 if why == "ok":
-                    marks[m][key], times[m][key] = quote[:2], quote[2:]
-        return OptionDay(day, oi, known_at, marks, contracts, excluded, status, times)
+                    marks[m][key], detail[m][key] = (quote.bid, quote.ask), quote
+                    band = age_band(at - quote.updated)
+                    bands[m][band] = bands[m].get(band, 0) + 1
+        return OptionDay(day, oi, known_at, marks, contracts, excluded, status, detail, bands, self.oi_time)
 
 
-def _quote_at(rows: list[tuple], at: int, recv_cutoff: int) -> tuple[str, tuple | None]:
-    """One contract's quote at the instant ``at`` as known by ``recv_cutoff`` (nanoseconds), from its update rows
-    ``(ts_event, ts_recv, bid, ask)`` in store order: ``(status, (bid, ask, last update, its receive time))``.
-    The quote is None unless the status is ``ok``. Statuses: :meth:`GexHist._exact_day`. Pure."""
-    if any(ev is None for ev, _rc, _b, _a in rows):
-        return "unknown_time", None                       # a row that cannot be placed could be the quote in force
-    upto = sorted((r for r in rows if r[0] <= at), key=lambda r: r[0])   # stable: equal times keep store order
+class QuoteRow(NamedTuple):
+    """One stored quote event. Times in nanoseconds (None when unreadable); the last six fields are None when the
+    store does not carry them."""
+    ts_event: int | None
+    ts_recv: int | None
+    bid: float | None
+    ask: float | None
+    seq: int | None = None
+    bid_size: float | None = None
+    ask_size: float | None = None
+    venue: object = None
+    flags: object = None
+    carried: object = None
+
+
+class QuoteDetail(NamedTuple):
+    """The quote a mark holds: its prices, the time of its last genuine update and when that update was received,
+    the time since which the stored rows show this bid and ask unchanged (at or before the update; in a store that
+    begins mid-session the price may be older than its first row), and the update's sizes, venue and flags."""
+    bid: float
+    ask: float
+    updated: int
+    received: int
+    price_since: int
+    bid_size: float | None
+    ask_size: float | None
+    venue: object
+    flags: object
+
+
+def age_band(age_ns: int) -> str:
+    """The :data:`AGE_BANDS_SECONDS` band of an age in nanoseconds."""
+    for seconds in AGE_BANDS_SECONDS:
+        if age_ns <= seconds * 10 ** 9:
+            return f"<={seconds}s"
+    return f">{AGE_BANDS_SECONDS[-1]}s"
+
+
+def _finite(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def quote_at(rows, at: int, recv_cutoff: int,
+             stale_seconds: float = EXPLORATORY_STALE_SECONDS) -> tuple[str, QuoteDetail | None]:
+    """One contract's quote at the instant ``at`` as known by ``recv_cutoff`` (nanoseconds), from its
+    :class:`QuoteRow` events in ANY order: ``(status, QuoteDetail)``, the detail None unless the status is ``ok``.
+    The result does not depend on the order of ``rows``. Pure.
+
+    Events are ordered by their own fields only: by event time, and within one event time by ``seq`` when every
+    row at that time carries one. Rows those fields cannot order are the same event only when they are identical
+    in every field (a stored duplicate); when they differ no rule here picks one. The event in view is the newest
+    one at or before ``at`` that had been received by the cutoff.
+
+    * ``ok``.
+    * ``no_update``: nothing at or before the instant, or a carried snapshot whose prices no stored update set.
+      Unknown; never imputed from a later row or another mark.
+    * ``late_delivery``: events exist but none was received by the cutoff. A late event is never used; the newest
+      one received in time is the view a reader had.
+    * ``unknown_time``: a row that could be the event in view has no usable event or receive time, or was received
+      before it happened.
+    * ``ambiguous_update``: the event in view, or the update a carried snapshot rests on, is one of several rows
+      that cannot be ordered and differ.
+    * ``invalid_book``: a bid or ask that is missing or not a finite number, a bid below zero, an ask not above
+      zero, or a crossed book.
+    * ``stale``: the last genuine update is more than ``stale_seconds`` before the instant.
+
+    A genuine update is any event not marked ``carried`` (0 or absent; any other mark is read as carried). A row
+    that repeats the price in force is still an update, since its size or venue may have changed: it renews the
+    quote's age, and only ``price_since`` looks through it. A carried snapshot renews nothing: the quote keeps the
+    time of the update that set it."""
+    rows = [r if isinstance(r, QuoteRow) else QuoteRow(*r) for r in rows]
+    if any(r.ts_event is None for r in rows):
+        return "unknown_time", None                       # a row that cannot be placed could be the event in view
+    upto = [r for r in rows if r.ts_event <= at]
     if not upto:
         return "no_update", None
-    seen = [r for r in upto if r[1] is not None and r[0] <= r[1] <= recv_cutoff]
-    last = seen[-1] if seen else None
-    for ev, rc, _b, _a in upto:                           # an unreadable receive time at or after the row in view
-        if (rc is None or rc < ev) and (last is None or ev >= last[0]):
+    seen = [r for r in upto if r.ts_recv is not None and r.ts_event <= r.ts_recv <= recv_cutoff]
+    newest = max((r.ts_event for r in seen), default=None)
+    for r in upto:                                        # an unreadable receive time at or after the event in view
+        if (r.ts_recv is None or r.ts_recv < r.ts_event) and (newest is None or r.ts_event >= newest):
             return "unknown_time", None
-    if last is None:
+    if not seen:
         return "late_delivery", None
-    bid, ask = last[2], last[3]
-    if bid is None or ask is None or bid < 0 or ask <= 0 or ask < bid:
+    events = _events(seen)                                # newest first; each a set of rows no field can order
+    if len(events[0]) != 1:
+        return "ambiguous_update", None
+    last = next(iter(events[0]))
+    if not _finite(last.bid) or not _finite(last.ask) or last.bid < 0 or last.ask <= 0 or last.ask < last.bid:
         return "invalid_book", None
-    first = last
-    for r in reversed(seen[:-1]):                         # a row repeating the bid and ask is not a new update
-        if (r[2], r[3]) != (bid, ask):
+    price, price_since = (last.bid, last.ask), last.ts_event
+    for event in events[1:]:
+        if any((r.bid, r.ask) != price for r in event):
+            break                                         # the price in force was set after this event
+        price_since = min(r.ts_event for r in event)
+    update = last
+    for event in events[1:]:
+        if update.carried in (None, 0):
             break
-        first = r
-    if at - first[0] > QUOTE_STALE_SECONDS * 10 ** 9:
+        if len(event) != 1:
+            return "ambiguous_update", None
+        update = next(iter(event))
+        if (update.bid, update.ask) != price:
+            return "no_update", None                      # the snapshot repeats a book no stored update set
+    if update.carried not in (None, 0):
+        return "no_update", None
+    if at - update.ts_event > stale_seconds * 10 ** 9:
         return "stale", None
-    return "ok", (bid, ask, first[0], first[1])
+    return "ok", QuoteDetail(last.bid, last.ask, update.ts_event, update.ts_recv, price_since,
+                             update.bid_size, update.ask_size, update.venue, update.flags)
+
+
+def _events(seen: list[QuoteRow]) -> list[set]:
+    """``seen`` as events, newest first: rows grouped by event time, and within one time by ``seq`` only when
+    every row at that time has an integer one. Each event is the set of its distinct rows: one row for an event
+    stored once or as identical copies, several when rows that nothing orders differ. Never by position."""
+    by_time: dict = {}
+    for r in seen:
+        by_time.setdefault(r.ts_event, []).append(r)
+    events = []
+    for when in sorted(by_time, reverse=True):
+        group = by_time[when]
+        if all(isinstance(r.seq, int) and not isinstance(r.seq, bool) for r in group):
+            for seq in sorted({r.seq for r in group}, reverse=True):
+                events.append({r for r in group if r.seq == seq})
+        else:
+            events.append(set(group))
+    return events
 
 
 class OIArchive:
@@ -559,12 +715,16 @@ class OptionsInputs:
         self.sessions_with_archive: set[str] = set()
         self.contracts_excluded: dict[str, int] = {}   # exact store: instruments kept out of the book, by reason
         self.quotes_by_status: dict[str, int] = {}     # exact store: contract quotes at the marks read, by status
+        self.ok_quotes_by_age: dict[str, int] = {}     # exact store: ok quotes by the age of their last genuine update
+        self.sessions_oi_time_unknown = 0              # sessions read whose open interest has no stored publication time
 
     def _session(self, day: str) -> OptionDay | None:
         if self._day[0] != day:
             self._day = (day, self.gexhist.day(day) if self.gexhist is not None else None)
             for why, n in (self._day[1].excluded if self._day[1] is not None else {}).items():
                 self.contracts_excluded[why] = self.contracts_excluded.get(why, 0) + n
+            if self._day[1] is not None and self._day[1].oi_time.startswith("UNKNOWN"):
+                self.sessions_oi_time_unknown += 1
         return self._day[1]
 
     def _archive(self, day: str) -> dict | None:
@@ -607,6 +767,8 @@ class OptionsInputs:
             c["no_mark"] += 1
         for why, n in (oday.quote_status.get(mark) or {}).items():
             self.quotes_by_status[why] = self.quotes_by_status.get(why, 0) + n
+        for band, n in (oday.age_bands.get(mark) or {}).items():
+            self.ok_quotes_by_age[band] = self.ok_quotes_by_age.get(band, 0) + n
         rows, n_iv = dte0_rows(oday, self.levels, mark, session.close(mark) if mark else None)
         book = self.levels.horizon_book(rows, spot, decided, "dte0", day)
         if not book:
@@ -653,9 +815,16 @@ class OptionsInputs:
                 "file": DATA_FILE, "first": self.gexhist.first, "last": self.gexhist.last,
                 "sessions": self.gexhist.sessions, "marks_read": self.gexhist.wanted,
                 "identity": self.gexhist.identity, "multiplier": self.gexhist.multiplier,
-                "quote_age": self.gexhist.quote_age,
+                "quote_age": self.gexhist.quote_age, "standardness": self.gexhist.standardness,
+                "oi_time": self.gexhist.oi_time, "sessions_read_oi_time_unknown": self.sessions_oi_time_unknown,
                 **({"contracts_excluded": dict(sorted(self.contracts_excluded.items())),
-                    "quotes_by_status": dict(sorted(self.quotes_by_status.items()))} if self.gexhist.exact else {})},
+                    "quotes_by_status": dict(sorted(self.quotes_by_status.items())),
+                    "quote_fields": self.gexhist.quote_fields,
+                    "stale_seconds_exploratory": self.gexhist.stale_seconds,
+                    "ok_quotes_by_age_of_last_update": {b: self.ok_quotes_by_age.get(b, 0) for b in
+                                                        [f"<={s}s" for s in AGE_BANDS_SECONDS]
+                                                        + [f">{AGE_BANDS_SECONDS[-1]}s"]}}
+                   if self.gexhist.exact else {})},
             "oi_archive": None if self.archive is None else {
                 "root": self.archive.root, "first": self.archive.first, "last": self.archive.last,
                 "sessions": self.archive.sessions},
