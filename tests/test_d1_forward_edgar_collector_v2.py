@@ -180,6 +180,22 @@ def test_the_copies_are_every_v2_function_that_shares_a_name_with_v1() -> None:
     assert "EC.session_status(root, args.session)" in inspect.getsource(C2.main)  # status reads v1's and v2's polls
 
 
+def _document_block(fn) -> str:
+    """The one statement of ``fn`` that reads the primary document: the ``if`` on ``UNREAD_FORMS`` and
+    ``BREAK_FORMS``, ``EC.`` prefixes dropped."""
+    blocks = [n for n in ast.walk(_tree(fn)) if isinstance(n, ast.If) and "UNREAD_FORMS" in ast.unparse(n.test)]
+    assert len(blocks) == 1
+    return ast.unparse(_Bare().visit(blocks[0]))
+
+
+def test_the_empty_paths_document_block_is_v1s() -> None:
+    """Review note 1 of #1806: the empty path reads the primary document with a copy of v1's statement (the
+    ``.paper``, no-document, plain-name and not-found branches, and no document for ``UNREAD_FORMS`` or a break).
+    Pinned to v1's, so a change to either side fails here; the shapes below test it against v1's row as well."""
+    assert _document_block(C2.fetch_from_empty_acceptance) == _document_block(EC.fetch_filing)
+    assert "prim = hdr.primary()" in _document_block(EC.fetch_filing)
+
+
 def test_empty_acceptance_is_the_venue_load_v4s_own_reading() -> None:
     """The page test is v4's (qualified with the venue load): the same code, the same tag and stand-in."""
     assert _code(C2.empty_acceptance) == _code(V4.empty_acceptance)
