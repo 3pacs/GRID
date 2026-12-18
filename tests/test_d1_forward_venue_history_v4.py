@@ -85,11 +85,11 @@ def test_each_basis_label_is_pinned_and_distinct() -> None:
         "index-headers", "hdr.sgml", "hdr.sgml/ims", "hdr.sgml/empty-index-acceptance")
 
 
-def test_no_qualified_file_changes_and_the_record_does_not_name_v4() -> None:
+def test_no_qualified_file_changes_and_only_v4s_entry_names_v4() -> None:
     record = QV.load()
     assert QV.mismatches(record) == []  # every recorded hash, v3's file and edgar_acceptance_backfill.py included
-    assert "ingestion/d1_forward/venue_history_v4.py" not in json.dumps(record)  # not qualified: no entry yet
-    assert V4.PRODUCER_VERSION not in QV.producer_versions(record)
+    others = [e for e in record["entries"] if e["version"] != V4.PRODUCER_VERSION]
+    assert "ingestion/d1_forward/venue_history_v4.py" not in json.dumps(others)  # no other entry names v4's file
 
 
 # ---------------------------------------------------------- v4's copies of v3's code: pinned, not hand-diffed
