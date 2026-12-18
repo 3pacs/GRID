@@ -384,6 +384,13 @@ read from a published schedule. A date the session table cannot derive is left o
   file it reads `partial` from 2026-12-04, the last payrolls date, and all six FRED lists have ended from
   2026-12-23. Rebuilding
   the file (`scripts/build_econ_release_dates.py`, a FRED read) is the fix; it is not part of this change.
+- **The 2026-12-18 rebuild.** FRED still listed no 2027 date for any of the six lists, so the builder now also reads
+  two agency schedules: BEA's release-dates file for GDP and PCE, and the Census Bureau's advance retail table for
+  retail sales. It adds an agency date only when it is later than FRED's last date for that list, and only after
+  every agency date inside FRED's range is found in FRED. Those three lists now run to December 2027, and
+  `sources.<event>.agency_schedule` in the file records what was checked and added. CPI, PPI and payrolls still end
+  in December 2026: the BLS schedule pages refuse automated requests, so `release_coverage` reads `partial` with
+  those three in `ended` until FRED loads the BLS 2027 schedule or the dates are entered another way.
 - **Not included.** The Treasury refunding and auction schedule and official release times of day: each needs a
   published source, not a rule.
 - Rows written before market-state/5 have no `flow_events`.
