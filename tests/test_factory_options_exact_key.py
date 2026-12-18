@@ -532,12 +532,13 @@ COMPAT_COVERAGE_KEYS = {"file", "first", "last", "sessions", "marks_read", "iden
 def full_store(path, more_instruments=(), more_oi=(), oi_times=None, carried=0, **columns):
     """The book of :func:`book` as an exact store that holds every optional field: an adjusted flag of 0, a
     publication time of 06:30 per open-interest row, and marked quote rows. ``columns`` (``adjusted``,
-    ``published``, ``extra``) set to False drop a field from the file; ``oi_times`` {id: time} replaces one."""
+    ``published``, ``extra``) set to False drop a field from the file; ``oi_times`` {id: time} replaces one.
+    Priced at a volatility high enough that every contract has a two-sided market and an IV."""
     base = list(enumerate(book(), 1))
     ins = [(i, "SPY", DAY, cp, k * 1000, 100, at("04:00"), at("04:00"), 0) for i, (cp, k, _v) in base]
     oi = [(i, v, (oi_times or {}).get(i, at("06:30"))) for i, (_cp, _k, v) in base]
-    quotes = [(i, at("13:54:00"), at("13:54:01"), round(0.99 * price(k, cp == "C"), 4),
-               round(1.01 * price(k, cp == "C"), 4), i, 10, 10, "X", 0, carried) for i, (cp, k, _v) in base]
+    quotes = [(i, at("13:54:00"), at("13:54:01"), 0.99 * price(k, cp == "C", iv=1.5), 1.01 * price(k, cp == "C", iv=1.5),
+               i, 10, 10, "X", 0, carried) for i, (cp, k, _v) in base]
     return exact_store(path, [*ins, *more_instruments], [*oi, *more_oi], quotes,
                        **{"adjusted": True, "published": True, "extra": True, **columns})
 
@@ -561,7 +562,7 @@ def assert_no_value(gex, reasons):
     cov = opt.coverage()["gexhist"]
     assert cov["profile"] == "strict" and cov["decisions_without_value"] == 1
     assert cov["decisions_without_value_by_reason"] == dict.fromkeys(sorted(reasons), 1)
-    assert opt.counts["book"] == opt.counts["gamma"] == 0
+    assert opt.counts["book"] == opt.counts["gamma"] == 0 and cov["modeled_gamma"]["decisions_with"] == 0
 
 
 def test_strict_reads_a_store_holding_every_field_to_the_values_the_compatibility_read_gives(tmp_path):
@@ -576,7 +577,15 @@ def test_strict_reads_a_store_holding_every_field_to_the_values_the_compatibilit
     assert set(cov_a) == COMPAT_COVERAGE_KEYS                                 # the compatibility coverage is as it was
     assert {k: cov_b[k] for k in cov_a} == cov_a and cov_b["decisions_without_value"] == 0
     assert cov_b["strict_policy"]["store_sha256"] == fo.file_sha256(path) and cov_b["store_cannot_show"] == []
-    assert fo.strict_census(exact)["sessions_read_under_strict"] == 1
+    assert opt_a.counts["gamma"] == opt_b.counts["gamma"] == 1 and len(a.marks["13:55"]) == 102   # every contract priced
+    assert cov_b["modeled_gamma"]["decisions_with"] == 1 and cov_b["modeled_gamma"]["decisions_without_by_reason"] == {}
+    census = fo.strict_census(exact)
+    assert census["session_schema"] == {"passes": 1, "fails": 0, "fails_by_reason": {}, "store_cannot_show": []}
+    assert census["decisions"] == {"decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 0,
+                                   "not_judged_without_bars": 1, "gamma_book_fails_by_reason": {}}   # no bars: not judged
+    assert fo.strict_census(exact, {DAY: Bars()}, LEVELS)["decisions"] == {
+        "decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 1, "not_judged_without_bars": 0,
+        "gamma_book_fails_by_reason": {}}
 
 
 @pytest.mark.parametrize("dropped, reasons", [
@@ -595,10 +604,12 @@ def test_an_absent_optional_field_keeps_its_default_under_compatibility_and_give
     exact = strict(path)
     assert exact.strict_missing == tuple(reasons)
     assert_no_value(exact, reasons)
-    assert fo.strict_census(exact) == {
-        "profile": "strict", "layout": "exact", "sessions": 1, "sessions_read_under_strict": 0, "sessions_not_read": 1,
-        "store_cannot_show": reasons, "sessions_not_read_by_reason": dict.fromkeys(sorted(reasons), 1),
-        "says": "which sessions hold the inputs strict asks for; nothing about dealer positioning or its sign"}
+    census = fo.strict_census(exact, {DAY: Bars()}, LEVELS)
+    assert census["session_schema"] == {"passes": 0, "fails": 1, "fails_by_reason": dict.fromkeys(sorted(reasons), 1),
+                                        "store_cannot_show": reasons}
+    assert census["decisions"] == {"decisions": 1, "session_schema_fails": 1, "gamma_book_qualifies": 0,
+                                   "not_judged_without_bars": 0, "gamma_book_fails_by_reason": {}}
+    assert (census["profile"], census["layout"], census["sessions"]) == ("strict", "exact", 1)
 
 
 def test_the_staged_layout_gives_no_value_under_strict_and_its_old_values_under_compatibility(tmp_path):
@@ -615,8 +626,10 @@ def test_the_staged_layout_gives_no_value_under_strict_and_its_old_values_under_
     assert exact.strict_missing == fo.STRICT_STAGED and len(fo.STRICT_STAGED) == 4
     assert_no_value(exact, fo.STRICT_STAGED)
     census = fo.strict_census(exact)
-    assert (census["layout"], census["sessions"], census["sessions_read_under_strict"]) == ("staged", 1, 0)
-    assert census["sessions_not_read_by_reason"] == dict.fromkeys(sorted(fo.STRICT_STAGED), 1)
+    assert (census["layout"], census["sessions"], census["session_schema"]["passes"]) == ("staged", 1, 0)
+    assert census["session_schema"]["fails_by_reason"] == dict.fromkeys(sorted(fo.STRICT_STAGED), 1)
+    assert census["decisions"]["session_schema_fails"] == census["decisions"]["decisions"] == 1
+    assert census["decisions"]["gamma_book_qualifies"] == 0
     with pytest.raises(fo.OptionsDataError, match="census is of the strict profile"):
         fo.strict_census(plain)
 
@@ -674,10 +687,14 @@ def test_an_unmarked_quote_row_is_an_update_under_strict_only_when_the_bound_pol
     nulls = full_store(tmp_path / "nulls.db", carried=None)
     assert features(fo.GexHist(nulls, ("14:00",)))[0] == want
     od = strict(nulls).day(DAY)
-    assert od.marks == {"13:55": {}} and set(od.quote_status["13:55"]) == {"unknown_provenance", "invalid_book"}
-    assert sum(od.quote_status["13:55"].values()) == 102 and od.quote_status["13:55"]["unknown_provenance"] > 30
-    out, _opt = features(strict(nulls))
+    assert od.marks == {"13:55": {}} and od.quote_status == {"13:55": {"unknown_provenance": 102}}
+    out, opt = features(strict(nulls))
     assert all(out[f] is None for f in fo.GAMMA_FEATURES)                                     # no quote, no gamma value
+    assert opt.coverage()["gexhist"]["modeled_gamma"]["decisions_without_by_reason"] == {"no_quote_at_mark": 1}
+    # the session's fields pass, and its one decision is never counted as a qualifying mark
+    for census in (fo.strict_census(strict(nulls)), fo.strict_census(strict(nulls), {DAY: Bars()}, LEVELS)):
+        assert census["session_schema"]["passes"] == 1 and census["decisions"]["gamma_book_qualifies"] == 0
+        assert census["decisions"]["gamma_book_fails_by_reason"] == {"no_quote_at_mark": 1}
     # the policy bound to the file says, with its format contract, that an unmarked row is an update
     for path in (nulls, full_store(tmp_path / "bare.db", extra=False)):
         warranted = strict(path, unmarked_quote_rows_are_updates=True, format_contract=WARRANT)
@@ -707,3 +724,149 @@ def test_the_strict_policy_is_bound_to_one_file_and_is_never_a_default(tmp_path)
     for change in ({"schema": "other/1"}, {"store_sha256": None}, {"format_contract": ""}, {"assume": True}):
         with pytest.raises(fo.OptionsDataError):
             fo.StrictPolicy.from_dict({**manifest, **change})
+
+
+# --- strict modeled gamma: the whole position window, or no value -----------------------------------------------
+
+class Bars500(Bars):
+    bars = {"09:30": (500.0,)}
+
+    def close(self, _hm):
+        return 500.0
+
+
+def thin_rows(dominant_iv):
+    """Spot 500: ten strikes each side inside the window with an IV and open interest 1, and 1000 at the money."""
+    side = [{"strike": float(k), "side": "put" if k < 500 else "call", "oi": 1.0, "iv": 0.9}
+            for k in (*range(490, 500), *range(501, 511))]
+    return [*side, {"strike": 500.0, "side": "call", "oi": 1000.0, "iv": dominant_iv}]
+
+
+@pytest.mark.parametrize("iv", [None, float("nan"), float("inf"), float("-inf"), 0.0, -0.2, True])
+def test_the_ten_strike_count_passes_with_the_dominant_contract_missing_and_strict_does_not(iv):
+    rows = thin_rows(iv)
+    covered = sum(r["oi"] for r in rows if fo._usable_iv(r["iv"]))
+    assert (covered, sum(r["oi"] for r in rows)) == (20.0, 1020.0)
+    assert fo.gamma_ok(rows, 500.0, LEVELS.POSITION_WINDOW_PCT)                       # the compatibility count: passes
+    assert fo.strict_gamma_block(rows, 500.0, LEVELS.POSITION_WINDOW_PCT) == "window_iv_incomplete"
+    assert [r["strike"] for r in fo.strict_window_gaps(rows, 500.0, LEVELS.POSITION_WINDOW_PCT)] == [500.0]
+
+
+def test_the_strict_window_is_whole_endpoints_and_the_strike_at_spot_included():
+    win = LEVELS.POSITION_WINDOW_PCT
+    assert win == 5.0 and fo.strict_gamma_block(thin_rows(0.9), 500.0, win) is None   # a full window: may be modeled
+
+    def extra(strike, iv=None, oi=1.0):
+        return [*thin_rows(0.9), {"strike": strike, "side": "call", "oi": oi, "iv": iv}]
+    for strike in (475.0, 525.0, 500.0, 499.5, 512.0):                                # both endpoints, at spot, inside
+        assert fo.strict_gamma_block(extra(strike), 500.0, win) == "window_iv_incomplete"
+        assert fo.strict_gamma_block(extra(strike, 0.8), 500.0, win) is None
+        assert fo.strict_gamma_block(extra(strike, oi=0.0), 500.0, win) is None       # no open interest: not asked
+    for strike in (474.99, 525.01, 400.0):                                            # outside: as compatibility
+        assert fo.strict_gamma_block(extra(strike), 500.0, win) is None
+    assert fo.strict_gamma_block(thin_rows(0.9)[:19] + thin_rows(0.9)[20:], 500.0, win) == "too_few_iv_strikes"
+    assert fo.strict_gamma_block([{**r, "iv": None} for r in thin_rows(0.9)], 500.0, win) == "no_quote_at_mark"
+    assert fo.strict_gamma_block([], 500.0, win) == "no_quote_at_mark"
+
+
+T_OK, R_OK = at("13:54:00"), at("13:54:01")
+DOMINANT = {                                      # the 1000-lot contract's own quote row, and the status it gets
+    "valid": ((500, T_OK, R_OK, None, None, 0), "ok"),
+    "unmarked, no warrant": ((500, T_OK, R_OK, None, None, None), "unknown_provenance"),
+    "stale": ((500, at("13:40:00"), at("13:40:01"), None, None, 0), "stale"),
+    "late": ((500, T_OK, CUT + 1, None, None, 0), "late_delivery"),
+    "not finite": ((500, T_OK, R_OK, 1.0, float("inf"), 0), "invalid_book"),
+    "crossed": ((500, T_OK, R_OK, 9.0, 8.0, 0), "invalid_book"),
+    "no row": (None, "no_update"),
+    "iv does not solve": ((495, T_OK, R_OK, 1.0, 1.1, 0), "ok"),       # an in-the-money call quoted under its intrinsic value
+}
+
+
+def dominant_store(path, case):
+    """Spot 500. Inside the window: puts 490..499 and calls 501..510, open interest 1 each, all quoted and marked.
+    Outside it: ten strikes each side with open interest 1 and no quote (the options class needs twenty strikes
+    with open interest each side of the open). And one call with open interest 1000, quoted as ``case`` says."""
+    row, _status = DOMINANT[case]
+    big = 495 if row is not None and row[0] == 495 else 500
+    inside = [("P", k) for k in range(490, 500)] + [("C", k) for k in range(501, 511)]
+    outside = [("P", k) for k in range(465, 475)] + [("C", k) for k in range(526, 536)]
+    contracts = [*inside, *outside, ("C", big)]
+    ins = [(i, "SPY", DAY, cp, k * 1000, 100, at("04:00"), at("04:00"), 0) for i, (cp, k) in enumerate(contracts, 1)]
+    oi = [(i, 1000 if i == len(contracts) else 1, at("06:30")) for i in range(1, len(contracts) + 1)]
+
+    def fair(cp, k):
+        return price(k, cp == "C", spot=500.0, iv=1.0)
+    quotes = [(i, T_OK, R_OK, 0.99 * fair(cp, k), 1.01 * fair(cp, k), i, 5, 5, "X", 0, 0)
+              for i, (cp, k) in enumerate(inside, 1)]
+    if row is not None:
+        _k, event, recv, bid, ask, carried = row
+        bid, ask = (0.99 * fair("C", big), 1.01 * fair("C", big)) if bid is None else (bid, ask)
+        quotes.append((len(contracts), event, recv, bid, ask, 999, 5, 5, "X", 0, carried))
+    return exact_store(path, ins, oi, quotes, adjusted=True, published=True, extra=True)
+
+
+def features500(gex):
+    opt = fo.OptionsInputs(gex, levels=LEVELS)
+    return opt.features_at(DAY, Bars500(), "14:00", fo.et(DAY, "14:00"), fo.DTE0_FEATURES), opt
+
+
+@pytest.mark.parametrize("case", [c for c in DOMINANT if c != "valid"])
+def test_strict_gives_no_modeled_gamma_when_the_dominant_window_contract_has_no_iv(tmp_path, case):
+    path = dominant_store(tmp_path / "x.db", case)
+    plain, exact = fo.GexHist(path, ("14:00",)), strict(path)
+    od = exact.day(DAY)
+    assert od.unqualified == () and sum(od.oi.values()) == 1040 and max(od.oi.values()) == 1000    # the fields pass
+    status = dict(od.quote_status["13:55"])
+    assert status.pop(DOMINANT[case][1]) >= 1 and sum(status.values()) + 1 <= 41                   # statuses are kept
+    assert od.quote_status["13:55"].get("ok", 0) == (21 if case == "iv does not solve" else 20)
+    assert od.quote_status["13:55"]["no_update"] == (21 if case == "no row" else 20)
+    (old, opt_old), (new, opt_new) = features500(plain), features500(exact)
+    # compatibility is as it was: ten strikes each side carry an IV, so it models the book without its largest contract
+    assert opt_old.counts["gamma"] == 1 and all(old[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
+    # strict: no modeled gamma value of any kind, with the reason; the open-interest levels are the same as before
+    assert {f: new[f] for f in fo.GAMMA_FEATURES} == dict.fromkeys(fo.GAMMA_FEATURES)
+    assert {f: new[f] for f in ("OIR1", "OIS1", "OIMID")} == {f: old[f] for f in ("OIR1", "OIS1", "OIMID")}
+    assert opt_new.counts == {**opt_old.counts, "gamma": 0}                           # every other count is unchanged
+    if case == "unmarked, no warrant":             # the one status the profiles read differently, by design
+        assert opt_old.quotes_by_status == {"ok": 21, "no_update": 20}
+        assert opt_new.quotes_by_status == {"ok": 20, "no_update": 20, "unknown_provenance": 1}
+    else:
+        assert opt_new.quotes_by_status == opt_old.quotes_by_status
+    gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
+    assert gamma["decisions_with"] == 0 and gamma["decisions_without_by_reason"] == {"window_iv_incomplete": 1}
+    assert gamma["window_contracts_without_iv"] == 1
+    census = fo.strict_census(exact, {DAY: Bars500()}, LEVELS)
+    assert census["session_schema"]["passes"] == 1                                    # the session, and apart from it
+    assert census["decisions"] == {"decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 0,
+                                   "not_judged_without_bars": 0,
+                                   "gamma_book_fails_by_reason": {"window_iv_incomplete": 1}}     # ... the decision
+
+
+def test_strict_gives_the_compatibility_gamma_when_the_whole_window_is_quoted(tmp_path):
+    path = dominant_store(tmp_path / "x.db", "valid")
+    (old, opt_old), (new, opt_new) = features500(fo.GexHist(path, ("14:00",))), features500(strict(path))
+    assert new == old and all(new[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL", "OIR1", "OIS1"))
+    assert opt_new.counts == opt_old.counts and opt_new.counts["gamma"] == 1
+    gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
+    assert (gamma["decisions_with"], gamma["decisions_without_by_reason"], gamma["window_contracts_without_iv"]) == (1, {}, 0)
+    assert fo.strict_census(strict(path), {DAY: Bars500()}, LEVELS)["decisions"]["gamma_book_qualifies"] == 1
+    # the same store read without a warrant for unmarked rows, when the dominant row alone is unmarked, differs only there
+    other = dominant_store(tmp_path / "y.db", "unmarked, no warrant")
+    warranted = fo.GexHist.strict(other, ("14:00",), fo.StrictPolicy(fo.file_sha256(other), True, WARRANT))
+    assert features500(warranted)[0] == old
+
+
+def test_a_session_whose_fields_pass_and_whose_quote_set_is_empty_is_not_a_qualifying_mark(tmp_path):
+    base = list(enumerate(book(), 1))
+    ins = [(i, "SPY", DAY, cp, k * 1000, 100, at("04:00"), at("04:00"), 0) for i, (cp, k, _v) in base]
+    path = exact_store(tmp_path / "empty.db", ins, [(i, v, at("06:30")) for i, (_cp, _k, v) in base], (),
+                       adjusted=True, published=True, extra=True)
+    exact = fo.GexHist.strict(path, ("10:00", "14:00"), fo.StrictPolicy(fo.file_sha256(path)))
+    assert exact.day(DAY).unqualified == () and exact.day(DAY).marks == {"09:55": {}, "13:55": {}}
+    for census in (fo.strict_census(exact), fo.strict_census(exact, {DAY: Bars()}, LEVELS)):
+        assert census["session_schema"] == {"passes": 1, "fails": 0, "fails_by_reason": {}, "store_cannot_show": []}
+        assert census["decisions"] == {"decisions": 2, "session_schema_fails": 0, "gamma_book_qualifies": 0,
+                                       "not_judged_without_bars": 0,
+                                       "gamma_book_fails_by_reason": {"no_quote_at_mark": 2}}
+    out, opt = features(exact)
+    assert all(out[f] is None for f in fo.GAMMA_FEATURES) and out["OIR1"] is not None    # the OI levels read no quote

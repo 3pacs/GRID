@@ -64,8 +64,13 @@ Contract identity and quote age (the two things the staged store cannot show):
   profile (:meth:`GexHist.strict`, bound to one file by a :class:`StrictPolicy`): a session then gives values only
   when the store holds an affirmative standard flag for every contract it counts, a publication time for every
   open-interest row, and the provenance of its quote rows; otherwise the session has no open interest, no mark and
-  no feature value, with the reasons named. Strict is a check of what the inputs show. It says nothing about who
-  holds the contracts: the dealer sign stays assumed, and no session is called qualified here.
+  no feature value, with the reasons named. Beyond the session, strict gives a decision's modeled gamma only when
+  every contract with open interest inside the position window has a usable IV at its mark
+  (:func:`strict_gamma_block`); with one missing it gives none, and no lower share of the window is accepted. The
+  open-interest levels do not depend on quotes and are given either way. Strict is a check of what the inputs
+  show. It says nothing about who holds the contracts: the dealer sign stays assumed, and no session is called
+  qualified here. Neither the strict reader nor any input bytes are qualified by the synthetic tests that hold
+  these rules.
 
 Measurement status (#1158 wall-hardening checklist, not done): #1132 (measurement) and #1108
 (canonical snapshots) are open, so walls and the signed dealer gamma are diagnostics:
@@ -370,6 +375,7 @@ class GexHist:
             policy.check()
             if file_sha256(self.path) != policy.store_sha256:
                 raise OptionsDataError(f"{self.path}: the strict policy was written for another file (sha256 differs)")
+        self.decision_times = tuple(decision_times)
         self.wanted = sorted({m for m in (mark_for(t) for t in decision_times) if m is not None})
         con = _connect(self.path)
         try:
@@ -421,8 +427,11 @@ class GexHist:
 
         Otherwise :meth:`day` returns an :class:`OptionDay` with no open interest, no mark, no clock and the
         reasons in ``unqualified``; the options class then returns no 0DTE feature for it. The staged layout
-        holds none of this, so no session of it gives a value under strict. The compatibility profile (the plain
-        constructor) is unchanged by any of this."""
+        holds none of this, so no session of it gives a value under strict. A session that passes gives its
+        open-interest levels; its modeled gamma at a decision is given only when :func:`strict_gamma_block`
+        finds nothing missing at that decision's mark. The compatibility profile (the plain constructor) is
+        unchanged by any of this. Passing the synthetic tests of these rules qualifies neither this reader nor
+        any input bytes."""
         if policy is None:
             raise OptionsDataError("the strict profile needs its policy: it is never a default")
         return cls(path, decision_times, root, stale_seconds, policy)
@@ -616,23 +625,55 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def strict_census(gex: GexHist) -> dict:
-    """Coverage only: how many sessions of a store the strict profile reads, and the reasons it does not read the
-    others (a session may have several). Counts and reason names; no open interest, quote or feature value."""
+def strict_census(gex: GexHist, sessions: dict | None = None, levels=None) -> dict:
+    """Coverage only, in two parts that are never merged. Counts and reason names; no open interest, quote or
+    feature value.
+
+    * ``session_schema``: the sessions whose stored fields pass the strict profile, and the reasons for the others
+      (a session may have several). A session passing here says nothing about any of its marks.
+    * ``decisions``: one per session and decision time of ``gex``. A decision counts under
+      ``gamma_book_qualifies`` only when the options class, run under strict on that session's bars, gave its
+      modeled gamma: so only with ``sessions`` ({day: an object with ``close(hm)`` and ``bars``}). Without the
+      bars a decision whose mark holds no usable quote is ``no_quote_at_mark`` and every other is
+      ``not_judged_without_bars``; neither is ever counted as qualifying."""
     if gex.policy is None:
         raise OptionsDataError("the census is of the strict profile: open the store with GexHist.strict")
     days = gex.days()
     reasons: dict[str, int] = {}
-    read = 0
+    passed = 0
+    marks = {"decisions": len(days) * len(gex.decision_times), "session_schema_fails": 0, "gamma_book_qualifies": 0,
+             "not_judged_without_bars": 0, "gamma_book_fails_by_reason": {}}
+    fails = marks["gamma_book_fails_by_reason"]
     for day in days:
         oday = gex.day(day)
-        read += not oday.unqualified
         for why in oday.unqualified:
             reasons[why] = reasons.get(why, 0) + 1
+        if oday.unqualified:
+            marks["session_schema_fails"] += len(gex.decision_times)
+            continue
+        passed += 1
+        if sessions is not None and day in sessions:
+            opt = OptionsInputs(gex, levels=levels)
+            for t in gex.decision_times:
+                opt.features_at(day, sessions[day], t, et(day, t), DTE0_FEATURES)
+            marks["gamma_book_qualifies"] += opt.counts["gamma"]
+            for why, n in opt.strict_gamma_absent.items():
+                fails[why] = fails.get(why, 0) + n
+            continue
+        for t in gex.decision_times:
+            if oday.marks.get(mark_for(t)):
+                marks["not_judged_without_bars"] += 1
+            else:
+                fails["no_quote_at_mark"] = fails.get("no_quote_at_mark", 0) + 1
+    marks["gamma_book_fails_by_reason"] = dict(sorted(fails.items()))
     return {"profile": gex.profile, "layout": "exact" if gex.exact else "staged", "sessions": len(days),
-            "sessions_read_under_strict": read, "sessions_not_read": len(days) - read,
-            "store_cannot_show": list(gex.strict_missing), "sessions_not_read_by_reason": dict(sorted(reasons.items())),
-            "says": "which sessions hold the inputs strict asks for; nothing about dealer positioning or its sign"}
+            "session_schema": {"passes": passed, "fails": len(days) - passed,
+                               "fails_by_reason": dict(sorted(reasons.items())),
+                               "store_cannot_show": list(gex.strict_missing)},
+            "decisions": marks,
+            "says": "which sessions hold the fields strict asks for and, apart from that, which decisions have a "
+                    "complete gamma book; nothing about dealer positioning or its sign; not a qualification of "
+                    "the reader or of any input"}
 
 
 def quote_at(rows, at: int, recv_cutoff: int, stale_seconds: float = EXPLORATORY_STALE_SECONDS,
@@ -821,6 +862,40 @@ def gamma_ok(rows: list[dict], spot: float, window_pct: float) -> bool:
     return len(above) >= MIN_IV_STRIKES and len(below) >= MIN_IV_STRIKES
 
 
+def _usable_iv(iv) -> bool:
+    return isinstance(iv, (int, float)) and not isinstance(iv, bool) and math.isfinite(iv) and iv > 0
+
+
+def strict_window_gaps(rows: list[dict], spot: float, window_pct: float) -> list[dict]:
+    """The rows with open interest inside the position window (spot +/- ``window_pct``, both endpoints and the
+    strike at spot included) that have no finite IV above zero. Pure."""
+    win = spot * window_pct / 100.0
+    return [r for r in rows if r["oi"] > 0 and spot - win <= r["strike"] <= spot + win and not _usable_iv(r["iv"])]
+
+
+def strict_gamma_block(rows: list[dict], spot: float, window_pct: float) -> str | None:
+    """Strict profile: why a decision's rows give no modeled gamma, or None when they may. Pure.
+
+    The book models a contract without an IV as zero gamma. The compatibility read accepts that once ten strikes
+    on each side carry an IV (:func:`gamma_ok`), so a book can come out with its largest contract missing. Strict
+    asks for the whole window instead:
+
+    * ``no_quote_at_mark``: no row has a usable IV (no mark, or no quote at it that passed).
+    * ``too_few_iv_strikes``: :func:`gamma_ok` fails, as it would in the compatibility read.
+    * ``window_iv_incomplete``: a contract with open interest inside the window has no usable IV, whatever the
+      reason its quote gave none (unknown provenance, stale, late, ambiguous, an invalid book, an IV that does not
+      solve). One is enough; no share of the window below all of it is accepted.
+
+    Rows outside the window are not asked for an IV: there the book is as the compatibility read models it."""
+    if not any(_usable_iv(r["iv"]) for r in rows):
+        return "no_quote_at_mark"
+    if not gamma_ok(rows, spot, window_pct):
+        return "too_few_iv_strikes"
+    if strict_window_gaps(rows, spot, window_pct):
+        return "window_iv_incomplete"
+    return None
+
+
 def wall_features(book: dict, spot: float) -> dict:
     """Walls and the modeled dealer gamma from a 0DTE book, as scale-free distances and shares. Pure."""
     per = book["per_strike"]
@@ -862,6 +937,8 @@ class OptionsInputs:
         self.sessions_oi_time_unknown = 0              # sessions read whose open interest has no stored publication time
         self.strict_decisions_without_value = 0        # strict profile: decisions on a session it does not read
         self.strict_reasons: dict[str, int] = {}       # ... by reason (a session may have several)
+        self.strict_gamma_absent: dict[str, int] = {}  # strict profile: decisions of a passing session without
+        self.strict_window_gaps = 0                    # modeled gamma, by reason; and window contracts lacking an IV
 
     def _session(self, day: str) -> OptionDay | None:
         if self._day[0] != day:
@@ -894,8 +971,15 @@ class OptionsInputs:
         c = self.counts
         c["decisions"] += 1
         oday = self._session(day)
+        strict = self.gexhist is not None and self.gexhist.policy is not None
+
+        def absent(why):              # strict profile only: why this decision has no modeled gamma value
+            if strict:
+                self.strict_gamma_absent[why] = self.strict_gamma_absent.get(why, 0) + 1
+
         if oday is None or not spot:
             c["no_session"] += 1
+            absent("no_session")
             return {}
         if oday.unqualified:          # strict profile only: no open interest, no mark, so no feature value
             self.strict_decisions_without_value += 1
@@ -904,12 +988,14 @@ class OptionsInputs:
             return {}
         if oday.known_at >= decided:
             c["oi_not_known"] += 1
+            absent("oi_not_known")
             return {}
         open_px = session.bars.get("09:30", (None,))[0]
         strikes = {k for (_cp, k), v in oday.oi.items() if v and v > 0}
         if not open_px or sum(k > open_px for k in strikes) < MIN_OI_STRIKES or \
                 sum(k < open_px for k in strikes) < MIN_OI_STRIKES:
             c["thin_oi"] += 1
+            absent("thin_oi")
             return {}
         mark = mark_for(t)
         self.marks_used[t] = mark
@@ -922,6 +1008,7 @@ class OptionsInputs:
         rows, n_iv = dte0_rows(oday, self.levels, mark, session.close(mark) if mark else None)
         book = self.levels.horizon_book(rows, spot, decided, "dte0", day)
         if not book:
+            absent("no_book")
             return {}
         c["book"] += 1
         self.sessions_with_book.add(day)
@@ -931,6 +1018,12 @@ class OptionsInputs:
         if total > 0:
             self.iv_coverage.append(sum(r["oi"] for r in near if r["iv"]) / total)
         out = _levels_features(book, spot)
+        if strict:                    # before the walls: the whole window must carry an IV, or no modeled gamma
+            why = strict_gamma_block(rows, spot, self.levels.POSITION_WINDOW_PCT)
+            if why is not None:
+                absent(why)
+                self.strict_window_gaps += len(strict_window_gaps(rows, spot, self.levels.POSITION_WINDOW_PCT))
+                return out            # the open-interest levels stand: they read no quote
         if gamma_ok(rows, spot, self.levels.POSITION_WINDOW_PCT):
             c["gamma"] += 1
             out.update(wall_features(book, spot))
@@ -979,7 +1072,14 @@ class OptionsInputs:
                     "store_cannot_show": list(self.gexhist.strict_missing),
                     "decisions_without_value": self.strict_decisions_without_value,
                     "decisions_without_value_by_reason": dict(sorted(self.strict_reasons.items())),
-                    "strict_says": "what the inputs show; the dealer sign stays assumed"}
+                    "modeled_gamma": {
+                        "rule": "every contract with open interest inside the position window has a finite IV "
+                                "above zero at the mark; no lower share is accepted",
+                        "decisions_with": self.counts["gamma"],
+                        "decisions_without_by_reason": dict(sorted(self.strict_gamma_absent.items())),
+                        "window_contracts_without_iv": self.strict_window_gaps},
+                    "strict_says": "what the inputs show; the dealer sign stays assumed; passing synthetic tests "
+                                   "qualifies neither this reader nor any input"}
                    if self.gexhist.policy is not None else {})},
             "oi_archive": None if self.archive is None else {
                 "root": self.archive.root, "first": self.archive.first, "last": self.archive.last,
