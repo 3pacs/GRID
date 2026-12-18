@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ingestion.d1_forward import edgar_collector as EC
+from ingestion.d1_forward import edgar_collector_v2 as C2
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import universe_run as UR
@@ -41,21 +41,21 @@ TODAY_ET = "\"$$(TZ=America/New_York /usr/bin/date -I)\""
 
 UNITS = {
     "grid-d1-edgar-poll": {
-        "version": EC.PRODUCER_VERSION,
-        "run": f"/usr/bin/flock -n -E 75 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
+        "version": C2.PRODUCER_VERSION,
+        "run": f"/usr/bin/flock -n -E 75 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 poll",
         "calendars": ["Mon..Fri *-*-* 06..18:00/15:00 America/New_York",
                       "Mon..Fri *-*-* 19:00,15,30:00 America/New_York"],
         "persistent": "false", "accuracy": "1s",
     },
     "grid-d1-edgar-closing-poll": {
-        "version": EC.PRODUCER_VERSION,
-        "run": f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector poll",
+        "version": C2.PRODUCER_VERSION,
+        "run": f"/usr/bin/flock -w 600 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 poll",
         "calendars": ["Mon..Fri *-*-* 19:45:00 America/New_York"],
         "persistent": "true", "accuracy": "1s",
     },
     "grid-d1-edgar-reconcile": {
-        "version": EC.PRODUCER_VERSION,
-        "run": (f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector "
+        "version": C2.PRODUCER_VERSION,
+        "run": (f"/usr/bin/flock -w 1800 {COLLECTOR_LOCK} {PY} -m ingestion.d1_forward.edgar_collector_v2 "
                 "reconcile --date \"$$(TZ=America/New_York /usr/bin/date -d yesterday -I)\""),
         "calendars": ["Tue..Sat *-*-* 06:15:00 America/New_York"],
         "persistent": "true", "accuracy": "1min",
@@ -150,8 +150,8 @@ def test_each_service_runs_the_proposed_command_as_a_gated_oneshot(name: str) ->
 
 def test_the_gates_name_versions_the_record_qualifies() -> None:
     qualified = QV.producer_versions(QV.load())
-    assert {u["version"] for u in UNITS.values()} == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}
-    assert {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION} <= set(qualified)
+    assert {u["version"] for u in UNITS.values()} == {C2.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}
+    assert {C2.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION} <= set(qualified)
 
 
 def test_only_the_capture_timer_passes_scheduled_and_a_skip_is_not_a_failure() -> None:
@@ -340,7 +340,7 @@ def tree(tmp_path: Path) -> dict:
 
 def _sh(tree: dict, name: str, **stub: str) -> tuple[int, str]:
     env = {**tree["env"], "STUB_LOG": str(tree["log"]), "STUB_VERSIONS": stub.pop("versions", ",".join(
-        sorted({EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}))),
+        sorted({C2.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION}))),
         **{f"STUB_{k.upper()}": v for k, v in stub.items()}}
     got = subprocess.run(["/bin/sh", "-c", _script(name, tree["link"], tree["py"], tree["locks"])], env=env,
                          capture_output=True, text=True, check=False, timeout=60)

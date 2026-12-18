@@ -30,6 +30,30 @@
       "reconfirmed_url": "https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145"
     },
     {
+      "version": "d1-edgar-collector-v2",
+      "kind": "producer",
+      "producer": "edgar_collector",
+      "reviewed_commit": "bea5b710211ed06f2fbf3b49f008ad6fa5a69a72",
+      "reconfirmed_at": [],
+      "named_files": {
+        "ingestion/d1_forward/edgar_collector_v2.py": "a974c77836dc20a3cc5b8aa9a8eb84df1769c292a9c93eb625fa83297084c954",
+        "ingestion/d1_forward/edgar_collector.py": "13126e62de855177bd2c410aece1a650741f157100c6b227997253689052ff1b",
+        "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+        "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+        "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+        "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+        "ingestion/edgar_acceptance_backfill.py": "46c30b1983357ee380a2192c1a45cb3ce12dab01eaf3880cec5a4106a28cbbfa"
+      },
+      "unnamed_deciding_files": {
+        "analysis/d1_selection.py": "4736621d8c2446b98a28dd970f9c9b0c962123bf5d74a53f94c22964d276dce5",
+        "ingestion/market_calendar.py": "165260bca83e3096a880174cdadcd05af7c16f47bbfe3936e799ead60bf6b42c",
+        "analysis/d1_ranking.py": "229a112577a97056b05da551b49a2a600b5819eb295c6ad68e171c06f8577dbc"
+      },
+      "verdict": "QUALIFIED_WITH_NOTES",
+      "verdict_url": "https://github.com/3pacs/GRID/issues/1130#issuecomment-7855676323",
+      "reviewer_session": "local_ea629d80-4f27-4435-8818-744a7e931dff"
+    },
+    {
       "version": "d1-price-capture-v1",
       "kind": "producer",
       "producer": "price_capture",

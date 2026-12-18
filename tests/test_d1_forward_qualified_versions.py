@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ingestion.d1_forward import edgar_collector as EC
+from ingestion.d1_forward import edgar_collector_v2 as C2
 from ingestion.d1_forward import price_capture as PC
 from ingestion.d1_forward import qualified_versions as QV
 from ingestion.d1_forward import reader as RD
@@ -41,10 +42,10 @@ def test_every_recorded_file_has_its_recorded_hash_in_this_tree(record: dict) ->
 
 def test_the_record_names_each_version_the_code_declares_with_its_own_code_list(record: dict) -> None:
     by = {e["version"]: e for e in record["entries"]}
-    assert set(by) == {EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION, VH.PRODUCER_VERSION,
-                       V3.PRODUCER_VERSION, V4.PRODUCER_VERSION, QV.READER}
+    assert set(by) == {EC.PRODUCER_VERSION, C2.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION,
+                       VH.PRODUCER_VERSION, V3.PRODUCER_VERSION, V4.PRODUCER_VERSION, QV.READER}
     assert "d1-venue-history-v1" not in by  # NOT_QUALIFIED (7726413302)
-    for mod in (EC, PC, UR, VH, V3, V4):
+    for mod in (EC, C2, PC, UR, VH, V3, V4):
         e = by[mod.PRODUCER_VERSION]
         assert (e["kind"], e["producer"]) == (QV.PRODUCER, mod.PRODUCER)
         assert set(e["named_files"]) == set(mod.CODE)  # a file added to CODE is a new version
@@ -73,12 +74,16 @@ def test_the_unnamed_deciding_files_are_the_ones_both_verdicts_name(record: dict
     assert v4["unnamed_deciding_files"] == {} and v4["reviewed_commit"].startswith("73628dee")
     assert v4["verdict_url"].endswith("7852064045")
     assert {k: v for k, v in v4["named_files"].items() if k in v3["named_files"]} == v3["named_files"]
+    c1, c2 = by[EC.PRODUCER_VERSION], by[C2.PRODUCER_VERSION]  # #1130 7855676323: v1's six files and v1's three
+    assert c2["unnamed_deciding_files"] == c1["unnamed_deciding_files"] and c2["reviewed_commit"].startswith("bea5b710")
+    assert c2["verdict_url"].endswith("7855676323")
+    assert {k: v for k, v in c2["named_files"].items() if k in c1["named_files"]} == c1["named_files"]
     assert all(e["verdict"] == "QUALIFIED_WITH_NOTES" for e in record["entries"])
 
 
-def test_the_qualified_list_is_the_six_producer_versions(record: dict) -> None:
-    assert QV.producer_versions(record) == sorted([EC.PRODUCER_VERSION, PC.PRODUCER_VERSION, UR.PRODUCER_VERSION,
-                                                   VH.PRODUCER_VERSION, V3.PRODUCER_VERSION,
+def test_the_qualified_list_is_the_seven_producer_versions(record: dict) -> None:
+    assert QV.producer_versions(record) == sorted([EC.PRODUCER_VERSION, C2.PRODUCER_VERSION, PC.PRODUCER_VERSION,
+                                                   UR.PRODUCER_VERSION, VH.PRODUCER_VERSION, V3.PRODUCER_VERSION,
                                                    V4.PRODUCER_VERSION])
 
 
