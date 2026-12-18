@@ -265,6 +265,33 @@ def test_a_snapshot_that_does_not_match_the_run_file_abandons_the_declared_run(t
     assert lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"] == 1
 
 
+def test_a_pinned_run_checks_and_reads_its_own_copy_of_the_snapshot(tmp_path, monkeypatch):
+    days = xnys_days("2023-01-03", "2023-06-30")
+    series, _ = macro_series("2022-11-14", days[-1])
+    data = staged_bars(tmp_path, days)
+    snap, _ = write_snapshot(tmp_path / "macro", series)
+    other, _ = write_snapshot(tmp_path / "macro2", macro_series("2022-11-14", days[-1], seed=10)[0])
+    body = body_for(days, snap)
+    stage = mf.check_data(data)[1]
+    lp, ap = file_ledger(tmp_path)
+    before = (lp.read_bytes(), ap.read_bytes())
+    with pytest.raises(mf.RunFileError, match="macro_sha256"):             # pinned: refused before the declaration
+        mf.run(write_run_file(tmp_path, body), data, lse.Ledger(lp, anchor=ap), tmp_path / "out",
+               macro_snapshot=other, expected_manifest_sha256=stage)
+    assert (lp.read_bytes(), ap.read_bytes()) == before and not (tmp_path / "out").exists()
+    assert not list(tmp_path.glob(".out.stage-*"))                         # the private folder is gone
+
+    seen = []
+    real = fm.MacroSnapshot
+    monkeypatch.setattr(fm, "MacroSnapshot", lambda path: (seen.append(path), real(path))[1])
+    mf.run(write_run_file(tmp_path, body), data, lse.Ledger(lp, anchor=ap), tmp_path / "out",
+           macro_snapshot=snap, expected_manifest_sha256=stage)
+    assert len(seen) == 1 and seen[0] != snap and seen[0].name == "macro" and ".out.stage-" in seen[0].parent.name
+    assert not list(tmp_path.glob(".out.stage-*"))
+    summary = lse.summarize(lse.Ledger(lp, anchor=ap))
+    assert (summary["runs_declared"], summary["runs_recorded"], summary["runs_abandoned"]) == (1, 1, 0)
+
+
 def test_run_file_guards_for_the_macro_class(tmp_path):
     days = xnys_days("2023-01-03", "2023-02-28")
     snap = tmp_path / "x.db"

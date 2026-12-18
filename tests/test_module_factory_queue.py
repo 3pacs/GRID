@@ -63,10 +63,10 @@ def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_a
     assert burden["queue_entries"] == len(rows) and burden["ledger_modules_declared"] is None
 
 
-def test_the_queued_pilot_is_exactly_its_two_side_matched_modules():
+def test_the_pilot_is_exactly_its_two_side_matched_modules():
     q = Q.load_queue()
     e = next(x for x in q["entries"] if x["id"] == "intraday-momentum-into-close")
-    assert e["status"] == "queued"
+    assert e["status"] == "retired" and "mfq-intraday-momentum-into-close-v1" in e["retired_reason"]   # it ran once
     run = mf.RunFile.from_dict(Q.run_file(q, e))
     assert run.modules() == ("F1&F1_shift30|z>=0.5&z>=0.5|long", "F1&F1_shift30|z<=0.5&z<=0.5|short")
     assert run.trial_count() == 2 and run.families() == ("SPY|change|15:00+close",)
@@ -77,6 +77,30 @@ def test_the_queued_pilot_is_exactly_its_two_side_matched_modules():
         assert wrong not in run.modules()
         assert wrong in mf.RunFile.from_dict({**body, "only_modules": []}).modules()   # the general terms would make it
     assert "standardized" in e["idea"].lower() and "raw sign" in e["idea"]
+
+
+def test_the_second_batch_states_one_direction_each_and_only_the_qualified_one_is_queued():
+    q = Q.load_queue()
+    by = {e["id"]: e for e in q["entries"]}
+    stated = {                                                             # id: (status, the two names and no others)
+        "vol-confirmed-momentum-into-close": ("queued", ("F2&F1|z>=0.5&z<=0.5|short", "F2&F1|z<=0.5&z>=0.5|long")),
+        "high-vix-momentum-into-close": ("blocked", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
+        "negative-gamma-momentum-into-close": ("blocked", ("NGEX&F1|z<=0.5&z>=0.5|long", "NGEX&F1|z<=0.5&z<=0.5|short")),
+        "high-volume-momentum-into-close": ("blocked", ("VRDAY&F1|z>=0.5&z>=0.5|long", "VRDAY&F1|z>=0.5&z<=0.5|short")),
+    }
+    for name, (status, modules) in stated.items():
+        e = by[name]
+        run = mf.RunFile.from_dict(Q.run_file(q, e))                       # a parked entry is a well-formed run too
+        assert e["status"] == status and run.modules() == modules and run.families() == ("SPY|change|15:00+close",)
+        assert "after its unconditional form" in e["source"]               # chosen knowing the first result: said so
+        general = mf.RunFile.from_dict({**Q.run_file(q, e), "only_modules": []}).modules()
+        assert len(general) == 8 and set(modules) < set(general)           # six combinations are left out, by name
+    queued = by["vol-confirmed-momentum-into-close"]
+    assert queued["part_of"] == "cross-asset-x-price" and "mfq-intraday-momentum-into-close-v1" in queued["overlaps"]
+    assert by["negative-gamma-momentum-into-close"]["part_of"] == "gamma-state-x-price"
+    for name in ("high-vix-momentum-into-close", "negative-gamma-momentum-into-close", "high-volume-momentum-into-close"):
+        assert "waiting for its" in by[name]["blocked_reason"]
+    assert [r["id"] for r in Q.status(q) if r["status"] == "queued"] == ["vol-confirmed-momentum-into-close"]
 
 
 @pytest.mark.parametrize("change", [
