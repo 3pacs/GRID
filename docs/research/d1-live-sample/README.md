@@ -104,8 +104,9 @@ Cards are not ranked in v1 (`NOT_RANKED`: the breakpoints are sealed when the wi
   invalidation line.
 - **What "contradicted" means here:** the card's invalidation condition "the filing is an amendment, or an 8-K/A
   amends it" fired, and the counterexample is on record. It does not mean the 8-K/A refutes the deal. An Item
-  9.01-only 8-K/A usually adds financial statements or exhibits. The rules do not read its content; they treat
-  any amendment as revised input that a reader must check.
+  9.01-only 8-K/A usually adds financial statements or exhibits. The rules do not read its content: the line fires for
+  an 8-K/A settled as amending this filing (one same-filer, same-period candidate), and an unsettled candidate leaves
+  it NOT_CHECKED. A second version of the filing itself is a different line (`REVISED_INPUT`).
 - **Timing, stated plainly:**
   - The 8-K/A became public after this setup's outcome window opened (2026-12-17 14:30Z), and the link was known
     at 2026-12-18 01:16Z.
