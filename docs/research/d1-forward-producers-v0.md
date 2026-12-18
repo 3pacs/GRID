@@ -344,6 +344,43 @@ v3 writes under `producer: venue_history`, so its run record and run lock are v2
 
 `tests/test_d1_forward_qualified_versions.py` pins the record's versions to the code's. The PR that records v3 adds `venue_history_v3` to that check.
 
+### 7.2 `d1-venue-history-v4` (`ingestion/d1_forward/venue_history_v4.py`): an empty index-headers acceptance
+
+**Why.** The v2 full load (`venue_history-load-20261217T053729Z-9c2adcff`) and its v3 retry (`venue_history-load-20261218T114446Z-640eb223`) stored 59,356 of the 59,361 filings to store. The other 5 failed with `HeaderError` "time data '' does not match format '%Y%m%d%H%M%S'". They are 2018-10-01 filings: two 8-A12B, a 15-12B, an 8-K12B and a 25-NSE. Their `-index-headers.html` holds an `<ACCEPTANCE-DATETIME>` tag with an empty value, and `parse_header_acceptance` refuses it. v2's date-only rule covers only an absent tag. EDGAR serves every 2018-10-01 index-headers page read from that morning (until about 09:30 New York time, any filer) with the empty tag. One read from 16:54 has it filled.
+
+**The fill-in: EDGAR's `.hdr.sgml`.** Each of the 5 has a `<accession>.hdr.sgml` that carries the acceptance instant as New York wall time. This is the page v2's header path reads when index-headers is missing. Each instant equals the submissions `acceptanceDateTime` (UTC) for that accession, read on 2026-12-18. That is the reading `edgar_acceptance_backfill._header_matches` uses: header ET against API UTC. v4 reads the instant from that page through v2's `fetch_from_header`, unchanged, so the row records the page it came from:
+- `source_url` is the `.hdr.sgml` URL;
+- `body_sha256` hashes that page's bytes and then the document's;
+- the bytes are kept raw.
+
+The submissions value is not copied into the row. Using it would put an instant in the row that no stored, hashed page of the filing carries; the `.hdr.sgml` gives the same instant with its own receipt. If the `.hdr.sgml` also has an empty tag, the filing is refused. If it has no tag at all, it is date-only under v2's rule and guard.
+
+**A new file, so no qualified hash changes.** `venue_history_v3.py`, `venue_history.py`, `edgar_acceptance_backfill.py` and every other file the qualified-versions record pins stay byte for byte. v4's `CODE` is `venue_history_v4.py` plus v3's `CODE`. No producer's entry names the new file, so merging it stops nothing. v4's rows read `UNPROVEN` until v4 is qualified.
+
+**What v4 does, per filing:**
+1. v3's `fetch_venue_filing`, unchanged. Wherever it returns a row, v4 returns exactly v3's row, raw bytes, basis and `date_only`, with the same requests in the same order. This is tested on every real page of the v2 and v3 fixtures and on synthetic index-headers and `<SEC-HEADER>` pages. It was also measured on 14 real 2018-10-01 filings.
+2. v4 takes the **empty-acceptance path** only when v3 refuses with `HeaderError`, and the `-index-headers.html` page it read is unreadable for that one reason. That means one `<ACCEPTANCE-DATETIME>` tag, an empty value, and a page that reads under `parse_index_headers` once a stand-in value is given; the stand-in is never stored. The path:
+   - is v2's `fetch_from_header` (the `.hdr.sgml`, then the primary document);
+   - refuses unless its form and filer CIKs equal the index-headers page's;
+   - records the basis `hdr.sgml/empty-index-acceptance`.
+3. Anything else is v3's failure, recorded unchanged.
+
+**The rest is v3's.** `load`, `collect`, `code_identity` and `main` are copies of v3's, because v3's functions call their own module's names. `tests/test_d1_forward_venue_history_v4.py` pins each copy's difference from v3's code: none, apart from docstrings and `main`'s program name. It also pins every name in a copy that resolves to a v4 object. The run record and run lock are v2's (`<run dir>/venue_history/`), so v4 never runs beside a v2 or v3 run.
+
+**`--retry-of`** is v3's `retry_ciks`. It does not ask which producer version wrote the run, so the v3 retry run is a valid target. The basis labels `index-headers`, `hdr.sgml`, `hdr.sgml/ims` and `hdr.sgml/empty-index-acceptance` are pinned as literals.
+
+**Who may qualify it.** A fresh Claude session that is none of these:
+- the author, `local_25591ab6-8b2d-46e3-a801-8b185374bdb5`;
+- the code reviewer of its PR;
+- the research owner and merger, `local_940401da-340b-45c4-893e-c1980b2ac069`.
+
+**The record entry it needs once qualified:**
+- `version`: `d1-venue-history-v4`;
+- `named_files`: every file of `venue_history_v4.CODE`. The 12 files shared with v3 carry v3's recorded hashes.
+- `unnamed_deciding_files`: none known; the reviewer confirms.
+
+The PR that records it adds `venue_history_v4` to `tests/test_d1_forward_qualified_versions.py`'s version check.
+
 ## 8. Not built here
 
 - **The timers** (plan §6 items 4–6), **reviewer qualification** of each producer version (§10.7), and **the burn-in** (item 9) are each a separate owner approval.
