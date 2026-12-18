@@ -59,6 +59,13 @@ def test_names_counts_and_classes():
     {"pairs": [["F10", "F1"]], "z_thresholds": [1.0000001]},     # a pair inherits the run's thresholds
     {"pairs": [["F10", "NOPE"]], "class_shares": {"price": 1.0}},  # refused as a bad pair, not a lookup error
     {"pairs": [["F10", "F1"]], "singles": "no"},
+    {"only_modules": ["F10|z>=2|long"]},                           # a threshold this run file does not generate
+    {"only_modules": ["F10|z>=1|long", "F10|z>=1|long"]},          # named twice
+    {"only_modules": ["F10&F1|z>=1&z>=1|long"]},                   # a pair the run file does not name
+    {"pairs": [["F10", "F1"]], "only_modules": ["F1&F10|z>=1&z>=1|long"]},   # the pair's name is the declared order
+    {"pairs": [["F10", "F1"]], "singles": False, "only_modules": ["F10|z>=1|long"]},  # singles were left out
+    {"only_modules": [["F10|z>=1|long"]]},
+    {"only_modules": "F10|z>=1|long"},
 ])
 def test_run_files_it_refuses(over):
     with pytest.raises(mf.RunFileError):
@@ -101,6 +108,58 @@ def test_a_pair_fires_exactly_when_both_of_its_rules_fire(tmp_path):
                 fired["pair"] += pair is not None
                 fired["flag"] += both and fa == "MON"
     assert fired["pair"] == fired["both"] > 0 and fired["flag"] > 0       # the comparison was not empty
+
+
+PILOT = ("F1&F1_shift30|z>=0.5&z>=0.5|long", "F1&F1_shift30|z<=0.5&z<=0.5|short")
+
+
+def test_only_modules_leaves_exactly_the_named_modules(tmp_path):
+    data, days = staged(tmp_path)
+    terms = dict(features=["F1", "F1_shift30"], pairs=[["F1", "F1_shift30"]], z_thresholds=[0.5])
+    full = mf.RunFile.from_dict(body_for(days, **terms))                       # the two features alone, and all 8 pairs
+    pilot = mf.RunFile.from_dict(body_for(days, **terms, singles=False, only_modules=list(reversed(PILOT))))
+    assert pilot.modules() == PILOT and pilot.trial_count() == 2               # exactly two, in the generator's order
+    assert pilot.class_counts() == {"pair:price+price": 2}
+    others = set(full.modules()) - set(PILOT)
+    assert len(others) == 8 + 6 and {"F1&F1_shift30|z>=0.5&z<=0.5|long", "F1&F1_shift30|z<=0.5&z>=0.5|short",   # mixed
+                                     "F1&F1_shift30|z>=0.5&z>=0.5|short", "F1&F1_shift30|z<=0.5&z<=0.5|long"    # reversed
+                                     } <= others
+
+    sessions = mf.load_sessions(data / mf.DATA_FILE, full)
+    wide = mf.build_rows(sessions, full)[0]["SPY|change|14:00+60m"]
+    narrow = mf.build_rows(sessions, pilot)[0]["SPY|change|14:00+60m"]
+    assert len(narrow) == len(wide) > 200
+    seen = {"long": 0, "short": 0, "mixed": 0, "neither": 0}
+    for w, n in zip(wide, narrow, strict=True):
+        f = n["features"]
+        assert set(f) == set(PILOT)                                            # no other module exists in the run
+        up = all(w["features"][f"{x}|z>=0.5|long"]["value"] is not None for x in ("F1", "F1_shift30"))
+        down = all(w["features"][f"{x}|z<=0.5|short"]["value"] is not None for x in ("F1", "F1_shift30"))
+        mixed = any(w["features"][m]["value"] is not None for m in others if "&" in m and m.split("|")[1] in
+                    ("z>=0.5&z<=0.5", "z<=0.5&z>=0.5"))
+        assert (f[PILOT[0]]["value"], f[PILOT[1]]["value"]) == (1.0 if up else None, -1.0 if down else None)
+        assert not (up and down) and not (mixed and (up or down))              # a mixed session trades neither way
+        seen["long"] += up
+        seen["short"] += down
+        seen["mixed"] += mixed
+        seen["neither"] += not (up or down)
+    assert min(seen.values()) > 0                                              # every case was met in the fixture
+
+
+def test_an_only_modules_run_ranks_and_ledgers_nothing_else(tmp_path):
+    data, days = staged(tmp_path, plant=0.9)
+    rf, body = run_file(tmp_path, days, run_id="pairs-pilot-1", features=["F10", "F1"], pairs=[["F10", "F1"]],
+                        singles=False, pair_z_thresholds=[0.25],
+                        only_modules=["F10&F1|z>=0.25&z>=0.25|long", "F10&F1|z<=0.25&z<=0.25|short"])
+    lp, ap = file_ledger(tmp_path)
+    rep = mf.run(rf, data, lse.Ledger(lp, anchor=ap), tmp_path / "out")
+    kept = {"F10&F1|z>=0.25&z>=0.25|long", "F10&F1|z<=0.25&z<=0.25|short"}
+    assert rep["trial_count"] == 2 and {r["feature"] for r in rep["ranking"]} <= kept
+    assert set(rep["buckets"]["rule"]) == {"z>=0.25&z>=0.25", "z<=0.25&z<=0.25"}
+    summary = lse.summarize(lse.Ledger(lp, anchor=ap))
+    assert summary["candidates_declared"] == summary["candidates_measured"] == 2    # the search count is two, not eight
+    frozen = json.loads((tmp_path / "out" / "discovery-frozen.json").read_text())
+    assert {t["feature"] for t in frozen["payload"]["ledger"]} == kept
 
 
 def test_a_pairs_only_run_is_ranked_reported_and_ledgered(tmp_path):

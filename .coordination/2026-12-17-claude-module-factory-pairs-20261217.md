@@ -11,4 +11,9 @@
     - *Queue.* The three broad pair entries are `blocked` (exploratory and over the bound; the gamma features are measurement-unqualified in the registry; the tape features wait for a qualified volume history). One entry is queued: `intraday-momentum-into-close`, 8 modules, one window (15:00 to the close), F1 with F1_shift30 at 0.5, bound to the three earlier runs that ranked those features there.
     - Merged the queue branch's second head (ledger lock, holds, pinned and bounded queue).
     - **Tests:** pairs 23 cases, queue 36 cases; passed on 3.14 in a clean clone.
+  - **Third head, after review (the pilot's predicate):**
+    - *Exact modules.* New run file term `only_modules`: names the run file's other terms generate; the run then tests exactly those. No other module is built, ranked, counted or declared; a name the other terms do not generate is refused.
+    - *The queued entry* now lists two modules: long when F1 and F1_shift30 both read z >= 0.5, short when both read z <= -0.5. The six mixed and reversed combinations are not in it. Its wording is "standardized agreement": a robust z is relative to the feature's own prior median, not the sign of the raw move. Search count for the entry: 2.
+    - Merged the queue branch's third head (one read of the queue under the lock; unreadable inputs held). Merged, not rebased: this branch's history is kept.
+    - **Tests:** new cases assert the two exact module names from the queue file, that mixed and reversed names are absent from the run and from every built row, that each of the two fires exactly when both one-feature rules fire on its side, and that a ranked run declares two candidates.
 

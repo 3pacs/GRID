@@ -85,6 +85,12 @@ and clustered like any other module, under the same max-T bar. Its class is ``pa
 far less often than one, so pairs need lower thresholds to reach ``min_n``. The live slot family and the pre-screen
 know one-feature modules only: a selected pair is research-only until a live family can grade it.
 
+Exact modules. ``only_modules`` lists names the run file's other terms generate; the run then tests exactly those and
+no other module exists in it, so none is built, ranked, counted or declared. It is how a run states one mechanism:
+"long when both read high, short when both read low" is two names, where the pair's general terms would also make the
+mixed and the reversed combinations and rank them together as if any could stand for the idea. A name the other terms
+do not generate is refused.
+
 Factory 4 (3pacs/GRID#1158) adds the options-positioning class (:data:`OPTIONS_SPECS`), built by
 :mod:`analysis.factory_options` through the live GEX Levels page's own book function (gex
 ``levels.horizon_book`` / ``levels.position_levels``, vendored byte for byte and hash-pinned):
@@ -589,6 +595,7 @@ class RunFile:
     pairs: tuple[tuple[str, str], ...] = ()  # two-feature modules: each fires only when both features' rules hold
     pair_z_thresholds: tuple[float, ...] = ()  # the thresholds inside pairs; empty means z_thresholds
     singles: bool = True  # False: the run's modules are its pairs only (its features are then read, not tested alone)
+    only_modules: tuple[str, ...] = ()  # when set: the run tests exactly these of the names its other terms generate
 
     @classmethod
     def from_dict(cls, value: dict) -> RunFile:
@@ -596,7 +603,8 @@ class RunFile:
         unknown = set(value) - known
         if unknown:
             raise RunFileError(f"unknown run file keys: {sorted(unknown)}")
-        tuples = ("decision_times", "horizons", "features", "z_thresholds", "sides", "skip_windows", "pair_z_thresholds")
+        tuples = ("decision_times", "horizons", "features", "z_thresholds", "sides", "skip_windows", "pair_z_thresholds",
+                  "only_modules")
         pairs = value.get("pairs", ())
         if not isinstance(pairs, (list, tuple)) or any(
                 not isinstance(p, (list, tuple)) or len(p) != 2 or not all(isinstance(f, str) for f in p) for p in pairs):
@@ -688,6 +696,11 @@ class RunFile:
         self._check_threshold_names(self.pair_z_thresholds)
         if not isinstance(self.singles, bool) or (not self.singles and not self.pairs):
             raise RunFileError("singles is true or false; a run without singles needs pairs")
+        generated = self._generated_modules()
+        if any(not isinstance(m, str) for m in self.only_modules) or len(set(self.only_modules)) != len(self.only_modules) \
+                or set(self.only_modules) - set(generated):
+            raise RunFileError("only_modules names, each once, modules this run file's other terms generate: "
+                               f"{sorted(set(map(str, self.only_modules)) - set(generated))[:4]} are not among them")
         if self.class_shares is not None:  # last: it reads the modules, so the pairs must already be known good
             self._check_class_shares()
 
@@ -732,7 +745,15 @@ class RunFile:
         """Signal names, the same in every family: feature | z rule | side; a flag feature's rule is ``on``
         (it fires when the flag is 1). After the one-feature modules come the two-feature ones,
         ``A&B | ruleA&ruleB | side``: every rule of A with every rule of B (at ``pair_z_thresholds`` when set);
-        such a module fires only when both rules hold at the same decision."""
+        such a module fires only when both rules hold at the same decision. With ``only_modules`` the run tests
+        exactly the names listed, in this order, and no other module exists in it: none is built, ranked or counted."""
+        out = self._generated_modules()
+        if self.only_modules:
+            keep = set(self.only_modules)
+            return tuple(m for m in out if m in keep)
+        return out
+
+    def _generated_modules(self) -> tuple[str, ...]:
         out = []
         for f in self.features if self.singles else ():
             if f in FLAGS:
@@ -1632,13 +1653,14 @@ def open_ledger(ledger_path: Path, anchor_path: Path, genesis: str | None) -> ls
 
 
 def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None = None,
-        macro_snapshot: Path | None = None) -> dict:
+        macro_snapshot: Path | None = None, *, body: dict | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
 
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
     file's ``oi_archive_sha256`` (checked after the declaration and before it is read). ``macro_snapshot``: the
     frozen factory-macro/1 snapshot, for runs with macro features, checked the same way against ``macro_sha256``."""
-    body = json.loads(Path(run_file).read_text())
+    if body is None:  # a caller that already holds the checked run file passes it, and the path is not read again
+        body = json.loads(Path(run_file).read_text())
     spec = RunFile.from_dict(body)
     calendar = FactoryCalendar()
     calendar.validate_window(spec.first_session, spec.last_session)

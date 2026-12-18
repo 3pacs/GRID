@@ -333,9 +333,9 @@
    "id": "intraday-momentum-into-close",
    "version": 1,
    "status": "queued",
-   "idea": "When the day's move since the prior close and the last half hour's move point the same way at 15:00, the final hour carries on in that direction; when they disagree it does not. Two robust z readings, each beyond 0.5, are required together.",
+   "idea": "Standardized agreement at 15:00 into the close. Long when the day's move since the prior close (F1) and the last half hour's move (F1_shift30) both read at least 0.5 robust z above their own recent history; short when both read at least 0.5 below. Two modules and no others. A robust z is measured against the feature's own prior median, so this tests agreement of standardized readings, not agreement of the raw signs of the two moves.",
    "source": "Gao, Han, Li and Zhou (2018), Market intraday momentum, Journal of Financial Economics: the day's early move measured from the prior close, and the half hour before the last, each predict the direction of the last half hour. The stated reasons are late rebalancing and late-informed trading. This entry is the nearest form the factory's times allow: the last decision time is 15:00, so the hold is the final hour, and the day's move is measured to 15:00.",
-   "differs_from": "The three runs named in overlaps ranked F1 and F1_shift30 one at a time at 15:00 to the close, at thresholds 1, 2, 0.25 and 0.5. No run has required the two together. Eight modules, one window.",
+   "differs_from": "The three runs named in overlaps ranked F1 and F1_shift30 one at a time at 15:00 to the close, at thresholds 1, 2, 0.25 and 0.5. No run has required the two together. Two modules, one window. The six other combinations of the same two rules (mixed directions, and the two agreements traded the other way) are not in this entry and are not comparators for it; testing any of them is a separate entry with its own count.",
    "overlaps": [
     "factory1-spy-1500-close-20261114",
     "factory2-price-class-20261119",
@@ -361,7 +361,11 @@
    "horizons": [
     "close"
    ],
-   "skip_windows": []
+   "skip_windows": [],
+   "only_modules": [
+    "F1&F1_shift30|z>=0.5&z>=0.5|long",
+    "F1&F1_shift30|z<=0.5&z<=0.5|short"
+   ]
   }
  ]
 }

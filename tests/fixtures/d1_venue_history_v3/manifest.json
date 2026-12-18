@@ -1,0 +1,117 @@
+{
+ "observed": "2026-12-17 (UTC)",
+ "how": "polite read-only GETs through ingestion.edgar_acceptance_backfill.make_http_fetch (the repository's SEC identity, one request a second); bytes stored as served",
+ "submissions": {
+  "0000002601-95-000010": {
+   "cik": "0000002601",
+   "form": "8-A12B",
+   "acceptanceDateTime": "1995-05-03T04:00:00.000Z",
+   "primaryDocument": "",
+   "filingDate": "1995-05-03"
+  },
+  "0000026172-94-000001": {
+   "cik": "0000026172",
+   "form": "8-A12B/A",
+   "acceptanceDateTime": "1994-01-12T05:00:00.000Z",
+   "primaryDocument": "",
+   "filingDate": "1994-01-12"
+  },
+  "0000895813-95-000055": {
+   "cik": "0000073088",
+   "form": "8-A12B",
+   "acceptanceDateTime": "1995-07-18T04:00:00.000Z",
+   "primaryDocument": "",
+   "filingDate": "1995-07-18"
+  },
+  "0000950127-95-000027": {
+   "cik": "0000042542",
+   "form": "8-A12B/A",
+   "acceptanceDateTime": "1995-06-29T04:00:00.000Z",
+   "primaryDocument": "",
+   "filingDate": "1995-06-29"
+  },
+  "0000022872-95-000004": {
+   "cik": "0000022872",
+   "form": "10-12B",
+   "acceptanceDateTime": "1995-01-13T05:00:00.000Z",
+   "primaryDocument": "",
+   "filingDate": "1995-01-13"
+  }
+ },
+ "pages": [
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/2601/000000260195000010/0000002601-95-000010-index-headers.html",
+   "status": 404
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/2601/000000260195000010/0000002601-95-000010.hdr.sgml",
+   "status": 200,
+   "file": "0000002601-95-000010.hdr.sgml",
+   "sha256": "f5306fabadead0d4bfd6962d7277f33db7aeb7519f41de3a59c32df89178460f"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/2601/000000260195000010/0000002601-95-000010.txt",
+   "status": 200,
+   "file": "0000002601-95-000010.txt",
+   "sha256": "e1c12b89d36abd74aa3da3928cdbf8287b23f4933436221dd1dea8cdf4423f10"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/26172/000002617294000001/0000026172-94-000001-index-headers.html",
+   "status": 404
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/26172/000002617294000001/0000026172-94-000001.hdr.sgml",
+   "status": 200,
+   "file": "0000026172-94-000001.hdr.sgml",
+   "sha256": "392521358c17b9657a297767700d3251d5449858873f3f55922181b5f9a70657"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/26172/000002617294000001/0000026172-94-000001.txt",
+   "status": 200,
+   "file": "0000026172-94-000001.txt",
+   "sha256": "eb8f013c5b7ab513ae8fe7853680237ac8d1f48212f04ac113bbff7adaca518c"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/73088/000089581395000055/0000895813-95-000055-index-headers.html",
+   "status": 404
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/73088/000089581395000055/0000895813-95-000055.hdr.sgml",
+   "status": 200,
+   "file": "0000895813-95-000055.hdr.sgml",
+   "sha256": "aada71cec72aca78be91918b27bebb183c18a7c1724b9f087b639d7092da31e5"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/73088/000089581395000055/0000895813-95-000055.txt",
+   "status": 200,
+   "file": "0000895813-95-000055.txt",
+   "sha256": "f75a162889b03a4c1874dc72d1ea5273bbb1ef27678f2d3ae0364b8a48716394"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/42542/000095012795000027/0000950127-95-000027-index-headers.html",
+   "status": 404
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/42542/000095012795000027/0000950127-95-000027.hdr.sgml",
+   "status": 200,
+   "file": "0000950127-95-000027.hdr.sgml",
+   "sha256": "3b8495468a47cfcba2f2144c0e260a918d089a244ae96e231faaa336ef0dfee8"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/42542/000095012795000027/0000950127-95-000027.txt",
+   "status": 200,
+   "file": "0000950127-95-000027.txt",
+   "sha256": "8ff7d4b80fc7135594bd929f1bc27e0bf9e95b38d1dc07bc73dc5f1c5df545f6"
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/22872/000002287295000004/0000022872-95-000004-index-headers.html",
+   "status": 404
+  },
+  {
+   "url": "https://www.sec.gov/Archives/edgar/data/22872/000002287295000004/0000022872-95-000004.hdr.sgml",
+   "status": 200,
+   "file": "0000022872-95-000004.hdr.sgml",
+   "sha256": "316fcbb0d58f39f359e6d1218d485a433cda6f32d2f0231c25056ceca3a3b8af"
+  }
+ ]
+}

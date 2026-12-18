@@ -63,6 +63,22 @@ def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_a
     assert burden["queue_entries"] == len(rows) and burden["ledger_modules_declared"] is None
 
 
+def test_the_queued_pilot_is_exactly_its_two_side_matched_modules():
+    q = Q.load_queue()
+    e = next(x for x in q["entries"] if x["id"] == "intraday-momentum-into-close")
+    assert e["status"] == "queued"
+    run = mf.RunFile.from_dict(Q.run_file(q, e))
+    assert run.modules() == ("F1&F1_shift30|z>=0.5&z>=0.5|long", "F1&F1_shift30|z<=0.5&z<=0.5|short")
+    assert run.trial_count() == 2 and run.families() == ("SPY|change|15:00+close",)
+    assert next(r["modules"] for r in Q.status(q) if r["id"] == e["id"]) == 2
+    body = Q.run_file(q, e)
+    for wrong in ("F1&F1_shift30|z>=0.5&z<=0.5|long", "F1&F1_shift30|z<=0.5&z>=0.5|short",      # mixed directions
+                  "F1&F1_shift30|z>=0.5&z>=0.5|short", "F1&F1_shift30|z<=0.5&z<=0.5|long"):     # traded the other way
+        assert wrong not in run.modules()
+        assert wrong in mf.RunFile.from_dict({**body, "only_modules": []}).modules()   # the general terms would make it
+    assert "standardized" in e["idea"].lower() and "raw sign" in e["idea"]
+
+
 @pytest.mark.parametrize("change", [
     lambda q: q["entries"][0].pop("idea"),
     lambda q: q["entries"][0].update(differs_from="  "),
@@ -339,11 +355,101 @@ def test_only_the_reviewed_queue_file_runs(tmp_path):
     qp.write_text(json.dumps(other))                                       # the file changed after its review
     code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
     assert code == 78 and line["config"] and line["queue_sha256"] == Q.sha256_file(qp) != reviewed
-    code, line = Q.run_once(tmp_path / "missing.json", reviewed, data, lp, ap, tmp_path / "runs")
-    assert code == 78 and line["config"]
     code, line = Q.run_once(qp, Q.sha256_file(qp), data, tmp_path / "no-ledger.jsonl", ap, tmp_path / "runs")
     assert code == 78 and line["config"]
     assert lp.read_bytes() == before and Q.read_hold(lp) is None and not (tmp_path / "runs").exists()
+
+
+def test_the_bytes_that_were_checked_are_the_bytes_that_run(tmp_path, monkeypatch):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    qp = write(tmp_path, q)
+    reviewed = Q.sha256_file(qp)
+    lp, ap = file_ledger(tmp_path)
+    other = small_queue(days)
+    other["entries"][0].update(id="swapped", features=["F11"], z_thresholds=[1.5])
+    reads, original_read = [], Path.read_bytes
+
+    def counted(self):
+        if self == qp:
+            reads.append(1)
+        return original_read(self)
+
+    real_next = Q.next_entry
+
+    def swap_then_pick(queue, ledger):
+        qp.write_text(json.dumps(other))                                   # the file is replaced after it was read
+        return real_next(queue, ledger)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    monkeypatch.setattr(Q, "next_entry", swap_then_pick)
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
+    monkeypatch.undo()
+    assert code == 0 and line["run_id"] == "mfq-first-v1" and line["modules"] == 8   # the reviewed entry, not the swap
+    assert reads == [1]                                                    # the queue's path was opened exactly once
+    assert Q.sha256_file(qp) != reviewed                                   # and the swap really happened
+    expected = Q.run_file(q, q["entries"][0])
+    assert json.loads((tmp_path / "runs" / "mfq-first-v1.run.json").read_text()) == expected
+    ledger = lse.Ledger(lp, anchor=ap)
+    declared_files = [r["run_file"] for r in ledger.records if r["kind"] == lse.FACTORY_DECLARED]
+    assert declared_files == [expected] and not (tmp_path / "runs" / "mfq-swapped-v1.run.json").exists()
+
+    # the run file on disk is a record, not an input: a different file left in its place is refused, never run
+    lp2, ap2 = file_ledger(tmp_path / "b") if (tmp_path / "b").mkdir() is None else None
+    qp.write_text(json.dumps(q))
+    (tmp_path / "runs2").mkdir()
+    (tmp_path / "runs2" / "mfq-first-v1.run.json").write_text(json.dumps({**expected, "features": ["F11"]}))
+    code, line = Q.run_once(qp, reviewed, data, lp2, ap2, tmp_path / "runs2")
+    assert code == 2 and "differs from the entry" in line["refused"]
+    assert not lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_declared"]
+
+    # a swap inside the factory's own read window changes nothing either: the checked run file is handed over
+    lp3, ap3 = file_ledger(tmp_path / "c") if (tmp_path / "c").mkdir() is None else None
+    real_run = mf.run
+
+    def swap_run_file_then_run(rf, *a, **k):
+        Path(rf).write_text(json.dumps({**expected, "features": ["F11"]}))
+        return real_run(rf, *a, **k)
+
+    monkeypatch.setattr(mf, "run", swap_run_file_then_run)
+    code, line = Q.run_once(qp, reviewed, data, lp3, ap3, tmp_path / "runs3")
+    monkeypatch.undo()
+    assert code == 0 and line["modules"] == 8
+    assert [r["run_file"] for r in lse.Ledger(lp3, anchor=ap3).records if r["kind"] == lse.FACTORY_DECLARED] == [expected]
+
+
+def test_a_queue_or_manifest_that_cannot_be_read_is_held_once(tmp_path):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    reviewed = Q.sha256_file(qp)
+    lp, ap = file_ledger(tmp_path)
+    before = lp.read_bytes()
+    manifest = data / "MANIFEST.json"
+    manifest.rename(data / "MANIFEST.away")                                # the staged manifest cannot be read tonight
+    code, first = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 2 and first["held"] and not first["repeat"] and first["kind"] == "refused_before_declaring"
+    assert "FileNotFoundError" in first["refused"] and first["run_id"] is None
+    hold = Q.read_hold(lp)
+    assert hold["data_manifest_sha256"] is None and hold["queue_sha256"] == reviewed
+    (data / "MANIFEST.away").rename(manifest)                              # readable again: still held, said once
+    code, second = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 2 and second["repeat"] and second["fingerprint"] == first["fingerprint"]
+    assert lp.read_bytes() == before and not (tmp_path / "runs").exists()
+    Q.release(lp, first["fingerprint"])
+
+    code, line = Q.run_once(tmp_path / "missing.json", reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 2 and line["held"] and not line["repeat"] and "FileNotFoundError" in line["refused"]
+    assert Q.read_hold(lp)["queue_sha256"] is None                         # a queue that cannot be read is held too
+    code, again = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs")
+    assert code == 2 and again["repeat"] and lp.read_bytes() == before
+    Q.release(lp, line["fingerprint"])
+    qp.write_text("{ not json")
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, lp, ap, tmp_path / "runs")
+    assert code == 2 and "not JSON" in line["refused"] and lp.read_bytes() == before
+    Q.release(lp, line["fingerprint"])
+    qp.write_text(json.dumps(small_queue(days)))
+    code, line = Q.run_once(qp, Q.sha256_file(qp), data, lp, ap, tmp_path / "runs")
+    assert code == 0 and line["run_id"] == "mfq-first-v1"
 
 
 def test_command_line_and_the_scheduler_script(tmp_path):
