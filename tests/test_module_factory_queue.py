@@ -93,7 +93,7 @@ def test_the_second_batch_states_one_direction_each_and_one_is_runnable_at_a_tim
     by = {e["id"]: e for e in q["entries"]}
     stated = {                                                             # id: (status, the two names and no others)
         "vol-confirmed-momentum-into-close": ("retired", ("F2&F1|z>=0.5&z<=0.5|short", "F2&F1|z<=0.5&z>=0.5|long")),
-        "high-vix-momentum-into-close": ("queued", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
+        "high-vix-momentum-into-close": ("retired", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
         "negative-gamma-momentum-into-close": ("blocked", ("NGEX&F1|z<=0.5&z>=0.5|long", "NGEX&F1|z<=0.5&z<=0.5|short")),
         "high-volume-momentum-into-close": ("blocked", ("VRDAY&F1|z>=0.5&z>=0.5|long", "VRDAY&F1|z>=0.5&z<=0.5|short")),
     }
@@ -110,12 +110,13 @@ def test_the_second_batch_states_one_direction_each_and_one_is_runnable_at_a_tim
     assert by["negative-gamma-momentum-into-close"]["part_of"] == "gamma-state-x-price"
     for name in ("negative-gamma-momentum-into-close", "high-volume-momentum-into-close"):
         assert "waiting for its" in by[name]["blocked_reason"]
-    vix = by["high-vix-momentum-into-close"]                               # queued once its snapshot was reviewed
+    vix = by["high-vix-momentum-into-close"]                               # queued once its snapshot was reviewed; ran once
+    assert "mfq-high-vix-momentum-into-close-v1" in vix["retired_reason"]
     assert vix["macro_sha256"] == REVIEWED_MACRO and "blocked_reason" not in vix
     assert "also been run and its result read" in vix["source"] and "never the same day's" in vix["source"]
     assert {"factory5-macro-20261119", "mfq-intraday-momentum-into-close-v1",
             "mfq-vol-confirmed-momentum-into-close-v1"} <= set(vix["overlaps"])
-    assert [r["id"] for r in Q.status(q) if r["status"] == "queued"] == ["high-vix-momentum-into-close"]
+    assert not [r["id"] for r in Q.status(q) if r["status"] == "queued"]     # nothing is runnable until an input qualifies
 
 
 @pytest.mark.parametrize("change", [
