@@ -17,6 +17,7 @@ runs the next one. Nothing is searched that was not written down and reviewed fi
 | `id`, `version` | The run id is `mfq-<id>-v<version>`. A changed entry is a new version, never an edit. |
 | `status` | `queued`, `blocked` (with `blocked_reason`) or `retired` (with `retired_reason`). |
 | `part_of` | Optional: the id of the larger entry this one was split from. |
+| `overlaps` | Required when `queued`: the run ids of every earlier run that judged any of this entry's features in any of its windows. `[]` if none. |
 | `idea` | What might pay and why, in a sentence. |
 | `source` | Where the idea came from: a coverage gap, a paper, an observation. |
 | `differs_from` | How it differs from the runs already on the ledger. |
@@ -36,6 +37,15 @@ a time. A larger idea stays `blocked` until it is split into such questions; a p
 Splitting does not shrink the search. `search` in every status and result line counts the modules of every entry of
 the file, whatever its status, and everything the ledger ever declared. A part and the entry it was split from are
 both counted.
+
+## Overlap with earlier runs
+
+`run` works out, from the declarations on the ledger, which earlier runs judged any of the entry's features in any of
+its windows (a hold to the close and a timed hold that ends at 16:00 are the same window). It refuses the entry when
+that list and the entry's `overlaps` differ. `status` with a ledger shows the list for each entry not yet run.
+
+Naming the overlap is a record, not a correction. The max-T bar covers the modules of one run. A candidate reached
+after several overlapping runs has had several looks, and nothing in this file adjusts for that.
 
 ## One look per entry
 
@@ -116,6 +126,25 @@ is changed to match. The script prints and optionally logs one line. Its notifie
 hold, a configuration refusal or a failure, and never twice running for the same line.
 
 Installing a schedule is a host change and is decided separately; merging this file schedules nothing.
+
+## Two features at once
+
+An entry may name `pairs`: `[feature, feature]` from its own `features`. A pair module fires only when both
+features' rules hold at the same decision (`analysis/module_factory.py`, "Two-feature modules"). With
+`"singles": false` the entry tests its pairs only, which is the usual case when the features were already ranked
+alone. Two rules hold together far less often than one: use `pair_z_thresholds` of about 0.5, and avoid pairs with
+rare event flags, which cannot reach `min_n` on the development days.
+
+An entry that states a direction names its modules. `only_modules` lists names the entry's other terms generate, and
+the run tests exactly those. A pair's general terms make every rule of one feature with every rule of the other, on
+both sides: eight modules for two z features at one threshold, six of which are mixed directions or the agreement
+traded the other way. An entry whose idea is "both high: long, both low: short" lists the two names that say so.
+The others are not comparators for it; testing one is a separate entry with its own count. A robust z is measured
+against the feature's own prior median, so a rule on z is a rule on a standardized reading, not on the sign of the
+raw move: word the idea that way unless the entry also requires the raw signs.
+
+A selected pair is research-only for now. The pre-screen and the live slot family grade one-feature modules; a pair
+needs a live family of its own before it can be tested forward.
 
 ## Adding an idea
 

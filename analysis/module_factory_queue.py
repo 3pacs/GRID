@@ -15,9 +15,15 @@ An entry's run id carries its version (``mfq-<id>-v<version>``); a declared run 
 one look per version. A changed entry is a new version, never an edit. The file's ``batch`` states how many entries
 may be queued at once and how many modules each may hold; a file beyond its own bounds is refused.
 
+Overlap. A queued entry names, in ``overlaps``, every earlier run that judged any of its features in any of its
+windows. ``run`` works the same list out from the ledger's declarations and refuses the entry when the two differ, so
+an entry is reviewed against the runs it really overlaps. Naming them clears nothing: neither this run's bar nor the
+list makes a candidate that several overlapping runs produced stronger.
+
 One writer, one read. ``run`` takes the ledger's lock (``analysis.ledger_lock``) before it reads anything and keeps
 it until the run has its result or abandonment on the ledger. Under the lock it reads the queue file once: those
-bytes are hashed against the pin, parsed and run, and the path is not opened again. A second ``run`` on the same ledger, from any out root, is
+bytes are hashed against the pin, parsed and run, and the path is not opened again. A second ``run`` on the same
+ledger, from any out root, is
 refused (exit 75) and declares nothing.
 
 Nothing repeats. ``run`` ends in one of three ways:
@@ -59,7 +65,7 @@ DEFAULT_QUEUE = Path(__file__).resolve().parent.parent / "docs" / "research" / "
 STATUSES = ("queued", "blocked", "retired")
 # run file terms an entry or the defaults may set; run_id is derived, symbol is the factory's own
 RUN_KEYS = set(mf.RunFile.__dataclass_fields__) - {"run_id", "symbol"}
-NOTE_KEYS = {"id", "version", "status", "blocked_reason", "retired_reason", "idea", "source", "differs_from", "part_of"}
+NOTE_KEYS = {"id", "version", "status", "blocked_reason", "retired_reason", "idea", "source", "differs_from", "part_of", "overlaps"}
 REQUIRED_RUN = ("first_session", "last_session", "decision_times", "horizons", "features", "z_thresholds")
 
 
@@ -92,6 +98,11 @@ def _entry_problem(e: dict) -> str | None:
     for need in ("idea", "source", "differs_from"):
         if not (isinstance(e.get(need), str) and e[need].strip()):
             return f"{need} is required: say it in a sentence"
+    if "overlaps" in e and not (isinstance(e["overlaps"], list) and all(isinstance(r, str) and r for r in e["overlaps"])
+                                and len(set(e["overlaps"])) == len(e["overlaps"])):
+        return "overlaps is a list of earlier run ids, each once"
+    if e["status"] == "queued" and "overlaps" not in e:
+        return "a queued entry names the earlier runs it overlaps (overlaps: [] if none)"
     if "part_of" in e and not isinstance(e["part_of"], str):
         return "part_of is another entry's id"
     if e["status"] == "blocked" and not e.get("blocked_reason"):
@@ -177,9 +188,42 @@ def status(queue: dict, ledger: lse.Ledger | None = None) -> list[dict]:
         row = {"id": e["id"], "version": e["version"], "status": e["status"], "run_id": run_id(e),
                "run": runs.get(run_id(e)), "why": e.get("blocked_reason") or e.get("retired_reason")}
         row["modules"] = _modules(queue, e)
+        if ledger is not None and row["modules"] is not None and row["run"] is None:
+            row["overlaps_on_ledger"] = overlapping_runs(ledger, run_file(queue, e))
         if "part_of" in e:
             row["part_of"] = e["part_of"]
         out.append(row)
+    return out
+
+
+def _windows(body: dict) -> set[tuple[str, int]]:
+    """(decision time, minute of day the hold ends) for every window of a run file; ``close`` ends at 16:00, so a
+    hold to the close and a timed hold that ends there are one window."""
+    out = set()
+    for t in body.get("decision_times") or ():
+        start = int(t[:2]) * 60 + int(t[3:])
+        for h in body.get("horizons") or ():
+            if f"{t}+{h}" not in (body.get("skip_windows") or ()):
+                out.add((t, 16 * 60 if h == "close" else start + int(h[:-1])))
+    return out
+
+
+def overlapping_runs(ledger: lse.Ledger | None, body: dict) -> list[str]:
+    """Earlier factory runs on the ledger that judged any of this run file's features in any of its windows, in
+    ledger order. Read from the declarations alone (run files), never from a result."""
+    if ledger is None:
+        return []
+    features, windows, out = set(body["features"]), _windows(body), []
+    for rec in ledger.records:
+        earlier = rec.get("run_file") if rec.get("kind") == lse.FACTORY_DECLARED else None
+        if not isinstance(earlier, dict) or rec.get("run_id") == body.get("run_id"):
+            continue
+        try:
+            shared = features & set(earlier.get("features") or ()) and windows & _windows(earlier)
+        except (TypeError, ValueError):
+            shared = False  # another factory's run file: no intraday features or windows
+        if shared:
+            out.append(rec["run_id"])
     return out
 
 
@@ -206,6 +250,10 @@ def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Pa
     the factory's output in ``<out_root>/<run id>/``. Returns the factory's report."""
     body = run_file(q, e)
     spec = mf.RunFile.from_dict(body)
+    found = overlapping_runs(ledger, body)
+    if sorted(found) != sorted(e["overlaps"]):
+        raise QueueError(f"entry {e['id']} names the earlier runs {sorted(e['overlaps'])} as its overlap; the ledger "
+                         f"shows {sorted(found)}. The entry is reviewed against the runs it really overlaps")
     # the side inputs are passed with, and only with, the entries that name them (module_factory.run checks the hashes)
     oi = oi_archive if spec.oi_archive_sha256 else None
     macro = macro_snapshot if spec.macro_sha256 else None

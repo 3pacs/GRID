@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def small_queue(days, **defaults) -> dict:
-    base = {"version": 1, "status": "queued", "idea": "an idea", "source": "a test", "differs_from": "nothing earlier"}
+    base = {"version": 1, "status": "queued", "idea": "an idea", "source": "a test", "differs_from": "nothing earlier",
+            "overlaps": []}
     return {"schema": Q.SCHEMA, "batch": {"max_queued_entries": 5, "max_queued_modules": 1000},
             "defaults": {"first_session": days[0], "last_session": days[-1], "decision_times": ["14:00"], "horizons": ["60m"],
                          "z_thresholds": [1.0], "perms": 199, "seed": 1, "min_n": 30, "z_history": 20, **defaults},
@@ -53,11 +54,29 @@ def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_a
         assert Q.run_file(q, e) == body                                    # the same entry gives the same file
         assert not run.oi_archive_sha256 and not run.macro_sha256          # a queued entry needs no file nobody staged
         assert not any(mf.FEATURE_CLASS[f] == "tape" for f in run.features)  # tape waits for a qualified volume history
+        assert not any("unqualified" in mf.REGISTRY[f].get("measurement", "") for f in run.features)
+        assert isinstance(e["overlaps"], list) and run.trial_count() <= 64
     rows = Q.status(q)
     assert all(r["why"] for r in rows if r["status"] == "blocked")
     burden = Q.search(q)
     assert burden["queue_modules"] == sum(r["modules"] for r in rows) > 10_000 and not burden["uncounted_entries"]
     assert burden["queue_entries"] == len(rows) and burden["ledger_modules_declared"] is None
+
+
+def test_the_queued_pilot_is_exactly_its_two_side_matched_modules():
+    q = Q.load_queue()
+    e = next(x for x in q["entries"] if x["id"] == "intraday-momentum-into-close")
+    assert e["status"] == "queued"
+    run = mf.RunFile.from_dict(Q.run_file(q, e))
+    assert run.modules() == ("F1&F1_shift30|z>=0.5&z>=0.5|long", "F1&F1_shift30|z<=0.5&z<=0.5|short")
+    assert run.trial_count() == 2 and run.families() == ("SPY|change|15:00+close",)
+    assert next(r["modules"] for r in Q.status(q) if r["id"] == e["id"]) == 2
+    body = Q.run_file(q, e)
+    for wrong in ("F1&F1_shift30|z>=0.5&z<=0.5|long", "F1&F1_shift30|z<=0.5&z>=0.5|short",      # mixed directions
+                  "F1&F1_shift30|z>=0.5&z>=0.5|short", "F1&F1_shift30|z<=0.5&z<=0.5|long"):     # traded the other way
+        assert wrong not in run.modules()
+        assert wrong in mf.RunFile.from_dict({**body, "only_modules": []}).modules()   # the general terms would make it
+    assert "standardized" in e["idea"].lower() and "raw sign" in e["idea"]
 
 
 @pytest.mark.parametrize("change", [
@@ -77,9 +96,12 @@ def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_a
     lambda q: q.pop("batch"),
     lambda q: q.update(extra=1),
     lambda q: q["batch"].update(max_queued_entries=1),                     # two entries are queued
-    lambda q: q["batch"].update(max_queued_modules=7),                     # the first entry has 8 modules
+    lambda q: q["batch"].update(max_queued_modules=7),                     # the synthetic queue's first entry has 8 modules
     lambda q: q["batch"].update(max_queued_modules="many"),
     lambda q: q["entries"][0].update(part_of="no-such-entry"),
+    lambda q: q["entries"][0].pop("overlaps"),                             # a queued entry says what it overlaps
+    lambda q: q["entries"][0].update(overlaps="factory1"),
+    lambda q: q["entries"][0].update(overlaps=["a", "a"]),
     lambda q: q["entries"][0].update(part_of="first"),
 ])
 def test_queue_files_it_refuses(tmp_path, change):
@@ -147,6 +169,20 @@ def test_leftovers_from_an_attempt_the_ledger_never_saw(tmp_path):
     assert not lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"]    # neither refusal touched the ledger
     (runs / "mfq-first-v1").rmdir()
     assert Q.run_next(qp, data, ledger, runs)["run_id"] == "mfq-first-v1"   # the same run file is reused as written
+
+
+def test_an_entry_may_queue_two_feature_modules(tmp_path):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    q["entries"] = [{**q["entries"][0], "id": "pairs", "features": ["F1", "F10"], "pairs": [["F10", "F1"]], "singles": False}]
+    qp = write(tmp_path, q)
+    lp, ap = file_ledger(tmp_path)
+    assert Q.status(Q.load_queue(qp))[0]["modules"] == 8
+    rep = Q.run_next(qp, data, lse.Ledger(lp, anchor=ap), tmp_path / "runs")
+    assert rep["run_id"] == "mfq-pairs-v1" and set(rep["classes"]) == {"pair:price+price"}
+    q["entries"][0]["pairs"] = [["F10", "F2"]]                             # F2 is not among the entry's features
+    with pytest.raises(Q.QueueError, match="the factory refuses its run file"):
+        Q.load_queue(write(tmp_path, q))
 
 
 def test_an_entry_that_needs_a_frozen_input_is_refused_until_it_is_passed(tmp_path):
@@ -275,6 +311,37 @@ def test_an_abandoned_run_holds_the_queue_too(tmp_path):
     Q.release(lp, line["fingerprint"])
     code, line = Q.run_once(*args)
     assert code == 0 and line["run_id"] == "mfq-second-v1"
+
+
+def test_an_entry_is_bound_to_the_earlier_runs_it_overlaps(tmp_path):
+    data, days = staged(tmp_path)
+    q = small_queue(days)
+    again = {**q["entries"][0], "id": "again", "features": ["F10", "F11"], "horizons": ["60m", "30m"]}
+    q["entries"] = [q["entries"][0], again]                                # shares F10 at 14:00+60m with the first run
+    qp = write(tmp_path, q)
+    lp, ap = file_ledger(tmp_path)
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 0 and line["run_id"] == "mfq-first-v1"
+    recorded = lp.read_bytes()
+    ledger = lse.Ledger(lp, anchor=ap)
+    body = Q.run_file(q, again)
+    assert Q.overlapping_runs(ledger, body) == ["mfq-first-v1"]
+    assert Q.overlapping_runs(ledger, {**body, "features": ["F11"]}) == []                    # no shared feature
+    assert Q.overlapping_runs(ledger, {**body, "horizons": ["30m"]}) == []                    # no shared window
+    assert Q.overlapping_runs(ledger, {**body, "horizons": ["120m"]}) == []
+    assert Q.overlapping_runs(ledger, {**body, "decision_times": ["15:00"], "horizons": ["close"]}) == []
+    late = {"features": ["F10"], "decision_times": ["15:00"]}
+    assert Q._windows({**late, "horizons": ["60m"]}) == Q._windows({**late, "horizons": ["close"]})  # one and the same hold
+    assert Q.status(q, ledger)[1]["overlaps_on_ledger"] == ["mfq-first-v1"]
+
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))                   # it names none
+    assert code == 2 and line["kind"] == "refused_before_declaring" and "the ledger shows ['mfq-first-v1']" in line["refused"]
+    assert lp.read_bytes() == recorded
+    Q.release(lp, line["fingerprint"])
+    again["overlaps"] = ["mfq-first-v1"]
+    qp.write_text(json.dumps(q))
+    code, line = Q.run_once(*args_for(qp, data, lp, ap, tmp_path / "runs"))
+    assert code == 0 and line["run_id"] == "mfq-again-v1"
 
 
 def test_only_the_reviewed_queue_file_runs(tmp_path):
