@@ -40,6 +40,12 @@ def args_for(qp, data, lp, ap, out):
     return qp, Q.sha256_file(qp), data, lp, ap, out
 
 
+# The one side file reviewed for a queued entry: the frozen factory-macro/1 snapshot the macro run on the ledger
+# declared, and of its series only the VIX close (bytes, dates against the staged SPY sessions and 15:00 timing checked).
+REVIEWED_MACRO = "7348dce40c54c9c168f5f0bd13a88cd4051f0e44485fca477c5b42eae9aecae2"
+REVIEWED_MACRO_FEATURES = {"VIX"}
+
+
 def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_accepts():
     q = Q.load_queue()
     ids = [e["id"] for e in q["entries"]]
@@ -52,7 +58,10 @@ def test_the_real_queue_is_bounded_and_every_queued_entry_is_a_run_the_factory_a
         run = mf.RunFile.from_dict(body)
         assert run.run_id == f"mfq-{e['id']}-v{e['version']}" and run.first_session >= mf.DEV_FIRST
         assert Q.run_file(q, e) == body                                    # the same entry gives the same file
-        assert not run.oi_archive_sha256 and not run.macro_sha256          # a queued entry needs no file nobody staged
+        assert not run.oi_archive_sha256                                   # no open-interest archive is reviewed for the queue
+        macro = {f for f in run.features if mf.FEATURE_CLASS[f] == "macro"}
+        assert (run.macro_sha256 or None) in (None, REVIEWED_MACRO) and macro <= REVIEWED_MACRO_FEATURES
+        assert bool(macro) == bool(run.macro_sha256)                       # the one reviewed snapshot, and only for VIX
         assert not any(mf.FEATURE_CLASS[f] == "tape" for f in run.features)  # tape waits for a qualified volume history
         assert not any("unqualified" in mf.REGISTRY[f].get("measurement", "") for f in run.features)
         assert isinstance(e["overlaps"], list) and run.trial_count() <= 64
@@ -79,12 +88,12 @@ def test_the_pilot_is_exactly_its_two_side_matched_modules():
     assert "standardized" in e["idea"].lower() and "raw sign" in e["idea"]
 
 
-def test_the_second_batch_states_one_direction_each_and_the_qualified_one_has_run():
+def test_the_second_batch_states_one_direction_each_and_one_is_runnable_at_a_time():
     q = Q.load_queue()
     by = {e["id"]: e for e in q["entries"]}
     stated = {                                                             # id: (status, the two names and no others)
         "vol-confirmed-momentum-into-close": ("retired", ("F2&F1|z>=0.5&z<=0.5|short", "F2&F1|z<=0.5&z>=0.5|long")),
-        "high-vix-momentum-into-close": ("blocked", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
+        "high-vix-momentum-into-close": ("queued", ("VIX&F1|z>=0.5&z>=0.5|long", "VIX&F1|z>=0.5&z<=0.5|short")),
         "negative-gamma-momentum-into-close": ("blocked", ("NGEX&F1|z<=0.5&z>=0.5|long", "NGEX&F1|z<=0.5&z<=0.5|short")),
         "high-volume-momentum-into-close": ("blocked", ("VRDAY&F1|z>=0.5&z>=0.5|long", "VRDAY&F1|z>=0.5&z<=0.5|short")),
     }
@@ -99,9 +108,14 @@ def test_the_second_batch_states_one_direction_each_and_the_qualified_one_has_ru
     assert ran["part_of"] == "cross-asset-x-price" and "mfq-intraday-momentum-into-close-v1" in ran["overlaps"]
     assert "mfq-vol-confirmed-momentum-into-close-v1" in ran["retired_reason"]                    # it ran once
     assert by["negative-gamma-momentum-into-close"]["part_of"] == "gamma-state-x-price"
-    for name in ("high-vix-momentum-into-close", "negative-gamma-momentum-into-close", "high-volume-momentum-into-close"):
+    for name in ("negative-gamma-momentum-into-close", "high-volume-momentum-into-close"):
         assert "waiting for its" in by[name]["blocked_reason"]
-    assert not [r["id"] for r in Q.status(q) if r["status"] == "queued"]     # nothing is runnable until an input qualifies
+    vix = by["high-vix-momentum-into-close"]                               # queued once its snapshot was reviewed
+    assert vix["macro_sha256"] == REVIEWED_MACRO and "blocked_reason" not in vix
+    assert "also been run and its result read" in vix["source"] and "never the same day's" in vix["source"]
+    assert {"factory5-macro-20261119", "mfq-intraday-momentum-into-close-v1",
+            "mfq-vol-confirmed-momentum-into-close-v1"} <= set(vix["overlaps"])
+    assert [r["id"] for r in Q.status(q) if r["status"] == "queued"] == ["high-vix-momentum-into-close"]
 
 
 @pytest.mark.parametrize("change", [
