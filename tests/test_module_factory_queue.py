@@ -96,7 +96,7 @@ def test_the_queued_pilot_is_exactly_its_two_side_matched_modules():
     lambda q: q.pop("batch"),
     lambda q: q.update(extra=1),
     lambda q: q["batch"].update(max_queued_entries=1),                     # two entries are queued
-    lambda q: q["batch"].update(max_queued_modules=7),                     # the first entry has 8 modules
+    lambda q: q["batch"].update(max_queued_modules=7),                     # the synthetic queue's first entry has 8 modules
     lambda q: q["batch"].update(max_queued_modules="many"),
     lambda q: q["entries"][0].update(part_of="no-such-entry"),
     lambda q: q["entries"][0].pop("overlaps"),                             # a queued entry says what it overlaps

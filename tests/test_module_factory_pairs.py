@@ -157,7 +157,7 @@ def test_an_only_modules_run_ranks_and_ledgers_nothing_else(tmp_path):
     assert rep["trial_count"] == 2 and {r["feature"] for r in rep["ranking"]} <= kept
     assert set(rep["buckets"]["rule"]) == {"z>=0.25&z>=0.25", "z<=0.25&z<=0.25"}
     summary = lse.summarize(lse.Ledger(lp, anchor=ap))
-    assert summary["candidates_declared"] == summary["candidates_measured"] == 2    # the search count is two, not eight
+    assert summary["candidates_declared"] == summary["candidates_measured"] == 2    # the count is what was named, not all 8 the terms generate
     frozen = json.loads((tmp_path / "out" / "discovery-frozen.json").read_text())
     assert {t["feature"] for t in frozen["payload"]["ledger"]} == kept
 
