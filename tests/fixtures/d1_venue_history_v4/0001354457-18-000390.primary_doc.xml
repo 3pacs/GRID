@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<notificationOfRemoval>
+
+    <schemaVersion>X0203</schemaVersion>
+
+    <exchange>
+        <cik>0001354457</cik>
+        <entityName>The Nasdaq Stock Market LLC</entityName>
+    </exchange>
+
+    <issuer>
+        <cik>0000357020</cik>
+        <entityName>Xcerra Corp</entityName>
+        <fileNumber>000-10761</fileNumber>
+        <address>
+            <street1>825 University Avenue</street1>
+            <street2></street2>
+            <city>Norwood</city>
+            <stateOrCountryCode>MA</stateOrCountryCode>
+            <stateOrCountry>MASSACHUSETTS</stateOrCountry>
+            <zipCode>02062</zipCode>
+        </address>
+        <telephoneNumber>1 781 461-1000</telephoneNumber>
+    </issuer>
+
+    <descriptionClassSecurity>Common Stock</descriptionClassSecurity>
+
+    <ruleProvision>17 CFR 240.12d2-2(a)(3)</ruleProvision>
+
+    <signatureData>
+        <signatureName>Tara Petta</signatureName>
+        <signatureTitle>Director</signatureTitle>
+        <signatureDate>2018-10-01</signatureDate>
+    </signatureData>
+</notificationOfRemoval>
