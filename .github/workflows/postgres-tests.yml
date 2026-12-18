@@ -1,0 +1,129 @@
+name: PostgreSQL tests
+
+# Runs the PostgreSQL tests that every other job skips.
+#
+# The Backend Tests suite shards offer no test database (they never set
+# GRID_TEST_DB_URL), so a test that needs one skips there. "Backend Tests
+# contracts", "Backend Tests PIT PostgreSQL" and the focused workflows run a
+# large part of those tests against a real database. The files listed under
+# "run" in tests/postgres_ci_manifest.json were in none of them: their
+# PostgreSQL tests skipped in every automatic run.
+#
+# tests/postgres_ci.py runs each listed file in a database of its own on the
+# service container below, either empty or a copy of a template built the
+# documented way (schema.sql, then every alembic revision: the same commands
+# as migration-replay.yml). 49 files in 48 databases: the migration and
+# dead-letter contract tests share one on purpose, because the second needs
+# the tables the first creates. Each pytest run gets GRID_TEST_DB_URL, DB_*
+# and the libpq PG* variables for its own database, so the PGDATABASE this
+# job exports for the template never reaches a test. A skipped test fails the
+# job exactly like a failed one, and there is no expected-failure list. The
+# manifest's "not_run" section names the files this job still leaves out, and
+# why.
+#
+# Hosted runner and a job-scoped service container only: never a persistent
+# or production database. The password below is a throwaway for a container
+# that lives for this job alone. GRID Tests and its required check are
+# unchanged; this is a separate workflow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-tests:
+    name: PostgreSQL tests (skipped by the suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        # The major version docker-compose.yml and the other test jobs use.
+        image: postgres:15
+        env:
+          POSTGRES_USER: grid
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: pgci_migrated_template
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
+          TZ: UTC
+        # A host port chosen by the runner, not 5432: a test with a fixed
+        # localhost:5432 URL must not reach this server by accident.
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U grid -d postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    env:
+      # config.Settings().DB_URL is assembled from these; alembic and psql
+      # below build the template in the service's own database. The port is
+      # set on the two steps that use it (the job context is not available here).
+      DB_HOST: 127.0.0.1
+      DB_NAME: pgci_migrated_template
+      DB_USER: grid
+      DB_PASSWORD: testpass
+      GRID_JWT_SECRET: test-secret-ci
+      TESTING: "true"
+      TZ: UTC
+      # psql
+      PGHOST: 127.0.0.1
+      PGDATABASE: pgci_migrated_template
+      PGUSER: grid
+      PGPASSWORD: testpass
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        timeout-minutes: 10
+        run: python -m pip install -r requirements.txt
+
+      # The documented fresh-database bootstrap, as migration-replay.yml runs
+      # it (tests/test_postgres_ci.py checks the two agree on the baseline).
+      - name: Build the migrated template (schema.sql + alembic upgrade head)
+        env:
+          DB_PORT: ${{ job.services.postgres.ports[5432] }}
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -q -f schema.sql
+          python -m alembic stamp 7e4dfecce247
+          psql -v ON_ERROR_STOP=1 -q -c "CREATE ROLE grid_d1_writer NOLOGIN"
+          python -m alembic upgrade head
+
+      - name: PostgreSQL tests, one database per manifest entry (a skip fails)
+        env:
+          DB_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          python -m tests.postgres_ci run \
+            --admin-url "postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/postgres" \
+            --migrated-template pgci_migrated_template \
+            --report-dir "$RUNNER_TEMP/postgres-tests"
+
+      - name: Upload JUnit reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-tests-junit
+          path: ${{ runner.temp }}/postgres-tests
+          if-no-files-found: warn
+          retention-days: 7

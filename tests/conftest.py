@@ -29,6 +29,9 @@ from tests import ci_scheduling as _ci
 # has no effect. Wiring CI's Postgres through to the suite is deliberately left
 # out of this change — it would switch on ~91 integration tests that have never
 # run in CI, and that deserves its own red/green.
+# Since 2026-12-17 the files that skipped in every job run in the "PostgreSQL
+# tests" workflow instead (tests/postgres_ci.py and its manifest), one database
+# per file. The suite shards still skip them, as before.
 _DEFAULT_DB_URL = "postgresql://grid_user:changeme@localhost:5432/grid"
 
 

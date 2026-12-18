@@ -259,6 +259,20 @@ jobs:
           TESTING: "true"
         run: python -m pytest tests/test_d1_visibility_receipts_pg.py tests/test_d1_forward_*_pg.py -q -rA
 
+      # M2-PUB-1 custody condition 2 (ruling 7820736898): the study's D1 reads
+      # run in a READ ONLY transaction, never as grid_d1_writer (even by SET
+      # ROLE or an INHERIT membership) and never as a superuser. And the
+      # study's read SQL runs on the migration-built publication-review
+      # schema. Fails instead of skipping when REQUIRE_M2_PG=1.
+      - name: M2 D1 custody PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          REQUIRE_M2_PG: "1"
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: python -m pytest tests/test_m2_d1_custody_pg.py tests/test_m2_pub_1_read_pg.py -q -rA
+
       # etf_flows single 13F writer (GRID #1492): a second real session
       # skips the 13F pass while the first holds the run advisory lock. And
       # the ETF flow write lock (GRID #1501): two real sessions store a date

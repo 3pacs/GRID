@@ -1,0 +1,56 @@
+{
+  "schema": "m2-s1-study-code/1",
+  "study": "M2-PUB-1",
+  "purpose": "the registered record's tree-sha256 slot (registration path step 4): the study code is fixed here before W0; this file cites the record's pin and never edits the record",
+  "registration": {
+    "path": "docs/research/m2-pub-1-registration.json",
+    "sha256": "0eb00f8b58661f1b2b2358bf30a6f68d98053469b44a0559e37b94c27a3a785f",
+    "pin_test": "tests/test_m2_pub_1_registration.py"
+  },
+  "recorded_on": "2026-12-17",
+  "before_W0": "2027-01-04",
+  "tree_form": "sha256 of the UTF-8 text with one '<file sha256>  <path>' line per tree file, sorted by path, each line ending in '\\n' (sha256sum output)",
+  "tree_files": [
+    {
+      "path": "analysis/m2_d1_custody.py",
+      "sha256": "38daf3904c3bf479deec4cd1cf0fdbc7357fffc5386eecc7cb3a671fd6d06f17"
+    },
+    {
+      "path": "analysis/m2_outcome_states.py",
+      "sha256": "ec838afd903a2e05493088d83fc61622f33c62d91251195677936405c40e2492"
+    },
+    {
+      "path": "analysis/m2_pub_1.py",
+      "sha256": "8ee8e026bc98c0057fde722d46e8a13c01a85f91eb77a44fe5492e16ca421b45"
+    },
+    {
+      "path": "scripts/m2_pub_1_study.py",
+      "sha256": "3447bccce816a70617ce6e9f708d7cb98719af683177e78dd54b8d4752fbd528"
+    }
+  ],
+  "tree_sha256": "2c81ad0310d08c2a475cf28daefc27741bbd4f9b1d44c4a061335aa2701d605c",
+  "dependencies_sha256": {
+    "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+    "analysis/factory_session_calendar.py": "70f2cb23fbc228d727380f802d32de40e7b8418ab34009efdff5a76913fd7ecf",
+    "analysis/offline_research_proof.py": "002af8464ad31af43a425ab8c5c904ac9546b70f1f17a9894a262f2ff635ac71",
+    "evals/e2/scoring.py": "87324a93b82bdb1840f438cbc636c23749063cacb9510216f42e0a8442c32741",
+    "evals/e2v3/d1_outcome.py": "4e1242ccb4651005cccca4c6087ec684a067cd5785234309e5d2b94439f65472",
+    "ingestion/d1_forward/price_capture.py": "7662de73eda04449cacf7f5e1b417d9898ab286ec6a45b22a6521f703458becb",
+    "ingestion/d1_forward/qualified_versions.py": "ffbe87c03f84a116c483174e8dc70a8a835a3966b1c4c9a84246c9942ce80167",
+    "ingestion/d1_forward/reader.py": "192cb9d368643914dc8b6d21b75adafeee497bcb051efb1f4670237a347120d2",
+    "ingestion/market_calendar.py": "165260bca83e3096a880174cdadcd05af7c16f47bbfe3936e799ead60bf6b42c",
+    "intelligence/regime/market_state_reader.py": "b9913da10356409423b7bcf439eecff99bdd3bc5066d27b1b512eb35d74e657d",
+    "store/observations.py": "49e82a31ed5a1b4f46900fceebceeb8aa1cecfbc7003466bc945fd83af7f6c51",
+    "store/pit.py": "06444fc11ecb39419b89da55a837110de9a7439506d3dc94043a695f9652f356"
+  },
+  "dependencies_note": "shared modules the study imports, recorded for drift reporting at R (result.json 'code.dependency_drift'); not part of the tree",
+  "rule": "a change to any tree file after W0 abandons the study, and abandonment counts as a failure (M2 S1). scripts/m2_pub_1_study.py refuses to run when the tree differs from tree_sha256. Before W0 a change re-records this file in the same pull request.",
+  "run": "once, at R 2027-07-15T12:00:00Z; not scheduled by this change (installing the read at R is a separate step). It runs as a role that is neither a superuser nor grid_d1_writer, nor inherits it (pg_has_role USAGE), with SELECT on the publication-review, D1, raw_series and market-state tables",
+  "disclosures": {
+    "regimes_S6": "one market-state record per cohort day, read at the day's first C1 stated_at (known_at = that instant, so known before every C1 row of the day); the per-day C1 values are split by it. The record's 'at stated_at' is read per day, not per row",
+    "K2_basis": "K2 reads TIINGO YF:SPY:adj_close through store.observations.read_window(as_of_ts=stated_at); the store keeps each label once, so a 3-session window across an SPY ex-date mixes price bases by about 0.3 %. K2 is reported only, never judged; the limit is written into result.json",
+    "budget_at_read": "more than 1 400 run rows, or more than 15 000 claim rows (the cap), at the registered read ends the look as HOLD_BUDGET (rule 0) in result.json, before the frozen set or any verdict; it never aborts",
+    "witness_persisted": "the witness read (snapshot at or before R) is written to witness.json before the registered read"
+  },
+  "review": "ACCEPT_WITH_NOTES at 6bfaa5ac (#1785 comment 7824565255); notes 1-4 and optional 5a (disclosed), 5b (PG read test), 5c (witness persisted) folded in before W0"
+}
