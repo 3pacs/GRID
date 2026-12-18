@@ -361,7 +361,8 @@ The submissions value is not copied into the row. Using it would put an instant 
 1. v3's `fetch_venue_filing`, unchanged. Wherever it returns a row, v4 returns exactly v3's row, raw bytes, basis and `date_only`, with the same requests in the same order. This is tested on every real page of the v2 and v3 fixtures and on synthetic index-headers and `<SEC-HEADER>` pages. It was also measured on 14 real 2018-10-01 filings.
 2. v4 takes the **empty-acceptance path** only when v3 refuses with `HeaderError`, and the `-index-headers.html` page it read is unreadable for that one reason. That means one `<ACCEPTANCE-DATETIME>` tag, an empty value, and a page that reads under `parse_index_headers` once a stand-in value is given; the stand-in is never stored. The path:
    - is v2's `fetch_from_header` (the `.hdr.sgml`, then the primary document);
-   - refuses unless its form and filer CIKs equal the index-headers page's;
+   - refuses, before any request, unless the document it reads (the submissions `primaryDocument`) is the one the index-headers page names, as the collector would read it: the same URL, both paper, or neither;
+   - refuses unless its form and filer CIKs equal the index-headers page's exactly (not a subset, not a superset);
    - records the basis `hdr.sgml/empty-index-acceptance`.
 3. Anything else is v3's failure, recorded unchanged.
 

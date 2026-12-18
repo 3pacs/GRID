@@ -296,24 +296,35 @@ ACC, CIK = "0000999001-18-000001", "0000999001"
 T = datetime(2018, 10, 1, 6, 5, 4)
 
 
-def _empty_ih(stamp: bytes = b"", *, acc: str = ACC, form: str = "15-12B", filers=((CIK, "ALFA", "[4911]"),)) -> bytes:
-    page = index_headers(acc, form, T, filers=list(filers), documents=[(form, 1, "d1.htm")])
+CIK2 = "0000999002"
+
+
+def _empty_ih(stamp: bytes = b"", *, acc: str = ACC, form: str = "15-12B", filers=((CIK, "ALFA", "[4911]"),),
+              documents: tuple = ((None, 1, "d1.htm"),)) -> bytes:
+    docs = [(form if t is None else t, n, f) for t, n, f in documents]
+    page = index_headers(acc, form, T, filers=list(filers), documents=docs)
     return page.replace(b"<ACCEPTANCE-DATETIME>20181001060504\n", b"<ACCEPTANCE-DATETIME>" + stamp + b"\n", 1)
 
 
-def _hdr(stamp: str | None = "20181001060504", *, form: str = "15-12B", cik: str = CIK) -> bytes:
+def _hdr(stamp: str | None = "20181001060504", *, form: str = "15-12B", cik: str = CIK,
+         ciks: tuple[str, ...] = ()) -> bytes:
     lines = [f"<SEC-HEADER>{ACC}.hdr.sgml : 20181001"]
     if stamp is not None:
         lines.append(f"<ACCEPTANCE-DATETIME>{stamp}")
-    lines += [f"<ACCESSION-NUMBER>{ACC}", f"<TYPE>{form}", "<FILING-DATE>20181001", "<FILER>", "<COMPANY-DATA>",
-              f"<CIK>{cik}", "<ASSIGNED-SIC>4911", "</COMPANY-DATA>", "</FILER>", "</SEC-HEADER>"]
+    lines += [f"<ACCESSION-NUMBER>{ACC}", f"<TYPE>{form}", "<FILING-DATE>20181001"]
+    for c in ciks or (cik,):
+        lines += ["<FILER>", "<COMPANY-DATA>", f"<CIK>{c}", "<ASSIGNED-SIC>4911", "</COMPANY-DATA>", "</FILER>"]
+    lines.append("</SEC-HEADER>")
     return ("\n".join(lines) + "\n").encode()
 
 
-def _try(ih: bytes, hdr: bytes | None) -> tuple[FakeSEC, object]:
+DOC_URL = "https://www.sec.gov/Archives/edgar/data/999001/000099900118000001/"
+
+
+def _try(ih: bytes, hdr: bytes | None, doc: str = "", served: dict[str, bytes] | None = None) -> tuple[FakeSEC, object]:
     pages = {V4.index_headers_url(ACC, CIK): ih} | ({V3.hdr_url(ACC, CIK): hdr} if hdr is not None else {})
-    sec = FakeSEC(pages)
-    return sec, _get(V4, sec, ACC, CIK, "")
+    sec = FakeSEC(pages | (served or {}))
+    return sec, _get(V4, sec, ACC, CIK, doc)
 
 
 def test_a_synthetic_empty_value_is_read_from_the_hdr_sgml() -> None:
@@ -353,6 +364,60 @@ def test_a_page_with_any_other_defect_is_v3s_failure_and_asks_for_no_hdr_sgml(ih
 def test_a_hdr_sgml_that_does_not_agree_is_refused(hdr: bytes, why: str) -> None:
     with pytest.raises(EC.HeaderError, match=why):
         _try(_empty_ih(), hdr)
+
+
+TWO = ((CIK, "ALFA", "[4911]"), (CIK2, "BETA", "[4911]"))
+
+
+@pytest.mark.parametrize(("ih_filers", "hdr_ciks"), [
+    (TWO, (CIK,)),           # the .hdr.sgml names a strict subset of the page's filers
+    (TWO[:1], (CIK, CIK2)),  # a strict superset
+    (TWO, (CIK2,)),          # an overlapping other subset
+])
+def test_a_hdr_sgml_whose_filers_are_not_exactly_the_pages_is_refused(ih_filers, hdr_ciks) -> None:
+    with pytest.raises(EC.HeaderError, match="filers"):
+        _try(_empty_ih(filers=ih_filers), _hdr(ciks=hdr_ciks))
+    _, g = _try(_empty_ih(filers=TWO), _hdr(ciks=(CIK2, CIK)))  # the same set, in any order, is read
+    assert g.fetched.row["filer_ciks"] == [CIK, CIK2]
+
+
+def test_an_index_headers_page_with_no_acceptance_tag_stays_v3s_failure() -> None:
+    page = _empty_ih().replace(b"<ACCEPTANCE-DATETIME>\n", b"", 1)  # the SGML header has no tag at all
+    assert b"<ACCEPTANCE-DATETIME>" not in page
+    assert V4.empty_acceptance(page, ACC) is None
+    pages = {V4.index_headers_url(ACC, CIK): page, V3.hdr_url(ACC, CIK): _hdr()}
+    sec = FakeSEC(pages)
+    with pytest.raises(EC.HeaderError, match="no ACCEPTANCE-DATETIME"):
+        _get(V4, sec, ACC, CIK, "")
+    assert sec.asked == [V4.index_headers_url(ACC, CIK)]  # absent is not empty: no .hdr.sgml
+
+
+@pytest.mark.parametrize(("docs", "primary", "status"), [
+    (((None, 1, "d1.htm"),), "d1.htm", "OK"),                       # the same file
+    (((None, 1, "d1.htm"),), "xslF1X01/d1.htm", "OK"),              # an xsl rendering of the same file
+    (((None, 1, "d1.paper"),), "d1.paper", "PAPER"),                # both paper
+    (((None, 1, "d1.htm"),), "d2.htm", None),                       # another file
+    (((None, 1, "d1.htm"),), "", None),                             # the full submission .txt
+    ((("EX-99", 1, "x.htm"), ("EX-99", 2, "y.htm")), "", None),     # the page names none (no sequence 1 of the form)
+    (((None, 1, "d1.htm"),), "d1.paper", None),                     # paper on one side only
+])
+def test_the_document_read_must_be_the_one_the_page_names(docs, primary: str, status: str | None) -> None:
+    ih = _empty_ih(form="8-A12B", documents=docs)
+    served = {DOC_URL + "d1.htm": b"<html>8-A</html>", DOC_URL + f"{ACC}.txt": b"<txt/>", DOC_URL + "d2.htm": b"x"}
+    if status is None:
+        pages = {V4.index_headers_url(ACC, CIK): ih, V3.hdr_url(ACC, CIK): _hdr(form="8-A12B")} | served
+        sec = FakeSEC(pages)
+        with pytest.raises(EC.HeaderError, match="primary document"):
+            _get(V4, sec, ACC, CIK, primary)
+        assert sec.asked == [V4.index_headers_url(ACC, CIK)]  # refused before any request
+    else:
+        _, g = _try(ih, _hdr(form="8-A12B"), primary, served)
+        assert g.basis == V4.EMPTY_ACCEPTANCE and g.fetched.document_status == status
+
+
+def test_a_form_whose_document_is_not_read_needs_no_document_agreement() -> None:
+    _, g = _try(_empty_ih(form="15-12B"), _hdr(form="15-12B"), "other.htm")
+    assert g.fetched.document_status == "NONE"
 
 
 def test_a_missing_hdr_sgml_is_a_fetch_failure() -> None:

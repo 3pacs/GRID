@@ -30,7 +30,11 @@ qualifies ``d1-venue-history-v4`` under §10.7 and it is added to the record.
    reason (:func:`empty_acceptance`: one ``<ACCEPTANCE-DATETIME>`` tag, its value empty, and the page reads under
    ``parse_index_headers`` once that value is given), v4 takes the **empty-acceptance path**:
    v2's ``fetch_from_header`` (``.hdr.sgml``, then the primary document).
-   - Its form and filer CIKs must be the index-headers page's; otherwise it is refused.
+   - The document it reads (from the submissions ``primaryDocument``) must be the one the index-headers page
+     names, as the collector would read it: the same URL, both paper, or neither. This is checked before any
+     request; otherwise it is refused.
+   - Its form and filer CIKs must be the index-headers page's, exactly (not a subset, not a superset); otherwise
+     it is refused.
    - Its basis is :data:`EMPTY_ACCEPTANCE` (``hdr.sgml/empty-index-acceptance``).
    - A ``.hdr.sgml`` whose tag is empty too is refused (v2's parse). One with no tag is date-only under v2's rule
      and guard.
@@ -61,6 +65,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from analysis import d1_listing_venue as LV
 from ingestion import edgar_acceptance_backfill as EAB
 from ingestion.d1_forward import edgar_collector as EC
 from ingestion.d1_forward import store as ST
@@ -102,10 +107,24 @@ def empty_acceptance(raw: bytes, accession: str) -> EC.Header | None:
         return None
 
 
+def _document(url: str | None, filename: str | None) -> str | None:
+    """A document choice as one value: ``PAPER`` for a paper filing, None for no document, else its URL."""
+    return "PAPER" if (filename or "").endswith(".paper") else url
+
+
 def fetch_from_empty_acceptance(fetch: EC.Fetch, index_header: EC.Header, accession: str, cik: str,
                                 primary_document: str, now: Callable[[], datetime]) -> VH.Got:
-    """The empty-acceptance path (module docstring, step 2): v2's header path, refused unless its form and filers
-    are the index-headers page's."""
+    """The empty-acceptance path (module docstring, step 2): v2's header path, refused unless the document it
+    reads is the one the index-headers page names (checked before any request), and its form and filers are the
+    index-headers page's."""
+    if index_header.form not in EC.UNREAD_FORMS and index_header.form not in LV.BREAK_FORMS:
+        prim = index_header.primary()
+        named = _document(None if prim is None else EC.DOCUMENT_URL.format(
+            cik=int(cik), nodash=accession.replace("-", ""), filename=prim.filename), prim and prim.filename)
+        chosen = _document(LV.document_url(cik, accession, primary_document), primary_document)
+        if chosen != named:
+            raise EC.HeaderError(f"the submissions primary document {primary_document[:60]!r} is not the one the "
+                                 f"index-headers page names ({'none' if prim is None else prim.filename[:60]!r})")
     g = VH.fetch_from_header(fetch, accession, cik, primary_document, now)
     row = g.fetched.row
     if (row["form"], tuple(row["filer_ciks"])) != (index_header.form, index_header.filer_ciks):
