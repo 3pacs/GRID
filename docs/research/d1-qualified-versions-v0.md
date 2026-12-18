@@ -8,7 +8,7 @@ GRID #1129, contract §10.7 and §10.9 rules 2 and 3.
 
 ## What it holds
 
-One entry for each version a reviewer qualified. Every field is taken from the two verdicts on #1129:
+One entry for each version a reviewer qualified. Every field is taken from the verdicts on #1129 and #1131:
 
 | Version | Reviewed at | Verdict |
 |---|---|---|
@@ -17,6 +17,7 @@ One entry for each version a reviewer qualified. Every field is taken from the t
 | `d1-universe-run-v2` | `c614ec95` | [7723061145](https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145), QUALIFIED_WITH_NOTES |
 | `d1-venue-history-v2` | `9093ed4f` | [7727667047](https://github.com/3pacs/GRID/issues/1129#issuecomment-7727667047), QUALIFIED_WITH_NOTES |
 | `d1-venue-history-v3` | `1e3bb0e5` | [7826188307](https://github.com/3pacs/GRID/issues/1129#issuecomment-7826188307), QUALIFIED_WITH_NOTES |
+| `d1-venue-history-v4` | `73628dee` | [#1131 7852064045](https://github.com/3pacs/GRID/issues/1131#issuecomment-7852064045), QUALIFIED_WITH_NOTES |
 | `reader` (`reader.py` with `d1_visibility.py`) | `c614ec95` | [7723061145](https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145), QUALIFIED_WITH_NOTES |
 
 Each entry also holds the file hashes:
@@ -38,7 +39,7 @@ The rule is item 6 of the 7723061145 verdict.
 
 | Command | What it does |
 |---|---|
-| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-price-capture-v1,d1-universe-run-v2,d1-venue-history-v2,d1-venue-history-v3` (five versions since the v3 record entry; four since #1706). If any entry's file differs, it exits 1 and prints nothing. |
+| `python -m ingestion.d1_forward.qualified_versions versions` | Prints `d1-edgar-collector-v1,d1-price-capture-v1,d1-universe-run-v2,d1-venue-history-v2,d1-venue-history-v3,d1-venue-history-v4` (six versions since the v4 record entry; five since the v3 entry; four since #1706). If any entry's file differs, it exits 1 and prints nothing. |
 | `… check` | Shows each entry, whether it stands, and every mismatch. |
 | `… audit-run --session S` | Applies the rule to session S's decision-log `run_start`. |
 | `… tally --session S` | Counts S's decision log for the burn-in and window-open counts (see below). |
