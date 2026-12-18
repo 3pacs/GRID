@@ -518,3 +518,192 @@ def test_an_exact_store_of_the_same_book_gives_the_same_rows_and_counts_what_it_
     assert cov["ok_quotes_by_age_of_last_update"] == {"<=1s": 0, "<=10s": 0, "<=60s": len(priced), "<=300s": 0, ">300s": 0}
     assert cov["identity"].startswith("stored") and cov["multiplier"].startswith("stored") \
         and cov["quote_age"].startswith("stored")
+
+
+# --- the strict profile: nothing a store does not hold is defaulted --------------------------------------------
+
+WARRANT = "Each row is one event-driven quote record of its source, written only when the book changes."
+COMPAT_COVERAGE_KEYS = {"file", "first", "last", "sessions", "marks_read", "identity", "multiplier", "quote_age",
+                        "standardness", "oi_time", "sessions_read_oi_time_unknown", "contracts_excluded",
+                        "quotes_by_status", "quote_fields", "stale_seconds_exploratory",
+                        "ok_quotes_by_age_of_last_update"}
+
+
+def full_store(path, more_instruments=(), more_oi=(), oi_times=None, carried=0, **columns):
+    """The book of :func:`book` as an exact store that holds every optional field: an adjusted flag of 0, a
+    publication time of 06:30 per open-interest row, and marked quote rows. ``columns`` (``adjusted``,
+    ``published``, ``extra``) set to False drop a field from the file; ``oi_times`` {id: time} replaces one."""
+    base = list(enumerate(book(), 1))
+    ins = [(i, "SPY", DAY, cp, k * 1000, 100, at("04:00"), at("04:00"), 0) for i, (cp, k, _v) in base]
+    oi = [(i, v, (oi_times or {}).get(i, at("06:30"))) for i, (_cp, _k, v) in base]
+    quotes = [(i, at("13:54:00"), at("13:54:01"), round(0.99 * price(k, cp == "C"), 4),
+               round(1.01 * price(k, cp == "C"), 4), i, 10, 10, "X", 0, carried) for i, (cp, k, _v) in base]
+    return exact_store(path, [*ins, *more_instruments], [*oi, *more_oi], quotes,
+                       **{"adjusted": True, "published": True, "extra": True, **columns})
+
+
+def strict(path, times=("14:00",), **policy):
+    return fo.GexHist.strict(path, times, fo.StrictPolicy(fo.file_sha256(path), **policy))
+
+
+def features(gex, t="14:00"):
+    opt = fo.OptionsInputs(gex, levels=LEVELS)
+    return opt.features_at(DAY, Bars(), t, fo.et(DAY, t), fo.DTE0_FEATURES), opt
+
+
+def assert_no_value(gex, reasons):
+    """Strict, failing: no open interest, no mark, no clock, and no feature value of any kind, with the reasons."""
+    od = gex.day(DAY)
+    assert (od.oi, od.marks, od.known_at, od.unqualified) == ({}, {}, None, tuple(reasons))
+    assert fo.dte0_rows(od, LEVELS, "13:55", 400.0) == ([], 0)
+    out, opt = features(gex)
+    assert out == dict.fromkeys(fo.DTE0_FEATURES) and set(fo.GAMMA_FEATURES) <= set(out)     # None, never a number
+    cov = opt.coverage()["gexhist"]
+    assert cov["profile"] == "strict" and cov["decisions_without_value"] == 1
+    assert cov["decisions_without_value_by_reason"] == dict.fromkeys(sorted(reasons), 1)
+    assert opt.counts["book"] == opt.counts["gamma"] == 0
+
+
+def test_strict_reads_a_store_holding_every_field_to_the_values_the_compatibility_read_gives(tmp_path):
+    path = full_store(tmp_path / "full.db")
+    plain, exact = fo.GexHist(path, ("14:00",)), strict(path)
+    a, b = plain.day(DAY), exact.day(DAY)
+    assert (plain.profile, exact.profile, b.unqualified, exact.strict_missing) == ("compatibility", "strict", (), ())
+    assert (a.oi, a.marks, a.known_at, a.contracts, a.quote_detail) == (b.oi, b.marks, b.known_at, b.contracts, b.quote_detail)
+    (out_a, opt_a), (out_b, opt_b) = features(plain), features(exact)
+    assert out_a == out_b and all(out_a[f] is not None for f in ("NGEX", "OIR1", "OIS1", "CWALL", "PWALL"))
+    cov_a, cov_b = opt_a.coverage()["gexhist"], opt_b.coverage()["gexhist"]
+    assert set(cov_a) == COMPAT_COVERAGE_KEYS                                 # the compatibility coverage is as it was
+    assert {k: cov_b[k] for k in cov_a} == cov_a and cov_b["decisions_without_value"] == 0
+    assert cov_b["strict_policy"]["store_sha256"] == fo.file_sha256(path) and cov_b["store_cannot_show"] == []
+    assert fo.strict_census(exact)["sessions_read_under_strict"] == 1
+
+
+@pytest.mark.parametrize("dropped, reasons", [
+    ({"adjusted": False}, ["standardness_flag_absent"]),
+    ({"published": False}, ["oi_publication_time_absent"]),
+    ({"extra": False}, ["quote_event_provenance_absent"]),
+    ({"adjusted": False, "published": False, "extra": False},
+     ["standardness_flag_absent", "oi_publication_time_absent", "quote_event_provenance_absent"])])
+def test_an_absent_optional_field_keeps_its_default_under_compatibility_and_gives_no_value_under_strict(
+        tmp_path, dropped, reasons):
+    want, _ = features(fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",)))
+    path = full_store(tmp_path / "less.db", **dropped)
+    out, opt = features(fo.GexHist(path, ("14:00",)))
+    assert out == want and out["NGEX"] is not None                 # compatibility: the same numbers, by default
+    assert set(opt.coverage()["gexhist"]) == COMPAT_COVERAGE_KEYS
+    exact = strict(path)
+    assert exact.strict_missing == tuple(reasons)
+    assert_no_value(exact, reasons)
+    assert fo.strict_census(exact) == {
+        "profile": "strict", "layout": "exact", "sessions": 1, "sessions_read_under_strict": 0, "sessions_not_read": 1,
+        "store_cannot_show": reasons, "sessions_not_read_by_reason": dict.fromkeys(sorted(reasons), 1),
+        "says": "which sessions hold the inputs strict asks for; nothing about dealer positioning or its sign"}
+
+
+def test_the_staged_layout_gives_no_value_under_strict_and_its_old_values_under_compatibility(tmp_path):
+    oi = book()
+    q5 = [(cp, k, "13:55", round(0.99 * price(k, cp == "C"), 4), round(1.01 * price(k, cp == "C"), 4)) for cp, k, _v in oi]
+    path = staged_store(tmp_path / "gexhist.db", oi, q5)
+    plain = fo.GexHist(path, ("14:00",))
+    old_oi, old_marks = reader_before_this_change(path, DAY, plain.wanted)
+    od = plain.day(DAY)
+    assert (od.oi, od.marks, od.known_at, od.unqualified) == (old_oi, old_marks, fo.oi_known_at(DAY), ())
+    out, opt = features(plain)
+    assert out["NGEX"] is not None and "profile" not in opt.coverage()["gexhist"]
+    exact = strict(path)
+    assert exact.strict_missing == fo.STRICT_STAGED and len(fo.STRICT_STAGED) == 4
+    assert_no_value(exact, fo.STRICT_STAGED)
+    census = fo.strict_census(exact)
+    assert (census["layout"], census["sessions"], census["sessions_read_under_strict"]) == ("staged", 1, 0)
+    assert census["sessions_not_read_by_reason"] == dict.fromkeys(sorted(fo.STRICT_STAGED), 1)
+    with pytest.raises(fo.OptionsDataError, match="census is of the strict profile"):
+        fo.strict_census(plain)
+
+
+@pytest.mark.parametrize("instrument, reason, compat_reason", [
+    ((900, "SPY", DAY, "C", 400_500, 100, at("04:00"), at("04:00"), 1), "adjusted_contract", "adjusted_contract"),
+    ((900, "SPY", DAY, "C", 400_500, 100, at("04:00"), at("04:00"), None), "standardness_unknown", "standardness_unknown"),
+    ((900, "SPY", DAY, "C", 400_500, None, at("04:00"), at("04:00"), 0), "multiplier_unknown", "multiplier_unknown"),
+    ((900, "SPY", DAY, "C", 400_500, 10, at("04:00"), at("04:00"), 0), "adjusted_multiplier", "adjusted_multiplier"),
+    ((900, "SPY", DAY, "C", 400_500, 100, at("10:00"), at("10:00"), 0), "no_definition_by_cutoff", "no_definition_by_cutoff")])
+def test_a_contract_with_open_interest_that_is_adjusted_or_unknown_leaves_strict_without_a_value(
+        tmp_path, instrument, reason, compat_reason):
+    want, _ = features(fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",)))
+    path = full_store(tmp_path / "x.db", more_instruments=[instrument], more_oi=[(900, 77, at("06:30"))])
+    plain = fo.GexHist(path, ("14:00",))
+    out, _opt = features(plain)
+    assert plain.day(DAY).excluded == {compat_reason: 1} and out == want       # compatibility: left out, the rest read
+    assert_no_value(strict(path), [reason])                                    # strict: the book is not whole
+
+
+def test_a_contract_settled_as_another_root_or_expiry_does_not_stop_strict(tmp_path):
+    want, _ = features(fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",)))
+    others = [(900, "SPY", NEXT_DAY, "C", 400_000, 100, at("04:00"), at("04:00"), 0),
+              (901, "SPY1", DAY, "C", 400_000, 100, at("04:00"), at("04:00"), 1)]
+    path = full_store(tmp_path / "x.db", more_instruments=others, more_oi=[(900, 5, at("06:30")), (901, 6, at("06:30"))])
+    exact = strict(path)
+    assert exact.day(DAY).excluded == {"other_expiry": 1, "other_root": 1} and exact.day(DAY).unqualified == ()
+    assert features(exact)[0] == want
+
+
+def test_open_interest_published_late_or_without_a_time_gives_no_value_under_strict(tmp_path):
+    want, _ = features(fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",)))
+    late = full_store(tmp_path / "late.db", oi_times={7: at("14:30")})         # one row published after the decision
+    for gex in (fo.GexHist(late, ("14:00",)), strict(late)):
+        out, opt = features(gex)
+        assert out == dict.fromkeys(fo.DTE0_FEATURES) and opt.counts["oi_not_known"] == 1   # the named reason
+        assert gex.day(DAY).known_at == fo.et(DAY, "14:30")
+    untimed = full_store(tmp_path / "untimed.db", oi_times={7: None})          # one row with no publication time
+    plain = fo.GexHist(untimed, ("14:00",))
+    assert plain.day(DAY).excluded == {"oi_time_unknown": 1} and features(plain)[0]["NGEX"] is not None
+    assert_no_value(strict(untimed), ["oi_time_unknown"])
+    assert features(strict(tmp_path / "full.db"))[0] == want                   # published at 06:30: read
+
+
+def test_an_unmarked_quote_row_is_an_update_under_strict_only_when_the_bound_policy_warrants_it(tmp_path):
+    t, r = at("13:54:00"), at("13:54:01")
+    unmarked, marked, snapshot = q(t, r, 1.0, 1.1), q(t, r, 1.0, 1.1, carried=0), q(t + SEC, r + SEC, 1.0, 1.1, carried=1)
+    assert fo.quote_at([unmarked], MARK, CUT) == ok(1.0, 1.1, t, r)                           # the default, as before
+    assert fo.quote_at([unmarked], MARK, CUT, unmarked_is_update=False) == ("unknown_provenance", None)
+    assert fo.quote_at([marked], MARK, CUT, unmarked_is_update=False) == ok(1.0, 1.1, t, r)
+    assert fo.quote_at([unmarked, snapshot], MARK, CUT, unmarked_is_update=False) == ("unknown_provenance", None)
+    assert fo.quote_at([marked, snapshot], MARK, CUT, unmarked_is_update=False) == ok(1.0, 1.1, t, r)
+    want, _ = features(fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",)))
+    # the column is in the file and every mark is null: whether a row is an update is not known
+    nulls = full_store(tmp_path / "nulls.db", carried=None)
+    assert features(fo.GexHist(nulls, ("14:00",)))[0] == want
+    od = strict(nulls).day(DAY)
+    assert od.marks == {"13:55": {}} and set(od.quote_status["13:55"]) == {"unknown_provenance", "invalid_book"}
+    assert sum(od.quote_status["13:55"].values()) == 102 and od.quote_status["13:55"]["unknown_provenance"] > 30
+    out, _opt = features(strict(nulls))
+    assert all(out[f] is None for f in fo.GAMMA_FEATURES)                                     # no quote, no gamma value
+    # the policy bound to the file says, with its format contract, that an unmarked row is an update
+    for path in (nulls, full_store(tmp_path / "bare.db", extra=False)):
+        warranted = strict(path, unmarked_quote_rows_are_updates=True, format_contract=WARRANT)
+        assert warranted.strict_missing == () and features(warranted)[0] == want
+        assert features(warranted)[1].coverage()["gexhist"]["strict_policy"]["format_contract"] == WARRANT
+
+
+def test_the_strict_policy_is_bound_to_one_file_and_is_never_a_default(tmp_path):
+    path = full_store(tmp_path / "full.db")
+    other = full_store(tmp_path / "other.db", extra=False)
+    sha = fo.file_sha256(path)
+    assert fo.GexHist(path, ("14:00",)).policy is None                                        # strict is asked for
+    with pytest.raises(fo.OptionsDataError, match="needs its policy"):
+        fo.GexHist.strict(path, ("14:00",), None)
+    with pytest.raises(fo.OptionsDataError, match="written for another file"):
+        fo.GexHist.strict(other, ("14:00",), fo.StrictPolicy(sha, True, WARRANT))             # a warrant does not travel
+    with pytest.raises(fo.OptionsDataError, match="takes a StrictPolicy"):
+        fo.GexHist(path, ("14:00",), policy={"store_sha256": sha})
+    for bad in (fo.StrictPolicy("abc"), fo.StrictPolicy(sha.upper()), fo.StrictPolicy(sha, True),
+                fo.StrictPolicy(sha, True, "trust me"), fo.StrictPolicy(sha, 1, WARRANT), fo.StrictPolicy(sha, False, None)):
+        with pytest.raises(fo.OptionsDataError):
+            fo.GexHist.strict(path, ("14:00",), bad)
+    manifest = {"schema": fo.STRICT_POLICY_SCHEMA, "store_sha256": sha, "unmarked_quote_rows_are_updates": True,
+                "format_contract": WARRANT}
+    assert fo.StrictPolicy.from_dict(manifest) == fo.StrictPolicy(sha, True, WARRANT)
+    assert fo.StrictPolicy.from_dict({"schema": fo.STRICT_POLICY_SCHEMA, "store_sha256": sha}) == fo.StrictPolicy(sha)
+    for change in ({"schema": "other/1"}, {"store_sha256": None}, {"format_contract": ""}, {"assume": True}):
+        with pytest.raises(fo.OptionsDataError):
+            fo.StrictPolicy.from_dict({**manifest, **change})

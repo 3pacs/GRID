@@ -57,6 +57,15 @@ Contract identity and quote age (the two things the staged store cannot show):
   mark and ``m`` + 1 minute as the receive cutoff (the clock above), which is at or before the stored mark's own
   instant under either reading of it. Rows are never ordered by where they sit in the file: two rows that cannot
   be ordered by their own fields and disagree are a conflict, reported as one, not settled by storage order.
+* **Two profiles.** The reads above are the compatibility profile: they keep every value they gave before, and
+  where a store lacks a field they apply a default and say UNKNOWN in coverage (a multiplier of 100 with no
+  adjusted flag enters the book, a quote row with no ``carried`` mark is read as an update, open interest with no
+  publication time gets the default clock). A caller that needs those to be shown, not defaulted, uses the strict
+  profile (:meth:`GexHist.strict`, bound to one file by a :class:`StrictPolicy`): a session then gives values only
+  when the store holds an affirmative standard flag for every contract it counts, a publication time for every
+  open-interest row, and the provenance of its quote rows; otherwise the session has no open interest, no mark and
+  no feature value, with the reasons named. Strict is a check of what the inputs show. It says nothing about who
+  holds the contracts: the dealer sign stays assumed, and no session is called qualified here.
 
 Measurement status (#1158 wall-hardening checklist, not done): #1132 (measurement) and #1108
 (canonical snapshots) are open, so walls and the signed dealer gamma are diagnostics:
@@ -127,6 +136,12 @@ QUOTE_OPTIONAL = ("seq", "bid_size", "ask_size", "venue", "flags", "carried")  #
 AGE_BANDS_SECONDS = (1, 10, 60, 300)  # ok quotes are counted by the age of their last genuine update, in these bands
 UNKNOWN_OI_TIME = ("UNKNOWN: the store holds no publication time for its open interest; the default clock is applied "
                    "and is not proof the values were available then")
+STRICT_POLICY_SCHEMA = "factory-options-strict-policy/1"
+# Strict profile: exclusions that are settled facts about another contract, so the book without it is still whole.
+# Every other exclusion leaves a contract with open interest unaccounted for, and the session gives no value.
+STRICT_SETTLED_EXCLUSIONS = frozenset(("other_root", "other_expiry"))
+STRICT_STAGED = ("instrument_definitions_absent", "standardness_flag_absent", "oi_publication_time_absent",
+                 "quote_event_provenance_absent")  # what the staged layout cannot show, by name
 UNKNOWN_STANDARD = ("UNKNOWN: the store carries no adjusted-contract flag; a multiplier of 100 alone does not show a "
                     "standard contract")
 UNKNOWN_IDENTITY = "UNKNOWN: root and expiry are implied by the store's builder, not stored; whole-dollar strikes only"
@@ -281,16 +296,52 @@ def _whole(strike) -> int:
     return int(value)
 
 
+class StrictPolicy(NamedTuple):
+    """What the strict profile may take as shown for ONE store file, named by its sha256 (the reader hashes the
+    file and refuses a policy written for another). ``unmarked_quote_rows_are_updates`` says that every quote row
+    without a ``carried`` mark is a genuine quote update, never a carried snapshot; it may be true only with
+    ``format_contract``, the words of the format contract that warrant it (for instance: the rows are a
+    provider's event-driven quote records, one per book change). Without it an unmarked row's provenance is
+    unknown under strict and gives no quote."""
+    store_sha256: str
+    unmarked_quote_rows_are_updates: bool = False
+    format_contract: str = ""
+
+    @classmethod
+    def from_dict(cls, value: dict) -> StrictPolicy:
+        """A policy from a manifest ``{"schema": STRICT_POLICY_SCHEMA, "store_sha256": ..., ...}``; anything
+        unknown, missing or of the wrong type is refused."""
+        keys = {"schema", "store_sha256", "unmarked_quote_rows_are_updates", "format_contract"}
+        if not isinstance(value, dict) or set(value) - keys or value.get("schema") != STRICT_POLICY_SCHEMA:
+            raise OptionsDataError(f"a strict policy is a {STRICT_POLICY_SCHEMA} manifest with keys {sorted(keys)}")
+        policy = cls(value.get("store_sha256"), value.get("unmarked_quote_rows_are_updates", False),
+                     value.get("format_contract", ""))
+        policy.check()
+        return policy
+
+    def check(self) -> None:
+        sha = self.store_sha256
+        if not (isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)):
+            raise OptionsDataError("a strict policy names its store by sha256 (64 hex)")
+        if not isinstance(self.unmarked_quote_rows_are_updates, bool) or not isinstance(self.format_contract, str):
+            raise OptionsDataError("unmarked_quote_rows_are_updates is true or false; format_contract is text")
+        if self.unmarked_quote_rows_are_updates and len(self.format_contract.strip()) < 40:
+            raise OptionsDataError("unmarked_quote_rows_are_updates needs the format contract that warrants it, "
+                                   "in words")
+
+
 @dataclass
 class OptionDay:
     """One session's 0DTE inputs: OI {(cp, strike): oi}, its known_at, and marks {hm: {(cp, strike): (bid, ask)}}.
     From an exact store also: ``contracts`` {(cp, strike): :class:`Contract`}, ``excluded`` {reason: instruments
     kept out of the book}, ``quote_status`` {hm: {status: contracts}}, ``quote_detail`` {hm: {(cp, strike):
     :class:`QuoteDetail`}} and ``age_bands`` {hm: {band: ok quotes}}. A mark holds only quotes whose status is
-    ``ok``. ``oi_time`` says whether ``known_at`` rests on stored publication times or on the default clock."""
+    ``ok``. ``oi_time`` says whether ``known_at`` rests on stored publication times or on the default clock.
+    ``unqualified`` is set only by the strict profile: the reasons the session gives no value; ``oi`` and ``marks``
+    are then empty and ``known_at`` is None."""
     day: str
     oi: dict
-    known_at: datetime
+    known_at: datetime | None
     marks: dict = field(default_factory=dict)
     contracts: dict = field(default_factory=dict)
     excluded: dict = field(default_factory=dict)
@@ -298,6 +349,7 @@ class OptionDay:
     quote_detail: dict = field(default_factory=dict)
     age_bands: dict = field(default_factory=dict)
     oi_time: str = UNKNOWN_OI_TIME
+    unqualified: tuple = ()
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -309,8 +361,15 @@ class GexHist:
     """The staged gexhist store, read-only, one session at a time; only the marks a run's decisions may read."""
 
     def __init__(self, path: Path, decision_times: tuple[str, ...], root: str = OI_ARCHIVE_ROOT,
-                 stale_seconds: float = EXPLORATORY_STALE_SECONDS):
+                 stale_seconds: float = EXPLORATORY_STALE_SECONDS, policy: StrictPolicy | None = None):
         self.path, self.root, self.stale_seconds = Path(path), root, stale_seconds
+        self.policy, self.profile = policy, "compatibility" if policy is None else "strict"
+        if policy is not None:
+            if not isinstance(policy, StrictPolicy):
+                raise OptionsDataError("the strict profile takes a StrictPolicy")
+            policy.check()
+            if file_sha256(self.path) != policy.store_sha256:
+                raise OptionsDataError(f"{self.path}: the strict policy was written for another file (sha256 differs)")
         self.wanted = sorted({m for m in (mark_for(t) for t in decision_times) if m is not None})
         con = _connect(self.path)
         try:
@@ -332,15 +391,56 @@ class GexHist:
                         if "published" in self.columns.get("oi", ()) else UNKNOWN_OI_TIME)
         have = self.columns.get("quotes", ())
         self.quote_fields = {c: "stored" if c in have else "UNKNOWN: not in the store" for c in QUOTE_OPTIONAL}
+        # Strict profile: what this store cannot show for any session. Empty under the compatibility profile.
+        self.unmarked_is_update = policy is None or policy.unmarked_quote_rows_are_updates
+        self.strict_missing: tuple = ()
+        if policy is not None:
+            self.strict_missing = STRICT_STAGED if not self.exact else tuple(why for why, absent in (
+                ("standardness_flag_absent", "adjusted" not in self.columns["instruments"]),
+                ("oi_publication_time_absent", "published" not in self.columns["oi"]),
+                ("quote_event_provenance_absent", "carried" not in have and not self.unmarked_is_update)) if absent)
         if lo is None or lo < DEV_FIRST:
             raise OptionsDataError(f"{self.path} holds sessions before dev ({lo}): holdout refused")
         self.first, self.last, self.sessions = lo, hi, n
+
+    @classmethod
+    def strict(cls, path: Path, decision_times: tuple[str, ...], policy: StrictPolicy, root: str = OI_ARCHIVE_ROOT,
+               stale_seconds: float = EXPLORATORY_STALE_SECONDS) -> GexHist:
+        """The strict profile of the reader: nothing a store does not hold is defaulted. ``policy`` is required
+        and bound to this file by its sha256. A session gives open interest, marks and feature values only when
+
+        * the store carries instrument definitions with an ``adjusted`` flag, and every instrument with open
+          interest that day is either affirmatively standard (multiplier 100 and ``adjusted`` 0) or settled as
+          another root or another expiry: any other exclusion (adjusted, unflagged, ambiguous, malformed,
+          undefined) leaves the session without a value, since a contract with open interest is unaccounted for;
+        * every open-interest row carries its publication time, and that time is before the decision (the gate
+          the options class already applies to ``known_at``);
+        * its quote rows carry a ``carried`` mark, or the policy states, with the format contract that warrants
+          it, that an unmarked row is an update. A single unmarked row without that warrant gives its contract
+          the quote status ``unknown_provenance``.
+
+        Otherwise :meth:`day` returns an :class:`OptionDay` with no open interest, no mark, no clock and the
+        reasons in ``unqualified``; the options class then returns no 0DTE feature for it. The staged layout
+        holds none of this, so no session of it gives a value under strict. The compatibility profile (the plain
+        constructor) is unchanged by any of this."""
+        if policy is None:
+            raise OptionsDataError("the strict profile needs its policy: it is never a default")
+        return cls(path, decision_times, root, stale_seconds, policy)
+
+    def days(self) -> list[str]:
+        con = _connect(self.path)
+        try:
+            return [d for (d,) in con.execute("select day from sessions order by day")]
+        finally:
+            con.close()
 
     def day(self, day: str) -> OptionDay | None:
         con = _connect(self.path)
         try:
             if con.execute("select 1 from sessions where day = ?", (day,)).fetchone() is None:
                 return None
+            if self.strict_missing:
+                return OptionDay(day, {}, None, {}, oi_time=self.oi_time, unqualified=self.strict_missing)
             if self.exact:
                 return self._exact_day(con, day)
             oi = {(cp, _whole(k)): int(v) for cp, k, v in
@@ -429,10 +529,15 @@ class GexHist:
                 continue
             excluded[why] = excluded.get(why, 0) + 1
         oi, contracts, ids = {}, {}, {}
-        for c, claims in sorted(book.items()):
+        for _c, claims in sorted(book.items()):
             if len(claims) > 1:        # identical stored copies are one claim; anything else is left unsettled
                 why = "ambiguous_identity" if len({i for i, _v, _p in claims}) > 1 else "ambiguous_open_interest"
                 excluded[why] = excluded.get(why, 0) + len(claims)
+        unsettled = tuple(sorted(set(excluded) - STRICT_SETTLED_EXCLUSIONS))
+        if self.policy is not None and unsettled:   # strict: a contract with open interest is unaccounted for
+            return OptionDay(day, {}, None, {}, excluded=excluded, oi_time=self.oi_time, unqualified=unsettled)
+        for c, claims in sorted(book.items()):
+            if len(claims) > 1:
                 continue
             iid, value, pub_ns = next(iter(claims))
             oi[c.key], contracts[c.key], ids[iid] = value, c, c.key
@@ -452,7 +557,7 @@ class GexHist:
             at = int(et(day, m).timestamp()) * 10 ** 9
             marks[m], status[m], detail[m], bands[m] = {}, {}, {}, {}
             for key, rows in per.items():
-                why, quote = quote_at(rows, at, at + 60 * 10 ** 9, self.stale_seconds)
+                why, quote = quote_at(rows, at, at + 60 * 10 ** 9, self.stale_seconds, self.unmarked_is_update)
                 status[m][why] = status[m].get(why, 0) + 1
                 if why == "ok":
                     marks[m][key], detail[m][key] = (quote.bid, quote.ask), quote
@@ -503,8 +608,35 @@ def _finite(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
-def quote_at(rows, at: int, recv_cutoff: int,
-             stale_seconds: float = EXPLORATORY_STALE_SECONDS) -> tuple[str, QuoteDetail | None]:
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def strict_census(gex: GexHist) -> dict:
+    """Coverage only: how many sessions of a store the strict profile reads, and the reasons it does not read the
+    others (a session may have several). Counts and reason names; no open interest, quote or feature value."""
+    if gex.policy is None:
+        raise OptionsDataError("the census is of the strict profile: open the store with GexHist.strict")
+    days = gex.days()
+    reasons: dict[str, int] = {}
+    read = 0
+    for day in days:
+        oday = gex.day(day)
+        read += not oday.unqualified
+        for why in oday.unqualified:
+            reasons[why] = reasons.get(why, 0) + 1
+    return {"profile": gex.profile, "layout": "exact" if gex.exact else "staged", "sessions": len(days),
+            "sessions_read_under_strict": read, "sessions_not_read": len(days) - read,
+            "store_cannot_show": list(gex.strict_missing), "sessions_not_read_by_reason": dict(sorted(reasons.items())),
+            "says": "which sessions hold the inputs strict asks for; nothing about dealer positioning or its sign"}
+
+
+def quote_at(rows, at: int, recv_cutoff: int, stale_seconds: float = EXPLORATORY_STALE_SECONDS,
+             unmarked_is_update: bool = True) -> tuple[str, QuoteDetail | None]:
     """One contract's quote at the instant ``at`` as known by ``recv_cutoff`` (nanoseconds), from its
     :class:`QuoteRow` events in ANY order: ``(status, QuoteDetail)``, the detail None unless the status is ``ok``.
     The result does not depend on the order of ``rows``. Pure.
@@ -527,10 +659,19 @@ def quote_at(rows, at: int, recv_cutoff: int,
       zero, or a crossed book.
     * ``stale``: the last genuine update is more than ``stale_seconds`` before the instant.
 
+    * ``unknown_provenance``: only with ``unmarked_is_update`` false (the strict profile without a policy that
+      warrants it): the event in view, or the update a snapshot rests on, carries no ``carried`` mark, so whether it
+      is an update is not known.
+
     A genuine update is any event not marked ``carried`` (0 or absent; any other mark is read as carried). A row
     that repeats the price in force is still an update, since its size or venue may have changed: it renews the
     quote's age, and only ``price_since`` looks through it. A carried snapshot renews nothing: the quote keeps the
     time of the update that set it."""
+    def is_update(row):                                   # True: an update; False: carried; None: not known
+        if row.carried is None:
+            return True if unmarked_is_update else None
+        return row.carried == 0
+
     rows = [r if isinstance(r, QuoteRow) else QuoteRow(*r) for r in rows]
     if any(r.ts_event is None for r in rows):
         return "unknown_time", None                       # a row that cannot be placed could be the event in view
@@ -557,14 +698,16 @@ def quote_at(rows, at: int, recv_cutoff: int,
         price_since = min(r.ts_event for r in event)
     update = last
     for event in events[1:]:
-        if update.carried in (None, 0):
+        if is_update(update) is not False:
             break
         if len(event) != 1:
             return "ambiguous_update", None
         update = next(iter(event))
         if (update.bid, update.ask) != price:
             return "no_update", None                      # the snapshot repeats a book no stored update set
-    if update.carried not in (None, 0):
+    if is_update(update) is None:
+        return "unknown_provenance", None
+    if is_update(update) is False:
         return "no_update", None
     if at - update.ts_event > stale_seconds * 10 ** 9:
         return "stale", None
@@ -717,6 +860,8 @@ class OptionsInputs:
         self.quotes_by_status: dict[str, int] = {}     # exact store: contract quotes at the marks read, by status
         self.ok_quotes_by_age: dict[str, int] = {}     # exact store: ok quotes by the age of their last genuine update
         self.sessions_oi_time_unknown = 0              # sessions read whose open interest has no stored publication time
+        self.strict_decisions_without_value = 0        # strict profile: decisions on a session it does not read
+        self.strict_reasons: dict[str, int] = {}       # ... by reason (a session may have several)
 
     def _session(self, day: str) -> OptionDay | None:
         if self._day[0] != day:
@@ -751,6 +896,11 @@ class OptionsInputs:
         oday = self._session(day)
         if oday is None or not spot:
             c["no_session"] += 1
+            return {}
+        if oday.unqualified:          # strict profile only: no open interest, no mark, so no feature value
+            self.strict_decisions_without_value += 1
+            for why in oday.unqualified:
+                self.strict_reasons[why] = self.strict_reasons.get(why, 0) + 1
             return {}
         if oday.known_at >= decided:
             c["oi_not_known"] += 1
@@ -824,7 +974,13 @@ class OptionsInputs:
                     "ok_quotes_by_age_of_last_update": {b: self.ok_quotes_by_age.get(b, 0) for b in
                                                         [f"<={s}s" for s in AGE_BANDS_SECONDS]
                                                         + [f">{AGE_BANDS_SECONDS[-1]}s"]}}
-                   if self.gexhist.exact else {})},
+                   if self.gexhist.exact else {}),
+                **({"profile": "strict", "strict_policy": self.gexhist.policy._asdict(),
+                    "store_cannot_show": list(self.gexhist.strict_missing),
+                    "decisions_without_value": self.strict_decisions_without_value,
+                    "decisions_without_value_by_reason": dict(sorted(self.strict_reasons.items())),
+                    "strict_says": "what the inputs show; the dealer sign stays assumed"}
+                   if self.gexhist.policy is not None else {})},
             "oi_archive": None if self.archive is None else {
                 "root": self.archive.root, "first": self.archive.first, "last": self.archive.last,
                 "sessions": self.archive.sessions},
