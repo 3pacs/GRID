@@ -452,6 +452,76 @@ def test_a_queue_or_manifest_that_cannot_be_read_is_held_once(tmp_path):
     assert code == 0 and line["run_id"] == "mfq-first-v1"
 
 
+def test_a_wrong_code_stage_or_ledger_pin_changes_nothing(tmp_path, monkeypatch):
+    data, days = staged(tmp_path)
+    qp = write(tmp_path, small_queue(days))
+    reviewed = Q.sha256_file(qp)
+    lp, ap = file_ledger(tmp_path)
+    before = (lp.read_bytes(), ap.read_bytes())
+    good = dict(data_manifest_sha256=mf.check_data(data)[1], code_sha256=Q.code_digest(),
+                ledger_head_sha256=lse.Ledger(lp, anchor=ap).head)
+
+    def untouched():
+        return (lp.read_bytes(), ap.read_bytes()) == before and Q.read_hold(lp) is None and not (tmp_path / "runs").exists()
+
+    for name in good:                                                      # each pin alone, wrong: refused, nothing written
+        code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs", **{**good, name: "0" * 64})
+        assert code == 78 and line["config"] and line[name] == good[name] and untouched()
+
+    (tmp_path / "b").mkdir()
+    other, _days = staged(tmp_path / "b", plant=0.9)                       # a different stage, valid in itself
+    assert mf.check_data(other)[1] != good["data_manifest_sha256"]
+    code, line = Q.run_once(qp, reviewed, other, lp, ap, tmp_path / "runs", **good)
+    assert code == 78 and "not the approved stage" in line["refused"] and untouched()
+
+    # the stage changes between the queue's check and the factory's own read: refused before the declaration
+    real_check = mf.check_data
+    monkeypatch.setattr(mf, "check_data", lambda d: (real_check(d)[0], "f" * 64))
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs", **good)
+    monkeypatch.undo()
+    assert code == 2 and line["kind"] == "refused_before_declaring" and "not the approved one" in line["refused"]
+    assert (lp.read_bytes(), ap.read_bytes()) == before
+    Q.release(lp, line["fingerprint"])
+
+    # a staged file altered under an untouched manifest: with the stage named, refused before the declaration
+    bars = data / mf.DATA_FILE
+    original = bars.read_bytes()
+    bars.write_bytes(original + b"\0")
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs2", **good)
+    assert code == 2 and line["kind"] == "refused_before_declaring" and "does not match its manifest" in line["refused"]
+    assert (lp.read_bytes(), ap.read_bytes()) == before and not (tmp_path / "runs2" / "mfq-first-v1").exists()
+    Q.release(lp, line["fingerprint"])
+    bars.write_bytes(original)
+
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs3", **good)   # everything as approved: it runs
+    assert code == 0 and line["run_id"] == "mfq-first-v1"
+    ledger = lse.Ledger(lp, anchor=ap)
+    assert [r["data_manifest_sha256"] for r in ledger.records if r["kind"] == lse.FACTORY_DECLARED] == [good["data_manifest_sha256"]]
+    assert Q.code_digest() == good["code_sha256"]                          # the run loaded no factory code the digest missed
+    code, line = Q.run_once(qp, reviewed, data, lp, ap, tmp_path / "runs3", **good)   # a one-time approval is spent
+    assert code == 78 and "not in the state this run was approved on" in line["refused"]
+    assert lse.summarize(lse.Ledger(lp, anchor=ap))["runs_declared"] == 1
+
+
+def test_the_code_digest_follows_the_loaded_source(tmp_path, monkeypatch):
+    package = tmp_path / "pinned_pkg_for_digest"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import importlib
+    module = importlib.import_module("pinned_pkg_for_digest")
+    try:
+        assert Q.code_files(tmp_path) == [package / "__init__.py"]
+        first = Q.code_digest(tmp_path)
+        (package / "__init__.py").write_text("VALUE = 2\n")
+        assert Q.code_digest(tmp_path) != first and len(first) == 64
+    finally:
+        sys.modules.pop(module.__name__, None)
+    here = {f.relative_to(ROOT).as_posix() for f in Q.code_files()}
+    assert {"analysis/module_factory.py", "analysis/module_factory_queue.py", "analysis/ledger_steered_exploration.py",
+            "analysis/ledger_lock.py", "analysis/factory_stats.py"} <= here
+
+
 def test_command_line_and_the_scheduler_script(tmp_path):
     data, days = staged(tmp_path)
     one = small_queue(days)
@@ -460,8 +530,12 @@ def test_command_line_and_the_scheduler_script(tmp_path):
     lp, ap = file_ledger(tmp_path)
     argv = ["run", "--queue", str(qp), "--queue-sha256", Q.sha256_file(qp), "--data-dir", str(data), "--ledger", str(lp),
             "--anchor", str(ap), "--out-root", str(tmp_path / "runs")]
+    with pytest.raises(SystemExit):                                        # the stage and the code are named, always
+        Q.main(argv)
+    argv += ["--data-manifest-sha256", mf.check_data(data)[1], "--code-sha256", Q.code_digest()]
     assert Q.main(argv) == 0 and Q.main(argv) == 0                         # the second call is idle
-    assert Q.main(["status", "--queue", str(qp), "--ledger", str(lp), "--anchor", str(ap)]) == 0
+    assert Q.main(argv + ["--ledger-head-sha256", "0" * 64]) == 78         # a one-time run on another ledger state
+    assert Q.main(["status", "--queue", str(qp), "--ledger", str(lp), "--anchor", str(ap), "--data-dir", str(data)]) == 0
     assert Q.main(["release", "--ledger", str(lp), "--fingerprint", "0" * 12]) == 2          # there is no hold
     assert Q.main(["close-open", "--ledger", str(lp), "--anchor", str(ap), "--run-id", "x", "--reason", "y"]) == 2
 
@@ -480,6 +554,22 @@ def test_command_line_and_the_scheduler_script(tmp_path):
     unpinned = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert unpinned.returncode == 78 and "FACTORY_QUEUE_SHA256 is not set" in unpinned.stderr
     env["FACTORY_QUEUE_SHA256"] = Q.sha256_file(qp)
+    unpinned = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert unpinned.returncode == 78 and "FACTORY_DATA_MANIFEST_SHA256 is not set" in unpinned.stderr
+    # the pins are read the way an operator reads them: from `status`, run as the script runs the module
+    shown = subprocess.run([sys.executable, "-m", "analysis.module_factory_queue", "status", "--queue", str(qp),
+                            "--data-dir", str(data), "--ledger", str(lp2), "--anchor", str(ap2)], cwd=ROOT,
+                           env={**env, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"},
+                           capture_output=True, text=True)
+    pins = json.loads(shown.stdout)
+    assert pins["stage_files_match_manifest"] and pins["ledger_records"] == 1 and len(pins["ledger_head_sha256"]) == 64
+    assert "analysis/module_factory.py" in pins["code_files"] and not any(f.startswith("tests/") for f in pins["code_files"])
+    env.update(FACTORY_DATA_MANIFEST_SHA256=pins["data_manifest_sha256"], FACTORY_CODE_SHA256="0" * 64)
+    wrong_code = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert wrong_code.returncode == 78 and "factory code is not the approved one" in wrong_code.stdout
+    assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_declared"] == 0
+    (tmp_path / "notified.txt").unlink()                                   # that refusal was said; start the count clean
+    env["FACTORY_CODE_SHA256"] = pins["code_sha256"]
 
     def notices():
         return (tmp_path / "notified.txt").read_text().splitlines() if (tmp_path / "notified.txt").exists() else []
@@ -488,7 +578,7 @@ def test_command_line_and_the_scheduler_script(tmp_path):
     assert ran.returncode == 0, ran.stderr
     line = (tmp_path / "queue.log").read_text().strip().splitlines()[-1]
     assert line in ran.stdout and '"run_id": "mfq-first-v1"' in line and '"idle": false' in line
-    assert len(notices()) == 1 and "mfq-first-v1" in notices()[0]
+    assert notices() == ["module-factory-queue: mfq-first-v1: recorded"]   # which run and how it ended; no result
     assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_recorded"] == 1
     idle = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert idle.returncode == 0 and '"idle": true' in idle.stdout
@@ -500,12 +590,13 @@ def test_command_line_and_the_scheduler_script(tmp_path):
     for _night in range(2):                                                # the pin is stale: said once, then quiet
         stale = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
         assert stale.returncode == 78 and '"config": true' in stale.stdout
-    assert len(notices()) == 2
+    assert notices()[1:] == ["module-factory-queue: no run: configuration refused"]
     env["FACTORY_QUEUE_SHA256"] = Q.sha256_file(qp)
     for _night in range(3):                                                # the refusal: one notice, then a quiet hold
         held = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
         assert held.returncode == 2 and '"held": true' in held.stdout
-    assert len(notices()) == 3 and '"repeat": false' in notices()[2] and "mfq-second-v1" in notices()[2]
+    assert notices()[2:] == ["module-factory-queue: mfq-second-v1: held"]
+    assert not any(word in " ".join(notices()) for word in ("tested", "selected", "critical_t", "{"))
     assert '"repeat": true' in held.stdout
     assert lse.summarize(lse.Ledger(lp2, anchor=ap2))["runs_declared"] == 1  # three nights, nothing declared
     assert not (tmp_path / "nightly" / ".queue.lock").exists()              # the lock is the ledger's, not the out root's

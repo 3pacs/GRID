@@ -1375,11 +1375,11 @@ def check_data(data_dir: Path) -> tuple[dict, str]:
     """(manifest, manifest sha256) of a staged dev data folder; refuses a holdout path."""
     if "holdout" in str(data_dir).lower():
         raise RunFileError(f"holdout path refused: {data_dir}")
-    manifest_path = data_dir / "MANIFEST.json"
-    manifest = json.loads(manifest_path.read_text())
+    raw = (data_dir / "MANIFEST.json").read_bytes()  # read once: the bytes parsed are the bytes hashed
+    manifest = json.loads(raw)
     if manifest.get("dev_first", "") < DEV_FIRST:
         raise RunFileError("the staged manifest starts before dev: holdout refused")
-    return manifest, sha256_file(manifest_path)
+    return manifest, hashlib.sha256(raw).hexdigest()
 
 
 def verify_data(data_dir: Path, manifest: dict, needed=(DATA_FILE,)) -> None:
@@ -1653,8 +1653,12 @@ def open_ledger(ledger_path: Path, anchor_path: Path, genesis: str | None) -> ls
 
 
 def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None = None,
-        macro_snapshot: Path | None = None, *, body: dict | None = None) -> dict:
+        macro_snapshot: Path | None = None, *, body: dict | None = None,
+        expected_manifest_sha256: str | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
+
+    ``expected_manifest_sha256``: the approved stage. When given, a staged manifest with another sha256 is refused,
+    and the staged files the run needs are checked against the manifest, both before the declaration.
 
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
     file's ``oi_archive_sha256`` (checked after the declaration and before it is read). ``macro_snapshot``: the
@@ -1672,6 +1676,12 @@ def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archiv
     if bool(spec.macro_sha256) != (macro_snapshot is not None):
         raise RunFileError("a macro snapshot is passed with, and only with, a run file's macro_sha256")
     manifest, manifest_sha = check_data(Path(data_dir))
+    need_gexhist = bool(options_wanted - set(fo.ARCHIVE_FEATURES))
+    needed = (DATA_FILE, fo.DATA_FILE) if need_gexhist else (DATA_FILE,)
+    if expected_manifest_sha256 is not None:
+        if manifest_sha != expected_manifest_sha256:
+            raise RunFileError("the staged manifest is not the approved one: its sha256 differs from the one named")
+        verify_data(Path(data_dir), manifest, needed=needed)  # the stage's files, before anything is declared
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     lse.record_factory_declared(
@@ -1679,8 +1689,7 @@ def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archiv
         trial_count=spec.trial_count(),
     )
     try:
-        need_gexhist = bool(options_wanted - set(fo.ARCHIVE_FEATURES))
-        verify_data(Path(data_dir), manifest, needed=(DATA_FILE, fo.DATA_FILE) if need_gexhist else (DATA_FILE,))
+        verify_data(Path(data_dir), manifest, needed=needed)
         options = None
         if options_wanted:
             if oi_archive is not None and sha256_file(Path(oi_archive)) != spec.oi_archive_sha256:

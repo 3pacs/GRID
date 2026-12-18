@@ -29,15 +29,18 @@ refused (exit 75) and declares nothing.
 Nothing repeats. ``run`` ends in one of three ways:
 
 - a result on the ledger, or nothing queued (exit 0);
-- a configuration refusal: no ledger file, or the queue file is not the one whose sha256 the caller named (exit 78);
+- a configuration refusal: no ledger file, or a pin that does not match (exit 78). The pins are the queue file's
+  sha256, the approved stage's manifest sha256, the digest of the approved factory code, and, for a one-time run, the
+  ledger head it was approved on. All are compared under the lock, before the ledger is written;
 - anything else: a queue or staged manifest that cannot be read, a refusal before the declaration, a run the
   factory abandoned, or a run the ledger shows declared with no result. That writes a **hold** next to the ledger (``<ledger>.queue-hold.json``) and exits 2. While the
   hold is there, ``run`` does nothing but say so (``"repeat": true``), whatever changed in the meantime. A person
   reads it and releases it by its fingerprint; a run left open is closed first with ``close-open``.
 
-    python -m analysis.module_factory_queue status [--queue Q] [--ledger L --anchor A]
-    python -m analysis.module_factory_queue run --queue-sha256 HEX --data-dir DIR --ledger L --anchor A \\
-        --out-root ROOT [--queue Q] [--oi-archive FILE] [--macro FILE]
+    python -m analysis.module_factory_queue status [--queue Q] [--ledger L --anchor A] [--data-dir DIR]
+    python -m analysis.module_factory_queue run --queue-sha256 HEX --data-manifest-sha256 HEX --code-sha256 HEX \\
+        --data-dir DIR --ledger L --anchor A --out-root ROOT [--ledger-head-sha256 HEX] [--queue Q] \\
+        [--oi-archive FILE] [--macro FILE]
     python -m analysis.module_factory_queue close-open --ledger L --anchor A --run-id ID --reason TEXT
     python -m analysis.module_factory_queue release --ledger L --fingerprint HEX
 
@@ -61,6 +64,7 @@ from analysis.offline_research_proof import write_once
 
 SCHEMA = "module-factory-idea-queue/2"
 HOLD_SCHEMA = "module-factory-queue-hold/1"
+ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_QUEUE = Path(__file__).resolve().parent.parent / "docs" / "research" / "module-factory-queue.json"
 STATUSES = ("queued", "blocked", "retired")
 # run file terms an entry or the defaults may set; run_id is derived, symbol is the factory's own
@@ -244,7 +248,7 @@ def run_next(queue_path: Path, data_dir: Path, ledger: lse.Ledger, out_root: Pat
 
 
 def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Path, oi_archive: Path | None = None,
-              macro_snapshot: Path | None = None) -> dict:
+              macro_snapshot: Path | None = None, expected_manifest_sha256: str | None = None) -> dict:
     """Run one entry of an already checked queue. Nothing is read from the queue's path here: the run file is built
     from ``q`` and ``e`` and handed to the factory as it is. Writes ``<run id>.run.json`` once as the record, then
     the factory's output in ``<out_root>/<run id>/``. Returns the factory's report."""
@@ -269,11 +273,31 @@ def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Pa
         write_once(rf, body)
     if (out_root / run_id(e)).exists():
         raise QueueError(f"{run_id(e)}/ exists although the ledger never declared that run: look at it, then move it away")
-    return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro, body=body)
+    return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro, body=body,
+                  expected_manifest_sha256=expected_manifest_sha256)
 
 
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def code_files(root: Path = ROOT) -> list[Path]:
+    """The source files of every module this process has loaded from ``root``: the factory code a run evaluates."""
+    found = set()
+    for module in list(sys.modules.values()):
+        name = getattr(module, "__file__", None)
+        if name and Path(name).resolve().is_relative_to(root):
+            found.add(Path(name).resolve())
+    return sorted(found)
+
+
+def code_digest(root: Path = ROOT) -> str:
+    """One sha256 over :func:`code_files`: each file's path under ``root`` and the sha256 of its bytes, in path order.
+    A run names the digest it was approved with, so the same queue file under other factory code is refused."""
+    h = hashlib.sha256()
+    for f in code_files(root):
+        h.update(f.relative_to(root).as_posix().encode() + b"\0" + sha256_file(f).encode() + b"\n")
+    return h.hexdigest()
 
 
 def hold_path(ledger_path: Path) -> Path:
@@ -304,8 +328,15 @@ def _held_line(hold: dict, repeat: bool) -> dict:
 
 
 def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: Path, anchor_path: Path, out_root: Path,
-             oi_archive: Path | None = None, macro_snapshot: Path | None = None) -> tuple[int, dict]:
-    """One call of the scheduler: (exit code, the line to print). See the module docstring for the three endings."""
+             oi_archive: Path | None = None, macro_snapshot: Path | None = None, *,
+             data_manifest_sha256: str | None = None, code_sha256: str | None = None,
+             ledger_head_sha256: str | None = None) -> tuple[int, dict]:
+    """One call of the scheduler: (exit code, the line to print). See the module docstring for the three endings.
+
+    The pins. ``queue_sha256`` is always checked. ``data_manifest_sha256`` (the approved stage), ``code_sha256``
+    (:func:`code_digest` of the approved factory code) and ``ledger_head_sha256`` (the exact ledger state a one-time
+    run was approved on) are checked when given; the command line requires the first two. Every pin is compared
+    under the ledger's lock and before the ledger is written: a mismatch is a configuration refusal (exit 78)."""
     ledger_path, anchor_path = Path(ledger_path), Path(anchor_path)
     if not ledger_path.is_file() or not anchor_path.is_file():
         return 78, {"ok": False, "config": True, "refused": "no ledger or anchor file at the paths given"}
@@ -326,9 +357,19 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
                 if context["queue_sha256"] != queue_sha256:
                     return 78, {"ok": False, "config": True, "queue_sha256": context["queue_sha256"],
                                 "refused": "the queue file is not the reviewed one: its sha256 differs from the one named"}
+                context["code_sha256"] = code_digest()
+                if code_sha256 is not None and context["code_sha256"] != code_sha256:
+                    return 78, {"ok": False, "config": True, "code_sha256": context["code_sha256"],
+                                "refused": "the factory code is not the approved one: its digest differs from the one named"}
                 context["data_manifest_sha256"] = sha256_file(Path(data_dir) / "MANIFEST.json")
+                if data_manifest_sha256 is not None and context["data_manifest_sha256"] != data_manifest_sha256:
+                    return 78, {"ok": False, "config": True, "data_manifest_sha256": context["data_manifest_sha256"],
+                                "refused": "the staged data is not the approved stage: its manifest sha256 differs from the one named"}
                 ledger = mf.open_ledger(ledger_path, anchor_path, None)
                 context.update(ledger_id=ledger.genesis.get("ledger_id"), genesis_sha256=ledger.line_sha(0))
+                if ledger_head_sha256 is not None and ledger.head != ledger_head_sha256:
+                    return 78, {"ok": False, "config": True, "ledger_head_sha256": ledger.head,
+                                "refused": "the ledger is not in the state this run was approved on: its head differs from the one named"}
                 left_open = lse.factory_open_run(ledger)
                 if left_open is not None:
                     rid = left_open[0].get("run_id")
@@ -340,7 +381,8 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
                     return 0, {"ok": True, "idle": True, "search": search(q, ledger)}
                 rid = run_id(e)
                 context["run_file_sha256"] = hashlib.sha256(json.dumps(run_file(q, e), sort_keys=True).encode()).hexdigest()
-                rep = run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
+                rep = run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot,
+                                expected_manifest_sha256=data_manifest_sha256)
             except Exception as exc:  # whatever it was, the queue stops here until a person has read it
                 state = None
                 try:
@@ -396,9 +438,13 @@ def main(argv=None) -> int:
     s.add_argument("--queue", type=Path, default=DEFAULT_QUEUE)
     s.add_argument("--ledger", type=Path)
     s.add_argument("--anchor", type=Path)
+    s.add_argument("--data-dir", type=Path, help="also print the stage's manifest sha256 and check its files")
     r = sub.add_parser("run")
     r.add_argument("--queue", type=Path, default=DEFAULT_QUEUE)
     r.add_argument("--queue-sha256", required=True, help="sha256 of the reviewed queue file; any other file is refused")
+    r.add_argument("--data-manifest-sha256", required=True, help="sha256 of the approved stage's MANIFEST.json")
+    r.add_argument("--code-sha256", required=True, help="digest of the approved factory code, as status prints it")
+    r.add_argument("--ledger-head-sha256", help="for a one-time run: the ledger head it was approved on")
     for name in ("--data-dir", "--ledger", "--anchor", "--out-root"):
         r.add_argument(name, required=True, type=Path)
     r.add_argument("--oi-archive", type=Path, help="frozen OCC archive copy, for entries that name oi_archive_sha256")
@@ -414,14 +460,24 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "run":
         code, line = run_once(a.queue, a.queue_sha256, a.data_dir, a.ledger, a.anchor, a.out_root,
-                              oi_archive=a.oi_archive, macro_snapshot=a.macro)
+                              oi_archive=a.oi_archive, macro_snapshot=a.macro,
+                              data_manifest_sha256=a.data_manifest_sha256, code_sha256=a.code_sha256,
+                              ledger_head_sha256=a.ledger_head_sha256)
         print(json.dumps(line))
         return code
     try:
         if a.cmd == "status":
             ledger = mf.open_ledger(a.ledger, a.anchor, None) if a.ledger else None
             q = load_queue(a.queue)
-            print(json.dumps({"queue_sha256": sha256_file(a.queue), "batch": q["batch"], "entries": status(q, ledger),
+            pins = {"queue_sha256": sha256_file(a.queue), "code_sha256": code_digest(),
+                    "code_files": [f.relative_to(ROOT).as_posix() for f in code_files()]}
+            if a.data_dir:  # the stage as a run would check it: the manifest's hash, then its files against it
+                manifest, pins["data_manifest_sha256"] = mf.check_data(a.data_dir)
+                mf.verify_data(a.data_dir, manifest)
+                pins["stage_files_match_manifest"] = True
+            if ledger is not None:
+                pins["ledger_head_sha256"], pins["ledger_records"] = ledger.head, len(ledger.records)
+            print(json.dumps({**pins, "batch": q["batch"], "entries": status(q, ledger),
                               "search": search(q, ledger), "hold": read_hold(a.ledger) if a.ledger else None}, indent=1))
             return 0
         done = close_open(a.ledger, a.anchor, a.run_id, a.reason) if a.cmd == "close-open" \
