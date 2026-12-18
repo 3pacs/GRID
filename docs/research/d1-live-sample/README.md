@@ -34,7 +34,9 @@ The lines were written by the scheduled card unit, not by a hand run:
 The run read at cutoff `2026-12-18T01:16:47.586408Z`. It ended `OK` at `2026-12-18T01:18:21.105345Z` (`run_end`
 sha256 `93904e27f0ca8304dd5bd00925a0a11c82e4c7d9f77a7d273fc14ad9d6af2ed3`) and wrote 942 card versions: 12 CARD
 and 930 ABSTENTION. The abstention reasons were NOT_A_D1_FAMILY 727, NOT_DECIDED_BY_CUTOFF 102, NOT_READ_AT_D 70,
-NOT_AN_8K 47 and NO_SECURITY_AT_D 29. The CARDs were 7 D1-F1 and 5 D1-F2, all with day 0 2026-12-17.
+NOT_AN_8K 47 and NO_SECURITY_AT_D 29. Those sum to 975, more than 930, because one abstention can carry two
+reasons (an 8-K/A outside the families is both NOT_AN_8K and NOT_A_D1_FAMILY). The CARDs were 7 D1-F1 and 5 D1-F2,
+all with day 0 2026-12-17.
 
 **The whole record file.** `runs-2026-12-17.jsonl` was copied read-only on 2026-12-18 at about 12:30Z: 1,836
 lines, sha256 `c023871fd3f39cb5f2d79b760be5213c7a45ce0ada94f9616972e569ebb6890f`. It holds four runs, and later
@@ -95,9 +97,16 @@ Cards are not ranked in v1 (`NOT_RANKED`: the breakpoints are sealed when the wi
   - The card records it as a counterexample (`AN_8K_A_MAY_AMEND_IT`). Its invalidation line "the filing is an
     amendment, or an 8-K/A amends it" is TRIGGERED, with `amended_by` naming the 8-K/A.
   - The 8-K/A's own line abstains as NOT_AN_8K and NOT_A_D1_FAMILY, and carries the AMENDS link back.
-- **Also withheld at D:** the decision at D excluded the event as an input (`VENUE_UNKNOWN`, exclusion kind a).
-  The 12-16 decide ran at 2026-12-17 01:01Z, while the venue-history load was still running. So SECURITY_AT_D is
-  BROKEN and no move is read.
+- **Why it was withheld:** for `VENUE_UNKNOWN`, not for the contradiction. The decision at D excluded the event
+  as an input (exclusion kind a). The 12-16 decide ran at 2026-12-17 01:01Z, while the venue-history load was
+  still running. So SECURITY_AT_D is BROKEN and no move is read. Under rules v5 a settled 8-K/A is not an
+  abstention reason: a CARD that one amends stays a CARD and carries the counterexample and the triggered
+  invalidation line.
+- **What "contradicted" means here:** the card's invalidation condition "the filing is an amendment, or an 8-K/A
+  amends it" fired, and the counterexample is on record. It does not mean the 8-K/A refutes the deal. An Item
+  9.01-only 8-K/A usually adds financial statements or exhibits. The rules do not read its content: the line fires for
+  an 8-K/A settled as amending this filing (one same-filer, same-period candidate), and an unsettled candidate leaves
+  it NOT_CHECKED. A second version of the filing itself is a different line (`REVISED_INPUT`).
 - **Timing, stated plainly:**
   - The 8-K/A became public after this setup's outcome window opened (2026-12-17 14:30Z), and the link was known
     at 2026-12-18 01:16Z.
@@ -105,7 +114,8 @@ Cards are not ranked in v1 (`NOT_RANKED`: the breakpoints are sealed when the wi
     could not hold it. This version supersedes that one.
   - The contradiction is evidence known at this cutoff. It is not something known at D.
 - **What the live record does not have yet:** no CARD (an event read at D) has a counterexample. On 2026-12-18
-  the only contradicted setups are abstentions like this one.
+  the only contradicted setups are abstentions like this one. A CARD with a counterexample is to be added to this
+  sample once the record has one.
 
 ## What is not proven yet
 
