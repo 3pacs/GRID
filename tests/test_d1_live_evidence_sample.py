@@ -11,6 +11,7 @@ reads an outcome, a ranking or a holdout session. The sample's README says which
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from datetime import date, datetime
 from pathlib import Path
@@ -67,6 +68,33 @@ def test_every_line_hash_recomputes() -> None:
     for d in _lines():
         body = {k: v for k, v in d.items() if k != "sha256"}
         assert ST._line_sha(body) == d["sha256"], d["seq"]
+
+
+#: The sample file and each line's sha256, as copied from the live record (README "Where it comes from"). A forged
+#: line whose hashes were recomputed still fails here (review note 1 on #1800).
+SAMPLE_SHA256 = "d54de1f50e3d11dc0042946ba33710dac7fba7d85dc3fbc88e32922f06f7dcf4"
+LINE_SHA256 = {
+    893: "77694eddea1dbd73e0b08b09f4300d72b5902636b1241ca6f790ac46416d5941",
+    908: "944525a51277a5ee415939148dcd7705f8e84dffe4986fbced1d00716ee71877",
+    1469: "b2d7df5c27e3ca47773513bacecb4b9d6fadfa7f03b3b418fdcf31455074e88b",
+    1470: "1ba5c33c0173f44d29f8c237c3b7d398def7216232e6f621e53438ec23d0ab83",
+    1717: "9424dbeac7c71fc8e767454aeeee83310fccaeffbb06be25c3fa7c8b6e249824",
+    1836: "93904e27f0ca8304dd5bd00925a0a11c82e4c7d9f77a7d273fc14ad9d6af2ed3",
+}
+
+
+def test_the_sample_is_the_pinned_copy() -> None:
+    assert hashlib.sha256(SAMPLE.read_bytes()).hexdigest() == SAMPLE_SHA256
+    assert {d["seq"]: d["sha256"] for d in _lines()} == LINE_SHA256
+
+
+def test_adjacent_lines_are_chained() -> None:
+    """Where two sample lines are adjacent in the record (seq 1469 and 1470), the later names the earlier."""
+    lines = _lines()
+    pairs = [(a, b) for a, b in itertools.pairwise(lines) if b["seq"] == a["seq"] + 1]
+    assert [(a["seq"], b["seq"]) for a, b in pairs] == [(1469, 1470)]
+    for a, b in pairs:
+        assert b["prev_sha256"] == a["sha256"]
 
 
 def test_every_card_version_id_is_the_hash_of_its_canonical_body() -> None:
