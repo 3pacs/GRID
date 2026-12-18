@@ -35,6 +35,28 @@ Point in time (fixed here, never in a run file):
   06:30 ET value, which is the evidence for applying the same clock to gexhist.
 * Nothing from a later session ever enters (each session is read on its own).
 
+Contract identity and quote age (the two things the staged store cannot show):
+
+* **The staged store is keyed by side and whole-dollar strike only.** Root and expiry are implied by its builder
+  (SPY, expiring on the session day); it holds no symbol, no multiplier, and no time for any quote. Read through
+  :class:`GexHist` its keys and values are what they always were, and :meth:`OptionsInputs.coverage` reports
+  identity, multiplier and quote age as ``UNKNOWN`` instead of passing them silently. A fractional strike in such a
+  store is refused: it cannot be keyed without landing on its whole-dollar neighbour.
+* **What its mark ``m`` means.** The builder (gex ``agentic-20261105/edge4/fetch_gexhist.py``) keeps, per contract,
+  the last OPRA ``cbbo-1m`` record whose receive stamp falls in a minute <= ``m``, and carries that record forward to
+  every later mark until a newer one arrives. So a mark is "the newest interval record stamped at or before minute
+  m", of any age. Whether a record stamped in minute ``m`` describes the book at ``m:00`` (an interval-end stamp) or
+  at the end of minute ``m`` is the provider's stamping rule, which neither this code nor the builder shows:
+  UNKNOWN here. The provider's public schema page describes an interval-end stamp, which would put mark ``m`` at
+  ``m:00``; that reading is not tested. Pin it by taking one contract-minute in both the interval schema and the
+  event schema and comparing the stamps. Until then a reconstruction is compared with a stored mark only as
+  labelled, and never refreshes a mark with an event after the mark's own instant.
+* **An exact store** (the same file layout plus ``instruments`` and ``quotes``; see :meth:`GexHist._exact_day`)
+  carries a dated definition per instrument and an event and receive time per quote. :class:`Contract` is its
+  key: root, expiry, side and strike in thousandths. Reading mark ``m`` from it takes the instant ``m:00`` as the
+  mark and ``m`` + 1 minute as the receive cutoff (the clock above), which is at or before the stored mark's own
+  instant under either reading of it.
+
 Measurement status (#1158 wall-hardening checklist, not done): #1132 (measurement) and #1108
 (canonical snapshots) are open, so walls and the signed dealer gamma are diagnostics:
 ``measurement-unqualified``. Unsigned OI concentration (position levels) is kept apart from the
@@ -49,12 +71,14 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import sqlite3
 import statistics
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -93,6 +117,13 @@ MIN_IV_STRIKES = 10  # gamma features need a valid IV on >= 10 strikes each side
 IV_LO, IV_HI, IV_ITERS = 1e-4, 5.0, 80  # edge4 bisection bounds
 IV_COVERAGE_PCT = 1.0  # coverage diagnostic: share of OI within this % of spot whose contract has an IV
 OI_ARCHIVE_ROOT = "SPY"
+STANDARD_MULTIPLIER = 100  # an exact store's contract enters the book only with this deliverable; never assumed
+QUOTE_STALE_SECONDS = 300  # exact store: a quote last updated more than one mark step before its mark is stale
+UNKNOWN_IDENTITY = "UNKNOWN: root and expiry are implied by the store's builder, not stored; whole-dollar strikes only"
+UNKNOWN_MULTIPLIER = "UNKNOWN: the store holds no multiplier and cannot tell a standard contract from an adjusted one"
+UNKNOWN_QUOTE_AGE = ("UNKNOWN: the store keeps no quote event or receive time; a mark may be a carried-forward quote "
+                     "of any age")
+_TS = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-]\d\d:\d\d)")
 
 _levels_cache: dict = {}
 
@@ -202,13 +233,58 @@ def implied_vols(S, K, T, mid, is_call, r, q):
     return np.where(ok, 0.5 * (lo + hi), np.nan)
 
 
+class Contract(NamedTuple):
+    """An exact instrument: OSI root, expiry (ISO day), side (``C`` or ``P``), strike in thousandths of a dollar."""
+    root: str
+    expiry: str
+    cp: str
+    strike_milli: int
+
+    @property
+    def key(self) -> tuple:
+        """Its book key (side, strike in dollars). A whole-dollar strike is a whole number, as in the staged store;
+        500 and 500.50 are two keys."""
+        dollars, rest = divmod(self.strike_milli, 1000)
+        return (self.cp, dollars if rest == 0 else self.strike_milli / 1000.0)
+
+
+def _ns(value) -> int | None:
+    """A store timestamp as whole nanoseconds since the epoch, or None when it is missing or unreadable. Takes a
+    positive integer nanosecond count or an ISO-8601 instant with an explicit offset; nothing is guessed."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if value > 0 else None
+    m = _TS.fullmatch(value.strip()) if isinstance(value, str) else None
+    if m is None:
+        return None
+    try:
+        base = datetime.fromisoformat(m.group(1) + ("+00:00" if m.group(3) == "Z" else m.group(3)))
+    except ValueError:
+        return None
+    return int(base.timestamp()) * 10 ** 9 + int((m.group(2) or "0").ljust(9, "0"))
+
+
+def _whole(strike) -> int:
+    """A staged store's strike as its whole-dollar key; a fractional one is refused, never truncated."""
+    value = float(strike)
+    if value != int(value):
+        raise OptionsDataError(f"strike {strike} in a store keyed by whole-dollar strikes: it has no exact key there")
+    return int(value)
+
+
 @dataclass
 class OptionDay:
-    """One session's 0DTE inputs: OI {(cp, strike): oi}, its known_at, and marks {hm: {(cp, strike): (bid, ask)}}."""
+    """One session's 0DTE inputs: OI {(cp, strike): oi}, its known_at, and marks {hm: {(cp, strike): (bid, ask)}}.
+    From an exact store also: ``contracts`` {(cp, strike): :class:`Contract`}, ``excluded`` {reason: instruments
+    kept out of the book}, ``quote_status`` {hm: {status: contracts}} and ``quote_times`` {hm: {(cp, strike):
+    (last update, its receive time)}} in nanoseconds. A mark holds only quotes whose status is ``ok``."""
     day: str
     oi: dict
     known_at: datetime
     marks: dict = field(default_factory=dict)
+    contracts: dict = field(default_factory=dict)
+    excluded: dict = field(default_factory=dict)
+    quote_status: dict = field(default_factory=dict)
+    quote_times: dict = field(default_factory=dict)
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -219,14 +295,21 @@ def _connect(path: Path) -> sqlite3.Connection:
 class GexHist:
     """The staged gexhist store, read-only, one session at a time; only the marks a run's decisions may read."""
 
-    def __init__(self, path: Path, decision_times: tuple[str, ...]):
-        self.path = Path(path)
+    def __init__(self, path: Path, decision_times: tuple[str, ...], root: str = OI_ARCHIVE_ROOT):
+        self.path, self.root = Path(path), root
         self.wanted = sorted({m for m in (mark_for(t) for t in decision_times) if m is not None})
         con = _connect(self.path)
         try:
             lo, hi, n = con.execute("select min(day), max(day), count(*) from sessions").fetchone()
+            self.exact = con.execute("select 1 from sqlite_master where type = 'table' and name = 'instruments'"
+                                     ).fetchone() is not None
         finally:
             con.close()
+        self.identity, self.multiplier, self.quote_age = (
+            ("stored per instrument: root, expiry, side, strike in thousandths",
+             f"stored per instrument: only a multiplier of {STANDARD_MULTIPLIER} enters the book",
+             f"stored per quote: event and receive time; stale beyond {QUOTE_STALE_SECONDS} seconds")
+            if self.exact else (UNKNOWN_IDENTITY, UNKNOWN_MULTIPLIER, UNKNOWN_QUOTE_AGE))
         if lo is None or lo < DEV_FIRST:
             raise OptionsDataError(f"{self.path} holds sessions before dev ({lo}): holdout refused")
         self.first, self.last, self.sessions = lo, hi, n
@@ -236,7 +319,9 @@ class GexHist:
         try:
             if con.execute("select 1 from sessions where day = ?", (day,)).fetchone() is None:
                 return None
-            oi = {(cp, int(k)): int(v) for cp, k, v in
+            if self.exact:
+                return self._exact_day(con, day)
+            oi = {(cp, _whole(k)): int(v) for cp, k, v in
                   con.execute("select cp, strike, oi from oi where day = ?", (day,))}
             marks: dict = {}
             if self.wanted:
@@ -244,10 +329,109 @@ class GexHist:
                 for cp, k, hm, bid, ask in con.execute(
                         f"select cp, strike, hm, bid, ask from q5 where day = ? and hm in ({qs})",  # noqa: S608
                         (day, *self.wanted)):
-                    marks.setdefault(hm, {})[(cp, int(k))] = (bid, ask)
+                    marks.setdefault(hm, {})[(cp, _whole(k))] = (bid, ask)
         finally:
             con.close()
         return OptionDay(day, oi, oi_known_at(day), marks)
+
+    def _exact_day(self, con: sqlite3.Connection, day: str) -> OptionDay:
+        """One session from an exact store. Tables beside ``sessions``:
+
+        * ``instruments(instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received)``: dated
+          definitions. An instrument's definition is the newest one that was both effective and received by the
+          session's open-interest clock (:func:`oi_known_at`); one that arrives later is not used that day.
+        * ``oi(day, instrument_id, oi)`` and ``quotes(day, instrument_id, ts_event, ts_recv, bid, ask)``, one row
+          per quote update, with the provider's event time and the capture's receive time.
+
+        The book holds the instruments of this store's root that expire on ``day`` with a multiplier of
+        :data:`STANDARD_MULTIPLIER`; every other instrument with open interest is counted in ``excluded`` under
+        one reason and never assumed standard. For a mark ``m`` (instant ``m:00``, receive cutoff ``m`` + 1 minute)
+        a contract's quote is the newest update at or before the instant that had been received by the cutoff.
+        A row that repeats the bid and ask in force is not a new update: the quote keeps the time of the row
+        that set it. Each contract gets one status per mark, and only ``ok`` enters the mark:
+
+        ``ok``; ``no_update`` (nothing at or before the instant: unknown, never imputed from a later row or
+        another mark); ``late_delivery`` (updates exist but none was received by the cutoff); ``unknown_time`` (a
+        row that could be the quote in force has no usable event or receive time, or was received before it
+        happened); ``invalid_book`` (a side missing, bid below zero, ask not above zero, or crossed);
+        ``stale`` (last update more than :data:`QUOTE_STALE_SECONDS` before the instant)."""
+        known_at = oi_known_at(day)
+        cutoff = int(known_at.timestamp()) * 10 ** 9
+        defs: dict = {}
+        for iid, root, expiry, cp, milli, mult, eff, rec in con.execute(
+                "select instrument_id, root, expiry, cp, strike_milli, multiplier, effective, received "
+                "from instruments order by rowid"):
+            eff_ns, rec_ns = _ns(eff), _ns(rec)
+            if eff_ns is None or rec_ns is None or eff_ns > cutoff or rec_ns > cutoff:
+                continue
+            if iid not in defs or eff_ns >= defs[iid][0]:
+                defs[iid] = (eff_ns, root, expiry, cp, milli, mult)
+        oi, contracts, ids, excluded = {}, {}, {}, {}
+        for iid, value in con.execute("select instrument_id, oi from oi where day = ? order by rowid", (day,)):
+            d = defs.get(iid)
+            if d is None:
+                why = "no_definition_by_cutoff"
+            elif d[1] != self.root:
+                why = "other_root"
+            elif d[2] != day:
+                why = "other_expiry"
+            elif d[5] is None:
+                why = "multiplier_unknown"
+            elif d[5] != STANDARD_MULTIPLIER:
+                why = "adjusted_multiplier"
+            elif d[3] not in ("C", "P") or isinstance(d[4], bool) or not isinstance(d[4], int) or d[4] <= 0:
+                why = "malformed_definition"
+            else:
+                c = Contract(d[1], d[2], d[3], d[4])
+                if c.key in oi:
+                    raise OptionsDataError(f"{self.path}: two instruments claim {c} on {day}")
+                oi[c.key], contracts[c.key], ids[iid] = int(value), c, c.key
+                continue
+            excluded[why] = excluded.get(why, 0) + 1
+        per: dict = {key: [] for key in oi}
+        for iid, ev, rc, bid, ask in con.execute(
+                "select instrument_id, ts_event, ts_recv, bid, ask from quotes where day = ? order by rowid", (day,)):
+            if iid in ids:
+                per[ids[iid]].append((_ns(ev), _ns(rc), bid, ask))
+        marks, status, times = {}, {}, {}
+        for m in self.wanted:
+            at = int(et(day, m).timestamp()) * 10 ** 9
+            marks[m], status[m], times[m] = {}, {}, {}
+            for key, rows in per.items():
+                why, quote = _quote_at(rows, at, at + 60 * 10 ** 9)
+                status[m][why] = status[m].get(why, 0) + 1
+                if why == "ok":
+                    marks[m][key], times[m][key] = quote[:2], quote[2:]
+        return OptionDay(day, oi, known_at, marks, contracts, excluded, status, times)
+
+
+def _quote_at(rows: list[tuple], at: int, recv_cutoff: int) -> tuple[str, tuple | None]:
+    """One contract's quote at the instant ``at`` as known by ``recv_cutoff`` (nanoseconds), from its update rows
+    ``(ts_event, ts_recv, bid, ask)`` in store order: ``(status, (bid, ask, last update, its receive time))``.
+    The quote is None unless the status is ``ok``. Statuses: :meth:`GexHist._exact_day`. Pure."""
+    if any(ev is None for ev, _rc, _b, _a in rows):
+        return "unknown_time", None                       # a row that cannot be placed could be the quote in force
+    upto = sorted((r for r in rows if r[0] <= at), key=lambda r: r[0])   # stable: equal times keep store order
+    if not upto:
+        return "no_update", None
+    seen = [r for r in upto if r[1] is not None and r[0] <= r[1] <= recv_cutoff]
+    last = seen[-1] if seen else None
+    for ev, rc, _b, _a in upto:                           # an unreadable receive time at or after the row in view
+        if (rc is None or rc < ev) and (last is None or ev >= last[0]):
+            return "unknown_time", None
+    if last is None:
+        return "late_delivery", None
+    bid, ask = last[2], last[3]
+    if bid is None or ask is None or bid < 0 or ask <= 0 or ask < bid:
+        return "invalid_book", None
+    first = last
+    for r in reversed(seen[:-1]):                         # a row repeating the bid and ask is not a new update
+        if (r[2], r[3]) != (bid, ask):
+            break
+        first = r
+    if at - first[0] > QUOTE_STALE_SECONDS * 10 ** 9:
+        return "stale", None
+    return "ok", (bid, ask, first[0], first[1])
 
 
 class OIArchive:
@@ -373,10 +557,14 @@ class OptionsInputs:
         self.iv_contracts: list[int] = []
         self.sessions_with_book: set[str] = set()
         self.sessions_with_archive: set[str] = set()
+        self.contracts_excluded: dict[str, int] = {}   # exact store: instruments kept out of the book, by reason
+        self.quotes_by_status: dict[str, int] = {}     # exact store: contract quotes at the marks read, by status
 
     def _session(self, day: str) -> OptionDay | None:
         if self._day[0] != day:
             self._day = (day, self.gexhist.day(day) if self.gexhist is not None else None)
+            for why, n in (self._day[1].excluded if self._day[1] is not None else {}).items():
+                self.contracts_excluded[why] = self.contracts_excluded.get(why, 0) + n
         return self._day[1]
 
     def _archive(self, day: str) -> dict | None:
@@ -417,6 +605,8 @@ class OptionsInputs:
         self.marks_used[t] = mark
         if not oday.marks.get(mark):
             c["no_mark"] += 1
+        for why, n in (oday.quote_status.get(mark) or {}).items():
+            self.quotes_by_status[why] = self.quotes_by_status.get(why, 0) + n
         rows, n_iv = dte0_rows(oday, self.levels, mark, session.close(mark) if mark else None)
         book = self.levels.horizon_book(rows, spot, decided, "dte0", day)
         if not book:
@@ -461,7 +651,11 @@ class OptionsInputs:
             "formula": FORMULA,
             "gexhist": None if self.gexhist is None else {
                 "file": DATA_FILE, "first": self.gexhist.first, "last": self.gexhist.last,
-                "sessions": self.gexhist.sessions, "marks_read": self.gexhist.wanted},
+                "sessions": self.gexhist.sessions, "marks_read": self.gexhist.wanted,
+                "identity": self.gexhist.identity, "multiplier": self.gexhist.multiplier,
+                "quote_age": self.gexhist.quote_age,
+                **({"contracts_excluded": dict(sorted(self.contracts_excluded.items())),
+                    "quotes_by_status": dict(sorted(self.quotes_by_status.items()))} if self.gexhist.exact else {})},
             "oi_archive": None if self.archive is None else {
                 "root": self.archive.root, "first": self.archive.first, "last": self.archive.last,
                 "sessions": self.archive.sessions},
