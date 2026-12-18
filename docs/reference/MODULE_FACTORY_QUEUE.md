@@ -190,6 +190,50 @@ raw move: word the idea that way unless the entry also requires the raw signs.
 A selected pair is research-only for now. The pre-screen and the live slot family grade one-feature modules; a pair
 needs a live family of its own before it can be tested forward.
 
+## The volume side file
+
+The staged bars carry one venue's volume. The volume class (`CVRDAY`, `CVRDAY_LAG1`) reads consolidated SPY share
+counts from one frozen side file instead, and never the staged column. An entry that uses it names `volume_sha256`
+and runs only when `--volume` (or `FACTORY_VOLUME` for the script) passes that exact file; a wrong or missing file
+is refused before the declaration, and a pinned run reads its own checked copy. No queue entry uses the class yet.
+
+```bash
+python -m analysis.factory_volume snapshot --raw DIR --out volume.db   # offline: one saved payload per session
+python -m analysis.factory_volume counts --snapshot volume.db          # eligibility counts; reads no return
+```
+
+The builder reads one saved payload per session of the pinned factory calendar and keeps, per session: the time it
+was retrieved, the sha256 of its bytes, the request as sent (consolidated feed, 1-minute bars, unadjusted, start,
+end), the session's open and close, how many minutes the session has, the exact minutes that are absent, and each
+bar's share count. The bar's volume-weighted price is kept beside it for validation and no feature reads it.
+Nothing is filled. A payload that repeats a minute, holds a bar outside its session, has pages left or does not
+match its request is recorded with that reason and keeps no minutes.
+
+| Feature | Reads, for a decision at T | For 15:00 |
+|---|---|---|
+| `CVRDAY` | shares from the open through the bar stamped T-1, over the median of the same in the 20 eligible sessions before the day | through 14:59 |
+| `CVRDAY_LAG1` | the same through the bar stamped T-2 | through 14:58 |
+
+A session is eligible at T when it is open at T and holds every minute the feature reads. A session that closed by
+T, a session with an absent minute in that span and a refused session have no value: the feature is not known
+(never zero), no module fires, and the session is in no later baseline. The report counts each reason. The form is
+`VRDAY`'s (shares since the open over a 20-session median at the same clock); it differs in the source, in a
+baseline taken from the side file's own eligible sessions, and in a baseline length fixed in the code.
+
+Timing. The side file is development history only, and both features are `measurement-unqualified`:
+
+- It is the provider's finalized series as served on the retrieval date, with whatever late reports and corrections
+  were applied after each session. What a caller would have received during the session was not recorded.
+- A provider's stream first sends the bar stamped 14:59 just after 15:00:00 and may send it again, corrected, about
+  half a minute later. `CVRDAY` at 15:00 is therefore not a value anyone held at 15:00:00. `CVRDAY_LAG1` stops at
+  14:58, a bar first sent just after 14:59:00. It is the conservative form and is still not a witness, because it is
+  the finalized bar.
+- An exact-15:00 claim needs a live record first: for every minute, the time each version of the bar was first
+  received, to the second, and every later version with its own time. The value at T is the sum of the last
+  versions received strictly before T. That series is then compared minute by minute with the finalized one, and
+  the size and frequency of the differences is the evidence. A side file can carry a first-received time per bar;
+  a bar first received at or after T is then not available to a decision at T.
+
 ## Adding an idea
 
 Add an entry at the end of the queue in a pull request. Say the idea, its source and how it differs from earlier runs.

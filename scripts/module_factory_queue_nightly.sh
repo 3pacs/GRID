@@ -20,7 +20,8 @@
 # Optional:
 #   FACTORY_QUEUE                       the queue file (default: this tree's docs/research/module-factory-queue.json);
 #                                       it is held to FACTORY_QUEUE_SHA256 like the default
-#   FACTORY_OI_ARCHIVE, FACTORY_MACRO   frozen side inputs, for entries that name their hashes
+#   FACTORY_OI_ARCHIVE, FACTORY_MACRO, FACTORY_VOLUME
+#                                       frozen side inputs, for entries that name their hashes
 #   FACTORY_QUEUE_LOG                   append the result line here as well as printing it
 #   FACTORY_LEDGER_HEAD_SHA256          for a one-time run: the ledger head the run was approved on; any other head
 #                                       is refused. A standing schedule cannot set it, since every run moves the head.
@@ -58,6 +59,7 @@ args=(run --queue-sha256 "${FACTORY_QUEUE_SHA256}" --data-manifest-sha256 "${FAC
 [[ -n "${FACTORY_QUEUE:-}" ]] && args+=(--queue "${FACTORY_QUEUE}")
 [[ -n "${FACTORY_OI_ARCHIVE:-}" ]] && args+=(--oi-archive "${FACTORY_OI_ARCHIVE}")
 [[ -n "${FACTORY_MACRO:-}" ]] && args+=(--macro "${FACTORY_MACRO}")
+[[ -n "${FACTORY_VOLUME:-}" ]] && args+=(--volume "${FACTORY_VOLUME}")
 
 cd "${ROOT}" || exit 78
 line="$(PYTHONPATH="${ROOT}" PYTHONDONTWRITEBYTECODE=1 "${FACTORY_PYTHON}" -m analysis.module_factory_queue "${args[@]}")"

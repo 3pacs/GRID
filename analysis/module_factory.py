@@ -120,6 +120,12 @@ A macro value counts at T only when its publication rule (GRID's ``research_real
 strictly before T; a revised series counts only through its vintages, each from the day after its vintage date.
 Revised series without vintages (payrolls, CPI, GDP and the like) are not used.
 
+The volume class (:data:`VOLUME_SPECS`), built by :mod:`analysis.factory_volume` from one frozen snapshot of
+consolidated SPY 1-minute share counts, pinned by ``volume_sha256`` in the run file (``--volume FILE``): relative
+volume since the open against the 20 eligible sessions before the day at the same clock, through the bar stamped
+T-1 (``CVRDAY``) and through T-2 (``CVRDAY_LAG1``). Development history only and ``measurement-unqualified``: the
+snapshot is a provider's finalized series, not what was receivable at T. It never reads the staged bars' volume.
+
 Each is turned into a robust z against the same feature at the same decision
 time over the previous ``z_history`` eligible sessions (median / 1.4826 MAD,
 capped at +/-4), so a threshold never uses data after its decision.
@@ -151,7 +157,7 @@ Ranking only: nothing here claims a discovery or promotes anything; the
 evidence is forward live recording in gex-signals ``panel-factory``.
 
   python -m analysis.module_factory run --run-file RUN.json --ledger L --anchor A --out DIR [--genesis ID]
-      [--oi-archive OI.db] [--macro MACRO.db]
+      [--oi-archive OI.db] [--macro MACRO.db] [--volume VOLUME.db]
 """
 
 from __future__ import annotations
@@ -175,6 +181,7 @@ from zoneinfo import ZoneInfo
 
 from analysis import factory_macro as fm
 from analysis import factory_options as fo
+from analysis import factory_volume as fv
 from analysis import ledger_steered_exploration as lse
 from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.factory_session_calendar import FactoryCalendar, FactoryEvents
@@ -522,14 +529,44 @@ for _f, (_def, _unit, _group, _basis, _live) in _MACRO_DEFS.items():
             ["SPY closes of sessions before the decision's session"] if _f in fm.SPY_FEATURES else [])
             + [f"stale beyond macro_stale_days; revision: {', '.join(sorted({fm.SERIES[sid]['revision'] for sid in _inputs})) or 'none (SPY closes)'}"]),
     }
+# The volume class: consolidated SPY share counts from one frozen side file (analysis.factory_volume).
+_VOLUME_SOURCE = ("frozen factory-volume/1 snapshot pinned by volume_sha256: a provider's historical consolidated "
+                  "1-minute bars, unadjusted shares, one saved payload per session; never the staged bars' volume")
+_VOLUME_PIT = ("minutes stamped at or before the feature's last bar; the baseline from the "
+               f"{fv.BASELINE_SESSIONS} eligible sessions before the day at the same clock; a session closed by T, "
+               "an absent minute, a refused payload or too little history gives None, never zero")
+_VOLUME_UNQUALIFIED = ("measurement-unqualified: development history only. The snapshot is the provider's finalized "
+                       "series as served on its retrieval date, later corrections included, from one provider with "
+                       "no second consolidated source; what was receivable at T was not recorded")
+_VOLUME_LIVE = ("none yet: a live value needs a recorder that stores, per minute, when each version of the bar was "
+                "first received (to the second) and every later version; the value at T is the sum of the last "
+                "versions received strictly before T, compared minute by minute with the finalized series")
+VOLUME_SPECS = {
+    "CVRDAY": {
+        "definition": "SPY consolidated shares from the session's open through the bar stamped T-1 / median of "
+                      f"the same over the {fv.BASELINE_SESSIONS} eligible sessions before the day",
+        "timing": "not a contemporaneous witness at T: a provider's stream first sends the bar stamped T-1 just "
+                  "after T and may send it again, corrected, some seconds later",
+    },
+    "CVRDAY_LAG1": {
+        "definition": "SPY consolidated shares from the session's open through the bar stamped T-2 / median of "
+                      f"the same over the {fv.BASELINE_SESSIONS} eligible sessions before the day",
+        "timing": "the conservative form: its last bar is first sent about a minute before T. Still the finalized "
+                  "bar, so not a contemporaneous witness either",
+    },
+}
+for _spec in VOLUME_SPECS.values():
+    _spec.update(unit="ratio to the session-time baseline (scale-free)", kind="level", symbols=(),
+                 source=_VOLUME_SOURCE, pit=_VOLUME_PIT, measurement=_VOLUME_UNQUALIFIED, live_source=_VOLUME_LIVE)
 FEATURE_CLASS = {**dict.fromkeys(SPECS, "price"), **dict.fromkeys(TAPE_SPECS, "tape"),
                  **dict.fromkeys(CALENDAR_SPECS, "calendar"), **dict.fromkeys(OPTIONS_SPECS, "options"),
-                 **dict.fromkeys(MACRO_SPECS, "macro")}
+                 **dict.fromkeys(MACRO_SPECS, "macro"), **dict.fromkeys(VOLUME_SPECS, "volume")}
 REGISTRY = {**{f: {**s, "class": "price", "kind": "level"} for f, s in SPECS.items()},
             **{f: {**s, "class": "tape"} for f, s in TAPE_SPECS.items()},
             **{f: {**s, "class": "calendar"} for f, s in CALENDAR_SPECS.items()},
             **{f: {**s, "class": "options"} for f, s in OPTIONS_SPECS.items()},
-            **{f: {**s, "class": "macro"} for f, s in MACRO_SPECS.items()}}
+            **{f: {**s, "class": "macro"} for f, s in MACRO_SPECS.items()},
+            **{f: {**s, "class": "volume"} for f, s in VOLUME_SPECS.items()}}
 KNOWN_FEATURES = tuple(REGISTRY)
 FLAGS = frozenset(f for f, s in REGISTRY.items() if s["kind"] == "flag")
 PAIR = "&"  # joins the two features, and their two rules, in the name of a two-feature module
@@ -550,7 +587,7 @@ def module_class(name: str) -> str:
 def _member_spec(name: str, key: str) -> str:
     """One registry field for a module: the feature's own, or both features' joined for a two-feature module."""
     return f" {PAIR} ".join(str(REGISTRY[f].get(key, FEATURE_CLASS[f])) for f in module_features(name))
-CLASSES = ("price", "tape", "calendar", "options", "macro")
+CLASSES = ("price", "tape", "calendar", "options", "macro", "volume")
 W1_VOLUME_MULTIPLE, W1_BARS, W1_FROM = 3.0, 30, "09:45"  # edge8 catalog_edge8.detect: W1 rule, 30-bar extremes
 TAPE_QUANTITIES = ("vol30", "cumvol", "range30")
 EVENT_FEATURES = frozenset(("FOMC", "FOMC_EVE", "CPI", "NFP"))
@@ -595,6 +632,7 @@ class RunFile:
     oi_archive_sha256: str | None = None  # the frozen OCC archive copy the OI-archive features read (factory 4)
     macro_sha256: str | None = None  # the frozen factory-macro/1 snapshot the macro features read (factory 5)
     macro_stale_days: int = 7  # a macro value whose newest observation became known longer ago than this is None
+    volume_sha256: str | None = None  # the frozen factory-volume/1 snapshot the volume features read
     pairs: tuple[tuple[str, str], ...] = ()  # two-feature modules: each fires only when both features' rules hold
     pair_z_thresholds: tuple[float, ...] = ()  # the thresholds inside pairs; empty means z_thresholds
     singles: bool = True  # False: the run's modules are its pairs only (its features are then read, not tested alone)
@@ -686,6 +724,11 @@ class RunFile:
             raise RunFileError("macro_sha256 (64 hex) is required with, and only with, macro features")
         if not isinstance(self.macro_stale_days, int) or not 1 <= self.macro_stale_days <= 30:
             raise RunFileError("macro_stale_days in [1, 30]")
+        volume = any(FEATURE_CLASS[f] == "volume" for f in self.features)
+        sha = self.volume_sha256
+        if volume != (sha is not None) or (sha is not None and not (
+                isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha))):
+            raise RunFileError("volume_sha256 (64 hex) is required with, and only with, volume features")
         for a, b in self.pairs:
             if a == b or {a, b} - set(self.features):
                 raise RunFileError(f"pair [{a}, {b}] names two different features of this run's features")
@@ -1091,7 +1134,8 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
                cross: dict[str, dict[str, Session]] | None = None,
                events: FactoryEvents | None = None,
                options: fo.OptionsInputs | None = None,
-               macro: fm.MacroInputs | None = None) -> tuple[dict[str, list[dict]], dict]:
+               macro: fm.MacroInputs | None = None,
+               volume: fv.VolumeInputs | None = None) -> tuple[dict[str, list[dict]], dict]:
     """Point-in-time rows per family, and a coverage summary.
 
     The z history of a (feature, decision time) holds only earlier eligible
@@ -1105,7 +1149,9 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
     and take no z. ``options`` (:class:`analysis.factory_options.OptionsInputs`)
     supplies the options class: quotes up to T-1 minute and OI only after its
     publication, one session at a time. ``macro`` (:class:`analysis.factory_macro.MacroInputs`) supplies the
-    macro class: each value only once its publication rule (or vintage) puts it before the decision.
+    macro class: each value only once its publication rule (or vintage) puts it before the decision. ``volume``
+    (:class:`analysis.factory_volume.VolumeInputs`) supplies the volume class: consolidated shares through the
+    feature's last bar, over earlier eligible sessions only.
     """
     days = sorted(sessions)
     cross = cross or {}
@@ -1136,6 +1182,9 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
     macro_wanted = tuple(f for f in run.features if FEATURE_CLASS[f] == "macro")
     if macro_wanted and macro is None:
         raise RunFileError("the run's macro features need the frozen macro snapshot")
+    volume_wanted = tuple(f for f in run.features if FEATURE_CLASS[f] == "volume")
+    if volume_wanted and volume is None:
+        raise RunFileError("the run's volume features need the frozen volume snapshot")
     tape_base = {(q, t): deque(maxlen=run.tape_history) for q in TAPE_QUANTITIES for t in run.decision_times}
     minute_hist = deque(maxlen=run.tape_history)  # {hm: volume} of earlier sessions (edge8 vol_hist)
     pending_minutes = None
@@ -1236,6 +1285,8 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
                 raw.update(options.features_at(day, session, t, decided, options_wanted))
             if macro_wanted:
                 raw.update(macro.features_at(day, decided, macro_wanted, prior_day=prior_day))
+            if volume_wanted:
+                raw.update(volume.features_at(day, t, volume_wanted))
             raw = {f: raw.get(f) for f in run.features}
             z = {f: None if f in FLAGS else robust_z(raw[f], history[(f, t)]) for f in run.features}
             for f in run.features:
@@ -1318,6 +1369,7 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
         "event_calendar": events.version if events is not None else None,
         **({"options": options.coverage()} if options_wanted else {}),
         **({"macro": macro.coverage()} if macro_wanted else {}),
+        **({"volume": volume.coverage()} if volume_wanted else {}),
         "sessions_eligible": len(eligible),
         "sessions_below_full_bars_diagnostic": len(days) - len(full_coverage),
         "full_bars_role": "retrospective coverage only; never eligibility",
@@ -1660,6 +1712,17 @@ def report_markdown(rep: dict) -> str:
         for f, c in mac["features"].items():
             lines.append(f"| {f} | {c['decisions']} | {c['value']} | {c['not_known']} | {c['stale']} | "
                          f"{c['history']} | {c['missing']} | {c['first_value']} |")
+    vol = rep["coverage"].get("volume")
+    if vol:
+        snap = vol["snapshot"]
+        lines += ["", (f"Volume class: snapshot {snap['schema']} (content sha256 {snap['content_sha256'][:12]}, "
+                       f"{snap['window']['first']}..{snap['window']['last']}, retrieved {snap['retrieved']['first']} "
+                       f"to {snap['retrieved']['last']}); {snap['units']}. Development history only: "
+                       f"{snap['vintage']}. Baseline: {vol['pit']['baseline']}."),
+                  "", "| volume feature | " + " | ".join(c.replace("_", " ") for c in fv.COUNTS) + " | first value |",
+                  "|" + "---|" * (len(fv.COUNTS) + 2)]
+        for f, c in vol["features"].items():
+            lines.append(f"| {f} | " + " | ".join(str(c[k]) for k in fv.COUNTS) + f" | {c['first_value']} |")
     lines += ["", "| feature @ time | coverage | z drift (max - min yearly median z) |", "|---|---|---|"]
     for name, f in rep["coverage"]["features"].items():
         lines.append(f"| {name} | {f['coverage_z']} | {f['z_drift']} |")
@@ -1678,7 +1741,7 @@ def open_ledger(ledger_path: Path, anchor_path: Path, genesis: str | None) -> ls
 
 def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None = None,
         macro_snapshot: Path | None = None, *, body: dict | None = None,
-        expected_manifest_sha256: str | None = None) -> dict:
+        expected_manifest_sha256: str | None = None, volume_snapshot: Path | None = None) -> dict:
     """One factory run, declared on ``ledger`` before any data is read. Returns the report.
 
     ``expected_manifest_sha256``: the approved stage, for a pinned run. A staged manifest with another sha256 is
@@ -1690,15 +1753,19 @@ def run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archiv
     ``oi_archive``: the frozen OCC archive copy, for runs with OI-archive features; its sha256 must equal the run
     file's ``oi_archive_sha256`` (in a run that is not pinned: checked after the declaration and before it is read).
     ``macro_snapshot``: the frozen factory-macro/1 snapshot, for runs with macro features, checked the same way
-    against ``macro_sha256``."""
+    against ``macro_sha256``.
+    ``volume_snapshot``: the frozen factory-volume/1 snapshot, for runs with volume features. Its sha256 must
+    equal the run file's ``volume_sha256``; in every run, pinned or not, a file that does not is refused before
+    the declaration."""
     with contextlib.ExitStack() as cleanup:
         return _run(run_file, data_dir, ledger, out, oi_archive, macro_snapshot, body=body,
-                    expected_manifest_sha256=expected_manifest_sha256, cleanup=cleanup)
+                    expected_manifest_sha256=expected_manifest_sha256, cleanup=cleanup,
+                    volume_snapshot=volume_snapshot)
 
 
 def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archive: Path | None,
          macro_snapshot: Path | None, *, body: dict | None, expected_manifest_sha256: str | None,
-         cleanup: contextlib.ExitStack) -> dict:
+         cleanup: contextlib.ExitStack, volume_snapshot: Path | None = None) -> dict:
     """The body of :func:`run`; ``cleanup`` removes the private folder of a pinned run when it ends."""
     if body is None:  # a caller that already holds the checked run file passes it, and the path is not read again
         body = json.loads(Path(run_file).read_text())
@@ -1712,6 +1779,12 @@ def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archi
         raise RunFileError("an OCC archive copy is passed with, and only with, a run file's oi_archive_sha256")
     if bool(spec.macro_sha256) != (macro_snapshot is not None):
         raise RunFileError("a macro snapshot is passed with, and only with, a run file's macro_sha256")
+    volume_refusal = "the volume snapshot does not match the run file's volume_sha256"
+    if bool(spec.volume_sha256) != (volume_snapshot is not None):
+        raise RunFileError("a volume snapshot is passed with, and only with, a run file's volume_sha256")
+    if volume_snapshot is not None and (not Path(volume_snapshot).is_file()
+                                        or sha256_file(Path(volume_snapshot)) != spec.volume_sha256):
+        raise RunFileError(volume_refusal)
     manifest, manifest_sha = check_data(Path(data_dir))
     need_gexhist = bool(options_wanted - set(fo.ARCHIVE_FEATURES))
     needed = (DATA_FILE, fo.DATA_FILE) if need_gexhist else (DATA_FILE,)
@@ -1730,6 +1803,9 @@ def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archi
         if macro_snapshot is not None:
             macro_snapshot = private_copy(Path(macro_snapshot), private / "macro", spec.macro_sha256,
                                           "the macro snapshot does not match the run file's macro_sha256")
+        if volume_snapshot is not None:
+            volume_snapshot = private_copy(Path(volume_snapshot), private / "volume", spec.volume_sha256,
+                                           volume_refusal)
     out.mkdir(parents=True, exist_ok=False)
     lse.record_factory_declared(
         ledger, run_id=spec.run_id, run_file=body, data_manifest_sha256=manifest_sha,
@@ -1753,8 +1829,13 @@ def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archi
             macro = fm.MacroInputs(fm.MacroSnapshot(Path(macro_snapshot)),
                                    {d: settled_close(s) for d, s in sessions.items()},
                                    stale_days=spec.macro_stale_days)
+        volume = None
+        if spec.volume_sha256:
+            if sha256_file(Path(volume_snapshot)) != spec.volume_sha256:
+                raise RunFileError(volume_refusal)
+            volume = fv.VolumeInputs(fv.VolumeSnapshot(Path(volume_snapshot)), calendar_version=calendar.version)
         families, coverage = build_rows(sessions, spec, calendar=calendar, cross=bars, events=events,
-                                        options=options, macro=macro)
+                                        options=options, macro=macro, volume=volume)
         frozen = discover(protocol_for(spec), families)
         write_once(out / "discovery-frozen.json", frozen)
         cofire = cofiring(families, frozen["payload"]["ledger"], signal_name,
@@ -1791,6 +1872,7 @@ def main(argv=None) -> int:
     r.add_argument("--genesis", metavar="LEDGER_ID", help="create the factory ledger first (once)")
     r.add_argument("--oi-archive", type=Path, help="frozen OCC archive copy (runs with OI-archive features)")
     r.add_argument("--macro", type=Path, help="frozen factory-macro/1 snapshot (runs with macro features)")
+    r.add_argument("--volume", type=Path, help="frozen factory-volume/1 snapshot (runs with volume features)")
     s = sub.add_parser("summary")
     s.add_argument("--ledger", required=True, type=Path)
     s.add_argument("--anchor", required=True, type=Path)
@@ -1883,8 +1965,9 @@ def _dispatch(a) -> int:
         return 0
     try:
         ledger = open_ledger(a.ledger, a.anchor, a.genesis)
-        rep = run(a.run_file, a.data_dir, ledger, a.out, oi_archive=a.oi_archive, macro_snapshot=a.macro)
-    except (RunFileError, fo.OptionsDataError, fm.MacroDataError) as e:
+        rep = run(a.run_file, a.data_dir, ledger, a.out, oi_archive=a.oi_archive, macro_snapshot=a.macro,
+                  volume_snapshot=a.volume)
+    except (RunFileError, fo.OptionsDataError, fm.MacroDataError, fv.VolumeDataError) as e:
         print(json.dumps({"ok": False, "refused": str(e)}))
         return 2
     print(json.dumps({"ok": True, "run_id": rep["run_id"], "trials": rep["trial_count"], "tested": rep["tested"],
