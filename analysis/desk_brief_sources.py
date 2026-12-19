@@ -309,29 +309,62 @@ def market_state(engine: Engine, kind: str, session: SessionTimes, as_of: dateti
 
 # ── event calendar (#1293 forward parts) ─────────────────────────────────────
 
+def _blackout_line(b: dict, session_day: date) -> str:
+    """The FOMC blackout state at the brief's session, re-derived from the meeting the record names.
+
+    The record's ``fomc_blackout`` is computed at the record's session, one or more days before the brief's, so its
+    status can be out of date. The window around the named meeting is recomputed with the same rule
+    (``flow_calendar.blackout_window``) and checked against the brief's session.
+    """
+    from intelligence.regime.flow_calendar import blackout_window
+
+    meeting = b.get("meeting") if b.get("status") == "in_blackout" else b.get("next_meeting")
+    if b.get("status") not in ("in_blackout", "not_in_blackout") or not meeting:
+        return f"FOMC blackout: unknown ({b.get('reason') or b.get('status')})"
+    try:
+        window = blackout_window(date.fromisoformat(str(meeting)))
+    except ValueError:
+        window = None
+    if window is None:
+        return f"FOMC blackout: unknown (no blackout window for meeting {meeting})"
+    start, end = window
+    if session_day < start:
+        return f"FOMC blackout: next starts {start.isoformat()} (meeting {meeting})"
+    if session_day <= end:
+        return f"FOMC blackout: in it, {start.isoformat()} to {end.isoformat()} (meeting {meeting})"
+    return (f"FOMC blackout: unknown (the record names meeting {meeting}, whose window ended {end.isoformat()}; "
+            "it names no later meeting)")
+
+
 def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> list[str]:
     """market-state/5's ``flow_events`` block (#1310), as read from the decision record.
 
-    The block is computed at the record's own session, which is earlier than the brief's session, so the dated list
-    keeps only dates on or after the brief's session, and every line names the record's session.
+    The block is computed at the record's own session, which is earlier than the brief's session. The dated list
+    keeps only dates on or after the brief's session and names its horizon end (the record's session plus 14 days);
+    the blackout state is re-checked against the brief's session; the ended-release-lists line is as of the record.
     """
     at = f"record for session {record_day}" if record_day else "market-state record"
     head = f"flow dates ({flow.get('rule')}, rule-derived, from the {at})"
+    lines: list[str] = []
     if flow.get("status") != "ok":
-        return [f"{head}: {flow.get('status')} ({flow.get('reason')})"]
-    keep = session_day.isoformat()
-    within = [e for e in (flow.get("within_14d") or []) if str(e.get("date")) >= keep]
-    lines = [f"{head}: " + (", ".join(f"{e.get('event')} {e.get('date')}" for e in within) or "none in the next 14 days")]
+        lines.append(f"{head}: {flow.get('status')} ({flow.get('reason')})")
+    else:
+        keep = session_day.isoformat()
+        within = [e for e in (flow.get("within_14d") or []) if str(e.get("date")) >= keep]
+        try:
+            horizon = (date.fromisoformat(record_day) + timedelta(days=14)).isoformat() if record_day else None
+        except ValueError:
+            horizon = None
+        span = f"{keep} to {horizon}" if horizon else f"from {keep} within the record's 14-day horizon"
+        listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within)
+        lines.append(f"{head}, {span}: " + (listed or "none"))
     b = flow.get("fomc_blackout") or {}
-    if b.get("status") == "in_blackout":
-        lines.append(f"FOMC blackout: in it, {b.get('start')} to {b.get('end')} (meeting {b.get('meeting')})")
-    elif b.get("status") == "not_in_blackout":
-        lines.append(f"FOMC blackout: next starts {b.get('next_start')} (meeting {b.get('next_meeting')})")
-    elif b:
-        lines.append(f"FOMC blackout: unknown ({b.get('reason')})")
+    if b:
+        lines.append(_blackout_line(b, session_day))
     cov = flow.get("release_coverage") or {}
     if cov.get("ended"):
-        lines.append(f"release lists with no later date ({cov.get('status')}): " + ", ".join(cov["ended"]))
+        lines.append(f"release lists with no later date, as of the {at} ({cov.get('status')}): "
+                     + ", ".join(cov["ended"]))
     return lines
 
 
@@ -378,7 +411,7 @@ def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | No
         listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within) or "none"
         lines.append(f"market-state record's release list (FRED dates, no known-at): {listed}")
         facts["market_state_events"] = within
-    if flow_events:
+    if flow_events is not None:
         lines.extend(_flow_lines(flow_events, record_day, session.day))
         facts["flow_events"] = flow_events
         if (flow_events.get("release_coverage") or {}).get("ended"):
