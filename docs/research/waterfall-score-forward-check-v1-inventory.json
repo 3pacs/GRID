@@ -1,0 +1,63 @@
+{
+  "arm_a": {
+    "by_path": {
+      "engine": 41,
+      "legacy_reconstruction": 129
+    },
+    "compound_on": 26,
+    "condition_counts": {
+      "gamma_flip_proximity": 135,
+      "high_impact_catalyst_within_5d": 54,
+      "put_wall_proximity": 37,
+      "short_gamma_regime": 67
+    },
+    "first": "2026-03-26",
+    "last": "2026-12-10",
+    "no_reading": {
+      "no_spot": 4,
+      "stale_chain": 6
+    },
+    "regime_counts": {
+      "LONG_GAMMA": 35,
+      "NEUTRAL": 68,
+      "SHORT_GAMMA": 67
+    },
+    "score_counts": {
+      "0": 12,
+      "1": 72,
+      "2": 48,
+      "3": 27,
+      "4": 11
+    },
+    "sessions": 180,
+    "spot_backfilled": 60,
+    "with_reading": 170,
+    "with_sensitivity": 170
+  },
+  "arm_b": {
+    "catalyst_5_sessions": 951,
+    "compound_episodes": 32,
+    "compound_sessions": 76,
+    "file_first": "2011-05-02",
+    "file_last": "2026-11-13",
+    "file_rows": 3909,
+    "file_sha256": "ad4bb61161f8f7eb1a938c7bb21e5973d363b62e5067b92676c9797e6889762a",
+    "first": "2011-05-03",
+    "last": "2022-12-30",
+    "manifest_overlap_sessions": 2169,
+    "sessions": 2937,
+    "short_gamma_episodes": 82,
+    "short_gamma_sessions": 305
+  },
+  "built_at": "2026-12-17T07:30:03.787637+00:00",
+  "proxy_agreement": {
+    "agree": 39,
+    "monitor_neutral_left_out": 59,
+    "monitor_short": 62,
+    "sessions_compared": 97,
+    "squeezemetrics_short": 4
+  },
+  "schema": "waterfall-score-forward-check/1",
+  "state_sha256": "c809daa46912944b9e4bfb1fd7148b18ff8182bc563d29fdc022d78ab5e7e0c5",
+  "step": "inventory"
+}
