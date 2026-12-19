@@ -122,7 +122,7 @@ prefect>=3.7.0
 # Testing
 pytest>=9.2.0
 pytest-timeout>=2.4.0
-pytest-xdist>=3.8.0
+pytest-xdist>=3.9.0
 pytrends>=4.9.2
 # Declared, not inherited. PyYAML was already installed everywhere as a prefect
 # dependency, but tests/test_deploy_restarts_hermes.py parses the deploy
