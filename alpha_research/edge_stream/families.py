@@ -341,7 +341,590 @@ class EarningsContamination:
         return {"trades": trades, "skipped": skipped, "left_out": left_out, "used": used, "sessions": sessions}
 
 
-FAMILIES: dict[str, object] = {"IM1": IntradayMomentum(), "EC1": EarningsContamination()}
+def _minutes(hm: str) -> int:
+    return int(hm[:2]) * 60 + int(hm[3:])
+
+
+def _hm(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def five_minute(bars: list[Bar]) -> list[tuple]:
+    """1-minute RTH bars -> 5-minute bars ``(start_hm, open, high, low, close, minutes)`` on the
+    09:30 grid. A 5-minute bar starting at S closes at S + 5 (its last minute bar starts at S + 4)."""
+    out: dict[int, list] = {}
+    for b in bars:
+        m = _minutes(b[0])
+        slot = 570 + (m - 570) // 5 * 5
+        cur = out.get(slot)
+        if cur is None:
+            out[slot] = [b[1], b[2], b[3], b[4], 1]
+        else:
+            cur[1], cur[2], cur[3], cur[4] = max(cur[1], b[2]), min(cur[2], b[3]), b[4], cur[4] + 1
+    return [(_hm(s), *v) for s, v in sorted(out.items())]
+
+
+def _percentile(xs: list[float], q: float) -> float:
+    """Linear-interpolation percentile (numpy's default), ``q`` in [0, 100]."""
+    s = sorted(xs)
+    if not s:
+        raise ValueError("empty")
+    pos = (len(s) - 1) * q / 100.0
+    lo = int(pos)
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+def _median(xs: list[float]) -> float:
+    return _percentile(xs, 50.0)
+
+
+@dataclass(frozen=True)
+class _RangeSpike:
+    """Shared rule of RS1 (fade) and RS2 (follow): the first 5-minute bar of the session whose
+    high-low range is at least ``spike_mult`` times the median range of the same clock slot over
+    the prior ``lookback_sessions`` sessions. ``sign`` is +1 to follow the spike bar, -1 to fade it."""
+
+    id: str = "RS0"
+    version: int = 1
+    kind: str = "window"
+    sign: int = 0
+    mechanism: str = ""
+    citation: str = (
+        "Admati & Pfleiderer (1988), A theory of intraday patterns, RFS 1(1) 3-40 (time-of-day volume and "
+        "volatility); Andersen & Bollerslev (1997), Intraday periodicity and volatility persistence, JEF 4 115-158 "
+        "(range normalised by its own time-of-day profile); Nagel (2012), Evaporating liquidity, RFS 25(7) "
+        "2005-2039 (reversal as the price of liquidity provision); source idea: gabartuu's TradingView "
+        "time-of-day range-spike scripts (X, 2026-12), untested there"
+    )
+    direction_inputs: tuple[str, ...] = ("spike_bar_direction",)
+    horizon: str = "intraday"
+    lookback_sessions: int = 60
+    min_slot_sessions: int = 40     # a slot's median needs this many prior sessions with that slot
+    warmup_days: int = 100          # calendar days of bars read before the window: >= 60 sessions
+    spike_mult: float = 3.0
+    first_slot: str = "09:30"       # spike bars start 09:30..15:20 (close 09:35..15:25)
+    last_slot: str = "15:20"
+    hold_min: int = 30              # entry at the open of the next bar, exit at the close 30 min later
+    max_age_min: int = 4
+    max_gap_move: float = 0.25
+    account: str = "schwab"
+    instrument_kind: str = "shares"
+    exit_kind: str = "rth_bar_close"
+    sides: str = "both"
+    directional: bool = True
+    max_fires_per_session: int = 1
+    forward_n_target_sessions: int = 250
+    decision: str = "close of the spike bar"
+    entry: str = "open of the next minute bar"
+
+    @property
+    def direction_rule(self) -> str:
+        verb = "follow" if self.sign > 0 else "fade"
+        return (f"{verb} the first 5-minute bar whose range is >= {self.spike_mult}x the median range of its clock "
+                f"slot over the prior {self.lookback_sessions} sessions: side = {self.sign:+d} x sign(close - open) "
+                "of that bar; no trade on a doji")
+
+    def direction(self, state: dict) -> int:
+        d = state["spike_bar_direction"]
+        return self.sign * (1 if d > 0 else (-1 if d < 0 else 0))
+
+    def direction_probe(self) -> tuple[dict, dict]:
+        return ({"spike_bar_direction": 1, "time_of_day": "11:00"},
+                {"spike_bar_direction": -1, "time_of_day": "11:00"})
+
+    def spec(self) -> dict:
+        return {
+            "bars": "5-minute bars on the 09:30 grid, built from Polygon 1-minute RTH bars",
+            "spike": f"bar range (high - low) / open >= {self.spike_mult} x the median of the same slot's range over "
+                     f"the prior {self.lookback_sessions} sessions (slot needs {self.min_slot_sessions}); spike bars "
+                     f"start {self.first_slot}..{self.last_slot}; first spike of the session only",
+            "decision": "at the spike bar's close, from bars closed by then and prior sessions only",
+            "entry": "open of the minute bar starting at the spike bar's close",
+            "exit": f"close of the minute bar starting {self.hold_min - 1} min after entry (age <= {self.max_age_min})",
+            "skip": "no spike; a doji spike bar; missing entry/exit price; a basis jump",
+            "net": "side x (exit/entry - 1) - (cost_per_side(entry) + cost_per_side(exit)) as a fraction",
+            "always_long_net": "(exit/entry - 1) - the same costs",
+        }
+
+    def slot_medians(self, history: list[list[Bar]]) -> dict[str, float]:
+        ranges: dict[str, list[float]] = {}
+        for bars in history[-self.lookback_sessions:]:
+            for b in five_minute(bars):
+                if b[5] == 5 and b[1] > 0:
+                    ranges.setdefault(b[0], []).append((b[2] - b[3]) / b[1])
+        return {s: _median(v) for s, v in ranges.items() if len(v) >= self.min_slot_sessions}
+
+    def window_trade(self, history: list[list[Bar]], bars: list[Bar], instrument: str, session: str) -> dict | None:
+        """The session's trade, from ``history`` (prior sessions' 1-minute bars, oldest first) and the
+        session's bars. Only bars closed by the decision reach the rule (checked)."""
+        med = self.slot_medians(history)
+        if not med:
+            return None
+        lo, hi = _minutes(self.first_slot), _minutes(self.last_slot)
+        for fb in five_minute(bars):
+            start = _minutes(fb[0])
+            if not lo <= start <= hi or fb[5] != 5 or fb[0] not in med or fb[1] <= 0:
+                continue
+            decision_hm = _hm(start + 5)
+            seen = decision_bars(bars, decision_hm)
+            assert_no_lookahead(seen, decision_hm)
+            last = five_minute(seen)[-1]
+            if last[0] != fb[0] or (last[2] - last[3]) / last[1] < self.spike_mult * med[fb[0]]:
+                continue
+            side = self.direction({"spike_bar_direction": last[4] - last[1]})
+            if side == 0:
+                return None  # the first spike is a doji: no trade this session
+            entry_bar = next((b for b in bars if b[0] == decision_hm), None)
+            exit_px = close_at(bars, _hm(start + 5 + self.hold_min - 1), self.max_age_min)
+            if entry_bar is None or exit_px is None:
+                return None
+            entry = float(entry_bar[1])
+            if abs(exit_px / entry - 1.0) > self.max_gap_move:
+                return None
+            cost = P.cost_per_side(instrument, entry) + P.cost_per_side(instrument, exit_px)
+            move = exit_px / entry - 1.0
+            return {"session": session, "instrument": instrument, "side": side, "spike_slot": fb[0],
+                    "spike_ratio": (last[2] - last[3]) / last[1] / med[fb[0]], "entry": entry, "exit": exit_px,
+                    "gross": side * move, "cost_rt": cost, "net": side * move - cost, "always_long_net": move - cost}
+        return None
+
+    def needed(self, bars: list[Bar]) -> bool:
+        """Presence only: the session has its first and last minute bars of the rule's span."""
+        return close_at(bars, self.first_slot, self.max_age_min) is not None \
+            and close_at(bars, "15:54", self.max_age_min) is not None
+
+
+@dataclass(frozen=True)
+class RangeSpikeFade(_RangeSpike):
+    """RS1: a time-of-day range spike snaps back over the next half hour."""
+
+    id: str = "RS1"
+    sign: int = -1
+    mechanism: str = (
+        "A 5-minute bar several times wider than that time of day usually is marks a burst of one-sided demand "
+        "for immediacy (a large order, a stop cascade, a hedge). Liquidity providers who absorb it are paid "
+        "through a partial reversal once the burst ends, so the next half hour moves against the spike bar."
+    )
+
+
+@dataclass(frozen=True)
+class RangeSpikeFollow(_RangeSpike):
+    """RS2: a time-of-day range spike keeps going over the next half hour."""
+
+    id: str = "RS2"
+    sign: int = 1
+    mechanism: str = (
+        "A 5-minute bar several times wider than that time of day usually is can mark news or a large parent "
+        "order being worked: informed or forced flow that is not finished, so its child orders keep pushing "
+        "the price the same way over the next half hour."
+    )
+
+
+@dataclass(frozen=True)
+class OpenExcursion:
+    """OE1: a large morning run away from the open comes back by the close."""
+
+    id: str = "OE1"
+    version: int = 1
+    kind: str = "window"
+    mechanism: str = (
+        "Overnight orders and opening-auction imbalances push the first hour away from the open; when the move "
+        "is large relative to how far that hour usually runs, part of it is inventory that dealers and "
+        "liquidity providers unwind into the afternoon, so the price comes back toward the open by the close."
+    )
+    citation: str = (
+        "Heston, Korajczyk & Sadka (2010), Intraday patterns in the cross-section of stock returns, JF 65(4) "
+        "1369-1407; Nagel (2012), Evaporating liquidity, RFS 25(7) 2005-2039; source idea: gabartuu's "
+        "TradingView open-excursion odds scripts (X, 2026-12), untested there"
+    )
+    direction_rule: str = ("at 10:30 ET, x = price / session open - 1; long when x <= -q, short when x >= +q, "
+                           "q = the 80th percentile of |x| at 10:30 over the prior 60 sessions")
+    direction_inputs: tuple[str, ...] = ("excursion_from_open", "excursion_p80")
+    horizon: str = "intraday"
+    lookback_sessions: int = 60
+    min_history: int = 40
+    warmup_days: int = 100
+    percentile: float = 80.0
+    open_hm: str = "09:30"
+    decision_hm: str = "10:30"
+    first_hm: str = "10:29"   # bar starting 10:29 closes at 10:30: the decision price
+    entry_hm: str = "10:30"   # entry at the close of the 10:30 bar (10:31 price)
+    exit_hm: str = "15:54"    # exit at the close of the 15:54 bar (15:55 price)
+    max_age_min: int = 4
+    max_gap_move: float = 0.25
+    account: str = "schwab"
+    instrument_kind: str = "shares"
+    exit_kind: str = "rth_bar_close"
+    sides: str = "both"
+    directional: bool = True
+    max_fires_per_session: int = 1
+    forward_n_target_sessions: int = 250
+
+    def direction(self, state: dict) -> int:
+        x, q = state["excursion_from_open"], state["excursion_p80"]
+        if q <= 0:
+            return 0
+        return 1 if x <= -q else (-1 if x >= q else 0)
+
+    def direction_probe(self) -> tuple[dict, dict]:
+        return ({"excursion_from_open": -0.01, "excursion_p80": 0.004, "time_of_day": "10:30"},
+                {"excursion_from_open": 0.01, "excursion_p80": 0.004, "time_of_day": "10:30"})
+
+    def spec(self) -> dict:
+        return {
+            "decision": f"at {self.decision_hm} ET: x = close of the {self.first_hm} bar / open of the {self.open_hm} "
+                        "bar - 1, from bars closed by then",
+            "threshold": f"q = {self.percentile:g}th percentile of |x| at {self.decision_hm} over the prior "
+                         f"{self.lookback_sessions} sessions (needs {self.min_history})",
+            "entry": f"close of the {self.entry_hm} bar (age <= {self.max_age_min} min)",
+            "exit": f"close of the {self.exit_hm} bar (age <= {self.max_age_min} min)",
+            "skip": "|x| < q; a missing open/decision/entry/exit price; fewer prior sessions; a basis jump",
+            "net": "side x (exit/entry - 1) - (cost_per_side(entry) + cost_per_side(exit)) as a fraction",
+            "always_long_net": "(exit/entry - 1) - the same costs",
+        }
+
+    def excursion(self, bars: list[Bar]) -> float | None:
+        seen = decision_bars(bars, self.decision_hm)
+        assert_no_lookahead(seen, self.decision_hm)
+        first = next((b for b in seen if b[0] == self.open_hm), None)
+        px = close_at(seen, self.first_hm, self.max_age_min)
+        if first is None or px is None or float(first[1]) <= 0:
+            return None
+        return px / float(first[1]) - 1.0
+
+    def window_trade(self, history: list[list[Bar]], bars: list[Bar], instrument: str, session: str) -> dict | None:
+        past = [x for x in (self.excursion(b) for b in history[-self.lookback_sessions:]) if x is not None]
+        if len(past) < self.min_history:
+            return None
+        x = self.excursion(bars)
+        if x is None or abs(x) > self.max_gap_move:
+            return None
+        q = _percentile([abs(v) for v in past], self.percentile)
+        side = self.direction({"excursion_from_open": x, "excursion_p80": q})
+        if side == 0:
+            return None
+        entry = close_at(bars, self.entry_hm, self.max_age_min)
+        exit_px = close_at(bars, self.exit_hm, self.max_age_min)
+        if entry is None or exit_px is None or abs(exit_px / entry - 1.0) > self.max_gap_move:
+            return None
+        cost = P.cost_per_side(instrument, entry) + P.cost_per_side(instrument, exit_px)
+        move = exit_px / entry - 1.0
+        return {"session": session, "instrument": instrument, "side": side, "excursion": x, "threshold": q,
+                "entry": entry, "exit": exit_px, "gross": side * move, "cost_rt": cost,
+                "net": side * move - cost, "always_long_net": move - cost}
+
+    def needed(self, bars: list[Bar]) -> bool:
+        return all(close_at(bars, hm, self.max_age_min) is not None
+                   for hm in (self.open_hm, self.first_hm, self.entry_hm, self.exit_hm))
+
+
+ET_ZONE = "America/New_York"
+
+
+@dataclass(frozen=True)
+class _DailySignal:
+    """Shared harness of the daily-signal families (DP1, SK1, SK2).
+
+    On each session d of the window the rule decides at ``decision_et`` (15:30 ET) from daily closes
+    up to d-1 and from GRID series values pulled by that instant (:mod:`.series`), and trades
+    ``hold_sessions`` sessions: in at d's close (closing auction), out at the close ``hold_sessions``
+    sessions later. One position per instrument at a time. Trades are resampled by ISO week of entry.
+    """
+
+    id: str = "DS0"
+    version: int = 1
+    kind: str = "daily"
+    horizon: str = "multiday"
+    hold_sessions: int = 5
+    sma_sessions: int = 50
+    decision_et: str = "15:30"
+    warmup_days: int = 100          # daily bars read before the window (>= 50 sessions + slack)
+    series_lookback_days: int = 120
+    stale_days: int = 7             # the newest known value must be no older than this (calendar days)
+    max_gap_move: float = 0.35
+    account: str = "schwab"
+    instrument_kind: str = "shares"
+    exit_kind: str = "close_auction"
+    sides: str = "both"
+    directional: bool = True
+    max_fires_per_session: int = 1
+    forward_n_target_sessions: int = 250
+    calendar_instrument: str = "SPY"
+    decision: str = "15:30 ET on the entry day, closes to the prior session"
+    entry: str = "closing auction of the decision day"
+
+    def cutoff(self, day: str) -> datetime:
+        from zoneinfo import ZoneInfo
+
+        h, m = int(self.decision_et[:2]), int(self.decision_et[3:])
+        return datetime.fromisoformat(day).replace(hour=h, minute=m, tzinfo=ZoneInfo(ET_ZONE))
+
+    def series_for(self, instrument: str) -> list[tuple[str, str]]:
+        """``[(series_id, source_name), ...]`` the rule reads for ``instrument``."""
+        raise NotImplementedError
+
+    def signal(self, instrument: str, closes: list[float], known: dict[str, list[tuple]], day: str) -> int | str:
+        """Side (+1/-1), 0 for no signal, or a skip reason. ``closes`` end at the prior session."""
+        raise NotImplementedError
+
+    def decide(self, instrument: str, closes_by_day: dict[str, float], known: dict[str, list[tuple]],
+               day: str) -> int | str:
+        """The decision on ``day``; raises :class:`LookaheadError` if handed a close of ``day`` or later
+        or a series value dated after ``day``."""
+        late = [d for d in closes_by_day if d >= day] + [o[0] for v in known.values() for o in v if o[0] > day]
+        if late:
+            raise LookaheadError(f"inputs on or after the {day} decision: {sorted(late)[:3]}")
+        days = sorted(closes_by_day)
+        if len(days) < self.sma_sessions:
+            return "warmup"
+        for sid, obs in known.items():
+            if not obs or (date.fromisoformat(day) - date.fromisoformat(obs[-1][0])).days > self.stale_days:
+                return f"stale:{sid}"
+        return self.signal(instrument, [closes_by_day[d] for d in days], known, day)
+
+    def collect(self, instruments: list[str], start: date, end: date, daily, series) -> dict:
+        """Every trade of ``[start, end)``: entry day on or after ``start``, exit before ``end``."""
+        cal_bars = daily.daily(self.calendar_instrument, start - timedelta(days=self.warmup_days), end,
+                               require_complete=True)
+        sessions = [b[0] for b in cal_bars]
+        trades, skipped, left_out = [], {}, {}
+        used: dict = {"bars": {}, "series": {}}
+        for t in instruments:
+            bars = cal_bars if t == self.calendar_instrument else \
+                daily.daily(t, start - timedelta(days=self.warmup_days), end)
+            used["bars"][t] = [list(b) for b in bars]
+            close = {b[0]: b[2] for b in bars}
+            i_next = 0
+            for i, d in enumerate(sessions):
+                if d < start.isoformat() or i < i_next:
+                    continue
+                if i + self.hold_sessions >= len(sessions):
+                    break
+                cut = self.cutoff(d)
+                known = {sid: series.known(sid, src, date.fromisoformat(d) - timedelta(days=self.series_lookback_days),
+                                           cut)
+                         for sid, src in self.series_for(t)}
+                for sid, obs in known.items():
+                    used["series"].setdefault(sid, {})[d] = [list(o) for o in obs[-1:]]
+                prior = {x: close[x] for x in sessions[max(0, i - self.sma_sessions):i] if x in close}
+                if len(prior) < self.sma_sessions:
+                    skipped["missing_bars"] = skipped.get("missing_bars", 0) + 1
+                    continue
+                side = self.decide(t, prior, known, d)
+                if isinstance(side, str) or side == 0:
+                    why = side if isinstance(side, str) else "no_signal"
+                    skipped[why.split(":")[0]] = skipped.get(why.split(":")[0], 0) + 1
+                    continue
+                dx = sessions[i + self.hold_sessions]
+                path = sessions[i:i + self.hold_sessions + 1]
+                if any(x not in close for x in path):
+                    skipped["missing_bars"] = skipped.get("missing_bars", 0) + 1
+                    continue
+                closes = [close[x] for x in path]
+                if any(abs(b / a - 1.0) > self.max_gap_move for a, b in zip(closes, closes[1:])):
+                    skipped["basis_jump"] = skipped.get("basis_jump", 0) + 1
+                    continue
+                entry, exit_px = close[d], close[dx]
+                days_held = (date.fromisoformat(dx) - date.fromisoformat(d)).days
+                base_cost = P.cost_per_side(t, entry) + P.cost_per_side(t, exit_px)
+                cost = base_cost + (P.SHORT_CARRY_ANNUAL * days_held / 365.0 if side < 0 else 0.0)
+                move = exit_px / entry - 1.0
+                trades.append({"session": iso_week(d), "instrument": t, "side": side, "entry_day": d,
+                               "exit_day": dx, "entry": entry, "exit": exit_px, "gross": side * move,
+                               "cost_rt": cost, "net": side * move - cost, "always_long_net": move - base_cost})
+                i_next = i + self.hold_sessions + 1
+        trades.sort(key=lambda x: (x["entry_day"], x["instrument"]))
+        return {"trades": trades, "skipped": dict(sorted(skipped.items())), "left_out": left_out, "used": used,
+                "sessions": sessions}
+
+
+def _sma_side(closes: list[float], n: int) -> int:
+    """+1 when the prior close is above its n-session average, -1 when below, 0 when equal."""
+    sma = sum(closes[-n:]) / n
+    return 1 if closes[-1] > sma else (-1 if closes[-1] < sma else 0)
+
+
+@dataclass(frozen=True)
+class DarkPoolDip(_DailySignal):
+    """DP1: rising off-exchange short volume while price sits below trend is dip demand."""
+
+    id: str = "DP1"
+    mechanism: str = (
+        "FINRA-reported short volume in an index ETF is mostly market makers selling to buyers off-exchange, "
+        "so a rising short-volume ratio measures rising buy demand that dealers fill and then hedge. When that "
+        "demand rises while the price is below its 50-session average it is dip buying the market has not yet "
+        "priced; when it falls while price is above trend, demand is fading into strength."
+    )
+    citation: str = (
+        "SqueezeMetrics (2018), Short is long: the DIX; Boehmer, Jones & Zhang (2008), Which shorts are informed?, "
+        "JF 63(2) 491-527; Comerton-Forde, Jones & Putnins (2016), Shorting at close range, JFE 121(3) 546-568; "
+        "source idea: tailthatwagsdog's QQQ forecast post (X, Apr 6 - Dec 7 2026), one ticker, small samples"
+    )
+    direction_rule: str = ("r5 = mean of the 5 newest known short-volume ratios, r5p = mean of the 5 before; long "
+                           "when r5 > r5p and the prior close < its 50-session average; short when r5 < r5p and the "
+                           "prior close > its 50-session average")
+    direction_inputs: tuple[str, ...] = ("short_volume_ratio_r5_minus_r5p", "prior_close_vs_sma50")
+
+    def series_for(self, instrument: str) -> list[tuple[str, str]]:
+        return [(f"finra:short_volume_agg:{instrument.lower()}_ratio", "FINRA_SHORT_VOLUME")]
+
+    def direction(self, state: dict) -> int:
+        dr, trend = state["short_volume_ratio_r5_minus_r5p"], state["prior_close_vs_sma50"]
+        if dr > 0 and trend < 0:
+            return 1
+        if dr < 0 and trend > 0:
+            return -1
+        return 0
+
+    def direction_probe(self) -> tuple[dict, dict]:
+        return ({"short_volume_ratio_r5_minus_r5p": 0.02, "prior_close_vs_sma50": -1, "time_of_day": "15:30"},
+                {"short_volume_ratio_r5_minus_r5p": -0.02, "prior_close_vs_sma50": 1, "time_of_day": "15:30"})
+
+    def signal(self, instrument: str, closes: list[float], known: dict[str, list[tuple]], day: str) -> int | str:
+        (obs,) = known.values()
+        if len(obs) < 10:
+            return "short_history"
+        vals = [v for _, v in obs]
+        dr = sum(vals[-5:]) / 5 - sum(vals[-10:-5]) / 5
+        return self.direction({"short_volume_ratio_r5_minus_r5p": dr,
+                               "prior_close_vs_sma50": _sma_side(closes, self.sma_sessions)})
+
+    def spec(self) -> dict:
+        return {"decision": f"{self.decision_et} ET each session: closes to the prior session, FINRA ratios GRID had "
+                            "pulled by then (series.py)",
+                "signal": self.direction_rule, "entry": "closing auction of the decision day",
+                "exit": f"closing auction {self.hold_sessions} sessions later", "overlap": "one position per "
+                "instrument", "skip": f"newest known ratio older than {self.stale_days} days; fewer than 10 known; "
+                "fewer than 50 prior closes; missing bars; a basis jump",
+                "net": "side x (exit/entry - 1) - two cost floors - short carry on shorts",
+                "always_long_net": "(exit/entry - 1) - the two cost floors",
+                "resampling_unit": "ISO week of entry"}
+
+
+@dataclass(frozen=True)
+class SkewFlatten(_DailySignal):
+    """SK1: a sharp fall in Cboe SKEW (crash protection sold) precedes gains; a sharp rise, losses."""
+
+    id: str = "SK1"
+    series_lookback_days: int = 420
+    min_changes: int = 200
+    mechanism: str = (
+        "Cboe SKEW prices far out-of-the-money S&P puts against calls. Dealers who are short that protection "
+        "and hedgers who buy it move it: a sharp fall means demand for crash protection was sold off, freeing "
+        "the hedge-related selling and leaving buyers in control over the next week; a sharp rise means "
+        "protection is being bid and the hedging flow sells into the market."
+    )
+    citation: str = (
+        "Bollerslev & Todorov (2011), Tails, fears, and risk premia, JF 66(6) 2165-2211; Kelly & Jiang (2014), "
+        "Tail risk and asset prices, RFS 27(10) 2841-2871; Garleanu, Pedersen & Poteshman (2009), Demand-based "
+        "option pricing, RFS 22(10) 4259-4299; source idea: tailthatwagsdog's QQQ forecast post (X, 2026)"
+    )
+    direction_rule: str = ("dS5 = newest known SKEW minus the value 5 observations earlier; long when dS5 <= the 10th "
+                           "percentile of dS5 over the prior 252 changes, short when dS5 >= the 90th")
+    direction_inputs: tuple[str, ...] = ("skew_change_5", "skew_change_p10", "skew_change_p90")
+
+    def series_for(self, instrument: str) -> list[tuple[str, str]]:
+        return [("skew_index", "CBOE")]
+
+    def direction(self, state: dict) -> int:
+        x = state["skew_change_5"]
+        if x <= state["skew_change_p10"]:
+            return 1
+        if x >= state["skew_change_p90"]:
+            return -1
+        return 0
+
+    def direction_probe(self) -> tuple[dict, dict]:
+        return ({"skew_change_5": -9.0, "skew_change_p10": -5.0, "skew_change_p90": 5.0, "time_of_day": "15:30"},
+                {"skew_change_5": 9.0, "skew_change_p10": -5.0, "skew_change_p90": 5.0, "time_of_day": "15:30"})
+
+    def signal(self, instrument: str, closes: list[float], known: dict[str, list[tuple]], day: str) -> int | str:
+        (obs,) = known.values()
+        vals = [v for _, v in obs]
+        changes = [b - a for a, b in zip(vals, vals[5:])]
+        if len(changes) < self.min_changes + 1:
+            return "short_history"
+        past = changes[-253:-1]
+        return self.direction({"skew_change_5": changes[-1], "skew_change_p10": _percentile(past, 10.0),
+                               "skew_change_p90": _percentile(past, 90.0)})
+
+    def spec(self) -> dict:
+        return {"decision": f"{self.decision_et} ET each session: Cboe SKEW values GRID had pulled by then "
+                            "(series.py), closes to the prior session (trend unused)",
+                "signal": self.direction_rule, "entry": "closing auction of the decision day",
+                "exit": f"closing auction {self.hold_sessions} sessions later", "overlap": "one position per "
+                "instrument", "skip": f"newest known SKEW older than {self.stale_days} days; fewer than "
+                f"{self.min_changes} prior changes; missing bars; a basis jump",
+                "net": "side x (exit/entry - 1) - two cost floors - short carry on shorts",
+                "always_long_net": "(exit/entry - 1) - the two cost floors",
+                "resampling_unit": "ISO week of entry",
+                "not_used": "GRID's own spy/qqq/iwm_iv_skew: its method changed after 2026-11-19"}
+
+
+@dataclass(frozen=True)
+class PutCallSpike(_DailySignal):
+    """SK2: a spike in equity put buying below trend precedes losses; a collapse above trend, gains."""
+
+    id: str = "SK2"
+    pc_lookback: int = 60
+    min_history: int = 50
+    mechanism: str = (
+        "The Cboe equity put/call ratio counts customer option orders. Heavy put buying while the market is "
+        "already below trend is hedging demand that dealers must offset by selling the underlying, which "
+        "adds to the decline for several days; unusually light put buying above trend means hedges are being "
+        "dropped and dealers buy back their short-stock hedges."
+    )
+    citation: str = (
+        "Pan & Poteshman (2006), The information in option volume for future stock prices, RFS 19(3) 871-908; "
+        "Garleanu, Pedersen & Poteshman (2009), Demand-based option pricing, RFS 22(10) 4259-4299; source "
+        "idea: tailthatwagsdog's QQQ forecast post (X, 2026)"
+    )
+    direction_rule: str = ("short when the newest known equity put/call ratio >= the 90th percentile of the 60 before "
+                           "it and the prior close < its 50-session average; long when <= the 10th percentile and the "
+                           "prior close > its 50-session average")
+    direction_inputs: tuple[str, ...] = ("pc_ratio", "pc_p10", "pc_p90", "prior_close_vs_sma50")
+
+    def series_for(self, instrument: str) -> list[tuple[str, str]]:
+        return [("equity_put_call_ratio", "CBOE")]
+
+    def direction(self, state: dict) -> int:
+        x, trend = state["pc_ratio"], state["prior_close_vs_sma50"]
+        if x >= state["pc_p90"] and trend < 0:
+            return -1
+        if x <= state["pc_p10"] and trend > 0:
+            return 1
+        return 0
+
+    def direction_probe(self) -> tuple[dict, dict]:
+        return ({"pc_ratio": 0.9, "pc_p10": 0.5, "pc_p90": 0.8, "prior_close_vs_sma50": -1, "time_of_day": "15:30"},
+                {"pc_ratio": 0.4, "pc_p10": 0.5, "pc_p90": 0.8, "prior_close_vs_sma50": 1, "time_of_day": "15:30"})
+
+    def signal(self, instrument: str, closes: list[float], known: dict[str, list[tuple]], day: str) -> int | str:
+        (obs,) = known.values()
+        vals = [v for _, v in obs]
+        past = vals[-self.pc_lookback - 1:-1]
+        if len(past) < self.min_history:
+            return "short_history"
+        return self.direction({"pc_ratio": vals[-1], "pc_p10": _percentile(past, 10.0),
+                               "pc_p90": _percentile(past, 90.0),
+                               "prior_close_vs_sma50": _sma_side(closes, self.sma_sessions)})
+
+    def spec(self) -> dict:
+        return {"decision": f"{self.decision_et} ET each session: Cboe equity put/call values GRID had pulled by "
+                            "then (series.py), closes to the prior session",
+                "signal": self.direction_rule, "entry": "closing auction of the decision day",
+                "exit": f"closing auction {self.hold_sessions} sessions later", "overlap": "one position per "
+                "instrument", "skip": f"newest known ratio older than {self.stale_days} days; fewer than "
+                f"{self.min_history} prior values; missing bars; a basis jump",
+                "net": "side x (exit/entry - 1) - two cost floors - short carry on shorts",
+                "always_long_net": "(exit/entry - 1) - the two cost floors",
+                "resampling_unit": "ISO week of entry"}
+
+
+FAMILIES: dict[str, object] = {"IM1": IntradayMomentum(), "EC1": EarningsContamination(),
+                               "RS1": RangeSpikeFade(), "RS2": RangeSpikeFollow(), "OE1": OpenExcursion(),
+                               "DP1": DarkPoolDip(), "SK1": SkewFlatten(), "SK2": PutCallSpike()}
 
 
 #: Modules whose code decides a verdict. Their AST (docstrings dropped, so comments and
@@ -349,7 +932,7 @@ FAMILIES: dict[str, object] = {"IM1": IntradayMomentum(), "EC1": EarningsContami
 #: major.minor (the bootstrap's RNG stream). Any real change to the evaluation path —
 #: rule, trade selection, readiness, data filter, costs, test — changes the hash, and an
 #: open registration is then abandoned rather than judged on code it was not sealed with.
-EVALUATION_MODULES = ("families", "stats", "runner", "data", "policy")
+EVALUATION_MODULES = ("families", "stats", "runner", "data", "policy", "series")
 
 #: Top-level names of this module that sit on no family's evaluation path: the registry.
 #: They and every *other* family's class are left out of a family's hash, so a family
@@ -384,7 +967,10 @@ def code_sha256(family, sources: dict[str, str] | None = None) -> str:
     import numpy
 
     here = Path(__file__).resolve().parent
-    others = frozenset(type(f).__name__ for f in FAMILIES.values()) - {type(family).__name__}
+    # every class on another family's MRO that is not on this one's: other families and the base
+    # classes only they share (RS1/RS2's _RangeSpike, DP1/SK1/SK2's _DailySignal)
+    own = {c.__name__ for c in type(family).__mro__}
+    others = frozenset(c.__name__ for f in FAMILIES.values() for c in type(f).__mro__) - own
     parts = [f"family={family.id}/v{family.version}", f"numpy={'.'.join(numpy.__version__.split('.')[:2])}",
              f"policy={P.policy_sha256()}"]
     for m in EVALUATION_MODULES:
