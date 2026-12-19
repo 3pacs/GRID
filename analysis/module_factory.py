@@ -91,6 +91,18 @@ no other module exists in it, so none is built, ranked, counted or declared. It 
 mixed and the reversed combinations and rank them together as if any could stand for the idea. A name the other terms
 do not generate is refused.
 
+Raw-sign rule. ``raw_sign_features`` lists features of the run that also get the rule ``raw<0``
+(:data:`RAW_SIGN_RULE`): it fires when the feature's own raw value at the decision is known and strictly below zero.
+It is not a z rule and reads no z history: zero does not fire, and a value that is not known (missing or not a finite
+number) is neither negative nor not negative, so it does not fire either and is counted apart
+(``coverage["raw_sign"]``); for a feature listed here such a value is not known to its z rules or their history either. It is allowed only for a
+feature that declares what its sign means (:data:`RAW_SIGN`) and refused for every other. Its modules are generated
+after the feature's z rules, alone and inside its pairs, and are counted, ranked and bounded like any module; in a
+pair the other feature keeps its own rule and its own history requirement. The name cannot be read as a z rule: a
+reader that takes a threshold from ``raw<0`` fails instead of running at a wrong one (:func:`rule_condition`). A
+live slot's rule holds a z operator and a threshold, so no live family can carry this rule: a selected raw-sign
+module is research-only, as a selected pair is.
+
 Factory 4 (3pacs/GRID#1158) adds the options-positioning class (:data:`OPTIONS_SPECS`), built by
 :mod:`analysis.factory_options` through the live GEX Levels page's own book function (gex
 ``levels.horizon_book`` / ``levels.position_levels``, vendored byte for byte and hash-pinned):
@@ -533,6 +545,10 @@ REGISTRY = {**{f: {**s, "class": "price", "kind": "level"} for f, s in SPECS.ite
 KNOWN_FEATURES = tuple(REGISTRY)
 FLAGS = frozenset(f for f, s in REGISTRY.items() if s["kind"] == "flag")
 PAIR = "&"  # joins the two features, and their two rules, in the name of a two-feature module
+RAW_SIGN_RULE = "raw<0"  # the raw-sign rule's name: the raw value is known and strictly below zero (no z, no history)
+RAW_SIGN = {  # the features that declare what the sign of their raw value means; the raw-sign rule is refused elsewhere
+    "NGEX": "below zero: net modeled gamma is negative under the assumed dealer sign (dealers long calls, short puts)",
+}
 PAIR_CLASS = "pair:"  # a two-feature module's class: "pair:" + its two feature classes, sorted, joined by "+"
 
 
@@ -599,6 +615,7 @@ class RunFile:
     pair_z_thresholds: tuple[float, ...] = ()  # the thresholds inside pairs; empty means z_thresholds
     singles: bool = True  # False: the run's modules are its pairs only (its features are then read, not tested alone)
     only_modules: tuple[str, ...] = ()  # when set: the run tests exactly these of the names its other terms generate
+    raw_sign_features: tuple[str, ...] = ()  # features that also get the raw<0 rule; each must declare a sign (RAW_SIGN)
 
     @classmethod
     def from_dict(cls, value: dict) -> RunFile:
@@ -607,7 +624,7 @@ class RunFile:
         if unknown:
             raise RunFileError(f"unknown run file keys: {sorted(unknown)}")
         tuples = ("decision_times", "horizons", "features", "z_thresholds", "sides", "skip_windows", "pair_z_thresholds",
-                  "only_modules")
+                  "only_modules", "raw_sign_features")
         pairs = value.get("pairs", ())
         if not isinstance(pairs, (list, tuple)) or any(
                 not isinstance(p, (list, tuple)) or len(p) != 2 or not all(isinstance(f, str) for f in p) for p in pairs):
@@ -699,6 +716,14 @@ class RunFile:
         self._check_threshold_names(self.pair_z_thresholds)
         if not isinstance(self.singles, bool) or (not self.singles and not self.pairs):
             raise RunFileError("singles is true or false; a run without singles needs pairs")
+        signed = self.raw_sign_features
+        if any(not isinstance(f, str) for f in signed) or len(set(signed)) != len(signed) or \
+                set(signed) - set(self.features):
+            raise RunFileError("raw_sign_features names, each once, features of this run's features")
+        for f in signed:
+            if f not in RAW_SIGN:
+                raise RunFileError(f"{f} does not declare a sign: the {RAW_SIGN_RULE} rule is refused for it "
+                                   f"(features that declare one: {sorted(RAW_SIGN)})")
         generated = self._generated_modules()
         if any(not isinstance(m, str) for m in self.only_modules) or len(set(self.only_modules)) != len(self.only_modules) \
                 or set(self.only_modules) - set(generated):
@@ -746,7 +771,9 @@ class RunFile:
 
     def modules(self) -> tuple[str, ...]:
         """Signal names, the same in every family: feature | z rule | side; a flag feature's rule is ``on``
-        (it fires when the flag is 1). After the one-feature modules come the two-feature ones,
+        (it fires when the flag is 1), and a feature in ``raw_sign_features`` has, after its z rules, the rule
+        :data:`RAW_SIGN_RULE` (its raw value is known and below zero). After the one-feature modules come the
+        two-feature ones,
         ``A&B | ruleA&ruleB | side``: every rule of A with every rule of B (at ``pair_z_thresholds`` when set);
         such a module fires only when both rules hold at the same decision. With ``only_modules`` the run tests
         exactly the names listed, in this order, and no other module exists in it: none is built, ranked or counted."""
@@ -764,10 +791,14 @@ class RunFile:
             else:
                 out += [f"{f}|z{op}{k:g}|{side}" for k in self.z_thresholds for op in (">=", "<=")
                         for side in self.sides]
+            if f in self.raw_sign_features:
+                out += [f"{f}|{RAW_SIGN_RULE}|{side}" for side in self.sides]
         ks = self.pair_z_thresholds or self.z_thresholds
 
         def rules(f):
-            return ["on"] if f in FLAGS else [f"z{op}{k:g}" for k in ks for op in (">=", "<=")]
+            if f in FLAGS:
+                return ["on"]
+            return [f"z{op}{k:g}" for k in ks for op in (">=", "<=")] + [RAW_SIGN_RULE] * (f in self.raw_sign_features)
 
         for a, b in self.pairs:
             out += [f"{a}{PAIR}{b}|{ra}{PAIR}{rb}|{side}" for ra in rules(a) for rb in rules(b) for side in self.sides]
@@ -780,6 +811,34 @@ class RunFile:
         """The symbols whose bars the run's features read, SPY first."""
         need = {s for f in self.features for s in REGISTRY[f]["symbols"]}
         return tuple(s for s in SYMBOLS if s == "SPY" or s in need)
+
+
+def rule_condition(rule: str) -> tuple[str, float | None]:
+    """One rule of a module name as ``(kind, threshold)``: ``("on", None)`` for a flag, ``("z>=", k)`` or
+    ``("z<=", k)`` for a z rule (``z<=k`` holds at z <= -k), ``(RAW_SIGN_RULE, None)`` for the raw-sign rule. Any
+    other text is refused: a rule is never read as a z rule because its fourth character onwards looks like a
+    number, and a z threshold is taken only when it is finite and in (0, :data:`Z_CAP`], as every generated name
+    is."""
+    if rule == "on":
+        return "on", None
+    if rule == RAW_SIGN_RULE:
+        return RAW_SIGN_RULE, None
+    if rule[:3] in ("z>=", "z<="):
+        try:
+            k = float(rule[3:])
+        except ValueError:
+            k = math.nan
+        if math.isfinite(k) and 0 < k <= Z_CAP:
+            return rule[:3], k
+    raise RunFileError(f"{rule!r} is not a rule: 'on', 'z>=k', 'z<=k' or {RAW_SIGN_RULE!r}")
+
+
+def raw_negative(value) -> bool | None:
+    """The raw-sign reading of one raw value: True strictly below zero, False at zero or above, None when the
+    value is not known (missing or not a finite number). None is not False: it is counted apart, and neither fires."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value < 0
 
 
 def _minutes(hm: str) -> int:
@@ -1147,12 +1206,13 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
     parsed = []
     for name in modules:
         feature, rule, side = name.split("|")
-        conds = tuple((f, None if r == "on" else float(r[3:]), r[1:3] == ">=")
-                      for f, r in zip(feature.split(PAIR), rule.split(PAIR), strict=True))
+        conds = tuple((f, *rule_condition(r)) for f, r in zip(feature.split(PAIR), rule.split(PAIR), strict=True))
         parsed.append((name, conds, side))
     families = {f: [] for f in run.families()}
     skipped_no_label = skipped_no_scale = 0
     diag = {(f, t): {"rows": 0, "z": 0, "raw_by_year": {}, "z_by_year": {}} for f in run.features for t in run.decision_times}
+    sign = {(f, t): {"negative": 0, "not_negative": 0, "not_known": 0}
+            for f in run.raw_sign_features for t in run.decision_times}
     prev_day = None
     for day in days:
         session = sessions[day]
@@ -1237,6 +1297,11 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
             if macro_wanted:
                 raw.update(macro.features_at(day, decided, macro_wanted, prior_day=prior_day))
             raw = {f: raw.get(f) for f in run.features}
+            for f in run.raw_sign_features:
+                # A value the raw-sign rule calls not known is not known to any rule: it is set aside here, once,
+                # before the z, the z history and the diagnostics, so the feature's own z rules cannot fire on it.
+                if raw_negative(raw[f]) is None:
+                    raw[f] = None
             z = {f: None if f in FLAGS else robust_z(raw[f], history[(f, t)]) for f in run.features}
             for f in run.features:
                 d = diag[(f, t)]
@@ -1249,17 +1314,21 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
                     d["z"] += 1
                 if z[f] is not None:
                     d["z_by_year"].setdefault(day[:4], []).append(z[f])
+            for f in run.raw_sign_features:
+                sign[(f, t)][{True: "negative", False: "not_negative", None: "not_known"}[raw_negative(raw[f])]] += 1
             entry_bar = _hm(_minutes(t) + 1)
             entry = session.bars[entry_bar][0] if entry_bar in session.bars else None
             signals = {}
             for name, conds, side in parsed:
                 fires = True
-                for feature, k, ge in conds:  # one condition, or two that must both hold
-                    if k is None:
+                for feature, kind, k in conds:  # one condition, or two that must both hold
+                    if kind == "on":
                         fires = raw[feature] == 1.0
+                    elif kind == RAW_SIGN_RULE:  # the raw value's own sign: no z, no history; unknown does not fire
+                        fires = raw_negative(raw[feature]) is True
                     else:
                         zf = z[feature]
-                        fires = zf is not None and (zf >= k if ge else zf <= -k)
+                        fires = zf is not None and (zf >= k if kind == "z>=" else zf <= -k)
                     if not fires:
                         break
                 signals[name] = {"value": SIDES[side] if fires else None, "known_at": decided.isoformat()}
@@ -1340,6 +1409,9 @@ def build_rows(sessions: dict[str, Session], run: RunFile, calendar: FactoryCale
             }
             for (f, t), d in diag.items()
         },
+        **({"raw_sign": {"rule": RAW_SIGN_RULE, "declared": {f: RAW_SIGN[f] for f in run.raw_sign_features},
+                         "decisions": {f"{f}@{t}": counts for (f, t), counts in sign.items()}}}
+           if run.raw_sign_features else {}),
     }
     return families, coverage
 
