@@ -39,6 +39,12 @@ from ingestion.altdata.quiverquant_identity import (
     feed_source_id_sql,
     is_calendar_dated_leftover,
 )
+from evaluation.prices import (
+    DAILY_SIGNAL_SPOT,
+    closed_session_on_or_before,
+    session_close,
+    session_on_or_before,
+)
 from ingestion.altdata import quiverquant_transactions as tx
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
@@ -139,9 +145,8 @@ _SPOT_PRICE_KEYS: tuple[str, ...] = (
 # shares spelled BRK.A instead of BRK-A). The guards below keep the live
 # fetch to symbols yfinance can serve, remember dead symbols for a while,
 # and bound the raw_series lookup so it never walks the whole hypertable.
-
-#: How far back from the target date a stored close may be and still count.
-PRICE_LOOKBACK_DAYS: int = 45
+# Since 2026-12-09 that bound is one session: ``_get_price_near_date`` reads
+# nothing dated before the session its target date names.
 
 #: How long a symbol that returned no data stays out of the live fetch.
 YF_NO_DATA_TTL_HOURS: int = 72
@@ -190,20 +195,35 @@ def _remember_yf_no_data(sym: str, now: datetime | None = None) -> None:
     _YF_NO_DATA[sym] = now or datetime.now(timezone.utc)
 
 
-def _last_close(frame: Any, target_date: date) -> float | None:
+def _last_close(
+    frame: Any, target_date: date, not_before: date | None = None,
+) -> float | None:
     """Pick the last close at or before *target_date* from a yfinance frame.
+
+    With *not_before*, only bars dated from it to *target_date* count and a
+    frame with none of them gives ``None``: no other bar stands in, and a
+    frame whose dates cannot be read is refused.
 
     Handles both the flat and the multi-level (ticker-keyed) column layouts
     yfinance produces, and never calls ``float`` on a Series.
     """
     if frame is None or getattr(frame, "empty", True):
         return None
-    try:
-        valid = frame[frame.index.date <= target_date]  # type: ignore[union-attr]
-    except Exception:  # noqa: BLE001 — index without .date (unit tests, odd frames)
-        valid = frame
-    if getattr(valid, "empty", False):
-        valid = frame
+    if not_before is not None:
+        try:
+            days = frame.index.date  # type: ignore[union-attr]
+            valid = frame[(days >= not_before) & (days <= target_date)]
+        except Exception:  # noqa: BLE001 — undated frame: cannot prove the bar's day
+            return None
+        if getattr(valid, "empty", True):
+            return None
+    else:
+        try:
+            valid = frame[frame.index.date <= target_date]  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001 — index without .date (unit tests, odd frames)
+            valid = frame
+        if getattr(valid, "empty", False):
+            valid = frame
     if "Close" not in valid.columns:
         return None
     close = valid["Close"]
@@ -565,28 +585,54 @@ def _get_price_near_date(
     engine: Engine, ticker: str, target_date: date,
     as_of: datetime | None = None,
 ) -> float | None:
-    """Get the closing price at or before *target_date*, as known at *as_of*.
+    """Get the last close known at *as_of* for the session *target_date* names.
 
-    Point-in-time bounded on both axes: every candidate row has
-    ``obs_date <= target_date`` (no close from after the day we are
-    pricing) and ``pull_timestamp <= as_of`` (no row that landed after the
-    caller's decision instant). *as_of* defaults to now, which is what the
-    outcome scorer wants — the cycle's start time, so a re-run reproduces
-    the same closes.
+    That session is the latest NYSE session on or before *target_date* that
+    had closed by *as_of*: *target_date* itself, the session before a
+    weekend or holiday, or the session before one that is still open. It is
+    never more than ``evaluation.prices.SESSION_MAX_GAP_DAYS`` before
+    *target_date*, and no older session ever stands in for it. Before
+    2026-12-09 the newest options_daily_signals row dated on or before
+    *target_date* answered, however old: a ticker whose days this reader
+    cannot see (``store.options_provenance``) was priced weeks back, ahead
+    of the real close.
 
-    Checks (in order):
-      1. options_daily_signals.spot_price
-      2. raw_series YF close data (latest vintage pulled by *as_of*)
-      3. yfinance live fetch (last resort, closes <= target_date only)
+    Point-in-time bounded on both axes: nothing dated after *target_date*
+    is read (nothing after the session, when the target's own session is
+    still open), and nothing pulled after *as_of*. *as_of* defaults to now,
+    which is what the outcome scorer wants — the cycle's start time, so a
+    re-run reproduces the same closes.
+
+    Checks, all for that session (in order):
+      1. its completed close (raw_series, as traded)
+      2. its own options_daily_signals row (an intraday capture, not the close)
+      3. raw_series YF close dated from the session to the target (latest
+         vintage pulled by *as_of*; a later date exists only for instruments
+         that print on non-NYSE days)
+      4. yfinance live fetch (last resort, the same dates only)
     """
     as_of = as_of or datetime.now(timezone.utc)
+    session = closed_session_on_or_before(target_date, as_of)
+    if session is None:
+        return None
+    # A target whose own session is still open names the session before it,
+    # and nothing dated after that session is read.
+    newest = target_date if session == session_on_or_before(target_date) else session
     with engine.connect() as conn:
+        close = session_close(conn, ticker, session, as_of_ts=as_of)
+        if close is not None:
+            return close
+
         row = conn.execute(visible_sql("""
             SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
-            ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "d": target_date}).fetchone()
+            WHERE ticker = :t AND signal_date = :d AND spot_price > 0
+            LIMIT 1
+        """), {"t": ticker, "d": session}).fetchone()
         if row:
+            log.debug(
+                "{t} {d}: no completed close on record, priced at the day's own "
+                "options capture ({b})", t=ticker, d=session, b=DAILY_SIGNAL_SPOT,
+            )
             return float(row[0])
 
         # Bounded on both sides: raw_series is a hypertable and an open
@@ -599,19 +645,23 @@ def _get_price_near_date(
             ORDER BY obs_date DESC, pull_timestamp DESC LIMIT 1
         """), {
             "sid": f"YF:{ticker}:close",
-            "d": target_date,
-            "lo": target_date - timedelta(days=PRICE_LOOKBACK_DAYS),
+            "d": newest,
+            "lo": session,
             "as_of": as_of,
         }).fetchone()
         if row:
             return float(row[0])
 
     # Last resort — live yfinance
-    return _fetch_yfinance_price(ticker, target_date)
+    return _fetch_yfinance_price(ticker, newest)
 
 
 def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
-    """Fetch price from yfinance. Graceful degradation if unavailable.
+    """Fetch the close of the session *target_date* names from yfinance.
+
+    Only a bar dated from that session (the latest NYSE session on or before
+    *target_date*) to *target_date* counts; with none, ``None``. Graceful
+    degradation if unavailable.
 
     Skips symbols yfinance cannot serve and symbols that returned no data
     within ``YF_NO_DATA_TTL_HOURS``; silences yfinance's own error logger so
@@ -643,7 +693,9 @@ def _fetch_yfinance_price(ticker: str, target_date: date) -> float | None:
             sym, start=str(start), end=str(end), progress=False,
             auto_adjust=False,
         )
-        price = _last_close(df, target_date)
+        price = _last_close(
+            df, target_date, not_before=session_on_or_before(target_date) or target_date,
+        )
         if price is None:
             _remember_yf_no_data(sym, now)
         return price

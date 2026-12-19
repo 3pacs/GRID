@@ -168,9 +168,10 @@ class TestPriceGuards:
         engine = _engine(conn)
         target = date(2026, 9, 1)
         assert ts._get_price_near_date(engine, "MACRO", target) is None
-        raw_sql, params = next((s, p) for s, p in conn.calls if "FROM raw_series" in s)
-        assert "obs_date >= :lo" in raw_sql
-        assert params["lo"] == target - timedelta(days=ts.PRICE_LOOKBACK_DAYS)
+        raw_sql, params = next((s, p) for s, p in conn.calls if "obs_date >= :lo" in s)
+        assert "FROM raw_series" in raw_sql
+        # One session, not 45 days: 2026-09-01 is a Tuesday (tests/test_close_readers_own_day.py).
+        assert params["lo"] == target == params["d"]
 
 
 class TestScorePendingMemo:
