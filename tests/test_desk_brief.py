@@ -989,8 +989,8 @@ def test_calendar_flow_events_blackout_and_ended_lists():
             "release_coverage": {"status": "partial", "ended": ["cpi", "nfp", "ppi"]}}
     late = B.SessionTimes(date(2026, 12, 1), z("2026-12-01T14:30:00Z"), z("2026-12-01T21:00:00Z"))
     sec = S.calendar(late, z("2026-12-01T12:00:00Z"), flow_events=flow, record_day="2026-11-30")
-    assert _flow_line(sec) == ["flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-30), "
-                               "2026-12-01 to 2026-12-14: none"]
+    assert _flow_line(sec) == [("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-30), "
+                                "2026-12-01 to 2026-12-14: none")]
     assert "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)" in sec.lines
     assert ("release lists with no later date, as of the record for session 2026-11-30 (partial): cpi, nfp, ppi"
             in sec.lines)
