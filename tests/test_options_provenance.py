@@ -642,6 +642,185 @@ def test_only_the_oracle_engine_turns_on_the_private_use_flag() -> None:
     assert users == {"oracle/engine.py": 2}
 
 
+# ── Consumers whose output reaches only the owner (2026-12-17) ────────
+
+
+@pytest.mark.parametrize("value,on", [(None, True), ("", True), ("private-use", True), ("0", True),
+                                      ("off", False), (" Off ", False)])
+def test_owner_only_switch_is_on_unless_the_operator_turns_it_off(monkeypatch, value, on) -> None:
+    if value is None:
+        monkeypatch.delenv(op.OWNER_SCHWAB_ENV, raising=False)
+    else:
+        monkeypatch.setenv(op.OWNER_SCHWAB_ENV, value)
+    assert op.owner_only_reads_schwab() is on
+    assert op.include_schwab_rows(op.owner_only_reads_schwab()) is on
+
+
+def _production_sources() -> dict[str, str]:
+    out = {}
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT).as_posix()
+        if (rel.split("/")[0] in {"tests", "migrations", ".git", ".venv", "venv", "node_modules"}
+                or "site-packages" in rel):
+            continue
+        out[rel] = path.read_text(encoding="utf-8", errors="ignore")
+    return out
+
+
+def test_only_owner_only_consumers_turn_on_the_owner_flag() -> None:
+    """owner_only_reads_schwab() admits Schwab rows, so each call site is listed here.
+
+    Adding one means showing that nothing it writes reaches a non-admin reader: no route, publication,
+    chat context or stored-and-served table.
+    """
+    import ast
+
+    users: dict[str, int] = {}
+    for rel, source in _production_sources().items():
+        if rel == "store/options_provenance.py":
+            continue
+        if "owner_only_reads_schwab" not in source and "OWNER_SCHWAB" not in source:
+            continue
+        uses = sum(1 for node in ast.walk(ast.parse(source))
+                   if (isinstance(node, ast.Name) and node.id in {"owner_only_reads_schwab", "OWNER_SCHWAB_OFF"})
+                   or (isinstance(node, ast.Attribute)
+                       and node.attr in {"owner_only_reads_schwab", "OWNER_SCHWAB_OFF"}))
+        if uses:
+            users[rel] = uses
+        assert "GRID_OWNER_SCHWAB" not in source, f"{rel} reads the owner switch directly"
+    # The forced-flow briefing: the one call in check_gamma_regime.
+    assert users == {"intelligence/forced_flow_monitor.py": 1}
+
+
+def test_nothing_else_reads_the_forced_flow_briefings() -> None:
+    """The briefing is built from Schwab rows, so its table must stay unread by anything served.
+
+    A new reader of ``forced_flow_briefings`` (a route, a digest, chat context, a publication) fails here:
+    either it is admin-only or owner-only and is added to this list with that shown, or the briefing has
+    to store its Schwab-derived numbers where that reader cannot see them.
+    """
+    readers = sorted(rel for rel, source in _production_sources().items()
+                     if "forced_flow_briefings" in source and rel != "store/options_provenance.py")   # its docstring
+    assert readers == ["intelligence/forced_flow_monitor.py"]
+
+
+def test_hermes_calls_the_reduced_entry_point_and_nothing_else_runs_the_cycle() -> None:
+    """Hermes stores its tasks' return values in analytical_snapshots, which API routes serve.
+
+    ``run_forced_flow_cycle`` returns the reduced summary of a private-use briefing;
+    ``forced_flow_cycle`` returns everything. Only the former may be called outside the monitor.
+    """
+    full = re.compile(r"(?<![A-Za-z_])forced_flow_cycle\b")
+    callers = sorted(rel for rel, source in _production_sources().items()
+                     if rel != "intelligence/forced_flow_monitor.py" and full.search(source))
+    assert callers == []
+    hermes = (ROOT / "scripts" / "hermes_operator.py").read_text(encoding="utf-8")
+    assert "from intelligence.forced_flow_monitor import run_forced_flow_cycle" in hermes
+
+
+# ── The owner's other surfaces, traced 2026-12-17: none is switched ───
+#
+# Each was checked against the same test as the forced-flow briefing: does anything it writes reach a
+# contributor, a publication or a language model's context? Each fails it, so each stays on the filtered
+# read. The reason is the value; deploy/systemd/README.md (GRID_OWNER_SCHWAB) has the full trace.
+
+LEFT_FILTERED = {
+    "alerts/hundredx_digest.py": (
+        "e-mail to the owner's mailbox, but every card goes through an LLM review prompt first, the run "
+        "updates options_daily_signals.spot_price and writes raw_series, and the digest is switched off"),
+    "ollama/dealer_flow_briefing.py": (
+        "the positioning data becomes an LLM prompt, and the stored briefing is served to any signed-in "
+        "user by GET /api/v1/derivatives/flow-narrative"),
+    "ollama/market_briefing.py": (
+        "LLM prompt; stored in market_briefings and served by /api/v1/ollama to any signed-in user"),
+    "physics/dealer_gex_daily.py": (
+        "writes dealer_gex_daily, which the god view (/api/v1/godview) and the market-state record read"),
+    "paper_log/gex_levels/chain.py": (
+        "frozen pre-registered paper log (its code is pinned by hash on grid-svr): another chain source is "
+        "an amendment to the registration, not a read switch"),
+    "paper_log/gex_levels/tested_walls.py": "the same paper log (Amendment 1 tested walls)",
+    "paper_log/gex_levels/engine_adapter.py": "the same paper log (its dealer-gamma engine)",
+    "paper_log/gex_batch_replay.py": (
+        "a replay receipt printed for review evidence, with no private-use label; it refuses a Schwab "
+        "batch on purpose (test_gex_batch_replay_resolves_public_yahoo_batch_and_refuses_schwab_on_mixed_day)"),
+}
+
+
+@pytest.mark.parametrize("rel", sorted(LEFT_FILTERED))
+def test_owner_surfaces_left_filtered_have_no_way_to_admit_schwab_rows(rel: str) -> None:
+    """These modules build their readers with no ``include_schwab`` at all, so the default (excluded) holds.
+
+    Switching one means redoing its trace first: show that what it writes reaches only the owner, mark
+    what it stores as private-use, pin the tables it writes, and move it from this list to the allowlist
+    above.
+    """
+    source = (ROOT / rel).read_text(encoding="utf-8")
+    assert "include_schwab" not in source and "reads_schwab" not in source, LEFT_FILTERED[rel]
+
+
+def test_the_left_filtered_statements_carry_the_filter() -> None:
+    """The statements those modules compile at import are the filtered ones, with ``:schwab_from`` bound."""
+    from ollama import dealer_flow_briefing
+    from paper_log import gex_batch_replay
+    from paper_log.gex_levels import chain, tested_walls
+
+    for statement in (chain._SELECT_LATEST_COMPLETE_BATCH, tested_walls._CHAIN_QUERY,
+                      gex_batch_replay._BATCH_QUERY, gex_batch_replay._BATCH_CHAIN_QUERY):
+        sql = str(statement)   # some are TextualSelect (typed columns), which has no .text
+        assert "schwab_pb" in sql and ":schwab_from" in sql
+    assert dealer_flow_briefing.LATEST_DAILY_SIGNALS == op.LATEST_DAILY_SIGNALS
+
+
+#: Every call outside ``tests/`` that admits Schwab rows with a literal ``True`` instead of a viewer's
+#: flag or one of the two switches. All of them are the owner's view by the decision of 2026-11-23, made
+#: before the owner-only switch existed, and none is moved under it here (see the README section).
+OWNER_VIEW_LITERALS = {
+    # The Oracle forward-health counts behind the Hermes alert e-mail (owner's mailbox) and its check
+    # script: how many forward predictions exist, private-use ones included. No options row is read.
+    "scripts/hermes_operator.py": 2,
+    "scripts/oracle_forward_health_check.py": 1,
+    # The daily layout, written to the owner's private vault and labelled schwab-private: the same
+    # forward-health counts, the owner's GEX read, and the owner's view of oracle_predictions. Its
+    # output is read by language models by design (the owner's cloud morning routine), so it rests on
+    # its own decision and not on owner_only_reads_schwab(); nothing served imports it
+    # (tests/test_daily_layout_guard.py).
+    "analysis/daily_layout.py": 3,
+}
+
+_SCHWAB_FLAG_TAKERS = {"visible_sql", "visible_sql_text", "oracle_predictions_from", "include_schwab_rows"}
+
+
+def _literal_true(node: Any) -> bool:
+    import ast
+
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def test_a_literal_true_admits_schwab_rows_only_at_the_listed_sites() -> None:
+    """A new ``include_schwab=True`` (or ``visible_sql(sql, True)``) in production code fails here.
+
+    A request passes the viewer's flag (``viewer_is_admin``); the Oracle and the owner-only consumers
+    pass their switch. A literal is neither, so each one is counted and explained above.
+    """
+    import ast
+
+    found: dict[str, int] = {}
+    for rel, source in _production_sources().items():
+        if "True" not in source or not ("include_schwab" in source or any(n in source for n in _SCHWAB_FLAG_TAKERS)):
+            continue
+        count = 0
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", getattr(node.func, "attr", None))
+            count += sum(1 for kw in node.keywords if kw.arg == "include_schwab" and _literal_true(kw.value))
+            if name in _SCHWAB_FLAG_TAKERS:
+                count += sum(1 for arg in node.args if _literal_true(arg))
+        if count:
+            found[rel] = count
+    assert found == OWNER_VIEW_LITERALS
+
+
 # ── The engine tags what it built from Schwab rows ────────────────────
 
 

@@ -11,9 +11,12 @@ Every morning Hermes runs this and emits a briefing answering five questions:
                   observation dates.)
     3. THRESHOLDS: How close is spot to (a) the gamma flip, (b) the put
                   wall, (c) the call wall? Is realized vol > implied?
-    4. WATERFALL RISK SCORE: count of independent forced-flow conditions
-                  currently tripped (0-5). Score >= 2 fires a waterfall
-                  warning into alerts/waterfall_watch.py.
+    4. WATERFALL RISK SCORE: count of the four independent forced-flow
+                  conditions currently tripped (0-4). The fifth check,
+                  short gamma with a catalyst within 3 Sessions, combines
+                  two of them: it is reported as the compound setup and is
+                  not counted. A score >= 2 opens an alert episode in
+                  alerts/waterfall_watch.py (see "When an e-mail is sent").
     5. POSTURE:   Recommended standing discipline for the day in
                   LEVER / CONDITION / INVALIDATION format.
 
@@ -24,6 +27,45 @@ GEX (that lives in physics/dealer_gamma.py).
 Designed to be called by hermes_operator.run_intelligence_tasks once a day;
 Hermes runs it at 06:00-06:40 UTC (01:00-02:40 New York time), and the
 window's reference day is the New York date.
+
+When an e-mail is sent (2026-12-17). Until then every run with a score of
+2 or more sent one: every day from 2026-12-02 to 12-17, and three on a day
+Hermes restarted three times in the run window. Now the briefing is compared
+with the briefings already stored in ``forced_flow_briefings``:
+
+* a score of 2 or more with no open episode sends an alert;
+* inside an episode another alert goes out only when it got worse than the
+  last one sent: more conditions tripped, the compound setup newly on, or
+  the regime newly SHORT_GAMMA;
+* the first usable briefing back under 2 sends one "cleared" e-mail and
+  ends the episode;
+* a briefing with an unknown regime, or built on an options chain that
+  misses a completed Session, sends nothing and neither opens nor ends an
+  episode: it is not evidence either way.
+
+The state is read from the table, so a restart cannot resend. The briefing
+is stored before anything is sent, with the e-mail marked "pending", in one
+transaction that one run at a time may hold (:func:`reserve_briefing`): two
+overlapping runs cannot both see "nothing sent yet". After the send the row
+is marked with what the mail relay answered. A row left "pending" (the
+process died, or the mark could not be written) or "uncertain" (the
+connection broke while the message was going out) counts as sent and is not
+sent again; nothing reconciles it with the relay afterwards. Only "not_sent"
+(the relay refused, or mail is off: nothing went out) is tried again by the
+next run. If the table cannot be read or written, nothing is sent.
+
+Options chain. The briefing goes only to the owner (the e-mail to the
+owner's alert mailbox; nothing else reads ``forced_flow_briefings``), so it
+reads Schwab captures too (``store.options_provenance.owner_only_reads_schwab``,
+owner decision 2026-12-17). Its numbers leave this module in those two places
+only. Hermes stores what ``run_forced_flow_cycle`` returns in
+``analytical_snapshots``, which ``/hermes-status`` and the snapshots routes
+serve, so for a private-use briefing that return value and the log line carry
+no regime, score, condition or reason (:func:`hermes_cycle_summary`). Without them it had one Yahoo chain a day, taken
+seven minutes after the open, and an older one on days that capture missed.
+The spot the profile is computed at is the close before the chain's capture
+(``physics/dealer_gamma``), so with a closing chain it is one Session behind
+the chain; the briefing carries its date.
 
 Calendar sources (D0 gap G12):
 
@@ -68,7 +110,19 @@ GAMMA_FLIP_PROXIMITY_PCT = 1.5      # spot within X% of flip = threshold tripped
 WALL_PROXIMITY_PCT = 2.0            # spot within X% of put/call wall
 REALIZED_IMPLIED_PREMIUM_PCT = 20.0  # realized > implied by this much = short-gamma confirm
 OPEX_WEEK_LOOKAHEAD_DAYS = 10       # how far out to scan the calendar, in XNYS Sessions
-WATERFALL_ALERT_THRESHOLD = 2       # >= N tripped conditions triggers alert
+WATERFALL_ALERT_THRESHOLD = 2       # >= N of the independent conditions tripped opens an alert episode
+#: Short gamma AND a catalyst within 3 Sessions: a combination of two other checks, reported, never counted.
+COMPOUND_CONDITION = "compound_regime_catalyst"
+#: Completed Sessions the options chain may miss before the briefing stops alerting on it.
+CHAIN_MAX_SESSIONS_BEHIND = 0
+# pg_advisory_xact_lock key (signed 63-bit): one run at a time decides and reserves an alert.
+ALERT_LOCK_KEY = int.from_bytes(hashlib.sha256(b"forced_flow_briefings.alert").digest()[:8], "big") & 0x7FFFFFFFFFFFFFFF
+# What a row's alert record says of its e-mail. Everything but these two counts as sent.
+DELIVERY_NONE = "none"              # no e-mail was due
+DELIVERY_NOT_SENT = "not_sent"      # the relay refused it, or mail is off: nothing went out
+DELIVERY_BY_OUTCOME = {"sent": "sent", "failed": DELIVERY_NOT_SENT}   # anything else: "uncertain"
+#: Stored briefings read back to decide whether an e-mail is due (about two months of daily runs).
+ALERT_HISTORY_ROWS = 60
 
 
 ET = ZoneInfo("America/New_York")
@@ -153,6 +207,9 @@ class GammaRegimeSnapshot:
     call_wall: float | None
     aggregate_gex: float
     snapshot_date: str
+    chain_completed_at: str | None = None   # when the options capture behind the profile completed (UTC)
+    spot_obs_date: str | None = None        # the day of the close the profile was computed at
+    schwab_private: bool = False            # read with Schwab captures admitted: owner's private use only
 
     def flip_distance_pct(self) -> float | None:
         if self.gamma_flip is None or self.spot <= 0:
@@ -218,6 +275,12 @@ class MorningBriefing:
     posture: dict[str, str]         # LEVER / CONDITION / THESIS / INVALIDATION
     early_closes: list[dict[str, str]] = field(default_factory=list)
     calendar: dict[str, Any] = field(default_factory=dict)   # which calendars the window was counted on
+    chain: dict[str, Any] = field(default_factory=dict)      # the options chain's day, capture time and age
+    alert: dict[str, Any] = field(default_factory=dict)      # what was e-mailed from this briefing, and why
+
+    @property
+    def compound_setup(self) -> bool:
+        return any(t.name == COMPOUND_CONDITION and t.tripped for t in self.thresholds)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -226,6 +289,8 @@ class MorningBriefing:
             "upcoming_events": [e.to_dict() for e in self.upcoming_events],
             "early_closes": self.early_closes,
             "calendar": self.calendar,
+            "chain": self.chain,
+            "alert": self.alert,
             "thresholds": [t.to_dict() for t in self.thresholds],
             "waterfall_risk_score": self.waterfall_risk_score,
             "posture": self.posture,
@@ -235,27 +300,31 @@ class MorningBriefing:
 # ── Table Setup ──────────────────────────────────────────────────────────
 
 
+def _create_tables(conn: Any) -> None:
+    conn.execute(text("""
+        CREATE TABLE IF NOT EXISTS forced_flow_briefings (
+            id SERIAL PRIMARY KEY,
+            generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            regime TEXT NOT NULL,
+            spot DOUBLE PRECISION,
+            gamma_flip DOUBLE PRECISION,
+            waterfall_risk_score INTEGER NOT NULL,
+            tripped_conditions TEXT[],
+            upcoming_events JSONB,
+            posture JSONB,
+            full_briefing JSONB NOT NULL
+        )
+    """))
+    conn.execute(text("""
+        CREATE INDEX IF NOT EXISTS idx_forced_flow_briefings_generated_at
+        ON forced_flow_briefings (generated_at DESC)
+    """))
+
+
 def _ensure_tables(engine: Engine) -> None:
     """Create forced_flow_briefings table if it does not exist."""
     with engine.begin() as conn:
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS forced_flow_briefings (
-                id SERIAL PRIMARY KEY,
-                generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                regime TEXT NOT NULL,
-                spot DOUBLE PRECISION,
-                gamma_flip DOUBLE PRECISION,
-                waterfall_risk_score INTEGER NOT NULL,
-                tripped_conditions TEXT[],
-                upcoming_events JSONB,
-                posture JSONB,
-                full_briefing JSONB NOT NULL
-            )
-        """))
-        conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS idx_forced_flow_briefings_generated_at
-            ON forced_flow_briefings (generated_at DESC)
-        """))
+        _create_tables(conn)
 
 
 # ── Calendar Computation ─────────────────────────────────────────────────
@@ -423,6 +492,7 @@ def check_gamma_regime(engine: Engine) -> GammaRegimeSnapshot:
     """Read current dealer positioning from physics/dealer_gamma."""
     try:
         from physics.dealer_gamma import DealerGammaEngine
+        from store.options_provenance import owner_only_reads_schwab
     except Exception as exc:
         log.warning("dealer_gamma import failed: {e}", e=str(exc))
         return GammaRegimeSnapshot(
@@ -438,8 +508,13 @@ def check_gamma_regime(engine: Engine) -> GammaRegimeSnapshot:
     # the five waterfall conditions need the regime, so no alert could fire.
     # SPY is the only ticker with a verified spot receipt, and the market
     # proxy the briefing reports.
+    #
+    # Schwab captures are admitted: this briefing reaches only the owner (see
+    # the module docstring). Every number it stores is then private-use, and
+    # the snapshot says so.
+    include_schwab = owner_only_reads_schwab()
     try:
-        dge = DealerGammaEngine(db_engine=engine)
+        dge = DealerGammaEngine(db_engine=engine, include_schwab=include_schwab)
         spy = dge.compute_latest_completed_gex_profile("SPY")
     except Exception as exc:
         log.warning("compute_latest_completed_gex_profile failed: {e}", e=str(exc))
@@ -461,17 +536,51 @@ def check_gamma_regime(engine: Engine) -> GammaRegimeSnapshot:
         aggregate_gex=float(spy.get("gex_aggregate") or 0.0),
         snapshot_date=spy.get("chain_snap_date") or spy.get("snap_date")
         or datetime.now(timezone.utc).date().isoformat(),
+        chain_completed_at=spy.get("chain_capture_completed_at"),
+        spot_obs_date=spy.get("spot_obs_date"),
+        schwab_private=include_schwab,
     )
+
+
+def chain_sessions_behind(
+    snapshot_date: str | date | None,
+    now: datetime | None = None,
+    *,
+    sessions: Any | None = None,
+) -> int | None:
+    """Completed XNYS Sessions the options chain does not cover.
+
+    Counts the Sessions after the chain's day that had closed by ``now``. 0 means the chain is from the
+    latest completed Session (or from a Session still open). None when the chain's day is not a date or
+    either day is outside the pinned calendar: the age is unknown, which is not the same as fresh.
+    """
+    cal = sessions if sessions is not None else xnys_calendar()
+    now = now if now is not None else datetime.now(timezone.utc)
+    try:
+        snap = snapshot_date if isinstance(snapshot_date, date) else date.fromisoformat(str(snapshot_date)[:10])
+    except ValueError:
+        return None
+    if not cal.covers(snap) or not cal.covers(now.astimezone(ET).date()):
+        return None
+    behind = 0
+    for day in cal.days[bisect_right(cal.days, snap):]:
+        if cal.for_date(day).closes > now:
+            break
+        behind += 1
+    return behind
 
 
 def scan_thresholds(
     regime: GammaRegimeSnapshot,
     events: list[CalendarEvent],
 ) -> list[ForcedFlowThreshold]:
-    """Evaluate the five forced-flow threshold conditions.
+    """Evaluate the four forced-flow conditions and the compound setup.
 
-    The conditions are chosen so that >= 2 simultaneously tripped indicates
-    meaningful tail risk of a short-gamma cascade ("waterfall").
+    Four conditions are independent readings and make the score. The fifth
+    (``COMPOUND_CONDITION``) is true exactly when two of them are, with a
+    tighter window, so counting it would count them twice. Nothing here has
+    been measured against what the market did next: the score is a count of
+    conditions, not a probability.
     """
     thresholds: list[ForcedFlowThreshold] = []
 
@@ -535,7 +644,7 @@ def scan_thresholds(
         and nearest_high.trading_days_out <= 3
     )
     thresholds.append(ForcedFlowThreshold(
-        name="compound_regime_catalyst",
+        name=COMPOUND_CONDITION,
         description="Short-gamma regime AND high-impact catalyst within 3 trading days",
         current_value=1.0 if compound_risk else 0.0,
         threshold_value=1.0,
@@ -551,7 +660,7 @@ def build_posture(
     thresholds: list[ForcedFlowThreshold],
 ) -> dict[str, str]:
     """Generate LEVER / CONDITION / THESIS / INVALIDATION per the GRID SOP."""
-    tripped = [t for t in thresholds if t.tripped]
+    tripped = [t for t in thresholds if t.tripped and t.name != COMPOUND_CONDITION]
     nearest = events[0] if events else None
 
     if regime.regime == "SHORT_GAMMA":
@@ -594,7 +703,7 @@ def build_posture(
         condition = "N/A"
         invalidation = "N/A"
 
-    if any(t.name == "compound_regime_catalyst" and t.tripped for t in thresholds):
+    if any(t.name == COMPOUND_CONDITION and t.tripped for t in thresholds):
         thesis = (
             "WATERFALL ALERT: compound short-gamma + catalyst setup. "
             "No new short vol. Carry tail hedges. " + thesis
@@ -609,6 +718,162 @@ def build_posture(
     }
 
 
+# ── When an e-mail is due ────────────────────────────────────────────────
+
+
+def risk_score(thresholds: list[ForcedFlowThreshold]) -> int:
+    """Independent conditions tripped: every tripped check but the compound setup."""
+    return sum(1 for t in thresholds if t.tripped and t.name != COMPOUND_CONDITION)
+
+
+@dataclass(frozen=True)
+class AlertState:
+    """What one briefing said, reduced to what decides an e-mail."""
+
+    day: date                       # New York date of the run
+    regime: str
+    tripped: frozenset[str]         # independent conditions tripped
+    compound: bool
+    usable: bool                    # regime known and the chain fresh: evidence about the market
+    sent: str | None = None         # "alert" / "cleared" when that e-mail went out from this briefing
+    unsent: str | None = None       # "alert" / "cleared" when it was due and the relay refused it
+    hold: str | None = None         # why an unusable briefing is not evidence
+
+    @property
+    def score(self) -> int:
+        return len(self.tripped)
+
+
+@dataclass(frozen=True)
+class AlertDecision:
+    kind: str | None                # "alert" / "cleared" / None (no e-mail)
+    reason: str
+
+
+def alert_state(briefing: MorningBriefing) -> AlertState:
+    """The state of a briefing just built."""
+    tripped = frozenset(t.name for t in briefing.thresholds if t.tripped and t.name != COMPOUND_CONDITION)
+    hold = None
+    if briefing.regime.regime == "UNKNOWN":
+        hold = "regime unknown: no usable options chain or spot"
+    else:
+        behind = briefing.chain.get("sessions_behind") if briefing.chain else None
+        if behind is None:
+            hold = f"options chain of {briefing.regime.snapshot_date}: age unknown"
+        elif behind > CHAIN_MAX_SESSIONS_BEHIND:
+            hold = (f"options chain of {briefing.regime.snapshot_date} misses {behind} completed "
+                    f"Session{'s' if behind != 1 else ''}")
+    try:
+        day = datetime.fromisoformat(briefing.generated_at).astimezone(ET).date()
+    except ValueError:
+        day = datetime.now(ET).date()
+    return AlertState(day=day, regime=briefing.regime.regime, tripped=tripped,
+                      compound=briefing.compound_setup, usable=hold is None, hold=hold)
+
+
+def _stored_alert_state(row: Any) -> AlertState:
+    """The state of a stored briefing.
+
+    Rows written before 2026-12-17 carry no ``alert`` record. Under the rule
+    of that time every one with a stored score of 2 or more (the compound
+    check counted) was e-mailed, and an UNKNOWN regime was the only unusable
+    reading.
+    """
+    generated_at, regime, stored_score, tripped_names, alert = row
+    names = frozenset(tripped_names or ())
+    if isinstance(alert, str):
+        alert = json.loads(alert)
+    if isinstance(alert, dict):
+        usable = alert.get("usable") is True
+        if "delivery" in alert:
+            # "pending", "uncertain", "sent" or anything unrecognised: not sent again.
+            emailed = alert["delivery"] not in (DELIVERY_NONE, DELIVERY_NOT_SENT)
+        else:
+            emailed = alert.get("sent") is True
+        sent = alert.get("decision") if emailed else None
+        unsent = alert.get("decision") if alert.get("delivery") == DELIVERY_NOT_SENT else None
+    else:
+        usable = regime != "UNKNOWN"
+        sent = "alert" if usable and (stored_score or 0) >= WATERFALL_ALERT_THRESHOLD else None
+        unsent = None
+    kinds = ("alert", "cleared")
+    return AlertState(day=generated_at.astimezone(ET).date(), regime=regime,
+                      tripped=names - {COMPOUND_CONDITION}, compound=COMPOUND_CONDITION in names,
+                      usable=usable, sent=sent if sent in kinds else None,
+                      unsent=unsent if unsent in kinds else None)
+
+
+def _read_alert_history(conn: Any, limit: int = ALERT_HISTORY_ROWS) -> list[AlertState]:
+    rows = conn.execute(
+        text("""
+            SELECT generated_at, regime, waterfall_risk_score, tripped_conditions,
+                   full_briefing->'alert' AS alert
+            FROM forced_flow_briefings
+            ORDER BY generated_at DESC, id DESC
+            LIMIT :limit
+        """),
+        {"limit": limit},
+    ).fetchall()
+    return [_stored_alert_state(row) for row in rows]
+
+
+def load_alert_history(engine: Engine, limit: int = ALERT_HISTORY_ROWS) -> list[AlertState]:
+    """The stored briefings' states, newest first. Read-only: an absent table is an empty history."""
+    with engine.connect() as conn:
+        if conn.execute(text("SELECT to_regclass('forced_flow_briefings')")).scalar() is None:
+            return []
+        return _read_alert_history(conn, limit)
+
+
+def decide_alert(
+    current: AlertState,
+    history: list[AlertState],
+    threshold: int = WATERFALL_ALERT_THRESHOLD,
+) -> AlertDecision:
+    """Whether this briefing is e-mailed, given the stored briefings before it (newest first).
+
+    An episode is open when the newest evidence before this briefing is an
+    alert that was sent: walking back over usable briefings, an alert sent
+    comes before any briefing under the threshold or any "cleared" sent.
+    Unusable briefings are skipped: they say nothing about the market. So is
+    a briefing whose e-mail the relay refused: the owner was told nothing, so
+    the episode is where the briefing before it left it, and the e-mail is due
+    again (a refused "cleared" would otherwise end the episode unannounced).
+    """
+    if not current.usable:
+        return AlertDecision(None, f"held: {current.hold or 'briefing not usable'}")
+
+    last_alert: AlertState | None = None
+    for prior in history:
+        if not prior.usable or prior.unsent:
+            continue
+        if prior.sent == "alert":
+            last_alert = prior
+            break
+        if prior.sent == "cleared" or prior.score < threshold:
+            break
+
+    if current.score < threshold:
+        if last_alert is None:
+            return AlertDecision(None, f"{current.score} conditions tripped, under the alert threshold of {threshold}")
+        return AlertDecision("cleared", f"back under {threshold} conditions; the last alert was sent "
+                                        f"{last_alert.day.isoformat()} with {last_alert.score}")
+
+    if last_alert is None:
+        return AlertDecision("alert", f"new: {current.score} conditions tripped")
+    added = sorted(current.tripped - last_alert.tripped)
+    if current.score > last_alert.score:
+        return AlertDecision("alert", f"worse than the alert of {last_alert.day.isoformat()}: "
+                                      f"{last_alert.score} -> {current.score} conditions (new: {', '.join(added)})")
+    if current.compound and not last_alert.compound:
+        return AlertDecision("alert", f"worse than the alert of {last_alert.day.isoformat()}: "
+                                      "short gamma with a catalyst within 3 Sessions")
+    if current.regime == "SHORT_GAMMA" and last_alert.regime != "SHORT_GAMMA":
+        return AlertDecision("alert", f"worse than the alert of {last_alert.day.isoformat()}: "
+                                      f"regime {last_alert.regime} -> SHORT_GAMMA")
+    return AlertDecision(None, f"no worse than the alert sent {last_alert.day.isoformat()}")
+
+
 # ── Public Entry Points ──────────────────────────────────────────────────
 
 
@@ -618,11 +883,22 @@ def build_morning_briefing(engine: Engine) -> MorningBriefing:
     window = calendar_window()
     events = window.events
     thresholds = scan_thresholds(regime, events)
-    score = sum(1 for t in thresholds if t.tripped)
+    score = risk_score(thresholds)
     posture = build_posture(regime, events, thresholds)
+    now = datetime.now(timezone.utc)
+    chain: dict[str, Any] = {}
+    if regime.regime != "UNKNOWN":
+        chain = {
+            "snapshot_date": regime.snapshot_date,
+            "capture_completed_at": regime.chain_completed_at,
+            "sessions_behind": chain_sessions_behind(regime.snapshot_date, now),
+            "max_sessions_behind": CHAIN_MAX_SESSIONS_BEHIND,
+            "spot_obs_date": regime.spot_obs_date,
+            "schwab_private": regime.schwab_private,
+        }
 
     return MorningBriefing(
-        generated_at=datetime.now(timezone.utc).isoformat(),
+        generated_at=now.isoformat(),
         regime=regime,
         upcoming_events=events,
         thresholds=thresholds,
@@ -630,49 +906,143 @@ def build_morning_briefing(engine: Engine) -> MorningBriefing:
         posture=posture,
         early_closes=window.early_closes,
         calendar=window.provenance,
+        chain=chain,
     )
+
+
+def _insert_briefing(conn: Any, briefing: MorningBriefing) -> int:
+    tripped_names = [t.name for t in briefing.thresholds if t.tripped]
+    row = conn.execute(
+        text("""
+            INSERT INTO forced_flow_briefings (
+                generated_at, regime, spot, gamma_flip,
+                waterfall_risk_score, tripped_conditions,
+                upcoming_events, posture, full_briefing
+            ) VALUES (
+                :generated_at, :regime, :spot, :gamma_flip,
+                :risk, :tripped,
+                CAST(:events AS JSONB), CAST(:posture AS JSONB),
+                CAST(:full AS JSONB)
+            )
+            RETURNING id
+        """),
+        {
+            "generated_at": briefing.generated_at,
+            "regime": briefing.regime.regime,
+            "spot": briefing.regime.spot or None,
+            "gamma_flip": briefing.regime.gamma_flip,
+            "risk": briefing.waterfall_risk_score,
+            "tripped": tripped_names,
+            "events": json.dumps([e.to_dict() for e in briefing.upcoming_events]),
+            "posture": json.dumps(briefing.posture),
+            "full": json.dumps(briefing.to_dict()),
+        },
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def persist_briefing(engine: Engine, briefing: MorningBriefing) -> int:
     """Store the briefing in forced_flow_briefings and return its row id."""
     _ensure_tables(engine)
-    tripped_names = [t.name for t in briefing.thresholds if t.tripped]
-    payload = briefing.to_dict()
-
     with engine.begin() as conn:
-        row = conn.execute(
+        return _insert_briefing(conn, briefing)
+
+
+def reserve_briefing(
+    engine: Engine,
+    briefing: MorningBriefing,
+    state: AlertState,
+    threshold: int = WATERFALL_ALERT_THRESHOLD,
+) -> tuple[int, AlertDecision]:
+    """Decide the e-mail and store the briefing before anything is sent.
+
+    One transaction under an advisory lock, so one run at a time reads the
+    stored briefings, decides, and writes its own row. A due e-mail is
+    written as ``delivery: "pending"``: the row is its reservation, and the
+    next reader counts it as sent whatever happens to this process
+    afterwards. Raises when the history cannot be read or the row cannot be
+    written; the caller then sends nothing.
+    """
+    with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ALERT_LOCK_KEY})
+        _create_tables(conn)                 # under the lock: two first runs cannot race the CREATE
+        decision = decide_alert(state, _read_alert_history(conn), threshold)
+        briefing.alert = {
+            "decision": decision.kind,
+            "reason": decision.reason,
+            "usable": state.usable,
+            "history_read": True,
+            "sent": False,
+            "delivery": "pending" if decision.kind else DELIVERY_NONE,
+        }
+        row_id = _insert_briefing(conn, briefing)
+        if row_id <= 0:
+            raise RuntimeError("forced_flow_briefings returned no row id")
+    return row_id, decision
+
+
+def record_delivery(engine: Engine, row_id: int, outcome: str) -> str:
+    """Mark a reserved row with what the mail relay answered; returns the stored value.
+
+    ``outcome`` is ``alerts.email``'s: "sent", "failed" (nothing went out) or
+    "uncertain". Anything unrecognised is stored as "uncertain".
+    """
+    delivery = DELIVERY_BY_OUTCOME.get(outcome, "uncertain")
+    with engine.begin() as conn:
+        updated = conn.execute(
             text("""
-                INSERT INTO forced_flow_briefings (
-                    generated_at, regime, spot, gamma_flip,
-                    waterfall_risk_score, tripped_conditions,
-                    upcoming_events, posture, full_briefing
-                ) VALUES (
-                    :generated_at, :regime, :spot, :gamma_flip,
-                    :risk, :tripped,
-                    CAST(:events AS JSONB), CAST(:posture AS JSONB),
-                    CAST(:full AS JSONB)
-                )
-                RETURNING id
+                UPDATE forced_flow_briefings
+                SET full_briefing = jsonb_set(
+                        jsonb_set(full_briefing, '{alert,delivery}', to_jsonb(CAST(:delivery AS TEXT))),
+                        '{alert,sent}', to_jsonb(CAST(:sent AS BOOLEAN)))
+                WHERE id = :id
             """),
-            {
-                "generated_at": briefing.generated_at,
-                "regime": briefing.regime.regime,
-                "spot": briefing.regime.spot or None,
-                "gamma_flip": briefing.regime.gamma_flip,
-                "risk": briefing.waterfall_risk_score,
-                "tripped": tripped_names,
-                "events": json.dumps([e.to_dict() for e in briefing.upcoming_events]),
-                "posture": json.dumps(briefing.posture),
-                "full": json.dumps(payload),
-            },
-        ).fetchone()
-    return int(row[0]) if row else 0
+            {"delivery": delivery, "sent": delivery == "sent", "id": row_id},
+        ).rowcount
+    if updated != 1:
+        raise RuntimeError(f"forced_flow_briefings row {row_id}: {updated} rows marked")
+    return delivery
+
+
+def hermes_cycle_summary(result: dict[str, Any]) -> dict[str, Any]:
+    """What of a cycle's result Hermes may keep.
+
+    Hermes saves the value its tasks return in ``analytical_snapshots``
+    (``scripts/hermes_fixers.save_cycle_snapshot``), and API routes serve
+    that table. A briefing built with Schwab captures admitted is private
+    use, so its regime, score, tripped conditions and e-mail reason stay in
+    ``forced_flow_briefings`` and the owner's e-mail: the summary keeps the
+    row id, the calendar count (no market data) and whether an e-mail went
+    out. Fail closed: the full result passes only when the briefing is marked
+    not private (``schwab_private`` is exactly ``False``).
+    """
+    if result.get("status") != "ok" or result.get("schwab_private") is False:
+        return result
+    return {
+        "status": "ok",
+        "briefing_id": result.get("briefing_id"),
+        "upcoming_event_count": result.get("upcoming_event_count"),
+        "email_sent": (result.get("alert") or {}).get("sent") is True,
+        "private_use": "schwab",
+        "detail": "forced_flow_briefings (owner only)",
+    }
 
 
 def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
-    """Hermes entry point: build briefing, persist, and fire alert if needed.
+    """Hermes entry point: one cycle, reduced to what Hermes may store (:func:`hermes_cycle_summary`)."""
+    return hermes_cycle_summary(forced_flow_cycle(engine))
 
-    Returns a compact dict suitable for Hermes task_status logging.
+
+def forced_flow_cycle(engine: Engine) -> dict[str, Any]:
+    """Build the briefing, store it, and e-mail it when that is due.
+
+    The e-mail decision reads the stored briefings (:func:`decide_alert`), and
+    the briefing is stored before the send (:func:`reserve_briefing`), so a
+    second run on the same day, an overlapping run, or a run after a restart
+    does not resend. When the briefing cannot be stored nothing is sent.
+
+    Returns the full result, private-use values included. It must not be
+    stored or served as it is; Hermes calls :func:`run_forced_flow_cycle`.
     """
     try:
         briefing = build_morning_briefing(engine)
@@ -680,26 +1050,54 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         log.warning("Forced flow briefing failed: {e}", e=str(exc))
         return {"status": "failed", "error": str(exc)}
 
+    state = alert_state(briefing)
+    if state.hold:
+        # The hold names the chain's day and how many Sessions it misses: no market value.
+        log.warning("Forced flow briefing not alerting: {h}", h=state.hold)
+
     try:
-        row_id = persist_briefing(engine, briefing)
+        row_id, decision = reserve_briefing(engine, briefing, state)
     except Exception as exc:
-        log.warning("persist_briefing failed: {e}", e=str(exc))
-        row_id = 0
+        # The exception's text can quote the row being written; its class cannot.
+        log.warning("Forced flow briefing not stored, no e-mail: {e}", e=type(exc).__name__)
+        return {"status": "failed", "error": f"briefing not stored, no e-mail ({type(exc).__name__})"}
 
-    # Fire waterfall alert if enough conditions tripped
-    if briefing.waterfall_risk_score >= WATERFALL_ALERT_THRESHOLD:
+    if decision.kind:
+        outcome = "failed"                       # nothing went out unless the sender says otherwise
         try:
-            from alerts.waterfall_watch import send_waterfall_alert
-            send_waterfall_alert(briefing)
+            from alerts.waterfall_watch import deliver_waterfall_alert
+            outcome = deliver_waterfall_alert(briefing)
         except Exception as exc:
-            log.warning("waterfall_watch alert failed: {e}", e=str(exc))
+            outcome = "uncertain"
+            log.warning("waterfall_watch delivery raised: {e}", e=type(exc).__name__)
+        delivery = DELIVERY_BY_OUTCOME.get(outcome, "uncertain")
+        briefing.alert["delivery"], briefing.alert["sent"] = delivery, delivery == "sent"
+        if delivery == "uncertain":
+            log.warning("Forced flow briefing {i}: e-mail outcome unknown; it is not sent again", i=row_id)
+        try:
+            record_delivery(engine, row_id, outcome)
+        except Exception as exc:
+            log.warning("Forced flow briefing {i}: delivery '{d}' not recorded, the row stays 'pending' "
+                        "and is not sent again ({e})", i=row_id, d=delivery, e=type(exc).__name__)
 
-    log.info(
-        "Forced flow briefing: regime={r} score={s} events={e}",
-        r=briefing.regime.regime,
-        s=briefing.waterfall_risk_score,
-        e=len(briefing.upcoming_events),
-    )
+    private = briefing.regime.schwab_private is not False
+    if private:
+        # The log is not the owner-only store: a private-use briefing's numbers stay in the table and the e-mail.
+        log.info(
+            "Forced flow briefing stored: id={i} events={e} email={k} (private use; see forced_flow_briefings)",
+            i=row_id,
+            e=len(briefing.upcoming_events),
+            k=("sent" if briefing.alert["sent"] else "none"),
+        )
+    else:
+        log.info(
+            "Forced flow briefing: regime={r} score={s} events={e} email={k} ({why})",
+            r=briefing.regime.regime,
+            s=briefing.waterfall_risk_score,
+            e=len(briefing.upcoming_events),
+            k=(decision.kind if briefing.alert["sent"] else "none"),
+            why=decision.reason,
+        )
 
     return {
         "status": "ok",
@@ -708,4 +1106,6 @@ def run_forced_flow_cycle(engine: Engine) -> dict[str, Any]:
         "waterfall_risk_score": briefing.waterfall_risk_score,
         "tripped_conditions": [t.name for t in briefing.thresholds if t.tripped],
         "upcoming_event_count": len(briefing.upcoming_events),
+        "alert": dict(briefing.alert),
+        "schwab_private": private,
     }
