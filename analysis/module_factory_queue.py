@@ -40,12 +40,12 @@ Nothing repeats. ``run`` ends in one of three ways:
     python -m analysis.module_factory_queue status [--queue Q] [--ledger L --anchor A] [--data-dir DIR]
     python -m analysis.module_factory_queue run --queue-sha256 HEX --data-manifest-sha256 HEX --code-sha256 HEX \\
         --data-dir DIR --ledger L --anchor A --out-root ROOT [--ledger-head-sha256 HEX] [--queue Q] \\
-        [--oi-archive FILE] [--macro FILE]
+        [--oi-archive FILE] [--macro FILE] [--volume FILE]
     python -m analysis.module_factory_queue close-open --ledger L --anchor A --run-id ID --reason TEXT
     python -m analysis.module_factory_queue release --ledger L --fingerprint HEX
 
 Every command prints one JSON document. An entry that needs a frozen side input (``oi_archive_sha256``,
-``macro_sha256``) runs only when that file is passed; until it is staged, the entry is ``blocked``.
+``macro_sha256``, ``volume_sha256``) runs only when that file is passed; until it is staged, the entry is ``blocked``.
 """
 from __future__ import annotations
 
@@ -237,18 +237,20 @@ def next_entry(queue: dict, ledger: lse.Ledger | None) -> dict | None:
 
 
 def run_next(queue_path: Path, data_dir: Path, ledger: lse.Ledger, out_root: Path, oi_archive: Path | None = None,
-             macro_snapshot: Path | None = None) -> dict | None:
+             macro_snapshot: Path | None = None, volume_snapshot: Path | None = None) -> dict | None:
     """Read the queue file once and run its next queued entry through the factory; ``None`` when nothing is
     queued. For callers that hold no pin (tests, a run by hand); the scheduler's path is :func:`run_once`."""
     q = load_queue(queue_path)
     e = next_entry(q, ledger)
     if e is None:
         return None
-    return run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot)
+    return run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot,
+                     volume_snapshot=volume_snapshot)
 
 
 def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Path, oi_archive: Path | None = None,
-              macro_snapshot: Path | None = None, expected_manifest_sha256: str | None = None) -> dict:
+              macro_snapshot: Path | None = None, expected_manifest_sha256: str | None = None,
+              volume_snapshot: Path | None = None) -> dict:
     """Run one entry of an already checked queue. Nothing is read from the queue's path here: the run file is built
     from ``q`` and ``e`` and handed to the factory as it is. Writes ``<run id>.run.json`` once as the record, then
     the factory's output in ``<out_root>/<run id>/``. Returns the factory's report."""
@@ -261,7 +263,9 @@ def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Pa
     # the side inputs are passed with, and only with, the entries that name them (module_factory.run checks the hashes)
     oi = oi_archive if spec.oi_archive_sha256 else None
     macro = macro_snapshot if spec.macro_sha256 else None
-    if (spec.oi_archive_sha256 and oi is None) or (spec.macro_sha256 and macro is None):
+    volume = volume_snapshot if spec.volume_sha256 else None
+    if (spec.oi_archive_sha256 and oi is None) or (spec.macro_sha256 and macro is None) \
+            or (spec.volume_sha256 and volume is None):
         raise QueueError(f"entry {e['id']} needs a frozen side input that was not passed; stage it or mark the entry blocked")
     out_root = Path(out_root)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -274,7 +278,7 @@ def run_entry(q: dict, e: dict, data_dir: Path, ledger: lse.Ledger, out_root: Pa
     if (out_root / run_id(e)).exists():
         raise QueueError(f"{run_id(e)}/ exists although the ledger never declared that run: look at it, then move it away")
     return mf.run(rf, data_dir, ledger, out_root / run_id(e), oi_archive=oi, macro_snapshot=macro, body=body,
-                  expected_manifest_sha256=expected_manifest_sha256)
+                  expected_manifest_sha256=expected_manifest_sha256, volume_snapshot=volume)
 
 
 def sha256_file(path: Path) -> str:
@@ -330,7 +334,7 @@ def _held_line(hold: dict, repeat: bool) -> dict:
 def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: Path, anchor_path: Path, out_root: Path,
              oi_archive: Path | None = None, macro_snapshot: Path | None = None, *,
              data_manifest_sha256: str | None = None, code_sha256: str | None = None,
-             ledger_head_sha256: str | None = None) -> tuple[int, dict]:
+             ledger_head_sha256: str | None = None, volume_snapshot: Path | None = None) -> tuple[int, dict]:
     """One call of the scheduler: (exit code, the line to print). See the module docstring for the three endings.
 
     The pins. ``queue_sha256`` is always checked. ``data_manifest_sha256`` (the approved stage), ``code_sha256``
@@ -347,7 +351,7 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
                 return 2, _held_line(hold, repeat=True)
             context = {"ledger_file": ledger_path.name, "queue_sha256": None, "ledger_id": None, "genesis_sha256": None,
                        "data_manifest_sha256": None, "oi_archive_passed": oi_archive is not None,
-                       "macro_passed": macro_snapshot is not None}
+                       "macro_passed": macro_snapshot is not None, "volume_passed": volume_snapshot is not None}
             rid = None
             try:
                 # The queue is read once, under the lock. These bytes are the ones hashed against the pin, parsed,
@@ -382,7 +386,7 @@ def run_once(queue_path: Path, queue_sha256: str, data_dir: Path, ledger_path: P
                 rid = run_id(e)
                 context["run_file_sha256"] = hashlib.sha256(json.dumps(run_file(q, e), sort_keys=True).encode()).hexdigest()
                 rep = run_entry(q, e, data_dir, ledger, out_root, oi_archive=oi_archive, macro_snapshot=macro_snapshot,
-                                expected_manifest_sha256=data_manifest_sha256)
+                                expected_manifest_sha256=data_manifest_sha256, volume_snapshot=volume_snapshot)
             except Exception as exc:  # whatever it was, the queue stops here until a person has read it
                 state = None
                 try:
@@ -449,6 +453,7 @@ def main(argv=None) -> int:
         r.add_argument(name, required=True, type=Path)
     r.add_argument("--oi-archive", type=Path, help="frozen OCC archive copy, for entries that name oi_archive_sha256")
     r.add_argument("--macro", type=Path, help="frozen factory-macro/1 snapshot, for entries that name macro_sha256")
+    r.add_argument("--volume", type=Path, help="frozen factory-volume/1 snapshot, for entries that name volume_sha256")
     c = sub.add_parser("close-open", help="record the abandonment of the run a stopped process left open")
     c.add_argument("--ledger", required=True, type=Path)
     c.add_argument("--anchor", required=True, type=Path)
@@ -462,7 +467,7 @@ def main(argv=None) -> int:
         code, line = run_once(a.queue, a.queue_sha256, a.data_dir, a.ledger, a.anchor, a.out_root,
                               oi_archive=a.oi_archive, macro_snapshot=a.macro,
                               data_manifest_sha256=a.data_manifest_sha256, code_sha256=a.code_sha256,
-                              ledger_head_sha256=a.ledger_head_sha256)
+                              ledger_head_sha256=a.ledger_head_sha256, volume_snapshot=a.volume)
         print(json.dumps(line))
         return code
     try:
