@@ -972,8 +972,8 @@ _FLOW = {"rule": "flow-calendar/1", "derived": "rule", "status": "ok", "today": 
 def test_calendar_flow_events_lines_from_the_record():
     sec = S.calendar(SESSION, PRE, market_events={"within_14d": []}, flow_events=_FLOW, record_day="2026-11-19")
     flow = [ln for ln in sec.lines if ln.startswith("flow dates")]
-    assert flow == ["flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): "
-                    "opex 2026-11-20, month_end 2026-11-30"]          # the 11-19 date is before the brief's session
+    assert flow == [("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): "
+                     "opex 2026-11-20, month_end 2026-11-30")]        # the 11-19 date is before the brief's session
     assert "FOMC blackout: next starts 2026-11-28 (meeting 2026-12-09)" in sec.lines
     assert sec.facts["flow_events"] is _FLOW and sec.problems == ()
 
@@ -994,8 +994,8 @@ def test_calendar_flow_events_unavailable_and_unknown_blackout():
     flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError"}
     sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
     assert [ln for ln in sec.lines if ln.startswith("flow dates")] == [
-        "flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): unavailable "
-        "(error: KeyError)"]
+        ("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): unavailable "
+         "(error: KeyError)")]
     flow = {**_FLOW, "fomc_blackout": {"status": "unknown", "reason": "the stored FOMC statement days end 2027-11-03"}}
     sec = S.calendar(SESSION, PRE, flow_events=flow)
     assert "FOMC blackout: unknown (the stored FOMC statement days end 2027-11-03)" in sec.lines
