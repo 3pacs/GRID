@@ -957,3 +957,127 @@ def test_sector_state_huge_json_integer_is_skipped_not_unknown(tmp_path):
         sec = S.desk_sector_state(db, "pre_open", SESSION, PREV, PRE, PREV)
         assert sec.status == "ok" and sec.facts["record_date"] == "2026-11-18", lit[:5]
         assert any("market.trend_pct is not a finite number" in p for p in sec.problems)
+
+
+# ── flow_events (market-state/5, #1310) in the calendar section ─────────────
+
+_FLOW = {"rule": "flow-calendar/1", "derived": "rule", "status": "ok", "today": [],
+         "within_14d": [{"event": "opex", "date": "2026-11-20"}, {"event": "cpi", "date": "2026-11-19"},
+                        {"event": "month_end", "date": "2026-11-30"}],
+         "fomc_blackout": {"status": "not_in_blackout", "next_meeting": "2026-12-09", "next_start": "2026-11-28",
+                           "days_to_start": 9, "basis": "rule"},
+         "release_coverage": {"status": "ok", "ended": [], "covers_to": {}}}
+_HEAD = "flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19)"
+
+
+def _flow_line(sec):
+    return [ln for ln in sec.lines if ln.startswith("flow dates")]
+
+
+def test_calendar_flow_events_lines_from_the_record():
+    sec = S.calendar(SESSION, PRE, market_events={"within_14d": []}, flow_events=_FLOW, record_day="2026-11-19")
+    # The 11-19 date is before the brief's session; the horizon ends at the record's session + 14 days.
+    assert _flow_line(sec) == [f"{_HEAD}, 2026-11-20 to 2026-12-03: opex 2026-11-20, month_end 2026-11-30"]
+    assert "FOMC blackout: next starts 2026-11-28 (meeting 2026-12-09)" in sec.lines
+    assert sec.facts["flow_events"] is _FLOW and sec.problems == ()
+
+
+def test_calendar_flow_events_blackout_and_ended_lists():
+    flow = {**_FLOW, "within_14d": [],
+            "fomc_blackout": {"status": "in_blackout", "meeting": "2026-12-09", "start": "2026-11-28",
+                              "end": "2026-12-10"},
+            "release_coverage": {"status": "partial", "ended": ["cpi", "nfp", "ppi"]}}
+    late = B.SessionTimes(date(2026, 12, 1), z("2026-12-01T14:30:00Z"), z("2026-12-01T21:00:00Z"))
+    sec = S.calendar(late, z("2026-12-01T12:00:00Z"), flow_events=flow, record_day="2026-11-30")
+    assert _flow_line(sec) == [("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-30), "
+                                "2026-12-01 to 2026-12-14: none")]
+    assert "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)" in sec.lines
+    assert ("release lists with no later date, as of the record for session 2026-11-30 (partial): cpi, nfp, ppi"
+            in sec.lines)
+    assert sec.problems == ("release lists ended in the market-state calendar: cpi, nfp, ppi",)
+
+
+def test_calendar_blackout_is_rechecked_at_the_briefs_session():
+    from intelligence.regime import flow_calendar as FC
+    from intelligence.regime.market_state import session_table
+    fomc = {"fomc": [date(2026, 12, 9)]}
+
+    def brief(record, brief_day):
+        flow = FC.flow_state(record, session_table(), fomc)
+        sess = B.SessionTimes(brief_day, datetime.combine(brief_day, datetime.min.time(), UTC),
+                              datetime.combine(brief_day, datetime.min.time(), UTC))
+        return flow, S.calendar(sess, sess.opens, flow_events=flow, record_day=record.isoformat())
+
+    flow, sec = brief(date(2026, 11, 25), date(2026, 11, 30))       # record before the window, brief inside it
+    assert flow["fomc_blackout"]["status"] == "not_in_blackout"
+    assert "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)" in sec.lines
+    flow, sec = brief(date(2026, 12, 10), date(2026, 12, 14))       # record inside the window, brief after it
+    assert flow["fomc_blackout"]["status"] == "in_blackout"
+    assert ("FOMC blackout: unknown (the record names meeting 2026-12-09, whose window ended 2026-12-10; "
+            "it names no later meeting)") in sec.lines
+
+
+def test_calendar_flow_events_unavailable_still_shows_blackout_and_ended():
+    flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError",
+            "fomc_blackout": {"status": "unknown", "reason": "the stored FOMC statement days end 2027-11-03"},
+            "release_coverage": {"status": "partial", "ended": ["cpi"]}}
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    assert _flow_line(sec) == [f"{_HEAD}: unavailable (error: KeyError)"]
+    assert "FOMC blackout: unknown (the stored FOMC statement days end 2027-11-03)" in sec.lines
+    assert any(ln.startswith("release lists with no later date") for ln in sec.lines)
+    assert sec.problems == ("release lists ended in the market-state calendar: cpi",)
+    sec = S.calendar(SESSION, PRE, flow_events=_FLOW)                # no record day: no horizon date to name
+    assert _flow_line(sec)[0].startswith("flow dates (flow-calendar/1, rule-derived, from the market-state record), "
+                                         "from 2026-11-20 within the record's 14-day horizon: ")
+
+
+def test_calendar_record_before_market_state_5_says_so():
+    sec = S.calendar(SESSION, PRE, market_events={"within_14d": []})
+    assert ("flow dates: the market-state record has no flow_events block (written before market-state/5)"
+            in sec.lines)
+    assert not any(ln.startswith("flow dates") for ln in S.calendar(SESSION, PRE).lines)   # no record read at all
+
+
+def test_calendar_flow_events_from_the_real_rule():
+    from intelligence.regime import flow_calendar as FC
+    from intelligence.regime.market_state import session_table
+    flow = FC.flow_state(date(2026, 11, 19), session_table(),
+                         {"fomc": [date(2026, 12, 9)], "cpi": [date(2026, 12, 10)]})
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    line = _flow_line(sec)[0]
+    assert line == (f"{_HEAD}, 2026-11-20 to 2026-12-03: opex_monthly 2026-11-20, market_holiday 2026-11-26, "
+                    "half_day 2026-11-27, month_end 2026-11-30")
+
+
+def test_market_state_facts_carry_the_decision_records_flow_events(tmp_path):
+    rec = {**_DECISION, "flow_events": _FLOW}
+    eng = _ms_engine(tmp_path, decision=[("2026-11-19", "2026-11-20 01:00:00", rec)])
+    sec = S.market_state(eng, "pre_open", SESSION, PRE, date(2026, 11, 19))
+    assert sec.facts["flow_events"] == _FLOW
+
+
+def test_provisional_flow_events_never_reach_the_calendar(tmp_path):
+    prov = {**_provisional_rec(), "flow_events": {**_FLOW, "within_14d": [{"event": "prov-only", "date": "2026-11-21"}]}}
+    eng = _ms_engine(tmp_path, decision=[("2026-11-19", "2026-11-20 23:15:41", {**_DECISION, "flow_events": _FLOW})],
+                     provisional=[("2026-11-20", "2026-11-20 21:15:30", prov)])
+    sec = S.market_state(eng, "post_close", SESSION, POST, date(2026, 11, 20))
+    assert sec.facts["flow_events"] == _FLOW and "provisional" in sec.facts
+    cal = S.calendar(SESSION, POST, flow_events=sec.facts["flow_events"], record_day=sec.facts["record_date"])
+    assert not any("prov-only" in ln for ln in cal.lines)
+
+
+def test_collect_passes_the_records_flow_events_to_the_calendar(monkeypatch):
+    from scripts import desk_brief as DB
+    seen = {}
+    ms = B.Section("market_state", "Market state", "ok", "s", POST, (),
+                   {"events": {"within_14d": []}, "flow_events": _FLOW, "record_date": "2026-11-19"})
+    dummy = B.Section("x", "X", "ok", "s")
+    monkeypatch.setattr(DB.S, "market_state", lambda *a, **k: ms)
+    monkeypatch.setattr(DB.S, "calendar", lambda *a, **k: seen.update(k) or dummy)
+    monkeypatch.setattr(DB.S, "records", lambda *a, **k: (dummy, []))
+    for name in ("desk_sector_state", "paper_record", "desk_evening", "receipts", "gex_state", "desk_health"):
+        monkeypatch.setattr(DB.S, name, lambda *a, **k: dummy)
+    cfg = {"desk_evening_dir": "d", "records_url": "u", "receipts_dir": "r", "gex_state_url": "g",
+           "desk_health_dir": "h"}
+    DB.collect("pre_open", SESSION, date(2026, 11, 19), PRE, cfg, engine=object())
+    assert seen == {"market_events": {"within_14d": []}, "flow_events": _FLOW, "record_day": "2026-11-19"}
