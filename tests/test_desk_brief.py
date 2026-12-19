@@ -957,3 +957,71 @@ def test_sector_state_huge_json_integer_is_skipped_not_unknown(tmp_path):
         sec = S.desk_sector_state(db, "pre_open", SESSION, PREV, PRE, PREV)
         assert sec.status == "ok" and sec.facts["record_date"] == "2026-11-18", lit[:5]
         assert any("market.trend_pct is not a finite number" in p for p in sec.problems)
+
+
+# ── flow_events (market-state/5, #1310) in the calendar section ─────────────
+
+_FLOW = {"rule": "flow-calendar/1", "derived": "rule", "status": "ok", "today": [],
+         "within_14d": [{"event": "opex", "date": "2026-11-20"}, {"event": "cpi", "date": "2026-11-19"},
+                        {"event": "month_end", "date": "2026-11-30"}],
+         "fomc_blackout": {"status": "not_in_blackout", "next_meeting": "2026-12-09", "next_start": "2026-11-28",
+                           "days_to_start": 9, "basis": "rule"},
+         "release_coverage": {"status": "ok", "ended": [], "covers_to": {}}}
+
+
+def test_calendar_flow_events_lines_from_the_record():
+    sec = S.calendar(SESSION, PRE, market_events={"within_14d": []}, flow_events=_FLOW, record_day="2026-11-19")
+    flow = [ln for ln in sec.lines if ln.startswith("flow dates")]
+    assert flow == ["flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): "
+                    "opex 2026-11-20, month_end 2026-11-30"]          # the 11-19 date is before the brief's session
+    assert "FOMC blackout: next starts 2026-11-28 (meeting 2026-12-09)" in sec.lines
+    assert sec.facts["flow_events"] is _FLOW and sec.problems == ()
+
+
+def test_calendar_flow_events_blackout_and_ended_lists():
+    flow = {**_FLOW, "within_14d": [],
+            "fomc_blackout": {"status": "in_blackout", "meeting": "2026-12-09", "start": "2026-11-28",
+                              "end": "2026-12-10"},
+            "release_coverage": {"status": "partial", "ended": ["cpi", "nfp", "ppi"]}}
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    assert any(ln.endswith("none in the next 14 days") for ln in sec.lines)
+    assert "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)" in sec.lines
+    assert "release lists with no later date (partial): cpi, nfp, ppi" in sec.lines
+    assert sec.problems == ("release lists ended in the market-state calendar: cpi, nfp, ppi",)
+
+
+def test_calendar_flow_events_unavailable_and_unknown_blackout():
+    flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError"}
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    assert [ln for ln in sec.lines if ln.startswith("flow dates")] == [
+        "flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-19): unavailable "
+        "(error: KeyError)"]
+    flow = {**_FLOW, "fomc_blackout": {"status": "unknown", "reason": "the stored FOMC statement days end 2027-11-03"}}
+    sec = S.calendar(SESSION, PRE, flow_events=flow)
+    assert "FOMC blackout: unknown (the stored FOMC statement days end 2027-11-03)" in sec.lines
+    assert any("from the market-state record)" in ln for ln in sec.lines)
+
+
+def test_calendar_record_before_market_state_5_says_so():
+    sec = S.calendar(SESSION, PRE, market_events={"within_14d": []})
+    assert ("flow dates: the market-state record has no flow_events block (written before market-state/5)"
+            in sec.lines)
+    assert not any(ln.startswith("flow dates") for ln in S.calendar(SESSION, PRE).lines)   # no record read at all
+
+
+def test_calendar_flow_events_from_the_real_rule():
+    from intelligence.regime import flow_calendar as FC
+    from intelligence.regime.market_state import session_table
+    flow = FC.flow_state(date(2026, 11, 19), session_table(),
+                         {"fomc": [date(2026, 12, 9)], "cpi": [date(2026, 12, 10)]})
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    line = next(ln for ln in sec.lines if ln.startswith("flow dates"))
+    listed = {e["date"] for e in flow["within_14d"] if e["date"] >= "2026-11-20"}
+    assert all(d in line for d in listed) and "2026-11-19" not in line.split(": ", 1)[1]
+
+
+def test_market_state_facts_carry_the_decision_records_flow_events(tmp_path):
+    rec = {**_DECISION, "flow_events": _FLOW}
+    eng = _ms_engine(tmp_path, decision=[("2026-11-19", "2026-11-20 01:00:00", rec)])
+    sec = S.market_state(eng, "pre_open", SESSION, PRE, date(2026, 11, 19))
+    assert sec.facts["flow_events"] == _FLOW
