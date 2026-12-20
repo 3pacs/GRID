@@ -62,6 +62,9 @@ def test_bea_dates_are_eastern_days() -> None:
     for bare in ("2027-01-28T08:30:00", "2027-01-28"):   # no offset: the Eastern day cannot be known
         with pytest.raises(ValueError, match="no offset"):
             b.bea_dates({"Gross Domestic Product": {"release_dates": [bare]}}, "Gross Domestic Product")
+    mixed = ["2027-01-28T13:30:00+00:00", "2027-02-26T08:30:00"]   # one bare time among offset ones
+    with pytest.raises(ValueError, match="no offset"):
+        b.bea_dates({"Gross Domestic Product": {"release_dates": mixed}}, "Gross Domestic Product")
 
 
 FRED = ["2026-10-15", "2026-11-17", "2026-12-10", "2026-12-16"]   # 12-10 stands for a FRED-only revision date
@@ -99,6 +102,73 @@ def test_extend_refuses_an_empty_fred_list() -> None:
 def test_agency_events_are_fred_releases() -> None:
     assert set(b.AGENCY) <= set(b.RELEASES)
     assert {a for a, _ in b.AGENCY.values()} == {"bea", "census"}
+
+
+# ── main(): the whole build, with every network read replaced ─────────────
+
+NAMES = {10: "Consumer Price Index", 46: "Producer Price Index", 50: "Employment Situation",
+         53: "Gross Domestic Product", 54: "Personal Income and Outlays", 9: "Advance Retail Sales: Retail Trade"}
+
+
+def _offline(monkeypatch, names: dict[int, str] = NAMES) -> list[str]:
+    """Replace FRED, the agency pages and the Fed pages; returns the list of agency events read."""
+    read: list[str] = []
+    monkeypatch.setenv("FRED_API_KEY", "test-key")
+    monkeypatch.setattr(b, "_get", lambda path, params, key: {"releases": [
+        {"name": names[int(params["release_id"])], "link": "https://example.test/r"}]})
+    monkeypatch.setattr(b, "release_dates", lambda rid, start, key: list(FRED))
+
+    def agency(event: str):
+        read.append(event)
+        return ["2026-12-16", "2027-01-15"], {"agency": "X", "url": "https://example.test/a", "name": event}
+    monkeypatch.setattr(b, "agency_dates", agency)
+    monkeypatch.setattr(b, "fomc_statement_days", lambda start: ["2026-12-09", "2027-01-27"])
+    return read
+
+
+def test_main_writes_the_file_with_agency_records(monkeypatch, tmp_path) -> None:
+    read = _offline(monkeypatch)
+    out = tmp_path / "cal.json"
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out), "--start", "2026-01-01"])
+    b.main()
+    doc = json.loads(out.read_text())
+    assert sorted(read) == sorted(b.AGENCY)
+    assert doc["version"] == "econ-release-dates/1" and doc["start"] == "2026-01-01"
+    assert set(doc["events"]) == set(b.RELEASES) | {"fomc"}
+    for name in b.AGENCY:
+        assert doc["events"][name] == FRED + ["2027-01-15"], name
+        assert doc["sources"][name]["agency_schedule"]["added"] == 1, name
+    for name in set(b.RELEASES) - set(b.AGENCY):
+        assert doc["events"][name] == FRED and "agency_schedule" not in doc["sources"][name], name
+    assert doc["events"]["fomc"] == ["2026-12-09", "2027-01-27"]
+    assert not out.with_suffix(".tmp").exists()
+
+
+def test_main_check_and_no_agency(monkeypatch, tmp_path) -> None:
+    read = _offline(monkeypatch)
+    out = tmp_path / "cal.json"
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out), "--check"])
+    b.main()
+    assert not out.exists()                                      # --check writes nothing
+    read.clear()
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out), "--no-agency"])
+    b.main()
+    doc = json.loads(out.read_text())
+    assert read == [] and doc["events"]["gdp"] == FRED
+    assert all("agency_schedule" not in s for s in doc["sources"].values())
+
+
+def test_main_refuses_a_wrong_release_name_or_an_unchecked_agency_list(monkeypatch, tmp_path) -> None:
+    out = tmp_path / "cal.json"
+    _offline(monkeypatch, {**NAMES, 46: "Something Else"})
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out)])
+    with pytest.raises(SystemExit, match="release 46 is 'Something Else'"):
+        b.main()
+    _offline(monkeypatch)
+    monkeypatch.setattr(b, "agency_dates", lambda event: (["2026-11-18", "2027-01-15"], {}))   # 11-18 not in FRED
+    with pytest.raises(SystemExit, match="gdp: agency schedule not used"):
+        b.main()
+    assert not out.exists()
 
 
 # ── the checked-in file ──────────────────────────────────────────────────────
