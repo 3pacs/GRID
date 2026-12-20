@@ -1017,6 +1017,23 @@ def test_calendar_blackout_is_rechecked_at_the_briefs_session():
             "it names no later meeting)") in sec.lines
 
 
+@pytest.mark.parametrize(("day", "line"), [
+    (date(2026, 11, 27), "FOMC blackout: next starts 2026-11-28 (meeting 2026-12-09)"),        # the day before
+    (date(2026, 11, 28), "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)"),   # first day
+    (date(2026, 12, 10), "FOMC blackout: in it, 2026-11-28 to 2026-12-10 (meeting 2026-12-09)"),   # last day
+    (date(2026, 12, 11), "FOMC blackout: unknown (the record names meeting 2026-12-09, whose window ended "
+                         "2026-12-10; it names no later meeting)"),                                # the day after
+])
+def test_blackout_line_counts_the_windows_first_and_last_day_as_inside(day, line):
+    """Both ends of the window are inside it, as in ``flow_calendar.blackout_state`` (#1809 review note)."""
+    from intelligence.regime import flow_calendar as FC
+
+    assert FC.blackout_window(date(2026, 12, 9)) == (date(2026, 11, 28), date(2026, 12, 10))
+    for b in ({"status": "not_in_blackout", "next_meeting": "2026-12-09"},
+              {"status": "in_blackout", "meeting": "2026-12-09"}):
+        assert S._blackout_line(b, day) == line, b["status"]
+
+
 def test_calendar_flow_events_unavailable_still_shows_blackout_and_ended():
     flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError",
             "fomc_blackout": {"status": "unknown", "reason": "the stored FOMC statement days end 2027-11-03"},
