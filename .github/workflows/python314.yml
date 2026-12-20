@@ -59,7 +59,8 @@ jobs:
           python -V
           # exactly the production lock build_venv.sh installs (torch excepted: GPU wheel, installed only on grid-svr)
           pip install -r requirements.txt -r deploy/python314/requirements-runtime.txt -c deploy/python314/constraints-3.14.txt
-          pip install pytest pytest-cov pytest-xdist
+          # the test tools under the same lock, so a new pytest or pytest-xdist release cannot slip in here
+          pip install pytest pytest-cov pytest-xdist -c deploy/python314/constraints-3.14.txt
           pip freeze > /tmp/py314-freeze.txt
           echo "::group::resolved packages (Python 3.14)"
           cat /tmp/py314-freeze.txt

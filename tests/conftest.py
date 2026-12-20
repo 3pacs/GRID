@@ -60,10 +60,13 @@ def _db_url() -> str:
 #     except the slow files in SPREAD_FILES, whose tests are spread one by one.
 #
 # The grouping is applied by a scheduler on the xdist controller, not by
-# `xdist_group` markers. Markers stopped working with pytest 9.2.0: xdist
-# 3.8.0 writes the group to `item._nodeid`, which pytest 9.2 no longer reads,
-# so from 2026-11-05 every `loadgroup` run silently scheduled as plain `load`
-# and the database tests ran on several workers at once. Explicit
+# `xdist_group` markers. Markers stopped working with pytest 9.2.0 under
+# xdist 3.8.0: it writes the group to `item._nodeid`, which pytest 9.2 no
+# longer reads, so from 2026-11-05 every `loadgroup` run silently scheduled as
+# plain `load` and the database tests ran on several workers at once. xdist
+# 3.9.0 (the floor since #1779) passes group names to the scheduler
+# separately, so upstream markers work again, but this scheduler ignores that
+# argument and keeps deriving the groups itself. Explicit
 # `xdist_group("postgres")` markers in test files still work: the source scan
 # looks for them. See tests/ci_scheduling.py for the details.
 
