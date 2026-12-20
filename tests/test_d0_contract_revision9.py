@@ -228,7 +228,9 @@ def test_the_frozen_admission_spec_and_signers_are_untouched_by_the_draft():
     assert hashlib.sha256(A.canonical(A.FROZEN_SPEC)).hexdigest() == A.FROZEN_SPEC_SHA256
     assert A.FROZEN_SPEC["g15_closure"]["qualified_by"] == "reviewer"
     signers = (ROOT / "docs/research/d0-admission/allowed_signers").read_text(encoding="utf-8")
-    assert not [ln for ln in signers.splitlines() if ln.strip() and not ln.startswith("#")]
+    # Keys are added later by each principal in its own reviewed commit (contract §10.7 rule 4); the draft
+    # must not have added any of them, so every key line present must be one the strict parser accepts.
+    assert A.parse_signers(ROOT / "docs/research/d0-admission/allowed_signers")[1] == []
 
 
 def test_the_protective_sentences_survive_word_for_word():

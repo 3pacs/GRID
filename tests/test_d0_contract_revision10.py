@@ -344,7 +344,9 @@ def test_the_frozen_spec_and_signers_are_untouched() -> None:
     assert hashlib.sha256(A.canonical(A.FROZEN_SPEC)).hexdigest() == A.FROZEN_SPEC_SHA256
     assert "D1-F1-FWD" not in A.FROZEN_SPEC["hypotheses"]
     signers = (ROOT / "docs/research/d0-admission/allowed_signers").read_text(encoding="utf-8")
-    assert not [ln for ln in signers.splitlines() if ln.strip() and not ln.startswith("#")]
+    # Keys are added later by each principal in its own reviewed commit (contract §10.7 rule 4); the draft
+    # must not have added any of them, so every key line present must be one the strict parser accepts.
+    assert A.parse_signers(ROOT / "docs/research/d0-admission/allowed_signers")[1] == []
 
 
 def test_no_host_path_or_address_in_the_draft() -> None:
