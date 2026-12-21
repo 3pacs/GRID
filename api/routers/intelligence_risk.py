@@ -980,6 +980,10 @@ def get_globe_data(
 # source_catalog names of the pullers that write bilateral trade series
 # (ingestion/trade/comtrade.py, ingestion/trade/cepii.py).
 GLOBE_TRADE_SOURCES = ("Comtrade", "CEPII_BACI")
+# Country pair -> the series that measures it (``ingestion/trade/comtrade.py``).
+# By name, not by matching country codes inside ids: "in" matches "china", which
+# put the US-China value on the US-India arc.
+GLOBE_TRADE_SERIES = {("USA", "CHN"): "us_china_bilateral"}
 
 # Hotspots come from the cross-reference checks Hermes persists every 4 h.
 # Older than this, the globe recomputes the checks (without the narrative).
@@ -1008,29 +1012,29 @@ def _build_globe_data() -> dict[str, Any]:
     # ── Country definitions with data series mappings ──
     COUNTRY_CONFIG = [
         {"id": "USA", "name": "United States", "gdp_series": "INDPRO", "fx_series": "DX-Y.NYB",
-         "lights_series": None, "trade_prefix": "US"},
+         "lights_series": None},
         {"id": "CHN", "name": "China", "gdp_series": "china_gdp_real_imf", "fx_series": "USDCNY",
-         "lights_series": "viirs_china_lights", "trade_prefix": "CN"},
+         "lights_series": "viirs_china_lights"},
         {"id": "JPN", "name": "Japan", "gdp_series": "japan_gdp_real_oecd", "fx_series": "USDJPY",
-         "lights_series": "viirs_japan_lights", "trade_prefix": "JP"},
+         "lights_series": "viirs_japan_lights"},
         {"id": "DEU", "name": "Germany", "gdp_series": "germany_gdp_real_oecd", "fx_series": "EURUSD",
-         "lights_series": "viirs_germany_lights", "trade_prefix": "DE"},
+         "lights_series": "viirs_germany_lights"},
         {"id": "GBR", "name": "United Kingdom", "gdp_series": "uk_gdp_real_oecd", "fx_series": "GBPUSD",
-         "lights_series": "viirs_uk_lights", "trade_prefix": "GB"},
+         "lights_series": "viirs_uk_lights"},
         {"id": "FRA", "name": "France", "gdp_series": "france_gdp_real_oecd", "fx_series": "EURUSD",
-         "lights_series": "viirs_france_lights", "trade_prefix": "FR"},
+         "lights_series": "viirs_france_lights"},
         {"id": "IND", "name": "India", "gdp_series": "india_gdp_real_imf", "fx_series": "USDINR",
-         "lights_series": "viirs_india_lights", "trade_prefix": "IN"},
+         "lights_series": "viirs_india_lights"},
         {"id": "BRA", "name": "Brazil", "gdp_series": "brazil_gdp_real_imf", "fx_series": "USDBRL",
-         "lights_series": "viirs_brazil_lights", "trade_prefix": "BR"},
+         "lights_series": "viirs_brazil_lights"},
         {"id": "KOR", "name": "South Korea", "gdp_series": "korea_gdp_real_oecd", "fx_series": "USDKRW",
-         "lights_series": "viirs_korea_lights", "trade_prefix": "KR"},
+         "lights_series": "viirs_korea_lights"},
         {"id": "AUS", "name": "Australia", "gdp_series": "australia_gdp_real_oecd", "fx_series": "AUDUSD",
-         "lights_series": None, "trade_prefix": "AU"},
+         "lights_series": None},
         {"id": "CAN", "name": "Canada", "gdp_series": "canada_gdp_real_oecd", "fx_series": "USDCAD",
-         "lights_series": None, "trade_prefix": "CA"},
+         "lights_series": None},
         {"id": "MEX", "name": "Mexico", "gdp_series": "mexico_gdp_real_imf", "fx_series": "USDMXN",
-         "lights_series": None, "trade_prefix": "MX"},
+         "lights_series": None},
     ]
 
     # ── Batch-fetch all series values in 2 queries instead of 72+ ──
@@ -1147,92 +1151,58 @@ def _build_globe_data() -> dict[str, Any]:
                 "night_lights_change": None, "activity_score": None,
             })
 
-    # ── Trade & capital flows from Comtrade bilateral data ──
-    TRADE_PAIRS = [
-        ("USA", "CHN"), ("USA", "JPN"), ("USA", "DEU"), ("USA", "MEX"),
-        ("USA", "CAN"), ("USA", "KOR"), ("USA", "GBR"), ("USA", "IND"),
-        ("CHN", "JPN"), ("CHN", "KOR"), ("CHN", "DEU"), ("CHN", "AUS"),
-        ("DEU", "FRA"), ("JPN", "KOR"), ("GBR", "DEU"),
-    ]
-
-    id_to_prefix = {cfg["id"]: cfg["trade_prefix"] for cfg in COUNTRY_CONFIG}
-
+    # ── Trade flows from Comtrade bilateral data ──
+    # Measured pairs only. No other pair has a stored series, and no source of
+    # bilateral capital flows is loaded; ``flows_unavailable`` says so.
+    flows_unavailable: dict[str, str | None] = {
+        "trade": None,
+        "capital": "no bilateral capital-flow source is loaded",
+    }
     try:
         from sqlalchemy import text as sqla_text
         with engine.connect() as conn:
-            # Bilateral *trade* series only, found through their sources.
-            # ``series_id LIKE '%bilateral%'`` over all of raw_series was a
-            # parallel seq scan (>90 s on grid-svr, 2026-11-06) and also
-            # matched non-trade series (GDELT bilateral tension). Two indexed
-            # reads instead: the trade sources' series ids, then their rows.
+            # The named series of the trade sources only. ``series_id LIKE
+            # '%bilateral%'`` over all of raw_series was a parallel seq scan
+            # (>90 s on grid-svr, 2026-11-06) and also matched non-trade
+            # series (GDELT bilateral tension) and each series' ``_yoy``.
             src_ids = [r[0] for r in conn.execute(sqla_text(
                 "SELECT id FROM source_catalog WHERE name = ANY(:names)"
             ), {"names": list(GLOBE_TRADE_SOURCES)}).fetchall()]
-            trade_ids = [r[0] for r in conn.execute(sqla_text(
-                "SELECT DISTINCT series_id FROM raw_series "
-                "WHERE source_id = ANY(:src) AND series_id LIKE :pattern"
-            ), {"src": src_ids, "pattern": "%bilateral%"}).fetchall()] if src_ids else []
             trade_rows = conn.execute(sqla_text(
                 "SELECT series_id, value, obs_date FROM raw_series "
-                "WHERE series_id = ANY(:ids) AND pull_status = 'SUCCESS' "
-                "AND obs_date >= :d ORDER BY obs_date DESC"
-            ), {"ids": trade_ids, "d": one_year_ago}).fetchall() if trade_ids else []
+                "WHERE source_id = ANY(:src) AND series_id = ANY(:ids) "
+                "AND pull_status = 'SUCCESS' "
+                "AND obs_date >= :d ORDER BY obs_date DESC, pull_timestamp DESC"
+            ), {
+                "src": src_ids, "ids": list(GLOBE_TRADE_SERIES.values()), "d": one_year_ago,
+            }).fetchall() if src_ids else []
 
-            series_vals: dict[str, list] = {}
-            for row in trade_rows:
-                sid = row[0]
-                if sid not in series_vals:
-                    series_vals[sid] = []
-                series_vals[sid].append((float(row[1]), row[2]))
+        latest_trade: dict[str, tuple[float, Any]] = {}
+        for sid, value, obs_date in trade_rows:
+            # The puller stores 0 when a record carries no value: not a measured zero.
+            if value is not None and float(value) > 0:
+                latest_trade.setdefault(sid, (float(value), obs_date))
 
-        for from_id, to_id in TRADE_PAIRS:
-            fp = id_to_prefix.get(from_id, "")
-            tp = id_to_prefix.get(to_id, "")
-
-            volume = None
-            change_1y = None
-            for sid, vals in series_vals.items():
-                if fp.lower() in sid.lower() and tp.lower() in sid.lower():
-                    if vals:
-                        volume = vals[0][0]
-                        if len(vals) >= 12:
-                            change_1y = _pct_change(vals[0][0], vals[-1][0])
-                    break
-
-            direction = "surplus"
-            if volume is not None and volume < 0:
-                direction = "deficit"
-                volume = abs(volume)
-
+        for (from_id, to_id), sid in GLOBE_TRADE_SERIES.items():
+            if sid not in latest_trade:
+                continue
+            volume, obs_date = latest_trade[sid]
             flows.append({
                 "from": from_id,
                 "to": to_id,
                 "type": "trade",
-                "volume": volume or 50_000_000_000,
-                "direction": direction,
-                "change_1y": change_1y,
-            })
-    except Exception as exc:
-        log.debug("Globe trade flows failed: {e}", e=str(exc))
-        for from_id, to_id in TRADE_PAIRS:
-            flows.append({
-                "from": from_id, "to": to_id, "type": "trade",
-                "volume": 50_000_000_000, "direction": "surplus",
+                "volume": volume,
+                # The stored annual value is one side's total, imports or exports;
+                # the series does not say which, so it has no balance.
+                "direction": None,
                 "change_1y": None,
+                "as_of": obs_date.isoformat() if obs_date is not None else None,
             })
-
-    CAPITAL_PAIRS = [
-        ("JPN", "USA", 200_000_000_000), ("CHN", "USA", 150_000_000_000),
-        ("DEU", "USA", 80_000_000_000), ("GBR", "USA", 60_000_000_000),
-        ("USA", "IND", 40_000_000_000), ("USA", "BRA", 25_000_000_000),
-        ("KOR", "USA", 30_000_000_000), ("AUS", "USA", 20_000_000_000),
-    ]
-    for from_id, to_id, est_vol in CAPITAL_PAIRS:
-        flows.append({
-            "from": from_id, "to": to_id, "type": "capital",
-            "volume": est_vol, "direction": "inflow",
-            "change_1y": None,
-        })
+        if not flows:
+            flows_unavailable["trade"] = "no bilateral trade value stored in the last year"
+    except Exception as exc:
+        log.warning("Globe trade flows failed: {e}", e=str(exc))
+        flows_unavailable["trade"] = "the stored trade data could not be read"
 
     # ── Cross-reference hotspots ──
     try:
@@ -1279,6 +1249,7 @@ def _build_globe_data() -> dict[str, Any]:
     return {
         "countries": countries,
         "flows": flows,
+        "flows_unavailable": flows_unavailable,
         "hotspots": hotspots,
         "fx_map": fx_map,
         "generated_at": datetime.now(timezone.utc).isoformat(),

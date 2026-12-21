@@ -2002,41 +2002,41 @@ def _get_puller_stats(engine) -> list[dict]:
     return pullers
 
 
-def _get_feature_count(engine) -> int:
-    """Query feature_registry for total feature count."""
+def _get_feature_count(engine) -> int | None:
+    """Query feature_registry for total feature count; None when it cannot be read."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text("SELECT COUNT(*) FROM feature_registry")).fetchone()
-            return r[0] if r else 0
+            return r[0] if r else None
     except Exception as exc:
         log.debug("System: feature_registry count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
-def _get_resolved_count(engine) -> int:
-    """Query resolved_series for row count."""
+def _get_resolved_count(engine) -> int | None:
+    """Query resolved_series for row count; None when unknown (never analysed, or unreadable)."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text(
                 "SELECT reltuples::bigint FROM pg_class WHERE relname = 'resolved_series'"
             )).fetchone()
-            return r[0] if r and r[0] > 0 else 0
+            return r[0] if r and r[0] >= 0 else None
     except Exception as exc:
         log.debug("System: resolved_series count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
-def _get_raw_count(engine) -> int:
-    """Query raw_series for approximate row count."""
+def _get_raw_count(engine) -> int | None:
+    """Query raw_series for approximate row count; None when unknown (never analysed, or unreadable)."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text(
                 "SELECT reltuples::bigint FROM pg_class WHERE relname = 'raw_series'"
             )).fetchone()
-            return r[0] if r and r[0] > 0 else 0
+            return r[0] if r and r[0] >= 0 else None
     except Exception as exc:
         log.debug("System: raw_series count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
 def _compute_architecture_db_stats(engine) -> dict:
@@ -2064,6 +2064,12 @@ def _fmt_count(n: int | None) -> str:
     return f"{n:,}" if n is not None else "count unknown"
 
 
+def _unprobed_node(node_id: str, label: str, node_type: str) -> dict:
+    """A module nothing checks: its status is unknown, never a green "healthy"."""
+    return {"id": node_id, "label": label, "type": node_type, "status": "unknown",
+            "status_reason": "no health check runs for this module"}
+
+
 @router.get("/architecture")
 def architecture(_token: str = Depends(require_auth)) -> dict:
     """System architecture introspection.
@@ -2074,7 +2080,9 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
     The database stats (puller activity, table counts) come from the
     ``architecture`` precompute job (every 30 min; ``precompute`` block
     says how old). Before the first run they are ``null`` / ``unknown``,
-    never 0. Route and file counts are read live (cheap).
+    never 0, and no puller is listed. A module without a health check is
+    ``unknown`` with a ``status_reason``. Route and file counts are read
+    live (cheap).
     """
     from api.precompute_serving import read_precomputed
 
@@ -2091,7 +2099,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
         api_endpoint_count = _count_routes(_app)
     except Exception as exc:
         log.debug("System: could not import app for route count: {e}", e=str(exc))
-        api_endpoint_count = 0
+        api_endpoint_count = None
 
     # List frontend views
     view_files = _list_view_files()
@@ -2109,18 +2117,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "id": "ingestion",
             "label": "Data Ingestion",
             "type": "layer",
-            "children": puller_nodes if puller_nodes else [
-                {"id": "fred", "label": "FRED (35 series)", "type": "puller", "status": "unknown"},
-                {"id": "yfinance", "label": "yFinance (50 tickers)", "type": "puller", "status": "unknown"},
-                {"id": "ecb_sdw", "label": "ECB SDW", "type": "puller", "status": "unknown"},
-                {"id": "bcb_br", "label": "BCB Brazil", "type": "puller", "status": "unknown"},
-                {"id": "congressional", "label": "Congressional Trades", "type": "puller", "status": "unknown"},
-                {"id": "sec_insider", "label": "SEC Insider", "type": "puller", "status": "unknown"},
-                {"id": "dark_pool", "label": "Dark Pool", "type": "puller", "status": "unknown"},
-                {"id": "unusual_whales", "label": "Unusual Whales", "type": "puller", "status": "unknown"},
-                {"id": "prediction_odds", "label": "Polymarket", "type": "puller", "status": "unknown"},
-                {"id": "gdelt", "label": "GDELT", "type": "puller", "status": "unknown"},
-            ],
+            "children": puller_nodes,
         },
         {
             "id": "normalization",
@@ -2129,8 +2126,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "children": [
                 {"id": "resolver", "label": "Conflict Resolver", "type": "processor",
                  "status": _count_status(resolved_count)},
-                {"id": "entity_map", "label": "Entity Map", "type": "processor",
-                 "status": "healthy"},
+                _unprobed_node("entity_map", "Entity Map", "processor"),
             ],
         },
         {
@@ -2154,15 +2150,15 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "label": "Intelligence",
             "type": "layer",
             "children": [
-                {"id": "trust_scorer", "label": "Trust Scoring", "type": "engine", "status": "healthy"},
-                {"id": "cross_reference", "label": "Cross-Reference", "type": "engine", "status": "healthy"},
-                {"id": "sleuth", "label": "Sleuth (Investigator)", "type": "engine", "status": "healthy"},
-                {"id": "lever_pullers", "label": "Lever Pullers", "type": "engine", "status": "healthy"},
-                {"id": "actor_network", "label": "Actor Network", "type": "engine", "status": "healthy"},
-                {"id": "source_audit", "label": "Source Audit", "type": "engine", "status": "healthy"},
-                {"id": "postmortem", "label": "Postmortem", "type": "engine", "status": "healthy"},
-                {"id": "thesis_tracker", "label": "Thesis Tracker", "type": "engine", "status": "healthy"},
-                {"id": "trend_tracker", "label": "Trend Tracker", "type": "engine", "status": "healthy"},
+                _unprobed_node("trust_scorer", "Trust Scoring", "engine"),
+                _unprobed_node("cross_reference", "Cross-Reference", "engine"),
+                _unprobed_node("sleuth", "Sleuth (Investigator)", "engine"),
+                _unprobed_node("lever_pullers", "Lever Pullers", "engine"),
+                _unprobed_node("actor_network", "Actor Network", "engine"),
+                _unprobed_node("source_audit", "Source Audit", "engine"),
+                _unprobed_node("postmortem", "Postmortem", "engine"),
+                _unprobed_node("thesis_tracker", "Thesis Tracker", "engine"),
+                _unprobed_node("trend_tracker", "Trend Tracker", "engine"),
             ],
         },
         {
@@ -2170,10 +2166,10 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "label": "Trading",
             "type": "layer",
             "children": [
-                {"id": "recommender", "label": "Options Recommender", "type": "engine", "status": "healthy"},
-                {"id": "tracker", "label": "Outcome Tracker", "type": "engine", "status": "healthy"},
-                {"id": "paper_engine", "label": "Paper Trading", "type": "engine", "status": "healthy"},
-                {"id": "signal_executor", "label": "Signal Executor", "type": "engine", "status": "healthy"},
+                _unprobed_node("recommender", "Options Recommender", "engine"),
+                _unprobed_node("tracker", "Outcome Tracker", "engine"),
+                _unprobed_node("paper_engine", "Paper Trading", "engine"),
+                _unprobed_node("signal_executor", "Signal Executor", "engine"),
             ],
         },
         {
@@ -2218,7 +2214,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
     ]
 
     # Aggregate stats
-    total_pullers = len(puller_nodes)
+    total_pullers = len(puller_nodes) or None  # none listed: not computed, or the read failed
     total_modules = sum(len(m.get("children", [])) for m in modules)
 
     stats = {
