@@ -2694,15 +2694,15 @@ def mark_capability_ready(request_id: int, token: str = Depends(require_auth)) -
 def list_capability_requests(token: str = Depends(require_auth)) -> dict:
     """Operator view of the 'TODO for dad' build queue."""
     from sqlalchemy import text
-    cols = ["id", "owner", "request_text", "want", "reason", "status", "dad_wants_ping", "created_at", "built_at"]
     try:
         engine = _get_db_engine()
         _ensure_capability_table(engine)
         with engine.connect() as conn:
             rows = conn.execute(text(
-                f"SELECT {', '.join(cols)} FROM sd_capability_requests ORDER BY created_at DESC LIMIT 200"
+                "SELECT id, owner, request_text, want, reason, status, dad_wants_ping, created_at, built_at "
+                "FROM sd_capability_requests ORDER BY created_at DESC LIMIT 200"
             )).fetchall()
-        return {"requests": [dict(zip(cols, r)) for r in rows]}
+        return {"requests": [dict(r._mapping) for r in rows]}
     except Exception as exc:
         return {"requests": [], "error": str(exc)}
 

@@ -7,7 +7,7 @@ GRID is a systematic trading intelligence platform that ingests macroeconomic an
 - **Python 3.11+**
 - **Docker** and Docker Compose
 - **Node.js 18+** (for PWA frontend)
-- **[[PostgreSQL]] 15+** (required — not compatible with MySQL or SQLite due to `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes). [[TimescaleDB]] extension optional but recommended. Provided via Docker.
+- **[[PostgreSQL]] 14 or 15** (required — not compatible with MySQL or SQLite due to `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes). [[TimescaleDB]] is optional: production is PostgreSQL 14 without it, the Docker database is 15 with it.
 - A **[[FRED]] API key** (free from https://fred.stlouisfed.org/docs/api/api_key.html)
 
 ## Quick Start

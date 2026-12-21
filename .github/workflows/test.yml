@@ -1826,6 +1826,17 @@ jobs:
       - name: Ruff lint (blocking — names that do not exist at runtime)
         run: ruff check . --select F821,F822,F823,F402,F501,F502,F632 --exclude notebooks
 
+      # A pasted API key or token. Prints the file, the line and the value's
+      # length, never the value. The suite runs the same scan
+      # (tests/test_no_literal_secrets.py); here it answers in a minute.
+      - name: Literal secrets
+        run: python -m scripts.audit_literal_secrets
+
+      # GRANT footers in migrations/*.sql. Files that failed before this step
+      # existed are grandfathered in the script; anything new fails.
+      - name: Migration grants
+        run: python scripts/lint_migrations.py
+
       - name: Obsidian wikilink integrity
         run: python scripts/obsidian_backlinks.py --check
 
