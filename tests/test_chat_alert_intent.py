@@ -71,6 +71,55 @@ class TestParseAlertIntentPercent:
         assert _parse_alert_intent("tell me when it drops 5 percent") is None
 
 
+class TestParseAlertIntentNeedsAnAlertRequest:
+    """A ticker, a direction and a number don't make an alert by themselves:
+    the text has to ask to be told."""
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "why did NVDA drop 5 percent?",
+            "why did NVDA drop below 150?",
+            "hey, why did Apple drop 5%?",
+            "NVDA drops 5 percent",
+            "Tesla falls under 200 after earnings",
+            "what happens if NVDA drops 5 percent?",
+            "tell me why NVDA had a drop of 5 percent",
+            "tell me what happens when NVDA drops 5 percent",
+            "let me know why NVDA had a drop of 5 percent",
+            "what should I watch if NVDA drops 5 percent?",
+            "why did my NVDA alert fire on a drop below 150?",
+            "Apple Watch sales drop 5 percent",
+        ],
+    )
+    def test_informational_text_is_not_an_alert(self, question):
+        assert _parse_alert_intent(question) is None
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "tell me when NVDA drops below 150",
+            "Tell me if NVDA falls under $150",
+            "text me when NVDA drops below 150",
+            "ping me as soon as NVDA dips below 150",
+            "let me know when NVDA drops below 150",
+            "let me know right away if NVDA drops below 150",
+            "I want to know when NVDA drops below 150",
+            "when NVDA drops below 150, let me know",
+            "if NVDA drops below 150 text me please",
+            "alert me if NVDA drops below 150",
+            "set an alert for NVDA below 150",
+            "notify me when NVDA drops below 150",
+            "watch NVDA for a drop below 150",
+            "can you watch NVDA for a drop below 150",
+        ],
+    )
+    def test_alert_requests_still_parse(self, question):
+        assert _parse_alert_intent(question) == {
+            "ticker": "NVDA", "direction": "below", "threshold": 150.0,
+        }
+
+
 # ── compose_layout: exercise the branch that resolves pct -> price ─────────
 
 
@@ -189,3 +238,15 @@ class TestComposePercentAlert:
         assert resp.cannot_fulfill is True
         assert "NVDA" in resp.spoken_reply
         assert "price" in resp.spoken_reply.lower()
+
+    def test_informational_question_goes_to_the_planner_not_an_alert(self, monkeypatch):
+        monkeypatch.setattr(chat_module, "_resilient_chat", lambda *a, **k: (None, None))
+        resp, calls = _compose(
+            monkeypatch,
+            "why did NVDA drop 5 percent?",
+            current_price_fn=lambda ticker, prefer_live=False: (NVDA_PRICE, "grid"),
+            create_alert_fn=_fake_alert_record(current_price=NVDA_PRICE),
+        )
+        assert calls["create_alert"] == []
+        assert resp.alert_created is False
+        assert resp.spoken_reply == chat_module.CARD_BUSY_MESSAGE
