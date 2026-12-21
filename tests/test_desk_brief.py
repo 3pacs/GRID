@@ -982,6 +982,22 @@ def test_calendar_flow_events_lines_from_the_record():
     assert sec.facts["flow_events"] is _FLOW and sec.problems == ()
 
 
+@pytest.mark.parametrize(("record_day", "line"), [
+    # horizon 2026-11-20 = the brief's session: still a span, one day long
+    ("2026-11-06", ("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-06), "
+                    "2026-11-20 to 2026-11-20: opex 2026-11-20")),
+    # horizon 2026-11-19, the day before the brief's session: no backwards span, the list is unknown
+    ("2026-11-05", ("flow dates (flow-calendar/1, rule-derived, from the record for session 2026-11-05): unknown "
+                    "(the record's 14-day horizon ended 2026-11-19, before this session 2026-11-20)")),
+])
+def test_calendar_flow_events_from_a_record_older_than_its_horizon(record_day, line):
+    """A record more than 14 days before the brief's session names no span that runs backwards (#1809 review)."""
+    within = [e for e in _FLOW["within_14d"] if e["date"] <= "2026-11-20"]      # what a record that old would list
+    sec = S.calendar(SESSION, PRE, flow_events={**_FLOW, "within_14d": within}, record_day=record_day)
+    assert _flow_line(sec) == [line]
+    assert "FOMC blackout: next starts 2026-11-28 (meeting 2026-12-09)" in sec.lines   # still re-derived
+
+
 def test_calendar_flow_events_blackout_and_ended_lists():
     flow = {**_FLOW, "within_14d": [],
             "fomc_blackout": {"status": "in_blackout", "meeting": "2026-12-09", "start": "2026-11-28",
