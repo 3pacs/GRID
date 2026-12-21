@@ -176,3 +176,17 @@ def test_module_docstring_states_the_guard_and_that_it_does_not_count():
     doc = ast.get_docstring(ast.parse(BULK.read_text())) or ""
     assert "server_startup.sh" in doc and "obs_date guard" in doc
     assert "not counted here" in doc
+
+
+@pytest.mark.unit
+def test_insert_records_the_winning_source_not_a_literal():
+    """``source_priority_used`` holds the winner's source_catalog id, as in the resolver."""
+    engine = _Recorder()
+
+    bulk_resolve.resolve_feature_batch(engine, 7, list(SERIES))
+
+    sql, _params = engine.calls[0]
+    assert (
+        "source_priority_used, conflict_flag) SELECT :feature_id, w.obs_date, w.value, "
+        "w.pull_timestamp::date, w.pull_timestamp::date, w.source_id, FALSE FROM winners w"
+    ) in sql

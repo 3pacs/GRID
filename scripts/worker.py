@@ -528,6 +528,26 @@ def run_claimed_job(job, coordinator, worker_id):
     return reported
 
 
+def _forward_fill_known(matrix):
+    """Carry gaps forward from earlier observations; never back-fill.
+
+    ``bfill`` would copy a feature's first real observation into rows dated
+    before it existed. Rows before the latest-starting feature's first
+    observation are dropped instead, so every remaining row holds only values
+    known by its own date and no NaN reaches a model. Same rule as
+    ``backtest.engine._pit_safe_fill``.
+    """
+    filled = matrix.ffill().dropna(axis=1, how="all")
+    usable = filled.dropna()
+    dropped = len(filled) - len(usable)
+    if dropped:
+        log.info(
+            "Dropped {n} of {t} rows dated before every feature had an observation",
+            n=dropped, t=len(filled),
+        )
+    return usable
+
+
 def run_hypothesis_test(params):
     """Test a hypothesis against historical data."""
     hypothesis_id = params.get("hypothesis_id")
@@ -562,7 +582,9 @@ def run_hypothesis_test(params):
     from sklearn.preprocessing import StandardScaler
     import numpy as np
 
-    df = df.ffill().bfill().dropna(axis=1, how="all").dropna()
+    df = _forward_fill_known(df)
+    if df.empty:
+        return {"error": "No rows where every feature has an observation"}
     scaler = StandardScaler()
     X = scaler.fit_transform(df.values)
 
@@ -587,6 +609,10 @@ def run_hypothesis_test(params):
     }
 
 
+# Same floor as discovery/clustering.py: fewer rows cannot support a mixture fit.
+REGIME_MIN_ROWS = 30
+
+
 def run_regime_detect(params):
     """Run regime detection as a compute job."""
     n_components = params.get("n_components", 4)
@@ -608,7 +634,10 @@ def run_regime_detect(params):
         fids = [r["id"] for r in rows]
 
     df = pit.get_feature_matrix(fids, date.fromisoformat(start_date), date.today(), date.today())
-    df = df.ffill().bfill().dropna(axis=1, how="all").dropna()
+    df = _forward_fill_known(df)
+    min_rows = max(REGIME_MIN_ROWS, n_components)
+    if len(df) < min_rows:
+        return {"error": f"Insufficient data: {len(df)} rows (need {min_rows}+)"}
 
     scaler = StandardScaler()
     X = scaler.fit_transform(df.values)
@@ -814,7 +843,7 @@ def _run_model_walkforward(params):
     end = date.today()
     start = end - timedelta(days=365 * 5)
     matrix = pit.get_feature_matrix(feature_ids, start, end, end)
-    matrix = matrix.ffill().bfill().dropna(axis=1, how="all").dropna()
+    matrix = _forward_fill_known(matrix)
 
     if matrix.shape[0] < 100:
         return {"error": f"Insufficient data: {matrix.shape[0]} rows (need 100+)"}
@@ -892,14 +921,16 @@ def run_feature_compute(params):
     from datetime import timedelta
     start = as_of - timedelta(days=365 * 3)
     matrix = pit.get_feature_matrix(feature_ids, start, as_of, as_of)
-    matrix = matrix.ffill().bfill().dropna(axis=1, how="all").dropna()
+    # No joint dropna: each feature is computed on its own history, so one that
+    # started late does not shorten the others.
+    matrix = matrix.ffill().dropna(axis=1, how="all")
 
     if matrix.empty:
         return {"error": "No data available for features"}
 
     computed: dict = {}
     for col in matrix.columns:
-        series = matrix[col]
+        series = matrix[col].dropna()  # only the rows before its first observation
         computed[f"{col}_zscore"] = round(float(zscore_normalize(series).iloc[-1]), 4) if len(series) > 252 else None
         computed[f"{col}_slope"] = round(float(rolling_slope(series).iloc[-1]), 4) if len(series) > 63 else None
         computed[f"{col}_pct_21d"] = round(float(pct_change_lagged(series, 21).iloc[-1]), 4) if len(series) > 21 else None
@@ -974,7 +1005,7 @@ def run_simulation(params):
     end = date.today()
     start = end - timedelta(days=365 * 2)
     matrix = pit.get_feature_matrix(feature_ids, start, end, end)
-    matrix = matrix.ffill().bfill().dropna(axis=1, how="all").dropna()
+    matrix = _forward_fill_known(matrix)
 
     if matrix.shape[0] < 60:
         return {"error": f"Insufficient history: {matrix.shape[0]} rows (need 60+)"}

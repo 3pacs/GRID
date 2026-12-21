@@ -533,8 +533,7 @@ def test_h8_fetch_failure_never_logs_api_key(logs):
     with patch("ingestion.altdata.h8_bank_balance.requests.get", side_effect=err):
         assert p._fetch_series("TOTCI") == []
     joined = " ".join(msg for _, msg in logs)
-    # The module's own api_key=REDACTED, or the central log patcher's
-    # "?[REDACTED]" once config is imported: either way the key is gone.
+    # log_fred_series_failure redacts the URL before it logs.
     assert "SECRETKEY123" not in joined and "REDACTED" in joined
 
 

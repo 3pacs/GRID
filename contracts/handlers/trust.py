@@ -9,6 +9,7 @@ that class. Heavy behaviour stays in ``intelligence/trust_scorer.py``.
 """
 from __future__ import annotations
 
+from datetime import timezone
 from typing import TYPE_CHECKING
 
 from loguru import logger as log
@@ -164,10 +165,21 @@ def on_signal_fired(
         "strength": strength,
     }
 
+    # Date the row by when the signal fired, not by when this handler ran: a
+    # delayed or replayed event must be priced and scored from its own time.
+    # In UTC, because register_signal takes the calendar day off this value.
+    fired_at = getattr(evt, "timestamp", None)
+    if fired_at is not None:
+        fired_at = (
+            fired_at.replace(tzinfo=timezone.utc)
+            if fired_at.tzinfo is None
+            else fired_at.astimezone(timezone.utc)
+        )
+
     # Never pass the strength as ``signal_value``: the scorer would price
     # the row off a 0-1 "close", so every BUY scored CORRECT and every SELL
     # WRONG whatever the market did. ``None`` makes register_signal fetch
-    # the PIT close at registration time.
+    # the PIT close for ``signal_date``.
     try:
         row_id = register_signal(
             engine,
@@ -175,6 +187,7 @@ def on_signal_fired(
             source_id=source_id,
             ticker=ticker,
             signal_type=direction,
+            signal_date=fired_at,
             signal_value=None,
             metadata=metadata,
         )
