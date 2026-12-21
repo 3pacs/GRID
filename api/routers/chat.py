@@ -12,6 +12,7 @@ when no LLM is available.
 from __future__ import annotations
 
 import concurrent.futures as _futures
+import contextvars
 import inspect
 import re as _re
 import threading
@@ -1234,6 +1235,19 @@ def _compose_budget_s() -> float:
     from config import settings
     return getattr(settings, "COMPOSE_LLM_BUDGET_S", _COMPOSE_LLM_BUDGET_S_DEFAULT)
 
+
+# Fallback default for the /ask LLM budget, used only if config.py's
+# ASK_LLM_BUDGET_S is somehow missing. See _ask_budget_s().
+_ASK_LLM_BUDGET_S_DEFAULT: float = 90.0
+
+
+def _ask_budget_s() -> float:
+    """Total wall-clock budget for the LLM part of one non-streaming /ask
+    request, enforced as a single deadline in _ask_grid_impl — read live from
+    settings.ASK_LLM_BUDGET_S (see config.py's comment on that setting)."""
+    from config import settings
+    return getattr(settings, "ASK_LLM_BUDGET_S", _ASK_LLM_BUDGET_S_DEFAULT)
+
 # Total wall-clock budget for the PAID failover phase of the streaming verdict
 # (after the local card's own first-token budget, _STREAM_FIRST_TOKEN_S, has
 # already been spent). Keeps a slow third host from stacking multiple
@@ -1251,8 +1265,10 @@ CARD_BUSY_MESSAGE = (
 
 def _call_with_timeout(fn, timeout_s: float):
     """Run fn() with a wall-clock timeout. On timeout the underlying call is
-    abandoned (left to finish in the background), never cancelled."""
-    return _RESILIENT_EXEC.submit(fn).result(timeout=timeout_s)
+    abandoned (left to finish in the background), never cancelled. fn runs in a
+    copy of the caller's context, so its spans stay on the caller's trace."""
+    ctx = contextvars.copy_context()
+    return _RESILIENT_EXEC.submit(ctx.run, fn).result(timeout=timeout_s)
 
 
 def _get_local_oracle():
@@ -1896,7 +1912,9 @@ def _ask_grid_impl(
     except Exception as scan_exc:
         log.debug("Post-query scan init failed: {e}", e=str(scan_exc))
 
-    # 2. Try LLM
+    # 2. Try LLM — one deadline covers every LLM call below
+    ask_budget = _ask_budget_s()
+    llm_deadline = time.monotonic() + ask_budget
     client, backend = _get_llm_client()
     if client is not None:
         # Build messages
@@ -1943,7 +1961,12 @@ def _ask_grid_impl(
             }
             if _supports_kwarg(client.chat, "extra_metadata"):
                 primary_kwargs["extra_metadata"] = ab_meta_a
-            answer = client.chat(messages, **primary_kwargs)
+            ask_remaining = llm_deadline - time.monotonic()
+            if ask_remaining <= 0:
+                raise _futures.TimeoutError
+            answer = _call_with_timeout(
+                lambda: client.chat(messages, **primary_kwargs), ask_remaining,
+            )
             if answer:
                 sources.append(f"llm/{backend}")
                 model_used = getattr(client, "model", backend)
@@ -1960,6 +1983,10 @@ def _ask_grid_impl(
                             "A/B Opus call skipped — GRID_ALLOW_PAID_LLM not set"
                         )
                         or_key = ""
+                    ab_remaining = llm_deadline - time.monotonic()
+                    if or_key and ab_remaining <= 0:
+                        log.debug("A/B Opus call skipped — ask LLM budget spent")
+                        or_key = ""
                     if or_key:
                         from llm.router import OpenAIClient
                         opus_client = OpenAIClient(
@@ -1968,15 +1995,18 @@ def _ask_grid_impl(
                             model="anthropic/claude-opus-4",
                             timeout=120,
                         )
-                        answer_b = opus_client.chat(
-                            messages,
-                            temperature=0.3,
-                            num_predict=2000,
-                            extra_metadata=ab_meta_b,
+                        answer_b = _call_with_timeout(
+                            lambda: opus_client.chat(
+                                messages,
+                                temperature=0.3,
+                                num_predict=2000,
+                                extra_metadata=ab_meta_b,
+                            ),
+                            ab_remaining,
                         )
                         model_b = "anthropic/claude-opus-4"
                 except Exception as ab_exc:
-                    log.debug("A/B Opus call failed: {e}", e=str(ab_exc))
+                    log.debug("A/B Opus call failed: {e}", e=repr(ab_exc))
 
                 # Sanity check the LLM response
                 sanity_warnings = _sanity_check_llm_response(
@@ -2068,6 +2098,8 @@ def _ask_grid_impl(
                     flagged_count=flagged_count,
                     firewall_decision=firewall_decision,
                 )
+        except _futures.TimeoutError:
+            log.warning("Ask LLM budget ({b}s) exceeded — falling back to rule-based", b=ask_budget)
         except Exception as exc:
             log.warning("LLM chat failed, falling back to rule-based: {e}", e=str(exc))
 
@@ -2509,6 +2541,32 @@ def _looks_like_price_alert(question: str) -> bool:
     return bool(_ALERT_THRESHOLD_CUE.search(q) or _ALERT_NOTIFY_CUE.search(q))
 
 
+# Before the deterministic parser creates an alert, the text must ask to be
+# told. A ticker, a direction and a number alone also fit an informational
+# question ("why did NVDA drop 5 percent?"). Anything this misses still reaches
+# the planner LLM, which can create the alert itself.
+_ALERT_WHEN = r"(?:when|whenever|if|once|as soon as|the (?:moment|minute|second))"
+_ALERT_TELL_ME = r"(?:tell|text|ping|warn|remind|message|e-?mail|call|let)\s+me(?:\s+know)?"
+_ALERT_REQUEST = _re.compile(
+    r"\b(?:alerts?|notify)\b"
+    # "tell me when ...", "let me know right away if ..."
+    rf"|\b{_ALERT_TELL_ME}\s+(?:right away\s+|immediately\s+)?{_ALERT_WHEN}\b"
+    rf"|\b(?:want|need|like)\s+to\s+know\s+{_ALERT_WHEN}\b"
+    # "if Apple hits 250, text me"
+    rf"|\b{_ALERT_WHEN}\b.+\b{_ALERT_TELL_ME}\W*(?:please|right away|immediately)?\W*$"
+    # Imperative only: not "Apple Watch", not "what should I watch"
+    r"|(?:^|[,;.]|\bplease|\byou|\band)\s*watch\b", _re.I)
+# Openers that ask about a move or an alert rather than for one.
+_ALERT_INFO_QUESTION = _re.compile(
+    r"^\W*(?:(?:hey|hi|ok|okay|so|and|but)\W+)*"
+    r"(?:why|what|how|which|who|where|did|does|is|are|was|were|should|explain|describe)\b", _re.I)
+
+
+def _asks_for_alert(question: str) -> bool:
+    q = question or ""
+    return bool(_ALERT_REQUEST.search(q)) and not _ALERT_INFO_QUESTION.search(q)
+
+
 # Common names dad would actually type → tickers. Keeps the fast deterministic
 # alert path working without an LLM. Unknown names fall through to the planner.
 _ALERT_NAME_TO_TICKER = {
@@ -2547,9 +2605,12 @@ def _parse_alert_intent(question: str) -> dict | None:
     either {ticker, direction, threshold} for an absolute dollar price, or
     {ticker, direction, pct} for a relative move ("drops 5 percent") that the
     caller must resolve to a price once a current quote is available. Returns
-    None when anything is ambiguous (then the LLM handles it). Works with the
-    LLM down — a price alert is a precise instruction."""
+    None when the text doesn't ask for an alert or anything is ambiguous (then
+    the LLM handles it). Works with the LLM down — a price alert is a precise
+    instruction."""
     q = question or ""
+    if not _asks_for_alert(q):
+        return None
     ql = q.lower()
 
     pct_match = _ALERT_PERCENT.search(q)
