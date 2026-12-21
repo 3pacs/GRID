@@ -139,26 +139,32 @@ def _query_feature_series(
 
 
 def _query_latest_regime(engine: Engine) -> dict:
-    """Get the current regime state and recent transitions."""
-    try:
-        query = text("""
-            SELECT regime_label, confidence, detected_at
-            FROM regime_history
-            ORDER BY detected_at DESC
-            LIMIT 10
-        """)
-        with engine.connect() as conn:
-            df = pd.read_sql(query, conn)
-        if df.empty:
-            return {"current": "UNKNOWN", "history": []}
-        return {
-            "current": df.iloc[0]["regime_label"],
-            "confidence": _safe_float(df.iloc[0].get("confidence"), 0.5),
-            "history": df.to_dict("records"),
-        }
-    except Exception as exc:
-        log.debug("Failed to query regime: {e}", e=str(exc))
+    """Get the current regime label and the most recent daily rows, newest first.
+
+    ``history`` rows carry ``regime``, ``confidence``, ``obs_date`` (the day the
+    label is for) and ``data_as_of`` (the newest observation behind it, None
+    when not recorded). A failed query raises, so ``analyze_trends`` reports the
+    category as unavailable instead of as "no trend".
+    """
+    query = text("""
+        SELECT regime, confidence, obs_date, data_as_of
+        FROM regime_history
+        ORDER BY obs_date DESC
+        LIMIT 10
+    """)
+    with engine.connect() as conn:
+        rows = conn.execute(query).fetchall()
+    if not rows:
         return {"current": "UNKNOWN", "history": []}
+    history = [
+        {"regime": str(r[0]).upper(), "confidence": r[1], "obs_date": r[2], "data_as_of": r[3]}
+        for r in rows
+    ]
+    return {
+        "current": history[0]["regime"],
+        "confidence": _safe_float(history[0]["confidence"], 0.5),
+        "history": history,
+    }
 
 
 def _compute_ma_cross(series: pd.Series, short: int = MA_SHORT, long_: int = MA_LONG) -> dict:
@@ -319,8 +325,15 @@ def _analyze_regime(engine: Engine, lookback_days: int) -> list[Trend]:
         return trends
 
     # Check for recent regime change
-    prev_regime = history[1].get("regime_label", "UNKNOWN") if len(history) > 1 else "UNKNOWN"
+    prev_regime = history[1].get("regime", "UNKNOWN") if len(history) > 1 else "UNKNOWN"
     confidence = _safe_float(regime_info.get("confidence"), 0.5)
+
+    # obs_date is the day the label is for; only data_as_of says how old its
+    # inputs are, so every regime trend states both.
+    label_basis = (
+        f"Label for {history[0].get('obs_date')}, computed from data through "
+        f"{history[0].get('data_as_of') or 'an unrecorded date'}"
+    )
 
     if current_regime != prev_regime and current_regime != "UNKNOWN":
         direction_map = {
@@ -342,7 +355,7 @@ def _analyze_regime(engine: Engine, lookback_days: int) -> list[Trend]:
         strength = transition_severity.get((prev_regime, current_regime), 0.5)
 
         # Leading indicators: check VIX, credit spreads, yield curve
-        supporting = []
+        supporting = [label_basis]
         contradicting = []
 
         vix = _query_feature_series(engine, "vix_close", 60)
@@ -365,7 +378,7 @@ def _analyze_regime(engine: Engine, lookback_days: int) -> list[Trend]:
                 contradicting.append(f"Yield curve steepening at {spread:.2f}%")
 
         detected_str = ""
-        detected_at = history[0].get("detected_at")
+        detected_at = history[0].get("obs_date")
         if detected_at:
             if isinstance(detected_at, str):
                 detected_str = detected_at[:10]
@@ -403,7 +416,7 @@ def _analyze_regime(engine: Engine, lookback_days: int) -> list[Trend]:
             }.get(current_regime, DIRECTION_NEUTRAL),
             strength=_clamp(confidence * 0.6),
             description=f"Market remains in {current_regime} regime with {confidence:.0%} confidence",
-            supporting_evidence=[f"Regime confidence: {confidence:.0%}"],
+            supporting_evidence=[f"Regime confidence: {confidence:.0%}", label_basis],
             contradicting_evidence=[],
             implications=[f"Current {current_regime.lower()} positioning remains appropriate"],
             tickers_affected=["SPY"],
@@ -793,8 +806,14 @@ def _analyze_correlations(engine: Engine, lookback_days: int) -> list[Trend]:
 
 # ── Category Summaries ────────────────────────────────────────────────────
 
-def _build_category_summaries(trends: list[Trend]) -> dict[str, dict]:
-    """Build a summary for each of the 6 trend categories."""
+def _build_category_summaries(
+    trends: list[Trend], failed: frozenset[str] = frozenset(),
+) -> dict[str, dict]:
+    """Build a summary for each of the 6 trend categories.
+
+    A category in ``failed`` (its analyzer raised) says so in its headline: it
+    was not looked at, which is not the same as having no trend.
+    """
     summaries = {}
 
     category_labels = {
@@ -814,7 +833,10 @@ def _build_category_summaries(trends: list[Trend]) -> dict[str, dict]:
                 "label": category_labels.get(cat, cat),
                 "direction": DIRECTION_NEUTRAL,
                 "strength": 0.0,
-                "headline": "No significant trends detected",
+                "headline": (
+                    "Unavailable: analysis failed" if cat in failed
+                    else "No significant trends detected"
+                ),
                 "trend_count": 0,
             }
             continue
@@ -931,6 +953,7 @@ def analyze_trends(engine: Engine, lookback_days: int = 90) -> dict:
     log.info("Running trend analysis with {d}-day lookback", d=lookback_days)
 
     all_trends: list[Trend] = []
+    failed: set[str] = set()
 
     # Run each category analyzer
     analyzers = [
@@ -948,14 +971,17 @@ def analyze_trends(engine: Engine, lookback_days: int = 90) -> dict:
             all_trends.extend(category_trends)
             log.debug("Trend category {c}: {n} trends detected", c=name, n=len(category_trends))
         except Exception as exc:
+            failed.add(name)
             log.warning("Trend analyzer {c} failed: {e}", c=name, e=str(exc))
 
     # Filter out very weak trends
     all_trends = [t for t in all_trends if t.strength >= MIN_STRENGTH]
 
     # Build summaries and narrative
-    summaries = _build_category_summaries(all_trends)
+    summaries = _build_category_summaries(all_trends, frozenset(failed))
     narrative = _generate_narrative(all_trends, summaries)
+    if failed:
+        narrative += f"\n\nNot analysed (the analysis failed): {', '.join(sorted(failed))}."
 
     report = TrendReport(
         trends=all_trends,
