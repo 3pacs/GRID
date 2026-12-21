@@ -227,9 +227,9 @@ def test_a_line_diff_touches_only_the_allowed_lines_plus_the_new_text():
 def test_the_frozen_admission_spec_and_signers_are_untouched_by_the_draft():
     assert hashlib.sha256(A.canonical(A.FROZEN_SPEC)).hexdigest() == A.FROZEN_SPEC_SHA256
     assert A.FROZEN_SPEC["g15_closure"]["qualified_by"] == "reviewer"
-    signers = (ROOT / "docs/research/d0-admission/allowed_signers").read_text(encoding="utf-8")
-    # Keys are added later by each principal in its own reviewed commit (contract §10.7 rule 4); the draft
-    # must not have added any of them, so every key line present must be one the strict parser accepts.
+    # Each principal adds its own key in its own reviewed commit (contract §10.7 rule 4), so key lines may
+    # appear after signing. This checks only that every line is one the strict parser accepts; who added a
+    # key is not checked here (rule 4 makes that a review step).
     assert A.parse_signers(ROOT / "docs/research/d0-admission/allowed_signers")[1] == []
 
 
