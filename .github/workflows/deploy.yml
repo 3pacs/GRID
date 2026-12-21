@@ -564,6 +564,76 @@ jobs:
           chmod +x scripts/deploy_verify_release_tree.sh
           ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
 
+      # astrogrid-api (uvicorn astrogrid_api.main:app, :8010) is the standalone
+      # AstroGrid site's API. It is one more long-running process that keeps
+      # whatever release it booted in: on 2026-12-17 it was still serving code
+      # from 2026-11-27.
+      #
+      # Same policy as grid-coordinator, step for step: never writes a drop-in
+      # (a unit pointed at another tree is left alone, not repointed), only an
+      # active, enabled unit already on exactly $DEPLOY_PATH is eligible, and
+      # try-restart, never start. The app holds no jobs: it answers requests
+      # from the database, so a restart is a few seconds of refused requests.
+      # It runs the OS's /usr/bin/python3, not the 3.14 venv
+      # (deploy/python314/cutover.sh leaves it out), so code it imports must
+      # stay importable there or this step fails the deploy.
+      - name: Restart astrogrid-api
+        id: astrogrid_api_restart
+        if: ${{ github.event_name == 'push' || inputs.do_restart == true }}
+        run: |
+          set -euo pipefail
+          astrogrid_api_state() {
+            local raw key value active='' unit='' wd='' seen=0
+            raw="$(systemctl show astrogrid-api --property=ActiveState --property=UnitFileState --property=WorkingDirectory)" || {
+              echo "::error::cannot read astrogrid-api state" >&2; return 1;
+            }
+            while IFS='=' read -r key value; do
+              case "$key" in
+                ActiveState) [ -z "$active" ] && [ -n "$value" ] || return 1; active="$value" ;;
+                UnitFileState) [ -z "$unit" ] && [ -n "$value" ] || return 1; unit="$value" ;;
+                WorkingDirectory) [ -z "$wd" ] || return 1; wd="$value" ;;
+                *) echo "::error::malformed astrogrid-api state" >&2; return 1 ;;
+              esac
+              seen=$((seen + 1))
+            done <<< "$raw"
+            [ "$seen" -eq 3 ] || return 1
+            printf '%s|%s|%s\n' "$active" "$unit" "$wd"
+          }
+          echo "verify=false" >> "$GITHUB_OUTPUT"
+          eligible="active|enabled|$DEPLOY_PATH"
+          state="$(astrogrid_api_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "astrogrid-api state preserved ($state); no restart"
+            exit 0
+          fi
+          sudo systemctl try-restart astrogrid-api
+          for attempt in {1..30}; do
+            if curl -fsS -m 5 http://localhost:8010/healthz >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::astrogrid-api /healthz failed after restart"
+              sudo systemctl status astrogrid-api --no-pager -l || true
+              journalctl -u astrogrid-api -n 60 --no-pager || true
+              exit 1
+            fi
+            sleep 2
+          done
+          state="$(astrogrid_api_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "astrogrid-api state changed after try-restart ($state); tree unverified"
+            exit 0
+          fi
+          echo "verify=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify astrogrid-api runs the deployed tree
+        if: ${{ (github.event_name == 'push' || inputs.do_restart == true) && steps.astrogrid_api_restart.outputs.verify == 'true' }}
+        run: |
+          set -euo pipefail
+          pid="$(systemctl show -p MainPID --value astrogrid-api)"
+          chmod +x scripts/deploy_verify_release_tree.sh
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+
       # grid-realtime has the exact same class of bug already fixed for
       # grid-hermes (#487/#490): its unit runs `ExecStart=/usr/bin/python3 -m
       # ingestion.realtime.ws_listener`, and `-m` resolves that module against
