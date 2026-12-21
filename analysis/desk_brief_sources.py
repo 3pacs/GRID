@@ -341,6 +341,7 @@ def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> list[s
 
     The block is computed at the record's own session, which is earlier than the brief's session. The dated list
     keeps only dates on or after the brief's session and names its horizon end (the record's session plus 14 days);
+    when that end is before the brief's session the list is reported unknown rather than as an empty, backwards span;
     the blackout state is re-checked against the brief's session; the ended-release-lists line is as of the record.
     """
     at = f"record for session {record_day}" if record_day else "market-state record"
@@ -355,9 +356,13 @@ def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> list[s
             horizon = (date.fromisoformat(record_day) + timedelta(days=14)).isoformat() if record_day else None
         except ValueError:
             horizon = None
-        span = f"{keep} to {horizon}" if horizon else f"from {keep} within the record's 14-day horizon"
-        listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within)
-        lines.append(f"{head}, {span}: " + (listed or "none"))
+        if horizon is not None and horizon < keep:
+            # A record more than 14 days older than the brief's session: its list cannot cover the session.
+            lines.append(f"{head}: unknown (the record's 14-day horizon ended {horizon}, before this session {keep})")
+        else:
+            span = f"{keep} to {horizon}" if horizon else f"from {keep} within the record's 14-day horizon"
+            listed = ", ".join(f"{e.get('event')} {e.get('date')}" for e in within)
+            lines.append(f"{head}, {span}: " + (listed or "none"))
     b = flow.get("fomc_blackout") or {}
     if b:
         lines.append(_blackout_line(b, session_day))

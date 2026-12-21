@@ -171,6 +171,52 @@ def test_main_refuses_a_wrong_release_name_or_an_unchecked_agency_list(monkeypat
     assert not out.exists()
 
 
+def test_main_writes_through_a_temporary_file(monkeypatch, tmp_path) -> None:
+    """A failed final rename leaves the previous calendar whole: the file is never written in place (#1811 note)."""
+    _offline(monkeypatch)
+    out = tmp_path / "cal.json"
+    out.write_text('{"previous": true}\n')
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out)])
+
+    def refuse(src, dst):
+        raise OSError("rename refused")
+    monkeypatch.setattr(b.os, "replace", refuse)
+    with pytest.raises(OSError, match="rename refused"):
+        b.main()
+    assert out.read_text() == '{"previous": true}\n'
+    assert json.loads(out.with_suffix(".tmp").read_text())["version"] == "econ-release-dates/1"
+
+
+# The agencies' own release names, written out here rather than read from AGENCY, so a wrong name there fails.
+BEA_DOC = {"Gross Domestic Product": {"release_dates": ["2027-01-28T13:30:00+00:00"]},
+           "Personal Income and Outlays": {"release_dates": ["2027-01-29T13:30:00+00:00"]},
+           "file_last_updated": "2026-12-10T11:53:17"}
+
+
+def test_agency_names_read_the_agencies_schedules(monkeypatch) -> None:
+    """agency_dates() for every AGENCY event, over the agencies' own names; a wrong name is refused (#1811 note)."""
+    pages = {b.BEA_SCHEDULE: json.dumps(BEA_DOC), b.CENSUS_RETAIL_SCHEDULE: CENSUS}
+    monkeypatch.setattr(b, "_html", lambda url: pages[url])
+    want = {"gdp": ["2027-01-28"], "pce": ["2027-01-29"], "retail_sales": ["2026-11-17", "2026-12-16", "2027-01-15"]}
+    assert set(want) == set(b.AGENCY)
+    for event, dates in want.items():
+        got, src = b.agency_dates(event)
+        assert got == dates and src["name"] == b.AGENCY[event][1], event
+    for event, (agency, name) in b.AGENCY.items():
+        monkeypatch.setitem(b.AGENCY, event, (agency, name + "s"))
+        with pytest.raises(ValueError, match="no release named|has no"):
+            b.agency_dates(event)
+        monkeypatch.setitem(b.AGENCY, event, (agency, name))
+
+
+def test_agency_names_match_the_checked_in_record() -> None:
+    """The names in AGENCY are the ones the checked-in calendar was built from (a real read of each schedule)."""
+    label = {"bea": "BEA", "census": "Census Bureau"}
+    for event, (agency, name) in b.AGENCY.items():
+        rec = CAL["sources"][event]["agency_schedule"]
+        assert (rec["agency"], rec["name"]) == (label[agency], name), event
+
+
 # ── the checked-in file ──────────────────────────────────────────────────────
 
 CAL = json.loads((ROOT / "config" / "econ_release_dates.json").read_text())
