@@ -1,5 +1,5 @@
 {
-  "_about": "Read by tests/postgres_ci.py (see its docstring). 'run': test files the PostgreSQL tests job runs, each entry in a fresh database ('empty', or 'migrated' = schema.sql plus every alembic revision); any skipped or failed test in them fails the job. An entry is one file, except the first: the migration and dead-letter contract tests share one database on purpose, so 'run' is 49 files in 48 databases. 'not_run': the other test files whose PostgreSQL tests no job runs, with the number of such tests and why (measured on 2026-12-17). Nothing here is an expected-failure list: the job tolerates no failure.",
+  "_about": "Read by tests/postgres_ci.py (see its docstring). 'run': test files the PostgreSQL tests job runs, each entry in a fresh database ('empty', or 'migrated' = schema.sql plus every alembic revision); any skipped or failed test in them fails the job. An entry is one file, except the first: the migration and dead-letter contract tests share one database on purpose, so 'run' is 56 files in 55 databases. 'not_run': the other test files whose PostgreSQL tests no job runs, with the number of such tests and why (measured on 2026-12-17; the four files that failed then were repaired on 2026-12-21). Nothing here is an expected-failure list: the job tolerates no failure.",
   "run": [
     {
       "files": [
@@ -53,6 +53,18 @@
     },
     {
       "files": [
+        "tests/test_canvas_graph_state_store.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_canvas_predict.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_capital_flow_rollups.py"
       ],
       "database": "migrated"
@@ -92,6 +104,12 @@
         "tests/test_crypto_daily_close_backfill.py"
       ],
       "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_crypto_signals.py"
+      ],
+      "database": "migrated"
     },
     {
       "files": [
@@ -144,6 +162,12 @@
     {
       "files": [
         "tests/test_hermes_health_pull_log_failures.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_hypothesis_kills.py"
       ],
       "database": "empty"
     },
@@ -233,6 +257,18 @@
     },
     {
       "files": [
+        "tests/test_oracle_null_policy_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_outcome_rescore_tables_migration_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_parse_datasets_signals.py"
       ],
       "database": "migrated"
@@ -258,6 +294,12 @@
     {
       "files": [
         "tests/test_rebuild_gdelt_history.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_regime_history_readers_pg.py"
       ],
       "database": "empty"
     },
@@ -293,42 +335,6 @@
     }
   ],
   "not_run": [
-    {
-      "file": "tests/test_canvas_graph_state_store.py",
-      "kind": "fails",
-      "tests": 3,
-      "reason": "2 of its 3 database tests fail: they hand a plain (non-async) route function to run_until_complete (TypeError)"
-    },
-    {
-      "file": "tests/test_canvas_predict.py",
-      "kind": "fails",
-      "tests": 7,
-      "reason": "6 of its 7 database tests fail on a fresh database: the route reads investigation_boards, which this file does not create, and the failed statement aborts the transaction"
-    },
-    {
-      "file": "tests/test_oracle_null_policy_pg.py",
-      "kind": "fails",
-      "tests": 9,
-      "reason": "all 9 fail on a fresh database: oracle_predictions and oracle_models are created by the Oracle engine at run time, not by schema.sql or a migration, and this file does not create them"
-    },
-    {
-      "file": "tests/test_outcome_rescore_tables_migration_pg.py",
-      "kind": "fails",
-      "tests": 3,
-      "reason": "1 of 3 fails: it asserts the connected role holds only SELECT and INSERT on the rescore tables, and this job connects as the owner of those tables"
-    },
-    {
-      "file": "tests/test_crypto_signals.py",
-      "kind": "needs-setup",
-      "tests": 3,
-      "reason": "still skips: its engine fixture has a fixed development URL (localhost:5432, role grid_user, database grid) and does not read GRID_TEST_DB_URL"
-    },
-    {
-      "file": "tests/test_hypothesis_kills.py",
-      "kind": "needs-setup",
-      "tests": 12,
-      "reason": "still skips: its engine fixture has a fixed development URL (localhost:5432, role grid_user, database grid) and does not read GRID_TEST_DB_URL"
-    },
     {
       "file": "tests/test_holder_deal_overlap.py",
       "kind": "needs-setup",

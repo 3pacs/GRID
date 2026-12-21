@@ -3,7 +3,7 @@
 import json
 import pytest
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from intelligence.hypothesis_engine import (
     ensure_tables,
     HypothesisGenerator,
@@ -21,17 +21,10 @@ def _scoring_unheld(monkeypatch):
 
 
 @pytest.fixture
-def engine():
-    """Create a test engine with hypothesis tables."""
-    eng = create_engine("postgresql://grid_user:changeme@localhost:5432/grid")
-    try:
-        with eng.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except Exception:
-        pytest.skip("PostgreSQL not available")
-    ensure_tables(eng)
-    yield eng
-    eng.dispose()
+def engine(pg_engine):
+    """The shared test engine (GRID_TEST_DB_URL) with hypothesis tables."""
+    ensure_tables(pg_engine)
+    return pg_engine
 
 
 def test_schema_has_new_columns(engine):

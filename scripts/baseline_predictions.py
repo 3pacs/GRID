@@ -141,6 +141,8 @@ def get_grid_context(ticker: str) -> str:
 
     Reuses a single connection for all sub-queries instead of opening a new
     connection per query (was 6 separate engine.connect() calls implicitly).
+    Each failed query rolls back: PostgreSQL refuses every later statement in a
+    failed transaction, so one broken read would silently empty the ones after it.
     """
     context_parts = []
 
@@ -160,6 +162,7 @@ def get_grid_context(ticker: str) -> str:
                         f"  - {s[0]} {s[1]} (conf={s[2]:.0%}) from {s[3]} @ {s[4]}"
                     )
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: signals query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Dealer gamma / options data
@@ -173,18 +176,24 @@ def get_grid_context(ticker: str) -> str:
             if gamma:
                 context_parts.append(f"DEALER GAMMA: {gamma[0][2][:200] if gamma[0][2] else 'N/A'}")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: dealer gamma query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Regime
         try:
             regime = conn.execute(text("""
-                SELECT label, confidence
+                SELECT regime, confidence, obs_date, data_as_of
                 FROM regime_history
-                ORDER BY detected_at DESC LIMIT 1
+                ORDER BY obs_date DESC LIMIT 1
             """)).fetchone()
             if regime:
-                context_parts.append(f"CURRENT REGIME: {regime[0]} (conf={regime[1]:.0%})")
+                conf = "unknown" if regime[1] is None else f"{regime[1]:.0%}"
+                context_parts.append(
+                    f"LATEST REGIME: {regime[0]} (conf={conf}, label for {regime[2]}, "
+                    f"computed from data through {regime[3] or 'an unrecorded date'})"
+                )
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: regime query failed: {e}", e=str(exc))
 
         # Recent predictions for this ticker
@@ -202,6 +211,7 @@ def get_grid_context(ticker: str) -> str:
                     pnl = f" ({p[3]:+.1%})" if p[3] else ""
                     context_parts.append(f"  - {p[0][:80]} → {v}{pnl}")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: predictions history query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Actor/insider signals
@@ -218,6 +228,7 @@ def get_grid_context(ticker: str) -> str:
                 for i in insider:
                     context_parts.append(f"  - [{i[0]}] {str(i[1])[:150]}")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: insider activity query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Trust-scored social signals
@@ -233,6 +244,7 @@ def get_grid_context(ticker: str) -> str:
                 for s in social:
                     context_parts.append(f"  - {s[0]}: {s[1]} (trust={s[2]:.0%})")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: social signals query failed for {t}: {e}", t=ticker, e=str(exc))
 
     if not context_parts:
