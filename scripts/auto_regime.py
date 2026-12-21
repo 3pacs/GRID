@@ -694,7 +694,10 @@ def compute_regime_at(
     data_as_of = _frame_data_as_of(df, as_of)
     stale_features = _stale_frame_features(df, fid_to_name, as_of)
 
-    df = df.ffill().bfill().dropna(axis=1, how="all")
+    # Never back-filled: a row dated before a feature's first observation stays
+    # NaN, which _compute_stress_index scores as zero rather than borrowing a
+    # value from the future.
+    df = df.ffill().dropna(axis=1, how="all")
 
     stress_series, contributions = _compute_stress_index(df, fid_to_name, active_weights)
     s_current = float(stress_series[-1]) if len(stress_series) > 0 else 0.0
@@ -1041,7 +1044,7 @@ def run_with_weights(engine, weights: dict[str, float], save: bool = False) -> d
 
     data_as_of = _frame_data_as_of(df, today)
     stale_features = _stale_frame_features(df, fid_to_name, today)
-    df = df.ffill().bfill().dropna(axis=1, how="all")
+    df = df.ffill().dropna(axis=1, how="all")
 
     stress_series, contributions = _compute_stress_index(df, fid_to_name, weights)
 
@@ -1143,7 +1146,7 @@ def run() -> dict[str, Any]:
             f=", ".join(f"{k}({v}d)" for k, v in stale_features.items()),
         )
 
-    df = df.ffill().bfill().dropna(axis=1, how="all")
+    df = df.ffill().dropna(axis=1, how="all")
 
     # Compute stress index
     stress_series, contributions = _compute_stress_index(df, fid_to_name)
