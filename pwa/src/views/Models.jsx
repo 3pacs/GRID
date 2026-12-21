@@ -7,6 +7,7 @@ import ViewHelp from '../components/ViewHelp.jsx';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { requireApi } from '../utils/apiResult.js';
 
 const stateColors = {
     PRODUCTION: '#1A7A4A', STAGING: '#1A6EBF', SHADOW: '#8A6000',
@@ -71,8 +72,8 @@ export default function Models() {
 
     const { loading, error, refetch: loadModels } = useAsyncData(async () => {
         const [all, prod] = await Promise.all([
-            api.getModels(),
-            api.getProductionModels(),
+            requireApi(api.getModels(), { label: 'Model registry' }),
+            requireApi(api.getProductionModels(), { label: 'Production models' }),
         ]);
         setAllModels(all.models || []);
         setProductionModels(prod.models || {});

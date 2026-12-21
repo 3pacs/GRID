@@ -15,6 +15,10 @@ vi.mock('../api.js', () => ({
     },
 }));
 
+// api.js never rejects: a failed request resolves this marker. It must reach the
+// error state, not read as an empty payload.
+const FAILED = { error: true, status: 503, message: 'store down' };
+
 function deferred() {
     let resolve;
     const promise = new Promise((res) => { resolve = res; });
@@ -25,6 +29,8 @@ describe('Vault view async data', () => {
     beforeEach(() => {
         api.vaultNotes.mockReset();
         api.vaultDashboard.mockReset();
+        api.vaultSearch.mockReset();
+        api.vaultActions.mockReset();
         api.vaultDashboard.mockResolvedValue({ review_items: [] });
     });
 
@@ -59,5 +65,62 @@ describe('Vault view async data', () => {
             expect(api.vaultNotes).toHaveBeenCalledTimes(2);
         });
         expect(screen.queryByText('vault notes unavailable')).not.toBeInTheDocument();
+    });
+
+    it('shows an error, not "0 notes", when the notes request resolves a failure marker', async () => {
+        api.vaultNotes.mockResolvedValueOnce(FAILED);
+
+        render(<Vault />);
+
+        expect(await screen.findByText('Vault notes unavailable')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.queryByText('0 notes')).not.toBeInTheDocument();
+        expect(screen.queryByText('No notes found')).not.toBeInTheDocument();
+
+        api.vaultNotes.mockResolvedValueOnce({ notes: [], total: 0 });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByText('No notes found')).toBeInTheDocument();
+        expect(screen.queryByText('Vault notes unavailable')).not.toBeInTheDocument();
+    });
+
+    it('says the review queue failed instead of hiding it', async () => {
+        api.vaultNotes.mockResolvedValue({ notes: [], total: 0 });
+        api.vaultDashboard.mockResolvedValue(FAILED);
+
+        render(<Vault />);
+
+        expect(await screen.findByText('Review queue unavailable')).toBeInTheDocument();
+        expect(screen.getByText('0 notes')).toBeInTheDocument();
+    });
+
+    it('shows a failed search as a failure with a retry, not as 0 results', async () => {
+        api.vaultNotes.mockResolvedValue({ notes: [], total: 0 });
+        api.vaultSearch.mockResolvedValueOnce(FAILED);
+
+        render(<Vault />);
+        await screen.findByText('No notes found');
+        const input = screen.getByPlaceholderText('Search vault...');
+        fireEvent.change(input, { target: { value: 'gamma' } });
+        fireEvent.keyDown(input, { key: 'Enter' });
+
+        expect(await screen.findByText('Vault search unavailable')).toBeInTheDocument();
+        expect(screen.queryByText('0 search results')).not.toBeInTheDocument();
+
+        api.vaultSearch.mockResolvedValueOnce({ results: [] });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByText('0 search results')).toBeInTheDocument();
+        expect(screen.queryByText('Vault search unavailable')).not.toBeInTheDocument();
+    });
+
+    it('says the activity log failed for the selected note', async () => {
+        api.vaultNotes.mockResolvedValue({
+            notes: [{ id: 'n1', title: 'Pipeline idea', domain: 'pipeline', status: 'inbox', vault_path: 'pipeline/n1.md' }], total: 1,
+        });
+        api.vaultActions.mockResolvedValue(FAILED);
+
+        render(<Vault />);
+        fireEvent.click(await screen.findByText('Pipeline idea'));
+
+        expect(await screen.findByText('Activity log unavailable')).toBeInTheDocument();
     });
 });
