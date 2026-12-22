@@ -274,6 +274,8 @@ def _compute_stress_index(
       1. Compute rolling z-score (252-day window)
       2. Multiply by the feature's weight
       3. Sum across all features
+      4. Divide by the weights of the features that had a value by that row, so
+         a feature that starts later can't dilute the rows before it
 
     Returns:
         1D array of stress index values, one per row.
@@ -282,7 +284,7 @@ def _compute_stress_index(
     active_weights = weights if weights is not None else FEATURE_WEIGHTS
     n_rows = len(feature_matrix)
     stress = np.zeros(n_rows)
-    total_weight = 0.0
+    total_weight = np.zeros(n_rows)
     contributions = {}
 
     for col in feature_matrix.columns:
@@ -298,7 +300,7 @@ def _compute_stress_index(
         z = ((series - roll_mean) / roll_std).fillna(0).values
 
         stress += z * weight
-        total_weight += abs(weight)
+        total_weight += abs(weight) * series.notna().to_numpy()
         # Track latest contribution for debugging
         if len(z) > 0:
             contributions[name] = {
@@ -308,8 +310,7 @@ def _compute_stress_index(
             }
 
     # Normalize so the index is in z-score-like units
-    if total_weight > 0:
-        stress /= total_weight
+    np.divide(stress, total_weight, out=stress, where=total_weight > 0)
 
     return stress, contributions
 
@@ -695,8 +696,8 @@ def compute_regime_at(
     stale_features = _stale_frame_features(df, fid_to_name, as_of)
 
     # Never back-filled: a row dated before a feature's first observation stays
-    # NaN, which _compute_stress_index scores as zero rather than borrowing a
-    # value from the future.
+    # NaN, and _compute_stress_index leaves that feature out of the row rather
+    # than borrowing a value from the future.
     df = df.ffill().dropna(axis=1, how="all")
 
     stress_series, contributions = _compute_stress_index(df, fid_to_name, active_weights)

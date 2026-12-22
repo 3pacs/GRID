@@ -1,8 +1,8 @@
 """The regime reading never fills a gap from a later value.
 
 ``df.ffill().bfill()`` copied an input's first observation into every row dated
-before it. The rows stay empty now, and the stress index scores a missing value
-as zero.
+before it. The rows stay empty now, and the stress index leaves an input out of
+the rows before it starts, weight included.
 """
 
 from __future__ import annotations
@@ -59,6 +59,32 @@ def test_an_input_scores_zero_before_it_exists():
 
     assert np.isfinite(stress).all()
     assert (stress[:100] == 0).all()
+
+
+def test_an_input_that_starts_later_does_not_change_the_rows_before_it():
+    names = {1: "vix", 2: "hy_spread", 3: "sp500", 4: "real_vol"}
+    weights = {name: 1.0 for name in names.values()}
+    rising = np.arange(300, dtype=float)
+    frame = pd.DataFrame({fid: rising for fid in names})
+    frame.loc[:39, [2, 3, 4]] = np.nan
+
+    known_then = frame.loc[:35].dropna(axis=1, how="all")
+    then, _ = auto_regime._compute_stress_index(known_then, names, weights)
+    now, _ = auto_regime._compute_stress_index(frame, names, weights)
+
+    assert then[35] > 1.5
+    np.testing.assert_allclose(now[:36], then)
+    assert auto_regime._classify_regime(now[35], 0.0) == auto_regime._classify_regime(then[35], 0.0)
+    # Every input has a value on the last row, so all four weights count there.
+    alone, _ = auto_regime._compute_stress_index(frame[[1]], names, weights)
+    assert now[-1] == pytest.approx(alone[-1], abs=0.05)
+
+
+def test_no_available_input_scores_zero():
+    frame = pd.DataFrame({1: [np.nan] * 5, 2: [np.nan] * 5})
+    stress, _ = auto_regime._compute_stress_index(frame, NAMES, WEIGHTS)
+
+    assert (stress == 0).all()
 
 
 def test_todays_reading_is_unchanged_once_every_input_has_a_full_window(monkeypatch):
