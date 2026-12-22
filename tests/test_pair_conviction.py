@@ -105,24 +105,53 @@ def _make_response(
     )
 
 
-def _install_fake_gateway(should_i_trade_fn) -> None:
+_GATEWAY_MODULE = "intelligence.decision_gateway"
+
+
+def _install_fake_gateway(monkeypatch: pytest.MonkeyPatch, should_i_trade_fn) -> None:
     """Install a fake ``intelligence.decision_gateway`` module so
     ``_run_leg``'s late-bound import picks up our mock.
+
+    Goes through ``monkeypatch.setitem`` so teardown puts back exactly the
+    entry that was there before: the original module object, or no entry.
+    Popping the key instead would make the next import load a *second*
+    gateway module, and every module that already holds the first one
+    (``from intelligence import decision_gateway``) would patch an object
+    ``_run_leg`` no longer imports -- the order-dependent failure this
+    file used to cause in ``tests/test_1352_option_b_release_witness.py``.
     """
-    mod_name = "intelligence.decision_gateway"
-    mod = types.ModuleType(mod_name)
+    mod = types.ModuleType(_GATEWAY_MODULE)
     mod.should_i_trade = should_i_trade_fn  # type: ignore[attr-defined]
-    sys.modules[mod_name] = mod
+    monkeypatch.setitem(sys.modules, _GATEWAY_MODULE, mod)
 
 
-def _remove_fake_gateway() -> None:
-    sys.modules.pop("intelligence.decision_gateway", None)
+def test_fake_gateway_teardown_restores_the_module_object_others_hold(monkeypatch) -> None:
+    """Teardown puts back the very module object that was installed before.
+
+    Other test modules keep a reference to the real gateway
+    (``from intelligence import decision_gateway as dg``) and patch that
+    object. If teardown dropped the entry, the next late-bound import would
+    load a fresh module and their patches would miss.
+    """
+    held = types.ModuleType(_GATEWAY_MODULE)
+    monkeypatch.setitem(sys.modules, _GATEWAY_MODULE, held)
+
+    inner = pytest.MonkeyPatch()
+    _install_fake_gateway(inner, lambda *a, **k: None)
+    assert sys.modules[_GATEWAY_MODULE] is not held
+    inner.undo()
+
+    assert sys.modules[_GATEWAY_MODULE] is held
 
 
-@pytest.fixture(autouse=True)
-def _reset_gateway():
-    yield
-    _remove_fake_gateway()
+def test_fake_gateway_teardown_leaves_no_entry_when_none_was_there(monkeypatch) -> None:
+    monkeypatch.delitem(sys.modules, _GATEWAY_MODULE, raising=False)
+
+    inner = pytest.MonkeyPatch()
+    _install_fake_gateway(inner, lambda *a, **k: None)
+    inner.undo()
+
+    assert _GATEWAY_MODULE not in sys.modules
 
 
 # ── Pure helper tests ─────────────────────────────────────────────────────
@@ -381,11 +410,11 @@ def test_pair_candidate_roundtrip() -> None:
 # ── Engine-touching tests ─────────────────────────────────────────────────
 
 
-def test_run_leg_happy_path() -> None:
+def test_run_leg_happy_path(monkeypatch) -> None:
     def _fake_should_i_trade(engine, ticker, *, account_size_usd, **kwargs):
         return _make_response(ticker, conviction=0.82, signal_direction="bullish")
 
-    _install_fake_gateway(_fake_should_i_trade)
+    _install_fake_gateway(monkeypatch, _fake_should_i_trade)
     result = _run_leg(MagicMock(), "TSM", "long", account_size_usd=100_000.0)
     assert result["error"] is None
     assert result["ticker"] == "TSM"
@@ -396,11 +425,11 @@ def test_run_leg_happy_path() -> None:
     assert result["entry_price"] == 100.0
 
 
-def test_run_leg_swallows_exception() -> None:
+def test_run_leg_swallows_exception(monkeypatch) -> None:
     def _boom(engine, ticker, *, account_size_usd, **kwargs):
         raise RuntimeError("oracle offline")
 
-    _install_fake_gateway(_boom)
+    _install_fake_gateway(monkeypatch, _boom)
     result = _run_leg(MagicMock(), "XYZ", "long", account_size_usd=100_000.0)
     assert result["error"] is not None
     assert "oracle offline" in result["error"]
@@ -409,14 +438,13 @@ def test_run_leg_swallows_exception() -> None:
     assert result["conviction"] == 0.0
 
 
-def test_run_leg_handles_missing_gateway_module() -> None:
+def test_run_leg_handles_missing_gateway_module(monkeypatch) -> None:
     """When decision_gateway cannot be imported at all, _run_leg returns
     an error dict rather than raising."""
-    _remove_fake_gateway()
     # Install a broken module that raises on attribute access
-    broken = types.ModuleType("intelligence.decision_gateway")
+    broken = types.ModuleType(_GATEWAY_MODULE)
     # Intentionally no should_i_trade attribute → AttributeError on import path
-    sys.modules["intelligence.decision_gateway"] = broken
+    monkeypatch.setitem(sys.modules, _GATEWAY_MODULE, broken)
     result = _run_leg(MagicMock(), "ZZZ", "long", account_size_usd=100_000.0)
     # _run_leg should either return an error (AttributeError at call) or swallow it
     assert result["ticker"] == "ZZZ"
@@ -454,11 +482,11 @@ def test_pair_refused_when_a_leg_is_not_actionable(monkeypatch) -> None:
         resp.provenance_report.ticker_for_test = ticker
         return resp
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     assert generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0) is None
 
 
-def test_pair_refused_when_a_leg_has_no_provenance_report(actionable_legs) -> None:
+def test_pair_refused_when_a_leg_has_no_provenance_report(monkeypatch, actionable_legs) -> None:
     """Fail closed: a leg with no provenance report refuses the pair."""
 
     def _fake(engine, ticker, *, account_size_usd, **kwargs):
@@ -468,11 +496,11 @@ def test_pair_refused_when_a_leg_has_no_provenance_report(actionable_legs) -> No
             resp.provenance_report = None
         return resp
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     assert generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0) is None
 
 
-def test_generate_pair_ticket_happy_path(actionable_legs) -> None:
+def test_generate_pair_ticket_happy_path(monkeypatch, actionable_legs) -> None:
     def _fake(engine, ticker, *, account_size_usd, **kwargs):
         if ticker == "TSM":
             return _make_response(
@@ -490,7 +518,7 @@ def test_generate_pair_ticket_happy_path(actionable_legs) -> None:
             )
         raise AssertionError(f"unexpected ticker {ticker}")
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     ticket = generate_pair_ticket(
         MagicMock(),
         "TSM",
@@ -512,13 +540,13 @@ def test_generate_pair_ticket_happy_path(actionable_legs) -> None:
     assert "NVDA" in ticket.thesis
 
 
-def test_generate_pair_ticket_weak_long_leg_returns_none() -> None:
+def test_generate_pair_ticket_weak_long_leg_returns_none(monkeypatch) -> None:
     def _fake(engine, ticker, *, account_size_usd, **kwargs):
         if ticker == "TSM":
             return _make_response("TSM", conviction=0.4, signal_direction="bullish")
         return _make_response("NVDA", conviction=0.85, signal_direction="bearish")
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     assert (
         generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
         is None
@@ -543,7 +571,7 @@ def test_generate_pair_ticket_correlated_risk_trap_returns_none(monkeypatch) -> 
             signal_direction="bullish",
         )
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     result = generate_pair_ticket(
         MagicMock(),
         "AAA",
@@ -553,7 +581,7 @@ def test_generate_pair_ticket_correlated_risk_trap_returns_none(monkeypatch) -> 
     assert result is None
 
 
-def test_generate_pair_ticket_short_leg_fragile_returns_none() -> None:
+def test_generate_pair_ticket_short_leg_fragile_returns_none(monkeypatch) -> None:
     def _fake(engine, ticker, *, account_size_usd, **kwargs):
         if ticker == "TSM":
             return _make_response("TSM", conviction=0.88, signal_direction="bullish")
@@ -566,19 +594,19 @@ def test_generate_pair_ticket_short_leg_fragile_returns_none() -> None:
             robust_score=0.3,
         )
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     assert (
         generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
         is None
     )
 
 
-def test_generate_pair_ticket_missing_gateway_returns_none() -> None:
+def test_generate_pair_ticket_missing_gateway_returns_none(monkeypatch) -> None:
     """Engine path raises at import — generate_pair_ticket must return None."""
     def _raising(engine, ticker, *, account_size_usd, **kwargs):
         raise RuntimeError("gateway down")
 
-    _install_fake_gateway(_raising)
+    _install_fake_gateway(monkeypatch, _raising)
     assert (
         generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
         is None
@@ -603,7 +631,7 @@ def test_scan_candidate_pairs_filters_invalid(monkeypatch, actionable_legs) -> N
         }
         return mapping[ticker]
 
-    _install_fake_gateway(_fake)
+    _install_fake_gateway(monkeypatch, _fake)
     candidates = [
         PairCandidate("GOOD_L", "GOOD_S", "rel", "valid opposite-direction pair"),
         PairCandidate("WEAK_L", "WEAK_S", "rel", "both legs below conviction floor"),
