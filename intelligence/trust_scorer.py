@@ -2285,7 +2285,7 @@ def register_signal(
         log.warning("Invalid signal_type '{d}' for signal registration", d=signal_type)
         return None
 
-    if is_placeholder_ticker(ticker):
+    if is_placeholder_ticker(ticker, listed=True):
         log.warning("register_signal: no ticker ({t!r}) from {st}, not stored", t=ticker, st=source_type)
         return None
 

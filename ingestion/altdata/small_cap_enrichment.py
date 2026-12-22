@@ -759,7 +759,7 @@ class SmallCapEnrichmentPuller:
             return out
         for row in rows:
             tk = str(row[0] or "").strip().upper()
-            if _TICKER_RE.match(tk) and not is_placeholder_ticker(tk):
+            if _TICKER_RE.match(tk) and not is_placeholder_ticker(tk, listed=True):
                 out.add(tk)
         return out
 

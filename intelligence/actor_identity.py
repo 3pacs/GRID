@@ -75,7 +75,8 @@ def is_placeholder_ticker(ticker: str | None, *, listed: bool = False) -> bool:
 
     The one check to make before a ticker is stored. ``NA`` is both a listed
     symbol and what feeds write for "not applicable": it is refused, unless
-    ``listed`` says the ticker comes from a list of listed companies (SEC's).
+    ``listed`` says the ticker comes from a list of listed companies (SEC's) or
+    from a table whose writer already made this check.
     """
     if ticker is None:
         return True

@@ -37,6 +37,7 @@ from typing import Any, Callable, Optional
 import requests
 import psycopg2
 import psycopg2.extras
+from urllib3.exceptions import HTTPError
 
 from grid.signals.sponsor_resolver import ResolvedSponsor, resolve_sponsor
 
@@ -166,16 +167,20 @@ def _get_page(params: dict, deadline: float) -> dict:
     """One page as a dict, read within ``deadline`` (``time.monotonic()``).
 
     ``requests``' own timeout only bounds the wait for the next byte, so a page
-    that trickles in never trips it. The body is read in chunks and the clock is
-    checked between them.
+    that trickles in never trips it. ``read1`` hands over whatever one read
+    brought instead of waiting to fill a chunk, and the clock is checked after
+    each, so the overrun is at most one ``FETCH_IDLE_TIMEOUT_S`` wait.
     """
     with requests.get(CT_GOV_BASE, params=params, timeout=FETCH_IDLE_TIMEOUT_S, stream=True) as resp:
         resp.raise_for_status()
         body = bytearray()
-        for chunk in resp.iter_content(chunk_size=1 << 16):
-            body += chunk
-            if time.monotonic() > deadline:
-                raise FetchIncomplete(f"time budget of {FETCH_BUDGET_S} s used up inside a page")
+        try:
+            while chunk := resp.raw.read1(1 << 16, decode_content=True):
+                body += chunk
+                if time.monotonic() > deadline:
+                    raise FetchIncomplete(f"time budget of {FETCH_BUDGET_S} s used up inside a page")
+        except HTTPError as e:  # below requests, so not wrapped by it
+            raise requests.ConnectionError(e) from e
     return json.loads(bytes(body))
 
 

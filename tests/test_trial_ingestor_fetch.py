@@ -6,10 +6,14 @@ broke off was reported as a full run. No network, no DB.
 from __future__ import annotations
 
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from urllib3.exceptions import ProtocolError
 
 import grid.ingestors.trial_ingestor as ti
 from grid.signals import trial_signal
@@ -47,12 +51,14 @@ class _Server:
                 f"{answer}", response=MagicMock(status_code=answer))
         body = b"" if isinstance(answer, int) else json.dumps(answer).encode()
 
-        def chunks(chunk_size):
-            for i in range(0, len(body), 40):
-                self.now += self.seconds_per_chunk
-                yield body[i:i + 40]
+        pieces = [body[i:i + 40] for i in range(0, len(body), 40)]
 
-        resp.iter_content = chunks
+        def read1(amt, decode_content):
+            if pieces:
+                self.now += self.seconds_per_chunk
+            return pieces.pop(0) if pieces else b""
+
+        resp.raw.read1 = read1
         return resp
 
 
@@ -125,3 +131,65 @@ def test_the_signal_still_sees_posted_results_without_the_results_section(monkey
     monkeypatch.setattr(ti, "fetch_active_trials", lambda: ti.FetchedTrials(
         [{**study, "hasResults": True}, {**study, "resultsSection": {"x": 1}}, {**study, "hasResults": False}]))
     assert [t.has_results for t in sig._fetch_candidates_live()] == [True, True, False]
+
+
+def test_a_real_slow_response_is_cut_off_at_the_deadline(monkeypatch):
+    """A small body that trickles in never fills a 64 KiB chunk, so the clock has to be checked per read."""
+    stop = threading.Event()
+
+    class Slow(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            for _ in range(100):
+                if stop.wait(0.05):
+                    return
+                try:
+                    self.wfile.write(b" ")
+                except OSError:
+                    return
+
+        def log_message(self, *_a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(ti, "CT_GOV_BASE", f"http://127.0.0.1:{server.server_port}/")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    started = time.monotonic()
+    try:
+        with pytest.raises(ti.FetchIncomplete):
+            ti._get_page({}, started + 0.2)
+        assert time.monotonic() - started < 2.5  # the whole body takes 5 s
+    finally:
+        stop.set()
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_broken_connection_is_an_error_requests_users_expect(monkeypatch):
+    _Server(monkeypatch, {"studies": []})
+    resp = ti.requests.get(ti.CT_GOV_BASE, params={}, timeout=ti.FETCH_IDLE_TIMEOUT_S, stream=True)
+    resp.raw.read1 = MagicMock(side_effect=ProtocolError("connection broken"))
+    monkeypatch.setattr(ti.requests, "get", lambda *a, **k: resp)
+    with pytest.raises(requests.ConnectionError):
+        ti._get_page({}, 100.0)
+
+
+@pytest.mark.parametrize(("results", "status"), [([], "FAILED"), ([MagicMock(signal_type="BUY")], "PARTIAL")])
+def test_a_signal_run_on_an_incomplete_fetch_does_not_report_success(monkeypatch, results, status):
+    sig = MagicMock(stats={}, fetch_incomplete="FetchIncomplete: page limit")
+    sig.generate.return_value = results
+    monkeypatch.setattr(trial_signal, "TrialGemSignal", lambda **_k: sig)
+    monkeypatch.setattr(trial_signal, "_db_config_from_engine", lambda _e: {})
+    out = trial_signal.run_daily("ENGINE")
+    assert (out["status"], out["fetch_incomplete"]) == (status, "FetchIncomplete: page limit")
+
+
+def test_the_signal_keeps_why_its_own_fetch_stopped(monkeypatch):
+    sig = trial_signal.TrialGemSignal(db_conn=MagicMock())
+    fetched = ti.FetchedTrials([])
+    fetched.incomplete = "FetchIncomplete: page limit"
+    monkeypatch.setattr(ti, "fetch_active_trials", lambda: fetched)
+    assert sig._fetch_candidates_live() == [] and sig.fetch_incomplete == fetched.incomplete

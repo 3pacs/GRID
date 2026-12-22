@@ -201,6 +201,7 @@ class TrialGemSignal:
             )
         self.engine = engine
         self._fmp_calls = 0  # FMP budget tracker (per process)
+        self.fetch_incomplete: Optional[str] = None  # why a live fetch stopped early
         self.stats: dict[str, int] = {
             "trials": 0, "skipped_non_industry": 0, "skipped_unresolved": 0,
             "skipped_cap_gate": 0, "cap_unknown": 0, "scored": 0, "deduped": 0,
@@ -511,7 +512,9 @@ class TrialGemSignal:
         from grid.ingestors.trial_ingestor import fetch_active_trials
 
         today = datetime.date.today()
-        parsed = (self._parse_study(s, today) for s in fetch_active_trials())
+        studies = fetch_active_trials()
+        self.fetch_incomplete = studies.incomplete
+        parsed = (self._parse_study(s, today) for s in studies)
         return [t for t in parsed if t]
 
     def _parse_study(self, s: dict, today: datetime.date) -> Optional[TrialRecord]:
@@ -966,8 +969,10 @@ def run_daily(engine: Any, top_n: int = RUN_DAILY_TOP_N) -> dict:
         sig = TrialGemSignal(db_config=_db_config_from_engine(engine), engine=engine)
         results = sig.generate(top_n=top_n)
         written = sig.write_to_db(results)
+        incomplete = sig.fetch_incomplete
         counts = {
-            "status": "SUCCESS",
+            "status": ("PARTIAL" if results else "FAILED") if incomplete else "SUCCESS",
+            "fetch_incomplete": incomplete,
             "scored": len(results),
             "written": written,
             "buy": sum(1 for r in results if r.signal_type == "BUY"),

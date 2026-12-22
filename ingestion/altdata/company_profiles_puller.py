@@ -175,7 +175,7 @@ class CompanyProfilesPuller:
                     log.debug("company_profiles: source query skipped: {e}", e=str(exc))
                     continue
                 for (tk,) in rows:
-                    if not is_placeholder_ticker(tk):
+                    if not is_placeholder_ticker(tk, listed=True):
                         tickers.add(str(tk).strip().upper())
         return sorted(tickers)
 
