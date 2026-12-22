@@ -47,6 +47,10 @@ updates:
         versions: [">=26"]       # 26.0.0+ requires Python >=3.11; last 3.10 release 25.0.1
       - dependency-name: "numpy"
         versions: [">=2.3"]      # 2.3.0+ requires Python >=3.11; last 3.10 release 2.2.6; lock pins 2.5.4 (#1737)
+      - dependency-name: "pydantic-settings"
+        versions: [">=2.16"]     # 2.16.0+ requires Python >=3.11; last 3.10 release 2.15.0; lock pins 2.16.2 (#1780)
+      - dependency-name: "httpx"
+        versions: [">=0.29"]     # 0.29.0 declares >=3.10 but a >=0.29 floor never finished resolving on 3.10.12 in CI (#1776); nothing needs it; lock pins 0.28.1
 
   - package-ecosystem: npm
     directory: /pwa

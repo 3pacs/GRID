@@ -8,6 +8,7 @@ refused by the command that printed it.
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 import types
 from datetime import date, datetime, timedelta, timezone
@@ -47,6 +48,32 @@ def test_a_printed_retry_line_runs_the_same_window(calls, capsys):
     assert (retried["since"], retried["until"]) == (failed["since"], failed["until"])
     assert failed["since"] == datetime(2026, 4, 4, tzinfo=timezone.utc)
     assert failed["until"] == datetime(2026, 4, 5, tzinfo=timezone.utc)
+
+
+@pytest.mark.unit
+def test_a_printed_retry_line_keeps_the_filters_of_the_failed_run(calls, capsys):
+    argv = ["--since", "2026-04-04", "--until", "2026-04-05", "--obs-since", "2026-03-26",
+            "--series-id", "CBOE:SKEW", "--series-id", "two words", "--dry-run", "--workers", "1"]
+    assert main(argv) == 1
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if "RETRY:" in ln)
+    retry = shlex.split(line.split("RETRY:")[1].split("   (")[0])
+
+    assert main(retry) == 0
+
+    failed, retried = calls
+    assert retried == failed
+    assert retried["series_ids"] == ["CBOE:SKEW", "two words"]
+    assert retried["obs_since"] == date(2026, 3, 26)
+    assert retried["dry_run"] is True
+    assert retried["workers"] == 1
+
+
+@pytest.mark.unit
+def test_a_retry_line_adds_no_filter_the_run_did_not_have(calls, capsys):
+    assert main(["--since", "2026-04-04", "--until", "2026-04-05"]) == 1
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if "RETRY:" in ln)
+    for flag in ("--series-id", "--obs-since", "--dry-run"):
+        assert flag not in line
 
 
 @pytest.mark.unit

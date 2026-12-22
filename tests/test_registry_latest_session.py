@@ -1,4 +1,4 @@
-"""A model counts one row of a session-bounded momentum factor per ticker.
+"""A model counts one row of a session-bounded equity factor per ticker.
 
 ``publish_all_alpha_signals`` republishes each ticker's rank about every 10
 minutes and every copy stays valid for 24 h; without this a ticker's vote
@@ -19,6 +19,7 @@ T0 = datetime(2026, 11, 30, 14, 0, tzinfo=UTC)
 SRC = "alpha_research:dual_horizon_equity"
 VRE = "alpha_research:vol_regime_equity"
 VPD = "alpha_research:vol_price_divergence"
+OTHER = "alpha_research:unbounded_factor"  # a factor source outside the bounded set
 
 
 def _row(source: str, ticker: str | None, session: str | None, rid: int, minutes: int = 0,
@@ -33,8 +34,16 @@ def _row(source: str, ticker: str | None, session: str | None, rid: int, minutes
             "metadata": json.dumps(meta) if as_json else meta}
 
 
-def test_only_the_two_equity_momentum_factors_are_bounded() -> None:
-    assert SESSION_BOUNDED_FACTOR_SOURCES == {SRC, VRE}
+def test_the_three_equity_factors_are_bounded() -> None:
+    assert SESSION_BOUNDED_FACTOR_SOURCES == {SRC, VRE, VPD}
+
+
+def test_vol_price_divergence_counts_one_row_per_ticker() -> None:
+    """Since 2026-12-22 (count signals once) its copies no longer count toward the minimum."""
+    rows = [_row(VPD, "QQQ", "2026-11-30", 1, minutes=-1), _row(VPD, "QQQ", "2026-11-30", 2),
+            _row(VPD, "QQQ", "2026-11-27", 3, minutes=30)]
+
+    assert [r["id"] for r in latest_session_only(rows)] == [2]
 
 
 def test_one_row_per_ticker_newest_session_then_newest_publish() -> None:
@@ -72,9 +81,9 @@ def test_older_session_copies_do_not_outvote_the_newer_session() -> None:
 
 def test_rows_of_other_sources_are_untouched() -> None:
     rows = [
-        _row(VPD, "QQQ", "2026-11-30", 1),  # dated by #1541 but not bounded: copies kept
-        _row(VPD, "QQQ", "2026-11-30", 2),
-        _row(VPD, "QQQ", None, 3),
+        _row(OTHER, "QQQ", "2026-11-30", 1),  # dated but not bounded: left to one_row_per_signal
+        _row(OTHER, "QQQ", "2026-11-30", 2),
+        _row(OTHER, "QQQ", None, 3),
         _row("alpha_research:vix_exposure", None, None, 4),
         _row(SRC, "SPY", None, 5),  # no dated row for SPY yet: kept
         {"id": 6, "source_module": "x", "ticker": "QQQ", "metadata": "not json"},
@@ -184,6 +193,6 @@ def test_the_publish_day_bound_reads_valid_from_in_utc() -> None:
 
 
 def test_other_sources_keep_malformed_dates_untouched() -> None:
-    rows = [_row(VPD, "QQQ", "2026-11-30", 1), _row(VPD, "QQQ", "zzzz", 2)]
+    rows = [_row(OTHER, "QQQ", "2026-11-30", 1), _row(OTHER, "QQQ", "zzzz", 2)]
 
     assert [r["id"] for r in latest_session_only(rows)] == [1, 2]

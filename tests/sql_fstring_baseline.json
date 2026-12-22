@@ -91,9 +91,6 @@
   "api/routers/watchlist_overview.py": {
     "{i}": [1, "bind-names"]
   },
-  "autoagent/tasks/grid-signal-eog/files/grid_bridge.py": {
-    "{days} {conditions}": [1, "as-text"]
-  },
   "evaluation/edge_report.py": {
     "{feed_source_id_sql('s.source_id')}": [1, "constant"],
     "{schema}": [1, "checked-name"]
@@ -292,9 +289,6 @@
   "paper_log/gex_levels/db.py": {
     "{DB_STATEMENT_TIMEOUT}": [1, "constant"]
   },
-  "scripts/age_fast_sync.py": {
-    "{cypher}": [2, "as-text"]
-  },
   "scripts/auto_improve_from_postmortems.py": {
     "{logical_miss_postmortems_sql('TRUE')}": [1, "constant"],
     "{logical_miss_postmortems_sql(miss_on_or_after_sql(\"NOW() - INTERVAL '24 hours'\"))}": [1, "constant"],
@@ -415,9 +409,7 @@
     "{table}": [1, "internal-name"]
   },
   "scripts/sync_actors_to_age.py": {
-    "{cypher}": [2, "as-text"],
-    "{limit}": [2, "number"],
-    "{r['id']} {name} {r.get('tier', 'unknown')} {r.get('category', 'unknown')} {float(r.get('influence_score') or 0)}": [1, "as-text"]
+    "{limit}": [2, "number"]
   },
   "scripts/worker.py": {
     "{id_col} {table}": [1, "checked-name"],
@@ -440,8 +432,7 @@
   },
   "store/graph.py": {
     "{metric} {table} {metric}": [1, "checked-name"],
-    "{self.GRAPH_NAME} {query}": [1, "as-text"],
-    "{self.GRAPH_NAME} {query} {col_defs}": [1, "as-text"],
+    "{query} {col_defs}": [1, "cypher"],
     "{table}": [3, "checked-name"],
     "{table} {table}": [1, "checked-name"]
   },

@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import re
+import shlex
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -1870,9 +1871,17 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(f"Resolution summary: {summary}")
 
+    # The filters go back on each line: without them a pasted retry resolves
+    # every series, and a retried dry run writes. So does the thread count: a
+    # run held to one worker must not be retried with the default eight.
+    same = f" --workers {args.workers}" + "".join(f" --series-id {shlex.quote(sid)}" for sid in args.series_ids or ())
+    if obs_since:
+        same += f" --obs-since {obs_since}"
+    if args.dry_run:
+        same += " --dry-run"
     for failed in summary.get("failed_ranges", []):
         print(
-            f"  RETRY: --since {failed['since']} --until {failed['until']}   "
+            f"  RETRY: --since {failed['since']} --until {failed['until']}{same}   "
             f"({failed['error_class']}: {failed['error']})"
         )
 
