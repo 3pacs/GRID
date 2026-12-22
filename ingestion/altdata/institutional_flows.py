@@ -681,8 +681,8 @@ def _add_new_holdings(
     added. One already held with the same total shares and value is the same
     position listed again and counts once. One already held with other totals
     may be an addition or a correction, and the form does not say which: it is
-    reported as disagreeing and the caller withholds the quarter. Option lines
-    are added whatever they say, because no comparison reads them.
+    reported as disagreeing and the caller withholds the quarter. An option
+    stated with other totals is added instead, because no comparison reads it.
     """
     def positions(lines: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
         grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -706,11 +706,12 @@ def _add_new_holdings(
     already = positions(held)
     for key, lines in positions(supplement).items():
         cusip, put_call, _share_type = key
-        if key in already and not put_call:
+        if key in already:
             listed = totals(lines)
             same = listed is not None and listed == totals(already[key])
-            (relisted if same else disagreeing).append(cusip)
-            continue
+            if same or not put_call:
+                (relisted if same else disagreeing).append(cusip)
+                continue
         merged.extend(lines)
     return merged, relisted, disagreeing
 

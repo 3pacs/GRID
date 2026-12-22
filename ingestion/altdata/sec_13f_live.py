@@ -11,7 +11,10 @@ Pipeline
 For each tracked filer CIK we:
 
 1. Fetch ``https://data.sec.gov/submissions/CIK{padded}.json`` and find
-   the most recent ``13F-HR`` or ``13F-HR/A`` filing.
+   the most recent ``13F-HR`` or ``13F-HR/A`` filing. A quarter with an
+   amendment is settled by the amendment's own cover page: a restatement
+   replaces the original, NEW HOLDINGS is added to it (see
+   ``SEC13FLiveIngestor._read_amended_quarter``).
 2. Download the filing's ``index.json`` to locate the ``informationtable``
    XML attachment (the structured positions list).
 3. Parse each ``<infoTable>`` entry into a dict with issuer, CUSIP,
@@ -42,7 +45,7 @@ import os
 import threading
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 from datetime import datetime as _datetime
 from typing import Any, Callable, TypeVar
@@ -51,6 +54,8 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+from ingestion.altdata import institutional_flows as _flows_13f
 
 # ── SEC EDGAR HTTP config ─────────────────────────────────────────────────────
 
@@ -383,12 +388,17 @@ class LatestFiling:
         filing_date: Date the filing hit EDGAR (the ``filed_date`` we store).
         report_date: Quarter end the filing covers (the ``report_date`` we store).
         form: Form type (``13F-HR`` or ``13F-HR/A``).
+        quarter_filings: Every filing EDGAR lists for the quarter, as index
+            entries, when one of them is an amendment. Empty otherwise. The
+            index does not say what kind of amendment it is, so this filing
+            alone may not be the quarter's holdings.
     """
 
     accession: str
     filing_date: date
     report_date: date
     form: str
+    quarter_filings: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
 
 def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
@@ -403,10 +413,13 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     what is already on file and backfill exactly the missing quarters,
     bounded by whatever this endpoint returns (never an unbounded crawl).
 
-    Amendments supersede originals for the same ``reportDate`` — when two
-    entries share a ``reportDate`` we keep only the one with the latest
-    ``filingDate``, matching our upsert semantics (``ON CONFLICT DO
-    UPDATE`` on ``(holder_name, ticker, report_date)``).
+    One entry per ``reportDate``: the last filing for it by (filing date,
+    amendment, accession). Being last does not make an amendment the
+    quarter's holdings, because NEW HOLDINGS lists only added positions. So
+    a quarter with an amendment carries all its filings in
+    ``quarter_filings`` for the caller to settle from the cover pages. An
+    amendment with no ``reportDate`` is skipped: its filing date is not a
+    quarter.
 
     Returns:
         Filings sorted newest ``report_date`` first. Empty list if the
@@ -420,21 +433,44 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     filing_dates: list[str] = recent.get("filingDate", [])
     report_dates: list[str] = recent.get("reportDate", [])
 
-    by_report_date: dict[date, LatestFiling] = {}
+    by_report_date: dict[date, list[LatestFiling]] = {}
     for i, form in enumerate(forms):
         if form not in ("13F-HR", "13F-HR/A"):
             continue
         try:
             fd = date.fromisoformat(filing_dates[i])
-            rd = date.fromisoformat(report_dates[i]) if report_dates[i] else fd
+            rd = date.fromisoformat(report_dates[i]) if report_dates[i] else None
+            accession = accessions[i]
         except (ValueError, IndexError):
             continue
-        cand = LatestFiling(accession=accessions[i], filing_date=fd, report_date=rd, form=form)
-        existing = by_report_date.get(rd)
-        if existing is None or cand.filing_date > existing.filing_date:
-            by_report_date[rd] = cand
+        if rd is None:
+            if form.endswith("/A"):
+                log.warning(
+                    "13F CIK={c}: skipping amendment {a}, EDGAR's index gives no report date",
+                    c=cik, a=accession,
+                )
+                continue
+            rd = fd
+        by_report_date.setdefault(rd, []).append(
+            LatestFiling(accession=accession, filing_date=fd, report_date=rd, form=form)
+        )
 
-    return sorted(by_report_date.values(), key=lambda f: f.report_date, reverse=True)
+    latest: list[LatestFiling] = []
+    for filings in by_report_date.values():
+        last = max(filings, key=lambda f: (f.filing_date, f.form.endswith("/A"), f.accession))
+        if any(f.form.endswith("/A") for f in filings):
+            last = replace(last, quarter_filings=tuple(
+                {
+                    "accession": f.accession,
+                    "filing_date": f.filing_date.isoformat(),
+                    "report_date": f.report_date.isoformat(),
+                    "form": f.form,
+                    "is_amendment": f.form.endswith("/A"),
+                }
+                for f in filings
+            ))
+        latest.append(last)
+    return sorted(latest, key=lambda f: f.report_date, reverse=True)
 
 
 def find_latest_13f(cik: str) -> LatestFiling | None:
@@ -680,8 +716,9 @@ class FilerResult:
 
     Attributes:
         filer: Filer metadata.
-        status: ``ok``, ``up_to_date``, ``no_filing``, ``no_positions``, or
-            ``error``. ``up_to_date`` means 13F-HR filings exist for this
+        status: ``ok``, ``up_to_date``, ``no_filing``, ``no_positions``,
+            ``withheld`` (nothing written, because the only new quarters are
+            the ones in ``withheld``) or ``error``. ``up_to_date`` means 13F-HR filings exist for this
             filer but every ``report_date`` is already on file — the
             common case once the writer is running on a steady cadence.
         filing: The newest filing considered (if any).
@@ -692,6 +729,9 @@ class FilerResult:
         positions_matched: Positions successfully resolved to a ticker.
         rows_written: Rows upserted into ``institutional_holdings``.
         error: Error string (if status == ``error``).
+        withheld: One line per new quarter that was not written because its
+            amendments could not be settled. It stays unknown, so the next
+            run tries it again.
     """
 
     filer: Filer
@@ -702,9 +742,22 @@ class FilerResult:
     positions_matched: int = 0
     rows_written: int = 0
     error: str | None = None
+    withheld: list[str] = field(default_factory=list)
 
 
 # ── Orchestrator ─────────────────────────────────────────────────────────────
+
+
+class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
+    """The ETF-flows 13F writer's filing reader, without its database side.
+
+    That writer already decides what an amendment does to its quarter and
+    reads each filing with proof that it is complete. Only those EDGAR reads
+    are used here, so no source row is resolved and nothing is stored.
+    """
+
+    def __init__(self) -> None:
+        pass
 
 
 class SEC13FLiveIngestor:
@@ -759,10 +812,65 @@ class SEC13FLiveIngestor:
         ok = sum(1 for r in results if r.status == "ok")
         rows = sum(r.rows_written for r in results)
         log.info(
-            "SEC 13F live ingestor complete — {ok}/{tot} filers ok, {r} rows written",
-            ok=ok, tot=len(results), r=rows,
+            "SEC 13F live ingestor complete — {ok}/{tot} filers ok, {r} rows written, {w} quarters withheld",
+            ok=ok, tot=len(results), r=rows, w=sum(len(r.withheld) for r in results),
         )
         return results
+
+    def _read_amended_quarter(
+        self, cik: str, filing: LatestFiling,
+    ) -> tuple[LatestFiling, list[dict[str, Any]]] | str:
+        """``(standing filing, its full positions)``, or why the quarter is unknown.
+
+        The rules are the ETF-flows 13F writer's own
+        (``institutional_flows._select_latest_filings_by_report_date``): a
+        RESTATEMENT replaces what was filed before it, NEW HOLDINGS is added
+        to the filing it supplements and the sum stands under the
+        supplement's filing date. An amendment of neither kind, a filing that
+        cannot be read in full, or two filings that state one position
+        differently leave the quarter unknown. It is never taken from the
+        original or from the amendment alone.
+        """
+        reader = _FilingReader()
+        entries = [dict(e) for e in filing.quarter_filings]
+        for entry in entries:
+            if not entry["is_amendment"]:
+                continue
+            time.sleep(_EDGAR_RATE_DELAY)
+            amendment_type, how, _period = reader._classify_13f_amendment(
+                cik, entry["accession"], filing.report_date)
+            entry["amendment_type"] = amendment_type
+            if amendment_type is None:
+                entry["classification_reason"] = how
+
+        selected = _flows_13f._select_latest_filings_by_report_date(entries)
+        if not selected:
+            return "NEW HOLDINGS amendment without the filing it supplements"
+        standing = _flows_13f._as_amended_filing(selected[0])
+        if standing.get("amendment_classification") == _flows_13f.UNCLASSIFIED_AMENDMENT:
+            return f"{selected[0]['accession']} unclassified amendment: {selected[0]['classification_reason']}"
+        settled = LatestFiling(
+            accession=standing["accession"],
+            filing_date=date.fromisoformat(standing["filing_date"]),
+            report_date=filing.report_date,
+            form=standing["form"],
+        )
+        time.sleep(_EDGAR_RATE_DELAY)
+        if "standing_filing" not in standing:
+            return settled, fetch_infotable(cik, settled)
+        snapshot = reader._read_filing_snapshot(cik, standing)
+        if not snapshot.complete:
+            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
+        return settled, [
+            {
+                "name_of_issuer": h["name"],
+                "cusip": h["cusip"].upper(),
+                "value": h["value_usd"],
+                "shares": _flows_13f._parse_share_count(h.get("shares")),
+                "share_type": h.get("share_type", ""),
+            }
+            for h in snapshot.holdings
+        ]
 
     def _known_report_dates(self, filer: Filer) -> set[date]:
         """``report_date``s already on file for this filer's ``sec_13f_live`` rows.
@@ -834,6 +942,7 @@ class SEC13FLiveIngestor:
         positions_total = 0
         positions_matched = 0
         rows_written = 0
+        withheld: list[str] = []
         last_filing = filings[0]
         for filing in new_filings:
             log.info(
@@ -846,9 +955,19 @@ class SEC13FLiveIngestor:
             # the first fetch_infotable per filer fires immediately after
             # the submissions request that list_recent_13f_filings() just
             # made, with no delay between them.
-            time.sleep(_EDGAR_RATE_DELAY)
-
-            positions = fetch_infotable(filer.cik, filing)
+            if filing.quarter_filings:
+                settled = self._read_amended_quarter(filer.cik, filing)
+                if isinstance(settled, str):
+                    log.warning(
+                        "13F CIK={c}: withholding report={r}, its amendments are not settled ({w})",
+                        c=filer.cik, r=filing.report_date, w=settled,
+                    )
+                    withheld.append(f"{filing.report_date}: {settled}")
+                    continue
+                filing, positions = settled
+            else:
+                time.sleep(_EDGAR_RATE_DELAY)
+                positions = fetch_infotable(filer.cik, filing)
             positions_total += len(positions)
             if not positions:
                 continue
@@ -872,20 +991,22 @@ class SEC13FLiveIngestor:
         if rows_written == 0:
             return FilerResult(
                 filer=filer,
-                status="no_positions",
+                status="withheld" if withheld else "no_positions",
                 filing=last_filing,
-                filings_processed=len(new_filings),
+                filings_processed=len(new_filings) - len(withheld),
                 positions_total=positions_total,
+                withheld=withheld,
             )
 
         return FilerResult(
             filer=filer,
             status="ok",
             filing=last_filing,
-            filings_processed=len(new_filings),
+            filings_processed=len(new_filings) - len(withheld),
             positions_total=positions_total,
             positions_matched=positions_matched,
             rows_written=rows_written,
+            withheld=withheld,
         )
 
     def _upsert_positions(
@@ -1006,6 +1127,9 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         "errors": [
             {"filer": r.filer.key, "error": r.error}
             for r in results if r.status == "error"
+        ],
+        "quarters_withheld": [
+            {"filer": r.filer.key, "quarter": w} for r in results for w in r.withheld
         ],
     }
     log.info("sec_13f_live summary: {s}", s=summary)
