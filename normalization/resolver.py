@@ -1872,8 +1872,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Resolution summary: {summary}")
 
     # The filters go back on each line: without them a pasted retry resolves
-    # every series, and a retried dry run writes.
-    same = "".join(f" --series-id {shlex.quote(sid)}" for sid in args.series_ids or ())
+    # every series, and a retried dry run writes. So does the thread count: a
+    # run held to one worker must not be retried with the default eight.
+    same = f" --workers {args.workers}" + "".join(f" --series-id {shlex.quote(sid)}" for sid in args.series_ids or ())
     if obs_since:
         same += f" --obs-since {obs_since}"
     if args.dry_run:
