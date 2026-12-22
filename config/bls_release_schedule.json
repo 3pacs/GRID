@@ -1,0 +1,64 @@
+{
+ "_comment": "BLS release dates entered by hand from the published BLS schedule, because FRED had no 2027 dates for these releases and the BLS schedule pages refuse automated requests (#1310). scripts/build_econ_release_dates.py adds the dates after FRED's last one to config/econ_release_dates.json through extend_with_agency, as it does for the BEA and Census schedules. Each release's check_date is its December 2026 release: it is on BLS's December 2026 schedule and is FRED's last date, so the list is checked against FRED on it. Change a date only from the published schedule, in a reviewed pull request.",
+ "version": "bls-release-schedule/1",
+ "agency": "BLS",
+ "url": "https://www.bls.gov/schedule/2027/home.htm",
+ "page_last_modified": "2026-11-09",
+ "entered_by": "hand, from the published schedule",
+ "entered_on": "2026-12-22",
+ "release_time": "08:30",
+ "timezone": "America/New_York",
+ "releases": {
+  "Consumer Price Index": {
+   "check_date": "2026-12-10",
+   "dates": [
+    "2027-01-13",
+    "2027-02-11",
+    "2027-03-10",
+    "2027-04-13",
+    "2027-05-12",
+    "2027-06-10",
+    "2027-07-14",
+    "2027-08-11",
+    "2027-09-14",
+    "2027-10-14",
+    "2027-11-10",
+    "2027-12-10"
+   ]
+  },
+  "Producer Price Index": {
+   "check_date": "2026-12-15",
+   "dates": [
+    "2027-01-14",
+    "2027-02-12",
+    "2027-03-12",
+    "2027-04-14",
+    "2027-05-13",
+    "2027-06-11",
+    "2027-07-15",
+    "2027-08-10",
+    "2027-09-10",
+    "2027-10-15",
+    "2027-11-12",
+    "2027-12-15"
+   ]
+  },
+  "Employment Situation": {
+   "check_date": "2026-12-04",
+   "dates": [
+    "2027-01-08",
+    "2027-02-05",
+    "2027-03-05",
+    "2027-04-02",
+    "2027-05-07",
+    "2027-06-04",
+    "2027-07-02",
+    "2027-08-06",
+    "2027-09-03",
+    "2027-10-08",
+    "2027-11-05",
+    "2027-12-03"
+   ]
+  }
+ }
+}
