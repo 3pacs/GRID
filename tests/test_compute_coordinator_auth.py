@@ -33,6 +33,9 @@ JOBS = {7: 3, 8: 4}
 RECLAIMED: dict[int, int] = {}
 #: When set, the guard's worker lookup fails as a database error would.
 LOOKUP_FAILS: list[bool] = []
+#: Job states the endpoints' own ``SELECT state`` reads see. A job missing here
+#: has no row, so its transition raises 404.
+STATES: dict[int, str] = {}
 
 
 class FakeCursor:
@@ -53,6 +56,8 @@ class FakeCursor:
             self.row = (owners[params[0]],) if params[0] in owners else None
         elif sql.startswith("SELECT assigned_worker FROM compute_jobs"):
             self.row = (JOBS[params[0]],) if params[0] in JOBS else None
+        elif sql.startswith("SELECT state FROM compute_jobs"):
+            self.row = (STATES[params[0]],) if params[0] in STATES else None
 
     def fetchone(self):
         return self.row
@@ -69,7 +74,10 @@ class FakeConn:
         return FakeCursor(self.log)
 
     def commit(self) -> None:
-        pass
+        self.log.append(("COMMIT", None))
+
+    def rollback(self) -> None:
+        self.log.append(("ROLLBACK", None))
 
 
 @pytest.fixture
@@ -110,10 +118,12 @@ def fresh_auth_state():
     coordinator.reset_auth_state()
     RECLAIMED.clear()
     LOOKUP_FAILS.clear()
+    STATES.clear()
     yield
     coordinator.reset_auth_state()
     RECLAIMED.clear()
     LOOKUP_FAILS.clear()
+    STATES.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -442,3 +452,29 @@ def test_request_target_uses_raw_path_and_query() -> None:
     scope = {"raw_path": b"/jobs/%37/start", "path": "/jobs/7/start", "query_string": b"worker_id=3"}
     assert coordinator.request_target(scope) == "/jobs/%37/start?worker_id=3"
     assert coordinator.request_target({"path": "/health", "query_string": b""}) == "/health"
+
+
+# ── Review note on #1877: the endpoints must commit ──────────
+
+
+def test_enforce_signed_start_commits_the_transition(monkeypatch, keys, db) -> None:
+    """start_job is one transaction since #1877; without its commit every start is lost."""
+    use_mode(monkeypatch, "enforce")
+    STATES[7] = "DISPATCHED"
+    response = send(client(TAILNET), "POST", "/jobs/7/start", key=("x99-hex", keys["x99-hex"]),
+                    params={"worker_id": 3})
+    assert response.status_code == 200, response.text
+    sqls = [sql for sql, _ in db]
+    assert sqls[-1] == "COMMIT"
+    assert any(sql.startswith("UPDATE compute_jobs SET state=") for sql in sqls[:-1])
+
+
+def test_enforce_signed_result_commits_the_completion(monkeypatch, keys, db) -> None:
+    use_mode(monkeypatch, "enforce")
+    STATES[7] = "IN_PROGRESS"
+    response = send(client(TAILNET), "POST", "/jobs/7/complete", key=("x99-hex", keys["x99-hex"]),
+                    body={"job_id": 7, "worker_id": 3, "output": {"score": 0.4}})
+    assert response.status_code == 200, response.text
+    sqls = [sql for sql, _ in db]
+    assert sqls[-1] == "COMMIT"
+    assert any(sql.startswith("INSERT INTO compute_results") for sql in sqls[:-1])
