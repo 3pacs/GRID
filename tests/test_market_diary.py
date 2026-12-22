@@ -643,6 +643,7 @@ def test_write_diary_entry_dry_run_does_not_persist(diary_engine, monkeypatch):
 
     result = market_diary.write_diary_entry(diary_engine, target_date=target, dry_run=True)
     assert result["dry_run"] is True
+    assert result["saved"] is False and "error" not in result
     assert result["date"] == target.isoformat()
 
     with diary_engine.connect() as conn:
@@ -668,5 +669,31 @@ def test_write_diary_entry_persists_narrative_model_and_fallback(diary_engine, m
     assert result["narrative_fallback"] is True
     assert result["narrative_model"] is None
 
+    assert result["saved"] is True
+    assert "error" not in result
+
     entry = market_diary.get_diary_entry(diary_engine, target)
     assert entry["narrative_fallback"] is True
+
+
+def test_write_diary_entry_reports_a_failed_save_and_keeps_the_entry(diary_engine, monkeypatch):
+    from sqlalchemy import text as _text
+
+    from intelligence import market_diary
+
+    monkeypatch.setattr(market_diary, "PRICES_ENABLED", False)
+    monkeypatch.setattr(market_diary, "ensure_table", lambda engine: None)
+    monkeypatch.setattr(
+        market_diary, "_generate_narrative", lambda *a, **k: ("The day in words.", None, True)
+    )
+    with diary_engine.begin() as conn:
+        conn.execute(_text("DROP TABLE market_diary"))
+
+    result = market_diary.write_diary_entry(diary_engine, target_date=date(2026, 9, 26))
+
+    assert result["saved"] is False
+    # The diary page shows ``error``; it names the failure, not the statement
+    # and its parameters, which hold the whole entry.
+    assert "not saved" in result["error"]
+    assert "INSERT" not in result["error"] and "The day in words." not in result["error"]
+    assert "The day in words." in result["content"]

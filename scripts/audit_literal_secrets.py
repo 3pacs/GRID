@@ -15,8 +15,9 @@ Usage::
     python -m scripts.audit_literal_secrets scripts/     # scan a subtree or files
     python -m scripts.audit_literal_secrets --quiet      # exit code only
 
-Exit code 1 when anything is found. ``tests/test_no_literal_secrets.py`` runs
-the same scan, so CI fails on a newly committed literal.
+Exit code 1 when anything is found. CI runs it in the Lint job
+(``.github/workflows/test.yml``), and ``tests/test_no_literal_secrets.py`` runs
+the same scan with the test suite.
 
 The matcher is deliberately narrow so it stays quiet on ordinary code:
 
@@ -30,8 +31,9 @@ The matcher is deliberately narrow so it stays quiet on ordinary code:
   fallback, an ``apikey= / api_key= / token=`` query-string parameter, or the
   default argument of ``os.getenv`` / ``os.environ.get``.
 
-Findings never print the full value — only a 4-character prefix and the
-length — so running the audit does not itself copy a secret into a log.
+Findings never print any part of the value — only the file, the line and the
+length — so running the audit does not itself copy a secret into a log. CI logs
+of this repo are public.
 """
 
 from __future__ import annotations
@@ -107,7 +109,7 @@ def looks_like_secret(value: str) -> bool:
 
 
 def _redact(value: str) -> str:
-    return f"{value[:4]}…({len(value)} chars)"
+    return f"({len(value)} chars)"
 
 
 def find_literal_secrets(text: str, path: str = "<text>") -> list[Finding]:

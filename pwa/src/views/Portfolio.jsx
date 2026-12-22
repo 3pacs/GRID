@@ -218,7 +218,6 @@ function PositionTable({ positions }) {
         { key: 'price', label: 'PRICE', align: 'right' },
         { key: 'change_1d', label: '1D CHG', align: 'right' },
         { key: 'weight', label: 'WEIGHT', align: 'right' },
-        { key: 'pnl_1d', label: '1D P&L', align: 'right' },
         { key: 'sector', label: 'SECTOR', align: 'left' },
     ];
 
@@ -275,12 +274,6 @@ function PositionTable({ positions }) {
                             </td>
                             <td style={{ padding: '10px', textAlign: 'right', color: colors.textDim }}>
                                 {(p.weight * 100).toFixed(1)}%
-                            </td>
-                            <td style={{
-                                padding: '10px', textAlign: 'right',
-                                color: pnlColor(p.pnl_1d), fontWeight: 600,
-                            }}>
-                                {p.pnl_1d >= 0 ? '+' : ''}{fmtDollar(p.pnl_1d)}
                             </td>
                             <td style={{ padding: '10px', color: colors.textMuted, fontSize: '11px' }}>
                                 <span style={{
@@ -419,7 +412,7 @@ export default function Portfolio() {
             <div style={{ marginBottom: tokens.space.xl }}>
                 <div style={{ ...shared.header, marginBottom: '4px' }}>Portfolio</div>
                 <div style={{ fontSize: '11px', color: colors.textMuted, fontFamily: MONO }}>
-                    Watchlist as portfolio -- estimated from equal-weight allocation
+                    Watchlist as portfolio -- your weights, or equal weights where none are set
                 </div>
             </div>
 
@@ -433,17 +426,19 @@ export default function Portfolio() {
                 <MetricCard
                     label="Portfolio Value"
                     value={fmtDollar(data.total_value)}
-                    subtext="estimated"
+                    subtext={data.total_value_reason}
+                />
+                {/* The API sends no dollar P&L: it holds no position sizes. */}
+                <MetricCard
+                    label="1D Return"
+                    value={fmtPct(data.total_pnl_1d_pct)}
+                    subtext={data.total_pnl_1d_pct_reason || 'at the weights below'}
+                    color={pnlColor(data.total_pnl_1d_pct)}
                 />
                 <MetricCard
-                    label="1D P&L"
-                    value={`${data.total_pnl_1d >= 0 ? '+' : ''}${fmtDollar(data.total_pnl_1d)}`}
-                    subtext={fmtPct(data.total_pnl_1d_pct)}
-                    color={pnlColor(data.total_pnl_1d)}
-                />
-                <MetricCard
-                    label="1M P&L (est)"
-                    value={`${data.total_pnl_1m >= 0 ? '+' : ''}${fmtDollar(data.total_pnl_1m)}`}
+                    label="1M P&L"
+                    value={fmtDollar(data.total_pnl_1m)}
+                    subtext={data.total_pnl_1m_reason}
                     color={pnlColor(data.total_pnl_1m)}
                 />
                 <MetricCard
@@ -495,7 +490,8 @@ export default function Portfolio() {
                         <MetricCard
                             label="Beta (Weighted)"
                             value={risk.beta_weighted?.toFixed(2) || '--'}
-                            subtext={risk.beta_weighted > 1.3 ? 'aggressive' : risk.beta_weighted < 0.8 ? 'defensive' : 'moderate'}
+                            subtext={risk.beta_weighted == null ? risk.beta_weighted_reason
+                                : risk.beta_weighted > 1.3 ? 'aggressive' : risk.beta_weighted < 0.8 ? 'defensive' : 'moderate'}
                             color={risk.beta_weighted > 1.3 ? colors.yellow : colors.text}
                         />
                         <MetricCard

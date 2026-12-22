@@ -104,6 +104,12 @@ export const activityColorSafe = (score) => (score == null ? NO_DATA_COLOR : act
 export const fmtActivity = (score) => (score == null ? 'N/A' : `${(score * 100).toFixed(0)}%`);
 export const fmtGdpSignal = (s) => (s === 'no_data' || s == null ? 'no data' : s);
 
+// Why a flow layer has no arcs: one line per layer the API could not measure.
+export const missingFlowNotes = (flowsUnavailable) => [
+    ['Trade flows', flowsUnavailable?.trade],
+    ['Capital flows', flowsUnavailable?.capital],
+].filter(([, reason]) => reason).map(([layer, reason]) => `${layer} not shown: ${reason}.`);
+
 const fmtB = (v) => {
     if (v == null) return 'N/A';
     if (v >= 1e12) return `$${(v / 1e12).toFixed(1)}T`;
@@ -469,6 +475,14 @@ export default function Globe() {
                     </button>
                 ))}
             </div>
+
+            {missingFlowNotes(data?.flows_unavailable).map(note => (
+                <div key={note} role="status" style={{
+                    fontSize: '11px', color: colors.textMuted, fontFamily: colors.mono, marginBottom: '6px',
+                }}>
+                    {note}
+                </div>
+            ))}
 
             {/* Main layout: map + detail panel */}
             <div style={{ display: 'flex', gap: tokens.space.lg }}>

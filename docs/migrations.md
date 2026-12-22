@@ -46,14 +46,16 @@ GRANT ALL ON <schema>.<table> TO grid;
 
 The rule is enforced by [`scripts/lint_migrations.py`](../scripts/lint_migrations.py),
 which scans every `migrations/*.sql` file and fails on any `CREATE TABLE`
-that lacks the matching `GRANT ALL ON <table> TO grid` statement. Run it
-before committing:
+that lacks the matching `GRANT ALL ON <table> TO grid` statement, or whose
+`SERIAL` column lacks its sequence grant. Run it before committing:
 
 ```bash
 python3 scripts/lint_migrations.py
 ```
 
-Wire it into pre-commit / CI to keep new migrations from regressing.
+The Lint job in `.github/workflows/test.yml` runs it on every pull request.
+The files that already failed when it was wired in (2026-12-21) are listed in
+`GRANDFATHERED` in the script with their violation count. That list only shrinks.
 
 ## Why this exists
 

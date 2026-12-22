@@ -31,7 +31,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 WAGE_SERIES: dict[str, str] = {
@@ -89,8 +89,9 @@ class WageTrackerPuller(BasePuller):
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:  # noqa: BLE001
-            log.warning("wage_tracker fetch failed {c}: {e}",
-                        c=fred_code, e=str(exc))
+            log_fred_series_failure(
+                self.SOURCE_NAME, WAGE_SERIES.get(fred_code, fred_code), fred_code, exc,
+            )
             return []
 
         label = WAGE_SERIES.get(fred_code, fred_code)

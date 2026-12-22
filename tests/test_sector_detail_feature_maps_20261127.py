@@ -29,8 +29,8 @@ def _clean_caches(monkeypatch):
     flows._feature_maps_stale_cache.clear()
 
 
-def test_the_detail_handler_does_not_compute_feature_maps_inline():
-    source = inspect.getsource(flows.get_sector_detail)
+def test_the_detail_build_does_not_compute_feature_maps_inline():
+    source = inspect.getsource(flows._build_sector_detail)
     for forbidden in ("LiveInference", "get_feature_snapshot", "get_feature_matrix", "get_pit_store"):
         assert forbidden not in source
     assert "_feature_maps_for_request()" in source

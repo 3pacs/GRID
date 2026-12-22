@@ -891,7 +891,17 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # OPER re-pinned 8671125f -> c5a082a4 (GRID #1536): metadata-only
         # Oracle forward receipt and its two existing result-count projections.
         # No SEC/FINRA prefix, scheduler, cadence, or alert behavior changes.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','c5a082a4038adc7db94846cc324fca77e229f07a5af381ca3e0264c1ce8f6e7e'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
+        # OPER re-pinned c5a082a4 -> 1ac895cc (2026-12-21,
+        # claude/todo-job-fixes-20261221): a timeout writes the 24 h cooldown
+        # entry only for the steps that read it (new TIMEOUT_GATED_STEPS:
+        # oracle_cycle, signal_classification, anomaly_narration,
+        # knowledge_mapping), in _run_with_timeout and in the cycle watchdog;
+        # docstrings that described the old entry follow. The unused
+        # maybe_run_pipeline import and PIPELINE_INTERVAL_HOURS are gone. No
+        # step's schedule, order, timeout or gate changes, and no SEC, FINRA
+        # or dispatch-prefix change. Needs reviewer acceptance like the prior
+        # pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','1ac895ccfc3742497eb901ad8d9e8ec26f2d01fda95c82ebda7b34bb249c03a3'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)

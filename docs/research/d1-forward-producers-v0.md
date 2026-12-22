@@ -59,6 +59,74 @@ The fetched bytes are kept gzipped under the run directory, `raw/<date>/`.
 
 **It reads** no price, no outcome and no 2019–2025 D1 data.
 
+### 2.1 `d1-edgar-collector-v2` (`ingestion/d1_forward/edgar_collector_v2.py`): an empty index-headers acceptance
+
+**Why** (GRID #1129 comment 7853853615). v1 refuses an `-index-headers.html` page whose `<ACCEPTANCE-DATETIME>` tag is present and empty (`HeaderError`, "time data ''"). EDGAR served every page of the morning of 2018-10-01 that way, whatever the filer, and never fills them in. The five such filings §7.2 met are four forms v1 collects. On such a filing v1's failure is permanent:
+- `poll` holds the high-water mark before the filing, so every later poll tries it again and ends `PARTIAL`;
+- ruling (c) then marks the session's collector run not `OK`;
+- once the entry has aged out of the feed, the poll that reads back to the held mark has a gap (`continuous: false`), which fails the next session too;
+- `reconcile` fails it again.
+
+It has not happened live (the run records hold one transient 5xx), but nothing in v1 stops it.
+
+**The fill-in is §7.2's: EDGAR's `.hdr.sgml`.** v2 reads the instant from `<accession>.hdr.sgml`, in v1's convention (New York wall time, `YYYYMMDDHHMMSS`). For the five filings it equals the submissions API's `acceptanceDateTime` (`edgar_acceptance_backfill._header_matches`). Everything else in the row is v1's reading of the index-headers page:
+- form, filers, Items;
+- each filer's SIC from the rendered header;
+- the venue reading of the primary document that `primary()` names.
+
+Unlike venue v4, the row is not the `.hdr.sgml`'s own reading. The collector's SIC comes from the rendered header, which only the index-headers page has, and the document from the page's document list, which the `.hdr.sgml` does not have.
+
+**What v2 does, per filing:**
+1. v1's `fetch_filing`, unchanged. Wherever it returns a row, v2 returns exactly v1's row, hashes and raw bytes, with the same requests in the same order. Tested on three real filled filings (the 2018-10-01 neighbour filled at 16:54 and two 8-Ks of 2026-12-18, in `tests/fixtures/d1_edgar_collector_v2`), on venue v2's real page, and on thirteen synthetic pages, including every refusal v1 makes.
+2. v2 takes the **empty-acceptance path** only when v1 refuses, and the page it fetched (reused, not asked for again) is unreadable for that one reason. That is the test venue v4 qualified with, `empty_acceptance`, pinned to v4's code: one empty value, and a page `parse_index_headers` reads whole with a stand-in value that is never stored. The path:
+   - refuses a form v1 does not collect, before any request;
+   - reads the `.hdr.sgml`, before the document. It is read only if it describes the same filing: the same accession and one form, the page's; **exactly the same filers** (`FILER` and `SUBJECT-COMPANY` CIKs: not a subset, not a superset; `FILED-BY` is not a filer, as in v1); **document agreement**, meaning its one `PUBLIC-DOCUMENT-COUNT` is the page's (the `.hdr.sgml` names no document, so the count is what the two can be checked on; the document v2 reads is v1's `primary()`); the same `<ITEMS>`; and exactly one `ACCEPTANCE-DATETIME` of fourteen digits. Empty, absent or malformed there is refused: the collector never stores a date-only instant;
+   - then reads the primary document exactly as v1 does.
+3. Anything else is v1's failure, recorded unchanged.
+
+**What the row and the record say.**
+- `source_url` is the index-headers page, as in v1.
+- `body_sha256` hashes the pages in the order they were requested: the index-headers bytes, then the `.hdr.sgml` bytes, then the document's.
+- `d1_edgar_filings` has no basis column, so the run record's `fetched` line names it: `basis` is `index-headers` (v1's path) or `hdr.sgml/empty-index-acceptance`, with `hdr_sha256`. Both labels are venue v4's strings, pinned.
+- `raw/<date>/<accession>.hdr.sgml.gz` keeps the `.hdr.sgml` beside the page.
+
+**One producer with v1.** `PRODUCER` is v1's, `edgar_collector`, so v2 shares v1's:
+- run record (one hash chain);
+- run lock, so v1 and v2 never run at once;
+- high-water mark, `state.json`.
+
+`analysis.d1_forward_rules.polls_from_records`, `session_collector_status` (ruling (c)), `stored_by`, `status` and the morning check read v1's and v2's polls as one stream. Tested: a v1 poll held at an empty filing, then v2 storing it from the held mark, reads gap-free; a gap in either version fails the session.
+
+v2's rows and receipts carry `d1-edgar-collector-v2`. The reader's R1 guard and `stored_by` take the accepted versions from the record (`qualified_versions.producer_versions`), so they accept v2 only once the record names it, and need no change. Until then a v2 row reads `UNPROVEN`. So does a v1 row that only v2's sweep receipted: both are tested.
+
+**A new file, so no qualified hash changes.** `edgar_collector.py`, `edgar_acceptance_backfill.py` and every other file the record pins stay byte for byte. v2's `CODE` is its own file plus v1's `CODE`.
+
+**Copies, pinned.** `poll`, `reconcile`, `collect`, `_start` and `main` are copies of v1's, because v1's functions call their own module's names. `tests/test_d1_forward_edgar_collector_v2.py` pins each copy's difference from v1's code:
+- none, except `collect`'s `fetched` line (two new fields) and `main`'s program name;
+- every name in a copy that resolves to a v2 object.
+
+**The units.** The three collector unit templates switch from `edgar_collector` to `edgar_collector_v2` in a separate change, which ships with or after v2's record entry. This cannot be the same PR: `tests/test_d1_forward_timers.py` requires each unit's version to be one the record qualifies, and each unit's own gate (`qualified_versions versions | grep -qw <version>`) refuses to run an unrecorded version.
+
+The switch changes, in each of `grid-d1-edgar-{poll,closing-poll,reconcile}.service.template`:
+- the module;
+- the version in the gate and the description.
+
+It also changes the units' commands in `tests/test_d1_forward_timers.py`, `docs/research/d1-forward-timers-v0.md` and `docs/SERVER-SERVICES.md`. Installing the switched units is the owner's step.
+
+**Known gap, outside this version.** `analysis/d1_edgar_headers.py` (#1130) verifies a row's kept bytes as `sha256(index-headers + document)`, and reads the period with v1's parser. For an empty-acceptance row neither holds, so its header line says the bytes do not match, and gives no period. Clock 1 for such a row would need that module to learn the basis.
+
+**Who may qualify it.** A fresh Claude session that is none of these:
+- the author, `local_25591ab6-8b2d-46e3-a801-8b185374bdb5`;
+- the code reviewer of its PR;
+- the research owner and merger, `local_940401da-340b-45c4-893e-c1980b2ac069`.
+
+**The record entry it needs once qualified:**
+- `version`: `d1-edgar-collector-v2`, `producer`: `edgar_collector`;
+- `named_files`: every file of `edgar_collector_v2.CODE`. The 6 files shared with v1 carry v1's recorded hashes.
+- `unnamed_deciding_files`: v1's three; the reviewer confirms.
+
+The PR that records it adds `edgar_collector_v2` to `tests/test_d1_forward_qualified_versions.py`'s version check.
+
 ## 3. Producer 2: the forward price capture (`ingestion/d1_forward/price_capture.py`)
 
 **Stores** raw Tiingo daily bars into `d1_price_bars`, and each session's company list into `d1_snapshots` (`company_list`). It uses the existing key and plan; there is no paid upgrade.
@@ -343,6 +411,44 @@ v3 writes under `producer: venue_history`, so its run record and run lock are v2
 - `reviewed_commit`, `verdict`, `verdict_url`, `reviewer_session`.
 
 `tests/test_d1_forward_qualified_versions.py` pins the record's versions to the code's. The PR that records v3 adds `venue_history_v3` to that check.
+
+### 7.2 `d1-venue-history-v4` (`ingestion/d1_forward/venue_history_v4.py`): an empty index-headers acceptance
+
+**Why.** The v2 full load (`venue_history-load-20261217T053729Z-9c2adcff`) and its v3 retry (`venue_history-load-20261218T114446Z-640eb223`) stored 59,356 of the 59,361 filings to store. The other 5 failed with `HeaderError` "time data '' does not match format '%Y%m%d%H%M%S'". They are 2018-10-01 filings: two 8-A12B, a 15-12B, an 8-K12B and a 25-NSE. Their `-index-headers.html` holds an `<ACCEPTANCE-DATETIME>` tag with an empty value, and `parse_header_acceptance` refuses it. v2's date-only rule covers only an absent tag. EDGAR serves every 2018-10-01 index-headers page read from that morning (until about 09:30 New York time, any filer) with the empty tag. One read from 16:54 has it filled.
+
+**The fill-in: EDGAR's `.hdr.sgml`.** Each of the 5 has a `<accession>.hdr.sgml` that carries the acceptance instant as New York wall time. This is the page v2's header path reads when index-headers is missing. Each instant equals the submissions `acceptanceDateTime` (UTC) for that accession, read on 2026-12-18. That is the reading `edgar_acceptance_backfill._header_matches` uses: header ET against API UTC. v4 reads the instant from that page through v2's `fetch_from_header`, unchanged, so the row records the page it came from:
+- `source_url` is the `.hdr.sgml` URL;
+- `body_sha256` hashes that page's bytes and then the document's;
+- the bytes are kept raw.
+
+The submissions value is not copied into the row. Using it would put an instant in the row that no stored, hashed page of the filing carries; the `.hdr.sgml` gives the same instant with its own receipt. If the `.hdr.sgml` also has an empty tag, the filing is refused. If it has no tag at all, it is date-only under v2's rule and guard.
+
+**A new file, so no qualified hash changes.** `venue_history_v3.py`, `venue_history.py`, `edgar_acceptance_backfill.py` and every other file the qualified-versions record pins stay byte for byte. v4's `CODE` is `venue_history_v4.py` plus v3's `CODE`. No producer's entry names the new file, so merging it stops nothing. v4's rows read `UNPROVEN` until v4 is qualified.
+
+**What v4 does, per filing:**
+1. v3's `fetch_venue_filing`, unchanged. Wherever it returns a row, v4 returns exactly v3's row, raw bytes, basis and `date_only`, with the same requests in the same order. This is tested on every real page of the v2 and v3 fixtures and on synthetic index-headers and `<SEC-HEADER>` pages. It was also measured on 14 real 2018-10-01 filings.
+2. v4 takes the **empty-acceptance path** only when v3 refuses with `HeaderError`, and the `-index-headers.html` page it read is unreadable for that one reason. That means one `<ACCEPTANCE-DATETIME>` tag, an empty value, and a page that reads under `parse_index_headers` once a stand-in value is given; the stand-in is never stored. The path:
+   - is v2's `fetch_from_header` (the `.hdr.sgml`, then the primary document);
+   - refuses, before any request, unless the document it reads (the submissions `primaryDocument`) is the one the index-headers page names, as the collector would read it: the same URL, both paper, or neither;
+   - refuses unless its form and filer CIKs equal the index-headers page's exactly (not a subset, not a superset);
+   - records the basis `hdr.sgml/empty-index-acceptance`.
+3. Anything else is v3's failure, recorded unchanged.
+
+**The rest is v3's.** `load`, `collect`, `code_identity` and `main` are copies of v3's, because v3's functions call their own module's names. `tests/test_d1_forward_venue_history_v4.py` pins each copy's difference from v3's code: none, apart from docstrings and `main`'s program name. It also pins every name in a copy that resolves to a v4 object. The run record and run lock are v2's (`<run dir>/venue_history/`), so v4 never runs beside a v2 or v3 run.
+
+**`--retry-of`** is v3's `retry_ciks`. It does not ask which producer version wrote the run, so the v3 retry run is a valid target. The basis labels `index-headers`, `hdr.sgml`, `hdr.sgml/ims` and `hdr.sgml/empty-index-acceptance` are pinned as literals.
+
+**Who may qualify it.** A fresh Claude session that is none of these:
+- the author, `local_25591ab6-8b2d-46e3-a801-8b185374bdb5`;
+- the code reviewer of its PR;
+- the research owner and merger, `local_940401da-340b-45c4-893e-c1980b2ac069`.
+
+**The record entry it needs once qualified:**
+- `version`: `d1-venue-history-v4`;
+- `named_files`: every file of `venue_history_v4.CODE`. The 12 files shared with v3 carry v3's recorded hashes.
+- `unnamed_deciding_files`: none known; the reviewer confirms.
+
+The PR that records it adds `venue_history_v4` to `tests/test_d1_forward_qualified_versions.py`'s version check.
 
 ## 8. Not built here
 

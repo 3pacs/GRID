@@ -23,6 +23,7 @@ from pathlib import Path
 
 from analysis import cross_section_factory as X
 from analysis import ledger_steered_exploration as lse
+from analysis.ledger_lock import LedgerBusy, ledger_lock
 from analysis.offline_research_proof import write_once
 
 SCHEMA = "cross-section-effect-queue/1"
@@ -166,7 +167,11 @@ def main(argv=None) -> int:
             ledger = X.open_ledger(a.ledger, a.anchor, None) if a.ledger else None
             print(json.dumps(status(load_queue(a.queue), ledger), indent=1))
             return 0
-        rep = run_next(a.queue, a.data_dir, a.state_db, X.open_ledger(a.ledger, a.anchor, a.genesis), a.out_root)
+        with ledger_lock(a.ledger):  # one writer per ledger, taken before it is opened and held to the run's end
+            rep = run_next(a.queue, a.data_dir, a.state_db, X.open_ledger(a.ledger, a.anchor, a.genesis), a.out_root)
+    except LedgerBusy as e:
+        print(json.dumps({"ok": False, "busy": True, "refused": str(e)}))
+        return 75
     except (QueueError, X.RunFileError) as e:
         print(json.dumps({"ok": False, "refused": str(e)}))
         return 2

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityColorSafe, fmtActivity, fmtGdpSignal, NO_DATA_COLOR } from '../views/Globe.jsx';
+import { activityColorSafe, fmtActivity, fmtGdpSignal, missingFlowNotes, NO_DATA_COLOR } from '../views/Globe.jsx';
 
 // Before this change a country with no measurable inputs still rendered a
 // fake 50% "activity" reading (the backend's `0.5` placeholder), colored the
@@ -26,5 +26,13 @@ describe('Globe activity honesty helpers', () => {
         expect(fmtGdpSignal(null)).toBe('no data');
         expect(fmtGdpSignal('growth')).toBe('growth');
         expect(fmtGdpSignal('stable')).toBe('stable');
+    });
+
+    it('missingFlowNotes names each flow layer the API could not measure, with its reason (GR0088)', () => {
+        expect(missingFlowNotes({ trade: null, capital: 'no source is loaded' }))
+            .toEqual(['Capital flows not shown: no source is loaded.']);
+        expect(missingFlowNotes({ trade: 'read failed', capital: 'no source is loaded' })).toHaveLength(2);
+        expect(missingFlowNotes({ trade: null, capital: null })).toEqual([]);
+        expect(missingFlowNotes(undefined)).toEqual([]);
     });
 });

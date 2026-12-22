@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -527,13 +527,14 @@ def _catalyst_row(
     runway: float | None = 18.0,
     registry_phases: Any = None,
     registry_conditions: Any = None,
+    parsed_at: datetime | None = None,
 ) -> tuple:
     """One ``_CATALYST_NAMES_SQL`` row: trial_signals evidence, then the
     ct.gov registry fallback columns read off ``trial_cache.raw_json``."""
     return (
         ticker, "READOUT", AS_OF + timedelta(days=days_out), phase, indication,
         designation, 0.8, 100.0, 0.66, "BUY", 700.0, runway,
-        registry_phases, registry_conditions,
+        registry_phases, registry_conditions, parsed_at,
     )
 
 
@@ -907,6 +908,40 @@ def test_the_board_reports_where_every_phase_came_from(
         and "1 with none" in n
         for n in board["method_notes"]
     )
+
+
+def test_the_board_reports_how_old_the_trial_cache_rows_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stopped ingestor keeps serving old phases; the note is what shows it."""
+    _patch_board(monkeypatch)
+    old = datetime(2026, 5, 1, 3, 0, tzinfo=timezone.utc)
+    new = datetime(2026, 6, 1, 3, 0, tzinfo=timezone.utc)
+    engine = _board_engine(
+        catalysts=[
+            _catalyst_row("GEMX", parsed_at=new),
+            _catalyst_row("MIDP", phase=None, registry_phases=["PHASE3"], parsed_at=old),
+            _catalyst_row("LOWP", phase=None),
+        ],
+        profiles=[], options=[],
+    )
+    (note,) = [
+        n for n in ce.build_catalyst_board(engine, as_of=AS_OF)["method_notes"]
+        if n.startswith("trial_cache:")
+    ]
+    assert "2 of 3 catalysts" in note
+    assert f"oldest fetched {old.isoformat()}" in note
+    assert f"newest {new.isoformat()}" in note
+    assert "tc.parsed_at" in str(ce._CATALYST_NAMES_SQL).split("FROM catalyst_calendar")[0]
+
+
+def test_the_board_says_when_no_trial_cache_row_joined(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_board(monkeypatch)
+    engine = _board_engine(catalysts=[_catalyst_row()], profiles=[], options=[])
+    board = ce.build_catalyst_board(engine, as_of=AS_OF)
+    assert any(n.startswith("trial_cache: no row joined") for n in board["method_notes"])
 
 
 def test_a_failing_source_degrades_the_board_without_raising(monkeypatch: pytest.MonkeyPatch) -> None:

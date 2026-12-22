@@ -216,8 +216,15 @@ def candidate_run(ledger: lse.Ledger, candidate: dict) -> tuple[mf.RunFile, str,
         body.pop(key, None)
     body.update(run_id=f"prescreen-{candidate['trial_id'][:12]}", features=[feature], decision_times=[decision],
                 horizons=[horizon], sides=[side], skip_windows=[], target_unit="dollars")
-    if rule != "on":
-        body["z_thresholds"] = [float(rule[3:])]
+    try:
+        kind, k = mf.rule_condition(rule)   # the factory's own reader of a rule name: an unknown rule is refused
+    except mf.RunFileError as exc:
+        raise PrescreenError(f"{module} does not hold a rule the pre-screen can compute: {exc}") from None
+    body.pop("raw_sign_features", None)
+    if kind == mf.RAW_SIGN_RULE:
+        body["raw_sign_features"] = [feature]
+    elif kind != "on":
+        body["z_thresholds"] = [k]
     try:
         run = mf.RunFile.from_dict(body)   # every check of the factory, on the run's own development window
     except mf.RunFileError as exc:

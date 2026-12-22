@@ -1,7 +1,7 @@
 {
- "_comment": "Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates (regenerate: python scripts/build_econ_release_dates.py). Read by intelligence/regime/market_state.py.",
+ "_comment": "Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates; dates after FRED's last one for GDP, PCE and retail sales come from the BEA and Census schedules, see sources.<event>.agency_schedule (regenerate: python scripts/build_econ_release_dates.py). Read by intelligence/regime/market_state.py.",
  "version": "econ-release-dates/1",
- "generated_at": "2026-11-13T04:12:15+00:00",
+ "generated_at": "2026-12-18T13:45:01+00:00",
  "start": "2010-01-01",
  "sources": {
   "cpi": {
@@ -22,17 +22,47 @@
   "gdp": {
    "fred_release_id": 53,
    "fred_name": "Gross Domestic Product",
-   "link": "https://www.bea.gov/data/gdp/gross-domestic-product"
+   "link": "https://www.bea.gov/data/gdp/gross-domestic-product",
+   "agency_schedule": {
+    "agency": "BEA",
+    "url": "https://apps.bea.gov/API/signup/release_dates.json",
+    "name": "Gross Domestic Product",
+    "checked_in_fred_range": 23,
+    "added": 12,
+    "added_from": "2027-01-28",
+    "added_to": "2027-12-22",
+    "fred_last": "2026-12-23"
+   }
   },
   "pce": {
    "fred_release_id": 54,
    "fred_name": "Personal Income and Outlays",
-   "link": "https://www.bea.gov/data/income-saving/personal-income"
+   "link": "https://www.bea.gov/data/income-saving/personal-income",
+   "agency_schedule": {
+    "agency": "BEA",
+    "url": "https://apps.bea.gov/API/signup/release_dates.json",
+    "name": "Personal Income and Outlays",
+    "checked_in_fred_range": 23,
+    "added": 12,
+    "added_from": "2027-01-28",
+    "added_to": "2027-12-22",
+    "fred_last": "2026-12-23"
+   }
   },
   "retail_sales": {
    "fred_release_id": 9,
    "fred_name": "Advance Monthly Sales for Retail and Food Services",
-   "link": "http://www.census.gov/retail/"
+   "link": "http://www.census.gov/retail/",
+   "agency_schedule": {
+    "agency": "Census Bureau",
+    "url": "https://www.census.gov/retail/release_schedule.html",
+    "name": "Advance Monthly Retail Trade Report",
+    "checked_in_fred_range": 3,
+    "added": 12,
+    "added_from": "2027-01-15",
+    "added_to": "2027-12-15",
+    "fred_last": "2026-12-16"
+   }
   },
   "fomc": {
    "fed_pages": [
@@ -917,7 +947,19 @@
    "2026-09-30",
    "2026-10-29",
    "2026-11-25",
-   "2026-12-23"
+   "2026-12-23",
+   "2027-01-28",
+   "2027-02-25",
+   "2027-03-31",
+   "2027-04-29",
+   "2027-05-27",
+   "2027-06-25",
+   "2027-07-29",
+   "2027-08-25",
+   "2027-09-30",
+   "2027-10-28",
+   "2027-11-24",
+   "2027-12-22"
   ],
   "pce": [
    "2010-02-01",
@@ -1124,7 +1166,19 @@
    "2026-09-30",
    "2026-10-29",
    "2026-11-25",
-   "2026-12-23"
+   "2026-12-23",
+   "2027-01-28",
+   "2027-02-25",
+   "2027-03-31",
+   "2027-04-29",
+   "2027-05-27",
+   "2027-06-25",
+   "2027-07-29",
+   "2027-08-25",
+   "2027-09-30",
+   "2027-10-28",
+   "2027-11-24",
+   "2027-12-22"
   ],
   "retail_sales": [
    "2010-01-14",
@@ -1341,7 +1395,19 @@
    "2026-09-28",
    "2026-10-15",
    "2026-11-17",
-   "2026-12-16"
+   "2026-12-16",
+   "2027-01-15",
+   "2027-02-17",
+   "2027-03-16",
+   "2027-04-16",
+   "2027-05-14",
+   "2027-06-16",
+   "2027-07-16",
+   "2027-08-16",
+   "2027-09-16",
+   "2027-10-15",
+   "2027-11-16",
+   "2027-12-15"
   ],
   "fomc": [
    "2010-01-27",

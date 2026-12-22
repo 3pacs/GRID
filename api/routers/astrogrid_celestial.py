@@ -251,7 +251,7 @@ def get_timeline(
             with engine.connect() as conn:
                 regime_rows = conn.execute(
                     text(
-                        "SELECT obs_date, regime_label "
+                        "SELECT obs_date, upper(regime) "
                         "FROM regime_history "
                         "WHERE obs_date >= :start AND obs_date <= :end "
                         "ORDER BY obs_date"

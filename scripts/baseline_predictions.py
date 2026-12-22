@@ -141,6 +141,8 @@ def get_grid_context(ticker: str) -> str:
 
     Reuses a single connection for all sub-queries instead of opening a new
     connection per query (was 6 separate engine.connect() calls implicitly).
+    Each failed query rolls back: PostgreSQL refuses every later statement in a
+    failed transaction, so one broken read would silently empty the ones after it.
     """
     context_parts = []
 
@@ -148,9 +150,11 @@ def get_grid_context(ticker: str) -> str:
         # Active signals
         try:
             signals = conn.execute(text("""
-                SELECT signal_type, direction, confidence, source, created_at
-                FROM signals WHERE ticker = :t
+                SELECT signal_type, direction, confidence, source_module, created_at
+                FROM signal_registry WHERE ticker = :t
                 AND created_at > NOW() - INTERVAL '7 days'
+                AND valid_from <= NOW()
+                AND (valid_until IS NULL OR valid_until > NOW())
                 ORDER BY created_at DESC LIMIT 10
             """), {"t": ticker}).fetchall()
             if signals:
@@ -160,37 +164,54 @@ def get_grid_context(ticker: str) -> str:
                         f"  - {s[0]} {s[1]} (conf={s[2]:.0%}) from {s[3]} @ {s[4]}"
                     )
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: signals query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Dealer gamma / options data
+        gamma_missing = "no dealer_gex_daily reading for this ticker"
         try:
             gamma = conn.execute(text("""
-                SELECT category, ticker, data
-                FROM analytical_snapshots
-                WHERE ticker = :t AND category LIKE '%gamma%'
-                ORDER BY created_at DESC LIMIT 1
+                SELECT obs_date, gex_regime, net_gex_usd_m, gamma_flip_strike, spot_price, provenance
+                FROM dealer_gex_daily
+                WHERE ticker = :t
+                ORDER BY obs_date DESC LIMIT 1
             """), {"t": ticker}).fetchall()
             if gamma:
-                context_parts.append(f"DEALER GAMMA: {gamma[0][2][:200] if gamma[0][2] else 'N/A'}")
+                day, gex_regime, net, flip, spot, provenance = gamma[0]
+                net = "unknown" if net is None else f"${net:,.0f}M per 1% move"
+                context_parts.append(
+                    f"DEALER GAMMA (modeled, not measured; session {day}): {gex_regime or 'regime unknown'}, "
+                    f"net {net}, flip {flip or 'unknown'}, spot {spot or 'unknown'}. "
+                    "Assumes dealers are long calls and short puts, Black-Scholes from each contract's IV"
+                    # A row without a provenance is legacy or unverified (godview_writers_20260926.py).
+                    + ("" if provenance else "; this row has no writer receipt")
+                )
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: dealer gamma query failed for {t}: {e}", t=ticker, e=str(exc))
+            gamma_missing = "the read failed"
 
         # Regime
         try:
             regime = conn.execute(text("""
-                SELECT label, confidence
+                SELECT regime, confidence, obs_date, data_as_of
                 FROM regime_history
-                ORDER BY detected_at DESC LIMIT 1
+                ORDER BY obs_date DESC LIMIT 1
             """)).fetchone()
             if regime:
-                context_parts.append(f"CURRENT REGIME: {regime[0]} (conf={regime[1]:.0%})")
+                conf = "unknown" if regime[1] is None else f"{regime[1]:.0%}"
+                context_parts.append(
+                    f"LATEST REGIME: {regime[0]} (conf={conf}, label for {regime[2]}, "
+                    f"computed from data through {regime[3] or 'an unrecorded date'})"
+                )
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: regime query failed: {e}", e=str(exc))
 
         # Recent predictions for this ticker
         try:
             preds = conn.execute(text("""
-                SELECT call, setup, verdict, pnl_pct
+                SELECT direction, prediction_type, expiry, verdict, pnl_pct
                 FROM """ + VISIBLE_ORACLE_PREDICTIONS + """ oracle_predictions
                 WHERE ticker = :t
                 ORDER BY created_at DESC LIMIT 5
@@ -198,46 +219,56 @@ def get_grid_context(ticker: str) -> str:
             if preds:
                 context_parts.append("RECENT ORACLE PREDICTIONS:")
                 for p in preds:
-                    v = p[2] or "pending"
-                    pnl = f" ({p[3]:+.1%})" if p[3] else ""
-                    context_parts.append(f"  - {p[0][:80]} → {v}{pnl}")
+                    v = p[3] or "pending"
+                    # pnl_pct is already in percent (score_oracle_trades.py).
+                    pnl = f" ({p[4]:+.1f}%)" if p[4] is not None else ""
+                    context_parts.append(f"  - {p[0]} {p[1]} to {p[2]} → {v}{pnl}")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: predictions history query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Actor/insider signals
         try:
             insider = conn.execute(text("""
-                SELECT category, data
-                FROM analytical_snapshots
-                WHERE ticker = :t AND category IN ('insider_filing', 'congressional_trade', 'dark_pool')
+                SELECT source_type, source_id, signal_type, signal_date, signal_value
+                FROM signal_sources
+                WHERE ticker = :t AND source_type IN ('insider', 'congressional', 'darkpool')
                 AND created_at > NOW() - INTERVAL '30 days'
                 ORDER BY created_at DESC LIMIT 5
             """), {"t": ticker}).fetchall()
             if insider:
                 context_parts.append("INSIDER/INSTITUTIONAL ACTIVITY:")
                 for i in insider:
-                    context_parts.append(f"  - [{i[0]}] {str(i[1])[:150]}")
+                    context_parts.append(f"  - [{i[0]}] {i[1]} {i[2]} {i[3]}: {str(i[4])[:150]}")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: insider activity query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Trust-scored social signals
         try:
             social = conn.execute(text("""
-                SELECT source, direction, confidence
-                FROM signals WHERE ticker = :t AND signal_type = 'social'
+                SELECT source_id, COALESCE(signal_value->>'direction', signal_type),
+                       CASE WHEN hit_count + miss_count > 0 THEN trust_score END
+                FROM signal_sources WHERE ticker = :t AND source_type = 'social'
                 AND created_at > NOW() - INTERVAL '7 days'
-                ORDER BY confidence DESC LIMIT 5
+                ORDER BY 3 DESC NULLS LAST, created_at DESC LIMIT 5
             """), {"t": ticker}).fetchall()
             if social:
                 context_parts.append("SOCIAL SIGNALS (trust-scored):")
                 for s in social:
-                    context_parts.append(f"  - {s[0]}: {s[1]} (trust={s[2]:.0%})")
+                    # trust_score defaults to 0.5 until the source has an outcome.
+                    trust = "not scored yet" if s[2] is None else f"{s[2]:.0%}"
+                    context_parts.append(f"  - {s[0]}: {s[1]} (trust={trust})")
         except Exception as exc:
+            conn.rollback()
             log.debug("BaselinePred: social signals query failed for {t}: {e}", t=ticker, e=str(exc))
 
     if not context_parts:
         return "(No GRID intelligence available for this ticker)"
 
+    # The dealer_gex_daily writer covers SPY only, so say so instead of leaving the section out.
+    if not any(part.startswith("DEALER GAMMA") for part in context_parts):
+        context_parts.append(f"DEALER GAMMA: not available ({gamma_missing})")
     return "\n".join(context_parts)
 
 

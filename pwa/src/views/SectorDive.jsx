@@ -15,6 +15,9 @@ import {
     subCentTicketFields,
 } from '../utils/numbers.js';
 import ActorProfileDrawer from '../components/ActorProfileDrawer.jsx';
+import useSectorDetailPoll, {
+    sectorDetailError, sectorDetailNotice, sectorDetailPending,
+} from '../hooks/useSectorDetailPoll.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────
 const fmt = (v, decimals = 2) => {
@@ -382,13 +385,19 @@ export default function SectorDive({ sector: sectorProp, onBack }) {
         return () => { cancelled = true; };
     }, [sectorName]);
 
+    const showDetail = (d) => {
+        const failure = sectorDetailError(d);
+        if (failure) setError(failure);
+        else setData(d);
+    };
+    useSectorDetailPoll(data, sectorName, showDetail);
+
     const loadData = async () => {
         setLoading(true);
         setError(null);
         try {
             const d = await api.getSectorDetail(sectorName);
-            if (d.error) throw new Error(d.message || 'Failed to load sector');
-            setData(d);
+            showDetail(d);
         } catch (err) {
             setError(err.message || 'Failed to load sector data');
         }
@@ -655,23 +664,37 @@ export default function SectorDive({ sector: sectorProp, onBack }) {
         );
     }
 
+    if (sectorDetailPending(data)) {
+        return (
+            <div style={{ ...shared.container, textAlign: 'center', padding: '80px 20px' }}>
+                <div data-testid="sector-detail-computing" role="status" style={{ color: colors.textMuted, fontFamily: mono, fontSize: '13px' }}>
+                    {data.sector}: still being computed on the server. This page fills in by itself when it is ready.
+                </div>
+                {onBack && <button onClick={onBack} style={{ ...shared.buttonSmall, marginTop: '12px' }}>Back</button>}
+            </div>
+        );
+    }
+
     const metrics = data?.sector_metrics || {};
     const intel = data?.intelligence || {};
 
-    const featureNotice = featureSnapshotNotice(data?.feature_snapshot);
+    const notices = [
+        ['detail-snapshot-notice', sectorDetailNotice(data?.detail_snapshot)],
+        ['feature-snapshot-notice', featureSnapshotNotice(data?.feature_snapshot)],
+    ].filter(([, text]) => text);
 
     return (
         <div style={{ ...shared.container, maxWidth: '1100px' }}>
 
-            {featureNotice && (
-                <div data-testid="feature-snapshot-notice" role="status" style={{
+            {notices.map(([id, text]) => (
+                <div key={id} data-testid={id} role="status" style={{
                     border: `1px solid ${colors.yellow}55`, background: `${colors.yellow}10`, color: colors.textMuted,
                     fontFamily: mono, fontSize: '11px', lineHeight: 1.5, padding: '8px 12px',
                     borderRadius: tokens.radius.sm, marginBottom: tokens.space.md,
                 }}>
-                    {featureNotice}
+                    {text}
                 </div>
-            )}
+            ))}
 
             {/* ═══ HEADER ═══ */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: tokens.space.lg, flexWrap: 'wrap' }}>
@@ -831,7 +854,13 @@ export default function SectorDive({ sector: sectorProp, onBack }) {
                         </div>
                     )}
 
-                    {!intel.narrative && !(intel.lever_pullers?.length) && !(intel.convergence?.length) && (
+                    {intel.narrative_state === 'pending' && (
+                        <div style={{ fontSize: '11px', color: colors.textMuted, fontFamily: mono, marginBottom: '10px' }}>
+                            The narrative is still being written; reload in a minute.
+                        </div>
+                    )}
+
+                    {!intel.narrative && intel.narrative_state !== 'pending' && !(intel.lever_pullers?.length) && !(intel.convergence?.length) && (
                         <div style={{ fontSize: '11px', color: colors.textMuted, fontFamily: mono }}>
                             No intelligence signals available for this sector.
                         </div>

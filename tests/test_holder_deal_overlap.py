@@ -3,7 +3,11 @@
 Requires a live PostgreSQL with the ``capital_flows``,
 ``institutional_holdings``, and ``holder_deal_overlap`` tables.
 Tests are skipped automatically if Postgres is not reachable or the
-tables are missing (e.g. CI runs without the full migration set).
+tables are missing. schema.sql and the alembic revisions create neither
+``institutional_holdings`` nor ``holder_deal_overlap`` (they predate
+alembic), so on a database offered as disposable through
+``GRID_TEST_DB_URL`` the fixture applies the two SQL files production got
+them from. It creates nothing on any other database.
 
 Each test uses unique ticker prefixes (``HDO_<uuid8>``) and filer
 prefixes so rows can't collide with production data. An autouse
@@ -12,12 +16,14 @@ cleanup fixture wipes every row the test wrote when it exits.
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 
 from intelligence.holder_deal_overlap import (
     MIN_POSITION_USD,
@@ -33,12 +39,40 @@ from intelligence.holder_deal_overlap import (
 # ── Fixtures ─────────────────────────────────────────────────────────
 
 
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+RAW_MIGRATIONS = {
+    "public.institutional_holdings": "0020_institutional_holdings.sql",
+    "public.holder_deal_overlap": "0034_holder_deal_overlap.sql",
+}
+
+
+def _is_the_offered_test_database(engine: Engine) -> bool:
+    """True only when GRID_TEST_DB_URL is set and names the database ``engine`` connects to."""
+    offered = os.environ.get("GRID_TEST_DB_URL")
+    if not offered:
+        return False
+    url = make_url(offered)
+    return (url.host, url.port or 5432, url.database) == (
+        engine.url.host, engine.url.port or 5432, engine.url.database
+    )
+
+
+def _create_missing_tables(engine: Engine) -> None:
+    """Apply the shipped raw migration of each table the disposable database lacks."""
+    with engine.begin() as conn:
+        for table, name in RAW_MIGRATIONS.items():
+            if conn.execute(text("SELECT to_regclass(:n)").bindparams(n=table)).scalar() is None:
+                conn.exec_driver_sql((MIGRATIONS / name).read_text(encoding="utf-8"))
+
+
 @pytest.fixture(scope="module")
 def live_engine() -> Engine:
     """Real Postgres engine. Skips if the full schema is missing."""
     try:
         from db import get_engine
         engine = get_engine()
+        if _is_the_offered_test_database(engine):
+            _create_missing_tables(engine)
         with engine.connect() as conn:
             for t in (
                 "public.capital_flows",

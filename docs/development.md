@@ -15,7 +15,7 @@ This guide covers setting up a development environment, running tests, and follo
 
 ### 1. Start the Database
 
-GRID requires [[PostgreSQL]] 15 with [[TimescaleDB]]. SQLite and MySQL are not supported -- the [[PIT Store|PIT query engine]] relies on PostgreSQL-specific features (`DISTINCT ON`, `MAKE_INTERVAL`, array types, partial indexes).
+GRID runs on [[PostgreSQL]] 14 (production) and 15 (the Docker setup below). [[TimescaleDB]] is optional; production does not have it. SQLite and MySQL are not supported -- the [[PIT Store|PIT query engine]] relies on PostgreSQL-specific features (`DISTINCT ON`, `MAKE_INTERVAL`, array types, partial indexes).
 
 ```bash
 cd grid

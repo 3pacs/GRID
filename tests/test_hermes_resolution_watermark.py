@@ -19,13 +19,12 @@ it actually got — and the step advances the watermark THERE. A truncated
 cycle then costs one slice of progress instead of all of it, and returns
 successfully rather than being abandoned.
 
-Not in that list: the 24h ``blacklist_for_timeout`` the timeout also records.
-Unlike oracle_cycle and the gemma steps, ``_run_resolution_step`` never
-consults ``cooldowns.can_retry()``, so the entry has never skipped a
-resolution step. Production on 2026-09-14 showed ``resolution`` blacklisted
-until 10:15 UTC while cycles 6008-6015 all ran it and all succeeded. Nothing
-here changes that; ``test_a_truncated_run_is_not_blacklisted`` only pins that
-a budgeted stop does not *add* an entry.
+Not in that list: a 24h blacklist entry. Unlike oracle_cycle and the gemma
+steps, ``_run_resolution_step`` never consults ``cooldowns.can_retry()``, so
+since 2026-12 a timeout writes it no entry (production on 2026-09-14 showed
+``resolution`` blacklisted until 10:15 UTC while cycles 6008-6015 all ran it
+and all succeeded). ``test_a_truncated_run_is_not_blacklisted`` pins that a
+budgeted stop does not add one either.
 
 These drive ``_run_resolution_step`` with a recording resolver double. The
 watermark assertions below fail against the pre-fix step, which set

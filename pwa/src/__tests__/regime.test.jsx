@@ -83,4 +83,24 @@ describe('Regime view async data', () => {
         });
         expect(screen.queryByText('regime endpoint down')).not.toBeInTheDocument();
     });
+
+    it.each([
+        [{ data_as_of: '2026-04-03', data_staleness_days: 160 }, 'inputs through 2026-04-03 · 160 days old'],
+        [{ data_as_of: '', data_staleness_days: null }, null],
+    ])('dates the inputs behind the reading, and says nothing when they are unknown', async (age, line) => {
+        storeState.currentRegime = {
+            state: 'NEUTRAL', confidence: 0.5, as_of: '2026-09-10T12:00:00+00:00', ...age,
+        };
+        api.getCurrent.mockResolvedValue(storeState.currentRegime);
+        api.getAllActiveRegimes.mockResolvedValue(null);
+        api.getHistory.mockResolvedValue({ history: [] });
+        api.getTransitions.mockResolvedValue({ transitions: [] });
+        api.getStrategyForRegime.mockResolvedValue(null);
+
+        const { container } = render(<Regime />);
+
+        await waitFor(() => expect(container.textContent).toContain('as of '));
+        if (line) expect(container.textContent).toContain(line);
+        else expect(container.textContent).not.toContain('inputs through');
+    });
 });

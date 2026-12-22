@@ -478,6 +478,13 @@ class Settings(BaseSettings):
     # be taken from production logs. See PR #453.
     COMPOSE_LLM_BUDGET_S: float = 18.0
 
+    # Total wall-clock budget (seconds) for the LLM part of one non-streaming
+    # /chat/ask request (picking a client, the answer, and the A/B arm when paid
+    # LLMs are allowed) — api/routers/chat.py's _ask_grid_impl. 90s fits a full
+    # 2000-token answer at ~27 tok/s (~75s) and, after the context gather's own
+    # 15s cap, still ends inside Cloudflare's 125s limit.
+    ASK_LLM_BUDGET_S: float = 90.0
+
     # llama.cpp REASON-tier remote server (gridz4 node — Qwen3.8-27B Q4_K_M + mmproj, Tailscale-reachable)
     LLAMACPP_Z4_BASE_URL: str = "http://gridz4:8080"
     LLAMACPP_Z4_ENABLED: bool = True
