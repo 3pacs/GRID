@@ -577,7 +577,7 @@ def fetch_overlaps_for_actor(
           AND NOT EXISTS (
               SELECT 1 FROM """ + PLACEHOLDER_HOLDINGS + """
               WHERE placeholder_holdings.holder_name = o.filer_name
-                AND placeholder_holdings.report_date = o.holding_report_date
+                AND placeholder_holdings.report_date <= o.holding_report_date  -- the later leg's date
                 AND ((placeholder_holdings.ticker = o.acquirer_ticker
                       AND placeholder_holdings.value_usd = o.acquirer_position_value_usd)
                   OR (placeholder_holdings.ticker = o.target_ticker
