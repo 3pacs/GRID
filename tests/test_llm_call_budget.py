@@ -7,6 +7,7 @@ the model server's slot for an answer nobody would read. Local HTTP only.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -165,8 +166,11 @@ class _Transport:
         monkeypatch.setattr(lc.requests, "get", self._request)
         monkeypatch.setattr(lc.requests, "post", self._request)
 
-    def _request(self, url, json=None, timeout=None):
+    def _request(self, url, data=None, headers=None, timeout=None):
         path = url.removeprefix("http://model")
+        if data is not None:
+            assert headers == {"Content-Type": "application/json"}
+            assert json.loads(data)
         self.sent.append(path)
         left = self.deadline - self.clock
         assert left > 0, f"{path} was sent after the budget ran out"
@@ -226,6 +230,20 @@ def test_preparation_ends_with_the_budget_and_sends_no_chat(monkeypatch, availab
     # a cached failure would hide a healthy one for five or ten minutes.
     assert client.is_available is available
     assert not lc._ENDPOINT_BACKOFF_UNTIL and not lc._PROBE_FAILED_UNTIL
+
+
+def test_encoding_a_long_prompt_counts_against_the_budget(monkeypatch):
+    transport = _Transport(monkeypatch, {}, deadline=1.0)
+    client = transport.client(available=True)
+    encode = json.dumps
+
+    def _slow_dumps(*args, **kwargs):
+        transport.clock += 1.5
+        return encode(*args, **kwargs)
+
+    monkeypatch.setattr(lc.json, "dumps", _slow_dumps)
+    assert client.chat(transport.LONG_PROMPT, timeout_s=1.0) is None
+    assert transport.sent == []
 
 
 def test_preparation_inside_the_budget_still_gets_an_answer(monkeypatch):

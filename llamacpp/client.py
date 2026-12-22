@@ -11,6 +11,7 @@ No Ollama wrapper overhead. Direct llama.cpp on bare metal.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Any
@@ -75,6 +76,21 @@ def _http_timeout(connect: float, read: float, deadline: float | None) -> tuple[
     if left <= 0:
         raise _BudgetSpent("the caller's time budget is spent")
     return Timeout(total=left, connect=min(connect, left), read=min(read, left))
+
+
+def _post_json(
+    url: str, payload: dict[str, Any], connect: float, read: float, deadline: float | None,
+) -> requests.Response:
+    """POST ``payload`` as JSON within ``deadline`` (see _http_timeout)."""
+    if deadline is None:
+        return requests.post(url, json=payload, timeout=(connect, read))
+    # Encode first: requests does it after the timeout is worked out, so a
+    # long prompt's encoding would come on top of the budget.
+    body = json.dumps(payload, allow_nan=False).encode()
+    return requests.post(
+        url, data=body, headers={"Content-Type": "application/json"},
+        timeout=_http_timeout(connect, read, deadline),
+    )
 
 
 def _budget_ended_it(exc: Exception, deadline: float | None) -> bool:
@@ -369,10 +385,9 @@ class LlamaCppClient:
                 payload["messages"] = fitted
                 payload["max_tokens"] = self._clamp_generation(gen_budget, prompt_tokens)
 
-                resp = requests.post(
-                    f"{self.base_url}/v1/chat/completions",
-                    json=payload,
-                    timeout=_http_timeout(self.connect_timeout, self.timeout, deadline),
+                resp = _post_json(
+                    f"{self.base_url}/v1/chat/completions", payload,
+                    self.connect_timeout, self.timeout, deadline,
                 )
                 with _UNANSWERED_LOCK:
                     # Keep the time: a call still waiting must not count from
@@ -492,11 +507,7 @@ class LlamaCppClient:
         """
         text = "\n".join(str(m.get("content") or "") for m in messages)
         try:
-            resp = requests.post(
-                f"{self.base_url}/tokenize",
-                json={"content": text},
-                timeout=_http_timeout(5, 5, deadline),
-            )
+            resp = _post_json(f"{self.base_url}/tokenize", {"content": text}, 5, 5, deadline)
             if resp.status_code != 200:
                 return None
             tokens = resp.json().get("tokens")
