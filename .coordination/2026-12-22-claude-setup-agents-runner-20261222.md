@@ -13,7 +13,7 @@
     - Gemini is refused until its flags are confirmed.
     - Verified: 32 tests pass locally, including a real child that does not see a sentinel API key and a real timeout that kills a grandchild. Haiku re-probed `ok` under the minimal environment.
   - Review of b6d67604: ACCEPT_WITH_NOTES (fresh-Claude reviewer). A second automated security pass also ran. Addressed:
-    - Limit matching ignores the echoed prompt. A short non-JSON limit notice with exit 0 counts as `limited`.
+    - Limit matching ignores the echoed prompt.
     - Haiku runs with `--safe-mode`. Only it receives `CLAUDE_CODE_OAUTH_TOKEN`.
     - Luna is refused, because Codex's read-only sandbox can still read local secrets.
     - The timeout drain is bounded at 5 s.
@@ -22,3 +22,4 @@
     - Subscription prices were removed from a code comment.
     - Verified: 49 tests pass locally. Haiku re-probed `ok` with `--safe-mode`.
   - Still open: ledger rotation; `horizon` is free text; the decision/receipt check uses the agent's own times plus a caller-stamped receipt.
+  - Third security pass: model-authored text no longer feeds the limit check. Haiku uses `--output-format json`, and its `is_error` / `api_error_status` fields decide. An exit-0 answer is always `ok`. Verified: 55 tests pass locally; Haiku re-probed `ok` through the JSON path.

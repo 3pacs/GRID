@@ -28,6 +28,8 @@ Haiku (``--tools ""``), read-only sandbox for Codex. In addition:
 * the child runs in its own process group, killed as a group on timeout;
 * a ``started`` row is appended before every call and counts for pacing, so
   a crash mid-call cannot reset the pace;
+* a usage limit is never inferred from the model's own words: Haiku's
+  structured JSON result decides, other CLIs only by a failed call's stderr;
 * the ledger and the log hold a classified reason (``exit 2``,
   ``limit:usage limit``, ``timeout``) and hashes, never prompt, answer or
   stderr text;
@@ -89,7 +91,10 @@ class AgentSpec:
 
     name: str
     argv: tuple[str, ...]
-    output: str = "stdout"  # "stdout" | "file" (argv carries OUT_PLACEHOLDER)
+    #: "stdout"; "file" (argv carries OUT_PLACEHOLDER); or "claude_json", the
+    #: Claude Code CLI's structured result, whose error fields (not the
+    #: model's text) decide whether a call hit a limit.
+    output: str = "stdout"
     timeout_s: int = 300
     min_interval_s: float = 60.0
     window_s: float = 5 * 3600.0
@@ -109,11 +114,12 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
             "claude", "-p",
             "--safe-mode",
             "--model", "claude-haiku-5-5",
-            "--output-format", "text",
+            "--output-format", "json",
             "--tools", "",
             "--no-session-persistence",
             "--strict-mcp-config",
         ),
+        output="claude_json",
         timeout_s=180,
         min_interval_s=30.0,
         max_calls=300,
@@ -332,35 +338,50 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
         return proc.returncode, answer, _decode(err_b)
 
 
-#: A whole answer this short that matches ``LIMIT_PATTERN`` is a limit
-#: notice printed on stdout with exit 0, not an answer.
-LIMIT_NOTICE_MAX_CHARS = 400
+def classify(
+    code: int | None, answer: str, stderr: str, prompt: str = "", output: str = "stdout",
+) -> tuple[str, str, str]:
+    """(status, reason, answer) for one call. The reason never quotes output.
 
-
-def classify(code: int | None, answer: str, stderr: str, prompt: str = "") -> tuple[str, str]:
-    """(status, reason) for one call. The reason never quotes the output.
-
-    The prompt's own text is removed before matching, so a CLI that echoes
-    the prompt (Codex does, on stderr) cannot turn a prompt about a 429 or a
-    quota into a usage limit.
+    A usage limit is never inferred from the model's own words: an exit-0
+    answer is ``ok``. For ``claude_json`` the CLI's structured fields decide
+    (``is_error``, ``api_error_status``); otherwise only a failed call's
+    stderr is matched, with the prompt's own text removed first (Codex
+    echoes the prompt on stderr).
     """
-    def scrub(text: str) -> str:
-        return text.replace(prompt, " ") if prompt else text
+    if output == "claude_json" and code is not None:
+        try:
+            doc = json.loads(answer) if answer else None
+        except json.JSONDecodeError:
+            doc = None
+        if not isinstance(doc, dict) or doc.get("type") != "result":
+            if code != 0 and LIMIT_PATTERN.search(stderr.replace(prompt, " ") if prompt else stderr):
+                return "limited", "limit:cli stderr", ""
+            return "failed", f"exit {code}, no structured result", ""
+        result = doc.get("result") if isinstance(doc.get("result"), str) else ""
+        if doc.get("is_error"):
+            status_code = doc.get("api_error_status")
+            if status_code == 429:
+                return "limited", "limit:api 429", ""
+            if not doc.get("api_error_status") and LIMIT_PATTERN.search(result):
+                # is_error with no API status: the text is the CLI's own notice.
+                return "limited", "limit:cli notice", ""
+            return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip(), ""
+        if code == 0 and result.strip():
+            return "ok", "", result.strip()
+        return "failed", f"exit {code}, empty result", ""
 
-    answer_s, stderr_s = scrub(answer), scrub(stderr)
     if code == 0 and answer:
-        notice = LIMIT_PATTERN.search(answer_s)
-        if notice and len(answer.strip()) <= LIMIT_NOTICE_MAX_CHARS and not answer.lstrip().startswith(("{", "[")):
-            return "limited", f"limit:{notice.group(0).lower()}"
-        return "ok", ""
-    match = LIMIT_PATTERN.search(f"{stderr_s}\n{answer_s}")
+        return "ok", "", answer
+    scrubbed = stderr.replace(prompt, " ") if prompt else stderr
+    match = LIMIT_PATTERN.search(scrubbed)
     if match:
-        return "limited", f"limit:{match.group(0).lower()}"
+        return "limited", f"limit:{match.group(0).lower()}", ""
     if code is None:
-        return "timeout", "timeout"
+        return "timeout", "timeout", ""
     if code == 0:
-        return "failed", "exit 0, no answer"
-    return "failed", f"exit {code}"
+        return "failed", "exit 0, no answer", ""
+    return "failed", f"exit {code}", ""
 
 
 def run(
@@ -415,7 +436,7 @@ def run(
             code, answer, stderr = -1, "", ""
             status, reason = "failed", f"runner error {type(exc).__name__}"
         else:
-            status, reason = classify(code, answer, stderr, prompt)
+            status, reason, answer = classify(code, answer, stderr, prompt, spec.output)
         ended = now()
 
         _append_ledger(data_dir, {

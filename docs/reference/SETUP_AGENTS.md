@@ -67,8 +67,9 @@ and pacing allow it.
   - list argv, no shell, prompt on stdin, a throwaway working directory;
   - Haiku runs with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
   - Codex runs in a read-only sandbox;
-  - usage-limit matching ignores the prompt's own text, which a CLI may echo, and a short non-JSON
-    limit notice printed with exit 0 counts as `limited`;
+  - a usage limit is never inferred from the model's own words. Haiku's structured JSON result
+    decides (`is_error`, `api_error_status` 429). For other CLIs, only a failed call's stderr is
+    matched, with the prompt's own text removed first, since a CLI may echo it;
   - a per-agent `flock` stops two processes from calling one agent at once;
   - the child gets only `ENV_ALLOWLIST`, so no API key, database credential or token reaches it
     (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription). The one

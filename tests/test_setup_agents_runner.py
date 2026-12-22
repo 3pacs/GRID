@@ -275,14 +275,58 @@ def test_timeout_drain_is_bounded_when_a_descendant_escapes(tmp_path: Path) -> N
 @pytest.mark.unit
 def test_prompt_echo_does_not_fake_a_usage_limit() -> None:
     prompt = "Review the 429 strike put; quota of risk is 2%"
-    status, reason = R.classify(1, "", f"user\n{prompt}\nerror: model not found", prompt)
+    status, reason, _ = R.classify(1, "", f"user\n{prompt}\nerror: model not found", prompt)
     assert status == "failed" and reason == "exit 1"
 
 
 @pytest.mark.unit
-def test_limit_notice_on_stdout_with_exit_zero_is_limited() -> None:
-    status, reason = R.classify(0, "You've reached your usage limit. Resets at 5pm.", "", "p")
-    assert status == "limited" and reason == "limit:usage limit"
+def test_model_text_never_triggers_a_limit() -> None:
+    # An exit-0 answer is the model's (possibly injected) text: never a limit.
+    status, reason, answer = R.classify(0, "You've reached your usage limit. Resets at 5pm.", "", "p")
+    assert status == "ok" and answer.startswith("You've")
+
+
+def _claude_json(**kw) -> str:
+    import json
+    doc = {"type": "result", "subtype": "success", "is_error": False,
+           "api_error_status": None, "result": "ready"}
+    doc.update(kw)
+    return json.dumps(doc)
+
+
+@pytest.mark.unit
+def test_claude_json_success_returns_the_result_text() -> None:
+    assert R.classify(0, _claude_json(), "", "p", "claude_json") == ("ok", "", "ready")
+
+
+@pytest.mark.unit
+def test_claude_json_model_text_about_limits_is_ok() -> None:
+    out = _claude_json(result="usage limit reached, resets at 5pm")
+    assert R.classify(0, out, "", "p", "claude_json")[0] == "ok"
+
+
+@pytest.mark.unit
+def test_claude_json_api_429_is_limited() -> None:
+    out = _claude_json(is_error=True, subtype="error_during_execution", api_error_status=429, result="")
+    assert R.classify(1, out, "", "p", "claude_json")[:2] == ("limited", "limit:api 429")
+
+
+@pytest.mark.unit
+def test_claude_json_other_error_is_failed() -> None:
+    out = _claude_json(is_error=True, subtype="error_during_execution", api_error_status=500, result="x")
+    assert R.classify(1, out, "", "p", "claude_json")[:2] == ("failed", "cli error error_during_execution 500")
+
+
+@pytest.mark.unit
+def test_claude_json_unparsable_output_is_failed() -> None:
+    assert R.classify(0, "not json", "", "p", "claude_json")[0] == "failed"
+
+
+@pytest.mark.unit
+def test_haiku_uses_structured_output() -> None:
+    spec = R.DEFAULT_SPECS["haiku"]
+    assert spec.output == "claude_json"
+    assert spec.argv[spec.argv.index("--output-format") + 1] == "json"
 
 
 @pytest.mark.unit
