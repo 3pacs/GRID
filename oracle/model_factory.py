@@ -288,6 +288,12 @@ class ModelFactory:
         across 47 tickers, 29k lever-puller rows across 215) as evidence about
         whichever ticker it was predicting. ``None`` keeps the unscoped listing
         the signal-registry API shows.
+
+        Each signal appears once (``one_row_per_signal``): the adapters
+        re-register every signal on each run, each copy valid for hours or
+        days, so without it a model's ``min_signals`` counted copies, not
+        evidence, and the aggregator weighted each signal by how often it
+        was re-published.
         """
         if not _signal_registry_enabled():
             return []
@@ -316,11 +322,11 @@ class ModelFactory:
         where = " AND ".join(clauses)
         with self.engine.connect() as conn:
             rows = conn.execute(text(
-                f"SELECT id, source_module, signal_type, ticker, direction, value, "
-                f"z_score, confidence, valid_from, valid_until, metadata "
-                f"FROM signal_registry WHERE {where} ORDER BY valid_from DESC"
+                f"SELECT id, signal_id, source_module, signal_type, ticker, direction, value, "
+                f"z_score, confidence, valid_from, valid_until, metadata, provenance "
+                f"FROM signal_registry WHERE {where} ORDER BY valid_from DESC, id DESC"
             ), params).mappings().all()
-        return latest_session_only([dict(r) for r in rows])
+        return one_row_per_signal(latest_session_only([dict(r) for r in rows]))
 
     def list_active_models(self) -> list[ModelSpec]:
         with self.engine.connect() as conn:
@@ -341,14 +347,13 @@ class ModelFactory:
         log.info("ModelFactory: retired '{name}'", name=model_name)
 
 
-#: The factor sources whose rows a model counts once per ticker: the two
-#: equity momentum factors, which describe one session's cross-section
-#: (``metadata.session_date``, written by ``publish_all_alpha_signals`` since
-#: GRID#1541). ``vol_price_divergence`` carries the same field but keeps its
-#: copies, and their weight toward each model's three-signal minimum, as
-#: before.
+#: The factor sources whose rows a model counts once per ticker, from the
+#: newest session: the three equity factors, which describe one session's
+#: cross-section (``metadata.session_date``, written by
+#: ``publish_all_alpha_signals`` since GRID#1541).
 SESSION_BOUNDED_FACTOR_SOURCES = frozenset({
     "alpha_research:dual_horizon_equity",
+    "alpha_research:vol_price_divergence",
     "alpha_research:vol_regime_equity",
 })
 
@@ -402,7 +407,7 @@ def _session_date(row: dict[str, Any]) -> tuple[str, str | None] | None:
 
 
 def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per (source_module, ticker) for a session-bounded momentum factor.
+    """One row per (source_module, ticker) for a session-bounded equity factor.
 
     ``publish_all_alpha_signals`` republishes each ticker's rank about every
     10 minutes, each copy valid for 24 h, and records the session the rank
@@ -423,7 +428,7 @@ def latest_session_only(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     A row whose session cannot be read (see ``_session_date``) never votes
     and never ranks: it cannot displace a valid dated row, and it is not
     counted as an undated one either. Every other source's rows are
-    unchanged, including their copies.
+    unchanged here; ``one_row_per_signal`` then drops their copies.
     """
     best: dict[tuple[Any, Any], tuple[str, Any, int]] = {}
     states: list[tuple[str, str | None] | None] = []
@@ -463,6 +468,106 @@ def _newer(a: tuple[str, Any, int], b: tuple[str, Any, int]) -> bool:
     if a[1] is not None and b[1] is None:
         return True
     return False
+
+
+#: Sources whose adapter puts the UTC publish day into ``signal_id``
+#: (``sid(..., str(now.date()))``): the same measurement re-taken on the next
+#: day gets a new id. Their signal is named instead by ``provenance`` (which
+#: the adapter builds from the same parts, minus the day) plus the metadata
+#: keys listed here where ``provenance`` leaves a part of the id out. Checked
+#: on griddb 2026-12-22: within one publish day each such name maps to exactly
+#: one ``signal_id``.
+DAY_KEYED_SOURCES: dict[str, tuple[str, ...]] = {
+    "ai_trader": (),
+    "cross_reference": (),
+    "dollar_flows": (),
+    "forensics": (),
+    "news_intel": ("catalyst_type",),
+    "pattern_engine": (),
+    "sector_network": (),
+    "sleuth": ("lead_id",),
+    "thesis_tracker": (),
+    "trust_scorer": (),
+}
+
+#: Source prefixes that follow the same rule: ``feature:<family>`` rows are
+#: one feature each (``provenance`` ``feature_registry:<name>``).
+DAY_KEYED_PREFIXES: tuple[str, ...] = ("feature:",)
+
+#: ``alpha_research:<signal>`` rows are one reading per ticker (a factor rank)
+#: or, with no ticker, one regime state: the id and ``provenance`` both carry
+#: the vintage day, so the signal is (source, ticker, signal type).
+FACTOR_PREFIX = "alpha_research:"
+
+
+def _metadata_dict(row: dict[str, Any]) -> dict[str, Any]:
+    meta = row.get("metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def signal_identity(row: dict[str, Any]) -> tuple[Any, ...]:
+    """What makes two registry rows the same signal.
+
+    The adapters re-register every signal on each run under the same
+    ``signal_id`` with a new ``valid_from``, so rows sharing a
+    ``signal_id`` are copies of one signal. For most sources the id is the
+    signal: ``lever_pullers`` keys it on (ticker, actor, action, trade
+    date), so two actors' trades, or one actor's trades on two dates, stay
+    two signals; ``earnings_intel`` on (ticker, report date). The publish
+    day is not part of a signal: see ``DAY_KEYED_SOURCES`` and
+    ``FACTOR_PREFIX``. A day-keyed row without ``provenance``, or a row
+    without ``signal_id``, is its own signal (it is never merged).
+    """
+    source = row.get("source_module") or ""
+    ticker = row.get("ticker") or None
+    if source.startswith(FACTOR_PREFIX):
+        return ("factor", source, ticker, row.get("signal_type"))
+    keys = DAY_KEYED_SOURCES.get(source)
+    if keys is None and source.startswith(DAY_KEYED_PREFIXES):
+        keys = ()
+    provenance = row.get("provenance")
+    if keys is not None and provenance:
+        meta = _metadata_dict(row)
+        return (
+            "named", source, ticker, row.get("signal_type"), provenance,
+            *(str(meta.get(k)) for k in keys),
+        )
+    signal_id = row.get("signal_id")
+    if signal_id:
+        return ("id", source, ticker, signal_id)
+    return ("row", id(row))
+
+
+def _utc(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def one_row_per_signal(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the newest row of each signal (``signal_identity``), in input order.
+
+    Newest is the latest ``valid_from``; on a tie, or a missing
+    ``valid_from``, the earlier row. Run after ``latest_session_only``,
+    which has already chosen each session-bounded factor's newest session.
+    """
+    best: dict[tuple[Any, ...], int] = {}
+    for i, row in enumerate(rows):
+        key = signal_identity(row)
+        held = best.get(key)
+        if held is None:
+            best[key] = i
+            continue
+        vf, held_vf = _utc(row.get("valid_from")), _utc(rows[held].get("valid_from"))
+        if vf is not None and (held_vf is None or vf > held_vf):
+            best[key] = i
+    keep = set(best.values())
+    return [row for i, row in enumerate(rows) if i in keep]
 
 
 def migrate_default_models(engine: Engine) -> None:
