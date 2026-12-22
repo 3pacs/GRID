@@ -3,3 +3,12 @@
   - Docs: `docs/reference/SETUP_AGENTS.md`, plus a row in the CLAUDE.md reference index.
   - Verified: 24 new tests pass locally; ruff with CI's rule set clean. One real `probe --agent haiku` on a workstation (scratch data dir) answered `ready` in 5 s under the owner's Claude subscription. Gemini and Luna not probed: the Gemini CLI is not installed yet; Luna was not run from this workstation.
   - Left: the Gemini argv, confirmed after the owner installs and logs in the Gemini CLI on the host; soak-measured caps; the live scanner, the lever reader, routing to paper/texts/digest, and units (owner installs).
+  - 2026-12-22 later, security review of b6d67604 (automated) addressed:
+    - The CLI child gets only an env allowlist, so no API keys or credentials reach it.
+    - The child runs in its own process group, killed as a group on timeout.
+    - A `started` ledger row is written before each call and counts for pacing.
+    - Any caller exception is recorded as failed.
+    - Consecutive timeouts back off like usage limits.
+    - Ledger and log reasons are classified and never quote stderr or the answer (stderr is hashed).
+    - Gemini is refused until its flags are confirmed.
+    - Verified: 32 tests pass locally, including a real child that does not see a sentinel API key and a real timeout that kills a grandchild. Haiku re-probed `ok` under the minimal environment.

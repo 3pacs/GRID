@@ -49,11 +49,24 @@ and pacing allow it.
   All of it is derived from the ledger, so a restart cannot reset it. The default caps are starting
   points; the phase-0 soak replaces them with measured ones.
 - **Kill switch:** a file `STOP` in the data dir stops every agent, and `STOP.<agent>` stops one.
-- **Ledger:** `runs.jsonl`, schema `setup-agent-run/1`. One fsynced line per call that reached the
-  CLI. It holds hashes and lengths of the prompt and answer, never their text.
-- **Safety:** list argv, no shell, prompt on stdin, a throwaway working directory. Haiku runs with
-  `--tools ""`; Codex runs in a read-only sandbox. A per-agent `flock` stops two processes from
-  calling one agent at once.
+- **Ledger:** `runs.jsonl`, schema `setup-agent-run/1`. Each call that reaches a CLI gets two
+  fsynced rows:
+  - a `started` row before the call. It counts for pacing, so a crash mid-call cannot reset the
+    pace;
+  - an outcome row after it: `ok`, `limited`, `timeout` or `failed`.
+
+  Reasons are classified, for example `exit 2`, `limit:usage limit` or `timeout`. The ledger
+  holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
+  `timeout` outcomes back off.
+- **Safety:**
+  - list argv, no shell, prompt on stdin, a throwaway working directory;
+  - Haiku runs with `--tools ""`; Codex runs in a read-only sandbox;
+  - a per-agent `flock` stops two processes from calling one agent at once;
+  - the child gets only `ENV_ALLOWLIST`, so no API key, database credential or token reaches it
+    (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription);
+  - the child runs in its own process group, which is killed as a group on timeout.
+- **Gemini is refused** (`enabled=False`) until its CLI is installed on the host and flags that pin
+  no tools, no auto-approval, and no extensions or MCP are confirmed against its `--help`.
 
 Soak commands:
 
@@ -66,4 +79,4 @@ python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
 
 The live scanner over the playbook cards, the Gemini lever reader, the routing to
 `paper_engine` / texts / digest, and the scheduler units. Installing the units is the owner's step.
-The Gemini argv is unconfirmed until the Gemini CLI is installed and logged in on the host.
+Enabling Gemini, with its confirmed flags and a test that asserts them.
