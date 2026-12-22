@@ -527,10 +527,33 @@ def test_provisional_without_any_decision_record_keeps_the_section_empty(tmp_pat
 # ── event calendar (the pinned parts in the repo) ────────────────────────────
 
 def test_calendar_unknown_past_forward_part():
-    late = B.SessionTimes(date(2026, 12, 31), z("2026-12-31T14:30:00Z"), z("2026-12-31T21:00:00Z"))
-    sec = S.calendar(late, z("2026-12-31T14:00:00Z"), horizon=3)
+    # the last pinned forward part ends 2027-03-31 (#1310): April days are unknown, not quiet
+    late = B.SessionTimes(date(2027, 3, 31), z("2027-03-31T13:30:00Z"), z("2027-03-31T20:00:00Z"))
+    sec = S.calendar(late, z("2027-03-31T13:00:00Z"), horizon=3)
     assert sec.status == "ok"
-    assert any("do not answer" in line for line in sec.lines)       # 2027 days: unknown, not quiet
+    assert sec.lines[0] == "2027-03-31 (this session): no FOMC, CPI or NFP"
+    assert [line for line in sec.lines if "do not answer" in line] == [
+        "2027-04-01: the pinned event parts do not answer for this day at this clock (unknown, not quiet)",
+        "2027-04-02: the pinned event parts do not answer for this day at this clock (unknown, not quiet)",
+    ]
+
+
+def test_calendar_answers_january_2027_from_the_2027_part():
+    # Review note 4 on #1842: from 2027-01-01 the brief read "unknown, not quiet"; the 2027-01-01..03-31 part answers.
+    cpi_day = B.SessionTimes(date(2027, 1, 13), z("2027-01-13T14:30:00Z"), z("2027-01-13T21:00:00Z"))
+    sec = S.calendar(cpi_day, z("2027-01-13T14:00:00Z"), horizon=5)
+    assert sec.status == "ok"
+    assert not any("do not answer" in line for line in sec.lines)
+    assert not any("no event part answers" in p for p in sec.problems)
+    assert sec.lines[0] == "2027-01-13 (this session): CPI 08:30 ET"
+    # CPI and NFP count only from their own day; 2027-01-18 is a holiday, so the next sessions are 14, 15, 19, 20
+    assert [f["day"] for f in sec.facts["days"]] == ["2027-01-13", "2027-01-14", "2027-01-15", "2027-01-19", "2027-01-20"]
+    assert all(f["known"] == [] for f in sec.facts["days"][1:])
+    # the week of the January FOMC: the meeting counts from 2026-12-31 under the research rule
+    fomc_week = B.SessionTimes(date(2027, 1, 25), z("2027-01-25T14:30:00Z"), z("2027-01-25T21:00:00Z"))
+    sec = S.calendar(fomc_week, z("2027-01-25T14:00:00Z"), horizon=3)
+    assert list(sec.lines[:3]) == ["2027-01-25 (this session): no FOMC, CPI or NFP", "2027-01-26: no FOMC, CPI or NFP",
+                             "2027-01-27: FOMC 14:00 ET"]
 
 
 def test_calendar_session():
