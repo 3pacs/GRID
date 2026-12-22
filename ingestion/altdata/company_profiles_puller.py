@@ -139,7 +139,9 @@ _UPSERT_SQL = (
     "profile = jsonb_build_object("
     "'market_cap_at', company_profiles.profile->'enriched_at', "
     "'cash_at', company_profiles.profile->'enriched_at', "
-    "'cash_source', company_profiles.profile->'enrichment_source') "
+    "'cash_source', company_profiles.profile->'enrichment_source', "
+    "'quarterly_burn_at', company_profiles.profile->'enriched_at', "
+    "'quarterly_burn_source', company_profiles.profile->'enrichment_source') "
     "|| COALESCE(company_profiles.profile, '{}'::jsonb) || EXCLUDED.profile, "
     "last_analyzed = EXCLUDED.last_analyzed"
 )

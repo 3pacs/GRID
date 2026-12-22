@@ -33,8 +33,9 @@ Written into ``company_profiles.profile`` (JSONB merge — analyzer keys survive
 ``market_cap, shares_outstanding, cash, total_debt, revenue_ttm, net_income_ttm,
 quarterly_burn, cash_runway_months, float_pct, sector, industry, description
 (≤ 400 chars), enriched_at, enrichment_source`` (+ ``name`` / ``sector`` columns).
-``enriched_at`` is the last run that learned anything. ``market_cap_at``, and
-``cash_at`` / ``cash_source`` for cash and burn, are the run that learned that figure.
+``enriched_at`` is the last run that learned anything. ``market_cap_at``,
+``cash_at`` and ``quarterly_burn_at`` are the run that learned that one figure,
+and ``cash_source`` / ``quarterly_burn_source`` are where it came from.
 
 ``quarterly_burn`` is the positive operating cash outflow of the latest
 quarter (0 when cash-flow positive); ``cash_runway_months = cash / max(quarterly_burn / 3, 1)``
@@ -110,6 +111,7 @@ ENRICHED_FIELDS: tuple[str, ...] = (
     "net_income_ttm", "quarterly_burn", "cash_runway_months", "float_pct",
     "sector", "industry", "description",
 )
+_RUNWAY_INPUTS: tuple[str, ...] = ("cash", "quarterly_burn")
 
 # XBRL concepts (first present wins). Instant concepts -> latest end date;
 # duration concepts -> TTM from four consecutive quarters, else latest annual.
@@ -340,7 +342,11 @@ def merge_sources(
         if val is None and sec.get(field) is not None:
             val, src = sec.get(field), "sec_xbrl"
         merged[field] = val
-        if val is not None and src not in contributors:
+        if val is None:
+            continue
+        if field in _RUNWAY_INPUTS:
+            merged[f"{field}_source"] = src
+        if src not in contributors:
             contributors.append(src)
     merged["cash_runway_months"] = compute_runway_months(merged.get("cash"), merged.get("quarterly_burn"))
     if sec.get("fiscal_period_end"):
@@ -384,9 +390,11 @@ def shape_enrichment_row(ticker: str, fields: dict[str, Any], now: datetime | No
     # A figure this run did not learn keeps its stored value, and these say how old it is.
     if profile["market_cap"] is not None:
         profile["market_cap_at"] = profile["enriched_at"]
-    if profile["cash"] is not None or profile["quarterly_burn"] is not None:
-        profile["cash_at"] = profile["enriched_at"]
-        profile["cash_source"] = profile["enrichment_source"]
+    # Cash and burn can come from different runs and sources, so each carries its own.
+    for figure in _RUNWAY_INPUTS:
+        if profile[figure] is not None:
+            profile[f"{figure}_at"] = profile["enriched_at"]
+            profile[f"{figure}_source"] = fields.get(f"{figure}_source") or profile["enrichment_source"]
     return {
         "ticker": ticker,
         "name": fields.get("name") or None,

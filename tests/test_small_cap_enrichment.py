@@ -560,7 +560,7 @@ def test_a_failed_sec_call_does_not_erase_the_stored_runway(monkeypatch: pytest.
     assert written["sector"] == "Healthcare"
     assert not {"cash", "quarterly_burn", "cash_runway_months", "market_cap"} & set(written)
     # The kept figures are not relabelled as learned by this run.
-    assert not {"market_cap_at", "cash_at", "cash_source"} & set(written)
+    assert not {"market_cap_at", "cash_at", "cash_source", "quarterly_burn_at", "quarterly_burn_source"} & set(written)
 
 
 def test_a_learned_figure_carries_the_run_that_learned_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -568,7 +568,15 @@ def test_a_learned_figure_carries_the_run_that_learned_it(monkeypatch: pytest.Mo
     assert written["market_cap_at"] == written["enriched_at"] and "cash_at" not in written
     written = _written(monkeypatch, {"cash": 1e8, "enrichment_source": "sec_xbrl"})
     assert written["cash_at"] == written["enriched_at"] and written["cash_source"] == "sec_xbrl"
-    assert "market_cap_at" not in written
+    assert not {"market_cap_at", "quarterly_burn_at", "quarterly_burn_source"} & set(written)
+    # New burn alone leaves the stored cash with its own date and source.
+    written = _written(monkeypatch, {"quarterly_burn": 2e7, "enrichment_source": "sec_xbrl"})
+    assert written["quarterly_burn_at"] == written["enriched_at"] and written["quarterly_burn_source"] == "sec_xbrl"
+    assert not {"cash_at", "cash_source"} & set(written)
+    # Both learned in one run, from different places: each names its own.
+    merged = sce.merge_sources({"cash": 1e8}, None, {"quarterly_burn": 2e7})
+    written = _written(monkeypatch, merged)
+    assert (written["cash_source"], written["quarterly_burn_source"]) == ("fmp", "sec_xbrl")
 
 
 def test_a_company_that_stopped_burning_cash_loses_its_old_runway(monkeypatch: pytest.MonkeyPatch) -> None:
