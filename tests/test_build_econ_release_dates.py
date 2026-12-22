@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -101,7 +102,7 @@ def test_extend_refuses_an_empty_fred_list() -> None:
 
 def test_agency_events_are_fred_releases() -> None:
     assert set(b.AGENCY) <= set(b.RELEASES)
-    assert {a for a, _ in b.AGENCY.values()} == {"bea", "census"}
+    assert {a for a, _ in b.AGENCY.values()} == {"bea", "census", b.HAND}
 
 
 # ── main(): the whole build, with every network read replaced ─────────────
@@ -166,7 +167,7 @@ def test_main_refuses_a_wrong_release_name_or_an_unchecked_agency_list(monkeypat
         b.main()
     _offline(monkeypatch)
     monkeypatch.setattr(b, "agency_dates", lambda event: (["2026-11-18", "2027-01-15"], {}))   # 11-18 not in FRED
-    with pytest.raises(SystemExit, match="gdp: agency schedule not used"):
+    with pytest.raises(SystemExit, match="cpi: agency schedule not used"):
         b.main()
     assert not out.exists()
 
@@ -197,7 +198,8 @@ def test_agency_names_read_the_agencies_schedules(monkeypatch) -> None:
     """agency_dates() for every AGENCY event, over the agencies' own names; a wrong name is refused (#1811 note)."""
     pages = {b.BEA_SCHEDULE: json.dumps(BEA_DOC), b.CENSUS_RETAIL_SCHEDULE: CENSUS}
     monkeypatch.setattr(b, "_html", lambda url: pages[url])
-    want = {"gdp": ["2027-01-28"], "pce": ["2027-01-29"], "retail_sales": ["2026-11-17", "2026-12-16", "2027-01-15"]}
+    want = {"gdp": ["2027-01-28"], "pce": ["2027-01-29"], "retail_sales": ["2026-11-17", "2026-12-16", "2027-01-15"],
+            **{event: [CHECK[event], *BLS_2027[event]] for event in BLS_2027}}   # the checked-in hand schedule
     assert set(want) == set(b.AGENCY)
     for event, dates in want.items():
         got, src = b.agency_dates(event)
@@ -211,7 +213,7 @@ def test_agency_names_read_the_agencies_schedules(monkeypatch) -> None:
 
 def test_agency_names_match_the_checked_in_record() -> None:
     """The names in AGENCY are the ones the checked-in calendar was built from (a real read of each schedule)."""
-    label = {"bea": "BEA", "census": "Census Bureau"}
+    label = {"bea": "BEA", "census": "Census Bureau", b.HAND: "BLS"}
     for event, (agency, name) in b.AGENCY.items():
         rec = CAL["sources"][event]["agency_schedule"]
         assert (rec["agency"], rec["name"]) == (label[agency], name), event
@@ -240,3 +242,216 @@ def test_checked_in_agency_dates_match_their_record() -> None:
         assert rec["checked_in_fred_range"] >= 1, name
     for name in set(b.RELEASES) - set(b.AGENCY):
         assert "agency_schedule" not in CAL["sources"][name], name
+
+
+# ── the hand-entered BLS schedule (#1310) ────────────────────────────────────
+
+# Written out from BLS's 2027 release schedule (https://www.bls.gov/schedule/2027/home.htm, last modified
+# 2026-11-09), not read from the file, so a mistyped date in either place fails.
+BLS_2027 = {
+    "cpi": ["2027-01-13", "2027-02-11", "2027-03-10", "2027-04-13", "2027-05-12", "2027-06-10",
+            "2027-07-14", "2027-08-11", "2027-09-14", "2027-10-14", "2027-11-10", "2027-12-10"],
+    "ppi": ["2027-01-14", "2027-02-12", "2027-03-12", "2027-04-14", "2027-05-13", "2027-06-11",
+            "2027-07-15", "2027-08-10", "2027-09-10", "2027-10-15", "2027-11-12", "2027-12-15"],
+    "nfp": ["2027-01-08", "2027-02-05", "2027-03-05", "2027-04-02", "2027-05-07", "2027-06-04",
+            "2027-07-02", "2027-08-06", "2027-09-03", "2027-10-08", "2027-11-05", "2027-12-03"],
+}
+CHECK = {"cpi": "2026-12-10", "ppi": "2026-12-15", "nfp": "2026-12-04"}   # December 2026: BLS's and FRED's last date
+HAND_FILE = json.loads(b.BLS_SCHEDULE_FILE.read_text())
+HAND_EVENTS = sorted(e for e, (agency, _) in b.AGENCY.items() if agency == b.HAND)
+
+
+def test_hand_events_are_the_three_bls_releases() -> None:
+    assert HAND_EVENTS == sorted(BLS_2027)
+    assert {name for e, (_, name) in b.AGENCY.items() if e in BLS_2027} == set(HAND_FILE["releases"])
+
+
+def test_hand_schedule_2027_lists_equal_the_published_schedule() -> None:
+    for event in HAND_EVENTS:
+        entry = HAND_FILE["releases"][b.AGENCY[event][1]]
+        assert entry["dates"] == BLS_2027[event], event
+        assert entry["check_date"] == CHECK[event], event
+        assert [d for d in CAL["events"][event] if d.startswith("2027-")] == BLS_2027[event], event
+
+
+def test_hand_schedule_days_are_weekdays_and_payrolls_fall_on_fridays() -> None:
+    for event, days in BLS_2027.items():
+        assert all(date.fromisoformat(d).weekday() < 5 for d in days), event
+    assert {date.fromisoformat(d).weekday() for d in BLS_2027["nfp"]} == {4}
+
+
+def test_hand_schedule_provenance() -> None:
+    want = {"agency": "BLS", "url": "https://www.bls.gov/schedule/2027/home.htm", "page_last_modified": "2026-11-09",
+            "entered_by": "hand, from the published schedule", "entered_on": "2026-12-22",
+            "release_time": "08:30", "timezone": "America/New_York"}
+    assert {k: HAND_FILE[k] for k in want} == want
+    assert HAND_FILE["version"] == "bls-release-schedule/1"
+    for event in HAND_EVENTS:
+        rec = CAL["sources"][event]["agency_schedule"]
+        assert {k: rec[k] for k in want} == want, event
+        assert rec["file"] == "config/bls_release_schedule.json" and rec["name"] == b.AGENCY[event][1], event
+        assert rec["check_date"] == CHECK[event], event
+    for event in set(b.AGENCY) - set(HAND_EVENTS):   # a fetched schedule's record says nothing about hand entry
+        rec = CAL["sources"][event]["agency_schedule"]
+        assert "entered_by" not in rec and "entered_on" not in rec, event
+
+
+def test_check_dates_cite_bls_december_2026_schedule() -> None:
+    """The check dates are cited to BLS's December 2026 schedule page (last modified 2026-12-07), all at 08:30 ET."""
+    assert HAND_FILE["check_dates_url"] == "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+    assert HAND_FILE["check_dates_page_last_modified"] == "2026-12-07"
+    assert HAND_FILE["release_time"] == "08:30" and HAND_FILE["timezone"] == "America/New_York"
+    assert {e: HAND_FILE["releases"][b.AGENCY[e][1]]["check_date"] for e in HAND_EVENTS} == {
+        "nfp": "2026-12-04", "cpi": "2026-12-10", "ppi": "2026-12-15"}
+    assert all(d.startswith("2026-12-") for d in CHECK.values())
+
+
+def test_hand_schedule_holds_no_date_before_freds_last() -> None:
+    """Every hand date is on or after FRED's last date for its list; the only one on it is the check date."""
+    for event in HAND_EVENTS:
+        rec = CAL["sources"][event]["agency_schedule"]
+        entry = HAND_FILE["releases"][b.AGENCY[event][1]]
+        days = [entry["check_date"], *entry["dates"]]
+        assert entry["check_date"] in CAL["events"][event], event   # FRED lists it, now and after it catches up
+        if rec["added"]:
+            assert min(days) == entry["check_date"] == rec["fred_last"], event
+            assert all(d > rec["fred_last"] for d in entry["dates"]), event
+
+
+def test_hand_schedule_goes_through_the_overlap_rule() -> None:
+    """FRED wins where both list a date; hand dates only after FRED's last; a disagreement in FRED's range fails."""
+    hand, _ = b.bls_hand_dates(HAND_FILE, "Consumer Price Index")
+    fred = ["2026-10-14", "2026-11-10", "2026-12-10"]
+    dates, info = b.extend_with_agency(fred, hand)
+    assert dates == fred + BLS_2027["cpi"]
+    assert (info["checked_in_fred_range"], info["added"], info["fred_last"]) == (1, 12, "2026-12-10")
+    # FRED has caught up through April and agrees: only the later hand dates are added
+    caught_up = fred + BLS_2027["cpi"][:4]
+    dates, info = b.extend_with_agency(caught_up, hand)
+    assert dates == fred + BLS_2027["cpi"]
+    assert (info["checked_in_fred_range"], info["added"], info["added_from"]) == (5, 8, "2027-05-12")
+    # FRED moved a 2027 release the hand file still lists: refused, loudly
+    moved = fred + ["2027-01-14", "2027-02-11"]
+    with pytest.raises(ValueError, match=r"not in FRED.*2027-01-13"):
+        b.extend_with_agency(moved, hand)
+    # FRED does not list the check date: refused
+    with pytest.raises(ValueError, match=r"not in FRED.*2026-12-10"):
+        b.extend_with_agency(["2026-10-14", "2026-11-10", "2026-12-11"], hand)
+
+
+def _hand(**change) -> dict:
+    doc = json.loads(json.dumps(HAND_FILE))
+    doc.update(change)
+    return doc
+
+
+def test_hand_schedule_file_is_validated() -> None:
+    name = "Consumer Price Index"
+    for key in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone",
+                "check_dates_url", "check_dates_page_last_modified"):
+        with pytest.raises(ValueError, match=f"has no '{key}'"):
+            b.bls_hand_dates(_hand(**{key: ""}), name)
+    with pytest.raises(ValueError, match="not an ISO day"):
+        b.bls_hand_dates(_hand(check_dates_page_last_modified="December 07, 2026"), name)
+    with pytest.raises(ValueError, match="not a bls-release-schedule/1 file"):
+        b.bls_hand_dates(_hand(agency="BEA"), name)
+    with pytest.raises(ValueError, match="not HH:MM"):
+        b.bls_hand_dates(_hand(release_time="8:30am"), name)
+    with pytest.raises(ValueError, match="no release named"):
+        b.bls_hand_dates(HAND_FILE, "Consumer Price Indexes")
+    bad = [
+        ({"check_date": "2026-12-10", "dates": ["2027-02-11", "2027-01-13"]}, "in order and unique"),
+        ({"check_date": "2026-12-10", "dates": ["2027-01-13", "2027-01-13"]}, "in order and unique"),
+        ({"check_date": "2026-12-10", "dates": ["2026-12-09", "2027-01-13"]}, "later than the check date"),
+        ({"check_date": "2026-12-10", "dates": ["2027-1-13"]}, "not an ISO day"),
+        ({"check_date": "2026-12-10", "dates": ["2027-02-30"]}, "range"),
+        ({"check_date": "2026-12-10", "dates": []}, "holds no date"),
+        ({"dates": ["2027-01-13"]}, "not an ISO day: None"),
+    ]
+    for entry, why in bad:
+        with pytest.raises(ValueError, match=why):
+            b.bls_hand_dates(_hand(releases={name: entry}), name)
+
+
+def _fred_only(doc: dict) -> dict:
+    """``doc`` as a keyed run with no BLS schedule would have written it."""
+    out = json.loads(json.dumps(doc))
+    for event in HAND_EVENTS:
+        rec = out["sources"][event].pop("agency_schedule")
+        out["events"][event] = [d for d in out["events"][event] if d <= rec["fred_last"]]
+    out["generated_at"] = out.pop("fred_read_at")
+    return out
+
+
+def test_apply_reproduces_the_checked_in_calendar() -> None:
+    """The committed file is what --apply-hand-schedules makes from the FRED-only file; applying again changes nothing
+    but generated_at."""
+    at = CAL["generated_at"]
+    assert b.apply_hand_schedules(_fred_only(CAL), at) == CAL
+    assert b.apply_hand_schedules(CAL, at) == CAL
+    later = b.apply_hand_schedules(CAL, "2026-12-30T00:00:00+00:00")
+    assert later["generated_at"] == "2026-12-30T00:00:00+00:00" and later["fred_read_at"] == CAL["fred_read_at"]
+    assert later["events"] == CAL["events"] and later["sources"] == CAL["sources"]
+    assert list(CAL)[:4] == ["_comment", "version", "generated_at", "fred_read_at"]
+
+
+def test_apply_touches_only_the_hand_lists_and_refuses_an_earlier_clock() -> None:
+    base = _fred_only(CAL)
+    out = b.apply_hand_schedules(base, "2026-12-22T12:00:00+00:00")
+    for event in set(CAL["events"]) - set(HAND_EVENTS):
+        assert out["events"][event] == base["events"][event], event
+        assert out["sources"][event] == base["sources"][event], event
+    with pytest.raises(ValueError, match="before FRED was read"):
+        b.apply_hand_schedules(base, "2026-12-01T00:00:00+00:00")
+    wrong = json.loads(json.dumps(base))
+    wrong["events"]["cpi"] = [d for d in wrong["events"]["cpi"] if d != "2026-12-10"]   # FRED lacks the check date
+    with pytest.raises(ValueError, match="nothing to check against"):
+        b.apply_hand_schedules(wrong, "2026-12-22T12:00:00+00:00")
+
+
+def test_main_apply_needs_no_key_and_no_network(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("FRED_API_KEY", raising=False)
+
+    def offline(*a, **k):
+        raise AssertionError("network read")
+    for fn in ("_get", "_html", "release_dates", "fomc_statement_days"):
+        monkeypatch.setattr(b, fn, offline)
+    out = tmp_path / "cal.json"
+    out.write_text(json.dumps(_fred_only(CAL), indent=1) + "\n")
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out), "--apply-hand-schedules", "--check"])
+    b.main()
+    assert json.loads(out.read_text()) == _fred_only(CAL)                    # --check writes nothing
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out), "--apply-hand-schedules"])
+    b.main()
+    doc = json.loads(out.read_text())
+    assert doc["events"] == CAL["events"] and doc["sources"] == CAL["sources"]
+    assert doc["fred_read_at"] == CAL["fred_read_at"] and doc["generated_at"] >= CAL["generated_at"]
+    assert not out.with_suffix(".tmp").exists()
+    bad = _fred_only(CAL)
+    bad["events"]["nfp"] = bad["events"]["nfp"][:-1]                         # FRED's list without 2026-12-04
+    out.write_text(json.dumps(bad))
+    with pytest.raises(SystemExit, match="hand schedules not applied"):
+        b.main()
+
+
+def test_keyed_run_extends_the_bls_lists_from_the_hand_file(monkeypatch, tmp_path) -> None:
+    """A keyed build reads the checked-in hand file through agency_dates and writes the committed BLS lists and records."""
+    fetched = b.agency_dates                                          # before _offline replaces it
+    _offline(monkeypatch)
+    fred_only = _fred_only(CAL)["events"]
+    fred = {rid: fred_only[event] for event, (rid, _) in b.RELEASES.items()}
+    monkeypatch.setattr(b, "release_dates", lambda rid, start, key: list(fred[rid]))
+
+    def agency(event: str):
+        if b.AGENCY[event][0] == b.HAND:
+            return fetched(event)                                     # the real, checked-in hand file
+        return [fred_only[event][-1]], {"agency": "X"}                # bea/census: checked on one date, adds nothing
+    monkeypatch.setattr(b, "agency_dates", agency)
+    out = tmp_path / "cal.json"
+    monkeypatch.setattr("sys.argv", ["build", "--out", str(out)])
+    b.main()
+    doc = json.loads(out.read_text())
+    for event in HAND_EVENTS:
+        assert doc["events"][event] == CAL["events"][event], event
+        assert doc["sources"][event]["agency_schedule"] == CAL["sources"][event]["agency_schedule"], event
+    assert doc["generated_at"] == doc["fred_read_at"]

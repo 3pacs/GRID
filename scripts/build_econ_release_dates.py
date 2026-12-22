@@ -6,20 +6,28 @@ come from FRED's release-dates API (``fred/release/dates``), which lists every p
 future ones. Each release id is checked against its FRED name before its dates are used, so a wrong id fails loudly.
 
 FRED lists a coming year only once it has loaded that year's schedule, which can be after the agency published it.
-So three lists are extended from the agency's own published schedule: GDP and Personal Income and Outlays from BEA's
-release-dates file, retail sales from the Census Bureau's Advance Monthly Retail Trade schedule. An agency date is
-added only when it is later than FRED's last date for that list, and only after every agency date inside FRED's range
-is found in FRED, so a wrong table or a changed page fails loudly. CPI, PPI and the Employment Situation stay on FRED
-alone: the BLS schedule pages refuse automated requests.
+So the lists are extended from the agency's own published schedule: GDP and Personal Income and Outlays from BEA's
+release-dates file, retail sales from the Census Bureau's Advance Monthly Retail Trade schedule, and CPI, PPI and the
+Employment Situation from ``config/bls_release_schedule.json``. The BLS schedule pages refuse automated requests, so
+that file is entered by hand from BLS's published schedule in a reviewed pull request (#1310); its record in
+``sources.<event>.agency_schedule`` carries ``entered_by`` and ``entered_on``, which a fetched schedule's record does
+not. Every agency list goes through the same rule (``extend_with_agency``): an agency date is added only when it is
+later than FRED's last date for that list, and only after every agency date inside FRED's range is found in FRED, so a
+wrong table, a changed page or a mistyped date fails loudly. FRED wins wherever both list a date.
 
     python scripts/build_econ_release_dates.py [--start 2010-01-01] [--out config/econ_release_dates.json] [--check]
+    python scripts/build_econ_release_dates.py --apply-hand-schedules [--out config/econ_release_dates.json] [--check]
 
 Needs FRED_API_KEY (config.settings). Writes the file atomically; ``--check`` prints counts and writes nothing.
+``--apply-hand-schedules`` needs no key and reads nothing over the network: it applies the hand-entered schedules to
+the FRED part of each list already in the file (the dates up to the record's ``fred_last``), so running it again gives
+the same lists. A keyed run reproduces those lists from a fresh FRED read.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -54,12 +62,23 @@ MONTHS = {m: i for i, m in enumerate(["January", "February", "March", "April", "
 ABBR = {m[:3]: i for m, i in MONTHS.items()}
 BEA_SCHEDULE = "https://apps.bea.gov/API/signup/release_dates.json"
 CENSUS_RETAIL_SCHEDULE = "https://www.census.gov/retail/release_schedule.html"
+# The BLS schedule, entered by hand from BLS's published schedule (its pages refuse automated requests).
+BLS_SCHEDULE_FILE = ROOT / "config" / "bls_release_schedule.json"
+HAND = "bls_hand"
 # event -> (agency, the release's name in that agency's schedule)
 AGENCY: dict[str, tuple[str, str]] = {
+    "cpi": (HAND, "Consumer Price Index"),
+    "ppi": (HAND, "Producer Price Index"),
+    "nfp": (HAND, "Employment Situation"),
     "gdp": ("bea", "Gross Domestic Product"),
     "pce": ("bea", "Personal Income and Outlays"),
     "retail_sales": ("census", "Advance Monthly Retail Trade Report"),
 }
+COMMENT = ("Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates; "
+           "dates after FRED's last one come from the agencies' schedules: BEA for GDP and PCE, Census for retail "
+           "sales (both read from the agencies' sites), and BLS for CPI, PPI and payrolls (entered by hand from the "
+           "published schedule in config/bls_release_schedule.json), see sources.<event>.agency_schedule "
+           "(regenerate: python scripts/build_econ_release_dates.py). Read by intelligence/regime/market_state.py.")
 EASTERN = ZoneInfo("America/New_York")
 NOT_SCHEDULED = {"2003-09-15"}   # listed as a one-day "Meeting" the day before the scheduled 2003-09-16 meeting
 
@@ -186,13 +205,87 @@ def extend_with_agency(fred: list[str], agency: list[str]) -> tuple[list[str], d
     return sorted(set(fred) | set(added)), info
 
 
+def _iso_day(x: object) -> str:
+    if not isinstance(x, str) or len(x) != 10 or date.fromisoformat(x).isoformat() != x:
+        raise ValueError(f"not an ISO day: {x!r}")
+    return x
+
+
+def bls_hand_dates(doc: dict, name: str) -> tuple[list[str], dict]:
+    """One release's dates from the hand-entered BLS schedule: its check date, then the dates entered after it.
+
+    The check date is a release that FRED also lists, so ``extend_with_agency`` has a date to check the list on; the
+    file cites the BLS page it was read from (``check_dates_url``). Every other date must be later, in order and listed
+    once. Returns (dates, the file's provenance for the record).
+    """
+    if doc.get("agency") != "BLS" or doc.get("version") != "bls-release-schedule/1":
+        raise ValueError("the BLS schedule file is not a bls-release-schedule/1 file for agency BLS")
+    for k in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone",
+              "check_dates_url", "check_dates_page_last_modified"):
+        if not doc.get(k):
+            raise ValueError(f"the BLS schedule file has no {k!r}")
+    _iso_day(doc["page_last_modified"])
+    _iso_day(doc["check_dates_page_last_modified"])
+    _iso_day(doc["entered_on"])
+    ZoneInfo(doc["timezone"])
+    if not re.fullmatch(r"\d\d:\d\d", str(doc["release_time"])):
+        raise ValueError(f"release_time {doc['release_time']!r} is not HH:MM")
+    entry = (doc.get("releases") or {}).get(name)
+    if not isinstance(entry, dict):
+        raise ValueError(f"BLS schedule has no release named {name!r}")
+    check = _iso_day(entry.get("check_date"))
+    dates = [_iso_day(d) for d in entry.get("dates") or []]
+    if not dates:
+        raise ValueError(f"BLS schedule for {name!r} holds no date after its check date")
+    if dates != sorted(set(dates)) or dates[0] <= check:
+        raise ValueError(f"BLS schedule for {name!r}: dates must be later than the check date, in order and unique")
+    src = {"agency": "BLS", "url": doc["url"], "name": name, "file": "config/bls_release_schedule.json",
+           "page_last_modified": doc["page_last_modified"], "entered_by": doc["entered_by"],
+           "entered_on": doc["entered_on"], "release_time": doc["release_time"], "timezone": doc["timezone"],
+           "check_date": check}
+    return [check, *dates], src
+
+
 def agency_dates(event: str) -> tuple[list[str], dict]:
     """(dates, source description) of one event from its agency's published schedule."""
     agency, name = AGENCY[event]
+    if agency == HAND:
+        return bls_hand_dates(json.loads(BLS_SCHEDULE_FILE.read_text()), name)
     if agency == "bea":
         return bea_dates(json.loads(_html(BEA_SCHEDULE)), name), {"agency": "BEA", "url": BEA_SCHEDULE, "name": name}
     return census_advance_retail_dates(_html(CENSUS_RETAIL_SCHEDULE), name), {
         "agency": "Census Bureau", "url": CENSUS_RETAIL_SCHEDULE, "name": name}
+
+
+def apply_hand_schedules(doc: dict, generated_at: str) -> dict:
+    """``doc`` with every hand-entered schedule applied again to the FRED part of its list. Reads no network.
+
+    The FRED part is the list up to its record's ``fred_last`` (the whole list when there is no record yet), so applying
+    twice gives the same lists. ``generated_at`` becomes the instant this version of the file was made; ``fred_read_at``
+    keeps the instant FRED and the fetched schedules were read.
+    """
+    out = copy.deepcopy(doc)
+    for event, (agency, _) in AGENCY.items():
+        if agency != HAND:
+            continue
+        days = out["events"][event]
+        rec = out["sources"][event].get("agency_schedule")
+        fred = [d for d in days if d <= rec["fred_last"]] if rec else list(days)
+        dates, src = agency_dates(event)
+        out["events"][event], added = extend_with_agency(fred, dates)
+        out["sources"][event]["agency_schedule"] = {**src, **added}
+    fred_read_at = doc.get("fred_read_at") or doc["generated_at"]
+    if datetime.fromisoformat(generated_at) < datetime.fromisoformat(fred_read_at):
+        raise ValueError("generated_at cannot be before FRED was read")
+    head = {"_comment": COMMENT, "version": out["version"], "generated_at": generated_at, "fred_read_at": fred_read_at}
+    return {**head, **{k: v for k, v in out.items() if k not in head}}
+
+
+def _write(doc: dict, out: Path) -> None:
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(doc, indent=1) + "\n")
+    os.replace(tmp, out)
+    print(f"wrote {out}")
 
 
 def main() -> None:
@@ -201,7 +294,22 @@ def main() -> None:
     ap.add_argument("--out", default=str(ROOT / "config" / "econ_release_dates.json"))
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--no-agency", action="store_true", help="FRED and Fed pages only, as before the agency schedules")
+    ap.add_argument("--apply-hand-schedules", action="store_true",
+                    help="apply the hand-entered schedules to the file at --out; no FRED key, no network")
     a = ap.parse_args()
+    if a.apply_hand_schedules:
+        out = Path(a.out)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            doc = apply_hand_schedules(json.loads(out.read_text()), now)
+        except ValueError as exc:
+            sys.exit(f"hand schedules not applied: {exc}")
+        for event, (agency, _) in AGENCY.items():
+            if agency == HAND:
+                print(event, json.dumps(doc["sources"][event]["agency_schedule"]))
+        if not a.check:
+            _write(doc, out)
+        return
     key = os.environ.get("FRED_API_KEY")
     if not key:
         from config import settings
@@ -229,22 +337,17 @@ def main() -> None:
     print(json.dumps(summary, indent=1))
     if a.check:
         return
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     doc = {
-        "_comment": "Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates; "
-                    "dates after FRED's last one for GDP, PCE and retail sales come from the BEA and Census schedules, "
-                    "see sources.<event>.agency_schedule "
-                    "(regenerate: python scripts/build_econ_release_dates.py). Read by intelligence/regime/market_state.py.",
+        "_comment": COMMENT,
         "version": "econ-release-dates/1",
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": now,
+        "fred_read_at": now,
         "start": a.start,
         "sources": sources,
         "events": events,
     }
-    out = Path(a.out)
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(json.dumps(doc, indent=1) + "\n")
-    os.replace(tmp, out)
-    print(f"wrote {out}")
+    _write(doc, Path(a.out))
 
 
 if __name__ == "__main__":

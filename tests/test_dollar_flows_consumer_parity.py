@@ -261,16 +261,19 @@ def _abstained_on_the_record(n_signals: int, *, qualified: bool = False) -> dict
 # ── Before: 13F rows alone ─────────────────────────────────────────────────
 
 
-def test_real_types_before_the_change_13f_rows_alone_vote_neutral_and_the_cycle_abstains(pg_engine, readers):
+def test_real_types_before_the_change_13f_rows_alone_are_two_signals_and_neither_reader_votes(
+        pg_engine, readers):
+    """Three rows, two signals: the no-ticker total registered twice counts once
+    (GRID#1837, count each signal once; it used to pass the minimum of three)."""
     _old_13f_rows(pg_engine, PINNED - timedelta(hours=1), "XOM")
 
     seen = readers("XOM")
 
     assert seen["registry"] == {"rows": 3, "distinct": 2}    # the no-ticker total twice
-    assert seen["ensemble"] == {"votes": True, "signals": 3, **NEUTRAL_VOTE}
+    assert seen["ensemble"] == {"votes": False}              # two signals, under the minimum
     assert seen["cycle"]["asked_families"] == []             # the registry was not empty
-    assert seen["cycle"]["at_threshold"] == [3]              # through the cycle's minimum of three
-    assert seen["cycle"]["prediction"] == _abstained_on_the_record(3)   # three neutral rows: no side to take
+    assert seen["cycle"]["at_threshold"] == [2]              # under the cycle's minimum of three
+    assert seen["cycle"]["prediction"] is ABSTAINED
 
 
 # ── After: nothing left for the ticker ─────────────────────────────────────
@@ -324,18 +327,19 @@ def test_real_types_three_distinct_rows_vote_the_same_with_and_without_13f(pg_en
 
     assert (after["registry"], before["registry"]) == ({"rows": 3, "distinct": 3}, {"rows": 6, "distinct": 5})
     assert after["ensemble"] == {"votes": True, "signals": 3, **NEUTRAL_VOTE}
-    assert before["ensemble"] == {"votes": True, "signals": 6, **NEUTRAL_VOTE}
-    assert (after["cycle"]["at_threshold"], before["cycle"]["at_threshold"]) == ([3], [6])
+    # Before: six rows, five signals (the no-ticker 13F total twice counts once).
+    assert before["ensemble"] == {"votes": True, "signals": 5, **NEUTRAL_VOTE}
+    assert (after["cycle"]["at_threshold"], before["cycle"]["at_threshold"]) == ([3], [5])
     assert after["cycle"]["prediction"] == _abstained_on_the_record(3)
-    assert before["cycle"]["prediction"] == _abstained_on_the_record(6)
+    assert before["cycle"]["prediction"] == _abstained_on_the_record(5)
     assert after["cycle"]["asked_families"] == before["cycle"]["asked_families"] == []
 
 
-def test_real_types_two_signals_and_one_re_registered_copy_pass_like_three_distinct_signals(pg_engine, readers):
+def test_real_types_two_signals_and_one_re_registered_copy_count_as_two_not_three(pg_engine, readers):
     """Two logical signals, one registered again by a later adapter run: three
-    rows, two ids. Both readers count rows, so this passes the minimum of three
-    exactly as three genuinely distinct signals do. Present behaviour on both
-    sides of the change, pinned so a change to it is deliberate."""
+    rows, two ids. Both readers count each signal once (GRID#1837), so this
+    stays under the minimum of three, unlike three genuinely distinct signals.
+    Until GRID#1837 both counted rows and this passed like three."""
     _other_flows(pg_engine, "AAPL", ("insider",), PINNED - timedelta(hours=2))
     _other_flows(pg_engine, "AAPL", ("congressional",), PINNED - timedelta(minutes=30))
     assert _run_adapter(pg_engine, PINNED - timedelta(hours=1)) == 1       # sees the insider flow only
@@ -349,10 +353,13 @@ def test_real_types_two_signals_and_one_re_registered_copy_pass_like_three_disti
 
     assert copied["registry"] == {"rows": 3, "distinct": 2}
     assert distinct["registry"] == {"rows": 3, "distinct": 3}
+    assert copied["ensemble"] == {"votes": False}
+    assert copied["cycle"]["at_threshold"] == [2]
+    assert copied["cycle"]["prediction"] is ABSTAINED
+    assert distinct["ensemble"] == {"votes": True, "signals": 3, **NEUTRAL_VOTE}
+    assert distinct["cycle"]["at_threshold"] == [3]
+    assert distinct["cycle"]["prediction"] == _abstained_on_the_record(3)
     for seen in (copied, distinct):
-        assert seen["ensemble"] == {"votes": True, "signals": 3, **NEUTRAL_VOTE}
-        assert seen["cycle"]["at_threshold"] == [3]
-        assert seen["cycle"]["prediction"] == _abstained_on_the_record(3)
         assert seen["cycle"]["asked_families"] == []
 
 

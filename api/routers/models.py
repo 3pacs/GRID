@@ -12,6 +12,7 @@ from sqlalchemy import text
 from api.auth import require_auth
 from api.dependencies import get_db_engine, get_model_registry
 from api.schemas.models import ModelFromHypothesisRequest, ModelTransitionRequest
+from governance.registry import TransitionConflict
 
 router = APIRouter(prefix="/api/v1/models", tags=["models"])
 
@@ -165,6 +166,8 @@ def transition_model(
             operator_id="api-operator",
             reason=body.reason or None,
         )
+    except TransitionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -180,6 +183,8 @@ def rollback_model(
     registry = get_model_registry()
     try:
         registry.rollback(model_id=model_id, operator_id="api-operator")
+    except TransitionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
