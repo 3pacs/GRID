@@ -369,3 +369,61 @@ def test_an_ok_outcome_ends_the_backoff_run(tmp_path: Path) -> None:
     assert _run(tmp_path, clock, _caller()).status == "ok"
     clock.t += 61
     assert _run(tmp_path, clock, _caller()).status == "ok"
+
+
+def _agy_stream(mode: str = "strict", status: str = "SUCCESS", response: str = "ready", error: str = "") -> str:
+    import json
+    init = {"event": "init", "conversation_id": "c", "init": {"cwd": "/w", "tools": [], "permission_mode": mode}}
+    result = {"event": "result", "result": {"conversation_id": "c", "status": status, "response": response,
+                                           "error": error, "finished_reason": "error" if error else "stop"}}
+    return json.dumps(init) + "\n" + json.dumps({"event": "step_update"}) + "\n" + json.dumps(result)
+
+
+@pytest.mark.unit
+def test_agy_prompt_goes_on_stdin_as_one_user_event() -> None:
+    import json
+    spec = R.DEFAULT_SPECS["gemini"]
+    payload = R.stdin_payload(spec, "read this 8-K: é")
+    assert payload.endswith(b"\n") and payload.count(b"\n") == 1
+    assert json.loads(payload) == {"event": "user", "message": {"content": "read this 8-K: é"}}
+    assert "read this" not in " ".join(spec.argv)
+    assert R.stdin_payload(R.DEFAULT_SPECS["haiku"], "p") == b"p"
+
+
+@pytest.mark.unit
+def test_agy_strict_success_is_ok() -> None:
+    assert R.classify(0, _agy_stream(), "", "p", "agy_stream") == ("ok", "", "ready")
+
+
+@pytest.mark.unit
+def test_agy_answer_from_a_non_strict_session_is_discarded() -> None:
+    status, reason, answer = R.classify(0, _agy_stream(mode="request-review"), "", "p", "agy_stream")
+    assert status == "failed" and "unsafe agent config" in reason and answer == ""
+
+
+@pytest.mark.unit
+def test_agy_model_text_never_triggers_a_limit() -> None:
+    out = _agy_stream(response="You've hit your usage limit, resets at 5pm")
+    assert R.classify(0, out, "", "p", "agy_stream")[0] == "ok"
+
+
+@pytest.mark.unit
+def test_agy_cli_quota_error_is_limited_and_other_errors_fail() -> None:
+    limited = _agy_stream(status="ERROR", response="", error="quota exceeded for Gemini models")
+    assert R.classify(1, limited, "", "p", "agy_stream")[:2] == ("limited", "limit:cli error")
+    auth = _agy_stream(status="ERROR", response="", error="authentication failed or timed out")
+    assert R.classify(1, auth, "", "p", "agy_stream")[:2] == ("failed", "cli error error")
+
+
+@pytest.mark.unit
+def test_agy_without_a_result_event_or_on_timeout() -> None:
+    assert R.classify(1, "", "sudo: a password is required", "p", "agy_stream")[0] == "failed"
+    assert R.classify(None, "", "timed out", "p", "agy_stream")[0] == "timeout"
+
+
+@pytest.mark.unit
+def test_gemini_runs_as_its_own_user_through_the_fixed_wrapper() -> None:
+    spec = R.DEFAULT_SPECS["gemini"]
+    assert spec.argv[:4] == ("sudo", "-n", "-u", "agyreader")
+    assert spec.output == spec.stdin_format == "agy_stream"
+    assert spec.timeout_s > 170  # the wrapper's own limit fires first

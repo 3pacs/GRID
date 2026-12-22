@@ -91,10 +91,13 @@ class AgentSpec:
 
     name: str
     argv: tuple[str, ...]
-    #: "stdout"; "file" (argv carries OUT_PLACEHOLDER); or "claude_json", the
+    #: "stdout"; "file" (argv carries OUT_PLACEHOLDER); "claude_json", the
     #: Claude Code CLI's structured result, whose error fields (not the
-    #: model's text) decide whether a call hit a limit.
+    #: model's text) decide whether a call hit a limit; or "agy_stream", the
+    #: Antigravity CLI's stream-json events, read the same way.
     output: str = "stdout"
+    #: "text" (the prompt as is) or "agy_stream" (one stream-json user event).
+    stdin_format: str = "text"
     timeout_s: int = 300
     min_interval_s: float = 60.0
     window_s: float = 5 * 3600.0
@@ -128,16 +131,21 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         env_passthrough=("CLAUDE_CODE_OAUTH_TOKEN",),
     ),
     "gemini": AgentSpec(
-        # Refused until the Gemini CLI is installed on the host and flags
-        # that pin no tools, no auto-approval, and no extensions or MCP are
-        # confirmed against its --help (phase 0).
+        # The Antigravity CLI (agy), run as its own unprivileged user through
+        # a fixed root-owned wrapper: an empty workspace, deny-by-default
+        # settings (strict tool permission, no non-workspace access, every
+        # tool disabled), and the prompt on stdin as a stream-json event. The
+        # wrapper's own time limit (170 s) is below this timeout, because
+        # this process cannot signal the other user's processes.
         name="gemini",
-        argv=("gemini",),
-        timeout_s=600,
-        min_interval_s=120.0,
+        argv=("sudo", "-n", "-u", "agyreader", "/opt/agy/agy-reader"),
+        output="agy_stream",
+        stdin_format="agy_stream",
+        timeout_s=180,
+        min_interval_s=60.0,
         max_calls=60,
         enabled=False,
-        disabled_reason="argv not confirmed: tool, approval and extension flags unpinned",
+        disabled_reason="awaiting the host canary test of the deny-by-default reader user",
     ),
     "luna": AgentSpec(
         name="luna",
@@ -294,6 +302,62 @@ def _decode(value: Any) -> str:
     return str(value)
 
 
+def stdin_payload(spec: AgentSpec, prompt: str) -> bytes:
+    """What the CLI reads on stdin: the prompt, or one stream-json user event."""
+    if spec.stdin_format == "agy_stream":
+        event = {"event": "user", "message": {"content": prompt}}
+        return (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+    return prompt.encode("utf-8")
+
+
+#: The only agy tool-permission mode the reader accepts. Any other mode in the
+#: stream's init event means the host settings are not the deny-by-default
+#: ones, and the answer is discarded.
+AGY_REQUIRED_PERMISSION_MODE = "strict"
+
+
+def _agy_events(stdout: str) -> list[dict[str, Any]]:
+    events = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            doc = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(doc, dict):
+            events.append(doc)
+    return events
+
+
+def _classify_agy(code: int | None, stdout: str, stderr: str, prompt: str) -> tuple[str, str, str]:
+    events = _agy_events(stdout)
+    init = next((e.get("init") for e in events if e.get("event") == "init"), None)
+    results = [e.get("result") for e in events if e.get("event") == "result"]
+    result = results[-1] if results and isinstance(results[-1], dict) else None
+    if code is None:
+        return "timeout", "timeout", ""
+    if result is None:
+        if code != 0 and LIMIT_PATTERN.search(stderr.replace(prompt, " ") if prompt else stderr):
+            return "limited", "limit:cli stderr", ""
+        return "failed", f"exit {code}, no structured result", ""
+    mode = init.get("permission_mode") if isinstance(init, dict) else None
+    if result.get("status") == "SUCCESS" and mode != AGY_REQUIRED_PERMISSION_MODE:
+        # Fail closed: the answer may have come from a session with tools.
+        return "failed", f"unsafe agent config: permission_mode {mode!r}", ""
+    if result.get("status") == "SUCCESS":
+        response = result.get("response")
+        if code == 0 and isinstance(response, str) and response.strip():
+            return "ok", "", response.strip()
+        return "failed", f"exit {code}, empty result", ""
+    # The error field is written by the CLI, not the model.
+    error = result.get("error") if isinstance(result.get("error"), str) else ""
+    if LIMIT_PATTERN.search(error):
+        return "limited", "limit:cli error", ""
+    return "failed", f"cli error {str(result.get('finished_reason') or 'unknown')[:40]}", ""
+
+
 def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
     """Run the CLI once. Returns (exit code or None on timeout, answer, stderr).
 
@@ -314,7 +378,7 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
             start_new_session=True,
         )
         try:
-            out_b, err_b = proc.communicate(prompt.encode("utf-8"), timeout=spec.timeout_s)
+            out_b, err_b = proc.communicate(stdin_payload(spec, prompt), timeout=spec.timeout_s)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -349,6 +413,8 @@ def classify(
     stderr is matched, with the prompt's own text removed first (Codex
     echoes the prompt on stderr).
     """
+    if output == "agy_stream":
+        return _classify_agy(code, answer, stderr, prompt)
     if output == "claude_json" and code is not None:
         try:
             doc = json.loads(answer) if answer else None
