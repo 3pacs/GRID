@@ -1,7 +1,7 @@
 # FastAPI
 fastapi>=0.139.2,<0.140.0
 uvicorn[standard]>=0.54.0
-python-multipart>=0.0.6
+python-multipart>=0.0.37
 httpx>=0.26.0
 
 # Auth
