@@ -878,3 +878,10 @@ def test_a_10k_saying_none_under_12b_with_the_common_under_12g_is_read_as_writte
     ev = V.parse_10k_cover(T0, nasdaq_legacy)
     assert (ev.kind, ev.exchanges, ev.reason) == ("COVER", frozenset(), "10-K: cover says none")
     assert ev.reason not in V.PROOF_REASONS  # it never proves kind (b)
+
+
+def test_a_rights_row_after_the_exchange_is_still_not_read_as_a_wrapped_title():
+    # FRED's 2019 8-K: the rights trade with the common and name no exchange of their own
+    ev = V.parse_8k_cover(T0, _COVER.format(rows="Class A Common Stock, no par value FRED The NASDAQ Global Select Market "
+                                                 "Share Purchase Rights"))
+    assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"Nasdaq"}))

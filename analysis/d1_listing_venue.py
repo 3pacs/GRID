@@ -195,7 +195,7 @@ def table_rows(segment: str) -> list[ClassRow]:
                 rows[-1] = prev = ClassRow(prev.title, None, prev.exchange)
             rows.append(ClassRow(prev.title, prev.common, name))
         pos = end
-    tail = _after_exchange(segment[pos:]).strip(" ,;:.")
+    tail = segment[pos:].strip(" ,;:.")  # as it was: a short tail is read as a wrapped title only when nothing else is left
     if rows and tail and rows[-1].common and _NOT_COMMON.search(tail) and len(tail.split()) <= 3:
         # a title wrapped around the exchange column ("Common Stock Purchase | NYSE | Rights"): not common. A longer
         # tail is a row of its own with no exchange (warrants listed nowhere), not a wrapped title.
