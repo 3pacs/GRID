@@ -163,6 +163,48 @@ def test_the_originals_rows_and_the_merged_rows_are_not_counted_twice(engine, mo
     assert skipped["superseded_13f_vintages"] == 1
 
 
+def _flows(engine, **as_of) -> list[tuple[str, str, str]]:
+    flows = dollar_flows._normalize_13f_flows(engine, days=60, **as_of)
+    return sorted((f["ticker"], f["evidence"]["filing_accession"], f["evidence"]["action"]) for f in flows)
+
+
+@pytest.mark.parametrize("form", ["supplement", "two_supplements", "restatement"])
+def test_an_amendment_that_undoes_every_change_retires_the_originals_flows(engine, monkeypatch, form):
+    """The original leaves PEER_B out (CLOSED). The amendment lists it as
+    before, so nothing changed: that comparison stores a receipt and no row.
+    With two supplements that receipt names the first as replaced, not the original."""
+    later = Q0_FILED + timedelta(days=2)
+    held = {**PEER_A, **PEER_B}
+    amendments = {
+        "supplement": [_supplement("A-0N", PEER_B)],
+        "two_supplements": [_supplement("A-0M", PEER_B, filed=Q0_FILED + timedelta(days=1)),
+                            _supplement("A-0N", PEER_A)],
+        "restatement": [s.Filing("A-0N", later, Q0_REPORT, dict(held), form="13F-HR/A")],
+    }[form]
+    edgar = _edgar(held, PEER_A, *amendments)
+    edgar.today = Q0_FILED
+    _run(engine, monkeypatch, edgar)
+    s.age_13f_rows(engine)
+    closed = [(s.PEER_B, "A-0", "CLOSED")]
+    assert _flows(engine) == closed
+
+    edgar.today = date.today()
+    result = _run(engine, monkeypatch, edgar)
+    assert (result["status"], result["changes_detected"], result["receipts_inserted"]) == ("SUCCESS", 0, 1)
+    assert _actions(engine, "A-0N") == {}
+
+    skipped: dict[str, int] = {}
+    assert _flows(engine, skipped_counts=skipped) == []
+    assert (skipped["superseded_13f_vintages"], skipped["non_flow_13f"]) == (1, 0)
+    assert _flows(engine, as_of_ts=_read_before_the_last_run()) == closed      # not known yet at that moment
+
+    # A later run that cannot read the amendment does not bring the row back.
+    s.age_13f_rows(engine, days=1)
+    edgar.filings[s.CIK_ALPHA][-1].cover_entry_total = 9
+    assert _run(engine, monkeypatch, edgar)["comparison_status"] == "withheld_incomplete"
+    assert _flows(engine) == []
+
+
 def test_a_second_run_writes_no_change_row(engine, monkeypatch):
     edgar = _edgar(PEER_A, PEER_A_MORE, _supplement("A-0N", ROOT))
     first = _run(engine, monkeypatch, edgar)

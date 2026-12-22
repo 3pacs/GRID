@@ -35,6 +35,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -86,6 +87,10 @@ _VALID_13F_ACTIONS: frozenset[str] = frozenset({"NEW", "INCREASED", "DECREASED",
 # per-position resolution so that it replaces an older CLOSED of the same
 # filing pair, and is then dropped.
 _NOT_SHOWN_13F_ACTION = "NOT_SHOWN"
+
+# The 13F writer's filing receipts, ``13F-FILING:{cik}:{accession}``
+# (institutional_flows.RECEIPT_SERIES_PREFIX).
+_13F_RECEIPT_PREFIX = "13F-FILING:"
 
 # SEC Form 13F XML <value> cutover: whole dollars >= 2023-01-03, thousands earlier.
 _13F_DOLLAR_CUTOVER_DATE: date = date(2023, 1, 3)
@@ -1195,15 +1200,51 @@ def _extract_13f_vintage_meta(payload: dict[str, Any], obs_date: date) -> dict[s
     }
 
 
+def _compared_13f_filings(
+    receipt_rows: list[Any],
+    *,
+    latest_filed: date,
+    **vintage_bounds: Any,
+) -> list[tuple[str, dict[str, Any]]]:
+    """``(cik, vintage metadata)`` of every filing the 13F writer read in full
+    and compared, from its receipts (``13F-FILING:{cik}:{accession}``).
+
+    A comparison that changes nothing stores a receipt and no change row, so
+    only the receipt says that the filing replaced an earlier one. A filing
+    compared once stays a replacement when a later run could not read it.
+    """
+    compared = []
+    for row in receipt_rows:
+        payload = row[3]
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(payload, dict) and payload.get("comparison_status") == "compared":
+            compared.append((row[0], row[1], row[2], payload, row[4]))
+    filings = []
+    for series_id, obs_date, _value, payload, _pull_ts in _dedup_raw_series_vintages(compared, **vintage_bounds):
+        parts = series_id.split(":")
+        meta = _extract_13f_vintage_meta(payload, obs_date)
+        if len(parts) == 3 and meta["filing_accession"] and max(obs_date, meta["filing_date"]) <= latest_filed:
+            filings.append((parts[1].strip(), meta))
+    return filings
+
+
 def _resolve_13f_amendments(
     candidates: list[dict[str, Any]],
+    compared_filings: Sequence[tuple[str, dict[str, Any]]] = (),
 ) -> tuple[list[dict[str, Any]], int]:
     """Ensure amended 13F filings (13F-HR/A restatements) replace originals for
     each filer-quarter instead of double counting.
 
     Applies three deterministic, PIT-safe rules over already PIT-filtered rows:
       1. Explicit accession supersession (``replaces_accession`` /
-         ``supersedes_accession`` / ``restates_accession``).
+         ``supersedes_accession`` / ``restates_accession``), and every filing
+         ranked before the latest one in ``compared_filings`` for its
+         filer-quarter. That filing may have no row among the candidates: a
+         comparison with no changes stores only its receipt.
       2. Filer-quarter ``(cik, report_date)`` replacement: full-filing
          restatements (``13F-HR/A`` unless ``amendment_type == 'NEW HOLDINGS'``)
          replace the entire original filing for that ``(cik, report_date)``.
@@ -1221,10 +1262,30 @@ def _resolve_13f_amendments(
         for c in candidates
         if c["meta"]["replaces_accession"]
     }
+
+    def _filing_rank(m: dict[str, Any]) -> tuple[date, bool, str]:
+        return (m["filing_date"], m["is_amendment"], m["filing_accession"])
+
+    standing: dict[tuple[str, date | None], tuple[date, bool, str]] = {}
+    for cik, m in compared_filings:
+        if m["replaces_accession"]:
+            replaced_accs.add((cik, m["replaces_accession"]))
+        if m["report_date"] is not None:
+            qkey = (cik, m["report_date"])
+            standing[qkey] = max(standing.get(qkey, _filing_rank(m)), _filing_rank(m))
+
+    def _replaced_by_compared(c: dict[str, Any]) -> bool:
+        m = c["meta"]
+        latest = standing.get((c["cik"], m["report_date"]))
+        if latest is None:
+            return False
+        # A row with no accession cannot be ordered within one filing day.
+        return _filing_rank(m) < latest if m["filing_accession"] else m["filing_date"] < latest[0]
+
     after_explicit: list[dict[str, Any]] = []
     for c in candidates:
         acc = c["meta"]["filing_accession"]
-        if acc and (c["cik"], acc) in replaced_accs:
+        if (acc and (c["cik"], acc) in replaced_accs) or _replaced_by_compared(c):
             superseded += 1
             continue
         after_explicit.append(c)
@@ -1556,7 +1617,9 @@ def _normalize_13f_flows(
     are accepted; 3-part portfolio summaries (``TOTAL_VALUE``, ``NUM_POSITIONS``,
     ``TOP5_CONCENTRATION``) and unknown actions are skipped (fail closed).
     Resolves PIT-eligible vintages and 13F-HR/A amendments so restatements
-    replace originals for each filer-quarter instead of double counting.
+    replace originals for each filer-quarter instead of double counting. The
+    writer's filing receipts are read in the same statement, so an amendment
+    whose comparison changed nothing also retires the original's rows.
     Computes documented share-based estimates (``|delta_shares| * quarter-end
     implied price``) so constant shares at a new price produce zero flow, and
     quarantines legacy whole-position, mixed/unknown-unit, missing-share, and
@@ -1597,7 +1660,7 @@ def _normalize_13f_flows(
                 text(
                     "SELECT series_id, obs_date, value, raw_payload, pull_timestamp "
                     "FROM raw_series "
-                    "WHERE series_id LIKE :pattern "
+                    "WHERE (series_id LIKE :pattern OR series_id LIKE :receipt_pattern) "
                     "AND pull_status = 'SUCCESS' "
                     "AND obs_date >= :cutoff "
                     "AND (:as_of IS NULL OR obs_date <= :as_of) "
@@ -1606,17 +1669,21 @@ def _normalize_13f_flows(
                 ),
                 {
                     "pattern": "13F:%",
+                    "receipt_pattern": f"{_13F_RECEIPT_PREFIX}%",
                     "cutoff": cutoff,
                     "as_of": sql_as_of,
                     "as_of_ts": as_of_ts,
                 },
             ).fetchall()
 
+            vintage_bounds = {
+                "as_of": as_of,
+                "as_of_ts": as_of_ts,
+                "filter_pull_by_as_of": as_of is not None,
+            }
+            receipt_rows = [r for r in rows if str(r[0]).startswith(_13F_RECEIPT_PREFIX)]
             deduped = _dedup_raw_series_vintages(
-                rows,
-                as_of=as_of,
-                as_of_ts=as_of_ts,
-                filter_pull_by_as_of=(as_of is not None),
+                [r for r in rows if not str(r[0]).startswith(_13F_RECEIPT_PREFIX)], **vintage_bounds
             )
             has_sec_ids = _table_exists(conn, "security_identifiers")
             has_inst_holdings = _table_exists(conn, "institutional_holdings")
@@ -1671,7 +1738,9 @@ def _normalize_13f_flows(
 
             # Stage 2: resolve 13F-HR/A amendments & filer-quarter vintages before
             # zero-delta / quarantine filtering so restatements supersede originals.
-            resolved_candidates, superseded_vintages = _resolve_13f_amendments(candidates)
+            resolved_candidates, superseded_vintages = _resolve_13f_amendments(
+                candidates, _compared_13f_filings(receipt_rows, latest_filed=effective_as_of, **vintage_bounds)
+            )
             not_shown = sum(1 for item in resolved_candidates if item["action"] == _NOT_SHOWN_13F_ACTION)
             resolved_candidates = [
                 item for item in resolved_candidates if item["action"] != _NOT_SHOWN_13F_ACTION
