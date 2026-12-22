@@ -151,7 +151,8 @@ _sector_narrative_cache: TTLCache = TTLCache(ttl=_SECTOR_NARRATIVE_TTL, max_size
 _SECTOR_DETAIL_TTL: float = 300.0  # older than this, the next request starts a refresh
 _SECTOR_DETAIL_STALE_TTL: float = 21600.0  # older than this, a copy is not served at all
 _SECTOR_DETAIL_RETRY_SECONDS: float = 30.0  # after a failed or incomplete computation
-# sector -> {"payload", "complete", "at" (epoch seconds), "fresh_for" (seconds)}
+# sector -> {"payload", "complete", "at" (epoch seconds), "fresh_for" (seconds), "features_at" (epoch seconds
+# the copy's z-scores were computed, None when it has none)}. A copy lives no longer than its z-scores may.
 _sector_detail_copies: TTLCache = TTLCache(ttl=_SECTOR_DETAIL_STALE_TTL, max_size=32)
 # sector -> True while a failed computation is too recent to try again
 _sector_detail_failed: TTLCache = TTLCache(ttl=_SECTOR_DETAIL_RETRY_SECONDS, max_size=32)
@@ -1196,6 +1197,15 @@ def _with_narrative(payload: dict[str, Any], narrative: str) -> dict[str, Any]:
     }}
 
 
+def _publish_sector_detail(sector_name: str, entry: dict[str, Any]) -> None:
+    """Store a copy for what is left of its own lifetime, or of its z-scores' if that ends sooner."""
+    now = time.time()
+    left = _SECTOR_DETAIL_STALE_TTL - (now - entry["at"])
+    if entry["features_at"] is not None:
+        left = min(left, _FEATURE_MAPS_STALE_TTL - (now - entry["features_at"]))
+    _sector_detail_copies.set(sector_name, entry, ttl=max(left, 1.0))
+
+
 def _refresh_sector_detail(sector_name: str) -> None:
     """Compute one sector's detail and publish it for requests to read. Never raises.
 
@@ -1203,7 +1213,9 @@ def _refresh_sector_detail(sector_name: str) -> None:
     so a slow or dead model never holds them back.
     """
     try:
+        started = time.time()  # the build reads the feature maps first, so their age is as of now
         payload, complete = _build_sector_detail(sector_name)
+        features_age = payload["feature_snapshot"]["age_seconds"]
         previous = _sector_detail_copies.get(sector_name)
         if not complete and previous is not None and previous["complete"]:
             log.warning("Sector detail {s}: incomplete refresh, keeping the previous copy", s=sector_name)
@@ -1217,8 +1229,9 @@ def _refresh_sector_detail(sector_name: str) -> None:
             "complete": complete,
             "at": time.time(),
             "fresh_for": _SECTOR_DETAIL_TTL if complete else _SECTOR_DETAIL_RETRY_SECONDS,
+            "features_at": None if features_age is None else started - features_age,
         }
-        _sector_detail_copies.set(sector_name, entry)
+        _publish_sector_detail(sector_name, entry)
         if narrative is not None or not complete:  # no story from half the figures
             return
         try:
@@ -1227,11 +1240,8 @@ def _refresh_sector_detail(sector_name: str) -> None:
             log.warning("Flows: LLM narrative generation failed for {s}: {e}", s=sector_name, e=str(exc))
             narrative = ""
         _sector_narrative_cache.set(sector_name, narrative)
-        # Same figures, same age: only the narrative is new, so only what is left of its lifetime.
-        left = _SECTOR_DETAIL_STALE_TTL - (time.time() - entry["at"])
-        _sector_detail_copies.set(
-            sector_name, {**entry, "payload": _with_narrative(payload, narrative)}, ttl=max(left, 1.0),
-        )
+        # Same figures, same age: only the narrative is new.
+        _publish_sector_detail(sector_name, {**entry, "payload": _with_narrative(payload, narrative)})
     except Exception as exc:
         log.warning("Sector detail refresh failed for {s}: {e}", s=sector_name, e=str(exc))
         _sector_detail_failed.set(sector_name, True)
@@ -1323,10 +1333,15 @@ def get_sector_detail(
     fresh = age < entry["fresh_for"]
     if not fresh:
         _start_sector_detail_refresh(sector_name)
-    # The z-scores' age was taken when the copy was made; they have aged with it since.
+    # The z-scores have their own age, and have kept ageing since the copy was made: judge them by it now.
     features = payload["feature_snapshot"]
-    if features["age_seconds"] is not None:
-        features = {**features, "age_seconds": round(features["age_seconds"] + age)}
+    if entry["features_at"] is not None:
+        features_age = max(0.0, time.time() - entry["features_at"])
+        features = {
+            **features,
+            "state": "fresh" if features_age < _FEATURE_MAPS_TTL else "stale",
+            "age_seconds": round(features_age),
+        }
     return _with_provenance({
         **payload,
         "feature_snapshot": features,

@@ -20,7 +20,7 @@ from api.routers import flows
 SECTOR = "Technology"
 
 
-def _payload(price=100.0, features="fresh"):
+def _payload(price=100.0, features="fresh", features_age=7):
     return {
         "sector": SECTOR, "etf": "XLK", "price": price, "change_1m": 0.02,
         "subsectors": {"Semis": {"weight": 1.0, "actors": [
@@ -30,7 +30,7 @@ def _payload(price=100.0, features="fresh"):
         "sector_metrics": {"dark_pool_signal": None},
         "intelligence": {"lever_pullers": [], "convergence": [], "narrative": "", "narrative_state": "pending"},
         "connections": {"nodes": []},
-        "feature_snapshot": {"state": features, "age_seconds": None if features == "unavailable" else 7},
+        "feature_snapshot": {"state": features, "age_seconds": None if features == "unavailable" else features_age},
     }
 
 
@@ -69,6 +69,7 @@ def started(monkeypatch):
 def clock(monkeypatch):
     now = {"t": 1_800_000_000.0}
     monkeypatch.setattr(flows.time, "time", lambda: now["t"])
+    monkeypatch.setattr(flows.time, "monotonic", lambda: now["t"])  # what the caches expire by
     return now
 
 
@@ -107,6 +108,48 @@ def test_the_finished_copy_is_served_with_its_age_and_narrative(monkeypatch, sta
     assert out["feature_snapshot"]["age_seconds"] == 127       # the z-scores aged with the copy
     assert flows._sector_detail_copies.get(SECTOR)["payload"]["feature_snapshot"]["age_seconds"] == 7
     assert len(started) == 1                                   # fresh: no refresh
+
+
+def test_the_z_scores_go_stale_by_their_own_age_not_the_copys(monkeypatch, started, clock):
+    monkeypatch.setattr(flows, "_build_sector_detail", lambda name: (_payload(features_age=250), True))
+    flows._refresh_sector_detail(SECTOR)
+    assert flows.get_sector_detail(SECTOR, "t")["feature_snapshot"] == {"state": "fresh", "age_seconds": 250}
+    clock["t"] += 60                                           # past the maps' own 300 s
+    out = flows.get_sector_detail(SECTOR, "t")
+    assert _state(out) == "fresh"
+    assert out["feature_snapshot"] == {"state": "stale", "age_seconds": 310}
+
+
+@pytest.mark.parametrize("narrative_after", [0, 200])
+def test_a_copy_is_not_served_past_the_life_of_its_z_scores(monkeypatch, started, clock, narrative_after):
+    age = flows._FEATURE_MAPS_STALE_TTL - 1000
+
+    def model(payload):
+        clock["t"] += narrative_after
+        return "A story."
+
+    monkeypatch.setattr(
+        flows, "_build_sector_detail", lambda name: (_payload(features="stale", features_age=age), True))
+    monkeypatch.setattr(flows, "_generate_sector_narrative", model)
+    flows._refresh_sector_detail(SECTOR)
+    clock["t"] += 999 - narrative_after
+    out = flows.get_sector_detail(SECTOR, "t")
+    assert out["price"] == 100.0
+    assert out["feature_snapshot"] == {"state": "stale", "age_seconds": round(age + 999)}
+    clock["t"] += 2
+    out = flows.get_sector_detail(SECTOR, "t")
+    assert out["price"] is None and out["feature_snapshot"] is None and out["status"] == "unavailable"
+
+
+def test_the_z_scores_age_through_a_slow_computation(monkeypatch, started, clock):
+    def slow(name):
+        clock["t"] += 90
+        return _payload(), True
+
+    monkeypatch.setattr(flows, "_build_sector_detail", slow)
+    flows._refresh_sector_detail(SECTOR)
+    out = flows.get_sector_detail(SECTOR, "t")
+    assert out["detail_snapshot"]["age_seconds"] == 0 and out["feature_snapshot"]["age_seconds"] == 97
 
 
 def test_an_old_copy_is_served_as_stale_while_one_refresh_runs(monkeypatch, started, clock):
