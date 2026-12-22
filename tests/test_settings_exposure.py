@@ -86,6 +86,12 @@ def test_classification_lists_are_consistent() -> None:
 
 
 @pytest.mark.unit
+def test_the_write_allowlist_is_pinned() -> None:
+    """Widening what POST /api/v1/system/settings may write is a reviewed change to this line."""
+    assert set(exposure.API_WRITABLE_SETTINGS) == {"LOG_LEVEL"}
+
+
+@pytest.mark.unit
 def test_known_credentials_are_caught_by_the_pattern() -> None:
     """The settings the old denylists named, and others they missed."""
     for name in (
@@ -96,6 +102,7 @@ def test_known_credentials_are_caught_by_the_pattern() -> None:
     ):
         assert name in CREDENTIAL_FIELDS, name
     assert "TELEGRAM_API_HASH" in exposure.PRIVATE_SETTINGS
+    assert "HERMES_CODEX_EXTRA_ARGS" in exposure.PRIVATE_SETTINGS  # free text, may hold --api-key
 
 
 # ── Reads ───────────────────────────────────────────────────────────────
@@ -191,6 +198,74 @@ def test_a_value_that_is_not_a_clean_url_fails_closed(monkeypatch, raw: str) -> 
 
 
 @pytest.mark.unit
+def test_an_ipv6_zone_id_is_not_shown(monkeypatch) -> None:
+    """Fails if the IPv6 host check is removed: urlsplit keeps the zone text in the host."""
+    zone = secrets.token_hex(8)
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", f"https://[::1%25{zone}]/")
+    for shown in _reads():
+        assert shown["OPENAI_BASE_URL"] == exposure.MASK
+        assert zone not in json.dumps(shown, default=str)
+
+
+def _url_like(token: str) -> list[str]:
+    """Values a client could read as a URL although they hold no ``://``."""
+    return [
+        f"//user:{token}@example.test/p",
+        f"//example.test/{token}",
+        f"HTTPS:{token}",
+        f"https:/\\example.test/{token}",
+        f"https:{token}",
+        f"mailto:{token}@example.test",
+        f"user:{token}@example.test:9000",
+        f"example.test?key={token}",
+        f"example.test#{token}",
+        f"api.example.test/v1/{token}",
+        f"localhost:8080/{token}",
+        f"https://example.test\\@{token}/",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("setting", ["OLLAMA_CHAT_MODEL", "OPENAI_BASE_URL"])
+def test_url_like_values_without_scheme_slashes_fail_closed(monkeypatch, setting: str) -> None:
+    token = "grid-test-" + secrets.token_hex(12)
+    for raw in _url_like(token):
+        monkeypatch.setattr(settings, setting, raw)
+        for shown in _reads():
+            assert shown[setting] == exposure.MASK, raw
+            assert token not in json.dumps(shown, default=str), raw
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("setting", ["HERMES_BASE_URL", "DB_HOST"])
+@pytest.mark.parametrize("raw", ["h/v1/grid-test-path", "h:99999", "https:x", "a b"])
+def test_a_url_setting_holds_only_an_origin_or_host_port(monkeypatch, setting: str, raw: str) -> None:
+    """…URL and …HOST names get the strict rule; parameters stay fixed so xdist workers agree."""
+    monkeypatch.setattr(settings, setting, raw)
+    for shown in _reads():
+        assert shown[setting] == exposure.MASK
+
+
+@pytest.mark.unit
+def test_host_port_and_non_url_text_are_unchanged(monkeypatch) -> None:
+    values = {
+        "HERMES_BASE_URL": "localhost:8080",
+        "REDPANDA_BROKER": "broker-a.example.test:19092,[fd7a:115c::1]:19092",
+        "OLLAMA_CHAT_MODEL": "qwen3:8b",
+        "OPENROUTER_CHAT_MODEL": "org/model-name",
+        "HERMES_LEDGER_PATH": "outputs/hermes/spend_ledger.json",
+        "OBSIDIAN_VAULT_PATH": "/srv/vault",
+        "COMPUTE_COORDINATOR_ALLOWED_NETWORKS": "127.0.0.0/8,::1/128,100.64.0.0/10",
+        "SOLANA_UNIVERSE_CRON": "0 */4 * * *",
+    }
+    for name, value in values.items():
+        monkeypatch.setattr(settings, name, value)
+    for shown in _reads():
+        for name, value in values.items():
+            assert shown[name] == value, name
+
+
+@pytest.mark.unit
 def test_non_url_values_are_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(settings, "LOG_LEVEL", "WARNING")
     monkeypatch.setattr(settings, "OLLAMA_ENABLED", True)
@@ -277,7 +352,7 @@ def test_in_process_config_write_is_gone() -> None:
 
 
 @pytest.mark.unit
-def test_route_roles() -> None:
+def test_route_roles(no_env_file) -> None:
     from api.main import app
 
     client = TestClient(app)
