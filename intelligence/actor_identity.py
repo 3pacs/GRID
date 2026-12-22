@@ -56,7 +56,7 @@ def ticker_actor_name(ticker: str) -> str:
 # ── Names and tickers that are not actors ────────────────────────────────
 # Null-ish values some feeds write into a ticker column; each one became a
 # ``corp_NONE`` / ``corp_NAN`` "company" (2026-11-07 actor junk audit).
-PLACEHOLDER_TICKERS = frozenset({"", "-", "NONE", "NULL", "NAN", "NA", "N/A", "UNKNOWN"})
+PLACEHOLDER_TICKERS = frozenset({"", "-", "--", "NONE", "NULL", "NAN", "NA", "N/A", "N.A.", "UNKNOWN"})
 
 # Feed identifiers written into the actor column: ``whale_aapl_100`` (options
 # flow strikes), ``cluster_tsm`` / ``qq_insider_trading`` (insider feeds),
@@ -70,9 +70,18 @@ _IDENTIFIER_NAME_RE = re.compile(
 )
 
 
-def is_placeholder_ticker(ticker: str | None) -> bool:
-    """True for a missing or null-ish ticker (``None``, ``"N/A"``, ``"nan"``)."""
-    return ticker is None or ticker.strip().upper() in PLACEHOLDER_TICKERS
+def is_placeholder_ticker(ticker: str | None, *, listed: bool = False) -> bool:
+    """True for a missing or null-ish ticker (``None``, ``"N/A"``, ``"nan"``).
+
+    The one check to make before a ticker is stored. ``NA`` is both a listed
+    symbol and what feeds write for "not applicable": it is refused, unless
+    ``listed`` says the ticker comes from a list of listed companies (SEC's) or
+    from a table whose writer already made this check.
+    """
+    if ticker is None:
+        return True
+    symbol = ticker.strip().upper()
+    return symbol in PLACEHOLDER_TICKERS and not (listed and symbol == "NA")
 
 
 def looks_like_identifier(name: str | None) -> bool:
@@ -163,7 +172,8 @@ def parse_filer_display_name(raw: str | None) -> FilerIdentity:
         if all(p in _NON_TICKER_WORDS for p in parts):
             continue        # "(THE)" from the conformed name, not a ticker
         tickers.extend(
-            p for p in parts if p not in tickers and p not in _NON_TICKER_WORDS
+            p for p in parts
+            if p not in tickers and p not in _NON_TICKER_WORDS and not is_placeholder_ticker(p, listed=True)
         )
 
     base_name = _PAREN_RE.sub(" ", text)

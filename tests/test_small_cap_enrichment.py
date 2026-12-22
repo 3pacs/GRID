@@ -541,3 +541,9 @@ def test_pull_all_ensures_prices_before_enriching_and_reports_them(monkeypatch: 
     monkeypatch.setattr(p, "ensure_prices", MagicMock(side_effect=RuntimeError("boom")))
     out = p.pull_all(["a"])
     assert out["prices"] == {"error": "boom"} and out["tickers_attempted"] == 1
+
+
+def test_the_universe_keeps_the_listed_ticker_na_and_drops_a_sentinel() -> None:
+    p, engine = _puller()
+    engine.connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [("NA",), ("NONE",), ("smlx",)]
+    assert p._distinct("SELECT 1", {}) == {"NA", "SMLX"}

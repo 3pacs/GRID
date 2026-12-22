@@ -1194,7 +1194,7 @@ def _build_globe_data() -> dict[str, Any]:
 
         latest_trade: dict[str, tuple[float, Any]] = {}
         for sid, value, obs_date in trade_rows:
-            # The puller stores 0 when a record carries no value: not a measured zero.
+            # The puller stored 0 for a record without a value until 2026-12-22: not a measured zero.
             if value is not None and float(value) > 0:
                 latest_trade.setdefault(sid, (float(value), obs_date))
 
@@ -1207,8 +1207,9 @@ def _build_globe_data() -> dict[str, Any]:
                 "to": to_id,
                 "type": "trade",
                 "volume": volume,
-                # The stored annual value is one side's total, imports or exports;
-                # the series does not say which, so it has no balance.
+                # The stored annual value is one side's total, imports or exports
+                # (``raw_payload`` says which, for rows stored since 2026-12-22),
+                # so it has no balance.
                 "direction": None,
                 "change_1y": None,
                 "as_of": obs_date.isoformat() if obs_date is not None else None,

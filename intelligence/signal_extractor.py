@@ -29,6 +29,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.actor_identity import is_placeholder_ticker
 from intelligence.lever_pullers import AGGREGATE_SOURCE_TYPES, puller_identity
 
 
@@ -228,7 +229,7 @@ def extract_from_raw_series(
                     if direction not in ("BULL", "BEAR", "NEUTRAL", None):
                         direction = None
 
-                    if not ticker:
+                    if is_placeholder_ticker(ticker):
                         stats["skipped"] += 1
                         continue
 
@@ -300,6 +301,8 @@ def extract_from_signal_sources(
         stats["scanned"] = len(rows)
 
         for source_type, source_id, ticker, signal_date, signal_type, signal_value in rows:
+            if is_placeholder_ticker(ticker):
+                continue  # rows a feed stored under "NONE" before its puller refused them
             try:
                 # Parse signal_value JSON for extra context
                 extra = {}

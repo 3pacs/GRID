@@ -250,6 +250,7 @@ def test_run_daily_returns_counts(monkeypatch: pytest.MonkeyPatch) -> None:
             self.stats = {"trials": 10, "skipped_non_industry": 6, "skipped_unresolved": 1,
                           "skipped_cap_gate": 1, "cap_unknown": 1, "scored": 2, "deduped": 0}
             self.closed = False
+            self.fetch_incomplete = None
 
         def generate(self, top_n: int) -> list[Any]:
             created["top_n"] = top_n

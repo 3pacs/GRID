@@ -56,6 +56,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata.company_profiles_puller import _UPSERT_SQL, _to_float
+from intelligence.actor_identity import is_placeholder_ticker
 from intelligence.company_analyzer import ensure_table
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -758,7 +759,7 @@ class SmallCapEnrichmentPuller:
             return out
         for row in rows:
             tk = str(row[0] or "").strip().upper()
-            if tk and _TICKER_RE.match(tk):
+            if _TICKER_RE.match(tk) and not is_placeholder_ticker(tk, listed=True):
                 out.add(tk)
         return out
 
