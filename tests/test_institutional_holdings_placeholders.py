@@ -16,15 +16,11 @@ from sqlalchemy import create_engine, text
 from api.routers import actor_detail, flows
 from intelligence import holder_deal_overlap as hdo
 from intelligence.people_events_pipeline import readonly
-from store.institutional_holdings import (
-    PLACEHOLDER_REPORT_DATE,
-    PLACEHOLDER_VALUES_USD,
-    REPORTED_HOLDINGS,
-)
+from store.institutional_holdings import REPORTED_HOLDINGS
 
 sqlite3.register_adapter(date, lambda d: d.isoformat())
 
-Q4 = PLACEHOLDER_REPORT_DATE
+Q4 = date(2024, 12, 31)
 CURATED, LIVE = "sec_13f_curated", "sec_13f_live"
 # The six managers' figures as the script wrote them.
 INVENTED = {
@@ -64,7 +60,6 @@ def test_only_the_invented_rows_are_left_out(engine):
         left = {(r[0], r[1]) for r in conn.execute(text("SELECT holder_name, ticker FROM " + REPORTED_HOLDINGS))}
     assert left == {("Berkshire Hathaway", "AAPL"), ("Real Fund LP", "AAPL"), ("Real Fund LP", "AMD"),
                     ("Second Fund LP", "AAPL"), ("Second Fund LP", "AMD")}
-    assert {v for _s, v in INVENTED.values()} == set(PLACEHOLDER_VALUES_USD)
 
 
 def test_the_drawers_top_holders(engine):
@@ -100,6 +95,7 @@ def test_overlap_rows_already_derived_from_them_are_not_served(engine):
         for filer, acq, tgt, held in (
             ("BlackRock", 5_000_000_000, 5_000_000_000, Q4),
             ("Real Fund LP", 90_000_000, 10_000_000, Q4),
+            ("Round Number LP", 5_000_000_000, 7_000_000, Q4),   # a real holding may be worth exactly that
             ("Later Fund LP", 5_000_000_000, 7_000_000, date(2025, 3, 31)),
             ("No Report Date LP", 5_000_000_000, 7_000_000, None),
         ):
@@ -107,7 +103,7 @@ def test_overlap_rows_already_derived_from_them_are_not_served(engine):
                 "INSERT INTO holder_deal_overlap VALUES (:d, 'AMD', 'AAPL', :f, :a, :t, :h, 32, 1, 0, 'n')"),
                 {"d": date(2025, 6, 1), "f": filer, "a": acq, "t": tgt, "h": held})
     served = {r["filer_name"] for r in hdo.fetch_overlaps_for_actor(engine, "AAPL")}
-    assert served == {"Real Fund LP", "Later Fund LP", "No Report Date LP"}
+    assert served == {"Real Fund LP", "Round Number LP", "Later Fund LP", "No Report Date LP"}
 
 
 def test_the_people_events_reader(engine):

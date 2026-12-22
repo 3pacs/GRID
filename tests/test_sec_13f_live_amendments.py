@@ -128,12 +128,33 @@ def test_an_amendment_without_its_original_is_not_the_quarter(engine, edgar):
     assert _stored(engine) == {}
 
 
-def test_an_amendment_with_no_report_date_is_not_a_quarter_of_its_own(engine, edgar):
-    _amend(edgar, "A-0N", ROOT, "NEW HOLDINGS", index_report_date=False)
+@pytest.mark.parametrize(("kind", "stored"), [
+    ("NEW HOLDINGS", {s.PEER_A, s.PEER_B, s.ROOT}), ("RESTATEMENT", {s.ROOT}),
+])
+def test_an_undated_amendment_takes_its_quarter_from_its_cover(engine, edgar, kind, stored):
+    _amend(edgar, "A-0N", ROOT, kind, index_report_date=False)
     assert _run(engine).status == "ok"
+    assert set(_stored(engine)) == stored
     with engine.connect() as conn:
         dates = {str(r[0])[:10] for r in conn.execute(text("SELECT report_date FROM institutional_holdings"))}
     assert dates == {REPORT.isoformat()}
+
+
+def test_an_undated_amendment_that_names_no_quarter_withholds_the_newest_only(engine, edgar):
+    older, older_filed = s.quarter_dates(1)
+    edgar.add(s.CIK_ALPHA, s.Filing("A-1", older_filed, older, PEER_B))
+    _amend(edgar, "A-0N", ROOT, "NEW HOLDINGS", index_report_date=False, fail="503", fail_on="cover")
+    result = _run(engine)
+    assert len(result.withheld) == 1 and result.withheld[0].startswith(REPORT.isoformat())
+    with engine.connect() as conn:
+        dates = {str(r[0])[:10] for r in conn.execute(text("SELECT report_date FROM institutional_holdings"))}
+    assert dates == {older.isoformat()}
+
+
+def test_a_restatement_that_reads_short_is_withheld(engine, edgar):
+    _amend(edgar, "A-0R", {**PEER_A, **ROOT}, "RESTATEMENT", infotable="truncated")
+    assert _run(engine).status == "withheld"
+    assert _stored(engine) == {}
 
 
 def test_an_option_listed_on_both_counts_once():

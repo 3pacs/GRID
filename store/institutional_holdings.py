@@ -13,19 +13,19 @@ or CIK they were later relabelled to. Nothing here changes a stored row.
 
 from __future__ import annotations
 
-from datetime import date
-
 PLACEHOLDER_SOURCE = "sec_13f_curated"
-PLACEHOLDER_REPORT_DATE = date(2024, 12, 31)
-#: The six invented position values, one per manager. For readers of a table
-#: that was derived from the rows and kept only the value.
-PLACEHOLDER_VALUES_USD: tuple[int, ...] = (
-    100_000_000, 2_000_000_000, 2_500_000_000, 3_000_000_000, 5_000_000_000, 6_000_000_000,
+
+_IS_PLACEHOLDER = (
+    "(COALESCE(h.source, '') = '" + PLACEHOLDER_SOURCE + "' "
+    "AND COALESCE(h.value_usd = 100 * h.shares_held, FALSE))"
 )
 
 #: ``FROM`` item with every column of ``institutional_holdings`` and no placeholder row.
 REPORTED_HOLDINGS = (
-    "(SELECT h.* FROM institutional_holdings h WHERE NOT ("
-    "COALESCE(h.source, '') = '" + PLACEHOLDER_SOURCE + "' "
-    "AND COALESCE(h.value_usd = 100 * h.shares_held, FALSE))) reported_holdings"
+    "(SELECT h.* FROM institutional_holdings h WHERE NOT " + _IS_PLACEHOLDER + ") reported_holdings"
+)
+#: The placeholder rows alone, to recognise what was derived from them. Delete
+#: the derived rows first if these are ever deleted.
+PLACEHOLDER_HOLDINGS = (
+    "(SELECT h.* FROM institutional_holdings h WHERE " + _IS_PLACEHOLDER + ") placeholder_holdings"
 )

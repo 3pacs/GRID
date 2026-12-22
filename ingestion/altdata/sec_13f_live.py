@@ -392,6 +392,10 @@ class LatestFiling:
             entries, when one of them is an amendment. Empty otherwise. The
             index does not say what kind of amendment it is, so this filing
             alone may not be the quarter's holdings.
+        undated_amendments: Amendments EDGAR lists with no report date that
+            were filed on or after this quarter's filing, so any of them may
+            amend it. ``latest_quarter`` in each is the newest quarter on file
+            when it was filed.
     """
 
     accession: str
@@ -399,6 +403,18 @@ class LatestFiling:
     report_date: date
     form: str
     quarter_filings: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+    undated_amendments: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+
+
+def _index_entry(filing: LatestFiling) -> dict[str, Any]:
+    """``filing`` in the shape the ETF-flows writer's amendment rules read."""
+    return {
+        "accession": filing.accession,
+        "filing_date": filing.filing_date.isoformat(),
+        "report_date": filing.report_date.isoformat(),
+        "form": filing.form,
+        "is_amendment": filing.form.endswith("/A"),
+    }
 
 
 def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
@@ -418,8 +434,8 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     quarter's holdings, because NEW HOLDINGS lists only added positions. So
     a quarter with an amendment carries all its filings in
     ``quarter_filings`` for the caller to settle from the cover pages. An
-    amendment with no ``reportDate`` is skipped: its filing date is not a
-    quarter.
+    amendment with no ``reportDate`` is not a quarter of its own: every quarter
+    it may amend carries it in ``undated_amendments``.
 
     Returns:
         Filings sorted newest ``report_date`` first. Empty list if the
@@ -434,6 +450,7 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     report_dates: list[str] = recent.get("reportDate", [])
 
     by_report_date: dict[date, list[LatestFiling]] = {}
+    undated: list[LatestFiling] = []
     for i, form in enumerate(forms):
         if form not in ("13F-HR", "13F-HR/A"):
             continue
@@ -445,30 +462,29 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
             continue
         if rd is None:
             if form.endswith("/A"):
-                log.warning(
-                    "13F CIK={c}: skipping amendment {a}, EDGAR's index gives no report date",
-                    c=cik, a=accession,
-                )
+                undated.append(LatestFiling(accession=accession, filing_date=fd, report_date=fd, form=form))
                 continue
             rd = fd
         by_report_date.setdefault(rd, []).append(
             LatestFiling(accession=accession, filing_date=fd, report_date=rd, form=form)
         )
 
+    first_filed = {rd: min(f.filing_date for f in filings) for rd, filings in by_report_date.items()}
+    may_amend: dict[date, list[dict[str, Any]]] = {}
+    for amendment in undated:
+        quarters = [rd for rd, filed in first_filed.items() if filed <= amendment.filing_date]
+        for rd in quarters:
+            may_amend.setdefault(rd, []).append({**_index_entry(amendment), "latest_quarter": max(quarters)})
+
     latest: list[LatestFiling] = []
-    for filings in by_report_date.values():
+    for rd, filings in by_report_date.items():
         last = max(filings, key=lambda f: (f.filing_date, f.form.endswith("/A"), f.accession))
-        if any(f.form.endswith("/A") for f in filings):
-            last = replace(last, quarter_filings=tuple(
-                {
-                    "accession": f.accession,
-                    "filing_date": f.filing_date.isoformat(),
-                    "report_date": f.report_date.isoformat(),
-                    "form": f.form,
-                    "is_amendment": f.form.endswith("/A"),
-                }
-                for f in filings
-            ))
+        if rd in may_amend or any(f.form.endswith("/A") for f in filings):
+            last = replace(
+                last,
+                quarter_filings=tuple(_index_entry(f) for f in filings),
+                undated_amendments=tuple(may_amend.get(rd, ())),
+            )
         latest.append(last)
     return sorted(latest, key=lambda f: f.report_date, reverse=True)
 
@@ -818,7 +834,7 @@ class SEC13FLiveIngestor:
         return results
 
     def _read_amended_quarter(
-        self, cik: str, filing: LatestFiling,
+        self, cik: str, filing: LatestFiling, covers: dict[str, tuple[str | None, str, date | None]],
     ) -> tuple[LatestFiling, list[dict[str, Any]]] | str:
         """``(standing filing, its full positions)``, or why the quarter is unknown.
 
@@ -830,18 +846,35 @@ class SEC13FLiveIngestor:
         cannot be read in full, or two filings that state one position
         differently leave the quarter unknown. It is never taken from the
         original or from the amendment alone.
+
+        An amendment the index gives no report date takes its quarter from its
+        cover. When the cover does not say, the newest quarter on file when it
+        was filed is unknown. ``covers`` keeps what was read for this filer.
         """
         reader = _FilingReader()
+
+        def cover(entry: dict[str, Any], report_date: date | None) -> tuple[str | None, str, date | None]:
+            accession = entry["accession"]
+            if accession not in covers:
+                time.sleep(_EDGAR_RATE_DELAY)
+                covers[accession] = reader._classify_13f_amendment(cik, accession, report_date)
+            return covers[accession]
+
         entries = [dict(e) for e in filing.quarter_filings]
-        for entry in entries:
-            if not entry["is_amendment"]:
-                continue
+        for undated in filing.undated_amendments:
+            _type, how, period = cover(undated, None)
+            if period == filing.report_date:
+                entries.append({**undated, "report_date": period.isoformat()})
+            elif period is None and undated["latest_quarter"] == filing.report_date:
+                return f"{undated['accession']} amends an unknown quarter: {how}"
+        if not any(e["is_amendment"] for e in entries):
             time.sleep(_EDGAR_RATE_DELAY)
-            amendment_type, how, _period = reader._classify_13f_amendment(
-                cik, entry["accession"], filing.report_date)
-            entry["amendment_type"] = amendment_type
-            if amendment_type is None:
-                entry["classification_reason"] = how
+            return filing, fetch_infotable(cik, filing)
+        for entry in entries:
+            if entry["is_amendment"]:
+                entry["amendment_type"], how, _period = cover(entry, filing.report_date)
+                if entry["amendment_type"] is None:
+                    entry["classification_reason"] = how
 
         selected = _flows_13f._select_latest_filings_by_report_date(entries)
         if not selected:
@@ -849,18 +882,16 @@ class SEC13FLiveIngestor:
         standing = _flows_13f._as_amended_filing(selected[0])
         if standing.get("amendment_classification") == _flows_13f.UNCLASSIFIED_AMENDMENT:
             return f"{selected[0]['accession']} unclassified amendment: {selected[0]['classification_reason']}"
+        time.sleep(_EDGAR_RATE_DELAY)
+        snapshot = reader._read_filing_snapshot(cik, standing)
+        if not snapshot.complete:
+            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
         settled = LatestFiling(
             accession=standing["accession"],
             filing_date=date.fromisoformat(standing["filing_date"]),
             report_date=filing.report_date,
             form=standing["form"],
         )
-        time.sleep(_EDGAR_RATE_DELAY)
-        if "standing_filing" not in standing:
-            return settled, fetch_infotable(cik, settled)
-        snapshot = reader._read_filing_snapshot(cik, standing)
-        if not snapshot.complete:
-            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
         return settled, [
             {
                 "name_of_issuer": h["name"],
@@ -943,6 +974,7 @@ class SEC13FLiveIngestor:
         positions_matched = 0
         rows_written = 0
         withheld: list[str] = []
+        covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
         for filing in new_filings:
             log.info(
@@ -956,7 +988,7 @@ class SEC13FLiveIngestor:
             # the submissions request that list_recent_13f_filings() just
             # made, with no delay between them.
             if filing.quarter_filings:
-                settled = self._read_amended_quarter(filer.cik, filing)
+                settled = self._read_amended_quarter(filer.cik, filing, covers)
                 if isinstance(settled, str):
                     log.warning(
                         "13F CIK={c}: withholding report={r}, its amendments are not settled ({w})",
