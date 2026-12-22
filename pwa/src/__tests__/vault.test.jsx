@@ -31,6 +31,8 @@ describe('Vault view async data', () => {
         api.vaultDashboard.mockReset();
         api.vaultSearch.mockReset();
         api.vaultActions.mockReset();
+        api.vaultChangeStatus.mockReset();
+        api.vaultSync.mockReset();
         api.vaultDashboard.mockResolvedValue({ review_items: [] });
     });
 
@@ -138,5 +140,65 @@ describe('Vault view async data', () => {
         fireEvent.click(await screen.findByText('Pipeline idea'));
 
         expect(await screen.findByText('Activity log unavailable')).toBeInTheDocument();
+    });
+
+    it('keeps a review item and says so when Approve fails, then clears the message on success', async () => {
+        api.vaultNotes.mockResolvedValue({ notes: [], total: 0 });
+        api.vaultDashboard.mockResolvedValue({
+            review_items: [{ id: 'r1', title: 'Gamma idea', domain: 'alpha', priority: 'high' }],
+        });
+        api.vaultChangeStatus.mockResolvedValueOnce(FAILED);
+
+        render(<Vault />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
+
+        expect(await screen.findByText('Could not mark "Gamma idea" as approved')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.getByText('Gamma idea')).toBeInTheDocument();
+        expect(api.vaultChangeStatus).toHaveBeenCalledWith('r1', 'approved');
+        expect(api.vaultNotes).toHaveBeenCalledTimes(1);
+        expect(api.vaultDashboard).toHaveBeenCalledTimes(1);
+
+        api.vaultChangeStatus.mockResolvedValueOnce({ id: 'r1', status: 'approved', updated: true });
+        fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+        await waitFor(() => expect(api.vaultDashboard).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText(/Could not mark/)).not.toBeInTheDocument();
+    });
+
+    it('says a failed Archive in the open note, and drops the message when another note is opened', async () => {
+        const note = (id, title) => ({ id, title, domain: 'pipeline', status: 'inbox', vault_path: `pipeline/${id}.md` });
+        api.vaultNotes.mockResolvedValue({ notes: [note('n1', 'First idea'), note('n2', 'Second idea')], total: 2 });
+        api.vaultActions.mockResolvedValue({ actions: [] });
+        api.vaultChangeStatus.mockResolvedValueOnce(FAILED);
+
+        render(<Vault />);
+        fireEvent.click(await screen.findByText('First idea'));
+        fireEvent.click(await screen.findByRole('button', { name: 'Archive' }));
+
+        expect(await screen.findByText('Could not mark "First idea" as archived')).toBeInTheDocument();
+        expect(api.vaultNotes).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByText('Second idea'));
+        await waitFor(() => expect(screen.queryByText(/Could not mark/)).not.toBeInTheDocument());
+    });
+
+    it('says a failed sync, reloads nothing and frees the button', async () => {
+        api.vaultNotes.mockResolvedValue({ notes: [], total: 0 });
+        api.vaultSync.mockResolvedValueOnce(FAILED);
+
+        render(<Vault />);
+        await screen.findByText('No notes found');
+        fireEvent.click(screen.getByRole('button', { name: 'Sync Now' }));
+
+        expect(await screen.findByText('Vault sync failed')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Sync Now' })).not.toBeDisabled();
+        expect(api.vaultNotes).toHaveBeenCalledTimes(1);
+
+        api.vaultSync.mockResolvedValueOnce({ triggered: true, result: {} });
+        fireEvent.click(screen.getByRole('button', { name: 'Sync Now' }));
+        await waitFor(() => expect(api.vaultNotes).toHaveBeenCalledTimes(2));
+        expect(await screen.findByRole('button', { name: 'Sync Now' })).not.toBeDisabled();
+        expect(screen.queryByText('Vault sync failed')).not.toBeInTheDocument();
     });
 });

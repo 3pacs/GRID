@@ -7,7 +7,7 @@ import ViewHelp from '../components/ViewHelp.jsx';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
-import { requireApi } from '../utils/apiResult.js';
+import { apiErrorMessage, isApiError, requireApi } from '../utils/apiResult.js';
 
 const stateColors = {
     PRODUCTION: '#1A7A4A', STAGING: '#1A6EBF', SHADOW: '#8A6000',
@@ -81,22 +81,24 @@ export default function Models() {
 
     const handleTransition = async (modelId, newState) => {
         try {
-            await api.transitionModel(modelId, { new_state: newState, reason: 'PWA operator' });
+            const result = await api.transitionModel(modelId, { new_state: newState, reason: 'PWA operator' });
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
             addNotification('success', `Model transitioned to ${newState}`);
             loadModels();
         } catch (err) {
-            addNotification('error', err.message || 'Transition failed');
+            addNotification('error', `Transition to ${newState} failed: ${apiErrorMessage(err)}`);
         }
         setConfirmAction(null);
     };
 
     const handleKill = async (modelId) => {
         try {
-            await api.transitionModel(modelId, { new_state: 'RETIRED', reason: 'Kill switch' });
+            const result = await api.transitionModel(modelId, { new_state: 'RETIRED', reason: 'Kill switch' });
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
             addNotification('success', 'Model retired');
             loadModels();
         } catch (err) {
-            addNotification('error', err.message || 'Kill failed');
+            addNotification('error', `Model was not retired: ${apiErrorMessage(err)}`);
         }
     };
 
@@ -224,7 +226,7 @@ export default function Models() {
                                             Retire
                                         </button>
                                         {state === 'PRODUCTION' && (
-                                            <div style={{ marginTop: '12px' }}>
+                                            <div style={{ marginTop: '12px' }} onClick={e => e.stopPropagation()}>
                                                 <KillSwitch modelId={m.id} modelName={m.name} onKill={handleKill} />
                                             </div>
                                         )}
