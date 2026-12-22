@@ -1,0 +1,459 @@
+{
+  "alerts/push_notify.py": {
+    "{safe_col}": [1, "checked-name"],
+    "{set_clauses}": [1, "checked-name"]
+  },
+  "analysis/desk_brief_sources.py": {
+    "{', '.join(columns)} {table}": [1, "checked-name"],
+    "{table}": [1, "checked-name"]
+  },
+  "analysis/factory_options.py": {
+    "{'adjusted' if adjusted_col else 'null'}": [1, "constant"],
+    "{'published' if published_col else 'null'}": [1, "constant"],
+    "{cols}": [1, "constant"],
+    "{name}": [1, "constant"],
+    "{qs}": [1, "bind-names"]
+  },
+  "analysis/money_flow_engine/layer_corporate.py": {
+    "{calendar_dated_leftover_sql()}": [1, "constant"]
+  },
+  "analysis/research_findings.py": {
+    "{where}": [1, "clauses"]
+  },
+  "analysis/thesis_scorer.py": {
+    "{conditions}": [1, "bind-names"],
+    "{peace_cond}": [1, "bind-names"]
+  },
+  "api/gamma_band_store.py": {
+    "{table} {op} {op} {table}": [1, "constant"],
+    "{table} {table} {table} {key}": [1, "constant"]
+  },
+  "api/routers/actor_news_api.py": {
+    "{identifier}": [1, "checked-name"]
+  },
+  "api/routers/agent_report_reads.py": {
+    "{where}": [1, "clauses"]
+  },
+  "api/routers/canvas.py": {
+    "{col} {param_name}": [3, "checked-name"]
+  },
+  "api/routers/celestial.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "api/routers/chat.py": {
+    "{cutoff_expr}": [2, "constant"],
+    "{cutoff_expr} {kw_clauses}": [1, "bind-names"]
+  },
+  "api/routers/config.py": {
+    "{table} {set_clause} {id_col}": [1, "checked-name"]
+  },
+  "api/routers/dad.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "api/routers/explain.py": {
+    "{identifier}": [1, "checked-name"]
+  },
+  "api/routers/feed.py": {
+    "{type_clause}": [1, "clauses"],
+    "{type_clause} {entity_clause}": [1, "clauses"]
+  },
+  "api/routers/flows.py": {
+    "{i}": [6, "bind-names"]
+  },
+  "api/routers/gamma_watch.py": {
+    "{columns[stream]} {stream}": [1, "checked-name"]
+  },
+  "api/routers/intelligence_search.py": {
+    "{type_clause}": [2, "clauses"]
+  },
+  "api/routers/mcp_export.py": {
+    "{col} {col}": [1, "checked-name"]
+  },
+  "api/routers/oracle.py": {
+    "{['dedup_keep = TRUE'] + where_clauses}": [1, "clauses"]
+  },
+  "api/routers/surfacer.py": {
+    "{prediction_type_expr} {VISIBLE_ORACLE_PREDICTIONS}": [1, "clauses"]
+  },
+  "api/routers/vault.py": {
+    "{_NOTE_COLS}": [1, "constant"],
+    "{_NOTE_COLS} {domain_clause}": [1, "clauses"],
+    "{_NOTE_COLS} {where}": [1, "clauses"],
+    "{domain_clause}": [1, "clauses"],
+    "{where}": [3, "clauses"]
+  },
+  "api/routers/watchlist_analysis.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "api/routers/watchlist_helpers.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "api/routers/watchlist_overview.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "autoagent/tasks/grid-signal-eog/files/grid_bridge.py": {
+    "{days} {conditions}": [1, "as-text"]
+  },
+  "evaluation/edge_report.py": {
+    "{feed_source_id_sql('s.source_id')}": [1, "constant"],
+    "{schema}": [1, "checked-name"]
+  },
+  "inference/timesfm_service.py": {
+    "{FORECAST_TTL_HOURS}": [1, "constant"]
+  },
+  "ingestion/altdata/quiverquant_transactions.py": {
+    "{COMMIT_TIMEOUT_MS}": [1, "constant"],
+    "{LOCK_TIMEOUT_MS}": [1, "constant"],
+    "{STATEMENT_TIMEOUT_MS}": [1, "constant"]
+  },
+  "ingestion/altdata/trending_news.py": {
+    "{where}": [1, "clauses"]
+  },
+  "ingestion/flow_materializer.py": {
+    "{_DDL_LOCK_TIMEOUT}": [1, "constant"]
+  },
+  "intelligence/actors/universe.py": {
+    "{table} {cols}": [1, "internal-name"],
+    "{tbl}": [1, "constant"]
+  },
+  "intelligence/actors/universe_store.py": {
+    "{_METRIC_SELECT}": [4, "constant"],
+    "{column} {column}": [1, "checked-name"],
+    "{join} {match} {group_clause}": [2, "clauses"],
+    "{match}": [2, "clauses"],
+    "{merged_col}": [1, "constant"],
+    "{where}": [2, "clauses"]
+  },
+  "intelligence/adapters/trust_scorer_adapter.py": {
+    "{feed_source_id_sql('source_id')}": [1, "constant"]
+  },
+  "intelligence/business_news_parser.py": {
+    "{where_clause}": [1, "clauses"]
+  },
+  "intelligence/deal_detector.py": {
+    "{where_clause}": [1, "clauses"]
+  },
+  "intelligence/dollar_flows.py": {
+    "{contract_check_sql(stype, dialect)}": [1, "constant"],
+    "{i}": [1, "bind-names"]
+  },
+  "intelligence/dune_smart_money.py": {
+    "{clause}": [2, "clauses"]
+  },
+  "intelligence/freshness_guard.py": {
+    "{placeholders}": [1, "bind-names"]
+  },
+  "intelligence/fundamental_divergence.py": {
+    "{i}": [1, "bind-names"]
+  },
+  "intelligence/global_levers.py": {
+    "{_feed_source_id_sql('source_id')}": [1, "constant"]
+  },
+  "intelligence/icij_linker.py": {
+    "{min_similarity}": [1, "number"]
+  },
+  "intelligence/lever_pullers.py": {
+    "{_IDENTITY_SQL}": [2, "constant"],
+    "{_IDENTITY_SQL} {_IDENTITY_SQL}": [1, "constant"],
+    "{_IDENTITY_SQL} {order}": [1, "clauses"]
+  },
+  "intelligence/miss_population.py": {
+    "{_RECORDED_SQL[source]} {from_where}": [1, "clauses"],
+    "{_source(source).record_key}": [1, "constant"],
+    "{col}": [1, "constant"],
+    "{col} {from_where}": [1, "clauses"],
+    "{col} {from_where} {col}": [2, "clauses"],
+    "{from_where}": [1, "clauses"]
+  },
+  "intelligence/news_momentum.py": {
+    "{where_clause}": [1, "clauses"]
+  },
+  "intelligence/post_query_scanner.py": {
+    "{placeholders}": [1, "bind-names"]
+  },
+  "intelligence/postmortem.py": {
+    "{alias} {VISIBLE_ORACLE_PREDICTIONS} {bound} {bound}": [1, "internal-name"],
+    "{records_from}": [1, "clauses"]
+  },
+  "intelligence/reasoning_bank.py": {
+    "{n}": [1, "bind-names"],
+    "{score_expr}": [2, "bind-names"]
+  },
+  "intelligence/runtime_schema.py": {
+    "{quoted_publication}": [1, "checked-name"]
+  },
+  "intelligence/sec_filing_extractor.py": {
+    "{where_clause}": [1, "clauses"]
+  },
+  "intelligence/self_learning_loop.py": {
+    "{int(limit)}": [1, "number"]
+  },
+  "intelligence/sleuth.py": {
+    "{_IDENTITY_SQL} {_IDENTITY_SQL} {_IDENTITY_SQL} {_IDENTITY_SQL}": [1, "constant"]
+  },
+  "intelligence/spider/graph_engine.py": {
+    "{degree_expr} {source_expr}": [1, "constant"]
+  },
+  "intelligence/thesis_schema.py": {
+    "{quoted}": [1, "checked-name"]
+  },
+  "intelligence/trust_scorer.py": {
+    "{_not_qq_gov_leftover('s.')}": [2, "constant"],
+    "{_not_qq_gov_leftover()}": [1, "constant"],
+    "{feed_source_id_sql('source_id')}": [1, "constant"]
+  },
+  "knowledge/tree.py": {
+    "{score_expr} {score_expr}": [1, "bind-names"],
+    "{where}": [2, "clauses"]
+  },
+  "mcp_server.py": {
+    "{where}": [1, "clauses"]
+  },
+  "migrations/proposed/gamma_watch_p1_20260928.py": {
+    "{table}": [1, "constant"]
+  },
+  "migrations/versions/actor_universe_20261106.py": {
+    "{name}": [2, "internal-name"],
+    "{name} {definition}": [2, "internal-name"],
+    "{table}": [1, "constant"]
+  },
+  "migrations/versions/actors_provenance_columns_0922.py": {
+    "{_LOCK_TIMEOUT}": [1, "constant"],
+    "{_STATEMENT_TIMEOUT}": [1, "constant"]
+  },
+  "migrations/versions/f1a2b3c4d5e6_capital_flow_tables.py": {
+    "{table}": [1, "constant"]
+  },
+  "migrations/versions/op_scored_at_idx_20261129.py": {
+    "{INDEX_NAME}": [2, "constant"],
+    "{INDEX_NAME} {DEFINITION}": [1, "constant"],
+    "{LOCK_WAIT}": [2, "constant"],
+    "{STATEMENT_WAIT}": [2, "constant"]
+  },
+  "migrations/versions/oracle_pred_nullable_0918.py": {
+    "{_LOCK_TIMEOUT}": [1, "constant"],
+    "{_STATEMENT_TIMEOUT}": [1, "constant"],
+    "{col}": [3, "constant"]
+  },
+  "migrations/versions/people_events_v2_20261001.py": {
+    "{channel_list}": [1, "constant"],
+    "{immutable_checks} {strong}": [1, "constant"]
+  },
+  "migrations/versions/snapshot_actor_col_20260914.py": {
+    "{BUILD_LOCK_TIMEOUT}": [2, "constant"],
+    "{BUILD_STATEMENT_TIMEOUT}": [1, "constant"],
+    "{NEW_BTREE_INDEX}": [1, "constant"],
+    "{NEW_BTREE_INDEX} {PREDICATE}": [1, "constant"],
+    "{NEW_TRGM_INDEX}": [1, "constant"],
+    "{NEW_TRGM_INDEX} {PREDICATE}": [1, "constant"],
+    "{name}": [1, "constant"]
+  },
+  "migrations/versions/snapshot_actor_index_20260912.py": {
+    "{BTREE_INDEX}": [1, "constant"],
+    "{BTREE_INDEX} {ACTOR_EXPR} {PREDICATE}": [1, "constant"],
+    "{BUILD_LOCK_TIMEOUT}": [2, "constant"],
+    "{BUILD_STATEMENT_TIMEOUT}": [1, "constant"],
+    "{TRGM_INDEX}": [1, "constant"],
+    "{TRGM_INDEX} {ACTOR_EXPR} {PREDICATE}": [1, "constant"],
+    "{name}": [1, "constant"]
+  },
+  "migrations/versions/yf_latest_daily_vintage_20261019.py": {
+    "{UNIQUE_INDEX_NAME} {VIEW_NAME}": [1, "constant"],
+    "{VIEW_NAME}": [2, "constant"],
+    "{VIEW_NAME} {build_select_sql(tickers)}": [1, "internal-name"]
+  },
+  "migrations/versions/yf_latest_vintage_scan_20261026.py": {
+    "{VIEW_NAME}": [2, "constant"],
+    "{VIEW_NAME} {build_select_sql(tickers)}": [1, "internal-name"]
+  },
+  "oracle/engine.py": {
+    "{scored_at_index.INDEX_NAME} {scored_at_index.DEFINITION}": [1, "constant"],
+    "{verdict_col} {verdict_col}": [2, "internal-name"]
+  },
+  "oracle/model_factory.py": {
+    "{col_name} {col_def}": [1, "constant"],
+    "{where}": [1, "clauses"]
+  },
+  "oracle/prediction_context.py": {
+    "{registry_table}": [1, "constant"]
+  },
+  "oracle/scoreboard.py": {
+    "{_RESCORED_SOURCE.replace('<batches>', where)}": [1, "bind-names"],
+    "{_STORED_SOURCE}": [1, "constant"],
+    "{where}": [1, "bind-names"]
+  },
+  "oracle/trace_evolver.py": {
+    "{miss_on_or_after_sql(':cutoff')}": [1, "constant"]
+  },
+  "orchestration/event_bus.py": {
+    "{node_filter}": [1, "clauses"],
+    "{type_filter}": [1, "clauses"]
+  },
+  "paper_log/gex_levels/db.py": {
+    "{DB_STATEMENT_TIMEOUT}": [1, "constant"]
+  },
+  "scripts/age_fast_sync.py": {
+    "{cypher}": [2, "as-text"]
+  },
+  "scripts/auto_improve_from_postmortems.py": {
+    "{logical_miss_postmortems_sql('TRUE')}": [1, "constant"],
+    "{logical_miss_postmortems_sql(miss_on_or_after_sql(\"NOW() - INTERVAL '24 hours'\"))}": [1, "constant"],
+    "{logical_miss_postmortems_sql(miss_on_or_after_sql(\"NOW() - INTERVAL '30 days'\"))}": [2, "constant"],
+    "{logical_miss_postmortems_sql(miss_on_or_after_sql(\"NOW() - INTERVAL '7 days'\"))}": [1, "constant"],
+    "{logical_miss_postmortems_sql(miss_on_or_after_sql('CAST(:cutoff AS date)'))} {logical_miss_postmortems_sql(miss_on_or_after_sql('CAST(:cutoff AS date)'))}": [1, "constant"]
+  },
+  "scripts/backfill_actor_provenance.py": {
+    "{lock_timeout}": [1, "internal-name"],
+    "{statement_timeout}": [1, "internal-name"]
+  },
+  "scripts/backfill_catalyst_tickers.py": {
+    "{int(limit)}": [1, "number"]
+  },
+  "scripts/backfill_oracle_prediction_context.py": {
+    "{where}": [1, "clauses"]
+  },
+  "scripts/connect_dots_v2.py": {
+    "{seconds}": [1, "number"]
+  },
+  "scripts/dedupe_wealth_flows.py": {
+    "{INDEX_NAME} {TABLE} {', '.join(INDEX_EXPRESSIONS)}": [1, "constant"],
+    "{_COLUMNS} {_COLUMNS} {backup_table}": [1, "checked-name"],
+    "{_KEY}": [2, "constant"],
+    "{_ROW_TEXT_SQL} {from_sql}": [1, "internal-name"],
+    "{backup_table}": [4, "checked-name"],
+    "{backup_table} {_DUPLICATE_IDS_SQL}": [1, "checked-name"],
+    "{conn.execute(text(_QUALIFIED_INDEX_SQL), {'name': INDEX_NAME}).scalar()}": [1, "internal-name"]
+  },
+  "scripts/enrich_connections.py": {
+    "{_ENRICH_STATEMENT_TIMEOUT_MS}": [1, "constant"]
+  },
+  "scripts/evaluate_gem_outcomes.py": {
+    "{int(limit)}": [1, "number"]
+  },
+  "scripts/evaluate_signals.py": {
+    "{predicate}": [1, "clauses"]
+  },
+  "scripts/graph_analytics.py": {
+    "{placeholders}": [1, "bind-names"],
+    "{table}": [3, "checked-name"]
+  },
+  "scripts/hermes_data_integrity.py": {
+    "{spec['signal']} {name}": [1, "constant"]
+  },
+  "scripts/hermes_fixers.py": {
+    "{frequency_expr}": [1, "clauses"]
+  },
+  "scripts/hermes_health.py": {
+    "{update_frequency_expr}": [1, "clauses"]
+  },
+  "scripts/hermes_repair_store.py": {
+    "{EVENT_TABLE}": [1, "constant"],
+    "{EVENT_TABLE} {EVENT_TABLE}": [1, "constant"],
+    "{EVENT_TABLE} {where}": [1, "internal-name"],
+    "{int(LOCK_TIMEOUT_MS)}": [1, "number"],
+    "{int(STATEMENT_TIMEOUT_MS)}": [1, "number"]
+  },
+  "scripts/miss_population_parity.py": {
+    "{_REASON_SQL[source]} {_TABLE[source]}": [1, "constant"],
+    "{after_from}": [1, "clauses"],
+    "{before_sql}": [1, "constant"]
+  },
+  "scripts/news_to_signals.py": {
+    "{tbl}": [1, "constant"]
+  },
+  "scripts/parse_edgar.py": {
+    "{(cur.mogrify('(%s,%s,%s,%s,%s,%s,%s)', row).decode() for row in batch)}": [1, "bind-names"]
+  },
+  "scripts/parse_gdelt.py": {
+    "{(cur.mogrify('(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)', row).decode() for row in batch)}": [1, "bind-names"]
+  },
+  "scripts/populate_milestones.py": {
+    "{tbl}": [1, "constant"]
+  },
+  "scripts/raw_series_logical_dedupe.py": {
+    "{where_sql}": [2, "clauses"]
+  },
+  "scripts/rebuild_gdelt_history.py": {
+    "{RS_LEGACY_TABLE}": [3, "constant"],
+    "{SUMMARY_LEGACY_TABLE}": [3, "constant"]
+  },
+  "scripts/rederive_dollar_flows_etf_legacy.py": {
+    "{', '.join(_COLUMNS)}": [1, "constant"],
+    "{', '.join(_COLUMNS)} {ETF_FLOW_CONTRACT_CHECK_SQL}": [1, "constant"],
+    "{ETF_FLOW_CONTRACT_CHECK_SQL}": [1, "constant"],
+    "{ETF_FLOW_CONTRACT_CONSTRAINT}": [1, "constant"]
+  },
+  "scripts/refresh_yf_latest_vintage.py": {
+    "{VIEW_NAME}": [1, "constant"]
+  },
+  "scripts/repair_dollar_flows_stored_contract.py": {
+    "{', '.join(_COLUMNS)}": [1, "constant"],
+    "{', '.join(_COLUMNS)} {DOLLAR_FLOWS_CONTRACT_CHECK_SQL}": [1, "constant"],
+    "{DOLLAR_FLOWS_CONTRACT_CHECK_SQL}": [1, "constant"],
+    "{DOLLAR_FLOWS_CONTRACT_CONSTRAINT}": [1, "constant"]
+  },
+  "scripts/repair_etf_flow_partial_bars.py": {
+    "{SNAPSHOT_ISOLATION}": [1, "constant"]
+  },
+  "scripts/rescore_misclassified_signal_sources.py": {
+    "{_RESET_STATEMENT_TIMEOUT}": [1, "constant"],
+    "{where}": [3, "clauses"]
+  },
+  "scripts/run_analytics_snapshots.py": {
+    "{self._timeout}": [1, "internal-name"]
+  },
+  "scripts/run_capital_flow_rollups.py": {
+    "{ttm_statement_sql()}": [1, "constant"]
+  },
+  "scripts/signal_replay_backtest.py": {
+    "{feed_source_id_sql('source_id')}": [1, "constant"]
+  },
+  "scripts/signal_taxonomy.py": {
+    "{col}": [1, "constant"]
+  },
+  "scripts/storage_curator.py": {
+    "{table}": [1, "internal-name"]
+  },
+  "scripts/sync_actors_to_age.py": {
+    "{cypher}": [2, "as-text"],
+    "{limit}": [2, "number"],
+    "{r['id']} {name} {r.get('tier', 'unknown')} {r.get('category', 'unknown')} {float(r.get('influence_score') or 0)}": [1, "as-text"]
+  },
+  "scripts/worker.py": {
+    "{id_col} {table}": [1, "checked-name"],
+    "{order_col}": [1, "checked-name"],
+    "{ts_col}": [2, "checked-name"]
+  },
+  "store/astrogrid.py": {
+    "{mode_filter} {order}": [1, "clauses"],
+    "{self._effective_scores_sql()}": [3, "checked-name"],
+    "{self._effective_scores_sql()} {self.schema} {' AND '.join(filters)}": [1, "clauses"],
+    "{self._effective_scores_sql()} {self.schema} {where_sql}": [1, "clauses"],
+    "{self.schema}": [25, "checked-name"],
+    "{self.schema} {self._effective_scores_sql()}": [1, "checked-name"],
+    "{self.schema} {self._effective_scores_sql()} {self.schema} {self.schema} {self.schema} {where_sql} {self.schema} {self.schema}": [1, "clauses"],
+    "{self.schema} {self.schema}": [1, "checked-name"],
+    "{self.schema} {self.schema} {_legacy_spy_score_predicate('ps', 'pr')}": [1, "checked-name"],
+    "{self.schema} {self.schema} {self._effective_scores_sql()}": [3, "checked-name"],
+    "{self.schema} {self.schema} {self.schema}": [1, "checked-name"],
+    "{self.schema} {where_sql}": [1, "clauses"]
+  },
+  "store/graph.py": {
+    "{metric} {table} {metric}": [1, "checked-name"],
+    "{self.GRAPH_NAME} {query}": [1, "as-text"],
+    "{self.GRAPH_NAME} {query} {col_defs}": [1, "as-text"],
+    "{table}": [3, "checked-name"],
+    "{table} {table}": [1, "checked-name"]
+  },
+  "store/options_provenance.py": {
+    "{row}": [1, "constant"],
+    "{row} {row} {day_column}": [1, "constant"]
+  },
+  "store/people_events.py": {
+    "{'\\n'.join(filters)}": [2, "clauses"]
+  },
+  "valuation/milestones.py": {
+    "{set_clause}": [1, "clauses"],
+    "{where}": [1, "clauses"]
+  }
+}
