@@ -56,6 +56,8 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
+from intelligence.actor_identity import is_placeholder_ticker
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 SEC_COMPANY_TICKERS = "https://www.sec.gov/files/company_tickers.json"
@@ -389,7 +391,7 @@ def _profile_name_map(engine: Any) -> dict[str, str]:
             for row in rows:
                 norm = normalize_sponsor_name(row[1])
                 tk = str(row[0] or "").strip().upper()
-                if norm and tk:
+                if norm and not is_placeholder_ticker(tk):
                     out.setdefault(norm, tk)
         except Exception as exc:  # noqa: BLE001
             log.warning("sponsor_resolver: company_profiles names unavailable: {e}", e=str(exc))
@@ -496,6 +498,8 @@ def _cache_get(engine: Any, norm: str) -> ResolvedSponsor | None:
     confidence = float(row[2] or 0.0)
     resolved_at = row[3]
     notes = row[4]
+    if ticker is not None and is_placeholder_ticker(ticker, listed=True):
+        return None  # a stored "NONE" is no answer: resolve again and overwrite it
     if ticker is None and source not in ("non_industry", "curated"):
         # Negative, non-structural answer: retry after the TTL.
         if isinstance(resolved_at, datetime):
@@ -560,15 +564,15 @@ def _parse_llm_ticker(answer: str | None, sec: frozenset[str] | set[str] | None 
         return None
     tokens = [t.strip().strip("$`'\"*.,;:()[]").upper() for t in str(answer).strip().split()]
     tokens = [t for t in tokens if t]
-    if not tokens or tokens[0] == "NONE":
-        return None
+    if not tokens or is_placeholder_ticker(tokens[0]) or "NONE" in tokens:
+        return None  # also "It is NONE": "IT" is a listed ticker
     if sec:
         for t in tokens:
             if t in sec:
                 return t
         return None
     token = tokens[0]
-    if token == "NONE" or not _TICKER_RE.match(token):
+    if not _TICKER_RE.match(token):
         return None
     return token
 
@@ -673,7 +677,7 @@ def resolve_sponsor(
             if reason is None:
                 reason = "sec_ambiguous" if source == "sec_ambiguous" else "unresolved"
 
-    if ticker is not None and not _TICKER_RE.match(ticker):
+    if ticker is not None and (is_placeholder_ticker(ticker, listed=True) or not _TICKER_RE.match(ticker)):
         ticker, source, conf, reason = None, "unresolved", 0.0, "bad_ticker_shape"
 
     result = ResolvedSponsor(ticker, source, conf, reason)

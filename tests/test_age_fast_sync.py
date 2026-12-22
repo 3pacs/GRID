@@ -147,6 +147,23 @@ def test_a_hop_count_must_be_a_number():
     assert conn.calls == []
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("read", ["multi_hop_search", "community_members"])
+def test_a_sort_key_is_not_an_alias_of_the_same_return(read):
+    # Apache AGE refuses ORDER BY on an alias the same RETURN makes, and
+    # length() on anything but a path (seen on the server, 2026-12-22).
+    conn = _Conn()
+    getattr(GraphStore(conn), read)("a", *(["fund"] if read == "multi_hop_search" else []))
+    query = " ".join(next(sql for sql, _ in conn.calls if sql.startswith("PREPARE")).split())
+    query, columns = query.split("$$")[1:3]
+    before, returned = query.split(" RETURN ")
+    returned, order = returned.split(" ORDER BY ")
+    assert " AS " not in returned
+    assert order.split()[0] == "distance" and "AS distance" in before
+    assert "MATCH path = (" in before and "length(path)" in before
+    assert "(actor agtype, distance agtype)" in columns
+
+
 ACTOR = {
     "actor_id": "a1", "name": HOSTILE, "tier": "unknown", "category": "fund",
     "title": "", "influence_score": 0.25, "trust_score": 0.5, "credibility": "inferred",

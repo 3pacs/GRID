@@ -132,6 +132,10 @@ class GraphStore:
     #
     # Cypher takes a hop count only as a literal, so depths and limits go in
     # through int(). Every other value is bound.
+    #
+    # AGE does not see an alias made in a RETURN from that RETURN's ORDER BY
+    # ("could not find rte"), so a computed sort key is named in a WITH first.
+    # Its length() takes a path, not the edge list of a variable-length match.
 
     def actor_count(self) -> int:
         """Count Actor vertices in the graph."""
@@ -187,7 +191,8 @@ class GraphStore:
             f"""
             MATCH path = (a:Actor {{actor_id: $actor_id}})-[*1..{int(max_hops)}]-(b:Actor)
             WHERE b.category = $target_category
-            RETURN b AS actor, length(path) AS distance
+            WITH b, length(path) AS distance
+            RETURN b, distance
             ORDER BY distance
             LIMIT 20
             """,
@@ -200,8 +205,9 @@ class GraphStore:
         """Get all actors in the same community (within N hops)."""
         results = self._cypher_multi(
             f"""
-            MATCH (a:Actor {{actor_id: $actor_id}})-[r*1..{int(depth)}]-(b:Actor)
-            RETURN DISTINCT b AS actor, min(length(r)) AS distance
+            MATCH path = (a:Actor {{actor_id: $actor_id}})-[*1..{int(depth)}]-(b:Actor)
+            WITH b, min(length(path)) AS distance
+            RETURN b, distance
             ORDER BY distance
             LIMIT 100
             """,

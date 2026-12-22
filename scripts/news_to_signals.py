@@ -38,6 +38,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.actor_identity import is_placeholder_ticker
+
 
 # ─── Confidence floor ────────────────────────────────────────────────
 CONFIDENCE_FLOOR = 0.3
@@ -273,7 +275,7 @@ def _insert_signal(
     """), {
         "stype": signal_type,
         "sdate": signal_date,
-        "ticker": ticker,
+        "ticker": None if is_placeholder_ticker(ticker) else ticker,
         "actor": actor,
         "dir": canon_dir,
         "mag": magnitude,
