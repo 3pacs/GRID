@@ -205,7 +205,7 @@ def test_0064_refuses_an_app_function_in_a_registry_check(db: Db, fix_roles):
     _migrate(db.app)
     _as_app(db, "CREATE FUNCTION app_ok(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
     _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_check CHECK (app_ok(model_eligible))")
-    with pytest.raises(Exception, match="operator class or type .* controls: .*app_ok"):
+    with pytest.raises(Exception, match="or type .* controls: .*app_ok"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
@@ -257,7 +257,7 @@ def test_0064_refuses_an_app_operator_in_a_registry_index(db: Db, fix_roles):
     _as_app(db, "CREATE FUNCTION app_concat(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1 || $2'")
     _as_app(db, "CREATE OPERATOR ||| (LEFTARG = text, RIGHTARG = text, FUNCTION = app_concat)")
     _as_app(db, "CREATE INDEX app_op_idx ON feature_registry ((name ||| 'x'))")
-    with pytest.raises(Exception, match="operator class or type .* controls"):
+    with pytest.raises(Exception, match="or type .* controls: .*app_concat"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
 
 
@@ -267,4 +267,37 @@ def test_0064_refuses_an_app_domain_column_type(db: Db, fix_roles):
     _as_app(db, "CREATE DOMAIN app_text AS text")
     _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note app_text")
     with pytest.raises(Exception, match="type .*app_text"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+def test_0064_refuses_a_log_without_its_own_id_sequence(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "ALTER TABLE feature_eligibility_changes ALTER COLUMN id DROP DEFAULT")
+    _as_app(db, "DROP SEQUENCE feature_eligibility_changes_id_seq")
+    with pytest.raises(Exception, match="has no owned sequence"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+
+
+def test_0064_refuses_a_log_id_drawn_from_another_sequence(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE SEQUENCE app_ids")
+    _as_app(db, "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('app_ids')")
+    with pytest.raises(Exception, match="other than its own: .*app_ids"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+
+
+def test_0064_refuses_an_app_function_in_a_superuser_domain_check(db: Db, fix_roles):
+    """Transitive: the domain belongs to the superuser, its CHECK calls the application role's function."""
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE FUNCTION app_dom_ok(text) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    with db.admin.begin() as conn:
+        _ddl(conn, "SET search_path = %I", db.schema)
+        conn.execute(text("CREATE DOMAIN admin_note AS text CHECK (app_dom_ok(VALUE))"))
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note admin_note")
+    with pytest.raises(Exception, match="controls: .*app_dom_ok"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))

@@ -23,14 +23,16 @@
 --   * creates grid_eligibility_owner (NOLOGIN) to own the log, its sequence and the trigger function;
 --   * creates grid_eligibility_operator (LOGIN, INHERIT, no password: set one with \password above, and keep the
 --     URL out of argv, in the variable the tool reads, GRID_ELIGIBILITY_DB_URL) as a member of the owner;
+--   * refuses unless the log's id has its own sequence and its default draws from that sequence alone;
 --   * revokes every grant on the log, its columns and its sequence from everyone but the new owner, then gives
 --     `grid` SELECT on the log back;
 --   * grants the owner SELECT, UPDATE on feature_registry (still owned by `grid`, as the application needs) and
 --     USAGE on the schema;
 --   * then checks the conditions the tool's migration-authority check refuses on, and more: no CHECK constraint,
---     default, index, trigger, rule, policy or column type on either table may use a function, operator, operator
---     class or type `grid` controls (an UPDATE of feature_registry would run it in the operator's session, which
---     can write pre-images). It raises if any check fails.
+--     default, index, trigger (WHEN clause included), rule, policy or column type on either table may reach,
+--     through pg_depend and followed transitively, a function, operator, operator class or family, or type `grid`
+--     controls (an UPDATE of feature_registry would run it in the operator's session, which can write pre-images).
+--     It raises if any check fails.
 --
 -- Idempotent: a later run finds the roles and an owner-owned log, re-asserts ownership and grants, and checks
 -- again (rows the operator recorded since are then expected). It changes no flag and writes no row.
@@ -159,17 +161,28 @@ BEGIN
         EXECUTE pg_catalog.format('REVOKE ALL (%I) ON %s FROM PUBLIC', col, log_table);
     END LOOP;
     log_seq := pg_catalog.to_regclass(pg_catalog.pg_get_serial_sequence(log_table::text, 'id'));
-    IF log_seq IS NOT NULL THEN
-        EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC', log_seq);
-        FOR grantee IN
-            SELECT DISTINCT x.grantee FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
-            WHERE c.oid = log_seq AND x.grantee <> 0
-        LOOP
-            CONTINUE WHEN grantee = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role);
-            EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM %I', log_seq,
-                                      pg_catalog.pg_get_userbyid(grantee));
-        END LOOP;
+    IF log_seq IS NULL THEN
+        RAISE EXCEPTION '0064: %.id has no owned sequence; its privileges cannot be verified', log_table;
     END IF;
+    -- The id must come from that sequence, not from one `grid` owns elsewhere.
+    SELECT pg_catalog.string_agg(DISTINCT d.refobjid::regclass::text, ', ') INTO found
+    FROM pg_catalog.pg_attrdef a
+    JOIN pg_catalog.pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
+    JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = a.oid
+                               AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid <> log_table
+    WHERE a.adrelid = log_table AND d.refobjid <> log_seq;
+    IF found IS NOT NULL THEN
+        RAISE EXCEPTION '0064: %.id''s default uses a sequence other than its own: %', log_table, found;
+    END IF;
+    EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC', log_seq);
+    FOR grantee IN
+        SELECT DISTINCT x.grantee FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
+        WHERE c.oid = log_seq AND x.grantee <> 0
+    LOOP
+        CONTINUE WHEN grantee = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role);
+        EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM %I', log_seq,
+                                  pg_catalog.pg_get_userbyid(grantee));
+    END LOOP;
     EXECUTE pg_catalog.format('GRANT SELECT ON %s TO %I', log_table, app_role);
     EXECUTE pg_catalog.format('GRANT SELECT, UPDATE ON %s TO %I', registry, owner_role);
     EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO %I', target_schema, owner_role);
@@ -197,7 +210,11 @@ BEGIN
     IF found IS NOT NULL THEN
         problems := problems || pg_catalog.format('privileges on %s remain for %s', log_table, found);
     END IF;
-    IF log_seq IS NOT NULL AND (pg_catalog.has_sequence_privilege(app_role::name, log_seq, 'USAGE')
+    IF (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = log_seq)
+       <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role) THEN
+        problems := problems || pg_catalog.format('%s is not owned by %s', log_seq, owner_role);
+    END IF;
+    IF (pg_catalog.has_sequence_privilege(app_role::name, log_seq, 'USAGE')
                                 OR pg_catalog.has_sequence_privilege(app_role::name, log_seq, 'UPDATE')) THEN
         problems := problems || pg_catalog.format('%s can still use %s', app_role, log_seq);
     END IF;
@@ -213,9 +230,12 @@ BEGIN
        OR (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = log_table) THEN
         problems := problems || pg_catalog.format('%s has a rule or row-level security', log_table);
     END IF;
-    SELECT pg_catalog.string_agg(DISTINCT p.name, ', ') INTO found
-    FROM (
-        SELECT 'pg_catalog.pg_attrdef'::regclass AS classid, a.oid AS objid
+    -- Followed transitively through pg_depend: a function, an operator (to its function), an operator class or
+    -- family (to its member operators and functions) and a type (to a domain's own constraints), a few levels deep,
+    -- from every default, constraint, index, trigger (WHEN clause included), rule, policy and column type on either
+    -- table. System objects (oid < 16384) belong to the bootstrap superuser and are not followed.
+    WITH RECURSIVE part(classid, objid) AS (
+        SELECT 'pg_catalog.pg_attrdef'::regclass, a.oid
         FROM pg_catalog.pg_attrdef a WHERE a.adrelid IN (log_table, registry)
         UNION ALL SELECT 'pg_catalog.pg_constraint'::regclass, k.oid
         FROM pg_catalog.pg_constraint k WHERE k.conrelid IN (log_table, registry)
@@ -229,23 +249,50 @@ BEGIN
         FROM pg_catalog.pg_index i WHERE i.indrelid IN (log_table, registry)
         UNION ALL SELECT 'pg_catalog.pg_class'::regclass, c.oid          -- the tables themselves: column types
         FROM pg_catalog.pg_class c WHERE c.oid IN (log_table, registry)
-    ) part
-    JOIN pg_catalog.pg_depend d ON d.classid = part.classid AND d.objid = part.objid
+    ), reach(classid, objid, depth) AS (
+        SELECT d.refclassid, d.refobjid, 1
+        FROM part JOIN pg_catalog.pg_depend d ON d.classid = part.classid AND d.objid = part.objid
+        WHERE d.refclassid IN ('pg_catalog.pg_proc'::regclass, 'pg_catalog.pg_operator'::regclass,
+                               'pg_catalog.pg_opclass'::regclass, 'pg_catalog.pg_opfamily'::regclass,
+                               'pg_catalog.pg_type'::regclass)
+          AND d.refobjid >= 16384
+        UNION
+        SELECT nxt.classid, nxt.objid, r.depth + 1
+        FROM reach r
+        CROSS JOIN LATERAL (
+            SELECT d.refclassid AS classid, d.refobjid AS objid FROM pg_catalog.pg_depend d
+            WHERE d.classid = r.classid AND d.objid = r.objid
+              AND d.refclassid IN ('pg_catalog.pg_proc'::regclass, 'pg_catalog.pg_operator'::regclass,
+                                   'pg_catalog.pg_opclass'::regclass, 'pg_catalog.pg_opfamily'::regclass,
+                                   'pg_catalog.pg_type'::regclass, 'pg_catalog.pg_constraint'::regclass)
+            UNION ALL SELECT 'pg_catalog.pg_constraint'::regclass, k.oid FROM pg_catalog.pg_constraint k
+            WHERE r.classid = 'pg_catalog.pg_type'::regclass AND k.contypid = r.objid
+            UNION ALL SELECT 'pg_catalog.pg_operator'::regclass, o.amopopr FROM pg_catalog.pg_amop o
+            WHERE r.classid = 'pg_catalog.pg_opfamily'::regclass AND o.amopfamily = r.objid
+            UNION ALL SELECT 'pg_catalog.pg_proc'::regclass, f.amproc FROM pg_catalog.pg_amproc f
+            WHERE r.classid = 'pg_catalog.pg_opfamily'::regclass AND f.amprocfamily = r.objid
+        ) nxt
+        WHERE r.depth < 8 AND nxt.objid >= 16384
+    )
+    SELECT pg_catalog.string_agg(DISTINCT p.name, ', ') INTO found
+    FROM reach r
     JOIN LATERAL (
-        SELECT p.oid::regprocedure::text AS name, p.proowner AS owner FROM pg_catalog.pg_proc p
-        WHERE d.refclassid = 'pg_catalog.pg_proc'::regclass AND p.oid = d.refobjid
-        UNION ALL SELECT o.oid::regoperator::text, o.oprowner FROM pg_catalog.pg_operator o
-        WHERE d.refclassid = 'pg_catalog.pg_operator'::regclass AND o.oid = d.refobjid
-        UNION ALL SELECT 'operator class ' || oc.opcname, oc.opcowner FROM pg_catalog.pg_opclass oc
-        WHERE d.refclassid = 'pg_catalog.pg_opclass'::regclass AND oc.oid = d.refobjid
-        UNION ALL SELECT 'type ' || t.oid::regtype::text, t.typowner FROM pg_catalog.pg_type t
-        WHERE d.refclassid = 'pg_catalog.pg_type'::regclass AND t.oid = d.refobjid
+        SELECT x.oid::regprocedure::text AS name, x.proowner AS owner FROM pg_catalog.pg_proc x
+        WHERE r.classid = 'pg_catalog.pg_proc'::regclass AND x.oid = r.objid
+        UNION ALL SELECT 'operator ' || x.oid::regoperator::text, x.oprowner FROM pg_catalog.pg_operator x
+        WHERE r.classid = 'pg_catalog.pg_operator'::regclass AND x.oid = r.objid
+        UNION ALL SELECT 'operator class ' || x.opcname, x.opcowner FROM pg_catalog.pg_opclass x
+        WHERE r.classid = 'pg_catalog.pg_opclass'::regclass AND x.oid = r.objid
+        UNION ALL SELECT 'operator family ' || x.opfname, x.opfowner FROM pg_catalog.pg_opfamily x
+        WHERE r.classid = 'pg_catalog.pg_opfamily'::regclass AND x.oid = r.objid
+        UNION ALL SELECT 'type ' || x.oid::regtype::text, x.typowner FROM pg_catalog.pg_type x
+        WHERE r.classid = 'pg_catalog.pg_type'::regclass AND x.oid = r.objid
     ) p ON true
     WHERE pg_catalog.pg_has_role(app_role::name, p.owner, 'MEMBER');
     IF found IS NOT NULL THEN
         problems := problems || pg_catalog.format(
             'a column type, constraint, default, index, trigger, rule or policy on %s or %s uses a function, '
-            'operator, operator class or type %s controls: %s', log_table, registry, app_role, found);
+            'operator, operator class or family, or type %s controls: %s', log_table, registry, app_role, found);
     END IF;
     IF NOT pg_catalog.pg_has_role(operator_role::name, owner_role::name, 'MEMBER') THEN
         problems := problems || pg_catalog.format('%s is not a member of %s', operator_role, owner_role);
