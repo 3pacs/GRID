@@ -193,6 +193,18 @@ def test_compute_gex_profile_aggregates_per_strike_and_selects_walls(
     assert profile["call_wall"] == 100.0
 
 
+def test_per_strike_list_is_the_strikes_nearest_spot(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _base_rows()[0]
+    chain = [{**row, "strike": float(k)} for k in range(20, 181)]
+    profile = _compute_profile(monkeypatch, chain)
+
+    strikes = [s["strike"] for s in profile["per_strike"]]
+    assert len(strikes) == 30 and strikes == sorted(strikes)
+    assert SPOT in strikes and max(abs(k - SPOT) for k in strikes) <= 15
+    # The total still covers the whole chain.
+    assert profile["gex_aggregate"] > sum(s["net_gex"] for s in profile["per_strike"])
+
+
 def test_compute_gex_profile_interpolates_gamma_flip_from_crossing_grid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

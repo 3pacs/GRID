@@ -1,0 +1,8 @@
+- 2026-12-22 claude, branch `claude/todo-b8-physics-20261222`, base origin/main f2c5ad4f (five of the defects listed at the end of `docs/PUNCH-LIST-2026-05-13.md`). Nothing run on any server or database:
+  - `physics/verify.py`, a report only (`/physics/verify` and the CLI): the flow conservation check has never had data, because it reads family `flow` and the registry's `flows` family holds traded volume and reserves, not net flows that cancel. It now says it was skipped, as does every other check that finds no data, and skipped checks stay out of `passed`, `failed` and `avg_score` (new `skipped` count). The z-score check reads the feature as `FeatureLab` serves it (registered lag, then z-score), not the stored level. The regime check reads the journal through `store/journal_qualification.py`, so a provisional row no longer sits between two regimes.
+  - `physics/conventions.py`: registry families `vol`, `breadth` and `earnings` are known. Each mixes units, so none has a range.
+  - `physics/dealer_gamma.py`: `per_strike` holds the 30 strikes nearest spot, not the 30 lowest. Totals and walls already used the whole chain.
+  - Two existing tests changed: their z-scores were fed in as stored levels.
+  - Expect `avg_score` to move: it no longer gets a free 1.0 from the flow check, and levels above 6 no longer count as extreme z-scores.
+  - Not fixed, still on the punch list: the scored-prediction journal and trust handlers, the postmortem trust table, and the journal trigger's `id` and `source_contract_id`.
+  - Verified: the touched test files pass locally with real SQLAlchemy, pandas and scipy. Not verified: a run on real data.

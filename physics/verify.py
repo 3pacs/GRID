@@ -25,6 +25,7 @@ from physics.conventions import (
     validate_convention,
 )
 from store.feature_ids import feature_id
+from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
 from store.pit import PITStore, retraction_cutoff
 
 
@@ -109,13 +110,16 @@ class MarketPhysicsVerifier:
                 ))
 
         results = {c.check_name: c.to_dict() for c in checks}
-        passed_count = sum(1 for c in checks if c.passed)
-        avg_score = float(np.mean([c.score for c in checks])) if checks else 0.0
+        # A check with nothing to look at is neither a pass nor a perfect score.
+        ran = [c for c in checks if not c.details.get("skipped")]
+        passed_count = sum(1 for c in ran if c.passed)
+        avg_score = float(np.mean([c.score for c in ran])) if ran else 0.0
 
         results["_summary"] = {
             "total_checks": len(checks),
             "passed": passed_count,
-            "failed": len(checks) - passed_count,
+            "failed": len(ran) - passed_count,
+            "skipped": len(checks) - len(ran),
             "avg_score": round(avg_score, 4),
             "as_of_date": as_of_date.isoformat(),
         }
@@ -133,7 +137,7 @@ class MarketPhysicsVerifier:
         log.info(
             "Verification complete: {p}/{t} passed, avg_score={s:.2f}",
             p=passed_count,
-            t=len(checks),
+            t=len(ran),
             s=avg_score,
         )
         return results
@@ -154,7 +158,8 @@ class MarketPhysicsVerifier:
         warnings: list[str] = []
         details: dict[str, Any] = {}
 
-        # Query flow-family features
+        # ``flow`` is a family for net flows that should cancel out. The registry's
+        # ``flows`` family is not one: it holds traded dollar volume and reserves.
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -168,7 +173,7 @@ class MarketPhysicsVerifier:
                 check_name="conservation",
                 passed=True,
                 score=1.0,
-                details={"note": "No flow features registered — check skipped"},
+                details={"skipped": True, "note": "No set of net flows registered: not checked"},
                 warnings=[],
             )
 
@@ -182,7 +187,7 @@ class MarketPhysicsVerifier:
                 check_name="conservation",
                 passed=True,
                 score=0.5,
-                details={"note": "No flow data available"},
+                details={"skipped": True, "note": "No flow data available"},
                 warnings=["No flow data to verify conservation"],
             )
 
@@ -304,6 +309,8 @@ class MarketPhysicsVerifier:
 
         details["cases_tested"] = cases_tested
         details["cases_passed"] = cases_passed
+        if not cases_tested:
+            details["skipped"] = True
 
         score = cases_passed / cases_tested if cases_tested > 0 else 1.0
         passed = score >= 0.8  # Allow 1 failure
@@ -345,20 +352,22 @@ class MarketPhysicsVerifier:
                 check_name="dimensional_consistency",
                 passed=True,
                 score=1.0,
-                details={"note": "No eligible features"},
+                details={"skipped": True, "note": "No eligible features"},
                 warnings=[],
             )
 
         issues = 0
         total_checks = 0
+        any_read = False
 
         for row in rows:
             name, family, normalization, transformation = row
             total_checks += 1
 
-            # Z-score normalized features should be dimensionless
+            # The store holds the raw level; the z-score is worked out on read.
             if normalization == "ZSCORE":
-                val = self._get_latest_value(name, as_of_date)
+                val = self._get_latest_zscore(name, as_of_date)
+                any_read |= val is not None
                 if val is not None and abs(val) > 6:
                     issues += 1
                     warnings.append(
@@ -369,6 +378,7 @@ class MarketPhysicsVerifier:
             # RANK normalized should be in [0, 1]
             if normalization == "RANK":
                 val = self._get_latest_value(name, as_of_date)
+                any_read |= val is not None
                 if val is not None and (val < 0 or val > 1):
                     issues += 1
                     warnings.append(
@@ -378,6 +388,7 @@ class MarketPhysicsVerifier:
             # Convention validation
             if family:
                 val = self._get_latest_value(name, as_of_date)
+                any_read |= val is not None
                 if val is not None:
                     conv_warns = validate_convention(name, val, family)
                     if conv_warns:
@@ -386,6 +397,8 @@ class MarketPhysicsVerifier:
 
         details["total_features_checked"] = total_checks
         details["issues_found"] = issues
+        if not any_read:
+            details["skipped"] = True
 
         score = max(0.0, 1.0 - (issues / max(total_checks, 1)))
         passed = issues <= max(2, total_checks * 0.1)  # Allow 10% or 2 issues
@@ -432,20 +445,20 @@ class MarketPhysicsVerifier:
                     check_name="regime_boundaries",
                     passed=True,
                     score=1.0,
-                    details={"note": "decision_journal table not found — skipped"},
+                    details={"skipped": True, "note": "decision_journal table not found — skipped"},
                     warnings=[],
                 )
 
             rows = conn.execute(
-                text(
-                    "SELECT decision_timestamp, inferred_state as regime, "
-                    "state_confidence as confidence "
-                    "FROM decision_journal "
-                    "WHERE decision_timestamp >= :start AND decision_timestamp <= :end "
-                    "AND inferred_state IS NOT NULL "
-                    "ORDER BY decision_timestamp"
-                ),
-                {"start": lookback, "end": as_of_date},
+                non_provisional_journal_select(
+                    "decision_timestamp", "inferred_state", "state_confidence"
+                )
+                .where(
+                    DECISION_JOURNAL.c.decision_timestamp >= lookback,
+                    DECISION_JOURNAL.c.decision_timestamp <= as_of_date,
+                    DECISION_JOURNAL.c.inferred_state.is_not(None),
+                )
+                .order_by(DECISION_JOURNAL.c.decision_timestamp)
             ).fetchall()
 
         if not rows:
@@ -453,7 +466,7 @@ class MarketPhysicsVerifier:
                 check_name="regime_boundaries",
                 passed=True,
                 score=0.5,
-                details={"note": "No regime data in decision_journal"},
+                details={"skipped": True, "note": "No regime data in decision_journal"},
                 warnings=["No regime assignments found — cannot verify boundaries"],
             )
 
@@ -556,7 +569,7 @@ class MarketPhysicsVerifier:
                 check_name="stationarity",
                 passed=True,
                 score=1.0,
-                details={"note": "No eligible features"},
+                details={"skipped": True, "note": "No eligible features"},
                 warnings=[],
             )
 
@@ -580,7 +593,7 @@ class MarketPhysicsVerifier:
                 check_name="stationarity",
                 passed=True,
                 score=0.5,
-                details={"note": "No data for stationarity test"},
+                details={"skipped": True, "note": "No data for stationarity test"},
                 warnings=["Insufficient data for ADF tests"],
             )
 
@@ -616,6 +629,8 @@ class MarketPhysicsVerifier:
         details["tested"] = tested
         details["stationary"] = stationary_count
         details["non_stationary"] = non_stationary_count
+        if not tested:
+            details["skipped"] = True
 
         score = stationary_count / tested if tested > 0 else 1.0
         passed = non_stationary_count <= max(2, tested * 0.2)
@@ -679,7 +694,9 @@ class MarketPhysicsVerifier:
         details["total_rows"] = total_count
         details["extreme_values"] = extreme_count
 
-        if total_count > 0:
+        if not total_count:
+            details["skipped"] = True
+        else:
             null_pct = null_count / total_count
             details["null_pct"] = round(null_pct * 100, 2)
             if null_pct > 0.05:
@@ -737,6 +754,7 @@ class MarketPhysicsVerifier:
                 passed=True,
                 score=0.5,
                 details={
+                    "skipped": True,
                     "note": "GDELT data not available — check skipped",
                     "analyzer_details": result.details,
                 },
@@ -811,6 +829,12 @@ class MarketPhysicsVerifier:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _get_latest_zscore(self, feature_name: str, as_of_date: date) -> float | None:
+        """The feature as ``FeatureLab`` serves it: registered lag, then z-score."""
+        from features.lab import FeatureLab
+
+        return FeatureLab(self.engine, self.pit_store).compute_feature(feature_name, as_of_date)
 
     def _get_latest_value(
         self, feature_name: str, as_of_date: date
