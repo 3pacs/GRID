@@ -17,7 +17,65 @@ from typing import Any
 
 from loguru import logger as log
 from sqlalchemy import text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, CursorResult, Engine
+
+# ── Cypher with bound values ────────────────────────────────────────
+#
+# AGE has no bind parameters inside the Cypher text. A value goes in as
+# ``$name`` in the query, looked up in one agtype map that is the third
+# argument of ``cypher()``, and AGE takes that argument only as the parameter
+# of a prepared statement. PREPARE itself cannot take values, so it carries the
+# query and EXECUTE carries the map as an ordinary bound parameter.
+
+# Upserts used by scripts/age_fast_sync.py and scripts/sync_actors_to_age.py.
+MERGE_ACTOR = """
+    MERGE (a:Actor {actor_id: $actor_id})
+    SET a.name = $name, a.tier = $tier, a.category = $category,
+        a.title = $title, a.influence_score = $influence_score,
+        a.trust_score = $trust_score, a.credibility = $credibility
+    RETURN a
+"""
+MERGE_CONNECTION = """
+    MATCH (a:Actor {actor_id: $actor_a}), (b:Actor {actor_id: $actor_b})
+    MERGE (a)-[r:CONNECTS {relationship: $relationship, strength: $strength}]->(b)
+    RETURN r
+"""
+
+
+def prepare_cypher(
+    conn: Connection, query: str, columns: tuple[str, ...] = ("result",)
+) -> None:
+    """Prepare one Cypher query on ``conn`` for ``execute_cypher``.
+
+    ``query`` and ``columns`` are text from the code, never data: write each
+    value as ``$name``. A quote or ``$$`` in the query means a value was written
+    into it, and is refused (ValueError). A session holds one prepared query at a time, so this
+    replaces the previous one, also one left on a pooled connection by a failed
+    transaction. (Keeping them would pin a plan made before a label existed.)
+    """
+    if "'" in query or '"' in query or "$$" in query:
+        raise ValueError("Cypher values are bound: write $name, not a quoted value")
+    conn.execute(text("SET search_path = ag_catalog, public"))
+    if conn.execute(
+        text("SELECT 1 FROM pg_prepared_statements WHERE name = 'grid_cypher'")
+    ).fetchone():
+        conn.execute(text("DEALLOCATE grid_cypher"))
+    col_defs = ", ".join(f"{c} agtype" for c in columns)
+    conn.execute(text(
+        "PREPARE grid_cypher (agtype) AS "
+        f"SELECT * FROM cypher('grid_graph', $$ {query} $$, $1) AS ({col_defs})"
+    ))
+
+
+def execute_cypher(conn: Connection, params: dict[str, Any] | None = None) -> CursorResult:
+    """Run the prepared query with ``params`` as its values.
+
+    NaN and infinity are refused (ValueError): Cypher has no such literal.
+    """
+    return conn.execute(
+        text("EXECUTE grid_cypher (:params)"),
+        {"params": json.dumps(params or {}, ensure_ascii=False, allow_nan=False)},
+    )
 
 
 class GraphStore:
@@ -49,50 +107,31 @@ class GraphStore:
 
     def _cypher(self, query: str, params: dict | None = None) -> list[dict]:
         """Execute a Cypher query and return results as list of dicts."""
-        if not self.available:
-            return []
+        return self._cypher_multi(query, ["result"], params)
 
-        # AGE requires LOAD and search_path per connection
-        cypher_sql = f"""
-            SELECT * FROM cypher('{self.GRAPH_NAME}', $$
-                {query}
-            $$) AS (result agtype)
-        """
-
-        try:
-            with self._engine.connect() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                rows = conn.execute(text(cypher_sql)).fetchall()
-                return [{"result": _parse_agtype(row[0])} for row in rows]
-        except Exception as exc:
-            log.warning("Cypher query failed: {e}", e=str(exc))
-            return []
-
-    def _cypher_multi(self, query: str, columns: list[str]) -> list[dict]:
+    def _cypher_multi(
+        self, query: str, columns: list[str], params: dict | None = None
+    ) -> list[dict]:
         """Execute a Cypher query returning multiple columns."""
         if not self.available:
             return []
 
-        col_defs = ", ".join(f"{c} agtype" for c in columns)
-        cypher_sql = f"""
-            SELECT * FROM cypher('{self.GRAPH_NAME}', $$
-                {query}
-            $$) AS ({col_defs})
-        """
-
         try:
             with self._engine.connect() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                rows = conn.execute(text(cypher_sql)).fetchall()
+                prepare_cypher(conn, query, tuple(columns))
+                rows = execute_cypher(conn, params).fetchall()
                 return [
                     {col: _parse_agtype(row[i]) for i, col in enumerate(columns)}
                     for row in rows
                 ]
         except Exception as exc:
-            log.warning("Cypher multi-column query failed: {e}", e=str(exc))
+            log.warning("Cypher query failed: {e}", e=str(exc))
             return []
 
     # ── Public API ──────────────────────────────────────────────────
+    #
+    # Cypher takes a hop count only as a literal, so depths and limits go in
+    # through int(). Every other value is bound.
 
     def actor_count(self) -> int:
         """Count Actor vertices in the graph."""
@@ -104,11 +143,11 @@ class GraphStore:
     def expand(self, actor_id: str, depth: int = 1, limit: int = 50) -> list[dict]:
         """Get neighbors within N hops of an actor."""
         query = f"""
-            MATCH (a:Actor {{actor_id: '{actor_id}'}})-[r*1..{depth}]-(neighbor:Actor)
+            MATCH (a:Actor {{actor_id: $actor_id}})-[r*1..{int(depth)}]-(neighbor:Actor)
             RETURN DISTINCT neighbor
-            LIMIT {limit}
+            LIMIT {int(limit)}
         """
-        results = self._cypher(query)
+        results = self._cypher(query, {"actor_id": actor_id})
         return [r["result"] for r in results if r.get("result")]
 
     def shortest_path(self, from_id: str, to_id: str, max_depth: int = 6) -> list[dict]:
@@ -116,11 +155,12 @@ class GraphStore:
         results = self._cypher_multi(
             f"""
             MATCH p = shortestPath(
-                (a:Actor {{actor_id: '{from_id}'}})-[*..{max_depth}]-(b:Actor {{actor_id: '{to_id}'}})
+                (a:Actor {{actor_id: $from_id}})-[*..{int(max_depth)}]-(b:Actor {{actor_id: $to_id}})
             )
             RETURN nodes(p) AS path_nodes, relationships(p) AS path_edges
             """,
             ["path_nodes", "path_edges"],
+            {"from_id": from_id, "to_id": to_id},
         )
         return results
 
@@ -129,11 +169,14 @@ class GraphStore:
     ) -> list[dict]:
         """Find actors connected by a specific relationship type."""
         query = f"""
-            MATCH (a:Actor {{actor_id: '{actor_id}'}})-[r:{relationship}]-(b:Actor)
+            MATCH (a:Actor {{actor_id: $actor_id}})-[r]-(b:Actor)
+            WHERE type(r) = $relationship
             RETURN b
-            LIMIT {limit}
+            LIMIT {int(limit)}
         """
-        results = self._cypher(query)
+        results = self._cypher(
+            query, {"actor_id": actor_id, "relationship": relationship}
+        )
         return [r["result"] for r in results if r.get("result")]
 
     def multi_hop_search(
@@ -142,13 +185,14 @@ class GraphStore:
         """Find all actors of a specific category within N hops."""
         results = self._cypher_multi(
             f"""
-            MATCH path = (a:Actor {{actor_id: '{actor_id}'}})-[*1..{max_hops}]-(b:Actor)
-            WHERE b.category = '{target_category}'
+            MATCH path = (a:Actor {{actor_id: $actor_id}})-[*1..{int(max_hops)}]-(b:Actor)
+            WHERE b.category = $target_category
             RETURN b AS actor, length(path) AS distance
             ORDER BY distance
             LIMIT 20
             """,
             ["actor", "distance"],
+            {"actor_id": actor_id, "target_category": target_category},
         )
         return results
 
@@ -156,12 +200,13 @@ class GraphStore:
         """Get all actors in the same community (within N hops)."""
         results = self._cypher_multi(
             f"""
-            MATCH (a:Actor {{actor_id: '{actor_id}'}})-[r*1..{depth}]-(b:Actor)
+            MATCH (a:Actor {{actor_id: $actor_id}})-[r*1..{int(depth)}]-(b:Actor)
             RETURN DISTINCT b AS actor, min(length(r)) AS distance
             ORDER BY distance
             LIMIT 100
             """,
             ["actor", "distance"],
+            {"actor_id": actor_id},
         )
         return results
 

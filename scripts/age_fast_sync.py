@@ -4,31 +4,38 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Mapping
+from typing import Any
 
 sys.path.insert(0, ".")
 from loguru import logger as log
 from sqlalchemy import text
 from db import get_engine
+from store.graph import MERGE_ACTOR, MERGE_CONNECTION, execute_cypher, prepare_cypher
 
 
-def _esc(val):
-    """Escape for Cypher string literal embedded in a Postgres $$-quoted block.
+def _actor_params(r: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``MERGE_ACTOR`` values for one actors row."""
+    return {
+        "actor_id": str(r["id"]),
+        "name": r["name"] or "",
+        "tier": r["tier"] or "unknown",
+        "category": r["category"] or "unknown",
+        "title": r["title"],
+        "influence_score": float(r["inf"] or 0),
+        "trust_score": float(r["trust"] or 0.5),
+        "credibility": r["cred"],
+    }
 
-    Escapes backslash and single-quote for the Cypher string literal itself.
-    Rejects values containing '$' because the Cypher body is wrapped in
-    ``cypher('grid_graph', $$ ... $$)`` — a stray ``$$`` inside a value would
-    close the outer dollar-quote and let the remainder execute as Postgres SQL.
-    Fail loud rather than silently ship an injectable payload.
-    """
-    if val is None:
-        return ""
-    s = str(val)
-    if "$" in s:
-        raise ValueError(
-            "value contains '$' which cannot be safely embedded in a "
-            "dollar-quoted Cypher block; reject upstream or strip before sync"
-        )
-    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+def _connection_params(r: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``MERGE_CONNECTION`` values for one actor_connections row."""
+    return {
+        "actor_a": str(r["actor_a"]),
+        "actor_b": str(r["actor_b"]),
+        "relationship": r["relationship"] or "CONNECTS",
+        "strength": float(r["strength"] or 0.5),
+    }
 
 
 def sync():
@@ -52,27 +59,9 @@ def sync():
     for row in rows:
         r = dict(row._mapping)
         try:
-            aid = _esc(r["id"])
-            name = _esc(r["name"])
-            tier = _esc(r["tier"] or "unknown")
-            cat = _esc(r["category"] or "unknown")
-            title = _esc(r["title"])
-            inf = float(r["inf"] or 0)
-            trust = float(r["trust"] or 0.5)
-            cred = _esc(r["cred"])
-
-            cypher = (
-                f"MERGE (a:Actor {{actor_id: '{aid}'}}) "
-                f"SET a.name = '{name}', a.tier = '{tier}', a.category = '{cat}', "
-                f"a.title = '{title}', a.influence_score = {inf}, "
-                f"a.trust_score = {trust}, a.credibility = '{cred}' "
-                f"RETURN a"
-            )
-            sql = f"SELECT * FROM cypher('grid_graph', $$ {cypher} $$) AS (result agtype)"
-
             with engine.begin() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                conn.execute(text(sql))
+                prepare_cypher(conn, MERGE_ACTOR)
+                execute_cypher(conn, _actor_params(r))
             synced += 1
         except Exception as exc:
             errors += 1
@@ -103,21 +92,9 @@ def sync():
     for row in conn_rows:
         r = dict(row._mapping)
         try:
-            a = _esc(r["actor_a"])
-            b = _esc(r["actor_b"])
-            rel = _esc(r["relationship"] or "CONNECTS")
-            strength = float(r["strength"] or 0.5)
-
-            cypher = (
-                f"MATCH (a:Actor {{actor_id: '{a}'}}), (b:Actor {{actor_id: '{b}'}}) "
-                f"MERGE (a)-[r:CONNECTS {{relationship: '{rel}', strength: {strength}}}]->(b) "
-                f"RETURN r"
-            )
-            sql = f"SELECT * FROM cypher('grid_graph', $$ {cypher} $$) AS (result agtype)"
-
             with engine.begin() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                conn.execute(text(sql))
+                prepare_cypher(conn, MERGE_CONNECTION)
+                execute_cypher(conn, _connection_params(r))
             c_synced += 1
         except Exception as exc:
             c_errors += 1
