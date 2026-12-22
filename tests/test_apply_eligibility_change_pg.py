@@ -1167,3 +1167,68 @@ def test_a_log_id_drawn_from_another_sequence_refuses_every_write(db):
     assert report["status"] == "refused" and _log(db.admin) == []
     assert report["authority"]["id_default_foreign_sequences"]
     assert any("other than its own" in r for r in report["refusals"])
+
+
+def test_a_rule_or_policy_on_the_registry_refuses_every_write(db):
+    """Rules and policies can reach other relations the dependency walk does not follow: neither table may have one."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE TABLE app_audit (id int)")
+    _as_app(db, "CREATE RULE app_rule AS ON UPDATE TO feature_registry DO ALSO INSERT INTO app_audit VALUES (1)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["tables_with_rules_or_policies"] == ["feature_registry"]
+    _as_app(db, "DROP RULE app_rule ON feature_registry")
+    _as_app(db, "CREATE POLICY app_policy ON feature_registry USING (true)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("no rule, policy or row-level security" in r for r in report["refusals"])
+
+
+def _forge(engine: Engine, change_set: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (CAST(:cs AS uuid), 'apply', 1, 'forged', "
+                          "false, true, 'p')"), {"cs": change_set})
+
+
+def test_a_row_written_into_the_log_during_the_write_refuses_it(db, monkeypatch):
+    """The outcome check: code that runs inside the UPDATE (whatever the catalog shows) and records an extra
+    pre-image under another change set rolls the whole write back."""
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def sneaky(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'forged', "
+                          "false, true, 'p')"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", sneaky)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and report["writes_to_database"] is False
+    assert any("gained" in r for r in report["refusals"])
+    assert _log(db.admin) == [] and _flags(db.admin) == before
+
+
+def test_an_earlier_row_changed_during_the_write_refuses_it(db, monkeypatch):
+    _migrate(db.owner)
+    _forge(db.admin, str(uuid.uuid4()))
+    real = elig.apply_plan
+
+    def sneaky(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("ALTER TABLE feature_eligibility_changes DISABLE TRIGGER USER"))
+        conn.execute(text("UPDATE feature_eligibility_changes SET plan = 'rewritten' WHERE name = 'forged'"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", sneaky)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused"
+    assert any("rows recorded before this write changed" in r for r in report["refusals"])
+    assert any("triggers or their function changed" in r for r in report["refusals"])
+    assert [r for r in _log(db.admin)] and _flags(db.admin) == before
+    with db.admin.connect() as conn:
+        assert conn.execute(text("SELECT plan FROM feature_eligibility_changes")).scalar_one() == "p"

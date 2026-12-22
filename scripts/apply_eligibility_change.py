@@ -135,8 +135,11 @@ whose write fired it). Nor may anything a constraint, default, index, trigger (W
 policy or column type on either table reaches through ``pg_depend``: a function, operator, operator class or
 family, or type ``grid`` controls (an UPDATE of ``feature_registry`` evaluates them in the same session). Both
 tables must be ordinary permanent tables outside any inheritance tree, and the log's id must come from its own
-sequence. A write takes SHARE ROW EXCLUSIVE on both tables before this check and holds it to the commit, so no
-such object can be added between the check and the write. When ``grid`` itself ran the migration it owns the
+sequence; neither may have a rule, a policy or row-level security. A write pins the approved relations, then takes
+SHARE ROW EXCLUSIVE on both tables before this check and holds it to the commit, so no such object can be added
+between the check and the write. Because a built-in that runs SQL text leaves no pg_depend row, the write
+also checks its outcome before the commit: the log must have gained exactly this run's rows, every earlier row
+and the log's triggers must be unchanged, and the authority check must still pass, or the whole write rolls back. When ``grid`` itself ran the migration it owns the
 log, and every write is refused until a superuser runs the statements the report lists under
 ``ownership_fix_sql`` (``migrations/0064_eligibility_change_log_owner.sql``).
 
@@ -1051,6 +1054,12 @@ SELECT pg_get_userbyid(c.relowner) AS owner,
                AND (x.relkind <> 'r' OR x.relpersistence <> 'p'
                     OR EXISTS (SELECT 1 FROM pg_inherits i WHERE x.oid IN (i.inhparent, i.inhrelid)))
              ORDER BY 1) AS irregular_tables,
+       ARRAY(SELECT x.relname::text FROM pg_class x
+             WHERE x.oid IN (c.oid, to_regclass('feature_registry'))
+               AND (x.relrowsecurity OR x.relforcerowsecurity
+                    OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = x.oid)
+                    OR EXISTS (SELECT 1 FROM pg_policy y WHERE y.polrelid = x.oid))
+             ORDER BY 1) AS tables_with_rules_or_policies,
        s.seq::text AS log_sequence,
        ARRAY(SELECT DISTINCT d.refobjid::regclass::text FROM pg_attrdef a
              JOIN pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
@@ -1191,6 +1200,11 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     if row["irregular_tables"]:
         refusals.append("feature_registry and feature_eligibility_changes must be ordinary permanent tables outside "
                         f"any inheritance tree: {', '.join(row['irregular_tables'])} is not")
+    # Neither table needs a rule, a policy or row-level security, and either can reach other relations (a view, a
+    # table with its own triggers) that the dependency walk below does not follow: refused outright.
+    if row["tables_with_rules_or_policies"]:
+        refusals.append("feature_registry and feature_eligibility_changes may have no rule, policy or row-level "
+                        f"security: {', '.join(row['tables_with_rules_or_policies'])} has one")
     if row["log_sequence"] is None:
         refusals.append("feature_eligibility_changes.id has no owned sequence, so its privileges cannot be verified")
     if row["id_default_foreign_sequences"]:
@@ -1377,6 +1391,56 @@ WHERE l.pid <> pg_backend_pid()
 ORDER BY l.pid, l.mode
 """)
 LOCK_WAIT_SQLSTATES = {"55P03": "lock_timeout", "57014": "statement_timeout"}
+
+
+# The outcome check (#1301): whatever code an UPDATE of feature_registry ran in this session (a built-in that runs
+# SQL text has no pg_depend row to find), the write commits only if the log gained exactly this run's rows, every
+# earlier row is byte-for-byte what it was, the log's triggers and their function are unchanged, and the
+# authority check still passes. Read under the locks the write holds, so nothing else can change them meanwhile.
+LOG_STATE_SQL = text("""
+SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
+        WHERE CAST(:upto AS bigint) IS NULL OR id <= CAST(:upto AS bigint)) AS row_count,
+       (SELECT coalesce(max(id), 0) FROM ONLY feature_eligibility_changes
+        WHERE CAST(:upto AS bigint) IS NULL OR id <= CAST(:upto AS bigint)) AS max_id,
+       (SELECT md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t.id), '')) FROM ONLY feature_eligibility_changes t
+        WHERE CAST(:upto AS bigint) IS NULL OR t.id <= CAST(:upto AS bigint)) AS rows_digest,
+       (SELECT md5(coalesce(string_agg(t.tgname::text || ':' || t.tgenabled::text || ':' || t.tgfoid::text || ':'
+                                       || md5(p.prosrc) || ':' || pg_get_triggerdef(t.oid), E'\\n'
+                                       ORDER BY t.tgname), ''))
+        FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = to_regclass('feature_eligibility_changes')) AS triggers_digest
+""")
+LOG_NEW_ROWS_SQL = text("""
+SELECT count(*) AS added, count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid)) AS ours
+FROM ONLY feature_eligibility_changes WHERE id > :upto
+""")
+
+
+def log_state(conn: Connection, upto: Optional[int] = None) -> dict[str, Any]:
+    return dict(conn.execute(LOG_STATE_SQL, {"upto": upto}).mappings().one())
+
+
+def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUID, written: int,
+                  app_role: Optional[str]) -> list[str]:
+    """Refusals when the log or the authority moved in ways this run's write does not explain."""
+    problems: list[str] = []
+    after = log_state(conn, before["max_id"])
+    if (after["row_count"], after["max_id"], after["rows_digest"]) != (
+            before["row_count"], before["max_id"], before["rows_digest"]):
+        problems.append("rows recorded before this write changed during it")
+    if after["triggers_digest"] != before["triggers_digest"]:
+        problems.append("the change log's triggers or their function changed during the write")
+    new = conn.execute(LOG_NEW_ROWS_SQL, {"upto": before["max_id"], "change_set": str(change_set)}).mappings().one()
+    if new["added"] != written or new["ours"] != written:
+        problems.append(f"the change log gained {new['added']} row(s), {new['ours']} of them this change set's; "
+                        f"this write recorded {written}")
+    authority = check_authority(conn, app_role)
+    if not authority["ok"]:
+        problems.extend(f"after the write: {r}" for r in authority["refusals"])
+    if problems:
+        return ["code that ran during the write touched the change log or its authority; nothing was written",
+                *problems]
+    return []
 
 
 def find_blockers(conn: Connection) -> list[dict[str, Any]]:
@@ -1600,18 +1664,8 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 would_refuse.append(reason)
             if write:
                 conn.execute(LOCK_SQL, {"key": ADVISORY_LOCK_KEY})
-                # A first look decides whether this role may lock both tables; the check that counts runs below,
-                # under the lock, which is held to the commit so the state checked is the state written under.
-                if check_authority(conn, app_role)["ok"]:
-                    conn.execute(AUTHORITY_LOCK_SQL)
-            authority = check_authority(conn, app_role)
-            report["authority"] = authority
-            if write and not authority["ok"]:
-                raise Refused(authority["refusals"])
-            would_refuse += authority["refusals"]
-            if not authority["change_log_exists"]:
-                raise Refused(authority["refusals"])
-            if write:
+                # The approved backend and relations come first, so the check, the lock and the write all name
+                # the same two relations.
                 assert approval is not None  # nosec B101 - checked above
                 if backend.get("in_recovery"):
                     raise Refused(["the database is in recovery (a standby); nothing was written"])
@@ -1622,6 +1676,22 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 pinned = pin_relations(conn, approval.backend)
                 if pinned:
                     raise Refused(pinned)
+                # A first look decides whether this role may lock both tables; the check that counts runs below,
+                # under the lock, which is held to the commit so the state checked is the state written under.
+                if check_authority(conn, app_role)["ok"]:
+                    conn.execute(AUTHORITY_LOCK_SQL)
+                    moved = relations_drift(conn, approval.backend["relations"], "after locking both tables")
+                    if moved:
+                        raise Refused(moved)
+            authority = check_authority(conn, app_role)
+            report["authority"] = authority
+            if write and not authority["ok"]:
+                raise Refused(authority["refusals"])
+            would_refuse += authority["refusals"]
+            if not authority["change_log_exists"]:
+                raise Refused(authority["refusals"])
+            if write:
+                assert approval is not None  # nosec B101 - checked above
                 if conn.execute(CHANGE_SET_USED_SQL, {"change_set": str(approval.change_set)}).first():
                     raise Refused([f"change set {approval.change_set} is already recorded: an approved receipt "
                                    "writes once (run a new dry run)"])
@@ -1637,7 +1707,11 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                         raise Refused(["the rows the plan would change differ from the approved receipt's; "
                                        "nothing was written (run a new dry run)", *drift])
                     held.enter_context(boundary.hold())
+                    before = log_state(conn)
                     changes = apply_plan(conn, approval.change_set, plan)
+                    tampered = log_tampering(conn, before, approval.change_set, len(changes), app_role)
+                    if tampered:
+                        raise Refused(tampered)
                     drift = divergences(approved, _by_feature(changes), "planned_changes")
                     if drift:  # a row changed between the check and the locked update: roll the whole set back
                         raise Refused(["the rows changed while the apply ran; nothing was written", *drift])
@@ -1659,7 +1733,11 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 else:
                     assert approval is not None and boundary is not None  # nosec B101 - checked above
                     held.enter_context(boundary.hold())
+                    before = log_state(conn)
                     restored = apply_rollback(conn, rollback_of, approval.change_set, approval.changes)
+                    tampered = log_tampering(conn, before, approval.change_set, len(restored), app_role)
+                    if tampered:
+                        raise Refused(tampered)
                     late = boundary.recheck()
                     if late:
                         raise Refused(["the rollback's re-check right before the commit refused it; nothing was "
