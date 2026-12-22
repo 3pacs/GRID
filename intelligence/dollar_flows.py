@@ -1197,6 +1197,7 @@ def _extract_13f_vintage_meta(payload: dict[str, Any], obs_date: date) -> dict[s
         "amendment_type": amendment_type,
         "filing_accession": filing_accession,
         "replaces_accession": replaces_acc,
+        "prev_filing_accession": str(payload.get("prev_filing_accession") or "").strip(),
     }
 
 
@@ -1244,7 +1245,10 @@ def _resolve_13f_amendments(
          ``supersedes_accession`` / ``restates_accession``), and every filing
          ranked before the latest one in ``compared_filings`` for its
          filer-quarter. That filing may have no row among the candidates: a
-         comparison with no changes stores only its receipt.
+         comparison with no changes stores only its receipt. A row of that
+         latest filing goes too when it was compared with another prior filing
+         than the receipt names (the holdings reader's ``stale_comparison``):
+         the prior quarter was amended later and the pair compared again.
       2. Filer-quarter ``(cik, report_date)`` replacement: full-filing
          restatements (``13F-HR/A`` unless ``amendment_type == 'NEW HOLDINGS'``)
          replace the entire original filing for that ``(cik, report_date)``.
@@ -1266,21 +1270,28 @@ def _resolve_13f_amendments(
     def _filing_rank(m: dict[str, Any]) -> tuple[date, bool, str]:
         return (m["filing_date"], m["is_amendment"], m["filing_accession"])
 
-    standing: dict[tuple[str, date | None], tuple[date, bool, str]] = {}
+    standing: dict[tuple[str, date | None], tuple[tuple[date, bool, str], str]] = {}
     for cik, m in compared_filings:
         if m["replaces_accession"]:
             replaced_accs.add((cik, m["replaces_accession"]))
         if m["report_date"] is not None:
             qkey = (cik, m["report_date"])
-            standing[qkey] = max(standing.get(qkey, _filing_rank(m)), _filing_rank(m))
+            entry = (_filing_rank(m), m["prev_filing_accession"])
+            standing[qkey] = max(standing.get(qkey, entry), entry)
 
     def _replaced_by_compared(c: dict[str, Any]) -> bool:
         m = c["meta"]
         latest = standing.get((c["cik"], m["report_date"]))
         if latest is None:
             return False
+        rank, compared_with = latest
         # A row with no accession cannot be ordered within one filing day.
-        return _filing_rank(m) < latest if m["filing_accession"] else m["filing_date"] < latest[0]
+        if not m["filing_accession"]:
+            return m["filing_date"] < rank[0]
+        if m["filing_accession"] == rank[2]:
+            return bool(m["prev_filing_accession"] and compared_with
+                        and m["prev_filing_accession"] != compared_with)
+        return _filing_rank(m) < rank
 
     after_explicit: list[dict[str, Any]] = []
     for c in candidates:

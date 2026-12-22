@@ -89,6 +89,11 @@ def _held(engine, **as_of) -> dict[str, h13f.HoldingObservation]:
     return {h.ticker: h for h in h13f.read_13f_holdings_snapshot(engine, **as_of).holdings}
 
 
+def _flows(engine, **as_of) -> list[tuple[str, str, str]]:
+    flows = dollar_flows._normalize_13f_flows(engine, days=60, **as_of)
+    return sorted((f["ticker"], f["evidence"]["filing_accession"], f["evidence"]["action"]) for f in flows)
+
+
 def _read_before_the_last_run() -> datetime:
     """An instant after the rows moved by ``age_13f_rows`` and before the ones written now."""
     return datetime.now(timezone.utc) - timedelta(hours=12)
@@ -161,11 +166,6 @@ def test_the_originals_rows_and_the_merged_rows_are_not_counted_twice(engine, mo
     assert sorted((f["ticker"], f["evidence"]["filing_accession"]) for f in flows) == [
         (s.PEER_B, "A-0N"), (s.ROOT, "A-0N")]
     assert skipped["superseded_13f_vintages"] == 1
-
-
-def _flows(engine, **as_of) -> list[tuple[str, str, str]]:
-    flows = dollar_flows._normalize_13f_flows(engine, days=60, **as_of)
-    return sorted((f["ticker"], f["evidence"]["filing_accession"], f["evidence"]["action"]) for f in flows)
 
 
 @pytest.mark.parametrize("form", ["supplement", "two_supplements", "restatement"])
@@ -242,15 +242,33 @@ def test_a_prior_supplement_filed_after_the_current_filing_counts_from_when_it_w
     _run(engine, monkeypatch, edgar)
     s.age_13f_rows(engine)
     assert set(_held(engine)) == {s.PEER_A, s.ROOT}
+    root_new = [(s.ROOT, "A-0", "NEW")]           # PEER_A doubled its shares: no flow, it reads like a split
+    assert _flows(engine) == root_new
 
     edgar.today = date.today()
     assert _run(engine, monkeypatch, edgar)["status"] == "SUCCESS"
 
+    # ROOT did not change, so the new comparison writes no row for it.
+    assert _flows(engine) == []
+    assert _flows(engine, as_of_ts=_read_before_the_last_run()) == root_new
     assert _receipt(engine, "A-0")["prev_filing_date"] == late.isoformat()
     h13f.clear_snapshot_cache()
     now = h13f.read_13f_holdings_snapshot(engine)
     assert {h.ticker for h in now.holdings} == {s.PEER_A} and now.counts["stale_comparison"] == 1
     assert set(_held(engine, as_of_ts=_read_before_the_last_run())) == {s.PEER_A, s.ROOT}
+
+
+def test_a_prior_supplement_that_leaves_no_change_retires_every_flow(engine, monkeypatch):
+    """Zero replacement rows: only the new receipt says the old pair is stale."""
+    edgar = _edgar(PEER_A, {**PEER_A, **ROOT}, _supplement(
+        "A-1N", ROOT, filed=Q0_FILED + timedelta(days=3), report=Q1_REPORT))
+    edgar.today = Q0_FILED
+    _run(engine, monkeypatch, edgar)
+    s.age_13f_rows(engine)
+    assert _flows(engine) == [(s.ROOT, "A-0", "NEW")]
+    edgar.today = date.today()
+    assert _run(engine, monkeypatch, edgar)["changes_detected"] == 0
+    assert _flows(engine) == []
 
 
 # ── Order of amendments ────────────────────────────────────────────────────
