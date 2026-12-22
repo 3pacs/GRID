@@ -627,3 +627,71 @@ def test_default_pair_candidates_non_empty() -> None:
         assert cand.short_ticker
         assert cand.rationale.strip() != ""
         assert cand.expected_relationship.strip() != ""
+
+
+# ── Decision record ids (GRID #1422) ──────────────────────────────────────
+
+
+def _recorded(ids: dict[str, int | None], errors: dict[str, str] | None = None):
+    """A fake gateway whose legs carry decision record ids; TSM is the
+    stronger bullish leg, NVDA bearish."""
+    errors = errors or {}
+
+    def _fake(engine, ticker, *, account_size_usd, caller, **kwargs):
+        assert caller == "pair_conviction"
+        direction = "bullish" if ticker == "TSM" else "bearish"
+        resp = _make_response(ticker, conviction=0.88 if ticker == "TSM" else 0.82,
+                              signal_direction=direction, entry=150.0)
+        resp.decision_record_id = ids.get(ticker)
+        resp.decision_record_error = errors.get(ticker)
+        return resp
+
+    return _fake
+
+
+def test_a_pair_tickets_legs_carry_their_decision_record_ids(actionable_legs) -> None:
+    from intelligence.pair_conviction import generate_pair_decision
+
+    _install_fake_gateway(_recorded({"TSM": 101, "NVDA": 202}))
+    decision = generate_pair_decision(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
+    assert decision.ticket is not None
+    assert decision.ticket.long_leg.decision_record_id == 101
+    assert decision.ticket.short_leg.decision_record_id == 202
+    body = decision.ticket.to_dict()
+    assert body["long_leg"]["decision_record_id"] == 101
+    assert body["short_leg"]["decision_record_id"] == 202
+    assert (decision.long_decision_record_id, decision.short_decision_record_id) == (101, 202)
+    # the ticket-only entry point is the same pair (bar its wall clock)
+    again = generate_pair_ticket(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
+    assert again is not None
+    assert {**again.to_dict(), "generated_at": None} == {**body, "generated_at": None}
+
+
+def test_a_refused_pair_still_returns_both_legs_record_ids() -> None:
+    """No actionable gate stub: the pair is refused, yet both legs were
+    decided and recorded, and the refusal joins to those records."""
+    from intelligence.pair_conviction import generate_pair_decision
+
+    _install_fake_gateway(_recorded({"TSM": 101, "NVDA": None}, {"NVDA": "insert failed: RuntimeError"}))
+    decision = generate_pair_decision(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
+    assert decision.ticket is None
+    assert decision.record_ids() == {
+        "long_decision_record_id": 101,
+        "short_decision_record_id": None,
+        "long_decision_record_error": None,
+        "short_decision_record_error": "insert failed: RuntimeError",
+    }
+
+
+def test_a_leg_whose_fields_cannot_be_read_keeps_its_record_id(monkeypatch) -> None:
+    from intelligence import pair_conviction
+
+    _install_fake_gateway(_recorded({"TSM": 101}))
+
+    def boom(response, direction):
+        raise ValueError("bad")
+
+    monkeypatch.setattr(pair_conviction, "_extract_leg_fields", boom)
+    raw = _run_leg(MagicMock(), "TSM", "long", account_size_usd=100_000.0)
+    assert raw["error"].startswith("leg field extraction failed")
+    assert raw["decision_record_id"] == 101

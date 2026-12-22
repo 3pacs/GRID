@@ -23,7 +23,9 @@ skipping. Proves, against a real database:
   ACL with the migration run as a separate owner role (so neither
   ownership nor superuser status masks the grant);
 * the replay reports the stored hash even where JSONB rewrites a number;
-* downgrade on an empty table drops it, and refuses while rows exist.
+* downgrade on an empty table drops it, and refuses while rows exist;
+* ``recorded_at`` is the insert statement's clock (``clock_timestamp()``),
+  not the transaction start (``now()``).
 """
 
 from __future__ import annotations
@@ -385,3 +387,25 @@ def test_upgrade_is_idempotent(scratch: Engine) -> None:
         "trg_gateway_decision_records_no_truncate",
     }
 
+
+
+def test_recorded_at_is_the_insert_statements_clock_not_the_transactions(scratch: Engine) -> None:
+    """``recorded_at`` defaults to ``clock_timestamp()``: two inserts in one
+    transaction, 50 ms apart, get different stamps, both after the
+    transaction's start (``now()``). A ``now()`` default would stamp both with
+    the transaction start."""
+    with scratch.begin() as conn:
+        started = conn.execute(text("SELECT now()")).scalar_one()
+        conn.execute(text("SELECT pg_sleep(0.05)"))
+        first = conn.execute(text(_INSERT_ROW + " RETURNING recorded_at"), _row()).scalar_one()
+        conn.execute(text("SELECT pg_sleep(0.05)"))
+        second = conn.execute(
+            text(_INSERT_ROW + " RETURNING recorded_at"), _row(record_sha256="c" * 64)
+        ).scalar_one()
+        default = conn.execute(text(
+            "SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d "
+            "JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+            "WHERE d.adrelid = 'gateway_decision_records'::regclass AND a.attname = 'recorded_at'"
+        )).scalar_one()
+    assert started < first < second
+    assert default == "clock_timestamp()"
