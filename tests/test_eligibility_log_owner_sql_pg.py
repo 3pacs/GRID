@@ -280,12 +280,30 @@ def test_0064_refuses_a_log_without_its_own_id_sequence(db: Db, fix_roles):
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_refuses_a_log_id_drawn_from_another_sequence(db: Db, fix_roles):
+@pytest.mark.parametrize("set_default", [
+    "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('app_ids')",
+    "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('app_ids'::text)",
+    "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT 42",
+])
+def test_0064_resets_a_log_id_default_the_app_role_changed(db: Db, fix_roles, set_default):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE SEQUENCE app_ids")
-    _as_app(db, "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('app_ids')")
-    with pytest.raises(Exception, match="other than its own: .*app_ids"):
+    _as_app(db, set_default)
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.connect() as conn:
+        expr = conn.execute(text(
+            "SELECT pg_get_expr(a.adbin, a.adrelid) FROM pg_attrdef a JOIN pg_attribute t "
+            "ON t.attrelid = a.adrelid AND t.attnum = a.adnum "
+            "WHERE a.adrelid = 'feature_eligibility_changes'::regclass AND t.attname = 'id'")).scalar_one()
+    assert "feature_eligibility_changes_id_seq" in expr and "app_ids" not in expr
+
+
+def test_0064_refuses_a_rule_or_policy_on_the_registry(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE POLICY app_policy ON feature_registry USING (true)")
+    with pytest.raises(Exception, match="has a rule, a policy or row-level security"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 

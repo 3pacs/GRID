@@ -23,9 +23,9 @@
 --   * creates grid_eligibility_owner (NOLOGIN) to own the log, its sequence and the trigger function;
 --   * creates grid_eligibility_operator (LOGIN, INHERIT, no password: set one with \password above, and keep the
 --     URL out of argv, in the variable the tool reads, GRID_ELIGIBILITY_DB_URL) as a member of the owner;
---   * refuses unless the log's id has its own sequence and its default draws from that sequence alone;
+--   * refuses unless the log's id has its own sequence, and sets the id's default to draw from it;
 --   * revokes every grant on the log, its columns and its sequence from everyone but the new owner, then gives
---     `grid` SELECT on the log back;
+--     `grid` SELECT on the log back; refuses a rule, a policy or row-level security on either table;
 --   * grants the owner SELECT, UPDATE on feature_registry (still owned by `grid`, as the application needs) and
 --     USAGE on the schema;
 --   * then checks the conditions the tool's migration-authority check refuses on, and more: no CHECK constraint,
@@ -164,16 +164,10 @@ BEGIN
     IF log_seq IS NULL THEN
         RAISE EXCEPTION '0064: %.id has no owned sequence; its privileges cannot be verified', log_table;
     END IF;
-    -- The id must come from that sequence, not from one `grid` owns elsewhere.
-    SELECT pg_catalog.string_agg(DISTINCT d.refobjid::regclass::text, ', ') INTO found
-    FROM pg_catalog.pg_attrdef a
-    JOIN pg_catalog.pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
-    JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = a.oid
-                               AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid <> log_table
-    WHERE a.adrelid = log_table AND d.refobjid <> log_seq;
-    IF found IS NOT NULL THEN
-        RAISE EXCEPTION '0064: %.id''s default uses a sequence other than its own: %', log_table, found;
-    END IF;
+    -- The id comes from that sequence: the default is set again here rather than inferred from whatever `grid`
+    -- left (a nextval on a sequence it owns elsewhere, a text-form nextval, a constant).
+    EXECUTE pg_catalog.format('ALTER TABLE %s ALTER COLUMN id SET DEFAULT pg_catalog.nextval(%L::regclass)',
+                              log_table, log_seq::text);
     EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC', log_seq);
     FOR grantee IN
         SELECT DISTINCT x.grantee FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x
@@ -226,9 +220,16 @@ BEGIN
         problems := problems || pg_catalog.format('%s has a trigger other than its two enabled append-only ones',
                                                   log_table);
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class = log_table)
-       OR (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = log_table) THEN
-        problems := problems || pg_catalog.format('%s has a rule or row-level security', log_table);
+    -- Neither table needs a rule, a policy or row-level security, and each can reach other relations (a view, a
+    -- table with triggers of its own) that the dependency walk below does not follow.
+    SELECT pg_catalog.string_agg(c.oid::regclass::text, ', ') INTO found
+    FROM pg_catalog.pg_class c
+    WHERE c.oid IN (log_table, registry)
+      AND (c.relrowsecurity OR c.relforcerowsecurity
+           OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class = c.oid)
+           OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy y WHERE y.polrelid = c.oid));
+    IF found IS NOT NULL THEN
+        problems := problems || pg_catalog.format('%s has a rule, a policy or row-level security', found);
     END IF;
     -- Followed transitively through pg_depend: a function, an operator (to its function), an operator class or
     -- family (to its member operators and functions) and a type (to a domain's own constraints), a few levels deep,
