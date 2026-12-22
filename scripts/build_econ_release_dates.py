@@ -214,15 +214,18 @@ def _iso_day(x: object) -> str:
 def bls_hand_dates(doc: dict, name: str) -> tuple[list[str], dict]:
     """One release's dates from the hand-entered BLS schedule: its check date, then the dates entered after it.
 
-    The check date is a release that FRED also lists, so ``extend_with_agency`` has a date to check the list on. Every
-    other date must be later, in order and listed once. Returns (dates, the file's provenance for the record).
+    The check date is a release that FRED also lists, so ``extend_with_agency`` has a date to check the list on; the
+    file cites the BLS page it was read from (``check_dates_url``). Every other date must be later, in order and listed
+    once. Returns (dates, the file's provenance for the record).
     """
     if doc.get("agency") != "BLS" or doc.get("version") != "bls-release-schedule/1":
         raise ValueError("the BLS schedule file is not a bls-release-schedule/1 file for agency BLS")
-    for k in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone"):
+    for k in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone",
+              "check_dates_url", "check_dates_page_last_modified"):
         if not doc.get(k):
             raise ValueError(f"the BLS schedule file has no {k!r}")
     _iso_day(doc["page_last_modified"])
+    _iso_day(doc["check_dates_page_last_modified"])
     _iso_day(doc["entered_on"])
     ZoneInfo(doc["timezone"])
     if not re.fullmatch(r"\d\d:\d\d", str(doc["release_time"])):

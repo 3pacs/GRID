@@ -296,6 +296,16 @@ def test_hand_schedule_provenance() -> None:
         assert "entered_by" not in rec and "entered_on" not in rec, event
 
 
+def test_check_dates_cite_bls_december_2026_schedule() -> None:
+    """The check dates are cited to BLS's December 2026 schedule page (last modified 2026-12-07), all at 08:30 ET."""
+    assert HAND_FILE["check_dates_url"] == "https://www.bls.gov/schedule/2026/12_sched_list.htm"
+    assert HAND_FILE["check_dates_page_last_modified"] == "2026-12-07"
+    assert HAND_FILE["release_time"] == "08:30" and HAND_FILE["timezone"] == "America/New_York"
+    assert {e: HAND_FILE["releases"][b.AGENCY[e][1]]["check_date"] for e in HAND_EVENTS} == {
+        "nfp": "2026-12-04", "cpi": "2026-12-10", "ppi": "2026-12-15"}
+    assert all(d.startswith("2026-12-") for d in CHECK.values())
+
+
 def test_hand_schedule_holds_no_date_before_freds_last() -> None:
     """Every hand date is on or after FRED's last date for its list; the only one on it is the check date."""
     for event in HAND_EVENTS:
@@ -337,9 +347,12 @@ def _hand(**change) -> dict:
 
 def test_hand_schedule_file_is_validated() -> None:
     name = "Consumer Price Index"
-    for key in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone"):
+    for key in ("url", "page_last_modified", "entered_by", "entered_on", "release_time", "timezone",
+                "check_dates_url", "check_dates_page_last_modified"):
         with pytest.raises(ValueError, match=f"has no '{key}'"):
             b.bls_hand_dates(_hand(**{key: ""}), name)
+    with pytest.raises(ValueError, match="not an ISO day"):
+        b.bls_hand_dates(_hand(check_dates_page_last_modified="December 07, 2026"), name)
     with pytest.raises(ValueError, match="not a bls-release-schedule/1 file"):
         b.bls_hand_dates(_hand(agency="BEA"), name)
     with pytest.raises(ValueError, match="not HH:MM"):
