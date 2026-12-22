@@ -202,6 +202,44 @@ def test_endpoint_releases_connection_when_a_query_is_canceled(conns, name, auto
     assert conns[0].rollback_count == (0 if autocommit else 1)
 
 
+def _job_rows(state: str):
+    def rows(sql: str, one: bool):
+        if sql.startswith("SELECT state FROM compute_jobs"):
+            return {"state": state} if one else [{"state": state}]
+        if sql == coordinator.JOB_OWNER_LOCK_SQL:
+            return {"assigned_worker": 1}
+        if sql.startswith("SELECT 1 FROM compute_results"):
+            return None
+        return default_rows(sql, one)
+    return rows
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+@pytest.mark.parametrize("name,state,call", [
+    ("start_job", "DISPATCHED", lambda: coordinator.start_job(1, 1)),
+    ("complete_job", "IN_PROGRESS", lambda: coordinator.complete_job(
+        1, coordinator.JobResult(job_id=1, worker_id=1))),
+], ids=["start_job", "complete_job"])
+def test_job_endpoints_commit_their_transaction(conns, monkeypatch, mode, name, state, call):
+    """Both run in one transaction (not autocommit), so a missing commit loses the write.
+
+    Review of #1877: removing start_job's commit passed every test, because no
+    test checked a successful start. The job would then sit DISPATCHED until
+    the reaper requeued it.
+    """
+    from config import settings
+
+    monkeypatch.setattr(settings, "COMPUTE_COORDINATOR_AUTH_MODE", mode, raising=False)
+    use(conns, rows=_job_rows(state))
+    call()
+    assert len(conns) == 1
+    assert conns[0].autocommit is False
+    assert (conns[0].commit_count, conns[0].rollback_count, conns[0].close_count) == (1, 0, 1)
+    assert any(sql.startswith("UPDATE compute_jobs SET state=") for sql, _ in conns[0].executed)
+    locked = any(sql == coordinator.JOB_OWNER_LOCK_SQL for sql, _ in conns[0].executed)
+    assert locked is (mode == "enforce")
+
+
 TRANSITION_ENDPOINTS = [
     ("cancel_job", lambda: coordinator.cancel_job(1)),
     ("start_job", lambda: coordinator.start_job(1, 1)),
