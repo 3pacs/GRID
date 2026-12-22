@@ -293,20 +293,17 @@ class GridBridge:
         ]
         with self._connect() as conn:
             cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-            # Build OR pattern for ILIKE matching
-            conditions = " OR ".join(
-                [f"LOWER(title) LIKE '%{kw}%'" for kw in energy_keywords]
-            )
             cur.execute(
-                f"""
+                """
                 SELECT title, source, published_at, sentiment, confidence,
                        tickers, llm_summary, summary
                 FROM news_articles
-                WHERE created_at >= NOW() - INTERVAL '{days} days'
-                  AND ({conditions})
+                WHERE created_at >= NOW() - make_interval(days => %(days)s)
+                  AND LOWER(title) LIKE ANY(%(patterns)s)
                 ORDER BY published_at DESC NULLS LAST
                 LIMIT 200
-                """
+                """,
+                {"days": days, "patterns": [f"%{kw}%" for kw in energy_keywords]},
             )
             rows = cur.fetchall()
             return [dict(r) for r in rows]

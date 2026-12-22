@@ -621,7 +621,7 @@ export default function MarketDiary() {
                     </button>
                 </div>
             </div>
-            {generateError && <ErrorState error={generateError} title="Today's diary was not generated" />}
+            {generateError && <ErrorState error={generateError} title="Today's diary was not saved" />}
             <div style={isMobile ? s.layoutMobile : s.layout}>
                 {sidebar}
                 {mainContent}

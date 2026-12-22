@@ -168,7 +168,7 @@ describe('MarketDiary view async data', () => {
         expect(await screen.findByText('The kept entry.')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'GENERATE TODAY' }));
 
-        expect(await screen.findByText("Today's diary was not generated")).toBeInTheDocument();
+        expect(await screen.findByText("Today's diary was not saved")).toBeInTheDocument();
         expect(screen.getByText('store down')).toBeInTheDocument();
         expect(screen.getByText('The kept entry.')).toBeInTheDocument();
         expect(await screen.findByRole('button', { name: 'GENERATE TODAY' })).not.toBeDisabled();
@@ -177,6 +177,6 @@ describe('MarketDiary view async data', () => {
         api.generateDiary.mockResolvedValueOnce({ date: '2026-09-02', content: 'New.' });
         fireEvent.click(screen.getByRole('button', { name: 'GENERATE TODAY' }));
         await waitFor(() => expect(api.getDiaryList).toHaveBeenCalledTimes(2));
-        expect(screen.queryByText("Today's diary was not generated")).not.toBeInTheDocument();
+        expect(screen.queryByText("Today's diary was not saved")).not.toBeInTheDocument();
     });
 });
