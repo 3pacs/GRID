@@ -3,4 +3,6 @@
 # Required principals: reviewer, operator. Each adds their OWN public key, in a reviewed commit.
 # Contract revision 8, section 10.7: the reviewer key is created once by an independent Claude reviewer session on the
 # operator's one-time approval; the operator key is passphrase-protected or hardware-backed and no agent can use it.
-# This file intentionally lists no keys, so no hypothesis can be admitted yet.
+# This file lists the reviewer's own key (added 2026-12-21, reviewed commit). It lists no operator key yet, so no
+# hypothesis can be admitted until the operator adds the operator key.
+reviewer namespaces="grid-d0-admission" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMCeIHI4u0XSXV1ahnkMnURhQodJbIDXpIwsdpNgCEz8 grid-d0-reviewer
