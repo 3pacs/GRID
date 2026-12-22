@@ -131,10 +131,14 @@ able to UPDATE ``feature_registry``. The application role ``grid`` must exist an
 pre-image: it may not be the owner or a member of it (a superuser is a member of every role), may not hold
 INSERT, UPDATE, DELETE, TRUNCATE or TRIGGER on the log or USAGE/UPDATE on its sequence, and no trigger on
 ``feature_registry`` or the log may run a function it controls (a trigger runs with the privileges of the role
-whose write fired it). Nor may a constraint, default, index, rule or policy on either table: an UPDATE of
-``feature_registry`` evaluates its CHECK constraints and index expressions in the same session. When ``grid``
-itself ran the migration it owns the log, and every write is refused until
-a superuser runs the statements the report lists under ``ownership_fix_sql``.
+whose write fired it). Nor may anything a constraint, default, index, trigger (WHEN clause included), rule,
+policy or column type on either table reaches through ``pg_depend``: a function, operator, operator class or
+family, or type ``grid`` controls (an UPDATE of ``feature_registry`` evaluates them in the same session). Both
+tables must be ordinary permanent tables outside any inheritance tree, and the log's id must come from its own
+sequence. A write takes SHARE ROW EXCLUSIVE on both tables before this check and holds it to the commit, so no
+such object can be added between the check and the write. When ``grid`` itself ran the migration it owns the
+log, and every write is refused until a superuser runs the statements the report lists under
+``ownership_fix_sql`` (``migrations/0064_eligibility_change_log_owner.sql``).
 
 **One change set per run.** An apply takes a transaction-scoped advisory lock, records each changed row's
 pre-image under a new ``change_set`` uuid and flips the flag in the same statement, reads the set back and
@@ -1041,8 +1045,22 @@ SELECT pg_get_userbyid(c.relowner) AS owner,
        pg_has_role(current_user, c.relowner, 'MEMBER') AS connected_is_authority,
        coalesce(has_table_privilege(current_user, to_regclass('feature_registry'), 'UPDATE'), FALSE)
            AS connected_can_update_registry,
-       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :app) AS app_exists
+       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :app) AS app_exists,
+       ARRAY(SELECT x.relname::text FROM pg_class x
+             WHERE x.oid IN (c.oid, to_regclass('feature_registry'))
+               AND (x.relkind <> 'r' OR x.relpersistence <> 'p'
+                    OR EXISTS (SELECT 1 FROM pg_inherits i WHERE x.oid IN (i.inhparent, i.inhrelid)))
+             ORDER BY 1) AS irregular_tables,
+       s.seq::text AS log_sequence,
+       ARRAY(SELECT DISTINCT d.refobjid::regclass::text FROM pg_attrdef a
+             JOIN pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
+             JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = a.oid
+                             AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> c.oid
+             WHERE a.adrelid = c.oid AND d.refobjid IS DISTINCT FROM s.seq ORDER BY 1) AS id_default_foreign_sequences
 FROM pg_class c
+CROSS JOIN LATERAL (
+    SELECT to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')) AS seq
+) s
 WHERE c.oid = to_regclass('feature_eligibility_changes')
 """)
 
@@ -1076,28 +1094,73 @@ WHERE NOT t.tgisinternal
 ORDER BY 1, 2
 """)
 
-# Not only triggers: an UPDATE of feature_registry also evaluates its CHECK constraints and index expressions, and
-# rules and policies run too, all in the operator's session, which can write pre-images. So no constraint, default,
-# index, rule or policy on either table may use a function the application role controls (triggers are listed
-# above, with their names).
+# Not only triggers: an UPDATE of feature_registry also evaluates its CHECK constraints, index expressions, column
+# defaults, trigger WHEN clauses and its columns' domain constraints, and rules and policies run too, all in the
+# operator's session, which can write pre-images. So nothing on either table may reach, through pg_depend, a
+# function, operator, operator class or family, or type the application role controls: the walk starts at every
+# default, constraint, index, rule, policy, trigger (its function and its WHEN clause) and the tables' column
+# types, and follows functions, operators (to their functions), operator classes and families (to their member
+# operators and functions) and types (to a domain's own constraints), a few levels deep. System objects
+# (oid < 16384) belong to the bootstrap superuser and are not followed.
 APP_CONTROLLED_DEPENDENCIES_SQL = text("""
-SELECT DISTINCT c.relname::text AS table_name, part.kind, p.oid::regprocedure::text AS function_name,
-       pg_get_userbyid(p.proowner) AS function_owner
-FROM (
-    SELECT 'pg_attrdef'::regclass AS classid, a.oid AS objid, a.adrelid AS relid, 'default' AS kind
-    FROM pg_attrdef a
+WITH RECURSIVE part(classid, objid, relid, kind) AS (
+    SELECT 'pg_attrdef'::regclass, a.oid, a.adrelid, 'default' FROM pg_attrdef a
     UNION ALL SELECT 'pg_constraint'::regclass, k.oid, k.conrelid, 'constraint' FROM pg_constraint k
     UNION ALL SELECT 'pg_rewrite'::regclass, w.oid, w.ev_class, 'rule' FROM pg_rewrite w
     UNION ALL SELECT 'pg_policy'::regclass, y.oid, y.polrelid, 'policy' FROM pg_policy y
     UNION ALL SELECT 'pg_class'::regclass, i.indexrelid, i.indrelid, 'index' FROM pg_index i
-) part
-JOIN pg_class c ON c.oid = part.relid
-JOIN pg_depend d ON d.classid = part.classid AND d.objid = part.objid AND d.refclassid = 'pg_proc'::regclass
-JOIN pg_proc p ON p.oid = d.refobjid
-WHERE part.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
-  AND pg_has_role(:app, p.proowner, 'MEMBER')
+    UNION ALL SELECT 'pg_trigger'::regclass, t.oid, t.tgrelid, 'trigger' FROM pg_trigger t
+    UNION ALL SELECT 'pg_class'::regclass, c.oid, c.oid, 'column type' FROM pg_class c
+), reach(classid, objid, relid, kind, depth) AS (
+    SELECT d.refclassid, d.refobjid, part.relid, part.kind, 1
+    FROM part
+    JOIN pg_depend d ON d.classid = part.classid AND d.objid = part.objid
+    WHERE part.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+      AND d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass, 'pg_opclass'::regclass,
+                           'pg_opfamily'::regclass, 'pg_type'::regclass)
+      AND d.refobjid >= 16384
+    UNION
+    SELECT nxt.classid, nxt.objid, r.relid, r.kind, r.depth + 1
+    FROM reach r
+    CROSS JOIN LATERAL (
+        SELECT d.refclassid AS classid, d.refobjid AS objid FROM pg_depend d
+        WHERE d.classid = r.classid AND d.objid = r.objid
+          AND d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass, 'pg_opclass'::regclass,
+                               'pg_opfamily'::regclass, 'pg_type'::regclass, 'pg_constraint'::regclass)
+        UNION ALL SELECT 'pg_constraint'::regclass, k.oid FROM pg_constraint k     -- a domain's own constraints
+        WHERE r.classid = 'pg_type'::regclass AND k.contypid = r.objid
+        UNION ALL SELECT 'pg_operator'::regclass, o.amopopr FROM pg_amop o          -- a family's members
+        WHERE r.classid = 'pg_opfamily'::regclass AND o.amopfamily = r.objid
+        UNION ALL SELECT 'pg_proc'::regclass, f.amproc FROM pg_amproc f
+        WHERE r.classid = 'pg_opfamily'::regclass AND f.amprocfamily = r.objid
+    ) nxt
+    WHERE r.depth < 8 AND nxt.objid >= 16384
+)
+SELECT DISTINCT c.relname::text AS table_name, r.kind, o.name AS function_name, pg_get_userbyid(o.owner) AS
+       function_owner
+FROM reach r
+JOIN pg_class c ON c.oid = r.relid
+JOIN LATERAL (
+    SELECT p.oid::regprocedure::text AS name, p.proowner AS owner FROM pg_proc p
+    WHERE r.classid = 'pg_proc'::regclass AND p.oid = r.objid
+    UNION ALL SELECT 'operator ' || x.oid::regoperator::text, x.oprowner FROM pg_operator x
+    WHERE r.classid = 'pg_operator'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'operator class ' || x.opcname, x.opcowner FROM pg_opclass x
+    WHERE r.classid = 'pg_opclass'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'operator family ' || x.opfname, x.opfowner FROM pg_opfamily x
+    WHERE r.classid = 'pg_opfamily'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'type ' || x.oid::regtype::text, x.typowner FROM pg_type x
+    WHERE r.classid = 'pg_type'::regclass AND x.oid = r.objid
+) o ON true
+WHERE pg_has_role(:app, o.owner, 'MEMBER')
 ORDER BY 1, 2, 3
 """)
+
+# A write takes this before its authority check and holds it to the commit: it conflicts with every DDL that could
+# add a constraint, default, index, trigger, rule or policy to either table (CREATE INDEX takes SHARE; CREATE
+# TRIGGER takes SHARE ROW EXCLUSIVE; the others take ACCESS EXCLUSIVE), so what the check read is what the write
+# runs under. The operator holds UPDATE on feature_registry and owns the log, which LOCK TABLE needs for this mode.
+AUTHORITY_LOCK_SQL = text("LOCK TABLE feature_registry, feature_eligibility_changes IN SHARE ROW EXCLUSIVE MODE")
 
 OWNERSHIP_FIX_SQL = (
     "-- as a superuser on this database, once; grid_eligibility_owner is an example name (grid must not be a member)",
@@ -1123,6 +1186,16 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     if not row["connected_is_authority"]:
         refusals.append(f"connected as {row['connected_role']}, which neither owns feature_eligibility_changes "
                         f"(owner {row['owner']}) nor is a member of its owner")
+    # Rows a plain read or UPDATE reaches through a child table, or a log that is a view, foreign, partitioned or
+    # unlogged table, are not the log this tool trusts; neither is an id whose sequence is missing or another one.
+    if row["irregular_tables"]:
+        refusals.append("feature_registry and feature_eligibility_changes must be ordinary permanent tables outside "
+                        f"any inheritance tree: {', '.join(row['irregular_tables'])} is not")
+    if row["log_sequence"] is None:
+        refusals.append("feature_eligibility_changes.id has no owned sequence, so its privileges cannot be verified")
+    if row["id_default_foreign_sequences"]:
+        refusals.append("feature_eligibility_changes.id's default uses a sequence other than its own: "
+                        + ", ".join(row["id_default_foreign_sequences"]))
     if not row["connected_can_update_registry"]:
         refusals.append(f"{row['connected_role']} cannot UPDATE feature_registry")
     separation_broken = False
@@ -1150,8 +1223,9 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
                             + ", ".join(f"{t['table_name']}.{t['trigger_name']}" for t in triggers))
         if dependencies:
             separation_broken = True
-            refusals.append(f"{len(dependencies)} constraint(s), default(s), index(es), rule(s) or policy(ies) on "
-                            f"feature_registry or feature_eligibility_changes use a function {app_role} controls: "
+            refusals.append(f"{len(dependencies)} column type(s), constraint(s), default(s), index(es), trigger(s), "
+                            "rule(s) or policy(ies) on feature_registry or feature_eligibility_changes use a function, "
+                            f"operator, operator class or family, or type {app_role} controls: "
                             + ", ".join(f"{d['table_name']} {d['kind']} {d['function_name']}" for d in dependencies))
     if separation_broken:
         report["ownership_fix_sql"] = list(OWNERSHIP_FIX_SQL)
@@ -1526,6 +1600,10 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 would_refuse.append(reason)
             if write:
                 conn.execute(LOCK_SQL, {"key": ADVISORY_LOCK_KEY})
+                # A first look decides whether this role may lock both tables; the check that counts runs below,
+                # under the lock, which is held to the commit so the state checked is the state written under.
+                if check_authority(conn, app_role)["ok"]:
+                    conn.execute(AUTHORITY_LOCK_SQL)
             authority = check_authority(conn, app_role)
             report["authority"] = authority
             if write and not authority["ok"]:

@@ -1076,7 +1076,7 @@ def test_an_app_function_in_a_registry_check_refuses_every_write(db):
     deps = report["authority"]["app_controlled_dependencies"]
     assert [(d["table_name"], d["kind"], d["function_name"]) for d in deps] == [
         ("feature_registry", "constraint", "app_ok(boolean)")]
-    assert any("use a function" in r for r in report["refusals"])
+    assert any("use a function, operator" in r for r in report["refusals"])
 
 
 def test_an_app_function_in_a_registry_index_refuses_every_write(db):
@@ -1086,3 +1086,84 @@ def test_an_app_function_in_a_registry_index_refuses_every_write(db):
     report = _apply(db.owner)
     assert report["status"] == "refused"
     assert [d["kind"] for d in report["authority"]["app_controlled_dependencies"]] == ["index"]
+
+
+def test_an_app_function_in_a_trigger_when_clause_refuses_every_write(db):
+    """The trigger's own function is a built-in-safe one the owner wrote; only its WHEN clause calls the app's."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_when(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE FUNCTION admin_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$"))
+    _as_app(db, "CREATE TRIGGER app_when_trg BEFORE UPDATE ON feature_registry FOR EACH ROW "
+                "WHEN (app_when(NEW.model_eligible)) EXECUTE FUNCTION admin_noop()")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["app_controlled_triggers"] == []      # its action function is not the app's
+    assert [(d["kind"], d["function_name"]) for d in report["authority"]["app_controlled_dependencies"]] == [
+        ("trigger", "app_when(boolean)")]
+
+
+def test_an_app_operator_in_a_registry_index_refuses_every_write(db):
+    """Transitive: the index names only an operator; the operator runs the app's function."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_cat(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1 || $2'")
+    _as_app(db, "CREATE OPERATOR ||| (LEFTARG = text, RIGHTARG = text, FUNCTION = app_cat)")
+    _as_app(db, "CREATE INDEX app_op_idx ON feature_registry ((name ||| 'x'))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    found = {d["function_name"] for d in report["authority"]["app_controlled_dependencies"]}
+    assert "app_cat(text,text)" in found and any(f.startswith("operator ") for f in found)
+
+
+def test_an_app_function_in_a_superuser_domain_check_refuses_every_write(db):
+    """Transitive: the column's domain belongs to the superuser, but its CHECK calls the app's function."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_dom_ok(text) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE DOMAIN admin_note AS text CHECK (app_dom_ok(VALUE))"))
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note admin_note")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [(d["kind"], d["function_name"]) for d in report["authority"]["app_controlled_dependencies"]] == [
+        ("column type", "app_dom_ok(text)")]
+
+
+def test_a_write_checks_authority_under_a_lock_held_to_the_commit(db, monkeypatch):
+    """No constraint, index, trigger, rule or policy can be added between the authority check and the commit."""
+    _migrate(db.owner)
+    _as_app(db, "SELECT 1")
+    real = elig.check_authority
+    seen: list[set[str]] = []
+
+    def watching(conn, app_role=None):
+        seen.append({r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+            "WHERE l.pid = pg_backend_pid() AND l.mode = 'ShareRowExclusiveLock'"))})
+        return real(conn, app_role)
+
+    monkeypatch.setattr(elig, "check_authority", watching)
+    approved = _planned(db.admin)
+    report = _apply(db.owner, approved)
+    assert report["status"] == "applied"
+    assert seen[-1] == {"feature_registry", "feature_eligibility_changes"}
+
+
+def test_a_child_table_under_the_registry_refuses_every_write(db):
+    """An UPDATE of feature_registry would also reach a child's rows, which no receipt lists."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE TABLE registry_child () INHERITS (feature_registry)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["irregular_tables"] == ["feature_registry"]
+    assert any("outside any inheritance tree" in r for r in report["refusals"])
+
+
+def test_a_log_id_drawn_from_another_sequence_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE SEQUENCE other_ids"))
+        conn.execute(text("ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('other_ids')"))
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["id_default_foreign_sequences"]
+    assert any("other than its own" in r for r in report["refusals"])
