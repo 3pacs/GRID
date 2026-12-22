@@ -65,6 +65,8 @@ from orchestration.llm_task_workers import (  # noqa: F401
 _TASK_TIMEOUT_SECONDS = TASK_TIMEOUT_SECONDS
 _BACKGROUND_BATCH_SIZE = BACKGROUND_BATCH_SIZE
 _BACKGROUND_REFILL_COOLDOWN = BACKGROUND_REFILL_COOLDOWN
+#: Refill cooldown (s) while only lowest-priority work is queued.
+_LOWEST_DRAIN_REFILL_COOLDOWN = 60
 _MAX_HISTORY = MAX_HISTORY
 
 # Task types that keep the model's thinking phase. Every other task asks the
@@ -639,7 +641,8 @@ class LLMTaskQueue:
     # Main loop
     # ------------------------------------------------------------------
     def run_forever(self) -> None:
-        """Process queue continuously.  Refill with background tasks when empty.
+        """Process queue continuously.  Refill with background tasks when only
+        lowest-priority work (or nothing) is waiting.
 
         Intended to run in a daemon thread.  Call ``stop()`` to exit.
         """
@@ -647,12 +650,20 @@ class LLMTaskQueue:
         log.info("LLM Task Queue started — processing continuously")
 
         while not self._stop.is_set():
-            # If queue is empty, generate background work
+            # Refill when nothing above the lowest priority is waiting, so
+            # priority-3 background work (setup work included) never waits
+            # behind a queue of lowest-priority tasks.
             with self._lock:
-                queue_len = len(self._queue)
+                urgent = sum(1 for t in self._queue if t.priority < PRIORITY_LOWEST)
+                waiting = len(self._queue)
 
-            if queue_len == 0:
-                self._maybe_refill_background()
+            if urgent == 0:
+                # While lowest-priority work drains, run the generators at
+                # most once a minute (they query the database).
+                self._maybe_refill_background(
+                    cooldown=_BACKGROUND_REFILL_COOLDOWN if waiting == 0
+                    else max(_BACKGROUND_REFILL_COOLDOWN, _LOWEST_DRAIN_REFILL_COOLDOWN)
+                )
 
             with self._lock:
                 queue_len = len(self._queue)
@@ -674,19 +685,29 @@ class LLMTaskQueue:
     # ------------------------------------------------------------------
     # Background task generators
     # ------------------------------------------------------------------
-    def _maybe_refill_background(self) -> None:
+    def _maybe_refill_background(self, cooldown: float | None = None) -> None:
         """Generate a batch of background tasks if cooldown has elapsed."""
         now = time.monotonic()
-        if now - self._last_refill < _BACKGROUND_REFILL_COOLDOWN:
+        wait = _BACKGROUND_REFILL_COOLDOWN if cooldown is None else cooldown
+        if now - self._last_refill < wait:
             return
         self._last_refill = now
 
         tasks = _generate_background_tasks(self._engine, self)
-        for t_type, prompt, ctx in tasks[:_BACKGROUND_BATCH_SIZE]:
+        with self._lock:
+            lowest_queued = any(t.priority >= PRIORITY_LOWEST for t in self._queue)
+        if lowest_queued:
+            # Lowest-priority work from an earlier refill is still waiting:
+            # add no more of it (no duplicates, no unbounded growth).
+            tasks = [t for t in tasks if background_priority(t[0]) < PRIORITY_LOWEST]
+        # Stable sort before the cut, so the batch keeps priority-3 work and
+        # drops lowest-priority work first (generator order within a priority).
+        tasks = sorted(tasks, key=lambda t: background_priority(t[0]))[:_BACKGROUND_BATCH_SIZE]
+        for t_type, prompt, ctx in tasks:
             self.enqueue(t_type, prompt, context=ctx, priority=background_priority(t_type))
 
         if tasks:
-            log.info("LLM-TQ refilled {n} background tasks", n=min(len(tasks), _BACKGROUND_BATCH_SIZE))
+            log.info("LLM-TQ refilled {n} background tasks", n=len(tasks))
 
     # ------------------------------------------------------------------
     # Status / introspection

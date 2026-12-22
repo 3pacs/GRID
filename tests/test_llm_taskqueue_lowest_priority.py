@@ -71,3 +71,61 @@ def test_status_counts_priority_four() -> None:
     q.enqueue("deep_forensic", "p", priority=PRIORITY_LOWEST)
     by_priority = q.get_status()["queue_by_priority"]
     assert by_priority == {1: 0, 2: 0, 3: 0, 4: 1}
+
+
+@pytest.mark.unit
+def test_batch_cut_keeps_priority_three_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    q = tq.LLMTaskQueue(engine=MagicMock())
+    monkeypatch.setattr(tq, "_BACKGROUND_BATCH_SIZE", 3)
+    monkeypatch.setattr(
+        tq,
+        "_generate_background_tasks",
+        lambda engine, queue: [
+            ("deep_forensic", "a", {}),
+            ("sp500_deep_profile", "b", {}),
+            ("earnings_preview", "c", {}),
+            ("sector_rotation", "d", {}),
+        ],
+    )
+    q._maybe_refill_background()
+    assert sorted(t.task_type for t in q._queue) == ["deep_forensic", "earnings_preview", "sector_rotation"]
+
+
+@pytest.mark.unit
+def test_refill_with_lowest_queued_adds_only_higher_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    q = tq.LLMTaskQueue(engine=MagicMock())
+    q.enqueue("deep_forensic", "old", priority=PRIORITY_LOWEST)
+    monkeypatch.setattr(
+        tq,
+        "_generate_background_tasks",
+        lambda engine, queue: [("deep_forensic", "dup", {}), ("earnings_preview", "e", {})],
+    )
+    q._maybe_refill_background()
+    assert sorted((t.task_type, t.prompt) for t in q._queue) == [
+        ("deep_forensic", "old"), ("earnings_preview", "e"),
+    ]
+
+
+@pytest.mark.unit
+def test_run_loop_refills_when_only_lowest_work_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    q = tq.LLMTaskQueue(engine=MagicMock())
+    q.enqueue("deep_forensic", "old", priority=PRIORITY_LOWEST)
+    refills: list[float | None] = []
+
+    def fake_refill(cooldown: float | None = None) -> None:
+        refills.append(cooldown)
+        q._stop.set()
+
+    monkeypatch.setattr(q, "_maybe_refill_background", fake_refill)
+    monkeypatch.setattr(q, "process_next", lambda: None)
+    q.run_forever()
+    assert refills == [tq._LOWEST_DRAIN_REFILL_COOLDOWN]
+
+
+@pytest.mark.unit
+def test_lowest_priority_reason_work_uses_the_background_spread(monkeypatch: pytest.MonkeyPatch) -> None:
+    q = tq.LLMTaskQueue(engine=MagicMock())
+    sentinel = object()
+    monkeypatch.setattr(q, "_next_background_client", lambda: sentinel)
+    monkeypatch.setitem(tq.TASK_TYPE_TIERS, "deep_forensic", "reason")
+    assert q._get_client("deep_forensic", PRIORITY_LOWEST) is sentinel

@@ -3,3 +3,8 @@
   - `enqueue` clamps priority to 1–4 (was 1–3). `get_status` reports four priority buckets. The API enqueue model still accepts 1–3 only.
   - Verified: `tests/test_llm_taskqueue_lowest_priority.py` (new) and `tests/test_llm_taskqueue_background_spread.py` pass locally (29); ruff with CI's rule set is clean.
   - Left: it takes effect only after grid-hermes runs a release that contains it (Anik's deploy step).
+  - Review of 347c32bc: ACCEPT_WITH_NOTES (fresh-Claude reviewer). Its notes are addressed in the next commit:
+    - The refill now runs when nothing above priority 4 waits, not only when the queue is empty. While lowest work is queued it adds no more lowest work, and the generators run at most once a minute.
+    - The batch is stably sorted by priority before the cut to 200, so priority-3 work is kept and lowest work is dropped first.
+    - New tests cover the cut, the no-duplicates rule, the loop's refill trigger, and the background provider spread for priority 4.
+    - Verified: 33 tests pass locally.
