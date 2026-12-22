@@ -1,0 +1,7 @@
+- 2026-12-22 claude, branch `claude/drift-check-root-fix-20261222`, base origin/main 5d5de42 (`features/importance.py` and tests; nothing run on any server):
+  - `FeatureImportanceTracker.get_comprehensive_drift_report` raised on every call: it read `self.db_engine` (the tracker sets `self.engine`), and behind that it called `PITStore.get_feature_matrix` without its required dates. The SHADOW -> STAGING gate fails closed, so it refused every model unless forced, and `/drift-report/{model_id}` answered 500. The first half was fixed in #539, which closed unmerged in the 2026-09-26 backlog cleanup.
+  - Importance drift was asked for a model id where it takes a feature name. It now runs per feature.
+  - The distribution test was a plain KS test on 63 against 63 consecutive values, which assumes independent draws. In simulation it flagged 86% of AR(0.97) and 92% of random-walk series that had not changed. The p-value now uses the effective sample size, and a level too persistent to compare is tested on its changes.
+  - A feature with too little history is reported as `skipped` and is not counted as stable. The report adds `features_tested` and `features_total`.
+  - Verified: new `tests/test_feature_drift_report.py`, 14 passed; 13 of them fail on the old code. Existing importance, gates and governance tests pass. No PostgreSQL or live run here.
+  - Left: a slow drift in the level of a persistent feature is not detected (`basis: changes` marks those). The confidence t-test still assumes independent entries. The live report has not been read.
