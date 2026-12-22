@@ -1,0 +1,157 @@
+"""``migrations/0064_eligibility_change_log_owner.sql`` on real PostgreSQL (#1301, vault D-0260).
+
+griddb's deploy ran the ``eligibility_core_20261122`` alembic revision as the application role ``grid``, so
+``grid`` owns ``feature_eligibility_changes``, its sequence and its trigger function, and
+``scripts/apply_eligibility_change.py`` refuses every write. 0064 is the superuser's one-time fix. These tests run
+the file exactly as psql would (one autocommit connection, the whole script), with only its three role constants
+renamed to this test's throwaway roles, and prove: the apply refuses before and writes after; ``grid`` keeps
+SELECT and nothing else; a second run changes nothing; a non-superuser run and a run where ``grid`` is a member of
+the owner both fail with nothing changed. Uses the ``db`` fixture of ``test_apply_eligibility_change_pg.py``.
+"""
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import ProgrammingError
+
+from scripts import apply_eligibility_change as elig
+from tests.test_apply_eligibility_change_pg import (  # noqa: F401 - db is a fixture
+    FIRST_SET,
+    Db,
+    _apply,
+    _as_app,
+    _ddl,
+    _log,
+    _migrate,
+    _set,
+    db,
+)
+
+SQL_FILE = Path(__file__).resolve().parents[1] / "migrations" / "0064_eligibility_change_log_owner.sql"
+CONSTANTS = {
+    "app_role": "    app_role      CONSTANT text := 'grid';",
+    "owner_role": "    owner_role    CONSTANT text := 'grid_eligibility_owner';",
+    "operator_role": "    operator_role CONSTANT text := 'grid_eligibility_operator';",
+}
+
+
+def _script(app: str, owner: str, operator: str) -> str:
+    sql = SQL_FILE.read_text(encoding="utf-8")
+    for key, name in (("app_role", app), ("owner_role", owner), ("operator_role", operator)):
+        line = CONSTANTS[key]
+        assert sql.count(line) == 1, line
+        sql = sql.replace(line, line.rsplit("'", 2)[0] + f"'{name}';")
+    return sql
+
+
+def _run_script(engine: Engine, sql: str) -> None:
+    """As ``psql -f`` runs it: one session, autocommit, the file's own BEGIN/COMMIT."""
+    raw = engine.raw_connection()
+    try:
+        raw.autocommit = True
+        with raw.cursor() as cur:
+            cur.execute(sql)
+    finally:
+        raw.close()
+
+
+def _owner_of(engine: Engine, relation: str) -> str:
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = to_regclass(:r)"),
+                            {"r": relation}).scalar_one()
+
+
+@pytest.fixture()
+def fix_roles(db: Db):
+    """Fresh owner and operator names the script creates; dropped afterwards."""
+    tag = uuid.uuid4().hex[:8]
+    owner, operator = f"elig_logowner_{tag}", f"elig_operator_{tag}"
+    try:
+        yield owner, operator
+    finally:
+        with db.admin.begin() as conn:
+            for role in (operator, owner):
+                if conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).first():
+                    _ddl(conn, "DROP OWNED BY %I CASCADE", role)
+                    _ddl(conn, "DROP ROLE %I", role)
+
+
+def _as_role(db: Db, role: str) -> Engine:
+    url = db.admin.url.update_query_dict({"options": f"-csearch_path={db.schema} -crole={role}"})
+    return create_engine(url)
+
+
+def test_the_file_names_the_tools_example_owner():
+    assert "grid_eligibility_owner" in elig.OWNERSHIP_FIX_SQL[1]
+    for line in CONSTANTS.values():
+        assert SQL_FILE.read_text(encoding="utf-8").count(line) == 1
+
+
+def test_0064_turns_a_refused_apply_into_one_that_writes(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)                                   # as griddb's deploy did: the app role owns the log
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+    refused = _apply(db.app)
+    assert refused["status"] == "refused" and refused["authority"]["ownership_fix_sql"]
+
+    _run_script(db.admin, _script(db.app_role, owner, operator))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == owner
+    assert _owner_of(db.admin, "feature_eligibility_changes_id_seq") == owner
+
+    op_engine = _as_role(db, operator)
+    try:
+        report = _apply(op_engine)
+        assert report["status"] == "applied" and report["authority"]["ok"], report["refusals"]
+        assert _set(db.admin, report["change_set"]) == FIRST_SET
+    finally:
+        op_engine.dispose()
+
+    with db.app.connect() as conn:                     # the application still reads the log
+        assert conn.execute(text("SELECT count(*) FROM feature_eligibility_changes")).scalar_one() == 4
+    for sql in ("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, old_eligible, "
+                "new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'x', false, true, 'p')",
+                "SELECT nextval('feature_eligibility_changes_id_seq')",
+                "CREATE OR REPLACE FUNCTION feature_eligibility_changes_append_only() RETURNS trigger "
+                "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$"):
+        with pytest.raises(ProgrammingError):
+            _as_app(db, sql)
+    assert len(_log(db.admin)) == 4
+
+
+def test_0064_runs_twice_without_change(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    script = _script(db.app_role, owner, operator)
+    _run_script(db.admin, script)
+    _run_script(db.admin, script)
+    assert _owner_of(db.admin, "feature_eligibility_changes") == owner
+    with db.admin.connect() as conn:
+        assert conn.execute(text("SELECT pg_has_role(:op, :owner, 'MEMBER')"),
+                            {"op": operator, "owner": owner}).scalar_one()
+
+
+def test_0064_refuses_a_non_superuser_and_changes_nothing(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    with pytest.raises(Exception, match="run as a superuser"):
+        _run_script(db.app, _script(db.app_role, owner, operator))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+    with db.admin.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM pg_roles WHERE rolname IN (:a, :b)"),
+                            {"a": owner, "b": operator}).scalar_one() == 0
+
+
+def test_0064_refuses_when_the_app_role_is_a_member_of_the_owner(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", owner)
+        _ddl(conn, "GRANT %I TO %I", owner, db.app_role)
+    with pytest.raises(Exception, match="is a member of"):
+        _run_script(db.admin, _script(db.app_role, owner, operator))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+    assert _log(db.admin) == []
