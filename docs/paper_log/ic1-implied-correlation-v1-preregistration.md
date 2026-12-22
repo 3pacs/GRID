@@ -98,3 +98,10 @@ session is not crowded.
 - FAIL or INCONCLUSIVE: the crowding flag stays out of trading decisions.
 
 <!-- PREREG-BODY-END -->
+
+## Owner interpretation of the stop rule (2026-12-22, outside the pinned body)
+
+Anik approved this reading on 2026-12-22, before START was set. The pinned body above is unchanged. "The first 30
+decided sessions after START" means the first 30 scheduled sessions in chronological order after START. Early final
+exclusions may cause a stop. All 30 must resolve for the cohort to clear. Later sessions do not substitute. This is
+how `paper_log/vg1_ic1.py` counts the cohort.
