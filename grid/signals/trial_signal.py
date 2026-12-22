@@ -62,7 +62,6 @@ log = logging.getLogger("grid.signals.trial_signal")
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-CT_GOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 SEC_COMPANY_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_UA = "GRID Research grid@stepdad.finance"
 FMP_PROFILE_URL = "https://financialmodelingprep.com/api/v3/profile/{ticker}"
@@ -508,36 +507,12 @@ class TrialGemSignal:
         return trials
 
     def _fetch_candidates_live(self) -> list[TrialRecord]:
-        """Fetch directly from CT.gov API v2 with pagination."""
-        trials = []
+        """Fetch directly from CT.gov API v2 (the ingestor's bounded fetch)."""
+        from grid.ingestors.trial_ingestor import fetch_active_trials
+
         today = datetime.date.today()
-        params = {
-            "filter.overallStatus": "ACTIVE_NOT_RECRUITING",
-            "filter.advanced": "AREA[Phase](PHASE2 OR PHASE3) AND AREA[StudyType]INTERVENTIONAL",
-            "pageSize": 1000,
-        }
-        next_token = None
-
-        while True:
-            if next_token:
-                params["pageToken"] = next_token
-            try:
-                resp = requests.get(CT_GOV_BASE, params=params, timeout=30)
-                resp.raise_for_status()
-                data = resp.json()
-                studies = data.get("studies", [])
-                for s in studies:
-                    trial = self._parse_study(s, today)
-                    if trial:
-                        trials.append(trial)
-                next_token = data.get("nextPageToken")
-                if not next_token or len(studies) < 1000:
-                    break
-            except Exception as e:
-                log.error(f"CT.gov API error: {e}")
-                break
-
-        return trials
+        parsed = (self._parse_study(s, today) for s in fetch_active_trials())
+        return [t for t in parsed if t]
 
     def _parse_study(self, s: dict, today: datetime.date) -> Optional[TrialRecord]:
         """Parse a CT.gov v2 study JSON into a TrialRecord, applying hard filters."""
@@ -595,7 +570,7 @@ class TrialGemSignal:
             primary_completion=pc_date,
             start_date=start_date,
             why_stopped=None,
-            has_results=bool(s.get("resultsSection")),
+            has_results=bool(s.get("hasResults") or s.get("resultsSection")),
         )
 
     # ── Company data (GRID-first; no paid quote API) ──────────────────────────

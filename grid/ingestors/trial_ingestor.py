@@ -14,7 +14,7 @@ exist, so Python never started). We log to stdout and, when ``GRID_LOG_DIR``
 (default ``/data/grid/logs``) exists, to ``trial_ingestor.log`` inside it.
 
 Populates:
-  - trial_cache          (raw CT.gov v2 study JSON, 24h TTL)
+  - trial_cache          (CT.gov v2 study JSON without its results section, 24h TTL)
   - catalyst_calendar    (upcoming READOUT events for RESOLVED INDUSTRY sponsors
                           only — resolution via grid.signals.sponsor_resolver)
 
@@ -31,6 +31,7 @@ import sys
 import json
 import logging
 import datetime
+import time
 from typing import Any, Callable, Optional
 
 import requests
@@ -44,6 +45,16 @@ log = logging.getLogger("grid.ingestors.trial_ingestor")
 CT_GOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 DEFAULT_LOG_DIR = "/data/grid/logs"
 LOG_FILE_NAME = "trial_ingestor.log"
+
+# Bounds on one fetch. A backfill once took over 54 minutes: whole studies (the
+# results sections are most of the bytes) and no limit on time or pages.
+FETCH_BUDGET_S = 900
+FETCH_IDLE_TIMEOUT_S = (10, 30)     # connect, then the longest wait for the next byte
+FETCH_ATTEMPTS = 3                  # per page
+FETCH_BACKOFF_S = 5
+MAX_PAGES = 30
+# All that the readers of trial_cache use.
+STUDY_FIELDS = "protocolSection|hasResults"
 
 DB_CONFIG = {
     "host":     os.getenv("GRID_DB_HOST", os.getenv("DB_HOST", "localhost")),
@@ -141,35 +152,104 @@ def get_engine() -> Any:
 
 # ── CT.gov ────────────────────────────────────────────────────────────────────
 
-def fetch_active_trials(page_size=1000) -> list[dict]:
-    """Pull all active-not-recruiting Phase 2/3 interventional trials from ClinicalTrials.gov API v2."""
+class FetchIncomplete(Exception):
+    """The fetch stopped before the last page; the message says why."""
+
+
+class FetchedTrials(list):
+    """The studies fetched. ``incomplete`` says why the fetch stopped early, or is None."""
+
+    incomplete: Optional[str] = None
+
+
+def _get_page(params: dict, deadline: float) -> dict:
+    """One page as a dict, read within ``deadline`` (``time.monotonic()``).
+
+    ``requests``' own timeout only bounds the wait for the next byte, so a page
+    that trickles in never trips it. The body is read in chunks and the clock is
+    checked between them.
+    """
+    with requests.get(CT_GOV_BASE, params=params, timeout=FETCH_IDLE_TIMEOUT_S, stream=True) as resp:
+        resp.raise_for_status()
+        body = bytearray()
+        for chunk in resp.iter_content(chunk_size=1 << 16):
+            body += chunk
+            if time.monotonic() > deadline:
+                raise FetchIncomplete(f"time budget of {FETCH_BUDGET_S} s used up inside a page")
+    return json.loads(bytes(body))
+
+
+def _get_page_with_retries(params: dict, deadline: float) -> dict:
+    """``_get_page``, tried ``FETCH_ATTEMPTS`` times unless the answer is a refusal (4xx but 429)."""
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        try:
+            return _get_page(params, deadline)
+        except (requests.RequestException, ValueError) as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            refused = status is not None and 400 <= status < 500 and status != 429
+            wait = FETCH_BACKOFF_S * attempt
+            log.warning("CT.gov page failed (attempt %d of %d): %s", attempt, FETCH_ATTEMPTS, e)
+            if refused or attempt == FETCH_ATTEMPTS or time.monotonic() + wait > deadline:
+                raise
+            time.sleep(wait)
+    raise AssertionError("unreachable")
+
+
+def fetch_active_trials(page_size=1000) -> FetchedTrials:
+    """Pull all active-not-recruiting Phase 2/3 interventional trials from ClinicalTrials.gov API v2.
+
+    Bounded by ``FETCH_BUDGET_S`` and ``MAX_PAGES``. A fetch that stops before
+    the last page returns what it has with ``incomplete`` set, so the caller can
+    say so instead of reporting a full run.
+    """
     params = {
         "filter.overallStatus": "ACTIVE_NOT_RECRUITING",
         "filter.advanced": "AREA[Phase](PHASE2 OR PHASE3) AND AREA[StudyType]INTERVENTIONAL",
         "pageSize": page_size,
+        "fields": STUDY_FIELDS,
     }
+    started = time.monotonic()
+    deadline = started + FETCH_BUDGET_S
+    out = FetchedTrials()
+    seen_tokens: set[str] = set()
+    pages = 0
 
-    all_studies = []
-    next_token = None
-
-    while True:
-        if next_token:
-            params["pageToken"] = next_token
-        try:
-            resp = requests.get(CT_GOV_BASE, params=params, timeout=30)
-            resp.raise_for_status()
-            data = resp.json()
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                raise FetchIncomplete(f"time budget of {FETCH_BUDGET_S} s used up")
+            if pages >= MAX_PAGES:
+                raise FetchIncomplete(f"page limit of {MAX_PAGES} reached")
+            try:
+                data = _get_page_with_retries(params, deadline)
+            except requests.HTTPError as e:
+                if "fields" in params and pages == 0 and getattr(e.response, "status_code", None) == 400:
+                    log.warning("CT.gov refused the field filter; fetching whole studies")
+                    del params["fields"]
+                    continue
+                raise
             studies = data.get("studies", [])
-            all_studies.extend(studies)
-            next_token = data.get("nextPageToken")
-            log.info(f"Fetched {len(studies)} studies (total: {len(all_studies)})")
-            if not next_token or len(studies) < page_size:
+            if "fields" in params and not all("protocolSection" in s and "hasResults" in s for s in studies):
+                # Every reader needs both, so a filter that drops one is no use.
+                log.warning("CT.gov answered the field filter without the fields asked for; fetching whole studies")
+                del params["fields"]
+                continue
+            pages += 1
+            out.extend(studies)
+            log.info(f"Fetched {len(studies)} studies (total: {len(out)})")
+            token = data.get("nextPageToken")
+            if not token:
                 break
-        except Exception as e:
-            log.warning(f"CT.gov API error: {e}")
-            break
+            if token in seen_tokens:
+                raise FetchIncomplete("the server repeated a page token")
+            seen_tokens.add(token)
+            params["pageToken"] = token
+    except (FetchIncomplete, requests.RequestException, ValueError) as e:
+        out.incomplete = f"{type(e).__name__}: {e}"[:300]
+        log.warning("CT.gov fetch incomplete after %d pages, %d studies, %.0f s: %s",
+                    pages, len(out), time.monotonic() - started, out.incomplete)
 
-    return all_studies
+    return out
 
 
 def parse_date(date_str: str) -> Optional[datetime.date]:
@@ -415,6 +495,7 @@ def run(engine: Any = None) -> dict:
     # 1. Fetch from CT.gov
     studies = fetch_active_trials()
     log.info(f"Total trials fetched: {len(studies)}")
+    incomplete = getattr(studies, "incomplete", None)
 
     # 2. Cache raw JSON
     cached = upsert_trial_cache(conn, studies) if studies else 0
@@ -438,8 +519,9 @@ def run(engine: Any = None) -> dict:
 
     conn.close()
     summary = {
-        "status": "SUCCESS" if studies else "EMPTY",
+        "status": (("PARTIAL" if studies else "FAILED") if incomplete else ("SUCCESS" if studies else "EMPTY")),
         "fetched": len(studies),
+        "fetch_incomplete": incomplete,
         "cached": cached,
         "events_in_window": len(events),
         "industry": industry,
@@ -448,8 +530,8 @@ def run(engine: Any = None) -> dict:
         "deactivated_name_rows": deactivated,
     }
     log.info(
-        "trial_ingestor: cached=%d industry=%d resolved=%d calendar_rows=%d",
-        cached, industry, resolved, calendar_rows,
+        "trial_ingestor: status=%s cached=%d industry=%d resolved=%d calendar_rows=%d",
+        summary["status"], cached, industry, resolved, calendar_rows,
     )
     return summary
 
