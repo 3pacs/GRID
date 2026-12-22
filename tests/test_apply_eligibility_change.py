@@ -826,3 +826,46 @@ def test_the_blocker_query_is_one_literal_with_bound_values():
     sql = str(elig.BLOCKERS_SQL)
     assert ":key" in sql and "AccessShareLock" in sql and "pg_backend_pid()" in sql
     assert "{" not in sql and "%" not in sql
+
+
+# ── the narrow plan (vault D-0260, 2026-12-22) ──────────────────────────────────────────────────────────────
+
+
+def test_the_three_plan_is_exactly_the_owners_three():
+    plan = elig.PLANS["regime_three_on_20261222"]
+    assert plan is elig.REGIME_THREE_ON
+    assert sorted(plan.enable) == ["dxy_index", "vix_spot", "yld_curve_2s10s"]
+    assert plan.disable == () and plan.disable_prefix is None
+
+
+def test_the_default_plan_is_unchanged():
+    assert elig.PLAN.name == "core_on_astro_off_20261122" and elig.PLANS[elig.PLAN.name] is elig.PLAN
+    assert elig.PLAN.disable_prefix == "ephemeris" and len(elig.PLAN.enable) == 13 and len(elig.PLAN.disable) == 22
+
+
+def test_a_plan_without_a_prefix_binds_null_not_a_match_all():
+    assert elig._plan_params(elig.REGIME_THREE_ON)["prefix"] is None
+    assert elig._plan_params(elig.PLAN)["prefix"] == "ephemeris%"
+    with pytest.raises(ValueError, match="match every feature"):
+        elig._plan_params(elig.Plan("bad", ("vix_spot",), (), ""))
+
+
+def test_the_prefix_rule_is_guarded_in_both_statements():
+    for sql in (elig.PLANNED_SQL, elig.APPLY_SQL):
+        assert "CAST(:prefix AS text) IS NOT NULL AND name LIKE CAST(:prefix AS text)" in str(sql)
+
+
+def test_a_receipt_names_its_plan_and_another_plan_sees_the_drift():
+    gate = {"checked_at": "2026-12-22T00:00:00Z",
+            "evidence": {"host": "h", "boot_id": "b", "units": {}, "trees": {}, "deploy_locks": [], "refusals": []}}
+    receipt = elig.build_receipt(gate, [], "db", plan=elig.REGIME_THREE_ON)
+    assert receipt["plan"] == "regime_three_on_20261222"
+    assert elig.evidence_drift(receipt, gate, "db", elig.REGIME_THREE_ON) == []
+    assert elig.evidence_drift(receipt, gate, "db", elig.PLAN) == [
+        "live evidence differs from the approved receipt: receipt['plan']: approved 'regime_three_on_20261222', "
+        "now 'core_on_astro_off_20261122'"]
+
+
+def test_plan_does_not_combine_with_rollback():
+    with pytest.raises(SystemExit):
+        elig.main(["--rollback", str(uuid.uuid4()), "--plan", "regime_three_on_20261222"])

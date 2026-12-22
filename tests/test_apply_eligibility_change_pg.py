@@ -1009,3 +1009,57 @@ def test_downgrade_refuses_once_an_apply_recorded_a_set(db):
     with pytest.raises(DBAPIError, match="downgrade refused"):
         _migrate(db.owner, "downgrade")
     assert _set(db.admin, applied["change_set"]) == FIRST_SET
+
+
+# ── the narrow plan: the owner's three (vault D-0260, 2026-12-22) ──────────────────────────────────────────
+
+THREE_SET = [(1, "yld_curve_2s10s", False, True), (11, "vix_spot", False, True), (14, "dxy_index", False, True)]
+
+
+def _add_dxy(db: Db) -> None:
+    with db.app.begin() as conn:
+        conn.execute(text("INSERT INTO feature_registry (id, name, model_eligible) VALUES (14, 'dxy_index', FALSE)"))
+
+
+def test_the_three_plan_changes_exactly_the_three_and_turns_nothing_off(db):
+    _migrate(db.owner)
+    _add_dxy(db)
+    with db.owner.connect() as conn:
+        assert _changes({"changes": elig.planned_changes(conn, elig.REGIME_THREE_ON)}) == THREE_SET
+    before = _flags(db.admin)
+    with db.owner.connect() as conn:
+        approved = elig.planned_changes(conn, elig.REGIME_THREE_ON)
+    report = elig.run(db.owner, write=True, prerequisites=PASSING_GATE, plan=elig.REGIME_THREE_ON,
+                      approval=_approval(db.owner, approved), boundary=OPEN_BOUNDARY)
+    assert report["status"] == "applied" and report["plan"] == "regime_three_on_20261222"
+    assert _set(db.admin, report["change_set"]) == THREE_SET
+    after = _flags(db.admin)
+    assert {n for n in after if after[n] != before[n]} == {"yld_curve_2s10s", "vix_spot", "dxy_index"}
+    assert after["lunar_phase"] is True and after["ephemeris_sun_lon"] is True   # nothing turned off
+    assert {r.plan for r in _log(db.admin)} == {"regime_three_on_20261222"}
+
+
+def test_the_three_plan_owner_flow_and_a_receipt_crossing_plans_refuses(db, owner_flow, capsys):
+    fake, receipt_file, _, _ = owner_flow
+    _add_dxy(db)
+    assert elig.main(["--plan", "regime_three_on_20261222", "--db-url-env", "ELIG_TEST_DB_URL",
+                      "--receipt-out", str(receipt_file)]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["plan"] == dry["receipt"]["plan"] == "regime_three_on_20261222"
+    assert _changes({"changes": dry["receipt"]["planned_changes"]}) == THREE_SET
+
+    # the same receipt under the default plan: refused before connecting, nothing written
+    code = elig.main(["--apply", "--approved-receipt", str(receipt_file), "--approved-receipt-sha256",
+                      dry["receipt_sha256"], "--db-url-env", "ELIG_TEST_DB_URL"])
+    crossed = json.loads(capsys.readouterr().out)
+    assert code == 2 and crossed["plan"] == elig.PLAN.name
+    assert any("['plan']: approved 'regime_three_on_20261222', now 'core_on_astro_off_20261122'" in r
+               for r in crossed["refusals"])
+    assert _log(db.admin) == []
+
+    fake.now += timedelta(minutes=5)
+    code = elig.main(["--plan", "regime_three_on_20261222", "--apply", "--approved-receipt", str(receipt_file),
+                      "--approved-receipt-sha256", dry["receipt_sha256"], "--db-url-env", "ELIG_TEST_DB_URL"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0 and report["status"] == "applied"
+    assert _set(db.admin, report["change_set"]) == THREE_SET

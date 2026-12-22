@@ -5,17 +5,25 @@
 auto_regime BUY gate. The migration ``eligibility_core_20261122`` only creates the change log
 (``feature_eligibility_changes``); this operator script is the only thing that flips the flags.
 
-Plan ``core_on_astro_off_20261122``: turn on 13 core market and flow features (among them vix_spot and
-yld_curve_2s10s, which the retired ``scripts/fix_model_eligible.py`` switched off) and turn off ephemeris
-rows and 22 astrological ones. Only rows that are not deprecated and whose flag differs are touched.
+Two plans (``--plan``, default ``core_on_astro_off_20261122``). Only rows that are not deprecated and whose flag
+differs are touched:
+
+* ``core_on_astro_off_20261122``: turn on 13 core market and flow features (among them vix_spot and
+  yld_curve_2s10s, which the retired ``scripts/fix_model_eligible.py`` switched off) and turn off ephemeris rows
+  and 22 astrological ones;
+* ``regime_three_on_20261222``: turn on exactly vix_spot (id 11), yld_curve_2s10s (id 1) and dxy_index (id 14),
+  the three the owner approved on 2026-12-22 (vault D-0260), and turn nothing off.
+
+The receipt names its plan, so an apply of one plan refuses the other plan's receipt.
 
 Modes (nothing is written to any database without ``--apply``)::
 
     # 1. on the host that runs the GRID units, as the user they run as: a dry run, which prints the evidence
     #    receipt and its sha256 and saves the receipt's exact bytes to a new file
-    python scripts/apply_eligibility_change.py --receipt-out receipt.json
+    python scripts/apply_eligibility_change.py --plan regime_three_on_20261222 --receipt-out receipt.json
     # 2. the owner reviews receipt.json; 3. within 30 minutes, the same host applies exactly that receipt
-    python scripts/apply_eligibility_change.py --apply --approved-receipt receipt.json --approved-receipt-sha256 <hex>
+    python scripts/apply_eligibility_change.py --plan regime_three_on_20261222 --apply \
+        --approved-receipt receipt.json --approved-receipt-sha256 <hex>
 
     # rolling one set back: a dry run prints a rollback receipt; within 30 minutes, apply exactly that receipt
     python scripts/apply_eligibility_change.py --rollback <uuid> --receipt-out rollback.json
@@ -194,7 +202,7 @@ class Plan:
     name: str
     enable: tuple[str, ...]
     disable: tuple[str, ...]
-    disable_prefix: str
+    disable_prefix: Optional[str]  # None: no prefix rule (an empty prefix would match every name)
 
 
 PLAN = Plan(
@@ -217,6 +225,17 @@ PLAN = Plan(
     ),
     disable_prefix="ephemeris",
 )
+
+# The owner's approval of 2026-12-22 (vault D-0260): these three only. They are fed daily and back auto_regime's
+# vix, yield-curve and dollar concepts; nothing is turned off.
+REGIME_THREE_ON = Plan(
+    name="regime_three_on_20261222",
+    enable=("vix_spot", "yld_curve_2s10s", "dxy_index"),
+    disable=(),
+    disable_prefix=None,
+)
+
+PLANS = {p.name: p for p in (PLAN, REGIME_THREE_ON)}
 
 
 @dataclass(frozen=True)
@@ -1265,7 +1284,8 @@ SELECT id AS feature_id, name, model_eligible AS old_eligible, (name = ANY(:enab
 FROM feature_registry
 WHERE deprecated_at IS NULL
   AND ((name = ANY(:enable) AND model_eligible IS DISTINCT FROM TRUE)
-    OR ((name LIKE :prefix OR name = ANY(:disable)) AND model_eligible IS DISTINCT FROM FALSE))
+    OR (((CAST(:prefix AS text) IS NOT NULL AND name LIKE CAST(:prefix AS text)) OR name = ANY(:disable))
+        AND model_eligible IS DISTINCT FROM FALSE))
 ORDER BY id
 """)
 
@@ -1276,7 +1296,8 @@ WITH targets AS (
     FROM feature_registry
     WHERE deprecated_at IS NULL
       AND ((name = ANY(:enable) AND model_eligible IS DISTINCT FROM TRUE)
-        OR ((name LIKE :prefix OR name = ANY(:disable)) AND model_eligible IS DISTINCT FROM FALSE))
+        OR (((CAST(:prefix AS text) IS NOT NULL AND name LIKE CAST(:prefix AS text)) OR name = ANY(:disable))
+            AND model_eligible IS DISTINCT FROM FALSE))
     FOR UPDATE
 ), recorded AS (
     INSERT INTO feature_eligibility_changes
@@ -1306,7 +1327,10 @@ def planned_changes(conn: Connection, plan: Plan = PLAN) -> list[dict[str, Any]]
 
 
 def _plan_params(plan: Plan) -> dict[str, Any]:
-    return {"enable": list(plan.enable), "disable": list(plan.disable), "prefix": plan.disable_prefix + "%"}
+    if plan.disable_prefix is not None and not plan.disable_prefix:
+        raise ValueError(f"plan {plan.name}: an empty disable_prefix would match every feature; use None")
+    prefix = None if plan.disable_prefix is None else plan.disable_prefix + "%"
+    return {"enable": list(plan.enable), "disable": list(plan.disable), "prefix": prefix}
 
 
 def apply_plan(conn: Connection, change_set: uuid.UUID, plan: Plan = PLAN) -> list[dict[str, Any]]:
@@ -1587,8 +1611,8 @@ def _boot_or_none(probes: Probes) -> Optional[str]:
 
 
 def _refused_before_connecting(mode: str, refusals: list[str], database: str, approved: Optional[Path],
-                               **extra: Any) -> int:
-    report = {"mode": mode, "plan": PLAN.name, "status": "refused", "refusals": refusals,
+                               plan: Plan = PLAN, **extra: Any) -> int:
+    report = {"mode": mode, "plan": plan.name, "status": "refused", "refusals": refusals,
               "writes_to_database": False, **extra,
               "approved_receipt": None if approved is None else str(approved), "database": database}
     print(json.dumps(report, indent=2, default=str))
@@ -1596,15 +1620,15 @@ def _refused_before_connecting(mode: str, refusals: list[str], database: str, ap
 
 
 def write_boundary(receipt: dict[str, Any], code_roots: Sequence[Path], database: str,
-                   probes: Probes) -> WriteBoundary:
+                   probes: Probes, plan: Plan = PLAN) -> WriteBoundary:
     """The apply's write boundary for ``receipt``: hold its deploy locks, then collect the evidence again and
     compare it with the receipt (and its age) right before the commit."""
     locks = tuple(receipt.get("deploy_locks") or ())
 
     def recheck() -> list[str]:
         live = deployed_prerequisites(code_roots, probes=probes)
-        return list(live["refusals"]) + evidence_drift(receipt, live, database) + _age_refusals(receipt,
-                                                                                                probes.now())
+        return list(live["refusals"]) + evidence_drift(receipt, live, database, plan) + _age_refusals(
+            receipt, probes.now())
 
     return WriteBoundary(hold=lambda: hold_deploy_locks(locks, probes.deploy_lock), recheck=recheck, locks=locks)
 
@@ -1620,6 +1644,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="write (default: dry run); with --rollback, roll back")
     ap.add_argument("--rollback", type=uuid.UUID, metavar="CHANGE_SET", help="roll back this change set")
+    ap.add_argument("--plan", choices=sorted(PLANS), default=None,
+                    help=f"which flags to change (default {PLAN.name}); the receipt names it")
     ap.add_argument("--code-root", type=Path, action="append", default=[],
                     help="another deployed code tree the prerequisite gate must also find (repeatable)")
     ap.add_argument("--receipt-out", type=Path, metavar="FILE",
@@ -1641,6 +1667,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("--approved-receipt and --approved-receipt-sha256 belong to --apply")
     if args.rollback and args.code_root:
         ap.error("--code-root belongs to the plan: a rollback does not check the deployed code")
+    if args.rollback and args.plan:
+        ap.error("--plan belongs to an apply: a rollback restores the change set it names")
+    plan = PLANS[args.plan] if args.plan else PLAN
 
     db_url = os.environ.get(args.db_url_env)
     if not db_url:
@@ -1659,17 +1688,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     receipt = None
     if args.apply:
         receipt, receipt_refusals = verify_receipt(args.approved_receipt, args.approved_receipt_sha256, gate,
-                                                   database, probes.now())
+                                                   database, probes.now(), plan)
         refusals = list(gate["refusals"]) + receipt_refusals
         if refusals:  # refused before any connection is opened
-            return _refused_before_connecting("apply", refusals, database, args.approved_receipt, prerequisites=gate)
+            return _refused_before_connecting("apply", refusals, database, args.approved_receipt, plan,
+                                              prerequisites=gate)
     engine = create_engine(db_url, pool_pre_ping=True)
     try:
         if receipt is not None:
-            report = run(engine, write=True, prerequisites=gate, approval=Approval.from_receipt(receipt),
-                         boundary=write_boundary(receipt, args.code_root, database, probes), **timeouts)
+            report = run(engine, write=True, prerequisites=gate, approval=Approval.from_receipt(receipt), plan=plan,
+                         boundary=write_boundary(receipt, args.code_root, database, probes, plan), **timeouts)
         else:
-            report = run(engine, write=False, prerequisites=gate, **timeouts)
+            report = run(engine, write=False, prerequisites=gate, plan=plan, **timeouts)
     finally:
         engine.dispose()
     report["database"] = database
@@ -1679,7 +1709,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         planned = report.get("changes") if report.get("status") == "dry_run" else None
         new_receipt = build_receipt(gate, planned, database, backend=report.get("backend"),
-                                    change_set=str(uuid.uuid4()))
+                                    change_set=str(uuid.uuid4()), plan=plan)
         _emit_receipt(report, new_receipt, args.receipt_out)
     print(json.dumps(report, indent=2, default=str))
     return 2 if report["status"] == "refused" else 0
