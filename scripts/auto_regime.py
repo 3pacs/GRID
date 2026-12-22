@@ -25,7 +25,8 @@ Those thresholds give the *raw* label. What is stored and acted on is the
 *confirmed* label (#1307, ``REGIME_HYSTERESIS_RULE``): a confirmed state is kept
 while the reading stays inside its exit band, a move to a more defensive state
 takes effect at once, and a move to a less defensive one needs
-``RELAX_CONFIRM_SESSIONS`` consecutive sessions. See ``_regime_label_path``.
+``RELAX_CONFIRM_SESSIONS`` consecutive sessions, and goes only as far as the
+most defensive state read during them. See ``_regime_label_path``.
 
 The features behind the index are auto_regime's own declared bindings
 (``REGIME_FEATURE_SOURCES``). They do not depend on
@@ -399,6 +400,8 @@ def _classify_regime(s: float, ds: float) -> tuple[str, float]:
 #   a deterioration it has already seen. Entering CRISIS always wins over a band.
 # * A move to a less defensive state needs RELAX_CONFIRM_SESSIONS consecutive
 #   sessions; any session back in the current state's band restarts the count.
+#   It then goes to the most defensive state read during those sessions, so a
+#   single favourable reading never opens the BUY gate on its own.
 #
 # A "session" is one row of the point-in-time frame. The path is computed over
 # the whole frame (LOOKBACK_DAYS), starting from the first row's raw label, so
@@ -473,7 +476,7 @@ def _regime_label_path(stress: Sequence[float]) -> RegimeLabelPath:
     raw: list[str] = []
     confirmed: list[str] = []
     state: str | None = None
-    pending = 0
+    pending: list[str] = []  # the less defensive candidates read since the streak began
     for s_val, ds_val in zip((float(v) for v in stress), ds_path):
         label, _ = _classify_regime(s_val, ds_val)
         raw.append(label)
@@ -485,15 +488,18 @@ def _regime_label_path(stress: Sequence[float]) -> RegimeLabelPath:
             else:
                 candidate = label
             if candidate == state:
-                pending = 0
+                pending = []
             elif REGIME_SEVERITY[candidate] > REGIME_SEVERITY[state]:
-                state, pending = candidate, 0
+                state, pending = candidate, []
             else:
-                pending += 1
-                if pending >= RELAX_CONFIRM_SESSIONS:
-                    state, pending = candidate, 0
+                pending.append(candidate)
+                if len(pending) >= RELAX_CONFIRM_SESSIONS:
+                    # The relax goes only as far as every reading in the streak supports: the most defensive of
+                    # them, so CRISIS, FRAGILE, FRAGILE, NEUTRAL relaxes to FRAGILE, not straight to NEUTRAL.
+                    state = max(pending, key=REGIME_SEVERITY.__getitem__)
+                    pending = []
         confirmed.append(state)
-    return RegimeLabelPath(tuple(raw), tuple(confirmed), tuple(ds_path), pending)
+    return RegimeLabelPath(tuple(raw), tuple(confirmed), tuple(ds_path), len(pending))
 
 
 def _confirmed_reading(stress: Sequence[float]) -> dict[str, Any]:

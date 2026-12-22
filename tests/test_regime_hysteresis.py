@@ -128,6 +128,25 @@ class TestConfirmationRule:
         assert relax[RELAX_CONFIRM_SESSIONS - 1:] == ("NEUTRAL", "NEUTRAL")
         assert _switches(path.confirmed) == 2
 
+    def test_a_mixed_relax_goes_only_as_far_as_its_most_defensive_reading(self) -> None:
+        """Codex's case on #1839: CRISIS, then FRAGILE, FRAGILE, NEUTRAL. Three relaxing reads, but only one
+        favourable: the label relaxes to FRAGILE and the BUY gate stays shut."""
+        stress = _flat(0.0, 10) + _flat(2.0, 6) + [0.8, 0.8, 0.0]
+        path = _regime_label_path(stress)
+        assert path.raw[-4:] == ("CRISIS", "FRAGILE", "FRAGILE", "NEUTRAL")
+        assert path.confirmed[-4:] == ("CRISIS", "CRISIS", "CRISIS", "FRAGILE")
+        assert path.relax_pending == 0
+
+    def test_after_a_mixed_relax_three_favourable_reads_open_the_gate(self) -> None:
+        stress = _flat(0.0, 10) + _flat(2.0, 6) + [0.8, 0.8, 0.0] + _flat(0.0, RELAX_CONFIRM_SESSIONS)
+        path = _regime_label_path(stress)
+        assert path.confirmed[-RELAX_CONFIRM_SESSIONS:] == ("FRAGILE",) * (RELAX_CONFIRM_SESSIONS - 1) + ("NEUTRAL",)
+
+    def test_a_plain_fragile_to_neutral_relax_still_opens_on_the_third_read(self) -> None:
+        stress = _flat(0.0, 10) + _flat(0.7, 6) + _flat(0.2, RELAX_CONFIRM_SESSIONS)
+        path = _regime_label_path(stress)
+        assert path.confirmed[-RELAX_CONFIRM_SESSIONS:] == ("FRAGILE",) * (RELAX_CONFIRM_SESSIONS - 1) + ("NEUTRAL",)
+
     def test_a_session_back_inside_the_band_restarts_the_count(self) -> None:
         stress = _flat(0.0, 10) + _flat(0.7, 6) + [0.2, 0.2, 0.7, 0.2, 0.2]
         path = _regime_label_path(stress)
