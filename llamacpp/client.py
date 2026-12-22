@@ -339,7 +339,9 @@ class LlamaCppClient:
                     timeout=(self.connect_timeout, read_timeout),
                 )
                 with _UNANSWERED_LOCK:
-                    _UNANSWERED_WAIT.pop(self._backoff_key, None)
+                    # Keep the time: a call still waiting must not count from
+                    # before this answer when it is cut off later.
+                    _UNANSWERED_WAIT[self._backoff_key] = (0.0, time.monotonic())
                 if attempt == 0 and resp.status_code == 400:
                     retry_prompt_tokens = self._note_context_overflow(resp)
                     if retry_prompt_tokens is not None:
@@ -585,10 +587,7 @@ class LlamaCppClient:
             waited, counted_to = _UNANSWERED_WAIT.get(self._backoff_key, (0.0, waiting_since))
             waited += max(0.0, now - max(waiting_since, counted_to))
             hung = waited >= self.timeout
-            if hung:
-                _UNANSWERED_WAIT.pop(self._backoff_key, None)
-            else:
-                _UNANSWERED_WAIT[self._backoff_key] = (waited, now)
+            _UNANSWERED_WAIT[self._backoff_key] = (0.0 if hung else waited, now)
         if hung:
             self._mark_chat_failure(f"no answer in {waited:.0f}s of budgeted waits")
 

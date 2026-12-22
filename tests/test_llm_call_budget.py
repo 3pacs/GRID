@@ -101,13 +101,14 @@ def test_overlapping_waits_count_once_and_an_answer_clears_them(monkeypatch):
     clock[0] = 1101.0
     client._note_budget_timeout(1083.0)
     assert not client.is_available
-    assert "http://model" not in lc._UNANSWERED_WAIT
+    assert lc._UNANSWERED_WAIT["http://model"] == (0.0, 1101.0)
 
 
-def test_an_answer_clears_the_waits(monkeypatch, stalled_server):
+def test_an_answer_clears_the_waits_for_calls_already_waiting_too(monkeypatch, stalled_server):
     client = _llama(stalled_server, timeout=20)
+    started = time.monotonic()
     client.chat(_MESSAGES, timeout_s=0.2)
-    assert stalled_server in lc._UNANSWERED_WAIT
+    assert lc._UNANSWERED_WAIT[stalled_server][0] > 0
 
     class _Ok:
         status_code = 200
@@ -117,7 +118,15 @@ def test_an_answer_clears_the_waits(monkeypatch, stalled_server):
 
     monkeypatch.setattr(lc.requests, "post", lambda *a, **k: _Ok())
     assert client.chat(_MESSAGES, timeout_s=5) == "OK"
-    assert stalled_server not in lc._UNANSWERED_WAIT
+    waited, answered_at = lc._UNANSWERED_WAIT[stalled_server]
+    assert waited == 0.0
+
+    # A call that began before the answer is cut off 10 s after it: only
+    # those 10 s went unanswered, not the time before the answer.
+    monkeypatch.setattr(lc.time, "monotonic", lambda: answered_at + 10.0)
+    client._note_budget_timeout(started - 80.0)
+    assert lc._UNANSWERED_WAIT[stalled_server][0] == pytest.approx(10.0)
+    assert client.is_available
 
 
 @pytest.mark.parametrize(
