@@ -583,3 +583,9 @@ def test_operating_cash_flow_from_continuing_operations_gives_a_burn() -> None:
         _dur("2026-04-01", "2026-06-30", -27e6, "CY2026Q2"),
     ]}}}}}
     assert sce.parse_sec_companyfacts(facts)["quarterly_burn"] == 27e6
+
+
+def test_new_cash_alone_drops_the_runway_worked_out_from_the_old_cash(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, {"cash": 1e6, "quarterly_burn": None, "cash_runway_months": None})
+    assert written["cash"] == 1e6 and "quarterly_burn" not in written
+    assert "cash_runway_months" in written and written["cash_runway_months"] is None

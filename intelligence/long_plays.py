@@ -825,7 +825,9 @@ def _load_trial_tickers(engine: Engine, as_of: date) -> dict[str, dict[str, Any]
     ``created_at``) against ``TRIAL_ROUTE_LOOKBACK_DAYS`` — one query
     serves both. ``cash_runway_score`` is the unit score (0..1);
     ``cash_runway_months`` is the raw month count and is never used as
-    the score.
+    the score. Rows written before 2026-12-22 store a neutral 0.5 for an
+    unknown runway: a score below 1 with no month count is read as unknown.
+    (A company that burns no cash has a score of 1 and no month count.)
     """
     as_of_ts = _as_of_timestamp(as_of)
     start = as_of_ts - timedelta(days=TRIAL_LOOKBACK_DAYS)
@@ -847,13 +849,16 @@ def _load_trial_tickers(engine: Engine, as_of: date) -> dict[str, dict[str, Any]
                 age_days = (as_of_ts - _parse_iso_datetime(created)).total_seconds() / 86400.0
             except (TypeError, ValueError):
                 age_days = None
+        runway_score, runway_months = _finite(row[5]), _finite(row[6])
+        if runway_months is None and runway_score is not None and runway_score < 1.0:
+            runway_score = None
         out[ticker] = {
             "company_name": row[1],
             "primary_indication": row[2],
             "market_cap_mm": _finite(row[3]),
             "signal_type": (str(row[4]).strip().upper() if row[4] else None),
-            "cash_runway_score": _finite(row[5]),
-            "cash_runway_months": _finite(row[6]),
+            "cash_runway_score": runway_score,
+            "cash_runway_months": runway_months,
             "trial_strength_score": _finite(row[7]),
             "primary_completion_date": (
                 completion_date.isoformat() if hasattr(completion_date, "isoformat") else completion_date

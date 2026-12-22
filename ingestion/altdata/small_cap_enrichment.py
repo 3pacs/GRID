@@ -351,11 +351,12 @@ def merge_payload(profile: dict[str, Any]) -> dict[str, Any]:
 
     The upsert merges JSONB, and a null key replaces a stored value: one failed
     SEC call erased the cash, burn and runway a ticker already had. Only what
-    this run learned is written. The runway is the exception: once cash and burn
-    are both known, None is its answer (no burn) and clears the old figure.
+    this run learned is written. The runway is derived, so it follows its inputs:
+    new cash or new burn replaces the stored runway, with None when only one of
+    the two is known now (readers then work it out from the stored pair).
     """
-    known_runway = profile.get("cash") is not None and profile.get("quarterly_burn") is not None
-    return {k: v for k, v in profile.items() if v is not None or (k == "cash_runway_months" and known_runway)}
+    inputs_changed = profile.get("cash") is not None or profile.get("quarterly_burn") is not None
+    return {k: v for k, v in profile.items() if v is not None or (k == "cash_runway_months" and inputs_changed)}
 
 
 def shape_enrichment_row(ticker: str, fields: dict[str, Any], now: datetime | None = None) -> dict[str, Any] | None:

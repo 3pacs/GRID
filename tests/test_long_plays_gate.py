@@ -280,6 +280,18 @@ def test_load_trial_tickers_tolerates_a_null_created_at() -> None:
     ) is False
 
 
+def test_load_trial_tickers_reads_a_stored_neutral_half_as_unknown() -> None:
+    created = datetime(2026, 9, 4, 8, 0, tzinfo=timezone.utc)
+    rows = [
+        ("OLD", "Old row", None, None, "BUY", 0.5, None, None, None, created),   # unknown, written before the fix
+        ("YEAR", "12 months", None, None, "BUY", 0.5, 12.0, None, None, created),
+        ("CASH", "Burns none", None, None, "BUY", 1.0, None, None, None, created),
+    ]
+    engine, _ = _engine(rows=rows)
+    out = lp._load_trial_tickers(engine, AS_OF)
+    assert {t: r["cash_runway_score"] for t, r in out.items()} == {"OLD": None, "YEAR": 0.5, "CASH": 1.0}
+
+
 # ── board: the trial route end to end ─────────────────────────────────────
 
 
