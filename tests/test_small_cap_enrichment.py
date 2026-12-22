@@ -559,6 +559,16 @@ def test_a_failed_sec_call_does_not_erase_the_stored_runway(monkeypatch: pytest.
     written = _written(monkeypatch, {"sector": "Healthcare", "cash": None, "quarterly_burn": None, "cash_runway_months": None})
     assert written["sector"] == "Healthcare"
     assert not {"cash", "quarterly_burn", "cash_runway_months", "market_cap"} & set(written)
+    # The kept figures are not relabelled as learned by this run.
+    assert not {"market_cap_at", "cash_at", "cash_source"} & set(written)
+
+
+def test_a_learned_figure_carries_the_run_that_learned_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _written(monkeypatch, {"market_cap": 5e8, "enrichment_source": "tiingo"})
+    assert written["market_cap_at"] == written["enriched_at"] and "cash_at" not in written
+    written = _written(monkeypatch, {"cash": 1e8, "enrichment_source": "sec_xbrl"})
+    assert written["cash_at"] == written["enriched_at"] and written["cash_source"] == "sec_xbrl"
+    assert "market_cap_at" not in written
 
 
 def test_a_company_that_stopped_burning_cash_loses_its_old_runway(monkeypatch: pytest.MonkeyPatch) -> None:

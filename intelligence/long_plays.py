@@ -893,9 +893,11 @@ def _load_options_asymmetry(engine: Engine, as_of: date) -> dict[str, dict[str, 
 def _load_company_profiles(engine: Engine, as_of: date) -> dict[str, dict[str, Any]]:
     """``company_profiles`` fundamentals keyed by ticker (PIT: ``last_analyzed <= as_of``).
 
-    Each entry carries ``market_cap`` (USD), the ``FUNDAMENTALS_KEYS`` and
-    ``enriched_at`` (ISO string or None). Values absent from the JSONB are
-    ``None``; the JSONB may arrive parsed or as text.
+    Each entry carries ``market_cap`` (USD), the ``FUNDAMENTALS_KEYS``,
+    ``enriched_at`` and ``market_cap_at`` (ISO strings or None). The second is
+    when the cap was learned; a row from before that key has one time for both.
+    Values absent from the JSONB are ``None``; the JSONB may arrive parsed or
+    as text.
     """
     with engine.connect() as conn:
         rows = conn.execute(_PROFILES_SQL, {"as_of_ts": _as_of_timestamp(as_of)}).fetchall()
@@ -919,12 +921,13 @@ def _load_company_profiles(engine: Engine, as_of: date) -> dict[str, dict[str, A
         entry["market_cap"] = _finite(profile.get("market_cap"))
         entry["name"] = row[1] or profile.get("name")
         entry["enriched_at"] = profile.get("enriched_at") or None
+        entry["market_cap_at"] = profile.get("market_cap_at") or entry["enriched_at"]
         out[ticker] = entry
     return out
 
 
 def _recently_enriched_small_caps(profiles: dict[str, dict[str, Any]], as_of: date) -> set[str]:
-    """Tickers with ``market_cap < 2e9`` and ``enriched_at`` within 30 d of ``as_of`` (and not after it)."""
+    """Tickers with ``market_cap < 2e9`` and the cap learned within 30 d of ``as_of`` (and not after it)."""
     cutoff = _as_of_timestamp(as_of) - timedelta(days=PROFILE_ENRICHMENT_MAX_AGE_DAYS)
     ceiling = _as_of_timestamp(as_of)
     out: set[str] = set()
@@ -932,7 +935,7 @@ def _recently_enriched_small_caps(profiles: dict[str, dict[str, Any]], as_of: da
         mcap = entry.get("market_cap")
         if mcap is None or mcap <= 0 or mcap >= PROFILE_SMALL_CAP_MAX_USD:
             continue
-        raw = entry.get("enriched_at")
+        raw = entry.get("market_cap_at") or entry.get("enriched_at")
         if not raw:
             continue
         try:

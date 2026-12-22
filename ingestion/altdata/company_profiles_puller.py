@@ -113,6 +113,8 @@ def shape_profile_row(
         "source": "fmp",
         "enriched_at": datetime.now(timezone.utc).isoformat(),
     }
+    if market_cap is not None:
+        profile_json["market_cap_at"] = profile_json["enriched_at"]
 
     return {
         "ticker": ticker,
@@ -132,7 +134,13 @@ _UPSERT_SQL = (
     "sector = COALESCE(EXCLUDED.sector, company_profiles.sector), "
     # Merge JSONB so existing analyzer-written keys (narrative, suspicion
     # inputs) survive while market-cap fields are refreshed.
-    "profile = COALESCE(company_profiles.profile, '{}'::jsonb) || EXCLUDED.profile, "
+    # A figure this pull did not learn keeps its value, so it also keeps the time
+    # it was learned: rows from before these keys take it from ``enriched_at``.
+    "profile = jsonb_build_object("
+    "'market_cap_at', company_profiles.profile->'enriched_at', "
+    "'cash_at', company_profiles.profile->'enriched_at', "
+    "'cash_source', company_profiles.profile->'enrichment_source') "
+    "|| COALESCE(company_profiles.profile, '{}'::jsonb) || EXCLUDED.profile, "
     "last_analyzed = EXCLUDED.last_analyzed"
 )
 

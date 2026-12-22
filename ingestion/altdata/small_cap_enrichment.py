@@ -33,6 +33,8 @@ Written into ``company_profiles.profile`` (JSONB merge — analyzer keys survive
 ``market_cap, shares_outstanding, cash, total_debt, revenue_ttm, net_income_ttm,
 quarterly_burn, cash_runway_months, float_pct, sector, industry, description
 (≤ 400 chars), enriched_at, enrichment_source`` (+ ``name`` / ``sector`` columns).
+``enriched_at`` is the last run that learned anything. ``market_cap_at``, and
+``cash_at`` / ``cash_source`` for cash and burn, are the run that learned that figure.
 
 ``quarterly_burn`` is the positive operating cash outflow of the latest
 quarter (0 when cash-flow positive); ``cash_runway_months = cash / max(quarterly_burn / 3, 1)``
@@ -379,6 +381,12 @@ def shape_enrichment_row(ticker: str, fields: dict[str, Any], now: datetime | No
         profile["fiscal_period_end"] = fields["fiscal_period_end"]
     profile["enriched_at"] = now.isoformat()
     profile["enrichment_source"] = fields.get("enrichment_source")
+    # A figure this run did not learn keeps its stored value, and these say how old it is.
+    if profile["market_cap"] is not None:
+        profile["market_cap_at"] = profile["enriched_at"]
+    if profile["cash"] is not None or profile["quarterly_burn"] is not None:
+        profile["cash_at"] = profile["enriched_at"]
+        profile["cash_source"] = profile["enrichment_source"]
     return {
         "ticker": ticker,
         "name": fields.get("name") or None,
