@@ -46,15 +46,21 @@ def run_puller(puller_name: str) -> dict:
 
 
 @task(retries=2, retry_delay_seconds=10, log_prints=True)
-def resolve_conflicts(source_type: str | None = None) -> dict:
-    """Run multi-source conflict resolution."""
-    log.info(f"Resolving conflicts for: {source_type or 'all sources'}")
+def resolve_conflicts() -> dict:
+    """Run multi-source conflict resolution over the resolver's default window."""
+    log.info("Resolving conflicts for all sources")
 
     try:
-        from normalization.resolver import resolve_all
-        result = resolve_all(source_type=source_type)
-        resolved = result.get("resolved", 0) if isinstance(result, dict) else 0
-        return {"status": "success", "resolved": resolved}
+        from db import get_engine
+        from normalization.resolver import Resolver
+
+        result = Resolver(db_engine=get_engine()).resolve_pending()
+        if result["errors"]:
+            # resolve_pending counts a failed worker instead of raising.
+            error = f"{result['errors']} resolver worker error(s)"
+            log.error(f"Conflict resolution incomplete: {error}")
+            return {"status": "error", "resolved": result["resolved"], "error": error}
+        return {"status": "success", "resolved": result["resolved"]}
     except Exception as e:
         log.error(f"Conflict resolution failed: {e}")
         return {"status": "error", "error": str(e)}

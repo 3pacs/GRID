@@ -149,3 +149,26 @@ def test_insert_resolves_only_admitted_rows(guard_engine):
     for feature_id, obs in rows:
         got.setdefault(feature_id, set()).add(obs)
     assert got == _KEPT
+
+
+def test_insert_names_the_source_that_won(guard_engine):
+    """Two sources report one date: the row carries the better-ranked one's id."""
+    with guard_engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO source_catalog VALUES (8, 'synthetic-low', 9), (9, 'synthetic-high', 2)"
+        ))
+        for source_id, value in ((8, 1.0), (9, 2.0)):
+            conn.execute(
+                text("INSERT INTO raw_series (series_id, source_id, obs_date, pull_timestamp, "
+                     "value, pull_status) VALUES ('SRC:TWO', :src, '2026-11-02', "
+                     "'2026-11-03T12:00:00+00:00', :val, 'SUCCESS')"),
+                {"src": source_id, "val": value},
+            )
+
+    bulk_resolve.resolve_feature_batch(guard_engine, 990, ["SRC:TWO"])
+
+    with guard_engine.connect() as conn:
+        rows = conn.execute(text(
+            "SELECT value, source_priority_used FROM resolved_series WHERE feature_id = 990"
+        )).fetchall()
+    assert [tuple(r) for r in rows] == [(2.0, 9)]

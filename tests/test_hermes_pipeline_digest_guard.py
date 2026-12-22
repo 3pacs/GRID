@@ -76,13 +76,13 @@ def test_digest_flag_is_additive_keyword_only_with_true_default():
     assert ast.literal_eval(args.kw_defaults[index]) is True
 
 
-def test_both_hermes_pipeline_calls_explicitly_disable_research_digest():
+def test_the_hermes_pipeline_call_explicitly_disables_research_digest():
     tree = ast.parse((ROOT / "scripts/hermes_fixers.py").read_text(encoding="utf8"))
     calls = [(fn.name, call) for fn in tree.body if isinstance(fn, ast.FunctionDef)
              for call in ast.walk(fn) if isinstance(call, ast.Call)
              and isinstance(call.func, ast.Name) and call.func.id == "run_pipeline"]
-    assert {name for name, _ in calls} == {"_execute_hermes_repair_command", "maybe_run_pipeline"}
-    assert len(calls) == 2
+    assert {name for name, _ in calls} == {"_execute_hermes_repair_command"}
+    assert len(calls) == 1
     for _, call in calls:
         kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords}
         assert kwargs == {"historical": False, "send_digest": False}

@@ -182,13 +182,11 @@ class TestSectorStepHasItsOwnTimeout:
 
 
 class TestSectorHealthDoesNotConsultTheCooldownBlacklist:
-    def test_blacklisted_after_timeout_but_backoff_still_runs_it(self, monkeypatch) -> None:
-        """_run_with_timeout blacklists "sector_health" on every timeout
-        (state.cooldowns.blacklist_for_timeout), same as every other named
-        step. Pin that this entry is genuinely written (can_retry is False
-        right after) AND genuinely never consulted by this step: a later
-        evaluation, once the sector-health-specific backoff has elapsed,
-        still runs the snapshot despite the blacklist saying not to."""
+    def test_timeout_writes_no_blacklist_and_backoff_still_runs_it(self, monkeypatch) -> None:
+        """This step never consults the cooldown blacklist, so
+        _run_with_timeout must not write it an entry (it would only show the
+        step as blacklisted while it keeps running). A later evaluation, once
+        the sector-health-specific backoff has elapsed, runs the snapshot."""
         monkeypatch.setattr(ho, "SECTOR_HEALTH_TIMEOUT_SECONDS", 1)
 
         def _times_out(engine: Any, snapshot_date: date | None = None, **_kwargs: Any) -> dict[str, Any]:
@@ -208,14 +206,11 @@ class TestSectorHealthDoesNotConsultTheCooldownBlacklist:
 
         ho._run_sector_and_intelligence_steps(engine, state, False, cycle_result)
 
-        assert state.cooldowns.can_retry("sector_health") is False, (
-            "the blacklist entry must actually be written on timeout — "
-            "this step just must not consult it"
-        )
+        assert state.cooldowns.blacklisted_sources() == []
 
         # Fast-forward past the sector-health retry backoff and let the
         # orphaned worker's sleep(2) elapse; a fresh (fast) fake now
-        # succeeds, proving the step ran despite the standing blacklist.
+        # succeeds, proving the backoff alone paces the retry.
         time.sleep(2.2)
 
         def _fast_success(engine: Any, snapshot_date: date | None = None, **_kwargs: Any) -> dict[str, Any]:
@@ -235,10 +230,6 @@ class TestSectorHealthDoesNotConsultTheCooldownBlacklist:
         results: dict[str, Any] = {}
         ho._maybe_run_sector_health_snapshot(engine, state, retry_now, results)
 
-        assert state.cooldowns.can_retry("sector_health") is False, (
-            "blacklist entry is still standing — proves the step really "
-            "does not check it, since it ran anyway"
-        )
         assert results.get("sector_health_snapshot", {}).get("outcome") == "success"
         assert state.last_sector_health == retry_now
 
