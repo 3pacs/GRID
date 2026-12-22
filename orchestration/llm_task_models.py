@@ -101,7 +101,9 @@ DEFAULT_TASK_TIER: str = "reason"
 # gets the GPUs first. The background types below took most of the RTX 3090's
 # day (2026-11-12 trace: deep_forensic 300 and sp500_deep_profile 294 of
 # 1,988 tasks in 24 h). They are not deleted; they are enqueued at the lowest
-# priority, so they run only when nothing at priority 1-3 is waiting.
+# priority, so they run only when nothing at priority 1-3 is waiting. While
+# they wait, the background refill holds until one of them has run, so
+# priority-3 filler takes the GPUs first but cannot starve them for good.
 PRIORITY_BACKGROUND: int = 3
 PRIORITY_LOWEST: int = 4
 

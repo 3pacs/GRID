@@ -119,6 +119,10 @@ class LLMTaskQueue:
 
         # Background refill tracking
         self._last_refill: float = 0.0
+        # True once a lowest-priority task has run since the last refill.
+        # While lowest work waits, a refill needs one such run first, so
+        # ordinary priority-3 filler cannot starve priority 4 for good.
+        self._lowest_ran_since_refill: bool = True
         self._last_briefing: datetime | None = None
         self._interpreted_features: set[str] = set()
         self._researched_actors: set[str] = set()
@@ -272,6 +276,8 @@ class LLMTaskQueue:
                 return None
             task = heapq.heappop(self._queue)
             self._running = task
+            if task.priority >= PRIORITY_LOWEST:
+                self._lowest_ran_since_refill = True
 
         # Mark idle end
         if self._last_idle_start is not None:
@@ -656,9 +662,11 @@ class LLMTaskQueue:
             with self._lock:
                 urgent = sum(1 for t in self._queue if t.priority < PRIORITY_LOWEST)
                 waiting = len(self._queue)
+                lowest_ran = self._lowest_ran_since_refill
 
-            if urgent == 0:
-                # While lowest-priority work drains, run the generators at
+            if urgent == 0 and (waiting == 0 or lowest_ran):
+                # While lowest-priority work waits, one of those tasks runs
+                # between refills (no starvation), and the generators run at
                 # most once a minute (they query the database).
                 self._maybe_refill_background(
                     cooldown=_BACKGROUND_REFILL_COOLDOWN if waiting == 0
@@ -705,6 +713,10 @@ class LLMTaskQueue:
         tasks = sorted(tasks, key=lambda t: background_priority(t[0]))[:_BACKGROUND_BATCH_SIZE]
         for t_type, prompt, ctx in tasks:
             self.enqueue(t_type, prompt, context=ctx, priority=background_priority(t_type))
+        with self._lock:
+            self._lowest_ran_since_refill = not any(
+                t.priority >= PRIORITY_LOWEST for t in self._queue
+            )
 
         if tasks:
             log.info("LLM-TQ refilled {n} background tasks", n=len(tasks))

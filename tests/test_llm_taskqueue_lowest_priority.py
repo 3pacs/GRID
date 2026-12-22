@@ -129,3 +129,41 @@ def test_lowest_priority_reason_work_uses_the_background_spread(monkeypatch: pyt
     monkeypatch.setattr(q, "_next_background_client", lambda: sentinel)
     monkeypatch.setitem(tq.TASK_TYPE_TIERS, "deep_forensic", "reason")
     assert q._get_client("deep_forensic", PRIORITY_LOWEST) is sentinel
+
+
+@pytest.mark.unit
+def test_lowest_work_still_runs_when_filler_batches_drain_slowly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every refill brings priority-3 filler and each batch takes longer than
+    the refill cooldown to drain: priority 4 must still get a turn each cycle."""
+    q = tq.LLMTaskQueue(engine=MagicMock())
+    clock = {"t": 1_000.0}
+    monkeypatch.setattr(tq.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(q, "_get_client", lambda task_type, priority: None)
+    monkeypatch.setattr(q, "_record_done", lambda task: None)
+    monkeypatch.setattr(
+        tq,
+        "_generate_background_tasks",
+        lambda engine, queue: [
+            ("deep_forensic", "old", {}),
+            ("earnings_preview", "a", {}),
+            ("sector_rotation", "b", {}),
+            ("strategy151_signal", "c", {}),
+        ],
+    )
+    ran: list[int] = []
+    original = q.process_next
+
+    def timed_process_next():
+        task = original()
+        if task is not None:
+            ran.append(task.priority)
+            clock["t"] += 40.0  # three filler tasks take 120 s > the 60 s cooldown
+        if len(ran) >= 40:
+            q._stop.set()
+        return task
+
+    monkeypatch.setattr(q, "process_next", timed_process_next)
+    q.run_forever()
+    lowest = ran.count(PRIORITY_LOWEST)
+    assert lowest >= 5
+    assert ran.count(PRIORITY_BACKGROUND) > lowest  # filler still goes first

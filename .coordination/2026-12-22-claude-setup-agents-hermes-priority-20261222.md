@@ -8,3 +8,8 @@
     - The batch is stably sorted by priority before the cut to 200, so priority-3 work is kept and lowest work is dropped first.
     - New tests cover the cut, the no-duplicates rule, the loop's refill trigger, and the background provider spread for priority 4.
     - Verified: 33 tests pass locally.
+  - Re-review of 509b3ba3: REQUEST_CHANGES. Priority-4 work never ran when filler batches took over 60 s to drain, because every refill brings priority-3 filler. Fixed in the next commit:
+    - While priority-4 work waits, a refill needs one priority-4 task to have run since the last refill, so each refill cycle gives priority 4 one turn.
+    - A new fake-clock test drives the real `run_forever` with 40 s tasks. It fails on 509b3ba3 (0 priority-4 runs) and passes now.
+    - Verified: 34 tests pass locally.
+  - Non-blocking note kept open: `_gen_from_backlog` marks rows `processing` before the filter and cut. No backlog type is lowest priority today.
