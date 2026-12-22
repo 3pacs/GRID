@@ -46,9 +46,7 @@ jobs:
         id: smoke
         run: |
           set -euo pipefail
-          for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env /home/grid/grid_v4/grid_repo/grid/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           STRICT_FLAG=""
           if [ "${{ inputs.strict }}" = "true" ]; then
             STRICT_FLAG="--strict"
