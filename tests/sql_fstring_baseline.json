@@ -91,9 +91,6 @@
   "api/routers/watchlist_overview.py": {
     "{i}": [1, "bind-names"]
   },
-  "autoagent/tasks/grid-signal-eog/files/grid_bridge.py": {
-    "{days} {conditions}": [1, "as-text"]
-  },
   "evaluation/edge_report.py": {
     "{feed_source_id_sql('s.source_id')}": [1, "constant"],
     "{schema}": [1, "checked-name"]

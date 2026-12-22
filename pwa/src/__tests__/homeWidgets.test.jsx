@@ -272,6 +272,21 @@ describe('MacroRegimeCard (via WidgetGrid)', () => {
             expect(screen.getByText(/160 days old/)).toBeInTheDocument();
         });
     });
+
+    it('dates an old reading when the age of its inputs is unknown', async () => {
+        api.getCurrent.mockResolvedValue({
+            state: 'NEUTRAL',
+            as_of_date: '2026-04-03',
+            staleness_days: 160,
+            data_as_of: '',
+            data_staleness_days: null,
+        });
+        render(<WidgetGrid widgets={[{ type: 'macro_regime' }]} />);
+
+        await waitFor(() => {
+            expect(screen.getByText(/Apr 3, 2026 — 160 days ago, not today/)).toBeInTheDocument();
+        });
+    });
 });
 
 describe('NewsCard (via WidgetGrid)', () => {

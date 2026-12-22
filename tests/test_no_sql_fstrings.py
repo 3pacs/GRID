@@ -55,7 +55,7 @@ REPO = Path(__file__).resolve().parent.parent
 BASELINE_PATH = Path(__file__).with_name("sql_fstring_baseline.json")
 
 # Lower this when entries go. Never raise it.
-BASELINE_CEILING = 311
+BASELINE_CEILING = 310
 
 # What a baseline entry may say about its site.
 REVIEW_KINDS = {
