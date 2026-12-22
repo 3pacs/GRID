@@ -364,7 +364,7 @@ def test_write_to_db_refreshes_the_same_day_row_instead_of_skipping(monkeypatch:
     ({"market_cap": 5e8}, "cash_runway_unknown_not_enriched"),
     ({"market_cap": 5e8, "enriched_at": "2026-12-22", "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
     ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8}, "cash_runway_unknown_no_burn_figure"),
-    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8, "quarterly_burn": 0.0}, "cash_runway_none_no_cash_burn"),
+    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 0.0, "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
 ])
 def test_an_unknown_runway_is_null_with_a_reason_not_a_neutral_half(
     monkeypatch: pytest.MonkeyPatch, profile: dict[str, Any] | None, why: str,
@@ -385,3 +385,12 @@ def test_an_unknown_runway_is_null_with_a_reason_not_a_neutral_half(
     # The total is unchanged: unknown still counts as the neutral 0.5 in it.
     assert known_result.trial_strength_score == result.trial_strength_score
     assert not [f for f in known_result.red_flags if "runway" in f] and known.stats["runway_unknown"] == 0
+
+
+def test_a_company_that_burns_no_cash_has_the_full_runway_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = {"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8, "quarterly_burn": 0.0}
+    sig, _conn, _ = _signal(monkeypatch, [_trial()], None, rows={"FROM company_profiles": (profile,)})
+    monkeypatch.setattr(ts, "_fmp_api_key", lambda: "")
+    [result] = sig.generate()
+    assert (result.cash_runway_score, result.cash_runway_months) == (1.0, None)
+    assert not [f for f in result.red_flags if "runway" in f] and sig.stats["runway_unknown"] == 0

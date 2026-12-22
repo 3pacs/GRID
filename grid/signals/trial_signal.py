@@ -286,8 +286,10 @@ class TrialGemSignal:
                     signal_type = "WATCHLIST"
                 red_flags.append("market_cap_unknown")
                 penalties["market_cap_unknown"] = 1.0
-            runway_known = bool(company_data.get("cash_runway_months"))
-            if not runway_known:
+            runway_score = score_components.get("cash_runway") if company_data.get("cash_runway_months") else None
+            if company_data.get("no_cash_burn"):
+                runway_score = 1.0  # no burn: the cash doesn't run out, though there is no month count
+            elif runway_score is None:
                 # The total keeps a neutral 0.5 for the component, but storing
                 # that 0.5 as the score read as "12 months of cash" downstream.
                 self.stats["runway_unknown"] += 1
@@ -324,7 +326,7 @@ class TrialGemSignal:
                 red_flags              = red_flags,
                 catalysts              = self._extract_catalysts(trial),
                 penalty_factors        = penalties,
-                cash_runway_score      = score_components.get("cash_runway") if runway_known else None,
+                cash_runway_score      = runway_score,
             )
             results.append(result)
 
@@ -700,6 +702,7 @@ class TrialGemSignal:
             "market_cap_mm": round(mcap_usd / 1e6, 2) if mcap_usd else None,
             "market_cap_source": source,
             "cash_runway_months": runway,
+            "no_cash_burn": profile.get("cash") is not None and profile.get("quarterly_burn") == 0,
             "cash_runway_missing": None if runway is not None else _runway_missing_reason(profile),
             "pipeline_depth": _int_or_none(profile.get("pipeline_depth")),
             "cash": _pos_float(profile.get("cash")),
@@ -925,8 +928,6 @@ def _runway_missing_reason(profile: dict) -> str:
         return "cash_runway_unknown_no_cash_figure"
     if profile.get("quarterly_burn") is None:
         return "cash_runway_unknown_no_burn_figure"
-    if _pos_float(profile.get("quarterly_burn")) is None:
-        return "cash_runway_none_no_cash_burn"
     return "cash_runway_unknown_no_cash_figure"
 
 
