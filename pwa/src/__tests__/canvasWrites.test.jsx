@@ -94,6 +94,45 @@ describe('Canvas writes', () => {
         expect(mocks.api.saveBoard.mock.calls.map(([id]) => id)).toEqual(['board-2', 'board-2']);
     });
 
+    it('runs one Save at a time: a second click while a new board is being created does nothing', async () => {
+        let resolveCreate;
+        mocks.api.createBoard.mockReturnValueOnce(new Promise((resolve) => { resolveCreate = resolve; }));
+        mocks.api.saveBoard.mockResolvedValue({ id: 'board-1', status: 'updated' });
+        await mountCanvas();
+        const button = screen.getByRole('button', { name: 'Save' });
+        fireEvent.click(button);
+        fireEvent.click(button);
+
+        expect(mocks.api.createBoard).toHaveBeenCalledTimes(1);
+        expect(button).toBeDisabled();
+        expect(button).toHaveTextContent('Saving…');
+
+        await act(async () => resolveCreate({ id: 'board-1', name: 'Untitled Investigation' }));
+        await waitFor(() => expect(button).not.toBeDisabled());
+        expect(button).toHaveTextContent('Save');
+        expect(mocks.api.saveBoard.mock.calls.map(([id]) => id)).toEqual(['board-1']);
+
+        save();
+        await waitFor(() => expect(mocks.api.saveBoard).toHaveBeenCalledTimes(2));
+        expect(mocks.api.createBoard).toHaveBeenCalledTimes(1);
+        expect(mocks.api.saveBoard.mock.calls.map(([id]) => id)).toEqual(['board-1', 'board-1']);
+    });
+
+    it('frees the Save button after a failed save, and the retry reuses the board it created', async () => {
+        mocks.api.createBoard.mockResolvedValueOnce({ id: 'board-3', name: 'Untitled Investigation' });
+        mocks.api.saveBoard.mockResolvedValueOnce(FAILED).mockResolvedValueOnce({ id: 'board-3', status: 'updated' });
+        await mountCanvas();
+        save();
+        expect(await screen.findByText(SAVE_FAILED)).toBeInTheDocument();
+        const button = screen.getByRole('button', { name: 'Save' });
+        expect(button).not.toBeDisabled();
+
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.queryByText(SAVE_FAILED)).not.toBeInTheDocument());
+        expect(mocks.api.createBoard).toHaveBeenCalledTimes(1);
+        expect(mocks.api.saveBoard.mock.calls.map(([id]) => id)).toEqual(['board-3', 'board-3']);
+    });
+
     it('says a node could not be expanded, and clears that once an expansion works', async () => {
         mocks.api.expandCanvasNode.mockResolvedValue(FAILED);
         mocks.api.expandNode.mockResolvedValueOnce(FAILED);
