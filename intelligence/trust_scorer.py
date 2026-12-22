@@ -40,6 +40,7 @@ from ingestion.altdata.quiverquant_identity import (
     is_calendar_dated_leftover,
 )
 from ingestion.altdata import quiverquant_transactions as tx
+from intelligence.actor_identity import is_placeholder_ticker
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -2282,6 +2283,10 @@ def register_signal(
 
     if signal_type not in ("BUY", "SELL"):
         log.warning("Invalid signal_type '{d}' for signal registration", d=signal_type)
+        return None
+
+    if is_placeholder_ticker(ticker):
+        log.warning("register_signal: no ticker ({t!r}) from {st}, not stored", t=ticker, st=source_type)
         return None
 
     # 2026-04-29: noise gate — sources that the replay backtester proved have

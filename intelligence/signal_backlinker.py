@@ -26,7 +26,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from intelligence.actor_identity import looks_like_identifier
+from intelligence.actor_identity import is_placeholder_ticker, looks_like_identifier
 
 
 # ── Signal types that contain real actor names (not Reddit usernames) ──
@@ -315,7 +315,7 @@ def _process_signal(engine: Engine, row: Any) -> dict[str, Any]:
                 })
                 stats["actors_created"] = 1
 
-            if ticker:
+            if not is_placeholder_ticker(ticker):
                 relationship = SIGNAL_TO_RELATIONSHIP.get(sig_type, "signal_linked")
                 evidence = {
                     "signal_id": int(sig_id),
