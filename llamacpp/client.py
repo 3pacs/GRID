@@ -17,7 +17,8 @@ from typing import Any
 
 import requests
 from loguru import logger as log
-from requests.exceptions import ReadTimeout
+from requests.exceptions import Timeout as RequestTimeout
+from urllib3.util import Timeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
 
@@ -55,6 +56,33 @@ _FALLBACK_CHARS_PER_TOKEN = 2.3
 _PER_MESSAGE_TEMPLATE_TOKENS = 8
 _CONTEXT_SAFETY_TOKENS = 64
 _TRUNCATION_MARKER = "\n[... {n} characters truncated to fit the model context ...]\n"
+
+
+class _BudgetSpent(Exception):
+    """The caller's time ran out before the next request could be sent."""
+
+
+def _http_timeout(connect: float, read: float, deadline: float | None) -> tuple[float, float] | Timeout:
+    """``requests`` timeout for one call, or _BudgetSpent once ``deadline`` has passed.
+
+    With a deadline, connecting and then waiting for the answer end by it
+    together. It limits silence, not a transfer that keeps trickling in;
+    llama-server sends a non-streamed answer in one piece.
+    """
+    if deadline is None:
+        return (connect, read)
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _BudgetSpent("the caller's time budget is spent")
+    return Timeout(total=left, connect=min(connect, left), read=min(read, left))
+
+
+def _budget_ended_it(exc: Exception, deadline: float | None) -> bool:
+    """True when the caller's budget, not the endpoint, is why a call failed."""
+    if isinstance(exc, _BudgetSpent):
+        return True
+    # A socket may report its timeout a moment early.
+    return isinstance(exc, RequestTimeout) and deadline is not None and time.monotonic() >= deadline - 0.05
 
 
 def _ctx_size_from_props(props: Any) -> int | None:
@@ -154,8 +182,11 @@ class LlamaCppClient:
         if self.is_available:
             log.info("llama.cpp server connected — {url}", url=self.base_url)
 
-    def _probe_health(self, timeout: float) -> bool:
+    def _probe_health(self, timeout: float, deadline: float | None = None) -> bool:
         """Probe /health; cache failures; fetch n_ctx on success.
+
+        A probe cut short by the caller's ``deadline`` says nothing about the
+        endpoint: it returns False, caches nothing, and the next call probes again.
 
         Unavailability is warned once per endpoint per outage (later probes
         that still fail log at debug); the first success after an outage
@@ -163,11 +194,14 @@ class LlamaCppClient:
         """
         try:
             resp = requests.get(
-                f"{self.base_url}/health", timeout=(self.connect_timeout, timeout)
+                f"{self.base_url}/health",
+                timeout=_http_timeout(self.connect_timeout, timeout, deadline),
             )
             self.is_available = resp.status_code == 200
-        except Exception:
+        except Exception as exc:
             self.is_available = False
+            if _budget_ended_it(exc, deadline):
+                return False
 
         if not self.is_available:
             _PROBE_FAILED_UNTIL[self._backoff_key] = time.time() + _PROBE_FAILURE_TTL_SECONDS
@@ -186,13 +220,19 @@ class LlamaCppClient:
         if self._backoff_key in _UNAVAILABLE_WARNED:
             _UNAVAILABLE_WARNED.discard(self._backoff_key)
             log.info("llama.cpp server reachable again — {url}", url=self.base_url)
-        self._refresh_ctx_size()
-        return True
+        self._refresh_ctx_size(deadline)
+        if deadline is not None and time.monotonic() >= deadline:
+            # /props may have been skipped. Marked available now, the client
+            # would keep the default context size for good.
+            self.is_available = False
+        return self.is_available
 
-    def _refresh_ctx_size(self) -> None:
+    def _refresh_ctx_size(self, deadline: float | None = None) -> None:
         """Read the per-slot context size from /props (not hardcoded)."""
         try:
-            props = requests.get(f"{self.base_url}/props", timeout=5).json()
+            props = requests.get(
+                f"{self.base_url}/props", timeout=_http_timeout(5, 5, deadline)
+            ).json()
         except Exception:
             log.debug("Failed to fetch llama.cpp ctx_size, using default", exc_info=True)
             return
@@ -258,9 +298,10 @@ class LlamaCppClient:
                 2026-11-04: finish=stop, no reasoning_content) and drops the
                 reasoning headroom from max_tokens. Use it for structured
                 answers. ``None`` keeps the server's default behaviour.
-            timeout_s: The caller's remaining budget. The request is dropped
-                (which also stops the server generating) when it runs out,
-                or at the client's own timeout if that is shorter.
+            timeout_s: The caller's remaining budget for the whole call:
+                health check, context size, token counts and the answer. No
+                request starts after it, and one under way is dropped when it
+                runs out (which also stops the server generating).
 
         Prompts are fitted to the server's per-slot context (n_ctx from
         /props): an over-long prompt is counted with /tokenize and its
@@ -272,8 +313,8 @@ class LlamaCppClient:
         Returns:
             str: The assistant's response text, or None if unavailable.
         """
-        deadline = None if timeout_s is None else time.monotonic() + timeout_s
-        read_timeout: float = self.timeout
+        started = time.monotonic()
+        deadline = None if timeout_s is None else started + timeout_s
         self.last_finish_reason = None
         if not self.is_available:
             # Honor an active chat-failure backoff window before spending a
@@ -286,7 +327,7 @@ class LlamaCppClient:
             if probe_failed_until and time.time() < probe_failed_until:
                 return None
             # Retry health check — server may have started after us
-            if not self._probe_health(timeout=3):
+            if not self._probe_health(timeout=3, deadline=deadline):
                 return None
 
         # Inject knowledge into system message if requested
@@ -323,20 +364,15 @@ class LlamaCppClient:
                 fitted, prompt_tokens = self._fit_messages_to_context(
                     payload["messages"] if attempt else messages, requested_num_predict,
                     known_prompt_tokens=None if attempt == 0 else retry_prompt_tokens,
+                    deadline=deadline,
                 )
                 payload["messages"] = fitted
                 payload["max_tokens"] = self._clamp_generation(gen_budget, prompt_tokens)
 
-                if deadline is not None:
-                    read_timeout = min(self.timeout, deadline - time.monotonic())
-                    if read_timeout <= 0:
-                        log.debug("llama.cpp chat skipped: caller's budget already spent")
-                        return None
-                posted_at = time.monotonic()
                 resp = requests.post(
                     f"{self.base_url}/v1/chat/completions",
                     json=payload,
-                    timeout=(self.connect_timeout, read_timeout),
+                    timeout=_http_timeout(self.connect_timeout, self.timeout, deadline),
                 )
                 with _UNANSWERED_LOCK:
                     # Keep the time: a call still waiting must not count from
@@ -435,8 +471,8 @@ class LlamaCppClient:
                 l=latency_ms,
                 err=str(exc),
             )
-            if isinstance(exc, ReadTimeout) and read_timeout < self.timeout:
-                self._note_budget_timeout(posted_at)
+            if _budget_ended_it(exc, deadline):
+                self._note_budget_timeout(started)
             else:
                 self._mark_chat_failure(str(exc))
             return None
@@ -444,7 +480,9 @@ class LlamaCppClient:
     # ------------------------------------------------------------------
     # Prompt-budget fitting
     # ------------------------------------------------------------------
-    def _count_prompt_tokens(self, messages: list[dict[str, str]]) -> int | None:
+    def _count_prompt_tokens(
+        self, messages: list[dict[str, str]], deadline: float | None = None,
+    ) -> int | None:
         """Exact-ish prompt size via llama-server /tokenize, or None.
 
         /tokenize is served outside the generation slots, so it answers
@@ -455,7 +493,9 @@ class LlamaCppClient:
         text = "\n".join(str(m.get("content") or "") for m in messages)
         try:
             resp = requests.post(
-                f"{self.base_url}/tokenize", json={"content": text}, timeout=5,
+                f"{self.base_url}/tokenize",
+                json={"content": text},
+                timeout=_http_timeout(5, 5, deadline),
             )
             if resp.status_code != 200:
                 return None
@@ -472,12 +512,14 @@ class LlamaCppClient:
         messages: list[dict[str, str]],
         requested_num_predict: int,
         known_prompt_tokens: int | None = None,
+        deadline: float | None = None,
     ) -> tuple[list[dict[str, str]], int]:
         """Return (messages that fit n_ctx with answer room, prompt tokens).
 
         The answer keeps at least min(requested_num_predict, n_ctx // 4)
         tokens (never fewer than 256). Short prompts are not tokenized at
-        all: a pessimistic 2 chars/token bound proves they fit.
+        all: a pessimistic 2 chars/token bound proves they fit. Once
+        ``deadline`` has passed, sizes are estimated instead of counted.
         """
         n_ctx = int(getattr(self, "_ctx_size", None) or _DEFAULT_CTX_SIZE)
         answer_room = max(256, min(int(requested_num_predict), n_ctx // 4))
@@ -493,7 +535,7 @@ class LlamaCppClient:
             )
             if pessimistic <= limit:
                 return messages, int(total_chars / _FALLBACK_CHARS_PER_TOKEN)
-            tokens = self._count_prompt_tokens(messages)
+            tokens = self._count_prompt_tokens(messages, deadline)
             if tokens is None:
                 tokens = int(total_chars / _FALLBACK_CHARS_PER_TOKEN) + (
                     _PER_MESSAGE_TEMPLATE_TOKENS * len(messages)
@@ -524,7 +566,7 @@ class LlamaCppClient:
                 + _TRUNCATION_MARKER.format(n=len(content) - keep)
                 + (content[-tail:] if tail > 0 else "")
             )
-            counted = self._count_prompt_tokens(fitted)
+            counted = self._count_prompt_tokens(fitted, deadline)
             tokens = counted if counted is not None else int(
                 _chars(fitted) / chars_per_token
             ) + _PER_MESSAGE_TEMPLATE_TOKENS * len(fitted)

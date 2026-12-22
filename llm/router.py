@@ -34,6 +34,7 @@ from typing import Any
 
 import requests
 from loguru import logger as log
+from urllib3.util import Timeout
 
 # Throttle the "No LLM provider available" log so a degraded LLM stack
 # (e.g. all local models offline + no OpenRouter key) doesn't spam errors.jsonl
@@ -255,9 +256,13 @@ def _fallback_warning(provider: str, fallback: str | None) -> None:
     )
 
 
-def _call_timeout(own: float, timeout_s: float | None) -> float:
-    """HTTP timeout for one call: the client's own, or the caller's budget if shorter."""
-    return own if timeout_s is None else min(own, timeout_s)
+def _call_timeout(own: float, timeout_s: float | None) -> float | Timeout:
+    """HTTP timeout for one call: the client's own, or within the caller's budget.
+
+    With a budget, connecting and then waiting for the answer end by it
+    together. It limits silence, not a transfer that keeps trickling in.
+    """
+    return own if timeout_s is None else Timeout(total=timeout_s, connect=own, read=own)
 
 
 def supported_chat_kwargs(client: Any, **wanted: Any) -> dict[str, Any]:

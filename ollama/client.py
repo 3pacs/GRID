@@ -14,6 +14,7 @@ from typing import Any
 
 import requests
 from loguru import logger as log
+from urllib3.util import Timeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
 
@@ -147,8 +148,8 @@ class OllamaClient:
                 f"{self.base_url}/api/chat",
                 json=payload,
                 timeout=(
-                    self.connect_timeout,
-                    self.timeout if timeout_s is None else min(self.timeout, timeout_s),
+                    (self.connect_timeout, self.timeout) if timeout_s is None
+                    else Timeout(total=timeout_s, connect=self.connect_timeout, read=self.timeout)
                 ),
             )
             latency_ms = (time.monotonic() - start) * 1000
