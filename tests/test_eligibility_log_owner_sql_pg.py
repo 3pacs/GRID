@@ -150,15 +150,29 @@ def test_0064_refuses_a_non_superuser_and_changes_nothing(db: Db, fix_roles):
 
 
 def test_0064_refuses_when_the_app_role_is_a_member_of_the_owner(db: Db, fix_roles):
+    """Before the first run: the pre-created role itself refuses. After it: the app role then controls the log
+    again, so the run is treated as a first run and refuses the same way."""
     owner, operator = fix_roles
     _migrate(db.app)
     with db.admin.begin() as conn:
         _ddl(conn, "CREATE ROLE %I NOLOGIN", owner)
         _ddl(conn, "GRANT %I TO %I", owner, db.app_role)
-    with pytest.raises(Exception, match="is a member of"):
+    with pytest.raises(Exception, match="already exists while"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
     assert _log(db.admin) == []
+    with db.admin.begin() as conn:
+        _ddl(conn, "REVOKE %I FROM %I", owner, db.app_role)
+        _ddl(conn, "DROP ROLE %I", owner)
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.begin() as conn:
+        _ddl(conn, "GRANT %I TO %I", owner, db.app_role)
+    try:
+        with pytest.raises(Exception, match="already exists while"):
+            _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "REVOKE %I FROM %I", owner, db.app_role)
 
 
 # ── the security review's cases: untrusted state, a replaced function, other triggers, function dependencies ──
@@ -339,13 +353,40 @@ def test_0064_refuses_an_app_role_that_can_administer_roles(db: Db, fix_roles):
             _ddl(conn, "DROP ROLE %I", admin_role)
 
 
-def test_0064_refuses_an_existing_owner_role_that_can_log_in(db: Db, fix_roles):
+def test_0064_refuses_a_role_created_before_its_first_run(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     with db.admin.begin() as conn:
-        _ddl(conn, "CREATE ROLE %I LOGIN", owner)
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", owner)
+    with pytest.raises(Exception, match="already exists while"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+
+
+def test_a_later_run_refuses_an_owner_role_that_can_log_in(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.begin() as conn:
+        _ddl(conn, "ALTER ROLE %I LOGIN", owner)
     with pytest.raises(Exception, match="exists with attributes other than NOLOGIN"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+def test_a_later_run_refuses_another_member_of_the_owner_role(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    extra = f"elig_extra_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", extra)
+        _ddl(conn, "GRANT %I TO %I", owner, extra)
+    try:
+        with pytest.raises(Exception, match="may have no member but"):
+            _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP ROLE %I", extra)
 
 
 def test_0064_resets_a_sequence_the_app_role_turned_around(db: Db, fix_roles):

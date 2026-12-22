@@ -20,8 +20,9 @@
 --     could write them are not trusted as pre-images;
 --   * recreates the append-only trigger function with its known body and both triggers, so whatever `grid`
 --     changed while it owned them is replaced; refuses any other trigger, any rule and row-level security on it;
---   * refuses if `grid` can administer roles (CREATEROLE or superuser, itself or through a role it belongs to), or
---     if either new role already exists with other attributes;
+--   * refuses if `grid` can administer roles (CREATEROLE or superuser, itself or through a role it belongs to), if
+--     either new role already exists on the first run, or exists later with other attributes; and at the end, if
+--     the owner role has any member but the operator, or the operator any member at all;
 --   * creates grid_eligibility_owner (NOLOGIN) to own the log, its sequence and the trigger function;
 --   * creates grid_eligibility_operator (LOGIN, INHERIT, no password: set one with \password above, and keep the
 --     URL out of argv, in the variable the tool reads, GRID_ELIGIBILITY_DB_URL) as a member of the owner;
@@ -117,6 +118,12 @@ BEGIN
         END IF;
     END IF;
 
+    -- On the first run neither role may exist yet: one created beforehand could carry members or grants nobody
+    -- reviewed.
+    IF first_run AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname IN (owner_role, operator_role)) THEN
+        RAISE EXCEPTION '0064: % or % already exists while % still controls %; drop it or review it first',
+                        owner_role, operator_role, app_role, log_table;
+    END IF;
     -- Roles that already exist are checked, never altered: a name someone else created with other attributes is
     -- a reason to stop, not something to fix silently.
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role
@@ -334,6 +341,16 @@ BEGIN
         problems := problems || pg_catalog.format(
             'a column type, constraint, default, index, trigger, rule or policy on %s or %s uses a function, '
             'operator, operator class or family, or type %s controls: %s', log_table, registry, app_role, found);
+    END IF;
+    SELECT pg_catalog.string_agg(pg_catalog.format('%s in %s', pg_catalog.pg_get_userbyid(m.member),
+                                                   pg_catalog.pg_get_userbyid(m.roleid)), ', ') INTO found
+    FROM pg_catalog.pg_auth_members m
+    WHERE (m.roleid = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role)
+           AND m.member <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = operator_role))
+       OR m.roleid = (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = operator_role);
+    IF found IS NOT NULL THEN
+        problems := problems || pg_catalog.format('%s may have no member but %s, and %s none: %s', owner_role,
+                                                  operator_role, operator_role, found);
     END IF;
     IF NOT pg_catalog.pg_has_role(operator_role::name, owner_role::name, 'MEMBER') THEN
         problems := problems || pg_catalog.format('%s is not a member of %s', operator_role, owner_role);
