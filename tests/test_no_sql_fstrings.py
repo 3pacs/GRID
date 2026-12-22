@@ -93,6 +93,7 @@ class _Scope:
         self.node, self.parent = node, parent
         self.values: dict[str, list[Any]] = defaultdict(list)
         self.appended: dict[str, list[ast.AST]] = defaultdict(list)
+        self.extended: dict[str, list[ast.AST]] = defaultdict(list)
         args = node.args if isinstance(node, _FUNCTION) else None
         self.params = [a.arg for a in (*args.posonlyargs, *args.args)] if args else []
         self.keyword_only = [a.arg for a in args.kwonlyargs] if args else []
@@ -125,7 +126,7 @@ class _FileScan(ast.NodeVisitor):
         self.calls: list[tuple[ast.Call, _Scope]] = []
         self.functions: dict[str, list[_Scope]] = defaultdict(list)
         self.returns: dict[_Scope, list[ast.AST]] = defaultdict(list)
-        self.wrappers: dict[str, tuple[int, str]] = {}
+        self.wrappers: dict[str, dict[str, int]] = defaultdict(dict)  # function -> parameter -> position
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             tree = ast.parse(source)
@@ -197,9 +198,13 @@ class _FileScan(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         self.calls.append((node, self.scope))
         func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == "append" and node.args:
-            if isinstance(func.value, ast.Name):
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and node.args:
+            if func.attr == "append":
                 self.scope.appended[func.value.id].append(node.args[0])
+            elif func.attr == "insert":
+                self.scope.appended[func.value.id].append(node.args[-1])
+            elif func.attr == "extend":
+                self.scope.extended[func.value.id].append(node.args[0])
         self.generic_visit(node)
 
     # -- evaluation ---------------------------------------------------------
@@ -306,7 +311,7 @@ class _FileScan(ast.NodeVisitor):
             if not values:
                 return None
             found = [(e, owner) for e in owner.appended.get(expr.id, [])]
-            for value in values:
+            for value in [*values, *owner.extended.get(expr.id, [])]:
                 if isinstance(value, tuple):
                     return None
                 more = self._elements(value, owner, seen)
@@ -369,35 +374,60 @@ class _FileScan(ast.NodeVisitor):
 
     # -- SQL calls ----------------------------------------------------------
 
-    def _sql_argument(self, call: ast.Call) -> ast.AST | None:
+    def _sql_arguments(self, call: ast.Call) -> list[ast.AST]:
         func = call.func
         name = getattr(func, "attr", None) or getattr(func, "id", None)
         if self._is_text(func):
-            position, keywords = 0, SQL_KEYWORDS
+            places = [(0, SQL_KEYWORDS)]
         elif name in SQL_ARGUMENT:
-            position, keywords = SQL_ARGUMENT[name], SQL_KEYWORDS
-        elif name in self.wrappers:
-            position, keywords = self.wrappers[name][0], (self.wrappers[name][1],)
+            places = [(SQL_ARGUMENT[name], SQL_KEYWORDS)]
         else:
-            return None
-        leading = call.args[: position + 1]
-        if len(leading) > position and not any(isinstance(a, ast.Starred) for a in leading):
-            return leading[position]
-        return next((k.value for k in call.keywords if k.arg in keywords), None)
+            places = [(position, (param,)) for param, position in self.wrappers.get(name, {}).items()]
+        found = []
+        for position, keywords in places:
+            leading = call.args[: position + 1]
+            if len(leading) > position and not any(isinstance(a, ast.Starred) for a in leading):
+                found.append(leading[position])
+            else:
+                found += [k.value for k in call.keywords if k.arg in keywords][:1]
+        return found
 
     def _note_wrapper(self, argument: ast.AST, scope: _Scope) -> bool:
-        """Remember a function that hands one of its own parameters to a SQL call."""
-        while isinstance(argument, ast.Call) and self._is_text(argument.func) and argument.args:
-            argument = argument.args[0]
-        if not isinstance(argument, ast.Name):
-            return False
-        owner, values = scope.lookup(argument.id)
-        if owner is None or values or owner.node.name in self.wrappers:
-            return False
-        params = [p for p in owner.params if p not in ("self", "cls")]
-        position = params.index(argument.id) if argument.id in params else 99  # keyword-only
-        self.wrappers[owner.node.name] = (position, argument.id)
-        return True
+        """Remember a function that hands its own parameters to a SQL call, directly or through local names."""
+        noted, seen, todo = False, set(), [(argument, scope)]
+        while todo:
+            expr, scope = todo.pop()
+            if id(expr) in seen or isinstance(expr, tuple) and expr[0] != "augmented":
+                continue
+            seen.add(id(expr))
+            if isinstance(expr, tuple):  # q += x
+                todo.append((expr[1].value, scope))
+            elif isinstance(expr, ast.Call):
+                func = expr.func
+                if self._is_text(func) or getattr(func, "id", None) in ("str", "dedent"):
+                    todo += [(a, scope) for a in expr.args[:1]]
+                elif isinstance(func, ast.Attribute) and func.attr in _SAME_STRING:
+                    todo.append((func.value, scope))
+            elif isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+                todo += [(expr.left, scope), (expr.right, scope)]
+            elif isinstance(expr, ast.IfExp):
+                todo += [(expr.body, scope), (expr.orelse, scope)]
+            elif isinstance(expr, ast.BoolOp):
+                todo += [(v, scope) for v in expr.values]
+            elif isinstance(expr, ast.NamedExpr):
+                todo.append((expr.value, scope))
+            elif isinstance(expr, ast.Name):
+                owner, values = scope.lookup(expr.id)
+                if owner is None:
+                    continue
+                todo += [(v, owner) for v in values]
+                if expr.id in owner.params or expr.id in owner.keyword_only:
+                    known = self.wrappers[owner.node.name]
+                    if expr.id not in known:
+                        params = [p for p in owner.params if p not in ("self", "cls")]
+                        known[expr.id] = params.index(expr.id) if expr.id in params else 99  # keyword-only
+                        noted = True
+        return noted
 
     def sites(self) -> list[tuple[str, int]]:
         """``(key, line)`` for every interpolated SQL expression in the file."""
@@ -406,12 +436,10 @@ class _FileScan(ast.NodeVisitor):
         while again:  # a wrapper found late can make an earlier call a SQL call
             again = False
             for call, scope in self.calls:
-                argument = self._sql_argument(call)
-                if argument is None:
-                    continue
-                for node, where in self._eval(argument, scope, frozenset())[1]:
-                    found[id(node)] = (self._inserted(node, where), node.lineno)
-                again = self._note_wrapper(argument, scope) or again
+                for argument in self._sql_arguments(call):
+                    for node, where in self._eval(argument, scope, frozenset())[1]:
+                        found[id(node)] = (self._inserted(node, where), node.lineno)
+                    again = self._note_wrapper(argument, scope) or again
         return sorted(found.values(), key=lambda site: site[1])
 
     def _inserted(self, node: ast.AST, scope: _Scope) -> str:
@@ -592,6 +620,21 @@ def _keys(body: str) -> list[str]:
          conn.execute(text(" ".join(parts)))
          """, "{x}"),
         ("""
+         parts = ["SELECT * FROM t WHERE TRUE"]
+         parts.extend([f"AND a = '{x}'"])
+         conn.execute(text(" ".join(parts)))
+         """, "{x}"),
+        ("""
+         parts = ["SELECT * FROM t WHERE TRUE"]
+         parts.insert(1, f"AND a = '{x}'")
+         conn.execute(text(" ".join(parts)))
+         """, "{x}"),
+        ("""
+         parts = ["SELECT * FROM t WHERE TRUE"]
+         parts.extend(xs)
+         conn.execute(text(" ".join(parts)))
+         """, "{parts}"),
+        ("""
          for q in ("SELECT 1", f"DROP TABLE {x}"):
              conn.execute(text(q))
          """, "{x}"),
@@ -605,6 +648,18 @@ def _keys(body: str) -> list[str]:
          def rows(c, statement):
              return c.execute(text(statement)).fetchall()
          rows(conn, f"SELECT * FROM {x}")
+         """, "{x}"),
+        ("""
+         def rows(c, query):
+             stmt = query
+             return c.execute(text(stmt))
+         rows(conn, f"SELECT * FROM {x}")
+         """, "{x}"),
+        ("""
+         def rows(c, query, *, tail=""):
+             query = query.strip()
+             return c.execute(text(query + LIMIT_SQL if tail else query))
+         rows(conn, query=f"SELECT * FROM {x}")
          """, "{x}"),
     ],
 )
@@ -624,6 +679,11 @@ def test_interpolated_sql_is_found(body: str, key: str) -> None:
         if x:
             where.append("b = :b")
         conn.execute(text("SELECT * FROM t WHERE " + " AND ".join(where)), {"a": x, "b": x})
+        """,
+        """
+        where = ["a = :a"]
+        where.extend(["b = :b", "c = :c"])
+        conn.execute(text("SELECT * FROM t WHERE " + " AND ".join(where)), {"a": x, "b": x, "c": x})
         """,
         """
         q = "SELECT * FROM t"
