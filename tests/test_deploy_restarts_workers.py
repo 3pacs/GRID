@@ -1,7 +1,8 @@
-"""Deploy-integrity guards for grid-goal-worker@grid-svr.
+"""Deploy-integrity guards for the long-running workers: grid-goal-worker@grid-svr and grid-worker.
 
-The goal worker is long-running and keeps the release it booted in; it ran the
-frozen /home/grid/grid_v4/grid_repo checkout on py3.10 until 2026-11-05. These
+Both keep the release they booted in. The goal worker ran the frozen
+/home/grid/grid_v4/grid_repo checkout on py3.10 until 2026-11-05; grid-worker
+ran the 2026-11-27 release until 2026-12-22. Every test runs for both. These
 tests run the exact deploy.yml blocks against rejecting fake commands (no real
 systemctl/sudo is ever reached) and pin the policy: restart only an active,
 running, enabled instance already pointed at $DEPLOY_PATH, never write a
@@ -23,7 +24,13 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPLOY_YML = os.path.join(REPO_ROOT, ".github", "workflows", "deploy.yml")
 _EXPECTED_SHA = "0123456789abcdef0123456789abcdef01234567"
-_UNIT = "grid-goal-worker@grid-svr"
+# (systemd unit, step label in deploy.yml)
+CASES = [("grid-goal-worker@grid-svr", "grid-goal-worker"), ("grid-worker", "grid-worker")]
+
+
+@pytest.fixture(params=CASES, ids=[c[1] for c in CASES])
+def case(request):
+    return request.param
 
 
 def _steps() -> list[dict]:
@@ -42,7 +49,7 @@ _FAKE = r"""
 import json, os, sys
 from pathlib import Path
 
-UNIT = "grid-goal-worker@grid-svr"
+UNIT = os.environ["FAKE_UNIT"]
 path = Path(os.environ["FAKE_STATE"])
 state = json.loads(path.read_text())
 cmd, args = Path(sys.argv[0]).name, sys.argv[1:]
@@ -96,7 +103,7 @@ raise SystemExit(rc)
 """
 
 
-def _run(tmp_path, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
+def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name in ("sudo", "systemctl", "journalctl", "sleep", "chmod",
@@ -120,7 +127,8 @@ def _run(tmp_path, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
     }))
     output = tmp_path / "output"
     output.write_text("")
-    env = {"PATH": str(fake_bin), "FAKE_STATE": str(state_path),
+    unit, label = case
+    env = {"PATH": str(fake_bin), "FAKE_STATE": str(state_path), "FAKE_UNIT": unit,
            "DEPLOY_PATH": deploy, "GITHUB_OUTPUT": str(output), "LC_ALL": "C"}
 
     def sh(run):
@@ -128,9 +136,9 @@ def _run(tmp_path, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
                               cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
                               check=False)
 
-    results = [sh(_step("restart grid-goal-worker")["run"])]
+    results = [sh(_step(f"restart {label}")["run"])]
     if results[0].returncode == 0 and output.read_text().splitlines()[-1:] == ["verify=true"]:
-        verify = _step("verify grid-goal-worker")["run"].replace("${{ github.sha }}", _EXPECTED_SHA)
+        verify = _step(f"verify {label} ")["run"].replace("${{ github.sha }}", _EXPECTED_SHA)
         results.append(sh(verify))
     state = json.loads(state_path.read_text())
     state["results"] = results
@@ -142,8 +150,9 @@ ELIGIBLE = "active|running|enabled|{DEPLOY}"
 
 
 @pytest.mark.unit
-def test_restart_step_is_gated_like_the_api_and_never_writes_a_dropin():
-    step = _step("restart grid-goal-worker")
+def test_restart_step_is_gated_like_the_api_and_never_writes_a_dropin(case):
+    unit, label = case
+    step = _step(f"restart {label}")
     run = step["run"]
     assert "github.event_name == 'push' || inputs.do_restart == true" in step["if"]
     assert 'systemctl try-restart "$unit"' in run
@@ -151,13 +160,14 @@ def test_restart_step_is_gated_like_the_api_and_never_writes_a_dropin():
     assert "systemctl start" not in run
     assert "service.d" not in run and "tee" not in run and "daemon-reload" not in run
     names = [s.get("name") for s in _steps()]
-    assert names.index("Restart grid-goal-worker") > names.index(
+    assert f"unit={unit}\n" in run
+    assert names.index(f"Restart {label}") > names.index(
         "Verify grid-coordinator runs the deployed tree")
 
 
 @pytest.mark.unit
-def test_eligible_worker_restarts_and_verifies_running_tree(tmp_path):
-    state = _run(tmp_path, states=[ELIGIBLE])
+def test_eligible_worker_restarts_and_verifies_running_tree(tmp_path, case):
+    state = _run(tmp_path, case, states=[ELIGIBLE])
     assert [r.returncode for r in state["results"]] == [0, 0], state["results"][-1].stderr
     assert state["restarts"] == 1
     assert state["output"] == ["verify=false", "verify=true"]
@@ -165,8 +175,8 @@ def test_eligible_worker_restarts_and_verifies_running_tree(tmp_path):
 
 
 @pytest.mark.unit
-def test_worker_that_comes_back_after_a_few_polls_is_accepted(tmp_path):
-    state = _run(tmp_path, states=[
+def test_worker_that_comes_back_after_a_few_polls_is_accepted(tmp_path, case):
+    state = _run(tmp_path, case, states=[
         ELIGIBLE, "activating|start|enabled|{DEPLOY}", "activating|start|enabled|{DEPLOY}", ELIGIBLE,
     ])
     assert [r.returncode for r in state["results"]] == [0, 0]
@@ -183,8 +193,8 @@ def test_worker_that_comes_back_after_a_few_polls_is_accepted(tmp_path):
     "active|running|enabled|",
     "active|running|masked|{DEPLOY}",
 ])
-def test_held_or_unmoved_worker_is_never_restarted(tmp_path, held):
-    state = _run(tmp_path, states=[held])
+def test_held_or_unmoved_worker_is_never_restarted(tmp_path, case, held):
+    state = _run(tmp_path, case, states=[held])
     assert [r.returncode for r in state["results"]] == [0]
     assert state["restarts"] == 0
     assert state["output"] == ["verify=false"]
@@ -198,40 +208,40 @@ def test_held_or_unmoved_worker_is_never_restarted(tmp_path, held):
     {"raw": "ActiveState=active\nActiveState=active\nSubState=running\nUnitFileState=enabled\nWorkingDirectory=/x\n"},
     {"raw": "ActiveState=active\nSubState=running\nUnitFileState=enabled\nWorkingDirectory=/x\nBogus=1\n"},
 ])
-def test_unreadable_state_fails_before_any_restart(tmp_path, bad):
-    state = _run(tmp_path, states=[bad])
+def test_unreadable_state_fails_before_any_restart(tmp_path, case, bad):
+    state = _run(tmp_path, case, states=[bad])
     assert state["results"][0].returncode != 0
     assert state["restarts"] == 0
 
 
 @pytest.mark.unit
-def test_never_running_after_restart_fails_the_deploy(tmp_path):
-    state = _run(tmp_path, states=[ELIGIBLE, "activating|auto-restart|enabled|{DEPLOY}"])
+def test_never_running_after_restart_fails_the_deploy(tmp_path, case):
+    state = _run(tmp_path, case, states=[ELIGIBLE, "activating|auto-restart|enabled|{DEPLOY}"])
     assert state["results"][0].returncode == 1
     assert "not running after restart" in state["results"][0].stdout
     assert len(state["results"]) == 1
 
 
 @pytest.mark.unit
-def test_crash_loop_detected_by_pid_change_fails_the_deploy(tmp_path):
-    state = _run(tmp_path, states=[ELIGIBLE], pids=(4242, 4300))
+def test_crash_loop_detected_by_pid_change_fails_the_deploy(tmp_path, case):
+    state = _run(tmp_path, case, states=[ELIGIBLE], pids=(4242, 4300))
     assert state["results"][0].returncode == 1
     assert "did not stay up" in state["results"][0].stdout
     assert len(state["results"]) == 1
 
 
 @pytest.mark.unit
-def test_crashed_during_settle_window_fails_the_deploy(tmp_path):
-    state = _run(tmp_path, states=[ELIGIBLE, ELIGIBLE, "failed|failed|enabled|{DEPLOY}"])
+def test_crashed_during_settle_window_fails_the_deploy(tmp_path, case):
+    state = _run(tmp_path, case, states=[ELIGIBLE, ELIGIBLE, "failed|failed|enabled|{DEPLOY}"])
     assert state["results"][0].returncode == 1
     assert "did not stay up" in state["results"][0].stdout
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("stopped_at", [1, 2])
-def test_operator_stop_racing_the_restart_leaves_tree_unverified(tmp_path, stopped_at):
+def test_operator_stop_racing_the_restart_leaves_tree_unverified(tmp_path, case, stopped_at):
     states = [ELIGIBLE] * stopped_at + ["inactive|dead|enabled|{DEPLOY}"]
-    state = _run(tmp_path, states=states)
+    state = _run(tmp_path, case, states=states)
     assert [r.returncode for r in state["results"]] == [0]
     assert state["output"] == ["verify=false"]
     assert "tree unverified" in state["results"][0].stdout
@@ -239,8 +249,8 @@ def test_operator_stop_racing_the_restart_leaves_tree_unverified(tmp_path, stopp
 
 @pytest.mark.unit
 @pytest.mark.parametrize("wrong", ["cwd", "sha"])
-def test_verify_rejects_wrong_cwd_or_sha(tmp_path, wrong):
+def test_verify_rejects_wrong_cwd_or_sha(tmp_path, case, wrong):
     kw = {"cwd": "/home/grid/grid_v4/grid_repo"} if wrong == "cwd" else {"sha": "f" * 40}
-    state = _run(tmp_path, states=[ELIGIBLE], **kw)
+    state = _run(tmp_path, case, states=[ELIGIBLE], **kw)
     assert state["results"][0].returncode == 0
     assert state["results"][-1].returncode != 0
