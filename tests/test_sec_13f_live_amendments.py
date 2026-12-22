@@ -151,6 +151,37 @@ def test_an_undated_amendment_that_names_no_quarter_withholds_the_newest_only(en
     assert dates == {older.isoformat()}
 
 
+@pytest.mark.parametrize("beside", ["nothing", "a later quarter", "an earlier quarter"])
+def test_an_undated_restatement_fills_a_quarter_nothing_else_lists(engine, edgar, beside):
+    edgar.filings[s.CIK_ALPHA].clear()
+    if beside == "a later quarter":
+        edgar.add(s.CIK_ALPHA, s.Filing("A-9", FILED + timedelta(days=40), REPORT + timedelta(days=92), PEER_B))
+    if beside == "an earlier quarter":
+        older, older_filed = s.quarter_dates(1)
+        edgar.add(s.CIK_ALPHA, s.Filing("A-1", older_filed, older, PEER_B))
+    _amend(edgar, "A-0R", {**PEER_A, **ROOT}, "RESTATEMENT", index_report_date=False)
+    result = _run(engine)
+    assert (result.status, result.withheld) == ("ok", [])
+    with engine.connect() as conn:
+        tickers = {r[0] for r in conn.execute(
+            text("SELECT ticker FROM institutional_holdings WHERE report_date = :d"), {"d": REPORT.isoformat()})}
+    assert tickers == {s.PEER_A, s.ROOT}
+    # The stored quarter is not written again while nothing newer is listed.
+    assert _run(engine).rows_written == 0
+
+
+@pytest.mark.parametrize(("kind", "knobs", "reason"), [
+    ("NEW HOLDINGS", {}, "without the filing it supplements"),
+    ("RESTATEMENT", {"fail": "503", "fail_on": "cover"}, "unknown quarter"),
+])
+def test_an_undated_amendment_alone_that_cannot_stand_is_withheld(engine, edgar, kind, knobs, reason):
+    edgar.filings[s.CIK_ALPHA].clear()
+    _amend(edgar, "A-0N", ROOT, kind, index_report_date=False, **knobs)
+    result = _run(engine)
+    assert result.status == "withheld" and len(result.withheld) == 1 and reason in result.withheld[0]
+    assert _stored(engine) == {}
+
+
 def test_a_restatement_that_reads_short_is_withheld(engine, edgar):
     _amend(edgar, "A-0R", {**PEER_A, **ROOT}, "RESTATEMENT", infotable="truncated")
     assert _run(engine).status == "withheld"
@@ -215,15 +246,18 @@ def test_a_stored_quarter_with_nothing_new_costs_only_the_index(engine, edgar, r
     assert len(requested) == 1 and "/submissions/" in requested[0]
 
 
-def test_an_undated_amendment_of_another_quarter_rereads_no_filing(engine, edgar, requested):
+def test_an_undated_amendment_of_another_quarter_does_not_reread_this_one(engine, edgar, requested):
     """Its cover is read to learn the quarter; the stored original is not."""
     _run(engine)
     edgar.add(s.CIK_ALPHA, s.Filing("A-9R", FILED + timedelta(days=2), s.quarter_dates(9)[0], dict(ROOT),
                                     form="13F-HR/A", amendment_type="RESTATEMENT", index_report_date=False))
     before = _stored(engine)
     requested.clear()
+    assert _run(engine).status == "ok"  # nothing else lists that quarter, so it is stored
+    assert _stored(engine) == {**before, s.ROOT: (2_000, 260_000, FILED + timedelta(days=2))}
+    assert [u for u in requested if "/A0/" in u] == []
+    requested.clear()
     assert _run(engine).status == "up_to_date"
-    assert _stored(engine) == before
     assert [u for u in requested if "/A0/" in u] == [] and len(requested) == 3
 
 
