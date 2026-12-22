@@ -392,6 +392,29 @@ class _FileScan(ast.NodeVisitor):
                 found += [k.value for k in call.keywords if k.arg in keywords][:1]
         return found
 
+    @staticmethod
+    def _replaced_by(name: str, load: ast.AST, function: ast.AST) -> ast.AST | None:
+        """The last value ``name`` is always given before ``load`` runs; ``None`` when its first one may reach it."""
+        latest, node = None, function
+        while node is not None:
+            inner = None
+            for _, field in ast.iter_fields(node):
+                given = latest
+                for child in field if isinstance(field, list) else [field]:
+                    if not isinstance(child, ast.AST):
+                        continue
+                    if any(n is load for n in ast.walk(child)):
+                        inner, latest = child, given
+                        break
+                    targets = child.targets if isinstance(child, ast.Assign) else [getattr(child, "target", None)]
+                    if isinstance(child, (ast.Assign, ast.AnnAssign)) and child.value is not None:
+                        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+                            given = child.value
+                if inner is not None:
+                    break
+            node = inner
+        return latest
+
     def _note_wrapper(self, argument: ast.AST, scope: _Scope) -> bool:
         """Remember a function that hands its own parameters to a SQL call, directly or through local names."""
         noted, seen, todo = False, set(), [(argument, scope)]
@@ -420,8 +443,13 @@ class _FileScan(ast.NodeVisitor):
                 owner, values = scope.lookup(expr.id)
                 if owner is None:
                     continue
+                replaced = self._replaced_by(expr.id, expr, owner.node) if owner is scope else None
+                if replaced is not None:  # neither the caller's value nor an earlier one gets this far
+                    start = (replaced.lineno, replaced.col_offset)
+                    nodes = [(v[1] if isinstance(v, tuple) else v, v) for v in values]
+                    values = [v for n, v in nodes if isinstance(n, tuple) or (n.lineno, n.col_offset) >= start]
                 todo += [(v, owner) for v in values]
-                if expr.id in owner.params or expr.id in owner.keyword_only:
+                if replaced is None and (expr.id in owner.params or expr.id in owner.keyword_only):
                     known = self.wrappers[owner.node.name]
                     if expr.id not in known:
                         params = [p for p in owner.params if p not in ("self", "cls")]
@@ -661,6 +689,21 @@ def _keys(body: str) -> list[str]:
              return c.execute(text(query + LIMIT_SQL if tail else query))
          rows(conn, query=f"SELECT * FROM {x}")
          """, "{x}"),
+        ("""
+         def rows(c, query):
+             if not query:
+                 query = "SELECT 1"
+             return c.execute(text(query))
+         rows(conn, f"SELECT * FROM {x}")
+         """, "{x}"),
+        ("""
+         def rows(c, query):
+             stmt = query
+             query = "SELECT 1"
+             c.execute(text(query))
+             return c.execute(text(stmt))
+         rows(conn, f"SELECT * FROM {x}")
+         """, "{x}"),
     ],
 )
 def test_interpolated_sql_is_found(body: str, key: str) -> None:
@@ -693,6 +736,22 @@ def test_interpolated_sql_is_found(body: str, key: str) -> None:
         """,
         """conn.execute(psycopg2.sql.SQL("SELECT * FROM {}").format(psycopg2.sql.Identifier(x)))""",
         """log.info(f"SELECT took {x}s")""",
+        # A parameter that is always replaced first never carries the caller's string to SQL.
+        """
+        def rows(c, query):
+            query = "SELECT 1"
+            return c.execute(text(query))
+        rows(conn, f"log-{x}")
+        """,
+        """
+        def rows(c, label):
+            stmt = label
+            log.info(stmt)
+            with c.begin() as tx:
+                stmt = "SELECT 1"
+                return tx.execute(text(stmt))
+        rows(conn, f"log-{x}")
+        """,
         """axis.text(0, 1, f"n = {x}")""",
         """conn.execute(text(sql), {"a": x})""",  # the caller's SQL: checked where it is written
     ],
