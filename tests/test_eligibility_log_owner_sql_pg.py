@@ -116,11 +116,11 @@ def test_0064_turns_a_refused_apply_into_one_that_writes(db: Db, fix_roles):
 
     with db.app.connect() as conn:                     # the application still reads the log
         assert conn.execute(text("SELECT count(*) FROM feature_eligibility_changes")).scalar_one() == 4
-    for sql in ("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, old_eligible, "
-                "new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'x', false, true, 'p')",
+    for sql in (("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, old_eligible, "
+                 "new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'x', false, true, 'p')"),
                 "SELECT nextval('feature_eligibility_changes_id_seq')",
-                "CREATE OR REPLACE FUNCTION feature_eligibility_changes_append_only() RETURNS trigger "
-                "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$"):
+                ("CREATE OR REPLACE FUNCTION feature_eligibility_changes_append_only() RETURNS trigger "
+                 "LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$")):
         with pytest.raises(ProgrammingError):
             _as_app(db, sql)
     assert len(_log(db.admin)) == 4
@@ -205,7 +205,7 @@ def test_0064_refuses_an_app_function_in_a_registry_check(db: Db, fix_roles):
     _migrate(db.app)
     _as_app(db, "CREATE FUNCTION app_ok(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
     _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_check CHECK (app_ok(model_eligible))")
-    with pytest.raises(Exception, match="uses a function .* controls"):
+    with pytest.raises(Exception, match="operator class or type .* controls: .*app_ok"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
@@ -214,3 +214,57 @@ def test_0064_pins_its_search_path():
     sql = SQL_FILE.read_text(encoding="utf-8")
     assert "SET LOCAL search_path = pg_catalog, pg_temp;" in sql
     assert sql.index("SET LOCAL search_path") < sql.index("DO $migration$")
+
+
+def test_0064_refuses_a_log_inside_an_inheritance_tree(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE TABLE forged_changes () INHERITS (feature_eligibility_changes)")
+    with pytest.raises(Exception, match="outside any inheritance tree"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+
+
+def test_0064_revokes_grants_the_app_role_left_to_other_roles_and_columns(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    helper = f"elig_helper_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", helper)
+    try:
+        with db.app.begin() as conn:
+            _ddl(conn, "GRANT INSERT ON feature_eligibility_changes TO %I", helper)
+            _ddl(conn, "GRANT UPDATE (plan) ON feature_eligibility_changes TO %I", helper)
+            _ddl(conn, "GRANT INSERT (plan) ON feature_eligibility_changes TO %I", db.app_role)
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+        with db.admin.connect() as conn:
+            for role in (helper, db.app_role):
+                for priv in ("INSERT", "UPDATE"):
+                    assert not conn.execute(text("SELECT has_any_column_privilege(:r, 'feature_eligibility_changes', "
+                                                 ":p)"), {"r": role, "p": priv}).scalar_one()
+            assert conn.execute(text("SELECT has_table_privilege(:r, 'feature_eligibility_changes', 'SELECT')"),
+                                {"r": db.app_role}).scalar_one()
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP OWNED BY %I", helper)
+            _ddl(conn, "DROP ROLE %I", helper)
+
+
+def test_0064_refuses_an_app_operator_in_a_registry_index(db: Db, fix_roles):
+    """Transitive: the index uses a built-in function through an operator the application role owns."""
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE FUNCTION app_concat(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1 || $2'")
+    _as_app(db, "CREATE OPERATOR ||| (LEFTARG = text, RIGHTARG = text, FUNCTION = app_concat)")
+    _as_app(db, "CREATE INDEX app_op_idx ON feature_registry ((name ||| 'x'))")
+    with pytest.raises(Exception, match="operator class or type .* controls"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+def test_0064_refuses_an_app_domain_column_type(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "CREATE DOMAIN app_text AS text")
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note app_text")
+    with pytest.raises(Exception, match="type .*app_text"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
