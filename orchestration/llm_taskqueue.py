@@ -18,7 +18,8 @@ Usage:
 Wire into hermes_operator:
     Start as a daemon thread alongside the operator loop.
     Hermes enqueues its narrative tasks at priority 2.
-    Background generators auto-fill at priority 3.
+    Background generators auto-fill at priority 3, except the types in
+    ``LOWEST_PRIORITY_TYPES``, which go in at priority 4 (lowest).
 
 Implementation split across:
   - orchestration.llm_task_models   — LLMTask dataclass, type constants, config
@@ -48,6 +49,9 @@ from orchestration.llm_task_models import (  # noqa: F401
     MAX_HISTORY,
     TASK_TYPE_TIERS,
     DEFAULT_TASK_TIER,
+    PRIORITY_LOWEST,
+    LOWEST_PRIORITY_TYPES,
+    background_priority,
 )
 
 # Re-export workers/router for backward compatibility
@@ -223,7 +227,8 @@ class LLMTaskQueue:
             task_type: One of the type constants (e.g. ``"trade_review"``).
             prompt: Full prompt text for the LLM.
             context: Arbitrary metadata dict stored with the task.
-            priority: 1 = realtime, 2 = scheduled, 3 = background.
+            priority: 1 = realtime, 2 = scheduled, 3 = background,
+                4 = lowest (see ``LOWEST_PRIORITY_TYPES``).
             callback: Optional ``fn(task: LLMTask)`` invoked after completion.
 
         Returns:
@@ -234,7 +239,7 @@ class LLMTaskQueue:
 
         task = LLMTask(
             id=task_id,
-            priority=max(1, min(3, priority)),
+            priority=max(1, min(PRIORITY_LOWEST, priority)),
             task_type=task_type,
             prompt=prompt,
             context=context or {},
@@ -678,7 +683,7 @@ class LLMTaskQueue:
 
         tasks = _generate_background_tasks(self._engine, self)
         for t_type, prompt, ctx in tasks[:_BACKGROUND_BATCH_SIZE]:
-            self.enqueue(t_type, prompt, context=ctx, priority=3)
+            self.enqueue(t_type, prompt, context=ctx, priority=background_priority(t_type))
 
         if tasks:
             log.info("LLM-TQ refilled {n} background tasks", n=min(len(tasks), _BACKGROUND_BATCH_SIZE))
@@ -698,7 +703,7 @@ class LLMTaskQueue:
                     "priority": self._running.priority,
                     "started_at": self._running.started_at,
                 }
-            by_priority = {1: 0, 2: 0, 3: 0}
+            by_priority = {p: 0 for p in range(1, PRIORITY_LOWEST + 1)}
             for t in self._queue:
                 by_priority[t.priority] = by_priority.get(t.priority, 0) + 1
 

@@ -1,0 +1,5 @@
+- 2026-12-22 claude, branch `claude/setup-agents-hermes-priority-20261222`, base origin/main 5d5de422 (orchestration and tests; nothing run on any server):
+  - Setup-hunting agents, phase 0, owner decision 2026-12-22: setup work gets the GPUs first. Seven old background types (`deep_forensic`, `sp500_deep_profile`, `panama_papers_research`, `offshore_tier1`–`offshore_tier4`) are enqueued at a new priority 4 (lowest) instead of 3. They are kept; they run only when nothing at priority 1–3 waits. Every other background type stays at 3.
+  - `enqueue` clamps priority to 1–4 (was 1–3). `get_status` reports four priority buckets. The API enqueue model still accepts 1–3 only.
+  - Verified: `tests/test_llm_taskqueue_lowest_priority.py` (new) and `tests/test_llm_taskqueue_background_spread.py` pass locally (29); ruff with CI's rule set is clean.
+  - Left: it takes effect only after grid-hermes runs a release that contains it (Anik's deploy step).

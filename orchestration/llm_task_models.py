@@ -93,6 +93,37 @@ DEFAULT_TASK_TIER: str = "reason"
 
 
 # ---------------------------------------------------------------------------
+# Priorities
+# ---------------------------------------------------------------------------
+# 1 = realtime, 2 = scheduled, 3 = background, 4 = lowest.
+#
+# The owner's decision of 2026-12-22 for the setup-hunting agents: setup work
+# gets the GPUs first. The background types below took most of the RTX 3090's
+# day (2026-11-12 trace: deep_forensic 300 and sp500_deep_profile 294 of
+# 1,988 tasks in 24 h). They are not deleted; they are enqueued at the lowest
+# priority, so they run only when nothing at priority 1-3 is waiting.
+PRIORITY_BACKGROUND: int = 3
+PRIORITY_LOWEST: int = 4
+
+LOWEST_PRIORITY_TYPES = frozenset({
+    "deep_forensic",
+    "sp500_deep_profile",
+    "panama_papers_research",
+    "offshore_tier1",
+    "offshore_tier2",
+    "offshore_tier3",
+    "offshore_tier4",
+})
+
+
+def background_priority(task_type: str) -> int:
+    """Priority a generated background task is enqueued at."""
+    if task_type in LOWEST_PRIORITY_TYPES:
+        return PRIORITY_LOWEST
+    return PRIORITY_BACKGROUND
+
+
+# ---------------------------------------------------------------------------
 # Task dataclass
 # ---------------------------------------------------------------------------
 
@@ -101,7 +132,7 @@ class LLMTask:
     """A unit of work for the LLM."""
 
     id: str
-    priority: int                   # 1=realtime, 2=scheduled, 3=background
+    priority: int                   # 1=realtime, 2=scheduled, 3=background, 4=lowest
     task_type: str
     prompt: str
     context: dict
