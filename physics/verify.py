@@ -358,6 +358,7 @@ class MarketPhysicsVerifier:
 
         issues = 0
         total_checks = 0
+        any_read = False
 
         for row in rows:
             name, family, normalization, transformation = row
@@ -366,6 +367,7 @@ class MarketPhysicsVerifier:
             # The store holds the raw level; the z-score is worked out on read.
             if normalization == "ZSCORE":
                 val = self._get_latest_zscore(name, as_of_date)
+                any_read |= val is not None
                 if val is not None and abs(val) > 6:
                     issues += 1
                     warnings.append(
@@ -376,6 +378,7 @@ class MarketPhysicsVerifier:
             # RANK normalized should be in [0, 1]
             if normalization == "RANK":
                 val = self._get_latest_value(name, as_of_date)
+                any_read |= val is not None
                 if val is not None and (val < 0 or val > 1):
                     issues += 1
                     warnings.append(
@@ -385,6 +388,7 @@ class MarketPhysicsVerifier:
             # Convention validation
             if family:
                 val = self._get_latest_value(name, as_of_date)
+                any_read |= val is not None
                 if val is not None:
                     conv_warns = validate_convention(name, val, family)
                     if conv_warns:
@@ -393,6 +397,8 @@ class MarketPhysicsVerifier:
 
         details["total_features_checked"] = total_checks
         details["issues_found"] = issues
+        if not any_read:
+            details["skipped"] = True
 
         score = max(0.0, 1.0 - (issues / max(total_checks, 1)))
         passed = issues <= max(2, total_checks * 0.1)  # Allow 10% or 2 issues
@@ -623,6 +629,8 @@ class MarketPhysicsVerifier:
         details["tested"] = tested
         details["stationary"] = stationary_count
         details["non_stationary"] = non_stationary_count
+        if not tested:
+            details["skipped"] = True
 
         score = stationary_count / tested if tested > 0 else 1.0
         passed = non_stationary_count <= max(2, tested * 0.2)

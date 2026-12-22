@@ -533,3 +533,21 @@ def test_every_check_without_data_is_skipped_not_passed(
     summary = results["_summary"]
     assert summary["skipped"] == summary["total_checks"]
     assert (summary["passed"], summary["failed"], summary["avg_score"]) == (0, 0, 0.0)
+
+
+def test_registered_features_without_observations_are_skipped(
+    mock_engine: MagicMock, mock_pit_store: MagicMock
+) -> None:
+    verifier = MarketPhysicsVerifier(mock_engine, mock_pit_store)
+    _set_feature_registry_rows(
+        mock_engine, [("a", "macro", "ZSCORE", None), ("b", "sentiment", "RANK", None)]
+    )
+    with patch.object(verifier, "_get_latest_value", return_value=None), patch.object(
+        verifier, "_get_latest_zscore", return_value=None
+    ):
+        assert verifier.check_dimensional_consistency(AS_OF).details["skipped"] is True
+
+    # Too few rows for a stationarity test is no test either.
+    _set_feature_registry_rows(mock_engine, [(1, "a", "RAW")])
+    mock_pit_store.get_feature_matrix.return_value = pd.DataFrame({1: [1.0, 2.0, 3.0]})
+    assert verifier.check_stationarity(AS_OF).details["skipped"] is True
