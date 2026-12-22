@@ -76,6 +76,53 @@ def test_the_request_ends_with_the_callers_budget(stalled_server):
     assert stalled_server not in lc._ENDPOINT_BACKOFF_UNTIL
 
 
+@pytest.mark.parametrize("stalls_on", ["/health", "/v1/chat/completions"])
+def test_a_body_that_never_comes_is_judged_like_any_other_wait(stalls_on):
+    """Headers sent, body withheld: requests calls that a ConnectionError."""
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.flush()
+            if self.path == stalls_on:
+                release.wait(30)
+            self.wfile.write(b"{}")
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        client = object.__new__(lc.LlamaCppClient)
+        client.base_url = client._backoff_key = url
+        client.model, client._knowledge_cache, client._ctx_size = "m", {}, 8192
+        client.timeout, client.connect_timeout = 20, 2.0
+        client.default_num_predict, client.min_num_predict, client.reasoning_headroom = 100, 0, 0
+        client.is_available = stalls_on != "/health"
+
+        assert client.chat(_MESSAGES, timeout_s=0.3) is None
+        assert not lc._ENDPOINT_BACKOFF_UNTIL and not lc._PROBE_FAILED_UNTIL
+
+        # The client's own timeout still counts against the endpoint.
+        client.timeout = 0.3
+        client.is_available = True
+        if stalls_on != "/health":
+            assert client.chat(_MESSAGES, timeout_s=10.0) is None
+            assert url in lc._ENDPOINT_BACKOFF_UNTIL
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+
+
 def test_a_hung_endpoint_still_backs_off_once_the_short_waits_add_up(stalled_server):
     client = _llama(stalled_server, timeout=0.9)
     waits = 0

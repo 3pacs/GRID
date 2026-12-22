@@ -18,7 +18,9 @@ from typing import Any
 
 import requests
 from loguru import logger as log
+from requests.exceptions import ConnectionError as RequestConnectionError
 from requests.exceptions import Timeout as RequestTimeout
+from urllib3.exceptions import ReadTimeoutError
 from urllib3.util import Timeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
@@ -97,8 +99,13 @@ def _budget_ended_it(exc: Exception, deadline: float | None) -> bool:
     """True when the caller's budget, not the endpoint, is why a call failed."""
     if isinstance(exc, _BudgetSpent):
         return True
+    # requests reports a timeout while reading the body as a ConnectionError.
+    timed_out = isinstance(exc, RequestTimeout) or (
+        isinstance(exc, RequestConnectionError)
+        and bool(exc.args) and isinstance(exc.args[0], ReadTimeoutError)
+    )
     # A socket may report its timeout a moment early.
-    return isinstance(exc, RequestTimeout) and deadline is not None and time.monotonic() >= deadline - 0.05
+    return timed_out and deadline is not None and time.monotonic() >= deadline - 0.05
 
 
 def _ctx_size_from_props(props: Any) -> int | None:
