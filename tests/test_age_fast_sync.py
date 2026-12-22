@@ -20,7 +20,7 @@ import pytest
 # Stub it so this module can run without the DB driver installed.
 sys.modules.setdefault("db", MagicMock(get_engine=MagicMock()))
 
-from scripts import age_fast_sync, sync_actors_to_age
+from scripts import age_fast_sync, check_age_queries, sync_actors_to_age
 from store.graph import (
     MERGE_ACTOR,
     MERGE_CONNECTION,
@@ -189,3 +189,27 @@ def test_one_bad_actor_costs_only_itself():
     # The batch stops at the bad row; the retry writes the same properties row by row.
     assert [m["actor_id"] for m in conn.sent()] == ["a1", "bad", "a1", "bad", "a3"]
     assert {**conn.sent()[-1], "actor_id": "a1"} == ACTOR
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("name", "code"), [(check_age_queries.NAME, 0), ("O'Hara", 1)])
+def test_the_server_check_keeps_nothing_and_fails_on_a_changed_value(monkeypatch, capsys, name, code):
+    class Conn(_Conn):
+        kept = True
+
+        def execute(self, statement, params=None):
+            result = super().execute(statement, params)
+            if params and params.get("params") == json.dumps(
+                    dict(zip(("actor_a", "actor_b"), check_age_queries.IDS))):
+                result.fetchall = lambda: [(json.dumps(name), json.dumps(check_age_queries.NAME), "0.75")]
+            return result
+
+        def rollback(self):
+            self.kept = False
+
+    conn = Conn({"actors": []})
+    monkeypatch.setattr(check_age_queries, "get_engine", lambda: conn)
+    assert check_age_queries.main() == code
+    assert conn.kept is False
+    assert ("OK:" if code == 0 else "FAILED:") in capsys.readouterr().out
+    assert conn.sent()[0]["name"] == check_age_queries.NAME
