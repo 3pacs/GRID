@@ -38,8 +38,14 @@ from datetime import date
 from typing import Any
 
 from loguru import logger as log
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
+
+from store.institutional_holdings import (
+    PLACEHOLDER_REPORT_DATE,
+    PLACEHOLDER_VALUES_USD,
+    REPORTED_HOLDINGS,
+)
 
 
 # ── Tunables ─────────────────────────────────────────────────────────
@@ -120,14 +126,14 @@ _LEG_SQL = text(
     """
     WITH target_cutoff AS (
         SELECT MAX(report_date) AS d
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker      = :target
           AND report_date <  :announcement_date
           AND report_date >= :min_date
     ),
     acquirer_cutoff AS (
         SELECT MAX(report_date) AS d
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker      = :acquirer
           AND report_date <  :announcement_date
           AND report_date >= :min_date
@@ -137,7 +143,7 @@ _LEG_SQL = text(
                SUM(value_usd)   AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker = :acquirer
           AND report_date = (SELECT d FROM acquirer_cutoff)
           AND holder_name IS NOT NULL
@@ -148,7 +154,7 @@ _LEG_SQL = text(
                SUM(value_usd)   AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker = :target
           AND report_date = (SELECT d FROM target_cutoff)
           AND holder_name IS NOT NULL
@@ -172,7 +178,7 @@ _QUICK_EXIT_SQL = text(
     """
     WITH next_reports AS (
         SELECT DISTINCT report_date
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker      = :target
           AND report_date > :announcement_date
         ORDER BY report_date
@@ -182,7 +188,7 @@ _QUICK_EXIT_SQL = text(
         (SELECT report_date FROM next_reports LIMIT 1) AS next_date,
         (
             SELECT COALESCE(SUM(value_usd), 0)
-            FROM institutional_holdings
+            FROM """ + REPORTED_HOLDINGS + """
             WHERE ticker      = :target
               AND holder_name = :filer
               AND report_date = (SELECT report_date FROM next_reports LIMIT 1)
@@ -559,7 +565,9 @@ def fetch_overlaps_for_actor(
     """Return pre-positioned overlap rows touching one ticker.
 
     Used by ``api/routers/actor_detail.py`` to expose the
-    ``pre_positioned_by_filers`` payload on the drawer.
+    ``pre_positioned_by_filers`` payload on the drawer. A row built from
+    placeholder holdings is left out: the detector writes none any more,
+    but the ones it wrote before are still stored.
     """
     sql = text(
         """
@@ -571,15 +579,26 @@ def fetch_overlaps_for_actor(
         FROM holder_deal_overlap
         WHERE pre_position_flag = true
           AND (acquirer_ticker = :a OR target_ticker = :a)
+          AND NOT COALESCE(
+              holding_report_date = :placeholder_date
+              AND (acquirer_position_value_usd IN :placeholder_values
+                   OR target_position_value_usd IN :placeholder_values),
+              FALSE)
         ORDER BY deal_announcement_date DESC
         LIMIT :lim
         """
-    )
+    ).bindparams(bindparam("placeholder_values", expanding=True))
     out: list[dict[str, Any]] = []
     try:
         with engine.connect() as conn:
             rows = conn.execute(
-                sql, {"a": _normalize_ticker(actor_id), "lim": limit}
+                sql,
+                {
+                    "a": _normalize_ticker(actor_id),
+                    "lim": limit,
+                    "placeholder_date": PLACEHOLDER_REPORT_DATE,
+                    "placeholder_values": list(PLACEHOLDER_VALUES_USD),
+                },
             ).fetchall()
             for r in rows:
                 out.append(
