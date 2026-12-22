@@ -255,6 +255,11 @@ def _fallback_warning(provider: str, fallback: str | None) -> None:
     )
 
 
+def _call_timeout(own: float, timeout_s: float | None) -> float:
+    """HTTP timeout for one call: the client's own, or the caller's budget if shorter."""
+    return own if timeout_s is None else min(own, timeout_s)
+
+
 def supported_chat_kwargs(client: Any, **wanted: Any) -> dict[str, Any]:
     """The subset of ``wanted`` keyword arguments ``client.chat`` accepts.
 
@@ -1114,6 +1119,7 @@ class _OpenAICompatibleClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         if not self.is_available:
             return None
@@ -1137,7 +1143,7 @@ class _OpenAICompatibleClient:
                 f"{self.base_url}/chat/completions",
                 json=payload,
                 headers=headers,
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 
@@ -1340,6 +1346,7 @@ class GeminiClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         if not self.is_available:
             return None
@@ -1370,7 +1377,7 @@ class GeminiClient:
                     "x-goog-api-key": self.api_key,
                     "Content-Type": "application/json",
                 },
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 
@@ -1520,6 +1527,7 @@ class AnthropicClient:
         num_predict: int = 4096,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         """Send chat to Claude API."""
         if not self.is_available:
@@ -1558,7 +1566,7 @@ class AnthropicClient:
                 f"{self.base_url}/messages",
                 json=payload,
                 headers=headers,
-                timeout=self.timeout,
+                timeout=_call_timeout(self.timeout, timeout_s),
             )
             latency_ms = (time.monotonic() - start) * 1000
 

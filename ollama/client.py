@@ -106,6 +106,7 @@ class OllamaClient:
         num_predict: int = 2000,
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         """Send a chat completion request to Ollama.
 
@@ -118,6 +119,8 @@ class OllamaClient:
                 the system prompt as context.
             extra_metadata: Optional dict of A/B-test or call-site tags
                 forwarded to the feedback-loop logger (Langfuse).
+            timeout_s: The caller's remaining budget; the request is dropped
+                when it runs out, or at the client's own timeout if shorter.
 
         Returns:
             str: The assistant's response text, or None if unavailable.
@@ -143,7 +146,10 @@ class OllamaClient:
             resp = requests.post(
                 f"{self.base_url}/api/chat",
                 json=payload,
-                timeout=(self.connect_timeout, self.timeout),
+                timeout=(
+                    self.connect_timeout,
+                    self.timeout if timeout_s is None else min(self.timeout, timeout_s),
+                ),
             )
             latency_ms = (time.monotonic() - start) * 1000
             resp.raise_for_status()

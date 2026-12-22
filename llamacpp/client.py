@@ -11,11 +11,13 @@ No Ollama wrapper overhead. Direct llama.cpp on bare metal.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
 import requests
 from loguru import logger as log
+from requests.exceptions import ReadTimeout
 
 from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_knowledge_doc
 
@@ -23,6 +25,11 @@ from knowledge.loader import inject_knowledge, load_all_knowledge_docs, load_kno
 _client_instance: LlamaCppClient | None = None
 _ENDPOINT_BACKOFF_UNTIL: dict[str, float] = {}
 _ENDPOINT_BACKOFF_SECONDS = 300.0
+
+# base_url -> (seconds callers waited without an answer since the last one,
+# monotonic time counted up to). See _note_budget_timeout.
+_UNANSWERED_WAIT: dict[str, tuple[float, float]] = {}
+_UNANSWERED_LOCK = threading.Lock()
 
 # Failed /health probes are cached per base_url for this long, so a dead
 # endpoint (e.g. a retired host still named in .env) is not re-probed — and
@@ -231,6 +238,7 @@ class LlamaCppClient:
         system_knowledge: list[str] | None = None,
         extra_metadata: dict | None = None,
         enable_thinking: bool | None = None,
+        timeout_s: float | None = None,
     ) -> str | None:
         """Send a chat completion request to llama-server.
 
@@ -250,6 +258,9 @@ class LlamaCppClient:
                 2026-11-04: finish=stop, no reasoning_content) and drops the
                 reasoning headroom from max_tokens. Use it for structured
                 answers. ``None`` keeps the server's default behaviour.
+            timeout_s: The caller's remaining budget. The request is dropped
+                (which also stops the server generating) when it runs out,
+                or at the client's own timeout if that is shorter.
 
         Prompts are fitted to the server's per-slot context (n_ctx from
         /props): an over-long prompt is counted with /tokenize and its
@@ -261,6 +272,8 @@ class LlamaCppClient:
         Returns:
             str: The assistant's response text, or None if unavailable.
         """
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        read_timeout: float = self.timeout
         self.last_finish_reason = None
         if not self.is_available:
             # Honor an active chat-failure backoff window before spending a
@@ -314,11 +327,19 @@ class LlamaCppClient:
                 payload["messages"] = fitted
                 payload["max_tokens"] = self._clamp_generation(gen_budget, prompt_tokens)
 
+                if deadline is not None:
+                    read_timeout = min(self.timeout, deadline - time.monotonic())
+                    if read_timeout <= 0:
+                        log.debug("llama.cpp chat skipped: caller's budget already spent")
+                        return None
+                posted_at = time.monotonic()
                 resp = requests.post(
                     f"{self.base_url}/v1/chat/completions",
                     json=payload,
-                    timeout=(self.connect_timeout, self.timeout),
+                    timeout=(self.connect_timeout, read_timeout),
                 )
+                with _UNANSWERED_LOCK:
+                    _UNANSWERED_WAIT.pop(self._backoff_key, None)
                 if attempt == 0 and resp.status_code == 400:
                     retry_prompt_tokens = self._note_context_overflow(resp)
                     if retry_prompt_tokens is not None:
@@ -412,7 +433,10 @@ class LlamaCppClient:
                 l=latency_ms,
                 err=str(exc),
             )
-            self._mark_chat_failure(str(exc))
+            if isinstance(exc, ReadTimeout) and read_timeout < self.timeout:
+                self._note_budget_timeout(posted_at)
+            else:
+                self._mark_chat_failure(str(exc))
             return None
 
     # ------------------------------------------------------------------
@@ -546,6 +570,27 @@ class LlamaCppClient:
             p=n_prompt, n=self._ctx_size,
         )
         return n_prompt
+
+    def _note_budget_timeout(self, waiting_since: float) -> None:
+        """Record a call cut off by its caller's budget, not by our timeout.
+
+        One short wait does not show that the endpoint is broken: backing off
+        on it would let an 18 s caller switch the model off for a 90 s caller.
+        So the waits add up until any answer clears them (overlapping calls
+        count once), and the endpoint backs off when they reach the client's
+        own timeout, the same evidence one uncut call would have needed.
+        """
+        now = time.monotonic()
+        with _UNANSWERED_LOCK:
+            waited, counted_to = _UNANSWERED_WAIT.get(self._backoff_key, (0.0, waiting_since))
+            waited += max(0.0, now - max(waiting_since, counted_to))
+            hung = waited >= self.timeout
+            if hung:
+                _UNANSWERED_WAIT.pop(self._backoff_key, None)
+            else:
+                _UNANSWERED_WAIT[self._backoff_key] = (waited, now)
+        if hung:
+            self._mark_chat_failure(f"no answer in {waited:.0f}s of budgeted waits")
 
     def _mark_chat_failure(self, reason: str) -> None:
         """Back off endpoints that pass /health but fail real chat calls."""

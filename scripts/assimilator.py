@@ -172,24 +172,31 @@ def store_insight(job: dict, parsed: dict) -> int:
     return snapshot_id
 
 
-def record_parse_failure(result_id: int) -> int:
+def record_parse_failure(job_id: int, result_id: int) -> int:
     """Count one failed extraction of a response; return its total so far.
 
-    Kept in the existing ``metrics`` JSONB of that response's
-    ``compute_results`` row, so the count survives a restart. A re-run of the
-    job writes a new row and starts again from zero.
+    Each failure is a COMPLETED → COMPLETED row in ``compute_state_log``, so
+    the count survives a restart. It is not kept with the response: whoever
+    submits a result writes that row's ``output`` and ``metrics``, and could
+    start the count at any number. The coordinator refuses that transition, so
+    no request to it can add or remove one of these rows. A re-run of the job
+    writes a new result and starts again from zero.
     """
     from scripts.compute_coordinator import get_conn
 
     conn = get_conn()
     try:
         cur = conn.cursor()
+        key = (job_id, f"assimilator could not parse result {result_id}")
         cur.execute(
-            "UPDATE compute_results SET metrics = COALESCE(metrics, '{}'::jsonb) "
-            "|| jsonb_build_object('parse_failures', "
-            "COALESCE((metrics->>'parse_failures')::int, 0) + 1) "
-            "WHERE id=%s RETURNING (metrics->>'parse_failures')::int",
-            (result_id,),
+            "INSERT INTO compute_state_log (job_id, from_state, to_state, reason) "
+            "VALUES (%s, 'COMPLETED', 'COMPLETED', %s)",
+            key,
+        )
+        cur.execute(
+            "SELECT count(*) FROM compute_state_log WHERE job_id=%s "
+            "AND from_state='COMPLETED' AND to_state='COMPLETED' AND reason=%s",
+            key,
         )
         failures = cur.fetchone()[0]
         conn.commit()
@@ -279,7 +286,7 @@ def process_completed_jobs() -> tuple[int, int]:
 
         if not parsed:
             try:
-                failures = record_parse_failure(result_id)
+                failures = record_parse_failure(job_id, result_id)
             except Exception as exc:
                 failed += 1
                 log.warning(
