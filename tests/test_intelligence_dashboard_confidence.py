@@ -90,6 +90,34 @@ def test_failed_subsystems_are_named_in_the_reason(monkeypatch):
         snapshot["overall_confidence_reason"])
 
 
+def _measured(score, hits=3, misses=1):
+    return {"trust_score": score, "hit_count": hits, "miss_count": misses}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prior", [
+    {"source_id": "p", "trust_score": 0.8, "hit_count": 0, "miss_count": 0},
+    {"source_id": "p", "trust_score": 0.8},
+    {"source_id": "p", "trust_score": 0.8, "hit_count": None, "miss_count": None},
+])
+def test_a_prior_only_trust_score_is_not_a_measurement(monkeypatch, prior):
+    _install(monkeypatch, sources=[prior])
+    snapshot = ir._build_dashboard_snapshot()
+
+    assert snapshot["overall_confidence"] is None
+    assert "80%" not in snapshot["narrative"]
+    assert snapshot["trust"]["top_sources"] == [prior]
+
+
+@pytest.mark.unit
+def test_ranked_priors_do_not_push_out_a_measured_source(monkeypatch):
+    priors = [{"source_id": f"p{i}", "trust_score": 0.9, "hit_count": 0, "miss_count": 0}
+              for i in range(5)]
+    _install(monkeypatch, sources=[*priors, {"source_id": "m", **_measured(0.4)}])
+
+    assert ir._build_dashboard_snapshot()["overall_confidence"] == pytest.approx(0.4)
+
+
 @pytest.mark.unit
 def test_an_unscored_source_adds_no_midpoint(monkeypatch):
     _install(monkeypatch, sources=[{"source_id": "a"}, {"source_id": "b", "trust_score": None}])
@@ -98,11 +126,12 @@ def test_an_unscored_source_adds_no_midpoint(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(("parts", "expected"), [
-    ({"sources": [{"trust_score": 0.8}, {"trust_score": 0.6}, {"trust_score": None}]}, 0.7),
+    ({"sources": [_measured(0.8), _measured(0.6), {"trust_score": None}]}, 0.7),
     ({"checks": [1, 2, 3, 4]}, 1.0),
     ({"audit": {"recent_accuracy": [{"feature_name": "x"}]}}, 0.85),
     ({"audit": {"recent_discrepancies": [{"feature_name": "x"}]}}, 0.7),
-    ({"sources": [{"trust_score": 0.5}], "checks": [1]}, 0.75),
+    ({"sources": [_measured(0.5)], "checks": [1]}, 0.75),
+    ({"sources": [_measured(0.0), _measured(0.6)]}, 0.3),
 ])
 def test_only_measured_subsystems_are_averaged(monkeypatch, parts, expected):
     _install(monkeypatch, **parts)
