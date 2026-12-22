@@ -38,15 +38,10 @@ from datetime import date
 from typing import Any
 
 from loguru import logger as log
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from store.institutional_holdings import (
-    PLACEHOLDER_REPORT_DATE,
-    PLACEHOLDER_VALUES_USD,
-    REPORTED_HOLDINGS,
-)
-
+from store.institutional_holdings import PLACEHOLDER_HOLDINGS, REPORTED_HOLDINGS
 
 # ── Tunables ─────────────────────────────────────────────────────────
 
@@ -576,29 +571,26 @@ def fetch_overlaps_for_actor(
                target_position_value_usd, holding_report_date,
                days_before_announcement, pre_position_flag,
                quick_exit_flag, narrative
-        FROM holder_deal_overlap
+        FROM holder_deal_overlap o
         WHERE pre_position_flag = true
           AND (acquirer_ticker = :a OR target_ticker = :a)
-          AND NOT COALESCE(
-              holding_report_date = :placeholder_date
-              AND (acquirer_position_value_usd IN :placeholder_values
-                   OR target_position_value_usd IN :placeholder_values),
-              FALSE)
+          AND NOT EXISTS (
+              SELECT 1 FROM """ + PLACEHOLDER_HOLDINGS + """
+              WHERE placeholder_holdings.holder_name = o.filer_name
+                AND placeholder_holdings.report_date = o.holding_report_date
+                AND ((placeholder_holdings.ticker = o.acquirer_ticker
+                      AND placeholder_holdings.value_usd = o.acquirer_position_value_usd)
+                  OR (placeholder_holdings.ticker = o.target_ticker
+                      AND placeholder_holdings.value_usd = o.target_position_value_usd)))
         ORDER BY deal_announcement_date DESC
         LIMIT :lim
         """
-    ).bindparams(bindparam("placeholder_values", expanding=True))
+    )
     out: list[dict[str, Any]] = []
     try:
         with engine.connect() as conn:
             rows = conn.execute(
-                sql,
-                {
-                    "a": _normalize_ticker(actor_id),
-                    "lim": limit,
-                    "placeholder_date": PLACEHOLDER_REPORT_DATE,
-                    "placeholder_values": list(PLACEHOLDER_VALUES_USD),
-                },
+                sql, {"a": _normalize_ticker(actor_id), "lim": limit}
             ).fetchall()
             for r in rows:
                 out.append(
