@@ -37,7 +37,12 @@ def _declared_columns(table: str) -> set[str]:
     ddl = re.search(
         rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\s*\)(?:;|\s*\n?\s*\"\"\")", source, re.S,
     ).group(1)
-    return set(re.findall(r"^\s*([a-z_0-9]+)\s+[A-Z]", ddl, re.M))
+    columns = set(re.findall(r"^\s*([a-z_0-9]+)\s+[A-Z]", ddl, re.M))
+    if table == "dealer_gex_daily":
+        later = (REPO / "migrations/versions/godview_writers_20260926.py").read_text(encoding="utf-8")
+        added = later.split("ALTER TABLE dealer_gex_daily", 1)[1].split('"""', 1)[0]
+        columns |= set(re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", added))
+    return columns
 
 
 class _Conn:
@@ -91,7 +96,7 @@ def test_every_section_reads_a_declared_table(monkeypatch):
     context, conn = _context(
         monkeypatch,
         signal_registry=[("DIRECTIONAL", "bullish", 0.62, "intelligence.news", "2026-12-20")],
-        dealer_gex_daily=[(date(2026, 12, 18), "LONG_GAMMA", 1234.4, 601.5, 610.0)],
+        dealer_gex_daily=[(date(2026, 12, 18), "LONG_GAMMA", 1234.4, 601.5, 610.0, "modeled")],
         oracle_predictions=[
             ("CALL", "direction", date(2026, 12, 18), "hit", 2.5),
             ("PUT", "direction", date(2026, 12, 11), "miss", 0.0),
@@ -106,7 +111,9 @@ def test_every_section_reads_a_declared_table(monkeypatch):
     assert context.splitlines() == [
         "RECENT SIGNALS:",
         "  - DIRECTIONAL bullish (conf=62%) from intelligence.news @ 2026-12-20",
-        "DEALER GAMMA (session 2026-12-18): LONG_GAMMA, net $1,234M per 1% move, flip 601.5, spot 610.0",
+        "DEALER GAMMA (modeled, not measured; session 2026-12-18): LONG_GAMMA, net $1,234M per 1% move, "
+        "flip 601.5, spot 610.0. Assumes dealers are long calls and short puts, "
+        "Black-Scholes from each contract's IV",
         "RECENT ORACLE PREDICTIONS:",
         "  - CALL direction to 2026-12-18 → hit (+2.5%)",
         "  - PUT direction to 2026-12-11 → miss (+0.0%)",
@@ -117,6 +124,14 @@ def test_every_section_reads_a_declared_table(monkeypatch):
         "  - reddit:a: BULLISH (trust=70%)",
         "  - reddit:b: BEARISH (trust=not scored yet)",
     ]
+
+
+@pytest.mark.unit
+def test_a_gamma_row_without_a_provenance_says_so(monkeypatch):
+    context, _ = _context(
+        monkeypatch, dealer_gex_daily=[(date(2026, 12, 18), "LONG_GAMMA", 1234.4, 601.5, 610.0, None)])
+    assert "modeled, not measured" in context
+    assert context.endswith("; this row has no writer receipt")
 
 
 @pytest.mark.unit

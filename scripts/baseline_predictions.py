@@ -170,17 +170,20 @@ def get_grid_context(ticker: str) -> str:
         # Dealer gamma / options data
         try:
             gamma = conn.execute(text("""
-                SELECT obs_date, gex_regime, net_gex_usd_m, gamma_flip_strike, spot_price
+                SELECT obs_date, gex_regime, net_gex_usd_m, gamma_flip_strike, spot_price, provenance
                 FROM dealer_gex_daily
                 WHERE ticker = :t
                 ORDER BY obs_date DESC LIMIT 1
             """), {"t": ticker}).fetchall()
             if gamma:
-                day, gex_regime, net, flip, spot = gamma[0]
+                day, gex_regime, net, flip, spot, provenance = gamma[0]
                 net = "unknown" if net is None else f"${net:,.0f}M per 1% move"
                 context_parts.append(
-                    f"DEALER GAMMA (session {day}): {gex_regime or 'regime unknown'}, "
-                    f"net {net}, flip {flip or 'unknown'}, spot {spot or 'unknown'}"
+                    f"DEALER GAMMA (modeled, not measured; session {day}): {gex_regime or 'regime unknown'}, "
+                    f"net {net}, flip {flip or 'unknown'}, spot {spot or 'unknown'}. "
+                    "Assumes dealers are long calls and short puts, Black-Scholes from each contract's IV"
+                    # A row without a provenance is legacy or unverified (godview_writers_20260926.py).
+                    + ("" if provenance else "; this row has no writer receipt")
                 )
         except Exception as exc:
             conn.rollback()
