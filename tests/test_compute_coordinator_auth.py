@@ -294,11 +294,34 @@ def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatc
     assert shown == "***"
 
 
-def test_grid_api_settings_write_cannot_switch_coordinator_sign_in_off() -> None:
+@pytest.mark.parametrize("payload", [
+    {"COMPUTE_COORDINATOR_AUTH_MODE": "off"},
+    {"COMPUTE_COORDINATOR_KEYRING": "/tmp/k.json"},
+    {"compute_coordinator_auth_mode": "off"},       # the loader ignores case
+    {" COMPUTE_COORDINATOR_AUTH_MODE": "off"},
+    {"export COMPUTE_COORDINATOR_AUTH_MODE": "off"},
+    {"db_password": "x"},
+    {"NOT_A_SETTING": "x"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false\nCOMPUTE_COORDINATOR_AUTH_MODE=off"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false\rCOMPUTE_COORDINATOR_AUTH_MODE=off"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false\x00"},
+])
+def test_grid_api_settings_write_cannot_set_blocked_fields(payload) -> None:
+    """POST /api/v1/system/settings refuses the whole request; .env is not opened."""
+    from fastapi import HTTPException as FastAPIHTTPException
+
     from api.routers import system as system_router
 
-    result = system_router.update_settings(
-        {"COMPUTE_COORDINATOR_AUTH_MODE": "off", "COMPUTE_COORDINATOR_KEYRING": "/tmp/k.json"},
-        _token="t",
+    with pytest.raises(FastAPIHTTPException) as info:
+        system_router.update_settings(payload, _token="t")
+    assert info.value.status_code == 400
+    assert len(info.value.detail["refused"]) == 1
+
+
+def test_grid_api_settings_write_still_accepts_a_plain_setting() -> None:
+    from api.routers import system as system_router
+
+    updates, refused = system_router.settings_updates(
+        {"COMPUTE_YIELD_TO_OCMRI": True, "settings": {}},
     )
-    assert result["status"] == "no_changes"
+    assert (updates, refused) == ({"COMPUTE_YIELD_TO_OCMRI": "True"}, [])
