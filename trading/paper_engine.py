@@ -7,10 +7,13 @@ Tracks P&L, win rate, and drawdown per strategy. Auto-kills underperformers.
 Architecture:
   Hypothesis PASSED → Signal fires → Paper trade logged → P&L tracked
   Strategy dies after 20+ closed trades if: drawdown > 5%, capital < 90% of
-  initial, or its expectancy (mean return per trade) is below zero with
-  confidence (see ``expectancy_kill_reason``). Win rate is reported, never
-  used: a setup that wins rarely but big (a fly) is judged by what it earns
-  per trade (owner rule, 2026-11-07; restated 2026-12-22).
+  initial, or, at a review (20, 40, 80, 160, ... trades), its expectancy
+  (mean return per trade) is below zero with confidence (see
+  ``expectancy_kill_reason``). Win rate is reported, never used: a setup that
+  wins rarely but big (a fly) is judged by what it earns per trade (owner
+  rule, 2026-11-07; restated 2026-12-22). The drawdown and capital guards
+  are unchanged: a skewed setup has to be sized so a run of full losses stays
+  inside them.
 
 Uses the decision journal for audit trail — every paper trade is logged
 with full provenance (hypothesis ID, signal strength, physics score).
@@ -36,9 +39,25 @@ MIN_TRADES_FOR_KELLY: int = 20
 MAX_KELLY_FRACTION: float = 0.25
 
 #: One-sided z for the expectancy kill: a strategy is killed only when the
-#: upper bound mean + z * standard error of its per-trade return is below 0
-#: (about 95 % one-sided confidence that it loses money per trade).
-EXPECTANCY_KILL_Z: float = 1.645
+#: upper bound mean + z * standard error of its per-trade return is below 0.
+#: 2.326 is 1 % one-sided per review; with reviews only at 20, 40, 80, 160 and
+#: 320 trades the chance of ever killing a zero-expectancy strategy stays
+#: near 5 % (seeded simulation in tests/test_paper_engine_expectancy_kill.py).
+EXPECTANCY_KILL_Z: float = 2.326
+
+#: Fewer winners (or losers) than this leaves the standard error unreliable
+#: for skewed setups (a fly with few winners so far): no verdict until this
+#: many of each, or until ``EXPECTANCY_FORCE_VERDICT_N`` trades.
+EXPECTANCY_MIN_EACH_SIDE: int = 5
+EXPECTANCY_FORCE_VERDICT_N: int = 80
+
+
+def expectancy_review_due(n: int) -> bool:
+    """Reviews happen at 20, 40, 80, 160, ... usable closed trades only."""
+    if n < MIN_TRADES_FOR_KELLY or n % MIN_TRADES_FOR_KELLY:
+        return False
+    k = n // MIN_TRADES_FOR_KELLY
+    return k & (k - 1) == 0
 
 
 def expectancy_kill_reason(
@@ -46,13 +65,19 @@ def expectancy_kill_reason(
 ) -> str | None:
     """Kill reason when per-trade expectancy is confidently negative, else None.
 
-    ``pnl_pcts`` are the closed trades' fractional returns. Non-finite values
-    are ignored. With fewer than ``MIN_TRADES_FOR_KELLY`` usable trades there
-    is no verdict. Zero variance with a negative mean counts as confident.
+    ``pnl_pcts`` are the closed trades' fractional returns, each trade weighted
+    equally (expectancy per trade, not per dollar: position size is not used).
+    Non-finite values are ignored. A verdict needs ``MIN_TRADES_FOR_KELLY``
+    usable trades and, below ``EXPECTANCY_FORCE_VERDICT_N`` trades, at least
+    ``EXPECTANCY_MIN_EACH_SIDE`` winners and losers. Callers apply it on the
+    ``expectancy_review_due`` schedule, not after every close.
     """
     xs = [float(x) for x in pnl_pcts if x is not None and math.isfinite(float(x))]
     n = len(xs)
     if n < MIN_TRADES_FOR_KELLY:
+        return None
+    wins = sum(1 for x in xs if x > 0)
+    if min(wins, n - wins) < EXPECTANCY_MIN_EACH_SIDE and n < EXPECTANCY_FORCE_VERDICT_N:
         return None
     mean = sum(xs) / n
     var = sum((x - mean) ** 2 for x in xs) / (n - 1)
@@ -326,7 +351,7 @@ class PaperTradingEngine:
             "FROM paper_strategies WHERE id = :id AND status = 'ACTIVE'"
         ), {"id": strategy_id}).fetchone()
 
-        if not strat or strat[0] < 20:
+        if not strat or strat[0] < MIN_TRADES_FOR_KELLY:
             return False  # Need at least 20 trades before judging
 
         total, wins, dd, pnl, capital = strat
@@ -341,7 +366,10 @@ class PaperTradingEngine:
                 "SELECT pnl_pct FROM paper_trades "
                 "WHERE strategy_id = :id AND status = 'CLOSED' AND pnl_pct IS NOT NULL"
             ), {"id": strategy_id}).fetchall()
-            kill_reason = expectancy_kill_reason([r[0] for r in rows])
+            pnl_pcts = [r[0] for r in rows]
+            usable = sum(1 for x in pnl_pcts if x is not None and math.isfinite(float(x)))
+            if expectancy_review_due(usable):
+                kill_reason = expectancy_kill_reason(pnl_pcts)
 
         if kill_reason:
             conn.execute(text(

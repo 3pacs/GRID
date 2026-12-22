@@ -3,3 +3,16 @@
   - Strategies already KILLED under the old rule stay KILLED; nothing is revived.
   - Verified: new `tests/test_paper_engine_expectancy_kill.py`; `tests/test_signal_executor_defects.py` (its close-and-kill fake now answers the `pnl_pct` read), rotation, hold-days, labels and robinhood wiring tests pass locally (163); ruff with CI's rule set clean. PostgreSQL tests not run locally (CI).
   - Left: nothing in this PR. Deploy is Anik's step.
+  - Review of 565429e9: ACCEPT_WITH_NOTES (fresh-Claude reviewer). Its finding: checking after every close at z 1.645 killed a zero-edge strategy about 24 % of the time and a 25 %-win fly about 10 %. Addressed in the next commit:
+    - Expectancy is reviewed only at 20, 40, 80, 160, ... usable trades, at z 2.326.
+    - A verdict needs at least 5 winners and 5 losers, or 80 trades.
+    - Seeded simulation over 320 trades, 4000 runs each:
+      - zero-edge coin flip: 0.300 → 0.055 killed;
+      - zero-edge fly: 0.396 → 0.053;
+      - 25 %-win fly: 0.094 → 0.001;
+      - steady loser: 1.000 → 1.000;
+      - losing fly (-1.5 %/trade): 0.588 → 0.155 (the price of fewer false kills).
+    - A small seeded version is in the test file.
+    - The 20 literal is now `MIN_TRADES_FOR_KELLY`. LEVER-PACKAGE.md no longer cites the 40 % win rule. The docstring says returns are per trade, not size-weighted.
+    - NOT changed (owner decision): the 5 % drawdown and 90 % capital guards. At 10 % exploration size, a few -15 % fly losses still breach them, so a fly needs smaller sizing or a revised guard.
+    - Verified: 465 tests pass locally (paper, executor defects, rotation, hold-days, robinhood wiring). The PostgreSQL tests were not run.

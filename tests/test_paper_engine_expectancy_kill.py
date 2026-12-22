@@ -3,6 +3,11 @@
 Owner rule (2026-11-07, restated 2026-12-22 for the setup-hunting agents): a
 setup is judged by what it earns per trade. A fly that wins 25 % of the time
 but earns more on its winners than it loses on its losers must survive.
+
+The expectancy check runs on a review schedule (20, 40, 80, 160, ... trades)
+and needs a few winners and losers before a verdict, so repeated looks at
+skewed returns do not kill a good or zero-edge setup by chance (seeded
+simulation below). The drawdown and capital guards are unchanged.
 """
 
 from __future__ import annotations
@@ -13,9 +18,12 @@ from typing import Any
 import pytest
 
 from trading.paper_engine import (
+    EXPECTANCY_FORCE_VERDICT_N,
+    EXPECTANCY_MIN_EACH_SIDE,
     MIN_TRADES_FOR_KELLY,
     PaperTradingEngine,
     expectancy_kill_reason,
+    expectancy_review_due,
 )
 
 
@@ -48,8 +56,44 @@ def test_too_few_trades_gives_no_verdict() -> None:
 
 
 @pytest.mark.unit
-def test_constant_loss_counts_as_confident() -> None:
-    assert expectancy_kill_reason([-0.01] * MIN_TRADES_FOR_KELLY) is not None
+def test_few_winners_waits_for_more_trades() -> None:
+    # A fly with no winners yet: no verdict until the forced-verdict count.
+    assert expectancy_kill_reason([-0.15] * MIN_TRADES_FOR_KELLY) is None
+    almost = [0.60] * (EXPECTANCY_MIN_EACH_SIDE - 1) + [-0.15] * 40
+    assert expectancy_kill_reason(almost) is None
+    assert expectancy_kill_reason([-0.01] * EXPECTANCY_FORCE_VERDICT_N) is not None
+
+
+@pytest.mark.unit
+def test_reviews_run_at_20_40_80_160_only() -> None:
+    due = [n for n in range(1, 400) if expectancy_review_due(n)]
+    assert due == [20, 40, 80, 160, 320]
+
+
+def _kill_rate(draw: Any, trials: int = 400, horizon: int = 160, seed: int = 7) -> float:
+    import random
+    rnd = random.Random(seed)
+    killed = 0
+    for _ in range(trials):
+        xs: list[float] = []
+        for n in range(1, horizon + 1):
+            xs.append(draw(rnd))
+            if expectancy_review_due(n) and expectancy_kill_reason(xs) is not None:
+                killed += 1
+                break
+    return killed / trials
+
+
+@pytest.mark.unit
+def test_seeded_kill_rates_on_skewed_and_null_strategies() -> None:
+    """Repeated reviews of skewed returns: false kills stay rare, losers die."""
+    fly25 = _kill_rate(lambda r: 0.60 if r.random() < 0.25 else -0.15)
+    zero_coin = _kill_rate(lambda r: 0.01 if r.random() < 0.5 else -0.01)
+    zero_fly = _kill_rate(lambda r: 0.85 if r.random() < 0.15 else -0.15)
+    loser = _kill_rate(lambda r: r.gauss(-0.01, 0.02))
+    assert fly25 < 0.02
+    assert zero_coin < 0.10 and zero_fly < 0.10
+    assert loser > 0.95
 
 
 @pytest.mark.unit
@@ -105,11 +149,19 @@ def test_check_kill_keeps_a_fly_with_a_25_percent_win_rate() -> None:
 
 
 @pytest.mark.unit
-def test_check_kill_kills_on_negative_expectancy() -> None:
-    trades = [0.01 if i % 2 == 0 else -0.03 for i in range(30)]
-    conn = _Conn((30, 15, 0.01, -50.0, 9_950.0), trades)
+def test_check_kill_kills_on_negative_expectancy_at_a_review() -> None:
+    trades = [0.01 if i % 2 == 0 else -0.03 for i in range(40)]
+    conn = _Conn((40, 20, 0.01, -50.0, 9_950.0), trades)
     assert _engine()._check_kill(conn, "loser") is True
     assert "Expectancy" in conn.kills[0]["reason"]
+
+
+@pytest.mark.unit
+def test_check_kill_waits_between_reviews() -> None:
+    trades = [0.01 if i % 2 == 0 else -0.03 for i in range(30)]
+    conn = _Conn((30, 15, 0.01, -50.0, 9_950.0), trades)
+    assert _engine()._check_kill(conn, "loser") is False
+    assert conn.kills == []
 
 
 @pytest.mark.unit
