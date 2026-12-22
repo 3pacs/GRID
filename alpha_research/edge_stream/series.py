@@ -22,6 +22,7 @@ from typing import Protocol
 from .data import SourceError
 
 Obs = tuple  # (obs_date ISO string, value)
+FullObs = tuple  # (obs_date ISO string, value, pulled_at UTC ISO string or None): the vintage a decision read
 
 
 class SeriesSource(Protocol):
@@ -31,6 +32,9 @@ class SeriesSource(Protocol):
     def known(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[Obs]:
         """Observations of ``series_id`` dated ``start``..``cutoff``'s date that GRID had pulled by
         ``cutoff`` (timezone-aware), oldest first, one per date (the latest vintage pulled by then)."""
+
+    def known_full(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[FullObs]:
+        """As :meth:`known`, each observation with the pull instant of the vintage read (for the manifest)."""
 
 
 def _utc(cutoff: datetime) -> datetime:
@@ -51,11 +55,14 @@ class StaticSeriesSource:
         return self._why
 
     def known(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[Obs]:
+        return [(d, v) for d, v, _ in self.known_full(series_id, source, start, cutoff)]
+
+    def known_full(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[FullObs]:
         cut = _utc(cutoff)
         out = []
         for d, v, pulled in sorted(self._rows.get(series_id, [])):
             if start.isoformat() <= d <= cut.date().isoformat() and datetime.fromisoformat(pulled) <= cut:
-                out.append((d, float(v)))
+                out.append((d, float(v), datetime.fromisoformat(pulled).astimezone(timezone.utc).isoformat()))
         return out
 
 
@@ -67,7 +74,7 @@ class GridSeriesSource:
         self._engine_factory = engine_factory
         self._engine = None
         self._why: str | None = None
-        self._cache: dict[tuple, list[Obs]] = {}
+        self._cache: dict[tuple, list[FullObs]] = {}
 
     def _get_engine(self):
         if self._engine is None:
@@ -91,6 +98,9 @@ class GridSeriesSource:
         return self._why or None
 
     def known(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[Obs]:
+        return [(d, v) for d, v, _ in self.known_full(series_id, source, start, cutoff)]
+
+    def known_full(self, series_id: str, source: str, start: date, cutoff: datetime) -> list[FullObs]:
         from store.observations import read_window_known_at
 
         cut = _utc(cutoff)
@@ -102,5 +112,7 @@ class GridSeriesSource:
                                                 start=start, as_of_ts=cut, id_tiebreak=True)
             except Exception as exc:
                 raise SourceError(f"{series_id}: {type(exc).__name__}: {exc}") from exc
-            self._cache[key] = [(o.obs_date.isoformat(), float(o.value)) for o in rows]
+            self._cache[key] = [(o.obs_date.isoformat(), float(o.value),
+                                 o.pull_timestamp.astimezone(timezone.utc).isoformat() if o.pull_timestamp else None)
+                                for o in rows]
         return list(self._cache[key])

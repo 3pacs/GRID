@@ -660,6 +660,18 @@ class _DailySignal:
         h, m = int(self.decision_et[:2]), int(self.decision_et[3:])
         return datetime.fromisoformat(day).replace(hour=h, minute=m, tzinfo=ZoneInfo(ET_ZONE))
 
+    @staticmethod
+    def close_et(day: str) -> str:
+        """NYSE cash close of ``day`` (HH:MM, New York): 13:00 on the standard early closes (July 3, the Friday
+        after Thanksgiving, December 24), else 16:00. Mirrors ``ingestion.market_calendar.market_close_time``
+        (a test holds them equal), kept here so the rule that skips a session is inside the family's hash."""
+        d = date.fromisoformat(day)
+        nov1 = date(d.year, 11, 1)
+        thanksgiving = nov1 + timedelta(days=(3 - nov1.weekday()) % 7 + 21)
+        if (d.month, d.day) in ((7, 3), (12, 24)) or d == thanksgiving + timedelta(days=1):
+            return "13:00"
+        return "16:00"
+
     def series_for(self, instrument: str) -> list[tuple[str, str]]:
         """``[(series_id, source_name), ...]`` the rule reads for ``instrument``."""
         raise NotImplementedError
@@ -701,12 +713,23 @@ class _DailySignal:
                     continue
                 if i + self.hold_sessions >= len(sessions):
                     break
+                if self.close_et(d) <= self.decision_et:
+                    # the closing auction is over before the registered decision instant (an early close):
+                    # no entry that day, rather than an entry priced before the inputs it read
+                    skipped["early_close"] = skipped.get("early_close", 0) + 1
+                    continue
                 cut = self.cutoff(d)
-                known = {sid: series.known(sid, src, date.fromisoformat(d) - timedelta(days=self.series_lookback_days),
-                                           cut)
-                         for sid, src in self.series_for(t)}
-                for sid, obs in known.items():
-                    used["series"].setdefault(sid, {})[d] = [list(o) for o in obs[-1:]]
+                full = {sid: series.known_full(sid, src,
+                                               date.fromisoformat(d) - timedelta(days=self.series_lookback_days), cut)
+                        for sid, src in self.series_for(t)}
+                known = {sid: [(o[0], o[1]) for o in obs] for sid, obs in full.items()}
+                for sid, obs in full.items():
+                    # every observation the decision read, with its vintage, so the manifest covers the inputs
+                    rec = used["series"].setdefault(sid, {"obs": set(), "by_day": {}})
+                    rec["obs"].update(tuple(o) for o in obs)
+                    rec["by_day"][d] = {"first": obs[0][0] if obs else None, "newest": obs[-1][0] if obs else None,
+                                        "n": len(obs), "sha256": hashlib.sha256(
+                                            repr([tuple(o) for o in obs]).encode()).hexdigest()}
                 prior = {x: close[x] for x in sessions[max(0, i - self.sma_sessions):i] if x in close}
                 if len(prior) < self.sma_sessions:
                     skipped["missing_bars"] = skipped.get("missing_bars", 0) + 1
@@ -735,6 +758,8 @@ class _DailySignal:
                                "cost_rt": cost, "net": side * move - cost, "always_long_net": move - base_cost})
                 i_next = i + self.hold_sessions + 1
         trades.sort(key=lambda x: (x["entry_day"], x["instrument"]))
+        for rec in used["series"].values():
+            rec["obs"] = [list(o) for o in sorted(rec["obs"], key=lambda o: (o[0], o[2] or "", o[1]))]
         return {"trades": trades, "skipped": dict(sorted(skipped.items())), "left_out": left_out, "used": used,
                 "sessions": sessions}
 

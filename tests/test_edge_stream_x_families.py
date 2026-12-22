@@ -238,10 +238,51 @@ def test_daily_collect_is_point_in_time_and_one_position_at_a_time():
         for a, b in zip(trs, trs[1:]):
             assert b["entry_day"] > a["exit_day"]
     # every series value a decision used was pulled before that decision's 15:30 ET
-    for sid, per_day in got["used"]["series"].items():
-        for d, obs in per_day.items():
-            if obs:
-                assert obs[-1][0] <= (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+    for rec in got["used"]["series"].values():
+        for d, day in rec["by_day"].items():
+            if day["n"]:
+                assert day["newest"] <= (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+        for _obs_date, _value, pulled in rec["obs"]:
+            assert pulled is not None
+
+
+def test_daily_manifest_covers_every_consumed_observation():
+    """Changing earlier inputs while keeping the newest one changes the manifest (Codex review, PR #1788)."""
+    fam = F.FAMILIES["DP1"]
+    daily, series, _ = _daily_world(date(2026, 6, 1), date(2027, 6, 1), 0.0)
+    a = fam.collect(["SPY"], date(2026, 10, 1), date(2027, 5, 1), daily, series)
+    sid = "finra:short_volume_agg:spy_ratio"
+    rows = [list(r) for r in series._rows[sid]]
+    target = next(i for i, r in enumerate(rows) if r[0] == "2026-11-02")
+    rows[target][1] += 0.2                                   # one older ratio, not anyone's newest on most days
+    b = fam.collect(["SPY"], date(2026, 10, 1), date(2027, 5, 1), daily,
+                    SR.StaticSeriesSource({**series._rows, sid: [tuple(r) for r in rows]}))
+    assert P.canonical_bytes(a["used"]) != P.canonical_bytes(b["used"])
+    a_days, b_days = a["used"]["series"][sid]["by_day"], b["used"]["series"][sid]["by_day"]
+    later = next(d for d, day in a_days.items() if d in b_days and day["first"] <= "2026-11-02" < day["newest"])
+    assert a_days[later]["newest"] == b_days[later]["newest"] and a_days[later]["n"] == b_days[later]["n"]
+    assert a_days[later]["sha256"] != b_days[later]["sha256"]
+
+
+def test_daily_families_skip_early_close_entries():
+    """The 13:00 auction is over before the 15:30 decision: no entry that day, and no late receipt is read."""
+    fam = F.FAMILIES["DP1"]
+    daily, series, _ = _daily_world(date(2026, 6, 1), date(2027, 1, 31), 0.003)
+    got = fam.collect(["SPY", "QQQ", "IWM"], date(2026, 10, 1), date(2027, 1, 20), daily, series)
+    half_days = {"2026-11-27", "2026-12-24"}
+    assert not {tr["entry_day"] for tr in got["trades"]} & half_days
+    assert got["skipped"].get("early_close", 0) >= 1   # half-days met while a position is open are not counted
+    assert not set(got["used"]["series"]["finra:short_volume_agg:spy_ratio"]["by_day"]) & half_days
+
+
+def test_close_et_matches_the_grid_calendar():
+    from ingestion.market_calendar import is_market_open, market_close_time
+
+    d = date(2026, 1, 1)
+    while d < date(2029, 1, 1):
+        if is_market_open(d):
+            assert F.FAMILIES["SK1"].close_et(d.isoformat()) == market_close_time(d).strftime("%H:%M"), d
+        d += timedelta(days=1)
 
 
 def test_daily_look_end_to_end_through_the_runner(tmp_path):
@@ -331,7 +372,10 @@ def test_family_hashes_are_isolated_by_base_class():
     daily_changed = fam.replace("stale_days: int = 7", "stale_days: int = 8")
     spike_changed = fam.replace("spike_mult: float = 3.0", "spike_mult: float = 2.5")
     assert daily_changed != fam and spike_changed != fam
-    h = lambda fid, s: F.code_sha256(F.FAMILIES[fid], {**base, "families": s})
+
+    def h(fid, s):
+        return F.code_sha256(F.FAMILIES[fid], {**base, "families": s})
+
     # a change to the daily base abandons DP1/SK1/SK2 only
     for fid in ("DP1", "SK1", "SK2"):
         assert h(fid, daily_changed) != h(fid, fam)

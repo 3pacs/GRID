@@ -62,7 +62,7 @@ series GRID had *pulled* by that instant (`series.GridSeriesSource` → `store.o
 with `as_of_ts`; latest vintage pulled by then). Measured 2026-12-17: FINRA's ratio for day t is often first
 pulled after t+1's close and Cboe SKEW after t+1's open, so a next-open entry would act on numbers GRID did not
 hold. Entry is the decision day's closing auction, exit the close 5 sessions later, one position per
-instrument; trades resampled by ISO week of entry. `series` is in `EVALUATION_MODULES`. The cycle defers (seals
+instrument; trades resampled by ISO week of entry. A session whose cash close is at or before the decision instant (the 13:00 early closes) has no entry: its auction is over before the inputs are read. The look manifest holds every observation each decision read, with the pull instant of its vintage, and a per-day hash of that list. `series` is in `EVALUATION_MODULES`. The cycle defers (seals
 nothing) when griddb cannot be read. GRID's own `iv_skew` is not used: its method changed after 2026-11-19.
 
 **Window families** (`kind = "window"`) get the prior `lookback_sessions` sessions' minute bars as rule input
