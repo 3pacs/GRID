@@ -14,6 +14,8 @@ this file in its own step that fails on any skip. Against a real database they p
 * rollback retires the model and restores its predecessor through logged edges, and a refused gate undoes all of it;
 * while a model is FLAGGED nothing serves for its layer;
 * without the TRIGGER privilege on model_registry the upgrade still creates and backfills the log;
+* a re-apply does not wait behind an open reader, and the upgrade fails within its 5 s lock_timeout behind an open
+  writer;
 * downgrade refuses once a change is logged.
 """
 
@@ -365,6 +367,40 @@ def test_upgrade_without_the_trigger_privilege_still_creates_and_backfills_the_l
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
             conn.execute(text(f'DROP OWNED BY "{role}"'))
             conn.execute(text(f'DROP ROLE "{role}"'))
+
+
+def test_a_reapply_does_not_wait_behind_an_open_reader(migrated):
+    """CREATE OR REPLACE TRIGGER takes SHARE ROW EXCLUSIVE, which a reader's ACCESS SHARE does not block.
+
+    DROP TRIGGER would need ACCESS EXCLUSIVE and, with the 5 s lock_timeout, fail here instead.
+    """
+    _insert(migrated, "m", "CANDIDATE")
+    with migrated.connect() as reader:
+        held = reader.begin()
+        reader.execute(text("SELECT count(*) FROM model_registry")).scalar_one()
+        started = time.monotonic()
+        _run(migrated, "upgrade")
+        assert time.monotonic() - started < 4
+        held.rollback()
+    with migrated.connect() as conn:
+        triggers = conn.execute(text(
+            "SELECT count(*) FROM pg_trigger WHERE tgrelid = 'model_registry'::regclass AND NOT tgisinternal"
+        )).scalar_one()
+    assert triggers == 2
+
+
+def test_the_upgrade_fails_fast_behind_an_open_writer(scratch):
+    model = _insert(scratch, "m", "CANDIDATE")
+    with scratch.connect() as writer:
+        held = writer.begin()
+        writer.execute(text("UPDATE model_registry SET validation_run_id = 1 WHERE id = :i"), {"i": model})
+        started = time.monotonic()
+        with pytest.raises(DBAPIError, match="lock timeout"):
+            _run(scratch, "upgrade")
+        assert time.monotonic() - started < 15
+        held.rollback()
+    with scratch.connect() as conn:
+        assert conn.execute(text("SELECT to_regclass('model_registry_transitions')")).scalar_one() is None
 
 
 def test_downgrade_refuses_once_a_change_is_logged(scratch):

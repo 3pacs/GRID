@@ -64,8 +64,10 @@ log = logging.getLogger("alembic.runtime.migration")
 
 
 # Blocks every model_registry writer (not readers) until the migration commits, so no state change can land
-# between the backfill and the guard trigger. Not in schema.sql: a fresh database has no concurrent writers.
+# between the backfill and the guard trigger. Waits at most lock_timeout (5 s) for open writers, then fails the
+# upgrade. Not in schema.sql: a fresh database has no concurrent writers.
 WRITE_LOCK = "LOCK TABLE model_registry IN SHARE ROW EXCLUSIVE MODE"
+LOCK_TIMEOUT = "SET LOCAL lock_timeout = '5s'"
 
 # Each statement below also appears verbatim in schema.sql (tests/test_model_registry_transitions_pg.py).
 TRANSITIONS_TABLE = """
@@ -152,25 +154,23 @@ END;
 $$ LANGUAGE plpgsql
 """
 
+# CREATE OR REPLACE TRIGGER (PostgreSQL 14+) rather than DROP + CREATE: on a re-apply DROP TRIGGER takes ACCESS
+# EXCLUSIVE on the table, which would block readers of model_registry; CREATE OR REPLACE takes SHARE ROW EXCLUSIVE.
 LOG_TRIGGERS = (
-    "DROP TRIGGER IF EXISTS model_registry_transitions_no_mutation ON model_registry_transitions",
-    """CREATE TRIGGER model_registry_transitions_no_mutation
+    """CREATE OR REPLACE TRIGGER model_registry_transitions_no_mutation
     BEFORE UPDATE OR DELETE ON model_registry_transitions
     FOR EACH ROW EXECUTE FUNCTION model_registry_transitions_append_only()""",
-    "DROP TRIGGER IF EXISTS model_registry_transitions_no_truncate ON model_registry_transitions",
-    """CREATE TRIGGER model_registry_transitions_no_truncate
+    """CREATE OR REPLACE TRIGGER model_registry_transitions_no_truncate
     BEFORE TRUNCATE ON model_registry_transitions
     FOR EACH STATEMENT EXECUTE FUNCTION model_registry_transitions_append_only()""",
 )
 
 # These two attach to model_registry itself, so they need the TRIGGER privilege on it.
 REGISTRY_TRIGGERS = (
-    "DROP TRIGGER IF EXISTS model_registry_guard_state ON model_registry",
-    """CREATE TRIGGER model_registry_guard_state
+    """CREATE OR REPLACE TRIGGER model_registry_guard_state
     BEFORE UPDATE ON model_registry
     FOR EACH ROW EXECUTE FUNCTION model_registry_guard_state()""",
-    "DROP TRIGGER IF EXISTS model_registry_log_insert ON model_registry",
-    """CREATE TRIGGER model_registry_log_insert
+    """CREATE OR REPLACE TRIGGER model_registry_log_insert
     AFTER INSERT ON model_registry
     FOR EACH ROW EXECUTE FUNCTION model_registry_log_insert()""",
 )
@@ -223,6 +223,8 @@ CAN_TRIGGER = "SELECT has_table_privilege('model_registry', 'TRIGGER')"
 
 
 def upgrade() -> None:
+    # Fail the deploy fast rather than wait behind an open model_registry writer (the repo's 5 s convention).
+    op.execute(LOCK_TIMEOUT)
     op.execute(WRITE_LOCK)
     op.execute(TRANSITIONS_TABLE)
     op.execute(TRANSITIONS_INDEX)
@@ -247,6 +249,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(LOCK_TIMEOUT)
     op.execute(
         """
         DO $$

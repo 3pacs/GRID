@@ -365,27 +365,19 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS model_registry_transitions_no_mutation ON model_registry_transitions;
-
-CREATE TRIGGER model_registry_transitions_no_mutation
+CREATE OR REPLACE TRIGGER model_registry_transitions_no_mutation
     BEFORE UPDATE OR DELETE ON model_registry_transitions
     FOR EACH ROW EXECUTE FUNCTION model_registry_transitions_append_only();
 
-DROP TRIGGER IF EXISTS model_registry_transitions_no_truncate ON model_registry_transitions;
-
-CREATE TRIGGER model_registry_transitions_no_truncate
+CREATE OR REPLACE TRIGGER model_registry_transitions_no_truncate
     BEFORE TRUNCATE ON model_registry_transitions
     FOR EACH STATEMENT EXECUTE FUNCTION model_registry_transitions_append_only();
 
-DROP TRIGGER IF EXISTS model_registry_guard_state ON model_registry;
-
-CREATE TRIGGER model_registry_guard_state
+CREATE OR REPLACE TRIGGER model_registry_guard_state
     BEFORE UPDATE ON model_registry
     FOR EACH ROW EXECUTE FUNCTION model_registry_guard_state();
 
-DROP TRIGGER IF EXISTS model_registry_log_insert ON model_registry;
-
-CREATE TRIGGER model_registry_log_insert
+CREATE OR REPLACE TRIGGER model_registry_log_insert
     AFTER INSERT ON model_registry
     FOR EACH ROW EXECUTE FUNCTION model_registry_log_insert();
 
