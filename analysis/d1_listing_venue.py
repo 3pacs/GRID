@@ -90,20 +90,43 @@ _COMMON = re.compile(r"\bcommon\b|\bordinary\s+shares?\b|\bregistered\s+shares?\
 _NOT_COMMON = re.compile(r"\bwarrants?\b|\brights?\b|\bnotes?\b|\bdebentures?\b|\bpreferred\b|\bpreference\b|"
                          r"\bdepositary\b|\bunits?\b|\bbonds?\b|%|\bdue\s+(?:19|20)\d\d\b", re.I)
 _NONE = re.compile(r"^(?:none|n/?a|not\s+applicable|[-–—\s.:;,*]|\(?\s*\)?)*$", re.I)
+# Another class whatever else the title says: a claim on or a right to the equity, a debt, a preference or a coupon.
+_OTHER_CLASS = re.compile(r"\bwarrants?\b|\brights?\b|\bnotes?\b|\bdebentures?\b|\bpreferred\b|\bpreference\b|"
+                          r"\bbonds?\b|%|\bdue\s+(?:19|20)\d\d\b|\bexchangeable\b", re.I)
+# The common equity of a partnership, a limited liability company or a trust, which the issuer calls units, shares or
+# interests (#1129, review of #1674: MLP "Common Units representing limited partner interests" read as another
+# class). Units of any other kind (a SPAC's "Units, each consisting of ...", a fund's bare "Units") stay another class.
+_EQUITY_UNITS = re.compile(
+    r"\bcommon\s+(?:limited\s+partner(?:ship)?\s+)?units?\b|\blimited\s+partner(?:ship)?\s+units?\b|"
+    r"\bunits?\s*\(?\s*represent\w*\s+(?:[a-z’'\s,]{0,60}?)(?:limited\s+partner|limited\s+liability\s+company|beneficial)|"
+    r"\b(?:units?|shares?|certificates?)\s+of\s+beneficial\s+interest\b|^\W*limited\s+liability\s+company\s+interests\b",
+    re.I)
+# Common equity under the plainest names: "Capital Stock", "Class A Stock", or shares not otherwise qualified (a Swiss
+# or Cayman company's "Shares", "Class A Shares", "Shares representing limited liability company interests").
+_EQUITY_SHARES = re.compile(r"\bcapital\s+stock\b|\bclass\s+[a-z]\s+stock\b|\bshares?\b", re.I)
 
 
 def classify_title(title: str) -> bool | None:
-    """True if a class title is common (or ordinary) stock; False if it is another class; None if unreadable.
+    """True if a class title is the company's common equity; False if it is another class; None if unreadable.
 
-    Warrants, rights, notes, debentures, preferred, depositary shares, units and anything with a coupon (``%`` or
-    "due 20xx") are not common, even when they mention it ("Common Stock Purchase Rights", "Units, each consisting
-    of one share of Class A common stock and one warrant")."""
+    Common equity: common (or ordinary) stock, and the other names a company gives it (:data:`_COMMON`): a
+    partnership's, an LLC's or a trust's units, shares or certificates (:data:`_EQUITY_UNITS`), "Capital Stock",
+    "Class A Stock" and shares not otherwise qualified (:data:`_EQUITY_SHARES`).
+
+    Warrants, rights, notes, debentures, preferred, exchangeable shares and anything with a coupon (``%`` or "due
+    20xx") are not common, even when they mention it ("Common Stock Purchase Rights", "Units, each consisting of one
+    share of Class A common stock and one warrant"). Nor are depositary shares or units, unless the units are the
+    issuer's own equity ("Depositary Units representing limited partner interests")."""
     t = " ".join(title.split())
     if not t:
         return None
+    if _OTHER_CLASS.search(t):
+        return False
+    if _EQUITY_UNITS.search(t):
+        return True
     if _NOT_COMMON.search(t):
         return False
-    return bool(_COMMON.search(t))
+    return bool(_COMMON.search(t) or _EQUITY_SHARES.search(t))
 
 
 def exchanges_in(text: str, bare: bool = False) -> list[tuple[int, int, str]]:
@@ -142,24 +165,37 @@ class ClassRow:
     exchange: str
 
 
+#: The rest of an exchange's name after the part ``exchanges_in`` matches ("The Nasdaq| Stock Market LLC", "New York
+#: Stock Exchange|, Inc.", "NYSE Arca|, Inc. ( )"). Left in place it reads as the next row's title: a lone "Inc." is a
+#: row of its own, not common, and a table laid out by column is then not seen as one (review of #1674: FHN).
+_EXCHANGE_TAIL = re.compile(r"^\W*(?:(?:global\s+select|global|capital|national)\s+market\b|(?:stock\s+)?market\b)?"
+                            r"(?:[\s,]*(?:llc\b|l\.l\.c\.|inc\b\.?|incorporated\b))?(?:\s*\(\s*\))*", re.I)
+
+
+def _after_exchange(text: str) -> str:
+    """``text`` with the rest of the previous exchange's name taken off its start."""
+    return _EXCHANGE_TAIL.sub("", text, count=1)
+
+
 def table_rows(segment: str) -> list[ClassRow]:
     """Split a 12(b) table's text into rows. Each row ends at an exchange name; its title is the text before it,
     after the previous row's exchange (a trading symbol, if present, stays in the title and does not matter)."""
     rows: list[ClassRow] = []
     pos = 0
     for start, end, name in exchanges_in(segment) or exchanges_in(segment, bare=True):
-        title = segment[pos:start].strip(" ,;:")
+        title = _after_exchange(segment[pos:start]) if rows else segment[pos:start]
+        title = title.strip(" ,;:")
         if title or rows == []:
             rows.append(ClassRow(title, classify_title(title), name))
         elif rows:  # two exchanges after one title ("NYSE and NYSE Chicago"): the same class on both
             prev = rows[-1]
-            if _NOT_COMMON.search(prev.title) and names_common_class(prev.title):
+            if prev.common is False and names_common_class(prev.title):
                 # a table laid out by column (every title, then every symbol, then every exchange): which class is
                 # on which exchange cannot be read
                 rows[-1] = prev = ClassRow(prev.title, None, prev.exchange)
             rows.append(ClassRow(prev.title, prev.common, name))
         pos = end
-    tail = segment[pos:].strip(" ,;:.")
+    tail = _after_exchange(segment[pos:]).strip(" ,;:.")
     if rows and tail and rows[-1].common and _NOT_COMMON.search(tail) and len(tail.split()) <= 3:
         # a title wrapped around the exchange column ("Common Stock Purchase | NYSE | Rights"): not common. A longer
         # tail is a row of its own with no exchange (warrants listed nowhere), not a wrapped title.
@@ -245,7 +281,7 @@ def parse_8a12b(accepted: datetime, raw: bytes | str) -> Evidence:
     return Evidence(accepted, "REG", common)
 
 
-_COMMON_NOUN = re.compile(r"\b(?:class\s+[a-z]\s+)?(?:common\s+(?:stock|shares?)|ordinary\s+shares?|registered\s+shares?|"
+_COMMON_NOUN = re.compile(r"\b(?:class\s+[a-z]\s+)?(?:common\s+(?:capital\s+)?(?:stock|shares?|units?)|ordinary\s+shares?|registered\s+shares?|"
                           r"(?:restricted|subordinated?|multiple|limited)\s+voting\s+shares?)\b(?!\s+purchase\b)", re.I)
 _COMPONENT = frozenset({"of", "for", "into", "purchase", "representing", "underlying", "consisting", "to", "per",
                         "exchangeable", "convertible"})
