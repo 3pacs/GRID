@@ -1,11 +1,10 @@
 """
-GRID Hermes Operator — pull fixers, pipeline runner, diagnostics.
+GRID Hermes Operator — pull fixers, diagnostics.
 
 Contains:
   - _resolve_puller, _retry_source — source resolution and retry logic
   - diagnose_and_fix_pulls — smart pull diagnosis and repair
   - settle_repair — the one outcome rule every repair path records through
-  - maybe_run_pipeline — pipeline scheduling
   - run_self_diagnostics — Hermes self-healing diagnostics
 
 Every repair path (diagnose_and_fix_pulls, the operator's stale refresh and
@@ -58,7 +57,6 @@ from scripts.hermes_health import (
 )
 
 # These constants are duplicated here to avoid circular imports
-PIPELINE_INTERVAL_HOURS = 6
 MAX_PULL_RETRIES = 3
 AUTORESEARCH_MAX_ITER = 5
 HERMES_TEMPERATURE = 0.3
@@ -3093,35 +3091,6 @@ def diagnose_and_fix_pulls(
         )
 
     return result
-
-
-# ─── Pipeline runner ─────────────────────────────────────────────────
-
-def maybe_run_pipeline(state: OperatorState, dry_run: bool = False) -> dict[str, Any] | None:
-    """Run the full pipeline if enough time has passed."""
-    now = datetime.now(timezone.utc)
-    if state.last_pipeline_run is not None:
-        hours_since = (now - state.last_pipeline_run).total_seconds() / 3600
-        if hours_since < PIPELINE_INTERVAL_HOURS:
-            log.info(
-                "Pipeline ran {h:.1f}h ago (threshold={t}h) — skipping",
-                h=hours_since, t=PIPELINE_INTERVAL_HOURS,
-            )
-            return None
-
-    if dry_run:
-        log.info("Dry run — not running pipeline")
-        return {"skipped": "dry_run"}
-
-    log.info("Running full pipeline")
-    try:
-        from scripts.run_full_pipeline import run_pipeline
-        summary = run_pipeline(historical=False, send_digest=False)
-        state.last_pipeline_run = now
-        return summary
-    except Exception as exc:
-        log.error("Pipeline failed: {e}", e=str(exc))
-        return {"error": str(exc)}
 
 
 # ─── Self-diagnostics ────────────────────────────────────────────────

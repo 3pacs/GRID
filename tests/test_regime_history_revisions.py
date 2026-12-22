@@ -12,8 +12,7 @@ that fails on any skip. Against a real database they prove:
 * an explicit replacement keeps both versions: the old one in regime_history_revisions with when it was written,
   when it was superseded, the reason and the run; the new one stamped with its own created_at;
 * an identical replacement writes nothing, and revisions are append-only;
-* the chat regime context and trial_signal's query read the current label, and the HMM reader returns what it
-  returned before;
+* the chat regime context, trial_signal's query, the HMM reader and the trend tracker read the current label;
 * a replacement on a database without the trigger refuses and leaves the row as it was;
 * downgrade refuses while revisions exist.
 """
@@ -230,13 +229,14 @@ def test_an_identical_replacement_writes_nothing_and_revisions_are_append_only(s
 
 
 def test_readers_see_the_current_label(scratch):
-    """The chat regime context and trial_signal's query read the replaced label; the HMM reader returns exactly
-    what it returned before (it selects regime_state/snapshot_date, columns regime_history has never had)."""
+    """The chat regime context, trial_signal's query, the HMM reader and the trend tracker read the replaced label."""
     from api.routers import chat
     from intelligence.hmm_regime_transitions import read_regime_history
+    from intelligence.trend_tracker import _query_latest_regime
 
     _run(scratch, "upgrade")
-    hmm_before = read_regime_history(scratch)
+    assert read_regime_history(scratch) == []
+    persist_regime_history(scratch, DAY - timedelta(days=1), "GROWTH", 0.7)
     persist_regime_history(scratch, DAY, "NEUTRAL", 0.5)
     persist_regime_history(scratch, DAY, "CRISIS", 0.9, replace=RegimeReplacement("re-run", "run-C"))
     with patch.object(chat, "_get_db_engine", return_value=scratch):
@@ -244,7 +244,11 @@ def test_readers_see_the_current_label(scratch):
     assert source == "regime_history" and "Current regime: CRISIS" in framing
     with scratch.connect() as conn:    # grid/signals/trial_signal.py::_get_regime, verbatim
         assert conn.execute(text("SELECT regime FROM regime_history ORDER BY obs_date DESC LIMIT 1")).scalar() == "CRISIS"
-    assert read_regime_history(scratch) == hmm_before
+    assert read_regime_history(scratch) == ["GROWTH", "CRISIS"]
+    latest = _query_latest_regime(scratch)
+    assert (latest["current"], latest["confidence"]) == ("CRISIS", 0.9)
+    assert [(r["regime"], r["obs_date"]) for r in latest["history"]] == [
+        ("CRISIS", DAY), ("GROWTH", DAY - timedelta(days=1))]
 
 
 def test_a_replacement_without_the_trigger_refuses_and_changes_nothing(scratch):

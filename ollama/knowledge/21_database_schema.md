@@ -2,7 +2,7 @@
 
 ## Overview
 
-GRID uses PostgreSQL 15 with TimescaleDB extension. The schema enforces PIT
+GRID uses PostgreSQL 14 in production, without TimescaleDB. The schema enforces PIT
 correctness, model governance, feature registry, and decision journal immutability
 through constraints, triggers, and indexes.
 

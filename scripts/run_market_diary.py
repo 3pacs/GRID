@@ -98,6 +98,9 @@ def main(argv: list[str] | None = None, engine=None) -> int:
             f"narrative_fallback={result.get('narrative_fallback')}"
             + (" [dry-run]" if result.get("dry_run") else "")
         )
+    if result.get("error"):
+        print(f"market-diary: {result['error']}", file=sys.stderr)
+        return 1
     return 0
 
 

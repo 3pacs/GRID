@@ -58,6 +58,8 @@ describe('Discovery view async data', () => {
         });
         api.get.mockReset();
         api.get.mockResolvedValue({ status: 'no_runs' });
+        api.triggerOrthogonality.mockReset();
+        api.triggerClustering.mockReset();
     });
 
     // Item #20 (Wave 3 triage report): hypothesis_registry/validation_results
@@ -226,6 +228,69 @@ describe('Discovery view async data', () => {
         expect(await screen.findByText('No completed clustering run found.')).toBeInTheDocument();
         expect(screen.getByText(/Started: 2026-09-01T01:02:03Z.*Finished: 2026-09-01T01:04:05Z/)).toBeInTheDocument();
     });
+
+    // api.js never rejects: a failed request resolves this marker.
+    it('reports a failed job list and keeps the sections that loaded', async () => {
+        api.getJobs.mockResolvedValue({ error: true, status: 503, message: 'store down' });
+        api.getResults.mockResolvedValue({ result: null });
+
+        render(<Discovery />);
+
+        expect(await screen.findByText('Job list unavailable')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(storeState.setJobs).not.toHaveBeenCalled();
+        expect(await screen.findByText('No completed clustering run found.')).toBeInTheDocument();
+    });
+
+    it('shows a failed hypothesis read as a failure, not "No hypotheses found", and retries it', async () => {
+        api.getJobs.mockResolvedValue({ jobs: [] });
+        api.getHypotheses.mockResolvedValue({ error: true, status: 503, message: 'store down' });
+
+        render(<Discovery />);
+
+        expect(await screen.findByText('Hypotheses unavailable')).toBeInTheDocument();
+        expect(screen.queryByText('No hypotheses found')).not.toBeInTheDocument();
+
+        api.getHypotheses.mockResolvedValue({ hypotheses: [] });
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByText('No hypotheses found')).toBeInTheDocument();
+        expect(screen.queryByText('Hypotheses unavailable')).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ['api.js marker', { error: true, status: 503, message: 'store down' }],
+        ['backend error body', { results: [], count: 0, error: 'store down' }],
+    ])('never reports 0 tested hypotheses when the count could not be read (%s)', async (_, failure) => {
+        api.getJobs.mockResolvedValue({ jobs: [] });
+        api.getHypothesisResults.mockResolvedValue(failure);
+
+        render(<Discovery />);
+
+        expect(await screen.findByText('Tested hypothesis count unavailable')).toBeInTheDocument();
+        expect(screen.getByText('RESEARCH LANE OFF')).toBeInTheDocument();
+        expect(screen.queryByText(/tested hypotheses on record/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ['ORTHOGONALITY AUDIT', 'triggerOrthogonality', 'Orthogonality audit did not start: store down', 'Orthogonality audit started'],
+        ['CLUSTER DISCOVERY', 'triggerClustering', 'Cluster discovery did not start: store down', 'Cluster discovery started'],
+    ])('says %s started only when the request worked', async (name, method, failed, started) => {
+        api.getJobs.mockResolvedValue({ jobs: [] });
+        api[method].mockResolvedValueOnce({ error: true, status: 503, message: 'store down' });
+
+        render(<Discovery />);
+        fireEvent.click(await screen.findByRole('button', { name }));
+
+        await waitFor(() => expect(storeState.addNotification).toHaveBeenCalledTimes(1));
+        expect(storeState.addNotification).toHaveBeenLastCalledWith('error', failed);
+
+        api[method].mockResolvedValueOnce({ job_id: 'j1', status: 'queued' });
+        const button = await screen.findByRole('button', { name });
+        expect(button).not.toBeDisabled();
+        fireEvent.click(button);
+        await waitFor(() => expect(storeState.addNotification).toHaveBeenCalledTimes(2));
+        expect(storeState.addNotification).toHaveBeenLastCalledWith('info', started);
+    });
 });
 
 // GRID W4c — GET /api/v1/snapshots/research/latest, rendered by the
@@ -292,5 +357,14 @@ describe('ResearchRunPanel', () => {
         render(<ResearchRunPanel />);
 
         expect(await screen.findByText('Research status unavailable: network error')).toBeInTheDocument();
+    });
+
+    it('shows an api.js failure marker as unavailable, not as a run with status "503"', async () => {
+        api.get.mockResolvedValue({ error: true, status: 503, message: 'store down' });
+
+        render(<ResearchRunPanel />);
+
+        expect(await screen.findByText('Research status unavailable: store down')).toBeInTheDocument();
+        expect(screen.queryByText('503')).not.toBeInTheDocument();
     });
 });

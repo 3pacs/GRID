@@ -62,7 +62,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy.engine import Engine
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 # ──────────────────────────────────────────────────────────────────────────
 # Constants
@@ -281,11 +281,7 @@ class CreditCardSpendingPuller(BasePuller):
                 )
                 results[label] = obs
             except Exception as exc:
-                log.error(
-                    "CreditCard {sid} fetch failed: {e}",
-                    sid=fred_id,
-                    e=str(exc),
-                )
+                log_fred_series_failure("credit_card_spending", label, fred_id, exc)
                 results[label] = []
             time.sleep(_RATE_LIMIT_DELAY)
         return results

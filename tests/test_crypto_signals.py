@@ -1,20 +1,13 @@
 """Tests for crypto signal bridge — existing data → signal_sources."""
 import pytest
 from datetime import date
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 
 @pytest.fixture
-def engine():
-    """PostgreSQL test engine."""
-    eng = create_engine("postgresql://grid_user:changeme@localhost:5432/grid")
-    try:
-        with eng.connect() as conn:
-            conn.execute(text("SELECT 1"))
-    except Exception:
-        pytest.skip("PostgreSQL not available")
-    yield eng
-    eng.dispose()
+def engine(pg_engine):
+    """The shared test engine (GRID_TEST_DB_URL)."""
+    return pg_engine
 
 
 def test_coingecko_breakout_emits_signal(engine):

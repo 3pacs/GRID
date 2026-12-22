@@ -14,8 +14,16 @@ vi.mock('../api.js', () => ({
 }));
 
 vi.mock('../components/IntelligenceSearch.jsx', () => ({
-    default: () => <div data-testid="intelligence-search" />,
+    default: ({ onAddToCanvas }) => (
+        <div data-testid="intelligence-search">
+            <button type="button" onClick={() => onAddToCanvas({ id: 'a1', type: 'actor', label: 'Actor One' })}>add result</button>
+        </div>
+    ),
 }));
+
+// api.js never rejects: a failed request resolves this marker. It must reach the
+// error state, not read as an empty payload.
+const FAILED = { error: true, status: 503, message: 'store down' };
 
 function deferred() {
     let resolve;
@@ -26,6 +34,8 @@ function deferred() {
 describe('IntelligenceSearchView board list async data', () => {
     beforeEach(() => {
         api.listBoards.mockReset();
+        api.getBoard.mockReset();
+        api.saveBoard.mockReset();
     });
 
     it('shows a loading skeleton while fetching, then renders the board select', async () => {
@@ -59,5 +69,28 @@ describe('IntelligenceSearchView board list async data', () => {
             expect(api.listBoards).toHaveBeenCalledTimes(2);
         });
         expect(screen.queryByText('canvas boards unavailable')).not.toBeInTheDocument();
+    });
+
+    it('shows an error, not "New Canvas board", when the list resolves a failure marker', async () => {
+        api.listBoards.mockResolvedValueOnce(FAILED);
+
+        render(<IntelligenceSearchView />);
+
+        expect(await screen.findByText('Canvas boards unavailable')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.queryByText('New Canvas board')).not.toBeInTheDocument();
+    });
+
+    it('never saves over a board it could not read', async () => {
+        api.listBoards.mockResolvedValue([{ id: 'b1', name: 'Board One' }]);
+        api.getBoard.mockResolvedValue(FAILED);
+
+        render(<IntelligenceSearchView />);
+        await screen.findByText('Board One');
+        fireEvent.click(screen.getByText('add result'));
+
+        expect(await screen.findByText('store down')).toBeInTheDocument();
+        expect(api.saveBoard).not.toHaveBeenCalled();
+        expect(screen.queryByText('RECENTLY ADDED')).not.toBeInTheDocument();
     });
 });

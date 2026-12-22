@@ -385,7 +385,12 @@ def test_sector_detail_adds_provenance_without_changing_fields(api_engine, monke
     monkeypatch.setitem(sys.modules, "intelligence.lever_pullers", types.SimpleNamespace(get_lever_pullers=off))
     monkeypatch.setitem(sys.modules, "inference.live", types.SimpleNamespace(LiveInference=off))
     sector = next(iter(SECTOR_MAP))
-    out = flows.get_sector_detail(sector, "t")
+    flows._sector_detail_copies.clear()
+    flows._refresh_sector_detail(sector)              # what the background thread runs
+    try:
+        out = flows.get_sector_detail(sector, "t")
+    finally:
+        flows._sector_detail_copies.clear()
     for key in ("sector", "etf", "price", "change_1m", "subsectors", "etf_options",
                 "sector_metrics", "intelligence", "connections"):
         assert key in out

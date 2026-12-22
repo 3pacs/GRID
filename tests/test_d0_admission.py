@@ -6,12 +6,14 @@ test then breaks one prerequisite and checks that the verifier refuses it.
 
 from __future__ import annotations
 
+import base64
 import copy
 from datetime import date
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -189,10 +191,18 @@ def test_the_committed_flag_is_on_and_nothing_is_admitted_while_it_is_off(world,
     assert ok, errs
 
 
-def test_committed_manifest_admits_nothing_and_ships_no_keys():
+def test_committed_manifest_admits_nothing_and_signers_are_well_formed():
     assert A.admission_errors(json.loads((M.REPO / M.MANIFEST_PATH).read_text(encoding="utf-8"))) == []
-    lines = (M.REPO / A.ALLOWED_SIGNERS).read_text(encoding="utf-8").splitlines()
-    assert all(ln.lstrip().startswith("#") or not ln.strip() for ln in lines)
+    # Each principal adds its own key in its own reviewed commit (contract §10.7 rule 4), so the committed
+    # file may hold key lines. Every one must pass the verifier's strict parser, and its key blob must be
+    # real base64 whose embedded type matches the key-type token, which parse_signers does not check.
+    lines, errs = A.parse_signers(M.REPO / A.ALLOWED_SIGNERS)
+    assert errs == []
+    for principal, line in lines.items():
+        _, _, ktype, blob = line.split()[:4]
+        raw = base64.b64decode(blob, validate=True)
+        (n,) = struct.unpack(">I", raw[:4])
+        assert raw[4:4 + n].decode("ascii") == ktype, principal
 
 
 def test_empty_allowed_signers_refuses(world):

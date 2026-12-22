@@ -254,6 +254,12 @@ export default function Regime() {
                         as of {formatDateTime(regime.as_of)}
                     </div>
                 )}
+                {regime.data_as_of && regime.data_staleness_days != null && (
+                    <div style={{ fontSize: '10px', color: '#5A7080', marginTop: '2px',
+                        fontFamily: "'JetBrains Mono', monospace" }}>
+                        inputs through {regime.data_as_of} · {regime.data_staleness_days} day{regime.data_staleness_days === 1 ? '' : 's'} old
+                    </div>
+                )}
             </div>
 
             {/* Strategy Guide — fetched from /api/v1/strategy */}

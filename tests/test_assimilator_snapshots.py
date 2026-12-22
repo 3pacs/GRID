@@ -304,6 +304,7 @@ def coordinator(assimilator, monkeypatch):
 
         cursor = MagicMock()
         cursor.fetchone.return_value = {
+            "id": 900,
             "output": {"response": "raw model text", "model_used": "gpt-5"}
         }
         connection = MagicMock()
@@ -451,3 +452,111 @@ def test_once_routes_a_raise_through_the_error_sink(assimilator, monkeypatch) ->
         "logged without opt(exception=True), so errors.jsonl gets the message "
         "but not the traceback"
     )
+
+
+# ---------------------------------------------------------------------------
+# Extraction failures: one bad job must not abort the batch or retry forever
+# ---------------------------------------------------------------------------
+
+def _capture_logs(fn) -> tuple[object, list[dict]]:
+    from loguru import logger
+
+    records: list[dict] = []
+    sink_id = logger.add(lambda m: records.append(m.record), level="WARNING")
+    try:
+        return fn(), records
+    finally:
+        logger.remove(sink_id)
+
+
+def test_a_raising_parse_does_not_abort_the_rest_of_the_batch(
+    assimilator, coordinator, monkeypatch,
+) -> None:
+    """parse_response reaches the LLM over the network and can raise anything."""
+    posted = coordinator([{**JOB, "id": 1}, {**JOB, "id": 2}])
+    outcomes = iter([ConnectionError("connection reset"), dict(PARSED)])
+
+    def _parse(*_args):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(assimilator, "parse_response", _parse)
+    monkeypatch.setattr(assimilator, "record_parse_failure", lambda _result_id: 1)
+    monkeypatch.setattr(assimilator, "store_insight", lambda job, parsed: 77)
+
+    result, records = _capture_logs(assimilator.process_completed_jobs)
+
+    assert result == (1, 1)
+    assert posted == [
+        "http://localhost:8100/jobs/2/validate",
+        "http://localhost:8100/jobs/2/assimilate",
+    ]
+    assert [r["level"].name for r in records] == ["WARNING"]
+    assert "connection reset" in records[0]["message"]
+
+
+def test_a_response_that_never_parses_is_stored_raw_and_escalated_once(
+    assimilator, coordinator, monkeypatch,
+) -> None:
+    """Below the cap the job stays COMPLETED; at the cap it is escalated and leaves the queue."""
+    posted = coordinator([dict(JOB)])
+    counted: list[int] = []
+    stored: list[dict] = []
+
+    def _count(result_id):
+        counted.append(result_id)
+        return len(counted)
+
+    monkeypatch.setattr(assimilator, "MAX_PARSE_ATTEMPTS", 3)
+    monkeypatch.setattr(assimilator, "parse_response", lambda *a: None)
+    monkeypatch.setattr(assimilator, "record_parse_failure", _count)
+    monkeypatch.setattr(
+        assimilator, "store_insight", lambda job, parsed: stored.append(parsed) or 77,
+    )
+
+    for _ in range(2):
+        result, records = _capture_logs(assimilator.process_completed_jobs)
+        assert result == (0, 1)
+        assert [r["level"].name for r in records] == ["WARNING"]
+    assert posted == [] and stored == []
+
+    result, records = _capture_logs(assimilator.process_completed_jobs)
+
+    assert result == (1, 0)
+    assert counted == [900, 900, 900], "attempts are counted on the response's own row"
+    errors = [r for r in records if r["level"].name == "ERROR"]
+    assert len(errors) == 1 and "Job #42" in errors[0]["message"]
+    assert stored == [{
+        "raw": True, "response": "raw model text", "model_used": "gpt-5", "parsed": False,
+    }]
+    assert posted[-1] == "http://localhost:8100/jobs/42/assimilate"
+
+
+def test_an_uncounted_failure_leaves_the_job_for_a_retry(
+    assimilator, coordinator, monkeypatch,
+) -> None:
+    posted = coordinator([dict(JOB)])
+    monkeypatch.setattr(assimilator, "parse_response", lambda *a: None)
+    monkeypatch.setattr(assimilator, "record_parse_failure", _boom)
+
+    assert assimilator.process_completed_jobs() == (0, 1)
+    assert posted == []
+
+
+def test_record_parse_failure_increments_the_metrics_of_one_result(
+    assimilator, coordinator,
+) -> None:
+    coordinator([])
+    connection = sys.modules["scripts.compute_coordinator"].get_conn()
+    cursor = connection.cursor.return_value
+    cursor.fetchone.return_value = (4,)
+
+    assert assimilator.record_parse_failure(900) == 4
+
+    sql, params = cursor.execute.call_args.args
+    assert sql.startswith("UPDATE compute_results SET metrics = COALESCE(metrics,")
+    assert params == (900,)
+    connection.commit.assert_called_once_with()
+    connection.close.assert_called_once_with()

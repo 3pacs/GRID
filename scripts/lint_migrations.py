@@ -16,14 +16,21 @@ This script:
   * Also flags SERIAL / BIGSERIAL primary keys whose sequence is not granted
     (warning, not failure, because some migrations don't use SERIAL).
 
-Exit code 0 means clean. Exit code 1 means at least one violation.
+Files that already failed when the lint went into CI are listed in
+``GRANDFATHERED`` with their violation count. They are history
+(``migrations/RAW_SQL_LEDGER.md``), so they are reported but do not fail. One more
+violation in a listed file fails, and so does an entry that is no longer
+accurate: lower or delete it.
+
+Exit code 0 means clean. Exit code 1 means at least one violation that is not
+grandfathered, or a stale entry in the list.
 
 Usage::
 
     python3 scripts/lint_migrations.py
     python3 scripts/lint_migrations.py --migrations migrations/
 
-Wire it into pre-commit / CI to keep new migrations from regressing.
+The Lint job in ``.github/workflows/test.yml`` runs it on every pull request.
 """
 from __future__ import annotations
 
@@ -35,6 +42,21 @@ from typing import Iterable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MIGRATIONS = REPO_ROOT / "migrations"
+
+# Violations present on 2026-12-21, when this lint went into CI. Only lower.
+GRANDFATHERED: dict[str, int] = {
+    "0027_supply_chain_enrichment_log.sql": 2,
+    "0035_actor_news.sql": 2,
+    "0036_user_intel.sql": 4,
+    "0049_connected_dot_cards.sql": 2,
+    "0055_community_summary.sql": 1,
+    "add_event_bus.sql": 2,
+    "add_missing_indexes_and_wave_tables.sql": 1,
+    "add_pgvector_rag.sql": 17,
+    "add_pull_log.sql": 2,
+    "add_query_data_gaps.sql": 2,
+    "add_signal_forecasts.sql": 1,
+}
 
 # Match `CREATE TABLE [IF NOT EXISTS] [schema.]name (`
 # Captures schema (optional, group 1) and table name (group 2).
@@ -151,6 +173,11 @@ def iter_migration_files(root: Path) -> Iterable[Path]:
     return sorted(p for p in root.glob("*.sql") if p.name != "_TEMPLATE.sql")
 
 
+def display_path(path: Path) -> str:
+    """Repo-relative when the file is in the repo, as given otherwise."""
+    return str(path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -166,25 +193,38 @@ def main(argv: list[str] | None = None) -> int:
         print(f"lint_migrations: no .sql files found under {args.migrations}")
         return 0
 
+    allowed = GRANDFATHERED if args.migrations.resolve() == DEFAULT_MIGRATIONS.resolve() else {}
     total_violations = 0
+    failing_files = 0
     clean_files = 0
+    stale = [f"{name}: listed, but no such file" for name in sorted(set(allowed) - {p.name for p in files})]
     for path in files:
         violations = lint_file(path)
-        if violations:
-            total_violations += len(violations)
-            print(f"FAIL {path.relative_to(REPO_ROOT)}")
+        listed = allowed.get(path.name, 0)
+        total_violations += len(violations)
+        if len(violations) < listed:
+            stale.append(f"{path.name}: {len(violations)} violation(s), {listed} listed")
+        if not violations:
+            clean_files += 1
+            print(f"OK   {display_path(path)}")
+        elif len(violations) <= listed:
+            print(f"OLD  {display_path(path)} ({len(violations)} grandfathered)")
+        else:
+            failing_files += 1
+            print(f"FAIL {display_path(path)}")
             for v in violations:
                 print(f"     - {v}")
-        else:
-            clean_files += 1
-            print(f"OK   {path.relative_to(REPO_ROOT)}")
+            if listed:
+                print(f"     {listed} of these were grandfathered; the rest are new")
 
     print()
+    for line in stale:
+        print(f"GRANDFATHERED is out of date, lower or delete the entry: {line}")
     print(
         f"lint_migrations: {clean_files}/{len(files)} files clean, "
-        f"{total_violations} violation(s)"
+        f"{total_violations} violation(s), {failing_files} file(s) failing"
     )
-    return 1 if total_violations else 0
+    return 1 if failing_files or stale else 0
 
 
 if __name__ == "__main__":

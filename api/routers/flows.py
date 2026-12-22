@@ -142,6 +142,23 @@ _feature_maps_stale_cache: TTLCache = TTLCache(ttl=_FEATURE_MAPS_STALE_TTL, max_
 _SECTOR_NARRATIVE_TTL: float = 3600.0
 _sector_narrative_cache: TTLCache = TTLCache(ttl=_SECTOR_NARRATIVE_TTL, max_size=32)
 
+# The rest of the sector detail (price, options and activity reads, the
+# connection graph, the narrative's model call) still ran inside the request
+# after the feature maps moved out, and still passed Cloudflare's ~100 s limit
+# (2026-11-27: two HTTP 524s on Technology). The request now only reads the last
+# computed copy and says how old it is; a background thread computes the next
+# one, at most one per sector at a time.
+_SECTOR_DETAIL_TTL: float = 300.0  # older than this, the next request starts a refresh
+_SECTOR_DETAIL_STALE_TTL: float = 21600.0  # older than this, a copy is not served at all
+_SECTOR_DETAIL_RETRY_SECONDS: float = 30.0  # after a failed or incomplete computation
+# sector -> {"payload", "complete", "at" (epoch seconds), "fresh_for" (seconds), "features_at" (epoch seconds
+# the copy's z-scores were computed, None when it has none)}. A copy lives no longer than its z-scores may.
+_sector_detail_copies: TTLCache = TTLCache(ttl=_SECTOR_DETAIL_STALE_TTL, max_size=32)
+# sector -> True while a failed computation is too recent to try again
+_sector_detail_failed: TTLCache = TTLCache(ttl=_SECTOR_DETAIL_RETRY_SECONDS, max_size=32)
+_sector_detail_lock = threading.Lock()
+_sector_detail_running: set[str] = set()
+
 
 def _compute_sectors_payload() -> dict[str, Any]:
     """Build the full sector map with live z-scores for each actor's features.
@@ -462,7 +479,7 @@ def _load_persisted_sectors_snapshot() -> None:
             computed_dt = computed_dt.replace(tzinfo=timezone.utc)
 
         age_s = (datetime.now(timezone.utc) - computed_dt).total_seconds()
-        if age_s > _SECTOR_STALE_TTL:
+        if age_s >= _SECTOR_STALE_TTL:
             log.info(
                 "Sector flow snapshot too old to seed ({age:.0f}s > {ttl:.0f}s TTL) — skipping",
                 age=age_s, ttl=_SECTOR_STALE_TTL,
@@ -470,7 +487,11 @@ def _load_persisted_sectors_snapshot() -> None:
             return
 
         payload = {**payload, "snapshot_age_s": round(age_s, 1)}
-        _sector_stale_cache.set(_SECTOR_CACHE_KEY, payload)
+        # Only what is left of its lifetime: a full TTL from now would serve a
+        # snapshot up to twice as old as the stale tier allows.
+        _sector_stale_cache.set(
+            _SECTOR_CACHE_KEY, payload, ttl=min(_SECTOR_STALE_TTL, _SECTOR_STALE_TTL - age_s),
+        )
         log.info(
             "Sector flow cache seeded from persisted snapshot ({n} sectors, {age:.0f}s old)",
             n=len(payload.get("sectors", {})), age=age_s,
@@ -752,25 +773,23 @@ def _feature_maps_for_request() -> tuple[dict[str, float], dict[str, Any], dict[
     return {}, {}, {"state": "unavailable", "age_seconds": None}
 
 
-@router.get("/sectors/{sector_name}/detail")
-def get_sector_detail(
-    sector_name: str,
-    _token: str = Depends(require_auth),
-) -> dict[str, Any]:
-    """Return detailed subsector breakdown with per-actor price data and options."""
+def _build_sector_detail(sector_name: str) -> tuple[dict[str, Any], bool]:
+    """(payload, complete): the subsector breakdown with per-actor price data and options.
+
+    Slow (database reads plus the connection graph), so only the background
+    refresh calls it, never a request. Everything but the narrative, which needs
+    a model call and is added by ``_refresh_sector_detail``. ``complete`` is
+    False when neither price read worked, or the feature maps are not warmed yet:
+    such a copy is retried soon and never replaces a complete one.
+    """
     from datetime import timedelta
 
     from analysis.sector_map import SECTOR_MAP
 
-    sector = SECTOR_MAP.get(sector_name)
-    if not sector:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=404, detail=f"Sector '{sector_name}' not found")
-
+    sector = SECTOR_MAP[sector_name]
     engine = get_db_engine()
     today = _today()
     lookback_30 = today - timedelta(days=30)
-    lookback_504 = today - timedelta(days=504)
 
     # ── Gather feature z-scores and values (cache only; see _feature_maps_for_request) ──
     _phase_started = time.monotonic()
@@ -795,6 +814,7 @@ def get_sector_detail(
         log.debug("Flows: sector detail options query failed: {e}", e=str(exc))
 
     # ── 30-day price changes for relative performance ───────────
+    price_read_ok = False
     price_changes: dict[str, float] = {}
     try:
         with engine.connect() as conn:
@@ -819,6 +839,7 @@ def get_sector_detail(
                 if r[1] and r[2] and float(r[2]) != 0:
                     pct = (float(r[1]) - float(r[2])) / float(r[2])
                     price_changes[r[0]] = round(pct, 5)
+        price_read_ok = True
     except Exception as exc:
         log.warning("Price change query failed: {e}", e=str(exc))
 
@@ -876,6 +897,7 @@ def get_sector_detail(
                     prev = prev_by_sid.get(sid)
                     pct = round((latest - prev) / prev, 5) if prev and prev != 0 else None
                     raw_price_map[series_to_ticker[sid]] = {"latest": latest, "pct_30d": pct}
+            price_read_ok = True
         except Exception as exc:
             log.warning("raw_series batched price lookup failed: {e}", e=str(exc))
 
@@ -1034,10 +1056,9 @@ def get_sector_detail(
     if etf_change is not None and spy_change is not None:
         relative_strength_1m = round(etf_change - spy_change, 5)
 
-    # ── Intelligence: lever pullers + convergence + narrative ───
+    # ── Intelligence: lever pullers + convergence ───────────────
     lever_pullers: list[dict] = []
     convergence: list[dict] = []
-    narrative: str = ""
 
     try:
         from intelligence.lever_pullers import get_lever_pullers
@@ -1064,37 +1085,6 @@ def get_sector_detail(
         log.debug("Flows: convergence signals fetch failed: {e}", e=str(exc))
 
     _phases["gather"] = time.monotonic() - _t0 - _phases["features"]
-    _narr_started = time.monotonic()
-    cached_narrative = _sector_narrative_cache.get(sector_name)
-    if cached_narrative is not None:
-        narrative = cached_narrative
-    else:
-        try:
-            from ollama.client import get_client
-            sector_summary_parts = []
-            for sub_name_k, sub_data in subsectors.items():
-                top = sub_data["actors"][:3]
-                names = ", ".join(
-                    f"{a['ticker'] or a['name']} ({'+' if (a.get('pct_30d') or 0) >= 0 else ''}{((a.get('pct_30d') or 0) * 100):.1f}%)"
-                    for a in top
-                )
-                sector_summary_parts.append(f"{sub_name_k}: {names}")
-            prompt = (
-                f"In 2-3 sentences, summarize the investment narrative for the {sector_name} sector. "
-                f"Subsector breakdown: {'; '.join(sector_summary_parts)}. "
-                f"ETF {etf_ticker} 30d change: {'+' if (etf_change or 0) >= 0 else ''}{((etf_change or 0) * 100):.1f}%. "
-                f"Dark pool signal: {dark_pool_signal or 'unavailable'}."
-            )
-            client = get_client()
-            resp = client.generate(prompt=prompt, temperature=0.3)
-            if isinstance(resp, dict):
-                narrative = (resp.get("response") or resp.get("text") or "")[:500]
-            elif isinstance(resp, str):
-                narrative = resp[:500]
-            _sector_narrative_cache.set(sector_name, narrative)
-        except Exception as exc:
-            log.warning("Flows: LLM narrative generation failed for {s}: {e}", s=sector_name, e=str(exc))
-            _sector_narrative_cache.set(sector_name, "")
 
     # ── Attach per-actor insider/options signals to subsectors ──
     insider_tickers_buy = {r["ticker"] for r in insider_activity if r.get("type") in ("P", "Purchase", "Buy")}
@@ -1121,7 +1111,6 @@ def get_sector_detail(
             else:
                 actor["options_signal"] = None
 
-    _phases["narrative"] = time.monotonic() - _narr_started
     _conn_started = time.monotonic()
     # ── Build connection graph for the frontend "connect the dots" view ─
     try:
@@ -1140,7 +1129,7 @@ def get_sector_detail(
         f=feature_snapshot["state"],
     )
 
-    return {
+    payload = {
         "sector": sector_name,
         "etf": etf_ticker,
         "price": etf_price,
@@ -1161,13 +1150,207 @@ def get_sector_detail(
         "intelligence": {
             "lever_pullers": lever_pullers,
             "convergence": convergence,
-            "narrative": narrative,
+            "narrative": "",
+            "narrative_state": "pending",
         },
         "connections": connections,
         # Where the z-scores came from: "fresh", "stale" (with age) or "unavailable" (warming).
         "feature_snapshot": feature_snapshot,
-        "provenance": _provenance(_PROV_SECTOR_DETAIL),
     }
+    return payload, price_read_ok and feature_snapshot["state"] != "unavailable"
+
+
+def _generate_sector_narrative(payload: dict[str, Any]) -> str:
+    """The sector's 2-3 sentence narrative: a model call that can take minutes. Raises on failure."""
+    from ollama.client import get_client
+
+    def pct(value: float | None) -> str:
+        # An unmeasured change is not a 0.0% change; the model would write about it as one.
+        return "not measured" if value is None else f"{value * 100:+.1f}%"
+
+    dark_pool_signal = payload["sector_metrics"]["dark_pool_signal"]
+    sector_summary_parts = []
+    for sub_name_k, sub_data in payload["subsectors"].items():
+        top = sub_data["actors"][:3]
+        names = ", ".join(f"{a['ticker'] or a['name']} ({pct(a.get('pct_30d'))})" for a in top)
+        sector_summary_parts.append(f"{sub_name_k}: {names}")
+    prompt = (
+        f"In 2-3 sentences, summarize the investment narrative for the {payload['sector']} sector. "
+        f"Subsector breakdown: {'; '.join(sector_summary_parts)}. "
+        f"ETF {payload['etf']} 30d change: {pct(payload['change_1m'])}. "
+        f"Dark pool signal: {dark_pool_signal or 'unavailable'}."
+    )
+    resp = get_client().generate(prompt=prompt, temperature=0.3)
+    if isinstance(resp, dict):
+        return (resp.get("response") or resp.get("text") or "")[:500]
+    if isinstance(resp, str):
+        return resp[:500]
+    return ""
+
+
+def _with_narrative(payload: dict[str, Any], narrative: str) -> dict[str, Any]:
+    """Copy of ``payload`` with the finished narrative; the copy being served is never mutated."""
+    return {**payload, "intelligence": {
+        **payload["intelligence"],
+        "narrative": narrative,
+        "narrative_state": "ready" if narrative else "unavailable",
+    }}
+
+
+def _publish_sector_detail(sector_name: str, entry: dict[str, Any]) -> None:
+    """Store a copy for what is left of its own lifetime, or of its z-scores' if that ends sooner."""
+    now = time.time()
+    left = _SECTOR_DETAIL_STALE_TTL - (now - entry["at"])
+    if entry["features_at"] is not None:
+        left = min(left, _FEATURE_MAPS_STALE_TTL - (now - entry["features_at"]))
+    _sector_detail_copies.set(sector_name, entry, ttl=max(left, 1.0))
+
+
+def _refresh_sector_detail(sector_name: str) -> None:
+    """Compute one sector's detail and publish it for requests to read. Never raises.
+
+    The figures are published as soon as they are ready, before the model call,
+    so a slow or dead model never holds them back.
+    """
+    try:
+        started = time.time()  # the build reads the feature maps first, so their age is as of now
+        payload, complete = _build_sector_detail(sector_name)
+        features_age = payload["feature_snapshot"]["age_seconds"]
+        previous = _sector_detail_copies.get(sector_name)
+        if not complete and previous is not None and previous["complete"]:
+            log.warning("Sector detail {s}: incomplete refresh, keeping the previous copy", s=sector_name)
+            _sector_detail_failed.set(sector_name, True)
+            return
+        narrative = _sector_narrative_cache.get(sector_name)
+        if narrative is not None:
+            payload = _with_narrative(payload, narrative)
+        entry = {
+            "payload": payload,
+            "complete": complete,
+            "at": time.time(),
+            "fresh_for": _SECTOR_DETAIL_TTL if complete else _SECTOR_DETAIL_RETRY_SECONDS,
+            "features_at": None if features_age is None else started - features_age,
+        }
+        _publish_sector_detail(sector_name, entry)
+        if narrative is not None or not complete:  # no story from half the figures
+            return
+        try:
+            narrative = _generate_sector_narrative(payload)
+        except Exception as exc:
+            log.warning("Flows: LLM narrative generation failed for {s}: {e}", s=sector_name, e=str(exc))
+            narrative = ""
+        _sector_narrative_cache.set(sector_name, narrative)
+        # Same figures, same age: only the narrative is new.
+        _publish_sector_detail(sector_name, {**entry, "payload": _with_narrative(payload, narrative)})
+    except Exception as exc:
+        log.warning("Sector detail refresh failed for {s}: {e}", s=sector_name, e=str(exc))
+        _sector_detail_failed.set(sector_name, True)
+    finally:
+        with _sector_detail_lock:
+            _sector_detail_running.discard(sector_name)
+
+
+def _start_sector_detail_refresh(sector_name: str) -> bool:
+    """Start a background refresh unless one is running or just failed; True while one is running."""
+    with _sector_detail_lock:
+        if sector_name in _sector_detail_running:
+            return True
+        if _sector_detail_failed.get(sector_name) is not None:
+            return False
+        _sector_detail_running.add(sector_name)
+    try:
+        threading.Thread(
+            target=_refresh_sector_detail, args=(sector_name,), daemon=True, name="sector-detail-refresh",
+        ).start()
+    except RuntimeError as exc:  # no thread available: free the slot so a later request can try
+        log.warning("Sector detail refresh could not start for {s}: {e}", s=sector_name, e=str(exc))
+        with _sector_detail_lock:
+            _sector_detail_running.discard(sector_name)
+        return False
+    return True
+
+
+def _empty_sector_detail(sector_name: str, etf: str, state: str) -> dict[str, Any]:
+    """The detail shape with nothing measured: every figure null, no list that would count as 0."""
+    return {
+        "sector": sector_name,
+        "etf": etf,
+        "price": None,
+        "change_1m": None,
+        "subsectors": {},
+        "etf_options": None,
+        "sector_metrics": {
+            "relative_strength_1m": None,
+            "etf_flow_5d": None,
+            "etf_flow_5d_date": None,
+            "etf_flow_5d_unit": None,
+            "dark_pool_signal": None,
+            "dark_pool_as_of": None,
+            "dark_pool_reason": None,
+            "congressional_activity": None,
+            "insider_activity": None,
+        },
+        "intelligence": {"lever_pullers": [], "convergence": [], "narrative": "", "narrative_state": "pending"},
+        "connections": {"nodes": [], "edges": [], "clusters": [], "lineage": []},
+        "feature_snapshot": None,
+        "available": False,
+        "status": "unavailable",  # the PWA's client never caches an answer with this status
+        "reason": (
+            "still being computed" if state == "computing" else "the last computation failed"
+        ),
+        "detail_snapshot": {"state": state, "age_seconds": None, "computed_at": None},
+    }
+
+
+@router.get("/sectors/{sector_name}/detail")
+def get_sector_detail(
+    sector_name: str,
+    _token: str = Depends(require_auth),
+) -> dict[str, Any]:
+    """Return detailed subsector breakdown with per-actor price data and options.
+
+    Never computes inline. ``detail_snapshot.state`` says what this is:
+    ``fresh``; ``stale`` (the last copy, with its age, while a new one is
+    computed); ``computing`` (no copy yet, ask again in a few seconds);
+    ``failed`` (no copy and the last attempt failed). The last two carry
+    ``status: "unavailable"`` with a ``reason``, and no figures.
+    """
+    from analysis.sector_map import SECTOR_MAP
+
+    sector = SECTOR_MAP.get(sector_name)
+    if not sector:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail=f"Sector '{sector_name}' not found")
+
+    entry = _sector_detail_copies.get(sector_name)
+    if entry is None:
+        state = "computing" if _start_sector_detail_refresh(sector_name) else "failed"
+        return _with_provenance(
+            _empty_sector_detail(sector_name, sector.get("etf", ""), state), _PROV_SECTOR_DETAIL)
+
+    payload = entry["payload"]
+    age = max(0.0, time.time() - entry["at"])
+    fresh = age < entry["fresh_for"]
+    if not fresh:
+        _start_sector_detail_refresh(sector_name)
+    # The z-scores have their own age, and have kept ageing since the copy was made: judge them by it now.
+    features = payload["feature_snapshot"]
+    if entry["features_at"] is not None:
+        features_age = max(0.0, time.time() - entry["features_at"])
+        features = {
+            **features,
+            "state": "fresh" if features_age < _FEATURE_MAPS_TTL else "stale",
+            "age_seconds": round(features_age),
+        }
+    return _with_provenance({
+        **payload,
+        "feature_snapshot": features,
+        "detail_snapshot": {
+            "state": "fresh" if fresh else "stale",
+            "age_seconds": round(age),
+            "computed_at": datetime.fromtimestamp(entry["at"], timezone.utc).isoformat(),
+        },
+    }, _PROV_SECTOR_DETAIL)
 
 
 @router.get("/sector/{sector_name}")

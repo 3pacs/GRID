@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import re
+import shlex
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -133,10 +134,15 @@ FAMILY_CONFLICT_THRESHOLDS: dict[str, float] = {
 
 
 def _as_datetime(value: datetime | date) -> datetime:
-    """Normalise a date or datetime bound to a datetime."""
-    if isinstance(value, datetime):
-        return value
-    return datetime(value.year, value.month, value.day)
+    """Normalise a date or datetime bound to an aware datetime.
+
+    A bound without a time zone is UTC. A naive one would be read in the
+    database session's time zone, so the same ``--since`` could name a
+    different instant on another connection.
+    """
+    if not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day)
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def _window_bounds(
@@ -176,10 +182,10 @@ def _window_bounds(
     ``IS NULL OR`` that defeated the index. Both forms were checked on a
     ``raw_series``-shaped table and both bounds land in ``Index Cond``.
 
-    A caller-supplied ``since`` is passed through untouched, so an
-    operator's ``--since 2026-04-04`` keeps being read in the session's
-    time zone exactly as before. Only the default is made explicit, and it
-    is UTC-aware so the rolling window stays anchored to an absolute
+    A caller-supplied ``since`` is passed through untouched. An operator's
+    ``--since 2026-04-04`` arrives here already as 00:00 UTC, because
+    ``resolve_range`` runs it through ``_as_datetime``. The default is
+    UTC-aware too, so the rolling window stays anchored to an absolute
     instant the way the server-side ``NOW()`` it replaces was.
     """
     if since is None:
@@ -1656,7 +1662,8 @@ class Resolver:
 
         Args:
             since: Inclusive lower bound on ``raw_series.pull_timestamp``.
-            until: Exclusive upper bound. Defaults to now.
+                A date or naive datetime is UTC.
+            until: Exclusive upper bound, read the same way. Defaults to now.
             chunk_days: Width of each slice in days.
             workers: Concurrent resolver threads per slice.
             dry_run: Measure without writing (see ``resolve_pending``).
@@ -1756,6 +1763,27 @@ class Resolver:
         return df
 
 
+def _parse_bound(value: str) -> date | datetime:
+    """Read a ``--since`` / ``--until`` value: a date, or an ISO timestamp.
+
+    ``main`` prints its RETRY lines from ``failed_ranges``, whose bounds are
+    timestamps with an offset, so the command line has to take them back. A
+    bare date stays a date; ``resolve_range`` reads it as 00:00 UTC, and a
+    timestamp without an offset as UTC.
+    """
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a date (YYYY-MM-DD) or an ISO timestamp "
+            "(YYYY-MM-DDTHH:MM:SS+00:00)"
+        ) from None
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point: ad-hoc resolution, bounded backfills, dry runs."""
     parser = argparse.ArgumentParser(
@@ -1778,13 +1806,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--since",
-        help="Resolve raw rows pulled on/after this date (YYYY-MM-DD). "
+        "--since", type=_parse_bound,
+        help="Resolve raw rows pulled at or after this date (YYYY-MM-DD, "
+             "00:00 UTC) or ISO timestamp, as printed on a RETRY line. "
              "Walks the range in --chunk-days slices.",
     )
     parser.add_argument(
-        "--until",
-        help="Exclusive upper bound (YYYY-MM-DD). Defaults to now.",
+        "--until", type=_parse_bound,
+        help="Exclusive upper bound, read the same way. Defaults to now.",
     )
     parser.add_argument(
         "--chunk-days", type=int, default=DEFAULT_BACKFILL_CHUNK_DAYS,
@@ -1824,8 +1853,8 @@ def main(argv: list[str] | None = None) -> int:
     resolver = Resolver(db_engine=get_engine())
     if args.since:
         summary = resolver.resolve_range(
-            since=date.fromisoformat(args.since),
-            until=date.fromisoformat(args.until) if args.until else None,
+            since=args.since,
+            until=args.until,
             chunk_days=args.chunk_days,
             workers=args.workers,
             dry_run=args.dry_run,
@@ -1842,9 +1871,16 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(f"Resolution summary: {summary}")
 
+    # The filters go back on each line: without them a pasted retry resolves
+    # every series, and a retried dry run writes.
+    same = "".join(f" --series-id {shlex.quote(sid)}" for sid in args.series_ids or ())
+    if obs_since:
+        same += f" --obs-since {obs_since}"
+    if args.dry_run:
+        same += " --dry-run"
     for failed in summary.get("failed_ranges", []):
         print(
-            f"  RETRY: --since {failed['since']} --until {failed['until']}   "
+            f"  RETRY: --since {failed['since']} --until {failed['until']}{same}   "
             f"({failed['error_class']}: {failed['error']})"
         )
 

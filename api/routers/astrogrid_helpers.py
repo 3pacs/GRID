@@ -782,18 +782,35 @@ def _dominant_element(objects: list[dict[str, Any]]) -> str:
 
 
 def _get_market_regime(engine: Any, target: date) -> tuple[str | None, float | None]:
+    """The newest regime label for ``target`` or earlier, as written by the end of ``target`` (UTC).
+
+    A row replaced or backfilled after that day is not used: the seed corpus
+    asks this about past dates. Since 2026-11-22 ``created_at`` is each
+    version's own write time and ``regime_history_revisions`` keeps what a
+    replacement removed; before that, only the first write time is known.
+    """
     try:
         with engine.connect() as conn:
             row = conn.execute(
                 text(
-                    "SELECT regime_label "
-                    "FROM regime_history "
-                    "WHERE obs_date <= :target "
+                    "SELECT regime FROM ("
+                    "SELECT obs_date, regime, created_at FROM regime_history "
+                    "UNION ALL "
+                    "SELECT obs_date, regime, created_at FROM regime_history_revisions "
+                    "WHERE superseded_at >= :known_by"
+                    ") AS versions "
+                    "WHERE obs_date <= :target AND created_at < :known_by "
                     "ORDER BY obs_date DESC LIMIT 1"
                 ),
-                {"target": target},
+                {
+                    "target": target,
+                    "known_by": datetime.combine(
+                        target + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
+                    ),
+                },
             ).fetchone()
-    except Exception:
+    except Exception as exc:
+        log.warning("AstroGrid: market regime query failed: {e}", e=str(exc))
         return None, None
 
     if not row:
@@ -886,11 +903,13 @@ def _build_signal_field(
         signal_field.append({
             "key": "market_regime",
             "name": "Market Regime",
-            "value": market_bias if market_bias is not None else 0.0,
+            # None for a label _MARKET_REGIME_BIAS gives no number for.
+            "value": market_bias,
             "label": market_regime,
             "direction": (
-                "up" if market_bias is not None and market_bias > 0
-                else "down" if market_bias is not None and market_bias < 0
+                None if market_bias is None
+                else "up" if market_bias > 0
+                else "down" if market_bias < 0
                 else "flat"
             ),
             "description": "Latest regime label carried from GRID.",

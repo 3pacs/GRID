@@ -19,7 +19,10 @@ class of misconfiguration a CI failure instead of a silent stall.
 """
 from __future__ import annotations
 
+import ast
+import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -346,3 +349,42 @@ def test_corporate_actions_and_fundamental_divergence_have_own_budgets() -> None
 def test_cycle_budget_unchanged_and_each_task_fits_in_it() -> None:
     assert ho.DAILY_INTEL_CYCLE_BUDGET_SECONDS == 480
     assert max(t.budget_s for t in ho.DAILY_INTEL_TASKS) < ho.DAILY_INTEL_CYCLE_BUDGET_SECONDS
+
+
+# ── Timeout blacklist: only for the steps that read it ─────────────────────
+
+
+def _steps_that_check_the_cooldown() -> set[str]:
+    """Every step name hermes_operator.py passes to ``cooldowns.can_retry``."""
+    tree = ast.parse(Path(ho.__file__).read_text(encoding="utf8"))
+    return {
+        ast.literal_eval(call.args[0])
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "can_retry"
+    }
+
+
+def test_timeout_gated_steps_are_exactly_the_ones_that_check_the_cooldown():
+    assert _steps_that_check_the_cooldown() == ho.TIMEOUT_GATED_STEPS
+
+
+@pytest.mark.parametrize("step,blacklisted", [
+    ("oracle_cycle", True), ("signal_classification", True),
+    ("resolution", False), ("diagnose_and_fix_pulls", False), ("daily_intel:some_task", False),
+])
+def test_a_timeout_blacklists_only_a_step_that_checks_the_cooldown(step, blacklisted):
+    """``resolution`` showed as blacklisted for hours while every cycle ran it."""
+    from scripts.hermes_health import SourceCooldown
+
+    state = SimpleNamespace(cooldowns=SourceCooldown())
+    release = threading.Event()
+    try:
+        assert ho._run_with_timeout(step, release.wait, 0.05, state) == (None, False)
+    finally:
+        release.set()
+
+    listed = [entry["source"] for entry in state.cooldowns.blacklisted_sources()]
+    assert listed == ([step] if blacklisted else [])
+    assert state.cooldowns.can_retry(step) is not blacklisted
