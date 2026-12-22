@@ -1,4 +1,4 @@
-# Market-state record (market-state/5)
+# Market-state record (market-state/6)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -80,6 +80,7 @@ display only (owner's decision, bring-up plan rev 100).
   | `raw_series` (`read_window_known_at(as_of_ts=)`) | `pull_timestamp` at or before the cutoff, and nothing else. There is no modeled path: a modeled known-at date never admits a row GRID first pulled later. A release override still delays a row until its UTC day has ended. |
   | `fred_vintages` (`load(fetched_by=)`) | `fetched_at` at or before the cutoff. Each version's live interval is rebuilt from the versions known then: it ends the day before the next one, or is open. The stored `realtime_end` is never read, because a later refresh extends it in place. |
   | `dealer_gex_daily` | `created_at` at or before the cutoff; a row without one is not known |
+  | desk `desk_state` (market-state/6) | the row's `computed_at` at or before the cutoff; the desk writer's own clock, not proof of visibility (see "Sectors group") |
   | resolved `spy_full` | not read. `resolved_series` has no write clock (the resolver stamps `release_date` with the raw pull date), so SPY comes from `YF:SPY:close` by `pull_timestamp`. That is the record's own fallback basis, and `spy_basis` names it. |
 
   A read with no clock that can prove GRID held a row by the cutoff is not used. A later quarantine
@@ -328,6 +329,7 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | news | news_first_print | USEPUINDXD: newest weekday first print, compared only with past first prints | daily fast |
 | events | today, next, within_14d | FRED release dates (CPI, PPI, NFP, GDP, PCE, retail sales) + Fed calendar (FOMC) | — |
 | flow_events (market-state/5) | today, next, within_14d, fomc_blackout, release_coverage | rule-derived on the pinned XNYS sessions (`intelligence/regime/flow_calendar.py`, flow-calendar/1); see "Flow dates" | — |
+| sectors (market-state/6) | market curve; per sector trend, bend, phase, trend against the market, leading; leaders, laggards, sectors rising | the desk's `desk-sector-state/1` row, read as an input with its `computed_at` as knowledge time (`intelligence/regime/desk_sectors.py`, desk-sectors/1); see "Sectors group" | — |
 | news_shock | elevated_uncertainty / not_elevated | news_first_print z ≥ 2; calendar co-occurrence separate, attribution unverified | — |
 | rates | ust_2y_change_5d (market-state/3) | DGS2, change over 5 sessions | daily fast |
 | policy | fed_path_next_meeting, fed_path_change_5d (market-state/3) | Kalshi KXFED strike ladder for the next FOMC meeting (`intelligence/regime/policy_path.py`); change within one meeting's contract | daily fast |
@@ -393,6 +395,44 @@ read from a published schedule. A date the session table cannot derive is left o
 - **Not included.** The Treasury refunding and auction schedule and official release times of day: each needs a
   published source, not a rule.
 - Rows written before market-state/5 have no `flow_events`.
+
+## Sectors group (desk-sectors/1, market-state/6, #1417)
+
+`sectors` folds the desk's sector layer into the record. The desk-state job (3pacs/gex `desk-state/desk_state.py`,
+#1209) writes one insert-only row per session close, schema `desk-sector-state/1`, into the `desk_state` table of its
+own SQLite file, the morning after the close. Owner's decision on #1417 (2026-12-22): the record reads that row as an
+input, with the row's `computed_at` as its knowledge time. GRID gets no point-in-time source for the sector
+constituents. Code: `intelligence/regime/desk_sectors.py`.
+
+| Part | Rule |
+|---|---|
+| File | `GRID_DESK_STATE_DB` (`config.py`, `.env.example`), set in the server's env file only. Opened read-only through a `mode=ro` URI. Blank, a missing file, a missing table or a failed read: the group is `unavailable` with the reason, and the record is still written |
+| Knowledge time | the row's `computed_at`. Decision record: strictly before the end of `as_of`'s UTC day. Provisional record: at or before `known_by` (the close). The same convention as the KXFED rows |
+| Which row | the row for `as_of` or for the XNYS session before it, the newest known by the cutoff (`max_age_sessions` 1, `age_sessions` 0 or 1). The writer stamps a close's row the next morning, so a record for D normally carries D−1's row, as VIX is D−1's close |
+| Late or old | a row computed after the cutoff is not read. When no row for D or D−1 is known, the group is `unavailable`; the reason names the newest known row (`newest_known_row`), which is never shown as current |
+| Checks | schema `desk-sector-state/1`; the stored SHA-256 matches the body; the body's schema, kind and `data_through` are the row's; `computed_at` carries an offset and is at or after that session's close in the pinned calendar; every kept leaf has its type (finite number, count, text, true/false or null); leaders and laggards name the row's sectors. A failed check is listed in `problems` and the row is not used |
+| Kept | `market` (members, trend_pct, bend_pct, phase: the equal-weight curve the sectors are measured against), `sectors` (group, members, trend_pct, bend_pct, phase, relative_trend_pct, leading), `leaders`, `laggards`, `sectors_rising`, `for_session`, `inputs` (membership and label hashes, sector assignment, unlabelled members, curve definition), plus the row's `data_through`, `kind`, `computed_at` and `record_sha256`. Copied as written; an unknown value stays null |
+| Dropped (`excluded`) | `fed_balance_sheet` (WALCL: the liquidity group is the authority), `vix` (CBOE:VIX: the volatility group is the authority), `events` (the same release file as `events`), `overnight_rule` (a trading rule's gate, #1215, not state), `read` (plain text that repeats the dropped parts), `market_level_record`. Every group lists them with the reason |
+
+- **Not a variable.** The group is a block beside `gamma_state` and `policy_response`. It has no baseline, z or label,
+  and `coverage` does not count it.
+- **Availability is the writer's word.** `computed_at` is the desk writer's clock at insert and sits outside the hashed
+  body. The table's insert-only triggers stop a later rewrite, nothing more. `source_lineage.unqualified_read_paths`
+  lists it.
+- **Coverage difference.** The desk table runs from 2010; the record from 2019. Under the `computed_at` rule the
+  desk's backfilled rows carry the clock of the backfill run (2026-11-15, per #1209), so they are known to no record
+  for a session before then: the desk's 2010–2018 history, and 2019 to the backfill, stay in the standalone table
+  only. Not checked against the production file; the parity run shows it. Records written before market-state/6 have no
+  `sectors` key, and none is rewritten to add it. The group fills forward from the first market-state/6 write with
+  the file configured.
+- **Readers.** None yet. The selector's close window and the desk brief keep reading the standalone row. They move
+  only after a side-by-side shows the same values on the same sessions (#1417 decision 4).
+- **Parity check.** `scripts/market_state_sectors_parity.py [--desk-db PATH] [--from D] [--to D]` reads the stored
+  records (READ ONLY on Postgres) and, for each whose group is `ok`, reads the standalone row it names again, checks
+  and folds it the same way, and compares every kept field and the row's clock and hash. One JSON object; exit 0
+  when every compared session agrees, 1 on any difference, 2 when there is no desk file. Sessions with no group or an
+  unavailable one are counted by reason.
+- **Tests.** `tests/test_market_state_sectors.py`.
 
 ## News and vintages
 
