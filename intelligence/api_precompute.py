@@ -581,7 +581,7 @@ JOBS: tuple[Job, ...] = (
         description="LLM narrative over the latest persisted checks, cached per input hash.",
     ),
     Job(
-        name="globe", cadence_s=HOUR, stale_after_s=6 * HOUR, version="1",
+        name="globe", cadence_s=HOUR, stale_after_s=6 * HOUR, version="2",
         build=build_globe,
         outputs=(("intelligence.globe", _p()),),
         empty_fields={"intelligence.globe": ("countries", "flows", "hotspots", "fx_map")},

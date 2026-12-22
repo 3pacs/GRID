@@ -1,7 +1,8 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi, beforeAll, beforeEach } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi, beforeAll, beforeEach } from 'vitest';
 import SectorDive, { IntelligenceFeed, ticketKellyText, ticketConfidenceTier, finiteNumberOrNull, featureSnapshotNotice } from '../views/SectorDive.jsx';
+import { SECTOR_DETAIL_POLL_MS, sectorDetailError, sectorDetailNotice } from '../hooks/useSectorDetailPoll.js';
 import { api } from '../api.js';
 
 vi.mock('../api.js', () => ({
@@ -320,5 +321,81 @@ describe('Sector Dive says when the server-side z-scores are stale or still warm
     it('shows nothing for a fresh snapshot', async () => {
         await renderWith({ state: 'fresh', age_seconds: 3 });
         expect(screen.queryByTestId('feature-snapshot-notice')).toBeNull();
+    });
+});
+
+
+describe('Sector Dive while the server computes the detail in the background (GR0305)', () => {
+    const COMPUTING = {
+        ...DETAIL_NO_SIGNALS, status: 'unavailable', reason: 'still being computed',
+        detail_snapshot: { state: 'computing', age_seconds: null, computed_at: null },
+    };
+    const READY = {
+        ...DETAIL_NO_SIGNALS, price: 240.5,
+        detail_snapshot: { state: 'fresh', age_seconds: 2, computed_at: '2026-12-21T12:00:00+00:00' },
+    };
+
+    beforeEach(() => {
+        api.getSectorDetail.mockReset();
+        api.getRecentTradeTickets.mockResolvedValue(null);
+        api.getSectorHealth.mockResolvedValue(HEALTH_UNAVAILABLE);
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('says so, shows no figures, and fills in by itself', async () => {
+        vi.useFakeTimers();
+        api.getSectorDetail.mockResolvedValueOnce(COMPUTING).mockResolvedValueOnce(COMPUTING).mockResolvedValue(READY);
+        render(<SectorDive sector="Technology" onBack={vi.fn()} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.getByTestId('sector-detail-computing')).toHaveTextContent(/still being computed/);
+        expect(document.body.textContent).not.toMatch(/%|--/);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(SECTOR_DETAIL_POLL_MS); });
+        expect(screen.getByTestId('sector-detail-computing')).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(SECTOR_DETAIL_POLL_MS); });
+        expect(screen.queryByTestId('sector-detail-computing')).toBeNull();
+        expect(screen.getByText('$240.50')).toBeInTheDocument();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(10 * SECTOR_DETAIL_POLL_MS); });
+        expect(api.getSectorDetail).toHaveBeenCalledTimes(3);      // a finished detail is not polled
+    });
+
+    it('stops asking once the page is left', async () => {
+        vi.useFakeTimers();
+        api.getSectorDetail.mockResolvedValue(COMPUTING);
+        const { unmount } = render(<SectorDive sector="Technology" onBack={vi.fn()} />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        unmount();
+        await vi.advanceTimersByTimeAsync(10 * SECTOR_DETAIL_POLL_MS);
+        expect(api.getSectorDetail).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows an error when the server could not compute it', async () => {
+        api.getSectorDetail.mockResolvedValue({ ...COMPUTING, detail_snapshot: { state: 'failed', age_seconds: null } });
+        render(<SectorDive sector="Technology" onBack={vi.fn()} />);
+        expect(await screen.findByText(/could not compute this sector's detail/)).toBeInTheDocument();
+    });
+
+    it('shows the age of an older copy, and that a narrative is still coming', async () => {
+        api.getSectorDetail.mockResolvedValue({
+            ...READY,
+            detail_snapshot: { state: 'stale', age_seconds: 1500 },
+            intelligence: { narrative: '', narrative_state: 'pending', lever_pullers: [], convergence: [] },
+        });
+        render(<SectorDive sector="Technology" onBack={vi.fn()} />);
+        expect(await screen.findByTestId('detail-snapshot-notice')).toHaveTextContent('25 min ago');
+        expect(screen.getByText(/narrative is still being written/)).toBeInTheDocument();
+        expect(screen.queryByText(/No intelligence signals available/)).toBeNull();
+    });
+
+    it('sectorDetailNotice and sectorDetailError speak only when there is something to say', () => {
+        expect(sectorDetailNotice(undefined)).toBeNull();
+        expect(sectorDetailNotice({ state: 'fresh', age_seconds: 10 })).toBeNull();
+        expect(sectorDetailNotice({ state: 'stale', age_seconds: 7500 })).toMatch(/2 h 5 min ago/);
+        expect(sectorDetailNotice({ state: 'stale' })).toMatch(/older than usual/);
+        expect(sectorDetailError(READY)).toBeNull();
+        expect(sectorDetailError(COMPUTING)).toBeNull();
+        expect(sectorDetailError({ error: true, message: 'HTTP 503' })).toBe('HTTP 503');
+        expect(sectorDetailError(null)).toBe('Failed to load sector');
     });
 });

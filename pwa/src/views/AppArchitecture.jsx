@@ -49,16 +49,17 @@ const STATUS_COLORS = {
    Stats Bar
    ═══════════════════════════════════════════ */
 
-function StatsBar({ stats }) {
+// A count the API could not read is null: '--', never '0'.
+export function StatsBar({ stats }) {
     if (!stats) return null;
 
     const tiles = [
         { label: 'MODULES', value: stats.total_modules, color: BP.accent },
-        { label: 'PULLERS', value: stats.total_pullers, color: BP.flowGreen },
-        { label: 'FEATURES', value: stats.total_features?.toLocaleString(), color: BP.flowBlue },
-        { label: 'RAW ROWS', value: stats.total_raw ? (stats.total_raw / 1e6).toFixed(1) + 'M' : '0', color: BP.flowPurple },
-        { label: 'RESOLVED', value: stats.total_resolved ? (stats.total_resolved / 1e3).toFixed(0) + 'K' : '0', color: BP.flowGold },
-        { label: 'ENDPOINTS', value: stats.api_endpoints, color: BP.accent },
+        { label: 'PULLERS', value: stats.total_pullers ?? '--', color: BP.flowGreen },
+        { label: 'FEATURES', value: stats.total_features?.toLocaleString() ?? '--', color: BP.flowBlue },
+        { label: 'RAW ROWS', value: stats.total_raw == null ? '--' : (stats.total_raw / 1e6).toFixed(1) + 'M', color: BP.flowPurple },
+        { label: 'RESOLVED', value: stats.total_resolved == null ? '--' : (stats.total_resolved / 1e3).toFixed(0) + 'K', color: BP.flowGold },
+        { label: 'ENDPOINTS', value: stats.api_endpoints ?? '--', color: BP.accent },
         { label: 'VIEWS', value: stats.frontend_views, color: BP.flowBlue },
         { label: 'TESTS', value: stats.tests, color: BP.flowGreen },
     ];
@@ -93,7 +94,7 @@ function GapBadge({ gaps }) {
    Detail Panel (right sidebar on click)
    ═══════════════════════════════════════════ */
 
-function DetailPanel({ node, flows, onClose }) {
+export function DetailPanel({ node, flows, onClose }) {
     if (!node) return null;
 
     const statusColor = STATUS_COLORS[node.status] || BP.nodeUnknown;
@@ -114,6 +115,11 @@ function DetailPanel({ node, flows, onClose }) {
                 <span style={s.detailLabel}>Status</span>
                 <span style={{ ...s.detailValue, color: statusColor }}>{node.status || 'unknown'}</span>
             </div>
+            {node.status_reason && (
+                <div style={{ fontFamily: BP.mono, fontSize: '10px', color: BP.textDim, padding: '4px 0' }}>
+                    {node.status_reason}
+                </div>
+            )}
             {node.last_run && (
                 <div style={s.detailRow}>
                     <span style={s.detailLabel}>Last Active</span>

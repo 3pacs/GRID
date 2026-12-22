@@ -16,6 +16,9 @@ import ViewHelp from '../components/ViewHelp.jsx';
 import FlowSankey8 from '../components/flows/FlowSankey8.jsx';
 import GrandLoop from '../components/flows/GrandLoop.jsx';
 import TimeframeComparison from '../components/TimeframeComparison.jsx';
+import useSectorDetailPoll, {
+    sectorDetailError, sectorDetailNotice, sectorDetailPending,
+} from '../hooks/useSectorDetailPoll.js';
 
 const HELP_ID = 'flows';
 
@@ -659,15 +662,24 @@ export default function Flows() {
         setDetailSector(sectorName);
         setDetailLoading(true);
         try {
-            const d = await api.getSectorDetail(sectorName);
-            setDetailData(d);
+            showDetail(await api.getSectorDetail(sectorName));
         } catch (err) {
-            addNotification(`Detail load failed: ${err.message}`, 'error');
-            setDetailSector(null);
-            setDetailData(null);
+            showDetail({ error: true, message: err.message });
         }
         setDetailLoading(false);
     };
+
+    const showDetail = (d) => {
+        const failure = sectorDetailError(d);
+        if (failure) {
+            addNotification(`Detail load failed: ${failure}`, 'error');
+            setDetailSector(null);
+            setDetailData(null);
+        } else {
+            setDetailData(d);
+        }
+    };
+    useSectorDetailPoll(detailData, detailSector, showDetail);
 
     const sectors = data?.sectors || {};
     const sectorNames = Object.keys(sectors);
@@ -855,8 +867,18 @@ export default function Flows() {
                                                 </div>
 
                                                 {/* Detail panel with ranked bar chart */}
-                                                {isDetailOpen && detailData && !detailLoading && (
+                                                {isDetailOpen && !detailLoading && sectorDetailPending(detailData) && (
+                                                    <div role="status" style={{ color: colors.textMuted, textAlign: 'center', padding: '16px', fontSize: '11px' }}>
+                                                        Still being computed on the server. It opens here by itself when it is ready.
+                                                    </div>
+                                                )}
+                                                {isDetailOpen && detailData && !detailLoading && !sectorDetailPending(detailData) && (
                                                     <>
+                                                        {sectorDetailNotice(detailData.detail_snapshot) && (
+                                                            <div role="status" style={{ color: colors.textMuted, padding: '4px 0', fontSize: '11px' }}>
+                                                                {sectorDetailNotice(detailData.detail_snapshot)}
+                                                            </div>
+                                                        )}
                                                         <RelPerfBar
                                                             actors={Object.values(detailData.subsectors || {}).flatMap(s => s.actors || [])}
                                                             etfTicker={detailData.etf}
