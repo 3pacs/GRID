@@ -155,10 +155,11 @@ REGIME_FEATURE_SOURCES: dict[str, list[str]] = {
     # which no seed feeds.
     "yield_curve_10y2y": ["yld_curve_2s10s"],
 
-    # entity_map maps DGS10 → yc_10y, but no registry row by that name exists,
-    # so the mapping is dangling and the 10y has no fed feature at all.
-    # treasury_10y (id 106) stopped at 2026-03-19 with no seed behind it.
-    "treasury_10y":      ["yc_10y"],
+    # treasury_10y (id 106) is fed from DGS10 (entity_map, since 2026-11-04)
+    # and holds history from 1990 including the March-November gap, refilled.
+    # yc_10y was never a registry row, so binding to it scored the 10y as
+    # nothing (2026-12-22, owner OK D-5775).
+    "treasury_10y":      ["treasury_10y"],
 
     # spy_pcr (id 1430) is genuinely fresh — the options writer has been
     # updating it daily through 2026-09-10 — but it only starts 2026-03-25,
