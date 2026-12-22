@@ -51,7 +51,7 @@ outstanding but redundant, and one is a data fix that has nothing left to do.
 
 | file | status | alembic revision | evidence (griddb, 2026-09-14) |
 |---|---|---|---|
-| `0020_institutional_holdings.sql` | legacy-applied | - | `institutional_holdings` present |
+| `0020_institutional_holdings.sql` | legacy-applied | - | `institutional_holdings` present. A database without it gets it from alembic `holdings_tables_20261222` |
 | `0021_supply_chain_and_capital_flows.sql` | legacy-applied | - | `supply_chain_nodes`, `supply_chain_edges`, `capital_flows` all present |
 | `0022_supply_shock_attributions.sql` | legacy-applied | - | `supply_shock_attributions` present |
 | `0023_alert_state.sql` | legacy-applied | - | `alert_state`, `supply_chain_edge_snapshots` present |
@@ -65,7 +65,7 @@ outstanding but redundant, and one is a data fix that has nothing left to do.
 | `0031_regulatory_events.sql` | legacy-applied | - | `regulatory_events` present |
 | `0032_supply_chain_edge_validation.sql` | legacy-applied | - | `supply_chain_edges.relationship_weak`, `.validation_correlation` present |
 | `0033_fundamental_divergence.sql` | legacy-applied | - | `fundamental_divergence` present |
-| `0034_holder_deal_overlap.sql` | legacy-applied | - | `holder_deal_overlap` present |
+| `0034_holder_deal_overlap.sql` | legacy-applied | - | `holder_deal_overlap` present. A database without it gets it from alembic `holdings_tables_20261222` |
 | `0035_actor_news.sql` | legacy-applied | - | `actor_news`, `actor_bio` present |
 | `0036_user_intel.sql` | legacy-applied | - | `user_intel`, `user_intel_votes` present |
 | `0037_options_v2_schema.sql` | legacy-applied | - | `option_contracts_normalized`, `option_snapshots_raw`, `option_exposures` present |
