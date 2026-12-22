@@ -255,3 +255,18 @@ class TestReplay:
     def test_the_replay_flag_cannot_be_combined_with_a_write(self) -> None:
         with pytest.raises(SystemExit):
             main(["--replay", "--backfill", "--start", "2026-09-01"])
+
+
+class TestDeclaredListIsTheAllowlist:
+    def test_an_undeclared_weight_key_never_reaches_the_query(self) -> None:
+        """A weight key outside REGIME_FEATURE_SOURCES (regime_weights.json, PUT /api/v1/regime/weights) binds
+        nothing, so it cannot pull an arbitrary registry row into the index now that the flag is not read."""
+        engine, conn = _engine_with_features(((99, "some_other_feature", 900, date(2026, 12, 22)),))
+        assert _resolve_regime_bindings(engine, {"some_other_feature": 0.3}) == {}
+        assert conn.execute.call_count == 0
+
+    def test_a_declared_and_an_undeclared_key_query_only_the_declared_names(self) -> None:
+        engine, conn = _engine_with_features(((11, "vix_spot", 900, date(2026, 12, 22)),))
+        _resolve_regime_bindings(engine, {"vix": 0.2, "some_other_feature": 0.3})
+        params = conn.execute.call_args[0][1]
+        assert params["names"] == ["vix_spot"]

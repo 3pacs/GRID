@@ -658,13 +658,14 @@ _REGIME_CANDIDATE_SQL = text(
 def _candidate_names(concept: str) -> list[str]:
     """Ordered feature_registry candidates that may back ``concept``.
 
-    An entry present but empty means "nothing feeds this" and returns no
-    candidates — distinct from a concept with no entry at all (a weight the
-    operator added by hand), which falls back to its own name.
+    Only declared concepts bind (#1307). An entry present but empty means
+    "nothing feeds this". A concept with no entry at all (a weight key added
+    through ``outputs/regime_weights.json`` or the API sliders) binds nothing
+    either: it used to fall back to the registry row of the same name, and
+    model_eligible was the only check on which row that could be. With the
+    flag no longer read, the declared list is the allowlist.
     """
-    if concept in REGIME_FEATURE_SOURCES:
-        return list(REGIME_FEATURE_SOURCES[concept])
-    return [concept]
+    return list(REGIME_FEATURE_SOURCES.get(concept, ()))
 
 
 def _resolve_regime_bindings(

@@ -127,8 +127,10 @@ class TestFeatureAliasing:
         assert "vix" in DEFAULT_FEATURE_WEIGHTS
         assert "vix_spot" not in DEFAULT_FEATURE_WEIGHTS
 
-    def test_a_concept_without_an_entry_falls_back_to_its_own_name(self):
-        assert _candidate_names("not_a_concept") == ["not_a_concept"]
+    def test_a_concept_without_an_entry_binds_nothing(self):
+        """#1307: the declared list is the allowlist. An undeclared weight key (the API sliders and
+        regime_weights.json accept any) used to bind the registry row of the same name."""
+        assert _candidate_names("not_a_concept") == []
 
     def test_binds_the_first_candidate_that_is_fed(self):
         concept = "dollar_index"
