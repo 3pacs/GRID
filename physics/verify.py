@@ -25,7 +25,7 @@ from physics.conventions import (
     validate_convention,
 )
 from store.feature_ids import feature_id
-from store.pit import PITStore
+from store.pit import PITStore, retraction_cutoff
 
 
 @dataclass
@@ -198,7 +198,7 @@ class MarketPhysicsVerifier:
         if gross > 0:
             imbalance_pct = abs(net_sum) / gross
             details["imbalance_pct"] = round(float(imbalance_pct) * 100, 2)
-            passed = imbalance_pct < 0.15  # 15% tolerance
+            passed = bool(imbalance_pct < 0.15)  # 15% tolerance; a plain bool, for the JSON response
             score = max(0.0, 1.0 - imbalance_pct)
             if not passed:
                 warnings.append(
@@ -561,8 +561,9 @@ class MarketPhysicsVerifier:
             )
 
         feature_ids = [r[0] for r in rows]
-        feature_names = [r[1] for r in rows]
-        normalizations = [r[2] for r in rows]
+        # Keyed by id: the PIT pivot has no column for a feature with no rows
+        # in the window, so a column's position is not its registry position.
+        registered = {r[0]: (r[1], r[2]) for r in rows}
 
         # Get feature data (last 2 years)
         start = as_of_date - timedelta(days=504)
@@ -589,7 +590,7 @@ class MarketPhysicsVerifier:
 
         from statsmodels.tsa.stattools import adfuller
 
-        for col_idx, col in enumerate(matrix.columns):
+        for col in matrix.columns:
             series = matrix[col].dropna()
             if len(series) < 30:
                 continue
@@ -599,13 +600,12 @@ class MarketPhysicsVerifier:
                 adf_result = adfuller(series, autolag="AIC")
                 p_value = adf_result[1]
 
-                fname = feature_names[col_idx] if col_idx < len(feature_names) else str(col)
+                fname, norm = registered.get(col, (str(col), "?"))
 
                 if p_value < 0.05:
                     stationary_count += 1
                 else:
                     non_stationary_count += 1
-                    norm = normalizations[col_idx] if col_idx < len(normalizations) else "?"
                     warnings.append(
                         f"{fname}: ADF p={p_value:.4f} — non-stationary "
                         f"(normalization={norm}). Consider differencing."
@@ -815,7 +815,10 @@ class MarketPhysicsVerifier:
     def _get_latest_value(
         self, feature_name: str, as_of_date: date
     ) -> float | None:
-        """Get the most recent value for a named feature.
+        """Get the most recent value of a named feature known by ``as_of_date``.
+
+        Point in time: a row released, revised or retracted after
+        ``as_of_date`` is read as it stood on that day.
 
         Returns None if the feature is not found, has no data, or
         the value is NaN/NULL. Handles missing tables gracefully.
@@ -830,9 +833,20 @@ class MarketPhysicsVerifier:
                     text(
                         "SELECT rs.value FROM resolved_series rs "
                         "WHERE rs.feature_id = :fid AND rs.obs_date <= :d "
+                        "AND rs.release_date <= :d AND rs.vintage_date <= :d "
+                        "AND NOT EXISTS ("
+                        "SELECT 1 FROM resolved_series_retractions rr "
+                        "WHERE rr.feature_id = rs.feature_id "
+                        "AND rr.obs_date = rs.obs_date "
+                        "AND rr.vintage_date = rs.vintage_date "
+                        "AND rr.retracted_at <= :retraction_cutoff) "
                         "ORDER BY rs.obs_date DESC, rs.vintage_date DESC LIMIT 1"
                     ),
-                    {"fid": fid, "d": as_of_date},
+                    {
+                        "fid": fid,
+                        "d": as_of_date,
+                        "retraction_cutoff": retraction_cutoff(as_of_date),
+                    },
                 ).fetchone()
             if row is None or row[0] is None:
                 return None

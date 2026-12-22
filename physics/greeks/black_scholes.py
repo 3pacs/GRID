@@ -378,11 +378,9 @@ def charm(S, K, T, r, sigma, q: float = 0.0, is_call: bool = True):
 
     Convention: positive charm means delta increases as calendar time moves
     forward (i.e. as T decreases). Some references flip the sign — we follow
-    Haug / Wilmott (dDelta/dt where t is calendar time).
-
-    Note on convention: we return dDelta/dT with T = time-to-expiry, which
-    matches the Grok MD reference and is the convention used by the GEX
-    engine. Callers who want dDelta/dCalendarTime should negate.
+    Haug / Wilmott (dDelta/dt where t is calendar time). This is what the GEX
+    engine and its consumers read, so callers must not negate it. Callers who
+    want dDelta/dT with T = time-to-expiry should.
     """
     if _any_array(S, K, T, r, sigma, q):
         S_, K_, T_, r_, sigma_, q_ = _as_array(S, K, T, r, sigma, q)
@@ -511,7 +509,8 @@ def color(S, K, T, r, sigma, q: float = 0.0):
     color = -e^(-qT) * n(d1) / (2*S*T*sigma*sqrt(T)) *
             [ 2*q*T + 1 + (2*(r-q)*T - d2*sigma*sqrt(T)) * d1/(sigma*sqrt(T)) ]
 
-    Same dT convention as charm (T = time-to-expiry).
+    T is time-to-expiry here, the OPPOSITE of charm's calendar time: negate
+    for the change in gamma as calendar time passes.
     """
     if _any_array(S, K, T, r, sigma, q):
         S_, K_, T_, r_, sigma_, q_ = _as_array(S, K, T, r, sigma, q)

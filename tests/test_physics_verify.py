@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from sqlalchemy import create_engine, text
 
 from physics.verify import MarketPhysicsVerifier
 
@@ -272,3 +273,182 @@ def test_stationarity_fails_when_too_many_features_are_non_stationary(
     assert len(result.warnings) == 3
     assert result.warnings[0].startswith("feature_one: ADF p=0.2000")
     assert all("Consider differencing" in warning for warning in result.warnings)
+
+
+def test_stationarity_warning_names_the_feature_that_failed(
+    monkeypatch: pytest.MonkeyPatch,
+    mock_engine: MagicMock,
+    mock_pit_store: MagicMock,
+) -> None:
+    """The PIT pivot has no column for a feature with no rows in the window.
+
+    Feature 1 is registered but empty, so the matrix starts at feature 2. The
+    warning must still name feature 2, not whichever feature sits first in the
+    registry.
+    """
+    verifier = MarketPhysicsVerifier(mock_engine, mock_pit_store)
+    _set_feature_registry_rows(
+        mock_engine,
+        [(1, "no_data", "RAW"), (2, "trending", "RANK"), (3, "stationary", "ZSCORE")],
+    )
+    mock_pit_store.get_feature_matrix.return_value = pd.DataFrame(
+        {2: range(40), 3: range(100, 140)}
+    )
+    p_values = iter([0.9, 0.01])
+    _install_fake_adfuller(monkeypatch, lambda _series, autolag: (None, next(p_values)))
+
+    result = verifier.check_stationarity(AS_OF)
+
+    assert result.details["non_stationary"] == 1
+    assert len(result.warnings) == 1
+    assert result.warnings[0].startswith("trending: ADF p=0.9000")
+    assert "normalization=RANK" in result.warnings[0]
+
+
+# ── _get_latest_value: what was known on the as-of date ──────────────────
+
+
+@pytest.fixture
+def series_engine():
+    """In-memory tables holding one feature, ``vix_spot`` (id 7)."""
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE feature_registry (id INTEGER PRIMARY KEY, name TEXT)"))
+        conn.execute(text(
+            "CREATE TABLE resolved_series (feature_id INTEGER, obs_date TEXT, "
+            "release_date TEXT, vintage_date TEXT, value REAL)"
+        ))
+        conn.execute(text(
+            "CREATE TABLE resolved_series_retractions (feature_id INTEGER, obs_date TEXT, "
+            "vintage_date TEXT, retracted_at TEXT)"
+        ))
+        conn.execute(text("INSERT INTO feature_registry VALUES (7, 'vix_spot')"))
+    return engine
+
+
+def _store(engine, obs: date, value: float, *, released: date, vintage: date) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO resolved_series VALUES (7, :o, :r, :v, :val)"),
+            {"o": obs.isoformat(), "r": released.isoformat(), "v": vintage.isoformat(), "val": value},
+        )
+
+
+def test_latest_value_ignores_an_observation_released_after_the_as_of_date(
+    series_engine, mock_pit_store: MagicMock
+) -> None:
+    """A June figure published in July was not known on 30 June, whatever its vintage says."""
+    _store(series_engine, date(2024, 5, 31), 15.0, released=date(2024, 6, 3), vintage=date(2024, 6, 3))
+    _store(series_engine, date(2024, 6, 28), 99.0, released=date(2024, 7, 2), vintage=date(2024, 6, 28))
+    verifier = MarketPhysicsVerifier(series_engine, mock_pit_store)
+
+    assert verifier._get_latest_value("vix_spot", AS_OF) == 15.0
+    assert verifier._get_latest_value("vix_spot", date(2024, 7, 2)) == 99.0
+
+
+def test_latest_value_uses_the_revision_known_on_the_as_of_date(
+    series_engine, mock_pit_store: MagicMock
+) -> None:
+    """A later vintage keeps its first release date, so only vintage_date shows it is new."""
+    obs = date(2024, 6, 28)
+    _store(series_engine, obs, 12.0, released=obs, vintage=obs)
+    _store(series_engine, obs, 21.0, released=obs, vintage=date(2024, 8, 1))
+    verifier = MarketPhysicsVerifier(series_engine, mock_pit_store)
+
+    assert verifier._get_latest_value("vix_spot", AS_OF) == 12.0
+    assert verifier._get_latest_value("vix_spot", date(2024, 8, 1)) == 21.0
+
+
+def test_latest_value_drops_a_retracted_vintage_from_its_retraction_day_on(
+    series_engine, mock_pit_store: MagicMock
+) -> None:
+    good, bad = date(2024, 6, 27), date(2024, 6, 28)
+    _store(series_engine, good, 13.0, released=good, vintage=good)
+    _store(series_engine, bad, 900.0, released=bad, vintage=bad)
+    with series_engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO resolved_series_retractions VALUES (7, :o, :o, :at)"),
+            {"o": bad.isoformat(), "at": str(datetime(2024, 7, 5, 12, tzinfo=timezone.utc))},
+        )
+    verifier = MarketPhysicsVerifier(series_engine, mock_pit_store)
+
+    assert verifier._get_latest_value("vix_spot", AS_OF) == 900.0
+    assert verifier._get_latest_value("vix_spot", date(2024, 7, 5)) == 13.0
+
+
+# ── checks that only had no-data tests ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("bond_flow", "passes", "imbalance_pct"),
+    [(-100.0, True, 0.0), (-80.0, True, 11.11), (-60.0, False, 25.0), (100.0, False, 100.0)],
+)
+def test_conservation_nets_the_latest_signed_flow_of_each_feature(
+    mock_engine: MagicMock,
+    mock_pit_store: MagicMock,
+    bond_flow: float,
+    passes: bool,
+    imbalance_pct: float,
+) -> None:
+    """Inflows offset outflows, and an old observation is not added in."""
+    _set_feature_registry_rows(mock_engine, [(1, "equity_flow"), (2, "bond_flow")])
+    mock_pit_store.get_pit.return_value = pd.DataFrame(
+        {
+            "feature_id": [1, 1, 2],
+            "obs_date": [date(2024, 6, 28), date(2024, 6, 1), date(2024, 6, 28)],
+            "value": [100.0, 5_000.0, bond_flow],
+        }
+    )
+
+    result = MarketPhysicsVerifier(mock_engine, mock_pit_store).check_conservation(AS_OF)
+
+    assert result.passed is passes
+    assert result.details["net_flow_sum"] == 100.0 + bond_flow
+    assert result.details["imbalance_pct"] == pytest.approx(imbalance_pct, abs=0.01)
+    assert bool(result.warnings) is not passes
+    assert mock_pit_store.get_pit.call_args.args == ([1, 2], AS_OF)
+
+
+_PLAUSIBLE = {
+    "yld_curve_2s10s": 0.4,
+    "vix_spot": 18.0,
+    "fed_funds_rate": 0.0,
+    "copper": 4.2,
+    "gold_full": 2_300.0,
+    "sp500_full": 5_400.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("override", "cases_passed", "warning"),
+    [
+        ({}, 5, None),
+        ({"yld_curve_2s10s": -1.1}, 5, None),  # an inverted curve is real, not bad data
+        ({"yld_curve_2s10s": -6.0}, 4, "extreme inversion"),
+        ({"vix_spot": 90.0}, 5, None),  # a crisis print is real
+        ({"vix_spot": -3.0}, 4, "VIX=-3.0"),
+        ({"fed_funds_rate": -2.0}, 4, "significantly negative"),
+        ({"gold_full": -1.0}, 4, "Non-positive prices"),
+        ({"sp500_full": 0.0}, 4, "not physical"),
+    ],
+)
+def test_limiting_cases_separate_extreme_markets_from_impossible_values(
+    mock_engine: MagicMock,
+    mock_pit_store: MagicMock,
+    override: dict[str, float],
+    cases_passed: int,
+    warning: str | None,
+) -> None:
+    verifier = MarketPhysicsVerifier(mock_engine, mock_pit_store)
+    values = {**_PLAUSIBLE, **override}
+
+    with patch.object(verifier, "_get_latest_value", side_effect=lambda name, _d: values[name]):
+        result = verifier.check_limiting_cases(AS_OF)
+
+    assert result.details["cases_tested"] == 5
+    assert result.details["cases_passed"] == cases_passed
+    if warning is None:
+        assert result.warnings == []
+    else:
+        assert len(result.warnings) == 1
+        assert warning in result.warnings[0]
