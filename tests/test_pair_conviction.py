@@ -677,10 +677,10 @@ def _recorded(ids: dict[str, int | None], errors: dict[str, str] | None = None):
     return _fake
 
 
-def test_a_pair_tickets_legs_carry_their_decision_record_ids(actionable_legs) -> None:
+def test_a_pair_tickets_legs_carry_their_decision_record_ids(monkeypatch, actionable_legs) -> None:
     from intelligence.pair_conviction import generate_pair_decision
 
-    _install_fake_gateway(_recorded({"TSM": 101, "NVDA": 202}))
+    _install_fake_gateway(monkeypatch, _recorded({"TSM": 101, "NVDA": 202}))
     decision = generate_pair_decision(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
     assert decision.ticket is not None
     assert decision.ticket.long_leg.decision_record_id == 101
@@ -695,12 +695,14 @@ def test_a_pair_tickets_legs_carry_their_decision_record_ids(actionable_legs) ->
     assert {**again.to_dict(), "generated_at": None} == {**body, "generated_at": None}
 
 
-def test_a_refused_pair_still_returns_both_legs_record_ids() -> None:
+def test_a_refused_pair_still_returns_both_legs_record_ids(monkeypatch) -> None:
     """No actionable gate stub: the pair is refused, yet both legs were
     decided and recorded, and the refusal joins to those records."""
     from intelligence.pair_conviction import generate_pair_decision
 
-    _install_fake_gateway(_recorded({"TSM": 101, "NVDA": None}, {"NVDA": "insert failed: RuntimeError"}))
+    _install_fake_gateway(
+        monkeypatch, _recorded({"TSM": 101, "NVDA": None}, {"NVDA": "insert failed: RuntimeError"}),
+    )
     decision = generate_pair_decision(MagicMock(), "TSM", "NVDA", account_size_usd=100_000.0)
     assert decision.ticket is None
     assert decision.record_ids() == {
@@ -714,7 +716,7 @@ def test_a_refused_pair_still_returns_both_legs_record_ids() -> None:
 def test_a_leg_whose_fields_cannot_be_read_keeps_its_record_id(monkeypatch) -> None:
     from intelligence import pair_conviction
 
-    _install_fake_gateway(_recorded({"TSM": 101}))
+    _install_fake_gateway(monkeypatch, _recorded({"TSM": 101}))
 
     def boom(response, direction):
         raise ValueError("bad")
