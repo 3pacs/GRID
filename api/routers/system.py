@@ -1629,7 +1629,10 @@ _SETTINGS_WRITE_BLOCKED = _SECRET_FIELDS | _COORDINATOR_AUTH_FIELDS | {
     "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD",
 }
 _ENV_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
-_ENV_VALUE_FORBIDDEN = ("\r", "\n", "\x00")
+#: Characters bash (scripts ``source .env``), systemd ``EnvironmentFile`` and
+#: python-dotenv all read literally. No space, quote, ``$``, backtick,
+#: backslash, ``#``, ``;``, ``&``, ``|``, ``<``, ``>``, parentheses or line break.
+_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@,+=%-]*")
 
 
 def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -1638,8 +1641,11 @@ def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]
     An allowlist, not a denylist: a key must be an upper-case declared setting
     that is not blocked. The settings loader matches ``.env`` names without
     regard to case, so ``db_password`` or `` DB_PASSWORD`` would otherwise set
-    a blocked field. A value may not hold a line break or NUL, which would add
-    a line of its own to ``.env``.
+    a blocked field. A value may hold only characters every ``.env`` reader
+    takes literally: several scripts ``source`` the file in bash, where a
+    space, ``$(...)`` or a quote would run or reshape a command, and
+    python-dotenv expands ``${VAR}``, which would copy a secret into a field
+    that ``GET /settings`` shows.
     """
     from config import settings
 
@@ -1657,8 +1663,11 @@ def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]
             refused.append({"key": key, "reason": "not writable through the API"})
         else:
             text = "" if value is None else str(value)
-            if any(ch in text for ch in _ENV_VALUE_FORBIDDEN):
-                refused.append({"key": key, "reason": "value holds a line break or NUL"})
+            if not _ENV_VALUE_RE.fullmatch(text):
+                refused.append({
+                    "key": key,
+                    "reason": "value may hold only letters, digits and _ . / : @ , + = % -",
+                })
             else:
                 updates[key] = text
     return updates, refused

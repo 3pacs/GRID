@@ -305,6 +305,15 @@ def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatc
     {"COMPUTE_YIELD_TO_OCMRI": "false\nCOMPUTE_COORDINATOR_AUTH_MODE=off"},
     {"COMPUTE_YIELD_TO_OCMRI": "false\rCOMPUTE_COORDINATOR_AUTH_MODE=off"},
     {"COMPUTE_YIELD_TO_OCMRI": "false\x00"},
+    {"COMPUTE_YIELD_TO_OCMRI": "$(touch /tmp/x)"},
+    {"COMPUTE_YIELD_TO_OCMRI": "`id`"},
+    {"COMPUTE_YIELD_TO_OCMRI": "${DB_PASSWORD}"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false true"},
+    {"COMPUTE_YIELD_TO_OCMRI": "'false'"},
+    {"COMPUTE_YIELD_TO_OCMRI": '"false"'},
+    {"COMPUTE_YIELD_TO_OCMRI": "false\\"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false # comment"},
+    {"COMPUTE_YIELD_TO_OCMRI": "false;id"},
 ])
 def test_grid_api_settings_write_cannot_set_blocked_fields(payload) -> None:
     """POST /api/v1/system/settings refuses the whole request; .env is not opened."""
@@ -325,3 +334,8 @@ def test_grid_api_settings_write_still_accepts_a_plain_setting() -> None:
         {"COMPUTE_YIELD_TO_OCMRI": True, "settings": {}},
     )
     assert (updates, refused) == ({"COMPUTE_YIELD_TO_OCMRI": "True"}, [])
+    url = "http://100.64.0.1:8080/v1,https://example.test/a_b-c?"[:-1]
+    assert system_router.settings_updates({"COMPUTE_COORDINATOR_ALLOWED_NETWORKS": url})[1]  # blocked key
+    assert system_router.settings_updates({"COMPUTE_YIELD_TO_OCMRI": url}) == (
+        {"COMPUTE_YIELD_TO_OCMRI": url}, [],
+    )
