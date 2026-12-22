@@ -94,6 +94,16 @@ _NOT_SECRET_SUFFIXES = ("_FILE", "_PATH", "_PUBLIC_KEY", "_DIR", "_URL")
 _SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS)")
 
 
+def is_credential_setting_name(name: str) -> bool:
+    """True when a settings field name looks like a credential (…_KEY, …_TOKEN, …_SECRET, …_PASSWORD).
+
+    Names ending in a file, path, directory, URL or public-key suffix are not
+    credentials. ``api/settings_exposure.py`` masks settings by this test too.
+    """
+    upper = str(name).upper()
+    return bool(_SECRET_NAME.search(upper)) and not upper.endswith(_NOT_SECRET_SUFFIXES)
+
+
 def secret_values_from_settings(settings: object) -> list[str]:
     """Every string setting whose field name looks like a credential (…_KEY, …_TOKEN, …_SECRET, …_PASSWORD).
 
@@ -110,7 +120,7 @@ def secret_values_from_settings(settings: object) -> list[str]:
         fields = {k: getattr(settings, k, None) for k in dir(settings) if k.isupper()}
     values = [
         v for k, v in fields.items()
-        if isinstance(v, str) and _SECRET_NAME.search(k) and not k.endswith(_NOT_SECRET_SUFFIXES)
+        if isinstance(v, str) and is_credential_setting_name(k)
     ]
     # Not credential-named, but sensitive.
     values.append(getattr(settings, "JQUANTS_EMAIL", "") or "")

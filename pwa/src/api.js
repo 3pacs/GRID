@@ -703,9 +703,6 @@ class GRIDApi {
 
     // Config
     async getConfig() { return this._fetch('/api/v1/config'); }
-    async updateConfig(data) {
-        return this._fetch('/api/v1/config', { method: 'PUT', body: JSON.stringify(data) });
-    }
     async getSources() { return this._fetch('/api/v1/config/sources'); }
     async updateSource(id, data) {
         return this._fetch(`/api/v1/config/sources/${id}`, {
