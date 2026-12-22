@@ -1,0 +1,5 @@
+- 2026-12-22 claude, branch `claude/setup-agents-paper-expectancy-20261222`, base origin/main 5d5de422 (trading and tests; nothing run on any server):
+  - Setup-hunting agents, phase 0: the setup agents will paper trade through `trading/paper_engine.py`, whose kill check killed a strategy for a win rate below 40 % after 20 trades. Under the owner rule (judge by expectancy, 2026-11-07) a fly-style setup that wins 25 % of the time but earns per trade would have been killed. The win-rate rule is replaced by `expectancy_kill_reason`: killed only when mean per-trade return + 1.645 standard errors is below zero (n >= 20 closed trades with `pnl_pct`). The drawdown (5 %) and capital (90 %) guards are unchanged and checked first.
+  - Strategies already KILLED under the old rule stay KILLED; nothing is revived.
+  - Verified: new `tests/test_paper_engine_expectancy_kill.py`; `tests/test_signal_executor_defects.py` (its close-and-kill fake now answers the `pnl_pct` read), rotation, hold-days, labels and robinhood wiring tests pass locally (163); ruff with CI's rule set clean. PostgreSQL tests not run locally (CI).
+  - Left: nothing in this PR. Deploy is Anik's step.
