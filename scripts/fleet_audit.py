@@ -24,6 +24,12 @@ from typing import Any
 
 import requests
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from utils.coordinator_auth import request_kwargs as _coordinator_request_kwargs  # noqa: E402
+
+#: ``{"auth": signer}`` when this process has a coordinator key (a reader key
+#: is enough), else ``{}`` (docs/security/compute-coordinator-auth.md).
+COORDINATOR_AUTH = _coordinator_request_kwargs()
 
 DEFAULT_COORDINATOR = os.getenv("GRID_COORDINATOR_URL", "http://100.75.185.36:8100")
 DEFAULT_HOSTS = ("grid-svr", "gridz4", "koala", "redbox", "ocr-node", "forge", "z400", "panda")
@@ -263,7 +269,7 @@ def probe_ssh_host(host: str, timeout: float) -> HostSnapshot:
 
 
 def get_json(base_url: str, path: str, timeout: float) -> dict[str, Any] | list[dict[str, Any]]:
-    response = requests.get(f"{base_url.rstrip('/')}{path}", timeout=timeout)
+    response = requests.get(f"{base_url.rstrip('/')}{path}", timeout=timeout, **COORDINATOR_AUTH)
     response.raise_for_status()
     return response.json()
 

@@ -866,6 +866,26 @@ class Settings(BaseSettings):
     # band and every Boogerbots job had to declare that it yielded.
     COMPUTE_YIELD_TO_OCMRI: bool = False
 
+    # Compute coordinator sign-in (utils/coordinator_auth.py; design, threat
+    # model and rollout in docs/security/compute-coordinator-auth.md).
+    # off = no checks (behaviour before the design); report = check, count and
+    # log every request but refuse none; enforce = refuse unsigned, mis-signed,
+    # out-of-role and off-network requests. Any other value counts as enforce.
+    COMPUTE_COORDINATOR_AUTH_MODE: str = "off"
+    # Coordinator host only: path to the JSON keyring (owner grid, mode 0600).
+    # Re-read whenever the file changes, so rotating a secret needs no restart.
+    COMPUTE_COORDINATOR_KEYRING: str = ""
+    # Source addresses the coordinator accepts once sign-in is on: loopback and
+    # the tailnet. Plain LAN addresses are refused.
+    COMPUTE_COORDINATOR_ALLOWED_NETWORKS: str = (
+        "127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48"
+    )
+    COMPUTE_COORDINATOR_MAX_SKEW_SECONDS: int = 60
+    # Every caller (worker, producer, assimilator, operator tools): this
+    # process's key id and secret. Empty = send unsigned, as before.
+    COMPUTE_COORDINATOR_KEY_ID: str = ""
+    COMPUTE_COORDINATOR_SECRET: str = ""
+
     # Robinhood crypto trading — official key-signed Crypto Trading API
     # (trading/robinhood.py). Dry-run until ROBINHOOD_LIVE_TRADING=true.
     # Generate the keypair with `python -m trading.robinhood keygen`; the

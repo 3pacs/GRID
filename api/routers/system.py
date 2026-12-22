@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.routing import iter_route_contexts
 from loguru import logger as log
 from sqlalchemy import text
@@ -1594,7 +1595,16 @@ _SECRET_FIELDS = {
     "OPENAI_API_KEY", "GRID_MASTER_PASSWORD_HASH", "GRID_JWT_SECRET",
     "POLYMARKET_API_KEY", "POLYMARKET_PRIVATE_KEY", "KALSHI_PASSWORD",
     "AGENTS_OPENAI_API_KEY", "AGENTS_ANTHROPIC_API_KEY",
-    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD",
+    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD", "COMPUTE_COORDINATOR_SECRET",
+}
+
+# Compute coordinator sign-in settings (docs/security/compute-coordinator-auth.md):
+# readable, but not writable through POST /settings, so the API cannot switch
+# the coordinator's sign-in off or point it at another keyring.
+_COORDINATOR_AUTH_FIELDS = {
+    "COMPUTE_COORDINATOR_AUTH_MODE", "COMPUTE_COORDINATOR_KEYRING",
+    "COMPUTE_COORDINATOR_ALLOWED_NETWORKS", "COMPUTE_COORDINATOR_MAX_SKEW_SECONDS",
+    "COMPUTE_COORDINATOR_KEY_ID", "COMPUTE_COORDINATOR_SECRET",
 }
 
 
@@ -1615,6 +1625,54 @@ def get_settings(
     return {"settings": result}
 
 
+_SETTINGS_WRITE_BLOCKED = _SECRET_FIELDS | _COORDINATOR_AUTH_FIELDS | {
+    "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD",
+}
+_ENV_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+#: Characters bash (scripts ``source .env``), systemd ``EnvironmentFile`` and
+#: python-dotenv all read literally. No space, quote, ``$``, backtick,
+#: backslash, ``#``, ``;``, ``&``, ``|``, ``<``, ``>``, parentheses or line break.
+_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@,+=%-]*")
+
+
+def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Split a POST /settings payload into writable ``.env`` lines and refusals.
+
+    An allowlist, not a denylist: a key must be an upper-case declared setting
+    that is not blocked. The settings loader matches ``.env`` names without
+    regard to case, so ``db_password`` or `` DB_PASSWORD`` would otherwise set
+    a blocked field. A value may hold only characters every ``.env`` reader
+    takes literally: several scripts ``source`` the file in bash, where a
+    space, ``$(...)`` or a quote would run or reshape a command, and
+    python-dotenv expands ``${VAR}``, which would copy a secret into a field
+    that ``GET /settings`` shows.
+    """
+    from config import settings
+
+    fields = type(settings).model_fields
+    updates: dict[str, str] = {}
+    refused: list[dict[str, str]] = []
+    for key, value in payload.items():
+        if key == "settings":
+            continue
+        if not isinstance(key, str) or not _ENV_KEY_RE.fullmatch(key):
+            refused.append({"key": str(key)[:80], "reason": "not an upper-case setting name"})
+        elif key not in fields:
+            refused.append({"key": key, "reason": "not a known setting"})
+        elif key in _SETTINGS_WRITE_BLOCKED:
+            refused.append({"key": key, "reason": "not writable through the API"})
+        else:
+            text = "" if value is None else str(value)
+            if not _ENV_VALUE_RE.fullmatch(text):
+                refused.append({
+                    "key": key,
+                    "reason": "value may hold only letters, digits and _ . / : @ , + = % -",
+                })
+            else:
+                updates[key] = text
+    return updates, refused
+
+
 @router.post("/settings")
 def update_settings(
     payload: dict,
@@ -1626,9 +1684,9 @@ def update_settings(
     Restart is required for changes to take effect.
     """
 
-    blocked = _SECRET_FIELDS | {"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"}
-    updates = {k: v for k, v in payload.items() if k not in blocked and k != "settings"}
-
+    updates, refused = settings_updates(payload)
+    if refused:
+        raise HTTPException(status_code=400, detail={"refused": refused})
     if not updates:
         return {"status": "no_changes", "message": "No updatable fields provided"}
 
