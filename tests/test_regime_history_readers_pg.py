@@ -118,9 +118,10 @@ def test_baseline_context_carries_the_regime_past_a_failed_read(engine: Engine, 
     monkeypatch.setattr(baseline, "engine", engine)
     _label(engine, MON, "GROWTH", written=_at(MON))
     _label(engine, TUE, "FRAGILE", written=_at(TUE), confidence=0.71, data_as_of=MON)
-    # The scratch schema has no ``signals`` table, so the read before this one fails and must not take it down.
+    # The scratch schema has no signal or gamma table, so the reads around this one fail and must not take it down.
     assert baseline.get_grid_context("SPY") == (
-        "LATEST REGIME: FRAGILE (conf=71%, label for 2026-12-15, computed from data through 2026-12-14)"
+        "LATEST REGIME: FRAGILE (conf=71%, label for 2026-12-15, computed from data through 2026-12-14)\n"
+        "DEALER GAMMA: not available (the read failed)"
     )
     _label(engine, WED, "CRISIS", written=_at(WED), confidence=None)
     assert "CRISIS (conf=unknown, label for 2026-12-16, computed from data through an unrecorded date)" in (

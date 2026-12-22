@@ -1762,6 +1762,27 @@ class Resolver:
         return df
 
 
+def _parse_bound(value: str) -> date | datetime:
+    """Read a ``--since`` / ``--until`` value: a date, or an ISO timestamp.
+
+    ``main`` prints its RETRY lines from ``failed_ranges``, whose bounds are
+    timestamps with an offset, so the command line has to take them back. A
+    bare date stays a date; ``resolve_range`` reads it as 00:00 UTC, and a
+    timestamp without an offset as UTC.
+    """
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a date (YYYY-MM-DD) or an ISO timestamp "
+            "(YYYY-MM-DDTHH:MM:SS+00:00)"
+        ) from None
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point: ad-hoc resolution, bounded backfills, dry runs."""
     parser = argparse.ArgumentParser(
@@ -1784,13 +1805,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--since",
-        help="Resolve raw rows pulled on/after this date (YYYY-MM-DD). "
+        "--since", type=_parse_bound,
+        help="Resolve raw rows pulled at or after this date (YYYY-MM-DD, "
+             "00:00 UTC) or ISO timestamp, as printed on a RETRY line. "
              "Walks the range in --chunk-days slices.",
     )
     parser.add_argument(
-        "--until",
-        help="Exclusive upper bound (YYYY-MM-DD). Defaults to now.",
+        "--until", type=_parse_bound,
+        help="Exclusive upper bound, read the same way. Defaults to now.",
     )
     parser.add_argument(
         "--chunk-days", type=int, default=DEFAULT_BACKFILL_CHUNK_DAYS,
@@ -1830,8 +1852,8 @@ def main(argv: list[str] | None = None) -> int:
     resolver = Resolver(db_engine=get_engine())
     if args.since:
         summary = resolver.resolve_range(
-            since=date.fromisoformat(args.since),
-            until=date.fromisoformat(args.until) if args.until else None,
+            since=args.since,
+            until=args.until,
             chunk_days=args.chunk_days,
             workers=args.workers,
             dry_run=args.dry_run,
