@@ -36,7 +36,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.compute_job_producer import DEFAULT_COORDINATOR
+from scripts.compute_job_producer import COORDINATOR_AUTH, DEFAULT_COORDINATOR
 
 #: The coordinator's VALID_TRANSITIONS allow CANCELLED only from these.
 CANCELLABLE_STATES = ("CREATED", "QUEUED")
@@ -139,7 +139,7 @@ def fetch_candidates(
     if ids:
         jobs = []
         for job_id in ids:
-            response = get(f"{coordinator}/jobs/{job_id}", timeout=15)
+            response = get(f"{coordinator}/jobs/{job_id}", timeout=15, **COORDINATOR_AUTH)
             if response.status_code == 404:
                 continue
             response.raise_for_status()
@@ -151,7 +151,7 @@ def fetch_candidates(
         params = {"state": state, "limit": fetch_limit}
         if job_type:
             params["job_type"] = job_type
-        response = get(f"{coordinator}/jobs", params=params, timeout=30)
+        response = get(f"{coordinator}/jobs", params=params, timeout=30, **COORDINATOR_AUTH)
         response.raise_for_status()
         batch = response.json()
         truncated = truncated or len(batch) >= fetch_limit
@@ -171,7 +171,8 @@ def cancel_jobs(
     for job_id in job_ids:
         try:
             response = post(
-                f"{coordinator}/jobs/{job_id}/cancel", params={"reason": reason}, timeout=15
+                f"{coordinator}/jobs/{job_id}/cancel", params={"reason": reason}, timeout=15,
+                **COORDINATOR_AUTH,
             )
             response.raise_for_status()
             cancelled.append(job_id)

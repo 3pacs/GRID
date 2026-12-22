@@ -14,6 +14,12 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from utils.coordinator_auth import request_kwargs as _coordinator_request_kwargs
+
+#: ``{"auth": signer}`` when this process has a coordinator key, else ``{}``
+#: (docs/security/compute-coordinator-auth.md). Built once: a half-set key fails at start.
+COORDINATOR_AUTH = _coordinator_request_kwargs()
+
 DEFAULT_COORDINATOR = "http://100.75.185.36:8100"
 
 
@@ -187,7 +193,7 @@ def parse_compute_inputs(payload: dict) -> tuple[list[int], list[int]]:
 
 
 def discover_compute_inputs(coordinator: str) -> tuple[list[int], list[int]]:
-    response = requests.get(f"{coordinator}/metadata/compute-inputs", timeout=15)
+    response = requests.get(f"{coordinator}/metadata/compute-inputs", timeout=15, **COORDINATOR_AUTH)
     response.raise_for_status()
     return parse_compute_inputs(response.json())
 
@@ -224,7 +230,7 @@ def discover_feature_ids(limit=10) -> list[int]:
 
 
 def get_json(coordinator: str, path: str):
-    response = requests.get(f"{coordinator}{path}", timeout=15)
+    response = requests.get(f"{coordinator}{path}", timeout=15, **COORDINATOR_AUTH)
     response.raise_for_status()
     return response.json()
 
@@ -246,7 +252,7 @@ def existing_queued_jobs(coordinator: str) -> int:
 
 
 def post_job(coordinator: str, payload: dict) -> dict:
-    response = requests.post(f"{coordinator}/jobs", json=payload, timeout=20)
+    response = requests.post(f"{coordinator}/jobs", json=payload, timeout=20, **COORDINATOR_AUTH)
     response.raise_for_status()
     return response.json()
 
