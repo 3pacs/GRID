@@ -55,7 +55,7 @@ REPO = Path(__file__).resolve().parent.parent
 BASELINE_PATH = Path(__file__).with_name("sql_fstring_baseline.json")
 
 # Lower this when entries go. Never raise it.
-BASELINE_CEILING = 310
+BASELINE_CEILING = 304
 
 # What a baseline entry may say about its site.
 REVIEW_KINDS = {
@@ -66,6 +66,8 @@ REVIEW_KINDS = {
     "checked-name": "a table or column name that is checked against a fixed list first",
     "internal-name": "a table, column or timeout given by the calling code or an operator, not by a request",
     "as-text": "a value is inserted as text rather than bound; bind it when the file is next touched",
+    "cypher": "a Cypher query for Apache AGE, which must be inline text; its values are bound through "
+              "execute_cypher, and a query that holds a quoted value is refused (store/graph.py)",
 }
 
 # Callee name -> position of its SQL argument.
