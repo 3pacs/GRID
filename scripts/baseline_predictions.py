@@ -168,6 +168,7 @@ def get_grid_context(ticker: str) -> str:
             log.debug("BaselinePred: signals query failed for {t}: {e}", t=ticker, e=str(exc))
 
         # Dealer gamma / options data
+        gamma_missing = "no dealer_gex_daily reading for this ticker"
         try:
             gamma = conn.execute(text("""
                 SELECT obs_date, gex_regime, net_gex_usd_m, gamma_flip_strike, spot_price, provenance
@@ -188,6 +189,7 @@ def get_grid_context(ticker: str) -> str:
         except Exception as exc:
             conn.rollback()
             log.debug("BaselinePred: dealer gamma query failed for {t}: {e}", t=ticker, e=str(exc))
+            gamma_missing = "the read failed"
 
         # Regime
         try:
@@ -266,7 +268,7 @@ def get_grid_context(ticker: str) -> str:
 
     # The dealer_gex_daily writer covers SPY only, so say so instead of leaving the section out.
     if not any(part.startswith("DEALER GAMMA") for part in context_parts):
-        context_parts.append("DEALER GAMMA: not available (no dealer_gex_daily reading for this ticker)")
+        context_parts.append(f"DEALER GAMMA: not available ({gamma_missing})")
     return "\n".join(context_parts)
 
 
