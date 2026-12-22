@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MarketDiary from '../views/MarketDiary.jsx';
 import { api } from '../api.js';
@@ -113,6 +113,29 @@ describe('MarketDiary view async data', () => {
 
         expect(await screen.findByText('No diary entry for 2026-09-01')).toBeInTheDocument();
         expect(screen.queryByText('Diary entry for 2026-09-01 unavailable')).not.toBeInTheDocument();
+    });
+
+    it('ignores a retry that finishes after another date was picked', async () => {
+        const now = new Date();
+        const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const [first, second] = [`${month}-15`, `${month}-14`];
+        api.getDiaryList.mockResolvedValue({ entries: [{ date: first }, { date: second }] });
+        api.getDiaryEntry.mockResolvedValueOnce({ error: 'store down' });
+
+        render(<MarketDiary />);
+
+        expect(await screen.findByText(`Diary entry for ${first} unavailable`)).toBeInTheDocument();
+        const slowRetry = deferred();
+        api.getDiaryEntry.mockImplementationOnce(() => slowRetry.promise);
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        api.getDiaryEntry.mockResolvedValueOnce({ date: second, content: 'The second day.' });
+        fireEvent.click(screen.getByRole('button', { name: '14' }));
+        expect(await screen.findByText('The second day.')).toBeInTheDocument();
+
+        await act(async () => { slowRetry.resolve({ error: 'store down' }); });
+        expect(screen.getByText('The second day.')).toBeInTheDocument();
+        expect(screen.queryByText(/Diary entry for .* unavailable/)).not.toBeInTheDocument();
     });
 
     it('shows a failed search as a failure, not as 0 results', async () => {

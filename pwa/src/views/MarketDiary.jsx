@@ -5,6 +5,7 @@ import { shared, colors } from '../styles/shared.js';
 import ViewHelp from '../components/ViewHelp.jsx';
 import { formatMonthYear, formatLongDate, formatDateTime } from '../utils/formatTime.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
 import { requireApi } from '../utils/apiResult.js';
@@ -394,31 +395,38 @@ export default function MarketDiary() {
         return list;
     }, { fallback: [] });
 
-    // Load selected entry
+    // Load selected entry. Also what Retry runs, so a new date can be picked while one is in flight.
+    const startEntryRequest = useLatestRequest();
     const loadEntry = useCallback(() => {
-        if (!selectedDate) return undefined;
-        let cancelled = false;
+        if (!selectedDate) return;
+        const isLatest = startEntryRequest();
         setEntryLoading(true);
         setEntryError(null);
         requireApi(api.getDiaryEntry(selectedDate), { label: 'Diary entry' })
-            .then(data => { if (!cancelled) setCurrentEntry(data); })
+            .then(data => { if (isLatest()) setCurrentEntry(data); })
             .catch(err => {
-                if (cancelled) return;
+                if (!isLatest()) return;
                 setCurrentEntry(null);
                 if (err.message !== NO_ENTRY_FOR_DATE) setEntryError(err);
             })
-            .finally(() => { if (!cancelled) setEntryLoading(false); });
-        return () => { cancelled = true; };
-    }, [selectedDate]);
-    useEffect(loadEntry, [loadEntry]);
+            .finally(() => { if (isLatest()) setEntryLoading(false); });
+    }, [selectedDate, startEntryRequest]);
+    useEffect(() => { loadEntry(); }, [loadEntry]);
 
+    const startSearch = useLatestRequest();
     const handleSearch = useCallback(() => {
+        const isLatest = startSearch();
         setSearchError(null);
         if (!searchTerm.trim()) { setSearchResults(null); return; }
         requireApi(api.searchDiary(searchTerm), { label: 'Diary search' })
-            .then(data => setSearchResults(data.results || []))
-            .catch(err => { setSearchResults(null); setSearchError(err); });
-    }, [searchTerm]);
+            .then(data => { if (isLatest()) setSearchResults(data.results || []); })
+            .catch(err => {
+                if (!isLatest()) return;
+                setSearchResults(null);
+                setSearchError(err);
+            });
+    }, [searchTerm, startSearch]);
+    const clearSearch = () => { startSearch(); setSearchResults(null); };
 
     const handleGenerate = useCallback(() => {
         setGenerating(true);
@@ -492,7 +500,7 @@ export default function MarketDiary() {
                     {searchResults.map(r => (
                         <div
                             key={r.date}
-                            onClick={() => { setSelectedDate(r.date); setSearchResults(null); }}
+                            onClick={() => { setSelectedDate(r.date); clearSearch(); }}
                             style={{
                                 ...s.listItem,
                                 background: r.date === selectedDate ? `${colors.accent}10` : 'none',
@@ -597,7 +605,7 @@ export default function MarketDiary() {
                     {searchResults !== null && (
                         <button
                             style={{ ...s.searchBtn, background: colors.border }}
-                            onClick={() => { setSearchResults(null); setSearchTerm(''); }}
+                            onClick={() => { clearSearch(); setSearchTerm(''); }}
                         >CLEAR</button>
                     )}
                     <button

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../api.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
 import { optionalApi, requireApi } from '../utils/apiResult.js';
@@ -549,7 +550,9 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
   }, { fallback: null });
 
   // Load detail for selected company node
+  const startDetailRequest = useLatestRequest();
   const handleSelectNode = useCallback(async (node) => {
+    const isLatest = startDetailRequest();
     setSelectedNode(node);
     setNodeDetailError(null);
     if (node.type === 'company' && node.ticker) {
@@ -557,15 +560,16 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
         const detail = await requireApi(
           api.get(`/api/v1/intelligence/influence?ticker=${node.ticker}`), { label: `${node.ticker} detail` },
         );
-        setNodeDetail(detail);
+        if (isLatest()) setNodeDetail(detail);
       } catch (err) {
+        if (!isLatest()) return;
         setNodeDetail(null);
         setNodeDetailError(err);
       }
     } else {
       setNodeDetail(null);
     }
-  }, []);
+  }, [startDetailRequest]);
 
   useEffect(() => {
     const targetTicker = routeTicker(selectedTicker);

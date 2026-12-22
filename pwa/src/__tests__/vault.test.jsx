@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Vault from '../views/Vault.jsx';
 import { api } from '../api.js';
@@ -110,6 +110,22 @@ describe('Vault view async data', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
         expect(await screen.findByText('0 search results')).toBeInTheDocument();
         expect(screen.queryByText('Vault search unavailable')).not.toBeInTheDocument();
+    });
+
+    it('ignores an activity log that arrives after another note was picked', async () => {
+        const note = (id, title) => ({ id, title, domain: 'pipeline', status: 'inbox', vault_path: `pipeline/${id}.md` });
+        api.vaultNotes.mockResolvedValue({ notes: [note('n1', 'First idea'), note('n2', 'Second idea')], total: 2 });
+        let finishFirst;
+        api.vaultActions.mockImplementation((id) => (
+            id === 'n1' ? new Promise((resolve) => { finishFirst = resolve; }) : Promise.resolve({ actions: [] })
+        ));
+
+        render(<Vault />);
+        fireEvent.click(await screen.findByText('First idea'));
+        fireEvent.click(screen.getByText('Second idea'));
+        await act(async () => { finishFirst(FAILED); });
+
+        expect(screen.queryByText('Activity log unavailable')).not.toBeInTheDocument();
     });
 
     it('says the activity log failed for the selected note', async () => {

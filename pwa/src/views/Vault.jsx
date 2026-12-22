@@ -5,6 +5,7 @@ import {
     RefreshCw, FileText, Activity
 } from 'lucide-react';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
 import { optionalApi, requireApi } from '../utils/apiResult.js';
@@ -53,19 +54,22 @@ export default function Vault() {
         { fallback: null, deps: [domain, status] }
     );
 
+    const startSearch = useLatestRequest();
     const handleSearch = async () => {
+        const isLatest = startSearch();
         setSearchError(null);
         if (!searchQuery.trim()) { setSearchResults(null); return; }
         try {
             const data = await requireApi(api.vaultSearch(searchQuery, domain), { label: 'Vault search' });
-            setSearchResults(data.results || []);
+            if (isLatest()) setSearchResults(data.results || []);
         } catch (err) {
+            if (!isLatest()) return;
             setSearchResults(null);
             setSearchError(err);
         }
     };
 
-    const clearSearch = () => { setSearchResults(null); setSearchError(null); };
+    const clearSearch = () => { startSearch(); setSearchResults(null); setSearchError(null); };
 
     const handleStatusChange = async (noteId, newStatus) => {
         await api.vaultChangeStatus(noteId, newStatus);
@@ -81,9 +85,12 @@ export default function Vault() {
         setSyncing(false);
     };
 
+    const startActionsRequest = useLatestRequest();
     const selectNote = async (note) => {
+        const isLatest = startActionsRequest();
         setSelectedNote(note);
         const { value, error: loadError } = await optionalApi(api.vaultActions(note.id), { label: 'Activity log' });
+        if (!isLatest()) return;
         setActions(value?.actions || []);
         setActionsError(loadError);
     };
