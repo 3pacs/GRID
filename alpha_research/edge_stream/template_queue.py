@@ -21,4 +21,11 @@ QUEUE: tuple[dict, ...] = (
     {"family": "IM1", "group": "fx", "instruments": ("FXE", "FXY", "UUP"), "lane": "history"},
     {"family": "IM1", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
     {"family": "EC1", "group": "sp500_events", "instruments": SP500_20251231, "lane": "history"},
+    # 2026-12-16 X-post studies (Agent-TODO-GRID): every one forward only, SPY/QQQ/IWM history being spent
+    {"family": "RS1", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
+    {"family": "RS2", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
+    {"family": "OE1", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
+    {"family": "DP1", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
+    {"family": "SK1", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
+    {"family": "SK2", "group": "us_equity_index", "instruments": ("SPY", "QQQ", "IWM"), "lane": "forward"},
 )

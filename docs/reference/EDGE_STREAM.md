@@ -47,6 +47,29 @@ Look reports: `looks/<registration sha[:16]>.json` (0444, schema `edge-look-repo
 |---|---|---|---|
 | IM1 | last half hour in the direction of the prior close → 10:00 move | Polygon minute bars | history per group, then forward on SPY/QQQ/IWM |
 | EC1 | an earnings reaction the market's own move hid: long when the stock beat SPY by ≥ 2 % on a day SPY fell ≥ 0.75 %, short on the mirror; in at the next open, out at the close 15 sessions later, SPY-hedged at equal notional | SEC EDGAR 8-K Item 2.02 (acceptance time) + Polygon daily bars | history 2026-01-02 → registration day, 490 S&P 500 names (`universe.py`) |
+| RS1 / RS2 | the session's first 5-minute bar whose range is ≥ 3× its clock slot's median over the prior 60 sessions: fade it (RS1) or follow it (RS2), in at the next bar's open, out 30 min later | Polygon minute bars + 60 prior sessions (`kind = "window"`) | forward, SPY/QQQ/IWM |
+| OE1 | at 10:30 ET a run from the open beyond the 80th percentile of the prior 60 sessions' 10:30 runs: bet it comes back, out at 15:55 | Polygon minute bars + 60 prior sessions (`kind = "window"`) | forward, SPY/QQQ/IWM |
+| DP1 | FINRA short-volume ratio, 5 newest known vs the 5 before, against the 50-session trend: long on rising demand below trend, short on falling demand above it; 5-session hold | Polygon daily bars + GRID series (`kind = "daily"`) | forward, SPY/QQQ/IWM |
+| SK1 | Cboe SKEW 5-observation change in its prior-252 tails: long on sharp flattening, short on sharp steepening; 5-session hold | Polygon daily bars + GRID series (`kind = "daily"`) | forward, SPY/QQQ/IWM |
+| SK2 | Cboe equity put/call in its prior-60 tails against the 50-session trend: short on a put spike below trend, long on a collapse above it; 5-session hold | Polygon daily bars + GRID series (`kind = "daily"`) | forward, SPY/QQQ/IWM |
+
+The six above come from the 2026-12-16 X-post research items (vault `Agent-TODO-GRID`). SPY/QQQ/IWM history is
+spent at every horizon (`policy.PRIOR_CONSUMPTION`), so each is forward only, beside IM1's forward test (a
+different family on the same group may run beside it; `ledger.conflicts`), with `forward_n_target_sessions` 250.
+
+**Daily-signal families** (`kind = "daily"`) decide at 15:30 ET from closes to the prior session and from GRID
+series GRID had *pulled* by that instant (`series.GridSeriesSource` → `store.observations.read_window_known_at`
+with `as_of_ts`; latest vintage pulled by then). Measured 2026-12-17: FINRA's ratio for day t is often first
+pulled after t+1's close and Cboe SKEW after t+1's open, so a next-open entry would act on numbers GRID did not
+hold. Entry is the decision day's closing auction, exit the close 5 sessions later, one position per
+instrument; trades resampled by ISO week of entry. A session whose cash close is at or before the decision instant (the 13:00 early closes) has no entry: its auction is over before the inputs are read. The look manifest holds every observation each decision read, with the pull instant of its vintage, and a per-day hash of that list. `series` is in `EVALUATION_MODULES`. The cycle defers (seals
+nothing) when griddb cannot be read. GRID's own `iv_skew` is not used: its method changed after 2026-11-19.
+
+**Window families** (`kind = "window"`) get the prior `lookback_sessions` sessions' minute bars as rule input
+(`window_trade(history, bars, …)`); G11 measures them on ~60 sessions before the window (`PREWINDOW_DAYS_WINDOW`).
+
+**Hash isolation by base class.** A family's hash leaves out every class on another family's MRO that is not on
+its own, so RS1/RS2's `_RangeSpike` and DP1/SK1/SK2's `_DailySignal` abandon only their own families when changed.
 
 EC1 notes: trades are resampled by ISO week of entry (holds overlap); costs are four per-side floors plus a 2 %/yr
 carry on the short leg; the years before 2026 are reserved for the D0 research contract's own earnings test
