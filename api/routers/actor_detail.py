@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from loguru import logger as log
 from sqlalchemy import text
+from store.institutional_holdings import REPORTED_HOLDINGS
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.auth import require_auth
@@ -311,8 +312,8 @@ def _top_holders(engine: Any, ticker: str, limit: int = 10) -> list[dict[str, An
                 return []
             rows = conn.execute(text(
                 "SELECT holder_name, shares_held, value_usd, report_date "
-                "FROM institutional_holdings WHERE ticker = :t "
-                "AND report_date = (SELECT MAX(report_date) FROM institutional_holdings "
+                "FROM " + REPORTED_HOLDINGS + " WHERE ticker = :t "
+                "AND report_date = (SELECT MAX(report_date) FROM " + REPORTED_HOLDINGS + " "
                 "                   WHERE ticker = :t) "
                 "ORDER BY shares_held DESC NULLS LAST LIMIT :lim"
             ), {"t": ticker, "lim": limit}).fetchall()

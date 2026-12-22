@@ -100,6 +100,7 @@ def main() -> int:
             "up_to_date": "CURR",
             "no_filing": "NOFL",
             "no_positions": "NOPO",
+            "withheld": "HELD",
             "error": "ERR ",
         }.get(r.status, "??? ")
         rep = r.filing.report_date if r.filing else "-"
@@ -107,6 +108,7 @@ def main() -> int:
             f"  [{tag}] {r.filer.key:24s} report={rep} "
             f"rows={r.rows_written} matched={r.positions_matched}/{r.positions_total}"
             + (f"  error={r.error}" if r.error else "")
+            + (f"  withheld={'; '.join(r.withheld)}" if r.withheld else "")
         )
 
     # Fail the run only if every single filer errored — "up_to_date" (no new

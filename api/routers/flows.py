@@ -16,6 +16,7 @@ from loguru import logger as log
 from sqlalchemy import text
 
 from api.auth import require_auth
+from store.institutional_holdings import REPORTED_HOLDINGS
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
 from api.dependencies import get_db_engine
 from utils.ttl_cache import TTLCache
@@ -1718,9 +1719,9 @@ def _build_sector_connections(
                 rows = conn.execute(
                     text(
                         "SELECT ticker, holder_name, shares_held "
-                        "FROM institutional_holdings "
+                        "FROM " + REPORTED_HOLDINGS + " "
                         "WHERE ticker IN (" + placeholders + ") "
-                        "AND report_date = (SELECT MAX(report_date) FROM institutional_holdings "
+                        "AND report_date = (SELECT MAX(report_date) FROM " + REPORTED_HOLDINGS + " "
                         "                   WHERE ticker IN (" + placeholders + "))"
                     ),
                     ticker_params,
