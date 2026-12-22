@@ -1,0 +1,8 @@
+- 2026-12-22 claude, branch `claude/todo-reads-tasks-20261222`, base origin/main 5d373f0d (API, orchestration, scripts and tests; nothing run on any server):
+  - `/intelligence/dashboard`: `overall_confidence` is null with `overall_confidence_reason` when nothing was measured (it answered 0.5). An empty cross-reference run and a source audit with no comparison no longer count as clean, so the live figure can move.
+  - `scripts/baseline_predictions.py::get_grid_context` read tables and columns that do not exist, so four sections were always missing. It now reads `signal_registry`, `dealer_gex_daily` and `signal_sources`. `pnl_pct` is already in percent and was shown 100 times too large.
+  - Prefect `run_puller` imported `ingestion.scheduler.get_puller_func`, which never existed. It now answers `unsupported`, and an ingest that ran no puller ends `incomplete` instead of `complete`. Pullers stay with SmartScheduler and `grid-scheduler`.
+  - Resolver `--since` and `--until` take the ISO timestamps its own RETRY lines print.
+  - The schema-fault classifier moved from `intelligence/entity_resolver.py` to `utils/query_failure.py`; its rules are unchanged.
+  - Verified: no fastapi or sqlalchemy in the authoring sandbox. The tests that need neither pass under small stubs; the PostgreSQL and API tests have not been run. CI decides.
+  - Left: a RETRY line does not repeat `--series-id` or `--obs-since`.

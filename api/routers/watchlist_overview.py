@@ -17,18 +17,10 @@ from api.routers.watchlist_helpers import (
     _fetch_live_price,
     _resolve_feature_names,
 )
-
-# One definition of "is this failure a schema fault?", not two. #477 and #479
-# spent two rounds removing exactly this bug class — a query naming a column
-# the live schema lacks, swallowed at a level nobody reads — and the classifier
-# they landed on lives in intelligence/entity_resolver.py. Importing it keeps
-# the two call sites in step when the SQLSTATE list grows; re-deriving it here
-# is how they drift. Module-level import is cheap: entity_resolver's own
-# imports are stdlib + loguru + sqlalchemy.
-from intelligence.entity_resolver import _log_query_failure
 from ingestion.retired_feeds import QUIVERQUANT
 from store.feature_ids import feature_ids
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
+from utils.query_failure import log_query_failure
 
 router = APIRouter(tags=["watchlist"])
 
@@ -156,7 +148,7 @@ def get_ticker_overview(
             # A failed SELECT aborts PostgreSQL's current transaction. Clear it
             # before independent options/regime/features reads on this connection.
             conn.rollback()
-            _log_query_failure(f"Overview price query for {ticker_upper}", exc)
+            log_query_failure(f"Overview price query for {ticker_upper}", exc)
 
         if not price_info:
             live = _fetch_live_price(ticker_upper)
@@ -193,7 +185,7 @@ def get_ticker_overview(
                 }
         except Exception as exc:
             conn.rollback()
-            _log_query_failure(f"Overview options query for {ticker_upper}", exc)
+            log_query_failure(f"Overview options query for {ticker_upper}", exc)
 
         # Regime
         try:
@@ -212,7 +204,7 @@ def get_ticker_overview(
                 }
         except Exception as exc:
             conn.rollback()
-            _log_query_failure("Overview regime query", exc)
+            log_query_failure("Overview regime query", exc)
 
         # Related features (recent values for context)
         try:
@@ -256,7 +248,7 @@ def get_ticker_overview(
             ]
         except Exception as exc:
             conn.rollback()
-            _log_query_failure(f"Overview related-features query for {ticker_upper}", exc)
+            log_query_failure(f"Overview related-features query for {ticker_upper}", exc)
 
     # ── Sector path (for capital-flow mini-chart) ────────────────
     try:
@@ -569,7 +561,7 @@ def get_ticker_quote(
             # A dead price query is why the ticker_pulse card silently fell
             # back to a live fetch for two months. At debug level, in
             # production, nothing recorded that it had happened at all.
-            _log_query_failure(f"Quote price query for {ticker_upper}", exc)
+            log_query_failure(f"Quote price query for {ticker_upper}", exc)
 
         try:
             opt = conn.execute(visible_sql(
@@ -582,7 +574,7 @@ def get_ticker_quote(
                 put_call_ratio, max_pain, iv_atm = opt[0], opt[1], opt[2]
         except Exception as exc:
             conn.rollback()
-            _log_query_failure(f"Quote options query for {ticker_upper}", exc)
+            log_query_failure(f"Quote options query for {ticker_upper}", exc)
 
         if ticker_upper == "SPY":
             try:
@@ -619,7 +611,7 @@ def get_ticker_quote(
                             )
             except Exception as exc:  # noqa: BLE001 - optional quote table must not break daily fallback
                 conn.rollback()
-                _log_query_failure("Quote SPY intraday query", exc)
+                log_query_failure("Quote SPY intraday query", exc)
 
     # Live fallback only when nothing is stored (kept off the hot path).
     if price is None:

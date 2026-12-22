@@ -21,48 +21,16 @@ import pytest
 # ---------------------------------------------------------------------------
 
 class TestRunPuller:
-    """Tests for the run_puller task."""
+    """run_puller says it cannot run a puller; it imports and pulls nothing."""
 
-    @patch("orchestration.tasks.time")
-    def test_puller_success(self, mock_time):
-        mock_time.time.side_effect = [0.0, 1.5]
-
-        mock_func = MagicMock(return_value={"rows_inserted": 42})
-        with patch("ingestion.scheduler.get_puller_func", return_value=mock_func, create=True):
-            from orchestration.tasks import run_puller
-            result = run_puller.fn("fred") if hasattr(run_puller, "fn") else run_puller("fred")
+    def test_puller_is_reported_as_not_run(self):
+        from orchestration.tasks import run_puller
+        result = run_puller.fn("fred") if hasattr(run_puller, "fn") else run_puller("fred")
 
         assert result["puller"] == "fred"
-        assert result["status"] == "success"
-        assert result["rows"] == 42
-
-    def test_puller_not_found(self):
-        with patch("ingestion.scheduler.get_puller_func", return_value=None, create=True):
-            from orchestration.tasks import run_puller
-            result = run_puller.fn("nonexistent") if hasattr(run_puller, "fn") else run_puller("nonexistent")
-
-        assert result["status"] == "not_found"
+        assert result["status"] == "unsupported"
         assert result["rows"] == 0
-
-    def test_puller_error(self):
-        def boom():
-            raise RuntimeError("API timeout")
-
-        with patch("ingestion.scheduler.get_puller_func", return_value=boom, create=True):
-            from orchestration.tasks import run_puller
-            result = run_puller.fn("bad_puller") if hasattr(run_puller, "fn") else run_puller("bad_puller")
-
-        assert result["status"] == "error"
-        assert "API timeout" in result["error"]
-
-    def test_puller_non_dict_result(self):
-        mock_func = MagicMock(return_value="ok")
-        with patch("ingestion.scheduler.get_puller_func", return_value=mock_func, create=True):
-            from orchestration.tasks import run_puller
-            result = run_puller.fn("simple") if hasattr(run_puller, "fn") else run_puller("simple")
-
-        assert result["status"] == "success"
-        assert result["rows"] == 0
+        assert "SmartScheduler" in result["error"]
 
 
 class TestResolveConflicts:
@@ -261,6 +229,31 @@ class TestIngestFlow:
         assert result["status"] == "complete"
         assert result["total_rows"] == 0
         mock_puller.assert_not_called()
+
+    def test_ingest_flow_whose_pullers_did_not_run_is_incomplete(self):
+        """The real run_puller: the flow used to say "complete" over all failures."""
+        from orchestration import flows
+
+        # Under Prefect a task call outside a flow run needs the plain function.
+        run_puller = getattr(flows.run_puller, "fn", flows.run_puller)
+        with patch("orchestration.flows.run_puller", run_puller), \
+             patch("orchestration.flows.resolve_conflicts", return_value={"status": "success", "resolved": 0}), \
+             patch("orchestration.flows.refresh_materialized_views", return_value={"status": "success"}), \
+             patch("orchestration.flows.emit_event", return_value=True) as mock_emit:
+            fn = flows.ingest_flow.fn if hasattr(flows.ingest_flow, "fn") else flows.ingest_flow
+            result = fn()
+
+        assert result["status"] == "incomplete"
+        event = mock_emit.call_args.args[1]
+        assert event["event_type"] == "ingest_incomplete"
+        assert event["pullers_run"] == 0
+
+    def test_every_puller_name_is_registered(self):
+        from ingestion.smart_scheduler import PULLER_REGISTRY
+        from orchestration.flows import ALTDATA_PULLERS, CRITICAL_PULLERS, MARKET_PULLERS
+
+        registered = {p["name"] for p in PULLER_REGISTRY}
+        assert set(CRITICAL_PULLERS + MARKET_PULLERS + ALTDATA_PULLERS) <= registered
 
 
 class TestScoreFlow:

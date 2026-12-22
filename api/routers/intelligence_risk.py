@@ -719,7 +719,10 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
     """Assemble a unified intelligence snapshot from all subsystems.
 
     Calls each intelligence module, catches failures individually so
-    partial data is still returned, and computes an overall confidence.
+    partial data is still returned, and computes an overall confidence
+    from the subsystems that measured something. When none did,
+    ``overall_confidence`` is ``None`` and ``overall_confidence_reason``
+    says why; the reason is ``None`` whenever there is a figure.
     """
     from datetime import datetime, timezone
 
@@ -730,7 +733,8 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
         "cross_ref": {"red_flags": [], "total_checks": 0},
         "source_audit": {"discrepancies": [], "single_points_of_failure": 0},
         "postmortems": {"recent_failures": [], "lessons": ""},
-        "overall_confidence": 0.5,
+        "overall_confidence": None,
+        "overall_confidence_reason": None,
         "narrative": "",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "errors": [],
@@ -770,9 +774,9 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
         }
 
         # Confidence contribution: high if many sources, strong convergence
-        if all_sources:
-            avg_trust = sum(s.get("trust_score", 0.5) for s in top_5) / len(top_5) if top_5 else 0.5
-            confidence_components.append(avg_trust)
+        scores = [s["trust_score"] for s in top_5 if s.get("trust_score") is not None]
+        if scores:
+            confidence_components.append(sum(scores) / len(scores))
         if convergence:
             confidence_components.append(min(0.9, 0.5 + 0.1 * len(convergence)))
     except Exception as exc:
@@ -842,9 +846,10 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             "summary": getattr(report, "summary", {}),
         }
 
-        # More red flags = lower confidence
-        flag_ratio = len(report.red_flags) / max(len(report.checks), 1)
-        confidence_components.append(max(0.2, 1.0 - flag_ratio * 2))
+        # More red flags = lower confidence. No checks is not a clean sheet.
+        if report.checks:
+            flag_ratio = len(report.red_flags) / len(report.checks)
+            confidence_components.append(max(0.2, 1.0 - flag_ratio * 2))
     except Exception as exc:
         log.warning("Dashboard: cross-ref module failed: {e}", e=str(exc))
         snapshot["errors"].append(f"cross_ref: {exc}")
@@ -867,7 +872,9 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             confidence_components.append(0.4)
         elif disc_count > 0:
             confidence_components.append(0.7)
-        else:
+        elif audit.get("recent_accuracy"):
+            # Sources were compared in the last day and none disagreed. With no
+            # comparison (or a failed read) there is nothing to be sure about.
             confidence_components.append(0.85)
     except Exception as exc:
         log.warning("Dashboard: source audit failed: {e}", e=str(exc))
@@ -907,13 +914,21 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             sum(confidence_components) / len(confidence_components), 3
         )
     else:
-        snapshot["overall_confidence"] = 0.5
+        failed = [e.split(":", 1)[0] for e in snapshot["errors"]]
+        snapshot["overall_confidence_reason"] = (
+            "no trust scores, lever events, cross-reference checks or source audits to score"
+            + (f" (failed: {', '.join(failed)})" if failed else "")
+        )
 
     # ── Narrative ────────────────────────────────────────────────────
     try:
         narrative_parts = []
         conf = snapshot["overall_confidence"]
-        if conf >= 0.7:
+        if conf is None:
+            narrative_parts.append(
+                f"System confidence was not measured: {snapshot['overall_confidence_reason']}."
+            )
+        elif conf >= 0.7:
             narrative_parts.append(
                 f"System confidence is HIGH at {conf:.0%}."
             )
@@ -1290,7 +1305,8 @@ async def get_intelligence_dashboard(
             "cross_ref": {"red_flags": [], "total_checks": 0},
             "source_audit": {"discrepancies": [], "single_points_of_failure": 0},
             "postmortems": {"recent_failures": [], "lessons": ""},
-            "overall_confidence": 0.5,
+            "overall_confidence": None,
+            "overall_confidence_reason": "dashboard build failed",
             "narrative": f"Dashboard build error: {exc}",
             "generated_at": None,
             "error": str(exc),
