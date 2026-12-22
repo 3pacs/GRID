@@ -221,8 +221,8 @@ def populate(engine: Any) -> dict[str, int]:
         ).fetchone()
         if not row or not row[0]:
             raise RuntimeError(
-                "institutional_holdings table missing — apply migration "
-                "migrations/0020_institutional_holdings.sql first."
+                "institutional_holdings table missing — run "
+                "`alembic upgrade head` first."
             )
 
         for (holder_name, cik), holdings in HOLDINGS.items():

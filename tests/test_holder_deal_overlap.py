@@ -3,11 +3,11 @@
 Requires a live PostgreSQL with the ``capital_flows``,
 ``institutional_holdings``, and ``holder_deal_overlap`` tables.
 Tests are skipped automatically if Postgres is not reachable or the
-tables are missing. schema.sql and the alembic revisions create neither
-``institutional_holdings`` nor ``holder_deal_overlap`` (they predate
-alembic), so on a database offered as disposable through
+tables are missing. schema.sql alone creates neither
+``institutional_holdings`` nor ``holder_deal_overlap`` (alembic does, in
+``holdings_tables_20261222``), so on a database offered as disposable through
 ``GRID_TEST_DB_URL`` the fixture applies the two SQL files production got
-them from. It creates nothing on any other database.
+them from where they are missing. It creates nothing on any other database.
 
 Each test uses unique ticker prefixes (``HDO_<uuid8>``) and filer
 prefixes so rows can't collide with production data. An autouse
