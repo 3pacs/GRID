@@ -1673,6 +1673,13 @@ def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]
     return updates, refused
 
 
+def env_file_path() -> str:
+    """The checkout's ``.env``, which ``POST /settings`` rewrites. Tests point it at a temp file."""
+    return os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
+    )
+
+
 @router.post("/settings")
 def update_settings(
     payload: dict,
@@ -1690,8 +1697,7 @@ def update_settings(
     if not updates:
         return {"status": "no_changes", "message": "No updatable fields provided"}
 
-    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
-    env_path = os.path.normpath(env_path)
+    env_path = env_file_path()
 
     # Read existing .env
     existing_lines: list[str] = []

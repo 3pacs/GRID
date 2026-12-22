@@ -911,6 +911,36 @@ def _worker_binding_check(principal: coord_auth.Principal, route: tuple[str, str
     return None
 
 
+JOB_OWNER_LOCK_SQL = "SELECT assigned_worker FROM compute_jobs WHERE id=%s FOR UPDATE"
+
+
+def enforce_job_owner(cur: Any, job_id: int, worker_id: int, route: tuple[str, str]) -> None:
+    """With sign-in on, the job must still be this worker's, under the row lock.
+
+    The guard's binding check runs before the endpoint, in its own short
+    transaction. Between the two, the reaper can requeue the job and another
+    worker can claim it. This repeats the check inside the endpoint's
+    transaction, after ``SELECT ... FOR UPDATE``, so a stale start or result
+    is refused (409) instead of moving or overwriting the new claim. ``off``
+    skips it, so the endpoint behaves as it did before sign-in existed.
+    ``report`` counts a mismatch and lets it through.
+    """
+    mode = auth_mode()
+    if mode == coord_auth.MODE_OFF:
+        return
+    cur.execute(JOB_OWNER_LOCK_SQL, (job_id,))
+    row = cur.fetchone()
+    if row is None:
+        return  # transition_job reports the missing job (404)
+    assigned = row["assigned_worker"] if isinstance(row, dict) else row[0]
+    if assigned == worker_id:
+        return
+    decision = coord_auth.Decision(False, 409, "job is no longer assigned to this worker")
+    _auth_report.record(mode, decision, route, None)
+    if mode == coord_auth.MODE_ENFORCE:
+        raise HTTPException(409, decision.reason)
+
+
 async def check_request_auth(request: Request, mode: str) -> None:
     route_obj = request.scope.get("route")
     template = getattr(route_obj, "path", None) or request.url.path
@@ -1198,10 +1228,14 @@ def claim_job(
 
 @app.post("/jobs/{job_id}/start")
 def start_job(job_id: int, worker_id: int):
-    with db_conn(autocommit=True) as conn:
+    # One transaction, so the owner check's row lock holds until the
+    # transition commits (in autocommit each statement released it).
+    with db_conn() as conn:
         cur = conn.cursor()
+        enforce_job_owner(cur, job_id, worker_id, coord_auth.START_ROUTE)
         transition_job(cur, job_id, JobState.IN_PROGRESS, "worker started execution", worker_id)
         cur.execute(worker_heartbeat_update_sql(), (worker_id,))
+        conn.commit()
     return {"status": "started", "job_id": job_id}
 
 
@@ -1234,6 +1268,7 @@ def complete_job(job_id: int, result: JobResult):
                      id=job_id, s=recorded)
             return {"status": "already_recorded", "job_id": job_id, "state": recorded}
 
+        enforce_job_owner(cur, job_id, result.worker_id, coord_auth.COMPLETE_ROUTE)
         if result.error:
             transition_job(cur, job_id, JobState.FAILED, result.error, result.worker_id)
             cur.execute("UPDATE compute_jobs SET error_message=%s WHERE id=%s", (result.error, job_id))

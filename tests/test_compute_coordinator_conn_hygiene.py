@@ -184,7 +184,7 @@ ENDPOINTS: list[tuple[str, bool, Callable[[], object]]] = [
     ("compute_inputs", False, lambda: coordinator.compute_inputs()),
     ("cancel_job", True, lambda: coordinator.cancel_job(1)),
     ("claim_job", False, lambda: coordinator.claim_job(1)),
-    ("start_job", True, lambda: coordinator.start_job(1, 1)),
+    ("start_job", False, lambda: coordinator.start_job(1, 1)),
     ("complete_job", False, lambda: coordinator.complete_job(
         1, coordinator.JobResult(job_id=1, worker_id=1))),
     ("validate_job", True, lambda: coordinator.validate_job(1)),

@@ -353,3 +353,35 @@ def test_worker_completes_only_jobs_assigned_to_it() -> None:
 
 def test_unknown_job_is_left_to_the_endpoint() -> None:
     assert binding(ca.COMPLETE_ROUTE, path={"job_id": "404"}, body={"job_id": 404, "worker_id": 3}) is None
+
+
+def test_replay_late_in_the_window_is_refused() -> None:
+    secret = new_secret()
+    now = [NOW]
+    v = verifier(keyring_doc(**{"producer": [secret]}), clock=lambda: now[0])
+    body = b'{"job_type": "BACKTEST", "name": "x"}'
+    headers = signed("producer", secret, "POST", "/jobs", body)
+    route = ("POST", "/jobs")
+    assert v.verify("POST", route, "/jobs", body, headers, "127.0.0.1").ok
+    now[0] = NOW + 59  # still inside the 60 s window, so the nonce must still be remembered
+    replay = v.verify("POST", route, "/jobs", body, headers, "127.0.0.1")
+    assert (replay.ok, replay.reason) == (False, "replayed nonce")
+    now[0] = NOW + 61  # past the window: refused for its timestamp, whatever the nonce store says
+    assert v.verify("POST", route, "/jobs", body, headers, "127.0.0.1").reason \
+        == "timestamp outside the allowed window"
+
+
+def test_key_id_is_part_of_the_signed_string() -> None:
+    """Two keys sharing one secret: a signature made as one does not verify as the other."""
+    shared = new_secret()
+    doc = {"keys": [
+        {"key_id": "audit", "roles": ["reader"], "secrets": [shared]},
+        {"key_id": "operator", "roles": ["operator"], "secrets": [shared]},
+    ]}
+    v = verifier(doc)
+    target = "/jobs/7/cancel"
+    headers = {**signed("audit", shared, "POST", target), ca.HEADER_KEY_ID: "operator"}
+    decision = v.verify("POST", ("POST", "/jobs/{job_id}/cancel"), target, b"", headers, "127.0.0.1")
+    assert (decision.ok, decision.reason) == (False, "bad signature")
+    canonical = ca.canonical_request("POST", target, "1", "a" * 32, "audit", b"")
+    assert b"\naudit\n" in canonical
