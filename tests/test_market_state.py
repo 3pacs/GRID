@@ -1,4 +1,4 @@
-"""intelligence.regime.market_state: the standardized daily market-state record (market-state/5).
+"""intelligence.regime.market_state: the standardized daily market-state record (market-state/6).
 
 Fixture: real ``raw_series`` + ``source_catalog`` on in-memory SQLite, every row backfilled by one pull (the way
 griddb looks), plus a few rows pulled later to prove a later publication never changes an earlier record.
@@ -90,7 +90,7 @@ CAL = {"cpi": [date(2025, 6, 11), date(2025, 7, 15)], "fomc": [date(2025, 6, 18)
 def test_record_is_complete_and_every_reading_is_standardized(engine):
     _seed(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/5" and st["baseline_rule"] == "trailing-robust/1"
+    assert st["rule"] == "market-state/6" and st["baseline_rule"] == "trailing-robust/1"
     assert st["freshness_rule"] == "max-age/1" and st["coverage"]["stale"] == 0
     missing = {k: v.get("reason") for k, v in st["variables"].items() if v["status"] != "ok"}
     # No vintages stored in this fixture: the three news variables are unavailable, not guessed. No DGS2 or KXFED
@@ -188,7 +188,7 @@ def test_storage_is_insert_only_unless_replace(engine):
     assert M.store_market_state(engine, st, replace=M.MarketStateReplacement("test: recompute", "test-run")) is True
     with engine.connect() as c:
         rows = c.execute(text("SELECT as_of_date, rule, record FROM market_state_daily")).fetchall()
-    assert len(rows) == 1 and rows[0][1] == "market-state/5"
+    assert len(rows) == 1 and rows[0][1] == "market-state/6"
     assert json.loads(rows[0][2])["as_of"] == AS_OF.isoformat()
 
 
