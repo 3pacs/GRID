@@ -211,6 +211,8 @@ def _url_like(token: str) -> list[str]:
     """Values a client could read as a URL although they hold no ``://``."""
     return [
         f"//user:{token}@example.test/p",
+        f"//example.test/{token}",
+        f"HTTPS:{token}",
         f"https:/\\example.test/{token}",
         f"https:{token}",
         f"mailto:{token}@example.test",
@@ -235,11 +237,13 @@ def test_url_like_values_without_scheme_slashes_fail_closed(monkeypatch, setting
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("raw", [f"h/v1/{secrets.token_hex(8)}", "h:99999", "https:x", "a b"])
-def test_a_url_setting_holds_only_an_origin_or_host_port(monkeypatch, raw: str) -> None:
-    monkeypatch.setattr(settings, "HERMES_BASE_URL", raw)
+@pytest.mark.parametrize("setting", ["HERMES_BASE_URL", "DB_HOST"])
+@pytest.mark.parametrize("raw", ["h/v1/grid-test-path", "h:99999", "https:x", "a b"])
+def test_a_url_setting_holds_only_an_origin_or_host_port(monkeypatch, setting: str, raw: str) -> None:
+    """…URL and …HOST names get the strict rule; parameters stay fixed so xdist workers agree."""
+    monkeypatch.setattr(settings, setting, raw)
     for shown in _reads():
-        assert shown["HERMES_BASE_URL"] == exposure.MASK
+        assert shown[setting] == exposure.MASK
 
 
 @pytest.mark.unit
