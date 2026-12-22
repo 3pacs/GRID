@@ -1064,6 +1064,14 @@ SELECT pg_get_userbyid(c.relowner) AS owner,
                     OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = x.oid)
                     OR EXISTS (SELECT 1 FROM pg_policy y WHERE y.polrelid = x.oid))
              ORDER BY 1) AS tables_with_rules_or_policies,
+       ARRAY(SELECT k.conrelid::regclass::text || '.' || k.conname::text FROM pg_constraint k
+             WHERE k.contype = 'f'
+               AND (k.confrelid = c.oid
+                    OR (k.confrelid = to_regclass('feature_registry')
+                        AND EXISTS (SELECT 1 FROM pg_attribute a
+                                    WHERE a.attrelid = k.confrelid AND a.attnum = ANY(k.confkey)
+                                      AND a.attname = 'model_eligible')))
+             ORDER BY 1) AS reaching_foreign_keys,
        s.seq::text AS log_sequence,
        ARRAY(SELECT DISTINCT d.refobjid::regclass::text FROM pg_attrdef a
              JOIN pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
@@ -1237,6 +1245,10 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     if row["tables_with_rules_or_policies"]:
         refusals.append("feature_registry and feature_eligibility_changes may have no rule, policy or row-level "
                         f"security: {', '.join(row['tables_with_rules_or_policies'])} has one")
+    # A foreign key on model_eligible (or on the log) would carry the write into another table's triggers.
+    if row["reaching_foreign_keys"]:
+        refusals.append("no foreign key may reference feature_registry.model_eligible or the change log: "
+                        + ", ".join(row["reaching_foreign_keys"]))
     if row["log_sequence"] is None:
         refusals.append("feature_eligibility_changes.id has no owned sequence, so its privileges cannot be verified")
     if row["id_default_foreign_sequences"]:
@@ -1459,6 +1471,12 @@ SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
                                          array_to_string(p.proconfig, ','), array_to_string(p.proacl, ',')),
                                E'\\n' ORDER BY p.oid)
              FROM pg_proc p WHERE pg_has_role(current_user, p.proowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', x.oid, x.relname, x.relkind, x.relowner, array_to_string(x.relacl, ','),
+                                         x.relhasrules, x.relhastriggers), E'\\n' ORDER BY x.oid)
+             FROM pg_class x WHERE pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', d.oid, d.defaclrole, d.defaclnamespace, d.defaclobjtype,
+                                         array_to_string(d.defaclacl, ',')), E'\\n' ORDER BY d.oid)
+             FROM pg_default_acl d),
             (SELECT string_agg(concat_ws(':', m.roleid, m.member, m.admin_option), E'\\n'
                                ORDER BY m.roleid, m.member) FROM pg_auth_members m),
             (SELECT string_agg(concat_ws(':', r.oid, r.rolsuper, r.rolcreaterole, r.rolcanlogin, r.rolinherit,
@@ -1507,7 +1525,7 @@ def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUI
     if after["triggers_digest"] != before["triggers_digest"]:
         problems.append("the change log's triggers or their function changed during the write")
     if after["authority_digest"] != before["authority_digest"]:
-        problems.append("a function, role, membership or grant that bears on the log changed during the write")
+        problems.append("a function, relation, role, membership, grant or default privilege that bears on the log changed during the write")
     new = conn.execute(LOG_NEW_ROWS_SQL, {
         "upto": before["max_id"], "change_set": str(change_set), "action": action,
         "rolls_back": None if rolls_back is None else str(rolls_back), "plan": plan}).mappings().one()

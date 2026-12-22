@@ -1315,4 +1315,30 @@ def test_a_new_security_definer_function_of_the_owner_refuses_the_write(db, monk
     monkeypatch.setattr(elig, "apply_plan", plants)
     report = _apply(db.owner)
     assert report["status"] == "refused" and _log(db.admin) == []
-    assert any("function, role, membership or grant" in r for r in report["refusals"])
+    assert any("function, relation, role, membership, grant" in r for r in report["refusals"])
+
+
+def test_a_foreign_key_on_model_eligible_refuses_every_write(db):
+    """An ON UPDATE CASCADE key on model_eligible would carry the write into another table and its triggers."""
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_uq UNIQUE (id, model_eligible)")
+    _as_app(db, "CREATE TABLE app_child (fid int, elig boolean, FOREIGN KEY (fid, elig) "
+                "REFERENCES feature_registry (id, model_eligible) ON UPDATE CASCADE)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [k.split(".")[-1] for k in report["authority"]["reaching_foreign_keys"]] == ["app_child_fid_elig_fkey"]
+
+
+def test_a_view_the_operator_creates_during_the_write_refuses_it(db, monkeypatch):
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def plants(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE VIEW log_door AS SELECT * FROM feature_eligibility_changes"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", plants)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("function, relation, role, membership, grant" in r for r in report["refusals"])
