@@ -7,6 +7,7 @@ import ViewHelp from '../components/ViewHelp.jsx';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { apiErrorMessage, requireApi } from '../utils/apiResult.js';
 
 const hypoStateColors = {
     CANDIDATE: { bg: '#1A6EBF22', color: '#1A6EBF' },
@@ -98,6 +99,11 @@ export function ResearchRunPanel() {
             let result;
             try {
                 result = await api.get('/api/v1/snapshots/research/latest');
+                // Only api.js's own marker is a failed request: a run record
+                // carries its own `error` string, which is the run's outcome.
+                if (result?.error === true) {
+                    result = { status: 'unavailable', reason: apiErrorMessage(result) };
+                }
             } catch (err) {
                 result = { status: 'unavailable', reason: err?.message || 'request failed' };
             }
@@ -203,24 +209,17 @@ export function ResearchRunPanel() {
 // purely by |correlation| > 0.4). Show the honest "research lane off"
 // state instead — count only, no per-hypothesis metrics, no promote action.
 function TestedHypotheses() {
-    const [summary, setSummary] = useState(null);
-    const [loaded, setLoaded] = useState(false);
+    const { data: summary, loading, error, refetch } = useAsyncData(async () => {
+        const data = await requireApi(api.getHypothesisResults({}), { label: 'Tested hypotheses' });
+        return { count: data.count || 0, note: data.note || null };
+    }, { fallback: null });
 
-    useEffect(() => {
-        (async () => {
-            try {
-                const data = await api.getHypothesisResults({});
-                setSummary({ count: data.count || 0, note: data.note || null });
-            } catch { /* fallback: no results endpoint yet */ }
-            setLoaded(true);
-        })();
-    }, []);
-
-    if (!loaded || !summary) return null;
+    if (loading && !summary) return null;
 
     return (
         <div style={{ marginBottom: tokens.space.xl }}>
             <div style={shared.sectionTitle}>TESTED HYPOTHESES</div>
+            {error && <ErrorState error={error} onRetry={refetch} title="Tested hypothesis count unavailable" />}
             <div style={{
                 ...shared.card, borderLeft: `3px solid ${colors.textMuted}`,
                 color: colors.textMuted, fontSize: tokens.fontSize.sm, lineHeight: 1.6,
@@ -229,7 +228,7 @@ function TestedHypotheses() {
                     RESEARCH LANE OFF
                 </div>
                 <div>
-                    {summary.count} tested hypotheses on record, but autoresearch is paused and
+                    {summary ? `${summary.count} tested hypotheses on record, but autoresearch` : 'Autoresearch'} is paused and
                     Hermes hypothesis scoring/discovery/review are held. There is no trial ledger,
                     FDR correction or out-of-sample holdout behind any PASSED verdict — none of
                     these are validated findings, and this view will not act on them.
@@ -247,6 +246,7 @@ export default function Discovery({ focusHypothesis = '' }) {
     const [clusterStatus, setClusterStatus] = useState('loading');
     const [nComponents, setNComponents] = useState(3);
     const [hypoFilter, setHypoFilter] = useState('ALL');
+    const [hypoError, setHypoError] = useState(null);
     const [hypoQuery, setHypoQuery] = useState(focusHypothesis || '');
     const [running, setRunning] = useState({});
     const { isMobile } = useDevice();
@@ -261,7 +261,7 @@ export default function Discovery({ focusHypothesis = '' }) {
         setClusterResult(null);
         try {
             await Promise.all([
-                api.getJobs().then((j) => setJobs(j.jobs || [])),
+                requireApi(api.getJobs(), { label: 'Discovery jobs' }).then((j) => setJobs(j.jobs || [])),
                 loadAuditResult('orthogonality').then((ortho) => {
                     setOrthoResult(ortho.result);
                     setOrthoStatus(ortho.status);
@@ -280,10 +280,12 @@ export default function Discovery({ focusHypothesis = '' }) {
         const params = {};
         if (hypoFilter !== 'ALL') params.state = hypoFilter;
         try {
-            const data = await api.getHypotheses(params);
+            const data = await requireApi(api.getHypotheses(params), { label: 'Hypotheses' });
             setHypotheses(data.hypotheses || []);
+            setHypoError(null);
         } catch (err) {
-            addNotification('error', 'Failed to load hypotheses');
+            setHypotheses([]);
+            setHypoError(err);
         }
     };
 
@@ -333,10 +335,10 @@ export default function Discovery({ focusHypothesis = '' }) {
 
             {loading && !jobs.length && orthoStatus === 'loading' && clusterStatus === 'loading' ? (
                 <LoadingSkeleton variant="card" count={3} />
-            ) : error ? (
-                <ErrorState error={error} onRetry={loadData} title="Discovery data unavailable" />
             ) : (
             <>
+            {/* Only the job list can fail this load; every section below reports its own state. */}
+            {error && <ErrorState error={error} onRetry={loadData} title="Job list unavailable" />}
             <div style={{
                 display: 'grid',
                 gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr',
@@ -562,7 +564,10 @@ export default function Discovery({ focusHypothesis = '' }) {
                         </div>
                     );
                 })}
-                {visibleHypotheses.length === 0 && (
+                {hypoError && (
+                    <ErrorState error={hypoError} onRetry={loadHypotheses} title="Hypotheses unavailable" />
+                )}
+                {!hypoError && visibleHypotheses.length === 0 && (
                     <div style={{
                         color: colors.textMuted, textAlign: 'center',
                         padding: tokens.space.xl, fontSize: tokens.fontSize.md,

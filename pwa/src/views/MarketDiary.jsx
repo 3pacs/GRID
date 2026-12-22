@@ -5,8 +5,14 @@ import { shared, colors } from '../styles/shared.js';
 import ViewHelp from '../components/ViewHelp.jsx';
 import { formatMonthYear, formatLongDate, formatDateTime } from '../utils/formatTime.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { requireApi } from '../utils/apiResult.js';
+
+// api/routers/intelligence_thesis.py::get_diary answers a date that has no entry
+// with this text and HTTP 200. Any other `error` it returns is a failed read.
+const NO_ENTRY_FOR_DATE = 'No diary entry for this date';
 
 /* ── Markdown renderer ──────────────────────────────────────── */
 
@@ -365,8 +371,10 @@ export default function MarketDiary() {
     const [selectedDate, setSelectedDate] = useState(null);
     const [currentEntry, setCurrentEntry] = useState(null);
     const [entryLoading, setEntryLoading] = useState(false);
+    const [entryError, setEntryError] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [searchResults, setSearchResults] = useState(null);
+    const [searchError, setSearchError] = useState(null);
     const [generating, setGenerating] = useState(false);
     const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' ? window.innerWidth < 768 : false);
 
@@ -378,7 +386,7 @@ export default function MarketDiary() {
 
     // Load entry list
     const { data: entries, loading, error, refetch: reloadEntries } = useAsyncData(async () => {
-        const data = await api.getDiaryList(365);
+        const data = await requireApi(api.getDiaryList(365), { label: 'Diary list' });
         const list = data.entries || [];
         // Auto-select the most recent entry
         if (list.length > 0 && !selectedDate) {
@@ -387,25 +395,38 @@ export default function MarketDiary() {
         return list;
     }, { fallback: [] });
 
-    // Load selected entry
-    useEffect(() => {
+    // Load selected entry. Also what Retry runs, so a new date can be picked while one is in flight.
+    const startEntryRequest = useLatestRequest();
+    const loadEntry = useCallback(() => {
         if (!selectedDate) return;
+        const isLatest = startEntryRequest();
         setEntryLoading(true);
-        api.getDiaryEntry(selectedDate)
-            .then(data => {
-                if (!data.error) setCurrentEntry(data);
-                else setCurrentEntry(null);
+        setEntryError(null);
+        requireApi(api.getDiaryEntry(selectedDate), { label: 'Diary entry' })
+            .then(data => { if (isLatest()) setCurrentEntry(data); })
+            .catch(err => {
+                if (!isLatest()) return;
+                setCurrentEntry(null);
+                if (err.message !== NO_ENTRY_FOR_DATE) setEntryError(err);
             })
-            .catch(() => setCurrentEntry(null))
-            .finally(() => setEntryLoading(false));
-    }, [selectedDate]);
+            .finally(() => { if (isLatest()) setEntryLoading(false); });
+    }, [selectedDate, startEntryRequest]);
+    useEffect(() => { loadEntry(); }, [loadEntry]);
 
+    const startSearch = useLatestRequest();
     const handleSearch = useCallback(() => {
+        const isLatest = startSearch();
+        setSearchError(null);
         if (!searchTerm.trim()) { setSearchResults(null); return; }
-        api.searchDiary(searchTerm)
-            .then(data => setSearchResults(data.results || []))
-            .catch(() => setSearchResults([]));
-    }, [searchTerm]);
+        requireApi(api.searchDiary(searchTerm), { label: 'Diary search' })
+            .then(data => { if (isLatest()) setSearchResults(data.results || []); })
+            .catch(err => {
+                if (!isLatest()) return;
+                setSearchResults(null);
+                setSearchError(err);
+            });
+    }, [searchTerm, startSearch]);
+    const clearSearch = () => { startSearch(); setSearchResults(null); };
 
     const handleGenerate = useCallback(() => {
         setGenerating(true);
@@ -466,6 +487,11 @@ export default function MarketDiary() {
                 selectedDate={selectedDate}
                 onSelect={setSelectedDate}
             />
+            {searchError && (
+                <div style={{ marginTop: '12px' }}>
+                    <ErrorState error={searchError} onRetry={handleSearch} title="Diary search unavailable" />
+                </div>
+            )}
             {searchResults !== null && (
                 <div style={{ marginTop: '12px' }}>
                     <div style={{ fontSize: '11px', color: colors.textMuted, fontFamily: "'IBM Plex Mono', monospace", marginBottom: '6px' }}>
@@ -474,7 +500,7 @@ export default function MarketDiary() {
                     {searchResults.map(r => (
                         <div
                             key={r.date}
-                            onClick={() => { setSelectedDate(r.date); setSearchResults(null); }}
+                            onClick={() => { setSelectedDate(r.date); clearSearch(); }}
                             style={{
                                 ...s.listItem,
                                 background: r.date === selectedDate ? `${colors.accent}10` : 'none',
@@ -494,6 +520,8 @@ export default function MarketDiary() {
         <div style={s.entryCard}>
             {entryLoading ? (
                 <div style={s.empty}>Loading entry...</div>
+            ) : entryError ? (
+                <ErrorState error={entryError} onRetry={loadEntry} title={`Diary entry for ${selectedDate} unavailable`} />
             ) : currentEntry ? (
                 <>
                     <div style={s.entryHeader}>
@@ -577,7 +605,7 @@ export default function MarketDiary() {
                     {searchResults !== null && (
                         <button
                             style={{ ...s.searchBtn, background: colors.border }}
-                            onClick={() => { setSearchResults(null); setSearchTerm(''); }}
+                            onClick={() => { clearSearch(); setSearchTerm(''); }}
                         >CLEAR</button>
                     )}
                     <button

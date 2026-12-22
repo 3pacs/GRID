@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../api.js';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { optionalApi, requireApi } from '../utils/apiResult.js';
 import { routeTicker, textOr } from '../utils/text.js';
 
 // ── Constants ──────────────────────────────────────────────────────────
@@ -383,7 +385,7 @@ function HypocrisyCard({ flag }) {
 
 // ── Node Detail Panel ──────────────────────────────────────────────────
 
-function NodeDetail({ node, influenceData, onClose }) {
+function NodeDetail({ node, influenceData, error, onRetry, onClose }) {
   if (!node) return null;
 
   return (
@@ -407,6 +409,8 @@ function NodeDetail({ node, influenceData, onClose }) {
       <div style={{ fontFamily: SANS, fontSize: 12, color: COLORS.textDim, marginBottom: 12 }}>
         {textOr(node.label, 'unnamed node')} ({textOr(node.type, 'type unknown')})
       </div>
+
+      {error && <ErrorState error={error} onRetry={onRetry} title="Company detail unavailable" />}
 
       {influenceData && (
         <>
@@ -508,9 +512,12 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
   const [graphData, setGraphData] = useState({ nodes: [], links: [], metadata: {} });
   const [loops, setLoops] = useState([]);
   const [hypocrisy, setHypocrisy] = useState([]);
+  const [loopsError, setLoopsError] = useState(null);
+  const [hypocrisyError, setHypocrisyError] = useState(null);
   const [activeTab, setActiveTab] = useState('graph');
   const [selectedNode, setSelectedNode] = useState(null);
   const [nodeDetail, setNodeDetail] = useState(null);
+  const [nodeDetailError, setNodeDetailError] = useState(null);
   const containerRef = useRef(null);
   const [dims, setDims] = useState({ w: 900, h: 600 });
 
@@ -526,33 +533,43 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
     return () => ro.disconnect();
   }, []);
 
-  // Fetch data
+  // Fetch data. The graph is required (error state); each other tab reports
+  // its own failure, so a cold precomputed result does not hide the graph.
   const { data, loading, error, refetch } = useAsyncData(async () => {
     const [graphRes, loopsRes, hypocrisyRes] = await Promise.all([
-      api.get('/api/v1/intelligence/influence'),
-      api.get('/api/v1/intelligence/influence/circular-flows'),
-      api.get('/api/v1/intelligence/influence/hypocrisy'),
+      requireApi(api.get('/api/v1/intelligence/influence'), { label: 'Influence graph' }),
+      optionalApi(api.get('/api/v1/intelligence/influence/circular-flows'), { label: 'Circular flows' }),
+      optionalApi(api.get('/api/v1/intelligence/influence/hypocrisy'), { label: 'Vote/trade hypocrisy' }),
     ]);
     setGraphData(graphRes);
-    setLoops(loopsRes.loops || []);
-    setHypocrisy(hypocrisyRes.flags || []);
+    setLoops(loopsRes.value?.loops || []);
+    setLoopsError(loopsRes.error);
+    setHypocrisy(hypocrisyRes.value?.flags || []);
+    setHypocrisyError(hypocrisyRes.error);
     return graphRes;
   }, { fallback: null });
 
   // Load detail for selected company node
+  const startDetailRequest = useLatestRequest();
   const handleSelectNode = useCallback(async (node) => {
+    const isLatest = startDetailRequest();
     setSelectedNode(node);
+    setNodeDetailError(null);
     if (node.type === 'company' && node.ticker) {
       try {
-        const detail = await api.get(`/api/v1/intelligence/influence?ticker=${node.ticker}`);
-        setNodeDetail(detail);
-      } catch {
+        const detail = await requireApi(
+          api.get(`/api/v1/intelligence/influence?ticker=${node.ticker}`), { label: `${node.ticker} detail` },
+        );
+        if (isLatest()) setNodeDetail(detail);
+      } catch (err) {
+        if (!isLatest()) return;
         setNodeDetail(null);
+        setNodeDetailError(err);
       }
     } else {
       setNodeDetail(null);
     }
-  }, []);
+  }, [startDetailRequest]);
 
   useEffect(() => {
     const targetTicker = routeTicker(selectedTicker);
@@ -565,10 +582,11 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
     handleSelectNode(targetNode);
   }, [graphData, handleSelectNode, selectedTicker]);
 
+  const tabCount = (list, listError) => (error || listError ? 'unavailable' : list.length);
   const tabs = [
     { id: 'graph', label: 'INFLUENCE GRAPH' },
-    { id: 'loops', label: `CIRCULAR FLOWS (${loops.length})` },
-    { id: 'hypocrisy', label: `HYPOCRISY (${hypocrisy.length})` },
+    { id: 'loops', label: `CIRCULAR FLOWS (${tabCount(loops, loopsError)})` },
+    { id: 'hypocrisy', label: `HYPOCRISY (${tabCount(hypocrisy, hypocrisyError)})` },
   ];
 
   return (
@@ -584,7 +602,7 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
       </div>
 
       {/* Stats bar */}
-      {graphData.metadata && (
+      {data && !error && graphData.metadata && (
         <div style={{
           display: 'flex', gap: 16, marginBottom: 12,
           fontFamily: MONO, fontSize: 11, color: COLORS.textDim,
@@ -643,14 +661,18 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
               <NodeDetail
                 node={selectedNode}
                 influenceData={nodeDetail}
-                onClose={() => { setSelectedNode(null); setNodeDetail(null); }}
+                error={nodeDetailError}
+                onRetry={() => handleSelectNode(selectedNode)}
+                onClose={() => { setSelectedNode(null); setNodeDetail(null); setNodeDetailError(null); }}
               />
             </div>
           )}
 
           {activeTab === 'loops' && (
             <div style={{ maxHeight: dims.h, overflowY: 'auto' }}>
-              {loops.length === 0 ? (
+              {loopsError ? (
+                <ErrorState error={loopsError} onRetry={refetch} title="Circular flows unavailable" />
+              ) : loops.length === 0 ? (
                 <div style={{ padding: 40, textAlign: 'center', color: COLORS.textDim, fontFamily: MONO, fontSize: 12 }}>
                   No circular flows detected. Ingest lobbying, campaign finance, and contract data to enable detection.
                 </div>
@@ -662,7 +684,9 @@ export default function InfluenceNetwork({ selectedTicker = '' }) {
 
           {activeTab === 'hypocrisy' && (
             <div style={{ maxHeight: dims.h, overflowY: 'auto' }}>
-              {hypocrisy.length === 0 ? (
+              {hypocrisyError ? (
+                <ErrorState error={hypocrisyError} onRetry={refetch} title="Vote/trade hypocrisy unavailable" />
+              ) : hypocrisy.length === 0 ? (
                 <div style={{ padding: 40, textAlign: 'center', color: COLORS.textDim, fontFamily: MONO, fontSize: 12 }}>
                   No vote/trade hypocrisy detected. Ingest congressional trade and legislation data.
                 </div>

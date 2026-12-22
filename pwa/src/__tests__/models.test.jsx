@@ -113,4 +113,29 @@ describe('Models view async data', () => {
 
         expect(screen.queryByTestId('models-autoresearch-banner')).not.toBeInTheDocument();
     });
+
+    // api.js never rejects: a failed request resolves this marker. Either half
+    // failing would otherwise read as "no models" or a production slot of "None".
+    it.each([
+        ['registry', () => api.getModels.mockResolvedValueOnce({ error: true, status: 503, message: 'store down' })],
+        ['production', () => {
+            api.getModels.mockResolvedValueOnce({ models: [] });
+            api.getProductionModels.mockResolvedValueOnce({ error: true, status: 503, message: 'store down' });
+        }],
+    ])('shows an error, not empty slots, when the %s request resolves a failure marker', async (_, arrange) => {
+        api.getModels.mockResolvedValue({ models: [] });
+        arrange();
+
+        render(<Models />);
+
+        expect(await screen.findByText('Model registry unavailable')).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.queryByText('None')).not.toBeInTheDocument();
+        expect(storeState.setAllModels).not.toHaveBeenCalled();
+        expect(storeState.setProductionModels).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await waitFor(() => expect(storeState.setAllModels).toHaveBeenCalledWith([]));
+        expect(screen.queryByText('Model registry unavailable')).not.toBeInTheDocument();
+    });
 });

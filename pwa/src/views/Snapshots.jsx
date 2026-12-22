@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../api.js';
 import { colors, shared } from '../styles/shared.js';
+import { useAsyncData } from '../hooks/useAsyncData.js';
+import ErrorState from '../components/ErrorState.jsx';
+import { requireApi } from '../utils/apiResult.js';
 
-const CATEGORIES = [
+// store/snapshots.py::PIPELINE_CATEGORIES. Not every category there is: shown
+// only until GET /snapshots/categories answers, or when it cannot be read.
+const PIPELINE_CATEGORIES = [
     'clustering', 'orthogonality', 'regime_detection', 'feature_engineering',
     'feature_importance', 'options_scan', 'conflict_resolution', 'pipeline_summary',
 ];
@@ -54,8 +59,26 @@ const normalizeSnapshotList = (res) => {
     return { list: [], error: 'Unexpected response from the snapshots service.' };
 };
 
+// Which categories exist is data (GET /snapshots/categories), not a list kept here.
+const loadCategoryNames = async () => {
+    const res = await requireApi(api.getSnapshotCategories(), { label: 'Snapshot categories' });
+    if (!Array.isArray(res?.entries)) throw new Error('Invalid JSON response');
+    return {
+        names: res.entries.map(entry => entry?.category).filter(Boolean),
+        total: res.total,
+        hasMore: res.has_more === true,
+    };
+};
+
 export default function Snapshots() {
-    const [category, setCategory] = useState(CATEGORIES[0]);
+    const {
+        data: categoryList, error: categoriesError, refetch: loadCategories,
+    } = useAsyncData(loadCategoryNames, { fallback: null });
+    const categories = categoryList?.names ?? PIPELINE_CATEGORIES;
+    const [pickedCategory, setCategory] = useState(PIPELINE_CATEGORIES[0]);
+    const category = categories.length === 0 || categories.includes(pickedCategory)
+        ? pickedCategory : categories[0];
+    const loadSeq = useRef(0);
     const [latest, setLatest] = useState(null);
     const [history, setHistory] = useState([]);
     const [compareMode, setCompareMode] = useState(false);
@@ -73,6 +96,8 @@ export default function Snapshots() {
     }, [category]);
 
     const loadData = async () => {
+        // The category can change while a load is running; only the last one counts.
+        const seq = ++loadSeq.current;
         setLoading(true);
         setError(null);
         setLatestError(null);
@@ -83,6 +108,7 @@ export default function Snapshots() {
                 api.getSnapshotLatest(category, 1),
                 api.getSnapshotHistory(category),
             ]);
+            if (seq !== loadSeq.current) return;
             const latestNorm = normalizeSnapshotList(latestRes);
             setLatest(latestNorm.list[0] || null);
             setLatestError(latestNorm.error);
@@ -91,6 +117,7 @@ export default function Snapshots() {
             setHistory(historyNorm.list);
             setHistoryError(historyNorm.error);
         } catch (e) {
+            if (seq !== loadSeq.current) return;
             setError(e.message || 'Failed to load snapshots');
         }
         setLoading(false);
@@ -180,8 +207,25 @@ export default function Snapshots() {
         <div style={shared.container}>
             <div style={shared.header}>Snapshots</div>
 
+            {categoriesError && (
+                <ErrorState
+                    title="Category list unavailable"
+                    error={`Only the core pipeline categories are shown: ${unavailableReason(categoriesError, 'the server has no category list.')}`}
+                    onRetry={loadCategories}
+                />
+            )}
+            {categoryList?.hasMore && (
+                <div style={{ color: colors.textMuted, fontSize: '12px', marginBottom: '8px' }}>
+                    Showing the first {categories.length} of {categoryList.total} categories
+                </div>
+            )}
+            {categories.length === 0 && (
+                <div style={{ color: colors.textMuted, fontSize: '13px', marginBottom: '8px' }}>
+                    No snapshot categories recorded yet
+                </div>
+            )}
             <div style={{ ...shared.tabs, flexWrap: 'wrap' }}>
-                {CATEGORIES.map(c => (
+                {categories.map(c => (
                     <button key={c} style={shared.tab(category === c)}
                         onClick={() => { setCategory(c); setCompareMode(false); }}>
                         {c.replace(/_/g, ' ')}
