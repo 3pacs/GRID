@@ -1,0 +1,5 @@
+- 2026-12-22 claude, branch `claude/retire-regime-label-20261222`, base origin/main after #1858 (one migration and its test; nothing run on any server):
+  - Owner decision (Anik, 2026-12-22): retire the `regime_label` feature rather than give it a writer. It stops at 2026-03-29. No code writes it to resolved_series or reads it by name, and the regime state lives in `regime_state_vectors` v2.
+  - `migrations/versions/regime_label_retire_20261222.py` (after `holdings_tables_20261222`) sets `model_eligible = FALSE` and `deprecated_at = COALESCE(deprecated_at, now)` for that one name. On 2026-12-22 a read-only check found the row with model_eligible already false and deprecated_at null. History in resolved_series is untouched. Downgrade is refused.
+  - Verified: `tests/test_regime_label_retire_migration.py` (4) and `tests/test_alembic_single_head.py` pass locally.
+  - Left: after deploy, read the row back and confirm deprecated_at is set.
