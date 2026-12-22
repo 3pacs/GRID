@@ -8,7 +8,7 @@ import { useAsyncData } from '../hooks/useAsyncData.js';
 import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
-import { requireApi } from '../utils/apiResult.js';
+import { apiErrorMessage, isApiError, requireApi } from '../utils/apiResult.js';
 
 // api/routers/intelligence_thesis.py::get_diary answers a date that has no entry
 // with this text and HTTP 200. Any other `error` it returns is a failed read.
@@ -376,6 +376,7 @@ export default function MarketDiary() {
     const [searchResults, setSearchResults] = useState(null);
     const [searchError, setSearchError] = useState(null);
     const [generating, setGenerating] = useState(false);
+    const [generateError, setGenerateError] = useState(null);
     const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' ? window.innerWidth < 768 : false);
 
     useEffect(() => {
@@ -430,14 +431,17 @@ export default function MarketDiary() {
 
     const handleGenerate = useCallback(() => {
         setGenerating(true);
+        setGenerateError(null);
         api.generateDiary()
             .then(data => {
+                if (isApiError(data)) throw new Error(apiErrorMessage(data));
                 if (data.date) {
                     setSelectedDate(data.date);
                     // Refresh entry list
                     reloadEntries();
                 }
             })
+            .catch(setGenerateError)
             .finally(() => setGenerating(false));
     }, []);
 
@@ -617,6 +621,7 @@ export default function MarketDiary() {
                     </button>
                 </div>
             </div>
+            {generateError && <ErrorState error={generateError} title="Today's diary was not generated" />}
             <div style={isMobile ? s.layoutMobile : s.layout}>
                 {sidebar}
                 {mainContent}

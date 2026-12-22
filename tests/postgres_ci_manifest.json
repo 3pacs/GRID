@@ -173,6 +173,12 @@
     },
     {
       "files": [
+        "tests/test_holder_deal_overlap.py"
+      ],
+      "database": "migrated"
+    },
+    {
+      "files": [
         "tests/test_hypothesis_kills.py"
       ],
       "database": "empty"
@@ -342,18 +348,6 @@
   ],
   "not_run": [
     {
-      "file": "tests/test_holder_deal_overlap.py",
-      "kind": "needs-setup",
-      "tests": 7,
-      "reason": "still skips: needs public.institutional_holdings, which neither schema.sql nor a migration creates"
-    },
-    {
-      "file": "tests/test_hermes_inspect_source_latest_failure_pg.py",
-      "kind": "needs-setup",
-      "tests": 7,
-      "reason": "still skips: has its own opt-in (GRID_HERMES_FAILURE_PG_OPT_IN) and requires a target-binding document"
-    },
-    {
       "file": "tests/test_fred_short_transactions_pg.py",
       "kind": "needs-setup",
       "tests": 4,
@@ -375,19 +369,19 @@
       "file": "tests/test_market_state_readiness_postgres.py",
       "kind": "opt-in",
       "tests": 12,
-      "reason": "reads its own variable (GRID_STATE_TEST_DB_URL)"
+      "reason": "reads its own variable (GRID_STATE_TEST_DB_URL) and accepts only grid_state_test on a private socket-only server under /tmp/grid-state-pg.*"
     },
     {
       "file": "tests/test_options_capture_panel_pg.py",
       "kind": "opt-in",
       "tests": 8,
-      "reason": "reads its own variable (D2_PANEL_TEST_URL)"
+      "reason": "reads its own variable (D2_PANEL_TEST_URL) and accepts only d2_test on a private Unix socket under /tmp/grid-d2-pg.*"
     },
     {
       "file": "tests/test_av_transcript_pg.py",
       "kind": "opt-in",
       "tests": 6,
-      "reason": "reads its own variable (GRID_AV_TEST_PG_ROOT)"
+      "reason": "reads its own variable (GRID_AV_TEST_PG_ROOT) and accepts only a private socket-only cluster under /tmp/grid-av-qualification.*"
     },
     {
       "file": "tests/test_options_capture_pg14_scratch.py",
@@ -405,25 +399,25 @@
       "file": "tests/test_astrogrid_insights_native.py",
       "kind": "opt-in",
       "tests": 1,
-      "reason": "reads its own variable (ASTROGRID_INSIGHT_TEST_DB_URL)"
+      "reason": "reads its own variable (ASTROGRID_INSIGHT_TEST_DB_URL) and refuses a database not named astrogrid_insight_e2e_*; this job creates and drops only pgci_<n>_test"
     },
     {
       "file": "tests/test_astrogrid_order_flow_native.py",
       "kind": "opt-in",
       "tests": 1,
-      "reason": "reads its own variable (ASTROGRID_FLOW_TEST_DB_URL)"
+      "reason": "reads its own variable (ASTROGRID_FLOW_TEST_DB_URL) and refuses a database not named astrogrid_insight_e2e_flow_*; this job creates and drops only pgci_<n>_test"
     },
     {
       "file": "tests/test_reasoning_bank.py",
       "kind": "opt-in",
       "tests": 1,
-      "reason": "one test behind its own switch (GRID_PG_INTEGRATION=1)"
+      "reason": "one test behind its own switch (GRID_PG_INTEGRATION=1); needs the pgvector extension, which the postgres:15 image does not ship"
     },
     {
       "file": "tests/test_wing_iv_migration_pg.py",
       "kind": "opt-in",
       "tests": 1,
-      "reason": "reads its own variable (GRID_WING_IV_TEST_DSN)"
+      "reason": "reads its own variable (GRID_WING_IV_TEST_DSN) and refuses a database not named grid_wing_iv_test_*; this job creates and drops only pgci_<n>_test"
     }
   ]
 }

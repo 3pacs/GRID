@@ -811,9 +811,7 @@ jobs:
         if: ${{ inputs.activate_realtime == true }}
         run: |
           set -euo pipefail
-          for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           cd "$DEPLOY_PATH"
           # restart_ts is captured by the PREVIOUS step ("Verify grid-realtime
           # runs the deployed tree") as its very first action -- which only
@@ -1072,9 +1070,7 @@ jobs:
         if: ${{ inputs.activate_scheduler == true && inputs.run_ticker_probe == true }}
         run: |
           set -euo pipefail
-          for f in /data/grid_v4/grid_release/.env /home/grid/grid_v4/grid_repo/.env /home/grid/grid_v4/grid_repo/grid/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
           export GRID_DB_POOL_SIZE=3
           export GRID_DB_MAX_OVERFLOW=7
           cd "$DEPLOY_PATH"
@@ -1328,10 +1324,23 @@ jobs:
   dad-smoke:
     name: Dad Path Smoke (post-deploy, report-only)
     needs: [deploy]
-    # Report-only (strict: false) until the dad-path smoke test has a track record on
-    # real deploys — a failure here does not fail this workflow. Same gating as the
-    # restart step: only meaningful right after a deploy that actually restarted
-    # grid-api, and only if that deploy succeeded.
+    # Report-only (strict: false): a step graded "broken" does not fail this workflow, so
+    # a green deploy does not show that the dad path works. Read the smoke report for that.
+    # (A "blocked" step or a caught mutation does fail it, strict or not.)
+    # Record counted 2026-12-22 from the job logs of every deploy since 2026-09-23 (older
+    # logs are gone): 967 smoke runs, 940 with nothing broken, 27 with something broken.
+    #   - 22 of the 27 were two long spells: /health over its 5 s limit (7 deploys in a
+    #     row, 2026-10-14), then AAPL and TSLA quotes graded broken (15, 10-16 to 10-19).
+    #   - 5 were one-offs (2026-09-24, 09-25, 10-01, and two on 11-22): one or two requests
+    #     broken, clean again on the next deploy. The logs do not say why, so they may be
+    #     false alarms, and strict would have failed those five deploys.
+    # Nothing has been broken in the 402 runs since 2026-11-22 (30 days), but the one-offs
+    # have stopped before, for 447 runs over 52 days (2026-10-01 to 11-22).
+    # Set strict: true on or after 2027-01-14 if no run since 2026-11-22 has had a broken
+    # step (53 days, longer than that gap). If one has, read its dad-smoke-result artifact
+    # (kept 14 days) for the cause, and fix that first.
+    # Same gating as the restart step: only meaningful right after a deploy that actually
+    # restarted grid-api, and only if that deploy succeeded.
     # Always non-mutating: dad-smoke.yml hardcodes --mode non-mutating on the
     # script invocation (scripts/smoke_dad_path.py) and exposes no input to
     # change it. --mode=mutating is not wired into any workflow in this

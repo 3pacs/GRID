@@ -7,7 +7,7 @@ import ViewHelp from '../components/ViewHelp.jsx';
 import { useAsyncData } from '../hooks/useAsyncData.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
-import { apiErrorMessage, requireApi } from '../utils/apiResult.js';
+import { apiErrorMessage, isApiError, requireApi } from '../utils/apiResult.js';
 
 const hypoStateColors = {
     CANDIDATE: { bg: '#1A6EBF22', color: '#1A6EBF' },
@@ -292,10 +292,11 @@ export default function Discovery({ focusHypothesis = '' }) {
     const triggerOrtho = async () => {
         setRunning(r => ({ ...r, ortho: true }));
         try {
-            await api.triggerOrthogonality();
+            const result = await api.triggerOrthogonality();
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
             addNotification('info', 'Orthogonality audit started');
         } catch (err) {
-            addNotification('error', err.message);
+            addNotification('error', `Orthogonality audit did not start: ${apiErrorMessage(err)}`);
         }
         setRunning(r => ({ ...r, ortho: false }));
     };
@@ -303,10 +304,11 @@ export default function Discovery({ focusHypothesis = '' }) {
     const triggerCluster = async () => {
         setRunning(r => ({ ...r, cluster: true }));
         try {
-            await api.triggerClustering(nComponents);
+            const result = await api.triggerClustering(nComponents);
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
             addNotification('info', 'Cluster discovery started');
         } catch (err) {
-            addNotification('error', err.message);
+            addNotification('error', `Cluster discovery did not start: ${apiErrorMessage(err)}`);
         }
         setRunning(r => ({ ...r, cluster: false }));
     };
