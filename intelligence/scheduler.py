@@ -1255,7 +1255,7 @@ def run_intelligence_loop() -> None:
             else:
                 log.info(
                     "HMM transition matrix refit: {n} states, {s} samples",
-                    n=len(matrix.states), s=matrix.n_samples,
+                    n=len(matrix.states), s=matrix.transitions_observed,
                 )
         except Exception as exc:  # noqa: BLE001
             log.warning("HMM transition matrix daily failed: {e}", e=str(exc))

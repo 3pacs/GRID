@@ -68,26 +68,33 @@ class TestRunPuller:
 class TestResolveConflicts:
     """Tests for the resolve_conflicts task."""
 
-    def test_resolve_success(self):
-        with patch("normalization.resolver.resolve_all", return_value={"resolved": 15}, create=True):
+    # No create=True below: patching a name the resolver does not have must fail,
+    # or these tests hide a dead import again.
+
+    def _resolve(self, **resolve_pending):
+        engine = MagicMock()
+        with patch("db.get_engine", return_value=engine), \
+             patch("normalization.resolver.Resolver.resolve_pending", **resolve_pending) as pending:
             from orchestration.tasks import resolve_conflicts
             result = resolve_conflicts.fn() if hasattr(resolve_conflicts, "fn") else resolve_conflicts()
+        pending.assert_called_once_with()
+        return result
 
-        assert result["status"] == "success"
-        assert result["resolved"] == 15
+    def test_resolve_success(self):
+        result = self._resolve(return_value={"resolved": 15, "errors": 0})
 
-    def test_resolve_with_source_type(self):
-        with patch("normalization.resolver.resolve_all", return_value={"resolved": 3}, create=True) as mock_resolve:
-            from orchestration.tasks import resolve_conflicts
-            result = resolve_conflicts.fn("fred") if hasattr(resolve_conflicts, "fn") else resolve_conflicts("fred")
+        assert result == {"status": "success", "resolved": 15}
 
-        mock_resolve.assert_called_once_with(source_type="fred")
+    def test_worker_errors_are_not_reported_as_success(self):
+        """resolve_pending counts a failed worker instead of raising."""
+        result = self._resolve(return_value={"resolved": 3, "errors": 2})
+
+        assert result["status"] == "error"
         assert result["resolved"] == 3
+        assert "2" in result["error"]
 
     def test_resolve_error(self):
-        with patch("normalization.resolver.resolve_all", side_effect=RuntimeError("DB down"), create=True):
-            from orchestration.tasks import resolve_conflicts
-            result = resolve_conflicts.fn() if hasattr(resolve_conflicts, "fn") else resolve_conflicts()
+        result = self._resolve(side_effect=RuntimeError("DB down"))
 
         assert result["status"] == "error"
         assert "DB down" in result["error"]

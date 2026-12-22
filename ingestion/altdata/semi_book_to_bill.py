@@ -52,7 +52,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 # ─────────────────────────────────────────────────────────────────────
 # Module-level constants
@@ -241,9 +241,10 @@ class SemiBookToBillPuller(BasePuller):
                     "SEMI: FRED returned 0 rows — falling back to HTML"
                 )
             except Exception as exc:  # noqa: BLE001 — intentional catch-all
+                # The series and the reason are in _fetch_from_fred's own line.
                 log.warning(
                     "SEMI: FRED fetch failed ({e}) — falling back to HTML",
-                    e=str(exc),
+                    e=type(exc).__name__,
                 )
         else:
             log.info("SEMI: no FRED_API_KEY — going straight to HTML scrape")
@@ -379,11 +380,16 @@ class SemiBookToBillPuller(BasePuller):
 
     def _fetch_from_fred(self) -> list[SemiBookToBill]:
         """Fetch bookings + billings from FRED and zip them by month."""
-        bookings_raw = self._fetch_fred_series(FRED_SERIES_IDS["bookings"])
-        billings_raw = self._fetch_fred_series(FRED_SERIES_IDS["billings"])
+        fetched: dict[str, dict[date, float]] = {}
+        for label, series_id in FRED_SERIES_IDS.items():
+            try:
+                fetched[label] = dict(self._fetch_fred_series(series_id))
+            except Exception as exc:
+                log_fred_series_failure(self.SOURCE_NAME, label, series_id, exc)
+                raise  # pull() falls back to the HTML path
 
-        bookings_map: dict[date, float] = dict(bookings_raw)
-        billings_map: dict[date, float] = dict(billings_raw)
+        bookings_map = fetched["bookings"]
+        billings_map = fetched["billings"]
 
         # Union of dates — a month present in either series is kept.
         all_dates: set[date] = set(bookings_map) | set(billings_map)

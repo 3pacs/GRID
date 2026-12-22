@@ -133,10 +133,15 @@ FAMILY_CONFLICT_THRESHOLDS: dict[str, float] = {
 
 
 def _as_datetime(value: datetime | date) -> datetime:
-    """Normalise a date or datetime bound to a datetime."""
-    if isinstance(value, datetime):
-        return value
-    return datetime(value.year, value.month, value.day)
+    """Normalise a date or datetime bound to an aware datetime.
+
+    A bound without a time zone is UTC. A naive one would be read in the
+    database session's time zone, so the same ``--since`` could name a
+    different instant on another connection.
+    """
+    if not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day)
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
 def _window_bounds(
@@ -176,10 +181,10 @@ def _window_bounds(
     ``IS NULL OR`` that defeated the index. Both forms were checked on a
     ``raw_series``-shaped table and both bounds land in ``Index Cond``.
 
-    A caller-supplied ``since`` is passed through untouched, so an
-    operator's ``--since 2026-04-04`` keeps being read in the session's
-    time zone exactly as before. Only the default is made explicit, and it
-    is UTC-aware so the rolling window stays anchored to an absolute
+    A caller-supplied ``since`` is passed through untouched. An operator's
+    ``--since 2026-04-04`` arrives here already as 00:00 UTC, because
+    ``resolve_range`` runs it through ``_as_datetime``. The default is
+    UTC-aware too, so the rolling window stays anchored to an absolute
     instant the way the server-side ``NOW()`` it replaces was.
     """
     if since is None:
@@ -1656,7 +1661,8 @@ class Resolver:
 
         Args:
             since: Inclusive lower bound on ``raw_series.pull_timestamp``.
-            until: Exclusive upper bound. Defaults to now.
+                A date or naive datetime is UTC.
+            until: Exclusive upper bound, read the same way. Defaults to now.
             chunk_days: Width of each slice in days.
             workers: Concurrent resolver threads per slice.
             dry_run: Measure without writing (see ``resolve_pending``).

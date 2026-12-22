@@ -13,8 +13,12 @@ Every host is mocked — nothing here opens a real network connection.
 
 from __future__ import annotations
 
+import contextvars
 import os
+import sys
 import time
+from datetime import datetime, timezone
+from types import ModuleType
 from unittest.mock import patch
 
 os.environ.setdefault("ENVIRONMENT", "development")
@@ -121,6 +125,105 @@ class TestComposeBudgetSetting:
         from config import settings
         with patch.object(settings, "COMPOSE_LLM_BUDGET_S", 18.0):
             assert chat._compose_budget_s() == 18.0
+
+
+# ── _ask_grid_impl (non-streaming ask) ───────────────────────────────────
+
+
+def _module(name: str, **attrs) -> ModuleType:
+    mod = ModuleType(name)
+    for key, value in attrs.items():
+        setattr(mod, key, value)
+    return mod
+
+
+def _ask(client, *, budget_s: float = 5.0, modules: dict | None = None):
+    """Run /ask's body with every DB and network edge stubbed."""
+    stubs = {
+        "db": _module("db", get_engine=lambda: None),
+        "intelligence.post_query_scanner": _module(
+            "intelligence.post_query_scanner", spawn_post_query_scan=lambda *a, **k: None
+        ),
+        # An empty module: importing verify_output fails, which /ask treats as non-fatal.
+        "oracle.firewall": _module("oracle.firewall"),
+        **(modules or {}),
+    }
+    with patch.dict(sys.modules, stubs), \
+         patch.object(chat, "_ask_budget_s", return_value=budget_s), \
+         patch.object(chat, "_build_context_block", return_value=("regime: neutral", ["regime"])), \
+         patch.object(chat, "_build_system_prompt", return_value="system"), \
+         patch.object(chat, "_get_db_engine", return_value=None), \
+         patch.object(chat, "_get_llm_client", return_value=(client, "test-local")):
+        return chat._ask_grid_impl(
+            req=chat.ChatAskRequest(question="What is the regime?"),
+            question="What is the regime?",
+            ticker=None,
+            timeframe=None,
+            now=datetime.now(timezone.utc),
+        )
+
+
+class TestAskBudget:
+    def test_slow_llm_falls_back_to_rule_based_at_the_budget(self):
+        with patch.object(chat.log, "warning") as mock_warn:
+            start = time.monotonic()
+            resp = _ask(_slow_client(delay_s=3.0), budget_s=0.3)
+            elapsed = time.monotonic() - start
+
+        assert elapsed < 2.0  # well under the host's 3s delay
+        assert resp.sources_used[-1] == "rule_based"
+        assert "regime: neutral" in resp.answer
+        assert any("budget" in str(c.args).lower() for c in mock_warn.call_args_list)
+
+    def test_spent_budget_never_calls_the_llm(self):
+        client = _fast_client()
+        with patch.object(client, "chat") as mock_chat:
+            resp = _ask(client, budget_s=0.0)
+
+        mock_chat.assert_not_called()
+        assert resp.sources_used[-1] == "rule_based"
+
+    def test_prompt_llm_answer_is_unchanged(self):
+        answer = "The regime reads neutral on current data."
+        resp = _ask(_fast_client(reply=answer))
+
+        assert resp.answer == answer
+        assert "llm/test-local" in resp.sources_used
+        assert "rule_based" not in resp.sources_used
+
+    def test_slow_ab_arm_shares_the_budget_and_keeps_the_answer(self):
+        from config import settings
+
+        answer = "The regime reads neutral on current data."
+        slow_arm = _slow_client(delay_s=3.0)
+        router = _module(
+            "llm.router",
+            _paid_llm_allowed=lambda: True,
+            OpenAIClient=lambda **_kwargs: slow_arm,
+        )
+        with patch.object(settings, "OPENROUTER_API_KEY", "placeholder"):
+            start = time.monotonic()
+            resp = _ask(_fast_client(reply=answer), budget_s=0.3, modules={"llm.router": router})
+            elapsed = time.monotonic() - start
+
+        assert elapsed < 2.0
+        assert resp.answer == answer
+        assert resp.answer_b is None
+
+    def test_reads_the_configured_budget_from_settings(self):
+        from config import settings
+        with patch.object(settings, "ASK_LLM_BUDGET_S", 42.0):
+            assert chat._ask_budget_s() == 42.0
+
+
+def test_call_with_timeout_keeps_the_callers_context():
+    """Trace context lives in contextvars; a pool thread must not lose it."""
+    var = contextvars.ContextVar("trace", default="none")
+    token = var.set("caller")
+    try:
+        assert chat._call_with_timeout(var.get, 1.0) == "caller"
+    finally:
+        var.reset(token)
 
 
 # ── _stream_verdict (ask/stream) ─────────────────────────────────────────

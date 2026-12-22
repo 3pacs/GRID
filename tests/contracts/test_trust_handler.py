@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -399,3 +399,29 @@ def test_on_edge_validated_decays_only_production_cross_lens_supply_shock_source
         3: pytest.approx(0.80),
         4: pytest.approx(0.80),
     }
+
+
+@pytest.mark.parametrize("fired_at", [
+    datetime(2026, 3, 3, 1, 30, tzinfo=timezone.utc),
+    datetime(2026, 3, 2, 20, 30, tzinfo=timezone(timedelta(hours=-5))),
+    datetime(2026, 3, 3, 1, 30),
+], ids=["utc", "new-york", "naive"])
+def test_replayed_signal_is_dated_and_priced_at_its_own_time(monkeypatch, fired_at):
+    """A signal handled long after it fired keeps the event's UTC instant, and
+    the entry price is looked up for that day, not for the replay's."""
+    from intelligence import trust_scorer
+
+    lookups: list[date] = []
+    monkeypatch.setattr(
+        trust_scorer, "_get_price_near_date",
+        lambda _engine, _ticker, day, *_a, **_k: lookups.append(day) or 105.25,
+    )
+    conn = _CaptureConn()
+    evt = _signal_fired(source="holder_overlap").model_copy(update={"timestamp": fired_at})
+
+    trust.on_signal_fired(evt, engine=_capture_engine(conn))
+
+    (params,) = [p for sql, p in conn.calls if "INSERT INTO signal_sources" in sql]
+    assert params["sd"] == datetime(2026, 3, 3, 1, 30, tzinfo=timezone.utc)
+    assert params["sd"].utcoffset() == timedelta(0)
+    assert lookups == [date(2026, 3, 3)]
