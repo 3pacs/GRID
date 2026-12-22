@@ -147,25 +147,67 @@ def test_a_new_api_key_setting_is_masked_without_editing_a_list(monkeypatch) -> 
 
 
 @pytest.mark.unit
-def test_shown_urls_lose_embedded_credentials(monkeypatch) -> None:
+def test_shown_urls_keep_only_their_origin(monkeypatch) -> None:
+    """User, password, path, query and fragment are dropped, not searched for keys."""
+    path_token = secrets.token_hex(12)
+    query_token = secrets.token_hex(12)
+    user = secrets.token_hex(6)
     password = secrets.token_hex(12)
-    key = secrets.token_hex(12)
-    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"http://grid:{password}@100.64.0.1:11434")
-    monkeypatch.setattr(settings, "HELIUS_BASE_URL", f"https://rpc.example.test/v0?api-key={key}&x=1")
-    monkeypatch.setattr(settings, "LLAMACPP_BASE_URL", "http://100.64.0.2:8080/v1")
+    fragment = secrets.token_hex(12)
+    monkeypatch.setattr(
+        settings, "OPENAI_BASE_URL",
+        f"https://example.test/v1/synthetic-path-{path_token}?credential={query_token}",
+    )
+    monkeypatch.setattr(
+        settings, "OLLAMA_BASE_URL",
+        f"http://{user}:{password}@100.64.0.1:11434/api?k={query_token}#{fragment}",
+    )
+    monkeypatch.setattr(settings, "LLAMACPP_BASE_URL", "http://[fd7a:115c::1]:8080/v1")
+    monkeypatch.setattr(settings, "GRID_ALLOWED_ORIGINS", "https://a.example.test,http://localhost:5173")
     for shown in _reads():
-        assert shown["OLLAMA_BASE_URL"] == "http://grid:***@100.64.0.1:11434"
-        assert shown["HELIUS_BASE_URL"] == "https://rpc.example.test/v0?api-key=***&x=1"
-        assert shown["LLAMACPP_BASE_URL"] == "http://100.64.0.2:8080/v1"
+        assert shown["OPENAI_BASE_URL"] == "https://example.test"
+        assert shown["OLLAMA_BASE_URL"] == "http://100.64.0.1:11434"
+        assert shown["LLAMACPP_BASE_URL"] == "http://[fd7a:115c::1]:8080"
+        assert shown["GRID_ALLOWED_ORIGINS"] == "https://a.example.test,http://localhost:5173"
         dumped = json.dumps(shown, default=str)
-        assert password not in dumped and key not in dumped
+        for token in (path_token, query_token, user, password, fragment):
+            assert token not in dumped
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("raw", [
+    "https://example.test:99999/x",          # port out of range
+    "https://exa mple.test/x",               # space in host
+    "https://%65xample.test/x",              # encoded host
+    "://example.test/x",                     # no scheme
+    "https:///x",                            # no host
+    "use https://example.test/x then",       # URL inside other text
+    "https://a.example.test,not a url",      # list with a non-URL item
+])
+def test_a_value_that_is_not_a_clean_url_fails_closed(monkeypatch, raw: str) -> None:
+    monkeypatch.setattr(settings, "OPENAI_BASE_URL", raw)
+    for shown in _reads():
+        assert shown["OPENAI_BASE_URL"] == exposure.MASK
+
+
+@pytest.mark.unit
+def test_non_url_values_are_unchanged(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "LOG_LEVEL", "WARNING")
+    monkeypatch.setattr(settings, "OLLAMA_ENABLED", True)
+    monkeypatch.setattr(settings, "ROBINHOOD_LIVE_TRADING", False)
+    monkeypatch.setattr(settings, "MINIO_ENDPOINT", "minio.example.test:9000")
+    for shown in _reads():
+        assert shown["LOG_LEVEL"] == "WARNING"
+        assert shown["OLLAMA_ENABLED"] is True
+        assert shown["ROBINHOOD_LIVE_TRADING"] is False
+        assert shown["MINIO_ENDPOINT"] == "minio.example.test:9000"
 
 
 @pytest.mark.unit
 def test_mask_value_walks_lists_and_dicts() -> None:
     token = secrets.token_hex(8)
-    masked = exposure.mask_value({"a": [f"https://h.test/?token={token}"], "b": 3})
-    assert masked == {"a": ["https://h.test/?token=***"], "b": 3}
+    masked = exposure.mask_value({"a": [f"https://h.test/p?token={token}"], "b": 3, "c": "INFO"})
+    assert masked == {"a": ["https://h.test"], "b": 3, "c": "INFO"}
 
 
 # ── Writes ──────────────────────────────────────────────────────────────

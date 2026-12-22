@@ -16,14 +16,18 @@ One policy for every settings endpoint (``GET /api/v1/config``,
   ``.env``. Everything else (URLs, paths, executables, trading and risk
   flags, sign-in settings, credentials) is changed on the host, not here.
 
-Shown values still pass through :func:`mask_value`, which hides the password
-in a ``scheme://user:password@host`` URL and key-like query parameters.
+Shown values still pass through :func:`mask_value`. A string that holds a URL
+is cut to its origin (``scheme://host[:port]``): user name, password, path,
+query and fragment are dropped rather than searched for credential syntax,
+since a key can sit in any of them. A URL that does not parse cleanly, or a
+string that mixes a URL with other text, is shown as ``***``.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from server_log.sanitizer import is_credential_setting_name
 
@@ -151,11 +155,45 @@ API_WRITABLE_SETTINGS: dict[str, frozenset[str] | None] = {
     "LOG_LEVEL": frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"}),
 }
 
-_URL_PASSWORD = re.compile(r"(://[^/\s:@]*):[^/\s@]*@")
-_KEYED_QUERY = re.compile(
-    r"([?&;](?:[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd|pwd|auth|signature|sig))=)[^&;#\s]*",
-    re.IGNORECASE,
-)
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
+_IPV6 = re.compile(r"[0-9A-Fa-f:.]+")
+
+
+def _url_origin(text: str) -> str | None:
+    """``scheme://host[:port]`` of one URL, or ``None`` when it does not parse cleanly."""
+    try:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return None
+    if not _SCHEME.fullmatch(parts.scheme) or not host:
+        return None
+    if ":" in host:
+        if not _IPV6.fullmatch(host):
+            return None
+        host = f"[{host}]"
+    elif not _HOSTNAME.fullmatch(host):
+        return None
+    return f"{parts.scheme.lower()}://{host}" + (f":{port}" if port is not None else "")
+
+
+def _mask_urls(text: str) -> str:
+    """Cut every URL in a value to its origin; ``***`` when any part is not a clean URL.
+
+    A comma-separated list of URLs (``GRID_ALLOWED_ORIGINS``) keeps one origin
+    per item. Text with no ``://`` is returned unchanged.
+    """
+    if "://" not in text:
+        return text
+    origins = []
+    for item in text.split(","):
+        origin = _url_origin(item.strip())
+        if origin is None:
+            return MASK
+        origins.append(origin)
+    return ",".join(origins)
 
 
 def is_masked_setting(name: str) -> bool:
@@ -169,9 +207,9 @@ def is_masked_setting(name: str) -> bool:
 
 
 def mask_value(value: Any) -> Any:
-    """Hide credentials embedded in a shown value (URL passwords, keyed query parameters)."""
+    """Hide credentials a shown value may carry: URLs are cut to their origin."""
     if isinstance(value, str):
-        return _KEYED_QUERY.sub(rf"\g<1>{MASK}", _URL_PASSWORD.sub(rf"\g<1>:{MASK}@", value))
+        return _mask_urls(value)
     if isinstance(value, (list, tuple)):
         return [mask_value(item) for item in value]
     if isinstance(value, dict):
