@@ -215,10 +215,17 @@ def test_a_started_row_without_outcome_still_counts(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-def test_gemini_is_refused_until_its_flags_are_confirmed(tmp_path: Path) -> None:
-    res = R.run("gemini", "hi", task="t", data_dir=tmp_path, caller=_caller())
+@pytest.mark.parametrize("agent", ["gemini", "luna"])
+def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
+    call = _caller()
+    res = R.run(agent, "hi", task="t", data_dir=tmp_path, caller=call)
     assert res.status == "skipped" and res.reason.startswith("disabled:")
-    assert R.read_ledger(tmp_path) == []
+    assert call.calls == [] and R.read_ledger(tmp_path) == []
+
+
+@pytest.mark.unit
+def test_only_toolless_haiku_is_enabled_by_default() -> None:
+    assert [n for n, s in R.DEFAULT_SPECS.items() if s.enabled] == ["haiku"]
 
 
 @pytest.mark.unit
@@ -250,3 +257,71 @@ def test_real_timeout_kills_the_process_group(tmp_path: Path) -> None:
     import time
     time.sleep(2.5)
     assert not marker.exists()
+
+
+@pytest.mark.unit
+def test_timeout_drain_is_bounded_when_a_descendant_escapes(tmp_path: Path) -> None:
+    import time
+    # setsid puts the descendant in a new session, outside the killed group,
+    # still holding stdout: the drain must give up after its bound.
+    script = "setsid sleep 30 & sleep 30"
+    spec = R.AgentSpec(name="sh", argv=("sh", "-c", script), timeout_s=1)
+    started = time.monotonic()
+    code, _, stderr = R._call(spec, "prompt")
+    assert code is None and stderr.startswith("timed out")
+    assert time.monotonic() - started < 15
+
+
+@pytest.mark.unit
+def test_prompt_echo_does_not_fake_a_usage_limit() -> None:
+    prompt = "Review the 429 strike put; quota of risk is 2%"
+    status, reason = R.classify(1, "", f"user\n{prompt}\nerror: model not found", prompt)
+    assert status == "failed" and reason == "exit 1"
+
+
+@pytest.mark.unit
+def test_limit_notice_on_stdout_with_exit_zero_is_limited() -> None:
+    status, reason = R.classify(0, "You've reached your usage limit. Resets at 5pm.", "", "p")
+    assert status == "limited" and reason == "limit:usage limit"
+
+
+@pytest.mark.unit
+def test_a_long_or_json_answer_mentioning_quota_is_ok() -> None:
+    assert R.classify(0, '{"verdict": "reject", "why": "rate limit risk"}', "", "p")[0] == "ok"
+    assert R.classify(0, "quota " + "x" * 500, "", "p")[0] == "ok"
+
+
+@pytest.mark.unit
+def test_haiku_runs_in_safe_mode_and_only_it_gets_the_oauth_token() -> None:
+    assert "--safe-mode" in R.DEFAULT_SPECS["haiku"].argv
+    env = {"PATH": "/bin", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
+    assert R.child_env(env, R.DEFAULT_SPECS["haiku"].env_passthrough)["CLAUDE_CODE_OAUTH_TOKEN"] == "tok"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in R.child_env(env, R.DEFAULT_SPECS["luna"].env_passthrough)
+
+
+@pytest.mark.unit
+def test_spec_name_must_match_the_agent_key(tmp_path: Path) -> None:
+    res = R.run("haiku", "hi", task="t", data_dir=tmp_path,
+                specs={"haiku": _spec(name="other")}, caller=_caller())
+    assert res.status == "skipped" and "does not match" in res.reason
+
+
+@pytest.mark.unit
+def test_window_cap_with_more_calls_than_the_limit(tmp_path: Path) -> None:
+    clock = _Clock()
+    for _ in range(5):
+        R._append_ledger(tmp_path, {"schema": R.LEDGER_SCHEMA, "agent": "haiku",
+                                    "ts": clock.t, "status": "started"})
+        clock.t += 100
+    wait, why = R.pacing_wait(_spec(), R.read_ledger(tmp_path), clock.t)
+    assert why == "window cap" and wait == pytest.approx(1_000_200.0 + 3600 - clock.t)
+
+
+@pytest.mark.unit
+def test_an_ok_outcome_ends_the_backoff_run(tmp_path: Path) -> None:
+    clock = _Clock()
+    _run(tmp_path, clock, _caller(code=1, answer="", stderr="usage limit"))
+    clock.t += 601
+    assert _run(tmp_path, clock, _caller()).status == "ok"
+    clock.t += 61
+    assert _run(tmp_path, clock, _caller()).status == "ok"

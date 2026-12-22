@@ -31,7 +31,9 @@ Haiku (``--tools ""``), read-only sandbox for Codex. In addition:
 * the ledger and the log hold a classified reason (``exit 2``,
   ``limit:usage limit``, ``timeout``) and hashes, never prompt, answer or
   stderr text;
-* an agent whose argv has not been confirmed (``enabled=False``) is refused.
+* an agent whose argv has not been confirmed (``enabled=False``) is refused:
+  Gemini until its flags are pinned, and Luna (Codex) because its read-only
+  sandbox can still read local files and repeat them in an answer.
 
 The default caps are starting points, to be replaced by what the phase-0 soak
 measures on each plan. Nothing here schedules itself.
@@ -96,15 +98,16 @@ class AgentSpec:
     max_backoff_s: float = 6 * 3600.0
     enabled: bool = True
     disabled_reason: str = ""
+    env_passthrough: tuple[str, ...] = ()
 
 
-#: Starting points (owner plans 2026-12-22: Claude and ChatGPT $200 tiers,
-#: Gemini $100 tier). Replace with the soak's measured ceilings.
+#: Starting points. Replace with the ceilings the phase-0 soak measures.
 DEFAULT_SPECS: dict[str, AgentSpec] = {
     "haiku": AgentSpec(
         name="haiku",
         argv=(
             "claude", "-p",
+            "--safe-mode",
             "--model", "claude-haiku-5-5",
             "--output-format", "text",
             "--tools", "",
@@ -114,6 +117,9 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         timeout_s=180,
         min_interval_s=30.0,
         max_calls=300,
+        # Unattended hosts sign in with `claude setup-token`; only this CLI
+        # sees that token.
+        env_passthrough=("CLAUDE_CODE_OAUTH_TOKEN",),
     ),
     "gemini": AgentSpec(
         # Refused until the Gemini CLI is installed on the host and flags
@@ -141,6 +147,12 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         timeout_s=900,
         min_interval_s=300.0,
         max_calls=20,
+        # Codex's read-only sandbox still lets it read files (a .env, CLI
+        # tokens) and repeat them in its answer. Refused here until it runs
+        # with no shell or file tools, or as a separate user whose HOME holds
+        # only the CLI's auth. Luna's builder work runs in its own panes.
+        enabled=False,
+        disabled_reason="read-only sandbox can still read local secrets; needs tools off or its own user",
     ),
 }
 
@@ -211,7 +223,7 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
     Derived from the ledger only. ``started`` rows set the interval and the
     window count (a call that crashed before its outcome still counts); the
     run of consecutive ``limited`` / ``timeout`` outcomes at the end sets the
-    backoff.
+    backoff; any other outcome (``ok`` or ``failed``) ends that run.
     """
     mine = _calls(rows, spec.name)
     starts = [r["ts"] for r in mine if r.get("status") == "started"]
@@ -259,10 +271,13 @@ def _agent_lock(data_dir: Path, agent: str) -> Iterator[bool]:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def child_env(environ: dict[str, str] | None = None) -> dict[str, str]:
-    """The minimal environment a CLI child gets (``ENV_ALLOWLIST`` only)."""
+def child_env(
+    environ: dict[str, str] | None = None, extra: tuple[str, ...] = (),
+) -> dict[str, str]:
+    """The minimal environment a CLI child gets: ``ENV_ALLOWLIST`` plus the
+    spec's own ``env_passthrough`` (its CLI's sign-in token, nothing else)."""
     source = os.environ if environ is None else environ
-    return {k: source[k] for k in ENV_ALLOWLIST if k in source}
+    return {k: source[k] for k in (*ENV_ALLOWLIST, *extra) if k in source}
 
 
 def _decode(value: Any) -> str:
@@ -289,7 +304,7 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=td,
-            env=child_env(),
+            env=child_env(extra=spec.env_passthrough),
             start_new_session=True,
         )
         try:
@@ -299,7 +314,16 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            out_b, err_b = proc.communicate()
+            try:
+                out_b, err_b = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as drain:
+                # A descendant that left the group still holds the pipes:
+                # keep what was read, close our ends and reap the child.
+                out_b, err_b = drain.stdout, drain.stderr
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+                proc.wait()
             return None, _decode(out_b).strip(), f"timed out after {spec.timeout_s}s\n{_decode(err_b)}"
         answer = _decode(out_b).strip()
         if spec.output == "file" and os.path.exists(out_path):
@@ -308,11 +332,28 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
         return proc.returncode, answer, _decode(err_b)
 
 
-def classify(code: int | None, answer: str, stderr: str) -> tuple[str, str]:
-    """(status, reason) for one call. The reason never quotes the output."""
+#: A whole answer this short that matches ``LIMIT_PATTERN`` is a limit
+#: notice printed on stdout with exit 0, not an answer.
+LIMIT_NOTICE_MAX_CHARS = 400
+
+
+def classify(code: int | None, answer: str, stderr: str, prompt: str = "") -> tuple[str, str]:
+    """(status, reason) for one call. The reason never quotes the output.
+
+    The prompt's own text is removed before matching, so a CLI that echoes
+    the prompt (Codex does, on stderr) cannot turn a prompt about a 429 or a
+    quota into a usage limit.
+    """
+    def scrub(text: str) -> str:
+        return text.replace(prompt, " ") if prompt else text
+
+    answer_s, stderr_s = scrub(answer), scrub(stderr)
     if code == 0 and answer:
+        notice = LIMIT_PATTERN.search(answer_s)
+        if notice and len(answer.strip()) <= LIMIT_NOTICE_MAX_CHARS and not answer.lstrip().startswith(("{", "[")):
+            return "limited", f"limit:{notice.group(0).lower()}"
         return "ok", ""
-    match = LIMIT_PATTERN.search(f"{stderr}\n{answer}")
+    match = LIMIT_PATTERN.search(f"{stderr_s}\n{answer_s}")
     if match:
         return "limited", f"limit:{match.group(0).lower()}"
     if code is None:
@@ -342,6 +383,8 @@ def run(
     spec = (specs or DEFAULT_SPECS).get(agent)
     if spec is None:
         return RunResult(agent, "skipped", f"unknown agent {agent!r}")
+    if spec.name != agent:
+        return RunResult(agent, "skipped", f"spec name {spec.name!r} does not match {agent!r}")
     if not spec.enabled:
         return RunResult(agent, "skipped", f"disabled: {spec.disabled_reason or 'not enabled'}")
     if not prompt.strip():
@@ -372,7 +415,7 @@ def run(
             code, answer, stderr = -1, "", ""
             status, reason = "failed", f"runner error {type(exc).__name__}"
         else:
-            status, reason = classify(code, answer, stderr)
+            status, reason = classify(code, answer, stderr, prompt)
         ended = now()
 
         _append_ledger(data_dir, {

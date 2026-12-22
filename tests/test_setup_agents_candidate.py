@@ -31,7 +31,8 @@ def _live() -> dict:
         "entry": {"structure": "fly", "center": 600},
         "invalidation": None,
         "cited_flags": ["F1"],
-        "inputs": [{"source": "market_state", "as_of_ts": "2026-12-22T19:45:00Z"}],
+        "inputs": [{"source": "market_state", "as_of_ts": "2026-12-22T19:45:00Z",
+                    "ref": "market_state_record:2026-12-22T19:45:00Z:sha256:ab12"}],
         "search_count": None,
     }
 
@@ -95,7 +96,7 @@ def test_live_needs_card_and_long_short_needs_invalidation() -> None:
     rec["direction"] = "long"
     errors = validate(rec)
     assert "a live candidate needs card_id" in errors
-    assert "a live long/short candidate needs invalidation" in errors
+    assert "a long/short candidate needs invalidation (it becomes a paper trade)" in errors
 
 
 @pytest.mark.unit
@@ -134,3 +135,67 @@ def test_a_wrong_claimed_id_is_refused() -> None:
 def test_parse_raises_with_every_problem() -> None:
     with pytest.raises(ValueError, match="lane must be"):
         parse({"schema": SCHEMA})
+
+
+@pytest.mark.unit
+def test_round_trip_without_cited_flags() -> None:
+    rec = _live()
+    del rec["cited_flags"]
+    cand = parse(rec)
+    assert validate(cand.to_dict()) == []
+    assert parse(cand.to_dict()).candidate_id == cand.candidate_id
+
+
+@pytest.mark.unit
+def test_z_and_plus_zero_offsets_hash_alike() -> None:
+    a = _live()
+    b = _live()
+    b["decision_ts"] = "2026-12-22T19:46:00Z"
+    b["inputs"][0]["as_of_ts"] = "2026-12-22T19:45:00+00:00"
+    assert parse(a).candidate_id == parse(b).candidate_id
+
+
+@pytest.mark.unit
+def test_inputs_need_an_exact_version_ref() -> None:
+    rec = _live()
+    del rec["inputs"][0]["ref"]
+    assert any("inputs[0].ref" in e for e in validate(rec))
+
+
+@pytest.mark.unit
+def test_nested_unknown_keys_are_refused() -> None:
+    rec = _research()
+    rec["lever"]["vibe"] = "x"
+    rec["search_count"]["extra"] = 1
+    rec["inputs"][0]["note"] = "x"
+    errors = validate(rec)
+    assert any("lever has unknown keys" in e for e in errors)
+    assert any("search_count" in e for e in errors)
+    assert any("inputs[0] has unknown keys" in e for e in errors)
+
+
+@pytest.mark.unit
+def test_research_long_needs_invalidation() -> None:
+    rec = _research()
+    rec["invalidation"] = None
+    assert any("needs invalidation" in e for e in validate(rec))
+
+
+@pytest.mark.unit
+def test_non_json_value_is_a_value_error() -> None:
+    rec = _live()
+    rec["entry"]["when"] = object()
+    with pytest.raises(ValueError, match="not JSON"):
+        parse(rec)
+
+
+@pytest.mark.unit
+def test_receipt_stamp_is_outside_identity_and_refuses_a_future_decision() -> None:
+    plain = parse(_live())
+    stamped = parse(_live(), received_ts="2026-12-22T19:46:05Z")
+    assert stamped.candidate_id == plain.candidate_id
+    assert stamped.received_ts == "2026-12-22T19:46:05+00:00"
+    with pytest.raises(ValueError, match="after the system received"):
+        parse(_live(), received_ts="2026-12-22T19:40:00Z")
+    with pytest.raises(ValueError, match="already stamped"):
+        parse(stamped.to_dict(), received_ts="2026-12-22T19:50:00Z")

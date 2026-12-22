@@ -29,11 +29,16 @@ One JSON object per setup. `validate()` lists every problem; `parse()` raises on
   `other_incentive` and `state_effect`.
 - A research candidate also needs `search_count` (`{family, tried}`), so the amount of searching
   behind it stays visible.
-- `decision_ts` and each `inputs[].as_of_ts` are ISO-8601 instants with an offset. An input known
-  after the decision is refused ("what did we know when we decided").
-- NaN, infinity and unknown keys are refused.
-- `gate` (`pending` / `pass` / `reject`) is outside the identity. `candidate_id` is the sha256 of
-  the canonical body.
+- `decision_ts` and each `inputs[].as_of_ts` are ISO-8601 instants with an offset, and each input
+  carries `ref`, an exact version reference. An input known after the decision is refused ("what
+  did we know when we decided").
+- Every long or short needs `invalidation`, because it becomes a paper trade.
+- Those times are the agent's claims. `parse(record, received_ts=...)` adds the system's receipt
+  stamp, once, when the candidate first arrives. A decision later than its receipt is refused.
+- NaN, infinity, non-JSON values and unknown keys (nested ones too) are refused.
+- `gate` (`pending` / `pass` / `reject`) and `received_ts` are outside the identity.
+- `candidate_id` is the sha256 of the canonical body. Timestamps are normalised to UTC before
+  hashing, and a missing `cited_flags` hashes as `[]`.
 
 ## Runner (`runner.py`)
 
@@ -60,13 +65,24 @@ and pacing allow it.
   `timeout` outcomes back off.
 - **Safety:**
   - list argv, no shell, prompt on stdin, a throwaway working directory;
-  - Haiku runs with `--tools ""`; Codex runs in a read-only sandbox;
+  - Haiku runs with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
+  - Codex runs in a read-only sandbox;
+  - usage-limit matching ignores the prompt's own text, which a CLI may echo, and a short non-JSON
+    limit notice printed with exit 0 counts as `limited`;
   - a per-agent `flock` stops two processes from calling one agent at once;
   - the child gets only `ENV_ALLOWLIST`, so no API key, database credential or token reaches it
-    (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription);
+    (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription). The one
+    exception is the spec's own `env_passthrough`: Haiku gets `CLAUDE_CODE_OAUTH_TOKEN`, the
+    unattended sign-in from `claude setup-token`;
   - the child runs in its own process group, which is killed as a group on timeout.
-- **Gemini is refused** (`enabled=False`) until its CLI is installed on the host and flags that pin
-  no tools, no auto-approval, and no extensions or MCP are confirmed against its `--help`.
+- **Only Haiku is enabled.**
+  - Gemini is refused (`enabled=False`) until its CLI is installed on the host and flags that pin
+    no tools, no auto-approval, and no extensions or MCP are confirmed against its `--help`.
+  - Luna is refused until it runs with no shell or file tools, or as its own user whose HOME holds
+    only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
+    an answer. Luna's builder work runs in its own Codex panes.
+- **Timeouts:** after the kill, the drain is bounded at 5 s even when a descendant escaped the
+  process group.
 
 Soak commands:
 
