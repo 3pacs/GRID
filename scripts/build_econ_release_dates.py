@@ -5,6 +5,13 @@ The market-state record (``intelligence/regime/market_state.py``) marks schedule
 come from FRED's release-dates API (``fred/release/dates``), which lists every past release date and the scheduled
 future ones. Each release id is checked against its FRED name before its dates are used, so a wrong id fails loudly.
 
+FRED lists a coming year only once it has loaded that year's schedule, which can be after the agency published it.
+So three lists are extended from the agency's own published schedule: GDP and Personal Income and Outlays from BEA's
+release-dates file, retail sales from the Census Bureau's Advance Monthly Retail Trade schedule. An agency date is
+added only when it is later than FRED's last date for that list, and only after every agency date inside FRED's range
+is found in FRED, so a wrong table or a changed page fails loudly. CPI, PPI and the Employment Situation stay on FRED
+alone: the BLS schedule pages refuse automated requests.
+
     python scripts/build_econ_release_dates.py [--start 2010-01-01] [--out config/econ_release_dates.json] [--check]
 
 Needs FRED_API_KEY (config.settings). Writes the file atomically; ``--check`` prints counts and writes nothing.
@@ -22,6 +29,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -44,6 +52,15 @@ FED = "https://www.federalreserve.gov/monetarypolicy"
 MONTHS = {m: i for i, m in enumerate(["January", "February", "March", "April", "May", "June", "July", "August",
                                       "September", "October", "November", "December"], 1)}
 ABBR = {m[:3]: i for m, i in MONTHS.items()}
+BEA_SCHEDULE = "https://apps.bea.gov/API/signup/release_dates.json"
+CENSUS_RETAIL_SCHEDULE = "https://www.census.gov/retail/release_schedule.html"
+# event -> (agency, the release's name in that agency's schedule)
+AGENCY: dict[str, tuple[str, str]] = {
+    "gdp": ("bea", "Gross Domestic Product"),
+    "pce": ("bea", "Personal Income and Outlays"),
+    "retail_sales": ("census", "Advance Monthly Retail Trade Report"),
+}
+EASTERN = ZoneInfo("America/New_York")
 NOT_SCHEDULED = {"2003-09-15"}   # listed as a one-day "Meeting" the day before the scheduled 2003-09-16 meeting
 
 
@@ -118,11 +135,72 @@ def release_dates(release_id: int, start: date, key: str) -> list[str]:
     return sorted(set(out))
 
 
+def bea_dates(doc: dict, name: str) -> list[str]:
+    """One release's dates from BEA's release-dates file, as US Eastern calendar days (the file holds UTC instants)."""
+    entry = doc.get(name)
+    rows = (entry.get("release_dates") if isinstance(entry, dict) else None) or []
+    if not rows:
+        raise ValueError(f"BEA schedule has no release named {name!r}")
+    instants = [datetime.fromisoformat(x) for x in rows]
+    if any(t.utcoffset() is None for t in instants):
+        raise ValueError(f"BEA schedule for {name!r} holds a time with no offset, so its Eastern day is unknown")
+    return sorted({t.astimezone(EASTERN).date().isoformat() for t in instants})
+
+
+def census_advance_retail_dates(html: str, name: str = "Advance Monthly Retail Trade Report") -> list[str]:
+    """Release dates in the Census page's advance retail table; a row still "to be announced" gives no date.
+
+    The page holds three tables. This reads from the advance table's heading to the first "Historical Release Dates"
+    line after it, so the full monthly report and the e-commerce report are left out.
+    """
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", html)))
+    m = re.search(re.escape(name) + r"\s+Data Month(.*?)Historical Release Dates", text)
+    if not m:
+        raise ValueError(f"Census schedule page has no {name!r} table")
+    out = {date(int(y), MONTHS[mon], int(d)).isoformat()
+           for mon, d, y in re.findall(r"\b(" + "|".join(MONTHS) + r") (\d{1,2}), (\d{4})\b", m.group(1))}
+    if not out:
+        raise ValueError(f"Census {name!r} table holds no release date")
+    return sorted(out)
+
+
+def extend_with_agency(fred: list[str], agency: list[str]) -> tuple[list[str], dict]:
+    """FRED's list plus the agency dates after FRED's last one; (dates, a count of what was checked and added).
+
+    The agency dates inside FRED's range must all be FRED dates, and there must be at least one, or the two lists are
+    not known to describe the same release and nothing is added (ValueError). FRED may hold more dates than the
+    agency in that range: it also lists revision dates.
+    """
+    if not fred or not agency:
+        raise ValueError("an empty list cannot be checked against the other")
+    overlap = [d for d in agency if d <= fred[-1]]
+    missing = sorted(set(overlap) - set(fred))
+    if missing:
+        raise ValueError(f"agency dates not in FRED inside FRED's range: {missing}")
+    if not overlap:
+        raise ValueError(f"no agency date on or before FRED's last date {fred[-1]}: nothing to check against")
+    added = [d for d in agency if d > fred[-1]]
+    info = {"checked_in_fred_range": len(overlap), "added": len(added),
+            "added_from": added[0] if added else None, "added_to": added[-1] if added else None,
+            "fred_last": fred[-1]}
+    return sorted(set(fred) | set(added)), info
+
+
+def agency_dates(event: str) -> tuple[list[str], dict]:
+    """(dates, source description) of one event from its agency's published schedule."""
+    agency, name = AGENCY[event]
+    if agency == "bea":
+        return bea_dates(json.loads(_html(BEA_SCHEDULE)), name), {"agency": "BEA", "url": BEA_SCHEDULE, "name": name}
+    return census_advance_retail_dates(_html(CENSUS_RETAIL_SCHEDULE), name), {
+        "agency": "Census Bureau", "url": CENSUS_RETAIL_SCHEDULE, "name": name}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2010-01-01")
     ap.add_argument("--out", default=str(ROOT / "config" / "econ_release_dates.json"))
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--no-agency", action="store_true", help="FRED and Fed pages only, as before the agency schedules")
     a = ap.parse_args()
     key = os.environ.get("FRED_API_KEY")
     if not key:
@@ -137,6 +215,13 @@ def main() -> None:
             sys.exit(f"release {rid} is {info.get('name')!r}, expected a name containing {must!r}; fix RELEASES")
         events[name] = release_dates(rid, start, key)
         sources[name] = {"fred_release_id": rid, "fred_name": info.get("name"), "link": info.get("link")}
+        if name in AGENCY and not a.no_agency:
+            try:
+                dates, src = agency_dates(name)
+                events[name], added = extend_with_agency(events[name], dates)
+            except ValueError as exc:
+                sys.exit(f"{name}: agency schedule not used: {exc}")
+            sources[name]["agency_schedule"] = {**src, **added}
     events["fomc"] = fomc_statement_days(start)
     sources["fomc"] = {"fed_pages": [f"{FED}/fomchistoricalYYYY.htm (to 2020)", f"{FED}/fomccalendars.htm"],
                        "rule": "statement day = last day of a scheduled meeting"}
@@ -145,7 +230,9 @@ def main() -> None:
     if a.check:
         return
     doc = {
-        "_comment": "Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates "
+        "_comment": "Official release dates of scheduled US macro events, past and scheduled, from FRED fred/release/dates; "
+                    "dates after FRED's last one for GDP, PCE and retail sales come from the BEA and Census schedules, "
+                    "see sources.<event>.agency_schedule "
                     "(regenerate: python scripts/build_econ_release_dates.py). Read by intelligence/regime/market_state.py.",
         "version": "econ-release-dates/1",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),

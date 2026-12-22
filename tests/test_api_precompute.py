@@ -400,6 +400,8 @@ class TestServing:
         r = _client("api.routers.system").get("/api/v1/system/architecture")
         body = r.json()
         assert body["stats"]["total_features"] is None  # unknown, not 0
+        layers = {m["id"]: m["children"] for m in body["modules"]}
+        assert layers["ingestion"] == [] and body["stats"]["total_pullers"] is None  # no stand-in pullers
         assert body["precompute"]["status"] == "not_computed"
         fake_store.put("system.architecture_db", {}, {
             "puller_nodes": [{"id": "fred", "label": "FRED", "type": "puller", "status": "healthy"}],
@@ -407,6 +409,10 @@ class TestServing:
             computed_at=datetime.now(timezone.utc) - timedelta(minutes=5))  # not NOW: the route ages it by wall clock
         body = _client("api.routers.system").get("/api/v1/system/architecture").json()
         assert body["stats"]["total_features"] == 10 and body["stats"]["total_pullers"] == 1
+        # Nothing checks these modules, so none may claim to be healthy (GR0088).
+        unchecked = [c for m in body["modules"] if m["id"] in ("intelligence", "trading") for c in m["children"]]
+        assert len(unchecked) == 13
+        assert all(c["status"] == "unknown" and c["status_reason"] for c in unchecked)
         assert body["precompute"]["status"] == "fresh"
 
 

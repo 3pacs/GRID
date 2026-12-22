@@ -268,6 +268,25 @@ describe('GRIDApi', () => {
         });
     });
 
+    describe('getSnapshotCategories', () => {
+        it('asks for the largest page /snapshots/categories allows', async () => {
+            const mockData = { entries: [], total: 0, limit: 500, offset: 0, has_more: false };
+            global.fetch.mockResolvedValue({
+                ok: true,
+                status: 200,
+                json: () => Promise.resolve(mockData),
+            });
+
+            const result = await api.getSnapshotCategories();
+
+            expect(global.fetch).toHaveBeenCalledWith(
+                expect.stringContaining('/api/v1/snapshots/categories?limit=500'),
+                expect.any(Object),
+            );
+            expect(result).toEqual(mockData);
+        });
+    });
+
     describe('error handling', () => {
         it('returns an error object on non-ok response', async () => {
             global.fetch.mockResolvedValue({

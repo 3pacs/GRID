@@ -7,7 +7,7 @@ The preamble is now stored as numbered fragments under `docs/agent_preamble/` so
 | Fragment | Section |
 |---|---|
 | `01_pre_create_check.md` | Pre-flight coverage check |
-| `02_deployment.md` | Deployment via `scripts/deploy.py` |
+| `02_deployment.md` | Deployment through `deploy.yml` on merge |
 | `03_smoke_test.md` | Smoke test regression gate |
 | `04_migration_pattern.md` | Migration GRANT footer + griddb target |
 | `05_sql_safety.md` | Parameterized SQL only |
@@ -27,24 +27,19 @@ Before creating any new module, script, ingestor, or intelligence component:
 2. [[Cross Reference|Cross-reference]] `docs/MODULE_INVENTORY.md` for every module that touches the same table or signal.
 3. Only create new files when `pre_create_check` exits 1 AND inventory shows no coverage. Document your decision in the return JSON.
 
-### 2. Deployment — use `scripts/deploy.py` ONLY
+### 2. Deployment — a merge to `main` ships the code
 
-The two server trees are now a **symlink pair**: `/data/grid_v4/grid_repo` → `/data/grid_v4/astrogrid_dedup`. Physical drift is impossible.
+`.github/workflows/deploy.yml` runs on every push to `main`. It builds a release from the pushed commit, runs `alembic upgrade head`, points `/data/grid_v4/grid_release` at the new release, and restarts `grid-api` and `grid-hermes` on it (and `grid-coordinator` and `grid-goal-worker` when they already run from there). `grid-scheduler`, `grid-intelligence` and `grid-realtime` move only through a manual dispatch with its acknowledgement.
 
-But you still must use the deploy helper — it hash-verifies every write, snapshots pre-images for bisectable rollback, and logs to `.grid_backups/deploy_log.jsonl`:
+So backend work ends with a pull request. Do not write to `/data/grid_v4/grid_release`, and do not merge, release or restart: `AGENTS.md`, "Deployment and handoff", says who does.
+
+`/data/grid_v4/grid_repo` and `/data/grid_v4/astrogrid_dedup` are two separate, older checkouts, not a symlink pair, and `deploy.yml` writes to neither. `scripts/deploy.py` copies files into those two only, so it changes nothing that `grid-api` or `grid-hermes` serves. Use it only when the task names a service that still runs from one of them (see `docs/DEPLOY.md`):
 
 ```bash
-# One file
-python3 scripts/deploy.py path/to/file.py
-
-# Multiple files + snapshot + restart + smoke test (the safe full sequence)
-python3 scripts/deploy.py --snapshot --restart --smoke path/to/file.py path/to/other.py
-
-# Deploy all staged-in-git files
-python3 scripts/deploy.py --staged --restart --smoke
+python3 scripts/deploy.py --snapshot path/to/file.py path/to/other.py
 ```
 
-**Forbidden:** raw `scp`, `rsync`, `ssh cp`. They bypass hash verification + audit logging. Any agent report that claims a successful deploy without running through `deploy.py` is rejected.
+**Forbidden:** raw `scp`, `rsync`, `ssh cp`. They bypass hash verification + audit logging.
 
 ### 3. Smoke test — `scripts/smoke_endpoints.sh` is the regression gate
 
@@ -126,13 +121,13 @@ This preamble + `pre_create_check.py` + `dispatch_agent.py` + `deploy.py` + `smo
 
 - **Main session** uses `dispatch_agent.py` to compose every backend Agent() prompt. Pasting the JSON output from the dispatcher into the Agent() tool is the contract.
 - **Agent return messages** must contain the `<agent-return>` JSON block. Missing block = review-blocking defect, auto-rejected by the dispatcher's return parser.
-- **First review check**: did the agent run `pre_create_check`, did it honor the result, did it use `deploy.py`, did `smoke_endpoints.sh` exit 0?
+- **First review check**: did the agent run `pre_create_check`, did it honor the result, did it leave the release to `deploy.yml`, did `smoke_endpoints.sh` exit 0?
 - **If an agent creates a new file without running the check:** revert via the snapshot in `.grid_backups/deploy_YYYYMMDD_HHMMSS/` and re-dispatch with the preamble.
 
 ## Related tooling
 
 - `scripts/pre_create_check.py` — coverage search, called automatically by dispatcher
-- `scripts/deploy.py` — atomic dual-write with hash verify / snapshot / restart / smoke
+- `scripts/deploy.py` — hash-verified copy into the two older checkouts (not the live release)
 - `scripts/smoke_endpoints.sh` — 8-endpoint regression gate
 - `scripts/dispatch_agent.py` — prompt composition wrapper (main session's Agent() entry point)
 - `docs/MODULE_INVENTORY.md` — authoritative 649-module catalog

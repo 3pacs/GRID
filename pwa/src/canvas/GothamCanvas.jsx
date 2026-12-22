@@ -20,6 +20,7 @@ import {
 import { colors, tokens, shared, glassMorphism } from '../styles/shared.js';
 import { api } from '../api.js';
 import { buildRouteHash } from '../routing.js';
+import { apiErrorMessage, isApiError } from '../utils/apiResult.js';
 import useCanvasStore from './CanvasStore.js';
 import SigmaGraph from './SigmaGraph.jsx';
 import GraphErrorBoundary from './GraphErrorBoundary.jsx';
@@ -920,6 +921,22 @@ export default function GothamCanvas() {
         return result;
     }, [boardId, graph, _tickerForNode, _mergeIntelExpand]);
 
+    // Expand a node onto the canvas, or say why nothing was added.
+    const expandOntoCanvas = useCallback(async (nodeId, nodeType, depth = 1) => {
+        try {
+            const data = await expandCanvasNode(nodeId, nodeType, depth);
+            if (isApiError(data)) throw new Error(apiErrorMessage(data));
+            if (data) addNodes(data);
+            setCanvasStatus((prev) => (prev?.source === 'expand' ? null : prev));
+        } catch (err) {
+            setCanvasStatus({
+                type: 'error',
+                source: 'expand',
+                message: `The node could not be expanded: ${apiErrorMessage(err)}`,
+            });
+        }
+    }, [expandCanvasNode, addNodes]);
+
     // Wire keyboard shortcuts
     useKeyboardShortcuts({
         sigmaRef,
@@ -934,8 +951,7 @@ export default function GothamCanvas() {
         },
         onExpandSelected: () => {
             if (!selectedNode) return;
-            expandCanvasNode(selectedNode.id, selectedNode.type || 'actor', 1)
-                .then((data) => { if (data && !data.error) addNodes(data); });
+            expandOntoCanvas(selectedNode.id, selectedNode.type || 'actor');
         },
         onToggleLayer: toggleLayer,
         onToggleCommunities: () => setShowCommunities((prev) => !prev),
@@ -1029,20 +1045,13 @@ export default function GothamCanvas() {
 
     // ── Expand node handler (double-click) ──
     useEffect(() => {
-        const handler = async (e) => {
+        const handler = (e) => {
             const { nodeId, nodeType } = e.detail;
-            try {
-                const data = await expandCanvasNode(nodeId, nodeType, 1);
-                if (data && !data.error) {
-                    addNodes(data);
-                }
-            } catch (err) {
-                // silenced
-            }
+            expandOntoCanvas(nodeId, nodeType);
         };
         window.addEventListener('canvas:expandNode', handler);
         return () => window.removeEventListener('canvas:expandNode', handler);
-    }, [expandCanvasNode, addNodes]);
+    }, [expandOntoCanvas]);
 
     // ── Fetch detail data when node is selected ──
     useEffect(() => {
@@ -1202,25 +1211,14 @@ export default function GothamCanvas() {
             case 'expand':
             case 'expandDeep': {
                 const depth = action === 'expandDeep' ? CANVAS_STORAGE_DEPTH : 1;
-                try {
-                    const data = await expandCanvasNode(nodeId, attrs.nodeType || attrs.type || 'actor', depth);
-                    if (data && !data.error) addNodes(data);
-                } catch (e) {
-                    // silenced
-                }
+                await expandOntoCanvas(nodeId, attrs.nodeType || attrs.type || 'actor', depth);
                 break;
             }
             case 'connectRelatedActors':
             case 'showRelatedActors':
-            case 'showRelatedSignals': {
-                try {
-                    const data = await expandCanvasNode(nodeId, attrs.nodeType || attrs.type || 'actor', 1);
-                    if (data && !data.error) addNodes(data);
-                } catch (e) {
-                    // silenced
-                }
+            case 'showRelatedSignals':
+                await expandOntoCanvas(nodeId, attrs.nodeType || attrs.type || 'actor');
                 break;
-            }
             case 'dots':
                 connectDots(nodeId);
                 break;
@@ -1230,7 +1228,7 @@ export default function GothamCanvas() {
             default:
                 break;
         }
-    }, [contextMenu, graph, hideContextMenu, selectNode, addNodes, connectDots, clearSelection, expandCanvasNode]);
+    }, [contextMenu, graph, hideContextMenu, selectNode, connectDots, clearSelection, expandOntoCanvas]);
 
     const nodeCount = graph.order;
     const edgeCount = graph.size;
@@ -1357,23 +1355,24 @@ export default function GothamCanvas() {
                                     filters: { layers: [...state.activeLayers], timeRange: state.timeRange },
                                     name: state.boardName,
                                 };
-                                if (state.boardId) {
-                                    await api.saveBoard(state.boardId, payload);
-                                } else {
-                                    const result = await api.createBoard(state.boardName);
-                                    if (result && result.id) {
-                                        useCanvasStore.setState({
-                                            boardId: result.id,
-                                            boardName: result.name || state.boardName,
-                                        });
-                                        await api.saveBoard(result.id, payload);
-                                    }
+                                let targetId = state.boardId;
+                                if (!targetId) {
+                                    const created = await api.createBoard(state.boardName);
+                                    if (isApiError(created) || !created?.id) throw new Error(apiErrorMessage(created));
+                                    targetId = created.id;
+                                    // Kept even if the save below fails, so the next Save reuses this board.
+                                    useCanvasStore.setState({
+                                        boardId: created.id,
+                                        boardName: created.name || state.boardName,
+                                    });
                                 }
+                                const saved = await api.saveBoard(targetId, payload);
+                                if (isApiError(saved)) throw new Error(apiErrorMessage(saved));
                                 setCanvasStatus(null);
                             } catch (e) {
                                 setCanvasStatus({
                                     type: 'error',
-                                    message: 'Save failed. Your canvas changes were not persisted.',
+                                    message: `Save failed. Your canvas changes were not persisted: ${apiErrorMessage(e)}`,
                                 });
                             }
                         }}
@@ -1550,8 +1549,7 @@ export default function GothamCanvas() {
                         onClose={clearSelection}
                         onExpand={() => {
                             if (!selectedNode) return;
-                            expandCanvasNode(selectedNode.id, selectedNode.type || 'actor', 1)
-                                .then((d) => { if (d && !d.error) addNodes(d); });
+                            expandOntoCanvas(selectedNode.id, selectedNode.type || 'actor');
                         }}
                         onInvestigate={() => {
                             if (selectedNode) connectDots(selectedNode.id);

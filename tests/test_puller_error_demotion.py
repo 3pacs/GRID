@@ -17,6 +17,7 @@ re-introduces a coarse ``log.error`` around upstream calls.
 
 from __future__ import annotations
 
+import importlib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -281,3 +282,48 @@ class TestFredDeadSeriesDemotion:
         assert "ERROR" in levels, (
             f"KeyError is a code bug and must stay at ERROR. Got: {records}"
         )
+
+    @pytest.mark.parametrize("module,cls,method,fred_id", [
+        ("credit_card_spending", "CreditCardSpendingPuller", "pull", "CCLACBW027SBOG"),
+        ("ecb_tltro", "ECBTltroPuller", "pull", "ECBASSETSW"),
+        ("semi_book_to_bill", "SemiBookToBillPuller", "pull", "SEMIBBILL"),
+        ("taiwan_exports", "TaiwanExportsPuller", "pull", "TWNEXPORTS"),
+        ("freight_cass_ata", "FreightPuller", "_fetch_series", "DEADID"),
+        ("h8_bank_balance", "H8BankBalancePuller", "_fetch_series", "DEADID"),
+        ("mmf_composition", "MMFCompositionPuller", "_fetch_series", "DEADID"),
+        ("refinery_cracks", "RefineryCracksPuller", "_fetch_series", "DEADID"),
+        ("wage_tracker", "WageTrackerPuller", "_fetch_series", "DEADID"),
+    ])
+    @pytest.mark.parametrize("status", [400, 503])
+    def test_rest_pullers_warn_name_the_id_and_hide_the_key(
+        self, monkeypatch, module, cls, method, fred_id, status
+    ):
+        """The other nine FRED REST pullers follow the same rule.
+
+        requests puts the full URL, api_key included, in its error text.
+        """
+        mod = importlib.import_module(f"ingestion.altdata.{module}")
+        puller_cls = getattr(mod, cls)
+        puller = puller_cls.__new__(puller_cls)
+        for attr in ("api_key", "_api_key", "fred_api_key", "_fred_api_key"):
+            setattr(puller, attr, "FAKEKEY12345")
+        puller._last_source = "none"
+
+        def _get(url, params=None, **_kwargs):
+            resp = requests.Response()
+            resp.status_code = status
+            resp.reason = "simulated"
+            resp.url = requests.Request("GET", url, params=params).prepare().url
+            return resp
+
+        monkeypatch.setattr(mod.requests, "get", _get)
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        args = (fred_id,) if method == "_fetch_series" else ()
+
+        records = _capture_levels(lambda: getattr(puller, method)(*args))
+
+        assert records and {lvl for lvl, _ in records} == {"WARNING"}, records
+        messages = " ".join(msg for _, msg in records)
+        assert fred_id in messages
+        assert ("update the id map" in messages) is (status == 400)
+        assert "FAKEKEY12345" not in messages

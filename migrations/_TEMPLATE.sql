@@ -6,7 +6,7 @@
 -- `grid` role, or the API and ingestors will get permission denied at runtime.
 -- The lint script `scripts/lint_migrations.py` enforces this — if a migration
 -- creates a new table without the matching `GRANT ALL ON <table> TO grid;`
--- the lint will fail and CI/pre-commit will block the commit.
+-- the lint will fail in CI (the Lint job in .github/workflows/test.yml).
 --
 -- Why this exists: migrations run as the `postgres` superuser (so they can
 -- CREATE EXTENSION, ALTER SCHEMA, etc.), but the API and every ingestor

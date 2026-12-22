@@ -538,8 +538,9 @@ def _select_latest_filings_by_report_date(
     * ``NEW HOLDINGS`` lists only added positions. It never replaces the
       original (that would turn every omitted position into a false CLOSED);
       it is kept apart and listed on the quarter's standing filing as
-      ``additive_supplements``, and the comparison is then withheld because
-      the original alone is not the quarter's full holdings.
+      ``additive_supplements`` (accessions) and ``supplement_filings`` (their
+      entries, in filing order). The original alone is not the quarter's full
+      holdings: ``_as_amended_filing`` and ``_read_as_amended`` add them.
     * Anything else (no type, an unreadable cover, a failed fetch) is
       unclassified. A newer unclassified amendment becomes the quarter's
       standing filing flagged ``amendment_classification = 'unclassified'``,
@@ -552,7 +553,7 @@ def _select_latest_filings_by_report_date(
     RESTATEMENT is skipped (logged). Returned newest quarter first.
     """
     by_report_date: dict[date, tuple[tuple[date, int, str], dict[str, Any]]] = {}
-    supplements: dict[date, list[tuple[date, str]]] = {}
+    supplements: dict[date, list[tuple[date, str, dict[str, Any]]]] = {}
     without_report_date: list[tuple[tuple[date, int, str], dict[str, Any]]] = []
     seen_no_rd: set[tuple[str | None, date | None]] = set()
 
@@ -569,7 +570,7 @@ def _select_latest_filings_by_report_date(
         amendment_type = str(entry.get("amendment_type") or "").strip().upper()
         if is_amend and amendment_type != "RESTATEMENT":
             if rdate is not None and amendment_type == "NEW HOLDINGS":
-                supplements.setdefault(rdate, []).append((fdate or date.min, acc))
+                supplements.setdefault(rdate, []).append((fdate or date.min, acc, entry))
                 continue
             if rdate is None:
                 log.warning(
@@ -616,9 +617,10 @@ def _select_latest_filings_by_report_date(
             continue
         winner_rank, winner = by_report_date[rdate]
         # A restatement filed after a supplement already includes it.
-        later = sorted(a for fd, a in items if fd >= winner_rank[0] and a)
+        later = {a: e for fd, a, e in sorted(items, key=lambda i: i[:2]) if fd >= winner_rank[0] and a}
         if later:
-            winner["additive_supplements"] = sorted(set(winner.get("additive_supplements") or []) | set(later))
+            winner["additive_supplements"] = sorted(later)
+            winner["supplement_filings"] = list(later.values())
 
     combined: list[tuple[tuple[date, date, int, str], dict[str, Any]]] = []
     for rdate, (rank, entry) in by_report_date.items():
@@ -629,6 +631,88 @@ def _select_latest_filings_by_report_date(
     combined.sort(key=lambda item: item[0], reverse=True)
     ordered = [entry for _, entry in combined]
     return ordered[:count] if count is not None else ordered
+
+
+# A quarter whose NEW HOLDINGS supplements could not be added to its standing
+# filing. ``supplement_reason`` in the snapshot's evidence says why.
+SUPPLEMENT_NOT_MERGED = "additive_supplement_not_merged"
+
+
+def _as_amended_filing(filing: dict[str, Any]) -> dict[str, Any]:
+    """``filing`` under the identity of its last NEW HOLDINGS supplement.
+
+    The standing filing plus its supplements was not public until the last
+    supplement was filed. So the merged quarter takes that supplement's
+    accession, filing date and form, exactly as a restatement filed that day
+    would: its rows are dated from then, and a comparison made of the original
+    alone keeps its own earlier rows, which readers retire once this one is
+    received. A filing with no supplement is returned as it is.
+
+    "Last" is the selection rule above and the readers' (filing date,
+    amendment, accession), so a receipt always lands on the accession that
+    readers take for the quarter. Only an amendment filed the same day can
+    outrank its supplement; that quarter is withheld under the amendment.
+    """
+    supplements = filing.get("supplement_filings")
+    if not supplements:
+        return filing
+    *_rest, before_last, last = sorted((filing, *supplements), key=lambda f: (
+        _parse_13f_date(f.get("filing_date")) or date.min, bool(f.get("is_amendment")), str(f.get("accession"))))
+    if last is filing:
+        return {**filing, "standing_filing": filing}
+    return {
+        **filing,
+        "accession": last.get("accession"),
+        "filing_date": last.get("filing_date"),
+        "form": last.get("form"),
+        "is_amendment": True,
+        "replaces_accession": before_last.get("accession"),
+        "standing_filing": filing,
+    }
+
+
+def _add_new_holdings(
+    held: list[dict[str, Any]], supplement: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """``(merged lines, relisted CUSIPs, disagreeing CUSIPs)``.
+
+    A position is a CUSIP with its put/call and share type, so shares and an
+    option on them never meet. A supplement position that is not held yet is
+    added. One already held with the same total shares and value is the same
+    position listed again and counts once. One already held with other totals
+    may be an addition or a correction, and the form does not say which: it is
+    reported as disagreeing and the caller withholds the quarter. Option lines
+    are added whatever they say, because no comparison reads them.
+    """
+    def positions(lines: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+        grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for h in lines:
+            cusip, put_call, share_type = (
+                str(h.get(k) or "").strip().upper() for k in ("cusip", "put_call", "share_type"))
+            key = (cusip, put_call, share_type or "SH")      # no type reads as shares, as in _compare_holdings
+            grouped.setdefault(key, []).append(h)
+        return grouped
+
+    def totals(lines: list[dict[str, Any]]) -> tuple[float, float] | None:
+        shares = [_parse_share_count(h.get("shares")) for h in lines]
+        values = [h.get("value_usd") for h in lines]
+        if None in shares or None in values:
+            return None
+        return sum(shares), sum(values)
+
+    merged = list(held)
+    relisted: list[str] = []
+    disagreeing: list[str] = []
+    already = positions(held)
+    for key, lines in positions(supplement).items():
+        cusip, put_call, _share_type = key
+        if key in already and not put_call:
+            listed = totals(lines)
+            same = listed is not None and listed == totals(already[key])
+            (relisted if same else disagreeing).append(cusip)
+            continue
+        merged.extend(lines)
+    return merged, relisted, disagreeing
 
 
 def _aggregate_holdings_by_cusip(
@@ -812,9 +896,10 @@ def _from_resume_point(managers: list[tuple[str, str]], resume_cik: str | None) 
 # not a finding about the filing.
 #
 # Deliberately not listed, though both are stable from run to run:
-# - ``additive_supplement_not_merged``: the run stops at the supplement's
-#   NEW HOLDINGS cover and never loads the original filing's table. That
-#   says why the pair is withheld, not that the pair was read.
+# - ``additive_supplement_not_merged``: the original and its NEW HOLDINGS
+#   supplements could not be made into one full list (a document that could
+#   not be read in full, a position the two state differently, a supplement
+#   filed the same day as a restatement). The quarter's holdings are unknown.
 # - an amendment whose own index answers 404/410 (``missing_filing_index``):
 #   neither its index nor its cover was obtained.
 # If stable omissions should one day count as complete for the scheduler,
@@ -857,6 +942,8 @@ def _not_read_in_full(snap: FilingSnapshot) -> str | None:
     if snap.status == "unresolved_undated_amendment":
         reasons = [str(u.get("reason") or "unknown") for u in snap.evidence.get("unresolved_amendments") or []]
         return next((r for r in reasons if r not in AMENDMENT_COVER_READ), None if reasons else "unknown")
+    if snap.status == SUPPLEMENT_NOT_MERGED and snap.evidence.get("supplement_reason"):
+        return f"{snap.status}: {snap.evidence['supplement_reason']}"
     return snap.status
 
 
@@ -1592,7 +1679,8 @@ class InstitutionalFlowsPuller(BasePuller):
         unparseable table), this never lets an unreadable table pass for an
         empty one. The cover page (``primary_doc.xml``) must parse, its period
         must match the index's report date, an amendment must be a verified
-        RESTATEMENT on the cover page, and the information table must hold
+        RESTATEMENT on the cover page (or NEW HOLDINGS, for a filing the
+        caller has classified as that), and the information table must hold
         exactly the cover page's ``tableEntryTotal`` entries, each with an
         issuer and CUSIP. A cover page counting zero entries with no table
         entry is a verified empty snapshot. Anything else returns a snapshot
@@ -1653,8 +1741,11 @@ class InstitutionalFlowsPuller(BasePuller):
         submission = str(cover.get("submissionType") or "").strip().upper()
         if submission and submission != form:
             return snap("form_mismatch")
-        if is_amendment and (cover_is_amendment is not True or amendment_type != "RESTATEMENT"):
-            return snap("amendment_not_verified_restatement")
+        is_supplement = str(filing.get("amendment_type") or "").strip().upper() == "NEW HOLDINGS"
+        expected_type = "NEW HOLDINGS" if is_supplement else "RESTATEMENT"
+        if is_amendment and (cover_is_amendment is not True or amendment_type != expected_type):
+            return snap("amendment_not_verified_supplement" if is_supplement
+                        else "amendment_not_verified_restatement")
         if not is_amendment and cover_is_amendment is True:
             return snap("amendment_flag_mismatch")
         if entry_total is None:
@@ -1923,10 +2014,10 @@ class InstitutionalFlowsPuller(BasePuller):
         """``_fetch_13f_filing``, but a known accession always yields a snapshot.
 
         An unclassified amendment, a newer amendment with no recoverable
-        quarter (``unresolved_amendments``), a quarter with an additive (NEW
-        HOLDINGS) supplement, or a fetch that fails after the accession is known (HTTP
-        429/503, a failed index.json, a timeout) returns an incomplete
-        snapshot instead of raising, so the caller still stores a dated
+        quarter (``unresolved_amendments``), a NEW HOLDINGS supplement that
+        cannot be added (``_read_as_amended``), or a fetch that fails after
+        the accession is known (HTTP 429/503, a failed index.json, a timeout)
+        returns an incomplete snapshot instead of raising, so the caller still stores a dated
         ``withheld_incomplete`` receipt for the newer accession and an older
         receipt is never left standing as the latest.
         """
@@ -1940,10 +2031,11 @@ class InstitutionalFlowsPuller(BasePuller):
             return FilingSnapshot(accession=accession, status="unresolved_undated_amendment", evidence=evidence)
         if filing.get("amendment_classification") == UNCLASSIFIED_AMENDMENT:
             evidence["classification_reason"] = filing.get("classification_reason")
+            if filing.get("standing_filing"):
+                evidence["unclassified_accession"] = filing["standing_filing"].get("accession")
             return FilingSnapshot(accession=accession, status="unclassified_amendment", evidence=evidence)
-        if filing.get("additive_supplements"):
-            evidence["additive_supplements"] = list(filing["additive_supplements"])
-            return FilingSnapshot(accession=accession, status="additive_supplement_not_merged", evidence=evidence)
+        if filing.get("standing_filing"):
+            return self._read_as_amended(cik, filing, evidence)
         try:
             return self._fetch_13f_filing(cik, filing)
         except (requests.RequestException, OSError, TimeoutError, ValueError) as exc:
@@ -1954,6 +2046,72 @@ class InstitutionalFlowsPuller(BasePuller):
             )
             evidence["failure"] = kind
             return FilingSnapshot(accession=accession, status=f"fetch_failed:{kind}", evidence=evidence)
+
+    def _read_as_amended(
+        self, cik: str, filing: dict[str, Any], evidence: dict[str, Any],
+    ) -> FilingSnapshot:
+        """The standing filing plus its NEW HOLDINGS supplements, as one snapshot.
+
+        ``filing`` comes from ``_as_amended_filing``. Its standing filing is
+        read first, then each supplement in (filing date, accession) order,
+        and ``_add_new_holdings`` adds them. The snapshot is complete only
+        when every one of them was read in full and no position disagrees.
+        Otherwise it is ``additive_supplement_not_merged`` with the reason,
+        never the standing filing alone. A supplement filed the same day as a
+        restatement is not added: the index cannot say which came first, so
+        the restatement may have left its positions out on purpose.
+        """
+        accession = evidence["accession"]
+        standing = filing["standing_filing"]
+        supplements = filing["supplement_filings"]
+        evidence["additive_supplements"] = [str(f.get("accession")) for f in supplements]
+        evidence["components"] = []
+
+        def withheld(reason: str) -> FilingSnapshot:
+            evidence["supplement_reason"] = reason
+            return FilingSnapshot(accession=accession, status=SUPPLEMENT_NOT_MERGED, evidence=evidence)
+
+        restated_on = _parse_13f_date(standing.get("filing_date")) if standing.get("is_amendment") else None
+        for part in supplements:
+            if restated_on is not None and _parse_13f_date(part.get("filing_date")) == restated_on:
+                return withheld(f"{part.get('accession')} filed the same day as a restatement")
+
+        merged: list[dict[str, Any]] = []
+        read: list[FilingSnapshot] = []
+        relisted: set[str] = set()
+        for part in (standing, *supplements):
+            if read:
+                time.sleep(_EDGAR_RATE_DELAY)
+            snap = self._read_filing_snapshot(cik, part)
+            evidence["components"].append({**snap.receipt_evidence(), "filing_date": part.get("filing_date")})
+            if not snap.complete:
+                return withheld(f"{snap.accession} {snap.status}")
+            if not read:
+                merged = list(snap.holdings)
+            else:
+                merged, again, disagreeing = _add_new_holdings(merged, snap.holdings)
+                relisted.update(again)
+                if disagreeing:
+                    evidence["disagreeing_cusips"] = sorted(disagreeing)
+                    return withheld(
+                        f"{snap.accession} states {len(disagreeing)} position(s) already listed differently")
+            read.append(snap)
+
+        omitted = [snap.evidence.get("confidential_omitted") for snap in read]
+        evidence.update({
+            "cover_report_date": read[0].evidence.get("cover_report_date"),
+            "table_entry_total": sum(snap.evidence["table_entry_total"] for snap in read),
+            # A supplement need not disclose everything that was omitted, so
+            # one cover that declares omissions is enough.
+            "confidential_omitted": True if True in omitted else (None if None in omitted else False),
+            "relisted_cusips": sorted(relisted),
+        })
+        return FilingSnapshot(
+            accession=accession,
+            status=SNAPSHOT_COMPLETE if merged else SNAPSHOT_VERIFIED_EMPTY,
+            holdings=merged,
+            evidence=evidence,
+        )
 
     def _lock_change_rows(self, conn: Any, cik: str, obs_date: date) -> None:
         """Serialize writers of one manager's change rows for one filing date.
@@ -2135,6 +2293,9 @@ class InstitutionalFlowsPuller(BasePuller):
         1. Fetch the two most recent 13F-HR filings.
         2. Read each in full (``_fetch_13f_filing``): cover page plus an
            information table holding every entry the cover page counts.
+           NEW HOLDINGS supplements are added to the filing they supplement
+           (``_read_as_amended``), which then carries the last one's
+           accession and filing date (``_as_amended_filing``).
         3. If either side is incomplete, withhold the comparison and store a
            ``withheld_incomplete`` receipt; nothing else is written.
         4. Otherwise compare to detect NEW/CLOSED/INCREASED/DECREASED
@@ -2212,8 +2373,8 @@ class InstitutionalFlowsPuller(BasePuller):
                     continue
 
                 # Parse both filings
-                curr_filing = filings[0]
-                prev_filing = filings[1]
+                curr_filing = _as_amended_filing(filings[0])
+                prev_filing = _as_amended_filing(filings[1])
                 curr_acc = curr_filing.get("accession")
                 prev_acc = prev_filing.get("accession")
                 curr_date_str = curr_filing.get("filing_date", "")

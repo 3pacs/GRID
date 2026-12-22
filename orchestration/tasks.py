@@ -7,8 +7,6 @@ Tasks communicate via return values — no shared state.
 
 from __future__ import annotations
 
-import time
-
 from loguru import logger as log
 
 try:
@@ -22,39 +20,38 @@ except ImportError:
         return wrapper
 
 
-@task(retries=3, retry_delay_seconds=30, log_prints=True)
+@task(log_prints=True)
 def run_puller(puller_name: str) -> dict:
-    """Run a single data puller and return result stats."""
-    start = time.time()
-    log.info(f"Running puller: {puller_name}")
+    """Report that these flows cannot run a puller.
 
-    try:
-        from ingestion.scheduler import get_puller_func
-        func = get_puller_func(puller_name)
-        if not func:
-            return {"puller": puller_name, "status": "not_found", "rows": 0}
-
-        result = func()
-        elapsed = time.time() - start
-        rows = result.get("rows_inserted", 0) if isinstance(result, dict) else 0
-
-        log.info(f"Puller {puller_name}: {rows} rows in {elapsed:.1f}s")
-        return {"puller": puller_name, "status": "success", "rows": rows, "elapsed": elapsed}
-    except Exception as e:
-        log.error(f"Puller {puller_name} failed: {e}")
-        return {"puller": puller_name, "status": "error", "error": str(e)}
+    This used to import ``ingestion.scheduler.get_puller_func``, which has
+    never existed, so every call failed. Pullers run from Hermes's
+    ``SmartScheduler`` and ``grid-scheduler``, which own their holds, cadence,
+    cooldowns and capture windows. Nothing starts these flows
+    (docs/planning/V5-TRANSFORMATION.md, D9), so they do not get another
+    ingestion path around those rules.
+    """
+    error = "not run: pullers run from SmartScheduler (Hermes) and grid-scheduler, not from these flows"
+    log.warning(f"Puller {puller_name} {error}")
+    return {"puller": puller_name, "status": "unsupported", "rows": 0, "error": error}
 
 
 @task(retries=2, retry_delay_seconds=10, log_prints=True)
-def resolve_conflicts(source_type: str | None = None) -> dict:
-    """Run multi-source conflict resolution."""
-    log.info(f"Resolving conflicts for: {source_type or 'all sources'}")
+def resolve_conflicts() -> dict:
+    """Run multi-source conflict resolution over the resolver's default window."""
+    log.info("Resolving conflicts for all sources")
 
     try:
-        from normalization.resolver import resolve_all
-        result = resolve_all(source_type=source_type)
-        resolved = result.get("resolved", 0) if isinstance(result, dict) else 0
-        return {"status": "success", "resolved": resolved}
+        from db import get_engine
+        from normalization.resolver import Resolver
+
+        result = Resolver(db_engine=get_engine()).resolve_pending()
+        if result["errors"]:
+            # resolve_pending counts a failed worker instead of raising.
+            error = f"{result['errors']} resolver worker error(s)"
+            log.error(f"Conflict resolution incomplete: {error}")
+            return {"status": "error", "resolved": result["resolved"], "error": error}
+        return {"status": "success", "resolved": result["resolved"]}
     except Exception as e:
         log.error(f"Conflict resolution failed: {e}")
         return {"status": "error", "error": str(e)}

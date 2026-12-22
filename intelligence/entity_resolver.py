@@ -35,6 +35,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from store.options_provenance import VISIBLE_ORACLE_PREDICTIONS
+from utils.query_failure import log_query_failure
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -64,13 +65,22 @@ _COMPANY_SUFFIXES = re.compile(
     re.IGNORECASE,
 )
 
-# Data source domains — each represents a distinct intelligence channel
+# Data source domains — each represents a distinct intelligence channel.
+# A label missing here becomes a domain of its own, so every `signal_type` a
+# writer gives a named actor's record in `signal_data` needs its domain:
+# scripts/parse_datasets.py writes "congressional_large_trade" for a trade it
+# also stores as a congressional snapshot, and intelligence/signal_extractor.py
+# writes the "quiverquant:*" source types for the same public disclosures.
 SOURCE_DOMAINS: dict[str, str] = {
     "senate_trade": "congressional",
     "house_trade": "congressional",
     "congressional": "congressional",
+    "congressional_large_trade": "congressional",
+    "quiverquant:house": "congressional",
+    "quiverquant:senate": "congressional",
     "form4": "insider",
     "insider": "insider",
+    "quiverquant:insider": "insider",
     "13f": "institutional",
     "icij": "offshore",
     "panama": "offshore",
@@ -84,6 +94,7 @@ SOURCE_DOMAINS: dict[str, str] = {
     "dark_pool": "dark_pool",
     "gdelt": "geopolitical",
     "lobbying": "lobbying",
+    "quiverquant:lobbying": "lobbying",
 }
 
 # Domain weights for bridge scoring — rarer domains worth more
@@ -99,85 +110,6 @@ DOMAIN_WEIGHTS: dict[str, float] = {
     "geopolitical": 1.0,
     "lobbying": 1.5,
 }
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# QUERY FAILURE CLASSIFICATION
-# ══════════════════════════════════════════════════════════════════════════
-# Every source query in this module is wrapped so that one unavailable table
-# cannot take down resolution across the other five. That is the right
-# behaviour, but until 2026-09-12 the handlers logged every cause at
-# `log.warning`, and a query that named columns `analytical_snapshots` has
-# never had ("actor", "title", "source_id") raised `UndefinedColumn` on every
-# call and was reported as "Could not scan snapshots" — so the 556k-row
-# snapshot corpus was skipped entirely and the index build reported zero
-# snapshot names with nothing in errors.jsonl to say why.
-#
-# CLAUDE.md reserves `log.error` for unhandled application bugs and
-# `log.warning` for transient/operational faults. SQL that names a column the
-# table does not have is the former: it cannot succeed on any retry, on any
-# host, at any time. Classify on that line so the next schema drift is loud.
-
-# SQLSTATEs that mean "this statement named something the schema lacks".
-_SCHEMA_FAULT_SQLSTATES: frozenset[str] = frozenset({
-    "42703",  # undefined_column
-    "42883",  # undefined_function
-    "42P10",  # invalid_column_reference
-})
-
-# Fallback for DBAPIs that expose no SQLSTATE (sqlite, some drivers). Kept
-# deliberately narrow: a missing *table* is NOT a schema fault here, because
-# an optional corpus that was never loaded is a legitimate runtime state on a
-# fresh database, whereas a missing column means the query text is wrong.
-_SCHEMA_FAULT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r'column\s+"?[\w.]+"?\s+(?:of\s+relation\s+"?\w+"?\s+)?does not exist',
-        re.IGNORECASE,
-    ),
-    re.compile(r"no such column", re.IGNORECASE),
-    # The PL/pgSQL form: a BEFORE INSERT trigger assigning a field the record
-    # type lacks, which is how the same phantom shape took analytical_snapshots
-    # offline for writes on 2026-09-11.
-    re.compile(r'record\s+"\w+"\s+has no field', re.IGNORECASE),
-)
-
-
-def _is_schema_fault(exc: BaseException) -> bool:
-    """True when a query failed because it named a column the table lacks.
-
-    Args:
-        exc: The exception raised by the failed query.
-
-    Returns:
-        True for a fault no retry can fix (undefined column, undefined
-        function, invalid column reference); False for anything else,
-        including an undefined table.
-    """
-    sqlstate = getattr(getattr(exc, "orig", None), "pgcode", None)
-    if sqlstate in _SCHEMA_FAULT_SQLSTATES:
-        return True
-    message = str(exc)
-    return any(pattern.search(message) for pattern in _SCHEMA_FAULT_PATTERNS)
-
-
-def _log_query_failure(where: str, exc: BaseException) -> None:
-    """Log a failed source query at the level its cause deserves.
-
-    Schema faults go to `log.error` so they reach `.server-logs/errors.jsonl`
-    and `scripts/audit_error_log.py`; everything else stays a warning so that
-    file keeps its signal (CLAUDE.md, "Log levels").
-
-    Args:
-        where: Human-readable description of the query that failed.
-        exc: The exception it raised.
-    """
-    if _is_schema_fault(exc):
-        log.error(
-            "{where} names a column the live schema does not have: {e}",
-            where=where, e=exc,
-        )
-    else:
-        log.warning("{where} failed: {e}", where=where, e=exc)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -650,7 +582,7 @@ class EntityResolver:
                             if last_seen is None or ts > last_seen:
                                 last_seen = ts
             except Exception as e:
-                _log_query_failure(f"{table_name} entity search", e)
+                log_query_failure(f"{table_name} entity search", e)
 
         bridge = self._compute_bridge_score(sources)
 
@@ -1052,7 +984,7 @@ class EntityResolver:
                     all_names["actors"].add(row[0])
                 log.info("Actors: {n} unique names", n=len(all_names["actors"]))
             except Exception as e:
-                _log_query_failure("actors name scan", e)
+                log_query_failure("actors name scan", e)
 
             # Analytical snapshots — actor_name is a plain column, backfilled
             # from the jsonb payload once (see SNAPSHOT_NAME_SCAN_SQL and
@@ -1064,7 +996,7 @@ class EntityResolver:
                 log.info("Snapshots: {n} unique actors",
                          n=len(all_names["analytical_snapshots"]))
             except Exception as e:
-                _log_query_failure("analytical_snapshots name scan", e)
+                log_query_failure("analytical_snapshots name scan", e)
 
             # Signal data
             try:
@@ -1077,7 +1009,7 @@ class EntityResolver:
                 log.info("Signals: {n} unique actors",
                          n=len(all_names["signal_data"]))
             except Exception as e:
-                _log_query_failure("signal_data name scan", e)
+                log_query_failure("signal_data name scan", e)
 
             # Entity relationships (both sides)
             try:
@@ -1093,7 +1025,7 @@ class EntityResolver:
                 log.info("Relationships: {n} unique entities",
                          n=len(all_names["entity_relationships"]))
             except Exception as e:
-                _log_query_failure("entity_relationships name scan", e)
+                log_query_failure("entity_relationships name scan", e)
 
         # Flatten and cluster
         name_to_sources: dict[str, set[str]] = defaultdict(set)
@@ -1326,7 +1258,7 @@ class EntityResolver:
                     connected = b if normalize_name(a).lower() == normalized.lower() else a
                     results.append((connected, row[2], float(row[3] or 0.5)))
             except Exception as exc:
-                _log_query_failure("entity connection query", exc)
+                log_query_failure("entity connection query", exc)
 
         return results
 
@@ -1475,6 +1407,13 @@ class SpiderEntityResolver:
     in-memory :class:`GraphEngine` and is used by the connection-mapping spider.
 
     Returns ``Optional[str]`` actor_ids rather than :class:`ResolvedEntity`.
+
+    A fuzzy match must be at least ``LIKELY_MATCH_THRESHOLD`` similar over the
+    longer name, the bar the DB-backed resolver uses, so the edits allowed grow
+    with length: none below 7 characters, 1 below 14, 2 below 20.
+    ``max_distance`` caps them for very long names. A missed match adds a
+    second node that can be merged later; a wrong one puts one actor's
+    connections on another.
     """
 
     def __init__(self, graph: Any, max_distance: int = 8) -> None:
@@ -1492,12 +1431,17 @@ class SpiderEntityResolver:
         best_dist = self._max_distance + 1
 
         for known_name, actor_id in self._graph._names.items():
-            dist = _spider_levenshtein(normalized, _spider_normalize(known_name))
-            if dist < best_dist:
+            known = _spider_normalize(known_name)
+            allowed = self._allowed_distance(normalized, known)
+            # The distance is never below the length difference.
+            if abs(len(normalized) - len(known)) > allowed:
+                continue
+            dist = _spider_levenshtein(normalized, known)
+            if dist <= allowed and dist < best_dist:
                 best_dist = dist
                 best_id = actor_id
 
-        if best_id and best_dist <= self._max_distance:
+        if best_id:
             log.debug(
                 "Fuzzy match: '{raw}' -> '{match}' (dist={d})",
                 raw=name, match=best_id, d=best_dist,
@@ -1505,6 +1449,11 @@ class SpiderEntityResolver:
             return best_id
 
         return None
+
+    def _allowed_distance(self, a: str, b: str) -> int:
+        """Edits two normalized names may differ by and still be one actor."""
+        by_length = int((1.0 - LIKELY_MATCH_THRESHOLD) * max(len(a), len(b)))
+        return min(self._max_distance, by_length)
 
     def generate_id(self, name: str, category: str) -> str:
         """Generate a new actor ID from name and category."""

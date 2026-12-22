@@ -1499,10 +1499,10 @@ class TestResolveRange:
         assert totals["chunks"] == 2
         assert totals["resolved"] == 20
         assert totals["conflicts_found"] == 2
-        assert seen[0][0] == datetime(2026, 3, 29)
-        assert seen[0][1] == datetime(2026, 4, 5)
-        assert seen[1][0] == datetime(2026, 4, 5)
-        assert seen[1][1] == datetime(2026, 4, 12)
+        assert seen[0][0] == datetime(2026, 3, 29, tzinfo=timezone.utc)
+        assert seen[0][1] == datetime(2026, 4, 5, tzinfo=timezone.utc)
+        assert seen[1][0] == datetime(2026, 4, 5, tzinfo=timezone.utc)
+        assert seen[1][1] == datetime(2026, 4, 12, tzinfo=timezone.utc)
 
     def test_final_chunk_is_clamped_to_until(self, monkeypatch):
         _patched_entity_map(monkeypatch)
@@ -1523,7 +1523,50 @@ class TestResolveRange:
         )
 
         assert len(seen) == 1
-        assert seen[0][1] == datetime(2026, 4, 3)
+        assert seen[0][1] == datetime(2026, 4, 3, tzinfo=timezone.utc)
+
+    @pytest.mark.parametrize("since", [
+        date(2026, 4, 4),
+        datetime(2026, 4, 4),
+        datetime(2026, 4, 4, tzinfo=timezone.utc),
+        datetime(2026, 4, 3, 20, tzinfo=timezone(timedelta(hours=-4))),
+    ], ids=["date", "naive", "utc", "offset"])
+    def test_bounds_are_absolute_instants_with_naive_read_as_utc(self, monkeypatch, since):
+        """``--since 2026-04-04`` means 00:00 UTC whatever the session's zone."""
+        resolver = Resolver(db_engine=MagicMock())
+        seen: list[tuple] = []
+
+        def _fake_resolve_pending(**kwargs):
+            seen.append((kwargs["since"], kwargs["until"]))
+            return {
+                "resolved": 0, "conflicts_found": 0, "errors": 0,
+                "series_scanned": 0, "duration_s": 0.0, "dry_run": True,
+            }
+
+        monkeypatch.setattr(resolver, "resolve_pending", _fake_resolve_pending)
+        resolver.resolve_range(since=since, until=date(2026, 4, 5), dry_run=True)
+
+        (start, end), = seen
+        assert start.utcoffset() is not None and end.utcoffset() is not None
+        assert start == datetime(2026, 4, 4, tzinfo=timezone.utc)
+        assert end == datetime(2026, 4, 5, tzinfo=timezone.utc)
+
+    def test_open_ended_range_stops_at_the_current_instant(self, monkeypatch):
+        resolver = Resolver(db_engine=MagicMock())
+        seen: list[datetime] = []
+
+        def _fake_resolve_pending(**kwargs):
+            seen.append(kwargs["until"])
+            return {
+                "resolved": 0, "conflicts_found": 0, "errors": 0,
+                "series_scanned": 0, "duration_s": 0.0, "dry_run": True,
+            }
+
+        monkeypatch.setattr(resolver, "resolve_pending", _fake_resolve_pending)
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        resolver.resolve_range(since=yesterday, dry_run=True)
+
+        assert abs(datetime.now(timezone.utc) - seen[-1]) < timedelta(minutes=1)
 
     def test_rejects_inverted_range(self):
         resolver = Resolver(db_engine=MagicMock())
@@ -1744,7 +1787,7 @@ class TestResolveRangeFaultTolerance:
 
         def _fake(**kwargs):
             seen.append((kwargs["since"], kwargs["until"]))
-            if kwargs["since"] == datetime(2026, 4, 2):
+            if kwargs["since"] == datetime(2026, 4, 2, tzinfo=timezone.utc):
                 raise OperationalError(
                     "SELECT DISTINCT", {},
                     Exception("canceling statement due to statement timeout"),
@@ -1762,7 +1805,7 @@ class TestResolveRangeFaultTolerance:
         # guarantee under test is unchanged: the walk does not stop there.
         day_wide = [(a, b) for a, b in seen if (b - a) == timedelta(days=1)]
         assert len(day_wide) == 3, "the walk stopped at the failed chunk"
-        assert (datetime(2026, 4, 3), datetime(2026, 4, 4)) in seen, (
+        assert (datetime(2026, 4, 3, tzinfo=timezone.utc), datetime(2026, 4, 4, tzinfo=timezone.utc)) in seen, (
             "the walk must reach the chunk after the failing one"
         )
         assert totals["chunks_narrowed"] >= 1, "a timeout must be narrowed"
@@ -1775,7 +1818,7 @@ class TestResolveRangeFaultTolerance:
         resolver = Resolver(db_engine=MagicMock())
 
         def _fake(**kwargs):
-            if kwargs["since"] == datetime(2026, 4, 2):
+            if kwargs["since"] == datetime(2026, 4, 2, tzinfo=timezone.utc):
                 raise OperationalError("SELECT", {}, Exception("timeout"))
             return self._summary()
 
@@ -1789,8 +1832,8 @@ class TestResolveRangeFaultTolerance:
         failed = totals["failed_ranges"][0]
         # Full timestamps, not dates: narrowing yields sub-day windows, and
         # date-only bounds would collapse every hour of a day to one string.
-        assert failed["since"] == "2026-04-02T00:00:00"
-        assert failed["until"] == "2026-04-03T00:00:00"
+        assert failed["since"] == "2026-04-02T00:00:00+00:00"
+        assert failed["until"] == "2026-04-03T00:00:00+00:00"
         assert failed["error_class"] == "OperationalError"
         assert "timeout" in failed["error"]
 
@@ -1800,7 +1843,7 @@ class TestResolveRangeFaultTolerance:
         resolver = Resolver(db_engine=MagicMock())
 
         def _fake(**kwargs):
-            if kwargs["since"] == datetime(2026, 4, 2):
+            if kwargs["since"] == datetime(2026, 4, 2, tzinfo=timezone.utc):
                 return self._summary(resolved=3, errors=2)
             return self._summary()
 
@@ -1811,7 +1854,7 @@ class TestResolveRangeFaultTolerance:
         )
 
         assert totals["chunks_failed"] == 1
-        assert totals["failed_ranges"][0]["since"] == "2026-04-02T00:00:00"
+        assert totals["failed_ranges"][0]["since"] == "2026-04-02T00:00:00+00:00"
         assert totals["failed_ranges"][0]["error_class"] == "WorkerError"
         assert totals["errors"] == 2
 
@@ -2032,7 +2075,10 @@ class TestAdaptiveChunkNarrowing:
 
     def test_a_timed_out_day_is_split_until_it_fits(self, monkeypatch):
         # The whole of 2026-04-05 times out; each 12h half succeeds.
-        day = (datetime(2026, 4, 5), datetime(2026, 4, 6))
+        day = (
+            datetime(2026, 4, 5, tzinfo=timezone.utc),
+            datetime(2026, 4, 6, tzinfo=timezone.utc),
+        )
         r, seen = self._resolver(monkeypatch, fail_for=[day])
 
         totals = r.resolve_range(

@@ -12,6 +12,7 @@ from typing import Any
 import requests
 from loguru import logger as log
 
+from intelligence.actor_identity import parse_filer_display_name
 from intelligence.spider.models import DiscoveredConnection
 
 EDGAR_SEARCH = "https://efts.sec.gov/LATEST/search-index"
@@ -22,6 +23,24 @@ _FORM_RELATIONSHIP = {
     "SC 13G": "5pct_holder",
     "DEF 14A": "proxy_filing",
 }
+
+
+def _identity_hint(name: str) -> dict[str, Any]:
+    """What a filer display name says about itself, for ``target_hint``.
+
+    EDGAR writes ``"BlackRock Inc.  (BLK)  (CIK 0001364742)"``. Only what the
+    string carries is emitted: no ``cik`` or ``tickers`` key when it has none.
+    """
+    identity = parse_filer_display_name(name)
+    hint: dict[str, Any] = {
+        "base_name": identity.base_name,
+        "is_person": identity.is_person,
+    }
+    if identity.cik:
+        hint["cik"] = identity.cik
+    if identity.tickers:
+        hint["tickers"] = list(identity.tickers)
+    return hint
 
 
 class SecCrossRefAdapter:
@@ -80,7 +99,11 @@ class SecCrossRefAdapter:
                         relationship=relationship,
                         strength=0.85,
                         confidence_tier=1,
-                        target_hint={"form_type": form_type, "filing_date": filing_date},
+                        target_hint={
+                            "form_type": form_type,
+                            "filing_date": filing_date,
+                            **_identity_hint(name),
+                        },
                         evidence=[{
                             "source": "sec_edgar",
                             "url": filing_url,
@@ -102,7 +125,7 @@ class SecCrossRefAdapter:
                         relationship=relationship,
                         strength=0.85,
                         confidence_tier=1,
-                        target_hint={"form_type": form_type},
+                        target_hint={"form_type": form_type, **_identity_hint(entity_name)},
                         evidence=[{
                             "source": "sec_edgar",
                             "url": f"https://www.sec.gov/cgi-bin/browse-edgar?company={entity_name}",

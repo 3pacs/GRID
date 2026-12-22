@@ -162,6 +162,10 @@ class TestCanvasPredictDB:
         self.engine = pg_engine
         from sqlalchemy import text
 
+        from api.routers.canvas_board_store import ensure_investigation_boards_table
+
+        # The route syncs with the canonical board table, which board CRUD creates.
+        ensure_investigation_boards_table(self.engine)
         with self.engine.begin() as conn:
             # Canvas tables
             conn.execute(text("""
@@ -233,6 +237,9 @@ class TestCanvasPredictDB:
             ))
             conn.execute(text(
                 "DELETE FROM canvas_boards WHERE name LIKE 'test_predict_%%'"
+            ))
+            conn.execute(text(
+                "DELETE FROM investigation_boards WHERE name LIKE 'test_predict_%%'"
             ))
             conn.execute(text(
                 "DELETE FROM discovered_hypotheses WHERE pattern_type = 'canvas_investigation'"

@@ -74,7 +74,7 @@ This enforces grep-before-create discipline and prevents the duplication documen
 
 ## Tech Stack
 
-- **Backend:** Python 3.11+, [[FastAPI]], [[SQLAlchemy]] 2.0, [[PostgreSQL]] + [[TimescaleDB]] (production griddb is PostgreSQL 14; CI tests 14 and 15)
+- **Backend:** Python 3.11+, [[FastAPI]], [[SQLAlchemy]] 2.0, [[PostgreSQL]] (production griddb is PostgreSQL 14 without [[TimescaleDB]]; CI tests 14 and 15; the Docker dev database is 15 + TimescaleDB)
 - **Frontend:** React 18, Vite, [[Zustand]], served as PWA from [[FastAPI]]
 - **LLM:** Local Qwen 3.8 27B on GPU (topology from the 2026-11-05 fleet audit; routing
   changed 2026-11-06). **gridz4** llama-server `Qwen3.8-27B-Q4_K_M` on `gridz4:8080`

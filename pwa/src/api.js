@@ -1349,6 +1349,9 @@ class GRIDApi {
     }
 
     // Snapshots
+    async getSnapshotCategories(limit = 500) {
+        return this._fetch(`/api/v1/snapshots/categories?limit=${limit}`);
+    }
     async getSnapshotLatest(category, n = 1) {
         return this._fetch(`/api/v1/snapshots/latest/${encodeURIComponent(category)}?n=${n}`);
     }

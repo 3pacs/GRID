@@ -446,9 +446,10 @@ def test_adding_the_classes_changes_no_price_row(tmp_path):
 
 def test_feature_registry_tags_every_class_honestly():
     # factory 4 (#1158) adds the options class and factory 5 (#1159) the macro class; they are tagged in
-    # tests/test_module_factory_options.py and tests/test_module_factory_macro.py
+    # tests/test_module_factory_options.py and tests/test_module_factory_macro.py. The volume class is tagged in
+    # tests/test_module_factory_volume.py.
     assert set(mf.REGISTRY) == set(mf.SPECS) | set(mf.TAPE_SPECS) | set(mf.CALENDAR_SPECS) | set(mf.OPTIONS_SPECS) \
-        | set(mf.MACRO_SPECS)
+        | set(mf.MACRO_SPECS) | set(mf.VOLUME_SPECS)
     assert not set(mf.TAPE_SPECS) & {"F7", "F8", "F9"}  # aggressor-flow dials are not rebuilt
     for f, spec in mf.REGISTRY.items():
         assert {"definition", "unit", "source", "live_source", "pit", "symbols", "class", "kind"} <= set(spec), f
@@ -608,6 +609,7 @@ def test_a_prospective_correction_never_rewrites_an_earlier_decision():
     src = json.loads((ROOT / fc.EVENT_SOURCE).read_bytes())
     sha = forward["derived_from"]["sha256"]
     moved = copy.deepcopy(src)   # NFP moves 12-04 -> 12-11, learned on 12-01
+    moved["generated_at"] = forward["derived_from"]["generated_at"]   # the forward part's snapshot; see _fomc_moved
     moved["events"]["nfp"] = [d for d in moved["events"]["nfp"] if d != "2026-12-04"] + ["2026-12-11"]
     fix = fc.derive_correction(moved, sha, "2026-12-01", "2026-12-31", "2026-12-01T15:00:00+00:00", [fc.FORWARD_EVENT_PIN[0]])
     ev = fc.FactoryEvents(doc=[research, forward, fix])
@@ -665,7 +667,10 @@ def test_check_forward_events_reports_digest_coverage_and_same_day_changes(tmp_p
 # ── re-review of #1293 at a92dbbdb (2026-11-21): correction order, contracted source horizon ──
 
 def _fomc_moved(src, day):
+    # A made-up corrected source for the December 2026 scenarios below. It carries the forward part's own snapshot
+    # time, so the scenarios keep their fixed instants after config/econ_release_dates.json is regenerated.
     out = copy.deepcopy(src)
+    out["generated_at"] = _forward_parts()[1]["derived_from"]["generated_at"]
     out["events"]["fomc"] = sorted([d for d in out["events"]["fomc"] if d != "2026-12-09"] + [day])
     return out
 

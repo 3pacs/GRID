@@ -30,6 +30,30 @@
       "reconfirmed_url": "https://github.com/3pacs/GRID/issues/1129#issuecomment-7723061145"
     },
     {
+      "version": "d1-edgar-collector-v2",
+      "kind": "producer",
+      "producer": "edgar_collector",
+      "reviewed_commit": "bea5b710211ed06f2fbf3b49f008ad6fa5a69a72",
+      "reconfirmed_at": [],
+      "named_files": {
+        "ingestion/d1_forward/edgar_collector_v2.py": "a974c77836dc20a3cc5b8aa9a8eb84df1769c292a9c93eb625fa83297084c954",
+        "ingestion/d1_forward/edgar_collector.py": "13126e62de855177bd2c410aece1a650741f157100c6b227997253689052ff1b",
+        "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+        "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+        "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+        "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+        "ingestion/edgar_acceptance_backfill.py": "46c30b1983357ee380a2192c1a45cb3ce12dab01eaf3880cec5a4106a28cbbfa"
+      },
+      "unnamed_deciding_files": {
+        "analysis/d1_selection.py": "4736621d8c2446b98a28dd970f9c9b0c962123bf5d74a53f94c22964d276dce5",
+        "ingestion/market_calendar.py": "165260bca83e3096a880174cdadcd05af7c16f47bbfe3936e799ead60bf6b42c",
+        "analysis/d1_ranking.py": "229a112577a97056b05da551b49a2a600b5819eb295c6ad68e171c06f8577dbc"
+      },
+      "verdict": "QUALIFIED_WITH_NOTES",
+      "verdict_url": "https://github.com/3pacs/GRID/issues/1130#issuecomment-7855676323",
+      "reviewer_session": "local_ea629d80-4f27-4435-8818-744a7e931dff"
+    },
+    {
       "version": "d1-price-capture-v1",
       "kind": "producer",
       "producer": "price_capture",
@@ -129,6 +153,32 @@
       "unnamed_deciding_files": {},
       "verdict": "QUALIFIED_WITH_NOTES",
       "verdict_url": "https://github.com/3pacs/GRID/issues/1129#issuecomment-7826188307",
+      "reviewer_session": "local_ea629d80-4f27-4435-8818-744a7e931dff"
+    },
+    {
+      "version": "d1-venue-history-v4",
+      "kind": "producer",
+      "producer": "venue_history",
+      "reviewed_commit": "73628dee84f557a0e5a778079acbd7a9cad17805",
+      "reconfirmed_at": [],
+      "named_files": {
+        "ingestion/d1_forward/venue_history_v4.py": "138f072c2e9d9514c27572564a414683b58560c0be526a5b14eb3829de87ed99",
+        "ingestion/d1_forward/venue_history_v3.py": "95ad208e8adfa52acbfd4a2c010f8b00ff3680d4b4459b4885a6f943451d570d",
+        "ingestion/d1_forward/venue_history.py": "674f5199e4a2e3309e84850dd75ca12475ca09f8b3aa844161dd60ba473fd07c",
+        "ingestion/d1_forward/edgar_collector.py": "13126e62de855177bd2c410aece1a650741f157100c6b227997253689052ff1b",
+        "ingestion/d1_forward/store.py": "c893d6639ff527dc82b4162c267f4c763b890f028a7852d25275f9039e2b3ed1",
+        "ingestion/d1_forward/reader.py": "192cb9d368643914dc8b6d21b75adafeee497bcb051efb1f4670237a347120d2",
+        "ingestion/d1_forward/price_capture.py": "7662de73eda04449cacf7f5e1b417d9898ab286ec6a45b22a6521f703458becb",
+        "ingestion/edgar_acceptance_backfill.py": "46c30b1983357ee380a2192c1a45cb3ce12dab01eaf3880cec5a4106a28cbbfa",
+        "analysis/d1_listing_venue.py": "340bda789998dbaedb68d016c67692d0c0aa099cbfcfe63591c2f3efd7916597",
+        "analysis/d1_visibility.py": "b5feb5220065548edcc3faffc39867c781c2f36a27631f110a78cb25b5b22d4c",
+        "analysis/d1_forward_rules.py": "d576155efc6ff06e122c419385c2f8704b227061213aa72cee261746848caccc",
+        "analysis/smallcap_universe.py": "fc509f81786788439b58361cc39e49529b4529a41cbb80b93f77553c1080c5c1",
+        "intelligence/people_events_pipeline/rules.py": "b3d6b86c4dda5cc5ed5f7c1a3d59be2b8137f1d28c00d48adbdf9439a50d0167"
+      },
+      "unnamed_deciding_files": {},
+      "verdict": "QUALIFIED_WITH_NOTES",
+      "verdict_url": "https://github.com/3pacs/GRID/issues/1131#issuecomment-7852064045",
       "reviewer_session": "local_ea629d80-4f27-4435-8818-744a7e931dff"
     },
     {

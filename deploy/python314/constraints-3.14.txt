@@ -194,7 +194,7 @@ pyproj==3.8.0
 pyrate-limiter==4.5.1
 pytest==9.2.0
 pytest-timeout==2.4.0
-pytest-xdist==3.8.0
+pytest-xdist==3.9.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-json-logger==4.2.0
