@@ -117,9 +117,31 @@ def test_stop_rule_blocks_the_look() -> None:
     days = M.sessions(START, START + timedelta(days=60))[:30]
     panel = _replace(panel, vix={d: [] for d in days[:5]})       # 5 of the first 30 excluded > 10%
     st = M.status("vg1", panel, start=START, evaluated_at=LATE)
-    assert st["stop_rule"] == {"checked_on": 30, "excluded": 5, "triggered": True}
+    assert st["stop_rule"] == {"checked_on": 30, "cohort": 30, "excluded": 5, "resolved": True, "triggered": True}
     with pytest.raises(M.NotEvaluable):
         M.evaluate_vg1(panel, start=START, evaluated_at=LATE)
+
+
+def test_stop_rule_cohort_is_fixed_while_outcomes_are_pending() -> None:
+    """Sessions 1-30 clean, VIX missing on 31-34: those later exclusions never enter the cohort, at any date."""
+    days = M.sessions(START, START + timedelta(days=140))
+    panel = _replace(_panel(), vix={d: [] for d in days[30:34]})
+    for k in range(35, 90, 3):
+        evaluated_at = datetime.combine(days[k], time(15), tzinfo=UTC)
+        rule = M.status("vg1", panel, start=START, evaluated_at=evaluated_at)["stop_rule"]
+        assert rule["cohort"] == 30 and rule["excluded"] == 0 and rule["triggered"] is False
+    late = M.status("vg1", panel, start=START, evaluated_at=LATE)["stop_rule"]
+    assert late == {"checked_on": 30, "cohort": 30, "excluded": 0, "resolved": True, "triggered": False}
+
+
+def test_stop_rule_fires_before_the_cohort_resolves_and_stays_fired() -> None:
+    """Exclusions are final, so 4 among the first 30 trigger the rule while later cohort sessions are pending."""
+    days = M.sessions(START, START + timedelta(days=140))
+    panel = _replace(_panel(), vix={d: [] for d in days[:4]})
+    early = datetime.combine(days[8], time(15), tzinfo=UTC)
+    rule = M.status("vg1", panel, start=START, evaluated_at=early)["stop_rule"]
+    assert rule["triggered"] is True and rule["resolved"] is False
+    assert M.status("vg1", panel, start=START, evaluated_at=LATE)["stop_rule"]["triggered"] is True
 
 
 # ── point in time ────────────────────────────────────────────────────────────

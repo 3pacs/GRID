@@ -81,7 +81,7 @@ BOOT_B = 10_000
 BOOT_BLOCK = 5
 BOOT_SEED = 20261217
 ALPHA = 0.05
-STOP_AT = 30                    # stop rule: checked on the first 30 decided sessions after START
+STOP_AT = 30                    # stop rule: the first 30 sessions after START in date order, a fixed cohort
 STOP_EXCLUDED_FRACTION = 0.10
 HISTORY_DAYS = 420              # calendar days of input history read before START (>= 272 sessions)
 VINTAGE_LIMIT = 200_000
@@ -406,17 +406,22 @@ def status(which: str, panel: Panel, *, start: date | None, evaluated_at: dateti
     for d in decisions:
         if d.status == "excluded":
             excluded[d.reason or "unknown"] = excluded.get(d.reason or "unknown", 0) + 1
-    decided = [d for d in decisions if d.status != "pending"]
-    first = decided[:STOP_AT]
-    first_excluded = sum(1 for d in first if d.status == "excluded")
+    # The cohort is the first STOP_AT sessions in date order, pending or not, so a later session's input
+    # failure can never stand in for an earlier session whose horizon is still open. An exclusion is final
+    # (inputs and outcomes are read as held at their own cutoffs), so the count only grows: the rule fires as
+    # soon as it is exceeded, and is cleared only once every cohort session has resolved.
+    cohort = decisions[:STOP_AT]
+    cohort_excluded = sum(1 for d in cohort if d.status == "excluded")
+    resolved = len(cohort) == STOP_AT and all(d.status != "pending" for d in cohort)
+    triggered = cohort_excluded > STOP_EXCLUDED_FRACTION * STOP_AT
     valid = sum(1 for d in decisions if d.status == "valid")
     return {
         "hypothesis": _IDS[which], "started": True, "start": start.isoformat(),
         "evaluated_at": evaluated_at.astimezone(UTC).isoformat(),
         "sessions": len(decisions), "valid": valid, "pending": sum(1 for d in decisions if d.status == "pending"),
         "excluded": dict(sorted(excluded.items())), "needed": EVAL_N, "evaluable": valid >= EVAL_N,
-        "stop_rule": {"checked_on": len(first), "excluded": first_excluded,
-                      "triggered": len(first) >= STOP_AT and first_excluded > STOP_EXCLUDED_FRACTION * STOP_AT},
+        "stop_rule": {"checked_on": sum(1 for d in cohort if d.status != "pending"), "cohort": len(cohort),
+                      "excluded": cohort_excluded, "resolved": resolved, "triggered": triggered},
     }
 
 
@@ -428,7 +433,7 @@ def _sample(which: str, panel: Panel, start: date | None, evaluated_at: datetime
     st = status(which, panel, start=start, evaluated_at=evaluated_at)
     if st["stop_rule"]["triggered"]:
         raise NotEvaluable({**st, "reason": "stop rule triggered: fix in a v2 with a new start"})
-    if not st["evaluable"]:
+    if not st["evaluable"] or not st["stop_rule"]["resolved"]:
         raise NotEvaluable(st)
     return [d for d in _DECIDERS[which](panel, start, evaluated_at) if d.status == "valid"][:EVAL_N]
 
