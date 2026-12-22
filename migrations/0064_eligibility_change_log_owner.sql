@@ -20,10 +20,13 @@
 --     could write them are not trusted as pre-images;
 --   * recreates the append-only trigger function with its known body and both triggers, so whatever `grid`
 --     changed while it owned them is replaced; refuses any other trigger, any rule and row-level security on it;
+--   * refuses if `grid` can administer roles (CREATEROLE or superuser, itself or through a role it belongs to), or
+--     if either new role already exists with other attributes;
 --   * creates grid_eligibility_owner (NOLOGIN) to own the log, its sequence and the trigger function;
 --   * creates grid_eligibility_operator (LOGIN, INHERIT, no password: set one with \password above, and keep the
 --     URL out of argv, in the variable the tool reads, GRID_ELIGIBILITY_DB_URL) as a member of the owner;
---   * refuses unless the log's id has its own sequence, and sets the id's default to draw from it;
+--   * refuses unless the log's id has its own sequence, sets the id's default to draw from it and resets the
+--     sequence to count up by one (from 1 on the first run, when the log is empty);
 --   * revokes every grant on the log, its columns and its sequence from everyone but the new owner, then gives
 --     `grid` SELECT on the log back; refuses a rule, a policy or row-level security on either table;
 --   * grants the owner SELECT, UPDATE on feature_registry (still owned by `grid`, as the application needs) and
@@ -79,6 +82,14 @@ BEGIN
     IF (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = app_role) THEN
         RAISE EXCEPTION '0064: % is a superuser: no ownership change can keep it from writing pre-images', app_role;
     END IF;
+    -- Nor may it administer roles, itself or through a role it belongs to: with CREATEROLE it could grant itself
+    -- the new owner role (PostgreSQL 15 lets CREATEROLE grant any non-superuser role).
+    SELECT pg_catalog.string_agg(r.rolname::text, ', ') INTO found
+    FROM pg_catalog.pg_roles r
+    WHERE (r.rolsuper OR r.rolcreaterole) AND pg_catalog.pg_has_role(app_role::name, r.oid, 'MEMBER');
+    IF found IS NOT NULL THEN
+        RAISE EXCEPTION '0064: % can administer roles (through %); remove that authority first', app_role, found;
+    END IF;
 
     EXECUTE pg_catalog.format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', log_table);
 
@@ -106,6 +117,20 @@ BEGIN
         END IF;
     END IF;
 
+    -- Roles that already exist are checked, never altered: a name someone else created with other attributes is
+    -- a reason to stop, not something to fix silently.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role
+               AND (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
+                    OR r.rolbypassrls)) THEN
+        RAISE EXCEPTION '0064: % exists with attributes other than NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB '
+                        'NOREPLICATION NOBYPASSRLS', owner_role;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = operator_role
+               AND (NOT r.rolinherit OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
+                    OR r.rolbypassrls)) THEN
+        RAISE EXCEPTION '0064: % exists with attributes other than INHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB '
+                        'NOREPLICATION NOBYPASSRLS', operator_role;
+    END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role) THEN
         EXECUTE pg_catalog.format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT',
                                   owner_role);
@@ -168,6 +193,21 @@ BEGIN
     -- left (a nextval on a sequence it owns elsewhere, a text-form nextval, a constant).
     EXECUTE pg_catalog.format('ALTER TABLE %s ALTER COLUMN id SET DEFAULT pg_catalog.nextval(%L::regclass)',
                               log_table, log_seq::text);
+    -- And the sequence counts up by one from where the log is, whatever `grid` set while it owned it.
+    IF first_run THEN                                                          -- the log is empty (above)
+        EXECUTE pg_catalog.format('ALTER SEQUENCE %s INCREMENT BY 1 MINVALUE 1 NO MAXVALUE NO CYCLE CACHE 1 '
+                                  'START WITH 1 RESTART WITH 1', log_seq);
+    ELSE
+        EXECUTE pg_catalog.format('ALTER SEQUENCE %s INCREMENT BY 1 MINVALUE 1 NO MAXVALUE NO CYCLE CACHE 1', log_seq);
+        EXECUTE pg_catalog.format('SELECT (SELECT coalesce(s.last_value, 0) FROM pg_catalog.pg_sequences s '
+                                  'WHERE s.schemaname = %L AND s.sequencename = %L) '
+                                  '>= (SELECT coalesce(pg_catalog.max(id), 0) FROM ONLY %s)',
+                                  target_schema, (SELECT c.relname FROM pg_catalog.pg_class c WHERE c.oid = log_seq),
+                                  log_table) INTO found;
+        IF found <> 'true' THEN
+            RAISE EXCEPTION '0064: % is behind %''s highest id', log_seq, log_table;
+        END IF;
+    END IF;
     EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC', log_seq);
     FOR grantee IN
         SELECT DISTINCT x.grantee FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) x

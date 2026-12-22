@@ -319,3 +319,42 @@ def test_0064_refuses_an_app_function_in_a_superuser_domain_check(db: Db, fix_ro
     _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note admin_note")
     with pytest.raises(Exception, match="controls: .*app_dom_ok"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+def test_0064_refuses_an_app_role_that_can_administer_roles(db: Db, fix_roles):
+    """Codex on #1835: CREATEROLE, held directly or through a role the application role belongs to, could grant
+    it the new owner role later."""
+    owner, operator = fix_roles
+    _migrate(db.app)
+    admin_role = f"elig_roleadmin_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN CREATEROLE", admin_role)
+        _ddl(conn, "GRANT %I TO %I", admin_role, db.app_role)
+    try:
+        with pytest.raises(Exception, match="can administer roles"):
+            _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+        assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP ROLE %I", admin_role)
+
+
+def test_0064_refuses_an_existing_owner_role_that_can_log_in(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I LOGIN", owner)
+    with pytest.raises(Exception, match="exists with attributes other than NOLOGIN"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+def test_0064_resets_a_sequence_the_app_role_turned_around(db: Db, fix_roles):
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _as_app(db, "ALTER SEQUENCE feature_eligibility_changes_id_seq INCREMENT BY -1 MINVALUE -100 RESTART WITH -5")
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.connect() as conn:
+        row = conn.execute(text("SELECT increment_by, min_value, cycle FROM pg_sequences "
+                                "WHERE sequencename = 'feature_eligibility_changes_id_seq'")).one()
+        assert tuple(row) == (1, 1, False)
+        assert conn.execute(text("SELECT nextval('feature_eligibility_changes_id_seq')")).scalar_one() == 1
