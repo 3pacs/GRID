@@ -10,12 +10,15 @@ Requires TIINGO_API_KEY in environment (free at https://www.tiingo.com).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -27,7 +30,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 
 from ingestion.base import BasePuller
-from tiingo_symbol_contract import _ORACLE_NON_TIINGO, is_tiingo_equity  # noqa: F401 -- re-exported; readers share the rules
+from tiingo_symbol_contract import _ORACLE_NON_TIINGO, is_tiingo_equity, tiingo_cutoff  # noqa: F401 -- re-exported; readers share the rules
 from store.observations import split_series_id
 
 # Process-scoped circuit breaker for catastrophic DB index corruption.
@@ -152,6 +155,127 @@ INSIDER_BUYER_TICKERS_SQL = """
     ORDER BY max(n) DESC, t
     LIMIT :cap
 """
+
+# ── S&P 500 members (GRID #1311) ─────────────────────────────────────────
+# features/true_breadth.py reads breadth as UNKNOWN below 95 % member
+# coverage. On 2026-12-11, 443 of the 503 members on
+# config/sp500_membership.json had a stored TIINGO ``YF:<T>:adj_close`` row
+# (88.1 %). Every current member now gets a routine close
+# (:meth:`TiingoPuller.sp500_tickers`). History for current and departed
+# members is a one-time backfill over each ticker's member window
+# (:func:`sp500_member_windows`; ``scripts/tiingo_vs1_v3_backfill.py
+# --sp500-members``). Departed members are not on the routine list: nothing
+# after their removal is needed for breadth, and a long-dead symbol would be
+# fetched every day for nothing.
+SP500_MEMBERSHIP_PATH = Path(__file__).resolve().parents[1] / "config" / "sp500_membership.json"
+# Calendar days fetched before a ticker's first member date: at least 200
+# sessions, the longest trailing window true_breadth uses (pct_above_200ma).
+SP500_WARMUP_DAYS = 300
+
+
+def sp500_tiingo_symbol(member: str) -> str:
+    """The Tiingo / stored ``YF:<T>`` spelling of a membership-file ticker.
+
+    The file spells class shares with a dot (``BRK.B``, ``BF.B``); Tiingo's
+    daily endpoint and the stored series use a dash (``YF:BRK-B:adj_close``,
+    normalization/entity_map.py). Same rule as finra_dix.tiingo_symbol, in
+    the stored upper case.
+    """
+    return member.strip().upper().replace(".", "-")
+
+
+@dataclass(frozen=True)
+class MemberWindow:
+    """One ticker's S&P 500 membership, in Tiingo spelling.
+
+    ``first_member``: the first date the file lists it as a member (the
+    file's ``base_date`` for a base member). ``removed_on``: the date of its
+    last removal (not a member from that date on), or None for a current
+    member. ``spans``: how many separate membership spans it had (a ticker
+    removed and re-added has 2); the fetch window covers them all.
+    """
+
+    ticker: str
+    first_member: date
+    removed_on: date | None
+    spans: int = 1
+
+    @property
+    def current(self) -> bool:
+        return self.removed_on is None
+
+    def fetch_window(
+        self, today: date, *, warmup_days: int = SP500_WARMUP_DAYS, floor: date | None = None,
+    ) -> tuple[date, date]:
+        """``(start, end)`` of the Tiingo request that covers this membership.
+
+        ``start`` is ``warmup_days`` before the first member date (never
+        before ``floor``). ``end`` is today for a current member and the
+        removal date for a departed one, so nothing stored for a departed
+        symbol post-dates its membership: a symbol Tiingo now serves for
+        another listing cannot write that listing's later prices under it.
+        ``end`` is also clamped to the ticker's last real session from
+        analysis/sector_map_ticker_status.yaml (:func:`tiingo_cutoff`). A
+        window with ``end < start`` holds no trusted session and is skipped.
+        """
+        start = self.first_member - timedelta(days=warmup_days)
+        if floor is not None and floor > start:
+            start = floor
+        end = self.removed_on or today
+        cutoff = tiingo_cutoff(f"YF:{self.ticker}:close")
+        if cutoff is not None and cutoff < end:
+            end = cutoff
+        return start, end
+
+
+def sp500_member_windows(path: Path | None = None) -> list[MemberWindow]:
+    """Every ticker that is or was an S&P 500 member on the membership file.
+
+    One :class:`MemberWindow` per Tiingo symbol (``BRK.B`` and ``BRK-B`` are
+    one), sorted by ticker. Walks the file as
+    ``ingestion.altdata.finra_dix.Membership`` does: removals, then additions,
+    in change-date order. Raises ``ValueError`` on a malformed file; the
+    routine caller (:meth:`TiingoPuller.sp500_tickers`) degrades to ``[]``.
+    """
+    doc = json.loads((path or SP500_MEMBERSHIP_PATH).read_text())
+    try:
+        base = date.fromisoformat(doc["base_date"])
+        base_members = list(doc["base_members"])
+        changes = sorted(doc["changes"], key=lambda c: c["date"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"malformed S&P 500 membership file: {exc}") from exc
+    if not all(isinstance(t, str) and t.strip() for t in base_members):
+        raise ValueError("malformed S&P 500 membership file: base_members must be ticker strings")
+
+    current: set[str] = set()
+    first: dict[str, date] = {}
+    removed: dict[str, date | None] = {}
+    spans: dict[str, int] = {}
+
+    def _add(sym: str, d: date) -> None:
+        if sym in current:
+            return
+        current.add(sym)
+        first.setdefault(sym, d)
+        removed[sym] = None
+        spans[sym] = spans.get(sym, 0) + 1
+
+    for t in base_members:
+        _add(sp500_tiingo_symbol(t), base)
+    for ch in changes:
+        try:
+            d = date.fromisoformat(ch["date"])
+            gone = [sp500_tiingo_symbol(t) for t in ch.get("remove", [])]
+            new = [sp500_tiingo_symbol(t) for t in ch.get("add", [])]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"malformed S&P 500 membership change {ch!r}: {exc}") from exc
+        for sym in gone:
+            if sym in current and sym not in new:
+                current.discard(sym)
+                removed[sym] = d
+        for sym in new:
+            _add(sym, d)
+    return [MemberWindow(t, first[t], removed[t], spans[t]) for t in sorted(first)]
 
 
 def _stable_advisory_lock_key(name: str) -> int:
@@ -805,9 +929,30 @@ class TiingoPuller(BasePuller):
                 if t and not is_placeholder_ticker(str(t)) and is_tiingo_equity(str(t).upper())]
 
     @staticmethod
+    def sp500_tickers(path: Path | None = None) -> list[str]:
+        """Current S&P 500 members (the file's latest member set), Tiingo spelling.
+
+        Read from config/sp500_membership.json, no database. Departed members
+        are left to the one-time backfill (see SP500_MEMBERSHIP_PATH). Never
+        raises; a missing or malformed file yields ``[]`` and a warning.
+        """
+        try:
+            windows = sp500_member_windows(path)
+        except Exception as exc:  # noqa: BLE001 -- graceful degradation
+            log.warning("Tiingo: S&P 500 membership unavailable: {e}", e=str(exc))
+            return []
+        return [w.ticker for w in windows if w.current and is_tiingo_equity(w.ticker)]
+
+    @staticmethod
     def default_tickers(db_engine: Engine | None = None) -> list[str]:
-        """YF_TICKER_LIST ∪ every sector-map ETF/actor ticker ∪ the oracle,
-        active-hypothesis and insider-buyer universes.
+        """YF_TICKER_LIST ∪ the current S&P 500 members ∪ every sector-map
+        ETF/actor ticker ∪ the oracle, active-hypothesis and insider-buyer
+        universes.
+
+        The current S&P 500 members (:meth:`sp500_tickers`, from the dated
+        membership file, so with or without ``db_engine``) are there for
+        breadth: 2026-12-11, 60 of 503 had no stored Tiingo close for the
+        session, below true_breadth's 95 % coverage floor (GRID #1311).
 
         With ``db_engine`` the oracle's close universe
         (:meth:`oracle_tickers`) is added, so every ticker the oracle predicts
@@ -834,6 +979,7 @@ class TiingoPuller(BasePuller):
         from ingestion.yfinance_pull import YF_TICKER_LIST
 
         all_tickers = set(YF_TICKER_LIST)
+        all_tickers.update(TiingoPuller.sp500_tickers())
         if db_engine is not None:
             all_tickers.update(TiingoPuller.oracle_tickers(db_engine))
             all_tickers.update(TiingoPuller.hypothesis_tickers(db_engine))
