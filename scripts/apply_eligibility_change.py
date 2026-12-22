@@ -1088,8 +1088,16 @@ WHERE c.oid = to_regclass('feature_eligibility_changes')
 # Every privilege is tested for each role the application role can become (itself, any role it inherits, and any
 # it can SET ROLE to, NOINHERIT memberships included), not only for itself.
 APP_PRIVILEGES_SQL = text("""
-WITH app_roles AS (
+WITH RECURSIVE app_roles AS (
     SELECT r.oid FROM pg_roles r WHERE pg_has_role(:app, r.oid, 'MEMBER')
+), reach(oid) AS (   -- the log, views over it, and views over those, followed to the end
+    SELECT to_regclass('feature_eligibility_changes')::oid
+    UNION
+    SELECT w.ev_class FROM reach
+    JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = reach.oid
+                    AND d.classid = 'pg_rewrite'::regclass
+    JOIN pg_rewrite w ON w.oid = d.objid
+    WHERE w.ev_class <> reach.oid
 )
 SELECT pg_has_role(:app, c.relowner, 'MEMBER') AS app_is_authority,
        array_remove(ARRAY[
@@ -1108,33 +1116,28 @@ SELECT pg_has_role(:app, c.relowner, 'MEMBER') AS app_is_authority,
            CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_sequence_privilege(a.oid, s.seq, 'UPDATE'))
                 THEN 'SEQUENCE UPDATE' END
        ], NULL) AS app_write_privileges,
-       -- Views over the log, and views over those, followed to the end.
-       ARRAY(WITH RECURSIVE reach(oid) AS (
-                 SELECT c.oid
-                 UNION
-                 SELECT w.ev_class FROM reach
-                 JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = reach.oid
-                                 AND d.classid = 'pg_rewrite'::regclass
-                 JOIN pg_rewrite w ON w.oid = d.objid
-                 WHERE w.ev_class <> reach.oid
-             )
-             SELECT v.oid::regclass::text FROM reach v
+       ARRAY(SELECT v.oid::regclass::text FROM reach v
              WHERE v.oid <> c.oid
                AND EXISTS (SELECT 1 FROM app_roles a
                            WHERE has_any_column_privilege(a.oid, v.oid, 'INSERT')
                               OR has_any_column_privilege(a.oid, v.oid, 'UPDATE')
                               OR has_table_privilege(a.oid, v.oid, 'DELETE'))
              ORDER BY 1) AS app_writable_views,
-       -- A SECURITY DEFINER function the application role may run, whose owner can write the log.
+       -- Any SECURITY DEFINER function (outside the system schemas) whose owner can write the log, a view over
+       -- it or its sequence, whether or not the application role holds EXECUTE: a trigger runs its function
+       -- without that privilege. Fail closed; production has none.
        ARRAY(SELECT p.oid::regprocedure::text FROM pg_proc p
              WHERE p.prosecdef
                AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
-               AND EXISTS (SELECT 1 FROM app_roles a WHERE has_function_privilege(a.oid, p.oid, 'EXECUTE'))
                AND (pg_has_role(p.proowner, c.relowner, 'MEMBER')
-                    OR has_any_column_privilege(p.proowner, c.oid, 'INSERT')
-                    OR has_any_column_privilege(p.proowner, c.oid, 'UPDATE')
-                    OR has_table_privilege(p.proowner, c.oid, 'DELETE')
-                    OR has_table_privilege(p.proowner, c.oid, 'TRUNCATE'))
+                    OR has_table_privilege(p.proowner, c.oid, 'TRIGGER')
+                    OR has_sequence_privilege(p.proowner, s.seq, 'USAGE')
+                    OR has_sequence_privilege(p.proowner, s.seq, 'UPDATE')
+                    OR EXISTS (SELECT 1 FROM reach v
+                               WHERE has_any_column_privilege(p.proowner, v.oid, 'INSERT')
+                                  OR has_any_column_privilege(p.proowner, v.oid, 'UPDATE')
+                                  OR has_table_privilege(p.proowner, v.oid, 'DELETE')
+                                  OR has_table_privilege(p.proowner, v.oid, 'TRUNCATE')))
              ORDER BY 1) AS app_executable_definer_functions,
        ARRAY(SELECT r.rolname::text FROM pg_roles r
              WHERE (r.rolsuper OR r.rolcreaterole) AND pg_has_role(:app, r.oid, 'MEMBER')
@@ -1326,8 +1329,8 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
         report["app_executable_definer_functions"] = list(app["app_executable_definer_functions"] or [])
         if app["app_executable_definer_functions"]:
             separation_broken = True
-            refusals.append(f"the application role {app_role} can run a SECURITY DEFINER function whose owner can "
-                            f"write feature_eligibility_changes: {', '.join(app['app_executable_definer_functions'])}")
+            refusals.append("a SECURITY DEFINER function exists whose owner can write feature_eligibility_changes, a "
+                            f"view over it or its sequence (a trigger would run it without EXECUTE): {', '.join(app['app_executable_definer_functions'])}")
         report["app_writable_views"] = list(app["app_writable_views"] or [])
         if app["app_writable_views"]:
             separation_broken = True

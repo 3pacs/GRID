@@ -1410,3 +1410,28 @@ def test_a_definer_function_of_the_owner_the_app_role_can_run_refuses_every_writ
     report = _apply(db.owner)
     assert report["status"] == "refused" and _log(db.admin) == []
     assert [f.split(".")[-1] for f in report["authority"]["app_executable_definer_functions"]] == ["log_door()"]
+
+
+def test_a_definer_function_without_execute_but_owned_by_a_view_writer_refuses(db):
+    """Its owner can write only a view over the log, and the application role holds no EXECUTE: a trigger on a
+    table the application role writes would still run it."""
+    _migrate(db.owner)
+    writer = f"elig_writer_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", writer)
+    try:
+        with db.owner.begin() as conn:
+            conn.execute(text("CREATE VIEW log_inner AS SELECT * FROM feature_eligibility_changes"))
+            _ddl(conn, "GRANT INSERT ON log_inner TO %I", writer)
+        with db.admin.begin() as conn:
+            conn.execute(text("CREATE FUNCTION via_view() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER "
+                              "AS $$ BEGIN RETURN NEW; END $$"))
+            _ddl(conn, "ALTER FUNCTION via_view() OWNER TO %I", writer)
+            conn.execute(text("REVOKE EXECUTE ON FUNCTION via_view() FROM PUBLIC"))
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and _log(db.admin) == []
+        assert [f.split(".")[-1] for f in report["authority"]["app_executable_definer_functions"]] == ["via_view()"]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP OWNED BY %I", writer)
+            _ddl(conn, "DROP ROLE %I", writer)
