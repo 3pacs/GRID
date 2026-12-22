@@ -39,13 +39,13 @@ CHANGE_SET = "6f1b6c1e-6a0e-4f0e-9a51-1d6a3c2f7b10"
 # ── the literals ────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_the_gate_refuses_on_this_tree_today():
-    """#1307 has not landed, so --apply must refuse. When it adds its constant, this test is the one to update."""
+def test_this_tree_carries_the_1307_literal():
+    """#1307 added auto_regime's own bindings and confirmed label, so this tree passes the literal check. A
+    deployed tree without it still refuses (the tests below); deploying it everywhere is the owner's step."""
     gate = elig.check_prerequisites([("repo", ROOT)])
-    assert not gate["ok"]
+    assert gate["ok"] and gate["refusals"] == []
     assert {(c["file"], c["constant"], c["found"], c["ok"]) for c in gate["checks"]} == {
-        ("scripts/auto_regime.py", "REGIME_HYSTERESIS_RULE", None, False)}
-    assert any("REGIME_HYSTERESIS_RULE is not defined" in r for r in gate["refusals"])
+        ("scripts/auto_regime.py", "REGIME_HYSTERESIS_RULE", HYSTERESIS.expected, True)}
 
 
 def test_the_oracle_prerequisite_is_1350s_merge_commit_not_a_literal():
