@@ -192,8 +192,10 @@ class DecisionJournal:
             vd=verdict,
         )
 
+        # The check above and this write are separate transactions. The write
+        # repeats the condition, so an outcome recorded in between is kept.
         with self.engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 text("""
                     UPDATE decision_journal
                     SET outcome_value = :ov,
@@ -201,6 +203,7 @@ class DecisionJournal:
                         verdict = :v,
                         annotation = COALESCE(:ann, annotation)
                     WHERE id = :id
+                      AND outcome_recorded_at IS NULL
                 """),
                 {
                     "ov": outcome_value,
@@ -209,6 +212,12 @@ class DecisionJournal:
                     "ann": annotation,
                     "id": decision_id,
                 },
+            )
+
+        if result.rowcount == 0:
+            raise ValueError(
+                f"Outcome already recorded for decision {decision_id}. "
+                "Journal is immutable."
             )
 
         log.info("Outcome recorded for decision {id}", id=decision_id)

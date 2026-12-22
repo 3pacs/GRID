@@ -331,3 +331,18 @@ def test_vega_and_theta_are_zero_for_unusable_inputs():
         assert vega(*bad) == 0.0 and theta(*bad) == 0.0
     out = vega(S0, K0, np.array([0.0, T0]), R0, SIG0)
     assert out[0] == 0.0 and out[1] > 0 and not np.isnan(out).any()
+
+
+@pytest.mark.parametrize(("S", "K", "T", "r", "sigma", "q"), [
+    (100.0, 100.0, 0.25, 0.05, 0.20, 0.0), (100.0, 105.0, 0.25, 0.05, 0.20, 0.02),
+    (733.0, 700.0, 0.08, 0.04, 0.25, 0.012), (70.0, 75.0, 1.1, 0.04, 0.18, 0.03),
+])
+def test_charm_runs_with_calendar_time_and_color_with_time_to_expiry(S, K, T, r, sigma, q):
+    """The two use opposite clocks. The options scanner reads positive charm as
+    delta rising as days pass, so a flip here reverses its call/put direction."""
+    h = 1e-6
+    for is_call in (True, False):
+        later_minus_now = delta(S, K, T - h, r, sigma, q, is_call) - delta(S, K, T + h, r, sigma, q, is_call)
+        assert charm(S, K, T, r, sigma, q, is_call) == pytest.approx(later_minus_now / (2 * h), rel=1e-5, abs=1e-7)
+    longer_minus_shorter = gamma(S, K, T + h, r, sigma, q) - gamma(S, K, T - h, r, sigma, q)
+    assert color(S, K, T, r, sigma, q) == pytest.approx(longer_minus_shorter / (2 * h), rel=1e-5, abs=1e-7)

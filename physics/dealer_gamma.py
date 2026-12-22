@@ -149,7 +149,7 @@ def bs_vanna(S: float, K: float, T: float, r: float, sigma: float) -> float:
 
 
 def bs_charm(S: float, K: float, T: float, r: float, sigma: float, is_call: bool = True) -> float:
-    """Charm: dDelta/dTime (delta decay). Negative T means time passing."""
+    """Charm: change in delta per year of calendar time passing (delta decay)."""
     if T <= 1e-6 or sigma <= 0 or S <= 0:
         return 0.0
     return float(_bs.charm(S, K, T, r, sigma, is_call=is_call))

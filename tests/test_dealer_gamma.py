@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import math
+import sys
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -610,3 +613,135 @@ def test_find_gamma_flip_uses_fine_grid_independent_of_n_points(
 
     assert seen_lengths == [round(2 * range_pct / FLIP_SEARCH_STEP_PCT) + 1]
     assert seen_lengths[0] > 250
+
+
+# ── Dealer delta, vanna and charm: sign and size (2026-12-22) ─────────────
+# GEX signs are covered above. The other three exposures carry the same
+# per-leg sign (long calls, short puts) and were never asserted.
+
+
+@pytest.mark.parametrize("strike", [90.0, 100.0, 110.0])
+@pytest.mark.parametrize("opt_type", ["call", "put"])
+def test_dealer_delta_vanna_and_charm_are_the_modeled_books_own_changes(
+    opt_type: str, strike: float,
+) -> None:
+    """Price the book by hand, long calls and short puts, and difference it.
+
+    Dealer delta is that book's delta. GEX is its change per unit move in
+    spot (times spot), vanna its change per unit of volatility, and charm its
+    change per year of calendar time passing, i.e. as time to expiry shrinks.
+    """
+    oi, iv, dte = 1_000.0, 0.25, 30.0
+    book_sign = 1.0 if opt_type == "call" else -1.0
+    engine = DealerGammaEngine(MagicMock(), risk_free_rate=RISK_FREE_RATE)
+
+    def norm_cdf(x: float) -> float:
+        return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+    def book_delta(spot: float = SPOT, vol: float = iv, years: float = dte / 365.0) -> float:
+        d1 = (math.log(spot / strike) + (RISK_FREE_RATE + 0.5 * vol**2) * years) / (
+            vol * math.sqrt(years))
+        option_delta = norm_cdf(d1) if opt_type == "call" else norm_cdf(d1) - 1.0
+        return book_sign * option_delta * oi * 100.0
+
+    chain = pd.DataFrame([{"strike": strike, "opt_type": opt_type, "open_interest": oi,
+                           "implied_volatility": iv, "dte": dte}])
+    (row,) = engine._compute_per_strike(chain, SPOT)
+
+    # Long calls and short puts are both long the underlying.
+    assert row["dealer_delta"] > 0
+    assert row["dealer_delta"] == pytest.approx(book_delta(), rel=1e-9)
+
+    h = 1e-4
+    years = dte / 365.0
+    per_spot = (book_delta(spot=SPOT + h) - book_delta(spot=SPOT - h)) / (2 * h)
+    per_vol = (book_delta(vol=iv + h) - book_delta(vol=iv - h)) / (2 * h)
+    per_year_passing = (book_delta(years=years - h) - book_delta(years=years + h)) / (2 * h)
+    assert row["net_gex"] == pytest.approx(per_spot * SPOT, rel=1e-4)
+    assert row["vanna"] == pytest.approx(per_vol, rel=1e-4)
+    assert row["charm"] == pytest.approx(per_year_passing, rel=1e-3)
+
+
+def test_equal_call_and_put_interest_cancels_gamma_and_vanna_but_not_delta() -> None:
+    """The legs carry opposite signs, so an equal book nets gamma and vanna to
+    zero, and its delta is exactly one full position: OI x 100 shares."""
+    rows = [{"strike": 100.0, "opt_type": side, "open_interest": 500.0,
+             "implied_volatility": 0.25, "dte": 30.0} for side in ("call", "put")]
+    engine = DealerGammaEngine(MagicMock(), risk_free_rate=RISK_FREE_RATE)
+
+    (row,) = engine._compute_per_strike(pd.DataFrame(rows), SPOT)
+
+    assert row["call_gex"] > 0 > row["put_gex"]
+    assert row["net_gex"] == pytest.approx(0.0, abs=1e-6)
+    assert row["vanna"] == pytest.approx(0.0, abs=1e-6)
+    assert row["dealer_delta"] == pytest.approx(500.0 * 100.0)
+
+
+# ── compute_all_tickers / get_market_gex_summary ──────────────────────────
+
+
+def _ticker_profile(ticker: str, gex: float, regime: str, **extra: float) -> dict:
+    return {
+        "ticker": ticker, "snap_date": "2026-01-15", "chain_snap_date": "2026-01-15",
+        "spot": extra.get("spot", 100.0), "gex_aggregate": gex, "regime": regime,
+        "vanna_exposure": extra["vanna"], "charm_exposure": extra["charm"],
+        "gamma_flip": extra.get("flip"), "put_wall": extra.get("put_wall"),
+        "call_wall": extra.get("call_wall"),
+    }
+
+
+def _engine_with_profiles(
+    monkeypatch: pytest.MonkeyPatch, profiles: dict[str, dict | Exception],
+) -> DealerGammaEngine:
+    monkeypatch.setitem(
+        sys.modules, "ingestion.options", SimpleNamespace(EQUITY_TICKERS=list(profiles)))
+    engine = DealerGammaEngine(MagicMock())
+
+    def compute(ticker: str, snap_date: date | None = None) -> dict:
+        assert snap_date == SNAP_DATE
+        profile = profiles[ticker]
+        if isinstance(profile, Exception):
+            raise profile
+        return profile
+
+    monkeypatch.setattr(engine, "compute_gex_profile", compute)
+    return engine
+
+
+def test_market_summary_adds_signed_exposures_and_takes_the_regime_from_spy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opposite signs must offset, not add up in size, and the market regime is
+    SPY's even when another ticker's exposure is larger. Tickers with no profile
+    are left out rather than counted as zero."""
+    engine = _engine_with_profiles(monkeypatch, {
+        "QQQ": _ticker_profile("QQQ", -900.0, "SHORT_GAMMA", vanna=-50.0, charm=7.0),
+        "SPY": _ticker_profile("SPY", 400.0, "LONG_GAMMA", vanna=20.0, charm=-3.0, spot=600.0,
+                               flip=590.0, put_wall=580.0, call_wall=610.0),
+        "IWM": _ticker_profile("IWM", 100.0, "NEUTRAL", vanna=5.0, charm=1.0),
+        "TLT": {"ticker": "TLT", "error": "No options data"},
+        "XLF": RuntimeError("synthetic read failure"),
+    })
+
+    summary = engine.get_market_gex_summary(SNAP_DATE)
+
+    assert [t["ticker"] for t in summary["tickers"]] == ["QQQ", "SPY", "IWM"]
+    assert summary["total_tickers"] == 3
+    assert summary["aggregate_gex"] == -400.0
+    assert summary["aggregate_vanna"] == -25.0
+    assert summary["aggregate_charm"] == 5.0
+    assert (summary["long_gamma_count"], summary["short_gamma_count"]) == (1, 1)
+    assert summary["market_regime"] == "LONG_GAMMA"
+    assert summary["spy_gex"] == 400.0
+    assert summary["spy_spot"] == 600.0
+    assert summary["spy_gamma_flip"] == 590.0
+    assert (summary["spy_put_wall"], summary["spy_call_wall"]) == (580.0, 610.0)
+
+
+def test_market_summary_with_no_profiles_is_an_error_not_a_flat_market(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _engine_with_profiles(monkeypatch, {"SPY": {"ticker": "SPY", "error": "No spot price"}})
+
+    assert engine.compute_all_tickers(SNAP_DATE) == []
+    assert engine.get_market_gex_summary(SNAP_DATE) == {"error": "No GEX data available"}
