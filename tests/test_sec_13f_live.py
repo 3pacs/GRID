@@ -141,7 +141,7 @@ def test_fetch_infotable_falls_back_on_empty_edgartools_result():
 def test_edgartools_path_converts_infotable(monkeypatch):
     """_fetch_infotable_edgartools resolves the filing and converts its table."""
     df = pd.DataFrame(
-        [{"Issuer": "APPLE INC", "Cusip": "037833100", "Value": 7, "SharesPrnAmount": 2}]
+        [{"Issuer": "APPLE INC", "Cusip": "037833100", "Value": 7, "SharesPrnAmount": 2, "PutCall": ""}]
     )
     fake_obj = MagicMock()
     fake_obj.obj.return_value = MagicMock(infotable=df)
@@ -154,6 +154,55 @@ def test_edgartools_path_converts_infotable(monkeypatch):
     fake_edgar.find.assert_called_once_with(_FILING.accession)
     assert positions[0]["name_of_issuer"] == "APPLE INC"
     assert positions[0]["value"] == 7
+
+
+def test_edgartools_table_without_a_put_call_column_is_read_from_the_raw_xml(monkeypatch):
+    """Option lines would pass for shares, so the raw XML, which says, is read instead."""
+    df = pd.DataFrame([{"Issuer": "X", "Cusip": "111111111", "Value": 7, "SharesPrnAmount": 2}])
+    resolved = MagicMock()
+    resolved.obj.return_value = MagicMock(infotable=df)
+    monkeypatch.setattr(m, "_ensure_identity", lambda: None)
+    monkeypatch.setattr(m, "_ensure_http1_transport", lambda: None)
+    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
+    with patch.dict("sys.modules", {"edgar": MagicMock(find=MagicMock(return_value=resolved))}), patch.object(
+        m, "_fetch_infotable_raw", return_value=rows
+    ):
+        assert m.fetch_infotable("1067983", _FILING) == rows
+
+
+def test_converter_marks_option_lines_and_only_those():
+    base = {"Issuer": "X", "Cusip": "111111111", "Value": 7, "SharesPrnAmount": 2}
+    df = pd.DataFrame([{**base, "PutCall": v} for v in ("Put", "Call", "", None, float("nan"))])
+    assert [p.get("put_call") for p in m._infotable_df_to_positions(df)] == ["Put", "Call", None, None, None]
+
+
+@pytest.mark.parametrize(("filed", "value"), [
+    (date(2023, 1, 2), 3_000_000), (date(2023, 1, 3), 3_000),
+])
+def test_value_unit_follows_the_filing_date_as_in_the_etf_flows_reader(monkeypatch, filed, value):
+    """The quarter is the same on both sides of the cut-over; only the filing date moves."""
+    from ingestion.altdata import institutional_flows as flows
+
+    xml = (b"<informationTable><infoTable><nameOfIssuer>X</nameOfIssuer><cusip>111111111</cusip>"
+           b"<value>3000</value><shrsOrPrnAmt><sshPrnamt>5</sshPrnamt></shrsOrPrnAmt></infoTable></informationTable>")
+    filing = m.LatestFiling(accession="A-1", filing_date=filed, report_date=date(2022, 12, 31), form="13F-HR")
+    monkeypatch.setattr(m, "_get_json", lambda _url: {"directory": {"item": [{"name": "infotable.xml"}]}})
+    monkeypatch.setattr(m, "_get_bytes", lambda _url: xml)
+    monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
+    (position,) = m._fetch_infotable_raw("1067983", filing)
+    assert position["value"] == value
+    (held,), _entries, _total = flows._parse_13f_infotable(xml, flows._13f_value_multiplier(filed))
+    assert held["value_usd"] == value
+
+
+def test_a_filing_in_thousands_is_never_read_through_edgartools():
+    old = m.LatestFiling(accession="A-1", filing_date=date(2022, 11, 14), report_date=date(2022, 9, 30), form="13F-HR")
+    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1_000}]
+    with patch.object(m, "_fetch_infotable_edgartools") as eg, patch.object(
+        m, "_fetch_infotable_raw", return_value=rows
+    ):
+        assert m.fetch_infotable("1067983", old) == rows
+    eg.assert_not_called()
 
 
 # ── HTTP/2 deadlock guard: hard timeout + forcing HTTP/1.1 ─────────────────────

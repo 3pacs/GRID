@@ -158,7 +158,131 @@ def test_a_restatement_that_reads_short_is_withheld(engine, edgar):
 
 
 def test_an_option_listed_on_both_counts_once():
-    """This writer sums option lines too, so a repeated one must not add up."""
+    """A repeated option line must not add up, whoever reads the merged quarter."""
     put = {"cusip": s.PEER_A_CUSIP, "put_call": "Put", "share_type": "SH", "shares": "100", "value_usd": 900}
     merged, relisted, disagreeing = flows._add_new_holdings([put], [dict(put)])
     assert (merged, relisted, disagreeing) == ([put], [s.PEER_A_CUSIP], [])
+
+
+# ── An amendment filed after its quarter was stored ────────────────────────
+
+
+@pytest.fixture()
+def requested(edgar, monkeypatch):
+    """Every URL asked of EDGAR, in order."""
+    urls: list[str] = []
+    real = edgar.get
+
+    def get(url, **kwargs):
+        urls.append(url)
+        return real(url, **kwargs)
+
+    monkeypatch.setattr(live.requests, "get", get)
+    return urls
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_a_late_new_holdings_amendment_is_added_to_the_stored_quarter(engine, edgar, dated):
+    assert _run(engine).status == "ok"
+    _amend(edgar, "A-0N", ROOT, "NEW HOLDINGS", index_report_date=dated)
+    result = _run(engine)
+    later = FILED + timedelta(days=2)
+    assert (result.status, result.filings_processed) == ("ok", 1)
+    assert _stored(engine) == {
+        s.PEER_A: (500, 50_000, later), s.PEER_B: (300, 30_000, later), s.ROOT: (2_000, 260_000, later)}
+
+
+def test_a_late_restatement_replaces_the_stored_numbers(engine, edgar):
+    _run(engine)
+    _amend(edgar, "A-0R", {s.PEER_A_CUSIP: ("PEER A CORP", 70_000, 700), **PEER_B}, "RESTATEMENT")
+    assert _run(engine).status == "ok"
+    assert _stored(engine)[s.PEER_A] == (700, 70_000, FILED + timedelta(days=2))
+
+
+def test_an_amendment_filed_the_same_day_is_picked_up(engine, edgar):
+    _run(engine)
+    _amend(edgar, "A-0N", ROOT, "NEW HOLDINGS", days=0)
+    assert _run(engine).status == "ok"
+    assert set(_stored(engine)) == {s.PEER_A, s.PEER_B, s.ROOT}
+
+
+def test_a_stored_quarter_with_nothing_new_costs_only_the_index(engine, edgar, requested):
+    _run(engine)
+    _amend(edgar, "A-0N", ROOT, "NEW HOLDINGS")
+    _run(engine)
+    requested.clear()
+    assert _run(engine).status == "up_to_date"
+    assert len(requested) == 1 and "/submissions/" in requested[0]
+
+
+def test_an_undated_amendment_of_another_quarter_rereads_no_filing(engine, edgar, requested):
+    """Its cover is read to learn the quarter; the stored original is not."""
+    _run(engine)
+    edgar.add(s.CIK_ALPHA, s.Filing("A-9R", FILED + timedelta(days=2), s.quarter_dates(9)[0], dict(ROOT),
+                                    form="13F-HR/A", amendment_type="RESTATEMENT", index_report_date=False))
+    before = _stored(engine)
+    requested.clear()
+    assert _run(engine).status == "up_to_date"
+    assert _stored(engine) == before
+    assert [u for u in requested if "/A0/" in u] == [] and len(requested) == 3
+
+
+@pytest.mark.parametrize(("kind", "holdings", "knobs", "reason"), [
+    ("NEW HOLDINGS", ROOT, {"infotable": "truncated"}, "missing_infotable"),
+    ("SOMETHING ELSE", ROOT, {}, "unknown_amendment_type"),
+    ("RESTATEMENT", {**PEER_A, **PEER_B}, {"infotable": "truncated"}, "entry_count_mismatch"),
+    # No row is deleted, so a quarter that dropped a position is not half-written beside it.
+    ("RESTATEMENT", {**PEER_A, **ROOT}, {}, "A-0N leaves out 1 stored ticker(s) (PEERB)"),
+    ("RESTATEMENT", {}, {}, "A-0N leaves out 2 stored ticker(s) (PEERA, PEERB)"),
+])
+def test_a_late_amendment_that_cannot_be_stored_leaves_the_rows_and_says_so(
+        engine, edgar, kind, holdings, knobs, reason):
+    _run(engine)
+    before = _stored(engine)
+    _amend(edgar, "A-0N", holdings, kind, **knobs)
+    for _attempt in range(2):
+        result = _run(engine)
+        assert (result.status, result.filings_processed, result.rows_written) == ("withheld", 0, 0)
+        assert len(result.withheld) == 1 and reason in result.withheld[0]
+        assert _stored(engine) == before
+
+
+def test_only_the_newest_quarters_are_checked_for_a_late_amendment(engine, edgar, requested):
+    edgar.filings[s.CIK_ALPHA].clear()
+    count = live._AMENDMENT_RECHECK_QUARTERS + 1
+    for q in range(count):
+        report, filed = s.quarter_dates(q)
+        edgar.add(s.CIK_ALPHA, s.Filing(f"A-{q}", filed, report, dict(PEER_A)))
+    _run(engine)
+    for q in range(count):
+        report, filed = s.quarter_dates(q)
+        edgar.add(s.CIK_ALPHA, s.Filing(f"A-{q}N", filed + timedelta(days=2), report, dict(ROOT),
+                                        form="13F-HR/A", amendment_type="NEW HOLDINGS"))
+    requested.clear()
+    assert _run(engine).filings_processed == live._AMENDMENT_RECHECK_QUARTERS
+    # 1 index, then per quarter: 2 for the amendment's cover, 3 for each of its two filings.
+    assert len(requested) == 1 + live._AMENDMENT_RECHECK_QUARTERS * 8
+    with engine.connect() as conn:
+        dates = {str(r[0])[:10] for r in conn.execute(text(
+            "SELECT report_date FROM institutional_holdings WHERE ticker = :t"), {"t": s.ROOT})}
+    assert dates == {s.quarter_dates(q)[0].isoformat() for q in range(live._AMENDMENT_RECHECK_QUARTERS)}
+
+
+# ── Put and call lines ─────────────────────────────────────────────────────
+
+OPTIONS = ((s.PEER_A_CUSIP, "PEER A CORP", 9_000_000, 90_000, "Put"),
+           (s.PEER_A_CUSIP, "PEER A CORP", 8_000_000, 80_000, "Call"),
+           (s.ROOT_CUSIP, "ROOT HOLDINGS INC", 7_000_000, 70_000, "Put"))
+
+
+@pytest.mark.parametrize("amended", [False, True])
+def test_option_lines_are_not_shares(engine, edgar, amended):
+    """Alone or in an amended quarter: no option adds to a holding or makes one."""
+    edgar.filings[s.CIK_ALPHA].clear()
+    edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, dict(PEER_A), options=OPTIONS))
+    if amended:
+        _amend(edgar, "A-0N", PEER_B, "NEW HOLDINGS")
+    result = _run(engine)
+    assert (result.status, result.option_lines) == ("ok", 3)
+    assert {t: r[:2] for t, r in _stored(engine).items()} == {
+        s.PEER_A: (500, 50_000), **({s.PEER_B: (300, 30_000)} if amended else {})}
