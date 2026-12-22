@@ -1369,3 +1369,44 @@ def test_a_column_grant_or_a_writable_view_for_the_app_role_refuses_every_write(
     report = _apply(db.owner)
     assert report["status"] == "refused" and _log(db.admin) == []
     assert [v.split(".")[-1] for v in report["authority"]["app_writable_views"]] == ["log_door"]
+
+
+def test_a_view_over_a_view_writable_by_the_app_role_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        conn.execute(text("CREATE VIEW log_inner AS SELECT * FROM feature_eligibility_changes"))
+        conn.execute(text("CREATE VIEW log_outer AS SELECT * FROM log_inner"))
+        _ddl(conn, "GRANT INSERT ON log_outer TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [v.split(".")[-1] for v in report["authority"]["app_writable_views"]] == ["log_outer"]
+
+
+def test_a_grant_reachable_only_by_set_role_refuses_every_write(db):
+    """A NOINHERIT membership still lets the application role SET ROLE to the grantee."""
+    _migrate(db.owner)
+    via = f"elig_via_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", via)
+        _ddl(conn, "ALTER ROLE %I NOINHERIT", db.app_role)
+        _ddl(conn, "GRANT %I TO %I", via, db.app_role)
+    try:
+        with db.owner.begin() as conn:
+            _ddl(conn, "GRANT INSERT ON feature_eligibility_changes TO %I", via)
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and "INSERT" in report["authority"]["app_write_privileges"]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "ALTER ROLE %I INHERIT", db.app_role)
+            _ddl(conn, "DROP OWNED BY %I", via)
+            _ddl(conn, "DROP ROLE %I", via)
+
+
+def test_a_definer_function_of_the_owner_the_app_role_can_run_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        conn.execute(text("CREATE FUNCTION log_door() RETURNS void LANGUAGE sql SECURITY DEFINER AS 'SELECT'"))
+        _ddl(conn, "GRANT EXECUTE ON FUNCTION log_door() TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [f.split(".")[-1] for f in report["authority"]["app_executable_definer_functions"]] == ["log_door()"]
