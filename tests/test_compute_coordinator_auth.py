@@ -270,17 +270,17 @@ def test_health_stays_open_in_enforce(monkeypatch, keys) -> None:
 
 def test_grid_api_settings_endpoints_redact_the_coordinator_secret() -> None:
     """grid-api shares the coordinator host's .env, which holds a coordinator key."""
-    from api.routers import config as config_router
+    from api import settings_exposure
     from api.routers import system as system_router
 
     secret_fields = {name for name in type(settings).model_fields
                      if name.startswith("COMPUTE_COORDINATOR_") and name.endswith("SECRET")}
     assert secret_fields == {"COMPUTE_COORDINATOR_SECRET"}
-    assert secret_fields <= config_router._SENSITIVE_FIELDS
-    assert secret_fields <= system_router._SECRET_FIELDS
+    assert all(settings_exposure.is_masked_setting(name) for name in secret_fields)
     coordinator_fields = {name for name in type(settings).model_fields
                           if name.startswith("COMPUTE_COORDINATOR_")}
-    assert coordinator_fields <= system_router._COORDINATOR_AUTH_FIELDS
+    assert not coordinator_fields & set(settings_exposure.API_WRITABLE_SETTINGS)
+    assert all(system_router.settings_updates({name: "x"})[1] for name in coordinator_fields)
 
 
 def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatch) -> None:
@@ -289,7 +289,7 @@ def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatc
 
     value = secrets.token_hex(32)
     monkeypatch.setattr(settings, "COMPUTE_COORDINATOR_SECRET", value, raising=False)
-    assert "COMPUTE_COORDINATOR_SECRET" not in config_router.get_config(_token="t")["config"]
+    assert config_router.get_config(_token="t")["config"]["COMPUTE_COORDINATOR_SECRET"] == "***"
     shown = system_router.get_settings(_token="t")["settings"]["COMPUTE_COORDINATOR_SECRET"]
     assert shown == "***"
 
@@ -302,18 +302,18 @@ def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatc
     {"export COMPUTE_COORDINATOR_AUTH_MODE": "off"},
     {"db_password": "x"},
     {"NOT_A_SETTING": "x"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false\nCOMPUTE_COORDINATOR_AUTH_MODE=off"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false\rCOMPUTE_COORDINATOR_AUTH_MODE=off"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false\x00"},
-    {"COMPUTE_YIELD_TO_OCMRI": "$(touch /tmp/x)"},
-    {"COMPUTE_YIELD_TO_OCMRI": "`id`"},
-    {"COMPUTE_YIELD_TO_OCMRI": "${DB_PASSWORD}"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false true"},
-    {"COMPUTE_YIELD_TO_OCMRI": "'false'"},
-    {"COMPUTE_YIELD_TO_OCMRI": '"false"'},
-    {"COMPUTE_YIELD_TO_OCMRI": "false\\"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false # comment"},
-    {"COMPUTE_YIELD_TO_OCMRI": "false;id"},
+    {"LOG_LEVEL": "false\nCOMPUTE_COORDINATOR_AUTH_MODE=off"},
+    {"LOG_LEVEL": "false\rCOMPUTE_COORDINATOR_AUTH_MODE=off"},
+    {"LOG_LEVEL": "false\x00"},
+    {"LOG_LEVEL": "$(touch /tmp/x)"},
+    {"LOG_LEVEL": "`id`"},
+    {"LOG_LEVEL": "${DB_PASSWORD}"},
+    {"LOG_LEVEL": "false true"},
+    {"LOG_LEVEL": "'false'"},
+    {"LOG_LEVEL": '"false"'},
+    {"LOG_LEVEL": "false\\"},
+    {"LOG_LEVEL": "false # comment"},
+    {"LOG_LEVEL": "false;id"},
 ])
 def test_grid_api_settings_write_cannot_set_blocked_fields(payload) -> None:
     """POST /api/v1/system/settings refuses the whole request; .env is not opened."""
@@ -330,12 +330,8 @@ def test_grid_api_settings_write_cannot_set_blocked_fields(payload) -> None:
 def test_grid_api_settings_write_still_accepts_a_plain_setting() -> None:
     from api.routers import system as system_router
 
-    updates, refused = system_router.settings_updates(
-        {"COMPUTE_YIELD_TO_OCMRI": True, "settings": {}},
-    )
-    assert (updates, refused) == ({"COMPUTE_YIELD_TO_OCMRI": "True"}, [])
+    updates, refused = system_router.settings_updates({"LOG_LEVEL": "INFO", "settings": {}})
+    assert (updates, refused) == ({"LOG_LEVEL": "INFO"}, [])
     url = "http://100.64.0.1:8080/v1,https://example.test/a_b-c?"[:-1]
-    assert system_router.settings_updates({"COMPUTE_COORDINATOR_ALLOWED_NETWORKS": url})[1]  # blocked key
-    assert system_router.settings_updates({"COMPUTE_YIELD_TO_OCMRI": url}) == (
-        {"COMPUTE_YIELD_TO_OCMRI": url}, [],
-    )
+    assert system_router.settings_updates({"COMPUTE_COORDINATOR_ALLOWED_NETWORKS": url})[1]  # not writable
+    assert system_router.settings_updates({"LOG_LEVEL": url})[1]  # not a log level
