@@ -751,7 +751,7 @@ and read-only EDGAR:
   rule at every D1 event, with the four sources and again with the three of v0.
 
 No price, volume, universe row or outcome is read. The run's code revision, input hashes and the pinned calendar are
-in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `33f0ee85…706066`, 17,029
+in `inputs`. The parsed evidence of every CIK is kept as `venue_evidence.jsonl.gz` (sha256 `ca7e110d…bb06`, 17,029
 CIKs), the input of the G3 refusal measurement (contract revision 9 draft, §10.8 rules 4 and 5).
 
 **Documents read:** 12,740 8-A12B and 2,099 8-A12B/A; 1,624 Form 25 and 10 25/A; 9,407 25-NSE and 164 25-NSE/A;
@@ -797,7 +797,8 @@ yet in effect.
 These are the candidates for kind (b). The G3 measurement decides each against the universe.
 
 **Events** (single-filer D1 events; the 417,870 D1 events also include 9,219 co-registrant events, reported
-separately). Four sources, with the three of v0 (#1671) in brackets:
+separately). Four sources, with the three of v0 (#1671) in brackets. These and the counts below are #1672's
+evidence (`33f0ee85…706066`), which the sealed G3 runs read; the counts after the units fix are in its entry below.
 
 | Window | Family | LISTED | UNKNOWN (refused) | NOT_LISTED (refused) |
 |---|---|---:|---:|---:|
@@ -921,6 +922,52 @@ covers after a removal. These six draw from the three v0 sources only, so they a
 
   Zero misreads still allows some rate for a given kind of misread. The 95 % upper bound for 0 in 78 is about 4.6 %.
   For the 50 proving readings it is about 7 %, and for 1 wrong in the 96 10-K covers about 5.7 %. These measure the reader, not events, and the reviewer weighs them.
+
+- **Units fix (the second review of #1674, 2026-12-22).** That review hand-read the G3 refusal receipt's sample of
+  members refused as not listed (2012–2018) and found nearly all listed. Traced on the evidence above, the readings
+  that made them so are of two kinds. (1) The reader did not know other names of common equity: a partnership's
+  "Common Units representing limited partner interests", a trust's "Shares (or Units) of Beneficial Interest", an
+  LLC's "Shares representing limited liability company interests", a Swiss or Cayman company's bare "Shares",
+  "Capital Stock". A 10-K or 8-K cover then read "no class read as common" (not listed), an 8-A12B registered
+  nothing, and a Form 25 removed nothing. (2) The rest of an exchange's name ("LLC", ", Inc.") read as a row of its
+  own, so a table laid out by column was not seen as one (FHN). Both are readings, not rule text: the contract says a
+  title of listed common equity can be misread as another class. The fix (`classify_title`, `_EXCHANGE_TAIL`) reads
+  them; an MLP's subordinated units, preferred units, a SPAC's or a fund's bare "Units", depositary shares and
+  exchangeable shares stay another class. Receipts: `g15_venue_units_fix.{py,result.json}` (every changed reading
+  and every event's status before and after), `g15_venue_units_audit.handcheck.json` (57 changed readings, seed
+  20261222: 38 agree, 17 conservative, 2 wrong, both fixed before the next draw: subordinated units, and a fund name
+  after "per share"), `g15_venue_units_validation.handcheck.json` (53, seed 20261223, parser frozen: **39 agree, 14
+  conservative, 0 wrong**) and `g15_venue_units_reread.handcheck.json` (the 22 documents of the earlier samples
+  whose reading moved: 19 agree, 3 conservative). The earlier samples keep their documents as drawn
+  (`g15_venue_receipt.py`'s third argument), each with its reading now. 1,653 documents read differently; 6,716
+  development single-filer events move from not listed to listed and 289 from unknown, 11 move the other way. In
+  the holdout, 168 events become proven unlisted (kind (b): partnerships and trusts whose removal is now read, then
+  a cover saying "None" or OTC only) and 5 stop being proven.
+
+  Not fixed, because the rule text reads them as written: a 10-K cover whose 12(b) table says "None" while the
+  common sits under 12(g). Many Nasdaq companies kept that cover for years after Nasdaq became an exchange in 2006
+  (XRAY, DLTR, JBHT, LQDT). An OTC company's cover reads the same, so the cover cannot tell them apart. Only the
+  first 10-K of a stretch is read, so the 2010 cover holds until the next listing filing. On #1672's evidence, these
+  covers are the last state-moving filing for 36,280 of the 49,397 development single-filer events read not
+  listed. For 1,183 of them the 12(g) section itself names an exchange (ALKS: the table sits under the wrong heading).
+  Reading those, or a later 10-K, would change the rule text (revision 9).
+
+  Effect on the sealed G3 run (`g15_venue_units_g3_effect.{py,result.json}`, from run 2's development classes; the
+  sealed receipts are not changed): 491 development D1-F1 single-filer members and 323 D1-F2 go from a venue
+  exclusion to read, and none the other way. The development refusal rates would be 69.3 % (sealed 70.0 %) and
+  85.1 % (85.6 %). No co-registrant event moves when every filer CIK is read, and no development event's kind (b)
+  proof can change (8-K covers start in 2019). Every D1 family stays HOLD under §5.4 rule 1.
+
+  Single filers after the fix (`g15_venue.result.json` at this revision; #1672's counts in brackets):
+
+  | Window | Family | LISTED | UNKNOWN (refused) | NOT_LISTED (refused) |
+  |---|---|---:|---:|---:|
+  | development 2012–2018 | D1-F1 | 98,810 (94,416) | 10,229 (10,333) | 15,506 (19,796) |
+  | development 2012–2018 | D1-F2 | 45,751 (43,151) | 11,597 (11,625) | 27,029 (29,601) |
+  | holdout 2019–2025 | D1-F1 | 107,610 (105,245) | 5,608 (5,418) | 8,796 (11,351) |
+  | holdout 2019–2025 | D1-F2 | 52,815 (51,781) | 7,445 (7,296) | 17,455 (18,638) |
+
+  Holdout events proven not listed (kind (b)): 9,783 (9,620). The named companies read as before.
 
 ## 4. What closing G15 needs
 
