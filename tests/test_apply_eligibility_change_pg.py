@@ -1342,3 +1342,30 @@ def test_a_view_the_operator_creates_during_the_write_refuses_it(db, monkeypatch
     report = _apply(db.owner)
     assert report["status"] == "refused" and _log(db.admin) == []
     assert any("function, relation, role, membership, grant" in r for r in report["refusals"])
+
+
+def test_a_foreign_key_on_a_generated_column_refuses_every_write(db):
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN elig_key text "
+                "GENERATED ALWAYS AS (CASE WHEN model_eligible THEN 'y' ELSE 'n' END) STORED")
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_gen_uq UNIQUE (id, elig_key)")
+    _as_app(db, "CREATE TABLE app_gen_child (fid int, k text, FOREIGN KEY (fid, k) "
+                "REFERENCES feature_registry (id, elig_key) ON UPDATE CASCADE)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["reaching_foreign_keys"]
+
+
+def test_a_column_grant_or_a_writable_view_for_the_app_role_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        _ddl(conn, "GRANT INSERT (plan) ON feature_eligibility_changes TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and "INSERT" in report["authority"]["app_write_privileges"]
+    with db.owner.begin() as conn:
+        _ddl(conn, "REVOKE INSERT (plan) ON feature_eligibility_changes FROM %I", db.app_role)
+        conn.execute(text("CREATE VIEW log_door AS SELECT * FROM feature_eligibility_changes"))
+        _ddl(conn, "GRANT INSERT ON log_door TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [v.split(".")[-1] for v in report["authority"]["app_writable_views"]] == ["log_door"]

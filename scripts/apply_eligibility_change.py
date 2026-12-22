@@ -1070,7 +1070,7 @@ SELECT pg_get_userbyid(c.relowner) AS owner,
                     OR (k.confrelid = to_regclass('feature_registry')
                         AND EXISTS (SELECT 1 FROM pg_attribute a
                                     WHERE a.attrelid = k.confrelid AND a.attnum = ANY(k.confkey)
-                                      AND a.attname = 'model_eligible')))
+                                      AND (a.attname = 'model_eligible' OR a.attgenerated <> ''))))
              ORDER BY 1) AS reaching_foreign_keys,
        s.seq::text AS log_sequence,
        ARRAY(SELECT DISTINCT d.refobjid::regclass::text FROM pg_attrdef a
@@ -1088,14 +1088,22 @@ WHERE c.oid = to_regclass('feature_eligibility_changes')
 APP_PRIVILEGES_SQL = text("""
 SELECT pg_has_role(:app, c.relowner, 'MEMBER') AS app_is_authority,
        array_remove(ARRAY[
-           CASE WHEN has_table_privilege(:app, c.oid, 'INSERT') THEN 'INSERT' END,
-           CASE WHEN has_table_privilege(:app, c.oid, 'UPDATE') THEN 'UPDATE' END,
+           CASE WHEN has_any_column_privilege(:app, c.oid, 'INSERT') THEN 'INSERT' END,
+           CASE WHEN has_any_column_privilege(:app, c.oid, 'UPDATE') THEN 'UPDATE' END,
            CASE WHEN has_table_privilege(:app, c.oid, 'DELETE') THEN 'DELETE' END,
            CASE WHEN has_table_privilege(:app, c.oid, 'TRUNCATE') THEN 'TRUNCATE' END,
            CASE WHEN has_table_privilege(:app, c.oid, 'TRIGGER') THEN 'TRIGGER' END,
            CASE WHEN has_sequence_privilege(:app, s.seq, 'USAGE') THEN 'SEQUENCE USAGE' END,
            CASE WHEN has_sequence_privilege(:app, s.seq, 'UPDATE') THEN 'SEQUENCE UPDATE' END
        ], NULL) AS app_write_privileges,
+       ARRAY(SELECT DISTINCT v.oid::regclass::text FROM pg_rewrite w
+             JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+                             AND d.refclassid = 'pg_class'::regclass AND d.refobjid = c.oid
+             JOIN pg_class v ON v.oid = w.ev_class
+             WHERE v.oid <> c.oid
+               AND (has_any_column_privilege(:app, v.oid, 'INSERT') OR has_any_column_privilege(:app, v.oid, 'UPDATE')
+                    OR has_table_privilege(:app, v.oid, 'DELETE'))
+             ORDER BY 1) AS app_writable_views,
        ARRAY(SELECT r.rolname::text FROM pg_roles r
              WHERE (r.rolsuper OR r.rolcreaterole) AND pg_has_role(:app, r.oid, 'MEMBER')
              ORDER BY 1) AS app_role_admin_via
@@ -1283,6 +1291,11 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
             separation_broken = True
             refusals.append(f"the application role {app_role} can administer roles (CREATEROLE or superuser, through "
                             f"{', '.join(app['app_role_admin_via'])}), so it could grant itself the log's owner")
+        report["app_writable_views"] = list(app["app_writable_views"] or [])
+        if app["app_writable_views"]:
+            separation_broken = True
+            refusals.append(f"the application role {app_role} can write through a view or rule over "
+                            f"feature_eligibility_changes: {', '.join(app['app_writable_views'])}")
         if app["app_write_privileges"]:
             separation_broken = True
             refusals.append(f"the application role {app_role} holds {', '.join(app['app_write_privileges'])} "
@@ -1472,7 +1485,7 @@ SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
                                E'\\n' ORDER BY p.oid)
              FROM pg_proc p WHERE pg_has_role(current_user, p.proowner, 'MEMBER')),
             (SELECT string_agg(concat_ws(':', x.oid, x.relname, x.relkind, x.relowner, array_to_string(x.relacl, ','),
-                                         x.relhasrules, x.relhastriggers), E'\\n' ORDER BY x.oid)
+                                         x.relhasrules, x.relhastriggers, array_to_string(x.reloptions, ',')), E'\\n' ORDER BY x.oid)
              FROM pg_class x WHERE pg_has_role(current_user, x.relowner, 'MEMBER')),
             (SELECT string_agg(concat_ws(':', d.oid, d.defaclrole, d.defaclnamespace, d.defaclobjtype,
                                          array_to_string(d.defaclacl, ',')), E'\\n' ORDER BY d.oid)
@@ -1488,8 +1501,15 @@ SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
                                              to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')))),
             (SELECT string_agg(concat_ws(':', a.attrelid, a.attnum, array_to_string(a.attacl, ',')), E'\\n'
                                ORDER BY a.attrelid, a.attnum)
-             FROM pg_attribute a WHERE a.attrelid IN (to_regclass('feature_registry'),
-                                                      to_regclass('feature_eligibility_changes')))))
+             FROM pg_attribute a JOIN pg_class x ON x.oid = a.attrelid
+             WHERE a.attrelid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+                OR pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', w.oid, pg_get_ruledef(w.oid)), E'\\n' ORDER BY w.oid)
+             FROM pg_rewrite w JOIN pg_class x ON x.oid = w.ev_class
+             WHERE pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', t.oid, t.tgenabled, pg_get_triggerdef(t.oid)), E'\\n' ORDER BY t.oid)
+             FROM pg_trigger t JOIN pg_class x ON x.oid = t.tgrelid
+             WHERE pg_has_role(current_user, x.relowner, 'MEMBER'))))
        ) AS authority_digest
 """)
 LOG_NEW_ROWS_SQL = text("""
