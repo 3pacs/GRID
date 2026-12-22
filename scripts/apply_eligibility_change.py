@@ -131,7 +131,9 @@ able to UPDATE ``feature_registry``. The application role ``grid`` must exist an
 pre-image: it may not be the owner or a member of it (a superuser is a member of every role), may not hold
 INSERT, UPDATE, DELETE, TRUNCATE or TRIGGER on the log or USAGE/UPDATE on its sequence, and no trigger on
 ``feature_registry`` or the log may run a function it controls (a trigger runs with the privileges of the role
-whose write fired it). When ``grid`` itself ran the migration it owns the log, and every write is refused until
+whose write fired it). Nor may a constraint, default, index, rule or policy on either table: an UPDATE of
+``feature_registry`` evaluates its CHECK constraints and index expressions in the same session. When ``grid``
+itself ran the migration it owns the log, and every write is refused until
 a superuser runs the statements the report lists under ``ownership_fix_sql``.
 
 **One change set per run.** An apply takes a transaction-scoped advisory lock, records each changed row's
@@ -1074,6 +1076,29 @@ WHERE NOT t.tgisinternal
 ORDER BY 1, 2
 """)
 
+# Not only triggers: an UPDATE of feature_registry also evaluates its CHECK constraints and index expressions, and
+# rules and policies run too, all in the operator's session, which can write pre-images. So no constraint, default,
+# index, rule or policy on either table may use a function the application role controls (triggers are listed
+# above, with their names).
+APP_CONTROLLED_DEPENDENCIES_SQL = text("""
+SELECT DISTINCT c.relname::text AS table_name, part.kind, p.oid::regprocedure::text AS function_name,
+       pg_get_userbyid(p.proowner) AS function_owner
+FROM (
+    SELECT 'pg_attrdef'::regclass AS classid, a.oid AS objid, a.adrelid AS relid, 'default' AS kind
+    FROM pg_attrdef a
+    UNION ALL SELECT 'pg_constraint'::regclass, k.oid, k.conrelid, 'constraint' FROM pg_constraint k
+    UNION ALL SELECT 'pg_rewrite'::regclass, w.oid, w.ev_class, 'rule' FROM pg_rewrite w
+    UNION ALL SELECT 'pg_policy'::regclass, y.oid, y.polrelid, 'policy' FROM pg_policy y
+    UNION ALL SELECT 'pg_class'::regclass, i.indexrelid, i.indrelid, 'index' FROM pg_index i
+) part
+JOIN pg_class c ON c.oid = part.relid
+JOIN pg_depend d ON d.classid = part.classid AND d.objid = part.objid AND d.refclassid = 'pg_proc'::regclass
+JOIN pg_proc p ON p.oid = d.refobjid
+WHERE part.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+  AND pg_has_role(:app, p.proowner, 'MEMBER')
+ORDER BY 1, 2, 3
+""")
+
 OWNERSHIP_FIX_SQL = (
     "-- as a superuser on this database, once; grid_eligibility_owner is an example name (grid must not be a member)",
     "CREATE ROLE grid_eligibility_owner NOLOGIN;",
@@ -1106,9 +1131,10 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     else:
         app = conn.execute(APP_PRIVILEGES_SQL, {"app": app_role}).mappings().one()
         triggers = [dict(t) for t in conn.execute(APP_CONTROLLED_TRIGGERS_SQL, {"app": app_role}).mappings()]
+        dependencies = [dict(d) for d in conn.execute(APP_CONTROLLED_DEPENDENCIES_SQL, {"app": app_role}).mappings()]
         report.update(app_is_authority=app["app_is_authority"],
                       app_write_privileges=list(app["app_write_privileges"] or []),
-                      app_controlled_triggers=triggers)
+                      app_controlled_triggers=triggers, app_controlled_dependencies=dependencies)
         if app["app_is_authority"]:
             separation_broken = True
             refusals.append(f"the application role {app_role} owns feature_eligibility_changes or is a member of "
@@ -1122,6 +1148,11 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
             refusals.append(f"{len(triggers)} trigger(s) on feature_registry or feature_eligibility_changes run a "
                             f"function {app_role} controls: "
                             + ", ".join(f"{t['table_name']}.{t['trigger_name']}" for t in triggers))
+        if dependencies:
+            separation_broken = True
+            refusals.append(f"{len(dependencies)} constraint(s), default(s), index(es), rule(s) or policy(ies) on "
+                            f"feature_registry or feature_eligibility_changes use a function {app_role} controls: "
+                            + ", ".join(f"{d['table_name']} {d['kind']} {d['function_name']}" for d in dependencies))
     if separation_broken:
         report["ownership_fix_sql"] = list(OWNERSHIP_FIX_SQL)
     report["ok"] = not refusals

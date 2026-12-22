@@ -1063,3 +1063,26 @@ def test_the_three_plan_owner_flow_and_a_receipt_crossing_plans_refuses(db, owne
     report = json.loads(capsys.readouterr().out)
     assert code == 0 and report["status"] == "applied"
     assert _set(db.admin, report["change_set"]) == THREE_SET
+
+
+def test_an_app_function_in_a_registry_check_refuses_every_write(db):
+    """Not only triggers: an UPDATE of feature_registry evaluates its CHECK constraints in the operator's session,
+    which can write pre-images, so a CHECK that calls a function the application role controls refuses."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_ok(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_check CHECK (app_ok(model_eligible))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    deps = report["authority"]["app_controlled_dependencies"]
+    assert [(d["table_name"], d["kind"], d["function_name"]) for d in deps] == [
+        ("feature_registry", "constraint", "app_ok(boolean)")]
+    assert any("use a function" in r for r in report["refusals"])
+
+
+def test_an_app_function_in_a_registry_index_refuses_every_write(db):
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_key(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1'")
+    _as_app(db, "CREATE INDEX app_idx ON feature_registry (app_key(name))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused"
+    assert [d["kind"] for d in report["authority"]["app_controlled_dependencies"]] == ["index"]
