@@ -490,6 +490,8 @@ jobs:
       # fixture went stale unnoticed after the 2026-11-05 recovery clause.
       # Includes the smart:finra_dix guest-name cases (a DIX run is not a
       # FINRA_SHORT_VOLUME run, on either side of the query).
+      # The second file is the same check for the INSPECT_SOURCE diagnostic's
+      # failures query, behind the same opt-in and the same target binding.
       - name: Hermes failed-pull PostgreSQL contract
         env:
           GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
@@ -498,7 +500,7 @@ jobs:
           DB_PASSWORD: testpass
           GRID_JWT_SECRET: test-secret-ci
           TESTING: "true"
-        run: python -m pytest tests/test_hermes_latest_failure_diagnostic_pg.py -q -rA
+        run: python -m pytest tests/test_hermes_latest_failure_diagnostic_pg.py tests/test_hermes_inspect_source_latest_failure_pg.py -q -rA
 
       # astrogrid.backtest_run_invalidation (ag_backtest_invalid_20261110):
       # the migration marks only rotation_variant_* runs, the marks are
