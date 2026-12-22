@@ -24,6 +24,7 @@ describe('MarketDiary view async data', () => {
         api.getDiaryList.mockReset();
         api.getDiaryEntry.mockReset();
         api.searchDiary.mockReset();
+        api.generateDiary.mockReset();
         api.getDiaryEntry.mockResolvedValue({ error: 'no entry' });
     });
 
@@ -153,5 +154,29 @@ describe('MarketDiary view async data', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
         expect(await screen.findByText(/0 results/)).toBeInTheDocument();
         expect(screen.queryByText('Diary search unavailable')).not.toBeInTheDocument();
+    });
+
+    it.each([
+        ['api.js marker', { error: true, status: 503, message: 'store down' }],
+        ['backend error body', { error: 'store down' }],
+    ])('says a failed generate and keeps the entry on screen (%s)', async (_, failure) => {
+        api.getDiaryList.mockResolvedValue({ entries: [{ date: '2026-09-01', verdict: 'correct' }] });
+        api.getDiaryEntry.mockResolvedValue({ date: '2026-09-01', content: 'The kept entry.' });
+        api.generateDiary.mockResolvedValueOnce(failure);
+
+        render(<MarketDiary />);
+        expect(await screen.findByText('The kept entry.')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'GENERATE TODAY' }));
+
+        expect(await screen.findByText("Today's diary was not generated")).toBeInTheDocument();
+        expect(screen.getByText('store down')).toBeInTheDocument();
+        expect(screen.getByText('The kept entry.')).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'GENERATE TODAY' })).not.toBeDisabled();
+        expect(api.getDiaryList).toHaveBeenCalledTimes(1);
+
+        api.generateDiary.mockResolvedValueOnce({ date: '2026-09-02', content: 'New.' });
+        fireEvent.click(screen.getByRole('button', { name: 'GENERATE TODAY' }));
+        await waitFor(() => expect(api.getDiaryList).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText("Today's diary was not generated")).not.toBeInTheDocument();
     });
 });

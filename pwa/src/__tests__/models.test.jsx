@@ -20,6 +20,11 @@ vi.mock('../api.js', () => ({
     },
 }));
 
+// The real switch asks for the model name first; only its onKill call matters here.
+vi.mock('../components/KillSwitch.jsx', () => ({
+    default: ({ modelId, onKill }) => <button onClick={() => onKill(modelId)}>Kill for test</button>,
+}));
+
 vi.mock('../store.js', () => ({
     default: vi.fn(() => storeState),
 }));
@@ -36,6 +41,8 @@ describe('Models view async data', () => {
         storeState.productionModels = {};
         storeState.setAllModels.mockClear();
         storeState.setProductionModels.mockClear();
+        storeState.addNotification.mockClear();
+        api.transitionModel.mockReset();
         api.getModels.mockReset();
         api.getProductionModels.mockReset();
         api.getProductionModels.mockResolvedValue({ models: {} });
@@ -137,5 +144,54 @@ describe('Models view async data', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
         await waitFor(() => expect(storeState.setAllModels).toHaveBeenCalledWith([]));
         expect(screen.queryByText('Model registry unavailable')).not.toBeInTheDocument();
+    });
+
+    // Every way to change a model's state, and what the operator is told.
+    const WRITES = [
+        ['Promote to Staging', 'SHADOW', ['Promote to Staging'], 'STAGING',
+            'Transition to STAGING failed: store down', 'Model transitioned to STAGING'],
+        ['Retire', 'SHADOW', ['Retire', 'CONFIRM'], 'RETIRED',
+            'Transition to RETIRED failed: store down', 'Model transitioned to RETIRED'],
+        ['the kill switch', 'PRODUCTION', ['Kill for test'], 'RETIRED',
+            'Model was not retired: store down', 'Model retired'],
+    ];
+
+    async function pressThrough(state, buttons) {
+        api.getModels.mockResolvedValue({ models: [{ id: 'm1', name: 'alpha-v2', version: 3, state, layer: 'TACTICAL' }] });
+        render(<Models />);
+        fireEvent.click(await screen.findByText('alpha-v2'));
+        for (const name of buttons) fireEvent.click(await screen.findByRole('button', { name }));
+    }
+
+    it.each(WRITES)('reports a failed request from %s as a failure and reloads nothing', async (_, state, buttons, target, failed) => {
+        api.transitionModel.mockResolvedValueOnce({ error: true, status: 503, message: 'store down' });
+
+        await pressThrough(state, buttons);
+
+        await waitFor(() => expect(storeState.addNotification).toHaveBeenCalledTimes(1));
+        expect(storeState.addNotification).toHaveBeenCalledWith('error', failed);
+        expect(api.transitionModel).toHaveBeenCalledWith('m1', expect.objectContaining({ new_state: target }));
+        expect(api.getModels).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'CONFIRM' })).not.toBeInTheDocument());
+    });
+
+    it.each(WRITES)('reports success from %s only when the request worked', async (_, state, buttons, target, _failed, done) => {
+        api.transitionModel.mockResolvedValueOnce({ status: 'transitioned', model_id: 'm1', new_state: target });
+
+        await pressThrough(state, buttons);
+
+        await waitFor(() => expect(storeState.addNotification).toHaveBeenCalledTimes(1));
+        expect(storeState.addNotification).toHaveBeenCalledWith('success', done);
+        await waitFor(() => expect(api.getModels).toHaveBeenCalledTimes(2));
+    });
+
+    // A click that reaches the row closes it, and the name prompt with it.
+    it('keeps the model open when the kill switch is clicked', async () => {
+        api.transitionModel.mockResolvedValueOnce({ error: true, status: 503, message: 'store down' });
+
+        await pressThrough('PRODUCTION', ['Kill for test']);
+
+        await waitFor(() => expect(storeState.addNotification).toHaveBeenCalledTimes(1));
+        expect(screen.getByRole('button', { name: 'Kill for test' })).toBeInTheDocument();
     });
 });
