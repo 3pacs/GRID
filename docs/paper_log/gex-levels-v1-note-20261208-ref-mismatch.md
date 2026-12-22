@@ -326,5 +326,37 @@ The runner was changed the same day to wait for a hold that ends inside its
 window (`scripts/run_options_closing.py`, "Waiting out the ledger's 429 hold").
 That changes when its one request is sent. It does not change what any reader
 does, and it touches nothing in the registration, the pinned code or the log.
-The first session date written by `options_closing` is still to be recorded
-here.
+The first session date written by `options_closing` is recorded in the
+next section.
+
+## First closing capture and first linked receipt (recorded 2026-12-22)
+
+Read on grid-svr on 2026-12-22, read-only: the SPY rows of
+`options_capture_batches` from 2026-12-14 on, and the read-receipt file
+(`GRID_GEX_LEVELS_READ_RECEIPTS`, seven receipts, 2026-12-14 to 2026-12-22).
+The service journal no longer reaches back before 2026-12-18, so the batch
+table is the record for the earlier days.
+
+- **First session written by `options_closing`: 2026-12-14.** Its batch
+  completed at 20:54:18Z. It has written one batch on every session since
+  (2026-12-15, 16, 17, 18 and 21, each completed at 20:54:18Z); 2026-12-22's
+  run is still to come when this is written.
+- **First session with a `LINKED` receipt: 2026-12-14.** That pre-open read the
+  2026-12-11 chain, from a `smart_scheduler` batch (19:57:20Z), because the
+  2026-12-11 closing run was skipped (section above). All seven receipts so far
+  are `LINKED`.
+- **First pre-open that read an `options_closing` batch: 2026-12-17** (the
+  2026-12-16 chain). On the two days before, a later writer published after the
+  closing capture and its row is the one the next pre-open read: on 2026-12-14
+  an `oracle_forward` batch at 20:54:31Z (13 seconds later; the 2026-12-15
+  pre-open was then excluded, `ref_mismatch`), and on 2026-12-15 a
+  `smart_scheduler` batch at 20:58:18Z (the 2026-12-16 pre-open was not
+  excluded). From 2026-12-16 on, `options_closing` is the last SPY batch of the
+  day.
+- **Exclusions with a linked closing row.** The 2026-12-18 pre-open read the
+  2026-12-17 `options_closing` batch and was still excluded, `ref_mismatch`. So
+  a linked closing capture does not by itself end the mismatches this note is
+  about; the receipt shows which row was read, not that the reference matched.
+
+Nothing here changes the registration, the pinned code (`07e1fc16`) or the log.
+
