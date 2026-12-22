@@ -30,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata.fmp_puller import FMPPuller
+from intelligence.actor_identity import is_placeholder_ticker
 from intelligence.company_analyzer import ensure_table
 
 # Be polite to the FMP free tier (250 req/day, ~no per-second cap documented,
@@ -174,7 +175,7 @@ class CompanyProfilesPuller:
                     log.debug("company_profiles: source query skipped: {e}", e=str(exc))
                     continue
                 for (tk,) in rows:
-                    if tk:
+                    if not is_placeholder_ticker(tk, listed=True):
                         tickers.add(str(tk).strip().upper())
         return sorted(tickers)
 

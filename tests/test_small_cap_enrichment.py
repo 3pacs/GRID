@@ -589,3 +589,9 @@ def test_new_cash_alone_drops_the_runway_worked_out_from_the_old_cash(monkeypatc
     written = _written(monkeypatch, {"cash": 1e6, "quarterly_burn": None, "cash_runway_months": None})
     assert written["cash"] == 1e6 and "quarterly_burn" not in written
     assert "cash_runway_months" in written and written["cash_runway_months"] is None
+
+
+def test_the_universe_keeps_the_listed_ticker_na_and_drops_a_sentinel() -> None:
+    p, engine = _puller()
+    engine.connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [("NA",), ("NONE",), ("smlx",)]
+    assert p._distinct("SELECT 1", {}) == {"NA", "SMLX"}

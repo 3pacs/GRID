@@ -22,10 +22,6 @@ _VERIFIED_HOLDERS = {
     "Pershing Square Capital": "pershing_square",
     "Trian Fund Management": "trian",
     "3G Capital": "3g_capital",
-    "BlackRock": "blackrock",
-    "Vanguard Group": "vanguard",
-    "State Street": "state_street",
-    "Norges Bank": "norges_bank",
     "Soros Fund Management": "soros_fund",
     "Bridgewater Associates": "bridgewater",
     "Elliott Management": "elliott_management",
@@ -36,11 +32,22 @@ _VERIFIED_HOLDERS = {
     "Jana Partners": "jana_partners",
 }
 
-# Not settled by the repo's evidence, so left as written: the first two name a different legal entity than the
-# verified map does (FMR Co Inc; J.P. Morgan Investment Management Inc.), the others are not in it.
-_UNVERIFIED_HOLDERS = {"FMR LLC (Fidelity)", "JPMorgan Chase & Co", "Inclusive Capital", "Engaged Capital"}
+# Not in the verified map, so left as written.
+_UNVERIFIED_HOLDERS = {"Inclusive Capital", "Engaged Capital"}
 
 _CIKS = {holder: cik for holder, cik in HOLDINGS}
+
+
+@pytest.mark.parametrize("holder", sorted(HOLDINGS))
+def test_no_manager_has_one_figure_for_every_ticker(holder):
+    """Six index managers once had the same shares and value for 198 tickers each."""
+    figures = [(shares, value) for _ticker, shares, value in HOLDINGS[holder]]
+    assert len(set(figures)) == len(figures)
+
+
+def test_no_listed_position_reads_as_a_stored_placeholder():
+    """Readers drop curated rows worth exactly $100 a share (``store/institutional_holdings.py``)."""
+    assert [t for rows in HOLDINGS.values() for t, shares, value in rows if value == 100 * shares] == []
 
 
 def test_every_holder_is_classified():
@@ -63,8 +70,6 @@ def test_an_unverified_cik_is_not_another_managers(holder):
     ("Third Point", "Third Point LLC"),
     ("Elliott Management", "Elliott Investment Management L.P."),
     ("3G Capital", "3G Capital Partners LP"),
-    ("BlackRock", "BlackRock, Inc."),
-    ("Norges Bank", "NORGES BANK"),
 ])
 def test_corrected_cik_carries_the_managers_sec_registrant_name(holder, sec_name):
     evidence = json.loads(_EVIDENCE.read_text(encoding="utf-8"))

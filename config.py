@@ -845,6 +845,13 @@ class Settings(BaseSettings):
     HYPOTHESIS_TRIAL_LEDGER_PATH: str = ""
     HYPOTHESIS_TRIAL_LEDGER_ANCHOR_PATH: str = ""
 
+    # Market-state record's sectors group (market-state/6, #1417,
+    # intelligence/regime/desk_sectors.py): the desk-state SQLite file whose
+    # desk_state table holds the desk-sector-state/1 rows. Opened read-only.
+    # Blank, or a file that is not there -> the group reads unavailable and
+    # the record is still written. Set it in the server's env file only.
+    GRID_DESK_STATE_DB: str = ""
+
     # Hyperliquid perp trading
     HYPERLIQUID_PRIVATE_KEY: str = ""
     HYPERLIQUID_TESTNET: bool = True

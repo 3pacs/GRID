@@ -19,6 +19,7 @@ from loguru import logger as log
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from db import get_engine
+from intelligence.actor_identity import is_placeholder_ticker
 from sqlalchemy import text
 
 # Shared INSERT statement for all signal_data inserts
@@ -29,6 +30,11 @@ _INSERT_SIGNAL = text("""
     VALUES (:st, :sd, :tk, :act, :dir, :sub, :mag, :desc,
             CAST(:data AS jsonb), :conf, :src)
 """)
+
+
+def _real_ticker(ticker: str | None) -> str | None:
+    """``ticker``, or None when the source wrote NONE, N/A or the like for "no ticker"."""
+    return None if is_placeholder_ticker(ticker) else ticker
 
 
 def _jsonify(payload) -> str:
@@ -60,7 +66,7 @@ def populate_from_whale_flows(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "whale_flow",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": "whale",
                 "dir": "BULL" if r[2] > 0 else "BEAR",
                 "sub": "whale_flow",
@@ -93,7 +99,7 @@ def populate_from_gov_contracts(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "gov_contract",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": payload.get("agency", "US Government"),
                 "dir": None,
                 "sub": "gov_contract",
@@ -126,7 +132,7 @@ def populate_from_legislation(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "legislation",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": payload.get("sponsor", "Congress"),
                 "dir": None,
                 "sub": "legislation",
@@ -162,7 +168,7 @@ def populate_from_options_flow(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "unusual_options",
                 "sd": r[3],
-                "tk": r[2],
+                "tk": _real_ticker(r[2]),
                 "act": "options_market",
                 "dir": direction,
                 "sub": "unusual_options",
@@ -198,7 +204,7 @@ def populate_from_social(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "social_sentiment",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": user,
                 "dir": "BULL" if sentiment == "BULLISH" else "BEAR" if sentiment == "BEARISH" else "NEUTRAL",
                 "sub": "social_sentiment",
@@ -234,7 +240,7 @@ def populate_from_congressional_raw(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "congressional_trade",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": actor,
                 "dir": ("BULL" if (payload.get("type", "buy") or "buy").lower() in ("buy","purchase") else "BEAR") if payload else "BULL",
                 "sub": "congressional_trade",
@@ -303,7 +309,7 @@ def populate_from_insider(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "insider_trade",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": insider,
                 "dir": "BULL" if r[2] > 0 else "BEAR",
                 "sub": "insider_trade",
@@ -337,7 +343,7 @@ def populate_from_news(engine) -> int:
             conn.execute(_INSERT_SIGNAL, {
                 "st": "news_event",
                 "sd": r[1],
-                "tk": ticker,
+                "tk": _real_ticker(ticker),
                 "act": payload.get("source", "news"),
                 "dir": "BULL" if r[2] > 0 else "BEAR" if r[2] < 0 else "NEUTRAL",
                 "sub": "news_event",

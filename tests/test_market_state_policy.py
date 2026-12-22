@@ -575,7 +575,7 @@ def test_policy_inputs_have_lags_and_max_ages():
     assert M.LAGS["DGS2"] is not None and M.LAGS["DFEDTARU"] is not None
     for k in ("ust_2y_change_5d", "fed_path_next_meeting", "fed_path_change_5d", "fed_priced_move_next_meeting"):
         assert k in M.MAX_AGE and k in M.VAR_NAMES
-    assert M.RECORD_RULE == "market-state/5"
+    assert M.RECORD_RULE == "market-state/6"
 
 
 def test_the_desk_brief_shows_the_block_as_research_only(engine):

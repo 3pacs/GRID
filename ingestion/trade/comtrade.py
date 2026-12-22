@@ -3,10 +3,18 @@ GRID UN Comtrade v2 bilateral trade flow ingestion module.
 
 Pulls international trade data from the UN Comtrade API v2. Covers bilateral
 flows by HS code, with YoY change derivation. Free tier: 500 calls/day.
+
+Every request asks for imports (M) and exports (X), and Comtrade answers one
+record per direction. Each stored row says which one its value is, in
+``raw_payload`` (``flow_code`` / ``flow``). Rows stored before 2026-12-22 have no
+payload: their direction is unknown, and a 0 among them can be a record that
+carried no value.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import time
 from datetime import date
 from typing import Any
@@ -18,10 +26,13 @@ from sqlalchemy.engine import Engine
 from ingestion.base import BasePuller
 from tenacity import retry, stop_after_attempt, wait_exponential
 
-# Comtrade query definitions
-COMTRADE_QUERIES: list[dict[str, str]] = [
-    {"reporterCode": "842", "partnerCode": "0", "cmdCode": "TOTAL", "label": "us_exports_total"},
-    {"reporterCode": "842", "partnerCode": "156", "cmdCode": "TOTAL", "label": "us_china_bilateral"},
+# Comtrade query definitions. ``flow`` stores that direction only. ``by_flow``
+# stores each direction under its own series as well; ``label`` keeps its old
+# rule there (the last record with a value), because readers still use it.
+COMTRADE_QUERIES: list[dict[str, Any]] = [
+    {"reporterCode": "842", "partnerCode": "0", "cmdCode": "TOTAL", "label": "us_exports_total", "flow": "X"},
+    {"reporterCode": "842", "partnerCode": "156", "cmdCode": "TOTAL", "label": "us_china_bilateral",
+     "by_flow": {"M": "us_china_imports", "X": "us_china_exports"}},
     {"reporterCode": "0", "partnerCode": "0", "cmdCode": "8542", "label": "global_semi_trade"},
     {"reporterCode": "0", "partnerCode": "0", "cmdCode": "2601", "label": "global_iron_trade"},
     {"reporterCode": "0", "partnerCode": "0", "cmdCode": "2709", "label": "global_crude_trade"},
@@ -30,6 +41,19 @@ COMTRADE_QUERIES: list[dict[str, str]] = [
 
 _COMTRADE_BASE_URL = "https://comtradeapi.un.org/public/v1/preview/C/A/HS"
 _RATE_LIMIT_DELAY: float = 2.0
+_FLOW_NAMES = {"M": "imports", "X": "exports"}
+
+
+def _trade_value(record: dict[str, Any]) -> float | None:
+    """The record's trade value, or None when it carries none. A reported 0 is a value."""
+    for key in ("primaryValue", "tradeValue"):
+        raw = record.get(key)
+        if raw is None or raw == "":
+            continue
+        value = float(raw)
+        if math.isfinite(value):
+            return value
+    return None
 
 
 class ComtradePuller(BasePuller):
@@ -61,6 +85,24 @@ class ComtradePuller(BasePuller):
         data = resp.json()
         return data.get("data", [])
 
+    def _store(self, conn: Any, series_id: str, year: int, value: float, flow: str | None) -> int:
+        """Insert one annual value with its direction; 0 when it was stored within the hour."""
+        obs_dt = date(year, 1, 1)
+        if self._row_exists(series_id, obs_dt, conn):
+            return 0
+        conn.execute(
+            text(
+                "INSERT INTO raw_series "
+                "(series_id, source_id, obs_date, value, raw_payload, pull_status) "
+                "VALUES (:sid, :src, :od, :val, :payload, 'SUCCESS')"
+            ),
+            {
+                "sid": series_id, "src": self.source_id, "od": obs_dt, "val": value,
+                "payload": json.dumps({"flow_code": flow, "flow": _FLOW_NAMES.get(flow or "")}),
+            },
+        )
+        return 1
+
     def pull_query(
         self,
         reporter: str,
@@ -74,13 +116,13 @@ class ComtradePuller(BasePuller):
             period_end = date.today().year
 
         series_id = f"COMTRADE:{reporter}:{partner}:{cmd_code}"
-        label = None
-        for q in COMTRADE_QUERIES:
-            if q["reporterCode"] == reporter and q["partnerCode"] == partner and q["cmdCode"] == cmd_code:
-                label = q["label"]
-                break
-        if label is None:
-            label = series_id
+        query = next(
+            (q for q in COMTRADE_QUERIES
+             if q["reporterCode"] == reporter and q["partnerCode"] == partner and q["cmdCode"] == cmd_code),
+            {"label": series_id},
+        )
+        label, only_flow = query["label"], query.get("flow")
+        by_flow: dict[str, str] = query.get("by_flow", {})
 
         log.info("Pulling Comtrade {lbl}", lbl=label)
         result: dict[str, Any] = {
@@ -92,55 +134,47 @@ class ComtradePuller(BasePuller):
 
         try:
             # Pull year by year to stay within free tier limits
-            all_values: dict[int, float] = {}
+            # series -> year -> (value, direction)
+            series: dict[str, dict[int, tuple[float, str | None]]] = {label: {}}
+            without_value: list[str] = []
             for year in range(period_start, period_end + 1):
                 try:
                     records = self._fetch_comtrade(reporter, partner, cmd_code, str(year))
                     for rec in records:
-                        trade_value = rec.get("primaryValue") or rec.get("tradeValue") or 0
-                        period = rec.get("period", year)
-                        all_values[int(period)] = float(trade_value)
+                        flow = rec.get("flowCode")
+                        period = int(rec.get("period", year))
+                        trade_value = _trade_value(rec)
+                        if trade_value is None:
+                            without_value.append(f"{period}/{flow}")
+                            continue
+                        if only_flow is None or flow == only_flow:
+                            series[label][period] = (trade_value, flow)
+                        if flow in by_flow:
+                            series.setdefault(by_flow[flow], {})[period] = (trade_value, flow)
                 except Exception as year_exc:
                     log.debug("Comtrade year {y} failed: {err}", y=year, err=str(year_exc))
 
                 time.sleep(_RATE_LIMIT_DELAY)
 
-            # Insert raw values
+            if without_value:
+                log.warning(
+                    "Comtrade {lbl}: {n} records carried no value and were not stored (year/flow: {r})",
+                    lbl=label, n=len(without_value), r=", ".join(without_value[:20]),
+                )
+
             inserted = 0
             with self.engine.begin() as conn:
-                for year, value in sorted(all_values.items()):
-                    obs_dt = date(year, 1, 1)
-                    if self._row_exists(label, obs_dt, conn):
-                        continue
-                    conn.execute(
-                        text(
-                            "INSERT INTO raw_series "
-                            "(series_id, source_id, obs_date, value, pull_status) "
-                            "VALUES (:sid, :src, :od, :val, 'SUCCESS')"
-                        ),
-                        {"sid": label, "src": self.source_id, "od": obs_dt, "val": value},
-                    )
-                    inserted += 1
+                for sid, values in series.items():
+                    for year, (value, flow) in sorted(values.items()):
+                        inserted += self._store(conn, sid, year, value, flow)
 
-                # Compute YoY change
-                sorted_years = sorted(all_values.keys())
-                for i in range(1, len(sorted_years)):
-                    prev_val = all_values[sorted_years[i - 1]]
-                    curr_val = all_values[sorted_years[i]]
-                    if prev_val != 0:
-                        yoy = (curr_val - prev_val) / prev_val * 100
-                        yoy_id = f"{label}_yoy"
-                        obs_dt = date(sorted_years[i], 1, 1)
-                        if not self._row_exists(yoy_id, obs_dt, conn):
-                            conn.execute(
-                                text(
-                                    "INSERT INTO raw_series "
-                                    "(series_id, source_id, obs_date, value, pull_status) "
-                                    "VALUES (:sid, :src, :od, :val, 'SUCCESS')"
-                                ),
-                                {"sid": yoy_id, "src": self.source_id, "od": obs_dt, "val": yoy},
-                            )
-                            inserted += 1
+                # YoY change: only between consecutive years of the same direction
+                values = series[label]
+                for year, (value, flow) in sorted(values.items()):
+                    prev_val, prev_flow = values.get(year - 1, (0.0, None))
+                    if prev_val != 0 and prev_flow == flow:
+                        yoy = (value - prev_val) / prev_val * 100
+                        inserted += self._store(conn, f"{label}_yoy", year, yoy, flow)
 
             result["rows_inserted"] = inserted
             log.info("Comtrade {lbl}: inserted {n} rows", lbl=label, n=inserted)

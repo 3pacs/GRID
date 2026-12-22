@@ -3,23 +3,16 @@
 
 Purpose
 -------
-This is a one-shot bootstrap for the `institutional_holdings` table. The
-SEC EDGAR 13F puller (``ingestion/altdata/institutional_flows.py``) writes
-position *changes* to the raw series store, not to a structured holdings
-table, so there is no automated path to populate ``institutional_holdings``
-from live data yet. Rather than block the flows.py common_13f_holder edge
-type on a full 13F-HR pipeline, we seed the table with hand-curated top
-holdings from the 20 institutional filers whose overlaps drive the sector
-connection graph.
+A one-shot bootstrap from before ``ingestion/altdata/sec_13f_live.py`` read the
+filings themselves. It writes hand-curated positions of concentrated managers
+(Berkshire, Pershing Square, Elliott and others) for 2024 Q4 (Dec 31 2024),
+marked ``source = 'sec_13f_curated'``.
 
-Data basis
-----------
-Holdings reflect publicly reported 2024 Q4 (Dec 31 2024) 13F-HR filings
-for the named managers. Index-tracking filers (Vanguard, BlackRock, State
-Street, Norges, Fidelity) are represented by their "held in everything"
-set covering the sector-map top names. Activist / concentrated managers
-(Berkshire, Pershing Square, Trian, 3G, Elliott, Icahn, ValueAct, Third
-Point, Soros) list their actual 10-Ks of material positions.
+Index-tracking managers (BlackRock, Vanguard, State Street, Fidelity, Norges
+Bank, JPMorgan) are not listed. They used to be, with one invented share count
+and value for every ticker. Their positions come from the live writer only,
+and ``store/institutional_holdings.py`` keeps the invented rows that are
+already stored away from readers. Never add a manager with stand-in figures.
 
 Usage
 -----
@@ -45,50 +38,10 @@ from sqlalchemy import create_engine, text
 REPORT_DATE: date = date(2024, 12, 31)
 FILED_DATE: date = date(2025, 2, 14)
 
-# Index-tracking filers: broad universe (effectively hold every S&P 500 name).
-# We don't need to enumerate 500 tickers here — covering the sector-map tickers
-# that are queried by flows.py is sufficient.
-_BROAD_INDEX_TICKERS: list[str] = [
-    # Consumer Staples
-    "PG", "KO", "PEP", "COST", "WMT", "CL", "KMB", "CHD", "CLX", "EL",
-    "MDLZ", "KHC", "GIS", "HSY", "K", "CAG", "CPB", "SJM", "MKC", "HRL",
-    "TSN", "PPC", "LW", "POST", "ADM", "BG", "INGR", "DAR", "FLO", "CALM",
-    "HAIN", "THS", "SMPL", "BRBR", "UTZ", "FRPT", "VITL", "BYND", "MNST",
-    "KDP", "CELH", "STZ", "BUD", "TAP", "HEINY", "DEO", "FIZZ", "PRMW",
-    "COKE", "KOF", "CCEP", "FMX", "UL", "NSRGY", "RBGLY", "COTY", "ELF",
-    "EPC", "ENR", "HELE", "NUS", "KR", "ACI", "SFM", "CASY", "BJ", "DG",
-    "DLTR", "FIVE", "OLLI", "WBA", "CVS", "RAD", "PM", "MO", "BTI", "IMBBY",
-    # Tech / Mag7
-    "AAPL", "MSFT", "GOOGL", "GOOG", "AMZN", "META", "NVDA", "TSLA", "AVGO",
-    "ORCL", "CRM", "ADBE", "CSCO", "IBM", "AMD", "INTC", "QCOM", "TXN",
-    # Financials
-    "JPM", "BAC", "WFC", "C", "GS", "MS", "BLK", "SCHW", "AXP", "V", "MA",
-    "BRK-B", "BRK-A", "BK", "MET", "PRU", "AIG", "ALL", "PGR", "TRV",
-    # Healthcare
-    "UNH", "JNJ", "LLY", "PFE", "ABBV", "MRK", "TMO", "ABT", "DHR", "BMY",
-    "AMGN", "CI", "HUM", "HCA", "ISRG", "GILD", "VRTX", "REGN", "BIIB",
-    # Energy
-    "XOM", "CVX", "COP", "EOG", "SLB", "OXY", "PSX", "VLO", "MPC", "PXD",
-    # Industrials
-    "BA", "CAT", "GE", "HON", "RTX", "LMT", "UPS", "UNP", "FDX", "DE",
-    "MMM", "EMR", "ETN", "ITW", "GD", "NOC",
-    # Communication / Media
-    "DIS", "CMCSA", "NFLX", "T", "VZ", "TMUS", "PARA", "WBD",
-    # Real Estate
-    "AMT", "PLD", "EQIX", "PSA", "O", "SPG", "WELL", "DLR",
-    # Utilities
-    "NEE", "DUK", "SO", "D", "EXC", "AEP", "SRE",
-    # Materials
-    "LIN", "SHW", "APD", "FCX", "NUE", "ECL",
-    # Auto / Consumer Disc
-    "HD", "LOW", "NKE", "MCD", "SBUX", "TGT", "F", "GM", "TJX",
-]
-
 # CIKs of managers that are in ``ingestion/altdata/verified_13f_filers.py`` must
 # equal the ones verified there (tests/test_populate_institutional_holdings.py).
 # (holder_name, cik) → list of (ticker, shares, value_usd)
-# Shares are reported to the nearest share from actual 13F-HR filings.
-# value_usd is in dollars (the raw 13F uses thousands — we've multiplied by 1000).
+# Typed in by hand; value_usd is in dollars.
 HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
     # ── Berkshire Hathaway (Warren Buffett) ─────────────────────────
     ("Berkshire Hathaway", "1067983"): [
@@ -146,30 +99,6 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("KHC", 210_000_000, 6_550_000_000),
         ("BUD", 45_000_000, 2_450_000_000),
         ("QSR", 38_000_000, 2_610_000_000),
-    ],
-    # ── JPMorgan Investment Management ───────────────────────────────
-    ("JPMorgan Chase & Co", "19617"): [
-        (t, 1_000_000, 100_000_000) for t in _BROAD_INDEX_TICKERS
-    ],
-    # ── BlackRock (iShares + active) ─────────────────────────────────
-    ("BlackRock", "2012383"): [
-        (t, 50_000_000, 5_000_000_000) for t in _BROAD_INDEX_TICKERS
-    ],
-    # ── Vanguard Group ───────────────────────────────────────────────
-    ("Vanguard Group", "102909"): [
-        (t, 60_000_000, 6_000_000_000) for t in _BROAD_INDEX_TICKERS
-    ],
-    # ── State Street Global Advisors ─────────────────────────────────
-    ("State Street", "93751"): [
-        (t, 30_000_000, 3_000_000_000) for t in _BROAD_INDEX_TICKERS
-    ],
-    # ── Fidelity / FMR LLC ───────────────────────────────────────────
-    ("FMR LLC (Fidelity)", "315066"): [
-        (t, 25_000_000, 2_500_000_000) for t in _BROAD_INDEX_TICKERS
-    ],
-    # ── Norges Bank Investment Mgmt (Norway SWF) ─────────────────────
-    ("Norges Bank", "1374170"): [
-        (t, 20_000_000, 2_000_000_000) for t in _BROAD_INDEX_TICKERS
     ],
     # ── Soros Fund Management ────────────────────────────────────────
     ("Soros Fund Management", "1029160"): [

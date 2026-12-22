@@ -25,6 +25,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
 from intelligence.people_events_pipeline.adapters import NEVER_A_CHANNEL, SIGNAL_SOURCE_COLUMNS, SOURCE_SPECS
+from store.institutional_holdings import REPORTED_HOLDINGS
 
 BACKUP_WINDOW_UTC = (time(3, 30), time(10, 30))
 STATEMENT_TIMEOUT_MS = 20_000
@@ -101,7 +102,7 @@ _SIGNAL_SOURCES_COUNT_SQL = """
 """
 _HOLDINGS_SQL = """
     SELECT id, cik, holder_name, ticker, cusip, shares_held, value_usd, report_date, filed_date, source, created_at
-    FROM institutional_holdings
+    FROM """ + REPORTED_HOLDINGS + """
     WHERE report_date >= :since
     ORDER BY id
     LIMIT :limit

@@ -62,7 +62,6 @@ log = logging.getLogger("grid.signals.trial_signal")
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-CT_GOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 SEC_COMPANY_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_UA = "GRID Research grid@stepdad.finance"
 FMP_PROFILE_URL = "https://financialmodelingprep.com/api/v3/profile/{ticker}"
@@ -203,6 +202,7 @@ class TrialGemSignal:
             )
         self.engine = engine
         self._fmp_calls = 0  # FMP budget tracker (per process)
+        self.fetch_incomplete: Optional[str] = None  # why a live fetch stopped early
         self.stats: dict[str, int] = {
             "trials": 0, "skipped_non_industry": 0, "skipped_unresolved": 0,
             "skipped_cap_gate": 0, "cap_unknown": 0, "runway_unknown": 0, "scored": 0, "deduped": 0,
@@ -519,36 +519,14 @@ class TrialGemSignal:
         return trials
 
     def _fetch_candidates_live(self) -> list[TrialRecord]:
-        """Fetch directly from CT.gov API v2 with pagination."""
-        trials = []
+        """Fetch directly from CT.gov API v2 (the ingestor's bounded fetch)."""
+        from grid.ingestors.trial_ingestor import fetch_active_trials
+
         today = datetime.date.today()
-        params = {
-            "filter.overallStatus": "ACTIVE_NOT_RECRUITING",
-            "filter.advanced": "AREA[Phase](PHASE2 OR PHASE3) AND AREA[StudyType]INTERVENTIONAL",
-            "pageSize": 1000,
-        }
-        next_token = None
-
-        while True:
-            if next_token:
-                params["pageToken"] = next_token
-            try:
-                resp = requests.get(CT_GOV_BASE, params=params, timeout=30)
-                resp.raise_for_status()
-                data = resp.json()
-                studies = data.get("studies", [])
-                for s in studies:
-                    trial = self._parse_study(s, today)
-                    if trial:
-                        trials.append(trial)
-                next_token = data.get("nextPageToken")
-                if not next_token or len(studies) < 1000:
-                    break
-            except Exception as e:
-                log.error(f"CT.gov API error: {e}")
-                break
-
-        return trials
+        studies = fetch_active_trials()
+        self.fetch_incomplete = studies.incomplete
+        parsed = (self._parse_study(s, today) for s in studies)
+        return [t for t in parsed if t]
 
     def _parse_study(self, s: dict, today: datetime.date) -> Optional[TrialRecord]:
         """Parse a CT.gov v2 study JSON into a TrialRecord, applying hard filters."""
@@ -606,7 +584,7 @@ class TrialGemSignal:
             primary_completion=pc_date,
             start_date=start_date,
             why_stopped=None,
-            has_results=bool(s.get("resultsSection")),
+            has_results=bool(s.get("hasResults") or s.get("resultsSection")),
         )
 
     # ── Company data (GRID-first; no paid quote API) ──────────────────────────
@@ -1015,8 +993,10 @@ def run_daily(engine: Any, top_n: int = RUN_DAILY_TOP_N) -> dict:
         sig = TrialGemSignal(db_config=_db_config_from_engine(engine), engine=engine)
         results = sig.generate(top_n=top_n)
         written = sig.write_to_db(results)
+        incomplete = sig.fetch_incomplete
         counts = {
-            "status": "SUCCESS",
+            "status": ("PARTIAL" if results else "FAILED") if incomplete else "SUCCESS",
+            "fetch_incomplete": incomplete,
             "scored": len(results),
             "written": written,
             "buy": sum(1 for r in results if r.signal_type == "BUY"),
