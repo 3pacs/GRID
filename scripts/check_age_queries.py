@@ -1,19 +1,25 @@
 """Check the bound Cypher queries against a real Apache AGE, and keep nothing.
 
-Usage, from the root of a checkout with the GRID environment loaded:
+Usage, from the root of a checkout, with the DB settings pointing at a throwaway
+database that runs the same PostgreSQL and AGE versions as the server:
     python scripts/check_age_queries.py
 
-Merges two made-up actors and a connection between them, reads them back, and
-rolls the transaction back. Then runs each ``GraphStore`` read once for a real
-actor. Exit 0: values are bound and come back unchanged. Exit 1: they are not,
-and the sync scripts must not be used. A read that fails is printed but does
-not change the exit code: nothing in GRID calls those reads.
+Use a throwaway database: the actors are rolled back, but AGE numbers its rows
+from a sequence, and PostgreSQL doesn't hand those numbers back.
+
+Merges two made-up actors and a connection between them, compares everything
+stored with what was sent, rolls back, and looks for them again on a new
+connection. Then runs each ``GraphStore`` read once for a real actor. Exit 0:
+values are bound, come back unchanged and are gone after the rollback. Exit 1:
+one of those failed, and the sync scripts must not be used. A read that fails is
+printed but does not change the exit code: nothing in GRID calls those reads.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from uuid import uuid4
 
 from loguru import logger as log
 from sqlalchemy import text
@@ -24,27 +30,51 @@ from db import get_engine
 from store.graph import MERGE_ACTOR, MERGE_CONNECTION, GraphStore, execute_cypher, prepare_cypher
 
 # Each of these characters would end or bend a value written into the query.
-NAME = "O'Hara \"$$\" \\ $name é"
-IDS = ("age-check-a", "age-check-b")
+NAMES = ("O'Hara \"$$\" \\ $name é", "x'}) $$, NULL) -- \\\\ \"$tier\" 株")
+RELATIONSHIP = "owns '50%' of \"$$\" \\ $strength"
 
 
-def check_writes(conn: Connection) -> None:
-    """Merge, link and read back the made-up actors. Raises when a value differs."""
-    actor = {"tier": "check", "category": "check", "title": "", "influence_score": 0.25,
-             "trust_score": 0.5, "credibility": "check"}
+def made_up_actors() -> list[dict]:
+    """Two actors that differ in every property, under ids no graph holds."""
+    run = uuid4().hex
+    return [
+        {"actor_id": f"age-check-{run}-{n}", "name": name, "tier": f"tier '{n}'",
+         "category": f"category ${n}", "title": "" if n else "a \"title\"",
+         "influence_score": 0.25 + n / 2, "trust_score": 0.5 + n / 4, "credibility": f"check $$ {n}"}
+        for n, name in enumerate(NAMES)
+    ]
+
+
+def check_writes(conn: Connection, actors: list[dict]) -> None:
+    """Merge, link and read back ``actors``. Raises when anything differs."""
     prepare_cypher(conn, MERGE_ACTOR)
-    for actor_id in IDS:
-        execute_cypher(conn, {**actor, "actor_id": actor_id, "name": NAME})
+    for actor in actors:
+        execute_cypher(conn, actor)
+    link = {"relationship": RELATIONSHIP, "strength": 0.75}
+    ends = {"actor_a": actors[0]["actor_id"], "actor_b": actors[1]["actor_id"]}
     prepare_cypher(conn, MERGE_CONNECTION)
-    execute_cypher(conn, {"actor_a": IDS[0], "actor_b": IDS[1], "relationship": NAME, "strength": 0.75})
+    execute_cypher(conn, {**ends, **link})
     prepare_cypher(conn, """
         MATCH (a:Actor {actor_id: $actor_a})-[r:CONNECTS]->(b:Actor {actor_id: $actor_b})
-        RETURN a.name, r.relationship, r.strength
-    """, ("name", "relationship", "strength"))
-    rows = execute_cypher(conn, {"actor_a": IDS[0], "actor_b": IDS[1]}).fetchall()
+        RETURN properties(a), properties(r), properties(b)
+    """, ("actor_a", "link", "actor_b"))
+    rows = execute_cypher(conn, ends).fetchall()
     found = [[json.loads(str(value)) for value in row] for row in rows]
-    if found != [[NAME, NAME, 0.75]]:
+    if found != [[actors[0], link, actors[1]]]:
         raise AssertionError(f"read back {found!r}")
+
+
+def check_gone(conn: Connection, actors: list[dict]) -> None:
+    """Raise when the graph still holds either actor."""
+    prepare_cypher(conn, """
+        MATCH (a:Actor) WHERE a.actor_id = $actor_a OR a.actor_id = $actor_b
+        RETURN count(a)
+    """)
+    row = execute_cypher(
+        conn, {"actor_a": actors[0]["actor_id"], "actor_b": actors[1]["actor_id"]}
+    ).fetchone()
+    if row is None or json.loads(str(row[0])) != 0:
+        raise AssertionError(f"still in the graph after the rollback: {row!r}")
 
 
 def check_reads(engine: Engine) -> None:
@@ -73,15 +103,20 @@ def main() -> int:
     if not GraphStore(engine).available:
         print("FAILED: no grid_graph in this database")
         return 1
-    with engine.connect() as conn:
-        try:
-            check_writes(conn)
-        except Exception as exc:
-            print(f"FAILED: {exc}")
-            return 1
-        finally:
-            conn.rollback()
-    print("OK: values are bound and come back unchanged; nothing was kept")
+    actors = made_up_actors()
+    try:
+        with engine.connect() as conn:
+            try:
+                check_writes(conn, actors)
+            finally:
+                conn.rollback()
+        engine.dispose()  # so the next connection is a new one
+        with engine.connect() as conn:
+            check_gone(conn, actors)
+    except Exception as exc:
+        print(f"FAILED: {exc}")
+        return 1
+    print("OK: values are bound and come back unchanged; the actors are gone after the rollback")
     check_reads(engine)
     return 0
 

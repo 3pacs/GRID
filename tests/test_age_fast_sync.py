@@ -191,25 +191,58 @@ def test_one_bad_actor_costs_only_itself():
     assert {**conn.sent()[-1], "actor_id": "a1"} == ACTOR
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize(("name", "code"), [(check_age_queries.NAME, 0), ("O'Hara", 1)])
-def test_the_server_check_keeps_nothing_and_fails_on_a_changed_value(monkeypatch, capsys, name, code):
-    class Conn(_Conn):
-        kept = True
+class _Graph(_Conn):
+    """Stores what the check merges. ``change`` alters the row it reads back."""
 
-        def execute(self, statement, params=None):
-            result = super().execute(statement, params)
-            if params and params.get("params") == json.dumps(
-                    dict(zip(("actor_a", "actor_b"), check_age_queries.IDS))):
-                result.fetchall = lambda: [(json.dumps(name), json.dumps(check_age_queries.NAME), "0.75")]
+    def __init__(self, change=lambda row: [row], left=0):
+        super().__init__({"actors": []})
+        self.change, self.left, self.kept, self.disposed = change, left, True, False
+
+    def execute(self, statement, params=None):
+        result = super().execute(statement, params)
+        if not (params and "params" in params):
             return result
+        query = next(sql for sql, _ in reversed(self.calls) if sql.startswith("PREPARE"))
+        if "properties(a)" in query:
+            a, b, link = self.sent()[:3]
+            link = {k: link[k] for k in ("relationship", "strength")}
+            rows = self.change([a, link, b])
+            result.fetchall = lambda: [tuple(json.dumps(v) for v in row) for row in rows]
+        elif "count(a)" in query:
+            assert self.kept is False and self.disposed
+            result.fetchone = lambda: (str(self.left),)
+        return result
 
-        def rollback(self):
-            self.kept = False
+    def rollback(self):
+        self.kept = False
 
-    conn = Conn({"actors": []})
-    monkeypatch.setattr(check_age_queries, "get_engine", lambda: conn)
+    def dispose(self):
+        self.disposed = True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("graph", "code"), [
+    (_Graph(), 0),
+    (_Graph(lambda r: [[{**r[0], "name": "O'Hara"}, r[1], r[2]]]), 1),
+    (_Graph(lambda r: [[r[0], r[1], {**r[2], "title": None}]]), 1),
+    (_Graph(lambda r: [[r[0], {**r[1], "strength": "0.75"}, r[2]]]), 1),
+    (_Graph(lambda r: [[r[2], r[1], r[0]]]), 1),
+    (_Graph(lambda r: [r, r]), 1),
+    (_Graph(lambda r: []), 1),
+    (_Graph(left=1), 1),
+], ids=["same", "name", "second-actor", "link", "direction", "twice", "missing", "left-behind"])
+def test_the_age_check_keeps_nothing_and_fails_on_any_difference(monkeypatch, capsys, graph, code):
+    monkeypatch.setattr(check_age_queries, "get_engine", lambda: graph)
     assert check_age_queries.main() == code
-    assert conn.kept is False
-    assert ("OK:" if code == 0 else "FAILED:") in capsys.readouterr().out
-    assert conn.sent()[0]["name"] == check_age_queries.NAME
+    assert graph.kept is False
+    out = capsys.readouterr().out
+    assert ("OK:" in out, "FAILED:" in out) == (code == 0, code == 1)
+    assert [a["name"] for a in graph.sent()[:2]] == list(check_age_queries.NAMES)
+
+
+@pytest.mark.unit
+def test_the_age_check_uses_new_ids_each_run():
+    first, second = check_age_queries.made_up_actors(), check_age_queries.made_up_actors()
+    assert len({a["actor_id"] for a in first + second}) == 4
+    assert set(first[0]) == set(ACTOR)
+    assert all(first[0][k] != first[1][k] for k in first[0])
