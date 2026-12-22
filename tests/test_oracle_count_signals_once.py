@@ -96,6 +96,20 @@ def test_news_catalysts_of_two_types_stay_two_signals() -> None:
     assert _ids(one_row_per_signal(rows)) == [1, 2]
 
 
+def test_one_ai_trader_agents_buy_and_sell_stay_two_signals() -> None:
+    """``provenance`` names the agent and ticker; the action is only in the id and metadata."""
+    prov = "ai_trader:agent-1:AAPL"
+    rows = [
+        _row(1, "ai_trader", signal_id="buy-1201", provenance=prov, metadata={"action": "buy"}),
+        _row(2, "ai_trader", signal_id="sell-1201", provenance=prov, metadata={"action": "sell"},
+             direction="bearish"),
+        _row(3, "ai_trader", signal_id="buy-1130", provenance=prov, metadata={"action": "buy"},
+             hours=-20),
+    ]
+
+    assert _ids(one_row_per_signal(rows)) == [1, 2]
+
+
 def test_features_are_one_signal_each() -> None:
     """541 ``feature:sentiment`` rows on 2026-12-22 were 541 features, not copies."""
     rows = [

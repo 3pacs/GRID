@@ -478,7 +478,7 @@ def _newer(a: tuple[str, Any, int], b: tuple[str, Any, int]) -> bool:
 #: on griddb 2026-12-22: within one publish day each such name maps to exactly
 #: one ``signal_id``.
 DAY_KEYED_SOURCES: dict[str, tuple[str, ...]] = {
-    "ai_trader": (),
+    "ai_trader": ("action",),  # an agent can buy and sell one ticker in one feed
     "cross_reference": (),
     "dollar_flows": (),
     "forensics": (),
