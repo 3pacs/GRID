@@ -1594,7 +1594,16 @@ _SECRET_FIELDS = {
     "OPENAI_API_KEY", "GRID_MASTER_PASSWORD_HASH", "GRID_JWT_SECRET",
     "POLYMARKET_API_KEY", "POLYMARKET_PRIVATE_KEY", "KALSHI_PASSWORD",
     "AGENTS_OPENAI_API_KEY", "AGENTS_ANTHROPIC_API_KEY",
-    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD",
+    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD", "COMPUTE_COORDINATOR_SECRET",
+}
+
+# Compute coordinator sign-in settings (docs/security/compute-coordinator-auth.md):
+# readable, but not writable through POST /settings, so the API cannot switch
+# the coordinator's sign-in off or point it at another keyring.
+_COORDINATOR_AUTH_FIELDS = {
+    "COMPUTE_COORDINATOR_AUTH_MODE", "COMPUTE_COORDINATOR_KEYRING",
+    "COMPUTE_COORDINATOR_ALLOWED_NETWORKS", "COMPUTE_COORDINATOR_MAX_SKEW_SECONDS",
+    "COMPUTE_COORDINATOR_KEY_ID", "COMPUTE_COORDINATOR_SECRET",
 }
 
 
@@ -1626,7 +1635,9 @@ def update_settings(
     Restart is required for changes to take effect.
     """
 
-    blocked = _SECRET_FIELDS | {"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"}
+    blocked = _SECRET_FIELDS | _COORDINATOR_AUTH_FIELDS | {
+        "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD",
+    }
     updates = {k: v for k, v in payload.items() if k not in blocked and k != "settings"}
 
     if not updates:

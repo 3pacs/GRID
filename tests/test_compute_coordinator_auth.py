@@ -263,3 +263,42 @@ def test_unknown_mode_counts_as_enforce(monkeypatch, keys, db) -> None:
 def test_health_stays_open_in_enforce(monkeypatch, keys) -> None:
     use_mode(monkeypatch, "enforce")
     assert send(client(LAN), "GET", "/health").status_code == 200
+
+
+# ── grid-api must not leak or rewrite the coordinator's sign-in settings ──
+
+
+def test_grid_api_settings_endpoints_redact_the_coordinator_secret() -> None:
+    """grid-api shares the coordinator host's .env, which holds a coordinator key."""
+    from api.routers import config as config_router
+    from api.routers import system as system_router
+
+    secret_fields = {name for name in type(settings).model_fields
+                     if name.startswith("COMPUTE_COORDINATOR_") and name.endswith("SECRET")}
+    assert secret_fields == {"COMPUTE_COORDINATOR_SECRET"}
+    assert secret_fields <= config_router._SENSITIVE_FIELDS
+    assert secret_fields <= system_router._SECRET_FIELDS
+    coordinator_fields = {name for name in type(settings).model_fields
+                          if name.startswith("COMPUTE_COORDINATOR_")}
+    assert coordinator_fields <= system_router._COORDINATOR_AUTH_FIELDS
+
+
+def test_grid_api_settings_read_masks_a_configured_coordinator_secret(monkeypatch) -> None:
+    from api.routers import config as config_router
+    from api.routers import system as system_router
+
+    value = secrets.token_hex(32)
+    monkeypatch.setattr(settings, "COMPUTE_COORDINATOR_SECRET", value, raising=False)
+    assert "COMPUTE_COORDINATOR_SECRET" not in config_router.get_config(_token="t")["config"]
+    shown = system_router.get_settings(_token="t")["settings"]["COMPUTE_COORDINATOR_SECRET"]
+    assert shown == "***"
+
+
+def test_grid_api_settings_write_cannot_switch_coordinator_sign_in_off() -> None:
+    from api.routers import system as system_router
+
+    result = system_router.update_settings(
+        {"COMPUTE_COORDINATOR_AUTH_MODE": "off", "COMPUTE_COORDINATOR_KEYRING": "/tmp/k.json"},
+        _token="t",
+    )
+    assert result["status"] == "no_changes"
