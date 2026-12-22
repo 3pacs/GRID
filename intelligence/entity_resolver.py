@@ -64,13 +64,22 @@ _COMPANY_SUFFIXES = re.compile(
     re.IGNORECASE,
 )
 
-# Data source domains — each represents a distinct intelligence channel
+# Data source domains — each represents a distinct intelligence channel.
+# A label missing here becomes a domain of its own, so every `signal_type` a
+# writer gives a named actor's record in `signal_data` needs its domain:
+# scripts/parse_datasets.py writes "congressional_large_trade" for a trade it
+# also stores as a congressional snapshot, and intelligence/signal_extractor.py
+# writes the "quiverquant:*" source types for the same public disclosures.
 SOURCE_DOMAINS: dict[str, str] = {
     "senate_trade": "congressional",
     "house_trade": "congressional",
     "congressional": "congressional",
+    "congressional_large_trade": "congressional",
+    "quiverquant:house": "congressional",
+    "quiverquant:senate": "congressional",
     "form4": "insider",
     "insider": "insider",
+    "quiverquant:insider": "insider",
     "13f": "institutional",
     "icij": "offshore",
     "panama": "offshore",
@@ -84,6 +93,7 @@ SOURCE_DOMAINS: dict[str, str] = {
     "dark_pool": "dark_pool",
     "gdelt": "geopolitical",
     "lobbying": "lobbying",
+    "quiverquant:lobbying": "lobbying",
 }
 
 # Domain weights for bridge scoring — rarer domains worth more
@@ -1475,6 +1485,13 @@ class SpiderEntityResolver:
     in-memory :class:`GraphEngine` and is used by the connection-mapping spider.
 
     Returns ``Optional[str]`` actor_ids rather than :class:`ResolvedEntity`.
+
+    A fuzzy match must be at least ``LIKELY_MATCH_THRESHOLD`` similar over the
+    longer name, the bar the DB-backed resolver uses, so the edits allowed grow
+    with length: none below 7 characters, 1 below 14, 2 below 20.
+    ``max_distance`` caps them for very long names. A missed match adds a
+    second node that can be merged later; a wrong one puts one actor's
+    connections on another.
     """
 
     def __init__(self, graph: Any, max_distance: int = 8) -> None:
@@ -1492,12 +1509,17 @@ class SpiderEntityResolver:
         best_dist = self._max_distance + 1
 
         for known_name, actor_id in self._graph._names.items():
-            dist = _spider_levenshtein(normalized, _spider_normalize(known_name))
-            if dist < best_dist:
+            known = _spider_normalize(known_name)
+            allowed = self._allowed_distance(normalized, known)
+            # The distance is never below the length difference.
+            if abs(len(normalized) - len(known)) > allowed:
+                continue
+            dist = _spider_levenshtein(normalized, known)
+            if dist <= allowed and dist < best_dist:
                 best_dist = dist
                 best_id = actor_id
 
-        if best_id and best_dist <= self._max_distance:
+        if best_id:
             log.debug(
                 "Fuzzy match: '{raw}' -> '{match}' (dist={d})",
                 raw=name, match=best_id, d=best_dist,
@@ -1505,6 +1527,11 @@ class SpiderEntityResolver:
             return best_id
 
         return None
+
+    def _allowed_distance(self, a: str, b: str) -> int:
+        """Edits two normalized names may differ by and still be one actor."""
+        by_length = int((1.0 - LIKELY_MATCH_THRESHOLD) * max(len(a), len(b)))
+        return min(self._max_distance, by_length)
 
     def generate_id(self, name: str, category: str) -> str:
         """Generate a new actor ID from name and category."""

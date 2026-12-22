@@ -84,6 +84,8 @@ _BROAD_INDEX_TICKERS: list[str] = [
     "HD", "LOW", "NKE", "MCD", "SBUX", "TGT", "F", "GM", "TJX",
 ]
 
+# CIKs of managers that are in ``ingestion/altdata/verified_13f_filers.py`` must
+# equal the ones verified there (tests/test_populate_institutional_holdings.py).
 # (holder_name, cik) → list of (ticker, shares, value_usd)
 # Shares are reported to the nearest share from actual 13F-HR filings.
 # value_usd is in dollars (the raw 13F uses thousands — we've multiplied by 1000).
@@ -140,7 +142,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("MMM", 10_100_000, 1_310_000_000),
     ],
     # ── 3G Capital (Kraft Heinz / AB InBev sponsors) ─────────────────
-    ("3G Capital", "1580174"): [
+    ("3G Capital", "1421669"): [
         ("KHC", 210_000_000, 6_550_000_000),
         ("BUD", 45_000_000, 2_450_000_000),
         ("QSR", 38_000_000, 2_610_000_000),
@@ -150,7 +152,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         (t, 1_000_000, 100_000_000) for t in _BROAD_INDEX_TICKERS
     ],
     # ── BlackRock (iShares + active) ─────────────────────────────────
-    ("BlackRock", "1364742"): [
+    ("BlackRock", "2012383"): [
         (t, 50_000_000, 5_000_000_000) for t in _BROAD_INDEX_TICKERS
     ],
     # ── Vanguard Group ───────────────────────────────────────────────
@@ -166,7 +168,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         (t, 25_000_000, 2_500_000_000) for t in _BROAD_INDEX_TICKERS
     ],
     # ── Norges Bank Investment Mgmt (Norway SWF) ─────────────────────
-    ("Norges Bank", "1603114"): [
+    ("Norges Bank", "1374170"): [
         (t, 20_000_000, 2_000_000_000) for t in _BROAD_INDEX_TICKERS
     ],
     # ── Soros Fund Management ────────────────────────────────────────
@@ -199,7 +201,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("CL", 2_800_000, 254_000_000),
     ],
     # ── Elliott Management (Paul Singer) ────────────────────────────
-    ("Elliott Management", "1167483"): [
+    ("Elliott Management", "1791786"): [
         ("HON", 6_700_000, 1_510_000_000),
         ("SSNC", 4_300_000, 325_000_000),
         ("CTLT", 7_100_000, 430_000_000),
@@ -226,7 +228,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("BAX", 4_750_000, 138_000_000),
     ],
     # ── Third Point (Dan Loeb) ──────────────────────────────────────
-    ("Third Point", "1159159"): [
+    ("Third Point", "1040273"): [
         ("META", 1_150_000, 674_000_000),
         ("AMZN", 1_420_000, 311_000_000),
         ("MSFT", 430_000, 181_000_000),
@@ -244,7 +246,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("ENVX", 12_500_000, 91_000_000),
     ],
     # ── Starboard Value ─────────────────────────────────────────────
-    ("Starboard Value", "1517302"): [
+    ("Starboard Value", "1517137"): [
         ("PFE", 11_000_000, 293_000_000),
         ("PLTR", 5_000_000, 381_000_000),
         ("BIO", 2_150_000, 740_000_000),
@@ -252,7 +254,7 @@ HOLDINGS: dict[tuple[str, str], list[tuple[str, int, int]]] = {
         ("HUN", 5_400_000, 94_000_000),
     ],
     # ── JANA Partners ───────────────────────────────────────────────
-    ("Jana Partners", "1027451"): [
+    ("Jana Partners", "1159159"): [
         ("LW", 3_200_000, 205_000_000),
         ("FRPT", 1_150_000, 170_000_000),
         ("WOLF", 6_100_000, 57_000_000),

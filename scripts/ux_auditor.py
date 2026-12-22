@@ -93,7 +93,8 @@ _ENDPOINT_REGISTRY: list[dict[str, Any]] = [
      "expect_keys": ["database", "server"]},
 
     # ── Snapshots ──
-    {"method": "GET", "path": "/api/v1/snapshots/?limit=5", "desc": "Recent snapshots", "auth": True},
+    {"method": "GET", "path": "/api/v1/snapshots/categories?limit=5", "desc": "Snapshot categories", "auth": True,
+     "expect_keys": ["entries"]},
 
     # ── Options ──
     {"method": "GET", "path": "/api/v1/options/scanner", "desc": "Options scanner", "auth": True},
