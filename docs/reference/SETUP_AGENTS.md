@@ -1,0 +1,99 @@
+# Setup-hunting agents — candidate format and paced runner (phase 0)
+
+Code: `intelligence/setup_agents/`. Tests: `tests/test_setup_agents_candidate.py`, `tests/test_setup_agents_runner.py`.
+Nothing here schedules itself, places an order, or touches a service.
+
+## The plan in one paragraph
+
+The owner's plan (2026-12-22) runs agents around the clock that find setups in two lanes. The
+**live** lane looks for instances of known playbook cards right now. The **research** lane looks for
+new setups, written as levers. They run on the owner's subscriptions, not per-token API keys:
+
+| agent | model and plan | job |
+|---|---|---|
+| Hermes | local GPUs | bulk card drafts |
+| Gemini | Gemini CLI on the owner's plan | long-document lever reading |
+| Haiku | Claude Code CLI | gate and critic |
+| Luna | `gpt-5.6-luna` through the Codex CLI | builder |
+
+Every candidate becomes a paper trade (`trading/paper_engine.py`) plus a text or a digest line, and
+is graded later.
+
+## `setup-candidate/1` (`candidate.py`)
+
+One JSON object per setup. `validate()` lists every problem; `parse()` raises on any.
+
+- `lane` is `live` or `research`. A live candidate needs `card_id`; a live long or short also needs
+  `invalidation`.
+- A research candidate needs a full `lever`: `forced_party`, `forced_incentive`, `other_side`,
+  `other_incentive` and `state_effect`.
+- A research candidate also needs `search_count` (`{family, tried}`), so the amount of searching
+  behind it stays visible.
+- `decision_ts` and each `inputs[].as_of_ts` are ISO-8601 instants with an offset, and each input
+  carries `ref`, an exact version reference. An input known after the decision is refused ("what
+  did we know when we decided").
+- Every long or short needs `invalidation`, because it becomes a paper trade.
+- Those times are the agent's claims. `parse(record, received_ts=...)` adds the system's receipt
+  stamp, once, when the candidate first arrives. A decision later than its receipt is refused.
+- NaN, infinity, non-JSON values and unknown keys (nested ones too) are refused.
+- `gate` (`pending` / `pass` / `reject`) and `received_ts` are outside the identity.
+- `candidate_id` is the sha256 of the canonical body. Timestamps are normalised to UTC before
+  hashing, and a missing `cited_flags` hashes as `[]`.
+
+## Runner (`runner.py`)
+
+`run(agent, prompt, task=..., data_dir=...)` sends one prompt through one CLI, if the kill switch
+and pacing allow it.
+
+- **Pacing per agent.**
+  - `min_interval_s` between calls;
+  - `max_calls` per rolling `window_s`;
+  - after a usage-limit answer, a backoff of `backoff_s` that doubles per consecutive limited call,
+    up to `max_backoff_s`.
+
+  All of it is derived from the ledger, so a restart cannot reset it. The default caps are starting
+  points; the phase-0 soak replaces them with measured ones.
+- **Kill switch:** a file `STOP` in the data dir stops every agent, and `STOP.<agent>` stops one.
+- **Ledger:** `runs.jsonl`, schema `setup-agent-run/1`. Each call that reaches a CLI gets two
+  fsynced rows:
+  - a `started` row before the call. It counts for pacing, so a crash mid-call cannot reset the
+    pace;
+  - an outcome row after it: `ok`, `limited`, `timeout` or `failed`.
+
+  Reasons are classified, for example `exit 2`, `limit:usage limit` or `timeout`. The ledger
+  holds hashes and lengths, never prompt, answer or stderr text. Consecutive `limited` or
+  `timeout` outcomes back off.
+- **Safety:**
+  - list argv, no shell, prompt on stdin, a throwaway working directory;
+  - Haiku runs with `--safe-mode --tools ""`, so no user hooks, CLAUDE.md, plugins or MCP load;
+  - Codex runs in a read-only sandbox;
+  - a usage limit is never inferred from the model's own words. Haiku's structured JSON result
+    decides (`is_error`, `api_error_status` 429). For other CLIs, only a failed call's stderr is
+    matched, with the prompt's own text removed first, since a CLI may echo it;
+  - a per-agent `flock` stops two processes from calling one agent at once;
+  - the child gets only `ENV_ALLOWLIST`, so no API key, database credential or token reaches it
+    (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription). The one
+    exception is the spec's own `env_passthrough`: Haiku gets `CLAUDE_CODE_OAUTH_TOKEN`, the
+    unattended sign-in from `claude setup-token`;
+  - the child runs in its own process group, which is killed as a group on timeout.
+- **Only Haiku is enabled.**
+  - Gemini is refused (`enabled=False`) until its CLI is installed on the host and flags that pin
+    no tools, no auto-approval, and no extensions or MCP are confirmed against its `--help`.
+  - Luna is refused until it runs with no shell or file tools, or as its own user whose HOME holds
+    only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
+    an answer. Luna's builder work runs in its own Codex panes.
+- **Timeouts:** after the kill, the drain is bounded at 5 s even when a descendant escaped the
+  process group.
+
+Soak commands:
+
+```bash
+python -m intelligence.setup_agents probe --agent haiku --data-dir <dir>
+python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
+```
+
+## Not built yet
+
+The live scanner over the playbook cards, the Gemini lever reader, the routing to
+`paper_engine` / texts / digest, and the scheduler units. Installing the units is the owner's step.
+Enabling Gemini, with its confirmed flags and a test that asserts them.
