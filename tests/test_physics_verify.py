@@ -11,7 +11,8 @@ import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 
-from physics.verify import MarketPhysicsVerifier
+from physics.verify import MarketPhysicsVerifier, VerificationResult
+from store.journal_qualification import NON_PROVISIONAL_JOURNAL_PREDICATE
 
 
 AS_OF = date(2024, 6, 30)
@@ -76,7 +77,7 @@ def test_dimensional_consistency_passes_clean_feature_values(
         verifier,
         "_get_latest_value",
         side_effect=lambda feature_name, _as_of_date: values[feature_name],
-    ):
+    ), patch.object(verifier, "_get_latest_zscore", return_value=values["macro_zscore"]):
         result = verifier.check_dimensional_consistency(AS_OF)
 
     assert result.check_name == "dimensional_consistency"
@@ -113,7 +114,7 @@ def test_dimensional_consistency_reports_normalization_and_convention_warnings(
         verifier,
         "_get_latest_value",
         side_effect=lambda feature_name, _as_of_date: values[feature_name],
-    ):
+    ), patch.object(verifier, "_get_latest_zscore", return_value=values["extreme_macro_zscore"]):
         result = verifier.check_dimensional_consistency(AS_OF)
 
     assert result.check_name == "dimensional_consistency"
@@ -452,3 +453,54 @@ def test_limiting_cases_separate_extreme_markets_from_impossible_values(
     else:
         assert len(result.warnings) == 1
         assert warning in result.warnings[0]
+
+
+def test_zscore_feature_is_judged_on_its_zscore_not_its_stored_level(
+    mock_engine: MagicMock, mock_pit_store: MagicMock
+) -> None:
+    """The store holds levels: 5,400 on an index is normal, a sudden jump is not."""
+    days = [AS_OF - timedelta(days=n) for n in range(100, 0, -1)]
+    level = [5_400.0 + n % 5 for n in range(100)]
+    verifier = MarketPhysicsVerifier(mock_engine, mock_pit_store)
+    _set_feature_registry_rows(mock_engine, [("index_level", "equity", "ZSCORE", None)])
+
+    with patch("physics.verify.feature_id", return_value=1), patch.object(
+        verifier, "_get_latest_value", return_value=5_400.0
+    ):
+        for last, issues in ((5_402.0, 0), (9_000.0, 1)):
+            mock_pit_store.get_pit.return_value = pd.DataFrame(
+                {"feature_id": 1, "obs_date": days, "value": [*level[:-1], last]}
+            )
+            result = verifier.check_dimensional_consistency(AS_OF)
+            assert result.details["issues_found"] == issues
+
+
+def test_regime_check_reads_the_journal_without_provisional_rows(
+    mock_engine: MagicMock, mock_pit_store: MagicMock
+) -> None:
+    conn = _queue_sql_results(
+        mock_engine, _sql_result(scalar=True), _sql_result(rows=[(AS_OF, "GROWTH", 0.9)])
+    )
+    MarketPhysicsVerifier(mock_engine, mock_pit_store).check_regime_boundaries(AS_OF)
+
+    assert NON_PROVISIONAL_JOURNAL_PREDICATE in str(conn.execute.call_args_list[1].args[0])
+
+
+def test_summary_leaves_a_skipped_check_out_of_the_score(
+    mock_engine: MagicMock, mock_pit_store: MagicMock
+) -> None:
+    """No registered net flows: conservation used to add a perfect 1.0."""
+    _set_feature_registry_rows(mock_engine, [])
+    verifier = MarketPhysicsVerifier(mock_engine, mock_pit_store)
+    others = [
+        name for name in dir(verifier)
+        if name.startswith("check_") and name != "check_conservation"
+    ]
+    for name in others:
+        setattr(verifier, name, lambda _d, n=name: VerificationResult(n, True, 0.5, {}, []))
+
+    summary = verifier.verify_all(AS_OF)["_summary"]
+
+    assert summary["skipped"] == 1
+    assert summary["passed"] == len(others) and summary["failed"] == 0
+    assert summary["avg_score"] == 0.5

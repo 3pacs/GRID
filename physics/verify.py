@@ -25,6 +25,7 @@ from physics.conventions import (
     validate_convention,
 )
 from store.feature_ids import feature_id
+from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
 from store.pit import PITStore, retraction_cutoff
 
 
@@ -109,13 +110,16 @@ class MarketPhysicsVerifier:
                 ))
 
         results = {c.check_name: c.to_dict() for c in checks}
-        passed_count = sum(1 for c in checks if c.passed)
-        avg_score = float(np.mean([c.score for c in checks])) if checks else 0.0
+        # A check with nothing to look at is neither a pass nor a perfect score.
+        ran = [c for c in checks if not c.details.get("skipped")]
+        passed_count = sum(1 for c in ran if c.passed)
+        avg_score = float(np.mean([c.score for c in ran])) if ran else 0.0
 
         results["_summary"] = {
             "total_checks": len(checks),
             "passed": passed_count,
-            "failed": len(checks) - passed_count,
+            "failed": len(ran) - passed_count,
+            "skipped": len(checks) - len(ran),
             "avg_score": round(avg_score, 4),
             "as_of_date": as_of_date.isoformat(),
         }
@@ -133,7 +137,7 @@ class MarketPhysicsVerifier:
         log.info(
             "Verification complete: {p}/{t} passed, avg_score={s:.2f}",
             p=passed_count,
-            t=len(checks),
+            t=len(ran),
             s=avg_score,
         )
         return results
@@ -154,7 +158,8 @@ class MarketPhysicsVerifier:
         warnings: list[str] = []
         details: dict[str, Any] = {}
 
-        # Query flow-family features
+        # ``flow`` is a family for net flows that should cancel out. The registry's
+        # ``flows`` family is not one: it holds traded dollar volume and reserves.
         with self.engine.connect() as conn:
             rows = conn.execute(
                 text(
@@ -168,7 +173,7 @@ class MarketPhysicsVerifier:
                 check_name="conservation",
                 passed=True,
                 score=1.0,
-                details={"note": "No flow features registered — check skipped"},
+                details={"skipped": True, "note": "No set of net flows registered: not checked"},
                 warnings=[],
             )
 
@@ -356,9 +361,9 @@ class MarketPhysicsVerifier:
             name, family, normalization, transformation = row
             total_checks += 1
 
-            # Z-score normalized features should be dimensionless
+            # The store holds the raw level; the z-score is worked out on read.
             if normalization == "ZSCORE":
-                val = self._get_latest_value(name, as_of_date)
+                val = self._get_latest_zscore(name, as_of_date)
                 if val is not None and abs(val) > 6:
                     issues += 1
                     warnings.append(
@@ -437,15 +442,15 @@ class MarketPhysicsVerifier:
                 )
 
             rows = conn.execute(
-                text(
-                    "SELECT decision_timestamp, inferred_state as regime, "
-                    "state_confidence as confidence "
-                    "FROM decision_journal "
-                    "WHERE decision_timestamp >= :start AND decision_timestamp <= :end "
-                    "AND inferred_state IS NOT NULL "
-                    "ORDER BY decision_timestamp"
-                ),
-                {"start": lookback, "end": as_of_date},
+                non_provisional_journal_select(
+                    "decision_timestamp", "inferred_state", "state_confidence"
+                )
+                .where(
+                    DECISION_JOURNAL.c.decision_timestamp >= lookback,
+                    DECISION_JOURNAL.c.decision_timestamp <= as_of_date,
+                    DECISION_JOURNAL.c.inferred_state.is_not(None),
+                )
+                .order_by(DECISION_JOURNAL.c.decision_timestamp)
             ).fetchall()
 
         if not rows:
@@ -811,6 +816,22 @@ class MarketPhysicsVerifier:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _get_latest_zscore(self, feature_name: str, as_of_date: date) -> float | None:
+        """Latest z-score of a feature, normalized the way ``features/lab.py`` does."""
+        from features.lab import zscore_normalize
+
+        with self.engine.connect() as conn:
+            fid = feature_id(conn, feature_name)
+        if fid is None:
+            return None
+        df = self.pit_store.get_pit(
+            [fid], as_of_date, start_date=as_of_date - timedelta(days=504)
+        )
+        if df.empty:
+            return None
+        scores = zscore_normalize(df.sort_values("obs_date")["value"]).dropna()
+        return None if scores.empty else float(scores.iloc[-1])
 
     def _get_latest_value(
         self, feature_name: str, as_of_date: date
