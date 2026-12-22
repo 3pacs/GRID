@@ -139,6 +139,7 @@ _SEC_DURATION: dict[str, list[tuple[str, str]]] = {
     ],
     "operating_cf": [
         ("us-gaap", "NetCashProvidedByUsedInOperatingActivities"),
+        ("us-gaap", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"),
     ],
 }
 
@@ -343,6 +344,18 @@ def merge_sources(
         merged["fiscal_period_end"] = sec["fiscal_period_end"]
     merged["enrichment_source"] = ",".join(contributors) if contributors else None
     return merged
+
+
+def merge_payload(profile: dict[str, Any]) -> dict[str, Any]:
+    """The part of ``profile`` that may overwrite the stored one.
+
+    The upsert merges JSONB, and a null key replaces a stored value: one failed
+    SEC call erased the cash, burn and runway a ticker already had. Only what
+    this run learned is written. The runway is the exception: once cash and burn
+    are both known, None is its answer (no burn) and clears the old figure.
+    """
+    known_runway = profile.get("cash") is not None and profile.get("quarterly_burn") is not None
+    return {k: v for k, v in profile.items() if v is not None or (k == "cash_runway_months" and known_runway)}
 
 
 def shape_enrichment_row(ticker: str, fields: dict[str, Any], now: datetime | None = None) -> dict[str, Any] | None:
@@ -809,7 +822,14 @@ class SmallCapEnrichmentPuller:
             if not force and enriched.get(tk) is not None and enriched[tk] >= cutoff:
                 continue
             out.append(tk)
-        return out[:MAX_TICKERS_PER_RUN]
+        if len(out) > MAX_TICKERS_PER_RUN:
+            # Never enriched first, then the oldest. Cutting the alphabetical
+            # list picked the same head every day and never reached its tail.
+            never = datetime.min.replace(tzinfo=timezone.utc)
+            log.warning("small_cap_enrichment: {n} tickers due, {m} per run; the rest wait for the next run",
+                        n=len(out), m=MAX_TICKERS_PER_RUN)
+            out = sorted(sorted(out, key=lambda t: enriched.get(t, never))[:MAX_TICKERS_PER_RUN])
+        return out
 
     # ── Enrichment ────────────────────────────────────────────────────────
 
@@ -895,7 +915,7 @@ class SmallCapEnrichmentPuller:
                     if src:
                         sources[src] = sources.get(src, 0) + 1
                 bound = dict(row)
-                bound["profile"] = json.dumps(row["profile"], default=str)
+                bound["profile"] = json.dumps(merge_payload(row["profile"]), default=str)
                 with self.engine.begin() as conn:
                     conn.execute(text(_UPSERT_SQL), bound)
                 upserted += 1

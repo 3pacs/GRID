@@ -591,3 +591,23 @@ def test_raw_series_reads_are_bounded_on_both_sides() -> None:
 def test_new_sql_has_no_fstrings() -> None:
     src = _read("intelligence/long_plays.py")
     assert 'f"""' not in src and "f'''" not in src and ".format(" not in src
+
+
+def test_a_name_blocked_only_by_an_unknown_runway_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    def signal(score: float | None, **over: Any) -> dict[str, Any]:
+        return {
+            "company_name": "Bio", "primary_indication": "cns", "market_cap_mm": 700.0,
+            "signal_type": "WATCHLIST", "cash_runway_score": score, "cash_runway_months": None,
+            "trial_strength_score": 0.5, "primary_completion_date": (AS_OF + timedelta(days=150)).isoformat(),
+            "signal_age_days": 1.0, **over,
+        }
+
+    board = _trial_gem_board(monkeypatch, _load_trial_tickers=lambda engine, as_of: {
+        "GEMX": signal(0.9), "NORW": signal(None), "THIN": signal(0.1333), "STAL": signal(None, signal_age_days=45.0),
+    })
+    block = {c["ticker"]: c["trial_route_block"] for c in board["candidates"]}
+    assert block["GEMX"] is None and block["NORW"] == "cash runway unknown"
+    assert block["THIN"] == "cash_runway_score 0.13 below 0.4" and "30 days" in block["STAL"]
+    [note] = [n for n in board["method_notes"] if "runway is unknown" in n]
+    assert "1 name(s)" in note and "NORW" in note
+    assert all(c["trial_route_block"] is None for c in board["candidates"] if c["trial_signal"] is None)

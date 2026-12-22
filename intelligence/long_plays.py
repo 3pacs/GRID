@@ -153,6 +153,7 @@ ENTRY_SWEEP_VERDICTS: frozenset[str] = frozenset({"high", "medium", "moderate"})
 TRIAL_ROUTE_LOOKBACK_DAYS: int = 30
 TRIAL_ROUTE_SIGNALS: frozenset[str] = frozenset({"BUY", "WATCHLIST"})
 TRIAL_ROUTE_MIN_RUNWAY_SCORE: float = 0.4
+TRIAL_BLOCK_RUNWAY_UNKNOWN: str = "cash runway unknown"
 TRIAL_ROUTE_CATALYST_MAX_DAYS: int = 548  # 18 months
 
 COVERAGE_ROUTE_SWEEP: str = "sweep"
@@ -234,6 +235,47 @@ def asymmetry_score(
     return round(clamp(score), 4)
 
 
+def trial_route_block(
+    *,
+    signal_type: str | None,
+    signal_age_days: float | None,
+    cash_runway_score: float | None,
+    catalyst_days_out: float | None,
+) -> str | None:
+    """Why the ``trial`` coverage route fails on this name, or None when it qualifies.
+
+    All four must hold; the first that does not is the answer:
+
+    * ``signal_type`` is BUY or WATCHLIST (AVOID and anything else fail);
+    * the signal is at most ``TRIAL_ROUTE_LOOKBACK_DAYS`` old and not
+      stamped in the future relative to the board's ``as_of``;
+    * a catalyst falls inside ``TRIAL_ROUTE_CATALYST_MAX_DAYS`` (18 months)
+      and is not in the past;
+    * ``cash_runway_score >= 0.4`` — the **unit** score written by
+      ``grid/signals/trial_signal.py`` (``min(1, months / 24)``), never
+      a month count.
+
+    A missing input fails the route: no runway score means the runway is
+    unknown, not acceptable. The runway is checked last, so
+    ``TRIAL_BLOCK_RUNWAY_UNKNOWN`` marks a name that nothing else disqualifies.
+    """
+    signal = (signal_type or "").strip().upper()
+    if signal not in TRIAL_ROUTE_SIGNALS:
+        return "no live BUY or WATCHLIST trial signal"
+    age = _finite(signal_age_days)
+    if age is None or age < 0 or age > TRIAL_ROUTE_LOOKBACK_DAYS:
+        return f"trial signal not from the last {TRIAL_ROUTE_LOOKBACK_DAYS} days"
+    days_out = _finite(catalyst_days_out)
+    if days_out is None or days_out < 0 or days_out > TRIAL_ROUTE_CATALYST_MAX_DAYS:
+        return f"no catalyst inside {TRIAL_ROUTE_CATALYST_MAX_DAYS} days"
+    runway = _finite(cash_runway_score)
+    if runway is None:
+        return TRIAL_BLOCK_RUNWAY_UNKNOWN
+    if runway < TRIAL_ROUTE_MIN_RUNWAY_SCORE:
+        return f"cash_runway_score {runway:.2f} below {TRIAL_ROUTE_MIN_RUNWAY_SCORE}"
+    return None
+
+
 def trial_route_qualifies(
     *,
     signal_type: str | None,
@@ -243,33 +285,14 @@ def trial_route_qualifies(
 ) -> bool:
     """The ``trial`` coverage route: is the trial surface live on this name?
 
-    All four must hold:
-
-    * ``signal_type`` is BUY or WATCHLIST (AVOID and anything else fail);
-    * the signal is at most ``TRIAL_ROUTE_LOOKBACK_DAYS`` old and not
-      stamped in the future relative to the board's ``as_of``;
-    * ``cash_runway_score >= 0.4`` — the **unit** score written by
-      ``grid/signals/trial_signal.py`` (``min(1, months / 24)``), never
-      a month count;
-    * a catalyst falls inside ``TRIAL_ROUTE_CATALYST_MAX_DAYS`` (18 months)
-      and is not in the past.
-
-    A missing input fails the route: no runway score means the runway is
-    unknown, not acceptable.
+    :func:`trial_route_block` holds the rule and names what fails.
     """
-    signal = (signal_type or "").strip().upper()
-    if signal not in TRIAL_ROUTE_SIGNALS:
-        return False
-    age = _finite(signal_age_days)
-    if age is None or age < 0 or age > TRIAL_ROUTE_LOOKBACK_DAYS:
-        return False
-    runway = _finite(cash_runway_score)
-    if runway is None or runway < TRIAL_ROUTE_MIN_RUNWAY_SCORE:
-        return False
-    days_out = _finite(catalyst_days_out)
-    if days_out is None or days_out < 0 or days_out > TRIAL_ROUTE_CATALYST_MAX_DAYS:
-        return False
-    return True
+    return trial_route_block(
+        signal_type=signal_type,
+        signal_age_days=signal_age_days,
+        cash_runway_score=cash_runway_score,
+        catalyst_days_out=catalyst_days_out,
+    ) is None
 
 
 def coverage_route(
@@ -1219,7 +1242,7 @@ def _candidate(
             strength_12m = strength if strength_12m is None else max(strength_12m, strength)
 
     next_catalyst_days, next_catalyst_date = _next_catalyst(catalysts, trial_meta, as_of)
-    trial_route = trial_route_qualifies(
+    trial_block = trial_route_block(
         signal_type=(trial_meta or {}).get("signal_type"),
         signal_age_days=(trial_meta or {}).get("signal_age_days"),
         cash_runway_score=(trial_meta or {}).get("cash_runway_score"),
@@ -1236,7 +1259,7 @@ def _candidate(
         catalyst_strength_12m=strength_12m,
         options_payoff_multiple=payoff,
         has_catalyst=bool(catalysts),
-        has_trial_route=trial_route,
+        has_trial_route=trial_block is None,
     )
     stance = gate["stance"]
     # Runway months: the enriched profile is the richer source; the trial
@@ -1279,6 +1302,9 @@ def _candidate(
         "stance": stance,
         "coverage_route": gate["coverage_route"],
         "trial_signal": trial_meta or None,
+        # Why the trial route does not cover this name; None when it does, or
+        # when there is no trial signal to judge.
+        "trial_route_block": trial_block if trial_meta else None,
         # Why this row is (or is not) an entry candidate, plus the facts an
         # entry candidate is judged on: cap is ``market_cap_usd`` above and
         # the multiples are in ``projection``/``multiple_math``.
@@ -1392,6 +1418,12 @@ def build_long_plays_board(
             log.warning("long_plays: candidate {t} skipped: {e}", t=ticker, e=str(exc))
             notes.append(f"{ticker}: candidate assembly failed ({type(exc).__name__}); skipped")
 
+    runway_unknown = [c["ticker"] for c in candidates if c["trial_route_block"] == TRIAL_BLOCK_RUNWAY_UNKNOWN]
+    if runway_unknown:
+        notes.append(
+            f"trial route: {len(runway_unknown)} name(s) fail only because the cash runway is unknown "
+            f"(trial_signals.red_flags says why): {', '.join(runway_unknown[:20])}"
+        )
     candidates.sort(key=lambda c: (-float(c.get("asymmetry_score") or 0.0), c["ticker"]))
     # top_k by asymmetry score, plus every entry candidate that ranked below
     # the cut. Truncating on score alone can drop a name that cleared all
