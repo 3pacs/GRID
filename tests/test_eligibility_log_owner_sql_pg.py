@@ -19,7 +19,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import ProgrammingError
 
 from scripts import apply_eligibility_change as elig
-from tests.test_apply_eligibility_change_pg import (  # noqa: F401 - db is a fixture
+from tests import test_apply_eligibility_change_pg as base
+from tests.test_apply_eligibility_change_pg import (
     FIRST_SET,
     Db,
     _apply,
@@ -28,8 +29,9 @@ from tests.test_apply_eligibility_change_pg import (  # noqa: F401 - db is a fix
     _log,
     _migrate,
     _set,
-    db,
 )
+
+db = base.db  # the throwaway schema and roles fixture
 
 SQL_FILE = Path(__file__).resolve().parents[1] / "migrations" / "0064_eligibility_change_log_owner.sql"
 CONSTANTS = {
