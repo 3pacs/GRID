@@ -1232,3 +1232,87 @@ def test_an_earlier_row_changed_during_the_write_refuses_it(db, monkeypatch):
     assert [r for r in _log(db.admin)] and _flags(db.admin) == before
     with db.admin.connect() as conn:
         assert conn.execute(text("SELECT plan FROM feature_eligibility_changes")).scalar_one() == "p"
+
+
+def test_an_app_role_that_can_administer_roles_refuses_every_write(db):
+    """Codex on #1835: CREATEROLE through any role the application role belongs to could grant it the owner."""
+    _migrate(db.owner)
+    admin_role = f"elig_roleadmin_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN CREATEROLE", admin_role)
+        _ddl(conn, "GRANT %I TO %I", admin_role, db.app_role)
+    try:
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and _log(db.admin) == []
+        assert report["authority"]["app_role_admin_via"] == [admin_role]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP ROLE %I", admin_role)
+
+
+def test_a_sql_running_builtin_in_a_registry_check_refuses_every_write(db):
+    """query_to_xml runs the SQL text it is given, which names no function pg_depend could follow."""
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_xml CHECK "
+                "(query_to_xml('SELECT 1', false, false, '') IS NOT NULL)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [(r["table_name"], r["kind"]) for r in report["authority"]["sql_running_expressions"]] == [
+        ("feature_registry", "constraint")]
+
+
+def test_a_deferred_write_into_the_log_is_caught_before_the_commit(db, monkeypatch):
+    """A deferred constraint trigger queued during the write fires before the outcome check, not after it."""
+    _migrate(db.owner)
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE TABLE side_effects (id int)"))
+        conn.execute(text("CREATE FUNCTION forge_later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                          "INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'forged', "
+                          "false, true, 'p'); RETURN NULL; END $$"))
+        conn.execute(text("CREATE CONSTRAINT TRIGGER forge_later AFTER INSERT ON side_effects "
+                          "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION forge_later()"))
+        conn.execute(text("GRANT INSERT ON side_effects TO PUBLIC"))
+    real = elig.apply_plan
+
+    def queues_a_deferred_write(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("INSERT INTO side_effects VALUES (1)"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", queues_a_deferred_write)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and any("gained" in r for r in report["refusals"])
+    assert _log(db.admin) == [] and _flags(db.admin) == before
+
+
+def test_a_search_path_changed_during_the_write_is_pinned_again(db, monkeypatch):
+    """Code run during the write points the session at a shadow schema; the outcome check reads the real log."""
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def shadows(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE TEMP TABLE feature_eligibility_changes (LIKE pg_class)"))  # shadows the log
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", shadows)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("moved the relations" in r for r in report["refusals"])
+
+
+def test_a_new_security_definer_function_of_the_owner_refuses_the_write(db, monkeypatch):
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def plants(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE FUNCTION backdoor() RETURNS void LANGUAGE sql SECURITY DEFINER AS 'SELECT'"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", plants)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("function, role, membership or grant" in r for r in report["refusals"])

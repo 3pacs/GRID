@@ -138,8 +138,12 @@ tables must be ordinary permanent tables outside any inheritance tree, and the l
 sequence; neither may have a rule, a policy or row-level security. A write pins the approved relations, then takes
 SHARE ROW EXCLUSIVE on both tables before this check and holds it to the commit, so no such object can be added
 between the check and the write. Because a built-in that runs SQL text leaves no pg_depend row, the write
-also checks its outcome before the commit: the log must have gained exactly this run's rows, every earlier row
-and the log's triggers must be unchanged, and the authority check must still pass, or the whole write rolls back. When ``grid`` itself ran the migration it owns the
+also checks its outcome, last before the commit (deferred triggers fired first, search_path and relations pinned
+again): the log must have gained exactly this run's rows, as written, every earlier row and the log's triggers
+must be unchanged, no function, role, membership or grant that bears on the log may have changed, and the
+authority check must still pass, or the whole write rolls back. Expressions on either table may not call a
+built-in that runs SQL text or changes session settings (SQL_RUNNING_BUILTINS), and grid may not be able
+to administer roles (CREATEROLE or superuser, through any role it belongs to). When ``grid`` itself ran the migration it owns the
 log, and every write is refused until a superuser runs the statements the report lists under
 ``ownership_fix_sql`` (``migrations/0064_eligibility_change_log_owner.sql``).
 
@@ -1083,7 +1087,10 @@ SELECT pg_has_role(:app, c.relowner, 'MEMBER') AS app_is_authority,
            CASE WHEN has_table_privilege(:app, c.oid, 'TRIGGER') THEN 'TRIGGER' END,
            CASE WHEN has_sequence_privilege(:app, s.seq, 'USAGE') THEN 'SEQUENCE USAGE' END,
            CASE WHEN has_sequence_privilege(:app, s.seq, 'UPDATE') THEN 'SEQUENCE UPDATE' END
-       ], NULL) AS app_write_privileges
+       ], NULL) AS app_write_privileges,
+       ARRAY(SELECT r.rolname::text FROM pg_roles r
+             WHERE (r.rolsuper OR r.rolcreaterole) AND pg_has_role(:app, r.oid, 'MEMBER')
+             ORDER BY 1) AS app_role_admin_via
 FROM pg_class c
 CROSS JOIN LATERAL (
     SELECT to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')) AS seq
@@ -1165,6 +1172,31 @@ WHERE pg_has_role(:app, o.owner, 'MEMBER')
 ORDER BY 1, 2, 3
 """)
 
+# A built-in that runs SQL text (or changes the session's role or settings) has no pg_depend row naming what it
+# runs, so the walk above cannot see through it. No expression on either table may call one: checked on the
+# deparsed definitions of every constraint, default or generated column, index and trigger (WHEN clause included).
+SQL_RUNNING_BUILTINS = (
+    "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "table_to_xml", "table_to_xmlschema",
+    "table_to_xml_and_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "schema_to_xml", "schema_to_xmlschema",
+    "schema_to_xml_and_xmlschema", "database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
+    "ts_stat", "ts_rewrite", "set_config", "dblink", "dblink_exec", "dblink_open", "dblink_send_query",
+    "xpath_table", "crosstab", "connectby",
+)
+SQL_RUNNING_EXPRESSIONS_SQL = text("""
+SELECT c.relname::text AS table_name, d.kind, d.definition
+FROM (
+    SELECT k.conrelid AS relid, 'constraint' AS kind, pg_get_constraintdef(k.oid) AS definition
+    FROM pg_constraint k
+    UNION ALL SELECT a.adrelid, 'default', pg_get_expr(a.adbin, a.adrelid) FROM pg_attrdef a
+    UNION ALL SELECT i.indrelid, 'index', pg_get_indexdef(i.indexrelid) FROM pg_index i
+    UNION ALL SELECT t.tgrelid, 'trigger', pg_get_triggerdef(t.oid) FROM pg_trigger t
+) d
+JOIN pg_class c ON c.oid = d.relid
+WHERE d.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+  AND d.definition ~* ('\\m(' || array_to_string(CAST(:names AS text[]), '|') || ')\\M')
+ORDER BY 1, 2, 3
+""")
+
 # A write takes this before its authority check and holds it to the commit: it conflicts with every DDL that could
 # add a constraint, default, index, trigger, rule or policy to either table (CREATE INDEX takes SHARE; CREATE
 # TRIGGER takes SHARE ROW EXCLUSIVE; the others take ACCESS EXCLUSIVE), so what the check read is what the write
@@ -1218,6 +1250,14 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     else:
         app = conn.execute(APP_PRIVILEGES_SQL, {"app": app_role}).mappings().one()
         triggers = [dict(t) for t in conn.execute(APP_CONTROLLED_TRIGGERS_SQL, {"app": app_role}).mappings()]
+        sql_running = [dict(r) for r in conn.execute(SQL_RUNNING_EXPRESSIONS_SQL,
+                                                     {"names": list(SQL_RUNNING_BUILTINS)}).mappings()]
+        report["sql_running_expressions"] = sql_running
+        if sql_running:
+            separation_broken = True
+            refusals.append(f"{len(sql_running)} expression(s) on feature_registry or feature_eligibility_changes call "
+                            "a built-in that runs SQL text or changes session settings: "
+                            + ", ".join(f"{r['table_name']} {r['kind']}" for r in sql_running))
         dependencies = [dict(d) for d in conn.execute(APP_CONTROLLED_DEPENDENCIES_SQL, {"app": app_role}).mappings()]
         report.update(app_is_authority=app["app_is_authority"],
                       app_write_privileges=list(app["app_write_privileges"] or []),
@@ -1226,6 +1266,11 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
             separation_broken = True
             refusals.append(f"the application role {app_role} owns feature_eligibility_changes or is a member of "
                             f"its owner {row['owner']} (or is a superuser), so it could write a pre-image")
+        report["app_role_admin_via"] = list(app["app_role_admin_via"] or [])
+        if app["app_role_admin_via"]:
+            separation_broken = True
+            refusals.append(f"the application role {app_role} can administer roles (CREATEROLE or superuser, through "
+                            f"{', '.join(app['app_role_admin_via'])}), so it could grant itself the log's owner")
         if app["app_write_privileges"]:
             separation_broken = True
             refusals.append(f"the application role {app_role} holds {', '.join(app['app_write_privileges'])} "
@@ -1408,10 +1453,33 @@ SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
                                        || md5(p.prosrc) || ':' || pg_get_triggerdef(t.oid), E'\\n'
                                        ORDER BY t.tgname), ''))
         FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
-        WHERE t.tgrelid = to_regclass('feature_eligibility_changes')) AS triggers_digest
+        WHERE t.tgrelid = to_regclass('feature_eligibility_changes')) AS triggers_digest,
+       (SELECT md5(concat_ws(E'\\n',
+            (SELECT string_agg(concat_ws(':', p.oid, p.proname, p.proowner, p.prosecdef, p.prosrc,
+                                         array_to_string(p.proconfig, ','), array_to_string(p.proacl, ',')),
+                               E'\\n' ORDER BY p.oid)
+             FROM pg_proc p WHERE pg_has_role(current_user, p.proowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', m.roleid, m.member, m.admin_option), E'\\n'
+                               ORDER BY m.roleid, m.member) FROM pg_auth_members m),
+            (SELECT string_agg(concat_ws(':', r.oid, r.rolsuper, r.rolcreaterole, r.rolcanlogin, r.rolinherit,
+                                         r.rolbypassrls), E'\\n' ORDER BY r.oid) FROM pg_roles r),
+            (SELECT string_agg(concat_ws(':', x.oid, x.relowner, array_to_string(x.relacl, ','),
+                                         x.relrowsecurity, x.relkind), E'\\n' ORDER BY x.oid)
+             FROM pg_class x WHERE x.oid IN (to_regclass('feature_registry'),
+                                             to_regclass('feature_eligibility_changes'),
+                                             to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')))),
+            (SELECT string_agg(concat_ws(':', a.attrelid, a.attnum, array_to_string(a.attacl, ',')), E'\\n'
+                               ORDER BY a.attrelid, a.attnum)
+             FROM pg_attribute a WHERE a.attrelid IN (to_regclass('feature_registry'),
+                                                      to_regclass('feature_eligibility_changes')))))
+       ) AS authority_digest
 """)
 LOG_NEW_ROWS_SQL = text("""
-SELECT count(*) AS added, count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid)) AS ours
+SELECT count(*) AS added,
+       count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid)) AS ours,
+       count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid) AND action = CAST(:action AS text)
+                          AND rolls_back IS NOT DISTINCT FROM CAST(:rolls_back AS uuid)
+                          AND (CAST(:plan AS text) IS NULL OR plan = CAST(:plan AS text))) AS ours_as_written
 FROM ONLY feature_eligibility_changes WHERE id > :upto
 """)
 
@@ -1420,9 +1488,17 @@ def log_state(conn: Connection, upto: Optional[int] = None) -> dict[str, Any]:
     return dict(conn.execute(LOG_STATE_SQL, {"upto": upto}).mappings().one())
 
 
-def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUID, written: int,
-                  app_role: Optional[str]) -> list[str]:
-    """Refusals when the log or the authority moved in ways this run's write does not explain."""
+def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUID,
+                  written: Sequence[dict[str, Any]], app_role: Optional[str],
+                  approved_backend: dict[str, Any], *, action: str, rolls_back: Optional[uuid.UUID] = None,
+                  plan: Optional[str] = None) -> list[str]:
+    """Refusals when the log or the authority moved in ways this run's write does not explain. Runs last before
+    the commit: deferred triggers fire first, and the search_path and both relations are pinned again, since
+    code run during the write could have changed either."""
+    conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    pinned = pin_relations(conn, approved_backend)
+    if pinned:
+        return ["code that ran during the write moved the relations; nothing was written", *pinned]
     problems: list[str] = []
     after = log_state(conn, before["max_id"])
     if (after["row_count"], after["max_id"], after["rows_digest"]) != (
@@ -1430,10 +1506,16 @@ def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUI
         problems.append("rows recorded before this write changed during it")
     if after["triggers_digest"] != before["triggers_digest"]:
         problems.append("the change log's triggers or their function changed during the write")
-    new = conn.execute(LOG_NEW_ROWS_SQL, {"upto": before["max_id"], "change_set": str(change_set)}).mappings().one()
-    if new["added"] != written or new["ours"] != written:
+    if after["authority_digest"] != before["authority_digest"]:
+        problems.append("a function, role, membership or grant that bears on the log changed during the write")
+    new = conn.execute(LOG_NEW_ROWS_SQL, {
+        "upto": before["max_id"], "change_set": str(change_set), "action": action,
+        "rolls_back": None if rolls_back is None else str(rolls_back), "plan": plan}).mappings().one()
+    if new["added"] != len(written) or new["ours"] != len(written) or new["ours_as_written"] != len(written):
         problems.append(f"the change log gained {new['added']} row(s), {new['ours']} of them this change set's; "
-                        f"this write recorded {written}")
+                        f"this write recorded {len(written)}")
+    elif _rows(conn.execute(SET_ROWS_SQL, {"change_set": str(change_set)})) != list(written):
+        problems.append("this change set's recorded rows differ from the rows the write returned")
     authority = check_authority(conn, app_role)
     if not authority["ok"]:
         problems.extend(f"after the write: {r}" for r in authority["refusals"])
@@ -1709,7 +1791,8 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                     held.enter_context(boundary.hold())
                     before = log_state(conn)
                     changes = apply_plan(conn, approval.change_set, plan)
-                    tampered = log_tampering(conn, before, approval.change_set, len(changes), app_role)
+                    tampered = log_tampering(conn, before, approval.change_set, changes, app_role,
+                                             approval.backend, action="apply", plan=plan.name)
                     if tampered:
                         raise Refused(tampered)
                     drift = divergences(approved, _by_feature(changes), "planned_changes")
@@ -1735,7 +1818,8 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                     held.enter_context(boundary.hold())
                     before = log_state(conn)
                     restored = apply_rollback(conn, rollback_of, approval.change_set, approval.changes)
-                    tampered = log_tampering(conn, before, approval.change_set, len(restored), app_role)
+                    tampered = log_tampering(conn, before, approval.change_set, restored, app_role,
+                                             approval.backend, action="rollback", rolls_back=rollback_of)
                     if tampered:
                         raise Refused(tampered)
                     late = boundary.recheck()
