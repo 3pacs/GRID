@@ -1,7 +1,7 @@
 """Create the 13F holdings table and the deal-overlap table where they are missing.
 
 Revision ID: holdings_tables_20261222
-Revises: d1_forward_receipts_20261212
+Revises: model_reg_transitions_20261222
 
 Why
 ---
@@ -34,7 +34,7 @@ from alembic import op
 from sqlalchemy import text
 
 revision = "holdings_tables_20261222"
-down_revision = "d1_forward_receipts_20261212"
+down_revision = "model_reg_transitions_20261222"
 branch_labels = None
 depends_on = None
 
