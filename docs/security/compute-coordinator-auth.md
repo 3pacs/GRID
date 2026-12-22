@@ -137,6 +137,9 @@ the coordinator's guard is `coordinator_auth_guard` in
   hostname of the worker row named by `worker_id`. Start and complete also need
   the job's `assigned_worker` to be that worker, and the result's `job_id` must
   match the path. These are two indexed lookups before the endpoint runs.
+  Start and complete then repeat the owner check inside their own
+  transaction, after `SELECT ... FOR UPDATE` on the job row, and answer 409
+  if the job is no longer that worker's (see §7).
   The CPU-node units register `<host>-w<N>`, so one key per host covers all of
   its instances.
 - **Network.** Once sign-in is on, a request must come from
@@ -236,11 +239,20 @@ database).
   a role or is public.
 - Binding: a worker key registers only its own hostnames, acts only as its own
   worker rows, and completes or starts only jobs assigned to that worker. A
-  result whose `job_id` differs from the path fails.
+  result whose `job_id` differs from the path fails. A job re-claimed between
+  the guard and the endpoint gets 409 on start and complete, with nothing
+  written. `report` counts it and `off` skips the lock. A database error in
+  the guard's worker lookup gives 503 in `enforce` and is not let through.
 - Through the app in `enforce`: an unsigned or LAN result is refused before any
   database statement; a tampered result body is refused; a result for another
   worker's job writes nothing; a replayed job submission is refused; no
   keyring gives 503; an unknown mode enforces.
+- A replay later in the 60 s window is still refused. The key id is part of
+  the signed string: two keys that share a secret cannot sign for each other.
+  The signature covers the raw path as sent (`/jobs/%37/start`), not the
+  decoded one.
+- Settings writes in tests go to a temp file (`env_file_path` patched), never
+  the checkout's `.env`.
 - Rotation: either of two secrets verifies. The keyring reloads on change. A
   bad edit fails closed, and its error shows no secret.
 - Client: the `requests` hook signs exactly what is sent (query with an encoded
@@ -265,8 +277,16 @@ edge_ui, and a PostgreSQL-backed binding test against real `compute_workers` /
 - **Single process.** The nonce store is in memory, which is correct for the
   single uvicorn process the unit runs. Running `--workers N` would need a
   shared store (the `grid_rate_limits` table pattern).
-- **Binding is checked before the endpoint's transaction.** A job's
-  `assigned_worker` only changes on claim, and a requeued job is refused by the
-  state machine, so the gap cannot be used to complete someone else's job.
+- **The guard's binding check runs before the endpoint's transaction.** Between
+  the two, the reaper can requeue a job and another worker can claim it. A
+  stale `/start` would then move the new claim to the old worker, and a stale
+  `/complete` would write over it or mark it FAILED. (An earlier version of
+  this page said the gap could not be used; review of #1868 showed it can.)
+  So `start_job` and `complete_job` repeat the check under the job row's
+  `FOR UPDATE` lock in their own transaction (`enforce_job_owner`). They
+  answer 409 in `enforce`, and in `report` they count the mismatch. In `off`
+  they skip the check. `start_job` now runs as one transaction rather than
+  statement by statement, so the lock holds until the transition commits.
+  This must be in place before anyone switches to `enforce`.
 - **`/docs` and `/openapi.json`** stay open (no data). Set `docs_url=None` once
   sign-in is enforced.

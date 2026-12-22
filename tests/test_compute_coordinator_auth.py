@@ -14,6 +14,7 @@ import secrets
 from contextlib import contextmanager
 from typing import Any
 
+import psycopg2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -27,6 +28,11 @@ LAN = ("192.168.1.50", 50000)
 
 WORKERS = {3: "x99-hex-w1", 4: "i7gen10-w1"}
 JOBS = {7: 3, 8: 4}
+#: Jobs requeued and re-claimed after the guard looked: what the endpoint's
+#: ``SELECT ... FOR UPDATE`` sees instead of ``JOBS``.
+RECLAIMED: dict[int, int] = {}
+#: When set, the guard's worker lookup fails as a database error would.
+LOOKUP_FAILS: list[bool] = []
 
 
 class FakeCursor:
@@ -38,8 +44,13 @@ class FakeCursor:
         self.log.append((sql, params))
         self.row = None
         if sql.startswith("SELECT hostname FROM compute_workers"):
+            if LOOKUP_FAILS:
+                raise psycopg2.OperationalError("server closed the connection unexpectedly")
             host = WORKERS.get(params[0])
             self.row = (host,) if host else None
+        elif sql == coordinator.JOB_OWNER_LOCK_SQL:
+            owners = {**JOBS, **RECLAIMED}
+            self.row = (owners[params[0]],) if params[0] in owners else None
         elif sql.startswith("SELECT assigned_worker FROM compute_jobs"):
             self.row = (JOBS[params[0]],) if params[0] in JOBS else None
 
@@ -97,8 +108,22 @@ def use_mode(monkeypatch, mode: str) -> None:
 @pytest.fixture(autouse=True)
 def fresh_auth_state():
     coordinator.reset_auth_state()
+    RECLAIMED.clear()
+    LOOKUP_FAILS.clear()
     yield
     coordinator.reset_auth_state()
+    RECLAIMED.clear()
+    LOOKUP_FAILS.clear()
+
+
+@pytest.fixture(autouse=True)
+def env_file(tmp_path, monkeypatch):
+    """Every settings write in this module lands in a temp file, never the checkout's .env."""
+    from api.routers import system as system_router
+
+    path = tmp_path / ".env"
+    monkeypatch.setattr(system_router, "env_file_path", lambda: str(path))
+    return path
 
 
 def client(address=LOOPBACK) -> TestClient:
@@ -335,3 +360,85 @@ def test_grid_api_settings_write_still_accepts_a_plain_setting() -> None:
     url = "http://100.64.0.1:8080/v1,https://example.test/a_b-c?"[:-1]
     assert system_router.settings_updates({"COMPUTE_COORDINATOR_ALLOWED_NETWORKS": url})[1]  # not writable
     assert system_router.settings_updates({"LOG_LEVEL": url})[1]  # not a log level
+
+
+def test_grid_api_settings_write_goes_to_the_patched_file_only(env_file) -> None:
+    from api.routers import system as system_router
+
+    result = system_router.update_settings({"LOG_LEVEL": "DEBUG"}, _token="t")
+    assert result["status"] == "updated"
+    assert env_file.read_text() == "LOG_LEVEL=DEBUG\n"
+
+
+# ── Reviewer notes on #1868 ───────────────────────────────────
+
+
+def test_enforce_refuses_a_result_after_the_job_was_reclaimed(monkeypatch, keys, db) -> None:
+    """The guard saw job 7 as worker 3's; by the endpoint's row lock it is worker 4's."""
+    use_mode(monkeypatch, "enforce")
+    RECLAIMED[7] = 4
+    response = send(client(TAILNET), "POST", "/jobs/7/complete", key=("x99-hex", keys["x99-hex"]),
+                    body={"job_id": 7, "worker_id": 3, "output": {"score": 0.4}})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "job is no longer assigned to this worker"
+    assert not any("compute_results" in sql or sql.startswith("UPDATE compute_jobs") for sql, _ in db)
+
+
+def test_enforce_refuses_a_start_after_the_job_was_reclaimed(monkeypatch, keys, db) -> None:
+    use_mode(monkeypatch, "enforce")
+    RECLAIMED[7] = 4
+    response = send(client(TAILNET), "POST", "/jobs/7/start", key=("x99-hex", keys["x99-hex"]),
+                    params={"worker_id": 3})
+    assert response.status_code == 409
+    assert not any(sql.startswith("UPDATE compute_jobs") for sql, _ in db)
+
+
+def test_report_mode_counts_a_reclaimed_result_and_lets_it_through(monkeypatch, keys, db) -> None:
+    use_mode(monkeypatch, "report")
+    RECLAIMED[7] = 4
+    response = send(client(TAILNET), "POST", "/jobs/7/complete", key=("x99-hex", keys["x99-hex"]),
+                    body={"job_id": 7, "worker_id": 3})
+    assert response.status_code != 409  # the endpoint went on (the fake job has no state row: 404)
+    entries = coordinator._auth_report.snapshot()
+    assert any(e["reason"] == "job is no longer assigned to this worker"
+               and e["outcome"] == "would_refuse" for e in entries)
+
+
+def test_off_mode_skips_the_owner_lock(monkeypatch, db) -> None:
+    use_mode(monkeypatch, "off")
+    RECLAIMED[7] = 4
+    send(client(), "POST", "/jobs/7/complete", body={"job_id": 7, "worker_id": 3})
+    assert not any(sql == coordinator.JOB_OWNER_LOCK_SQL for sql, _ in db)
+
+
+@pytest.mark.parametrize("mode,status", [("enforce", 503), ("report", 200)])
+def test_a_database_error_in_the_worker_check_fails_closed(monkeypatch, keys, db, mode, status) -> None:
+    use_mode(monkeypatch, mode)
+    LOOKUP_FAILS.append(True)
+    response = send(client(TAILNET), "POST", "/workers/3/heartbeat", key=("x99-hex", keys["x99-hex"]))
+    assert response.status_code == status
+    if mode == "enforce":
+        assert response.json()["detail"] == "worker check unavailable: OperationalError"
+        assert not any(sql.startswith("UPDATE compute_workers") for sql, _ in db)
+
+
+def test_signature_covers_the_raw_path_not_the_decoded_one(monkeypatch, keys, db) -> None:
+    """``/jobs/%37/start`` routes as job 7; only the bytes actually sent verify."""
+    use_mode(monkeypatch, "enforce")
+    c = client(TAILNET)
+    raw, decoded = "/jobs/%37/start?worker_id=3", "/jobs/7/start?worker_id=3"
+    for target, expected in ((raw, 200), (decoded, 401)):
+        request = c.build_request("POST", "http://testserver" + raw)
+        assert request.url.raw_path.decode() == raw
+        request.headers.update(ca.RequestSigner("x99-hex", keys["x99-hex"]).headers("POST", target, b""))
+        response = c.send(request)
+        if expected == 401:
+            assert (response.status_code, response.json()["detail"]) == (401, "bad signature")
+        else:
+            assert response.status_code != 401, response.text  # past the guard
+
+
+def test_request_target_uses_raw_path_and_query() -> None:
+    scope = {"raw_path": b"/jobs/%37/start", "path": "/jobs/7/start", "query_string": b"worker_id=3"}
+    assert coordinator.request_target(scope) == "/jobs/%37/start?worker_id=3"
+    assert coordinator.request_target({"path": "/health", "query_string": b""}) == "/health"
