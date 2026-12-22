@@ -64,6 +64,8 @@ class Filing:
     fail_on: str = "index"
     index_report_date: bool = True  # False: the submissions index leaves reportDate blank
     confidential_omitted: bool = False  # the cover page's isConfidentialOmitted
+    # Option lines beside ``holdings``: (cusip, issuer name, value, shares, "Put" | "Call")
+    options: tuple[tuple[str, str, int, int, str], ...] = ()
 
 
 class _Resp:
@@ -154,7 +156,7 @@ class FakeEdgar:
                     if f.infotable == "malformed":
                         return _Resp(content=b"<informationTable><infoTable><cusip>X")
                     listed = dict(list(f.holdings.items())[:-1]) if f.infotable == "truncated" else f.holdings
-                    return _Resp(content=_infotable_xml(listed))
+                    return _Resp(content=_infotable_xml(listed, f.options))
         return _Resp(status=404)
 
 
@@ -164,7 +166,7 @@ def _cover_date(d: date) -> str:
 
 def _cover_xml(f: Filing) -> bytes:
     is_amendment = f.form.endswith("/A")
-    total = len(f.holdings) if f.cover_entry_total is None else f.cover_entry_total
+    total = len(f.holdings) + len(f.options) if f.cover_entry_total is None else f.cover_entry_total
     amendment = (f"<amendmentInfo><amendmentType>{f.amendment_type}</amendmentType></amendmentInfo>"
                  if is_amendment else "")
     return (
@@ -175,23 +177,27 @@ def _cover_xml(f: Filing) -> bytes:
         f"<isAmendment>{'true' if is_amendment else 'false'}</isAmendment>{amendment}</coverPage>"
         f"<summaryPage><otherIncludedManagersCount>0</otherIncludedManagersCount>"
         f"<tableEntryTotal>{total}</tableEntryTotal>"
-        f"<tableValueTotal>{sum(v for _n, v, _s in f.holdings.values())}</tableValueTotal>"
+        f"<tableValueTotal>{sum(v for _n, v, _s in f.holdings.values()) + sum(o[2] for o in f.options)}</tableValueTotal>"
         f"<isConfidentialOmitted>{'true' if f.confidential_omitted else 'false'}</isConfidentialOmitted>"
         f"</summaryPage></formData>"
         "</edgarSubmission>"
     ).encode()
 
 
-def _infotable_xml(holdings: dict[str, tuple[str, int, int]]) -> bytes:
+def _infotable_xml(
+    holdings: dict[str, tuple[str, int, int]], options: tuple[tuple[str, str, int, int, str], ...] = (),
+) -> bytes:
     parts = [f'<informationTable xmlns="{INFOTABLE_NS}">']
-    for cusip, (name, value, shares) in holdings.items():
+    lines = [(cusip, *held, None) for cusip, held in holdings.items()]
+    for cusip, name, value, shares, put_call in (*lines, *options):
         parts.append(
             "<infoTable>"
             f"<nameOfIssuer>{escape(name)}</nameOfIssuer>"
             f"<cusip>{cusip}</cusip>"
             f"<value>{value}</value>"
             f"<shrsOrPrnAmt><sshPrnamt>{shares}</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt>"
-            "</infoTable>"
+            + (f"<putCall>{put_call}</putCall>" if put_call else "")
+            + "</infoTable>"
         )
     parts.append("</informationTable>")
     return "".join(parts).encode()
