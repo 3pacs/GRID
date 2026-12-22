@@ -815,6 +815,9 @@ def test_10k_one_exchange_rule_does_not_count_a_spac_class_included_in_the_units
     ("Trust Preferred Shares", False),
     ("Preferred Capital Stock", False),
     ("Beneficial interests", False),
+    # found by the hand check of the changed readings
+    ("Subordinated Units representing limited partnership interests", False),
+    ("$.01 par value per share, of First Trust CBOE S&P 500 VIX Tail Hedge Fund", False),
 ])
 def test_classify_title_reads_other_names_of_common_equity(title, expect):
     assert V.classify_title(title) is expect
@@ -885,3 +888,12 @@ def test_a_rights_row_after_the_exchange_is_still_not_read_as_a_wrapped_title():
     ev = V.parse_8k_cover(T0, _COVER.format(rows="Class A Common Stock, no par value FRED The NASDAQ Global Select Market "
                                                  "Share Purchase Rights"))
     assert (ev.kind, ev.exchanges) == ("COVER", frozenset({"Nasdaq"}))
+
+
+def test_a_fund_name_after_a_par_value_is_not_a_second_listed_class():
+    ev = V.parse_8a12b(T0, _8a("Common Shares of Beneficial Interest, NYSE Arca $.01 par value per share, of First Trust "
+                               "CBOE S&P 500 VIX Tail Hedge Fund"))
+    assert (ev.kind, ev.exchanges) == ("REG", frozenset({"NYSE Arca"}))
+    sub = V.parse_form25(T0, _25NSE.format(x="NEW YORK STOCK EXCHANGE INC",
+                                           c="Subordinated Units representing limited partnership interests"))
+    assert sub.kind == "NONE"  # the common units stay listed when the subordinated units convert
