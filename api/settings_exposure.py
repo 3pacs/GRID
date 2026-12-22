@@ -20,7 +20,15 @@ Shown values still pass through :func:`mask_value`. A string that holds a URL
 is cut to its origin (``scheme://host[:port]``): user name, password, path,
 query and fragment are dropped rather than searched for credential syntax,
 since a key can sit in any of them. A URL that does not parse cleanly, or a
-string that mixes a URL with other text, is shown as ``***``.
+string that mixes a URL with other text, is shown as ``***``. So is a value
+that looks like a URL without ``://``: one that starts with ``//``, holds
+``@``, ``?``, ``#`` or a backslash, starts with a known URL scheme and a colon
+(``https:x``, ``mailto:x@h``), or names a host, then a path (``h.example:80/x``).
+A setting named as a URL, endpoint, broker, host or origin list must hold an
+origin or a plain ``host[:port]``; anything else in it is shown as ``***``.
+
+Known limit, by design: the host is shown. A credential placed in the host
+itself (``https://<key>.example.test``) comes back.
 """
 
 from __future__ import annotations
@@ -46,6 +54,7 @@ PRIVATE_SETTINGS: frozenset[str] = frozenset({
     "SEC_USER_AGENT",  # SEC asks for a contact e-mail address in it
     "X402_RECEIVER_ADDRESS",  # wallet that receives payments
     "SOLANA_RPC_URL",  # hosted RPC URLs usually carry the API key
+    "HERMES_CODEX_EXTRA_ARGS",  # free command-line text; could carry --api-key
 })
 
 #: Settings reviewed as safe to show to a signed-in user.
@@ -69,7 +78,7 @@ VISIBLE_SETTINGS: frozenset[str] = frozenset({
     "HERMES_MODEL", "HERMES_TIMEOUT_SECONDS", "HERMES_TEMPERATURE", "HERMES_REASONING_EFFORT",
     "HERMES_DAILY_SPEND_CAP_USD", "HERMES_LEDGER_PATH", "HERMES_PRICE_INPUT_PER_MTOK",
     "HERMES_PRICE_OUTPUT_PER_MTOK", "HERMES_FALLBACK_TIER", "HERMES_BACKEND", "HERMES_CODEX_BIN",
-    "HERMES_CODEX_MODEL", "HERMES_CODEX_TIMEOUT_SECONDS", "HERMES_CODEX_EXTRA_ARGS",
+    "HERMES_CODEX_MODEL", "HERMES_CODEX_TIMEOUT_SECONDS",
     "HERMES_HYPO_LLM_ENABLED", "HERMES_HYPO_LLM_LIMIT", "OLLAMA_BASE_URL", "OLLAMA_ENABLED",
     "OLLAMA_TIMEOUT_SECONDS", "OLLAMA_CHAT_MODEL", "OLLAMA_EMBED_MODEL", "OLLAMA_PANDA_BASE_URL",
     "OLLAMA_PANDA_ENABLED", "OLLAMA_PANDA_TIMEOUT_SECONDS", "OLLAMA_PANDA_CHAT_MODEL",
@@ -179,21 +188,63 @@ def _url_origin(text: str) -> str | None:
     return f"{parts.scheme.lower()}://{host}" + (f":{port}" if port is not None else "")
 
 
-def _mask_urls(text: str) -> str:
+#: Schemes that make ``scheme:rest`` a URL even without ``//`` (``mailto:x@h``).
+_URL_SCHEMES = frozenset({
+    "http", "https", "ws", "wss", "ftp", "ftps", "sftp", "ssh", "git", "file", "mailto",
+    "postgres", "postgresql", "mysql", "redis", "rediss", "amqp", "amqps", "mongodb",
+    "mongodb+srv", "s3", "gs", "tcp", "udp", "grpc", "grpcs", "ldap", "ldaps", "smtp",
+    "smtps", "imap", "imaps", "nats", "kafka", "data", "javascript", "tel", "sip", "urn",
+})
+_SCHEME_PREFIX = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+#: A host followed by a path: ``h:8080/x`` (any host with a port) or
+#: ``api.example.test/x`` (a dotted name ending in a letter label). Network
+#: ranges (``10.0.0.0/8``) and model ids (``org/model``) do not match.
+_HOST_THEN_PATH = re.compile(
+    r"(?:[A-Za-z0-9.-]+:\d+|(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*)/"
+)
+_HOST_PORT = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(?::(\d{1,5}))?"
+)
+#: Setting names whose value must be an origin or a plain ``host[:port]``.
+_URL_SETTING_NAME = re.compile(r"(?:URL|URLS|ENDPOINT|BROKER|HOST|ORIGINS)$|_URL_")
+
+
+def _looks_like_url(item: str) -> bool:
+    """A value without ``://`` that a client could still read as a URL."""
+    if item.startswith("//") or any(ch in item for ch in "@?#\\"):
+        return True
+    scheme = _SCHEME_PREFIX.match(item)
+    if scheme and scheme.group(1).lower() in _URL_SCHEMES:
+        return True
+    return bool(_HOST_THEN_PATH.match(item))
+
+
+def _plain_host_port(item: str) -> bool:
+    match = _HOST_PORT.fullmatch(item)
+    return bool(match) and (match.group(1) is None or int(match.group(1)) <= 65535)
+
+
+def _mask_urls(text: str, *, url_setting: bool = False) -> str:
     """Cut every URL in a value to its origin; ``***`` when any part is not a clean URL.
 
     A comma-separated list of URLs (``GRID_ALLOWED_ORIGINS``) keeps one origin
-    per item. Text with no ``://`` is returned unchanged.
+    per item. Other text is returned unchanged unless it looks like a URL. In a
+    URL-named setting (``url_setting``) every item must be an origin or a
+    plain ``host[:port]``.
     """
-    if "://" not in text:
+    if not text:
         return text
-    origins = []
-    for item in text.split(","):
-        origin = _url_origin(item.strip())
-        if origin is None:
+    if "\\" in text:
+        return MASK
+    items = [item.strip() for item in text.split(",")]
+    if "://" in text:
+        origins = [_url_origin(item) for item in items]
+        if any(origin is None for origin in origins):
             return MASK
-        origins.append(origin)
-    return ",".join(origins)
+        return ",".join(origins)  # type: ignore[arg-type]
+    if url_setting:
+        return text if all(_plain_host_port(item) for item in items) else MASK
+    return MASK if any(_looks_like_url(item) for item in items) else text
 
 
 def is_masked_setting(name: str) -> bool:
@@ -206,14 +257,17 @@ def is_masked_setting(name: str) -> bool:
     )
 
 
-def mask_value(value: Any) -> Any:
-    """Hide credentials a shown value may carry: URLs are cut to their origin."""
+def mask_value(value: Any, name: str = "") -> Any:
+    """Hide credentials a shown value may carry: URLs are cut to their origin.
+
+    ``name`` is the setting's name; a URL-named setting gets the strict check.
+    """
     if isinstance(value, str):
-        return _mask_urls(value)
+        return _mask_urls(value, url_setting=bool(_URL_SETTING_NAME.search(name.upper())))
     if isinstance(value, (list, tuple)):
-        return [mask_value(item) for item in value]
+        return [mask_value(item, name) for item in value]
     if isinstance(value, dict):
-        return {key: mask_value(item) for key, item in value.items()}
+        return {key: mask_value(item, name) for key, item in value.items()}
     return value
 
 
@@ -225,7 +279,7 @@ def redacted_settings(settings: Any) -> dict[str, Any]:
         if is_masked_setting(name):
             shown[name] = MASK if value not in (None, "", [], {}) else ""
         else:
-            shown[name] = mask_value(value)
+            shown[name] = mask_value(value, name)
     return shown
 
 

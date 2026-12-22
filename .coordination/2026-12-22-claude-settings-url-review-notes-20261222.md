@@ -1,0 +1,13 @@
+- 2026-12-22 claude, branch `claude/settings-url-review-notes-20261222`, base origin/main fa4f3a9d (#1871 merged). Follow-up to the ACCEPT_WITH_NOTES recheck of #1871 at 5560ce47 (https://github.com/3pacs/GRID/pull/1871#issuecomment-7970266627). Nothing deployed, restarted or configured:
+  - `api/settings_exposure.py`, URL-like values without `://` now fail closed. A shown value is `***` when it starts with `//`; holds `@`, `?`, `#` or a backslash; starts with a known URL scheme and a colon (`https:x`, `mailto:x@h`); or names a host and then a path (`h:8080/x`, `api.example.test/x`). A backslash masks even with `://`, so `https://h\@<x>/` no longer shows `<x>` as the host. Settings named as a URL, endpoint, broker, host or origin list must hold an origin or a plain `host[:port]` (port ≤ 65535); `h/v1/x` there is `***`.
+  - Left visible on purpose: model ids (`org/model`, `qwen3:8b`), relative and absolute paths, network ranges, cron strings and plain `host:port`. A dotless `h/v1/x` in a setting that is not URL-named shows unchanged, because it cannot be told apart from a model id.
+  - `HERMES_CODEX_EXTRA_ARGS` moved to `PRIVATE_SETTINGS`, because free command-line text could carry `--api-key`.
+  - Tests (`tests/test_settings_exposure.py`):
+    - the reviewer's URL-like forms, through both GETs and on both a URL-named and a plain setting, with no generated token in the output;
+    - the IPv6 zone case `https://[::1%25<x>]/`; removing the IPv6 check makes this test fail (mutant run locally);
+    - the write allowlist pinned to `{"LOG_LEVEL"}`;
+    - a check that plain `host:port`, model ids, paths, network ranges and cron strings are unchanged.
+  - `tmp_path` for settings-write tests: #1877 adds `env_file_path()` and a `tmp_path` fixture only for `tests/test_compute_coordinator_auth.py`. `tests/test_settings_exposure.py` doesn't write `.env` either way: its write and route tests use a fixture that makes `open` in `api.routers.system` raise. This PR adds that fixture to `test_route_roles` too. I did not add `env_file_path()` here, because #1877 adds it in the same place.
+  - By design, not changed: the host is shown, so a credential placed in the host position comes back. The module docstring says so.
+  - Verified locally with `DB_PASSWORD=testpass GRID_JWT_SECRET=test-secret-ci`: the settings, config, coordinator-auth, log-scrubbing, no-literal-secrets and coordination-entry tests pass (304).
+  - Left: a fresh review, green CI and Anik's word before merge.
