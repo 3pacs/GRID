@@ -95,7 +95,16 @@ FORWARD_EVENT_PIN = (
     "factory-events-2026-11-11-2026-12-31.json",
     "20d8c4c502709cc905f935273002c280b100c3f10dcbd281b78b40313baa6c6b",
 )
-EVENT_PINS = (EVENT_PIN, FORWARD_EVENT_PIN)  # live; research reads EVENT_PIN alone
+# The second forward part, 2027-01-01..2027-03-31 (#1310, #1161), derived from the 2026-12-22T16:20:31Z source
+# snapshot, which carries BLS's 2027 CPI and Employment Situation dates entered by hand from the published
+# schedule (config/bls_release_schedule.json). That source supports parts through 2027-11-16
+# (forward_event_end_bound); the part stops at the quarter's end because a hand-entered date can still move
+# before FRED lists it, and a shorter part leaves fewer pinned days to correct.
+FORWARD_EVENT_PIN_2027Q1 = (
+    "factory-events-2027-01-01-2027-03-31.json",
+    "dc8cceeb7d52f48a157fa24ec181d72650c30653186aa72c433296c804bbf4de",
+)
+EVENT_PINS = (EVENT_PIN, FORWARD_EVENT_PIN, FORWARD_EVENT_PIN_2027Q1)  # live; research reads EVENT_PIN alone
 EVENT_SOURCE = "config/econ_release_dates.json"
 EVENT_SCHEMA = "factory-events/1"
 EVENT_COVERAGE = ("2022-11-01", "2026-11-10")
@@ -281,7 +290,10 @@ class FactoryEvents:
 # FRED lists BLS dates about a month ahead, so an events part may end no later than
 # ``forward_event_end_bound`` of the source it is derived from: the end of the month
 # holding the latest listed CPI and NFP report (BLS publishes one report a month), and
-# before the latest listed FOMC meeting. Past a part's end, ``known`` is None and a
+# before the latest listed FOMC meeting. Since #1842 (2026-12-22) the source also
+# carries BLS's 2027 dates entered by hand from the published schedule, so the bound
+# reaches far past a month; parts are still pinned a quarter or less at a time,
+# because a scheduled date can move after pinning. Past a part's end, ``known`` is None and a
 # live module must not decide. A scheduled date can still move after a part is pinned
 # (the 2025 shutdown did); ``check_forward_events`` re-derives each forward part from a
 # refreshed source and lists what moved. A part whose days have started is never
