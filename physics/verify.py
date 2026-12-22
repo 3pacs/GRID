@@ -187,7 +187,7 @@ class MarketPhysicsVerifier:
                 check_name="conservation",
                 passed=True,
                 score=0.5,
-                details={"note": "No flow data available"},
+                details={"skipped": True, "note": "No flow data available"},
                 warnings=["No flow data to verify conservation"],
             )
 
@@ -309,6 +309,8 @@ class MarketPhysicsVerifier:
 
         details["cases_tested"] = cases_tested
         details["cases_passed"] = cases_passed
+        if not cases_tested:
+            details["skipped"] = True
 
         score = cases_passed / cases_tested if cases_tested > 0 else 1.0
         passed = score >= 0.8  # Allow 1 failure
@@ -350,7 +352,7 @@ class MarketPhysicsVerifier:
                 check_name="dimensional_consistency",
                 passed=True,
                 score=1.0,
-                details={"note": "No eligible features"},
+                details={"skipped": True, "note": "No eligible features"},
                 warnings=[],
             )
 
@@ -437,7 +439,7 @@ class MarketPhysicsVerifier:
                     check_name="regime_boundaries",
                     passed=True,
                     score=1.0,
-                    details={"note": "decision_journal table not found — skipped"},
+                    details={"skipped": True, "note": "decision_journal table not found — skipped"},
                     warnings=[],
                 )
 
@@ -458,7 +460,7 @@ class MarketPhysicsVerifier:
                 check_name="regime_boundaries",
                 passed=True,
                 score=0.5,
-                details={"note": "No regime data in decision_journal"},
+                details={"skipped": True, "note": "No regime data in decision_journal"},
                 warnings=["No regime assignments found — cannot verify boundaries"],
             )
 
@@ -561,7 +563,7 @@ class MarketPhysicsVerifier:
                 check_name="stationarity",
                 passed=True,
                 score=1.0,
-                details={"note": "No eligible features"},
+                details={"skipped": True, "note": "No eligible features"},
                 warnings=[],
             )
 
@@ -585,7 +587,7 @@ class MarketPhysicsVerifier:
                 check_name="stationarity",
                 passed=True,
                 score=0.5,
-                details={"note": "No data for stationarity test"},
+                details={"skipped": True, "note": "No data for stationarity test"},
                 warnings=["Insufficient data for ADF tests"],
             )
 
@@ -684,7 +686,9 @@ class MarketPhysicsVerifier:
         details["total_rows"] = total_count
         details["extreme_values"] = extreme_count
 
-        if total_count > 0:
+        if not total_count:
+            details["skipped"] = True
+        else:
             null_pct = null_count / total_count
             details["null_pct"] = round(null_pct * 100, 2)
             if null_pct > 0.05:
@@ -742,6 +746,7 @@ class MarketPhysicsVerifier:
                 passed=True,
                 score=0.5,
                 details={
+                    "skipped": True,
                     "note": "GDELT data not available — check skipped",
                     "analyzer_details": result.details,
                 },
@@ -818,20 +823,10 @@ class MarketPhysicsVerifier:
     # ------------------------------------------------------------------
 
     def _get_latest_zscore(self, feature_name: str, as_of_date: date) -> float | None:
-        """Latest z-score of a feature, normalized the way ``features/lab.py`` does."""
-        from features.lab import zscore_normalize
+        """The feature as ``FeatureLab`` serves it: registered lag, then z-score."""
+        from features.lab import FeatureLab
 
-        with self.engine.connect() as conn:
-            fid = feature_id(conn, feature_name)
-        if fid is None:
-            return None
-        df = self.pit_store.get_pit(
-            [fid], as_of_date, start_date=as_of_date - timedelta(days=504)
-        )
-        if df.empty:
-            return None
-        scores = zscore_normalize(df.sort_values("obs_date")["value"]).dropna()
-        return None if scores.empty else float(scores.iloc[-1])
+        return FeatureLab(self.engine, self.pit_store).compute_feature(feature_name, as_of_date)
 
     def _get_latest_value(
         self, feature_name: str, as_of_date: date
