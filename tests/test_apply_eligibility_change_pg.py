@@ -298,8 +298,8 @@ def test_apply_refuses_without_the_inventory_or_a_receipt(db, monkeypatch, capsy
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "dry_run" and report["authority"]["ok"]
     assert _changes(report) == FIRST_SET
-    assert len(report["would_refuse"]) == 2
-    assert len(report["receipt"]["refusals"]) == 2          # a receipt is printed for review, but cannot approve
+    assert len(report["would_refuse"]) == 1                 # the service inventory; #1307 is in this tree
+    assert len(report["receipt"]["refusals"]) == 1          # a receipt is printed for review, but cannot approve
     assert report["receipt_sha256"] == hashlib.sha256(elig.canonical(report["receipt"])).hexdigest()
     assert _flags(db.admin) == before and _log(db.admin) == []
 
