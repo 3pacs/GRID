@@ -94,6 +94,7 @@ def test_overlap_rows_already_derived_from_them_are_not_served(engine):
             "quick_exit_flag BOOLEAN, narrative TEXT)"))
         for filer, acq, tgt, held in (
             ("BlackRock", 5_000_000_000, 5_000_000_000, Q4),
+            ("Vanguard Group", 1_234, 6_000_000_000, date(2025, 3, 31)),   # one leg invented, the other a later filing
             ("Real Fund LP", 90_000_000, 10_000_000, Q4),
             ("Round Number LP", 5_000_000_000, 7_000_000, Q4),   # a real holding may be worth exactly that
             ("Later Fund LP", 5_000_000_000, 7_000_000, date(2025, 3, 31)),
