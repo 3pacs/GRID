@@ -433,12 +433,15 @@ def test_small_cap_universe_requires_recent_enrichment_and_small_cap(monkeypatch
         "NOCAP": {"market_cap": None, "enriched_at": (AS_OF - timedelta(days=1)).isoformat()},
         "GOOD": {"market_cap": 500e6, "enriched_at": (AS_OF - timedelta(days=29)).isoformat()},
         "BADTS": {"market_cap": 500e6, "enriched_at": "not-a-date"},
+        # Only the sector was refreshed since; the cap is still the old one.
+        "OLDCAP": {"market_cap": 500e6, "enriched_at": (AS_OF - timedelta(days=1)).isoformat(),
+                   "market_cap_at": (AS_OF - timedelta(days=45)).isoformat()},
     }
     assert lp._recently_enriched_small_caps(profiles, AS_OF) == {"GOOD"}
     _patch_loaders(monkeypatch, _load_company_profiles=lambda engine, as_of: profiles)
     board = lp.build_long_plays_board(MagicMock(), as_of=AS_OF, top_k=100)
     tickers = {c["ticker"] for c in board["candidates"]}
-    assert "GOOD" in tickers and not ({"STALE", "BIGCO", "FUTUR", "NOCAP", "BADTS"} & tickers)
+    assert "GOOD" in tickers and not ({"STALE", "BIGCO", "FUTUR", "NOCAP", "BADTS", "OLDCAP"} & tickers)
 
 
 def test_company_profiles_failure_degrades_with_note(monkeypatch: pytest.MonkeyPatch) -> None:
