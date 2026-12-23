@@ -1,7 +1,7 @@
--- Migration: 0064_eligibility_change_log_owner.sql
+-- Operator SQL (not a migration): eligibility_change_log_owner_20261222.sql
 -- Author: claude, 2026-12-22 (#1301; the owner's eligibility approval, vault D-0260)
 -- Applies via, once, as the postgres superuser on the production database host:
---     sudo -u postgres psql griddb -v ON_ERROR_STOP=1 -f migrations/0064_eligibility_change_log_owner.sql
+--     sudo -u postgres psql griddb -v ON_ERROR_STOP=1 -f scripts/operator_sql/eligibility_change_log_owner_20261222.sql
 --     sudo -u postgres psql griddb -c '\password grid_eligibility_operator'
 --
 -- Why. scripts/apply_eligibility_change.py is the only tool that changes feature_registry.model_eligible. It
@@ -69,19 +69,19 @@ DECLARE
     col           name;
 BEGIN
     IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) THEN
-        RAISE EXCEPTION '0064: run as a superuser (sudo -u postgres psql), not as %', current_user;
+        RAISE EXCEPTION 'eligibility log owner: run as a superuser (sudo -u postgres psql), not as %', current_user;
     END IF;
     log_table := pg_catalog.to_regclass(pg_catalog.format('%I.feature_eligibility_changes', target_schema));
     registry := pg_catalog.to_regclass(pg_catalog.format('%I.feature_registry', target_schema));
     IF log_table IS NULL OR registry IS NULL THEN
-        RAISE EXCEPTION '0064: %.feature_eligibility_changes or %.feature_registry is missing '
+        RAISE EXCEPTION 'eligibility log owner: %.feature_eligibility_changes or %.feature_registry is missing '
                         '(run alembic upgrade head first)', target_schema, target_schema;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = app_role) THEN
-        RAISE EXCEPTION '0064: the application role % does not exist', app_role;
+        RAISE EXCEPTION 'eligibility log owner: the application role % does not exist', app_role;
     END IF;
     IF (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = app_role) THEN
-        RAISE EXCEPTION '0064: % is a superuser: no ownership change can keep it from writing pre-images', app_role;
+        RAISE EXCEPTION 'eligibility log owner: % is a superuser: no ownership change can keep it from writing pre-images', app_role;
     END IF;
     -- Nor may it administer roles, itself or through a role it belongs to: with CREATEROLE it could grant itself
     -- the new owner role (PostgreSQL 15 lets CREATEROLE grant any non-superuser role).
@@ -89,7 +89,7 @@ BEGIN
     FROM pg_catalog.pg_roles r
     WHERE (r.rolsuper OR r.rolcreaterole) AND pg_catalog.pg_has_role(app_role::name, r.oid, 'MEMBER');
     IF found IS NOT NULL THEN
-        RAISE EXCEPTION '0064: % can administer roles (through %); remove that authority first', app_role, found;
+        RAISE EXCEPTION 'eligibility log owner: % can administer roles (through %); remove that authority first', app_role, found;
     END IF;
 
     EXECUTE pg_catalog.format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', log_table);
@@ -100,7 +100,7 @@ BEGIN
                AND (c.relkind <> 'r' OR c.relpersistence <> 'p'))
        OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i
                   WHERE i.inhparent IN (log_table, registry) OR i.inhrelid IN (log_table, registry)) THEN
-        RAISE EXCEPTION '0064: % and % must be ordinary permanent tables outside any inheritance tree',
+        RAISE EXCEPTION 'eligibility log owner: % and % must be ordinary permanent tables outside any inheritance tree',
                         log_table, registry;
     END IF;
 
@@ -112,7 +112,7 @@ BEGIN
     IF first_run THEN
         EXECUTE pg_catalog.format('SELECT pg_catalog.count(*)::text FROM ONLY %s', log_table) INTO found;
         IF found <> '0' THEN
-            RAISE EXCEPTION '0064: % holds % row(s) written while % could write it; they cannot be trusted as '
+            RAISE EXCEPTION 'eligibility log owner: % holds % row(s) written while % could write it; they cannot be trusted as '
                             'pre-images. Review them with the owner before moving ownership.', log_table, found,
                             app_role;
         END IF;
@@ -121,7 +121,7 @@ BEGIN
     -- On the first run neither role may exist yet: one created beforehand could carry members or grants nobody
     -- reviewed.
     IF first_run AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname IN (owner_role, operator_role)) THEN
-        RAISE EXCEPTION '0064: % or % already exists while % still controls %; drop it or review it first',
+        RAISE EXCEPTION 'eligibility log owner: % or % already exists while % still controls %; drop it or review it first',
                         owner_role, operator_role, app_role, log_table;
     END IF;
     -- Roles that already exist are checked, never altered: a name someone else created with other attributes is
@@ -129,13 +129,13 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role
                AND (r.rolcanlogin OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
                     OR r.rolbypassrls)) THEN
-        RAISE EXCEPTION '0064: % exists with attributes other than NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB '
+        RAISE EXCEPTION 'eligibility log owner: % exists with attributes other than NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB '
                         'NOREPLICATION NOBYPASSRLS', owner_role;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = operator_role
                AND (NOT r.rolinherit OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication
                     OR r.rolbypassrls)) THEN
-        RAISE EXCEPTION '0064: % exists with attributes other than INHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB '
+        RAISE EXCEPTION 'eligibility log owner: % exists with attributes other than INHERIT NOSUPERUSER NOCREATEROLE NOCREATEDB '
                         'NOREPLICATION NOBYPASSRLS', operator_role;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = owner_role) THEN
@@ -148,7 +148,7 @@ BEGIN
     END IF;
     IF pg_catalog.pg_has_role(app_role::name, owner_role::name, 'MEMBER')
        OR pg_catalog.pg_has_role(app_role::name, operator_role::name, 'MEMBER') THEN
-        RAISE EXCEPTION '0064: % is a member of % or %; revoke that first', app_role, owner_role, operator_role;
+        RAISE EXCEPTION 'eligibility log owner: % is a member of % or %; revoke that first', app_role, owner_role, operator_role;
     END IF;
 
     -- The append-only function and its triggers, exactly as migrations/versions/eligibility_core_20261122.py
@@ -194,7 +194,7 @@ BEGIN
     END LOOP;
     log_seq := pg_catalog.to_regclass(pg_catalog.pg_get_serial_sequence(log_table::text, 'id'));
     IF log_seq IS NULL THEN
-        RAISE EXCEPTION '0064: %.id has no owned sequence; its privileges cannot be verified', log_table;
+        RAISE EXCEPTION 'eligibility log owner: %.id has no owned sequence; its privileges cannot be verified', log_table;
     END IF;
     -- The id comes from that sequence: the default is set again here rather than inferred from whatever `grid`
     -- left (a nextval on a sequence it owns elsewhere, a text-form nextval, a constant).
@@ -212,7 +212,7 @@ BEGIN
                                   target_schema, (SELECT c.relname FROM pg_catalog.pg_class c WHERE c.oid = log_seq),
                                   log_table) INTO found;
         IF found <> 'true' THEN
-            RAISE EXCEPTION '0064: % is behind %''s highest id', log_seq, log_table;
+            RAISE EXCEPTION 'eligibility log owner: % is behind %''s highest id', log_seq, log_table;
         END IF;
     END IF;
     EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC', log_seq);
@@ -359,9 +359,9 @@ BEGIN
         problems := problems || pg_catalog.format('%s cannot UPDATE %s', operator_role, registry);
     END IF;
     IF pg_catalog.cardinality(problems) > 0 THEN
-        RAISE EXCEPTION '0064: checks failed, nothing changed: %', pg_catalog.array_to_string(problems, '; ');
+        RAISE EXCEPTION 'eligibility log owner: checks failed, nothing changed: %', pg_catalog.array_to_string(problems, '; ');
     END IF;
-    RAISE NOTICE '0064: % owns % and %; % holds SELECT only; % may run the apply once it has a password',
+    RAISE NOTICE 'eligibility log owner: % owns % and %; % holds SELECT only; % may run the apply once it has a password',
         owner_role, log_table, log_fn, app_role, operator_role;
 END
 $migration$;

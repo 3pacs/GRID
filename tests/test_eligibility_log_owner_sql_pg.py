@@ -1,8 +1,8 @@
-"""``migrations/0064_eligibility_change_log_owner.sql`` on real PostgreSQL (#1301, vault D-0260).
+"""``scripts/operator_sql/eligibility_change_log_owner_20261222.sql`` on real PostgreSQL (#1301, vault D-0260).
 
 griddb's deploy ran the ``eligibility_core_20261122`` alembic revision as the application role ``grid``, so
 ``grid`` owns ``feature_eligibility_changes``, its sequence and its trigger function, and
-``scripts/apply_eligibility_change.py`` refuses every write. 0064 is the superuser's one-time fix. These tests run
+``scripts/apply_eligibility_change.py`` refuses every write. This SQL is the superuser's one-time fix. These tests run
 the file exactly as psql would (one autocommit connection, the whole script), with only its three role constants
 and schema renamed to this test's throwaway ones, and prove: the apply refuses before and writes after; ``grid`` keeps
 SELECT and nothing else; a second run changes nothing; a non-superuser run and a run where ``grid`` is a member of
@@ -33,7 +33,7 @@ from tests.test_apply_eligibility_change_pg import (
 
 db = base.db  # the throwaway schema and roles fixture
 
-SQL_FILE = Path(__file__).resolve().parents[1] / "migrations" / "0064_eligibility_change_log_owner.sql"
+SQL_FILE = Path(__file__).resolve().parents[1] / "scripts" / "operator_sql" / "eligibility_change_log_owner_20261222.sql"
 CONSTANTS = {
     "target_schema": "    target_schema CONSTANT text := 'public';",
     "app_role": "    app_role      CONSTANT text := 'grid';",
@@ -95,7 +95,7 @@ def test_the_file_names_the_tools_example_owner():
         assert SQL_FILE.read_text(encoding="utf-8").count(line) == 1
 
 
-def test_0064_turns_a_refused_apply_into_one_that_writes(db: Db, fix_roles):
+def test_owner_sql_turns_a_refused_apply_into_one_that_writes(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)                                   # as griddb's deploy did: the app role owns the log
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
@@ -126,7 +126,7 @@ def test_0064_turns_a_refused_apply_into_one_that_writes(db: Db, fix_roles):
     assert len(_log(db.admin)) == 4
 
 
-def test_0064_runs_twice_without_change(db: Db, fix_roles):
+def test_owner_sql_runs_twice_without_change(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     script = _script(db.app_role, owner, operator, db.schema)
@@ -138,7 +138,7 @@ def test_0064_runs_twice_without_change(db: Db, fix_roles):
                             {"op": operator, "owner": owner}).scalar_one()
 
 
-def test_0064_refuses_a_non_superuser_and_changes_nothing(db: Db, fix_roles):
+def test_owner_sql_refuses_a_non_superuser_and_changes_nothing(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     with pytest.raises(Exception, match="run as a superuser"):
@@ -149,7 +149,7 @@ def test_0064_refuses_a_non_superuser_and_changes_nothing(db: Db, fix_roles):
                             {"a": owner, "b": operator}).scalar_one() == 0
 
 
-def test_0064_refuses_when_the_app_role_is_a_member_of_the_owner(db: Db, fix_roles):
+def test_owner_sql_refuses_when_the_app_role_is_a_member_of_the_owner(db: Db, fix_roles):
     """Before the first run: the pre-created role itself refuses. After it: the app role then controls the log
     again, so the run is treated as a first run and refuses the same way."""
     owner, operator = fix_roles
@@ -178,7 +178,7 @@ def test_0064_refuses_when_the_app_role_is_a_member_of_the_owner(db: Db, fix_rol
 # ── the security review's cases: untrusted state, a replaced function, other triggers, function dependencies ──
 
 
-def test_0064_refuses_rows_written_while_the_app_role_owned_the_log(db: Db, fix_roles):
+def test_owner_sql_refuses_rows_written_while_the_app_role_owned_the_log(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, old_eligible, "
@@ -188,7 +188,7 @@ def test_0064_refuses_rows_written_while_the_app_role_owned_the_log(db: Db, fix_
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_replaces_a_function_the_app_role_changed(db: Db, fix_roles):
+def test_owner_sql_replaces_a_function_the_app_role_changed(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE OR REPLACE FUNCTION feature_eligibility_changes_append_only() RETURNS trigger "
@@ -203,7 +203,7 @@ def test_0064_replaces_a_function_the_app_role_changed(db: Db, fix_roles):
         op_engine.dispose()
 
 
-def test_0064_refuses_another_trigger_on_the_log(db: Db, fix_roles):
+def test_owner_sql_refuses_another_trigger_on_the_log(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE TRIGGER extra AFTER INSERT ON feature_eligibility_changes FOR EACH ROW "
@@ -213,7 +213,7 @@ def test_0064_refuses_another_trigger_on_the_log(db: Db, fix_roles):
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_refuses_an_app_function_in_a_registry_check(db: Db, fix_roles):
+def test_owner_sql_refuses_an_app_function_in_a_registry_check(db: Db, fix_roles):
     """An UPDATE of feature_registry evaluates its CHECK constraints in the operator's session."""
     owner, operator = fix_roles
     _migrate(db.app)
@@ -224,13 +224,13 @@ def test_0064_refuses_an_app_function_in_a_registry_check(db: Db, fix_roles):
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_pins_its_search_path():
+def test_owner_sql_pins_its_search_path():
     sql = SQL_FILE.read_text(encoding="utf-8")
     assert "SET LOCAL search_path = pg_catalog, pg_temp;" in sql
     assert sql.index("SET LOCAL search_path") < sql.index("DO $migration$")
 
 
-def test_0064_refuses_a_log_inside_an_inheritance_tree(db: Db, fix_roles):
+def test_owner_sql_refuses_a_log_inside_an_inheritance_tree(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE TABLE forged_changes () INHERITS (feature_eligibility_changes)")
@@ -239,7 +239,7 @@ def test_0064_refuses_a_log_inside_an_inheritance_tree(db: Db, fix_roles):
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_revokes_grants_the_app_role_left_to_other_roles_and_columns(db: Db, fix_roles):
+def test_owner_sql_revokes_grants_the_app_role_left_to_other_roles_and_columns(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     helper = f"elig_helper_{uuid.uuid4().hex[:8]}"
@@ -264,7 +264,7 @@ def test_0064_revokes_grants_the_app_role_left_to_other_roles_and_columns(db: Db
             _ddl(conn, "DROP ROLE %I", helper)
 
 
-def test_0064_refuses_an_app_operator_in_a_registry_index(db: Db, fix_roles):
+def test_owner_sql_refuses_an_app_operator_in_a_registry_index(db: Db, fix_roles):
     """Transitive: the index uses a built-in function through an operator the application role owns."""
     owner, operator = fix_roles
     _migrate(db.app)
@@ -275,7 +275,7 @@ def test_0064_refuses_an_app_operator_in_a_registry_index(db: Db, fix_roles):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
 
 
-def test_0064_refuses_an_app_domain_column_type(db: Db, fix_roles):
+def test_owner_sql_refuses_an_app_domain_column_type(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE DOMAIN app_text AS text")
@@ -284,7 +284,7 @@ def test_0064_refuses_an_app_domain_column_type(db: Db, fix_roles):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
 
 
-def test_0064_refuses_a_log_without_its_own_id_sequence(db: Db, fix_roles):
+def test_owner_sql_refuses_a_log_without_its_own_id_sequence(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "ALTER TABLE feature_eligibility_changes ALTER COLUMN id DROP DEFAULT")
@@ -299,7 +299,7 @@ def test_0064_refuses_a_log_without_its_own_id_sequence(db: Db, fix_roles):
     "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('app_ids'::text)",
     "ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT 42",
 ])
-def test_0064_resets_a_log_id_default_the_app_role_changed(db: Db, fix_roles, set_default):
+def test_owner_sql_resets_a_log_id_default_the_app_role_changed(db: Db, fix_roles, set_default):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE SEQUENCE app_ids")
@@ -313,7 +313,7 @@ def test_0064_resets_a_log_id_default_the_app_role_changed(db: Db, fix_roles, se
     assert "feature_eligibility_changes_id_seq" in expr and "app_ids" not in expr
 
 
-def test_0064_refuses_a_rule_or_policy_on_the_registry(db: Db, fix_roles):
+def test_owner_sql_refuses_a_rule_or_policy_on_the_registry(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "CREATE POLICY app_policy ON feature_registry USING (true)")
@@ -322,7 +322,7 @@ def test_0064_refuses_a_rule_or_policy_on_the_registry(db: Db, fix_roles):
     assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
 
 
-def test_0064_refuses_an_app_function_in_a_superuser_domain_check(db: Db, fix_roles):
+def test_owner_sql_refuses_an_app_function_in_a_superuser_domain_check(db: Db, fix_roles):
     """Transitive: the domain belongs to the superuser, its CHECK calls the application role's function."""
     owner, operator = fix_roles
     _migrate(db.app)
@@ -335,7 +335,7 @@ def test_0064_refuses_an_app_function_in_a_superuser_domain_check(db: Db, fix_ro
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
 
 
-def test_0064_refuses_an_app_role_that_can_administer_roles(db: Db, fix_roles):
+def test_owner_sql_refuses_an_app_role_that_can_administer_roles(db: Db, fix_roles):
     """Codex on #1835: CREATEROLE, held directly or through a role the application role belongs to, could grant
     it the new owner role later."""
     owner, operator = fix_roles
@@ -353,7 +353,7 @@ def test_0064_refuses_an_app_role_that_can_administer_roles(db: Db, fix_roles):
             _ddl(conn, "DROP ROLE %I", admin_role)
 
 
-def test_0064_refuses_a_role_created_before_its_first_run(db: Db, fix_roles):
+def test_owner_sql_refuses_a_role_created_before_its_first_run(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     with db.admin.begin() as conn:
@@ -389,7 +389,7 @@ def test_a_later_run_refuses_another_member_of_the_owner_role(db: Db, fix_roles)
             _ddl(conn, "DROP ROLE %I", extra)
 
 
-def test_0064_resets_a_sequence_the_app_role_turned_around(db: Db, fix_roles):
+def test_owner_sql_resets_a_sequence_the_app_role_turned_around(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
     _as_app(db, "ALTER SEQUENCE feature_eligibility_changes_id_seq INCREMENT BY -1 MINVALUE -100 RESTART WITH -5")

@@ -145,7 +145,7 @@ authority check must still pass, or the whole write rolls back. Expressions on e
 built-in that runs SQL text or changes session settings (SQL_RUNNING_BUILTINS), and grid may not be able
 to administer roles (CREATEROLE or superuser, through any role it belongs to). When ``grid`` itself ran the migration it owns the
 log, and every write is refused until a superuser runs the statements the report lists under
-``ownership_fix_sql`` (``migrations/0064_eligibility_change_log_owner.sql``).
+``ownership_fix_sql`` (``scripts/operator_sql/eligibility_change_log_owner_20261222.sql``).
 
 **One change set per run.** An apply takes a transaction-scoped advisory lock, records each changed row's
 pre-image under a new ``change_set`` uuid and flips the flag in the same statement, reads the set back and

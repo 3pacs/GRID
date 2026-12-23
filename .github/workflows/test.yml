@@ -705,7 +705,7 @@ jobs:
       # migration authority, that a rollback restores only its own change set
       # and refuses any divergence (rolling back set 2 leaves set 1's vix_spot
       # enabled), and that blockers and lock waits refuse before any write;
-      # and that migrations/0064 (the superuser's ownership fix) turns an
+      # and that scripts/operator_sql (the superuser's ownership fix) turns an
       # app-owned log's refusals into a write. A skip must fail.
       - name: Eligibility apply tool PostgreSQL contract
         env:
