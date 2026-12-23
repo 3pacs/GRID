@@ -226,6 +226,62 @@ class TestStoredLabelIsConfirmed:
             backfill_regime_history(engine, AS_OF, AS_OF, overwrite=True, reason="test")
         assert written == ["FRAGILE"]
 
+    def test_the_daily_run_writes_the_confirmed_label_everywhere(self) -> None:
+        """run() is the scheduled writer of regime_history, the decision journal and the snapshot. On a held
+        FRAGILE day (raw NEUTRAL) each of them gets FRAGILE; the raw label travels only as raw_regime."""
+        import sys
+        import types
+
+        import scripts.auto_regime as auto_regime
+
+        engine, _ = _engine_with_features()
+        history: list[str] = []
+        journal_states: list[str] = []
+        snapshots: list[dict] = []
+
+        def capture_history(eng, obs_date, label, confidence, *, data_as_of=None, replace=None):
+            history.append(label)
+            return True
+
+        class _Journal:
+            def __init__(self, db_engine):
+                pass
+
+            def log_decision(self, **kwargs):
+                journal_states.append(kwargs["inferred_state"])
+
+        class _Snapshots:
+            def __init__(self, db_engine):
+                pass
+
+            def save_snapshot(self, *, category, payload, as_of_date, metrics):
+                snapshots.append({"payload": payload, "metrics": metrics})
+                return 1
+
+        no_broadcast = types.ModuleType("api.main")
+        no_broadcast.broadcast_event = lambda *args, **kwargs: None
+
+        with patch.object(auto_regime, "FEATURE_WEIGHTS", dict(auto_regime.FEATURE_WEIGHTS)), \
+             patch("scripts.auto_regime._load_effective_weights", return_value=dict(auto_regime.DEFAULT_FEATURE_WEIGHTS)), \
+             patch("scripts.auto_regime.get_engine", return_value=engine), \
+             patch.object(PITStore, "get_pit", side_effect=lambda f, a, vintage_policy=None: _pit_frame(a)), \
+             patch("scripts.auto_regime._compute_stress_index",
+                   side_effect=lambda frame, fid_to_name: _stress_ending_in_whipsaw(frame, None, None)), \
+             patch("scripts.auto_regime._stored_snapshot_binding", return_value={}), \
+             patch("scripts.auto_regime.persist_regime_history", side_effect=capture_history), \
+             patch("journal.log.DecisionJournal", _Journal), \
+             patch("store.snapshots.AnalyticalSnapshotStore", _Snapshots), \
+             patch.dict(sys.modules, {"api.main": no_broadcast}):
+            result = auto_regime.run()
+
+        assert history == ["FRAGILE"]
+        assert journal_states == ["FRAGILE"]
+        assert [s["payload"]["regime"] for s in snapshots] == ["FRAGILE"]
+        assert [s["payload"]["raw_regime"] for s in snapshots] == ["NEUTRAL"]
+        assert [s["metrics"]["regime"] for s in snapshots] == ["FRAGILE"]
+        assert result["regime"] == "FRAGILE" and result["raw_regime"] == "NEUTRAL"
+        assert result["regime_history_written"] is True and result["regime_history_error"] is None
+
     def test_trial_signal_gates_on_the_stored_regime_history_label(self) -> None:
         """trial_signal reads regime_history.regime, which now holds the confirmed label: a held FRAGILE
         day (raw NEUTRAL) is not a BUY."""
