@@ -34,6 +34,13 @@ Point in time (fixed here, never in a run file):
   sessions both sources hold, every one of gexhist's 48,098 0DTE OI values equals the archive's
   06:30 ET value, which is the evidence for applying the same clock to gexhist.
 * Nothing from a later session ever enters (each session is read on its own).
+* **Settlement clock.** The pinned ``levels.py`` settles every expiry at 16:00 ET (``expiry_utc``), and the IV here
+  is inverted to 16:00. On an early-close session the session's own expiry settles at the close (13:00 ET), so that
+  clock would give 0DTE gamma three hours too many. With the pinned factory calendar (:class:`OptionsInputs`'
+  ``calendar``; the factory's run passes it) a session whose close is not 16:00 ET keeps its open-interest levels
+  for decisions before its close and gives no modeled gamma (``early_close_clock``), and a decision at or after its
+  close gives nothing. Newer gex ``levels.py`` settles at the session's close; moving to it means vendoring its new
+  imports too, and is a separate change.
 
 Contract identity and quote age (the two things the staged store cannot show):
 
@@ -128,6 +135,7 @@ FORMULA = {
 DATA_FILE = "edge2/gexhist.db"  # in the staged dev manifest (factory 1's data)
 QUOTE_LAG_MINUTES = 2  # mark m is known at m + 1; m + 1 <= T - 1
 MARK_FIRST, MARK_LAST, MARK_STEP = 9 * 60 + 35, 16 * 60, 5
+REGULAR_CLOSE_ET = "16:00"  # the pinned book's settlement clock for every expiry
 OI_KNOWN_ET = (7, 30)  # the archive's capture window end; OCC publishes at 06:30 ET
 MIN_OI_STRIKES = 20  # edge4: OI > 0 on >= 20 strikes above and below the open, else no book
 MIN_IV_STRIKES = 10  # gamma features need a valid IV on >= 10 strikes each side of spot within the window
@@ -626,7 +634,7 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def strict_census(gex: GexHist, sessions: dict | None = None, levels=None) -> dict:
+def strict_census(gex: GexHist, sessions: dict | None = None, levels=None, calendar=None) -> dict:
     """Coverage only, in two parts that are never merged. Counts and reason names; no open interest, quote or
     feature value.
 
@@ -654,7 +662,7 @@ def strict_census(gex: GexHist, sessions: dict | None = None, levels=None) -> di
             continue
         passed += 1
         if sessions is not None and day in sessions:
-            opt = OptionsInputs(gex, levels=levels)
+            opt = OptionsInputs(gex, levels=levels, calendar=calendar)
             for t in gex.decision_times:
                 opt.features_at(day, sessions[day], t, et(day, t), DTE0_FEATURES)
             marks["gamma_book_qualifies"] += opt.counts["gamma"]
@@ -927,9 +935,13 @@ class OptionsInputs:
     """The options class's inputs for :func:`analysis.module_factory.build_rows`: the vendored level book, the
     gexhist store and (optionally) the OCC archive. Reads one session at a time; keeps coverage counts."""
 
-    def __init__(self, gexhist: GexHist | None, archive: OIArchive | None = None, levels=None):
+    def __init__(self, gexhist: GexHist | None, archive: OIArchive | None = None, levels=None, calendar=None):
         self.levels = levels or load_levels()
         self.gexhist, self.archive = gexhist, archive
+        self.calendar = calendar                       # the pinned factory calendar, for each session's close
+        self.early_close_gamma_absent = 0              # decisions on an early-close session: no modeled gamma
+        self.early_close_after_close = 0               # ... at or after its close: nothing at all
+        self.early_close_sessions: set[str] = set()
         self._day = self._arch_day = (None, None)
         self.counts = dict.fromkeys(COUNTS, 0)
         self.marks_used: dict[str, str | None] = {}
@@ -954,6 +966,13 @@ class OptionsInputs:
             if self._day[1] is not None and self._day[1].oi_time.startswith("UNKNOWN"):
                 self.sessions_oi_time_unknown += 1
         return self._day[1]
+
+    def _close(self, day: str) -> datetime | None:
+        """The session's close from the pinned calendar; None without a calendar (fixtures) or for a closed day."""
+        if self.calendar is None:
+            return None
+        s = self.calendar.for_day(day)
+        return None if s is None else s.closes
 
     def _archive(self, day: str) -> dict | None:
         if self._arch_day[0] != day:
@@ -996,6 +1015,12 @@ class OptionsInputs:
             c["oi_not_known"] += 1
             absent("oi_not_known")
             return {}
+        close = self._close(day)
+        early = close is not None and close.astimezone(NY).strftime("%H:%M") != REGULAR_CLOSE_ET
+        if early and decided >= close:  # the session's own expiry has settled: no book
+            self.early_close_after_close += 1
+            absent("early_close_after_close")
+            return {}
         open_px = session.bars.get("09:30", (None,))[0]
         strikes = {k for (_cp, k), v in oday.oi.items() if v and v > 0}
         if not open_px or sum(k > open_px for k in strikes) < MIN_OI_STRIKES or \
@@ -1024,6 +1049,11 @@ class OptionsInputs:
         if total > 0:
             self.iv_coverage.append(sum(r["oi"] for r in near if r["iv"]) / total)
         out = _levels_features(book, spot)
+        if early:                     # the pinned book's 16:00 clock is not this session's settlement
+            self.early_close_gamma_absent += 1
+            self.early_close_sessions.add(day)
+            absent("early_close_clock")
+            return out                # the open-interest levels stand: they read no clock before the close
         if strict:                    # before the walls: the whole book must carry an IV, or no modeled gamma
             why = strict_gamma_block(rows, spot, self.levels.POSITION_WINDOW_PCT)
             if why is not None:
@@ -1097,6 +1127,13 @@ class OptionsInputs:
                 "open_interest": "D's OCC open interest only after 07:30 ET on D (published 06:30 ET; the archive's "
                                  "capture window end), or its archive published_at when later",
             },
+            "settlement_clock": {
+                "rule": "0DTE modeled gamma only on a session that closes at 16:00 ET in the pinned calendar; an early "
+                        "close keeps its open-interest levels before the close and gives no gamma",
+                "calendar": self.calendar is not None,
+                "decisions_without_gamma": self.early_close_gamma_absent,
+                "decisions_after_close": self.early_close_after_close,
+                "sessions": sorted(self.early_close_sessions)},
             "counts": dict(self.counts),
             "marks_used": dict(sorted(self.marks_used.items())),
             "sessions_with_dte0_book": len(self.sessions_with_book),

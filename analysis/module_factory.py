@@ -1891,7 +1891,7 @@ def _run(run_file: Path, data_dir: Path, ledger: lse.Ledger, out: Path, oi_archi
                 raise RunFileError("the OCC archive copy does not match the run file's oi_archive_sha256")
             options = fo.OptionsInputs(
                 fo.GexHist(stage / fo.DATA_FILE, spec.decision_times) if need_gexhist else None,
-                fo.OIArchive(Path(oi_archive)) if oi_archive is not None else None, levels=levels)
+                fo.OIArchive(Path(oi_archive)) if oi_archive is not None else None, levels=levels, calendar=calendar)
         bars = load_bars(stage / DATA_FILE, spec)
         sessions = bars.pop(spec.symbol)
         macro = None
