@@ -1091,6 +1091,71 @@ def test_blackout_line_counts_the_windows_first_and_last_day_as_inside(day, line
         assert S._blackout_line(b, day) == line, b["status"]
 
 
+@pytest.mark.parametrize("meeting", ["2016-12-14", "not-a-date"])
+def test_calendar_blackout_with_no_window_for_its_meeting_is_unknown_and_a_problem(meeting):
+    """A meeting before the 2017 blackout rule, or one that is not a date, has no window: unknown, and a problem
+    (#1831 review note 1: this path had no test)."""
+    for b in ({"status": "not_in_blackout", "next_meeting": meeting},
+              {"status": "in_blackout", "meeting": meeting}):
+        line = f"FOMC blackout: unknown (no blackout window for meeting {meeting})"
+        assert S._blackout_state(b, DAY) == (line, False), b["status"]
+        sec = S.calendar(SESSION, PRE, flow_events={**_FLOW, "fomc_blackout": b}, record_day="2026-11-19")
+        assert line in sec.lines
+        assert sec.problems == (line,)
+
+
+@pytest.mark.parametrize(("b", "known"), [
+    ({"status": "not_in_blackout", "next_meeting": "2026-12-09"}, True),     # next starts
+    ({"status": "in_blackout", "meeting": "2026-11-21"}, True),              # in it
+    ({"status": "in_blackout", "meeting": "2026-11-05"}, False),             # window ended, no later meeting
+    ({"status": "unknown", "reason": "r"}, False),                           # the record says unknown
+    ({"status": "in_blackout"}, False),                                      # no meeting named
+    ({"status": "not_in_blackout", "next_meeting": "2016-12-14"}, False),    # no window
+])
+def test_blackout_state_known_flag_on_every_path(b, known):
+    assert S._blackout_state(b, DAY)[1] is known
+    assert S._blackout_line(b, DAY) == S._blackout_state(b, DAY)[0]
+
+
+@pytest.mark.parametrize(("state", "problems"), [
+    # the problem follows the returned state, not the line's wording (#1831 review note 1)
+    (("FOMC blackout: unknown, but reworded", True), ()),
+    (("a reworded line that does not start with the old prefix", False),
+     ("a reworded line that does not start with the old prefix",)),
+])
+def test_calendar_blackout_problem_follows_the_state_not_the_wording(monkeypatch, state, problems):
+    monkeypatch.setattr(S, "_blackout_state", lambda b, day: state)
+    sec = S.calendar(SESSION, PRE, flow_events=_FLOW, record_day="2026-11-19")
+    assert state[0] in sec.lines
+    assert sec.problems == problems
+
+
+def test_flow_lines_decides_every_flow_problem_itself():
+    """The ended-release-lists problem comes from ``_flow_lines`` with the others, not from ``calendar``."""
+    flow = {**_FLOW, "release_coverage": {"status": "partial", "ended": ["cpi", "ppi"]}}
+    _, problems = S._flow_lines(flow, "2026-11-19", DAY)
+    assert problems == ["release lists ended in the market-state calendar: cpi, ppi"]
+    assert S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19").problems == tuple(problems)
+
+
+def test_unknown_flow_lines_reach_the_briefs_data_problems():
+    """End to end: each unknown flow line is listed under the brief's known data problems."""
+    flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError",
+            "fomc_blackout": {"status": "not_in_blackout", "next_meeting": "2016-12-14"},
+            "release_coverage": {"status": "partial", "ended": ["nfp"]}}
+    sec = S.calendar(SESSION, PRE, flow_events=flow, record_day="2026-11-19")
+    brief = B.build_brief("pre_open", SESSION, PRE, [sec], [], as_of_registered=True, generated_at=PRE)
+    details = [p["detail"] for p in brief["data_problems"] if p["source"] == "calendar"]
+    assert details == ["flow dates unavailable in the record for session 2026-11-19 (error: KeyError)",
+                       "FOMC blackout: unknown (no blackout window for meeting 2016-12-14)",
+                       "release lists ended in the market-state calendar: nfp"]
+    assert all(p["status"] == "reported" for p in brief["data_problems"] if p["source"] == "calendar")
+    md = B.render_markdown(brief)
+    known = md.split("## Known data problems", 1)[1]
+    for d in details:
+        assert f"- calendar (reported): {d}" in known
+
+
 def test_calendar_flow_events_unavailable_still_shows_blackout_and_ended():
     flow = {"rule": "flow-calendar/1", "status": "unavailable", "reason": "error: KeyError",
             "fomc_blackout": {"status": "unknown", "reason": "the stored FOMC statement days end 2027-11-03"},
