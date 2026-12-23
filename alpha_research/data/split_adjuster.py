@@ -127,6 +127,17 @@ def detect_splits(
                 pre = float(prices.iloc[prev_idx])
                 post = float(prices.iloc[idx])
                 if post > 0:
+                    if round(pre / post) < 2:
+                        continue
+                    if _reverts(prices, idx, pre, threshold, confirm_days, confirm_bars):
+                        log.warning(
+                            "split_adjuster {t}: {d} drop {pre:.4g} -> {post:.4g} "
+                            "reverts within {w} days; data discontinuity, not a "
+                            "split -- history NOT adjusted",
+                            t=prices.name or "unknown", d=dt, pre=pre, post=post,
+                            w=confirm_days,
+                        )
+                        continue
                     ratio = _split_ratio(pre, post)
                     if ratio is None:
                         log.info(
@@ -136,23 +147,14 @@ def detect_splits(
                             t=prices.name or "unknown", d=dt, pre=pre, post=post,
                             r=pre / post,
                         )
-                    else:
-                        if _reverts(prices, idx, pre, threshold, confirm_days, confirm_bars):
-                            log.warning(
-                                "split_adjuster {t}: {d} drop {pre:.4g} -> {post:.4g} "
-                                "reverts within {w} days; data discontinuity, not a "
-                                "split -- history NOT adjusted",
-                                t=prices.name or "unknown", d=dt, pre=pre, post=post,
-                                w=confirm_days,
-                            )
-                            continue
-                        splits.append({
-                            "date": dt,
-                            "ratio": ratio,
-                            "pre_price": pre,
-                            "post_price": post,
-                            "adjustment_factor": post / pre,
-                        })
+                        continue
+                    splits.append({
+                        "date": dt,
+                        "ratio": ratio,
+                        "pre_price": pre,
+                        "post_price": post,
+                        "adjustment_factor": post / pre,
+                    })
 
     return splits
 
