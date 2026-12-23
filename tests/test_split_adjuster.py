@@ -432,3 +432,14 @@ class TestCrashIsNotASplit:
             [100.0, 40.0, 40.0],
         )
         assert detect_splits(prices) == []
+
+    def test_ratio_without_precedent_is_not_a_split(self) -> None:
+        # 8:1 has no US large-cap precedent in KNOWN_SPLIT_RATIOS.
+        prices = _series(["2024-01-02", "2024-01-03", "2024-01-04"], [800.0, 100.0, 101.0])
+        assert detect_splits(prices) == []
+
+    def test_ratios_none_keeps_any_integer_factor_for_basis_breaks(self) -> None:
+        # intelligence.anomaly_report relies on this to flag a 38x basis break.
+        prices = _series(["2024-01-02", "2024-01-03", "2024-01-04"], [3800.0, 100.0, 101.0])
+        assert detect_splits(prices) == []
+        assert [s["ratio"] for s in detect_splits(prices, ratios=None)] == [38]
