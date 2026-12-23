@@ -5,17 +5,25 @@
 auto_regime BUY gate. The migration ``eligibility_core_20261122`` only creates the change log
 (``feature_eligibility_changes``); this operator script is the only thing that flips the flags.
 
-Plan ``core_on_astro_off_20261122``: turn on 13 core market and flow features (among them vix_spot and
-yld_curve_2s10s, which the retired ``scripts/fix_model_eligible.py`` switched off) and turn off ephemeris
-rows and 22 astrological ones. Only rows that are not deprecated and whose flag differs are touched.
+Two plans (``--plan``, default ``core_on_astro_off_20261122``). Only rows that are not deprecated and whose flag
+differs are touched:
+
+* ``core_on_astro_off_20261122``: turn on 13 core market and flow features (among them vix_spot and
+  yld_curve_2s10s, which the retired ``scripts/fix_model_eligible.py`` switched off) and turn off ephemeris rows
+  and 22 astrological ones;
+* ``regime_three_on_20261222``: turn on exactly vix_spot (id 11), yld_curve_2s10s (id 1) and dxy_index (id 14),
+  the three the owner approved on 2026-12-22 (vault D-0260), and turn nothing off.
+
+The receipt names its plan, so an apply of one plan refuses the other plan's receipt.
 
 Modes (nothing is written to any database without ``--apply``)::
 
     # 1. on the host that runs the GRID units, as the user they run as: a dry run, which prints the evidence
     #    receipt and its sha256 and saves the receipt's exact bytes to a new file
-    python scripts/apply_eligibility_change.py --receipt-out receipt.json
+    python scripts/apply_eligibility_change.py --plan regime_three_on_20261222 --receipt-out receipt.json
     # 2. the owner reviews receipt.json; 3. within 30 minutes, the same host applies exactly that receipt
-    python scripts/apply_eligibility_change.py --apply --approved-receipt receipt.json --approved-receipt-sha256 <hex>
+    python scripts/apply_eligibility_change.py --plan regime_three_on_20261222 --apply \
+        --approved-receipt receipt.json --approved-receipt-sha256 <hex>
 
     # rolling one set back: a dry run prints a rollback receipt; within 30 minutes, apply exactly that receipt
     python scripts/apply_eligibility_change.py --rollback <uuid> --receipt-out rollback.json
@@ -123,8 +131,21 @@ able to UPDATE ``feature_registry``. The application role ``grid`` must exist an
 pre-image: it may not be the owner or a member of it (a superuser is a member of every role), may not hold
 INSERT, UPDATE, DELETE, TRUNCATE or TRIGGER on the log or USAGE/UPDATE on its sequence, and no trigger on
 ``feature_registry`` or the log may run a function it controls (a trigger runs with the privileges of the role
-whose write fired it). When ``grid`` itself ran the migration it owns the log, and every write is refused until
-a superuser runs the statements the report lists under ``ownership_fix_sql``.
+whose write fired it). Nor may anything a constraint, default, index, trigger (WHEN clause included), rule,
+policy or column type on either table reaches through ``pg_depend``: a function, operator, operator class or
+family, or type ``grid`` controls (an UPDATE of ``feature_registry`` evaluates them in the same session). Both
+tables must be ordinary permanent tables outside any inheritance tree, and the log's id must come from its own
+sequence; neither may have a rule, a policy or row-level security. A write pins the approved relations, then takes
+SHARE ROW EXCLUSIVE on both tables before this check and holds it to the commit, so no such object can be added
+between the check and the write. Because a built-in that runs SQL text leaves no pg_depend row, the write
+also checks its outcome, last before the commit (deferred triggers fired first, search_path and relations pinned
+again): the log must have gained exactly this run's rows, as written, every earlier row and the log's triggers
+must be unchanged, no function, role, membership or grant that bears on the log may have changed, and the
+authority check must still pass, or the whole write rolls back. Expressions on either table may not call a
+built-in that runs SQL text or changes session settings (SQL_RUNNING_BUILTINS), and grid may not be able
+to administer roles (CREATEROLE or superuser, through any role it belongs to). When ``grid`` itself ran the migration it owns the
+log, and every write is refused until a superuser runs the statements the report lists under
+``ownership_fix_sql`` (``migrations/0064_eligibility_change_log_owner.sql``).
 
 **One change set per run.** An apply takes a transaction-scoped advisory lock, records each changed row's
 pre-image under a new ``change_set`` uuid and flips the flag in the same statement, reads the set back and
@@ -194,7 +215,7 @@ class Plan:
     name: str
     enable: tuple[str, ...]
     disable: tuple[str, ...]
-    disable_prefix: str
+    disable_prefix: Optional[str]  # None: no prefix rule (an empty prefix would match every name)
 
 
 PLAN = Plan(
@@ -217,6 +238,17 @@ PLAN = Plan(
     ),
     disable_prefix="ephemeris",
 )
+
+# The owner's approval of 2026-12-22 (vault D-0260): these three only. They are fed daily and back auto_regime's
+# vix, yield-curve and dollar concepts; nothing is turned off.
+REGIME_THREE_ON = Plan(
+    name="regime_three_on_20261222",
+    enable=("vix_spot", "yld_curve_2s10s", "dxy_index"),
+    disable=(),
+    disable_prefix=None,
+)
+
+PLANS = {p.name: p for p in (PLAN, REGIME_THREE_ON)}
 
 
 @dataclass(frozen=True)
@@ -1020,22 +1052,96 @@ SELECT pg_get_userbyid(c.relowner) AS owner,
        pg_has_role(current_user, c.relowner, 'MEMBER') AS connected_is_authority,
        coalesce(has_table_privilege(current_user, to_regclass('feature_registry'), 'UPDATE'), FALSE)
            AS connected_can_update_registry,
-       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :app) AS app_exists
+       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :app) AS app_exists,
+       ARRAY(SELECT x.relname::text FROM pg_class x
+             WHERE x.oid IN (c.oid, to_regclass('feature_registry'))
+               AND (x.relkind <> 'r' OR x.relpersistence <> 'p'
+                    OR EXISTS (SELECT 1 FROM pg_inherits i WHERE x.oid IN (i.inhparent, i.inhrelid)))
+             ORDER BY 1) AS irregular_tables,
+       ARRAY(SELECT x.relname::text FROM pg_class x
+             WHERE x.oid IN (c.oid, to_regclass('feature_registry'))
+               AND (x.relrowsecurity OR x.relforcerowsecurity
+                    OR EXISTS (SELECT 1 FROM pg_rewrite w WHERE w.ev_class = x.oid)
+                    OR EXISTS (SELECT 1 FROM pg_policy y WHERE y.polrelid = x.oid))
+             ORDER BY 1) AS tables_with_rules_or_policies,
+       ARRAY(SELECT k.conrelid::regclass::text || '.' || k.conname::text FROM pg_constraint k
+             WHERE k.contype = 'f'
+               AND (k.confrelid = c.oid
+                    OR (k.confrelid = to_regclass('feature_registry')
+                        AND EXISTS (SELECT 1 FROM pg_attribute a
+                                    WHERE a.attrelid = k.confrelid AND a.attnum = ANY(k.confkey)
+                                      AND (a.attname = 'model_eligible' OR a.attgenerated <> ''))))
+             ORDER BY 1) AS reaching_foreign_keys,
+       s.seq::text AS log_sequence,
+       ARRAY(SELECT DISTINCT d.refobjid::regclass::text FROM pg_attrdef a
+             JOIN pg_attribute att ON att.attrelid = a.adrelid AND att.attnum = a.adnum AND att.attname = 'id'
+             JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = a.oid
+                             AND d.refclassid = 'pg_class'::regclass AND d.refobjid <> c.oid
+             WHERE a.adrelid = c.oid AND d.refobjid IS DISTINCT FROM s.seq ORDER BY 1) AS id_default_foreign_sequences
 FROM pg_class c
+CROSS JOIN LATERAL (
+    SELECT to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')) AS seq
+) s
 WHERE c.oid = to_regclass('feature_eligibility_changes')
 """)
 
+# Every privilege is tested for each role the application role can become (itself, any role it inherits, and any
+# it can SET ROLE to, NOINHERIT memberships included), not only for itself.
 APP_PRIVILEGES_SQL = text("""
+WITH RECURSIVE app_roles AS (
+    SELECT r.oid FROM pg_roles r WHERE pg_has_role(:app, r.oid, 'MEMBER')
+), reach(oid) AS (   -- the log, views over it, and views over those, followed to the end
+    SELECT to_regclass('feature_eligibility_changes')::oid
+    UNION
+    SELECT w.ev_class FROM reach
+    JOIN pg_depend d ON d.refclassid = 'pg_class'::regclass AND d.refobjid = reach.oid
+                    AND d.classid = 'pg_rewrite'::regclass
+    JOIN pg_rewrite w ON w.oid = d.objid
+    WHERE w.ev_class <> reach.oid
+)
 SELECT pg_has_role(:app, c.relowner, 'MEMBER') AS app_is_authority,
        array_remove(ARRAY[
-           CASE WHEN has_table_privilege(:app, c.oid, 'INSERT') THEN 'INSERT' END,
-           CASE WHEN has_table_privilege(:app, c.oid, 'UPDATE') THEN 'UPDATE' END,
-           CASE WHEN has_table_privilege(:app, c.oid, 'DELETE') THEN 'DELETE' END,
-           CASE WHEN has_table_privilege(:app, c.oid, 'TRUNCATE') THEN 'TRUNCATE' END,
-           CASE WHEN has_table_privilege(:app, c.oid, 'TRIGGER') THEN 'TRIGGER' END,
-           CASE WHEN has_sequence_privilege(:app, s.seq, 'USAGE') THEN 'SEQUENCE USAGE' END,
-           CASE WHEN has_sequence_privilege(:app, s.seq, 'UPDATE') THEN 'SEQUENCE UPDATE' END
-       ], NULL) AS app_write_privileges
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_any_column_privilege(a.oid, c.oid, 'INSERT'))
+                THEN 'INSERT' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_any_column_privilege(a.oid, c.oid, 'UPDATE'))
+                THEN 'UPDATE' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_table_privilege(a.oid, c.oid, 'DELETE'))
+                THEN 'DELETE' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_table_privilege(a.oid, c.oid, 'TRUNCATE'))
+                THEN 'TRUNCATE' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_table_privilege(a.oid, c.oid, 'TRIGGER'))
+                THEN 'TRIGGER' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_sequence_privilege(a.oid, s.seq, 'USAGE'))
+                THEN 'SEQUENCE USAGE' END,
+           CASE WHEN EXISTS (SELECT 1 FROM app_roles a WHERE has_sequence_privilege(a.oid, s.seq, 'UPDATE'))
+                THEN 'SEQUENCE UPDATE' END
+       ], NULL) AS app_write_privileges,
+       ARRAY(SELECT v.oid::regclass::text FROM reach v
+             WHERE v.oid <> c.oid
+               AND EXISTS (SELECT 1 FROM app_roles a
+                           WHERE has_any_column_privilege(a.oid, v.oid, 'INSERT')
+                              OR has_any_column_privilege(a.oid, v.oid, 'UPDATE')
+                              OR has_table_privilege(a.oid, v.oid, 'DELETE'))
+             ORDER BY 1) AS app_writable_views,
+       -- Any SECURITY DEFINER function (outside the system schemas) whose owner can write the log, a view over
+       -- it or its sequence, whether or not the application role holds EXECUTE: a trigger runs its function
+       -- without that privilege. Fail closed; production has none.
+       ARRAY(SELECT p.oid::regprocedure::text FROM pg_proc p
+             WHERE p.prosecdef
+               AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+               AND (pg_has_role(p.proowner, c.relowner, 'MEMBER')
+                    OR has_table_privilege(p.proowner, c.oid, 'TRIGGER')
+                    OR has_sequence_privilege(p.proowner, s.seq, 'USAGE')
+                    OR has_sequence_privilege(p.proowner, s.seq, 'UPDATE')
+                    OR EXISTS (SELECT 1 FROM reach v
+                               WHERE has_any_column_privilege(p.proowner, v.oid, 'INSERT')
+                                  OR has_any_column_privilege(p.proowner, v.oid, 'UPDATE')
+                                  OR has_table_privilege(p.proowner, v.oid, 'DELETE')
+                                  OR has_table_privilege(p.proowner, v.oid, 'TRUNCATE')))
+             ORDER BY 1) AS app_executable_definer_functions,
+       ARRAY(SELECT r.rolname::text FROM pg_roles r
+             WHERE (r.rolsuper OR r.rolcreaterole) AND pg_has_role(:app, r.oid, 'MEMBER')
+             ORDER BY 1) AS app_role_admin_via
 FROM pg_class c
 CROSS JOIN LATERAL (
     SELECT to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')) AS seq
@@ -1054,6 +1160,99 @@ WHERE NOT t.tgisinternal
   AND pg_has_role(:app, p.proowner, 'MEMBER')
 ORDER BY 1, 2
 """)
+
+# Not only triggers: an UPDATE of feature_registry also evaluates its CHECK constraints, index expressions, column
+# defaults, trigger WHEN clauses and its columns' domain constraints, and rules and policies run too, all in the
+# operator's session, which can write pre-images. So nothing on either table may reach, through pg_depend, a
+# function, operator, operator class or family, or type the application role controls: the walk starts at every
+# default, constraint, index, rule, policy, trigger (its function and its WHEN clause) and the tables' column
+# types, and follows functions, operators (to their functions), operator classes and families (to their member
+# operators and functions) and types (to a domain's own constraints), a few levels deep. System objects
+# (oid < 16384) belong to the bootstrap superuser and are not followed.
+APP_CONTROLLED_DEPENDENCIES_SQL = text("""
+WITH RECURSIVE part(classid, objid, relid, kind) AS (
+    SELECT 'pg_attrdef'::regclass, a.oid, a.adrelid, 'default' FROM pg_attrdef a
+    UNION ALL SELECT 'pg_constraint'::regclass, k.oid, k.conrelid, 'constraint' FROM pg_constraint k
+    UNION ALL SELECT 'pg_rewrite'::regclass, w.oid, w.ev_class, 'rule' FROM pg_rewrite w
+    UNION ALL SELECT 'pg_policy'::regclass, y.oid, y.polrelid, 'policy' FROM pg_policy y
+    UNION ALL SELECT 'pg_class'::regclass, i.indexrelid, i.indrelid, 'index' FROM pg_index i
+    UNION ALL SELECT 'pg_trigger'::regclass, t.oid, t.tgrelid, 'trigger' FROM pg_trigger t
+    UNION ALL SELECT 'pg_class'::regclass, c.oid, c.oid, 'column type' FROM pg_class c
+), reach(classid, objid, relid, kind, depth) AS (
+    SELECT d.refclassid, d.refobjid, part.relid, part.kind, 1
+    FROM part
+    JOIN pg_depend d ON d.classid = part.classid AND d.objid = part.objid
+    WHERE part.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+      AND d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass, 'pg_opclass'::regclass,
+                           'pg_opfamily'::regclass, 'pg_type'::regclass)
+      AND d.refobjid >= 16384
+    UNION
+    SELECT nxt.classid, nxt.objid, r.relid, r.kind, r.depth + 1
+    FROM reach r
+    CROSS JOIN LATERAL (
+        SELECT d.refclassid AS classid, d.refobjid AS objid FROM pg_depend d
+        WHERE d.classid = r.classid AND d.objid = r.objid
+          AND d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass, 'pg_opclass'::regclass,
+                               'pg_opfamily'::regclass, 'pg_type'::regclass, 'pg_constraint'::regclass)
+        UNION ALL SELECT 'pg_constraint'::regclass, k.oid FROM pg_constraint k     -- a domain's own constraints
+        WHERE r.classid = 'pg_type'::regclass AND k.contypid = r.objid
+        UNION ALL SELECT 'pg_operator'::regclass, o.amopopr FROM pg_amop o          -- a family's members
+        WHERE r.classid = 'pg_opfamily'::regclass AND o.amopfamily = r.objid
+        UNION ALL SELECT 'pg_proc'::regclass, f.amproc FROM pg_amproc f
+        WHERE r.classid = 'pg_opfamily'::regclass AND f.amprocfamily = r.objid
+    ) nxt
+    WHERE r.depth < 8 AND nxt.objid >= 16384
+)
+SELECT DISTINCT c.relname::text AS table_name, r.kind, o.name AS function_name, pg_get_userbyid(o.owner) AS
+       function_owner
+FROM reach r
+JOIN pg_class c ON c.oid = r.relid
+JOIN LATERAL (
+    SELECT p.oid::regprocedure::text AS name, p.proowner AS owner FROM pg_proc p
+    WHERE r.classid = 'pg_proc'::regclass AND p.oid = r.objid
+    UNION ALL SELECT 'operator ' || x.oid::regoperator::text, x.oprowner FROM pg_operator x
+    WHERE r.classid = 'pg_operator'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'operator class ' || x.opcname, x.opcowner FROM pg_opclass x
+    WHERE r.classid = 'pg_opclass'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'operator family ' || x.opfname, x.opfowner FROM pg_opfamily x
+    WHERE r.classid = 'pg_opfamily'::regclass AND x.oid = r.objid
+    UNION ALL SELECT 'type ' || x.oid::regtype::text, x.typowner FROM pg_type x
+    WHERE r.classid = 'pg_type'::regclass AND x.oid = r.objid
+) o ON true
+WHERE pg_has_role(:app, o.owner, 'MEMBER')
+ORDER BY 1, 2, 3
+""")
+
+# A built-in that runs SQL text (or changes the session's role or settings) has no pg_depend row naming what it
+# runs, so the walk above cannot see through it. No expression on either table may call one: checked on the
+# deparsed definitions of every constraint, default or generated column, index and trigger (WHEN clause included).
+SQL_RUNNING_BUILTINS = (
+    "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "table_to_xml", "table_to_xmlschema",
+    "table_to_xml_and_xmlschema", "cursor_to_xml", "cursor_to_xmlschema", "schema_to_xml", "schema_to_xmlschema",
+    "schema_to_xml_and_xmlschema", "database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
+    "ts_stat", "ts_rewrite", "set_config", "dblink", "dblink_exec", "dblink_open", "dblink_send_query",
+    "xpath_table", "crosstab", "connectby",
+)
+SQL_RUNNING_EXPRESSIONS_SQL = text("""
+SELECT c.relname::text AS table_name, d.kind, d.definition
+FROM (
+    SELECT k.conrelid AS relid, 'constraint' AS kind, pg_get_constraintdef(k.oid) AS definition
+    FROM pg_constraint k
+    UNION ALL SELECT a.adrelid, 'default', pg_get_expr(a.adbin, a.adrelid) FROM pg_attrdef a
+    UNION ALL SELECT i.indrelid, 'index', pg_get_indexdef(i.indexrelid) FROM pg_index i
+    UNION ALL SELECT t.tgrelid, 'trigger', pg_get_triggerdef(t.oid) FROM pg_trigger t
+) d
+JOIN pg_class c ON c.oid = d.relid
+WHERE d.relid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+  AND d.definition ~* ('\\m(' || array_to_string(CAST(:names AS text[]), '|') || ')\\M')
+ORDER BY 1, 2, 3
+""")
+
+# A write takes this before its authority check and holds it to the commit: it conflicts with every DDL that could
+# add a constraint, default, index, trigger, rule or policy to either table (CREATE INDEX takes SHARE; CREATE
+# TRIGGER takes SHARE ROW EXCLUSIVE; the others take ACCESS EXCLUSIVE), so what the check read is what the write
+# runs under. The operator holds UPDATE on feature_registry and owns the log, which LOCK TABLE needs for this mode.
+AUTHORITY_LOCK_SQL = text("LOCK TABLE feature_registry, feature_eligibility_changes IN SHARE ROW EXCLUSIVE MODE")
 
 OWNERSHIP_FIX_SQL = (
     "-- as a superuser on this database, once; grid_eligibility_owner is an example name (grid must not be a member)",
@@ -1079,6 +1278,25 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     if not row["connected_is_authority"]:
         refusals.append(f"connected as {row['connected_role']}, which neither owns feature_eligibility_changes "
                         f"(owner {row['owner']}) nor is a member of its owner")
+    # Rows a plain read or UPDATE reaches through a child table, or a log that is a view, foreign, partitioned or
+    # unlogged table, are not the log this tool trusts; neither is an id whose sequence is missing or another one.
+    if row["irregular_tables"]:
+        refusals.append("feature_registry and feature_eligibility_changes must be ordinary permanent tables outside "
+                        f"any inheritance tree: {', '.join(row['irregular_tables'])} is not")
+    # Neither table needs a rule, a policy or row-level security, and either can reach other relations (a view, a
+    # table with its own triggers) that the dependency walk below does not follow: refused outright.
+    if row["tables_with_rules_or_policies"]:
+        refusals.append("feature_registry and feature_eligibility_changes may have no rule, policy or row-level "
+                        f"security: {', '.join(row['tables_with_rules_or_policies'])} has one")
+    # A foreign key on model_eligible (or on the log) would carry the write into another table's triggers.
+    if row["reaching_foreign_keys"]:
+        refusals.append("no foreign key may reference feature_registry.model_eligible or the change log: "
+                        + ", ".join(row["reaching_foreign_keys"]))
+    if row["log_sequence"] is None:
+        refusals.append("feature_eligibility_changes.id has no owned sequence, so its privileges cannot be verified")
+    if row["id_default_foreign_sequences"]:
+        refusals.append("feature_eligibility_changes.id's default uses a sequence other than its own: "
+                        + ", ".join(row["id_default_foreign_sequences"]))
     if not row["connected_can_update_registry"]:
         refusals.append(f"{row['connected_role']} cannot UPDATE feature_registry")
     separation_broken = False
@@ -1087,13 +1305,37 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
     else:
         app = conn.execute(APP_PRIVILEGES_SQL, {"app": app_role}).mappings().one()
         triggers = [dict(t) for t in conn.execute(APP_CONTROLLED_TRIGGERS_SQL, {"app": app_role}).mappings()]
+        sql_running = [dict(r) for r in conn.execute(SQL_RUNNING_EXPRESSIONS_SQL,
+                                                     {"names": list(SQL_RUNNING_BUILTINS)}).mappings()]
+        report["sql_running_expressions"] = sql_running
+        if sql_running:
+            separation_broken = True
+            refusals.append(f"{len(sql_running)} expression(s) on feature_registry or feature_eligibility_changes call "
+                            "a built-in that runs SQL text or changes session settings: "
+                            + ", ".join(f"{r['table_name']} {r['kind']}" for r in sql_running))
+        dependencies = [dict(d) for d in conn.execute(APP_CONTROLLED_DEPENDENCIES_SQL, {"app": app_role}).mappings()]
         report.update(app_is_authority=app["app_is_authority"],
                       app_write_privileges=list(app["app_write_privileges"] or []),
-                      app_controlled_triggers=triggers)
+                      app_controlled_triggers=triggers, app_controlled_dependencies=dependencies)
         if app["app_is_authority"]:
             separation_broken = True
             refusals.append(f"the application role {app_role} owns feature_eligibility_changes or is a member of "
                             f"its owner {row['owner']} (or is a superuser), so it could write a pre-image")
+        report["app_role_admin_via"] = list(app["app_role_admin_via"] or [])
+        if app["app_role_admin_via"]:
+            separation_broken = True
+            refusals.append(f"the application role {app_role} can administer roles (CREATEROLE or superuser, through "
+                            f"{', '.join(app['app_role_admin_via'])}), so it could grant itself the log's owner")
+        report["app_executable_definer_functions"] = list(app["app_executable_definer_functions"] or [])
+        if app["app_executable_definer_functions"]:
+            separation_broken = True
+            refusals.append("a SECURITY DEFINER function exists whose owner can write feature_eligibility_changes, a "
+                            f"view over it or its sequence (a trigger would run it without EXECUTE): {', '.join(app['app_executable_definer_functions'])}")
+        report["app_writable_views"] = list(app["app_writable_views"] or [])
+        if app["app_writable_views"]:
+            separation_broken = True
+            refusals.append(f"the application role {app_role} can write through a view or rule over "
+                            f"feature_eligibility_changes: {', '.join(app['app_writable_views'])}")
         if app["app_write_privileges"]:
             separation_broken = True
             refusals.append(f"the application role {app_role} holds {', '.join(app['app_write_privileges'])} "
@@ -1103,6 +1345,12 @@ def check_authority(conn: Connection, app_role: Optional[str] = None) -> dict[st
             refusals.append(f"{len(triggers)} trigger(s) on feature_registry or feature_eligibility_changes run a "
                             f"function {app_role} controls: "
                             + ", ".join(f"{t['table_name']}.{t['trigger_name']}" for t in triggers))
+        if dependencies:
+            separation_broken = True
+            refusals.append(f"{len(dependencies)} column type(s), constraint(s), default(s), index(es), trigger(s), "
+                            "rule(s) or policy(ies) on feature_registry or feature_eligibility_changes use a function, "
+                            f"operator, operator class or family, or type {app_role} controls: "
+                            + ", ".join(f"{d['table_name']} {d['kind']} {d['function_name']}" for d in dependencies))
     if separation_broken:
         report["ownership_fix_sql"] = list(OWNERSHIP_FIX_SQL)
     report["ok"] = not refusals
@@ -1255,6 +1503,106 @@ ORDER BY l.pid, l.mode
 LOCK_WAIT_SQLSTATES = {"55P03": "lock_timeout", "57014": "statement_timeout"}
 
 
+# The outcome check (#1301): whatever code an UPDATE of feature_registry ran in this session (a built-in that runs
+# SQL text has no pg_depend row to find), the write commits only if the log gained exactly this run's rows, every
+# earlier row is byte-for-byte what it was, the log's triggers and their function are unchanged, and the
+# authority check still passes. Read under the locks the write holds, so nothing else can change them meanwhile.
+LOG_STATE_SQL = text("""
+SELECT (SELECT count(*) FROM ONLY feature_eligibility_changes
+        WHERE CAST(:upto AS bigint) IS NULL OR id <= CAST(:upto AS bigint)) AS row_count,
+       (SELECT coalesce(max(id), 0) FROM ONLY feature_eligibility_changes
+        WHERE CAST(:upto AS bigint) IS NULL OR id <= CAST(:upto AS bigint)) AS max_id,
+       (SELECT md5(coalesce(string_agg(t::text, E'\\n' ORDER BY t.id), '')) FROM ONLY feature_eligibility_changes t
+        WHERE CAST(:upto AS bigint) IS NULL OR t.id <= CAST(:upto AS bigint)) AS rows_digest,
+       (SELECT md5(coalesce(string_agg(t.tgname::text || ':' || t.tgenabled::text || ':' || t.tgfoid::text || ':'
+                                       || md5(p.prosrc) || ':' || pg_get_triggerdef(t.oid), E'\\n'
+                                       ORDER BY t.tgname), ''))
+        FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = to_regclass('feature_eligibility_changes')) AS triggers_digest,
+       (SELECT md5(concat_ws(E'\\n',
+            (SELECT string_agg(concat_ws(':', p.oid, p.proname, p.proowner, p.prosecdef, p.prosrc,
+                                         array_to_string(p.proconfig, ','), array_to_string(p.proacl, ',')),
+                               E'\\n' ORDER BY p.oid)
+             FROM pg_proc p WHERE pg_has_role(current_user, p.proowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', x.oid, x.relname, x.relkind, x.relowner, array_to_string(x.relacl, ','),
+                                         x.relhasrules, x.relhastriggers, array_to_string(x.reloptions, ',')), E'\\n' ORDER BY x.oid)
+             FROM pg_class x WHERE pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', d.oid, d.defaclrole, d.defaclnamespace, d.defaclobjtype,
+                                         array_to_string(d.defaclacl, ',')), E'\\n' ORDER BY d.oid)
+             FROM pg_default_acl d),
+            (SELECT string_agg(concat_ws(':', m.roleid, m.member, m.admin_option), E'\\n'
+                               ORDER BY m.roleid, m.member) FROM pg_auth_members m),
+            (SELECT string_agg(concat_ws(':', r.oid, r.rolsuper, r.rolcreaterole, r.rolcanlogin, r.rolinherit,
+                                         r.rolbypassrls), E'\\n' ORDER BY r.oid) FROM pg_roles r),
+            (SELECT string_agg(concat_ws(':', x.oid, x.relowner, array_to_string(x.relacl, ','),
+                                         x.relrowsecurity, x.relkind), E'\\n' ORDER BY x.oid)
+             FROM pg_class x WHERE x.oid IN (to_regclass('feature_registry'),
+                                             to_regclass('feature_eligibility_changes'),
+                                             to_regclass(pg_get_serial_sequence('feature_eligibility_changes', 'id')))),
+            (SELECT string_agg(concat_ws(':', a.attrelid, a.attnum, array_to_string(a.attacl, ',')), E'\\n'
+                               ORDER BY a.attrelid, a.attnum)
+             FROM pg_attribute a JOIN pg_class x ON x.oid = a.attrelid
+             WHERE a.attrelid IN (to_regclass('feature_registry'), to_regclass('feature_eligibility_changes'))
+                OR pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', w.oid, pg_get_ruledef(w.oid)), E'\\n' ORDER BY w.oid)
+             FROM pg_rewrite w JOIN pg_class x ON x.oid = w.ev_class
+             WHERE pg_has_role(current_user, x.relowner, 'MEMBER')),
+            (SELECT string_agg(concat_ws(':', t.oid, t.tgenabled, pg_get_triggerdef(t.oid)), E'\\n' ORDER BY t.oid)
+             FROM pg_trigger t JOIN pg_class x ON x.oid = t.tgrelid
+             WHERE pg_has_role(current_user, x.relowner, 'MEMBER'))))
+       ) AS authority_digest
+""")
+LOG_NEW_ROWS_SQL = text("""
+SELECT count(*) AS added,
+       count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid)) AS ours,
+       count(*) FILTER (WHERE change_set = CAST(:change_set AS uuid) AND action = CAST(:action AS text)
+                          AND rolls_back IS NOT DISTINCT FROM CAST(:rolls_back AS uuid)
+                          AND (CAST(:plan AS text) IS NULL OR plan = CAST(:plan AS text))) AS ours_as_written
+FROM ONLY feature_eligibility_changes WHERE id > :upto
+""")
+
+
+def log_state(conn: Connection, upto: Optional[int] = None) -> dict[str, Any]:
+    return dict(conn.execute(LOG_STATE_SQL, {"upto": upto}).mappings().one())
+
+
+def log_tampering(conn: Connection, before: dict[str, Any], change_set: uuid.UUID,
+                  written: Sequence[dict[str, Any]], app_role: Optional[str],
+                  approved_backend: dict[str, Any], *, action: str, rolls_back: Optional[uuid.UUID] = None,
+                  plan: Optional[str] = None) -> list[str]:
+    """Refusals when the log or the authority moved in ways this run's write does not explain. Runs last before
+    the commit: deferred triggers fire first, and the search_path and both relations are pinned again, since
+    code run during the write could have changed either."""
+    conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+    pinned = pin_relations(conn, approved_backend)
+    if pinned:
+        return ["code that ran during the write moved the relations; nothing was written", *pinned]
+    problems: list[str] = []
+    after = log_state(conn, before["max_id"])
+    if (after["row_count"], after["max_id"], after["rows_digest"]) != (
+            before["row_count"], before["max_id"], before["rows_digest"]):
+        problems.append("rows recorded before this write changed during it")
+    if after["triggers_digest"] != before["triggers_digest"]:
+        problems.append("the change log's triggers or their function changed during the write")
+    if after["authority_digest"] != before["authority_digest"]:
+        problems.append("a function, relation, role, membership, grant or default privilege that bears on the log changed during the write")
+    new = conn.execute(LOG_NEW_ROWS_SQL, {
+        "upto": before["max_id"], "change_set": str(change_set), "action": action,
+        "rolls_back": None if rolls_back is None else str(rolls_back), "plan": plan}).mappings().one()
+    if new["added"] != len(written) or new["ours"] != len(written) or new["ours_as_written"] != len(written):
+        problems.append(f"the change log gained {new['added']} row(s), {new['ours']} of them this change set's; "
+                        f"this write recorded {len(written)}")
+    elif _rows(conn.execute(SET_ROWS_SQL, {"change_set": str(change_set)})) != list(written):
+        problems.append("this change set's recorded rows differ from the rows the write returned")
+    authority = check_authority(conn, app_role)
+    if not authority["ok"]:
+        problems.extend(f"after the write: {r}" for r in authority["refusals"])
+    if problems:
+        return ["code that ran during the write touched the change log or its authority; nothing was written",
+                *problems]
+    return []
+
+
 def find_blockers(conn: Connection) -> list[dict[str, Any]]:
     """Other sessions that would make a write wait, or that a write would queue behind."""
     return [dict(r) for r in conn.execute(BLOCKERS_SQL, {"key": ADVISORY_LOCK_KEY}).mappings()]
@@ -1265,7 +1613,8 @@ SELECT id AS feature_id, name, model_eligible AS old_eligible, (name = ANY(:enab
 FROM feature_registry
 WHERE deprecated_at IS NULL
   AND ((name = ANY(:enable) AND model_eligible IS DISTINCT FROM TRUE)
-    OR ((name LIKE :prefix OR name = ANY(:disable)) AND model_eligible IS DISTINCT FROM FALSE))
+    OR (((CAST(:prefix AS text) IS NOT NULL AND name LIKE CAST(:prefix AS text)) OR name = ANY(:disable))
+        AND model_eligible IS DISTINCT FROM FALSE))
 ORDER BY id
 """)
 
@@ -1276,7 +1625,8 @@ WITH targets AS (
     FROM feature_registry
     WHERE deprecated_at IS NULL
       AND ((name = ANY(:enable) AND model_eligible IS DISTINCT FROM TRUE)
-        OR ((name LIKE :prefix OR name = ANY(:disable)) AND model_eligible IS DISTINCT FROM FALSE))
+        OR (((CAST(:prefix AS text) IS NOT NULL AND name LIKE CAST(:prefix AS text)) OR name = ANY(:disable))
+            AND model_eligible IS DISTINCT FROM FALSE))
     FOR UPDATE
 ), recorded AS (
     INSERT INTO feature_eligibility_changes
@@ -1306,7 +1656,10 @@ def planned_changes(conn: Connection, plan: Plan = PLAN) -> list[dict[str, Any]]
 
 
 def _plan_params(plan: Plan) -> dict[str, Any]:
-    return {"enable": list(plan.enable), "disable": list(plan.disable), "prefix": plan.disable_prefix + "%"}
+    if plan.disable_prefix is not None and not plan.disable_prefix:
+        raise ValueError(f"plan {plan.name}: an empty disable_prefix would match every feature; use None")
+    prefix = None if plan.disable_prefix is None else plan.disable_prefix + "%"
+    return {"enable": list(plan.enable), "disable": list(plan.disable), "prefix": prefix}
 
 
 def apply_plan(conn: Connection, change_set: uuid.UUID, plan: Plan = PLAN) -> list[dict[str, Any]]:
@@ -1471,14 +1824,8 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 would_refuse.append(reason)
             if write:
                 conn.execute(LOCK_SQL, {"key": ADVISORY_LOCK_KEY})
-            authority = check_authority(conn, app_role)
-            report["authority"] = authority
-            if write and not authority["ok"]:
-                raise Refused(authority["refusals"])
-            would_refuse += authority["refusals"]
-            if not authority["change_log_exists"]:
-                raise Refused(authority["refusals"])
-            if write:
+                # The approved backend and relations come first, so the check, the lock and the write all name
+                # the same two relations.
                 assert approval is not None  # nosec B101 - checked above
                 if backend.get("in_recovery"):
                     raise Refused(["the database is in recovery (a standby); nothing was written"])
@@ -1489,6 +1836,22 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 pinned = pin_relations(conn, approval.backend)
                 if pinned:
                     raise Refused(pinned)
+                # A first look decides whether this role may lock both tables; the check that counts runs below,
+                # under the lock, which is held to the commit so the state checked is the state written under.
+                if check_authority(conn, app_role)["ok"]:
+                    conn.execute(AUTHORITY_LOCK_SQL)
+                    moved = relations_drift(conn, approval.backend["relations"], "after locking both tables")
+                    if moved:
+                        raise Refused(moved)
+            authority = check_authority(conn, app_role)
+            report["authority"] = authority
+            if write and not authority["ok"]:
+                raise Refused(authority["refusals"])
+            would_refuse += authority["refusals"]
+            if not authority["change_log_exists"]:
+                raise Refused(authority["refusals"])
+            if write:
+                assert approval is not None  # nosec B101 - checked above
                 if conn.execute(CHANGE_SET_USED_SQL, {"change_set": str(approval.change_set)}).first():
                     raise Refused([f"change set {approval.change_set} is already recorded: an approved receipt "
                                    "writes once (run a new dry run)"])
@@ -1504,7 +1867,12 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                         raise Refused(["the rows the plan would change differ from the approved receipt's; "
                                        "nothing was written (run a new dry run)", *drift])
                     held.enter_context(boundary.hold())
+                    before = log_state(conn)
                     changes = apply_plan(conn, approval.change_set, plan)
+                    tampered = log_tampering(conn, before, approval.change_set, changes, app_role,
+                                             approval.backend, action="apply", plan=plan.name)
+                    if tampered:
+                        raise Refused(tampered)
                     drift = divergences(approved, _by_feature(changes), "planned_changes")
                     if drift:  # a row changed between the check and the locked update: roll the whole set back
                         raise Refused(["the rows changed while the apply ran; nothing was written", *drift])
@@ -1526,7 +1894,12 @@ def run(engine: Engine, *, write: bool, rollback_of: Optional[uuid.UUID] = None,
                 else:
                     assert approval is not None and boundary is not None  # nosec B101 - checked above
                     held.enter_context(boundary.hold())
+                    before = log_state(conn)
                     restored = apply_rollback(conn, rollback_of, approval.change_set, approval.changes)
+                    tampered = log_tampering(conn, before, approval.change_set, restored, app_role,
+                                             approval.backend, action="rollback", rolls_back=rollback_of)
+                    if tampered:
+                        raise Refused(tampered)
                     late = boundary.recheck()
                     if late:
                         raise Refused(["the rollback's re-check right before the commit refused it; nothing was "
@@ -1587,8 +1960,8 @@ def _boot_or_none(probes: Probes) -> Optional[str]:
 
 
 def _refused_before_connecting(mode: str, refusals: list[str], database: str, approved: Optional[Path],
-                               **extra: Any) -> int:
-    report = {"mode": mode, "plan": PLAN.name, "status": "refused", "refusals": refusals,
+                               plan: Plan = PLAN, **extra: Any) -> int:
+    report = {"mode": mode, "plan": plan.name, "status": "refused", "refusals": refusals,
               "writes_to_database": False, **extra,
               "approved_receipt": None if approved is None else str(approved), "database": database}
     print(json.dumps(report, indent=2, default=str))
@@ -1596,15 +1969,15 @@ def _refused_before_connecting(mode: str, refusals: list[str], database: str, ap
 
 
 def write_boundary(receipt: dict[str, Any], code_roots: Sequence[Path], database: str,
-                   probes: Probes) -> WriteBoundary:
+                   probes: Probes, plan: Plan = PLAN) -> WriteBoundary:
     """The apply's write boundary for ``receipt``: hold its deploy locks, then collect the evidence again and
     compare it with the receipt (and its age) right before the commit."""
     locks = tuple(receipt.get("deploy_locks") or ())
 
     def recheck() -> list[str]:
         live = deployed_prerequisites(code_roots, probes=probes)
-        return list(live["refusals"]) + evidence_drift(receipt, live, database) + _age_refusals(receipt,
-                                                                                                probes.now())
+        return list(live["refusals"]) + evidence_drift(receipt, live, database, plan) + _age_refusals(
+            receipt, probes.now())
 
     return WriteBoundary(hold=lambda: hold_deploy_locks(locks, probes.deploy_lock), recheck=recheck, locks=locks)
 
@@ -1620,6 +1993,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="write (default: dry run); with --rollback, roll back")
     ap.add_argument("--rollback", type=uuid.UUID, metavar="CHANGE_SET", help="roll back this change set")
+    ap.add_argument("--plan", choices=sorted(PLANS), default=None,
+                    help=f"which flags to change (default {PLAN.name}); the receipt names it")
     ap.add_argument("--code-root", type=Path, action="append", default=[],
                     help="another deployed code tree the prerequisite gate must also find (repeatable)")
     ap.add_argument("--receipt-out", type=Path, metavar="FILE",
@@ -1641,6 +2016,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("--approved-receipt and --approved-receipt-sha256 belong to --apply")
     if args.rollback and args.code_root:
         ap.error("--code-root belongs to the plan: a rollback does not check the deployed code")
+    if args.rollback and args.plan:
+        ap.error("--plan belongs to an apply: a rollback restores the change set it names")
+    plan = PLANS[args.plan] if args.plan else PLAN
 
     db_url = os.environ.get(args.db_url_env)
     if not db_url:
@@ -1659,17 +2037,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     receipt = None
     if args.apply:
         receipt, receipt_refusals = verify_receipt(args.approved_receipt, args.approved_receipt_sha256, gate,
-                                                   database, probes.now())
+                                                   database, probes.now(), plan)
         refusals = list(gate["refusals"]) + receipt_refusals
         if refusals:  # refused before any connection is opened
-            return _refused_before_connecting("apply", refusals, database, args.approved_receipt, prerequisites=gate)
+            return _refused_before_connecting("apply", refusals, database, args.approved_receipt, plan,
+                                              prerequisites=gate)
     engine = create_engine(db_url, pool_pre_ping=True)
     try:
         if receipt is not None:
-            report = run(engine, write=True, prerequisites=gate, approval=Approval.from_receipt(receipt),
-                         boundary=write_boundary(receipt, args.code_root, database, probes), **timeouts)
+            report = run(engine, write=True, prerequisites=gate, approval=Approval.from_receipt(receipt), plan=plan,
+                         boundary=write_boundary(receipt, args.code_root, database, probes, plan), **timeouts)
         else:
-            report = run(engine, write=False, prerequisites=gate, **timeouts)
+            report = run(engine, write=False, prerequisites=gate, plan=plan, **timeouts)
     finally:
         engine.dispose()
     report["database"] = database
@@ -1679,7 +2058,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         planned = report.get("changes") if report.get("status") == "dry_run" else None
         new_receipt = build_receipt(gate, planned, database, backend=report.get("backend"),
-                                    change_set=str(uuid.uuid4()))
+                                    change_set=str(uuid.uuid4()), plan=plan)
         _emit_receipt(report, new_receipt, args.receipt_out)
     print(json.dumps(report, indent=2, default=str))
     return 2 if report["status"] == "refused" else 0

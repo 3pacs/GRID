@@ -1009,3 +1009,429 @@ def test_downgrade_refuses_once_an_apply_recorded_a_set(db):
     with pytest.raises(DBAPIError, match="downgrade refused"):
         _migrate(db.owner, "downgrade")
     assert _set(db.admin, applied["change_set"]) == FIRST_SET
+
+
+# ── the narrow plan: the owner's three (vault D-0260, 2026-12-22) ──────────────────────────────────────────
+
+THREE_SET = [(1, "yld_curve_2s10s", False, True), (11, "vix_spot", False, True), (14, "dxy_index", False, True)]
+
+
+def _add_dxy(db: Db) -> None:
+    with db.app.begin() as conn:
+        conn.execute(text("INSERT INTO feature_registry (id, name, model_eligible) VALUES (14, 'dxy_index', FALSE)"))
+
+
+def test_the_three_plan_changes_exactly_the_three_and_turns_nothing_off(db):
+    _migrate(db.owner)
+    _add_dxy(db)
+    with db.owner.connect() as conn:
+        assert _changes({"changes": elig.planned_changes(conn, elig.REGIME_THREE_ON)}) == THREE_SET
+    before = _flags(db.admin)
+    with db.owner.connect() as conn:
+        approved = elig.planned_changes(conn, elig.REGIME_THREE_ON)
+    report = elig.run(db.owner, write=True, prerequisites=PASSING_GATE, plan=elig.REGIME_THREE_ON,
+                      approval=_approval(db.owner, approved), boundary=OPEN_BOUNDARY)
+    assert report["status"] == "applied" and report["plan"] == "regime_three_on_20261222"
+    assert _set(db.admin, report["change_set"]) == THREE_SET
+    after = _flags(db.admin)
+    assert {n for n in after if after[n] != before[n]} == {"yld_curve_2s10s", "vix_spot", "dxy_index"}
+    assert after["lunar_phase"] is True and after["ephemeris_sun_lon"] is True   # nothing turned off
+    assert {r.plan for r in _log(db.admin)} == {"regime_three_on_20261222"}
+
+
+def test_the_three_plan_owner_flow_and_a_receipt_crossing_plans_refuses(db, owner_flow, capsys):
+    fake, receipt_file, _, _ = owner_flow
+    _add_dxy(db)
+    assert elig.main(["--plan", "regime_three_on_20261222", "--db-url-env", "ELIG_TEST_DB_URL",
+                      "--receipt-out", str(receipt_file)]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["plan"] == dry["receipt"]["plan"] == "regime_three_on_20261222"
+    assert _changes({"changes": dry["receipt"]["planned_changes"]}) == THREE_SET
+
+    # the same receipt under the default plan: refused before connecting, nothing written
+    code = elig.main(["--apply", "--approved-receipt", str(receipt_file), "--approved-receipt-sha256",
+                      dry["receipt_sha256"], "--db-url-env", "ELIG_TEST_DB_URL"])
+    crossed = json.loads(capsys.readouterr().out)
+    assert code == 2 and crossed["plan"] == elig.PLAN.name
+    assert any("['plan']: approved 'regime_three_on_20261222', now 'core_on_astro_off_20261122'" in r
+               for r in crossed["refusals"])
+    assert _log(db.admin) == []
+
+    fake.now += timedelta(minutes=5)
+    code = elig.main(["--plan", "regime_three_on_20261222", "--apply", "--approved-receipt", str(receipt_file),
+                      "--approved-receipt-sha256", dry["receipt_sha256"], "--db-url-env", "ELIG_TEST_DB_URL"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 0 and report["status"] == "applied"
+    assert _set(db.admin, report["change_set"]) == THREE_SET
+
+
+def test_an_app_function_in_a_registry_check_refuses_every_write(db):
+    """Not only triggers: an UPDATE of feature_registry evaluates its CHECK constraints in the operator's session,
+    which can write pre-images, so a CHECK that calls a function the application role controls refuses."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_ok(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_check CHECK (app_ok(model_eligible))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    deps = report["authority"]["app_controlled_dependencies"]
+    assert [(d["table_name"], d["kind"], d["function_name"]) for d in deps] == [
+        ("feature_registry", "constraint", "app_ok(boolean)")]
+    assert any("use a function, operator" in r for r in report["refusals"])
+
+
+def test_an_app_function_in_a_registry_index_refuses_every_write(db):
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_key(text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1'")
+    _as_app(db, "CREATE INDEX app_idx ON feature_registry (app_key(name))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused"
+    assert [d["kind"] for d in report["authority"]["app_controlled_dependencies"]] == ["index"]
+
+
+def test_an_app_function_in_a_trigger_when_clause_refuses_every_write(db):
+    """The trigger's own function is a built-in-safe one the owner wrote; only its WHEN clause calls the app's."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_when(boolean) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE FUNCTION admin_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$"))
+    _as_app(db, "CREATE TRIGGER app_when_trg BEFORE UPDATE ON feature_registry FOR EACH ROW "
+                "WHEN (app_when(NEW.model_eligible)) EXECUTE FUNCTION admin_noop()")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["app_controlled_triggers"] == []      # its action function is not the app's
+    assert [(d["kind"], d["function_name"]) for d in report["authority"]["app_controlled_dependencies"]] == [
+        ("trigger", "app_when(boolean)")]
+
+
+def test_an_app_operator_in_a_registry_index_refuses_every_write(db):
+    """Transitive: the index names only an operator; the operator runs the app's function."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_cat(text, text) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1 || $2'")
+    _as_app(db, "CREATE OPERATOR ||| (LEFTARG = text, RIGHTARG = text, FUNCTION = app_cat)")
+    _as_app(db, "CREATE INDEX app_op_idx ON feature_registry ((name ||| 'x'))")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    found = {d["function_name"] for d in report["authority"]["app_controlled_dependencies"]}
+    assert "app_cat(text,text)" in found and any(f.startswith("operator ") for f in found)
+
+
+def test_an_app_function_in_a_superuser_domain_check_refuses_every_write(db):
+    """Transitive: the column's domain belongs to the superuser, but its CHECK calls the app's function."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE FUNCTION app_dom_ok(text) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT true'")
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE DOMAIN admin_note AS text CHECK (app_dom_ok(VALUE))"))
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN app_note admin_note")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [(d["kind"], d["function_name"]) for d in report["authority"]["app_controlled_dependencies"]] == [
+        ("column type", "app_dom_ok(text)")]
+
+
+def test_a_write_checks_authority_under_a_lock_held_to_the_commit(db, monkeypatch):
+    """No constraint, index, trigger, rule or policy can be added between the authority check and the commit."""
+    _migrate(db.owner)
+    _as_app(db, "SELECT 1")
+    real = elig.check_authority
+    seen: list[set[str]] = []
+
+    def watching(conn, app_role=None):
+        seen.append({r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+            "WHERE l.pid = pg_backend_pid() AND l.mode = 'ShareRowExclusiveLock'"))})
+        return real(conn, app_role)
+
+    monkeypatch.setattr(elig, "check_authority", watching)
+    approved = _planned(db.admin)
+    report = _apply(db.owner, approved)
+    assert report["status"] == "applied"
+    assert seen[-1] == {"feature_registry", "feature_eligibility_changes"}
+
+
+def test_a_child_table_under_the_registry_refuses_every_write(db):
+    """An UPDATE of feature_registry would also reach a child's rows, which no receipt lists."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE TABLE registry_child () INHERITS (feature_registry)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["irregular_tables"] == ["feature_registry"]
+    assert any("outside any inheritance tree" in r for r in report["refusals"])
+
+
+def test_a_log_id_drawn_from_another_sequence_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE SEQUENCE other_ids"))
+        conn.execute(text("ALTER TABLE feature_eligibility_changes ALTER COLUMN id SET DEFAULT nextval('other_ids')"))
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["id_default_foreign_sequences"]
+    assert any("other than its own" in r for r in report["refusals"])
+
+
+def test_a_rule_or_policy_on_the_registry_refuses_every_write(db):
+    """Rules and policies can reach other relations the dependency walk does not follow: neither table may have one."""
+    _migrate(db.owner)
+    _as_app(db, "CREATE TABLE app_audit (id int)")
+    _as_app(db, "CREATE RULE app_rule AS ON UPDATE TO feature_registry DO ALSO INSERT INTO app_audit VALUES (1)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["tables_with_rules_or_policies"] == ["feature_registry"]
+    _as_app(db, "DROP RULE app_rule ON feature_registry")
+    _as_app(db, "CREATE POLICY app_policy ON feature_registry USING (true)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("no rule, policy or row-level security" in r for r in report["refusals"])
+
+
+def _forge(engine: Engine, change_set: str) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (CAST(:cs AS uuid), 'apply', 1, 'forged', "
+                          "false, true, 'p')"), {"cs": change_set})
+
+
+def test_a_row_written_into_the_log_during_the_write_refuses_it(db, monkeypatch):
+    """The outcome check: code that runs inside the UPDATE (whatever the catalog shows) and records an extra
+    pre-image under another change set rolls the whole write back."""
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def sneaky(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'forged', "
+                          "false, true, 'p')"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", sneaky)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and report["writes_to_database"] is False
+    assert any("gained" in r for r in report["refusals"])
+    assert _log(db.admin) == [] and _flags(db.admin) == before
+
+
+def test_an_earlier_row_changed_during_the_write_refuses_it(db, monkeypatch):
+    _migrate(db.owner)
+    _forge(db.admin, str(uuid.uuid4()))
+    real = elig.apply_plan
+
+    def sneaky(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("ALTER TABLE feature_eligibility_changes DISABLE TRIGGER USER"))
+        conn.execute(text("UPDATE feature_eligibility_changes SET plan = 'rewritten' WHERE name = 'forged'"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", sneaky)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused"
+    assert any("rows recorded before this write changed" in r for r in report["refusals"])
+    assert any("triggers or their function changed" in r for r in report["refusals"])
+    assert [r for r in _log(db.admin)] and _flags(db.admin) == before
+    with db.admin.connect() as conn:
+        assert conn.execute(text("SELECT plan FROM feature_eligibility_changes")).scalar_one() == "p"
+
+
+def test_an_app_role_that_can_administer_roles_refuses_every_write(db):
+    """Codex on #1835: CREATEROLE through any role the application role belongs to could grant it the owner."""
+    _migrate(db.owner)
+    admin_role = f"elig_roleadmin_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN CREATEROLE", admin_role)
+        _ddl(conn, "GRANT %I TO %I", admin_role, db.app_role)
+    try:
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and _log(db.admin) == []
+        assert report["authority"]["app_role_admin_via"] == [admin_role]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP ROLE %I", admin_role)
+
+
+def test_a_sql_running_builtin_in_a_registry_check_refuses_every_write(db):
+    """query_to_xml runs the SQL text it is given, which names no function pg_depend could follow."""
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_xml CHECK "
+                "(query_to_xml('SELECT 1', false, false, '') IS NOT NULL)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [(r["table_name"], r["kind"]) for r in report["authority"]["sql_running_expressions"]] == [
+        ("feature_registry", "constraint")]
+
+
+def test_a_deferred_write_into_the_log_is_caught_before_the_commit(db, monkeypatch):
+    """A deferred constraint trigger queued during the write fires before the outcome check, not after it."""
+    _migrate(db.owner)
+    with db.admin.begin() as conn:
+        conn.execute(text("CREATE TABLE side_effects (id int)"))
+        conn.execute(text("CREATE FUNCTION forge_later() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                          "INSERT INTO feature_eligibility_changes (change_set, action, feature_id, name, "
+                          "old_eligible, new_eligible, plan) VALUES (gen_random_uuid(), 'apply', 1, 'forged', "
+                          "false, true, 'p'); RETURN NULL; END $$"))
+        conn.execute(text("CREATE CONSTRAINT TRIGGER forge_later AFTER INSERT ON side_effects "
+                          "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION forge_later()"))
+        conn.execute(text("GRANT INSERT ON side_effects TO PUBLIC"))
+    real = elig.apply_plan
+
+    def queues_a_deferred_write(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("INSERT INTO side_effects VALUES (1)"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", queues_a_deferred_write)
+    before = _flags(db.admin)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and any("gained" in r for r in report["refusals"])
+    assert _log(db.admin) == [] and _flags(db.admin) == before
+
+
+def test_a_search_path_changed_during_the_write_is_pinned_again(db, monkeypatch):
+    """Code run during the write points the session at a shadow schema; the outcome check reads the real log."""
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def shadows(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE TEMP TABLE feature_eligibility_changes (LIKE pg_class)"))  # shadows the log
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", shadows)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("moved the relations" in r for r in report["refusals"])
+
+
+def test_a_new_security_definer_function_of_the_owner_refuses_the_write(db, monkeypatch):
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def plants(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE FUNCTION backdoor() RETURNS void LANGUAGE sql SECURITY DEFINER AS 'SELECT'"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", plants)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("function, relation, role, membership, grant" in r for r in report["refusals"])
+
+
+def test_a_foreign_key_on_model_eligible_refuses_every_write(db):
+    """An ON UPDATE CASCADE key on model_eligible would carry the write into another table and its triggers."""
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_uq UNIQUE (id, model_eligible)")
+    _as_app(db, "CREATE TABLE app_child (fid int, elig boolean, FOREIGN KEY (fid, elig) "
+                "REFERENCES feature_registry (id, model_eligible) ON UPDATE CASCADE)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [k.split(".")[-1] for k in report["authority"]["reaching_foreign_keys"]] == ["app_child_fid_elig_fkey"]
+
+
+def test_a_view_the_operator_creates_during_the_write_refuses_it(db, monkeypatch):
+    _migrate(db.owner)
+    real = elig.apply_plan
+
+    def plants(conn, change_set, plan=elig.PLAN):
+        changed = real(conn, change_set, plan)
+        conn.execute(text("CREATE VIEW log_door AS SELECT * FROM feature_eligibility_changes"))
+        return changed
+
+    monkeypatch.setattr(elig, "apply_plan", plants)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert any("function, relation, role, membership, grant" in r for r in report["refusals"])
+
+
+def test_a_foreign_key_on_a_generated_column_refuses_every_write(db):
+    _migrate(db.owner)
+    _as_app(db, "ALTER TABLE feature_registry ADD COLUMN elig_key text "
+                "GENERATED ALWAYS AS (CASE WHEN model_eligible THEN 'y' ELSE 'n' END) STORED")
+    _as_app(db, "ALTER TABLE feature_registry ADD CONSTRAINT app_gen_uq UNIQUE (id, elig_key)")
+    _as_app(db, "CREATE TABLE app_gen_child (fid int, k text, FOREIGN KEY (fid, k) "
+                "REFERENCES feature_registry (id, elig_key) ON UPDATE CASCADE)")
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert report["authority"]["reaching_foreign_keys"]
+
+
+def test_a_column_grant_or_a_writable_view_for_the_app_role_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        _ddl(conn, "GRANT INSERT (plan) ON feature_eligibility_changes TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and "INSERT" in report["authority"]["app_write_privileges"]
+    with db.owner.begin() as conn:
+        _ddl(conn, "REVOKE INSERT (plan) ON feature_eligibility_changes FROM %I", db.app_role)
+        conn.execute(text("CREATE VIEW log_door AS SELECT * FROM feature_eligibility_changes"))
+        _ddl(conn, "GRANT INSERT ON log_door TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [v.split(".")[-1] for v in report["authority"]["app_writable_views"]] == ["log_door"]
+
+
+def test_a_view_over_a_view_writable_by_the_app_role_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        conn.execute(text("CREATE VIEW log_inner AS SELECT * FROM feature_eligibility_changes"))
+        conn.execute(text("CREATE VIEW log_outer AS SELECT * FROM log_inner"))
+        _ddl(conn, "GRANT INSERT ON log_outer TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [v.split(".")[-1] for v in report["authority"]["app_writable_views"]] == ["log_outer"]
+
+
+def test_a_grant_reachable_only_by_set_role_refuses_every_write(db):
+    """A NOINHERIT membership still lets the application role SET ROLE to the grantee."""
+    _migrate(db.owner)
+    via = f"elig_via_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", via)
+        _ddl(conn, "ALTER ROLE %I NOINHERIT", db.app_role)
+        _ddl(conn, "GRANT %I TO %I", via, db.app_role)
+    try:
+        with db.owner.begin() as conn:
+            _ddl(conn, "GRANT INSERT ON feature_eligibility_changes TO %I", via)
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and "INSERT" in report["authority"]["app_write_privileges"]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "ALTER ROLE %I INHERIT", db.app_role)
+            _ddl(conn, "DROP OWNED BY %I", via)
+            _ddl(conn, "DROP ROLE %I", via)
+
+
+def test_a_definer_function_of_the_owner_the_app_role_can_run_refuses_every_write(db):
+    _migrate(db.owner)
+    with db.owner.begin() as conn:
+        conn.execute(text("CREATE FUNCTION log_door() RETURNS void LANGUAGE sql SECURITY DEFINER AS 'SELECT'"))
+        _ddl(conn, "GRANT EXECUTE ON FUNCTION log_door() TO %I", db.app_role)
+    report = _apply(db.owner)
+    assert report["status"] == "refused" and _log(db.admin) == []
+    assert [f.split(".")[-1] for f in report["authority"]["app_executable_definer_functions"]] == ["log_door()"]
+
+
+def test_a_definer_function_without_execute_but_owned_by_a_view_writer_refuses(db):
+    """Its owner can write only a view over the log, and the application role holds no EXECUTE: a trigger on a
+    table the application role writes would still run it."""
+    _migrate(db.owner)
+    writer = f"elig_writer_{uuid.uuid4().hex[:8]}"
+    with db.admin.begin() as conn:
+        _ddl(conn, "CREATE ROLE %I NOLOGIN", writer)
+    try:
+        with db.owner.begin() as conn:
+            conn.execute(text("CREATE VIEW log_inner AS SELECT * FROM feature_eligibility_changes"))
+            _ddl(conn, "GRANT INSERT ON log_inner TO %I", writer)
+        with db.admin.begin() as conn:
+            conn.execute(text("CREATE FUNCTION via_view() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER "
+                              "AS $$ BEGIN RETURN NEW; END $$"))
+            _ddl(conn, "ALTER FUNCTION via_view() OWNER TO %I", writer)
+            conn.execute(text("REVOKE EXECUTE ON FUNCTION via_view() FROM PUBLIC"))
+        report = _apply(db.owner)
+        assert report["status"] == "refused" and _log(db.admin) == []
+        assert [f.split(".")[-1] for f in report["authority"]["app_executable_definer_functions"]] == ["via_view()"]
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "DROP OWNED BY %I", writer)
+            _ddl(conn, "DROP ROLE %I", writer)
