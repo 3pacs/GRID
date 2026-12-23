@@ -239,7 +239,8 @@ def split_like_jump(series: pd.Series) -> dict[str, Any] | None:
         return None
     hits: list[dict[str, Any]] = []
     for kind, probe in (("split", s), ("reverse_split", 1.0 / s)):
-        for hit in detect_splits(probe.rename(str(series.name or "series"))):
+        # ratios=None: any integer factor, so an uncommon one shows as a basis break.
+        for hit in detect_splits(probe.rename(str(series.name or "series")), ratios=None):
             idx = s.index.get_loc(hit["date"])
             before, after = float(s.iloc[idx - 1]), float(s.iloc[idx])
             observed = before / after if kind == "split" else after / before

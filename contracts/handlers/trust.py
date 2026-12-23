@@ -21,7 +21,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
 
     from contracts.schemas import (
-        EdgeValidated,
         PostmortemCompleted,
         PredictionScored,
         SignalFired,
@@ -38,15 +37,10 @@ _TRUST_REGISTER_MIN_STRENGTH: float = 0.0  # always register
 _BUY_SIGNAL_TYPES: frozenset = frozenset({"BUY", "buy", "LONG", "long"})
 _SELL_SIGNAL_TYPES: frozenset = frozenset({"SELL", "sell", "SHORT", "short"})
 
-_CROSS_LENS_SUPPLY_SHOCK_SOURCE_TYPE: str = "cross_lens_supply_shock"
-
-
-#: Multiplicative trust factor applied to ``cross_lens_supply_shock`` rows
-#: that cite an edge which just turned weak. Mirrors the value used in
-#: ``contracts.handlers.edges`` so a single weak validation produces a
-#: consistent decay across both handlers.
-_WEAK_EDGE_TRUST_FACTOR: float = 0.75
-_MIN_TRUST_FLOOR: float = 0.05
+#: A weak ``EdgeValidated`` lowers cross_lens trust once, in
+#: ``contracts.handlers.edges.on_edge_validated`` (owner decision 2026-12-22).
+#: This module had a second, identical handler on the same route, so one weak
+#: edge cut trust twice (0.80 -> 0.45 instead of 0.60); it was removed.
 
 
 def on_prediction_scored(
@@ -204,66 +198,3 @@ def on_signal_fired(
         s=source, t=ticker, d=direction, x=strength, r=row_id,
     )
 
-
-def on_edge_validated(
-    evt: "EdgeValidated", *, engine: "Engine"
-) -> None:
-    """Bayesian-update cross_lens source trust on weak-edge validations.
-
-    Companion to ``contracts.handlers.edges.on_edge_validated`` which owns
-    the cross_lens *signal* trust downgrade. This handler owns the higher-
-    level *source* trust update: the cross_lens *attribution module*
-    itself loses a small slice of Bayesian credit every time one of its
-    cited edges is empirically weakened.
-
-    Best-effort: any DB failure is logged at ``warning`` and swallowed.
-    """
-    if not getattr(evt, "relationship_weak", False):
-        return
-
-    edge_id = int(getattr(evt, "edge_id", 0) or 0)
-    if edge_id <= 0:
-        return
-
-    correlation = float(getattr(evt, "validation_correlation", 0.0) or 0.0)
-
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text(
-                    """
-                    UPDATE signal_sources AS s
-                    SET trust_score = GREATEST(
-                            :floor,
-                            COALESCE(s.trust_score, 0.5) * :factor
-                        )
-                    WHERE s.source_type = :source_type
-                      AND s.id IN (
-                          SELECT s2.id
-                          FROM signal_sources s2
-                          JOIN supply_shock_attributions a
-                            ON a.signal_source_id = s2.id
-                          WHERE a.edge_id = :eid
-                      )
-                    """
-                ),
-                {
-                    "floor": _MIN_TRUST_FLOOR,
-                    "factor": _WEAK_EDGE_TRUST_FACTOR,
-                    "eid": edge_id,
-                    "source_type": _CROSS_LENS_SUPPLY_SHOCK_SOURCE_TYPE,
-                },
-            )
-            downgraded = getattr(result, "rowcount", 0) or 0
-    except Exception as exc:
-        log.warning(
-            "trust.on_edge_validated(edge_id={eid}): {e}",
-            eid=edge_id, e=str(exc),
-        )
-        return
-
-    log.info(
-        "trust.on_edge_validated: edge={eid} corr={c:+.3f} "
-        "cross_lens_sources_downgraded={n}",
-        eid=edge_id, c=correlation, n=downgraded,
-    )

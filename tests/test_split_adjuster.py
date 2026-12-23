@@ -115,11 +115,10 @@ class TestDetectSplits:
         assert splits[1]["date"] == pd.Timestamp("2022-08-25")
 
     def test_custom_threshold(self) -> None:
-        # With a less aggressive threshold (-0.25), a 30% drop with ratio>=2
-        # would still need round(pre/post)>=2 which needs ~50%+ drop, so a pure
-        # threshold-only event without the ratio still gets filtered.
+        # A custom threshold only changes which drops are looked at; a split
+        # still needs pre/post within 5% of a known ratio (100 / 33.5 = 2.985 -> 3:1).
         prices = _series(
-            ["2024-01-02", "2024-01-03"], [100.0, 30.0]
+            ["2024-01-02", "2024-01-03"], [100.0, 33.5]
         )
         splits = detect_splits(prices, threshold=-0.25)
         assert len(splits) == 1
@@ -391,3 +390,56 @@ class TestComputeRealDrawdown:
         assert out["mom_5d"] == 0
         assert out["mom_30d"] == 0
         assert out["mom_90d"] == 0
+
+
+class TestCrashIsNotASplit:
+    """A 40-48% one-day crash rounds to 2 but matches no split ratio (punch list 2026-12-22)."""
+
+    def test_44_percent_crash_is_not_a_split(self) -> None:
+        prices = _series(
+            ["2024-01-02", "2024-01-03", "2024-01-04", "2024-01-05"],
+            [100.0, 56.0, 55.0, 54.0],
+        )
+        assert detect_splits(prices) == []
+
+    def test_crash_keeps_history_unadjusted(self) -> None:
+        prices = _series(
+            ["2024-01-02", "2024-01-03", "2024-01-04"],
+            [100.0, 56.0, 55.0],
+        )
+        assert adjust_splits(prices).tolist() == prices.tolist()
+
+    def test_two_for_one_with_a_same_day_move_is_still_a_split(self) -> None:
+        # 2:1 on a day the stock also rose 3%: pre/post = 100 / 51.5 = 1.94.
+        prices = _series(
+            ["2024-01-02", "2024-01-03", "2024-01-04"],
+            [100.0, 51.5, 52.0],
+        )
+        splits = detect_splits(prices)
+        assert [s["ratio"] for s in splits] == [2]
+
+    def test_twenty_for_one_is_a_split(self) -> None:
+        prices = _series(
+            ["2024-01-02", "2024-01-03", "2024-01-04"],
+            [2000.0, 101.0, 102.0],
+        )
+        assert [s["ratio"] for s in detect_splits(prices)] == [20]
+
+    def test_drop_between_ratios_is_not_a_split(self) -> None:
+        # pre/post = 2.5 sits between 2:1 and 3:1.
+        prices = _series(
+            ["2024-01-02", "2024-01-03", "2024-01-04"],
+            [100.0, 40.0, 40.0],
+        )
+        assert detect_splits(prices) == []
+
+    def test_ratio_without_precedent_is_not_a_split(self) -> None:
+        # 8:1 has no US large-cap precedent in KNOWN_SPLIT_RATIOS.
+        prices = _series(["2024-01-02", "2024-01-03", "2024-01-04"], [800.0, 100.0, 101.0])
+        assert detect_splits(prices) == []
+
+    def test_ratios_none_keeps_any_integer_factor_for_basis_breaks(self) -> None:
+        # intelligence.anomaly_report relies on this to flag a 38x basis break.
+        prices = _series(["2024-01-02", "2024-01-03", "2024-01-04"], [3800.0, 100.0, 101.0])
+        assert detect_splits(prices) == []
+        assert [s["ratio"] for s in detect_splits(prices, ratios=None)] == [38]
