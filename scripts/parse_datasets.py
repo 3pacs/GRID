@@ -39,6 +39,7 @@ from db import get_engine
 from sqlalchemy import text
 from loguru import logger as log
 
+from intelligence.actor_identity import is_placeholder_ticker
 from store.snapshots import ensure_analytical_snapshots_table
 
 
@@ -111,6 +112,12 @@ CREATE INDEX IF NOT EXISTS idx_signal_ticker ON signal_data(ticker);
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def _trade_ticker(trade: dict) -> str:
+    """The trade's ticker, or "" when the source wrote "--", N/A or the like for none."""
+    ticker = trade.get("ticker")
+    return "" if is_placeholder_ticker(ticker) else ticker
+
+
 def _parse_date(s: str, formats: list[str] | None = None) -> Optional[datetime]:
     """Try multiple date formats, return None on failure."""
     if not s or s.strip() in ("", "--", "N/A", "n/a"):
@@ -490,7 +497,7 @@ class DatasetParser:
                 for trade in trades:
                     tx_date = _parse_date(trade.get("transaction_date", ""))
                     senator = trade.get("senator", "unknown")
-                    ticker = trade.get("ticker", "")
+                    ticker = _trade_ticker(trade)
                     tx_type = trade.get("type", "")
                     amount_str = trade.get("amount", "")
                     lo, hi = _parse_amount_range(amount_str)
@@ -584,7 +591,7 @@ class DatasetParser:
                                        trade.get("disclosure_date", ""))
                         )
                         rep = trade.get("representative", trade.get("name", "unknown"))
-                        ticker = trade.get("ticker", "")
+                        ticker = _trade_ticker(trade)
                         tx_type = trade.get("type", trade.get("transaction_type", ""))
                         amount_str = trade.get("amount", "")
                         lo, hi = _parse_amount_range(amount_str)

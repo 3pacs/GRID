@@ -53,7 +53,7 @@ def test_a_printed_retry_line_runs_the_same_window(calls, capsys):
 @pytest.mark.unit
 def test_a_printed_retry_line_keeps_the_filters_of_the_failed_run(calls, capsys):
     argv = ["--since", "2026-04-04", "--until", "2026-04-05", "--obs-since", "2026-03-26",
-            "--series-id", "CBOE:SKEW", "--series-id", "two words", "--dry-run"]
+            "--series-id", "CBOE:SKEW", "--series-id", "two words", "--dry-run", "--workers", "1"]
     assert main(argv) == 1
     line = next(ln for ln in capsys.readouterr().out.splitlines() if "RETRY:" in ln)
     retry = shlex.split(line.split("RETRY:")[1].split("   (")[0])
@@ -65,6 +65,7 @@ def test_a_printed_retry_line_keeps_the_filters_of_the_failed_run(calls, capsys)
     assert retried["series_ids"] == ["CBOE:SKEW", "two words"]
     assert retried["obs_since"] == date(2026, 3, 26)
     assert retried["dry_run"] is True
+    assert retried["workers"] == 1
 
 
 @pytest.mark.unit

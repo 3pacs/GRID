@@ -801,6 +801,11 @@ export default function GothamCanvas() {
     const [canvasStatus, setCanvasStatus] = useState(null);
     const nameInputRef = useRef(null);
     const sigmaRef = useRef(null);
+    // One Save at a time. The ref is the guard (set before the first await,
+    // so a second click in the same tick sees it); `saving` only drives the
+    // button's disabled state and label.
+    const saveInFlight = useRef(false);
+    const [saving, setSaving] = useState(false);
 
     // ── Live signal pulses ──
     // Typed contracts (SignalFired, ActorMaterialized, PredictionScored,
@@ -1346,7 +1351,12 @@ export default function GothamCanvas() {
                 {!isMobile && (
                     <button
                         style={S.actionBtn(false)}
+                        disabled={saving}
+                        aria-busy={saving}
                         onClick={async () => {
+                            if (saveInFlight.current) return;
+                            saveInFlight.current = true;
+                            setSaving(true);
                             try {
                                 const state = useCanvasStore.getState();
                                 const graphState = state.graph.export();
@@ -1374,11 +1384,14 @@ export default function GothamCanvas() {
                                     type: 'error',
                                     message: `Save failed. Your canvas changes were not persisted: ${apiErrorMessage(e)}`,
                                 });
+                            } finally {
+                                saveInFlight.current = false;
+                                setSaving(false);
                             }
                         }}
                     >
                         <Save size={13} />
-                        Save
+                        {saving ? 'Saving…' : 'Save'}
                     </button>
                 )}
 

@@ -386,3 +386,26 @@ def test_ensure_table_reports_unusable_when_select_fails_and_does_not_cache() ->
     # Not cached -> retried next time (e.g. after the migration runs).
     eng.fail_select = False
     assert sr.ensure_sponsor_map_table(eng) is True
+
+
+def test_a_failed_sec_download_is_retried_later_not_never(monkeypatch):
+    """One failure used to leave a scheduler process without any CIK until it restarted."""
+    sr.clear_caches()
+    clock, calls = [1000.0], []
+
+    def get(*args, **kwargs):
+        calls.append(clock[0])
+        if len(calls) == 1:
+            raise ConnectionError("down")
+        return MagicMock(json=lambda: {"0": {"cik_str": 1, "ticker": "ACME", "title": "Acme Inc"}})
+
+    monkeypatch.setattr(sr.requests, "get", get)
+    monkeypatch.setattr(sr.time, "monotonic", lambda: clock[0])
+    assert sr.sec_cik_for_ticker("ACME") is None
+    assert sr.sec_cik_for_ticker("ACME") is None and len(calls) == 1  # not on every call
+    clock[0] += sr.SEC_RETRY_S
+    assert sr.sec_cik_for_ticker("ACME") == "0000000001"
+    clock[0] += sr.SEC_RETRY_S
+    sr.sec_ticker_set()
+    assert len(calls) == 2
+    sr.clear_caches()

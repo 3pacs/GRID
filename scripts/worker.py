@@ -63,6 +63,12 @@ except ImportError:  # pragma: no cover - exercised on lightweight edge nodes
 
     log = _LoggerAdapter(_base_logger)
 
+from utils.coordinator_auth import request_kwargs as _coordinator_request_kwargs
+
+#: ``{"auth": signer}`` when this process has a coordinator key, else ``{}``
+#: (docs/security/compute-coordinator-auth.md). Built once: a half-set key fails at start.
+COORDINATOR_AUTH = _coordinator_request_kwargs()
+
 DEFAULT_COORDINATOR = "http://100.75.185.36:8100"
 HEARTBEAT_INTERVAL = 30  # seconds
 POLL_INTERVAL = 5        # seconds between job checks
@@ -431,6 +437,7 @@ def send_heartbeat(coordinator, worker_id, active_jobs=0):
             f"{coordinator}/workers/{worker_id}/heartbeat",
             params={"active_jobs": active_jobs},
             timeout=5,
+            **COORDINATOR_AUTH,
         )
         r.raise_for_status()
         return True
@@ -445,7 +452,7 @@ def claim_next_job(coordinator, worker_id, gpu_available, ollama_available, excl
         "gpu_available": gpu_available,
         "ollama_available": ollama_available,
         "exclude_types": exclude_types,
-    }, timeout=10)
+    }, timeout=10, **COORDINATOR_AUTH)
     r.raise_for_status()
     return r.json()
 
@@ -467,7 +474,7 @@ def job_already_recorded(coordinator, job_id):
     usually means the first report landed and the retry is redundant.
     """
     try:
-        r = requests.get(f"{coordinator}/jobs/{job_id}", timeout=10)
+        r = requests.get(f"{coordinator}/jobs/{job_id}", timeout=10, **COORDINATOR_AUTH)
         r.raise_for_status()
         state = str((r.json() or {}).get("state", "")).upper()
         return state in TERMINAL_JOB_STATES
@@ -481,7 +488,7 @@ def run_claimed_job(job, coordinator, worker_id):
 
     try:
         requests.post(f"{coordinator}/jobs/{job_id}/start",
-                      params={"worker_id": worker_id}, timeout=10)
+                      params={"worker_id": worker_id}, timeout=10, **COORDINATOR_AUTH)
     except Exception as exc:
         log.warning("Failed to mark job #{j} as started: {e}", j=job_id, e=exc)
 
@@ -505,7 +512,7 @@ def run_claimed_job(job, coordinator, worker_id):
     for attempt in range(1, 4):
         try:
             r = requests.post(f"{coordinator}/jobs/{job_id}/complete", json=payload,
-                              timeout=COMPLETE_TIMEOUT_S)
+                              timeout=COMPLETE_TIMEOUT_S, **COORDINATOR_AUTH)
             r.raise_for_status()
             reported = True
             break
@@ -1133,7 +1140,7 @@ def main():
             "ollama_models": ollama_probe["models"],
             "has_docker": has_docker,
             "max_concurrent": args.max_concurrent,
-        }, timeout=10)
+        }, timeout=10, **COORDINATOR_AUTH)
         r.raise_for_status()
         worker = r.json()
         worker_id = worker["id"]

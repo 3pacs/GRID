@@ -18,6 +18,7 @@ the function body, and the real module pulls in pandas via journal.log.
 from __future__ import annotations
 
 import sys
+import time
 from types import ModuleType
 
 import pytest
@@ -118,6 +119,51 @@ class TestParseAlertIntentNeedsAnAlertRequest:
         assert _parse_alert_intent(question) == {
             "ticker": "NVDA", "direction": "below", "threshold": 150.0,
         }
+
+
+class TestCraftedTextStaysCheap:
+    """A regex search holds the GIL, so a slow one stalls every request in the
+    API process, not only the one that sent the text. Each text here fits the
+    2,000-character question limit and took seconds before the patterns were
+    made linear."""
+
+    @pytest.mark.parametrize(
+        ("check", "text"),
+        [
+            ("_asks_for_alert", "if " * 333 + "tell me" + " " * 990 + "x"),
+            ("_asks_for_alert", "if tell me, " * 80 + " " * 1000 + "x"),
+            ("_looks_like_price_alert", "1" * 800 + "_"),
+        ],
+        ids=["conditions-then-spaces", "tell-me-then-spaces", "digits"],
+    )
+    def test_the_check_takes_no_noticeable_time(self, check, text):
+        start = time.perf_counter()
+        assert getattr(chat_module, check)(text) is False
+        assert time.perf_counter() - start < 0.5
+
+    @pytest.mark.parametrize(
+        ("text", "asks"),
+        [
+            ("if NVDA drops below 150, text me!!", True),
+            ("When it hits 150 let me know right away.", True),
+            ("ok\nif NVDA drops below 150 tell me", True),
+            ("if NVDA drops below 150\ntell me", False),
+            ("tell me, if", False),
+            ("if NVDA drops below 150 tell me why", False),
+        ],
+    )
+    def test_condition_first_requests_read_as_before(self, text, asks):
+        assert chat_module._asks_for_alert(text) is asks
+
+    @pytest.mark.parametrize(
+        ("text", "has_number"),
+        [
+            ("below 150", True), ("$1,250.50", True), ("over 5k", True), ("at 2 M", True),
+            ("the 3rd", False), ("covid19x", False), ("no digits", False),
+        ],
+    )
+    def test_numbers_are_still_recognised(self, text, has_number):
+        assert bool(chat_module._ALERT_NUMBER.search(text)) is has_number
 
 
 # ── compose_layout: exercise the branch that resolves pct -> price ─────────

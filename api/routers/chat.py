@@ -1210,7 +1210,41 @@ def _get_llm_client():
 # unreachable we return None so the caller can tell him honestly the card is
 # busy instead of faking an answer.
 
-_RESILIENT_EXEC = _futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="llm-failover")
+
+class _LLMPoolBusy(RuntimeError):
+    """Every worker of a pool is already waiting on a model."""
+
+
+class _LLMPool:
+    """Worker threads for time-limited LLM calls. It never queues.
+
+    A call that would have to wait for a worker is refused at once: the pool
+    is full because the models are not answering, so the caller's own fallback
+    beats spending its budget in line.
+    """
+
+    def __init__(self, name: str, max_workers: int) -> None:
+        self.name = name
+        self._free = threading.BoundedSemaphore(max_workers)
+        self._exec = _futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=name)
+
+    def call(self, fn, timeout_s: float):
+        if not self._free.acquire(blocking=False):
+            raise _LLMPoolBusy(f"all {self.name} workers are busy")
+        ctx = contextvars.copy_context()
+        try:
+            future = self._exec.submit(ctx.run, fn)
+        except BaseException:
+            self._free.release()
+            raise
+        future.add_done_callback(lambda _done: self._free.release())
+        return future.result(timeout=timeout_s)
+
+
+# Separate pools, so stuck /ask calls cannot take the workers that compose and
+# the streamed verdict fall back on, or the other way round.
+_FAILOVER_POOL = _LLMPool("llm-failover", max_workers=8)
+_ASK_POOL = _LLMPool("llm-ask", max_workers=8)
 
 # Fallback default for the compose LLM budget, used only if settings.py's
 # COMPOSE_LLM_BUDGET_S is somehow missing. See _compose_budget_s().
@@ -1263,12 +1297,23 @@ CARD_BUSY_MESSAGE = (
 )
 
 
-def _call_with_timeout(fn, timeout_s: float):
-    """Run fn() with a wall-clock timeout. On timeout the underlying call is
-    abandoned (left to finish in the background), never cancelled. fn runs in a
-    copy of the caller's context, so its spans stay on the caller's trace."""
-    ctx = contextvars.copy_context()
-    return _RESILIENT_EXEC.submit(ctx.run, fn).result(timeout=timeout_s)
+def _call_with_timeout(fn, timeout_s: float, pool: _LLMPool = _FAILOVER_POOL):
+    """Run fn() with a wall-clock timeout. A thread can't be stopped from
+    outside, so on timeout it is abandoned: fn must end by itself soon after
+    timeout_s (see _chat_with_timeout). fn runs in a copy of the caller's
+    context, so its spans stay on the caller's trace."""
+    return pool.call(fn, timeout_s)
+
+
+def _chat_with_timeout(
+    client, messages, timeout_s: float, pool: _LLMPool = _FAILOVER_POOL, **kwargs: Any,
+):
+    """client.chat() with a wall-clock timeout, passed on to the client as its
+    HTTP timeout so that a timed-out call gives its worker, and the model
+    server's slot, back instead of holding them for the client's own minutes."""
+    if _supports_kwarg(client.chat, "timeout_s"):
+        kwargs["timeout_s"] = timeout_s
+    return _call_with_timeout(lambda: client.chat(messages, **kwargs), timeout_s, pool)
 
 
 def _get_local_oracle():
@@ -1341,9 +1386,8 @@ def _resilient_chat(messages, *, temperature: float = 0.3, num_predict: int = 80
             log.warning("Compose LLM budget ({b}s) exhausted before local attempt could run", b=budget)
         else:
             try:
-                txt = _call_with_timeout(
-                    lambda: local.chat(messages, temperature=temperature, num_predict=num_predict),
-                    remaining,
+                txt = _chat_with_timeout(
+                    local, messages, remaining, temperature=temperature, num_predict=num_predict,
                 )
                 if txt and txt.strip():
                     log.info(
@@ -1363,9 +1407,8 @@ def _resilient_chat(messages, *, temperature: float = 0.3, num_predict: int = 80
             log.warning("Compose LLM budget ({b}s) exhausted before paid fallback {l} could run", b=budget, l=plabel)
             break
         try:
-            txt = _call_with_timeout(
-                lambda p=paid: p.chat(messages, temperature=temperature, num_predict=num_predict),
-                remaining,
+            txt = _chat_with_timeout(
+                paid, messages, remaining, temperature=temperature, num_predict=num_predict,
             )
             if txt and txt.strip():
                 log.info(
@@ -1964,8 +2007,8 @@ def _ask_grid_impl(
             ask_remaining = llm_deadline - time.monotonic()
             if ask_remaining <= 0:
                 raise _futures.TimeoutError
-            answer = _call_with_timeout(
-                lambda: client.chat(messages, **primary_kwargs), ask_remaining,
+            answer = _chat_with_timeout(
+                client, messages, ask_remaining, _ASK_POOL, **primary_kwargs,
             )
             if answer:
                 sources.append(f"llm/{backend}")
@@ -1995,14 +2038,14 @@ def _ask_grid_impl(
                             model="anthropic/claude-opus-4",
                             timeout=120,
                         )
-                        answer_b = _call_with_timeout(
-                            lambda: opus_client.chat(
-                                messages,
-                                temperature=0.3,
-                                num_predict=2000,
-                                extra_metadata=ab_meta_b,
-                            ),
+                        answer_b = _chat_with_timeout(
+                            opus_client,
+                            messages,
                             ab_remaining,
+                            _ASK_POOL,
+                            temperature=0.3,
+                            num_predict=2000,
+                            extra_metadata=ab_meta_b,
                         )
                         model_b = "anthropic/claude-opus-4"
                 except Exception as ab_exc:
@@ -2526,7 +2569,9 @@ def _obvious_capability_gap(question: str) -> tuple[str, str] | None:
 # Price-alert intent: a number/price plus a threshold or notify cue. Used only
 # to STEER routing — when true we skip the capability-gap check and let the
 # planner LLM structure the alert (it maps company names to symbols reliably).
-_ALERT_NUMBER = _re.compile(r"\$?\d[\d,]*\.?\d*\s*[kmKM]?\b")
+# The end of a number is enough to see that there is one. Spelling out its whole
+# shape repeats digits three ways, which takes minutes on a long run of them.
+_ALERT_NUMBER = _re.compile(r"\d[kmKM]?\b")
 _ALERT_THRESHOLD_CUE = _re.compile(
     r"\b(above|below|over|under|hits?|reach(es)?|drops?|falls?|rises?|crosses?|"
     r"goes?\s+(to|above|below|up|down)|gets?\s+(to|above|below)|when\s+it)\b", _re.I)
@@ -2552,19 +2597,32 @@ _ALERT_REQUEST = _re.compile(
     # "tell me when ...", "let me know right away if ..."
     rf"|\b{_ALERT_TELL_ME}\s+(?:right away\s+|immediately\s+)?{_ALERT_WHEN}\b"
     rf"|\b(?:want|need|like)\s+to\s+know\s+{_ALERT_WHEN}\b"
-    # "if Apple hits 250, text me"
-    rf"|\b{_ALERT_WHEN}\b.+\b{_ALERT_TELL_ME}\W*(?:please|right away|immediately)?\W*$"
     # Imperative only: not "Apple Watch", not "what should I watch"
     r"|(?:^|[,;.]|\bplease|\byou|\band)\s*watch\b", _re.I)
+# "if Apple hits 250, text me": two searches, because one pattern for the whole
+# sentence retries every "if" against every "text me" and every space after it.
+_ALERT_CONDITION = _re.compile(rf"\b{_ALERT_WHEN}\b", _re.I)
+_ALERT_ENDS_TELL_ME = _re.compile(
+    rf"\b{_ALERT_TELL_ME}\W*(?:(?:please|right away|immediately)\W*)?$", _re.I)
 # Openers that ask about a move or an alert rather than for one.
 _ALERT_INFO_QUESTION = _re.compile(
     r"^\W*(?:(?:hey|hi|ok|okay|so|and|but)\W+)*"
     r"(?:why|what|how|which|who|where|did|does|is|are|was|were|should|explain|describe)\b", _re.I)
 
 
+def _condition_then_tell_me(q: str) -> bool:
+    """The text ends in "tell me", with an "if" or "when" earlier on that line."""
+    tell_me = _ALERT_ENDS_TELL_ME.search(q)
+    if not tell_me:
+        return False
+    line_start = q.rfind("\n", 0, tell_me.start()) + 1
+    return bool(_ALERT_CONDITION.search(q, line_start, tell_me.start()))
+
+
 def _asks_for_alert(question: str) -> bool:
     q = question or ""
-    return bool(_ALERT_REQUEST.search(q)) and not _ALERT_INFO_QUESTION.search(q)
+    asks = bool(_ALERT_REQUEST.search(q)) or _condition_then_tell_me(q)
+    return asks and not _ALERT_INFO_QUESTION.search(q)
 
 
 # Common names dad would actually type → tickers. Keeps the fast deterministic
@@ -2902,9 +2960,12 @@ def _stream_verdict(messages):
             log.warning("Ask/stream paid budget ({b}s) exhausted before {l} could run", b=_STREAM_PAID_BUDGET_S, l=plabel)
             break
         try:
-            txt = _call_with_timeout(
-                lambda p=paid: p.chat(messages, temperature=0.3, num_predict=2000),
+            txt = _chat_with_timeout(
+                paid,
+                messages,
                 min(remaining, _PAID_CHAT_TIMEOUT_S),
+                temperature=0.3,
+                num_predict=2000,
             )
             if txt and txt.strip():
                 log.info("Verdict via paid model {l} (local card busy)", l=plabel)

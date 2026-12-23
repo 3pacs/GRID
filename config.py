@@ -845,6 +845,13 @@ class Settings(BaseSettings):
     HYPOTHESIS_TRIAL_LEDGER_PATH: str = ""
     HYPOTHESIS_TRIAL_LEDGER_ANCHOR_PATH: str = ""
 
+    # Market-state record's sectors group (market-state/6, #1417,
+    # intelligence/regime/desk_sectors.py): the desk-state SQLite file whose
+    # desk_state table holds the desk-sector-state/1 rows. Opened read-only.
+    # Blank, or a file that is not there -> the group reads unavailable and
+    # the record is still written. Set it in the server's env file only.
+    GRID_DESK_STATE_DB: str = ""
+
     # Hyperliquid perp trading
     HYPERLIQUID_PRIVATE_KEY: str = ""
     HYPERLIQUID_TESTNET: bool = True
@@ -858,6 +865,26 @@ class Settings(BaseSettings):
     # Set true to restore the old order, where OCMRI sat above the Boogerbots
     # band and every Boogerbots job had to declare that it yielded.
     COMPUTE_YIELD_TO_OCMRI: bool = False
+
+    # Compute coordinator sign-in (utils/coordinator_auth.py; design, threat
+    # model and rollout in docs/security/compute-coordinator-auth.md).
+    # off = no checks (behaviour before the design); report = check, count and
+    # log every request but refuse none; enforce = refuse unsigned, mis-signed,
+    # out-of-role and off-network requests. Any other value counts as enforce.
+    COMPUTE_COORDINATOR_AUTH_MODE: str = "off"
+    # Coordinator host only: path to the JSON keyring (owner grid, mode 0600).
+    # Re-read whenever the file changes, so rotating a secret needs no restart.
+    COMPUTE_COORDINATOR_KEYRING: str = ""
+    # Source addresses the coordinator accepts once sign-in is on: loopback and
+    # the tailnet. Plain LAN addresses are refused.
+    COMPUTE_COORDINATOR_ALLOWED_NETWORKS: str = (
+        "127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48"
+    )
+    COMPUTE_COORDINATOR_MAX_SKEW_SECONDS: int = 60
+    # Every caller (worker, producer, assimilator, operator tools): this
+    # process's key id and secret. Empty = send unsigned, as before.
+    COMPUTE_COORDINATOR_KEY_ID: str = ""
+    COMPUTE_COORDINATOR_SECRET: str = ""
 
     # Robinhood crypto trading — official key-signed Crypto Trading API
     # (trading/robinhood.py). Dry-run until ROBINHOOD_LIVE_TRADING=true.

@@ -31,6 +31,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, retry_on_failure
 from ingestion.retired_feeds import QUIVERQUANT, is_retired
+from intelligence.actor_identity import is_placeholder_ticker
 
 # ---- API URLs ----
 _HOUSE_DISC_URL: str = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs"
@@ -373,7 +374,7 @@ class CongressionalTradingPuller(BasePuller):
             # only its lower bound ("1001.0"), so prefer Range.
             amount = rec.get("Range") or rec.get("Amount") or ""
 
-            if not member or not ticker or not txn_type:
+            if not member or is_placeholder_ticker(ticker) or not txn_type:
                 continue
 
             # Determine chamber

@@ -372,6 +372,39 @@ def test_ticker_default_account_size(
 # ── Tests — /top ─────────────────────────────────────────────────────────
 
 
+def test_top_rankings_carry_their_decision_record_ids(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient,
+) -> None:
+    """GRID #1422: the real ranker behind /top puts each ticker's
+    gateway_decision_records id on its row, recorded as api_conviction_top."""
+    import importlib
+    from types import SimpleNamespace
+
+    from intelligence import universe_ranker as ur
+
+    callers: list[str] = []
+
+    def fake(engine: Any, ticker: str, **kw: Any) -> Any:
+        callers.append(kw["caller"])
+        return SimpleNamespace(
+            unified_verdict="medium", trade_ticket=None, stage_errors={},
+            provenance_report=SimpleNamespace(aggregate_conviction=0.9),
+            stress_report=SimpleNamespace(robustness_score=0.8, robustness_label="robust"),
+            decision_record_id=1000 + len(callers), decision_record_error=None,
+        )
+
+    monkeypatch.setattr(importlib.import_module("intelligence.decision_gateway"), "should_i_trade", fake)
+    monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: None)
+    monkeypatch.setattr(ur, "_NAMED_UNIVERSES", {**ur._NAMED_UNIVERSES, "SP500": ("AAA",)})
+    resp = client.get("/api/v1/conviction/top?universe=SP500&k=5&parallel=false")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert callers == ["api_conviction_top"]
+    assert body["top_k"][0]["ticker"] == "AAA" and body["top_k"][0]["decision_record_id"] == 1001
+    assert body["all_rankings"][0]["decision_record_error"] is None
+    assert body["verdict_counts"]["decision_record_ids"] == {"AAA": 1001}
+
+
 def test_top_happy_path(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     """/top?universe=SP500&k=10 returns 200 with universe ranking report."""
     monkeypatch.setattr(
@@ -432,10 +465,19 @@ def test_top_negative_k_validation_error(client: TestClient) -> None:
 # ── Tests — /pair/{long}/{short} ─────────────────────────────────────────
 
 
+def _pair_decision(ticket: Any) -> Any:
+    from intelligence.pair_conviction import PairDecision
+
+    return PairDecision(
+        ticket=ticket, long_decision_record_id=11, short_decision_record_id=None,
+        short_decision_record_error="insert failed: RuntimeError",
+    )
+
+
 def test_pair_happy_path(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
     """/pair/TSM/NVDA returns 200 with a serialized pair ticket."""
     monkeypatch.setattr(
-        conviction_module, "generate_pair_ticket", lambda *a, **k: _ok_pair_ticket()
+        conviction_module, "generate_pair_decision", lambda *a, **k: _pair_decision(_ok_pair_ticket())
     )
 
     resp = client.get("/api/v1/conviction/pair/TSM/NVDA")
@@ -445,12 +487,18 @@ def test_pair_happy_path(monkeypatch: pytest.MonkeyPatch, client: TestClient) ->
     assert body["verdict"] == "medium"
     assert body["long_leg"]["ticker"] == "TSM"
     assert body["short_leg"]["ticker"] == "NVDA"
+    # Each leg's gateway decision record (GRID #1422).
+    assert body["decision_records"] == {
+        "long_decision_record_id": 11, "short_decision_record_id": None,
+        "long_decision_record_error": None, "short_decision_record_error": "insert failed: RuntimeError",
+    }
 
 
 def test_pair_rejection(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    """generate_pair_ticket returning None → 200 with structured reason."""
+    """A refused pair (no ticket) → 200 with structured reason, and still the
+    two legs' decision record ids (GRID #1422)."""
     monkeypatch.setattr(
-        conviction_module, "generate_pair_ticket", lambda *a, **k: None
+        conviction_module, "generate_pair_decision", lambda *a, **k: _pair_decision(None)
     )
 
     resp = client.get("/api/v1/conviction/pair/TSM/NVDA")
@@ -460,6 +508,8 @@ def test_pair_rejection(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> 
     assert "rejected" in body["reason"].lower()
     assert body["long_ticker"] == "TSM"
     assert body["short_ticker"] == "NVDA"
+    assert body["decision_records"]["long_decision_record_id"] == 11
+    assert body["decision_records"]["short_decision_record_error"] == "insert failed: RuntimeError"
 
 
 # ── Tests — /pair/candidates ─────────────────────────────────────────────

@@ -62,7 +62,6 @@ log = logging.getLogger("grid.signals.trial_signal")
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-CT_GOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 SEC_COMPANY_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_UA = "GRID Research grid@stepdad.finance"
 FMP_PROFILE_URL = "https://financialmodelingprep.com/api/v3/profile/{ticker}"
@@ -166,7 +165,8 @@ class SignalResult:
     penalty_factors: dict = field(default_factory=dict)
     # 0-1 score component (min(1, runway_months / 24)); the persisted
     # ``cash_runway_score`` column is NUMERIC(5,4), so months must never land here.
-    cash_runway_score: float = 0.5
+    # None when the runway is unknown; ``red_flags`` then says why.
+    cash_runway_score: Optional[float] = None
 
 
 # ── Sponsor → ticker (moved to grid.signals.sponsor_resolver) ─────────────────
@@ -202,9 +202,10 @@ class TrialGemSignal:
             )
         self.engine = engine
         self._fmp_calls = 0  # FMP budget tracker (per process)
+        self.fetch_incomplete: Optional[str] = None  # why a live fetch stopped early
         self.stats: dict[str, int] = {
             "trials": 0, "skipped_non_industry": 0, "skipped_unresolved": 0,
-            "skipped_cap_gate": 0, "cap_unknown": 0, "scored": 0, "deduped": 0,
+            "skipped_cap_gate": 0, "cap_unknown": 0, "runway_unknown": 0, "scored": 0, "deduped": 0,
         }
 
     def close(self) -> None:
@@ -285,6 +286,14 @@ class TrialGemSignal:
                     signal_type = "WATCHLIST"
                 red_flags.append("market_cap_unknown")
                 penalties["market_cap_unknown"] = 1.0
+            runway_score = score_components.get("cash_runway") if company_data.get("cash_runway_months") else None
+            if company_data.get("no_cash_burn"):
+                runway_score = 1.0  # no burn: the cash doesn't run out, though there is no month count
+            elif runway_score is None:
+                # The total keeps a neutral 0.5 for the component, but storing
+                # that 0.5 as the score read as "12 months of cash" downstream.
+                self.stats["runway_unknown"] += 1
+                red_flags.append(company_data.get("cash_runway_missing") or "cash_runway_unknown")
             confidence = self._compute_confidence(final_score, regime)
             position = self._position_size(final_score, confidence) if signal_type == "BUY" else None
 
@@ -317,7 +326,7 @@ class TrialGemSignal:
                 red_flags              = red_flags,
                 catalysts              = self._extract_catalysts(trial),
                 penalty_factors        = penalties,
-                cash_runway_score      = score_components.get("cash_runway", 0.5),
+                cash_runway_score      = runway_score,
             )
             results.append(result)
 
@@ -325,12 +334,12 @@ class TrialGemSignal:
         self.stats["scored"] = len(results)
         log.info(
             "trial_signal: trials=%d industry=%d resolved=%d scored=%d "
-            "skipped_cap=%d cap_unknown=%d deduped=%d",
+            "skipped_cap=%d cap_unknown=%d runway_unknown=%d deduped=%d",
             self.stats["trials"],
             self.stats["trials"] - self.stats["skipped_non_industry"],
             self.stats["trials"] - self.stats["skipped_non_industry"] - self.stats["skipped_unresolved"],
             self.stats["scored"], self.stats["skipped_cap_gate"],
-            self.stats["cap_unknown"], self.stats["deduped"],
+            self.stats["cap_unknown"], self.stats["runway_unknown"], self.stats["deduped"],
         )
         return results[:top_n]
 
@@ -448,7 +457,9 @@ class TrialGemSignal:
                     "trial_strength_score": r.trial_strength_score,
                     "endpoint_clarity": r.endpoint_clarity, "phase_weight": r.phase_weight,
                     "disease_priority": r.disease_priority_score,
-                    "cash_runway_score": _unit_score(r.cash_runway_score),
+                    "cash_runway_score": (
+                        None if r.cash_runway_score is None else _unit_score(r.cash_runway_score)
+                    ),
                     "penalty_factors": json.dumps(r.penalty_factors),
                     "signal_type": r.signal_type,
                     "regime_at_signal": _storage_regime(r.regime_at_signal),
@@ -508,36 +519,14 @@ class TrialGemSignal:
         return trials
 
     def _fetch_candidates_live(self) -> list[TrialRecord]:
-        """Fetch directly from CT.gov API v2 with pagination."""
-        trials = []
+        """Fetch directly from CT.gov API v2 (the ingestor's bounded fetch)."""
+        from grid.ingestors.trial_ingestor import fetch_active_trials
+
         today = datetime.date.today()
-        params = {
-            "filter.overallStatus": "ACTIVE_NOT_RECRUITING",
-            "filter.advanced": "AREA[Phase](PHASE2 OR PHASE3) AND AREA[StudyType]INTERVENTIONAL",
-            "pageSize": 1000,
-        }
-        next_token = None
-
-        while True:
-            if next_token:
-                params["pageToken"] = next_token
-            try:
-                resp = requests.get(CT_GOV_BASE, params=params, timeout=30)
-                resp.raise_for_status()
-                data = resp.json()
-                studies = data.get("studies", [])
-                for s in studies:
-                    trial = self._parse_study(s, today)
-                    if trial:
-                        trials.append(trial)
-                next_token = data.get("nextPageToken")
-                if not next_token or len(studies) < 1000:
-                    break
-            except Exception as e:
-                log.error(f"CT.gov API error: {e}")
-                break
-
-        return trials
+        studies = fetch_active_trials()
+        self.fetch_incomplete = studies.incomplete
+        parsed = (self._parse_study(s, today) for s in studies)
+        return [t for t in parsed if t]
 
     def _parse_study(self, s: dict, today: datetime.date) -> Optional[TrialRecord]:
         """Parse a CT.gov v2 study JSON into a TrialRecord, applying hard filters."""
@@ -595,7 +584,7 @@ class TrialGemSignal:
             primary_completion=pc_date,
             start_date=start_date,
             why_stopped=None,
-            has_results=bool(s.get("resultsSection")),
+            has_results=bool(s.get("hasResults") or s.get("resultsSection")),
         )
 
     # ── Company data (GRID-first; no paid quote API) ──────────────────────────
@@ -691,6 +680,8 @@ class TrialGemSignal:
             "market_cap_mm": round(mcap_usd / 1e6, 2) if mcap_usd else None,
             "market_cap_source": source,
             "cash_runway_months": runway,
+            "no_cash_burn": profile.get("cash") is not None and profile.get("quarterly_burn") == 0,
+            "cash_runway_missing": None if runway is not None else _runway_missing_reason(profile),
             "pipeline_depth": _int_or_none(profile.get("pipeline_depth")),
             "cash": _pos_float(profile.get("cash")),
             "quarterly_burn": _pos_float(profile.get("quarterly_burn")),
@@ -907,6 +898,17 @@ def _pos_float(value: Any) -> Optional[float]:
     return f
 
 
+def _runway_missing_reason(profile: dict) -> str:
+    """Why ``company_profiles.profile`` gives no cash runway, as a red-flag label."""
+    if not profile.get("enriched_at"):
+        return "cash_runway_unknown_not_enriched"
+    if profile.get("cash") is None:
+        return "cash_runway_unknown_no_cash_figure"
+    if profile.get("quarterly_burn") is None:
+        return "cash_runway_unknown_no_burn_figure"
+    return "cash_runway_unknown_no_cash_figure"
+
+
 def _int_or_none(value: Any) -> Optional[int]:
     try:
         return int(value) if value is not None else None
@@ -991,8 +993,10 @@ def run_daily(engine: Any, top_n: int = RUN_DAILY_TOP_N) -> dict:
         sig = TrialGemSignal(db_config=_db_config_from_engine(engine), engine=engine)
         results = sig.generate(top_n=top_n)
         written = sig.write_to_db(results)
+        incomplete = sig.fetch_incomplete
         counts = {
-            "status": "SUCCESS",
+            "status": ("PARTIAL" if results else "FAILED") if incomplete else "SUCCESS",
+            "fetch_incomplete": incomplete,
             "scored": len(results),
             "written": written,
             "buy": sum(1 for r in results if r.signal_type == "BUY"),

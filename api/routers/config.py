@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from api.auth import require_auth, require_role
 from api.dependencies import get_db_engine
+from api.settings_exposure import redacted_settings
 from config import settings
 
 
@@ -35,43 +36,18 @@ def _build_update_query(
 
 router = APIRouter(prefix="/api/v1/config", tags=["config"])
 
-# Fields that should never be exposed via API
-_SENSITIVE_FIELDS = {
-    "DB_PASSWORD",
-    "FRED_API_KEY",
-    "GRID_MASTER_PASSWORD_HASH",
-    "GRID_JWT_SECRET",
-}
-
 
 @router.get("")
 def get_config(_token: str = Depends(require_auth)) -> dict:
-    """Return current system configuration (non-sensitive fields only)."""
-    config_dict: dict[str, Any] = {}
-    for key, value in settings.model_dump().items():
-        if key.upper() not in _SENSITIVE_FIELDS:
-            config_dict[key] = value
-    return {"config": config_dict}
+    """Return the current settings, with credentials and unreviewed settings masked.
 
-
-@router.put("")
-def update_config(
-    body: dict[str, Any],
-    _token: str = Depends(require_role("admin")),
-) -> dict:
-    """Update system configuration (non-sensitive fields only)."""
-    updated: dict[str, Any] = {}
-    for key, value in body.items():
-        if key.upper() in _SENSITIVE_FIELDS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Cannot update sensitive field: {key}",
-            )
-        if hasattr(settings, key):
-            setattr(settings, key, value)
-            updated[key] = value
-
-    return {"updated": updated}
+    The masking policy is ``api/settings_exposure.py``. The PWA's System page
+    shows this to every signed-in user, so it stays open to contributors.
+    There is no write endpoint here: ``PUT /api/v1/config`` set attributes on
+    the running process's settings without type checks and was removed; the
+    one supported write is ``POST /api/v1/system/settings``.
+    """
+    return {"config": redacted_settings(settings)}
 
 
 @router.get("/sources")

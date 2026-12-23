@@ -483,7 +483,7 @@ def test_a_raising_parse_does_not_abort_the_rest_of_the_batch(
         return outcome
 
     monkeypatch.setattr(assimilator, "parse_response", _parse)
-    monkeypatch.setattr(assimilator, "record_parse_failure", lambda _result_id: 1)
+    monkeypatch.setattr(assimilator, "record_parse_failure", lambda _job_id, _result_id: 1)
     monkeypatch.setattr(assimilator, "store_insight", lambda job, parsed: 77)
 
     result, records = _capture_logs(assimilator.process_completed_jobs)
@@ -505,8 +505,8 @@ def test_a_response_that_never_parses_is_stored_raw_and_escalated_once(
     counted: list[int] = []
     stored: list[dict] = []
 
-    def _count(result_id):
-        counted.append(result_id)
+    def _count(job_id, result_id):
+        counted.append((job_id, result_id))
         return len(counted)
 
     monkeypatch.setattr(assimilator, "MAX_PARSE_ATTEMPTS", 3)
@@ -525,7 +525,7 @@ def test_a_response_that_never_parses_is_stored_raw_and_escalated_once(
     result, records = _capture_logs(assimilator.process_completed_jobs)
 
     assert result == (1, 0)
-    assert counted == [900, 900, 900], "attempts are counted on the response's own row"
+    assert counted == [(42, 900)] * 3, "attempts are counted per response"
     errors = [r for r in records if r["level"].name == "ERROR"]
     assert len(errors) == 1 and "Job #42" in errors[0]["message"]
     assert stored == [{
@@ -545,7 +545,7 @@ def test_an_uncounted_failure_leaves_the_job_for_a_retry(
     assert posted == []
 
 
-def test_record_parse_failure_increments_the_metrics_of_one_result(
+def test_record_parse_failure_counts_outside_the_submitted_result(
     assimilator, coordinator,
 ) -> None:
     coordinator([])
@@ -553,10 +553,13 @@ def test_record_parse_failure_increments_the_metrics_of_one_result(
     cursor = connection.cursor.return_value
     cursor.fetchone.return_value = (4,)
 
-    assert assimilator.record_parse_failure(900) == 4
+    assert assimilator.record_parse_failure(42, 900) == 4
 
-    sql, params = cursor.execute.call_args.args
-    assert sql.startswith("UPDATE compute_results SET metrics = COALESCE(metrics,")
-    assert params == (900,)
+    statements = [call.args for call in cursor.execute.call_args_list]
+    assert not any("compute_results" in sql for sql, _params in statements), (
+        "whoever submits a result writes compute_results, so the count can't live there"
+    )
+    assert [params[0] for _sql, params in statements] == [42, 42]
+    assert all("900" in params[1] for _sql, params in statements)
     connection.commit.assert_called_once_with()
     connection.close.assert_called_once_with()

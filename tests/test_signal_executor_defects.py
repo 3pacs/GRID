@@ -970,9 +970,13 @@ class _CloseConn:
 
     _TRADE = ("s1", "LONG", 100.0, 0.10)
 
-    def __init__(self, *, claim_wins: bool, kill_row: tuple | None = None) -> None:
+    def __init__(
+        self, *, claim_wins: bool, kill_row: tuple | None = None,
+        pnl_pcts: list[float] | None = None,
+    ) -> None:
         self.claim_wins = claim_wins
         self.kill_row = kill_row
+        self.pnl_pcts = pnl_pcts or []
         self.queries: list[tuple[str, dict | None]] = []
 
     def __enter__(self):
@@ -994,6 +998,8 @@ class _CloseConn:
             res.fetchone.return_value = (10_100.0, 10_000.0)
         elif sql.startswith("SELECT total_trades, wins"):
             res.fetchone.return_value = self.kill_row
+        elif sql.startswith("SELECT pnl_pct FROM paper_trades"):
+            res.fetchall.return_value = [(x,) for x in self.pnl_pcts]
         return res
 
 
@@ -1088,8 +1094,12 @@ class TestCodexHold6031218970:
         assert len(counters) == 1
 
     def test_close_trade_reports_a_kill_made_by_its_own_close(self):
-        # 20 trades, 5 wins: the winner's kill check kills the strategy.
-        conn = _CloseConn(claim_wins=True, kill_row=(20, 5, 0.01, -100.0, 9_900.0))
+        # 20 trades with a confidently negative expectancy: the winner's kill
+        # check kills the strategy (win rate alone no longer kills).
+        losing = [0.01 if i % 4 == 0 else -0.02 for i in range(20)]
+        conn = _CloseConn(
+            claim_wins=True, kill_row=(20, 5, 0.01, -100.0, 9_900.0), pnl_pcts=losing,
+        )
         result = _paper_engine_on(conn).close_trade(7, 110.0)
 
         assert result["strategy_killed"] is True

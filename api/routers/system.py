@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.routing import iter_route_contexts
 from loguru import logger as log
 from sqlalchemy import text
@@ -37,6 +38,7 @@ from api.schemas.system import (
     StaleSource,
     SystemStatusResponse,
 )
+from api.settings_exposure import redacted_settings, writable_values
 from ingestion.source_freshness import (
     CATALOG_RUN_ERROR_CHARS,
     CATALOG_RUN_LOOKBACK_DAYS,
@@ -1585,34 +1587,77 @@ def hermes_status(
 
 # ── Settings endpoints ────────────────────────────────────────────
 
-# Secret fields that should be redacted in settings responses
-_SECRET_FIELDS = {
-    "DB_PASSWORD", "FRED_API_KEY", "BLS_API_KEY", "TRADINGVIEW_WEBHOOK_SECRET",
-    "KOSIS_API_KEY", "COMTRADE_API_KEY", "JQUANTS_API_KEY", "JQUANTS_PASSWORD", "USDA_NASS_API_KEY",
-    "NOAA_TOKEN", "EIA_API_KEY", "GDELT_API_KEY", "WORLDNEWS_API_KEY", "NEWSAPI_KEY",
-    "COINGECKO_API_KEY", "ALPHAVANTAGE_API_KEY", "TWELVEDATA_API_KEY",
-    "OPENAI_API_KEY", "GRID_MASTER_PASSWORD_HASH", "GRID_JWT_SECRET",
-    "POLYMARKET_API_KEY", "POLYMARKET_PRIVATE_KEY", "KALSHI_PASSWORD",
-    "AGENTS_OPENAI_API_KEY", "AGENTS_ANTHROPIC_API_KEY",
-    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD",
-}
-
 
 @router.get("/settings")
 def get_settings(
-    _token: str = Depends(require_auth),
+    _token: str = Depends(require_role("admin")),
 ) -> dict:
-    """Return current configuration with secrets redacted."""
+    """Return current configuration, masked by ``api/settings_exposure.py``.
+
+    Admin only: no PWA view reads it; contributors use ``GET /api/v1/config``.
+    """
     from config import settings
 
-    result: dict[str, object] = {}
-    for field_name in settings.model_fields:
-        val = getattr(settings, field_name, None)
-        if field_name.upper() in _SECRET_FIELDS or field_name in _SECRET_FIELDS:
-            result[field_name] = "***" if val else ""
+    return {"settings": redacted_settings(settings)}
+
+
+_ENV_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+#: Characters bash (scripts ``source .env``), systemd ``EnvironmentFile`` and
+#: python-dotenv all read literally. No space, quote, ``$``, backtick,
+#: backslash, ``#``, ``;``, ``&``, ``|``, ``<``, ``>``, parentheses or line break.
+_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@,+=%-]*")
+
+
+def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Split a POST /settings payload into writable ``.env`` lines and refusals.
+
+    An allowlist: a key must be an upper-case declared setting named in
+    ``api.settings_exposure.API_WRITABLE_SETTINGS``, and its value must be one
+    that setting accepts. The settings loader matches ``.env`` names without
+    regard to case, so ``db_password`` or `` DB_PASSWORD`` would otherwise set
+    another field. A value may hold only characters every ``.env`` reader
+    takes literally: several scripts ``source`` the file in bash, where a
+    space, ``$(...)`` or a quote would run or reshape a command, and
+    python-dotenv expands ``${VAR}``, which would copy a secret into a shown
+    field.
+    """
+    from config import settings
+
+    fields = type(settings).model_fields
+    updates: dict[str, str] = {}
+    refused: list[dict[str, str]] = []
+    for key, value in payload.items():
+        if key == "settings":
+            continue
+        if not isinstance(key, str) or not _ENV_KEY_RE.fullmatch(key):
+            refused.append({"key": str(key)[:80], "reason": "not an upper-case setting name"})
+            continue
+        if key not in fields:
+            refused.append({"key": key, "reason": "not a known setting"})
+            continue
+        try:
+            allowed = writable_values(key)
+        except KeyError:
+            refused.append({"key": key, "reason": "not writable through the API"})
+            continue
+        text = "" if value is None else str(value)
+        if not _ENV_VALUE_RE.fullmatch(text):
+            refused.append({
+                "key": key,
+                "reason": "value may hold only letters, digits and _ . / : @ , + = % -",
+            })
+        elif allowed is not None and text not in allowed:
+            refused.append({"key": key, "reason": "value must be one of " + ", ".join(sorted(allowed))})
         else:
-            result[field_name] = val
-    return {"settings": result}
+            updates[key] = text
+    return updates, refused
+
+
+def env_file_path() -> str:
+    """The checkout's ``.env``, which ``POST /settings`` rewrites. Tests point it at a temp file."""
+    return os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
+    )
 
 
 @router.post("/settings")
@@ -1622,18 +1667,18 @@ def update_settings(
 ) -> dict:
     """Update configuration — writes changed values to .env file.
 
-    Only non-secret, non-database fields may be updated via this endpoint.
+    Only the settings in ``api.settings_exposure.API_WRITABLE_SETTINGS`` may be
+    written; any refused key refuses the whole request before ``.env`` is opened.
     Restart is required for changes to take effect.
     """
 
-    blocked = _SECRET_FIELDS | {"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"}
-    updates = {k: v for k, v in payload.items() if k not in blocked and k != "settings"}
-
+    updates, refused = settings_updates(payload)
+    if refused:
+        raise HTTPException(status_code=400, detail={"refused": refused})
     if not updates:
         return {"status": "no_changes", "message": "No updatable fields provided"}
 
-    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
-    env_path = os.path.normpath(env_path)
+    env_path = env_file_path()
 
     # Read existing .env
     existing_lines: list[str] = []

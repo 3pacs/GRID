@@ -428,7 +428,7 @@ describe('GRIDApi', () => {
                 });
 
             await api._fetch('/api/v1/regime/current');
-            await api._fetch('/api/v1/config', { method: 'PUT', body: JSON.stringify({}) });
+            await api._fetch('/api/v1/config/sources/1', { method: 'PUT', body: JSON.stringify({}) });
             const afterMutation = await api._fetch('/api/v1/regime/current');
 
             expect(afterMutation).toEqual({ version: 2 });

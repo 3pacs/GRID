@@ -16,10 +16,13 @@ from __future__ import annotations
 import contextvars
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from types import ModuleType
 from unittest.mock import patch
+
+import pytest
 
 os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("GRID_JWT_SECRET", "test-secret-key-for-testing-only")
@@ -224,6 +227,94 @@ def test_call_with_timeout_keeps_the_callers_context():
         assert chat._call_with_timeout(var.get, 1.0) == "caller"
     finally:
         var.reset(token)
+
+
+# ── Stuck calls must not take workers from other requests ────────────────
+
+
+def _budget_client(seen: list):
+    """A client that records the time limit it is given, like the real ones take."""
+    client = type("FakeClient", (), {})()
+    client.is_available = True
+
+    def _chat(messages, temperature=0.3, num_predict=None, timeout_s=None):
+        seen.append(timeout_s)
+        return "The regime reads neutral on current data."
+
+    client.chat = _chat
+    return client
+
+
+class TestStuckAsksStayContained:
+    def test_stuck_asks_leave_compose_working_and_fail_the_next_ask_at_once(self):
+        release = threading.Event()
+        stuck = type("FakeClient", (), {})()
+        stuck.is_available = True
+        stuck.chat = lambda *a, **k: release.wait(30) and None
+        fast = _fast_client(reply="The regime reads neutral on current data.")
+        try:
+            # More than the pool has workers. Every one of them gives up on
+            # its budget while the model call underneath goes on waiting.
+            for _ in range(9):
+                _ask(stuck, budget_s=0.05)
+
+            with patch.object(chat, "_compose_budget_s", return_value=1.0), \
+                 patch.object(chat, "_get_local_oracle", return_value=(fast, "test-local")), \
+                 patch.object(chat, "_paid_clients", return_value=[]):
+                text, label = chat._resilient_chat([{"role": "user", "content": "hi"}])
+            assert (text, label) == ("The regime reads neutral on current data.", "test-local")
+
+            start = time.monotonic()
+            resp = _ask(fast, budget_s=3.0)
+            assert time.monotonic() - start < 1.0, "waited in line behind the stuck calls"
+            assert resp.sources_used[-1] == "rule_based"
+        finally:
+            release.set()
+
+        # The workers come back once the stuck calls end.
+        deadline = time.monotonic() + 10
+        while (resp := _ask(fast)).sources_used[-1] == "rule_based":
+            assert time.monotonic() < deadline, "a worker was never given back"
+            time.sleep(0.05)
+        assert "llm/test-local" in resp.sources_used
+
+    def test_a_call_that_raises_gives_its_worker_back(self):
+        def _boom():
+            raise ConnectionError("reset")
+
+        for _ in range(20):
+            with pytest.raises(ConnectionError):
+                chat._call_with_timeout(_boom, 1.0)
+
+
+class TestBudgetReachesTheClient:
+    """Without it a timed-out call runs on for the client's own 2-5 minutes."""
+
+    def test_ask(self):
+        seen: list = []
+        _ask(_budget_client(seen), budget_s=5.0)
+        assert len(seen) == 1 and 0 < seen[0] <= 5.0
+
+    def test_compose_local_and_paid(self):
+        seen: list = []
+        empty = _budget_client(seen)
+        inner = empty.chat
+        empty.chat = lambda messages, temperature=0.3, num_predict=None, timeout_s=None: (
+            inner(messages, timeout_s=timeout_s) and ""
+        )
+        with patch.object(chat, "_compose_budget_s", return_value=4.0), \
+             patch.object(chat, "_get_local_oracle", return_value=(empty, "test-local")), \
+             patch.object(chat, "_paid_clients", return_value=[(_budget_client(seen), "openai")]):
+            assert chat._resilient_chat([{"role": "user", "content": "hi"}])[1] == "openai"
+        assert len(seen) == 2 and all(0 < s <= 4.0 for s in seen)
+
+    def test_stream_paid_failover(self):
+        seen: list = []
+        with patch.object(chat, "_STREAM_PAID_BUDGET_S", 3.0), \
+             patch.object(chat, "_get_local_oracle", return_value=(None, None)), \
+             patch.object(chat, "_paid_clients", return_value=[(_budget_client(seen), "openai")]):
+            _drain(chat._stream_verdict([{"role": "user", "content": "hi"}]))
+        assert len(seen) == 1 and 0 < seen[0] <= 3.0
 
 
 # ── _stream_verdict (ask/stream) ─────────────────────────────────────────

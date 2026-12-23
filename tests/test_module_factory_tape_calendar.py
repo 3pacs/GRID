@@ -500,7 +500,7 @@ def test_forward_xnys_part_is_the_live_recorder_manifest_sliced(tmp_path):
 
 
 def test_forward_event_part_extends_without_moving_an_earlier_answer():
-    both = fc.FactoryEvents(pins=fc.EVENT_PINS)
+    both = fc.FactoryEvents(pins=(fc.EVENT_PIN, fc.FORWARD_EVENT_PIN))   # the first forward part alone; 2027: below
     first = fc.FactoryEvents()
     assert first.version == fc.FactoryEvents(pin=fc.EVENT_PIN).version and fc.FORWARD_EVENT_PIN[1] not in first.version
     assert (both.start, both.end) == ("2022-11-01", "2026-12-31")
@@ -558,6 +558,113 @@ def test_event_parts_must_be_contiguous(tmp_path):
     (tmp_path / "gap.json").write_bytes(raw)
     with pytest.raises(ValueError, match="contiguous"):
         fc.FactoryEvents(tmp_path, pins=(fc.EVENT_PIN, ("gap.json", hashlib.sha256(raw).hexdigest())))
+
+
+# ── the 2027-01-01..2027-03-31 forward part (#1310 / #1161; review note 4 on #1842) ──
+
+Q1_SOURCE_GENERATED_AT = "2026-12-22T16:20:31+00:00"   # the snapshot that added BLS's hand-entered 2027 dates (#1842)
+Q1_EVENTS = [
+    ("2027-01-08", "nfp", "2027-01-08T00:00:00-05:00"),
+    ("2027-01-13", "cpi", "2027-01-13T00:00:00-05:00"),
+    ("2027-01-27", "fomc", "2026-12-31T00:00:00-05:00"),
+    ("2027-02-05", "nfp", "2027-02-05T00:00:00-05:00"),
+    ("2027-02-11", "cpi", "2027-02-11T00:00:00-05:00"),
+    ("2027-03-05", "nfp", "2027-03-05T00:00:00-05:00"),
+    ("2027-03-10", "cpi", "2027-03-10T00:00:00-05:00"),
+    ("2027-03-17", "fomc", "2026-12-31T00:00:00-05:00"),
+]
+
+
+def test_2027q1_part_is_pinned_contiguous_and_available_from_its_source_snapshot():
+    assert fc.EVENT_PINS == (fc.EVENT_PIN, fc.FORWARD_EVENT_PIN, fc.FORWARD_EVENT_PIN_2027Q1)
+    raw = (MANIFESTS / fc.FORWARD_EVENT_PIN_2027Q1[0]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == fc.FORWARD_EVENT_PIN_2027Q1[1]
+    doc = json.loads(raw)
+    assert raw == fc.event_manifest_bytes(doc)
+    assert doc["coverage"] == {"start": "2027-01-01", "end": "2027-03-31", "events": ["fomc", "cpi", "nfp"], "complete": True}
+    assert fc.FORWARD_EVENT_PIN_2027Q1[0] == f"factory-events-{doc['coverage']['start']}-{doc['coverage']['end']}.json"
+    prev = json.loads((MANIFESTS / fc.FORWARD_EVENT_PIN[0]).read_bytes())
+    assert date.fromisoformat(doc["coverage"]["start"]) == date.fromisoformat(prev["coverage"]["end"]) + timedelta(days=1)
+    # available_at is the source snapshot's generated_at (the code's default), later than the part before it
+    assert doc["available_at"] == doc["derived_from"]["generated_at"] == Q1_SOURCE_GENERATED_AT
+    assert datetime.fromisoformat(doc["available_at"]) > datetime.fromisoformat(prev["available_at"])
+    assert doc["derived_from"]["path"] == fc.EVENT_SOURCE and "supersedes" not in doc and doc["excluded"] == []
+    assert [(e["day"], e["event"], e["known_at"]) for e in doc["events"]] == Q1_EVENTS
+    assert all(e["time_et"] == fc.EVENT_TIME[e["event"]] for e in doc["events"])
+    # one CPI and one NFP report a month
+    for name in ("cpi", "nfp"):
+        assert [e["day"][:7] for e in doc["events"] if e["event"] == name] == ["2027-01", "2027-02", "2027-03"]
+
+
+def test_2027q1_part_is_derived_from_the_current_source_and_check_finds_no_move():
+    raw = (MANIFESTS / fc.FORWARD_EVENT_PIN_2027Q1[0]).read_bytes()
+    doc = json.loads(raw)
+    src = (ROOT / fc.EVENT_SOURCE).read_bytes()
+    if hashlib.sha256(src).hexdigest() != doc["derived_from"]["sha256"]:
+        pytest.skip("config/econ_release_dates.json was regenerated; check_forward_events compares instead")
+    econ = json.loads(src)
+    sha = doc["derived_from"]["sha256"]
+    assert econ["generated_at"] == Q1_SOURCE_GENERATED_AT
+    assert fc.event_manifest_bytes(fc.derive_forward_events(econ, sha, "2027-01-01", "2027-03-31")) == raw
+    assert fc.forward_event_end_bound(econ) == "2027-11-16"   # the source would allow more; the part stops at Q1
+    assert "2027-03-31" < fc.forward_event_end_bound(econ)
+    # every pinned forward part (2026-11-11..12-31 and this one) still matches the current source
+    assert fc.check_forward_events(econ, sha) == []
+    # a hand-entered date that moves after pinning is reported against this part
+    moved = copy.deepcopy(econ)
+    moved["events"]["cpi"] = sorted([d for d in moved["events"]["cpi"] if d != "2027-02-11"] + ["2027-02-17"])
+    assert [(r["part"], r["event"], r["day"], r["change"]) for r in fc.check_forward_events(moved, sha)] == [
+        (fc.FORWARD_EVENT_PIN_2027Q1[0], "cpi", "2027-02-11", "removed"),
+        (fc.FORWARD_EVENT_PIN_2027Q1[0], "cpi", "2027-02-17", "added"),
+    ]
+
+
+def test_2027q1_part_answers_as_of_and_moves_no_earlier_answer():
+    ev = fc.FactoryEvents(pins=fc.EVENT_PINS)
+    two = fc.FactoryEvents(pins=(fc.EVENT_PIN, fc.FORWARD_EVENT_PIN))
+    assert (ev.start, ev.end) == ("2022-11-01", "2027-03-31")
+    assert fc.FORWARD_EVENT_PIN_2027Q1[1] in ev.version
+
+    def at(s: str) -> datetime:
+        return datetime.fromisoformat(s).replace(tzinfo=ET)
+
+    avail = datetime.fromisoformat(Q1_SOURCE_GENERATED_AT)
+    eps = timedelta(seconds=1)
+    # before its source snapshot existed the part does not answer (strictly after, as known_at)
+    for day in ("2027-01-01", "2027-01-08", "2027-01-27", "2027-03-31"):
+        assert ev.known(day, avail - eps) is None and ev.known(day, avail) is None, day
+    assert ev.known("2027-01-04", avail + eps) == frozenset()
+    # CPI and NFP count from 00:00 ET on their own day; FOMC from 2026-12-31 00:00 ET
+    for day, name, known_at in Q1_EVENTS:
+        k = datetime.fromisoformat(known_at)
+        assert ev.known(day, max(k, avail) + eps) == {name}, day
+        assert ev.known(day, k) == frozenset(), day
+    assert ev.known("2027-01-13", at("2027-01-13T09:00")) == {"cpi"}
+    assert ev.known("2027-01-13", at("2027-01-12T23:59")) == frozenset()
+    assert ev.known("2027-01-27", at("2027-01-04T10:00")) == {"fomc"}
+    assert ev.known("2027-01-27", at("2026-12-30T12:00")) == frozenset()
+    assert ev.known("2027-01-04", at("2027-01-04T10:00")) == frozenset()   # was None before this part
+    assert two.known("2027-01-04", at("2027-01-04T10:00")) is None
+    # past this part: unknown, not quiet
+    assert ev.known("2027-04-01", at("2027-04-01T10:00")) is None
+    assert ev.known("2027-04-02", at("2027-04-02T09:00")) is None
+    # appending the part changes no answer for a day the earlier parts cover, at any of these clocks
+    d = date(2022, 11, 1)
+    while d.isoformat() <= "2026-12-31":
+        for t in (at(f"{d.isoformat()}T00:00"), at(f"{d.isoformat()}T12:00"), avail + eps):
+            assert ev.known(d.isoformat(), t) == two.known(d.isoformat(), t), (d, t)
+        d += timedelta(days=1)
+
+
+def test_2027q1_part_must_be_contiguous(tmp_path):
+    for name, _ in fc.EVENT_PINS:
+        (tmp_path / name).write_bytes((MANIFESTS / name).read_bytes())
+    gap = json.loads((tmp_path / fc.FORWARD_EVENT_PIN_2027Q1[0]).read_bytes())
+    gap["coverage"]["start"] = "2027-01-02"
+    raw = fc.event_manifest_bytes(gap)
+    (tmp_path / "gap.json").write_bytes(raw)
+    with pytest.raises(ValueError, match="contiguous"):
+        fc.FactoryEvents(tmp_path, pins=(fc.EVENT_PIN, fc.FORWARD_EVENT_PIN, ("gap.json", hashlib.sha256(raw).hexdigest())))
 
 
 # ── review of #1293 at 91299cf5 (2026-11-21): as-of availability, corrections, full forward check ──

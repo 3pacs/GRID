@@ -1,0 +1,4 @@
+- 2026-12-23 claude, branch `claude/av-transcript-test-fixed-clock-20261223`, base origin/main (tests only; nothing run on any server):
+  - The `puller` fixture in `tests/test_av_transcript_coverage.py` sets `ingestion.av_transcript_plan.time.time` to a fixed midday (2026-12-22T12:00:00Z). With sleep stubbed, a second run's pacing slot is `now + interval`. Near 00:00 UTC that slot falls on the next day, and `TranscriptState.reserve` refuses it (by design: tomorrow's slot is not charged to today's budget). So `test_per_run_cap_advances_next_run` failed whenever CI reached it just before midnight. It failed the Backend Tests shard on #1882 (job 23:48 to 00:04Z).
+  - Verified: the file passes (56). Moving the fixed clock to 23:59:59Z reproduces the CI failure in exactly that test.
+  - Left: review, CI, merge.

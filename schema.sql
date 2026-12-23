@@ -285,6 +285,102 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_production_per_layer
     ON model_registry (layer)
     WHERE state = 'PRODUCTION';
 
+-- model_registry state changes go through one guarded, logged path (#1308,
+-- migrations/versions/model_reg_transitions_20261222.py). model_registry_transitions is
+-- append-only: one row per state change (from, to, path, operator, reason, gate result, time,
+-- transaction). A state change on model_registry is refused unless the same transaction logged
+-- that edge (governance.registry.ModelRegistry does). New rows are logged as 'created'.
+-- model_id has no foreign key: the history outlives a deleted model row.
+CREATE TABLE IF NOT EXISTS model_registry_transitions (
+    id                BIGSERIAL PRIMARY KEY,
+    model_id          INTEGER NOT NULL,
+    from_state        TEXT,
+    to_state          TEXT NOT NULL CHECK (to_state IN (
+                          'CANDIDATE', 'SHADOW', 'STAGING', 'PRODUCTION', 'FLAGGED', 'RETIRED')),
+    path              TEXT NOT NULL CHECK (path IN (
+                          'transition', 'demotion', 'flag', 'rollback', 'created', 'backfill')),
+    operator          TEXT NOT NULL CHECK (btrim(operator) <> ''),
+    reason            TEXT NOT NULL CHECK (btrim(reason) <> ''),
+    gate_result       JSONB NOT NULL CHECK (jsonb_typeof(gate_result) = 'object'),
+    related_model_id  INTEGER,
+    transitioned_at   TIMESTAMPTZ DEFAULT clock_timestamp(),
+    recorded_at       TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    txid              TEXT NOT NULL DEFAULT (pg_current_xact_id()::text),
+    backfilled        BOOLEAN NOT NULL DEFAULT FALSE,
+    CONSTRAINT model_registry_transitions_edge CHECK (
+        (from_state IS NULL AND path IN ('created', 'backfill'))
+        OR (from_state, to_state) IN (
+            ('CANDIDATE', 'SHADOW'), ('CANDIDATE', 'RETIRED'),
+            ('SHADOW', 'STAGING'), ('SHADOW', 'RETIRED'),
+            ('STAGING', 'PRODUCTION'), ('STAGING', 'RETIRED'),
+            ('PRODUCTION', 'FLAGGED'), ('PRODUCTION', 'RETIRED'), ('PRODUCTION', 'SHADOW'),
+            ('FLAGGED', 'PRODUCTION'), ('FLAGGED', 'RETIRED'))),
+    CONSTRAINT model_registry_transitions_demotion CHECK (
+        (path = 'demotion') = (from_state IS NOT DISTINCT FROM 'PRODUCTION' AND to_state = 'SHADOW')),
+    CONSTRAINT model_registry_transitions_backfill CHECK (backfilled = (path = 'backfill')),
+    CONSTRAINT model_registry_transitions_clock CHECK (backfilled OR transitioned_at IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_registry_transitions_model
+    ON model_registry_transitions (model_id, id);
+
+CREATE OR REPLACE FUNCTION model_registry_transitions_append_only()
+RETURNS TRIGGER AS $$
+BEGIN
+    RAISE EXCEPTION 'model_registry_transitions is append-only: % refused', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION model_registry_guard_state()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.id IS DISTINCT FROM OLD.id THEN
+        RAISE EXCEPTION 'model_registry: id % cannot change', OLD.id;
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state AND NOT EXISTS (
+        SELECT 1 FROM model_registry_transitions t
+         WHERE t.model_id = NEW.id
+           AND t.from_state = OLD.state
+           AND t.to_state = NEW.state
+           AND t.txid = pg_current_xact_id()::text) THEN
+        RAISE EXCEPTION 'model_registry %: state % -> % refused: a state change must be logged in '
+                        'model_registry_transitions in the same transaction (use governance.registry.ModelRegistry)',
+                        OLD.id, OLD.state, NEW.state;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION model_registry_log_insert()
+RETURNS TRIGGER AS $$
+BEGIN
+    INSERT INTO model_registry_transitions
+        (model_id, from_state, to_state, path, operator, reason, gate_result)
+    VALUES
+        (NEW.id, NULL, NEW.state, 'created', 'insert by role ' || current_user,
+         'row created in state ' || NEW.state,
+         jsonb_build_object('passed', NULL, 'gated', false,
+                            'details', jsonb_build_array('created by INSERT; no gate applies')));
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER model_registry_transitions_no_mutation
+    BEFORE UPDATE OR DELETE ON model_registry_transitions
+    FOR EACH ROW EXECUTE FUNCTION model_registry_transitions_append_only();
+
+CREATE OR REPLACE TRIGGER model_registry_transitions_no_truncate
+    BEFORE TRUNCATE ON model_registry_transitions
+    FOR EACH STATEMENT EXECUTE FUNCTION model_registry_transitions_append_only();
+
+CREATE OR REPLACE TRIGGER model_registry_guard_state
+    BEFORE UPDATE ON model_registry
+    FOR EACH ROW EXECUTE FUNCTION model_registry_guard_state();
+
+CREATE OR REPLACE TRIGGER model_registry_log_insert
+    AFTER INSERT ON model_registry
+    FOR EACH ROW EXECUTE FUNCTION model_registry_log_insert();
+
 -- ============================================================
 -- TABLE: validation_results
 -- Stores backtest / walk-forward validation run outputs.

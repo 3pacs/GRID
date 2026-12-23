@@ -715,6 +715,27 @@ _DASHBOARD_CACHE_TTL = 600  # 10 minutes
 _dashboard_cache: TTLCache = TTLCache(ttl=_DASHBOARD_CACHE_TTL, max_size=10)
 
 
+def _measured_trust_scores(sources: list[dict]) -> list[float]:
+    """Trust scores backed by at least one graded outcome, in list order.
+
+    ``intelligence.trust_scorer`` gives every source a numeric prior even when
+    it has no hits and no misses, and the cache can hold a score without
+    counts. Neither is a measurement. A measured score of 0.0 is kept.
+    """
+    measured: list[float] = []
+    for src in sources:
+        score = src.get("trust_score")
+        if score is None:
+            continue
+        try:
+            graded = int(src.get("hit_count")) + int(src.get("miss_count"))
+        except (TypeError, ValueError):
+            continue
+        if graded > 0:
+            measured.append(float(score))
+    return measured
+
+
 def _build_dashboard_snapshot() -> dict[str, Any]:
     """Assemble a unified intelligence snapshot from all subsystems.
 
@@ -773,8 +794,12 @@ def _build_dashboard_snapshot() -> dict[str, Any]:
             "total_tracked": len(all_sources),
         }
 
-        # Confidence contribution: high if many sources, strong convergence
-        scores = [s["trust_score"] for s in top_5 if s.get("trust_score") is not None]
+        # Confidence contribution: high if many sources, strong convergence.
+        # Only measured trust counts: a score with no graded outcomes
+        # (hit_count + miss_count == 0, or counts missing) is the scorer's
+        # prior, not a measurement. Filter the whole ranked list before
+        # taking five, so highly ranked priors cannot push measured rows out.
+        scores = _measured_trust_scores(all_sources)[:5]
         if scores:
             confidence_components.append(sum(scores) / len(scores))
         if convergence:
@@ -1194,7 +1219,7 @@ def _build_globe_data() -> dict[str, Any]:
 
         latest_trade: dict[str, tuple[float, Any]] = {}
         for sid, value, obs_date in trade_rows:
-            # The puller stores 0 when a record carries no value: not a measured zero.
+            # The puller stored 0 for a record without a value until 2026-12-22: not a measured zero.
             if value is not None and float(value) > 0:
                 latest_trade.setdefault(sid, (float(value), obs_date))
 
@@ -1207,8 +1232,9 @@ def _build_globe_data() -> dict[str, Any]:
                 "to": to_id,
                 "type": "trade",
                 "volume": volume,
-                # The stored annual value is one side's total, imports or exports;
-                # the series does not say which, so it has no balance.
+                # The stored annual value is one side's total, imports or exports
+                # (``raw_payload`` says which, for rows stored since 2026-12-22),
+                # so it has no balance.
                 "direction": None,
                 "change_1y": None,
                 "as_of": obs_date.isoformat() if obs_date is not None else None,

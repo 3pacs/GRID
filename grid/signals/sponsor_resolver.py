@@ -56,11 +56,14 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
+from intelligence.actor_identity import is_placeholder_ticker
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 SEC_COMPANY_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_UA = "GRID Research grid@stepdad.finance"
 SEC_TIMEOUT_S = 15
+SEC_RETRY_S = 900                # after a failed download, try again no sooner than this
 
 NEGATIVE_TTL_DAYS = 30           # unresolved (not non_industry) rows are retried after this
 LLM_CONFIDENCE = 0.6
@@ -180,6 +183,7 @@ def is_industry_class(sponsor_class: str | None) -> bool | None:
 # ── SEC company_tickers.json (loaded once per process) ────────────────────────
 
 _SEC_LOADED = False
+_SEC_RETRY_AT = 0.0                           # time.monotonic() before which a failed download is not retried
 _SEC_NAME_TO_TICKER: dict[str, str] = {}      # raw lower-cased SEC title -> ticker
 _SEC_NORM_TO_TICKER: dict[str, str] = {}      # normalised SEC title -> ticker
 _SEC_TICKERS: set[str] = set()
@@ -190,17 +194,20 @@ _SEC_CIK_TITLES: dict[str, set[str]] = {}   # 10-digit CIK -> distinct normalise
 
 def _load_sec_tickers() -> None:
     """Download SEC company_tickers.json once and build the name/ticker/CIK maps."""
-    global _SEC_LOADED
-    if _SEC_LOADED:
+    global _SEC_LOADED, _SEC_RETRY_AT
+    if _SEC_LOADED or time.monotonic() < _SEC_RETRY_AT:
         return
-    _SEC_LOADED = True  # even on failure — do not hammer sec.gov every call
     try:
         resp = requests.get(SEC_COMPANY_TICKERS, headers={"User-Agent": SEC_UA}, timeout=SEC_TIMEOUT_S)
         resp.raise_for_status()
         data = resp.json()
     except Exception as exc:  # noqa: BLE001
+        # Do not hammer sec.gov on every call, but do not stay empty for the
+        # life of a scheduler process either: no map means no CIK for anyone.
+        _SEC_RETRY_AT = time.monotonic() + SEC_RETRY_S
         log.warning("sponsor_resolver: SEC company_tickers.json unavailable: {e}", e=str(exc))
         return
+    _SEC_LOADED = True
     _ingest_sec_payload(data)
     log.info("sponsor_resolver: loaded {n} SEC tickers", n=len(_SEC_TICKERS))
 
@@ -389,7 +396,7 @@ def _profile_name_map(engine: Any) -> dict[str, str]:
             for row in rows:
                 norm = normalize_sponsor_name(row[1])
                 tk = str(row[0] or "").strip().upper()
-                if norm and tk:
+                if norm and not is_placeholder_ticker(tk):
                     out.setdefault(norm, tk)
         except Exception as exc:  # noqa: BLE001
             log.warning("sponsor_resolver: company_profiles names unavailable: {e}", e=str(exc))
@@ -496,6 +503,8 @@ def _cache_get(engine: Any, norm: str) -> ResolvedSponsor | None:
     confidence = float(row[2] or 0.0)
     resolved_at = row[3]
     notes = row[4]
+    if ticker is not None and is_placeholder_ticker(ticker, listed=True):
+        return None  # a stored "NONE" is no answer: resolve again and overwrite it
     if ticker is None and source not in ("non_industry", "curated"):
         # Negative, non-structural answer: retry after the TTL.
         if isinstance(resolved_at, datetime):
@@ -560,15 +569,15 @@ def _parse_llm_ticker(answer: str | None, sec: frozenset[str] | set[str] | None 
         return None
     tokens = [t.strip().strip("$`'\"*.,;:()[]").upper() for t in str(answer).strip().split()]
     tokens = [t for t in tokens if t]
-    if not tokens or tokens[0] == "NONE":
-        return None
+    if not tokens or is_placeholder_ticker(tokens[0]) or "NONE" in tokens:
+        return None  # also "It is NONE": "IT" is a listed ticker
     if sec:
         for t in tokens:
             if t in sec:
                 return t
         return None
     token = tokens[0]
-    if token == "NONE" or not _TICKER_RE.match(token):
+    if not _TICKER_RE.match(token):
         return None
     return token
 
@@ -673,7 +682,7 @@ def resolve_sponsor(
             if reason is None:
                 reason = "sec_ambiguous" if source == "sec_ambiguous" else "unresolved"
 
-    if ticker is not None and not _TICKER_RE.match(ticker):
+    if ticker is not None and (is_placeholder_ticker(ticker, listed=True) or not _TICKER_RE.match(ticker)):
         ticker, source, conf, reason = None, "unresolved", 0.0, "bad_ticker_shape"
 
     result = ResolvedSponsor(ticker, source, conf, reason)
@@ -703,8 +712,9 @@ def resolve_many(
 
 def clear_caches() -> None:
     """Reset every process-level cache (tests)."""
-    global _SEC_LOADED, _SECTOR_NORM_MAP, _PROFILE_NORM_MAP
+    global _SEC_LOADED, _SEC_RETRY_AT, _SECTOR_NORM_MAP, _PROFILE_NORM_MAP
     _SEC_LOADED = False
+    _SEC_RETRY_AT = 0.0
     _SEC_NAME_TO_TICKER.clear()
     _SEC_NORM_TO_TICKER.clear()
     _SEC_TICKERS.clear()

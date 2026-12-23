@@ -1,0 +1,15 @@
+- 2026-12-22 claude, branch `claude/setup-agents-hermes-priority-20261222`, base origin/main 5d5de422 (orchestration and tests; nothing run on any server):
+  - Setup-hunting agents, phase 0, owner decision 2026-12-22: setup work gets the GPUs first. Seven old background types (`deep_forensic`, `sp500_deep_profile`, `panama_papers_research`, `offshore_tier1`–`offshore_tier4`) are enqueued at a new priority 4 (lowest) instead of 3. They are kept; they run only when nothing at priority 1–3 waits. Every other background type stays at 3.
+  - `enqueue` clamps priority to 1–4 (was 1–3). `get_status` reports four priority buckets. The API enqueue model still accepts 1–3 only.
+  - Verified: `tests/test_llm_taskqueue_lowest_priority.py` (new) and `tests/test_llm_taskqueue_background_spread.py` pass locally (29); ruff with CI's rule set is clean.
+  - Left: it takes effect only after grid-hermes runs a release that contains it (Anik's deploy step).
+  - Review of 347c32bc: ACCEPT_WITH_NOTES (fresh-Claude reviewer). Its notes are addressed in the next commit:
+    - The refill now runs when nothing above priority 4 waits, not only when the queue is empty. While lowest work is queued it adds no more lowest work, and the generators run at most once a minute.
+    - The batch is stably sorted by priority before the cut to 200, so priority-3 work is kept and lowest work is dropped first.
+    - New tests cover the cut, the no-duplicates rule, the loop's refill trigger, and the background provider spread for priority 4.
+    - Verified: 33 tests pass locally.
+  - Re-review of 509b3ba3: REQUEST_CHANGES. Priority-4 work never ran when filler batches took over 60 s to drain, because every refill brings priority-3 filler. Fixed in the next commit:
+    - While priority-4 work waits, a refill needs one priority-4 task to have run since the last refill, so each refill cycle gives priority 4 one turn.
+    - A new fake-clock test drives the real `run_forever` with 40 s tasks. It fails on 509b3ba3 (0 priority-4 runs) and passes now.
+    - Verified: 34 tests pass locally.
+  - Non-blocking note kept open: `_gen_from_backlog` marks rows `processing` before the filter and cut. No backlog type is lowest priority today.

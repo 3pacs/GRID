@@ -32,14 +32,33 @@ from typing import Any, Iterator, Optional
 import psycopg2
 import psycopg2.errors
 import psycopg2.extras
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import settings
 from loguru import logger as log
+from utils import coordinator_auth as coord_auth
 
-app = FastAPI(title="GRID Compute Coordinator", version="1.0.0")
+
+async def coordinator_auth_guard(request: Request) -> None:
+    """Sign-in check on every route (docs/security/compute-coordinator-auth.md).
+
+    Returns at once while ``COMPUTE_COORDINATOR_AUTH_MODE`` is ``off`` (the
+    default), so the coordinator behaves exactly as it did without it.
+    """
+    mode = auth_mode()
+    if mode == coord_auth.MODE_OFF:
+        return
+    await check_request_auth(request, mode)
+
+
+app = FastAPI(
+    title="GRID Compute Coordinator",
+    version="1.0.0",
+    dependencies=[Depends(coordinator_auth_guard)],
+)
 
 
 # ── Enums ──────────────────────────────────────────────────────
@@ -740,6 +759,209 @@ def boogerbots_contract_errors(payload: dict[str, Any]) -> list[str]:
     return errors
 
 
+# ── Sign-in (off by default) ───────────────────────────────────
+#
+# Design, threat model and rollout: docs/security/compute-coordinator-auth.md.
+# The verdict comes from utils/coordinator_auth.py; this section applies the
+# mode: off = no checks, report = log and count, refuse nothing, enforce =
+# refuse. The counts are served at GET /auth/report so the operator can see
+# which callers still send unsigned requests before switching to enforce.
+
+def auth_mode() -> str:
+    """Configured mode. An unrecognised value counts as enforce (fail closed)."""
+    raw = str(getattr(settings, "COMPUTE_COORDINATOR_AUTH_MODE", "") or "off").strip().lower()
+    if raw in coord_auth.MODES:
+        return raw
+    _auth_report.warn_once(
+        ("bad-mode", raw),
+        "COMPUTE_COORDINATOR_AUTH_MODE={m!r} is not off/report/enforce; enforcing",
+        m=raw,
+    )
+    return coord_auth.MODE_ENFORCE
+
+
+class _MissingKeyring:
+    def load(self) -> tuple[None, str]:
+        return None, "COMPUTE_COORDINATOR_KEYRING is not set"
+
+
+_auth_lock = threading.Lock()
+_auth_verifier: Optional[coord_auth.Verifier] = None
+
+
+def auth_verifier() -> coord_auth.Verifier:
+    """The process's verifier, built from settings on first use."""
+    global _auth_verifier
+    with _auth_lock:
+        if _auth_verifier is None:
+            path = str(getattr(settings, "COMPUTE_COORDINATOR_KEYRING", "") or "").strip()
+            keyring = coord_auth.KeyringFile(path) if path else _MissingKeyring()
+            networks = coord_auth.parse_networks(str(
+                getattr(settings, "COMPUTE_COORDINATOR_ALLOWED_NETWORKS", "")
+                or coord_auth.DEFAULT_ALLOWED_NETWORKS
+            ))
+            _auth_verifier = coord_auth.Verifier(
+                keyring.load,
+                allowed_networks=networks,
+                max_skew_seconds=int(getattr(
+                    settings, "COMPUTE_COORDINATOR_MAX_SKEW_SECONDS",
+                    coord_auth.DEFAULT_MAX_SKEW_SECONDS,
+                ) or coord_auth.DEFAULT_MAX_SKEW_SECONDS),
+            )
+        return _auth_verifier
+
+
+def reset_auth_state() -> None:
+    """Forget the verifier and counts (tests; settings changes need a restart)."""
+    global _auth_verifier, _auth_report
+    with _auth_lock:
+        _auth_verifier = None
+    _auth_report = _AuthReport()
+
+
+class _AuthReport:
+    """Counts of sign-in outcomes, and throttled log lines for failures."""
+
+    LOG_EVERY_SECONDS = 600.0
+    MAX_ENTRIES = 5000
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.since = datetime.utcnow().isoformat()
+        self.counts: dict[tuple[str, ...], int] = {}
+        self.last_logged: dict[tuple[str, ...], float] = {}
+
+    def warn_once(self, key: tuple[str, ...], message: str, **fields: Any) -> None:
+        now = time.monotonic()
+        with self.lock:
+            last = self.last_logged.get(key)
+            if last is not None and now - last < self.LOG_EVERY_SECONDS:
+                return
+            self.last_logged[key] = now
+        log.warning(message, **fields)
+
+    def record(self, mode: str, decision: coord_auth.Decision,
+               route: tuple[str, str], client_host: Optional[str]) -> None:
+        if decision.ok:
+            outcome = "allowed"
+        else:
+            outcome = "refused" if mode == coord_auth.MODE_ENFORCE else "would_refuse"
+        key_id = decision.principal.key_id if decision.principal else "-"
+        entry = (outcome, decision.reason, key_id, str(client_host or "-"), route[0], route[1])
+        with self.lock:
+            if entry not in self.counts and len(self.counts) >= self.MAX_ENTRIES:
+                entry = (outcome, decision.reason, "(other)", "(other)", "-", "-")
+            self.counts[entry] = self.counts.get(entry, 0) + 1
+        if not decision.ok:
+            self.warn_once(
+                entry,
+                "Coordinator sign-in {o}: {r} ({m} {p}, key={k}, from={h})",
+                o=outcome, r=decision.reason, m=route[0], p=route[1], k=key_id, h=client_host,
+            )
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        with self.lock:
+            items = sorted(self.counts.items())
+        fields = ("outcome", "reason", "key_id", "source", "method", "route")
+        return [{**dict(zip(fields, key)), "count": count} for key, count in items]
+
+
+_auth_report = _AuthReport()
+
+
+def request_target(scope: dict[str, Any]) -> str:
+    """Path and query exactly as the client sent them (what the client signed)."""
+    raw_path = scope.get("raw_path")
+    path = raw_path.decode("latin-1") if isinstance(raw_path, (bytes, bytearray)) else scope.get("path", "/")
+    query = scope.get("query_string") or b""
+    if isinstance(query, (bytes, bytearray)):
+        query = query.decode("latin-1")
+    return f"{path}?{query}" if query else path
+
+
+def _worker_binding_check(principal: coord_auth.Principal, route: tuple[str, str],
+                          path_params: dict[str, Any], query: dict[str, Any],
+                          body: bytes) -> Optional[coord_auth.Decision]:
+    try:
+        payload = json.loads(body) if body else {}
+    except ValueError:
+        payload = {}
+    try:
+        with db_conn(autocommit=True) as conn:
+            cur = conn.cursor()
+
+            def worker_hostname(worker_id: int) -> Optional[str]:
+                cur.execute("SELECT hostname FROM compute_workers WHERE id=%s", (worker_id,))
+                row = cur.fetchone()
+                return row[0] if row else None
+
+            def job_worker(job_id: int) -> tuple[bool, Optional[int]]:
+                cur.execute("SELECT assigned_worker FROM compute_jobs WHERE id=%s", (job_id,))
+                row = cur.fetchone()
+                return (True, row[0]) if row else (False, None)
+
+            reason = coord_auth.worker_binding_error(
+                principal, route, path_params=path_params, query=query, body=payload,
+                worker_hostname=worker_hostname, job_worker=job_worker,
+            )
+    except psycopg2.Error as exc:
+        return coord_auth.Decision(False, 503, f"worker check unavailable: {type(exc).__name__}", principal)
+    if reason:
+        return coord_auth.Decision(False, 403, reason, principal)
+    return None
+
+
+JOB_OWNER_LOCK_SQL = "SELECT assigned_worker FROM compute_jobs WHERE id=%s FOR UPDATE"
+
+
+def enforce_job_owner(cur: Any, job_id: int, worker_id: int, route: tuple[str, str]) -> None:
+    """With sign-in on, the job must still be this worker's, under the row lock.
+
+    The guard's binding check runs before the endpoint, in its own short
+    transaction. Between the two, the reaper can requeue the job and another
+    worker can claim it. This repeats the check inside the endpoint's
+    transaction, after ``SELECT ... FOR UPDATE``, so a stale start or result
+    is refused (409) instead of moving or overwriting the new claim. ``off``
+    skips it, so the endpoint behaves as it did before sign-in existed.
+    ``report`` counts a mismatch and lets it through.
+    """
+    mode = auth_mode()
+    if mode == coord_auth.MODE_OFF:
+        return
+    cur.execute(JOB_OWNER_LOCK_SQL, (job_id,))
+    row = cur.fetchone()
+    if row is None:
+        return  # transition_job reports the missing job (404)
+    assigned = row["assigned_worker"] if isinstance(row, dict) else row[0]
+    if assigned == worker_id:
+        return
+    decision = coord_auth.Decision(False, 409, "job is no longer assigned to this worker")
+    _auth_report.record(mode, decision, route, None)
+    if mode == coord_auth.MODE_ENFORCE:
+        raise HTTPException(409, decision.reason)
+
+
+async def check_request_auth(request: Request, mode: str) -> None:
+    route_obj = request.scope.get("route")
+    template = getattr(route_obj, "path", None) or request.url.path
+    route = (request.method.upper(), template)
+    body = await request.body()
+    client_host = request.client.host if request.client else None
+    decision = auth_verifier().verify(
+        request.method, route, request_target(request.scope), body, request.headers, client_host,
+    )
+    if decision.ok and decision.principal is not None and route in coord_auth.WORKER_BOUND_ROUTES:
+        refused = await run_in_threadpool(
+            _worker_binding_check, decision.principal, route,
+            dict(request.path_params), dict(request.query_params), body,
+        )
+        if refused is not None:
+            decision = refused
+    _auth_report.record(mode, decision, route, client_host)
+    if not decision.ok and mode == coord_auth.MODE_ENFORCE:
+        raise HTTPException(decision.status, decision.reason)
+
+
 # ── Endpoints ──────────────────────────────────────────────────
 
 @app.on_event("startup")
@@ -750,6 +972,12 @@ async def startup():
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "compute_coordinator", "timestamp": datetime.utcnow().isoformat()}
+
+
+@app.get("/auth/report")
+def auth_report() -> dict[str, Any]:
+    """Sign-in outcomes since start: who signs, who would be refused, and why."""
+    return {"mode": auth_mode(), "since": _auth_report.since, "entries": _auth_report.snapshot()}
 
 
 def worker_register_upsert_sql() -> str:
@@ -1000,10 +1228,14 @@ def claim_job(
 
 @app.post("/jobs/{job_id}/start")
 def start_job(job_id: int, worker_id: int):
-    with db_conn(autocommit=True) as conn:
+    # One transaction, so the owner check's row lock holds until the
+    # transition commits (in autocommit each statement released it).
+    with db_conn() as conn:
         cur = conn.cursor()
+        enforce_job_owner(cur, job_id, worker_id, coord_auth.START_ROUTE)
         transition_job(cur, job_id, JobState.IN_PROGRESS, "worker started execution", worker_id)
         cur.execute(worker_heartbeat_update_sql(), (worker_id,))
+        conn.commit()
     return {"status": "started", "job_id": job_id}
 
 
@@ -1036,6 +1268,7 @@ def complete_job(job_id: int, result: JobResult):
                      id=job_id, s=recorded)
             return {"status": "already_recorded", "job_id": job_id, "state": recorded}
 
+        enforce_job_owner(cur, job_id, result.worker_id, coord_auth.COMPLETE_ROUTE)
         if result.error:
             transition_job(cur, job_id, JobState.FAILED, result.error, result.worker_id)
             cur.execute("UPDATE compute_jobs SET error_message=%s WHERE id=%s", (result.error, job_id))

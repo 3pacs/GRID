@@ -11,16 +11,25 @@ Pipeline
 For each tracked filer CIK we:
 
 1. Fetch ``https://data.sec.gov/submissions/CIK{padded}.json`` and find
-   the most recent ``13F-HR`` or ``13F-HR/A`` filing.
+   the most recent ``13F-HR`` or ``13F-HR/A`` filing. A quarter with an
+   amendment is settled by the amendment's own cover page: a restatement
+   replaces the original, NEW HOLDINGS is added to it (see
+   ``SEC13FLiveIngestor._read_amended_quarter``).
 2. Download the filing's ``index.json`` to locate the ``informationtable``
    XML attachment (the structured positions list).
 3. Parse each ``<infoTable>`` entry into a dict with issuer, CUSIP,
-   value (in USD thousands), and share count.
+   value (whole USD, whatever unit the filing reports), share count, and
+   whether the line is a put or a call.
 4. Resolve CUSIP -> ticker via an on-disk CUSIP map built from the
    FINRA FTD CSVs that GRID already ships in ``data/ftd_cnsfails*.csv``.
 5. Upsert rows into ``institutional_holdings`` keyed by the unique index
    ``(holder_name, ticker, report_date)`` so amendments refresh existing
-   rows instead of duplicating them.
+   rows instead of duplicating them. Put and call lines are not stored: the
+   table has no column that says a row is an option.
+
+A stored quarter is read again only when EDGAR lists an amendment that was
+filed after what is stored, and only among the filer's newest
+``_AMENDMENT_RECHECK_QUARTERS`` quarters.
 
 The writer uses ``source='sec_13f_live'`` so rows produced here can be
 distinguished from the hand-curated bootstrap rows
@@ -42,15 +51,18 @@ import os
 import threading
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 from datetime import datetime as _datetime
-from typing import Any, Callable, TypeVar
+from itertools import chain
+from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 import requests
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+from ingestion.altdata import institutional_flows as _flows_13f
 
 # ── SEC EDGAR HTTP config ─────────────────────────────────────────────────────
 
@@ -65,6 +77,13 @@ _EDGAR_HEADERS: dict[str, str] = {
 
 _REQUEST_TIMEOUT: int = 30
 _EDGAR_RATE_DELAY: float = 0.15
+
+# A stored quarter is checked for a later amendment only while it is among the
+# filer's newest this-many quarters on EDGAR (about a year; the ETF-flows
+# writer reads four too). The check itself costs nothing, because the
+# submissions index is fetched anyway. A pending amendment costs 2 requests
+# for its cover page and about 3 for each filing the quarter is made of.
+_AMENDMENT_RECHECK_QUARTERS: int = 4
 
 # edgartools identity. The SEC requires a contact UA; edgartools enforces this
 # globally via set_identity(). We mirror the UA used for the raw-HTTP fallback
@@ -299,7 +318,7 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
-def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
+def parse_infotable_xml(xml_bytes: bytes, value_multiplier: int = 1) -> list[dict[str, Any]]:
     """Parse 13F ``informationtable.xml`` into position dicts.
 
     The schema uses a namespace ``http://www.sec.gov/edgar/document/thirteenf/informationtable``
@@ -308,11 +327,13 @@ def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
 
     Parameters:
         xml_bytes: Raw XML document bytes.
+        value_multiplier: Whole USD per reported ``<value>`` unit, from the
+            filing date (``institutional_flows._13f_value_multiplier``).
 
     Returns:
         A list of dicts, one per ``<infoTable>`` entry, with keys:
-        ``name_of_issuer``, ``cusip``, ``value`` (USD — converted from
-        reported thousands), ``shares``, ``share_type``.
+        ``name_of_issuer``, ``cusip``, ``value`` (whole USD), ``shares``,
+        ``share_type``, and ``put_call`` on an option line.
     """
     try:
         root = ET.fromstring(xml_bytes)
@@ -334,13 +355,8 @@ def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
             elif tag == "cusip":
                 row["cusip"] = text_val.upper()
             elif tag == "value":
-                # Starting with 13F filings effective 2023-01-03, SEC
-                # reports ``value`` in actual USD, not thousands. Older
-                # filings reported thousands, but since we only ever
-                # ingest the most recent filing per filer the "USD"
-                # interpretation is correct for all live ingestion.
                 try:
-                    row["value"] = int(float(text_val))
+                    row["value"] = round(float(text_val)) * value_multiplier
                 except (ValueError, TypeError):
                     row["value"] = None
             elif tag == "sshPrnamt":
@@ -350,6 +366,8 @@ def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
                     row["shares"] = None
             elif tag == "sshPrnamtType":
                 row["share_type"] = text_val
+            elif tag == "putCall" and text_val:
+                row["put_call"] = text_val
 
         if row.get("cusip") and row.get("name_of_issuer"):
             positions.append(row)
@@ -382,13 +400,50 @@ class LatestFiling:
         accession: Raw accession number with dashes (e.g. ``0001067983-25-000019``).
         filing_date: Date the filing hit EDGAR (the ``filed_date`` we store).
         report_date: Quarter end the filing covers (the ``report_date`` we store).
+            ``None`` only for an amendment EDGAR lists without one when no
+            quarter it could amend is in the window: its cover names it.
         form: Form type (``13F-HR`` or ``13F-HR/A``).
+        quarter_filings: Every filing EDGAR lists for the quarter, as index
+            entries, when one of them is an amendment. Empty otherwise. The
+            index does not say what kind of amendment it is, so this filing
+            alone may not be the quarter's holdings.
+        undated_amendments: Amendments EDGAR lists with no report date that
+            were filed on or after this quarter's filing, so any of them may
+            amend it. ``latest_quarter`` in each is the newest quarter on file
+            when it was filed.
     """
 
     accession: str
     filing_date: date
-    report_date: date
+    report_date: date | None
     form: str
+    quarter_filings: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+    undated_amendments: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+
+
+def _index_entry(filing: LatestFiling) -> dict[str, Any]:
+    """``filing`` in the shape the ETF-flows writer's amendment rules read."""
+    return {
+        "accession": filing.accession,
+        "filing_date": filing.filing_date.isoformat(),
+        "report_date": filing.report_date.isoformat() if filing.report_date else None,
+        "form": filing.form,
+        "is_amendment": filing.form.endswith("/A"),
+    }
+
+
+def _has_unread_amendment(entries: Iterable[dict[str, Any]], stored_filed: date) -> bool:
+    """Whether an amendment in ``entries`` may not be in the stored quarter.
+
+    The table keeps the filing date of what it holds, not the accession. So an
+    amendment is unread when it was filed after that date, and also when it
+    shares that date with another filing of the quarter, because the date then
+    does not say which of the two is stored.
+    """
+    since = [e for e in entries if e["filing_date"] >= stored_filed.isoformat()]
+    return any(e["is_amendment"] for e in since) and (
+        len(since) > 1 or since[0]["filing_date"] > stored_filed.isoformat()
+    )
 
 
 def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
@@ -403,10 +458,14 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     what is already on file and backfill exactly the missing quarters,
     bounded by whatever this endpoint returns (never an unbounded crawl).
 
-    Amendments supersede originals for the same ``reportDate`` — when two
-    entries share a ``reportDate`` we keep only the one with the latest
-    ``filingDate``, matching our upsert semantics (``ON CONFLICT DO
-    UPDATE`` on ``(holder_name, ticker, report_date)``).
+    One entry per ``reportDate``: the last filing for it by (filing date,
+    amendment, accession). Being last does not make an amendment the
+    quarter's holdings, because NEW HOLDINGS lists only added positions. So
+    a quarter with an amendment carries all its filings in
+    ``quarter_filings`` for the caller to settle from the cover pages. An
+    amendment with no ``reportDate`` is not a quarter of its own: every quarter
+    it may amend carries it in ``undated_amendments``. When the window has no
+    such quarter it is listed on its own, last, with ``report_date`` None.
 
     Returns:
         Filings sorted newest ``report_date`` first. Empty list if the
@@ -420,21 +479,48 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     filing_dates: list[str] = recent.get("filingDate", [])
     report_dates: list[str] = recent.get("reportDate", [])
 
-    by_report_date: dict[date, LatestFiling] = {}
+    by_report_date: dict[date, list[LatestFiling]] = {}
+    undated: list[LatestFiling] = []
     for i, form in enumerate(forms):
         if form not in ("13F-HR", "13F-HR/A"):
             continue
         try:
             fd = date.fromisoformat(filing_dates[i])
-            rd = date.fromisoformat(report_dates[i]) if report_dates[i] else fd
+            rd = date.fromisoformat(report_dates[i]) if report_dates[i] else None
+            accession = accessions[i]
         except (ValueError, IndexError):
             continue
-        cand = LatestFiling(accession=accessions[i], filing_date=fd, report_date=rd, form=form)
-        existing = by_report_date.get(rd)
-        if existing is None or cand.filing_date > existing.filing_date:
-            by_report_date[rd] = cand
+        if rd is None:
+            if form.endswith("/A"):
+                undated.append(LatestFiling(accession=accession, filing_date=fd, report_date=None, form=form))
+                continue
+            rd = fd
+        by_report_date.setdefault(rd, []).append(
+            LatestFiling(accession=accession, filing_date=fd, report_date=rd, form=form)
+        )
 
-    return sorted(by_report_date.values(), key=lambda f: f.report_date, reverse=True)
+    first_filed = {rd: min(f.filing_date for f in filings) for rd, filings in by_report_date.items()}
+    may_amend: dict[date, list[dict[str, Any]]] = {}
+    alone: list[LatestFiling] = []
+    for amendment in undated:
+        quarters = [rd for rd, filed in first_filed.items() if filed <= amendment.filing_date]
+        if not quarters:
+            alone.append(amendment)
+        for rd in quarters:
+            may_amend.setdefault(rd, []).append({**_index_entry(amendment), "latest_quarter": max(quarters)})
+
+    latest: list[LatestFiling] = []
+    for rd, filings in by_report_date.items():
+        last = max(filings, key=lambda f: (f.filing_date, f.form.endswith("/A"), f.accession))
+        if rd in may_amend or any(f.form.endswith("/A") for f in filings):
+            last = replace(
+                last,
+                quarter_filings=tuple(_index_entry(f) for f in filings),
+                undated_amendments=tuple(may_amend.get(rd, ())),
+            )
+        latest.append(last)
+    alone.sort(key=lambda f: f.filing_date, reverse=True)
+    return sorted(latest, key=lambda f: f.report_date, reverse=True) + alone
 
 
 def find_latest_13f(cik: str) -> LatestFiling | None:
@@ -445,6 +531,9 @@ def find_latest_13f(cik: str) -> LatestFiling | None:
     """
     filings = list_recent_13f_filings(cik)
     return filings[0] if filings else None
+
+
+_PUT_CALL_COLUMNS: tuple[str, ...] = ("PutCall", "put_call")
 
 
 def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
@@ -461,7 +550,7 @@ def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
     Returns:
         Position dicts matching :func:`parse_infotable_xml`'s output shape:
         ``name_of_issuer``, ``cusip``, ``value`` (USD), ``shares``,
-        ``share_type``.
+        ``share_type``, and ``put_call`` on an option line.
     """
     cols = {str(c).lower(): c for c in df.columns}
 
@@ -477,6 +566,7 @@ def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
     value_c = pick("Value", "value")
     shares_c = pick("SharesPrnAmount", "sshPrnamt", "shares")
     type_c = pick("Type", "SharesPrnType", "sshPrnamtType", "share_type")
+    put_call_c = pick(*_PUT_CALL_COLUMNS)
 
     def as_int(val: Any) -> int | None:
         try:
@@ -492,17 +582,19 @@ def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
         issuer = str(record.get(issuer_c) or "").strip() if issuer_c else ""
         if not cusip or not issuer:
             continue
-        positions.append(
-            {
-                "name_of_issuer": issuer,
-                "cusip": cusip,
-                "value": as_int(record.get(value_c)) if value_c else None,
-                "shares": as_int(record.get(shares_c)) if shares_c else None,
-                "share_type": (
-                    str(record.get(type_c) or "").strip() if type_c else ""
-                ),
-            }
-        )
+        position = {
+            "name_of_issuer": issuer,
+            "cusip": cusip,
+            "value": as_int(record.get(value_c)) if value_c else None,
+            "shares": as_int(record.get(shares_c)) if shares_c else None,
+            "share_type": (
+                str(record.get(type_c) or "").strip() if type_c else ""
+            ),
+        }
+        put_call = record.get(put_call_c) if put_call_c else None
+        if isinstance(put_call, str) and put_call.strip():   # None and NaN mean shares
+            position["put_call"] = put_call.strip()
+        positions.append(position)
     return positions
 
 
@@ -523,6 +615,9 @@ def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
     table = getattr(thirteenf, "infotable", None)
     if table is None or getattr(table, "empty", False):
         return []
+    if not {str(c).lower() for c in table.columns} & {c.lower() for c in _PUT_CALL_COLUMNS}:
+        # Without it an option line reads as shares; the raw XML does say.
+        raise ValueError("edgartools infotable has no put/call column")
     return _infotable_df_to_positions(table)
 
 
@@ -537,7 +632,13 @@ def fetch_infotable(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
     ``_call_with_timeout``), we fall back to the raw-HTTP path in
     :func:`_fetch_infotable_raw`, so a live pull never loses data or hangs
     forever over a library hiccup.
+
+    A filing made before 2023-01-03 reports ``<value>`` in thousands. It is
+    read from the raw XML only, where the unit is known: nothing here proves
+    whether an edgartools version has already scaled its ``Value``.
     """
+    if _flows_13f._13f_value_multiplier(filing.filing_date) != 1:
+        return _fetch_infotable_raw(cik, filing)
     try:
         positions = _call_with_timeout(
             _fetch_infotable_edgartools, filing, timeout=_EDGARTOOLS_FETCH_TIMEOUT
@@ -568,6 +669,9 @@ def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]
     2. Otherwise probe any non-``primary_doc`` XML in the directory and
        keep the first one whose root contains an ``<infoTable>`` child.
     """
+    value_multiplier = _flows_13f._13f_value_multiplier(filing.filing_date)
+    if value_multiplier is None:
+        return []
     acc_nodash = filing.accession.replace("-", "")
     base = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{acc_nodash}"
     index = _get_json(f"{base}/index.json")
@@ -605,7 +709,7 @@ def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]
         except Exception as exc:
             log.debug("Failed to fetch {n}: {e}", n=name, e=str(exc))
             continue
-        positions = parse_infotable_xml(xml_bytes)
+        positions = parse_infotable_xml(xml_bytes, value_multiplier)
         if positions:
             return positions
 
@@ -657,6 +761,22 @@ _KNOWN_REPORT_DATES_SQL = text(
 )
 
 
+# What a stored quarter holds: MIN, so one row older than an amendment is enough
+# to read the quarter again.
+_STORED_FILED_DATE_SQL = text(
+    """
+    SELECT MIN(filed_date) FROM institutional_holdings
+    WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
+    """
+)
+_STORED_TICKERS_SQL = text(
+    """
+    SELECT DISTINCT ticker FROM institutional_holdings
+    WHERE cik = :cik AND report_date = :report_date AND source = 'sec_13f_live'
+    """
+)
+
+
 # Rename-collision guard for ``_upsert_positions`` (same fix, write side).
 # Even with continuity keyed on ``cik``, a write must never be allowed to
 # create a *second* holder_name key for a ``(cik, report_date)`` that
@@ -680,18 +800,25 @@ class FilerResult:
 
     Attributes:
         filer: Filer metadata.
-        status: ``ok``, ``up_to_date``, ``no_filing``, ``no_positions``, or
-            ``error``. ``up_to_date`` means 13F-HR filings exist for this
-            filer but every ``report_date`` is already on file — the
-            common case once the writer is running on a steady cadence.
+        status: ``ok``, ``up_to_date``, ``no_filing``, ``no_positions``,
+            ``withheld`` (nothing written, because the only quarters to write
+            are the ones in ``withheld``) or ``error``. ``up_to_date`` means
+            13F-HR filings exist for this filer but every ``report_date`` is
+            already on file with no later amendment — the common case once the
+            writer is running on a steady cadence.
         filing: The newest filing considered (if any).
         filings_processed: Number of *new* filings upserted this run (can
             be more than one right after a stale period — see
-            ``_process_filer``'s catch-up behavior).
-        positions_total: Total positions parsed across processed filings.
+            ``_process_filer``'s catch-up behavior). A stored quarter read
+            again for a later amendment counts too.
+        positions_total: Total share positions parsed across processed filings.
         positions_matched: Positions successfully resolved to a ticker.
         rows_written: Rows upserted into ``institutional_holdings``.
         error: Error string (if status == ``error``).
+        withheld: One line per quarter that was not written because its
+            amendments could not be settled. A new quarter stays unknown and a
+            stored one keeps its rows, so the next run tries it again.
+        option_lines: Put and call lines left out of those filings' rows.
     """
 
     filer: Filer
@@ -702,9 +829,23 @@ class FilerResult:
     positions_matched: int = 0
     rows_written: int = 0
     error: str | None = None
+    withheld: list[str] = field(default_factory=list)
+    option_lines: int = 0
 
 
 # ── Orchestrator ─────────────────────────────────────────────────────────────
+
+
+class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
+    """The ETF-flows 13F writer's filing reader, without its database side.
+
+    That writer already decides what an amendment does to its quarter and
+    reads each filing with proof that it is complete. Only those EDGAR reads
+    are used here, so no source row is resolved and nothing is stored.
+    """
+
+    def __init__(self) -> None:
+        pass
 
 
 class SEC13FLiveIngestor:
@@ -759,10 +900,129 @@ class SEC13FLiveIngestor:
         ok = sum(1 for r in results if r.status == "ok")
         rows = sum(r.rows_written for r in results)
         log.info(
-            "SEC 13F live ingestor complete — {ok}/{tot} filers ok, {r} rows written",
-            ok=ok, tot=len(results), r=rows,
+            "SEC 13F live ingestor complete — {ok}/{tot} filers ok, {r} rows written, {w} quarters withheld",
+            ok=ok, tot=len(results), r=rows, w=sum(len(r.withheld) for r in results),
         )
         return results
+
+    @staticmethod
+    def _cover(
+        cik: str, accession: str, covers: dict[str, tuple[str | None, str, date | None]], report_date: date | None = None,
+    ) -> tuple[str | None, str, date | None]:
+        """``(amendment type, how, quarter)`` from the cover page, read once per filer."""
+        if accession not in covers:
+            time.sleep(_EDGAR_RATE_DELAY)
+            covers[accession] = _FilingReader()._classify_13f_amendment(cik, accession, report_date)
+        return covers[accession]
+
+    def _quarters_named_by_covers(
+        self, filer: Filer, filings: list[LatestFiling], covers: dict[str, tuple[str | None, str, date | None]],
+        known: set[date], stored_filed: dict[date, date], withheld: list[str],
+    ) -> Iterator[LatestFiling]:
+        """Quarters that only an undated amendment's cover names, oldest first.
+
+        The index lists no filing for them, so nothing else would read them. An
+        amendment listed beside a quarter counts once its cover has been read
+        for that quarter. One listed alone is read here, for the newest
+        ``_AMENDMENT_RECHECK_QUARTERS`` of them.
+        """
+        listed = {f.report_date for f in filings}
+        entries = {e["accession"]: e for f in filings for e in f.undated_amendments if e["accession"] in covers}
+        alone = [f for f in filings if f.report_date is None][:_AMENDMENT_RECHECK_QUARTERS]
+        entries.update({f.accession: _index_entry(f) for f in alone})
+        quarters: dict[date, list[dict[str, Any]]] = {}
+        for accession, entry in entries.items():
+            _type, how, period = self._cover(filer.cik, accession, covers)
+            if period is None:
+                if "latest_quarter" not in entry:  # listed alone; the others are withheld by quarter
+                    withheld.append(f"unknown quarter: {accession} amends it, {how}")
+            elif period not in listed:
+                quarters.setdefault(period, []).append({**entry, "report_date": period.isoformat()})
+        for period, amendments in sorted(quarters.items()):
+            if period in known:
+                filed = self._stored_filed_date(filer, period)
+                if not _has_unread_amendment(amendments, filed):
+                    continue
+                stored_filed[period] = filed
+            last = max(amendments, key=lambda e: (e["filing_date"], e["accession"]))
+            yield LatestFiling(
+                accession=last["accession"], filing_date=date.fromisoformat(last["filing_date"]),
+                report_date=period, form=last["form"], quarter_filings=tuple(amendments),
+            )
+
+    def _read_amended_quarter(
+        self, cik: str, filing: LatestFiling, covers: dict[str, tuple[str | None, str, date | None]],
+        stored_filed: date | None = None,
+    ) -> tuple[LatestFiling, list[dict[str, Any]]] | str | None:
+        """``(standing filing, its full positions)``, or why the quarter is unknown.
+
+        The rules are the ETF-flows 13F writer's own
+        (``institutional_flows._select_latest_filings_by_report_date``): a
+        RESTATEMENT replaces what was filed before it, NEW HOLDINGS is added
+        to the filing it supplements and the sum stands under the
+        supplement's filing date. An amendment of neither kind, a filing that
+        cannot be read in full, or two filings that state one position
+        differently leave the quarter unknown. It is never taken from the
+        original or from the amendment alone.
+
+        An amendment the index gives no report date takes its quarter from its
+        cover. When the cover does not say, the newest quarter on file when it
+        was filed is unknown. ``covers`` keeps what was read for this filer.
+
+        ``stored_filed`` is the filing date of a quarter already stored. The
+        answer is ``None`` when, once the covers have named their quarters, no
+        amendment of this one is later than that.
+        """
+        reader = _FilingReader()
+
+        def cover(entry: dict[str, Any], report_date: date | None) -> tuple[str | None, str, date | None]:
+            return self._cover(cik, entry["accession"], covers, report_date)
+
+        entries = [dict(e) for e in filing.quarter_filings]
+        for undated in filing.undated_amendments:
+            _type, how, period = cover(undated, None)
+            if period == filing.report_date:
+                entries.append({**undated, "report_date": period.isoformat()})
+            elif period is None and undated["latest_quarter"] == filing.report_date:
+                return f"{undated['accession']} amends an unknown quarter: {how}"
+        if stored_filed is not None and not _has_unread_amendment(entries, stored_filed):
+            return None
+        if not any(e["is_amendment"] for e in entries):
+            time.sleep(_EDGAR_RATE_DELAY)
+            return filing, fetch_infotable(cik, filing)
+        for entry in entries:
+            if entry["is_amendment"]:
+                entry["amendment_type"], how, _period = cover(entry, filing.report_date)
+                if entry["amendment_type"] is None:
+                    entry["classification_reason"] = how
+
+        selected = _flows_13f._select_latest_filings_by_report_date(entries)
+        if not selected:
+            return "NEW HOLDINGS amendment without the filing it supplements"
+        standing = _flows_13f._as_amended_filing(selected[0])
+        if standing.get("amendment_classification") == _flows_13f.UNCLASSIFIED_AMENDMENT:
+            return f"{selected[0]['accession']} unclassified amendment: {selected[0]['classification_reason']}"
+        time.sleep(_EDGAR_RATE_DELAY)
+        snapshot = reader._read_filing_snapshot(cik, standing)
+        if not snapshot.complete:
+            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
+        settled = LatestFiling(
+            accession=standing["accession"],
+            filing_date=date.fromisoformat(standing["filing_date"]),
+            report_date=filing.report_date,
+            form=standing["form"],
+        )
+        return settled, [
+            {
+                "name_of_issuer": h["name"],
+                "cusip": h["cusip"].upper(),
+                "value": h["value_usd"],
+                "shares": _flows_13f._parse_share_count(h.get("shares")),
+                "share_type": h.get("share_type", ""),
+                "put_call": h.get("put_call"),
+            }
+            for h in snapshot.holdings
+        ]
 
     def _known_report_dates(self, filer: Filer) -> set[date]:
         """``report_date``s already on file for this filer's ``sec_13f_live`` rows.
@@ -802,6 +1062,27 @@ class SEC13FLiveIngestor:
                     known.add(date.fromisoformat(value[:10]))
             return known
 
+    def _stored_filed_date(self, filer: Filer, report_date: date) -> date:
+        """Oldest ``filed_date`` stored for the quarter; ``date.min`` if none is recorded."""
+        with self._engine.connect() as conn:
+            value = conn.execute(
+                _STORED_FILED_DATE_SQL, {"cik": filer.cik, "report_date": report_date}
+            ).scalar()
+        return _flows_13f._parse_13f_date(value) or date.min
+
+    def _stored_but_not_in(
+        self, filer: Filer, report_date: date, matched: list[tuple[dict[str, Any], str]],
+    ) -> list[str]:
+        """Tickers stored for the quarter that ``matched`` does not hold."""
+        with self._engine.connect() as conn:
+            stored = {
+                row[0]
+                for row in conn.execute(
+                    _STORED_TICKERS_SQL, {"cik": filer.cik, "report_date": report_date}
+                )
+            }
+        return sorted(stored - {ticker for _pos, ticker in matched})
+
     def _process_filer(self, filer: Filer, verbose: bool = False) -> FilerResult:
         """Process a single filer end-to-end.
 
@@ -814,6 +1095,13 @@ class SEC13FLiveIngestor:
         quarter still inside EDGAR's recent window instead of jumping
         straight to the newest quarter and leaving the skipped ones
         permanently missing.
+
+        A stored quarter is read again when EDGAR lists an amendment later
+        than what is stored, among the filer's newest
+        ``_AMENDMENT_RECHECK_QUARTERS`` quarters. This writer never deletes a
+        row. So an amended quarter that no longer holds a stored ticker is
+        withheld and named: writing the rest would leave the removed position
+        standing beside it. The stored rows stay as they were.
         """
         log.info("13F: {k} (CIK={c})", k=filer.key, c=filer.cik)
 
@@ -823,8 +1111,16 @@ class SEC13FLiveIngestor:
             return FilerResult(filer=filer, status="no_filing")
 
         known = self._known_report_dates(filer)
-        new_filings = [f for f in filings if f.report_date not in known]
-        if not new_filings:
+        new_filings = [f for f in filings if f.report_date and f.report_date not in known]
+        stored_filed: dict[date, date] = {}
+        for f in filings[:_AMENDMENT_RECHECK_QUARTERS]:      # newest first
+            if f.report_date not in known or not f.quarter_filings:
+                continue
+            filed = self._stored_filed_date(filer, f.report_date)
+            if _has_unread_amendment((*f.quarter_filings, *f.undated_amendments), filed):
+                stored_filed[f.report_date] = filed
+                new_filings.append(f)
+        if not new_filings and filings[-1].report_date:
             return FilerResult(filer=filer, status="up_to_date", filing=filings[0])
 
         # Oldest-first so a multi-quarter catch-up ingests (and logs) in
@@ -834,10 +1130,17 @@ class SEC13FLiveIngestor:
         positions_total = 0
         positions_matched = 0
         rows_written = 0
+        processed = 0
+        option_lines = 0
+        withheld: list[str] = []
+        covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
-        for filing in new_filings:
+        # Lazy: the second part runs once the covers of the first have been read.
+        by_cover = self._quarters_named_by_covers(filer, filings, covers, known, stored_filed, withheld)
+        for filing in chain(new_filings, by_cover):
             log.info(
-                "  -> new {form} filed={f} report={r} accession={a}",
+                "  -> {what} {form} filed={f} report={r} accession={a}",
+                what="amended" if filing.report_date in stored_filed else "new",
                 form=filing.form, f=filing.filing_date,
                 r=filing.report_date, a=filing.accession,
             )
@@ -846,46 +1149,86 @@ class SEC13FLiveIngestor:
             # the first fetch_infotable per filer fires immediately after
             # the submissions request that list_recent_13f_filings() just
             # made, with no delay between them.
-            time.sleep(_EDGAR_RATE_DELAY)
-
-            positions = fetch_infotable(filer.cik, filing)
-            positions_total += len(positions)
-            if not positions:
-                continue
-
+            if filing.quarter_filings:
+                settled = self._read_amended_quarter(
+                    filer.cik, filing, covers, stored_filed.get(filing.report_date)
+                )
+                if settled is None:
+                    continue
+                if isinstance(settled, str):
+                    log.warning(
+                        "13F CIK={c}: withholding report={r}, its amendments are not settled ({w})",
+                        c=filer.cik, r=filing.report_date, w=settled,
+                    )
+                    withheld.append(f"{filing.report_date}: {settled}")
+                    continue
+                filing, positions = settled
+            else:
+                time.sleep(_EDGAR_RATE_DELAY)
+                positions = fetch_infotable(filer.cik, filing)
+            # An option line states the underlying's CUSIP, shares and value.
+            # The table cannot say that a row is an option, so it is left out.
+            shares = [pos for pos in positions if not pos.get("put_call")]
             matched: list[tuple[dict[str, Any], str]] = []
-            for pos in positions:
+            for pos in shares:
                 ticker = self._cusip_map.lookup(pos.get("cusip", ""))
                 if ticker:
                     matched.append((pos, ticker))
+
+            if filing.report_date in stored_filed:
+                gone = self._stored_but_not_in(filer, filing.report_date, matched)
+                if gone:
+                    why = (
+                        f"{filing.accession} leaves out {len(gone)} stored ticker(s) "
+                        f"({', '.join(gone[:10])}{', ...' if len(gone) > 10 else ''}); no row is deleted"
+                    )
+                    log.warning(
+                        "13F CIK={c}: keeping the stored rows of report={r} ({w})",
+                        c=filer.cik, r=filing.report_date, w=why,
+                    )
+                    withheld.append(f"{filing.report_date}: {why}")
+                    continue
+
+            processed += 1
+            positions_total += len(shares)
+            option_lines += len(positions) - len(shares)
             positions_matched += len(matched)
+            if not positions:
+                continue
 
             if verbose:
                 log.info(
                     "  -> {n} positions, {m} resolved to ticker",
-                    n=len(positions), m=len(matched),
+                    n=len(shares), m=len(matched),
                 )
 
             rows_written += self._upsert_positions(filer, filing, matched)
             last_filing = filing
 
+        if not processed and not withheld:
+            return FilerResult(filer=filer, status="up_to_date", filing=filings[0])
+
         if rows_written == 0:
             return FilerResult(
                 filer=filer,
-                status="no_positions",
+                status="withheld" if withheld else "no_positions",
                 filing=last_filing,
-                filings_processed=len(new_filings),
+                filings_processed=processed,
                 positions_total=positions_total,
+                withheld=withheld,
+                option_lines=option_lines,
             )
 
         return FilerResult(
             filer=filer,
             status="ok",
             filing=last_filing,
-            filings_processed=len(new_filings),
+            filings_processed=processed,
             positions_total=positions_total,
             positions_matched=positions_matched,
             rows_written=rows_written,
+            withheld=withheld,
+            option_lines=option_lines,
         )
 
     def _upsert_positions(
@@ -1003,9 +1346,13 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         "rows_written": sum(r.rows_written for r in results),
         "positions_total": sum(r.positions_total for r in results),
         "positions_matched": sum(r.positions_matched for r in results),
+        "option_lines_not_stored": sum(r.option_lines for r in results),
         "errors": [
             {"filer": r.filer.key, "error": r.error}
             for r in results if r.status == "error"
+        ],
+        "quarters_withheld": [
+            {"filer": r.filer.key, "quarter": w} for r in results for w in r.withheld
         ],
     }
     log.info("sec_13f_live summary: {s}", s=summary)

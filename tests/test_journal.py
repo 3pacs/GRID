@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from journal.log import DecisionJournal
 
@@ -198,3 +199,73 @@ class TestRecordOutcome:
                 outcome_value=0.01,
                 verdict="WRONG",
             )
+
+
+class TestDatabaseRefusesEdits:
+    """The triggers in schema.sql, not only DecisionJournal, keep a decision as made."""
+
+    @pytest.fixture
+    def decision(self, test_engine):
+        engine, model_id = test_engine
+        decision_id = DecisionJournal(engine).log_decision(
+            model_version_id=model_id,
+            inferred_state="EXPANSION",
+            state_confidence=0.80,
+            transition_probability=0.20,
+            contradiction_flags={},
+            grid_recommendation="INCREASE_EQUITY",
+            baseline_recommendation="HOLD",
+            action_taken="INCREASE_EQUITY",
+            counterfactual="Would have held",
+            operator_confidence="HIGH",
+        )
+        # Mark for cleanup
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE decision_journal SET annotation = 'TEST_JOURNAL' WHERE id = :id"),
+                {"id": decision_id},
+            )
+        return engine, decision_id
+
+    @staticmethod
+    def _row(engine, decision_id):
+        with engine.connect() as conn:
+            return tuple(conn.execute(
+                text("SELECT * FROM decision_journal WHERE id = :id"), {"id": decision_id}
+            ).fetchone())
+
+    @pytest.mark.parametrize(
+        "edit",
+        [
+            "decision_timestamp = decision_timestamp - INTERVAL '1 day'",
+            "model_version_id = model_version_id + 1",
+            "inferred_state = 'CONTRACTION'",
+            "state_confidence = 0.99",
+            "transition_probability = 0.01",
+            "contradiction_flags = jsonb_build_object('edited', true)",
+            "grid_recommendation = 'REDUCE_EQUITY'",
+            "baseline_recommendation = 'REDUCE_EQUITY'",
+            "action_taken = 'REDUCE_EQUITY'",
+            "counterfactual = 'edited'",
+            "operator_confidence = 'LOW'",
+        ],
+    )
+    def test_a_decision_column_cannot_be_rewritten(self, decision, edit):
+        engine, decision_id = decision
+        before = self._row(engine, decision_id)
+
+        with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
+            conn.execute(
+                text("UPDATE decision_journal SET " + edit + " WHERE id = :id"),
+                {"id": decision_id},
+            )
+
+        assert self._row(engine, decision_id) == before
+
+    def test_a_decision_cannot_be_deleted(self, decision):
+        engine, decision_id = decision
+
+        with pytest.raises(DBAPIError, match="append-only"), engine.begin() as conn:
+            conn.execute(text("DELETE FROM decision_journal WHERE id = :id"), {"id": decision_id})
+
+        assert self._row(engine, decision_id)

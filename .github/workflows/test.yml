@@ -610,6 +610,28 @@ jobs:
             exit 1
           fi
 
+      # model_registry transitions (#1308, model_reg_transitions_20261222):
+      # proves on real PostgreSQL that the migration backfills one row per
+      # model, a raw state UPDATE is refused, the log is append-only, two
+      # concurrent promotions of one model have one winner, two in one layer
+      # leave one PRODUCTION model, rollback goes through logged edges and a
+      # refused gate undoes it, nothing serves while a model is FLAGGED, the
+      # upgrade without the TRIGGER privilege still builds the log, and
+      # downgrade refuses once a change is logged. A skip must fail.
+      - name: model_registry transitions PostgreSQL contract
+        env:
+          GRID_TEST_DB_URL: postgresql://grid:testpass@localhost:5432/griddb_test
+          DB_PASSWORD: testpass
+          GRID_JWT_SECRET: test-secret-ci
+          TESTING: "true"
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_model_registry_transitions_pg.py -q -rA | tee /tmp/grid-model-registry-pg.txt
+          if grep -q "SKIPPED" /tmp/grid-model-registry-pg.txt; then
+            echo "::error::model_registry transitions PostgreSQL contract was skipped"
+            exit 1
+          fi
+
       # market_state_daily keeps every version (#1191, market_state_revs_20261125):
       # proves on real PostgreSQL that the trigger owns computed_at (UTC), a
       # default write leaves an existing row unchanged, a replacement keeps the
@@ -713,6 +735,7 @@ jobs:
           python -m pytest -q -rA \
             tests/test_forecaster_identity_pg.py \
             tests/test_oracle_registry_ticker_scope.py \
+            tests/test_oracle_count_signals_once.py \
             tests/test_hermes_timeout_budgets.py::test_forward_pass_captures_before_inputs_and_durable_hourly_gate_survives_restart \
             tests/test_hermes_timeout_budgets.py::test_forward_capture_failure_never_generates_and_attempt_remains_durable \
             tests/test_hermes_timeout_budgets.py::test_forward_existing_worker_lock_defers_without_capture_or_attempt \

@@ -41,6 +41,11 @@ Codex's triage admitted, kept descriptive (front-end repricing does not identify
 is research tracking for #1311, ``unknown`` whenever a leg is not ``ok`` or the legs' windows differ, and nothing
 reads it to decide.
 
+The ``sectors`` group (market-state/6, #1417; ``intelligence/regime/desk_sectors.py``) is the desk's sector layer
+(desk-sector-state/1), read from its SQLite row with the row's ``computed_at`` as the knowledge time: only the row for
+``as_of`` or the session before, known by the cutoff. The file comes from ``GRID_DESK_STATE_DB``; without it, or
+without a usable row, the group is ``unavailable`` with the reason and the record still builds.
+
 A provisional record computed at the session's close (#1312) is display only and has its own table and store
 functions at the end of this module; :func:`store_market_state` refuses one. It is computed with ``known_by`` (the
 session's close): every read is cut at that instant instead of the end of ``as_of``. Without ``known_by`` nothing
@@ -64,6 +69,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.regime import desk_sectors as DS
 from intelligence.regime import flow_calendar as FC
 from intelligence.regime import policy_path as PP
 from intelligence.regime.baseline import BASELINE_RULE, standardize_last, window_for
@@ -79,7 +85,11 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 # market-state/5 = market-state/4 plus the ``flow_events`` block (#1310, intelligence/regime/flow_calendar.py): the
 # rule-derived market-flow dates (monthly expiry, quad witching, VIX expiry, month and quarter end, exchange holidays
 # and half-days), the FOMC blackout window and how far each release list runs. ``events`` is unchanged.
-RECORD_RULE = "market-state/5"
+# market-state/6 = market-state/5 plus the ``sectors`` group (#1417, intelligence/regime/desk_sectors.py): the desk's
+# sector layer (desk-sector-state/1) read as an input, with the desk row's computed_at as its knowledge time. Only the
+# sector curves, phases and leadership are kept; the Fed balance-sheet phase, the VIX third and the release calendar
+# it repeats are dropped (this record is the authority for them). No reader uses the group yet.
+RECORD_RULE = "market-state/6"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -980,6 +990,7 @@ def xnys_sessions() -> tuple[date, date, tuple[date, ...], str]:
 
 
 _session_table_cache: tuple[Any, FC.SessionTable] | None = None
+_session_close_cache: tuple[Any, dict[date, datetime]] | None = None
 REGULAR_SESSION = timedelta(hours=6, minutes=30)
 
 
@@ -999,6 +1010,22 @@ def session_table() -> FC.SessionTable:
                           if s.closes - s.opens < REGULAR_SESSION)
         _session_table_cache = (pinned, FC.SessionTable(manifest.start, manifest.end, manifest.days, early))
     return _session_table_cache[1]
+
+
+def session_close(day: date) -> datetime | None:
+    """A session's close (aware UTC) from the same pinned parts as ``xnys_sessions``; None for a day that is not one."""
+    global _session_close_cache
+    pinned = xnys_sessions()
+    if _session_close_cache is None or _session_close_cache[0] is not pinned:
+        from analysis.factory_session_calendar import PINS, PRESCREEN_PINS
+        from ingestion.market_calendar import SessionManifest
+
+        manifest = SessionManifest(tuple(PRESCREEN_PINS) + tuple(PINS), _MANIFEST_ROOT, overlap=True)
+        if (manifest.start, manifest.end, manifest.days) != pinned[:3]:
+            raise ValueError("the session closes and xnys_sessions() read different calendars")
+        _session_close_cache = (pinned, {day: s.closes.astimezone(timezone.utc)
+                                         for day, s in zip(manifest.days, manifest.sessions)})
+    return _session_close_cache[1].get(day)
 
 
 def sessions_after(obs_date: date, as_of: date) -> tuple[int, bool]:
@@ -1097,6 +1124,7 @@ class MarketState:
     news_shock: dict[str, Any] = field(default_factory=dict)
     gamma_state: dict[str, Any] = field(default_factory=dict)
     policy_response: dict[str, Any] = field(default_factory=dict)
+    sectors: dict[str, Any] = field(default_factory=dict)   # market-state/6 (#1417), intelligence/regime/desk_sectors.py
     spy_basis: str | None = None
     writer_provenance: dict[str, Any] | None = None
     source_lineage: dict[str, Any] | None = None
@@ -1120,6 +1148,7 @@ class MarketState:
             "news_shock": self.news_shock,
             "gamma_state": self.gamma_state,
             "policy_response": self.policy_response,
+            "sectors": self.sectors,
             "pending": PENDING,
             "coverage": {"ok": len(ok), "no_baseline": sum(1 for v in self.variables.values()
                                                            if v.get("status") == "no_baseline"),
@@ -1134,13 +1163,21 @@ class MarketState:
         return out
 
 
+_DESK_DB_FROM_SETTINGS: Any = object()
+
+
 def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, list[date]] | None = None,
-                         known_by: datetime | None = None) -> MarketState:
+                         known_by: datetime | None = None,
+                         desk_state_db: str | None = _DESK_DB_FROM_SETTINGS) -> MarketState:
     """Every variable in :data:`VARIABLES` at ``as_of``, standardized against its own trailing baseline.
 
     ``known_by`` (timezone-aware, before the end of ``as_of``'s UTC day) is an exact availability cutoff: only inputs
     GRID held by that instant count (:class:`_Reads`). The provisional record passes the session's close (#1312);
     the decision record passes nothing and reads to the end of ``as_of``, as before.
+
+    ``desk_state_db``: the desk-state SQLite file for the ``sectors`` group (#1417). By default it is
+    ``GRID_DESK_STATE_DB`` from settings; None means not configured. Either way a missing file leaves the group
+    unavailable and the record still builds.
     """
     if known_by is not None:
         if known_by.utcoffset() is None:
@@ -1206,18 +1243,39 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
         log.warning("market_state: policy windows failed at {d}: {e}", d=as_of, e=str(exc))
         windows = {"error": type(exc).__name__}
     state.policy_response = policy_response(state.variables, detail, windows)
+    state.sectors = sectors_state(as_of, known_by=reads.known_by,
+                                  path=DS.configured_path() if desk_state_db is _DESK_DB_FROM_SETTINGS else desk_state_db)
     state.source_lineage = {
         "schema": "market-state-source-lineage/1", "status": "partial", "pit_qualified": False,
         "raw_series": reads.raw_lineage,
         "kxfed": reads.kxfed_lineage,
         "unqualified_read_paths": ["ALFRED vintage selection/capture", "dealer-gamma capture",
                                    "SPY resolved/raw selected window", "calendar publication/capture",
-                                   "KXFED row availability (a proxy: no row records when its commit became visible)"],
+                                   "KXFED row availability (a proxy: no row records when its commit became visible)",
+                                   ("desk_state row availability (computed_at is the desk writer's own clock, "
+                                    "outside its hashed body)")],
         "limitation": "selected raw-input fingerprints only; not full immutable custody or scheduled-run evidence",
     }
     if reads.known_by is not None:
         state.source_lineage["availability_cutoff"] = {"at": reads.known_by.isoformat(), "reads": dict(CUTOFF_READS)}
     return state
+
+
+def sectors_state(as_of: date, *, known_by: datetime | None, path: str | None) -> dict[str, Any]:
+    """The ``sectors`` group (#1417): the desk row for ``as_of`` or the session before, known by the record's cutoff.
+
+    The cutoff is the decision record's end of ``as_of`` (exclusive) or the provisional record's ``known_by``
+    (inclusive), as for the KXFED rows. Never raises: any failure is the group's ``unavailable`` reason.
+    """
+    inclusive = known_by is not None
+    cutoff = known_by if known_by is not None else datetime.combine(as_of + timedelta(days=1), time(0),
+                                                                    tzinfo=timezone.utc)
+    try:
+        return DS.sectors_group(path, as_of, cutoff, inclusive=inclusive, previous_session=_previous_session(as_of),
+                                session_close=session_close)
+    except Exception as exc:  # noqa: BLE001 - the group reports unavailable; it never sinks the record
+        log.warning("market_state: sectors group failed at {d}: {e}", d=as_of, e=str(exc))
+        return DS.unavailable(cutoff, inclusive, f"error: {type(exc).__name__}")
 
 
 # ── Storage (insert-only per as_of; a recompute needs --replace) ──────────
@@ -1368,6 +1426,8 @@ CUTOFF_READS = {
              "acquisition clock + 1 min, or pull_timestamp (transaction start) + 15 min for older rows, a proxy and "
              "not a persistence receipt; no modeled path; the schedule from rows dated up to each day; priced from "
              "raw_payload all_strikes, never the value column (intelligence/regime/policy_path.py)",
+    "desk_state": "the desk row's computed_at at or before the cutoff (the sectors group, #1417); the writer's own "
+                  "clock, not proof of visibility; only the row for the session or the one before it",
     "resolved_series": "not read: it keeps no write clock (the resolver stamps release_date with the raw pull "
                        "date), so SPY comes from YF:SPY:close by pull_timestamp, the record's own fallback basis",
 }

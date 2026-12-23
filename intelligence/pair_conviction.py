@@ -37,6 +37,15 @@ trivially unit-testable.
 All engine-touching paths are wrapped in try/except — ``generate_pair_ticket``
 MUST NEVER raise, even if the decision gateway itself is broken. A
 disqualifying leg or exception results in ``None`` being returned.
+
+Decision records (GRID #1422)
+-----------------------------
+
+Each leg's ``should_i_trade`` call writes one insert-only row in
+``gateway_decision_records`` (caller ``pair_conviction``). Each
+``PairLeg`` carries its row's ``decision_record_id``. A refused pair has no
+ticket, so ``generate_pair_decision`` returns both legs' ids beside the
+ticket or its absence: a refusal joins to the two decisions it was built on.
 """
 
 from __future__ import annotations
@@ -101,6 +110,8 @@ class PairLeg:
     robustness_score: float              # in [0, 1]; 0.0 when unknown
     signal_summary: str                  # 3-line summary of the single-leg provenance
     sector: str | None = None            # best-effort sector tag from sector_networks
+    # This leg's gateway_decision_records row (GRID #1422); None when not recorded.
+    decision_record_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -562,6 +573,8 @@ def _run_leg(
         "unified_verdict": "no_trade",
         "response": None,
         "error": None,
+        "decision_record_id": None,
+        "decision_record_error": None,
     }
     try:
         from intelligence.decision_gateway import should_i_trade  # noqa: WPS433
@@ -582,16 +595,27 @@ def _run_leg(
         log.debug("pair_conviction: {e}", e=base["error"])
         return base
 
+    # The gateway recorded this leg's decision (GRID #1422).
+    record_id = getattr(response, "decision_record_id", None)
+    record_error = getattr(response, "decision_record_error", None)
+    record = {
+        "decision_record_id": (
+            record_id if isinstance(record_id, int) and not isinstance(record_id, bool) else None
+        ),
+        "decision_record_error": record_error if isinstance(record_error, str) else None,
+    }
     try:
         extracted = _extract_leg_fields(response, direction)
     except Exception as exc:  # noqa: BLE001
         base["error"] = f"leg field extraction failed: {exc}"
         log.debug("pair_conviction: {e}", e=base["error"])
         base["response"] = response
+        base.update(record)
         return base
 
     extracted["response"] = response
     extracted["error"] = None
+    extracted.update(record)
     return extracted
 
 
@@ -629,6 +653,7 @@ def _build_pair_leg(
         robustness_score=round(float(raw.get("robustness_score", 0.0)), 6),
         signal_summary=str(raw.get("signal_summary") or ""),
         sector=_sector_for_ticker(raw.get("ticker", "")),
+        decision_record_id=raw.get("decision_record_id"),
     )
 
 
@@ -680,10 +705,72 @@ def generate_pair_ticket(
 
     NEVER raises. All engine paths try/except-wrapped.
     """
+    return generate_pair_decision(
+        engine, long_ticker, short_ticker, account_size_usd=account_size_usd,
+    ).ticket
+
+
+@dataclass(frozen=True)
+class PairDecision:
+    """A pair ticket, or its absence, with both legs' decision records.
+
+    The ids are the legs' ``gateway_decision_records`` rows (GRID #1422),
+    set whenever the gateway answered for that leg, so a refused pair still
+    joins to the decisions it was refused on. An ``*_error`` says why a leg
+    has no id when the gateway answered but its record was not written.
+    """
+
+    ticket: PairTradeTicket | None
+    long_decision_record_id: int | None = None
+    short_decision_record_id: int | None = None
+    long_decision_record_error: str | None = None
+    short_decision_record_error: str | None = None
+
+    def record_ids(self) -> dict[str, Any]:
+        return {
+            "long_decision_record_id": self.long_decision_record_id,
+            "short_decision_record_id": self.short_decision_record_id,
+            "long_decision_record_error": self.long_decision_record_error,
+            "short_decision_record_error": self.short_decision_record_error,
+        }
+
+
+def generate_pair_decision(
+    engine: Any,
+    long_ticker: str,
+    short_ticker: str,
+    *,
+    account_size_usd: float = 100_000.0,
+) -> PairDecision:
+    """``generate_pair_ticket`` with both legs' decision record ids kept,
+    whether or not a ticket was issued. NEVER raises."""
+    long_raw: dict[str, Any] = {}
+    short_raw: dict[str, Any] = {}
+    ticket: PairTradeTicket | None = None
     try:
         long_raw = _run_leg(engine, long_ticker, _LONG, account_size_usd=account_size_usd)
         short_raw = _run_leg(engine, short_ticker, _SHORT, account_size_usd=account_size_usd)
+        ticket = _pair_ticket_from_legs(long_raw, short_raw, account_size_usd=account_size_usd)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("pair_conviction: generate_pair_decision unexpected: {e}", e=exc)
+    return PairDecision(
+        ticket=ticket,
+        long_decision_record_id=long_raw.get("decision_record_id"),
+        short_decision_record_id=short_raw.get("decision_record_id"),
+        long_decision_record_error=long_raw.get("decision_record_error"),
+        short_decision_record_error=short_raw.get("decision_record_error"),
+    )
 
+
+def _pair_ticket_from_legs(
+    long_raw: dict[str, Any],
+    short_raw: dict[str, Any],
+    *,
+    account_size_usd: float,
+) -> PairTradeTicket | None:
+    """The pair gates over two legs already run; None on any disqualifier
+    (see ``generate_pair_ticket``). NEVER raises."""
+    try:
         if long_raw.get("error"):
             log.debug("pair_conviction: long leg error: {e}", e=long_raw["error"])
             return None
@@ -810,7 +897,7 @@ def generate_pair_ticket(
             verdict=verdict,
         )
     except Exception as exc:  # noqa: BLE001
-        log.debug("pair_conviction: generate_pair_ticket unexpected: {e}", e=exc)
+        log.debug("pair_conviction: pair gates unexpected: {e}", e=exc)
         return None
 
 
@@ -857,6 +944,7 @@ __all__ = [
     "SPREAD_REWARD_RISK_RATIO",
     "PairLeg",
     "PairTradeTicket",
+    "PairDecision",
     "PairCandidate",
     "DEFAULT_PAIR_CANDIDATES",
     "compute_spread_sharpness",
@@ -867,5 +955,6 @@ __all__ = [
     "verdict_from_pair_conviction",
     "size_pair_legs",
     "generate_pair_ticket",
+    "generate_pair_decision",
     "scan_candidate_pairs",
 ]
