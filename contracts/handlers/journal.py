@@ -168,11 +168,13 @@ def on_signal_fired(evt: "SignalFired", *, engine: "Engine") -> None:
     )
 
 
-#: Outcome string written to ``decision_journal.outcome`` for each verdict.
-_VERDICT_TO_OUTCOME = {
-    "HIT": "PROFIT",
-    "PARTIAL": "PARTIAL",
-    "MISS": "LOSS",
+#: ``decision_journal.verdict`` written for each scored verdict (owner decision
+#: 2026-12-22). ``outcome_value`` stays NULL: that column holds a return, and a
+#: ``PredictionScored`` event carries none.
+_VERDICT_TO_JOURNAL = {
+    "HIT": "HELPED",
+    "PARTIAL": "NEUTRAL",
+    "MISS": "HARMED",
 }
 
 
@@ -193,20 +195,18 @@ def on_prediction_scored(
     verdict = getattr(evt, "verdict", "") or ""
     ticker = getattr(evt, "ticker", "") or ""
     correlation_id = str(getattr(evt, "correlation_id", "") or "") or None
-    outcome = _VERDICT_TO_OUTCOME.get(verdict, "UNKNOWN")
+    journal_verdict = _VERDICT_TO_JOURNAL.get(verdict)
     confidence = float(getattr(evt, "confidence", 0.0) or 0.0)
 
     if not prediction_id:
         return
 
-    # Brier-style outcome for the realised side. HIT=1 on the expected
-    # direction, MISS=0, PARTIAL=0.5. Matches the calibration handler.
-    if verdict == "HIT":
-        realised = 1.0
-    elif verdict == "PARTIAL":
-        realised = 0.5
-    else:
-        realised = 0.0
+    if journal_verdict is None:
+        log.warning(
+            "journal.on_prediction_scored({pid}): unknown verdict {v!r}; row left open",
+            pid=prediction_id, v=verdict,
+        )
+        return
 
     try:
         with engine.begin() as conn:
@@ -215,17 +215,16 @@ def on_prediction_scored(
                 text(
                     """
                     UPDATE decision_journal
-                    SET outcome = :oc,
-                        realized_value = :rv,
+                    SET verdict = :verdict,
                         outcome_recorded_at = now()
                     WHERE source_contract_id IN (
                         SELECT event_id FROM contracts_audit
                         WHERE correlation_id = CAST(:cid AS UUID)
                     )
-                    AND outcome IS NULL
+                    AND outcome_recorded_at IS NULL
                     """
                 ),
-                {"oc": outcome, "rv": realised, "cid": correlation_id},
+                {"verdict": journal_verdict, "cid": correlation_id},
             )
             closed = getattr(result, "rowcount", 0) or 0
     except Exception as exc:
