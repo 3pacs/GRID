@@ -104,10 +104,12 @@ def _tracker(columns: dict[int, np.ndarray], **engine_kw) -> FeatureImportanceTr
 
 def test_report_runs_and_is_json_safe():
     rng = np.random.default_rng(0)
-    tracker = _tracker({1: _ar1(rng, 0.0), 2: _ar1(rng, 0.0)}, confidences=[0.6] * 60)
+    confidences = list(np.random.default_rng(1).uniform(0.55, 0.65, 60))
+    tracker = _tracker({1: _ar1(rng, 0.0), 2: _ar1(rng, 0.0)}, confidences=confidences)
     report = tracker.get_comprehensive_drift_report(7)
     json.dumps(report, allow_nan=False)  # numpy bools and NaN both fail here
     assert report["features_total"] == report["features_tested"] == 2
+    assert report["coverage_complete"] is True
     assert report["prediction_confidence_drift"]["declining"] is False
     assert report["recommended_action"] == "OK"
 
@@ -206,3 +208,60 @@ def test_gate_still_refuses_a_drifted_model(monkeypatch):
 def test_gate_still_fails_closed_without_testable_data(monkeypatch):
     drift = _gate(monkeypatch, {1: np.arange(20.0)})._check_critical_drift(7)
     assert drift["available"] is False
+
+
+# ── review 2026-12-22: undefined confidence tests and partial coverage ─────
+
+
+@pytest.mark.parametrize("value", [0.5, 0.6, 0.7])
+def test_constant_confidence_windows_are_not_a_test(value):
+    """Two constant windows give NaN (0.5) or a float-noise p = 1.0 (0.6, 0.7):
+    neither is evidence of stability, so neither may add the 0.1 'tested' credit."""
+    tracker = _tracker({1: _ar1(np.random.default_rng(0), 0.0)}, confidences=[value] * 60)
+    cd = tracker.detect_prediction_confidence_drift(7)
+    assert cd["sufficient_data"] is False
+    assert "declining" not in cd and "p_value" not in cd
+    json.dumps(cd, allow_nan=False)
+
+
+def test_non_finite_confidences_are_dropped_before_the_windows():
+    good = list(np.random.default_rng(2).uniform(0.4, 0.8, 60))
+    tracker = _tracker({1: _ar1(np.random.default_rng(0), 0.0)},
+                       confidences=good[:30] + [float("nan"), None, float("inf")] + good[30:])
+    cd = tracker.detect_prediction_confidence_drift(7)
+    assert cd["sufficient_data"] is True and np.isfinite(cd["p_value"])
+    json.dumps(cd, allow_nan=False)
+
+
+def test_gate_is_unavailable_when_features_are_untested_and_welch_is_undefined(monkeypatch):
+    engine = _Engine({1: "feat_1"}, confidences=[0.5] * 60)
+    pit = create_autospec(PITStore, instance=True)
+    pit.get_feature_matrix.return_value = _matrix({1: np.arange(20.0)})
+    monkeypatch.setattr("store.pit.PITStore", lambda _engine: pit)
+    drift = GateChecker(engine)._check_critical_drift(7)
+    assert drift["available"] is False
+
+
+def test_gate_refuses_one_stable_feature_among_skipped_ones(monkeypatch):
+    rng = np.random.default_rng(3)
+    drift = _gate(
+        monkeypatch, {1: _ar1(rng, 0.0), 2: rng.standard_normal(20), 3: rng.standard_normal(20)}
+    )._check_critical_drift(7)
+    assert drift == {"available": False, "reason": "drift report covers 1 of 3 features"}
+
+
+def test_gate_partial_coverage_still_flags_genuine_drift(monkeypatch):
+    shifted = _ar1(np.random.default_rng(3), 0.0)
+    shifted[WINDOW:] += 3.0
+    drift = _gate(monkeypatch, {1: shifted, 2: np.arange(20.0)})._check_critical_drift(7)
+    assert drift["available"] is True and drift["critical"] is True
+
+
+def test_gate_counts_only_a_confidence_test_that_ran():
+    gate = GateChecker(_Engine({}))
+    gate.drift_checker = lambda _mid: {
+        "recommended_action": "OK", "overall_drift_score": 0.1,
+        "importance_drift": {}, "data_distribution_drift": {},
+        "prediction_confidence_drift": {"sufficient_data": True, "p_value": None},
+    }
+    assert gate._check_critical_drift(7)["available"] is False

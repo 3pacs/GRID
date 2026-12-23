@@ -5,3 +5,11 @@
   - A feature with too little history is reported as `skipped` and is not counted as stable. The report adds `features_tested` and `features_total`.
   - Verified: new `tests/test_feature_drift_report.py`, 14 passed; 13 of them fail on the old code. Existing importance, gates and governance tests pass. No PostgreSQL or live run here.
   - Left: a slow drift in the level of a persistent feature is not detected (`basis: changes` marks those). The confidence t-test still assumes independent entries. The live report has not been read.
+  - 2026-12-22 review fix (handoff `pr1873-drift-coverage`, by the "Merge waiting PRs and owner items" session, because the author session had gone):
+    - Confidence drift now drops NULL and non-finite confidences before forming its windows. Two constant windows count as not tested (`sufficient_data: False` with a reason); scipy gives NaN for 0.5 and a float-noise p = 1.0 for 0.6. So the report adds no 0.1 credit for a test that didn't run.
+    - The gate counts a confidence check only when its p-value is finite.
+    - The gate fails closed (available=False, "covers X of Y features") when the report's `features_tested < features_total`. Genuine critical drift still flags. The force-plus-reason override is unchanged.
+    - The report adds `importance_features_total/tested` and `coverage_complete`.
+    - 6 regression tests; test_feature_drift_report gives 20 passed.
+    - Two `test_fp_validation_gates` failures (autoresearch guard, VPD calendar) also fail locally without this change.
+    - Promotion policy: complete coverage is the conservative default. Allowing partial coverage would need the owner's word and a stated threshold.

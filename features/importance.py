@@ -28,6 +28,7 @@ All analytical data access is PIT-correct via the PITStore.
 
 from __future__ import annotations
 
+import warnings
 from datetime import date, timedelta
 from typing import Any
 
@@ -1104,23 +1105,42 @@ class FeatureImportanceTracker:
         if len(rows) < window:
             return {"sufficient_data": False}
 
-        confidences = [float(r[0]) for r in rows]
+        # A NULL or non-finite confidence is not evidence; drop it before the
+        # windows are formed (still newest first).
+        confidences = [
+            c for c in (float(r[0]) if r[0] is not None else float("nan") for r in rows)
+            if np.isfinite(c)
+        ]
+        if len(confidences) < window:
+            return {"sufficient_data": False, "reason": "fewer finite confidences than one window"}
         recent = confidences[:window]
         prior = confidences[window:window * 2] if len(confidences) >= window * 2 else confidences[window:]
 
         if len(prior) < 5:
             return {"sufficient_data": False}
 
-        t_stat, p_value = stats.ttest_ind(recent, prior, equal_var=False)
-        # Two constant windows give a NaN statistic, which JSON cannot carry.
-        tested = bool(np.isfinite(t_stat) and np.isfinite(p_value))
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            t_stat, p_value = stats.ttest_ind(recent, prior, equal_var=False)
+        recent_mean = round(float(np.mean(recent)), 4)
+        prior_mean = round(float(np.mean(prior)), 4)
+        constant = bool(np.allclose(recent, recent[0]) and np.allclose(prior, prior[0]))
+        if constant or not (np.isfinite(t_stat) and np.isfinite(p_value)):
+            # Two constant windows give an undefined statistic: the test did not
+            # run, so it is not evidence of stability either.
+            return {
+                "sufficient_data": False,
+                "reason": "welch test undefined (constant windows)",
+                "recent_mean_confidence": recent_mean,
+                "prior_mean_confidence": prior_mean,
+            }
         return {
             "sufficient_data": True,
-            "recent_mean_confidence": round(float(np.mean(recent)), 4),
-            "prior_mean_confidence": round(float(np.mean(prior)), 4),
-            "t_statistic": round(float(t_stat), 4) if tested else None,
-            "p_value": round(float(p_value), 4) if tested else None,
-            "declining": bool(tested and np.mean(recent) < np.mean(prior) and p_value < 0.05),
+            "recent_mean_confidence": recent_mean,
+            "prior_mean_confidence": prior_mean,
+            "t_statistic": round(float(t_stat), 4),
+            "p_value": round(float(p_value), 4),
+            "declining": bool(np.mean(recent) < np.mean(prior) and p_value < 0.05),
         }
 
     def get_comprehensive_drift_report(
@@ -1182,6 +1202,9 @@ class FeatureImportanceTracker:
             "prediction_confidence_drift": confidence_drift,
             "features_total": len(feature_ids),
             "features_tested": len(data_tested),
+            "importance_features_total": len(importance_drift),
+            "importance_features_tested": len(imp_tested),
+            "coverage_complete": bool(feature_ids) and len(data_tested) == len(feature_ids),
             "overall_drift_score": round(overall_score, 4),
             "recommended_action": action,
         }
