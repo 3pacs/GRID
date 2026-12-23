@@ -87,4 +87,4 @@ def test_parser_reads_the_real_files() -> None:
 def test_markers_pick_the_line_for_each_python() -> None:
     # requirements.txt splits edgartools by python_version: 3.10 keeps 5.x.
     assert str(_requirements(REQUIREMENTS, "3.10")["edgartools"].specifier) == ">=4.6.3"
-    assert str(_requirements(REQUIREMENTS, "3.14")["edgartools"].specifier) == ">=6.6.0"
+    assert str(_requirements(REQUIREMENTS, "3.14")["edgartools"].specifier) == ">=6.7.0"

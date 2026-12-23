@@ -56,7 +56,7 @@ docker==7.2.0
 docstring_parser==0.18.0
 duckdb==1.5.5
 ecdsa==0.19.2
-edgartools==6.6.0
+edgartools==6.7.0
 et_xmlfile==2.0.0
 eth-account==0.13.7
 eth-hash==0.8.0
