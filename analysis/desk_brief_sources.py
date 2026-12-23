@@ -309,31 +309,39 @@ def market_state(engine: Engine, kind: str, session: SessionTimes, as_of: dateti
 
 # ── event calendar (#1293 forward parts) ─────────────────────────────────────
 
-def _blackout_line(b: dict, session_day: date) -> str:
+def _blackout_state(b: dict, session_day: date) -> tuple[str, bool]:
     """The FOMC blackout state at the brief's session, re-derived from the meeting the record names.
 
     The record's ``fomc_blackout`` is computed at the record's session, one or more days before the brief's, so its
     status can be out of date. The window around the named meeting is recomputed with the same rule
     (``flow_calendar.blackout_window``) and checked against the brief's session.
+
+    Returns ``(line, known)``. ``known`` is False whenever the state cannot be re-derived for the session, so the
+    caller decides on a problem from the state itself rather than from the line's wording (#1831 review note 1).
     """
     from intelligence.regime.flow_calendar import blackout_window
 
     meeting = b.get("meeting") if b.get("status") == "in_blackout" else b.get("next_meeting")
     if b.get("status") not in ("in_blackout", "not_in_blackout") or not meeting:
-        return f"FOMC blackout: unknown ({b.get('reason') or b.get('status')})"
+        return f"FOMC blackout: unknown ({b.get('reason') or b.get('status')})", False
     try:
         window = blackout_window(date.fromisoformat(str(meeting)))
     except ValueError:
         window = None
     if window is None:
-        return f"FOMC blackout: unknown (no blackout window for meeting {meeting})"
+        return f"FOMC blackout: unknown (no blackout window for meeting {meeting})", False
     start, end = window
     if session_day < start:
-        return f"FOMC blackout: next starts {start.isoformat()} (meeting {meeting})"
+        return f"FOMC blackout: next starts {start.isoformat()} (meeting {meeting})", True
     if session_day <= end:
-        return f"FOMC blackout: in it, {start.isoformat()} to {end.isoformat()} (meeting {meeting})"
+        return f"FOMC blackout: in it, {start.isoformat()} to {end.isoformat()} (meeting {meeting})", True
     return (f"FOMC blackout: unknown (the record names meeting {meeting}, whose window ended {end.isoformat()}; "
-            "it names no later meeting)")
+            "it names no later meeting)"), False
+
+
+def _blackout_line(b: dict, session_day: date) -> str:
+    """The line of :func:`_blackout_state` alone."""
+    return _blackout_state(b, session_day)[0]
 
 
 def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> tuple[list[str], list[str]]:
@@ -346,7 +354,8 @@ def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> tuple[
 
     Returns ``(lines, problems)``. Every flow line that reads unknown (a block that is not ok, a list whose horizon
     ended before the session, a blackout state that cannot be re-derived) is also a problem, so the section's
-    problems say the flow dates are missing instead of a reader taking an unknown line for a quiet calendar.
+    problems say the flow dates are missing instead of a reader taking an unknown line for a quiet calendar. Ended
+    release lists are a problem too; every flow problem is decided here, none in ``calendar``.
     """
     at = f"record for session {record_day}" if record_day else "market-state record"
     head = f"flow dates ({flow.get('rule')}, rule-derived, from the {at})"
@@ -372,14 +381,15 @@ def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> tuple[
             lines.append(f"{head}, {span}: " + (listed or "none"))
     b = flow.get("fomc_blackout") or {}
     if b:
-        blackout = _blackout_line(b, session_day)
+        blackout, known = _blackout_state(b, session_day)
         lines.append(blackout)
-        if blackout.startswith("FOMC blackout: unknown"):
+        if not known:
             problems.append(blackout)
     cov = flow.get("release_coverage") or {}
     if cov.get("ended"):
         lines.append(f"release lists with no later date, as of the {at} ({cov.get('status')}): "
                      + ", ".join(cov["ended"]))
+        problems.append("release lists ended in the market-state calendar: " + ", ".join(cov["ended"]))
     return lines, problems
 
 
@@ -431,9 +441,6 @@ def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | No
         lines.extend(flow_lines)
         problems.extend(flow_problems)
         facts["flow_events"] = flow_events
-        if (flow_events.get("release_coverage") or {}).get("ended"):
-            problems.append("release lists ended in the market-state calendar: "
-                            + ", ".join(flow_events["release_coverage"]["ended"]))
     elif market_events is not None:
         lines.append("flow dates: the market-state record has no flow_events block (written before market-state/5)")
     return Section(key, title, "ok", src, as_of, tuple(lines), facts, tuple(problems))
