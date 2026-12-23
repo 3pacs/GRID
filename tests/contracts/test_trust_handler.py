@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, event, text
 
-from contracts.handlers import trust
+from contracts.handlers import edges, trust
 from contracts.schemas import EdgeValidated, PostmortemCompleted, SignalFired, SignalRef
 
 
@@ -333,7 +333,7 @@ def test_on_edge_validated_skips_when_not_weak(trust_engine):
         implied_pct_cogs=0.10,
     )
 
-    trust.on_edge_validated(strong_edge, engine=trust_engine)
+    edges.on_edge_validated(strong_edge, engine=trust_engine)
 
     assert _trust_scores(trust_engine) == {1: pytest.approx(0.80)}
 
@@ -360,7 +360,7 @@ def test_on_edge_validated_respects_min_trust_floor(trust_engine):
             )
         )
 
-    trust.on_edge_validated(_weak_edge(17), engine=trust_engine)
+    edges.on_edge_validated(_weak_edge(17), engine=trust_engine)
 
     # 0.06 * 0.75 = 0.045 → clamped to 0.05.
     assert _trust_scores(trust_engine) == {1: pytest.approx(0.05)}
@@ -394,7 +394,7 @@ def test_on_edge_validated_decays_only_production_cross_lens_supply_shock_source
             )
         )
 
-    trust.on_edge_validated(_weak_edge(17), engine=trust_engine)
+    edges.on_edge_validated(_weak_edge(17), engine=trust_engine)
 
     assert _trust_scores(trust_engine) == {
         1: pytest.approx(0.60),
@@ -511,3 +511,28 @@ def test_replayed_postmortem_writes_the_same_trust_again():
     trust.on_postmortem_completed(evt, engine=engine)
 
     assert [r["t"] for r in engine.rows] == [pytest.approx(0.57), pytest.approx(0.57)]
+
+
+def test_one_weak_edge_cuts_trust_once_through_the_router(trust_engine):
+    """The EdgeValidated route runs one handler, so 0.80 becomes 0.60, not 0.45
+    (owner decision 2026-12-22: edges.py keeps the cut)."""
+    from contracts.router import ROUTES, resolve_handler
+    from contracts.schemas import EdgeValidated as _EdgeValidated
+
+    assert ROUTES[_EdgeValidated] == ["contracts.handlers.edges.on_edge_validated"]
+    assert not hasattr(trust, "on_edge_validated")
+    with trust_engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO signal_sources (id, source_type, trust_score)
+                VALUES (1, 'cross_lens_supply_shock', 0.80)
+                """
+            )
+        )
+        conn.execute(
+            text("INSERT INTO supply_shock_attributions (signal_source_id, edge_id) VALUES (1, 17)")
+        )
+    for path in ROUTES[_EdgeValidated]:
+        resolve_handler(path)(_weak_edge(17), engine=trust_engine)
+    assert _trust_scores(trust_engine) == {1: pytest.approx(0.60)}
