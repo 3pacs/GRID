@@ -1,7 +1,11 @@
 # FastAPI
 fastapi>=0.139.2,<0.140.0
 uvicorn[standard]>=0.54.0
-python-multipart>=0.0.37
+# python-multipart 0.0.33+ requires Python >=3.11; the 3.10 interpreter kept for
+# deploy/python314/cutover.sh rollback stays on 0.0.32, the last release it can install.
+# deploy/python314/constraints-3.14.txt pins the exact 3.11+ version; bump both together.
+python-multipart>=0.0.32; python_version < "3.11"
+python-multipart>=0.0.37; python_version >= "3.11"
 httpx>=0.26.0
 
 # Auth
