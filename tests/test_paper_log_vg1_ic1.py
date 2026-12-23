@@ -71,14 +71,17 @@ def test_header_outside_markers_is_not_pinned(tmp_path: Path) -> None:
     assert M.check_prereg("vg1", tmp_path) == M.VG1_BODY_SHA256
 
 
-def test_starts_are_unset_until_the_owner_activates() -> None:
-    assert M.VG1_START is None and M.IC1_START is None
+def test_starts_are_the_first_session_after_the_merge_date() -> None:
+    # #1789 merged 2026-12-22 18:25 New York time; the owner set START on 2026-12-22.
+    assert M.VG1_START == M.IC1_START == date(2026, 12, 23) == M.next_session(date(2026, 12, 22))
 
 
 # ── the look gate ────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("which", ["vg1", "ic1"])
-def test_not_started_counts_nothing_and_refuses(which: str) -> None:
+def test_not_started_counts_nothing_and_refuses(which: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(M, "VG1_START", None)
+    monkeypatch.setattr(M, "IC1_START", None)
     st = M.status(which, _panel(), start=None, evaluated_at=LATE)
     assert st["started"] is False and st["valid"] == 0
     evaluate = M.evaluate_vg1 if which == "vg1" else M.evaluate_ic1

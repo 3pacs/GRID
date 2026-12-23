@@ -60,8 +60,8 @@ IC1_BODY_SHA256 = "e874119ee74ac34b017926806e16846507bd8c456789be2e03b9af269a1fe
 REGISTERED_ON = date(2026, 12, 17)
 
 #: Set by the owner after the merge: the first NYSE regular session strictly after the merge's New York date.
-VG1_START: date | None = None
-IC1_START: date | None = None
+VG1_START: date | None = date(2026, 12, 23)  # #1789 merged 2026-12-22 18:25 ET; set by the owner 2026-12-22
+IC1_START: date | None = date(2026, 12, 23)  # #1789 merged 2026-12-22 18:25 ET; set by the owner 2026-12-22
 
 EVAL_N = 250                    # valid sessions at the one look
 TRAIL = 252                     # trailing sessions behind terciles and percentiles
