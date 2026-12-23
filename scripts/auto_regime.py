@@ -20,12 +20,27 @@ the threshold.
 
 Confidence is derived from how cleanly the reading falls into one regime
 vs straddling boundaries.
+
+Those thresholds give the *raw* label. What is stored and acted on is the
+*confirmed* label (#1307, ``REGIME_HYSTERESIS_RULE``): a confirmed state is kept
+while the reading stays inside its exit band, a move to a more defensive state
+takes effect at once, and a move to a less defensive one needs
+``RELAX_CONFIRM_SESSIONS`` consecutive sessions, and goes only as far as the
+most defensive state read during them. See ``_regime_label_path``.
+
+The features behind the index are auto_regime's own declared bindings
+(``REGIME_FEATURE_SOURCES``). They do not depend on
+``feature_registry.model_eligible``, the global switch the Oracle, inference and
+discovery read, so changing that switch cannot move the regime label that gates
+trial-signal BUYs.
 """
 
 import argparse
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -95,7 +110,7 @@ DEFAULT_FEATURE_WEIGHTS: dict[str, float] = {
 # historical load had left in them.
 #
 # So each concept lists the features that could back it, best first, and
-# ``_resolve_regime_bindings`` takes the first one that is model-eligible and
+# ``_resolve_regime_bindings`` takes the first one that is not deprecated and
 # actually carries resolved history. Renaming registry rows or editing
 # entity_map would ripple through every other consumer; an alias layer here
 # does not.
@@ -103,15 +118,30 @@ DEFAULT_FEATURE_WEIGHTS: dict[str, float] = {
 # #142): for each concept, every registry row whose name matches it, with its
 # resolved coverage and the raw freshness of every entity_map seed pointing at
 # it. Candidates are ordered best-first; the resolver picks the first that is
-# model-eligible and has the history. An empty list is a deliberate statement:
+# not deprecated and has the history. An empty list is a deliberate statement:
 # nothing feeds this concept, so its weight drops to zero rather than scoring a
 # frozen column.
+#
+# These are auto_regime's OWN bindings (#1307). Until 2026-12-22 the resolver
+# also required feature_registry.model_eligible = TRUE. That flag is a global
+# switch the Oracle, inference and discovery read, so flipping it for them
+# silently changed this index and the BUY gate that reads its label. Now the
+# list alone decides. Which is why it names only fed features: the same-name
+# registry rows that used to trail some lists as fallbacks (hy_spread, sp500,
+# gold, dollar_index, breakeven_10y) were all frozen at 2026-03-23..27 and
+# ineligible on griddb on 2026-12-22, so the flag was the only thing keeping
+# them out. They are gone.
+#
+# Read off griddb on 2026-12-22 (read-only): vix_spot (id 11), dxy_index
+# (id 14) and yld_curve_2s10s (id 1) are fed daily, have the history, and were
+# model_eligible = FALSE. With the flag no longer consulted they back "vix",
+# "dollar_index" and "yield_curve_10y2y" again: the three the owner approved
+# restoring to the regime (vault D-0260, 2026-12-22).
 REGIME_FEATURE_SOURCES: dict[str, list[str]] = {
     # vix_spot (id 11) is the feature — 18,303 observations back to 1990, fed by
-    # both VIXCLS and YF:^VIX:close, raw fresh to 2026-09-10 — and it is
-    # model_eligible = FALSE, so the governance gate below skips it and this
-    # concept scores nothing until that flag is flipped. It is the only
-    # candidate on purpose. vvix (id 18094) is eligible and fed, but VVIX is
+    # both VIXCLS and YF:^VIX:close, raw fresh to 2026-09-10. Until #1307 it
+    # was model_eligible = FALSE, so the old governance gate skipped it and this
+    # concept scored nothing. It is the only candidate on purpose. vvix (id 18094) is eligible and fed, but VVIX is
     # the volatility *of* VIX: a different series with different dynamics that
     # can spike while VIX is quiet, and it would carry the index's largest
     # weight (+0.20) under a slider labelled "vix". `vix` (id 105) is eligible
@@ -125,34 +155,35 @@ REGIME_FEATURE_SOURCES: dict[str, list[str]] = {
     # 2026-07-10) but it is the HY *ETF price*, which falls as spreads widen —
     # scoring it under a +0.15 stress weight would invert the credit signal, so
     # it is deliberately not a candidate.
-    "hy_spread":         ["hy_oas_spread", "hy_spread"],
+    "hy_spread":         ["hy_oas_spread"],
 
     # sp500_full (id 686): 8,351 observations from 1993, YF:^GSPC:close fresh.
-    "sp500":             ["sp500_full", "sp500"],
+    "sp500":             ["sp500_full"],
 
     # gold_full (id 660): 5,443 observations from 2004, YF:GC=F:close fresh.
-    "gold":              ["gold_full", "gold"],
+    "gold":              ["gold_full"],
 
     # copper (id 126) is one of the two concepts whose own name is fed —
     # YF:HG=F:close, raw fresh to 2026-09-10.
     "copper":            ["copper"],
 
-    # dxy_index (id 14) is the real dollar index and is fed, but
-    # model_eligible = FALSE. uup_etf_close (id 40213) is the eligible fed
-    # substitute: the UUP ETF tracks the same basket in the same direction,
-    # 4,804 observations from 2007, YF:UUP:close raw fresh to 2026-09-10. A
-    # z-score does not care about the price level (~$27 vs ~104).
-    "dollar_index":      ["dxy_index", "uup_etf_close", "dollar_index"],
+    # dxy_index (id 14) is the real dollar index and is fed; until #1307 it was
+    # skipped as model_eligible = FALSE. uup_etf_close (id 40213) is the fed
+    # substitute if it ever lacks the history: the UUP ETF tracks the same
+    # basket in the same direction, 4,804 observations from 2007, YF:UUP:close
+    # raw fresh to 2026-09-10. A z-score does not care about the price level
+    # (~$27 vs ~104).
+    "dollar_index":      ["dxy_index", "uup_etf_close"],
 
     # yc_breakeven_10y (id 18113): 5,814 observations from 2003, fed by T10YIE,
     # raw fresh to 2026-09-10.
-    "breakeven_10y":     ["yc_breakeven_10y", "breakeven_10y"],
+    "breakeven_10y":     ["yc_breakeven_10y"],
 
     # yld_curve_2s10s (id 1) is fed by T10Y2Y (raw fresh to 2026-09-10) with
-    # 9,066 observations from 1990 — and is model_eligible = FALSE. Nothing
-    # else carries the curve, so this concept scores zero until that flag is
-    # flipped. Deliberately not falling back to yield_curve_10y2y (id 102),
-    # which no seed feeds.
+    # 9,066 observations from 1990. Until #1307 it was skipped as
+    # model_eligible = FALSE, and nothing else carries the curve.
+    # Deliberately not falling back to yield_curve_10y2y (id 102), which no
+    # seed feeds.
     "yield_curve_10y2y": ["yld_curve_2s10s"],
 
     # treasury_10y (id 106) is fed from DGS10 (entity_map, since 2026-11-04)
@@ -349,6 +380,153 @@ def _classify_regime(s: float, ds: float) -> tuple[str, float]:
     return "NEUTRAL", conf
 
 
+# ── Confirmed label: exit bands and a relax confirmation (#1307) ──
+#
+# The raw label above is a fixed-threshold read of S and dS/dt with no gap
+# between entering and leaving a state. regime_history had 13 label switches in
+# 235 rows to 2026-11-21, 12 of them in the last 90 days (FRAGILE 11-12, NEUTRAL
+# 11-13, FRAGILE again from 11-17), and trial_signal buys only in GROWTH or
+# NEUTRAL, so every flip toggled BUY against WATCHLIST.
+#
+# The confirmed label is what regime_history stores and every reader acts on.
+# These parameters were fixed on 2026-12-22, before any replay or outcome was
+# looked at. This is a stability rule, not an alpha claim:
+#
+# * Entry uses the raw thresholds unchanged.
+# * Exit bands: a confirmed GROWTH, FRAGILE or CRISIS state is kept while the
+#   reading stays inside its band, which is wider than its entry region by 0.1
+#   in S and 0.05 in dS/dt. NEUTRAL, the middle state, has no band: leaving it
+#   uses the other states' entry thresholds.
+# * A move to a more defensive state (GROWTH < NEUTRAL < FRAGILE < CRISIS)
+#   takes effect the session it is read, so the BUY gate never keeps buying into
+#   a deterioration it has already seen. Entering CRISIS always wins over a band.
+# * A move to a less defensive state needs RELAX_CONFIRM_SESSIONS consecutive
+#   sessions; any session back in the current state's band restarts the count.
+#   It then goes to the most defensive state read during those sessions, so a
+#   single favourable reading never opens the BUY gate on its own.
+#
+# A "session" is one row of the point-in-time frame. The path is computed over
+# the whole frame (LOOKBACK_DAYS), starting from the first row's raw label, so
+# it is a pure function of the stress series known on the decision date.
+REGIME_HYSTERESIS_RULE = "auto-regime-own-bindings-hysteresis-v1"
+
+REGIME_SEVERITY = {"GROWTH": 0, "NEUTRAL": 1, "FRAGILE": 2, "CRISIS": 3}
+
+# Exit bands. Entry, for comparison: GROWTH S < -0.3 and dS <= 0.05;
+# FRAGILE S > 0.6 or dS > 0.15; CRISIS S > 1.5 and dS >= 0.
+GROWTH_EXIT_S = -0.2
+GROWTH_EXIT_DS = 0.10
+FRAGILE_EXIT_S = 0.5
+FRAGILE_EXIT_DS = 0.10
+CRISIS_EXIT_S = 1.3
+CRISIS_EXIT_DS = -0.05
+
+RELAX_CONFIRM_SESSIONS = 3
+
+# Confidence reported while the confirmed label differs from the raw one (the
+# reading has left the state's entry region but not its band, or a relax is
+# still being confirmed). The raw confidence describes a different label.
+HELD_CONFIDENCE = 0.5
+
+
+def _within_exit_band(state: str, s: float, ds: float) -> bool:
+    """True while ``(s, ds)`` is inside the exit band of the confirmed ``state``."""
+    if state == "GROWTH":
+        return s < GROWTH_EXIT_S and ds <= GROWTH_EXIT_DS
+    if state == "FRAGILE":
+        return s > FRAGILE_EXIT_S or ds > FRAGILE_EXIT_DS
+    if state == "CRISIS":
+        return s > CRISIS_EXIT_S and ds >= CRISIS_EXIT_DS
+    return False  # NEUTRAL has no band
+
+
+@dataclass(frozen=True)
+class RegimeLabelPath:
+    """Raw and confirmed labels for every session of a stress series (#1307)."""
+
+    raw: tuple[str, ...]
+    confirmed: tuple[str, ...]
+    stress_derivative: tuple[float, ...]
+    relax_pending: int  # sessions counted toward a relax at the last session
+
+    @property
+    def raw_switches(self) -> int:
+        return sum(1 for a, b in pairwise(self.raw) if a != b)
+
+    @property
+    def confirmed_switches(self) -> int:
+        return sum(1 for a, b in pairwise(self.confirmed) if a != b)
+
+
+def _stress_derivatives(stress: Sequence[float]) -> list[float]:
+    """dS/dt for each session: the change over DERIVATIVE_WINDOW sessions, 0 before that."""
+    values = [float(v) for v in stress]
+    return [
+        (values[i] - values[i - DERIVATIVE_WINDOW]) / DERIVATIVE_WINDOW if i >= DERIVATIVE_WINDOW else 0.0
+        for i in range(len(values))
+    ]
+
+
+def _regime_label_path(stress: Sequence[float]) -> RegimeLabelPath:
+    """Run the confirmation rule over ``stress`` (oldest first).
+
+    The last element's derivative and raw label equal what the daily run
+    computes for the decision date, so ``path.raw[-1]`` is the label the
+    scheduled run used to store and ``path.confirmed[-1]`` is the one it stores now.
+    """
+    ds_path = _stress_derivatives(stress)
+    raw: list[str] = []
+    confirmed: list[str] = []
+    state: str | None = None
+    pending: list[str] = []  # the less defensive candidates read since the streak began
+    for s_val, ds_val in zip((float(v) for v in stress), ds_path):
+        label, _ = _classify_regime(s_val, ds_val)
+        raw.append(label)
+        if state is None:
+            state = label
+        else:
+            if label != "CRISIS" and _within_exit_band(state, s_val, ds_val):
+                candidate = state
+            else:
+                candidate = label
+            if candidate == state:
+                pending = []
+            elif REGIME_SEVERITY[candidate] > REGIME_SEVERITY[state]:
+                state, pending = candidate, []
+            else:
+                pending.append(candidate)
+                if len(pending) >= RELAX_CONFIRM_SESSIONS:
+                    # The relax goes only as far as every reading in the streak supports: the most defensive of
+                    # them, so CRISIS, FRAGILE, FRAGILE, NEUTRAL relaxes to FRAGILE, not straight to NEUTRAL.
+                    state = max(pending, key=REGIME_SEVERITY.__getitem__)
+                    pending = []
+        confirmed.append(state)
+    return RegimeLabelPath(tuple(raw), tuple(confirmed), tuple(ds_path), len(pending))
+
+
+def _confirmed_reading(stress: Sequence[float]) -> dict[str, Any]:
+    """The decision-date reading of ``stress``: confirmed label, raw label and both confidences."""
+    path = _regime_label_path(stress)
+    if not path.raw:
+        regime, confidence = _classify_regime(0.0, 0.0)
+        return {"regime": regime, "confidence": confidence, "raw_regime": regime,
+                "raw_confidence": confidence, "relax_pending_sessions": 0,
+                "regime_rule": REGIME_HYSTERESIS_RULE, "path": path}
+    s_last = float(stress[-1])
+    raw_regime, raw_confidence = _classify_regime(s_last, path.stress_derivative[-1])
+    regime = path.confirmed[-1]
+    confidence = raw_confidence if regime == raw_regime else HELD_CONFIDENCE
+    return {
+        "regime": regime,
+        "confidence": confidence,
+        "raw_regime": raw_regime,
+        "raw_confidence": raw_confidence,
+        "relax_pending_sessions": path.relax_pending,
+        "regime_rule": REGIME_HYSTERESIS_RULE,
+        "path": path,
+    }
+
+
 def _pit_feature_frame(
     pit: PITStore,
     feature_ids: list[int],
@@ -474,11 +652,13 @@ def _stale_frame_features(
 # concept, with the resolved coverage that decides whether it can back one.
 # LEFT JOIN so a registered-but-never-fed candidate comes back with n_obs = 0
 # and is rejected here rather than silently contributing an all-NaN column.
+# model_eligible is deliberately not read (#1307): see REGIME_FEATURE_SOURCES.
+# A deprecated row is never bound.
 _REGIME_CANDIDATE_SQL = text(
     "SELECT f.id, f.name, count(r.id) AS n_obs, max(r.obs_date) AS newest_obs "
     "FROM feature_registry f "
     "LEFT JOIN resolved_series r ON r.feature_id = f.id "
-    "WHERE f.model_eligible = TRUE AND f.name = ANY(:names) "
+    "WHERE f.deprecated_at IS NULL AND f.name = ANY(:names) "
     "GROUP BY f.id, f.name"
 )
 
@@ -486,13 +666,14 @@ _REGIME_CANDIDATE_SQL = text(
 def _candidate_names(concept: str) -> list[str]:
     """Ordered feature_registry candidates that may back ``concept``.
 
-    An entry present but empty means "nothing feeds this" and returns no
-    candidates — distinct from a concept with no entry at all (a weight the
-    operator added by hand), which falls back to its own name.
+    Only declared concepts bind (#1307). An entry present but empty means
+    "nothing feeds this". A concept with no entry at all (a weight key added
+    through ``outputs/regime_weights.json`` or the API sliders) binds nothing
+    either: it used to fall back to the registry row of the same name, and
+    model_eligible was the only check on which row that could be. With the
+    flag no longer read, the declared list is the allowlist.
     """
-    if concept in REGIME_FEATURE_SOURCES:
-        return list(REGIME_FEATURE_SOURCES[concept])
-    return [concept]
+    return list(REGIME_FEATURE_SOURCES.get(concept, ()))
 
 
 def _resolve_regime_bindings(
@@ -502,8 +683,9 @@ def _resolve_regime_bindings(
 
     The weights are keyed by concept ("vix"), not by feature_registry row, so
     this is where a concept is bound to a real feature: the first candidate in
-    ``REGIME_FEATURE_SOURCES`` that is model-eligible and has at least
-    ``MIN_CANDIDATE_OBSERVATIONS`` resolved observations.
+    ``REGIME_FEATURE_SOURCES`` that is not deprecated and has at least
+    ``MIN_CANDIDATE_OBSERVATIONS`` resolved observations. ``model_eligible`` is
+    not consulted: these are auto_regime's own bindings (#1307).
 
     A concept with no fed candidate is simply absent from the result, which
     drops its weight out of the index (``_compute_stress_index`` normalizes by
@@ -663,8 +845,9 @@ def compute_regime_at(
             feature_registry once per day in a backfill loop.
 
     Returns:
-        Dict with regime, confidence, stress_index, stress_derivative,
-        n_observations, ``data_as_of`` (the newest real observation behind the
+        Dict with regime (the confirmed label, #1307), confidence, raw_regime
+        and raw_confidence (the fixed-threshold read), stress_index,
+        stress_derivative, n_observations, ``data_as_of`` (the newest real observation behind the
         reading, never later than ``as_of``), ``data_staleness_days`` and
         ``stale_features`` — or an ``error`` key when there is not enough
         point-in-time data to classify.
@@ -708,11 +891,16 @@ def compute_regime_at(
     else:
         ds = 0.0
 
-    regime, confidence = _classify_regime(s_current, ds)
+    reading = _confirmed_reading(stress_series)
+    regime, confidence = reading["regime"], reading["confidence"]
 
     return {
         "regime": regime,
         "confidence": round(confidence, 4),
+        "raw_regime": reading["raw_regime"],
+        "raw_confidence": round(reading["raw_confidence"], 4),
+        "relax_pending_sessions": reading["relax_pending_sessions"],
+        "regime_rule": REGIME_HYSTERESIS_RULE,
         "posture": POSTURE_MAP.get(regime, "BALANCED"),
         "stress_index": round(s_current, 4),
         "stress_derivative": round(ds, 4),
@@ -1006,6 +1194,69 @@ def backfill_regime_history(
     }
 
 
+def replay_regime_labels(
+    engine,
+    start: date,
+    end: date,
+    max_days: int = 400,
+    weights: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Raw and confirmed labels side by side for each day in a range. Writes nothing.
+
+    Each day is classified as ``compute_regime_at`` would on that day (point in
+    time, today's bindings and weights), so the two columns show what the
+    confirmation rule (#1307) would have changed. It reads the PIT store only:
+    no regime_history, journal or snapshot row is written.
+
+    Returns:
+        ``{"days": [{date, raw, confirmed, stress_index, stress_derivative}],
+        "raw_switches", "confirmed_switches", "failed", "features_used",
+        "regime_rule"}``; a day without enough data is listed in ``failed``.
+    """
+    if end < start:
+        raise ValueError(f"replay end {end} is before start {start}")
+    span = (end - start).days + 1
+    if span > max_days:
+        raise ValueError(f"replay span of {span} days exceeds max_days={max_days}")
+    active_weights = weights if weights is not None else _load_effective_weights()
+    bindings = _resolve_regime_bindings(engine, active_weights)
+    fid_to_name = _bindings_to_feature_map(bindings)
+    days: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    current = start
+    while current <= end:
+        result = compute_regime_at(engine, current, weights=active_weights, fid_to_name=fid_to_name)
+        if result.get("error"):
+            failed.append({"date": current.isoformat(), "error": str(result["error"])})
+        else:
+            days.append({
+                "date": current.isoformat(),
+                "raw": result["raw_regime"],
+                "confirmed": result["regime"],
+                "stress_index": result["stress_index"],
+                "stress_derivative": result["stress_derivative"],
+                "data_as_of": result["data_as_of"].isoformat() if result.get("data_as_of") else None,
+            })
+        current += timedelta(days=1)
+
+    def _switches(key: str) -> list[dict[str, str]]:
+        return [
+            {"date": b["date"], "from": a[key], "to": b[key]}
+            for a, b in pairwise(days) if a[key] != b[key]
+        ]
+
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "regime_rule": REGIME_HYSTERESIS_RULE,
+        "features_used": _binding_summary(bindings),
+        "days": days,
+        "raw_switches": _switches("raw"),
+        "confirmed_switches": _switches("confirmed"),
+        "failed": failed,
+    }
+
+
 def run_with_weights(engine, weights: dict[str, float], save: bool = False) -> dict[str, Any]:
     """Run regime classification with custom weights, optionally saving them.
 
@@ -1056,7 +1307,8 @@ def run_with_weights(engine, weights: dict[str, float], save: bool = False) -> d
     else:
         ds = 0.0
 
-    regime, confidence = _classify_regime(s_current, ds)
+    reading = _confirmed_reading(stress_series)
+    regime, confidence = reading["regime"], reading["confidence"]
     posture = POSTURE_MAP.get(regime, "BALANCED")
 
     sorted_contribs = sorted(contributions.items(), key=lambda x: abs(x[1]["contribution"]), reverse=True)
@@ -1064,6 +1316,9 @@ def run_with_weights(engine, weights: dict[str, float], save: bool = False) -> d
     return {
         "regime": regime,
         "confidence": round(confidence, 4),
+        "raw_regime": reading["raw_regime"],
+        "raw_confidence": round(reading["raw_confidence"], 4),
+        "regime_rule": REGIME_HYSTERESIS_RULE,
         "posture": posture,
         "stress_index": round(s_current, 4),
         "stress_derivative": round(ds, 4),
@@ -1162,8 +1417,12 @@ def run() -> dict[str, Any]:
     else:
         ds = 0.0
 
-    # Classify
-    regime, confidence = _classify_regime(s_current, ds)
+    # Classify. ``regime`` is the confirmed label (#1307): what regime_history,
+    # the journal and every reader get. The raw fixed-threshold label travels
+    # with it in the snapshot and the result.
+    reading = _confirmed_reading(stress_series)
+    regime, confidence = reading["regime"], reading["confidence"]
+    raw_regime, raw_confidence = reading["raw_regime"], reading["raw_confidence"]
     posture = POSTURE_MAP.get(regime, "BALANCED")
 
     # Historical regime distribution (last 504 days)
@@ -1231,6 +1490,10 @@ def run() -> dict[str, Any]:
         snapshot_payload = {
             "regime": regime,
             "confidence": confidence,
+            "raw_regime": raw_regime,
+            "raw_confidence": raw_confidence,
+            "relax_pending_sessions": reading["relax_pending_sessions"],
+            "regime_rule": REGIME_HYSTERESIS_RULE,
             "posture": posture,
             "stress_index": round(s_current, 4),
             "stress_derivative": round(ds, 4),
@@ -1280,7 +1543,7 @@ def run() -> dict[str, Any]:
         grid_recommendation=posture,
         baseline_recommendation="NEUTRAL",
         action_taken=f"AUTO_{posture}",
-        counterfactual=f"S={s_current:.2f}, dS/dt={ds:.3f}",
+        counterfactual=f"S={s_current:.2f}, dS/dt={ds:.3f}, raw={raw_regime}",
         operator_confidence="HIGH",
     )
 
@@ -1310,6 +1573,10 @@ def run() -> dict[str, Any]:
 
     result = {
         "regime": regime,
+        "raw_regime": raw_regime,
+        "raw_confidence": raw_confidence,
+        "relax_pending_sessions": reading["relax_pending_sessions"],
+        "regime_rule": REGIME_HYSTERESIS_RULE,
         "regime_history_written": regime_history_written,
         "regime_history_error": regime_history_error,
         "data_as_of": data_as_of.isoformat() if data_as_of else None,
@@ -1328,7 +1595,8 @@ def run() -> dict[str, Any]:
     }
 
     log.info("=== AUTO REGIME UPDATE ===")
-    log.info("Regime:      {}", regime)
+    log.info("Regime:      {} (raw {}, {} relax sessions pending)", regime, raw_regime,
+             reading["relax_pending_sessions"])
     log.info("Confidence:  {:.1%}", confidence)
     log.info("Posture:     {}", posture)
     log.info("Stress(S):   {:.3f}", s_current)
@@ -1403,7 +1671,22 @@ def main(argv: list[str] | None = None) -> int:
         default=400,
         help="Hard cap on the backfill span (default: 400)",
     )
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        help="Print raw and confirmed labels for each day from --start to --end; writes nothing",
+    )
     args = parser.parse_args(argv)
+
+    if args.replay:
+        if args.backfill or args.overwrite:
+            parser.error("--replay writes nothing; it cannot be combined with --backfill or --overwrite")
+        if not args.start:
+            parser.error("--replay requires --start")
+        start = date.fromisoformat(args.start)
+        end = date.fromisoformat(args.end) if args.end else date.today()
+        print(json.dumps(replay_regime_labels(get_engine(), start, end, max_days=args.max_days), indent=2))
+        return 0
 
     if not args.backfill:
         run()

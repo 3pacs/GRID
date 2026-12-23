@@ -279,7 +279,7 @@ def _no_systemd(tmp_path):
     return lambda: elig.Probes(**{**probes.__dict__, "show": lambda unit: None})
 
 
-def test_apply_refuses_today_because_1307_is_not_deployed(db, monkeypatch, capsys, tmp_path):
+def test_apply_refuses_without_the_inventory_or_a_receipt(db, monkeypatch, capsys, tmp_path):
     _migrate(db.owner)
     before = _flags(db.admin)
     monkeypatch.setenv("ELIG_TEST_DB_URL", db.url(db.owner_role))
@@ -287,9 +287,9 @@ def test_apply_refuses_today_because_1307_is_not_deployed(db, monkeypatch, capsy
     assert elig.main(["--apply", "--db-url-env", "ELIG_TEST_DB_URL"]) == 2
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "refused" and not report["writes_to_database"]
-    assert len(report["refusals"]) == 3         # no service inventory, no #1307 constant, no approved receipt
+    assert len(report["refusals"]) == 2         # no service inventory, no approved receipt (#1307 is in this tree)
     assert any("deployed service inventory cannot be checked" in r for r in report["refusals"])
-    assert any("REGIME_HYSTERESIS_RULE" in r for r in report["refusals"])
+    assert not any("REGIME_HYSTERESIS_RULE" in r for r in report["refusals"])
     assert any("--apply needs --approved-receipt" in r for r in report["refusals"])
     assert "testpass" not in report["database"]
     assert _flags(db.admin) == before and _log(db.admin) == []
@@ -298,8 +298,8 @@ def test_apply_refuses_today_because_1307_is_not_deployed(db, monkeypatch, capsy
     report = json.loads(capsys.readouterr().out)
     assert report["status"] == "dry_run" and report["authority"]["ok"]
     assert _changes(report) == FIRST_SET
-    assert len(report["would_refuse"]) == 2
-    assert len(report["receipt"]["refusals"]) == 2          # a receipt is printed for review, but cannot approve
+    assert len(report["would_refuse"]) == 1                 # the service inventory; #1307 is in this tree
+    assert len(report["receipt"]["refusals"]) == 1          # a receipt is printed for review, but cannot approve
     assert report["receipt_sha256"] == hashlib.sha256(elig.canonical(report["receipt"])).hexdigest()
     assert _flags(db.admin) == before and _log(db.admin) == []
 
