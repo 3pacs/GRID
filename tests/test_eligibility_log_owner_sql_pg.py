@@ -353,6 +353,25 @@ def test_owner_sql_refuses_an_app_role_that_can_administer_roles(db: Db, fix_rol
             _ddl(conn, "DROP ROLE %I", admin_role)
 
 
+def test_owner_sql_refuses_an_app_role_that_holds_createrole_itself(db: Db, fix_roles):
+    """The direct case of the check above: CREATEROLE on the application role itself, nothing inherited."""
+    owner, operator = fix_roles
+    _migrate(db.app)
+    with db.admin.begin() as conn:
+        _ddl(conn, "ALTER ROLE %I CREATEROLE", db.app_role)
+    try:
+        with pytest.raises(Exception, match="can administer roles") as refused:
+            _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+        assert f"(through {db.app_role})" in str(refused.value)
+        assert _owner_of(db.admin, "feature_eligibility_changes") == db.app_role
+        with db.admin.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM pg_roles WHERE rolname IN (:o, :p)"),
+                                {"o": owner, "p": operator}).scalar_one() == 0
+    finally:
+        with db.admin.begin() as conn:
+            _ddl(conn, "ALTER ROLE %I NOCREATEROLE", db.app_role)
+
+
 def test_owner_sql_refuses_a_role_created_before_its_first_run(db: Db, fix_roles):
     owner, operator = fix_roles
     _migrate(db.app)
@@ -371,6 +390,25 @@ def test_a_later_run_refuses_an_owner_role_that_can_log_in(db: Db, fix_roles):
         _ddl(conn, "ALTER ROLE %I LOGIN", owner)
     with pytest.raises(Exception, match="exists with attributes other than NOLOGIN"):
         _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+
+
+@pytest.mark.parametrize("attribute", ["NOINHERIT", "CREATEROLE", "CREATEDB", "SUPERUSER"])
+def test_a_later_run_refuses_an_operator_role_with_other_attributes(db: Db, fix_roles, attribute):
+    """An existing operator role is checked, never altered: a later run refuses if it lost INHERIT or gained a
+    role-, database- or superuser attribute."""
+    owner, operator = fix_roles
+    _migrate(db.app)
+    _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.begin() as conn:
+        _ddl(conn, {"NOINHERIT": "ALTER ROLE %I NOINHERIT", "CREATEROLE": "ALTER ROLE %I CREATEROLE",
+                    "CREATEDB": "ALTER ROLE %I CREATEDB", "SUPERUSER": "ALTER ROLE %I SUPERUSER"}[attribute], operator)
+    with pytest.raises(Exception, match="exists with attributes other than INHERIT"):
+        _run_script(db.admin, _script(db.app_role, owner, operator, db.schema))
+    with db.admin.connect() as conn:
+        row = conn.execute(text("SELECT rolinherit, rolcreaterole, rolcreatedb, rolsuper FROM pg_roles "
+                                "WHERE rolname = :r"), {"r": operator}).one()
+    assert tuple(row) == {"NOINHERIT": (False, False, False, False), "CREATEROLE": (True, True, False, False),
+                          "CREATEDB": (True, False, True, False), "SUPERUSER": (True, False, False, True)}[attribute]
 
 
 def test_a_later_run_refuses_another_member_of_the_owner_role(db: Db, fix_roles):
