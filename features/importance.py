@@ -28,6 +28,7 @@ All analytical data access is PIT-correct via the PITStore.
 
 from __future__ import annotations
 
+import warnings
 from datetime import date, timedelta
 from typing import Any
 
@@ -39,6 +40,41 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.pit import PITStore
+
+# Below this many effectively independent observations per window, a level is too
+# persistent for a two-window comparison: its first differences are tested instead.
+MIN_EFFECTIVE_LEVEL_OBS = 8.0
+
+
+def _within_window_acf1(recent: np.ndarray, prior: np.ndarray) -> float:
+    """Pooled lag-1 autocorrelation around each window's own mean, in [0, 0.999].
+
+    Each window is centred separately, so a level shift between the windows is
+    not mistaken for persistence. The small-sample downward bias of the estimate
+    is corrected (Kendall 1954). A constant pair of windows returns 0.
+    """
+    r, p = recent - recent.mean(), prior - prior.mean()
+    lagged = np.concatenate([r[:-1], p[:-1]])
+    denom = float((lagged * lagged).sum())
+    if denom <= 0.0:
+        return 0.0
+    phi = float((np.concatenate([r[1:], p[1:]]) * lagged).sum()) / denom
+    return float(np.clip(phi + (1.0 + 3.0 * phi) / len(recent), 0.0, 0.999))
+
+
+def _dependence_adjusted_ks(recent: np.ndarray, prior: np.ndarray) -> tuple[float, float, float]:
+    """Two-sample KS with the sample size deflated for serial dependence.
+
+    ``ks_2samp`` assumes independent draws. Consecutive market observations are
+    not, and on slow series it rejects almost always. The KS distance is kept
+    and its p-value is taken at ``n * (1 - phi) / (1 + phi)`` observations per
+    window. Returns ``(statistic, p_value, effective observations per window)``.
+    """
+    phi = _within_window_acf1(recent, prior)
+    n_eff = len(recent) * (1.0 - phi) / (1.0 + phi)
+    statistic = float(stats.ks_2samp(recent, prior).statistic)
+    p_value = float(stats.kstwobign.sf(statistic * np.sqrt(n_eff / 2.0)))
+    return statistic, p_value, n_eff
 
 
 class FeatureImportanceTracker:
@@ -1003,29 +1039,51 @@ class FeatureImportanceTracker:
         window: int = 63,
         threshold: float = 0.05,
     ) -> dict[str, dict[str, Any]]:
-        """Two-sample KS test comparing recent vs prior feature distributions.
+        """Compare each feature's recent distribution with the window before it.
 
-        For each feature, compare the distribution of values in the most recent
-        `window` trading days vs the preceding `window` days.
+        The recent ``window`` observations are tested against the preceding
+        ``window`` with a KS test whose sample size is deflated for serial
+        dependence. A feature too persistent for its level to be compared this
+        way (fewer than ``MIN_EFFECTIVE_LEVEL_OBS`` independent observations per
+        window) is tested on its first differences instead, reported as
+        ``basis = "changes"``: that sees a change in volatility or shape, not a
+        slow move of the level.
+
+        Every requested feature is in the result. One with too little history
+        carries ``skipped`` and no ``drifted`` key, so it is never counted as
+        evidence of stability. Reads are point-in-time as of today.
         """
-        from scipy.stats import ks_2samp
-
-        df = self.pit_store.get_feature_matrix(feature_ids=feature_ids, as_of_date=None)
-        if df is None or len(df) < window * 2:
+        if not feature_ids:
             return {}
 
-        results = {}
-        for col in df.columns:
-            series = df[col].dropna()
-            if len(series) < window * 2:
+        df = self._build_feature_matrix(list(feature_ids), date.today())
+
+        results: dict[str, dict[str, Any]] = {}
+        for fid in feature_ids:
+            series = df[fid].dropna() if fid in df.columns else pd.Series(dtype=float)
+            values = series.to_numpy(dtype=float)
+            values = values[np.isfinite(values)]
+            if len(values) < window * 2:
+                results[str(fid)] = {"skipped": "insufficient_history", "n_obs": len(values)}
                 continue
-            recent = series.iloc[-window:].values
-            prior = series.iloc[-window * 2:-window].values
-            stat, p_value = ks_2samp(recent, prior)
-            results[str(col)] = {
-                "ks_statistic": round(float(stat), 4),
-                "p_value": round(float(p_value), 4),
-                "drifted": p_value < threshold,
+
+            tail = values[-window * 2:]
+            prior, recent = tail[:window], tail[window:]
+            basis = "levels"
+            stat, p_value, n_eff = _dependence_adjusted_ks(recent, prior)
+            if n_eff < MIN_EFFECTIVE_LEVEL_OBS:
+                basis = "changes"
+                changes = np.diff(tail)
+                # 2 * window - 1 changes; drop the oldest so both windows match.
+                stat, p_value, n_eff = _dependence_adjusted_ks(
+                    changes[window:], changes[1:window]
+                )
+            results[str(fid)] = {
+                "ks_statistic": round(stat, 4),
+                "p_value": round(p_value, 4),
+                "drifted": bool(p_value < threshold),
+                "basis": basis,
+                "effective_n": round(n_eff, 1),
                 "recent_mean": round(float(recent.mean()), 4),
                 "prior_mean": round(float(prior.mean()), 4),
             }
@@ -1037,10 +1095,7 @@ class FeatureImportanceTracker:
         window: int = 30,
     ) -> dict[str, Any]:
         """Detect declining model confidence over time via Welch's t-test."""
-        from scipy.stats import ttest_ind
-        from sqlalchemy import text
-
-        with self.db_engine.connect() as conn:
+        with self.engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT state_confidence FROM decision_journal "
                 "WHERE model_version_id = :mid "
@@ -1050,22 +1105,42 @@ class FeatureImportanceTracker:
         if len(rows) < window:
             return {"sufficient_data": False}
 
-        confidences = [float(r[0]) for r in rows]
+        # A NULL or non-finite confidence is not evidence; drop it before the
+        # windows are formed (still newest first).
+        confidences = [
+            c for c in (float(r[0]) if r[0] is not None else float("nan") for r in rows)
+            if np.isfinite(c)
+        ]
+        if len(confidences) < window:
+            return {"sufficient_data": False, "reason": "fewer finite confidences than one window"}
         recent = confidences[:window]
         prior = confidences[window:window * 2] if len(confidences) >= window * 2 else confidences[window:]
 
         if len(prior) < 5:
             return {"sufficient_data": False}
 
-        import numpy as np
-        t_stat, p_value = ttest_ind(recent, prior, equal_var=False)
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            t_stat, p_value = stats.ttest_ind(recent, prior, equal_var=False)
+        recent_mean = round(float(np.mean(recent)), 4)
+        prior_mean = round(float(np.mean(prior)), 4)
+        constant = bool(np.allclose(recent, recent[0]) and np.allclose(prior, prior[0]))
+        if constant or not (np.isfinite(t_stat) and np.isfinite(p_value)):
+            # Two constant windows give an undefined statistic: the test did not
+            # run, so it is not evidence of stability either.
+            return {
+                "sufficient_data": False,
+                "reason": "welch test undefined (constant windows)",
+                "recent_mean_confidence": recent_mean,
+                "prior_mean_confidence": prior_mean,
+            }
         return {
             "sufficient_data": True,
-            "recent_mean_confidence": round(float(np.mean(recent)), 4),
-            "prior_mean_confidence": round(float(np.mean(prior)), 4),
+            "recent_mean_confidence": recent_mean,
+            "prior_mean_confidence": prior_mean,
             "t_statistic": round(float(t_stat), 4),
             "p_value": round(float(p_value), 4),
-            "declining": float(np.mean(recent)) < float(np.mean(prior)) and p_value < 0.05,
+            "declining": bool(np.mean(recent) < np.mean(prior) and p_value < 0.05),
         }
 
     def get_comprehensive_drift_report(
@@ -1073,11 +1148,8 @@ class FeatureImportanceTracker:
         model_id: int,
     ) -> dict[str, Any]:
         """Combine all drift types into a single report with recommended action."""
-        import numpy as np
-        from sqlalchemy import text
-
         # Get model's feature set
-        with self.db_engine.connect() as conn:
+        with self.engine.connect() as conn:
             row = conn.execute(text(
                 "SELECT feature_set FROM model_registry WHERE id = :mid"
             ), {"mid": model_id}).fetchone()
@@ -1085,26 +1157,25 @@ class FeatureImportanceTracker:
         feature_ids = list(row[0]) if row and row[0] else []
 
         # Run all drift checks
-        importance_drift = self.detect_importance_drift(model_id) if hasattr(self, 'detect_importance_drift') else {}
-        data_drift = self.detect_data_distribution_drift(feature_ids) if feature_ids else {}
+        importance_drift = {
+            name: self.detect_importance_drift(name)
+            for name in self._get_feature_names(feature_ids).values()
+        }
+        data_drift = self.detect_data_distribution_drift(feature_ids)
         confidence_drift = self.detect_prediction_confidence_drift(model_id)
 
         # Compute composite drift score (0-1)
         scores = []
 
-        # Importance drift contribution
-        if importance_drift and isinstance(importance_drift, dict):
-            n_drifted = sum(1 for v in importance_drift.values() if isinstance(v, dict) and v.get("drifted"))
-            n_total = sum(1 for v in importance_drift.values() if isinstance(v, dict))
-            if n_total > 0:
-                scores.append(n_drifted / n_total)
+        # Share of drifted features, over the features that were actually tested:
+        # one without enough data is not evidence of stability.
+        imp_tested = [v for v in importance_drift.values() if not v.get("error")]
+        if imp_tested:
+            scores.append(sum(1 for v in imp_tested if v["drifted"]) / len(imp_tested))
 
-        # Data distribution drift contribution
-        if data_drift:
-            n_drifted = sum(1 for v in data_drift.values() if v.get("drifted"))
-            n_total = len(data_drift)
-            if n_total > 0:
-                scores.append(n_drifted / n_total)
+        data_tested = [v for v in data_drift.values() if "drifted" in v]
+        if data_tested:
+            scores.append(sum(1 for v in data_tested if v["drifted"]) / len(data_tested))
 
         # Confidence drift contribution
         if confidence_drift.get("declining"):
@@ -1129,6 +1200,11 @@ class FeatureImportanceTracker:
             "importance_drift": importance_drift,
             "data_distribution_drift": data_drift,
             "prediction_confidence_drift": confidence_drift,
+            "features_total": len(feature_ids),
+            "features_tested": len(data_tested),
+            "importance_features_total": len(importance_drift),
+            "importance_features_tested": len(imp_tested),
+            "coverage_complete": bool(feature_ids) and len(data_tested) == len(feature_ids),
             "overall_drift_score": round(overall_score, 4),
             "recommended_action": action,
         }

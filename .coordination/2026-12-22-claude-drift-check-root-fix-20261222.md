@@ -1,0 +1,15 @@
+- 2026-12-22 claude, branch `claude/drift-check-root-fix-20261222`, base origin/main 5d5de42 (`features/importance.py` and tests; nothing run on any server):
+  - `FeatureImportanceTracker.get_comprehensive_drift_report` raised on every call: it read `self.db_engine` (the tracker sets `self.engine`), and behind that it called `PITStore.get_feature_matrix` without its required dates. The SHADOW -> STAGING gate fails closed, so it refused every model unless forced, and `/drift-report/{model_id}` answered 500. The first half was fixed in #539, which closed unmerged in the 2026-09-26 backlog cleanup.
+  - Importance drift was asked for a model id where it takes a feature name. It now runs per feature.
+  - The distribution test was a plain KS test on 63 against 63 consecutive values, which assumes independent draws. In simulation it flagged 86% of AR(0.97) and 92% of random-walk series that had not changed. The p-value now uses the effective sample size, and a level too persistent to compare is tested on its changes.
+  - A feature with too little history is reported as `skipped` and is not counted as stable. The report adds `features_tested` and `features_total`.
+  - Verified: new `tests/test_feature_drift_report.py`, 14 passed; 13 of them fail on the old code. Existing importance, gates and governance tests pass. No PostgreSQL or live run here.
+  - Left: a slow drift in the level of a persistent feature is not detected (`basis: changes` marks those). The confidence t-test still assumes independent entries. The live report has not been read.
+  - 2026-12-22 review fix (handoff `pr1873-drift-coverage`, by the "Merge waiting PRs and owner items" session, because the author session had gone):
+    - Confidence drift now drops NULL and non-finite confidences before forming its windows. Two constant windows count as not tested (`sufficient_data: False` with a reason); scipy gives NaN for 0.5 and a float-noise p = 1.0 for 0.6. So the report adds no 0.1 credit for a test that didn't run.
+    - The gate counts a confidence check only when its p-value is finite.
+    - The gate fails closed (available=False, "covers X of Y features") when the report's `features_tested < features_total`. Genuine critical drift still flags. The force-plus-reason override is unchanged.
+    - The report adds `importance_features_total/tested` and `coverage_complete`.
+    - 6 regression tests; test_feature_drift_report gives 20 passed.
+    - Two `test_fp_validation_gates` failures (autoresearch guard, VPD calendar) also fail locally without this change.
+    - Promotion policy: complete coverage is the conservative default. Allowing partial coverage would need the owner's word and a stated threshold.
