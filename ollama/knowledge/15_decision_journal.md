@@ -40,7 +40,7 @@ A database trigger (`enforce_journal_immutability`) blocks updates to core
 decision fields after insertion. Only outcome fields can be updated later.
 
 **Protected fields** (cannot be changed after insert):
-- decision_timestamp, model_version_id, inferred_state, state_confidence
+- id, source_contract_id, decision_timestamp, model_version_id, inferred_state, state_confidence
 - transition_probability, grid_recommendation, baseline_recommendation
 - action_taken, counterfactual, operator_confidence
 

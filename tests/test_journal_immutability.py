@@ -87,6 +87,7 @@ def test_the_trigger_guards_every_decision_column() -> None:
     after the fact; an outcome column with one could never be filled in."""
     table = _schema_block(r"CREATE TABLE IF NOT EXISTS decision_journal \((.*?)\n\);")
     columns = set(re.findall(r"^    ([a-z_]+) +[A-Z]", table, re.MULTILINE))
+    columns |= set(re.findall(r"ALTER TABLE decision_journal ADD COLUMN IF NOT EXISTS (\w+)", SCHEMA))
     function = _schema_block(r"FUNCTION enforce_journal_immutability\(\)(.*?)\$\$ LANGUAGE")
     guarded = {
         old for old, new in re.findall(
@@ -94,8 +95,8 @@ def test_the_trigger_guards_every_decision_column() -> None:
         if old == new
     }
 
-    assert OUTCOME_COLUMNS <= columns
-    assert guarded == columns - OUTCOME_COLUMNS - {"id"}
+    assert OUTCOME_COLUMNS | {"id", "source_contract_id"} <= columns
+    assert guarded == columns - OUTCOME_COLUMNS
     assert re.search(
         r"BEFORE UPDATE ON decision_journal\s+FOR EACH ROW\s+"
         r"EXECUTE FUNCTION enforce_journal_immutability\(\);", SCHEMA)

@@ -437,6 +437,12 @@ CREATE TABLE IF NOT EXISTS decision_journal (
     annotation              TEXT
 );
 
+-- The contract event a row was opened from (contracts/handlers/journal.py). Added to
+-- databases by migrations/0040 first; here so a fresh one has it before the guard below reads it.
+ALTER TABLE decision_journal ADD COLUMN IF NOT EXISTS source_contract_id UUID;
+CREATE INDEX IF NOT EXISTS idx_decision_journal_source_contract
+    ON decision_journal (source_contract_id);
+
 CREATE INDEX IF NOT EXISTS idx_decision_journal_timestamp
     ON decision_journal (decision_timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_decision_journal_model
@@ -632,6 +638,12 @@ CREATE OR REPLACE FUNCTION enforce_journal_immutability()
 RETURNS TRIGGER AS $$
 BEGIN
     -- Check each immutable column; raise if any changed
+    IF OLD.id IS DISTINCT FROM NEW.id THEN
+        RAISE EXCEPTION 'decision_journal is append-only: cannot modify id';
+    END IF;
+    IF OLD.source_contract_id IS DISTINCT FROM NEW.source_contract_id THEN
+        RAISE EXCEPTION 'decision_journal is append-only: cannot modify source_contract_id';
+    END IF;
     IF OLD.decision_timestamp IS DISTINCT FROM NEW.decision_timestamp THEN
         RAISE EXCEPTION 'decision_journal is append-only: cannot modify decision_timestamp';
     END IF;
