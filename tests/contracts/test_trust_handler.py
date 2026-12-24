@@ -430,32 +430,33 @@ def test_replayed_signal_is_dated_and_priced_at_its_own_time(monkeypatch, fired_
     assert lookups == [date(2026, 3, 3)]
 
 
-# ── on_postmortem_completed: the numbers written, not only that it ran ────
+# ── on_postmortem_completed: a losing trade lowers the wrong signals only ──
 
 
-class _UpsertRecorder:
-    """Keeps every ``source_trust`` upsert's bind values."""
+class _InsertRecorder:
+    """The rows sent to ``trade_signal_trust_events``."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
 
     @contextmanager
-    def begin(self) -> Iterator[_UpsertRecorder]:
+    def begin(self) -> Iterator[_InsertRecorder]:
         yield self
 
     def execute(self, statement: Any, params: dict[str, Any]) -> Any:
-        assert "source_trust" in str(statement)
+        assert "INSERT INTO trade_signal_trust_events" in str(statement)
         self.rows.append(params)
         return MagicMock(rowcount=1)
 
 
-def _postmortem(verdict: str, *signals: tuple[str, float]) -> PostmortemCompleted:
+def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.options_recommender",
+                ) -> PostmortemCompleted:
     refs = [
-        SignalRef(signal_id=uuid4(), source=source, trust_at_prediction=trust, weight_at_prediction=1.0)
-        for source, trust in signals
+        SignalRef(signal_id=uuid4(), source=source, trust_at_prediction=0.5, weight_at_prediction=1.0)
+        for source in sources
     ]
     return PostmortemCompleted(
-        producer_module="intelligence.postmortem",
+        producer_module=producer,
         correlation_id=uuid4(),
         prediction_id=uuid4(),
         ticker="XOM",
@@ -467,50 +468,44 @@ def _postmortem(verdict: str, *signals: tuple[str, float]) -> PostmortemComplete
     )
 
 
-@pytest.mark.parametrize(
-    ("verdict", "prior", "posterior"),
-    [
-        ("HIT", 0.60, 0.62),
-        ("PARTIAL", 0.60, 0.605),
-        ("MISS", 0.60, 0.57),
-        ("HIT", 0.99, 1.0),   # never above 1
-        ("MISS", 0.01, 0.0),  # never below 0
-    ],
-)
-def test_postmortem_moves_source_trust_from_its_value_at_prediction(verdict, prior, posterior):
-    engine = _UpsertRecorder()
-
-    trust.on_postmortem_completed(_postmortem(verdict, ("insider", prior)), engine=engine)
-
-    (row,) = engine.rows
-    assert (row["st"], row["sid"]) == ("contract_feedback", "insider")
-    assert row["t"] == pytest.approx(posterior)
-
-
-def test_postmortem_updates_a_repeated_source_once_from_its_mean_prior():
-    """Three insider signals are one source's evidence, not three penalties."""
-    engine = _UpsertRecorder()
-    evt = _postmortem("MISS", ("insider", 0.4), ("congressional", 0.8), ("insider", 0.6), ("insider", 0.8))
+def test_a_losing_trade_lowers_only_the_signals_that_were_wrong():
+    engine = _InsertRecorder()
+    evt = _postmortem("wrong:pcr", "right:vanna", "wrong:iv_skew", "wrong:pcr", "unlabelled", "wrong:")
 
     trust.on_postmortem_completed(evt, engine=engine)
 
-    assert {r["sid"]: r["t"] for r in engine.rows} == {
-        "insider": pytest.approx(0.57),
-        "congressional": pytest.approx(0.77),
-    }
-    assert len(engine.rows) == 2
+    assert [(r["signal"], r["delta"]) for r in engine.rows] == [("iv_skew", -0.03), ("pcr", -0.03)]
+    assert {r["pid"] for r in engine.rows} == {str(evt.prediction_id)}
 
 
-def test_replayed_postmortem_writes_the_same_trust_again():
-    """The bus redelivers. The posterior starts from the trust recorded at
-    prediction time, so a second delivery must not decay the source twice."""
-    engine = _UpsertRecorder()
-    evt = _postmortem("MISS", ("insider", 0.6))
-
+@pytest.mark.parametrize("evt", [
+    _postmortem("right:pcr", "right:vanna"),
+    _postmortem("wrong:pcr", verdict="HIT"),
+    _postmortem("wrong:pcr", verdict="PARTIAL"),
+    _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
+    _postmortem("wrong:pcr", producer="unknown"),
+], ids=["all-right", "hit", "partial", "oracle-miss", "unknown-producer"])
+def test_nothing_else_moves_trade_signal_trust(evt):
+    engine = _InsertRecorder()
     trust.on_postmortem_completed(evt, engine=engine)
-    trust.on_postmortem_completed(evt, engine=engine)
+    assert engine.rows == []
 
-    assert [r["t"] for r in engine.rows] == [pytest.approx(0.57), pytest.approx(0.57)]
+
+def test_the_trade_producer_is_the_one_the_postmortem_sends():
+    from intelligence.postmortem import OPTIONS_RECOMMENDER_PRODUCER
+
+    assert trust._TRADE_PRODUCER == OPTIONS_RECOMMENDER_PRODUCER
+
+
+def test_a_write_that_fails_is_a_warning_not_a_crash(monkeypatch):
+    from intelligence import trust_scorer
+
+    seen: list[str] = []
+    monkeypatch.setattr(trust_scorer.log, "warning", lambda msg, **_k: seen.append(msg))
+    engine = MagicMock()
+    engine.begin.side_effect = RuntimeError("no such table")
+    trust.on_postmortem_completed(_postmortem("wrong:pcr"), engine=engine)
+    assert len(seen) == 1
 
 
 def test_one_weak_edge_cuts_trust_once_through_the_router(trust_engine):

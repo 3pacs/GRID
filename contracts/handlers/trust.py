@@ -37,6 +37,10 @@ _TRUST_REGISTER_MIN_STRENGTH: float = 0.0  # always register
 _BUY_SIGNAL_TYPES: frozenset = frozenset({"BUY", "buy", "LONG", "long"})
 _SELL_SIGNAL_TYPES: frozenset = frozenset({"SELL", "sell", "SHORT", "short"})
 
+#: ``producer_module`` of a postmortem on an options trade
+#: (``intelligence.postmortem.OPTIONS_RECOMMENDER_PRODUCER``).
+_TRADE_PRODUCER = "trading.options_recommender"
+
 #: A weak ``EdgeValidated`` lowers cross_lens trust once, in
 #: ``contracts.handlers.edges.on_edge_validated`` (owner decision 2026-12-22).
 #: This module had a second, identical handler on the same route, so one weak
@@ -71,25 +75,27 @@ def on_prediction_scored(
 def on_postmortem_completed(
     evt: "PostmortemCompleted", *, engine: "Engine"
 ) -> None:
-    """Bayes-update source trust using a postmortem verdict.
+    """Lower trust in the signals that were wrong on a losing trade.
 
-    The postmortem contract carries the full list of contributing signals
-    plus the ground-truth verdict. Each contributing signal's source gets a
-    small trust update proportional to how wrong the aggregate call was.
+    Only a losing options trade counts (owner decision 2026-12-23). A missed
+    oracle prediction is not a trade: its model is decayed in
+    ``contracts.handlers.oracle_weights``, and thousands of models share the
+    same few signals, so counting each miss would measure how often a signal
+    is used, not how good it is.
     """
+    if evt.verdict != "MISS" or evt.producer_module != _TRADE_PRODUCER:
+        return
+
     from intelligence.trust_scorer import TrustScorer
 
-    scorer = TrustScorer(engine)
-    updated = scorer.update_source_trust_from_postmortem(
+    lowered = TrustScorer(engine).lower_trust_after_losing_trade(
         prediction_id=evt.prediction_id,
-        verdict=evt.verdict,
-        signals=list(getattr(evt, "signals_used", None) or []),
+        signals=list(evt.signals_used),
         root_cause=evt.root_cause,
     )
     log.info(
-        "trust.on_postmortem_completed: prediction={pid} verdict={v} "
-        "sources_updated={n}",
-        pid=evt.prediction_id, v=evt.verdict, n=updated,
+        "trust.on_postmortem_completed: losing trade={pid} ticker={t} signals_lowered={n}",
+        pid=evt.prediction_id, t=evt.ticker, n=lowered,
     )
 
 
