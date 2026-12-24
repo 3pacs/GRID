@@ -77,13 +77,21 @@ def on_postmortem_completed(
 ) -> None:
     """Lower trust in the signals that were wrong on a losing trade.
 
-    Only a losing options trade counts (owner decision 2026-12-23). A missed
-    oracle prediction is not a trade: its model is decayed in
+    Only a losing options trade counts (owner decision 2026-12-23), and only a
+    signal labelled ``wrong:``, meaning its direction was graded against the
+    underlying's own move. A losing trade is not that proof: an option can lose
+    while the underlying moves the predicted way. The trade postmortem carries
+    no such grade today, so it labels signals ``backed_loss:`` and
+    ``opposed_loss:`` and this lowers nothing until one is added.
+
+    A missed oracle prediction is not a trade: its model is decayed in
     ``contracts.handlers.oracle_weights``, and thousands of models share the
     same few signals, so counting each miss would measure how often a signal
     is used, not how good it is.
     """
     if evt.verdict != "MISS" or evt.producer_module != _TRADE_PRODUCER:
+        return
+    if not evt.realized_pnl.is_finite() or evt.realized_pnl >= 0:
         return
 
     from intelligence.trust_scorer import TrustScorer

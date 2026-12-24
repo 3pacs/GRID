@@ -227,6 +227,12 @@
     },
     {
       "files": [
+        "tests/test_journal_guard_ids_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_legacy_crypto_rescore.py"
       ],
       "database": "empty"
@@ -342,6 +348,12 @@
     {
       "files": [
         "tests/test_ticker_metrics_bridge_sql_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_trade_signal_trust_pg.py"
       ],
       "database": "empty"
     }

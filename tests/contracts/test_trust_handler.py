@@ -450,7 +450,7 @@ class _InsertRecorder:
 
 
 def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.options_recommender",
-                ) -> PostmortemCompleted:
+                pnl: str = "-12.50") -> PostmortemCompleted:
     refs = [
         SignalRef(signal_id=uuid4(), source=source, trust_at_prediction=0.5, weight_at_prediction=1.0)
         for source in sources
@@ -461,7 +461,7 @@ def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.o
         prediction_id=uuid4(),
         ticker="XOM",
         verdict=verdict,
-        realized_pnl=Decimal("-12.50"),
+        realized_pnl=Decimal(pnl),
         signals_used=refs,
         root_cause="dealer gamma flip",
         contributing_signal_ids=[r.signal_id for r in refs],
@@ -484,7 +484,10 @@ def test_a_losing_trade_lowers_only_the_signals_that_were_wrong():
     _postmortem("wrong:pcr", verdict="PARTIAL"),
     _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
     _postmortem("wrong:pcr", producer="unknown"),
-], ids=["all-right", "hit", "partial", "oracle-miss", "unknown-producer"])
+    _postmortem("backed_loss:pcr", "opposed_loss:vanna"),
+    _postmortem("wrong:pcr", pnl="0"),
+    _postmortem("wrong:pcr", pnl="0.1"),
+], ids=["all-right", "hit", "partial", "oracle-miss", "unknown-producer", "not-graded", "flat", "gain"])
 def test_nothing_else_moves_trade_signal_trust(evt):
     engine = _InsertRecorder()
     trust.on_postmortem_completed(evt, engine=engine)

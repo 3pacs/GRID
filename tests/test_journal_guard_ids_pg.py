@@ -113,8 +113,41 @@ def test_the_upgrade_refuses_both_and_still_takes_an_outcome(migration, monkeypa
     for change in EDITS:
         with pytest.raises(DBAPIError, match="append-only: cannot modify (id|source_contract_id)"):
             _edit(old_journal, change)
+    _edit(old_journal, "id = id, source_contract_id = source_contract_id")
     _edit(old_journal, "verdict = 'HELPED', outcome_value = 0.02, outcome_recorded_at = NOW()")
     assert _row(old_journal) == (7, EVENT, "HELPED", 0.02)
+
+
+def test_an_empty_contract_id_cannot_be_filled_in_later(migration, monkeypatch, old_journal):
+    _edit(old_journal, "source_contract_id = NULL")
+    _upgrade(migration, monkeypatch, old_journal)
+    with pytest.raises(DBAPIError, match="cannot modify source_contract_id"):
+        _edit(old_journal, EDITS[2])
+
+
+def test_a_missing_index_is_added_when_the_column_is_there(migration, monkeypatch, old_journal):
+    query = text("SELECT to_regclass('idx_decision_journal_source_contract') IS NOT NULL")
+    with old_journal.connect() as conn:
+        assert conn.execute(query).scalar_one() is False
+    _upgrade(migration, monkeypatch, old_journal)
+    with old_journal.connect() as conn:
+        assert conn.execute(query).scalar_one() is True
+
+
+@pytest.mark.parametrize("change", [
+    "ALTER TABLE decision_journal DISABLE TRIGGER trg_journal_immutability",
+    "DROP TRIGGER trg_journal_immutability ON decision_journal",
+    None,
+], ids=["disabled", "missing", "active"])
+def test_a_trigger_that_does_not_fire_is_reported(migration, monkeypatch, old_journal, change):
+    said: list[str] = []
+    monkeypatch.setattr(migration.log, "warning", lambda msg, *args: said.append(msg % args))
+    if change:
+        with old_journal.begin() as conn:
+            conn.execute(text(change))
+    _upgrade(migration, monkeypatch, old_journal)
+    assert len(said) == (1 if change else 0)
+    assert all("nothing is locked" in s for s in said)
 
 
 def test_a_journal_without_the_column_gets_it_first(migration, monkeypatch, old_journal):
