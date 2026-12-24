@@ -10,7 +10,7 @@
 
 | Path | What it is | Services |
 |---|---|---|
-| `/data/grid_v4/grid_release` | The live release, repointed by `deploy.yml` | `grid-api` and `grid-hermes` on every push to `main`; `grid-coordinator` and `grid-goal-worker` too, when already active and running from it; `grid-scheduler`, `grid-intelligence` and `grid-realtime` only by manual dispatch with `activate_*` and its acknowledgement |
+| `/data/grid_v4/grid_release` | The live release, repointed by `deploy.yml` | `grid-api` and `grid-hermes` on every push to `main`; `grid-coordinator`, `grid-goal-worker` and `grid-worker` too, when already active and running from it; `grid-scheduler`, `grid-intelligence` and `grid-realtime` only by manual dispatch with `activate_*` and its acknowledgement |
 | `/data/grid_v4/grid_repo` (also reached as `/home/grid/grid_v4/grid_repo`) | A separate checkout that `deploy.yml` never writes to | Units in `server_setup/` name it as their base `WorkingDirectory`; a `zz-release-worktree.conf` drop-in moves a service onto the release |
 | `/data/grid_v4/astrogrid_dedup` | An older checkout, formerly the `grid-api` tree. Not a symlink to or from `grid_repo` | `astrogrid-api` and `astrogrid-learning` in `server_setup/` |
 

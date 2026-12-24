@@ -564,6 +564,90 @@ jobs:
           chmod +x scripts/deploy_verify_release_tree.sh
           ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
 
+      # grid-worker (scripts/worker.py, the compute worker that claims jobs from
+      # grid-coordinator) is a long-running daemon too, and nothing restarted it
+      # on deploy: on 2026-12-22 it was still running the 2026-11-27 release
+      # until the owner had it restarted by hand.
+      #
+      # Same policy as grid-goal-worker: never writes a drop-in, only an
+      # active, running, enabled unit already pointed at exactly $DEPLOY_PATH
+      # is eligible, and try-restart (never start) so an operator stop holds.
+      # worker.py has no SIGTERM handler, so a job running at the stop is cut
+      # off; grid-compute-reaper requeues jobs claimed before the worker's new
+      # registration. Restart=always with RestartSec=15 means a crash shows up
+      # as activating/auto-restart or a changed MainPID in the settle window.
+      - name: Restart grid-worker
+        id: grid_worker_restart
+        if: ${{ github.event_name == 'push' || inputs.do_restart == true }}
+        run: |
+          set -euo pipefail
+          unit=grid-worker
+          grid_worker_state() {
+            local raw key value active='' sub='' file='' wd='' seen=0
+            raw="$(systemctl show "$unit" --property=ActiveState --property=SubState --property=UnitFileState --property=WorkingDirectory)" || {
+              echo "::error::cannot read $unit state" >&2; return 1;
+            }
+            while IFS='=' read -r key value; do
+              case "$key" in
+                ActiveState) [ -z "$active" ] && [ -n "$value" ] || return 1; active="$value" ;;
+                SubState) [ -z "$sub" ] && [ -n "$value" ] || return 1; sub="$value" ;;
+                UnitFileState) [ -z "$file" ] && [ -n "$value" ] || return 1; file="$value" ;;
+                WorkingDirectory) [ -z "$wd" ] || return 1; wd="$value" ;;
+                *) echo "::error::malformed $unit state" >&2; return 1 ;;
+              esac
+              seen=$((seen + 1))
+            done <<< "$raw"
+            [ "$seen" -eq 4 ] || return 1
+            printf '%s|%s|%s|%s\n' "$active" "$sub" "$file" "$wd"
+          }
+          echo "verify=false" >> "$GITHUB_OUTPUT"
+          eligible="active|running|enabled|$DEPLOY_PATH"
+          state="$(grid_worker_state)"
+          if [ "$state" != "$eligible" ]; then
+            echo "$unit state preserved ($state); no restart"
+            exit 0
+          fi
+          sudo systemctl try-restart "$unit"
+          # Settle: must be running again and still running 10s later, so an
+          # import error that crash-loops under Restart=on-failure fails here.
+          for attempt in {1..15}; do
+            state="$(grid_worker_state)"
+            [ "$state" = "$eligible" ] && break
+            if [ "${state%%|*}" = "inactive" ]; then
+              echo "$unit stopped after try-restart ($state); tree unverified"
+              exit 0
+            fi
+            if [ "$attempt" -eq 15 ]; then
+              echo "::error::$unit not running after restart ($state)"
+              sudo systemctl status "$unit" --no-pager -l || true
+              journalctl -u "$unit" -n 60 --no-pager || true
+              exit 1
+            fi
+            sleep 2
+          done
+          pid_before="$(systemctl show -p MainPID --value "$unit")"
+          sleep 10
+          state="$(grid_worker_state)"
+          pid_after="$(systemctl show -p MainPID --value "$unit")"
+          if [ "$state" != "$eligible" ] && [ "${state%%|*}" = "inactive" ]; then
+            echo "$unit stopped after try-restart ($state); tree unverified"
+            exit 0
+          fi
+          if [ "$state" != "$eligible" ] || [ "$pid_before" != "$pid_after" ]; then
+            echo "::error::$unit did not stay up after restart ($state, pid $pid_before -> $pid_after)"
+            journalctl -u "$unit" -n 60 --no-pager || true
+            exit 1
+          fi
+          echo "verify=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify grid-worker runs the deployed tree
+        if: ${{ (github.event_name == 'push' || inputs.do_restart == true) && steps.grid_worker_restart.outputs.verify == 'true' }}
+        run: |
+          set -euo pipefail
+          pid="$(systemctl show -p MainPID --value grid-worker)"
+          chmod +x scripts/deploy_verify_release_tree.sh
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+
       # astrogrid-api (uvicorn astrogrid_api.main:app, :8010) is the standalone
       # AstroGrid site's API. It is one more long-running process that keeps
       # whatever release it booted in: on 2026-12-17 it was still serving code
