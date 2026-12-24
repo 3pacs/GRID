@@ -248,7 +248,7 @@ timesfm==3.0.2
 tokenizers==0.23.3
 toml==0.10.2
 toolz==1.2.0
-tqdm==4.70.1
+tqdm==4.70.2
 transformers==5.22.1
 truststore==0.10.5
 tsfresh==0.21.2
