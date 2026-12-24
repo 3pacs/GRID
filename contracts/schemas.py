@@ -52,6 +52,12 @@ class BaseContract(BaseModel):
 # ---------- 13 concrete contracts ----------
 
 
+#: How a postmortem labels each ``SignalRef.source`` on a miss: ``wrong:`` backed the
+#: losing call, ``right:`` argued against it. The name follows the label.
+WRONG_SIGNAL = "wrong:"
+RIGHT_SIGNAL = "right:"
+
+
 class PostmortemCompleted(BaseContract):
     prediction_id: UUID
     ticker: str

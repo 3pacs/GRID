@@ -390,52 +390,7 @@ class TestScorePredictionSignals:
         )
 
 
-# ── 7. update_source_trust_from_postmortem ────────────────────────────────
-
-
-class TestUpdateSourceTrustFromPostmortem:
-    def test_miss_verdict_decays_source(self, mock_engine, sample_signal_refs):
-        from intelligence.trust_scorer import TrustScorer
-
-        mock_conn = (
-            mock_engine.begin.return_value.__enter__.return_value
-        )
-        result = MagicMock()
-        result.rowcount = 1
-        mock_conn.execute.return_value = result
-
-        scorer = TrustScorer(mock_engine)
-        # Two distinct sources in sample_signal_refs → two UPSERTs.
-        n = scorer.update_source_trust_from_postmortem(
-            prediction_id=uuid4(),
-            verdict="MISS",
-            signals=sample_signal_refs,
-            root_cause="dealer_gamma_flip",
-        )
-        # We count rowcount per source; two sources × 1 each.
-        assert n == 2
-
-    def test_unknown_verdict_is_noop(self, mock_engine, sample_signal_refs):
-        from intelligence.trust_scorer import TrustScorer
-
-        scorer = TrustScorer(mock_engine)
-        n = scorer.update_source_trust_from_postmortem(
-            prediction_id=uuid4(),
-            verdict="UNKNOWN",
-            signals=sample_signal_refs,
-        )
-        assert n == 0
-
-    def test_empty_signals_is_noop(self, mock_engine):
-        from intelligence.trust_scorer import TrustScorer
-
-        scorer = TrustScorer(mock_engine)
-        assert (
-            scorer.update_source_trust_from_postmortem(
-                prediction_id=uuid4(), verdict="MISS", signals=[]
-            )
-            == 0
-        )
+# ── 7. The losing-trade trust update is covered in tests/contracts/test_trust_handler.py ──
 
 
 # ── 8. Calibration handler branch coverage ────────────────────────────────
