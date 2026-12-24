@@ -63,6 +63,20 @@ def test_export_stops_when_grid_lacks_a_series(monkeypatch, tmp_path):
         study.main(["export", "--etf", str(tmp_path / "e.csv"), "--vix", str(tmp_path / "v.csv")])
 
 
+def test_export_takes_equal_ties_and_stops_on_different_ones(monkeypatch, tmp_path):
+    rows = _rows(list(pd.bdate_range("2026-01-05", periods=3).date))
+    etf, vix = tmp_path / "e.csv", tmp_path / "v.csv"
+    argv = ["export", "--etf", str(etf), "--vix", str(vix)]
+    name, day, value = rows[0]
+    _db(monkeypatch, [*rows, (name, day, value + 1)])
+    with pytest.raises(SystemExit, match="tied pull times"):
+        study.main(argv)
+    assert not etf.exists() and not vix.exists()
+    _db(monkeypatch, [*rows, rows[0]])
+    assert study.main(argv) == 0
+    assert len(study.load_etfs(etf, None)["dates"]) == 3
+
+
 def test_an_exam_looks_once_and_only_with_the_frozen_code(tmp_path):
     out, frozen = tmp_path / "exam.json", tmp_path / "frozen.json"
     base = ["exam", "--etf", "x", "--vix", "x", "--frozen", str(frozen), "--out", str(out)]

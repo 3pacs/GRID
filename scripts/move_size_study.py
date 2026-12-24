@@ -195,12 +195,20 @@ def cmd_export(a: argparse.Namespace) -> dict:
     from db import get_engine
 
     ids = {f"YF:{s}:{k}": (s, n) for s in ETFS for k, n in (("open", "Open"), ("high", "High"), ("low", "Low"), ("close", "Close"))}
-    q = text("SELECT DISTINCT ON (series_id, obs_date) series_id, obs_date, value FROM raw_series "
-             "WHERE series_id = ANY(:ids) AND pull_status = 'SUCCESS' AND obs_date >= '2010-01-04' AND obs_date < CURRENT_DATE "
-             "ORDER BY series_id, obs_date, pull_timestamp DESC, id DESC")
+    # no id tie-break: with one, no index covers the query and it runs past 10 minutes; ties are checked below instead
+    q = text("SELECT series_id, obs_date, value FROM (SELECT series_id, obs_date, value, "
+             "rank() OVER (PARTITION BY series_id, obs_date ORDER BY pull_timestamp DESC) AS k FROM raw_series "
+             "WHERE series_id = ANY(:ids) AND pull_status = 'SUCCESS' AND obs_date >= '2010-01-04' AND obs_date < CURRENT_DATE) t "
+             "WHERE k = 1 ORDER BY series_id, obs_date")
     with get_engine().connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         rows = pd.DataFrame(conn.execute(q, {"ids": [*ids, "CBOE:VIX"]}).fetchall(), columns=["id", "day", "value"])
+    tied = rows[rows.duplicated(["id", "day"], keep=False)]
+    differ = tied.groupby(["id", "day"])["value"].nunique(dropna=False)
+    print(f"tied days: {len(differ)}, with different values: {int((differ > 1).sum())}", file=sys.stderr)
+    if (differ > 1).any():
+        raise SystemExit("tied pull times hold different prices")
+    rows = rows.drop_duplicates(["id", "day"])
     wide = rows.pivot(index="day", columns="id", values="value").sort_index()
     wide.index = pd.to_datetime(wide.index).strftime("%Y-%m-%d")
     missing = sorted({*ids, "CBOE:VIX"} - set(wide.columns))
