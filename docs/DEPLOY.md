@@ -13,7 +13,7 @@
 | `/data/grid_v4/grid_release` | The live release, repointed by `deploy.yml` | `grid-api` and `grid-hermes` on every push to `main`; `grid-coordinator`, `grid-goal-worker`, `grid-worker` and `astrogrid-api` too, when already active and running from it |
 | `/data/grid_v4/grid_release.releases/<commit>` | One exact release, which a later deploy does not move | `grid-scheduler`, `grid-intelligence` and `grid-realtime`, each moved only by manual dispatch with `activate_*` and its acknowledgement |
 | `/data/grid_v4/grid_repo` (also reached as `/home/grid/grid_v4/grid_repo`) | A separate checkout that `deploy.yml` never writes to | Units in `server_setup/` name it as their base `WorkingDirectory`; a `zz-release-worktree.conf` drop-in moves a service onto the release |
-| `/data/grid_v4/astrogrid_dedup` | An older checkout, formerly the `grid-api` tree. Not a symlink to or from `grid_repo` | `astrogrid-api` and `astrogrid-learning` in `server_setup/` (base paths; a drop-in moves the live `astrogrid-api` onto the release) |
+| `/data/grid_v4/astrogrid_dedup` | An older checkout, formerly the `grid-api` tree. Not a symlink to or from `grid_repo` | `astrogrid-api` and `astrogrid-learning` in `server_setup/` (base paths; on the server, a drop-in moves both onto the release) |
 
 A base unit file is not proof of where a service runs. Check the running process: `systemctl show <unit> -p MainPID -p WorkingDirectory`, then `readlink /proc/<MainPID>/cwd`. See `docs/SERVER-SERVICES.md`.
 
@@ -37,7 +37,7 @@ python3 scripts/verify_systemd_units.py --fix-direction live-to-repo
 **Drop-ins:** the base path is not the live path for a service that `deploy.yml` manages. A drop-in sets its `WorkingDirectory`, in one of two ways:
 
 - **The live link**, `/data/grid_v4/grid_release`: the services that a push to `main` restarts. `deploy.yml` writes `zz-release-worktree.conf` for `grid-api` and `grid-hermes`. An operator wrote it for `grid-coordinator` and `grid-worker`, and `zz-release-tree.conf` for `grid-goal-worker` and `astrogrid-api`; the deploy only restarts those four, and only while they already name the link.
-- **One exact release**, `/data/grid_v4/grid_release.releases/<commit>`: `grid-scheduler`, `grid-intelligence` and `grid-realtime`. Their `activate_*` step resolves the link once (`scripts/resolve_pinned_release.sh`) and writes that directory into `zz-release-worktree.conf`. A later deploy moves the link but not these units, so the configured directory keeps naming the release the process runs. Being behind the live release is normal for them until the next activation.
+- **One exact release**, `/data/grid_v4/grid_release.releases/<commit>`: `grid-scheduler`, `grid-intelligence` and `grid-realtime`. Their `activate_*` step resolves the link once and writes that directory into `zz-release-worktree.conf`. For `grid-intelligence` and `grid-realtime`, `scripts/resolve_pinned_release.sh` does the resolving; the `grid-scheduler` step has its own inline checks. A later deploy moves the link but not these units, so the configured directory keeps naming the release the process runs. Being behind the live release is normal for them until the next activation.
 
 ## `scripts/deploy.py` — what it does
 
