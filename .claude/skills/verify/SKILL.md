@@ -17,7 +17,6 @@ Use the project's `.venv` (setup: `AGENTS.md`, "Development and verification"). 
 
 ```bash
 export TESTING=true DB_PASSWORD=testpass GRID_JWT_SECRET=test-secret-ci
-export DB_URL=postgresql://grid:testpass@localhost:5432/griddb_test
 base=$(git merge-base HEAD origin/main)
 for f in $( { git diff --name-only "$base" -- '*.py'; git ls-files -o --exclude-standard -- '*.py'; } | grep -v '^tests/'); do
   git grep -lw "$(basename "$f" .py)" -- 'tests/test_*.py'
@@ -27,9 +26,20 @@ done | sort -u
 - Run the listed files that exercise the change, plus any test file the diff adds or edits:
   `python -m pytest <files> -q -n 4 --timeout=180` (`--timeout` needs `pytest-timeout`; leave it off without it).
 - A new module needs a test file. A bug fix needs a test that fails on the old code: check that it does.
-- Tests that need PostgreSQL skip when none is running. If the change is SQL, a migration or a PIT read, start a
-  throwaway one and rerun them, or say plainly that they were skipped and CI has to cover them:
-  `docker run -d --rm --name grid-verify-pg -e POSTGRES_USER=grid -e POSTGRES_PASSWORD=testpass -e POSTGRES_DB=griddb_test -p 5432:5432 postgres:15`
+- Tests that need PostgreSQL skip when they find no test database. If the change is SQL, a migration or a PIT read,
+  give them a throwaway one, set up as CI does. Port 55432 keeps it apart from any PostgreSQL already here:
+
+```bash
+docker run -d --rm --name grid-verify-pg -e POSTGRES_USER=grid -e POSTGRES_PASSWORD=testpass \
+  -e POSTGRES_DB=grid_verify -p 127.0.0.1:55432:5432 postgres:15
+until docker exec grid-verify-pg pg_isready -q -h 127.0.0.1 -U grid -d grid_verify; do sleep 1; done
+docker exec -i grid-verify-pg psql -X -q -v ON_ERROR_STOP=1 -U grid -d grid_verify < schema.sql
+export DB_HOST=127.0.0.1 DB_PORT=55432 DB_NAME=grid_verify DB_USER=grid
+export GRID_TEST_DB_URL=postgresql://grid:testpass@127.0.0.1:55432/grid_verify
+```
+
+  Rerun those files without `-n`, since they share the one database, and check that they no longer skip. Then run
+  `docker stop grid-verify-pg`. Without Docker, say that they were skipped and that CI has to cover them.
 
 ## 2. Guards (about a minute together)
 
