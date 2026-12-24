@@ -1,8 +1,8 @@
 """Run one prompt through a subscription CLI, paced, with a kill switch and a ledger.
 
 The setup-hunting agents use the owner's subscriptions, not per-token API keys:
-Claude Haiku through the Claude Code CLI, Gemini through the Gemini CLI and
-Luna (gpt-5.6-luna) through the Codex CLI. A subscription is billed by its
+Claude Haiku through the Claude Code CLI, Gemini through the Antigravity CLI
+(``agy``) and Luna (gpt-5.6-luna) through the Codex CLI. A subscription is billed by its
 usage caps (a rolling window and a weekly cap), so the budget here is pacing:
 
 * ``min_interval_s`` -- at least this long between two calls of one agent;
@@ -20,7 +20,8 @@ Kill switch: a file named ``STOP`` in the data directory stops every agent;
 
 Safety follows ``intelligence/hermes/codex_provider.py``: list argv, never a
 shell; the prompt goes on stdin; a throwaway working directory; no tools for
-Haiku (``--tools ""``), read-only sandbox for Codex. In addition:
+Haiku (``--safe-mode --tools ""``); Gemini as its own unprivileged user whose
+host settings and PreToolUse hook deny every tool. In addition:
 
 * the child gets a minimal environment from ``ENV_ALLOWLIST``: no API keys,
   database credentials or tokens reach it (an inherited ``ANTHROPIC_API_KEY``
@@ -28,14 +29,17 @@ Haiku (``--tools ""``), read-only sandbox for Codex. In addition:
 * the child runs in its own process group, killed as a group on timeout;
 * a ``started`` row is appended before every call and counts for pacing, so
   a crash mid-call cannot reset the pace;
-* a usage limit is never inferred from the model's own words: Haiku's
-  structured JSON result decides, other CLIs only by a failed call's stderr;
+* a usage limit is never inferred from the model's own words: Haiku's and
+  Gemini's structured results decide, other CLIs only by a failed call's
+  stderr;
+* a Gemini answer is used only if every line of the stream is an event, every
+  ``init`` event reports the ``strict`` permission mode, and there is exactly
+  one ``result``;
 * the ledger and the log hold a classified reason (``exit 2``,
   ``limit:usage limit``, ``timeout``) and hashes, never prompt, answer or
   stderr text;
-* an agent whose argv has not been confirmed (``enabled=False``) is refused:
-  Gemini until its flags are pinned, and Luna (Codex) because its read-only
-  sandbox can still read local files and repeat them in an answer.
+* an agent marked ``enabled=False`` is refused: Luna (Codex), because its
+  read-only sandbox can still read local files and repeat them in an answer.
 
 The default caps are starting points, to be replaced by what the phase-0 soak
 measures on each plan. Nothing here schedules itself.
@@ -308,7 +312,7 @@ def stdin_payload(spec: AgentSpec, prompt: str) -> bytes:
     """What the CLI reads on stdin: the prompt, or one stream-json user event."""
     if spec.stdin_format == "agy_stream":
         event = {"event": "user", "message": {"content": prompt}}
-        return (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        return (json.dumps(event, ensure_ascii=True) + "\n").encode("ascii")
     return prompt.encode("utf-8")
 
 
@@ -318,36 +322,44 @@ def stdin_payload(spec: AgentSpec, prompt: str) -> bytes:
 AGY_REQUIRED_PERMISSION_MODE = "strict"
 
 
-def _agy_events(stdout: str) -> list[dict[str, Any]]:
-    events = []
-    for line in stdout.splitlines():
+def _agy_events(stdout: str) -> list[dict[str, Any]] | None:
+    """Every non-empty stdout line as an event, or None if any line is not one.
+
+    Split on "\n" only: ``str.splitlines`` also splits inside a JSON string
+    on U+2028, U+2029 and NEL, which a model's answer may contain.
+    """
+    events: list[dict[str, Any]] = []
+    for line in stdout.split("\n"):
         line = line.strip()
-        if not line.startswith("{"):
+        if not line:
             continue
         try:
             doc = json.loads(line)
         except json.JSONDecodeError:
-            continue
-        if isinstance(doc, dict):
-            events.append(doc)
+            return None
+        if not isinstance(doc, dict) or not isinstance(doc.get("event"), str):
+            return None
+        events.append(doc)
     return events
 
 
 def _classify_agy(code: int | None, stdout: str, stderr: str, prompt: str) -> tuple[str, str, str]:
-    events = _agy_events(stdout)
-    init = next((e.get("init") for e in events if e.get("event") == "init"), None)
-    results = [e.get("result") for e in events if e.get("event") == "result"]
-    result = results[-1] if results and isinstance(results[-1], dict) else None
     if code is None:
         return "timeout", "timeout", ""
-    if result is None:
+    events = _agy_events(stdout)
+    results = [e.get("result") for e in events or [] if e.get("event") == "result"]
+    if events is None or len(results) != 1 or not isinstance(results[0], dict):
         if code != 0 and LIMIT_PATTERN.search(stderr.replace(prompt, " ") if prompt else stderr):
             return "limited", "limit:cli stderr", ""
         return "failed", f"exit {code}, no structured result", ""
-    mode = init.get("permission_mode") if isinstance(init, dict) else None
-    if result.get("status") == "SUCCESS" and mode != AGY_REQUIRED_PERMISSION_MODE:
-        # Fail closed: the answer may have come from a session with tools.
-        return "failed", f"unsafe agent config: permission_mode {mode!r}", ""
+    result = results[0]
+    inits = [e.get("init") for e in events if e.get("event") == "init"]
+    modes = {i.get("permission_mode") if isinstance(i, dict) else None for i in inits}
+    if result.get("status") == "SUCCESS" and modes != {AGY_REQUIRED_PERMISSION_MODE}:
+        # Fail closed: no init, or any init not strict, means the answer may
+        # have come from a session with tools.
+        shown = sorted(str(m) for m in modes) or ["none"]
+        return "failed", f"unsafe agent config: permission_mode {','.join(shown)}", ""
     if result.get("status") == "SUCCESS":
         response = result.get("response")
         if code == 0 and isinstance(response, str) and response.strip():
@@ -369,6 +381,7 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
     with tempfile.TemporaryDirectory(prefix=f"setup_agent_{spec.name}_") as td:
         out_path = os.path.join(td, "last_message.txt")
         argv = [out_path if a == OUT_PLACEHOLDER else a for a in spec.argv]
+        payload = stdin_payload(spec, prompt)  # raises before any child starts
         # List argv, no shell, prompt on stdin, minimal environment.
         proc = subprocess.Popen(
             argv,
@@ -380,11 +393,13 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
             start_new_session=True,
         )
         try:
-            out_b, err_b = proc.communicate(stdin_payload(spec, prompt), timeout=spec.timeout_s)
+            out_b, err_b = proc.communicate(payload, timeout=spec.timeout_s)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # Gone already, or owned by another user (a child run through
+                # sudo): that child's own time limit ends it; drain below.
                 pass
             try:
                 out_b, err_b = proc.communicate(timeout=5)
@@ -411,7 +426,9 @@ def classify(
 
     A usage limit is never inferred from the model's own words: an exit-0
     answer is ``ok``. For ``claude_json`` the CLI's structured fields decide
-    (``is_error``, ``api_error_status``); otherwise only a failed call's
+    (``is_error``, ``api_error_status``); for ``agy_stream`` the stream must
+    be all events, strict, with one ``result`` whose ``error`` field (the
+    CLI's, not the model's) decides; otherwise only a failed call's
     stderr is matched, with the prompt's own text removed first (Codex
     echoes the prompt on stderr).
     """

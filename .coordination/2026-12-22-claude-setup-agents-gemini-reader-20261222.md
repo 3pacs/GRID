@@ -20,3 +20,12 @@
   - Second run: file read, command, web search and file write were all denied. The planted world-readable file never came back, and nothing was written. `init.permission_mode` was `strict`.
   - End-to-end probe through the real runner on the host as the service user: `ok`, answer "ready", 7.8 s. The ledger holds hashes and counts only.
   - Gemini is now `enabled=True`. Verified: 61 setup-agent tests pass locally.
+- 2026-12-23 review of 254d1222: ACCEPT_WITH_NOTES (fresh-Claude reviewer). Addressed in the next commit:
+  - `killpg` EPERM (a child owned by another user) now drains to a timeout instead of `runner error`;
+  - lines split on "\n" only, so U+2028/U+2029/NEL in an answer are kept;
+  - every stdout line must be an event, every `init` must be strict, and there must be exactly one `result`;
+  - the stdin payload is ASCII and built before the child starts;
+  - the docstrings now describe agy;
+  - new tests for each of the above.
+  - Verified: 68 tests pass locally; the host probe through the new parser is still `ok` (7.9 s).
+  - Not changed: the reader account name and wrapper path stay in the argv and docs. They are not secret; the owner can move them to config later.
