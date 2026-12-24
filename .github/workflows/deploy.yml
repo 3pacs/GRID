@@ -818,12 +818,20 @@ jobs:
         if: ${{ inputs.activate_realtime == true }}
         run: |
           set -euo pipefail
+          # Pin the exact release directory, not $DEPLOY_PATH: same rule as
+          # the grid-scheduler and grid-intelligence steps. No push deploy
+          # restarts grid-realtime, so a drop-in naming the mutable link is
+          # wrong from the next deploy on (measured 2026-12-24: the process
+          # ran bc34ab4a while its unit resolved to 35f989ee), and a
+          # Restart=always recovery would move it onto code nobody chose.
+          REALTIME_RELEASE="$(bash "$DEPLOY_PATH/scripts/resolve_pinned_release.sh" "$DEPLOY_PATH" "${{ github.sha }}")"
           sudo bash "$DEPLOY_PATH/scripts/realtime_dropin_backup.sh" \
             /etc/systemd/system/grid-realtime.service.d \
             /etc/systemd/system/grid-realtime.service.d/zz-release-worktree.conf \
-            "$DEPLOY_PATH" \
+            "$REALTIME_RELEASE" \
             grid-realtime | tee -a "$GITHUB_STEP_SUMMARY"
           sudo systemctl daemon-reload
+          test "$(systemctl show -p WorkingDirectory --value grid-realtime)" = "$REALTIME_RELEASE"
           sudo systemctl restart grid-realtime
 
       # Proves the NEW process actually booted from the release path --
