@@ -39,7 +39,10 @@ Point in time (fixed here, never in a run file):
   clock would give 0DTE gamma three hours too many. With the pinned factory calendar (:class:`OptionsInputs`'
   ``calendar``; the factory's run passes it) a session whose close is not 16:00 ET keeps its open-interest levels
   for decisions before its close and gives no modeled gamma (``early_close_clock``), and a decision at or after its
-  close gives nothing. Newer gex ``levels.py`` settles at the session's close; moving to it means vendoring its new
+  close gives nothing. A day the calendar holds no session for gives nothing at all (``calendar_closed_day``), whatever
+  rows a store has for it. The strict profile without a calendar keeps the open-interest levels and gives no modeled
+  gamma (``calendar_unverified``): it has no evidence of the close. The compatibility profile without a calendar is
+  unchecked on this point; coverage says so and its gamma is not qualified by it. Newer gex ``levels.py`` settles at the session's close; moving to it means vendoring its new
   imports too, and is a separate change.
 
 Contract identity and quote age (the two things the staged store cannot show):
@@ -644,7 +647,8 @@ def strict_census(gex: GexHist, sessions: dict | None = None, levels=None, calen
       ``gamma_book_qualifies`` only when the options class, run under strict on that session's bars, gave its
       modeled gamma: so only with ``sessions`` ({day: an object with ``close(hm)`` and ``bars``}). Without the
       bars a decision whose mark holds no usable quote is ``no_quote_at_mark`` and every other is
-      ``not_judged_without_bars``; neither is ever counted as qualifying."""
+      ``not_judged_without_bars``; neither is ever counted as qualifying. ``calendar``: the pinned factory calendar;
+      without it no decision qualifies (``calendar_unverified``)."""
     if gex.policy is None:
         raise OptionsDataError("the census is of the strict profile: open the store with GexHist.strict")
     days = gex.days()
@@ -942,6 +946,9 @@ class OptionsInputs:
         self.early_close_gamma_absent = 0              # decisions on an early-close session: no modeled gamma
         self.early_close_after_close = 0               # ... at or after its close: nothing at all
         self.early_close_sessions: set[str] = set()
+        self.calendar_closed_day = 0                   # decisions on a day the calendar holds no session for: nothing
+        self.calendar_closed_days: set[str] = set()
+        self.calendar_unverified = 0                   # strict without a calendar: no modeled gamma
         self._day = self._arch_day = (None, None)
         self.counts = dict.fromkeys(COUNTS, 0)
         self.marks_used: dict[str, str | None] = {}
@@ -968,7 +975,8 @@ class OptionsInputs:
         return self._day[1]
 
     def _close(self, day: str) -> datetime | None:
-        """The session's close from the pinned calendar; None without a calendar (fixtures) or for a closed day."""
+        """The session's close from the pinned calendar; None without a calendar or for a day it holds no session for
+        (the caller tells the two apart by ``self.calendar``)."""
         if self.calendar is None:
             return None
         s = self.calendar.for_day(day)
@@ -1016,6 +1024,11 @@ class OptionsInputs:
             absent("oi_not_known")
             return {}
         close = self._close(day)
+        if self.calendar is not None and close is None:  # rows stored for a day with no session are not a book
+            self.calendar_closed_day += 1
+            self.calendar_closed_days.add(day)
+            absent("calendar_closed_day")
+            return {}
         early = close is not None and close.astimezone(NY).strftime("%H:%M") != REGULAR_CLOSE_ET
         if early and decided >= close:  # the session's own expiry has settled: no book
             self.early_close_after_close += 1
@@ -1054,6 +1067,10 @@ class OptionsInputs:
             self.early_close_sessions.add(day)
             absent("early_close_clock")
             return out                # the open-interest levels stand: they read no clock before the close
+        if strict and close is None:  # no calendar: nothing shows this session closes at 16:00
+            self.calendar_unverified += 1
+            absent("calendar_unverified")
+            return out
         if strict:                    # before the walls: the whole book must carry an IV, or no modeled gamma
             why = strict_gamma_block(rows, spot, self.levels.POSITION_WINDOW_PCT)
             if why is not None:
@@ -1129,10 +1146,17 @@ class OptionsInputs:
             },
             "settlement_clock": {
                 "rule": "0DTE modeled gamma only on a session that closes at 16:00 ET in the pinned calendar; an early "
-                        "close keeps its open-interest levels before the close and gives no gamma",
+                        "close keeps its open-interest levels before the close and gives no gamma; a day with no "
+                        "session in the calendar gives nothing; strict without a calendar gives no gamma",
                 "calendar": self.calendar is not None,
+                "says": "checked against the pinned calendar" if self.calendar is not None else
+                        "UNCHECKED: no calendar given, so no session's close is known; gamma given here is not "
+                        "qualified on its settlement clock",
                 "decisions_without_gamma": self.early_close_gamma_absent,
                 "decisions_after_close": self.early_close_after_close,
+                "decisions_on_closed_days": self.calendar_closed_day,
+                "closed_days": sorted(self.calendar_closed_days),
+                "decisions_calendar_unverified": self.calendar_unverified,
                 "sessions": sorted(self.early_close_sessions)},
             "counts": dict(self.counts),
             "marks_used": dict(sorted(self.marks_used.items())),
