@@ -12,7 +12,7 @@ new setups, written as levers. They run on the owner's subscriptions, not per-to
 | agent | model and plan | job |
 |---|---|---|
 | Hermes | local GPUs | bulk card drafts |
-| Gemini | Gemini CLI on the owner's plan | long-document lever reading |
+| Gemini | Antigravity CLI (`agy`) on the owner's plan, as its own locked-down user | long-document lever reading |
 | Haiku | Claude Code CLI | gate and critic |
 | Luna | `gpt-5.6-luna` through the Codex CLI | builder |
 
@@ -76,9 +76,20 @@ and pacing allow it.
     exception is the spec's own `env_passthrough`: Haiku gets `CLAUDE_CODE_OAUTH_TOKEN`, the
     unattended sign-in from `claude setup-token`;
   - the child runs in its own process group, which is killed as a group on timeout.
-- **Only Haiku is enabled.**
-  - Gemini is refused (`enabled=False`) until its CLI is installed on the host and flags that pin
-    no tools, no auto-approval, and no extensions or MCP are confirmed against its `--help`.
+- **Haiku and Gemini are enabled; Luna is refused.**
+  - Gemini (`agy`) has no flag that turns tools off, and under a shared account's settings it read
+    files and ran commands with no approval. So it runs as its own unprivileged user through a
+    fixed root-owned wrapper (`sudo -n -u agyreader /opt/agy/agy-reader`):
+    - an empty workspace, a root-owned pinned binary, and an internal 170 s limit (the runner
+      cannot signal the other user's processes);
+    - root-owned settings: strict tool permission, no access outside the workspace, deny rules for
+      commands, file reads and writes, URLs and MCP;
+    - a root-owned `PreToolUse` hook that denies every tool call;
+    - the prompt on stdin as one stream-json `user` event.
+
+    The runner discards an answer from any session whose `init.permission_mode` is not `strict`,
+    and reads limits only from the CLI's `error` field. Host canary test 2026-12-23: file read,
+    command, web search and file write were all denied, and a planted file never came back.
   - Luna is refused until it runs with no shell or file tools, or as its own user whose HOME holds
     only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
     an answer. Luna's builder work runs in its own Codex panes.
@@ -89,11 +100,13 @@ Soak commands:
 
 ```bash
 python -m intelligence.setup_agents probe --agent haiku --data-dir <dir>
+python -m intelligence.setup_agents probe --agent gemini --data-dir <dir>
+agy usage   # Gemini's own weekly and 5-hour quota, for setting the pacing caps
 python -m intelligence.setup_agents usage --data-dir <dir> --hours 24
 ```
 
 ## Not built yet
 
-The live scanner over the playbook cards, the Gemini lever reader, the routing to
-`paper_engine` / texts / digest, and the scheduler units. Installing the units is the owner's step.
-Enabling Gemini, with its confirmed flags and a test that asserts them.
+The live scanner over the playbook cards, the Gemini lever reader's prompts and parsing, the
+routing to `paper_engine` / texts / digest, and the scheduler units. Installing the units is the
+owner's step.

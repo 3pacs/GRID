@@ -133,8 +133,10 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
     "gemini": AgentSpec(
         # The Antigravity CLI (agy), run as its own unprivileged user through
         # a fixed root-owned wrapper: an empty workspace, deny-by-default
-        # settings (strict tool permission, no non-workspace access, every
-        # tool disabled), and the prompt on stdin as a stream-json event. The
+        # settings (strict tool permission, no non-workspace access, deny
+        # rules for commands, file reads and writes, URLs and MCP), a
+        # root-owned PreToolUse hook that denies every tool call, and the
+        # prompt on stdin as a stream-json event. The
         # wrapper's own time limit (170 s) is below this timeout, because
         # this process cannot signal the other user's processes.
         name="gemini",
@@ -144,8 +146,8 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         timeout_s=180,
         min_interval_s=60.0,
         max_calls=60,
-        enabled=False,
-        disabled_reason="awaiting the host canary test of the deny-by-default reader user",
+        # Host canary test 2026-12-23: file read, command, web search and
+        # file write were all denied; a planted file never came back.
     ),
     "luna": AgentSpec(
         name="luna",

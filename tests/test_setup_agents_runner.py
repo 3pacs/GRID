@@ -215,7 +215,7 @@ def test_a_started_row_without_outcome_still_counts(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("agent", ["gemini", "luna"])
+@pytest.mark.parametrize("agent", ["luna"])
 def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
     call = _caller()
     res = R.run(agent, "hi", task="t", data_dir=tmp_path, caller=call)
@@ -224,8 +224,8 @@ def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
 
 
 @pytest.mark.unit
-def test_only_toolless_haiku_is_enabled_by_default() -> None:
-    assert [n for n, s in R.DEFAULT_SPECS.items() if s.enabled] == ["haiku"]
+def test_only_the_locked_down_agents_are_enabled_by_default() -> None:
+    assert sorted(n for n, s in R.DEFAULT_SPECS.items() if s.enabled) == ["gemini", "haiku"]
 
 
 @pytest.mark.unit

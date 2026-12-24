@@ -14,3 +14,9 @@
     - Anik signs the reader user in;
     - re-run the canary tests (read a file outside the workspace; run a command) and expect both blocked;
     - if both are blocked, flip `enabled=True`, push, review, merge.
+- 2026-12-23: Anik signed the reader user in.
+  - First canary run: file read and command were denied by deny rules, but web search still ran (`disabledTools` and `webSearch: false` had no effect).
+  - Added a root-owned `PreToolUse` hook that denies every tool call.
+  - Second run: file read, command, web search and file write were all denied. The planted world-readable file never came back, and nothing was written. `init.permission_mode` was `strict`.
+  - End-to-end probe through the real runner on the host as the service user: `ok`, answer "ready", 7.8 s. The ledger holds hashes and counts only.
+  - Gemini is now `enabled=True`. Verified: 61 setup-agent tests pass locally.
