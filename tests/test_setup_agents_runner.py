@@ -215,7 +215,7 @@ def test_a_started_row_without_outcome_still_counts(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("agent", ["gemini", "luna"])
+@pytest.mark.parametrize("agent", ["luna"])
 def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
     call = _caller()
     res = R.run(agent, "hi", task="t", data_dir=tmp_path, caller=call)
@@ -224,8 +224,8 @@ def test_unconfirmed_agents_are_refused(tmp_path: Path, agent: str) -> None:
 
 
 @pytest.mark.unit
-def test_only_toolless_haiku_is_enabled_by_default() -> None:
-    assert [n for n, s in R.DEFAULT_SPECS.items() if s.enabled] == ["haiku"]
+def test_only_the_locked_down_agents_are_enabled_by_default() -> None:
+    assert sorted(n for n, s in R.DEFAULT_SPECS.items() if s.enabled) == ["gemini", "haiku"]
 
 
 @pytest.mark.unit
@@ -369,3 +369,129 @@ def test_an_ok_outcome_ends_the_backoff_run(tmp_path: Path) -> None:
     assert _run(tmp_path, clock, _caller()).status == "ok"
     clock.t += 61
     assert _run(tmp_path, clock, _caller()).status == "ok"
+
+
+def _agy_stream(mode: str = "strict", status: str = "SUCCESS", response: str = "ready", error: str = "") -> str:
+    import json
+    init = {"event": "init", "conversation_id": "c", "init": {"cwd": "/w", "tools": [], "permission_mode": mode}}
+    result = {"event": "result", "result": {"conversation_id": "c", "status": status, "response": response,
+                                           "error": error, "finished_reason": "error" if error else "stop"}}
+    return json.dumps(init) + "\n" + json.dumps({"event": "step_update"}) + "\n" + json.dumps(result)
+
+
+@pytest.mark.unit
+def test_agy_prompt_goes_on_stdin_as_one_user_event() -> None:
+    import json
+    spec = R.DEFAULT_SPECS["gemini"]
+    payload = R.stdin_payload(spec, "read this 8-K: é")
+    assert payload.endswith(b"\n") and payload.count(b"\n") == 1
+    assert json.loads(payload) == {"event": "user", "message": {"content": "read this 8-K: é"}}
+    assert "read this" not in " ".join(spec.argv)
+    assert R.stdin_payload(R.DEFAULT_SPECS["haiku"], "p") == b"p"
+
+
+@pytest.mark.unit
+def test_agy_strict_success_is_ok() -> None:
+    assert R.classify(0, _agy_stream(), "", "p", "agy_stream") == ("ok", "", "ready")
+
+
+@pytest.mark.unit
+def test_agy_answer_from_a_non_strict_session_is_discarded() -> None:
+    status, reason, answer = R.classify(0, _agy_stream(mode="request-review"), "", "p", "agy_stream")
+    assert status == "failed" and "unsafe agent config" in reason and answer == ""
+
+
+@pytest.mark.unit
+def test_agy_model_text_never_triggers_a_limit() -> None:
+    out = _agy_stream(response="You've hit your usage limit, resets at 5pm")
+    assert R.classify(0, out, "", "p", "agy_stream")[0] == "ok"
+
+
+@pytest.mark.unit
+def test_agy_cli_quota_error_is_limited_and_other_errors_fail() -> None:
+    limited = _agy_stream(status="ERROR", response="", error="quota exceeded for Gemini models")
+    assert R.classify(1, limited, "", "p", "agy_stream")[:2] == ("limited", "limit:cli error")
+    auth = _agy_stream(status="ERROR", response="", error="authentication failed or timed out")
+    assert R.classify(1, auth, "", "p", "agy_stream")[:2] == ("failed", "cli error error")
+
+
+@pytest.mark.unit
+def test_agy_without_a_result_event_or_on_timeout() -> None:
+    assert R.classify(1, "", "sudo: a password is required", "p", "agy_stream")[0] == "failed"
+    assert R.classify(None, "", "timed out", "p", "agy_stream")[0] == "timeout"
+
+
+@pytest.mark.unit
+def test_gemini_runs_as_its_own_user_through_the_fixed_wrapper() -> None:
+    spec = R.DEFAULT_SPECS["gemini"]
+    assert spec.argv[:4] == ("sudo", "-n", "-u", "agyreader")
+    assert spec.output == spec.stdin_format == "agy_stream"
+    assert spec.timeout_s > 170  # the wrapper's own limit fires first
+
+
+def _ev(event: str, **body) -> str:
+    import json
+    return json.dumps({"event": event, event: body})
+
+
+@pytest.mark.unit
+def test_agy_stream_without_init_is_discarded() -> None:
+    out = _ev("result", status="SUCCESS", response="ready")
+    status, reason, answer = R.classify(0, out, "", "p", "agy_stream")
+    assert status == "failed" and "unsafe agent config" in reason and answer == ""
+
+
+@pytest.mark.unit
+def test_agy_every_init_must_be_strict() -> None:
+    out = "\n".join([
+        _ev("init", permission_mode="strict"),
+        _ev("init", permission_mode="always-proceed"),
+        _ev("result", status="SUCCESS", response="ready"),
+    ])
+    assert R.classify(0, out, "", "p", "agy_stream")[0] == "failed"
+
+
+@pytest.mark.unit
+def test_agy_needs_exactly_one_result_and_only_event_lines() -> None:
+    init = _ev("init", permission_mode="strict")
+    ok = _ev("result", status="SUCCESS", response="ready")
+    assert R.classify(0, "\n".join([init, ok, ok]), "", "p", "agy_stream")[0] == "failed"
+    assert R.classify(0, "\n".join(["plain text", init, ok]), "", "p", "agy_stream")[0] == "failed"
+    assert R.classify(0, "\n".join([init, '{"no_event": 1}', ok]), "", "p", "agy_stream")[0] == "failed"
+
+
+@pytest.mark.unit
+def test_agy_answer_with_unicode_line_separators_is_kept() -> None:
+    text = "line one\u2028line two\u2029three\x85four"
+    out = "\n".join([_ev("init", permission_mode="strict"), _ev("result", status="SUCCESS", response=text)])
+    assert R.classify(0, out, "", "p", "agy_stream") == ("ok", "", text)
+
+
+@pytest.mark.unit
+def test_agy_payload_is_ascii_and_survives_lone_surrogates() -> None:
+    import json
+    payload = R.stdin_payload(R.DEFAULT_SPECS["gemini"], "caf\u00e9 \ud800")
+    assert payload.isascii()
+    assert json.loads(payload)["message"]["content"] == "caf\u00e9 \ud800"
+
+
+@pytest.mark.unit
+def test_call_sends_the_agy_event_on_stdin_to_a_real_child() -> None:
+    import json
+    spec = R.AgentSpec(name="echo", argv=("cat",), stdin_format="agy_stream", timeout_s=10)
+    code, answer, _ = R._call(spec, "hello")
+    assert code == 0 and json.loads(answer) == {"event": "user", "message": {"content": "hello"}}
+
+
+@pytest.mark.unit
+def test_timeout_when_the_group_cannot_be_signalled(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A child run through sudo as another user: killpg fails with EPERM, and
+    # the call still ends as a timeout once the child's own limit ends it.
+    def denied(pid: int, sig: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(R.os, "killpg", denied)
+    spec = R.AgentSpec(name="sh", argv=("sh", "-c", "sleep 3"), timeout_s=1, output="agy_stream")
+    code, answer, stderr = R._call(spec, "p")
+    assert code is None and stderr.startswith("timed out")
+    assert R.classify(code, answer, stderr, "p", "agy_stream")[0] == "timeout"

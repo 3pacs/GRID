@@ -1,0 +1,31 @@
+# claude/setup-agents-gemini-reader-20261222
+
+- 2026-12-22 (Claude, for Anik): Gemini (agy) reader spec for `intelligence/setup_agents/runner.py`.
+  - Why: under the shared service account's agy settings, headless agy read a file outside its workspace and ran a shell command with no approval (canary test). Anik chose a separate unprivileged user for it.
+  - Host side (done, outside this repo):
+    - an unprivileged reader user;
+    - a root-owned pinned agy binary and a fixed-argv wrapper (empty workspace, internal 170 s limit);
+    - a sudo rule for that wrapper only;
+    - root-owned deny-by-default agy settings: strict tool permission, no non-workspace access, all tools disabled, deny rules for commands, file reads and writes, URLs and MCP.
+  - Code: the prompt goes on stdin as one stream-json user event. Answers from any session whose permission mode is not `strict` are discarded. Limits are read only from the CLI's error field.
+  - Gemini stays `enabled=False`.
+  - Verified: 62 setup-agent tests pass locally; the host wrapper runs and stops at "authentication required".
+  - Left:
+    - Anik signs the reader user in;
+    - re-run the canary tests (read a file outside the workspace; run a command) and expect both blocked;
+    - if both are blocked, flip `enabled=True`, push, review, merge.
+- 2026-12-23: Anik signed the reader user in.
+  - First canary run: file read and command were denied by deny rules, but web search still ran (`disabledTools` and `webSearch: false` had no effect).
+  - Added a root-owned `PreToolUse` hook that denies every tool call.
+  - Second run: file read, command, web search and file write were all denied. The planted world-readable file never came back, and nothing was written. `init.permission_mode` was `strict`.
+  - End-to-end probe through the real runner on the host as the service user: `ok`, answer "ready", 7.8 s. The ledger holds hashes and counts only.
+  - Gemini is now `enabled=True`. Verified: 61 setup-agent tests pass locally.
+- 2026-12-23 review of 254d1222: ACCEPT_WITH_NOTES (fresh-Claude reviewer). Addressed in the next commit:
+  - `killpg` EPERM (a child owned by another user) now drains to a timeout instead of `runner error`;
+  - lines split on "\n" only, so U+2028/U+2029/NEL in an answer are kept;
+  - every stdout line must be an event, every `init` must be strict, and there must be exactly one `result`;
+  - the stdin payload is ASCII and built before the child starts;
+  - the docstrings now describe agy;
+  - new tests for each of the above.
+  - Verified: 68 tests pass locally; the host probe through the new parser is still `ok` (7.9 s).
+  - Not changed: the reader account name and wrapper path stay in the argv and docs. They are not secret; the owner can move them to config later.
