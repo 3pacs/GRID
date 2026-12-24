@@ -6,6 +6,7 @@ the whole interval is on one side of zero; unqualified identity or open interest
 and the factory never imports the module.
 """
 
+import itertools
 import math
 import subprocess
 import sys
@@ -152,6 +153,111 @@ def test_identity_and_open_interest_are_qualified_first():
     assert gb.sign_bound([row("call", 400, 0)], spot, T, T_iv)["reason"] == "no_book"
     assert gb.sign_bound(good, float("nan"), T, T_iv)["reason"] == "bad_inputs"
     assert gb.sign_bound(good, spot, 0.0, T_iv)["reason"] == "bad_inputs"
+
+
+# --- review of f3732502: malformed rows, cancellation, near-forward peak, outward ask cap ----------------------
+
+
+GOOD = [row("call", k, 6000, iv=0.13) for k in range(398, 408)]
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"oi": float("nan")}, "bad_inputs"), ({"oi": -1.0}, "bad_inputs"), ({"oi": float("inf")}, "bad_inputs"),
+    ({"oi": True}, "bad_inputs"), ({"oi": 10.5}, "bad_inputs"), ({"oi": "10"}, "bad_inputs"), ({"oi": None}, "bad_inputs"),
+    ({"side": "C"}, "identity_unqualified"), ({"side": None}, "identity_unqualified"),
+    ({"strike": 0.0}, "identity_unqualified"), ({"strike": float("nan")}, "identity_unqualified"),
+    ({"identity_ok": "UNKNOWN"}, "identity_unqualified"), ({"identity_ok": 1}, "identity_unqualified"),
+    ({"oi_ok": "UNKNOWN"}, "oi_unqualified"), ({"oi_ok": 1}, "oi_unqualified"),
+    ({"ask": 0.05}, "bad_inputs")])
+def test_a_malformed_row_stops_the_book_and_is_never_dropped(change, reason):
+    _, T, T_iv = clocks()
+    assert gb.sign_bound(GOOD, 400.3, T, T_iv)["status"] == "POSITIVE"
+    bad = row("put", 396, 10, iv=0.15)._replace(**change)
+    for rows in (GOOD + [bad], [bad] + GOOD):
+        res = gb.sign_bound(rows, 400.3, T, T_iv)
+        assert (res["status"], res["reason"], res["lo"], res["hi"]) == ("UNAVAILABLE", reason, None, None)
+
+
+def test_an_exposure_that_overflows_gives_no_sign():
+    levels = types.SimpleNamespace(RATE=0.0, DIVY=0.0, T_FLOOR=1e-9, MULT=100.0, bs_gamma=lambda S, K, T, iv: iv)
+    for n, iv in ((3, 5.0), (1, 50.0)):  # each exposure finite and their sum not; one exposure not finite
+        res = gb.sign_bound([row("call", 400 + i, 1e308, iv=iv) for i in range(n)], 400.0, 0.001, levels=levels)
+        assert (res["status"], res["reason"], res["lo"]) == ("UNAVAILABLE", "bad_inputs", None)
+
+
+@pytest.mark.parametrize("other", [380.0, 385.0, 390.0, 395.0, 405.0, 410.0, 415.0, 420.0])
+def test_a_book_that_cancels_exactly_has_no_sign_in_any_order(other):
+    book = [row(side, k, oi, iv=iv) for side in ("call", "put") for k, oi, iv in ((400.0, 10000, 0.15), (other, 1200, 0.17))]
+    for order in itertools.permutations(book):
+        res = gb.sign_bound(list(order), 400.0, 0.001)
+        assert (res["status"], res["reason"], res["lo"], res["hi"]) == ("UNAVAILABLE", "interval_straddles_zero", 0.0, 0.0)
+
+
+def test_the_answer_does_not_depend_on_row_order():
+    _, T, T_iv = clocks()
+    book = [row("call", 400, 9000, iv=0.13), row("put", 399, 7000, iv=0.15), row("put", 397, 300, ask=0.05),
+            row("call", 405, 200), row("put", 401, 1100, iv=0.14)]
+    first = gb.sign_bound(book, 400.3, T, T_iv)
+    assert all(gb.sign_bound(list(p), 400.3, T, T_iv) == first for p in itertools.permutations(book))
+
+
+def test_a_net_no_larger_than_rounding_is_named_and_gives_no_sign():
+    levels = types.SimpleNamespace(RATE=0.0, DIVY=0.0, T_FLOOR=1e-9, MULT=100.0, bs_gamma=lambda S, K, T, iv: iv)
+    one, above = 1.0, 1.0 + 2 ** -52
+    for call_iv, put_iv, sign in ((above, one, 1), (one, above, -1)):
+        res = gb.sign_bound([row("call", 400, 10, iv=call_iv), row("put", 400, 10, iv=put_iv)], 400.0, 0.001, levels=levels)
+        assert (res["status"], res["reason"]) == ("UNAVAILABLE", "within_rounding") and res["lo"] * sign > 0
+    clear = gb.sign_bound([row("call", 400, 10, iv=1.0 + 1e-12), row("put", 400, 10, iv=one)], 400.0, 0.001, levels=levels)
+    assert clear["status"] == "POSITIVE"  # the margin is rounding only: a small real net still has its sign
+
+
+def test_the_peak_next_to_the_forward_is_finite_and_only_the_forward_itself_is_unbounded():
+    flat = _flat_levels()
+    for d in (1e-6, 1e-8, 1e-9, 1e-12):
+        for K in (400.0 * (1 + d), 400.0 * (1 - d)):
+            x = abs(math.log(400.0 / K))
+            assert gb.peak_v(flat, 400.0, K, 0.001) == pytest.approx(x, rel=1e-6) and x > 0
+            assert math.isfinite(gb.gamma_upper(flat, 400.0, K, 0.001))
+    assert gb.gamma_upper(flat, 400.0, 400.0, 0.001) == math.inf
+    for x in (0.01, 0.5, 3.0):  # away from the forward it is the plain formula
+        want = math.sqrt(2.0 * (math.sqrt(1.0 + x * x) - 1.0))
+        assert gb.peak_v(flat, 400.0 * math.exp(x), 400.0, 0.001) == pytest.approx(want, rel=1e-9)
+
+
+@pytest.mark.parametrize("side, K", [("put", 398.0), ("put", 392.0), ("call", 403.0), ("call", 408.0), ("put", 400.0)])
+def test_the_ask_cap_is_never_below_the_iv_that_made_the_ask(side, K):
+    spot, T_iv = 400.3, 0.0002
+    checked = 0
+    for true_iv in np.linspace(0.05, 1.5, 200):
+        ask = float(fo._bs_price(spot, K, T_iv, true_iv, side == "call", LEVELS.RATE, LEVELS.DIVY))
+        if ask < 0.005:  # below half a cent there is no quote to cap with
+            continue
+        cap = gb.ask_iv(LEVELS, spot, K, T_iv, ask, side == "call")
+        assert true_iv <= cap <= true_iv + 1e-6  # outward, and by rounding only
+        checked += 1
+    assert checked > 50
+
+
+def test_an_ask_cap_at_the_gamma_peak_reaches_the_peak():
+    spot, T = 400.3, 0.0002
+    for side, K in (("put", 398.0), ("call", 403.0)):
+        peak_iv = gb.peak_v(LEVELS, spot, K, T) / math.sqrt(T)
+        ask = float(fo._bs_price(spot, K, T, peak_iv, side == "call", LEVELS.RATE, LEVELS.DIVY))
+        top = gb.gamma_upper(LEVELS, spot, K, T)
+        for a, at_peak in ((ask * 0.5, False), (ask, True), (ask * 1.5, True)):
+            _, g_hi, src = gb.row_interval(LEVELS, row(side, K, 10, ask=a), spot, T, T)
+            assert src == "ask_bound" and g_hi <= top * (1 + 1e-12)
+            assert (g_hi >= top * (1 - 1e-12)) is at_peak
+
+
+def test_point_and_model_exposures_are_the_closed_form():
+    spot, T = 400.3, 0.001
+    k = LEVELS.MULT * spot * spot * 0.01 / 1e6
+    res = gb.sign_bound([row("put", 398, 700, iv=0.15)], spot, T)
+    assert res["lo"] == res["hi"] == pytest.approx(-700 * k * LEVELS.bs_gamma(spot, 398.0, T, 0.15), rel=1e-12)
+    res = gb.sign_bound([row("call", 404, 300)], spot, T)
+    assert res["lo"] == 0.0 and res["hi"] == pytest.approx(300 * k * gb.gamma_upper(LEVELS, spot, 404.0, T), rel=1e-12)
+    assert (res["status"], res["reason"]) == ("UNAVAILABLE", "interval_straddles_zero")
 
 
 def _flat_levels():
