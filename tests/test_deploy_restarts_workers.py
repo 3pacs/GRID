@@ -166,6 +166,30 @@ def test_restart_step_is_gated_like_the_api_and_never_writes_a_dropin(case):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("label,step_id", [
+    ("grid-coordinator", "coordinator_restart"),
+    ("grid-goal-worker", "goal_worker_restart"),
+    ("grid-worker", "grid_worker_restart"),
+    ("astrogrid-api", "astrogrid_api_restart"),
+])
+def test_verify_step_reads_the_restart_step_that_ran_before_it(label, step_id):
+    """GitHub evaluates `if:`, so running the two scripts cannot show that the verify step would run. An unknown
+    step id reads as an empty string there: a renamed `id` would skip verification with the deploy still green."""
+    steps = _steps()
+    names = [s.get("name") for s in steps]
+    assert names.count(f"Restart {label}") == names.count(f"Verify {label} runs the deployed tree") == 1
+    at = names.index(f"Restart {label}")
+    restart, verify = steps[at], steps[at + 1]
+    assert verify["name"] == f"Verify {label} runs the deployed tree"
+    assert [s.get("id") for s in steps].count(step_id) == 1 and restart["id"] == step_id
+    trigger = "github.event_name == 'push' || inputs.do_restart == true"
+    assert restart["if"] == f"${{{{ {trigger} }}}}"
+    assert verify["if"] == f"${{{{ ({trigger}) && steps.{step_id}.outputs.verify == 'true' }}}}"
+    # Neither step may turn a failure into a green deploy.
+    assert not restart.get("continue-on-error") and not verify.get("continue-on-error")
+
+
+@pytest.mark.unit
 def test_eligible_worker_restarts_and_verifies_running_tree(tmp_path, case):
     state = _run(tmp_path, case, states=[ELIGIBLE])
     assert [r.returncode for r in state["results"]] == [0, 0], state["results"][-1].stderr
