@@ -1,4 +1,4 @@
-"""intelligence.regime.market_state: the standardized daily market-state record (market-state/6).
+"""intelligence.regime.market_state: the standardized daily market-state record (market-state/7).
 
 Fixture: real ``raw_series`` + ``source_catalog`` on in-memory SQLite, every row backfilled by one pull (the way
 griddb looks), plus a few rows pulled later to prove a later publication never changes an earlier record.
@@ -90,7 +90,7 @@ CAL = {"cpi": [date(2025, 6, 11), date(2025, 7, 15)], "fomc": [date(2025, 6, 18)
 def test_record_is_complete_and_every_reading_is_standardized(engine):
     _seed(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/6" and st["baseline_rule"] == "trailing-robust/1"
+    assert st["rule"] == "market-state/7" and st["baseline_rule"] == "trailing-robust/1"
     assert st["freshness_rule"] == "max-age/1" and st["coverage"]["stale"] == 0
     missing = {k: v.get("reason") for k, v in st["variables"].items() if v["status"] != "ok"}
     # No vintages stored in this fixture: the three news variables are unavailable, not guessed. No DGS2 or KXFED
@@ -161,6 +161,29 @@ def test_a_flow_calendar_failure_reads_unavailable_and_never_sinks_the_record(en
     assert st["events"]["status"] == "ok" and st["coverage"]["total"] == len(M.VARIABLES)
 
 
+def test_record_carries_the_treasury_dates_only_after_the_day_they_were_entered(engine):
+    """market-state/7 (#1310): the refunding days sit under their own key; ``events`` and ``flow_events`` are unchanged."""
+    st = M.compute_market_state(engine, date(2026, 12, 28), calendar=CAL).to_dict()
+    block = st["treasury_events"]
+    assert (block["rule"], block["status"]) == ("treasury-calendar/1", "ok")
+    assert {k: v["date"] for k, v in block["next"].items()} == {
+        "treasury_borrowing_estimates": "2027-02-01", "treasury_quarterly_refunding": "2027-02-03"}
+    assert "treasury" not in json.dumps([st["events"], st["flow_events"]]).lower()
+    # A record for an earlier day never lists a date GRID did not hold then.
+    early = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()["treasury_events"]
+    assert early["status"] == "unknown" and "next" not in early
+
+
+def test_a_treasury_calendar_failure_reads_unavailable_and_never_sinks_the_record(engine, monkeypatch):
+    def boom(*a, **k):
+        raise ValueError("schedule")
+    monkeypatch.setattr(M.TC, "load_schedule", boom)
+    st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
+    assert st["treasury_events"] == {"rule": "treasury-calendar/1", "status": "unavailable",
+                                     "reason": "error: ValueError"}
+    assert st["flow_events"]["status"] == "ok" and st["coverage"]["total"] == len(M.VARIABLES)
+
+
 def test_events_today_next_and_coverage():
     ev = M.events_state(date(2025, 6, 11), CAL)
     assert ev["today"] == ["cpi"] and ev["scheduled_day"] is True
@@ -188,7 +211,7 @@ def test_storage_is_insert_only_unless_replace(engine):
     assert M.store_market_state(engine, st, replace=M.MarketStateReplacement("test: recompute", "test-run")) is True
     with engine.connect() as c:
         rows = c.execute(text("SELECT as_of_date, rule, record FROM market_state_daily")).fetchall()
-    assert len(rows) == 1 and rows[0][1] == "market-state/6"
+    assert len(rows) == 1 and rows[0][1] == "market-state/7"
     assert json.loads(rows[0][2])["as_of"] == AS_OF.isoformat()
 
 

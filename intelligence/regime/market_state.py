@@ -72,6 +72,7 @@ from sqlalchemy.engine import Engine
 from intelligence.regime import desk_sectors as DS
 from intelligence.regime import flow_calendar as FC
 from intelligence.regime import policy_path as PP
+from intelligence.regime import treasury_calendar as TC
 from intelligence.regime.baseline import BASELINE_RULE, standardize_last, window_for
 from store.observations import MixedSourceError, PublicationLag, read_window_known_at
 
@@ -89,7 +90,10 @@ from store.observations import MixedSourceError, PublicationLag, read_window_kno
 # sector layer (desk-sector-state/1) read as an input, with the desk row's computed_at as its knowledge time. Only the
 # sector curves, phases and leadership are kept; the Fed balance-sheet phase, the VIX third and the release calendar
 # it repeats are dropped (this record is the authority for them). No reader uses the group yet.
-RECORD_RULE = "market-state/6"
+# market-state/7 = market-state/6 plus the ``treasury_events`` block (#1310, intelligence/regime/treasury_calendar.py):
+# the scheduled Treasury borrowing-estimate and quarterly refunding days, from Treasury's published schedule entered
+# by hand; day only, and only in a record dated after the day of entry. ``events`` and ``flow_events`` are unchanged.
+RECORD_RULE = "market-state/7"
 FRESHNESS_RULE = "max-age/1"
 
 # ── Publication lags (modeled availability for backfilled history; late on purpose) ──
@@ -1121,6 +1125,7 @@ class MarketState:
     variables: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, Any] = field(default_factory=dict)
     flow_events: dict[str, Any] = field(default_factory=dict)
+    treasury_events: dict[str, Any] = field(default_factory=dict)   # market-state/7 (#1310)
     news_shock: dict[str, Any] = field(default_factory=dict)
     gamma_state: dict[str, Any] = field(default_factory=dict)
     policy_response: dict[str, Any] = field(default_factory=dict)
@@ -1145,6 +1150,7 @@ class MarketState:
             "variables": self.variables,
             "events": self.events,
             "flow_events": self.flow_events,
+            "treasury_events": self.treasury_events,
             "news_shock": self.news_shock,
             "gamma_state": self.gamma_state,
             "policy_response": self.policy_response,
@@ -1229,6 +1235,12 @@ def compute_market_state(engine: Engine, as_of: date, *, calendar: dict[str, lis
     except Exception as exc:  # the block reports unknown; it never sinks the record
         log.warning("market_state: flow calendar failed at {d}: {e}", d=as_of, e=str(exc))
         state.flow_events = {"rule": FC.FLOW_RULE, "status": "unavailable", "reason": f"error: {type(exc).__name__}"}
+    try:
+        state.treasury_events = TC.treasury_state(as_of, TC.load_schedule())
+    except Exception as exc:  # the block reports unavailable; it never sinks the record
+        log.warning("market_state: Treasury calendar failed at {d}: {e}", d=as_of, e=str(exc))
+        state.treasury_events = {"rule": TC.TREASURY_RULE, "status": "unavailable",
+                                 "reason": f"error: {type(exc).__name__}"}
     state.news_shock = news_shock(state.variables.get("news_first_print", {}),
                                   reads.first_print_obs.get("USEPUINDXD"), cal)
     state.gamma_state = gamma_state(reads.gex_rows(), as_of)

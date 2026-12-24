@@ -1,0 +1,7 @@
+- 2026-12-24 claude (milestone driver), branch `claude/treasury-refunding-dates-20261224`, base origin/main b070e077 (source, tests, one config file and docs; nothing run on any server). Refs #1310.
+  - New `config/treasury_refunding_schedule.json`: the next borrowing estimates (2027-02-01) and quarterly refunding (2027-02-03), read on 2026-12-24 from Treasury's refunding-documents page and press release sb0678. Treasury states no time for either.
+  - New `intelligence/regime/treasury_calendar.py` (treasury-calendar/1, pure). A date counts only in a record dated after the day it was entered.
+  - `intelligence/regime/market_state.py`: `treasury_events` block, rule market-state/7. `events` and `flow_events` are unchanged.
+  - Desk brief: one Treasury line in the calendar section; a kind with no date on or after the session is a data problem.
+  - After deploy: the nightly writer's next row carries market-state/7. Earlier rows are not rewritten.
+  - Left on #1310: official release times of day; the May 2027 Treasury rows, on or after 2027-02-03.
