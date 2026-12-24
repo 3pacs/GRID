@@ -248,6 +248,8 @@ class TestDatabaseRefusesEdits:
             "action_taken = 'REDUCE_EQUITY'",
             "counterfactual = 'edited'",
             "operator_confidence = 'LOW'",
+            "id = id + 1000000",
+            "source_contract_id = '00000000-0000-0000-0000-000000000001'",
         ],
     )
     def test_a_decision_column_cannot_be_rewritten(self, decision, edit):
