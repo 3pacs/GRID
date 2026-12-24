@@ -89,7 +89,7 @@ def test_record_reports_both_variables_from_the_declared_sources(engine) -> None
     _seed(engine)
     _seed_tlt(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/6"
+    assert st["rule"] == "market-state/7"
     vrp, sb = st["variables"]["variance_risk_premium"], st["variables"]["stock_bond_corr"]
     assert vrp["status"] == "ok" and sb["status"] == "ok"
     assert vrp["group"] == "volatility" and sb["group"] == "cross_asset"

@@ -1,4 +1,4 @@
-# Market-state record (market-state/6)
+# Market-state record (market-state/7)
 
 One machine-readable row per session in `market_state_daily`: every state variable reported against its own trailing
 baseline, so each reads as "this far above or below its normal". Code: `intelligence/regime/market_state.py`
@@ -329,6 +329,7 @@ with them. Code: `intelligence/regime/spells.py`; tests `tests/test_market_state
 | news | news_first_print | USEPUINDXD: newest weekday first print, compared only with past first prints | daily fast |
 | events | today, next, within_14d | FRED release dates (CPI, PPI, NFP, GDP, PCE, retail sales) + Fed calendar (FOMC) | — |
 | flow_events (market-state/5) | today, next, within_14d, fomc_blackout, release_coverage | rule-derived on the pinned XNYS sessions (`intelligence/regime/flow_calendar.py`, flow-calendar/1); see "Flow dates" | — |
+| treasury_events (market-state/7) | today, next, ended | Treasury's published schedule, entered by hand in `config/treasury_refunding_schedule.json` (`intelligence/regime/treasury_calendar.py`, treasury-calendar/1); see "Treasury dates" | — |
 | sectors (market-state/6) | market curve; per sector trend, bend, phase, trend against the market, leading; leaders, laggards, sectors rising | the desk's `desk-sector-state/1` row, read as an input with its `computed_at` as knowledge time (`intelligence/regime/desk_sectors.py`, desk-sectors/1); see "Sectors group" | — |
 | news_shock | elevated_uncertainty / not_elevated | news_first_print z ≥ 2; calendar co-occurrence separate, attribution unverified | — |
 | rates | ust_2y_change_5d (market-state/3) | DGS2, change over 5 sessions | daily fast |
@@ -392,9 +393,32 @@ read from a published schedule. A date the session table cannot derive is left o
   `sources.<event>.agency_schedule` in the file records what was checked and added. CPI, PPI and payrolls still end
   in December 2026: the BLS schedule pages refuse automated requests, so `release_coverage` reads `partial` with
   those three in `ended` until FRED loads the BLS 2027 schedule or the dates are entered another way.
-- **Not included.** The Treasury refunding and auction schedule and official release times of day: each needs a
-  published source, not a rule.
+- **Not included.** The Treasury refunding dates (their own block, next section), the auction schedule and official
+  release times of day: each needs a published source, not a rule.
 - Rows written before market-state/5 have no `flow_events`.
+
+## Treasury dates (treasury-calendar/1, market-state/7, #1310)
+
+`treasury_events` holds the scheduled days of two quarterly Treasury releases: `treasury_borrowing_estimates` and,
+two days later, `treasury_quarterly_refunding`. They follow no rule, so they are entered by hand from Treasury's
+published schedule in `config/treasury_refunding_schedule.json`; each row names its page. Code:
+`intelligence/regime/treasury_calendar.py`.
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok`: both kinds have a later date; `partial`: one has; `stale`: none has; `unknown`: no date had been entered before `as_of`; `unavailable`: the file did not load |
+| `today` | the kinds due on `as_of` |
+| `next` | per kind, its first later date, `days_away`, the day it was entered and its page |
+| `ended` | kinds with no later date |
+
+- **Day only.** Treasury states no time of day for a coming release, so `release_time` is null. The usual time of an
+  earlier quarter is not filled in. A reader that needs an instant must treat the release as not yet out all day.
+- **Known from the day after entry.** `entered_on` is a day, so a date counts only in a record dated later. A
+  backfilled record for an earlier day reads `unknown`.
+- **Quarterly upkeep.** Treasury names the next quarter's days when it publishes the current ones. The first two rows
+  are 2027-02-01 and 2027-02-03; add the May rows on or after 2027-02-03. Until then the status reads `partial` or
+  `stale`, and the desk brief lists the missing kinds as a data problem.
+- Rows written before market-state/7 have no `treasury_events`.
 
 ## Sectors group (desk-sectors/1, market-state/6, #1417)
 

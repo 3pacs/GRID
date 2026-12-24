@@ -1208,11 +1208,70 @@ def test_provisional_flow_events_never_reach_the_calendar(tmp_path):
     assert not any("prov-only" in ln for ln in cal.lines)
 
 
+# ── treasury_events (market-state/7, #1310) in the calendar section ─────────
+
+_EST, _REF = "treasury_borrowing_estimates", "treasury_quarterly_refunding"
+_TREASURY = {"rule": "treasury-calendar/1", "status": "ok", "today": [], "ended": [],
+             "next": {_EST: {"date": "2027-02-01"}, _REF: {"date": "2027-02-03"}}}
+_T_HEAD = "Treasury dates (treasury-calendar/1, published schedule, day only, from the record for session {})"
+
+
+def _brief_day(day):
+    return B.SessionTimes(date.fromisoformat(day), z(f"{day}T14:30:00Z"), z(f"{day}T21:00:00Z"))
+
+
+@pytest.mark.parametrize(("record_day", "session", "block", "tail", "missing"), [
+    ("2027-01-28", "2027-01-29", _TREASURY, f"{_EST} 2027-02-01, {_REF} 2027-02-03", None),
+    # a date on the brief's own session is still ahead of a pre-open reader
+    ("2027-01-29", "2027-02-01", _TREASURY, f"{_EST} 2027-02-01, {_REF} 2027-02-03", None),
+    # the estimates day has passed since the record: dropped, and said to be missing
+    ("2027-01-29", "2027-02-02", _TREASURY, f"{_REF} 2027-02-03", _EST),
+    # the record is the session's own: its ``today`` is the session
+    ("2027-02-01", "2027-02-01", {**_TREASURY, "status": "partial", "today": [_EST], "ended": [_EST],
+                                  "next": {_REF: {"date": "2027-02-03"}}},
+     f"{_EST} 2027-02-01, {_REF} 2027-02-03", None),
+    # the record's ``today`` is the day before the session: it is over
+    ("2027-02-01", "2027-02-02", {**_TREASURY, "status": "partial", "today": [_EST], "ended": [_EST],
+                                  "next": {_REF: {"date": "2027-02-03"}}}, f"{_REF} 2027-02-03", _EST),
+    ("2027-02-04", "2027-02-05", {**_TREASURY, "status": "stale", "ended": [_EST, _REF], "next": {}},
+     "none known", f"{_EST}, {_REF}"),
+])
+def test_calendar_treasury_line(record_day, session, block, tail, missing):
+    # The pinned event and session parts are not under test and end before some of these days.
+    lines, problems = S._treasury_lines(block, record_day, _brief_day(session).day)
+    assert lines == [f"{_T_HEAD.format(record_day)}: {tail}"]
+    want = [f"no Treasury date on or after {session} in the record for session {record_day}: {missing}"]
+    assert problems == (want if missing else [])
+
+
+@pytest.mark.parametrize("status", ["unknown", "unavailable"])
+def test_calendar_treasury_block_without_dates_is_a_problem(status):
+    block = {"rule": "treasury-calendar/1", "status": status, "reason": "why"}
+    sec = S.calendar(SESSION, PRE, treasury_events=block, record_day="2026-11-19")
+    line = f"{_T_HEAD.format('2026-11-19')}: {status} (why)"
+    assert line in sec.lines and sec.problems == (line,) and sec.facts["treasury_events"] is block
+
+
+def test_calendar_treasury_line_reaches_the_section_and_an_older_record_has_none():
+    sec = S.calendar(SESSION, PRE, treasury_events=_TREASURY, record_day="2026-11-19")
+    assert f"{_T_HEAD.format('2026-11-19')}: {_EST} 2027-02-01, {_REF} 2027-02-03" in sec.lines
+    assert sec.problems == ()
+    old = S.calendar(SESSION, PRE, treasury_events=None, record_day="2026-11-19")
+    assert not any("Treasury" in ln for ln in old.lines) and "treasury_events" not in old.facts
+
+
+def test_market_state_facts_carry_the_treasury_block(tmp_path):
+    eng = _ms_engine(tmp_path, decision=[("2026-11-19", "2026-11-20 01:00:00",
+                                          {**_DECISION, "treasury_events": _TREASURY})])
+    assert S.market_state(eng, "pre_open", SESSION, PRE, date(2026, 11, 19)).facts["treasury_events"] == _TREASURY
+
+
 def test_collect_passes_the_records_flow_events_to_the_calendar(monkeypatch):
     from scripts import desk_brief as DB
     seen = {}
     ms = B.Section("market_state", "Market state", "ok", "s", POST, (),
-                   {"events": {"within_14d": []}, "flow_events": _FLOW, "record_date": "2026-11-19"})
+                   {"events": {"within_14d": []}, "flow_events": _FLOW, "treasury_events": _TREASURY,
+                    "record_date": "2026-11-19"})
     dummy = B.Section("x", "X", "ok", "s")
     monkeypatch.setattr(DB.S, "market_state", lambda *a, **k: ms)
     monkeypatch.setattr(DB.S, "calendar", lambda *a, **k: seen.update(k) or dummy)
@@ -1222,4 +1281,5 @@ def test_collect_passes_the_records_flow_events_to_the_calendar(monkeypatch):
     cfg = {"desk_evening_dir": "d", "records_url": "u", "receipts_dir": "r", "gex_state_url": "g",
            "desk_health_dir": "h"}
     DB.collect("pre_open", SESSION, date(2026, 11, 19), PRE, cfg, engine=object())
-    assert seen == {"market_events": {"within_14d": []}, "flow_events": _FLOW, "record_day": "2026-11-19"}
+    assert seen == {"market_events": {"within_14d": []}, "flow_events": _FLOW, "treasury_events": _TREASURY,
+                    "record_day": "2026-11-19"}

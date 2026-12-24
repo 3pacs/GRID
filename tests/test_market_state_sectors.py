@@ -227,9 +227,9 @@ def engine():
 
 
 def test_the_record_version_is_bumped_and_carries_the_group(engine, tmp_path):
-    assert M.RECORD_RULE == "market-state/6"
+    assert M.RECORD_RULE == "market-state/7"
     rec = M.compute_market_state(engine, DAY, calendar={}, desk_state_db=_on_time(tmp_path)).to_dict()
-    assert rec["rule"] == "market-state/6" and rec["sectors"]["status"] == "ok"
+    assert rec["rule"] == "market-state/7" and rec["sectors"]["status"] == "ok"
     assert rec["sectors"]["data_through"] == "2026-11-19"
     assert any(p.startswith("desk_state row availability") for p in rec["source_lineage"]["unqualified_read_paths"])
     assert "sectors" not in rec["variables"]                     # a group, not a standardized variable

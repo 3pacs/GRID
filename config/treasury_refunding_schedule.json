@@ -1,0 +1,20 @@
+{
+ "_comment": "Scheduled dates of the Treasury quarterly refunding, entered by hand from Treasury's published schedule (#1310). Read by intelligence/regime/treasury_calendar.py for the market-state record. Treasury states a day and no time of day, so no time is stored. entered_on is the day GRID first held the date: a record for that day or earlier does not list it. Treasury names the next quarter's days when it publishes the current ones, so add the next rows then, in a reviewed pull request; do not edit or remove an earlier row.",
+ "version": "treasury-refunding-schedule/1",
+ "agency": "US Department of the Treasury",
+ "timezone": "America/New_York",
+ "releases": [
+  {
+   "kind": "treasury_borrowing_estimates",
+   "date": "2027-02-01",
+   "entered_on": "2026-12-24",
+   "url": "https://home.treasury.gov/policy-issues/financing-the-government/quarterly-refunding/most-recent-quarterly-refunding-documents"
+  },
+  {
+   "kind": "treasury_quarterly_refunding",
+   "date": "2027-02-03",
+   "entered_on": "2026-12-24",
+   "url": "https://home.treasury.gov/news/press-releases/sb0678"
+  }
+ ]
+}

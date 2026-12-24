@@ -299,6 +299,7 @@ def market_state(engine: Engine, kind: str, session: SessionTimes, as_of: dateti
         problems.append(f"latest record is for {rec_day}; the writer normally has {expected.isoformat()} by now")
     facts = {"record_date": rec_day, "computed_at": iso(computed), "computed_at_basis": MS_CLOCK_BASIS,
              "notable": notable, "events": rec.get("events"), "flow_events": rec.get("flow_events"),
+             "treasury_events": rec.get("treasury_events"),
              "pending": sorted((rec.get("pending") or {}).keys())}
     if superseded is not None:
         facts["superseded_at"] = iso(superseded)
@@ -393,8 +394,32 @@ def _flow_lines(flow: dict, record_day: str | None, session_day: date) -> tuple[
     return lines, problems
 
 
+def _treasury_lines(block: dict, record_day: str | None, session_day: date) -> tuple[list[str], list[str]]:
+    """market-state/7's ``treasury_events`` block (#1310): the next borrowing-estimate and refunding days.
+
+    The block is computed at the record's session, before the brief's. A date that has passed by the brief's session is
+    dropped, and its kind then reads as having no known date. Returns ``(lines, problems)``: a block with no dates and
+    a kind with no date on or after the session are problems, so a missing date never reads as a quiet calendar.
+    """
+    at = f"record for session {record_day}" if record_day else "market-state record"
+    head = f"Treasury dates ({block.get('rule')}, published schedule, day only, from the {at})"
+    if block.get("status") not in ("ok", "partial", "stale"):
+        line = f"{head}: {block.get('status')} ({block.get('reason')})"
+        return [line], [line]
+    keep = session_day.isoformat()
+    dates = {k: str(v.get("date")) for k, v in (block.get("next") or {}).items() if str(v.get("date")) >= keep}
+    if record_day == keep:
+        dates.update({k: keep for k in block.get("today") or []})
+    kinds = set(block.get("next") or {}) | set(block.get("ended") or [])
+    missing = sorted(kinds - set(dates))
+    lines = [f"{head}: " + (", ".join(f"{k} {d}" for k, d in sorted(dates.items(), key=lambda x: (x[1], x[0])))
+                            or "none known")]
+    problems = [f"no Treasury date on or after {keep} in the {at}: " + ", ".join(missing)] if missing else []
+    return lines, problems
+
+
 def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | None = None,
-             flow_events: dict | None = None, record_day: str | None = None,
+             flow_events: dict | None = None, treasury_events: dict | None = None, record_day: str | None = None,
              events=None, xnys=None, horizon: int = 5) -> Section:
     from analysis.factory_session_calendar import (
         EVENT_PINS,
@@ -443,6 +468,11 @@ def calendar(session: SessionTimes, as_of: datetime, *, market_events: dict | No
         facts["flow_events"] = flow_events
     elif market_events is not None:
         lines.append("flow dates: the market-state record has no flow_events block (written before market-state/5)")
+    if treasury_events is not None:                  # a record written before market-state/7 has no block
+        treasury_lines, treasury_problems = _treasury_lines(treasury_events, record_day, session.day)
+        lines.extend(treasury_lines)
+        problems.extend(treasury_problems)
+        facts["treasury_events"] = treasury_events
     return Section(key, title, "ok", src, as_of, tuple(lines), facts, tuple(problems))
 
 
