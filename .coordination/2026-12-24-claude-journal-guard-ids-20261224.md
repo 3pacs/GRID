@@ -2,4 +2,4 @@
   - `enforce_journal_immutability` refuses a change to either. No GRID code updates them: `source_contract_id` is set only when a row is inserted.
   - `schema.sql` now adds `source_contract_id` and its index, which only the hand-applied `migrations/0040` had.
   - `migrations/versions/journal_guard_ids_20261224.py` replaces the function. If the deploy role doesn't own the function or the table, it changes nothing and logs the statement to run as the owner: read the deploy log after the merge.
-  - #1895 adds a revision on the same parent. Whichever of the two merges second must be re-pointed at the other first (`tests/test_alembic_single_head.py`).
+  - Its revision follows #1895's, and the branch includes #1895. Merge #1895 first.

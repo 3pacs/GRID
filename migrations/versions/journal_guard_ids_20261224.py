@@ -1,7 +1,7 @@
 """The decision journal guard also covers ``id`` and ``source_contract_id``.
 
 Revision ID: journal_guard_ids_20261224
-Revises: regime_label_retire_20261222
+Revises: trade_signal_trust_20261224
 
 Why
 ---
@@ -31,7 +31,7 @@ from alembic import op
 from sqlalchemy import text
 
 revision = "journal_guard_ids_20261224"
-down_revision = "regime_label_retire_20261222"
+down_revision = "trade_signal_trust_20261224"
 branch_labels = None
 depends_on = None
 
