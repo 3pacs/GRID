@@ -430,7 +430,7 @@ def test_replayed_signal_is_dated_and_priced_at_its_own_time(monkeypatch, fired_
     assert lookups == [date(2026, 3, 3)]
 
 
-# ── on_postmortem_completed: a losing trade lowers the wrong signals only ──
+# ── a losing trade: the writer lowers the wrong signals only, and nothing calls it yet ──
 
 
 class _InsertRecorder:
@@ -468,36 +468,33 @@ def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.o
     )
 
 
-def test_a_losing_trade_lowers_only_the_signals_that_were_wrong():
-    engine = _InsertRecorder()
-    evt = _postmortem("wrong:pcr", "right:vanna", "wrong:iv_skew", "wrong:pcr", "unlabelled", "wrong:")
+def _lower(evt: PostmortemCompleted, engine: Any) -> int:
+    from intelligence.trust_scorer import TrustScorer
 
-    trust.on_postmortem_completed(evt, engine=engine)
+    return TrustScorer(engine).lower_trust_after_losing_trade(
+        prediction_id=evt.prediction_id, signals=list(evt.signals_used), root_cause=evt.root_cause)
+
+
+def test_the_writer_lowers_only_the_signals_that_were_wrong():
+    engine = _InsertRecorder()
+    evt = _postmortem("wrong:pcr", "right:vanna", "backed_loss:charm", "wrong:iv_skew", "wrong:pcr", "wrong:")
+
+    assert _lower(evt, engine) == 2
 
     assert [(r["signal"], r["delta"]) for r in engine.rows] == [("iv_skew", -0.03), ("pcr", -0.03)]
     assert {r["pid"] for r in engine.rows} == {str(evt.prediction_id)}
 
 
 @pytest.mark.parametrize("evt", [
-    _postmortem("right:pcr", "right:vanna"),
-    _postmortem("wrong:pcr", verdict="HIT"),
-    _postmortem("wrong:pcr", verdict="PARTIAL"),
-    _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
-    _postmortem("wrong:pcr", producer="unknown"),
+    _postmortem("wrong:pcr", "right:vanna"),
     _postmortem("backed_loss:pcr", "opposed_loss:vanna"),
-    _postmortem("wrong:pcr", pnl="0"),
-    _postmortem("wrong:pcr", pnl="0.1"),
-], ids=["all-right", "hit", "partial", "oracle-miss", "unknown-producer", "not-graded", "flat", "gain"])
-def test_nothing_else_moves_trade_signal_trust(evt):
+    _postmortem("wrong:pcr", verdict="HIT", pnl="0.1"),
+    _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
+], ids=["an-1895-event-redelivered", "loss", "gain", "oracle-miss"])
+def test_no_postmortem_event_lowers_trust_yet(evt):
     engine = _InsertRecorder()
     trust.on_postmortem_completed(evt, engine=engine)
     assert engine.rows == []
-
-
-def test_the_trade_producer_is_the_one_the_postmortem_sends():
-    from intelligence.postmortem import OPTIONS_RECOMMENDER_PRODUCER
-
-    assert trust._TRADE_PRODUCER == OPTIONS_RECOMMENDER_PRODUCER
 
 
 def test_a_write_that_fails_is_a_warning_not_a_crash(monkeypatch):
@@ -507,7 +504,7 @@ def test_a_write_that_fails_is_a_warning_not_a_crash(monkeypatch):
     monkeypatch.setattr(trust_scorer.log, "warning", lambda msg, **_k: seen.append(msg))
     engine = MagicMock()
     engine.begin.side_effect = RuntimeError("no such table")
-    trust.on_postmortem_completed(_postmortem("wrong:pcr"), engine=engine)
+    _lower(_postmortem("wrong:pcr"), engine)
     assert len(seen) == 1
 
 

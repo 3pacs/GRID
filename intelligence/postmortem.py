@@ -1486,8 +1486,8 @@ def _losing_trade_signals(pm: "PostMortem") -> tuple[list[str], list[str]]:
         return list(dict.fromkeys(found))
 
     buckets = ("decision_signals", "decision_signals_opposing")
-    backed = [n for key in buckets for n in names(key, with_trade)]
-    opposed = [n for key in buckets for n in names(key, against)]
+    backed = list(dict.fromkeys(n for key in buckets for n in names(key, with_trade)))
+    opposed = list(dict.fromkeys(n for key in buckets for n in names(key, against)))
     return [n for n in backed if n not in opposed], [n for n in opposed if n not in backed]
 
 
@@ -1559,7 +1559,9 @@ def _emit_trade_postmortem(
         log.warning("postmortem: trade {id} has no finite return; not emitting realized_pnl", id=trade_id)
         return
 
-    backed, opposed = _losing_trade_signals(pm)
+    verdict = _verdict_from_outcome(pm.outcome)
+    # Only a loss has backers and opponents of a loss; a gain or a flat trade names no signal.
+    backed, opposed = _losing_trade_signals(pm) if verdict == "MISS" and realized < 0 else ([], [])
     signals_used = _signal_refs([(OPPOSED_LOSS, opposed), (BACKED_LOSS, backed)])
     # ``contributing_signal_ids`` must be a list of UUIDs only — reuse
     # the signal_id from each SignalRef so the two fields agree.
@@ -1577,7 +1579,7 @@ def _emit_trade_postmortem(
                 correlation_id=corr_id,
                 prediction_id=prediction_uuid,
                 ticker=str(pm.ticker).upper(),
-                verdict=_verdict_from_outcome(pm.outcome),
+                verdict=verdict,
                 realized_pnl=Decimal(str(realized)),
                 signals_used=signals_used,
                 root_cause=str(pm.root_cause or "")[:2000],

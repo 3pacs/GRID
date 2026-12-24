@@ -138,8 +138,9 @@ def upgrade() -> None:
     if not offline and not op.get_bind().execute(text(TRIGGER_ACTIVE)).scalar():
         log.warning(
             "journal_guard_ids: the function is in place, but no enabled BEFORE UPDATE row trigger on "
-            "decision_journal calls it, so nothing is locked. Run as the owner the CREATE TRIGGER "
-            "trg_journal_immutability statement in schema.sql."
+            "decision_journal calls it, so nothing is locked. If trg_journal_immutability exists but is "
+            "disabled, its owner runs: ALTER TABLE decision_journal ENABLE TRIGGER trg_journal_immutability. "
+            "If it is missing, its owner runs the CREATE TRIGGER statement in schema.sql."
         )
 
 

@@ -13,7 +13,6 @@ from datetime import timezone
 from typing import TYPE_CHECKING
 
 from loguru import logger as log
-from sqlalchemy import text
 
 from contracts.financial_signal_guard import is_financial_divergence_signal
 
@@ -36,10 +35,6 @@ _TRUST_REGISTER_MIN_STRENGTH: float = 0.0  # always register
 #: Anything else is registered as a generic event row (no direction).
 _BUY_SIGNAL_TYPES: frozenset = frozenset({"BUY", "buy", "LONG", "long"})
 _SELL_SIGNAL_TYPES: frozenset = frozenset({"SELL", "sell", "SHORT", "short"})
-
-#: ``producer_module`` of a postmortem on an options trade
-#: (``intelligence.postmortem.OPTIONS_RECOMMENDER_PRODUCER``).
-_TRADE_PRODUCER = "trading.options_recommender"
 
 #: A weak ``EdgeValidated`` lowers cross_lens trust once, in
 #: ``contracts.handlers.edges.on_edge_validated`` (owner decision 2026-12-22).
@@ -75,35 +70,21 @@ def on_prediction_scored(
 def on_postmortem_completed(
     evt: "PostmortemCompleted", *, engine: "Engine"
 ) -> None:
-    """Lower trust in the signals that were wrong on a losing trade.
+    """Lower no signal's trust after a losing trade, until a signal's direction can be graded.
 
-    Only a losing options trade counts (owner decision 2026-12-23), and only a
-    signal labelled ``wrong:``, meaning its direction was graded against the
-    underlying's own move. A losing trade is not that proof: an option can lose
-    while the underlying moves the predicted way. The trade postmortem carries
-    no such grade today, so it labels signals ``backed_loss:`` and
-    ``opposed_loss:`` and this lowers nothing until one is added.
+    Owner decision 2026-12-23: a losing options trade lowers trust only in the
+    signals that were wrong. The loss is not that proof, because an option can
+    lose while the underlying moves the predicted way, and a ``wrong:`` label is
+    not either: #1895 put it on every signal that backed a loss, and those
+    events can be delivered again. ``TrustScorer.lower_trust_after_losing_trade``
+    is the writer to call once the event carries a verified grade of its own.
 
     A missed oracle prediction is not a trade: its model is decayed in
-    ``contracts.handlers.oracle_weights``, and thousands of models share the
-    same few signals, so counting each miss would measure how often a signal
-    is used, not how good it is.
+    ``contracts.handlers.oracle_weights``.
     """
-    if evt.verdict != "MISS" or evt.producer_module != _TRADE_PRODUCER:
-        return
-    if not evt.realized_pnl.is_finite() or evt.realized_pnl >= 0:
-        return
-
-    from intelligence.trust_scorer import TrustScorer
-
-    lowered = TrustScorer(engine).lower_trust_after_losing_trade(
-        prediction_id=evt.prediction_id,
-        signals=list(evt.signals_used),
-        root_cause=evt.root_cause,
-    )
-    log.info(
-        "trust.on_postmortem_completed: losing trade={pid} ticker={t} signals_lowered={n}",
-        pid=evt.prediction_id, t=evt.ticker, n=lowered,
+    log.debug(
+        "trust.on_postmortem_completed: {pid} {v}: no graded direction, no trust change",
+        pid=evt.prediction_id, v=evt.verdict,
     )
 
 

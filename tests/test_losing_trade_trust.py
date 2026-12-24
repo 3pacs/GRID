@@ -21,9 +21,9 @@ CALL_TRADE = {
 }
 
 
-def _event(direction: str, data: dict, category: str = "wrong_signal"):
+def _event(direction: str, data: dict, category: str = "wrong_signal", outcome: str = "LOSS", ret: float = -0.5):
     pm = PostMortem(
-        trade_id=7, ticker="AAPL", direction=direction, outcome="LOSS", actual_return=-0.5,
+        trade_id=7, ticker="AAPL", direction=direction, outcome=outcome, actual_return=ret,
         data_at_decision=data, thesis_at_decision="", sanity_results_at_decision={},
         what_actually_happened="", price_path=[], failure_category=category, root_cause="moved down",
         # The stored lists carry the opposite reading for a trade and must not be what is sent.
@@ -89,3 +89,14 @@ def test_no_losing_trade_lowers_trust_without_a_graded_direction(category):
     evt = _event("CALL", CALL_TRADE, category)
     assert evt.signals_used and evt.verdict == "MISS" and evt.realized_pnl < 0
     trust.on_postmortem_completed(evt, engine=NoWrites())
+
+
+@pytest.mark.parametrize("outcome,ret", [("WIN", 0.4), ("LOSS", 0.0), ("LOSS", 0.2), ("WIN", -0.1)])
+def test_only_a_loss_names_backers_and_opponents(outcome, ret):
+    evt = _event("CALL", CALL_TRADE, outcome=outcome, ret=ret)
+    assert evt.signals_used == [] and evt.contributing_signal_ids == []
+
+
+def test_a_name_stored_twice_on_one_side_is_sent_once():
+    twice = [{"name": "pcr", "direction": "bullish"}]
+    assert _sources("CALL", {"decision_signals": twice, "decision_signals_opposing": twice}) == ["backed_loss:pcr"]
