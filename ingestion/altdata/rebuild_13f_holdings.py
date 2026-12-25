@@ -1,0 +1,319 @@
+"""Read the stored 13F quarters again into a side table, and compare the two.
+
+Why
+---
+Every ``sec_13f_live`` row in ``institutional_holdings`` was written before the
+December 2026 reader fixes, and a stored quarter is not read again. A read-only
+count on 2026-12-25 found about 292,000 of 1,659,107 rows in filer-quarters
+whose median price is under $1 a share: thousands stored as dollars. Option
+lines were added into shares, and a quarter with an amendment may hold the
+amendment alone. The last two leave no trace in the table, so only the filings
+can answer.
+
+What it does
+------------
+For each quarter stored now, the filing (settled with its amendments by the live
+writer's own rules) is read again and its rows go to
+``institutional_holdings_rebuild``. What happened to the quarter goes to
+``institutional_holdings_rebuild_quarters``:
+
+``read``       The rows come from the filing.
+``carried``    The filing is from before 13F tables were XML, so nothing here can
+               read it. The stored rows are copied, and values that their own
+               prices show to be in thousands are multiplied by 1,000. Options
+               may still be inside the share counts, and an amended quarter may
+               still be the amendment alone.
+``withheld``   No rows. The reason is recorded: amendments that do not settle, a
+               quarter EDGAR no longer lists, a table that cannot be read.
+``error``      No rows. The request failed; the next run tries it again.
+
+``institutional_holdings`` is only ever read here. Nothing replaces it with the
+side table: that is a separate change, after someone has looked at
+:meth:`HoldingsRebuild.compare`.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, Callable, Iterable
+
+from loguru import logger as log
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+
+from ingestion.altdata import institutional_flows as _flows_13f
+from ingestion.altdata import sec_13f_live as live
+from ingestion.altdata.value_unit_13f import ValueUnit, settle_value_unit
+
+# EDGAR took XML information tables only from 2013-05-20. A filing before that
+# with no XML table is a text filing, not a broken one.
+_XML_TABLES_SINCE = date(2013, 5, 20)
+
+READ, CARRIED, WITHHELD, ERROR = "read", "carried", "withheld", "error"
+
+_STORED_QUARTERS_SQL = text(
+    "SELECT cik, report_date, COUNT(*) FROM institutional_holdings "
+    "WHERE source = 'sec_13f_live' GROUP BY cik, report_date"
+)
+_DONE_QUARTERS_SQL = text(
+    "SELECT cik, report_date FROM institutional_holdings_rebuild_quarters WHERE status <> 'error'"
+)
+_STORED_ROWS_SQL = text(
+    "SELECT ticker, cusip, shares_held, value_usd, filed_date FROM institutional_holdings "
+    "WHERE source = 'sec_13f_live' AND cik = :cik AND report_date = :report_date ORDER BY id"
+)
+_INSERT_ROW_SQL = text(
+    "INSERT INTO institutional_holdings_rebuild "
+    "(cik, holder_name, ticker, cusip, shares_held, value_usd, report_date, filed_date) "
+    "VALUES (:cik, :holder, :ticker, :cusip, :shares, :value, :report_date, :filed_date)"
+)
+_RECORD_QUARTER_SQL = text(
+    "INSERT INTO institutional_holdings_rebuild_quarters "
+    "(cik, report_date, status, reason, accession, form, filed_date, value_multiplier, unit_basis, "
+    " option_lines, unmatched_lines, rows_written, stored_rows) "
+    "VALUES (:cik, :report_date, :status, :reason, :accession, :form, :filed_date, :value_multiplier, :unit_basis, "
+    " :option_lines, :unmatched_lines, :rows_written, :stored_rows) "
+    "ON CONFLICT (cik, report_date) DO UPDATE SET "
+    " status = EXCLUDED.status, reason = EXCLUDED.reason, accession = EXCLUDED.accession, form = EXCLUDED.form, "
+    " filed_date = EXCLUDED.filed_date, value_multiplier = EXCLUDED.value_multiplier, "
+    " unit_basis = EXCLUDED.unit_basis, option_lines = EXCLUDED.option_lines, "
+    " unmatched_lines = EXCLUDED.unmatched_lines, rows_written = EXCLUDED.rows_written, "
+    " stored_rows = EXCLUDED.stored_rows, rebuilt_at = CURRENT_TIMESTAMP"
+)
+
+# One line per ticker of every rebuilt quarter, on either side. A stored ticker
+# can stand under two holder names of one CIK, so the stored side is not
+# guaranteed to be one row; those lines are counted as they are.
+_COMPARE_SQL = text(
+    """
+    WITH done AS (
+        SELECT cik, report_date, status FROM institutional_holdings_rebuild_quarters
+        WHERE status IN ('read', 'carried')
+    ), stored AS (
+        SELECT d.status, h.cik, h.report_date, h.ticker, h.shares_held, h.value_usd
+        FROM institutional_holdings h
+        JOIN done d ON d.cik = h.cik AND d.report_date = h.report_date
+        WHERE h.source = 'sec_13f_live'
+    ), rebuilt AS (
+        SELECT d.status, r.cik, r.report_date, r.ticker, r.shares_held, r.value_usd
+        FROM institutional_holdings_rebuild r
+        JOIN done d ON d.cik = r.cik AND d.report_date = r.report_date
+    )
+    SELECT COALESCE(s.status, r.status) AS status,
+           CASE WHEN r.ticker IS NULL THEN 'only stored'
+                WHEN s.ticker IS NULL THEN 'only rebuilt'
+                WHEN COALESCE(s.shares_held, 0) <> COALESCE(r.shares_held, 0) THEN 'shares differ'
+                ELSE 'same shares' END AS shares,
+           CASE WHEN r.ticker IS NULL OR s.ticker IS NULL THEN '-'
+                WHEN s.value_usd IS NULL AND r.value_usd IS NULL THEN 'same value'
+                WHEN s.value_usd IS NULL OR r.value_usd IS NULL THEN 'one value unknown'
+                WHEN ABS(r.value_usd - s.value_usd) <= 0.01 * ABS(s.value_usd) THEN 'same value'
+                WHEN ABS(r.value_usd - 1000 * s.value_usd) <= 10 * ABS(s.value_usd) THEN 'value was 1,000 times too small'
+                ELSE 'value differs' END AS value,
+           COUNT(*) AS lines,
+           COUNT(DISTINCT COALESCE(s.cik, r.cik) || ' ' || CAST(COALESCE(s.report_date, r.report_date) AS TEXT)) AS quarters
+    FROM stored s
+    FULL OUTER JOIN rebuilt r ON r.cik = s.cik AND r.report_date = s.report_date AND r.ticker = s.ticker
+    GROUP BY 1, 2, 3
+    ORDER BY 1, 2, 3
+    """
+)
+_QUARTERS_BY_STATUS_SQL = text(
+    "SELECT status, COALESCE(unit_basis, '-'), COUNT(*), SUM(stored_rows), SUM(rows_written) "
+    "FROM institutional_holdings_rebuild_quarters GROUP BY 1, 2 ORDER BY 1, 2"
+)
+
+
+@dataclass
+class QuarterOutcome:
+    """What became of one stored quarter, ready to be recorded."""
+
+    status: str
+    reason: str | None = None
+    filing: live.LatestFiling | None = None
+    unit: ValueUnit | None = None
+    rows: tuple[dict[str, Any], ...] = ()
+    option_lines: int = 0
+    unmatched_lines: int = 0
+
+
+def _as_date(value: Any) -> date:
+    parsed = _flows_13f._parse_13f_date(value)
+    if parsed is None:
+        raise ValueError(f"unreadable date {value!r}")
+    return parsed
+
+
+class HoldingsRebuild:
+    """Fills and compares the side table. Never writes ``institutional_holdings``."""
+
+    def __init__(self, engine: Engine, cusip_map: live.CusipTickerMap | None = None) -> None:
+        self._engine = engine
+        self._cusip_map = cusip_map or live.CusipTickerMap()
+        self._writer = live.SEC13FLiveIngestor(engine=engine, cusip_map=self._cusip_map)
+
+    # ── what there is to do ──────────────────────────────────────────────────
+
+    def outstanding(self, filers: Iterable[live.Filer] | None = None) -> dict[str, dict[date, int]]:
+        """``{cik: {quarter: stored rows}}`` for stored quarters without a final outcome."""
+        wanted = {f.cik for f in filers} if filers is not None else None
+        with self._engine.connect() as conn:
+            done = {(cik, _as_date(rd)) for cik, rd in conn.execute(_DONE_QUARTERS_SQL)}
+            stored = [(cik, _as_date(rd), n) for cik, rd, n in conn.execute(_STORED_QUARTERS_SQL)]
+        todo: dict[str, dict[date, int]] = {}
+        for cik, report_date, rows in stored:
+            if (cik, report_date) not in done and (wanted is None or cik in wanted):
+                todo.setdefault(cik, {})[report_date] = rows
+        return todo
+
+    # ── filling the side table ───────────────────────────────────────────────
+
+    def run(
+        self,
+        filers: Iterable[live.Filer] | None = None,
+        max_quarters: int | None = None,
+        max_seconds: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> Counter[str]:
+        """Read outstanding quarters again, newest first per filer, and record each.
+
+        Each quarter is one transaction, so a run can stop anywhere and the next
+        one carries on. Returns the number of quarters by status.
+        """
+        started = clock()
+        outcomes: Counter[str] = Counter()
+        self._cusip_map.size()      # built once, before the clock matters
+        for cik, quarters in sorted(self.outstanding(filers).items()):
+            filer = live.filer_by_cik(cik)
+            listed: dict[date, live.LatestFiling] | str | None = None
+            covers: dict[str, Any] = {}
+            for report_date in sorted(quarters, reverse=True):
+                if max_quarters is not None and sum(outcomes.values()) >= max_quarters:
+                    return outcomes
+                if max_seconds is not None and clock() - started >= max_seconds:
+                    log.info("13F rebuild: time is up after {n} quarters", n=sum(outcomes.values()))
+                    return outcomes
+                if listed is None:
+                    listed = self._listed(cik, quarters) if filer else "not in the verified filer map"
+                outcome = self._quarter(cik, report_date, listed, covers)
+                self._record(cik, filer, report_date, quarters[report_date], outcome)
+                outcomes[outcome.status] += 1
+        return outcomes
+
+    def _listed(self, cik: str, quarters: dict[date, int]) -> dict[date, live.LatestFiling] | str:
+        """EDGAR's filing per quarter; older index pages only when a stored quarter needs them."""
+        try:
+            time.sleep(live._EDGAR_RATE_DELAY)
+            filings = {f.report_date: f for f in live.list_recent_13f_filings(cik) if f.report_date}
+            if set(quarters) - set(filings):
+                time.sleep(live._EDGAR_RATE_DELAY)
+                filings = {
+                    f.report_date: f for f in live.list_recent_13f_filings(cik, include_older=True) if f.report_date
+                }
+            return filings
+        except Exception as exc:
+            log.warning("13F rebuild CIK={c}: no filing index: {e}", c=cik, e=str(exc))
+            return f"filing index: {type(exc).__name__}"
+
+    def _quarter(
+        self, cik: str, report_date: date, listed: dict[date, live.LatestFiling] | str, covers: dict[str, Any],
+    ) -> QuarterOutcome:
+        if isinstance(listed, str):
+            return QuarterOutcome(ERROR if listed.startswith("filing index") else WITHHELD, listed)
+        filing = listed.get(report_date)
+        if filing is None:
+            return QuarterOutcome(WITHHELD, "EDGAR lists no 13F-HR for this quarter")
+        try:
+            time.sleep(live._EDGAR_RATE_DELAY)
+            return self._read(cik, filing, covers)
+        except Exception as exc:
+            log.warning("13F rebuild CIK={c} report={r}: {e}", c=cik, r=report_date, e=str(exc))
+            return QuarterOutcome(ERROR, f"{type(exc).__name__}: {str(exc)[:200]}", filing)
+
+    def _read(self, cik: str, filing: live.LatestFiling, covers: dict[str, Any]) -> QuarterOutcome:
+        text_era = filing.filing_date < _XML_TABLES_SINCE
+        unit: ValueUnit | None = None
+        if filing.quarter_filings:
+            settled = self._writer._read_amended_quarter(cik, filing, covers)
+            if not isinstance(settled, tuple):
+                if "fetch_failed" in str(settled):
+                    return QuarterOutcome(ERROR, str(settled), filing)
+                return self._carry(cik, filing) if text_era else QuarterOutcome(WITHHELD, str(settled), filing)
+            filing, lines = settled
+        else:
+            lines, unit = live.read_filing_lines(cik, filing)
+        if not lines:
+            return self._carry(cik, filing) if text_era else QuarterOutcome(
+                WITHHELD, "no information table could be read", filing)
+
+        shares = [line for line in lines if not line.get("put_call")]
+        by_ticker: dict[str, dict[str, Any]] = {}
+        unmatched = 0
+        for line in shares:
+            ticker = self._cusip_map.lookup(line.get("cusip", ""))
+            if not ticker:
+                unmatched += 1
+                continue
+            row = by_ticker.setdefault(
+                ticker, {"ticker": ticker, "cusip": line.get("cusip"), "shares": 0, "value": 0,
+                         "filed_date": filing.filing_date})
+            row["shares"] += int(line.get("shares") or 0)
+            if row["value"] is not None:
+                row["value"] = None if line.get("value") is None else row["value"] + int(line["value"])
+        return QuarterOutcome(
+            READ, None, filing, unit, tuple(by_ticker.values()),
+            option_lines=len(lines) - len(shares), unmatched_lines=unmatched,
+        )
+
+    def _carry(self, cik: str, filing: live.LatestFiling) -> QuarterOutcome:
+        """The stored rows of a text-era quarter, their values in the unit their prices show."""
+        with self._engine.connect() as conn:
+            stored = conn.execute(_STORED_ROWS_SQL, {"cik": cik, "report_date": filing.report_date}).fetchall()
+        lines = [
+            {"shares": shares, "value": None if value is None else float(value)}
+            for _ticker, _cusip, shares, value, _filed in stored
+        ]
+        unit = settle_value_unit(lines, 1)      # the column says USD; the prices may say otherwise
+        rows: dict[str, dict[str, Any]] = {}
+        for ticker, cusip, shares, value, filed in stored:
+            rows.setdefault(ticker, {        # one CIK can have the ticker under two holder names
+                "ticker": ticker, "cusip": cusip, "shares": shares, "filed_date": filed,
+                "value": None if value is None or unit.multiplier is None else value * unit.multiplier,
+            })
+        return QuarterOutcome(
+            CARRIED, "text filing: stored rows kept, not checked against the filing", filing, unit, tuple(rows.values()))
+
+    def _record(
+        self, cik: str, filer: live.Filer | None, report_date: date, stored_rows: int, outcome: QuarterOutcome,
+    ) -> None:
+        filing, unit = outcome.filing, outcome.unit
+        with self._engine.begin() as conn:
+            if outcome.rows:
+                conn.execute(_INSERT_ROW_SQL, [
+                    {"cik": cik, "holder": filer.display_name if filer else None, "ticker": row["ticker"],
+                     "cusip": row["cusip"], "shares": row["shares"] or None, "value": row["value"] or None,
+                     "report_date": report_date, "filed_date": row["filed_date"]}
+                    for row in outcome.rows
+                ])
+            conn.execute(_RECORD_QUARTER_SQL, {
+                "cik": cik, "report_date": report_date, "status": outcome.status, "reason": outcome.reason,
+                "accession": filing.accession if filing else None, "form": filing.form if filing else None,
+                "filed_date": filing.filing_date if filing else None,
+                "value_multiplier": unit.multiplier if unit else None,
+                "unit_basis": unit.basis if unit else ("per filing" if outcome.status == READ else None),
+                "option_lines": outcome.option_lines, "unmatched_lines": outcome.unmatched_lines,
+                "rows_written": len(outcome.rows), "stored_rows": stored_rows,
+            })
+
+    # ── looking at the result ────────────────────────────────────────────────
+
+    def compare(self) -> dict[str, list[tuple[Any, ...]]]:
+        """Read-only: quarters by status, and stored against rebuilt lines."""
+        with self._engine.connect() as conn:
+            return {
+                "quarters": [tuple(r) for r in conn.execute(_QUARTERS_BY_STATUS_SQL)],
+                "lines": [tuple(r) for r in conn.execute(_COMPARE_SQL)],
+            }

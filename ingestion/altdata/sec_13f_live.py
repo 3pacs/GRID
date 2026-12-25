@@ -18,8 +18,9 @@ For each tracked filer CIK we:
 2. Download the filing's ``index.json`` to locate the ``informationtable``
    XML attachment (the structured positions list).
 3. Parse each ``<infoTable>`` entry into a dict with issuer, CUSIP,
-   value (whole USD, whatever unit the filing reports), share count, and
-   whether the line is a put or a call.
+   value, share count, and whether the line is a put or a call. The value is
+   turned into whole USD by the unit the filing's own prices show
+   (``value_unit_13f``): some managers still report thousands.
 4. Resolve CUSIP -> ticker via an on-disk CUSIP map built from the
    FINRA FTD CSVs that GRID already ships in ``data/ftd_cnsfails*.csv``.
 5. Upsert rows into ``institutional_holdings`` keyed by the unique index
@@ -63,6 +64,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata import institutional_flows as _flows_13f
+from ingestion.altdata.value_unit_13f import ValueUnit, in_dollars, settle_value_unit
 
 # ── SEC EDGAR HTTP config ─────────────────────────────────────────────────────
 
@@ -318,7 +320,7 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
-def parse_infotable_xml(xml_bytes: bytes, value_multiplier: int = 1) -> list[dict[str, Any]]:
+def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
     """Parse 13F ``informationtable.xml`` into position dicts.
 
     The schema uses a namespace ``http://www.sec.gov/edgar/document/thirteenf/informationtable``
@@ -327,13 +329,11 @@ def parse_infotable_xml(xml_bytes: bytes, value_multiplier: int = 1) -> list[dic
 
     Parameters:
         xml_bytes: Raw XML document bytes.
-        value_multiplier: Whole USD per reported ``<value>`` unit, from the
-            filing date (``institutional_flows._13f_value_multiplier``).
 
     Returns:
         A list of dicts, one per ``<infoTable>`` entry, with keys:
-        ``name_of_issuer``, ``cusip``, ``value`` (whole USD), ``shares``,
-        ``share_type``, and ``put_call`` on an option line.
+        ``name_of_issuer``, ``cusip``, ``value`` (as the filing reports it),
+        ``shares``, ``share_type``, and ``put_call`` on an option line.
     """
     try:
         root = ET.fromstring(xml_bytes)
@@ -356,7 +356,7 @@ def parse_infotable_xml(xml_bytes: bytes, value_multiplier: int = 1) -> list[dic
                 row["cusip"] = text_val.upper()
             elif tag == "value":
                 try:
-                    row["value"] = round(float(text_val)) * value_multiplier
+                    row["value"] = round(float(text_val))
                 except (ValueError, TypeError):
                     row["value"] = None
             elif tag == "sshPrnamt":
@@ -446,7 +446,16 @@ def _has_unread_amendment(entries: Iterable[dict[str, Any]], stored_filed: date)
     )
 
 
-def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
+def _submission_blocks(cik: str, include_older: bool) -> Iterator[dict[str, list[str]]]:
+    """The ``recent`` block of a CIK's submissions, then the older pages if asked for."""
+    filings = _get_json(_EDGAR_SUBMISSIONS_URL.format(cik=cik.zfill(10))).get("filings", {})
+    yield filings.get("recent", {})
+    for page in filings.get("files", []) if include_older else []:
+        time.sleep(_EDGAR_RATE_DELAY)
+        yield _get_json(f"{_EDGAR_SUBMISSIONS_URL.rsplit('/', 1)[0]}/{page['name']}")
+
+
+def list_recent_13f_filings(cik: str, include_older: bool = False) -> list[LatestFiling]:
     """List every 13F-HR / 13F-HR/A filing in a CIK's ``recent`` submissions.
 
     The SEC submissions endpoint's ``filings.recent`` block holds up to
@@ -457,6 +466,7 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
     (see ``SEC13FLiveIngestor._process_filer``) can diff this list against
     what is already on file and backfill exactly the missing quarters,
     bounded by whatever this endpoint returns (never an unbounded crawl).
+    ``include_older`` also reads the older pages EDGAR lists beside that block.
 
     One entry per ``reportDate``: the last filing for it by (filing date,
     amendment, accession). Being last does not make an amendment the
@@ -471,13 +481,15 @@ def list_recent_13f_filings(cik: str) -> list[LatestFiling]:
         Filings sorted newest ``report_date`` first. Empty list if the
         CIK has no 13F-HR filings in the recent window.
     """
-    url = _EDGAR_SUBMISSIONS_URL.format(cik=cik.zfill(10))
-    data = _get_json(url)
-    recent = data.get("filings", {}).get("recent", {})
-    forms: list[str] = recent.get("form", [])
-    accessions: list[str] = recent.get("accessionNumber", [])
-    filing_dates: list[str] = recent.get("filingDate", [])
-    report_dates: list[str] = recent.get("reportDate", [])
+    forms: list[str] = []
+    accessions: list[str] = []
+    filing_dates: list[str] = []
+    report_dates: list[str] = []
+    for block in _submission_blocks(cik, include_older):
+        forms += block.get("form", [])
+        accessions += block.get("accessionNumber", [])
+        filing_dates += block.get("filingDate", [])
+        report_dates += block.get("reportDate", [])
 
     by_report_date: dict[date, list[LatestFiling]] = {}
     undated: list[LatestFiling] = []
@@ -545,12 +557,12 @@ def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
     every column case-insensitively to stay version-tolerant.
 
     Parameters:
-        df: A pandas DataFrame as produced by ``ThirteenF.infotable``.
+        df: A pandas DataFrame as produced by ``ThirteenF.raw_infotable``.
 
     Returns:
         Position dicts matching :func:`parse_infotable_xml`'s output shape:
-        ``name_of_issuer``, ``cusip``, ``value`` (USD), ``shares``,
-        ``share_type``, and ``put_call`` on an option line.
+        ``name_of_issuer``, ``cusip``, ``value`` (in the table's own unit),
+        ``shares``, ``share_type``, and ``put_call`` on an option line.
     """
     cols = {str(c).lower(): c for c in df.columns}
 
@@ -602,9 +614,12 @@ def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
     """Parse a 13F infotable via edgartools.
 
     Resolves the filing by accession number and reads the already-parsed
-    ``infotable`` DataFrame, replacing the manual ``index.json`` directory
-    walk and namespace-agnostic XML parsing of the raw path. Raises on any
-    failure so the caller can fall back to the raw path.
+    ``raw_infotable`` DataFrame, replacing the manual ``index.json`` directory
+    walk and namespace-agnostic XML parsing of the raw path. ``raw_infotable``
+    holds the values as reported. ``infotable`` is not used: depending on the
+    edgartools version its values are scaled, unscaled, or scaled by a rule
+    that is not ours. Raises on any failure, a version without
+    ``raw_infotable`` included, so the caller can fall back to the raw path.
     """
     _ensure_identity()
     _ensure_http1_transport()
@@ -612,7 +627,9 @@ def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
 
     resolved = find(filing.accession)
     thirteenf = resolved.obj() if hasattr(resolved, "obj") else resolved
-    table = getattr(thirteenf, "infotable", None)
+    if not hasattr(thirteenf, "raw_infotable"):
+        raise ValueError("edgartools has no raw_infotable, so the unit of its values is unknown")
+    table = thirteenf.raw_infotable
     if table is None or getattr(table, "empty", False):
         return []
     if not {str(c).lower() for c in table.columns} & {c.lower() for c in _PUT_CALL_COLUMNS}:
@@ -622,7 +639,38 @@ def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
 
 
 def fetch_infotable(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
-    """Download and parse the infotable for a specific 13F filing.
+    """One filing's lines with ``value`` in whole USD; see :func:`read_filing_lines`."""
+    return read_filing_lines(cik, filing)[0]
+
+
+def read_filing_lines(cik: str, filing: LatestFiling) -> tuple[list[dict[str, Any]], ValueUnit]:
+    """Download one 13F filing's lines and settle the unit of their values.
+
+    Every line's ``value`` is whole USD, or ``None`` when neither the filing
+    date nor the filing's own prices settle the unit (``value_unit_13f``).
+    """
+    lines = _fetch_reported_lines(cik, filing)
+    unit = _settled_unit(cik, filing.accession, lines, filing.filing_date)
+    return in_dollars(lines, unit), unit
+
+
+def _settled_unit(
+    cik: str, accession: str, lines: list[dict[str, Any]], filing_date: date | str | None,
+) -> ValueUnit:
+    """The unit of ``lines``, logged when the filing date alone would have been wrong."""
+    unit = settle_value_unit(lines, _flows_13f._13f_value_multiplier(filing_date))
+    if lines and unit.basis in ("prices", "unsettled"):
+        log.warning(
+            "13F CIK={c}: {a} filed={f} {w} ({b:.0%} of {n} share lines are under 1 a share)",
+            c=cik, a=accession, f=filing_date, b=unit.below_one or 0.0, n=unit.priced_lines,
+            w=("has values of an unknown unit, so none is stored" if unit.multiplier is None
+               else f"reports values in {'thousands' if unit.multiplier == 1000 else 'dollars'}, against its date"),
+        )
+    return unit
+
+
+def _fetch_reported_lines(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
+    """Download and parse the infotable for a specific 13F filing, values as reported.
 
     Primary path uses edgartools, which resolves the filing and parses the
     structured positions table for us. If edgartools is unavailable, errors
@@ -633,9 +681,9 @@ def fetch_infotable(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
     :func:`_fetch_infotable_raw`, so a live pull never loses data or hangs
     forever over a library hiccup.
 
-    A filing made before 2023-01-03 reports ``<value>`` in thousands. It is
-    read from the raw XML only, where the unit is known: nothing here proves
-    whether an edgartools version has already scaled its ``Value``.
+    A filing made before 2023-01-03 is read from the raw XML only. edgartools
+    also reads the text tables older filings have, but its text parser leaves
+    the put/call column blank, so an option there would pass for shares.
     """
     if _flows_13f._13f_value_multiplier(filing.filing_date) != 1:
         return _fetch_infotable_raw(cik, filing)
@@ -668,10 +716,9 @@ def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]
     1. Prefer files whose names contain ``infotable`` / ``information``.
     2. Otherwise probe any non-``primary_doc`` XML in the directory and
        keep the first one whose root contains an ``<infoTable>`` child.
+
+    ``value`` is as reported; :func:`read_filing_lines` settles its unit.
     """
-    value_multiplier = _flows_13f._13f_value_multiplier(filing.filing_date)
-    if value_multiplier is None:
-        return []
     acc_nodash = filing.accession.replace("-", "")
     base = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{acc_nodash}"
     index = _get_json(f"{base}/index.json")
@@ -709,7 +756,7 @@ def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]
         except Exception as exc:
             log.debug("Failed to fetch {n}: {e}", n=name, e=str(exc))
             continue
-        positions = parse_infotable_xml(xml_bytes, value_multiplier)
+        positions = parse_infotable_xml(xml_bytes)
         if positions:
             return positions
 
@@ -819,6 +866,8 @@ class FilerResult:
             amendments could not be settled. A new quarter stays unknown and a
             stored one keeps its rows, so the next run tries it again.
         option_lines: Put and call lines left out of those filings' rows.
+        unpriced: Quarters stored with shares and no value, because the unit of
+            the filing's values could not be settled.
     """
 
     filer: Filer
@@ -831,6 +880,7 @@ class FilerResult:
     error: str | None = None
     withheld: list[str] = field(default_factory=list)
     option_lines: int = 0
+    unpriced: list[str] = field(default_factory=list)
 
 
 # ── Orchestrator ─────────────────────────────────────────────────────────────
@@ -842,10 +892,27 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
     That writer already decides what an amendment does to its quarter and
     reads each filing with proof that it is complete. Only those EDGAR reads
     are used here, so no source row is resolved and nothing is stored.
+
+    It scales values by the filing date alone. Here each filing's values take
+    the unit its own prices show, before a supplement is compared with or added
+    to the filing it supplements: the two can be in different units.
     """
 
     def __init__(self) -> None:
         pass
+
+    def _fetch_13f_filing(self, cik: str, filing: dict[str, Any]) -> _flows_13f.FilingSnapshot:
+        snapshot = super()._fetch_13f_filing(cik, filing)
+        reported = [
+            {"shares": _flows_13f._parse_share_count(h.get("shares")), "share_type": h.get("share_type"),
+             "put_call": h.get("put_call"),
+             "value": None if h.get("value_usd") is None else h["value_usd"] // h["value_multiplier"]}
+            for h in snapshot.holdings
+        ]
+        unit = _settled_unit(cik, snapshot.accession, reported, filing.get("filing_date"))
+        for holding, line in zip(snapshot.holdings, in_dollars(reported, unit)):
+            holding["value_usd"], holding["value_multiplier"] = line["value"], unit.multiplier
+        return snapshot
 
 
 class SEC13FLiveIngestor:
@@ -1133,6 +1200,7 @@ class SEC13FLiveIngestor:
         processed = 0
         option_lines = 0
         withheld: list[str] = []
+        unpriced: list[str] = []
         covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
         # Lazy: the second part runs once the covers of the first have been read.
@@ -1202,7 +1270,10 @@ class SEC13FLiveIngestor:
                     n=len(shares), m=len(matched),
                 )
 
-            rows_written += self._upsert_positions(filer, filing, matched)
+            written = self._upsert_positions(filer, filing, matched)
+            if written and all(pos.get("value") is None for pos, _ticker in matched):
+                unpriced.append(f"{filing.report_date}: {filing.accession}")
+            rows_written += written
             last_filing = filing
 
         if not processed and not withheld:
@@ -1229,6 +1300,7 @@ class SEC13FLiveIngestor:
             rows_written=rows_written,
             withheld=withheld,
             option_lines=option_lines,
+            unpriced=unpriced,
         )
 
     def _upsert_positions(
@@ -1353,6 +1425,9 @@ def run(engine: Engine | None = None, **kwargs: Any) -> dict[str, Any]:
         ],
         "quarters_withheld": [
             {"filer": r.filer.key, "quarter": w} for r in results for w in r.withheld
+        ],
+        "quarters_without_values": [
+            {"filer": r.filer.key, "quarter": u} for r in results for u in r.unpriced
         ],
     }
     log.info("sec_13f_live summary: {s}", s=summary)

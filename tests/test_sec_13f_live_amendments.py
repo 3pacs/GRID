@@ -101,6 +101,23 @@ def test_a_position_listed_on_both_counts_once(engine, edgar):
     assert _stored(engine)[s.PEER_A][:2] == (500, 50_000)
 
 
+def test_each_filing_of_an_amended_quarter_has_its_own_value_unit(engine, edgar):
+    """The original reports thousands against its date, the supplement dollars. One line is on both."""
+    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}      # $40 and up, in thousands
+    edgar.filings[s.CIK_ALPHA].clear()
+    edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
+    in_dollars = {c: (n, v * 1_000, q) for c, (n, v, q) in list(book.items())[:1]}
+    extra = {f"FXMORE{i:03d}": (f"MORE {i} CORP", 90_000, 1_000) for i in range(3)}
+    _amend(edgar, "A-0N", {**in_dollars, **extra}, "NEW HOLDINGS")
+
+    cusips = live.CusipTickerMap(data_dirs=[])
+    cusips._map = {c: c[2:] for c in (*book, *extra)}
+    (result,) = live.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[FILER])
+    assert (result.status, result.withheld) == ("ok", [])
+    stored = {ticker: value for ticker, (_shares, value, _filed) in _stored(engine).items()}
+    assert stored == {**{f"BOOK{i:03d}": (40 + i) * 1_000 for i in range(12)}, **{f"MORE{i:03d}": 90_000 for i in range(3)}}
+
+
 @pytest.mark.parametrize(("kind", "holdings", "knobs", "reason"), [
     ("NEW HOLDINGS", {s.PEER_A_CUSIP: ("PEER A CORP", 70_000, 700)}, {}, "listed differently"),
     ("NEW HOLDINGS", ROOT, {"infotable": "truncated"}, "missing_infotable"),

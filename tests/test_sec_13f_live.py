@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -144,7 +145,7 @@ def test_edgartools_path_converts_infotable(monkeypatch):
         [{"Issuer": "APPLE INC", "Cusip": "037833100", "Value": 7, "SharesPrnAmount": 2, "PutCall": ""}]
     )
     fake_obj = MagicMock()
-    fake_obj.obj.return_value = MagicMock(infotable=df)
+    fake_obj.obj.return_value = SimpleNamespace(raw_infotable=df)
 
     monkeypatch.setattr(m, "_ensure_identity", lambda: None)
     fake_edgar = MagicMock(find=MagicMock(return_value=fake_obj))
@@ -160,7 +161,7 @@ def test_edgartools_table_without_a_put_call_column_is_read_from_the_raw_xml(mon
     """Option lines would pass for shares, so the raw XML, which says, is read instead."""
     df = pd.DataFrame([{"Issuer": "X", "Cusip": "111111111", "Value": 7, "SharesPrnAmount": 2}])
     resolved = MagicMock()
-    resolved.obj.return_value = MagicMock(infotable=df)
+    resolved.obj.return_value = SimpleNamespace(raw_infotable=df)
     monkeypatch.setattr(m, "_ensure_identity", lambda: None)
     monkeypatch.setattr(m, "_ensure_http1_transport", lambda: None)
     rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
@@ -176,23 +177,62 @@ def test_converter_marks_option_lines_and_only_those():
     assert [p.get("put_call") for p in m._infotable_df_to_positions(df)] == ["Put", "Call", None, None, None]
 
 
-@pytest.mark.parametrize(("filed", "value"), [
-    (date(2023, 1, 2), 3_000_000), (date(2023, 1, 3), 3_000),
+@pytest.mark.parametrize(("filed", "reported", "value"), [
+    (date(2023, 1, 2), 3, 3_000), (date(2023, 1, 3), 3_000, 3_000),
 ])
-def test_value_unit_follows_the_filing_date_as_in_the_etf_flows_reader(monkeypatch, filed, value):
+def test_value_unit_follows_the_filing_date_as_in_the_etf_flows_reader(monkeypatch, filed, reported, value):
     """The quarter is the same on both sides of the cut-over; only the filing date moves."""
     from ingestion.altdata import institutional_flows as flows
 
     xml = (b"<informationTable><infoTable><nameOfIssuer>X</nameOfIssuer><cusip>111111111</cusip>"
-           b"<value>3000</value><shrsOrPrnAmt><sshPrnamt>5</sshPrnamt></shrsOrPrnAmt></infoTable></informationTable>")
+           b"<value>%d</value><shrsOrPrnAmt><sshPrnamt>5</sshPrnamt></shrsOrPrnAmt></infoTable></informationTable>"
+           % reported)
     filing = m.LatestFiling(accession="A-1", filing_date=filed, report_date=date(2022, 12, 31), form="13F-HR")
     monkeypatch.setattr(m, "_get_json", lambda _url: {"directory": {"item": [{"name": "infotable.xml"}]}})
     monkeypatch.setattr(m, "_get_bytes", lambda _url: xml)
     monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
-    (position,) = m._fetch_infotable_raw("1067983", filing)
+    monkeypatch.setattr(m, "_fetch_infotable_edgartools", lambda _filing: [])
+    (position,) = m.fetch_infotable("1067983", filing)
     assert position["value"] == value
     (held,), _entries, _total = flows._parse_13f_infotable(xml, flows._13f_value_multiplier(filed))
     assert held["value_usd"] == value
+
+
+def _book(price: float, lines: int = 12) -> list[dict]:
+    """A filing whose holdings all state ``price`` as value per share."""
+    return [{"name_of_issuer": f"CO {i}", "cusip": f"{i:09d}", "shares": 1_000, "value": int(1_000 * price)}
+            for i in range(lines)]
+
+
+def test_a_filer_still_reporting_thousands_after_the_cut_over_is_scaled():
+    """Twelve filers had $40 stocks stored at 4 cents a share, up to the June 2026 quarter."""
+    with patch.object(m, "_fetch_infotable_edgartools", return_value=_book(0.04)):
+        lines, unit = m.read_filing_lines("1067983", _FILING)
+    assert {line["value"] for line in lines} == {40_000}
+    assert (unit.multiplier, unit.basis) == (1000, "prices")
+
+
+def test_an_unsettled_unit_stores_the_shares_and_no_value(holdings_engine, monkeypatch):
+    filer = m.Filer("few", "42", "Few Lines LLC")
+    monkeypatch.setattr(m, "list_recent_13f_filings", lambda _cik: [_FILING])
+    monkeypatch.setattr(m, "_fetch_infotable_edgartools", lambda _filing: _book(0.04, lines=3))
+    monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
+    cusips = m.CusipTickerMap(data_dirs=[])
+    cusips._map = {f"{i:09d}": f"T{i}" for i in range(3)}
+    (result,) = m.SEC13FLiveIngestor(engine=holdings_engine, cusip_map=cusips).run(filers=[filer])
+    with holdings_engine.connect() as conn:
+        rows = conn.execute(text("SELECT shares_held, value_usd FROM institutional_holdings WHERE cik = '42'")).fetchall()
+    assert [tuple(row) for row in rows] == [(1_000, None)] * 3
+    assert result.status == "ok" and result.unpriced == [f"{_FILING.report_date}: {_FILING.accession}"]
+
+
+def test_an_edgartools_without_the_reported_values_is_not_used():
+    """Its ``infotable`` may or may not be scaled already, depending on the version."""
+    resolved = SimpleNamespace(obj=lambda: SimpleNamespace(infotable=pd.DataFrame([{"Value": 1}])))
+    with patch.dict("sys.modules", {"edgar": MagicMock(find=MagicMock(return_value=resolved))}), pytest.raises(
+        ValueError, match="raw_infotable"
+    ):
+        m._fetch_infotable_edgartools(_FILING)
 
 
 def test_a_filing_in_thousands_is_never_read_through_edgartools():
@@ -201,7 +241,7 @@ def test_a_filing_in_thousands_is_never_read_through_edgartools():
     with patch.object(m, "_fetch_infotable_edgartools") as eg, patch.object(
         m, "_fetch_infotable_raw", return_value=rows
     ):
-        assert m.fetch_infotable("1067983", old) == rows
+        assert m.fetch_infotable("1067983", old) == [{**rows[0], "value": 1_000_000}]
     eg.assert_not_called()
 
 
@@ -315,7 +355,7 @@ def test_fetch_infotable_edgartools_path_forces_http1(monkeypatch):
     monkeypatch.setattr(m, "_ensure_http1_transport", lambda: calls.append("http1"))
 
     fake_obj = MagicMock()
-    fake_obj.obj.return_value = MagicMock(infotable=pd.DataFrame())
+    fake_obj.obj.return_value = SimpleNamespace(raw_infotable=pd.DataFrame())
     fake_edgar = MagicMock(find=MagicMock(return_value=fake_obj))
     with patch.dict("sys.modules", {"edgar": fake_edgar}):
         m._fetch_infotable_edgartools(_FILING)
