@@ -88,11 +88,21 @@ class Pusher:
         return subprocess.CompletedProcess(argv, self.code, stdout="", stderr="no route" if self.code else "")
 
 
-def _main(root: Path, *args: str, systemctl=_ok_systemctl, pusher: Pusher | None = None,
-          sleeps: list | None = None) -> tuple[int, Pusher]:
+def _journal_of(run_id: str = "reconcile", status: str = "FAILED", code: int = 0):
+    def journal(invocation: str) -> subprocess.CompletedProcess:
+        assert invocation == "inv1"
+        out = ("{\n" '  "mismatches": []\n' "}\n2026-12-16 11:15:06 | INFO | config loaded\n"
+               + json.dumps({"continuous": None, "run_id": run_id, "status": status}) + "\n")
+        return subprocess.CompletedProcess([], code, stdout=out, stderr="")
+
+    return journal
+
+
+def _main(root: Path, *args: str, systemctl=_ok_systemctl, journal=_journal_of(),
+          pusher: Pusher | None = None, sleeps: list | None = None) -> tuple[int, Pusher]:
     pusher = pusher or Pusher()
-    code = MC.main(["--push-cmd", "/opt/push-test", *args], root=root, systemctl=systemctl, runner=pusher, now=NOW,
-                   sleep=(sleeps.append if sleeps is not None else lambda _s: None))
+    code = MC.main(["--push-cmd", "/opt/push-test", *args], root=root, systemctl=systemctl, journal=journal, runner=pusher,
+                   now=NOW,                   sleep=(sleeps.append if sleeps is not None else lambda _s: None))
     return code, pusher
 
 
@@ -436,8 +446,28 @@ BLOCKED = {"stage": "run", "error": "Blocked", "reason": f"{INDEX_URL}: HTTP 403
 STILL = {"high_water_after": "2026-12-15T02:50:09.000000Z"}  # 21:50 New York time on the 14th
 
 
-def _reconcile_failed_unit(_args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess([], 0, stdout=f"{MC.RECONCILE_UNIT} loaded failed failed x\n", stderr="")
+SHOWN = "InvocationID=inv1\nExecMainCode=1\nExecMainStatus=2\n"
+SEC = "https://www.sec.gov/announcement"
+
+
+@pytest.fixture
+def announced(monkeypatch) -> None:
+    """S, an ordinary trading day, as if the SEC had announced EDGAR closed on it."""
+    monkeypatch.setitem(MC.EDGAR_CLOSED, S, SEC)
+
+
+def _failed(*units: str, shown: str = SHOWN, code: int = 0):
+    def systemctl(args: list[str]) -> subprocess.CompletedProcess:
+        if args[0] == "show":
+            assert args[1] == MC.RECONCILE_UNIT
+            return subprocess.CompletedProcess([], code, stdout=shown, stderr="")
+        return subprocess.CompletedProcess([], 0, stdout="".join(f"{u} loaded failed failed x\n" for u in units),
+                                           stderr="")
+
+    return systemctl
+
+
+_reconcile_failed_unit = _failed(MC.RECONCILE_UNIT)
 
 
 def _reconcile(root: Path, *failures: dict, day: date = S, status: str = "FAILED", run_id: str = "reconcile",
@@ -456,14 +486,15 @@ def _closed(root: Path, *failures: dict, closing: dict | None = None) -> Path:
 
 
 @pytest.mark.parametrize("failure", [BLOCKED, {"stage": "run", "error": "FileNotFoundError", "reason": INDEX_URL}])
-def test_a_day_edgar_was_closed_is_green_and_says_so(tmp_path: Path, failure: dict) -> None:
+def test_a_day_edgar_was_closed_is_green_and_says_so(announced, tmp_path: Path, failure: dict) -> None:
     code, pusher = _main(_closed(tmp_path, failure), systemctl=_reconcile_failed_unit)
     assert code == 0 and pusher.calls == []
     (line,) = _log(tmp_path)
     items = {i["name"]: i for i in line["items"]}
-    why = "EDGAR closed: no daily index, and no filing recorded since 2026-12-14 21:50 ET"
+    why = "EDGAR closed, as the SEC announced: no daily index, and no filing recorded since 2026-12-14 21:50 ET"
     assert items["reconcile"]["detail"] == f"nothing to reconcile: {why}"
     assert items["reconcile"]["data"]["runs"][0]["status"] == "FAILED"  # the record is shown as it is
+    assert items["reconcile"]["data"]["edgar_closed"]["source"] == SEC
     assert items["units"]["data"] == {"failed": [], "excused": {MC.RECONCILE_UNIT: why}}
 
 
@@ -481,31 +512,27 @@ def test_a_day_edgar_was_closed_is_green_and_says_so(tmp_path: Path, failure: di
     ("another stage", ({**BLOCKED, "stage": "receipt"},), None),
     ("a second failure", (BLOCKED, {"stage": "receipt", "error": "X", "reason": "y"}), None),
 ])
-def test_anything_less_than_a_closed_edgar_stays_red(tmp_path: Path, why: str, failures: tuple, closing) -> None:
+def test_anything_less_than_a_closed_edgar_stays_red(announced, tmp_path: Path, why: str, failures: tuple, closing) -> None:
     code, _ = _main(_closed(tmp_path, *failures, closing=closing), systemctl=_reconcile_failed_unit)
     (line,) = _log(tmp_path)
     assert code == 1 and {"units", "reconcile"} <= set(line["red"]), why
 
 
-def test_a_closed_edgar_excuses_only_the_reconcile_unit(tmp_path: Path) -> None:
-    def two(_args: list[str]) -> subprocess.CompletedProcess:
-        out = f"{MC.RECONCILE_UNIT} loaded failed failed x\ngrid-d1-edgar-poll.service loaded failed failed x\n"
-        return subprocess.CompletedProcess([], 0, stdout=out, stderr="")
-
-    code, _ = _main(_closed(tmp_path), systemctl=two)
+def test_a_closed_edgar_excuses_only_the_reconcile_unit(announced, tmp_path: Path) -> None:
+    code, _ = _main(_closed(tmp_path), systemctl=_failed(MC.RECONCILE_UNIT, "grid-d1-edgar-poll.service"))
     (line,) = _log(tmp_path)
     assert code == 1 and line["red"] == ["units"]
     assert next(i for i in line["items"] if i["name"] == "units")["data"]["failed"] == ["grid-d1-edgar-poll.service"]
 
 
-def test_a_later_reconcile_owns_the_units_failed_state(tmp_path: Path) -> None:
+def test_a_later_reconcile_owns_the_units_failed_state(announced, tmp_path: Path) -> None:
     _closed(tmp_path)
     _reconcile(tmp_path, BLOCKED, day=date(2026, 12, 14), run_id="later", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
     assert MC.edgar_closed(tmp_path, S) is None
 
 
 @pytest.mark.parametrize("day", [S, date(2026, 12, 14)])
-def test_a_later_reconcile_that_died_without_an_end_is_not_excused(tmp_path: Path, day: date) -> None:
+def test_a_later_reconcile_that_died_without_an_end_is_not_excused(announced, tmp_path: Path, day: date) -> None:
     _closed(tmp_path)
     _write_run(tmp_path, EC.PRODUCER, EC.PRODUCER_VERSION, "died", datetime(2026, 12, 16, 11, 40, tzinfo=UTC),
                ("run_start", {"mode": "reconcile", "day": day.isoformat(), "started_db": "2026-12-16T11:40:00Z"}))
@@ -513,16 +540,17 @@ def test_a_later_reconcile_that_died_without_an_end_is_not_excused(tmp_path: Pat
     assert code == 1 and {"units", "reconcile"} <= set(_log(tmp_path)[0]["red"])
 
 
-@pytest.mark.parametrize("seen", [{"coverage": "newest"}, {"run_end": "high_water_after"}])
-def test_a_filing_an_earlier_poll_saw_that_day_is_not_undone_by_a_stale_closing_page(tmp_path: Path,
-                                                                                    seen: dict) -> None:
+@pytest.mark.parametrize("seen", ["newest", "oldest", "high_water_before", "high_water_after"])
+def test_a_filing_an_earlier_poll_saw_that_day_is_not_undone_by_a_stale_closing_page(announced, tmp_path: Path,
+                                                                                    seen: str) -> None:
     at = "2026-12-15T21:30:00.000000Z"  # 16:30 New York time on S; the closing poll's mark is back on the 14th
     end = {"mode": "poll", "started_db": "2026-12-15T21:45:00Z", "ended_db": "2026-12-15T21:45:07Z", "status": "OK",
            "continuous": True}
     _write_run(tmp_path, EC.PRODUCER, EC.PRODUCER_VERSION, "poll-1645", datetime(2026, 12, 15, 21, 45, tzinfo=UTC),
-               ("run_start", {"mode": "poll", "started_db": end["started_db"]}),
-               ("coverage", {"continuous": True, **({"newest": at} if "coverage" in seen else {})}),
-               ("run_end", {**end, **({"high_water_after": at} if "run_end" in seen else {})}))
+               ("run_start", {"mode": "poll", "started_db": end["started_db"],
+                              **({seen: at} if seen == "high_water_before" else {})}),
+               ("coverage", {"continuous": True, **({seen: at} if seen in ("newest", "oldest") else {})}),
+               ("run_end", {**end, **({seen: at} if seen == "high_water_after" else {})}))
     code, _ = _main(_closed(tmp_path), systemctl=_reconcile_failed_unit)
     assert code == 1 and {"units", "reconcile"} <= set(_log(tmp_path)[0]["red"])
 
@@ -530,7 +558,7 @@ def test_a_filing_an_earlier_poll_saw_that_day_is_not_undone_by_a_stale_closing_
 @pytest.mark.parametrize(("accepted", "closed"), [("2026-12-15T21:30:00.000000Z", False),
                                                     ("2026-12-16T04:59:59.000000Z", False),  # 23:59:59 on S
                                                     ("2026-12-16T11:00:10.000000Z", True)])
-def test_a_feed_that_catches_up_the_next_morning_shows_edgar_was_open(tmp_path: Path, accepted: str,
+def test_a_feed_that_catches_up_the_next_morning_shows_edgar_was_open(announced, tmp_path: Path, accepted: str,
                                                                       closed: bool) -> None:
     _closed(tmp_path)
     newest = "2026-12-16T11:00:30.000000Z"  # the page's newest entry is the new day's; the filing under it may be S's
@@ -543,32 +571,75 @@ def test_a_feed_that_catches_up_the_next_morning_shows_edgar_was_open(tmp_path: 
     assert (MC.edgar_closed(tmp_path, S) is not None) is closed
 
 
-def test_the_next_days_filings_do_not_hide_a_closed_day(tmp_path: Path) -> None:
+def test_the_next_days_filings_do_not_hide_a_closed_day(announced, tmp_path: Path) -> None:
     _closed(tmp_path)
     _write_run(tmp_path, EC.PRODUCER, EC.PRODUCER_VERSION, "poll-0600", datetime(2026, 12, 16, 11, 0, tzinfo=UTC),
                ("run_start", {"mode": "poll", "started_db": "2026-12-16T11:00:00Z"}),
                ("coverage", {"continuous": True, "newest": "2026-12-16T11:00:30.000000Z"}),
                ("run_end", {"mode": "poll", "started_db": "2026-12-16T11:00:00Z", "ended_db": "2026-12-16T11:01:00Z",
                             "status": "OK", "continuous": True, "high_water_after": "2026-12-16T11:00:30.000000Z"}))
-    assert "since 2026-12-14 21:50 ET" in (MC.edgar_closed(tmp_path, S) or "")
+    assert "since 2026-12-14 21:50 ET" in MC.edgar_closed(tmp_path, S).why
 
 
-def test_a_reconcile_unit_that_has_not_failed_is_not_reported_as_excused(tmp_path: Path) -> None:
+def test_a_reconcile_unit_that_has_not_failed_is_not_reported_as_excused(announced, tmp_path: Path) -> None:
     code, _ = _main(_closed(tmp_path))
     items = {i["name"]: i for i in _log(tmp_path)[0]["items"]}
     assert code == 0 and items["units"]["detail"] == "no grid-d1 unit failed"
     assert items["units"]["data"] == {"failed": []}
 
 
-def test_a_day_with_an_earlier_reconcile_that_ran_is_not_a_closed_day(tmp_path: Path) -> None:
+def test_a_day_with_an_earlier_reconcile_that_ran_is_not_a_closed_day(announced, tmp_path: Path) -> None:
     build(tmp_path, closing=STILL)  # its reconcile of S ended OK, so the SEC did publish the index
     _reconcile(tmp_path, BLOCKED, run_id="again", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
     assert MC.edgar_closed(tmp_path, S) is None
 
 
-def test_a_reconcile_that_ran_is_not_a_closed_day(tmp_path: Path) -> None:
+def test_a_reconcile_that_ran_is_not_a_closed_day(announced, tmp_path: Path) -> None:
     _closed(tmp_path)
     _reconcile(tmp_path, status="PARTIAL", run_id="again", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
     assert MC.edgar_closed(tmp_path, S) is None
     code, _ = _main(tmp_path, systemctl=_reconcile_failed_unit)
     assert code == 1 and _log(tmp_path)[0]["red"] == ["units"]
+
+
+def test_the_same_records_on_a_day_the_sec_did_not_announce_stay_red(tmp_path: Path) -> None:
+    code, _ = _main(_closed(tmp_path), systemctl=_reconcile_failed_unit)
+    assert code == 1 and _log(tmp_path)[0]["red"] == ["units", "reconcile"]
+
+
+def test_a_reconcile_that_ended_partial_is_not_a_closed_day_whatever_it_logged(announced, tmp_path: Path) -> None:
+    build(tmp_path, closing=STILL, skip=("reconcile",))
+    _reconcile(tmp_path, BLOCKED, status="PARTIAL")
+    assert MC.edgar_closed(tmp_path, S) is None
+
+
+def test_every_listed_closure_is_a_session_with_its_sec_announcement() -> None:
+    assert date(2026, 12, 24) in MC.EDGAR_CLOSED
+    for day, url in MC.EDGAR_CLOSED.items():
+        assert MC.S.RegularCalendar().is_open(day) and url.startswith("https://www.sec.gov/")
+
+
+@pytest.mark.parametrize(("why", "systemctl", "journal"), [
+    ("a gate refused a later start", _failed(MC.RECONCILE_UNIT, shown=SHOWN.replace("Status=2", "Status=1")), None),
+    ("killed", _failed(MC.RECONCILE_UNIT, shown=SHOWN.replace("Code=1", "Code=2")), None),
+    ("no invocation", _failed(MC.RECONCILE_UNIT, shown="InvocationID=\nExecMainCode=1\nExecMainStatus=2\n"), None),
+    ("systemctl show failed", _failed(MC.RECONCILE_UNIT, code=1), None),
+    ("another run", _reconcile_failed_unit, _journal_of("other")),
+    ("another status", _reconcile_failed_unit, _journal_of(status="PARTIAL")),
+    ("the journal failed", _reconcile_failed_unit, _journal_of(code=1)),
+    ("an empty journal", _reconcile_failed_unit, lambda _i: subprocess.CompletedProcess([], 0, stdout="", stderr="")),
+])
+def test_the_unit_is_excused_only_for_the_run_it_last_made(announced, tmp_path: Path, why: str, systemctl,
+                                                           journal) -> None:
+    code, _ = _main(_closed(tmp_path), systemctl=systemctl, journal=journal or _journal_of())
+    (line,) = _log(tmp_path)
+    assert code == 1 and line["red"] == ["units"], why  # the day itself is still explained
+    units = next(i for i in line["items"] if i["name"] == "units")
+    assert units["data"] == {"failed": [MC.RECONCILE_UNIT]} and "is not excused" in units["detail"]
+
+
+def test_an_earlier_reconcile_that_failed_otherwise_is_not_hidden(announced, tmp_path: Path) -> None:
+    build(tmp_path, closing=STILL, skip=("reconcile",))
+    _reconcile(tmp_path, {"stage": "run", "error": "OperationalError", "reason": "x"}, run_id="first")
+    _reconcile(tmp_path, BLOCKED, at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
+    assert MC.edgar_closed(tmp_path, S) is None
