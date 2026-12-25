@@ -192,7 +192,7 @@ class HoldingsRebuild:
         self._cusip_map.size()      # built once, before the clock matters
         for cik, quarters in sorted(self.outstanding(filers).items()):
             filer = live.filer_by_cik(cik)
-            listed: dict[date, live.LatestFiling] | str | None = None
+            listed: list[live.LatestFiling] | str | None = None
             covers: dict[str, Any] = {}
             for report_date in sorted(quarters, reverse=True):
                 if max_quarters is not None and sum(outcomes.values()) >= max_quarters:
@@ -201,35 +201,52 @@ class HoldingsRebuild:
                     log.info("13F rebuild: time is up after {n} quarters", n=sum(outcomes.values()))
                     return outcomes
                 if listed is None:
-                    listed = self._listed(cik, quarters) if filer else "not in the verified filer map"
+                    listed = self._listed(cik) if filer else "not in the verified filer map"
                 outcome = self._quarter(cik, report_date, listed, covers)
                 self._record(cik, filer, report_date, quarters[report_date], outcome)
                 outcomes[outcome.status] += 1
         return outcomes
 
-    def _listed(self, cik: str, quarters: dict[date, int]) -> dict[date, live.LatestFiling] | str:
-        """EDGAR's filing per quarter; older index pages only when a stored quarter needs them."""
+    @staticmethod
+    def _listed(cik: str) -> list[live.LatestFiling] | str:
+        """EDGAR's filings, older index pages included: an amendment's original can be on one."""
         try:
             time.sleep(live._EDGAR_RATE_DELAY)
-            filings = {f.report_date: f for f in live.list_recent_13f_filings(cik) if f.report_date}
-            if set(quarters) - set(filings):
-                time.sleep(live._EDGAR_RATE_DELAY)
-                filings = {
-                    f.report_date: f for f in live.list_recent_13f_filings(cik, include_older=True) if f.report_date
-                }
-            return filings
+            return live.list_recent_13f_filings(cik, include_older=True)
         except Exception as exc:
             log.warning("13F rebuild CIK={c}: no filing index: {e}", c=cik, e=str(exc))
             return f"filing index: {type(exc).__name__}"
 
+    def _named_by_a_cover(
+        self, cik: str, report_date: date, listed: list[live.LatestFiling], covers: dict[str, Any],
+    ) -> live.LatestFiling | str:
+        """The quarter when only the cover of an undated amendment names it, or why there is none."""
+        undated = {
+            entry["accession"]
+            for f in listed for entry in (f.undated_amendments if f.report_date else (live._index_entry(f),))
+            if entry["filing_date"] > report_date.isoformat()
+        }
+        unknown = []
+        for accession in sorted(undated):
+            _type, how, period = self._writer._cover(cik, accession, covers)
+            if period is None:
+                unknown.append(f"{accession} amends an unknown quarter: {how}")
+        for filing in self._writer._quarters_named_by_covers(live.filer_by_cik(cik), listed, covers, set(), {}, []):
+            if filing.report_date == report_date:
+                return filing
+        return "; ".join(["EDGAR lists no 13F-HR for this quarter", *unknown])
+
     def _quarter(
-        self, cik: str, report_date: date, listed: dict[date, live.LatestFiling] | str, covers: dict[str, Any],
+        self, cik: str, report_date: date, listed: list[live.LatestFiling] | str, covers: dict[str, Any],
     ) -> QuarterOutcome:
         if isinstance(listed, str):
             return QuarterOutcome(ERROR if listed.startswith("filing index") else WITHHELD, listed)
-        filing = listed.get(report_date)
+        filing = next((f for f in listed if f.report_date == report_date), None)
         if filing is None:
-            return QuarterOutcome(WITHHELD, "EDGAR lists no 13F-HR for this quarter")
+            named = self._named_by_a_cover(cik, report_date, listed, covers)
+            if isinstance(named, str):
+                return QuarterOutcome(ERROR if "fetch_failed" in named else WITHHELD, named)
+            filing = named
         try:
             time.sleep(live._EDGAR_RATE_DELAY)
             return self._read(cik, filing, covers)

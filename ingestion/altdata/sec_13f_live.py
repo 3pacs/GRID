@@ -635,13 +635,14 @@ class SEC13FLiveIngestor:
 
         The index lists no filing for them, so nothing else would read them. An
         amendment listed beside a quarter counts once its cover has been read
-        for that quarter. One listed alone is read here, for the newest
-        ``_AMENDMENT_RECHECK_QUARTERS`` of them.
+        for that quarter. One listed alone counts once its cover has been
+        read, and is read here for the newest ``_AMENDMENT_RECHECK_QUARTERS``.
         """
         listed = {f.report_date for f in filings}
         entries = {e["accession"]: e for f in filings for e in f.undated_amendments if e["accession"] in covers}
-        alone = [f for f in filings if f.report_date is None][:_AMENDMENT_RECHECK_QUARTERS]
-        entries.update({f.accession: _index_entry(f) for f in alone})
+        alone = [f for f in filings if f.report_date is None]
+        entries.update({f.accession: _index_entry(f) for i, f in enumerate(alone)
+                        if i < _AMENDMENT_RECHECK_QUARTERS or f.accession in covers})
         quarters: dict[date, list[dict[str, Any]]] = {}
         for accession, entry in entries.items():
             _type, how, period = self._cover(filer.cik, accession, covers)

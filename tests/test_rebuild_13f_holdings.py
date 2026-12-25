@@ -218,22 +218,52 @@ def test_a_run_stops_at_its_limits_and_carries_on(engine, monkeypatch):
     assert rebuilder(engine).run(max_quarters=5) == {"read": 1}
 
 
-def test_older_index_pages_are_read_only_when_a_stored_quarter_needs_them(monkeypatch):
-    asked: list[str] = []
-    recent = {"form": ["13F-HR"], "accessionNumber": ["A-1"], "filingDate": ["2026-02-14"], "reportDate": ["2025-12-31"]}
-    older = {"form": ["13F-HR"], "accessionNumber": ["A-0"], "filingDate": ["2005-02-14"], "reportDate": ["2004-12-31"]}
+def test_an_original_on_an_older_index_page_is_found(engine, monkeypatch):
+    """The quarter is in the recent block too, but only through its supplement."""
+    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), older_page=True),
+              s.Filing("A-1N", date(2026, 3, 1), NEW, {"FXNEW0001": ("NEW CORP", 70_000, 1_000)},
+                       form="13F-HR/A", amendment_type="NEW HOLDINGS"),
+              s.Filing("A-0", OLD_FILED, OLD, _book(0.05), older_page=True))
+    store(engine, NEW, NEW_FILED, 40.0)
+    store(engine, OLD, OLD_FILED, 0.05)
+    job = rebuilder(engine)
+    job._cusip_map._map["FXNEW0001"] = "NEWT"
+    assert job.run() == {"read": 2}
+    assert len(rebuilt(engine, NEW)) == 13 and len(rebuilt(engine, OLD)) == 12
 
-    def get_json(url):
-        asked.append(url.rsplit("/", 1)[1])
-        return older if "001" in asked[-1] else {
-            "filings": {"recent": recent, "files": [{"name": "CIK0000000042-submissions-001.json"}]}}
 
-    monkeypatch.setattr(live, "_get_json", get_json)
-    monkeypatch.setattr(live.time, "sleep", lambda *_a: None)
-    job = rebuild.HoldingsRebuild.__new__(rebuild.HoldingsRebuild)
-    assert set(job._listed("42", {NEW: 1})) == {NEW}
-    assert asked == ["CIK0000000042.json"]
-    assert set(job._listed("42", {NEW: 1, TEXT: 1})) == {NEW, TEXT}
+def _undated(kind: str = "RESTATEMENT", **knobs) -> s.Filing:
+    return s.Filing("A-1R", date(2026, 3, 1), NEW, _book(40.0), form="13F-HR/A", amendment_type=kind,
+                    index_report_date=False, **knobs)
+
+
+@pytest.mark.parametrize("beside", [True, False])
+def test_a_quarter_only_a_cover_names_is_read(engine, monkeypatch, beside):
+    others = [s.Filing("A-0", OLD_FILED, OLD, _book(0.05))] if beside else []
+    use_edgar(monkeypatch, _undated(), *others)
+    store(engine, NEW, NEW_FILED, 40.0)
+    assert rebuilder(engine).run() == {"read": 1}
+    assert set(rebuilt(engine, NEW).values()) == {(1_000, 40_000, None)}
+
+
+def test_every_undated_amendment_is_looked_at(engine, monkeypatch):
+    """The live writer looks at the newest few only."""
+    newer = [s.Filing(f"A-9{i}", date(2026, 4, 1 + i), date(2026, 3, 31), _book(40.0), form="13F-HR/A",
+                      index_report_date=False) for i in range(6)]
+    use_edgar(monkeypatch, _undated(), *newer)
+    store(engine, NEW, NEW_FILED, 40.0)
+    assert rebuilder(engine).run() == {"read": 1}
+
+
+@pytest.mark.parametrize(("knobs", "status", "reason"), [
+    ({"cover": "missing"}, "withheld", "A-1R amends an unknown quarter: missing_cover_page"),
+    ({"fail": "503", "fail_on": "cover"}, "error", "fetch_failed"),
+])
+def test_an_undated_amendment_that_cannot_be_dated_is_named(engine, monkeypatch, knobs, status, reason):
+    use_edgar(monkeypatch, _undated(**knobs))
+    store(engine, NEW, NEW_FILED, 40.0)
+    assert rebuilder(engine).run() == {status: 1}
+    assert reason in outcomes(engine)["2025-12-31"][1]
 
 
 def test_nothing_here_can_write_the_stored_table():
