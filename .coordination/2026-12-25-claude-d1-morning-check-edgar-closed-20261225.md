@@ -1,4 +1,4 @@
 - 2026-12-25 claude (milestone driver), branch `claude/d1-morning-check-edgar-closed-20261225`, base origin/main `eda1b606` (GRID #1129; source only, no unit or qualified file changed):
   - The morning check of 2026-12-24 read RED (units, reconcile). EDGAR was closed that day while the market traded, so the SEC published no daily form index and the reconcile ended `FAILED` on HTTP 403.
-  - `ingestion/d1_forward/morning_check.py`: a closed EDGAR is no longer red, only when the run records show the absent index, no later reconcile start, and no poll that saw a filing that day. The qualified collector is unchanged.
+  - `ingestion/d1_forward/morning_check.py`: a closed EDGAR is no longer red, only when the run records show the absent index, no later reconcile start, and nothing recorded that is dated on that day (feed entries, high-water marks, fetched acceptances). The qualified collector is unchanged.
   - Left: the reconcile unit reads failed until its next good run (it is not re-run by hand).

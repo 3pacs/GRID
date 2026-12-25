@@ -539,7 +539,8 @@ Checks 6 and 7 do not go red for that when the run records show all of it:
 - the reconcile's only failure is that day's own index URL, refused with HTTP 403 or 404;
 - no reconcile started after it;
 - the session's collector status is `OK`;
-- no poll saw a collected filing disseminated on that day.
+- nothing recorded is dated on that day: no feed entry or high-water mark a poll reported, and no fetched filing's
+  acceptance.
 
 The line says `nothing to reconcile: EDGAR closed`. Anything less stays red. The records cannot rule out three things:
 a feed that stood still all day with its index missing too; an SEC block that began after the closing poll; and, after

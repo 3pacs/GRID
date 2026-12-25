@@ -461,7 +461,7 @@ def test_a_day_edgar_was_closed_is_green_and_says_so(tmp_path: Path, failure: di
     assert code == 0 and pusher.calls == []
     (line,) = _log(tmp_path)
     items = {i["name"]: i for i in line["items"]}
-    why = "EDGAR closed: no daily index, and no filing in the feed since 2026-12-14 21:50 ET"
+    why = "EDGAR closed: no daily index, and no filing recorded since 2026-12-14 21:50 ET"
     assert items["reconcile"]["detail"] == f"nothing to reconcile: {why}"
     assert items["reconcile"]["data"]["runs"][0]["status"] == "FAILED"  # the record is shown as it is
     assert items["units"]["data"] == {"failed": [], "excused": {MC.RECONCILE_UNIT: why}}
@@ -525,6 +525,22 @@ def test_a_filing_an_earlier_poll_saw_that_day_is_not_undone_by_a_stale_closing_
                ("run_end", {**end, **({"high_water_after": at} if "run_end" in seen else {})}))
     code, _ = _main(_closed(tmp_path), systemctl=_reconcile_failed_unit)
     assert code == 1 and {"units", "reconcile"} <= set(_log(tmp_path)[0]["red"])
+
+
+@pytest.mark.parametrize(("accepted", "closed"), [("2026-12-15T21:30:00.000000Z", False),
+                                                    ("2026-12-16T04:59:59.000000Z", False),  # 23:59:59 on S
+                                                    ("2026-12-16T11:00:10.000000Z", True)])
+def test_a_feed_that_catches_up_the_next_morning_shows_edgar_was_open(tmp_path: Path, accepted: str,
+                                                                      closed: bool) -> None:
+    _closed(tmp_path)
+    newest = "2026-12-16T11:00:30.000000Z"  # the page's newest entry is the new day's; the filing under it may be S's
+    _write_run(tmp_path, EC.PRODUCER, EC.PRODUCER_VERSION, "poll-0600", datetime(2026, 12, 16, 11, 0, tzinfo=UTC),
+               ("run_start", {"mode": "poll", "started_db": "2026-12-16T11:00:00Z"}),
+               ("coverage", {"continuous": True, "newest": newest}),
+               ("fetched", {"accession": "0000000000-26-000001", "form": "8-K", "acceptance_utc": accepted}),
+               ("run_end", {"mode": "poll", "started_db": "2026-12-16T11:00:00Z", "ended_db": "2026-12-16T11:01:00Z",
+                            "status": "OK", "continuous": True, "high_water_after": newest}))
+    assert (MC.edgar_closed(tmp_path, S) is not None) is closed
 
 
 def test_the_next_days_filings_do_not_hide_a_closed_day(tmp_path: Path) -> None:
