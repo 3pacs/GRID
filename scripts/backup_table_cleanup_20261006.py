@@ -35,6 +35,7 @@ import json
 import sys
 from pathlib import Path
 
+from psycopg2 import sql as pg_sql
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
@@ -79,9 +80,18 @@ def _table_exists(engine: Engine, table: str) -> bool:
 
 
 def _row_count(engine: Engine, table: str) -> int:
+    # Table name is checked against the allowlist, then quoted as an identifier by
+    # psycopg2's sql.Identifier -- never interpolated into the SQL text itself.
     _assert_allowed(table)
-    with engine.connect() as conn:
-        return conn.execute(text(f'SELECT count(*) FROM "{table}"')).scalar_one()
+    raw = engine.raw_connection()
+    try:
+        with raw.cursor() as cur:
+            cur.execute(
+                pg_sql.SQL("SELECT count(*) FROM {}").format(pg_sql.Identifier(table))
+            )
+            return cur.fetchone()[0]
+    finally:
+        raw.close()
 
 
 def _export_table(engine: Engine, table: str, out_dir: Path) -> dict:
@@ -91,9 +101,10 @@ def _export_table(engine: Engine, table: str, out_dir: Path) -> dict:
     raw = engine.raw_connection()
     try:
         with raw.cursor() as cur, gzip.open(csv_path, "wb") as fh:
-            cur.copy_expert(
-                f'COPY "{table}" TO STDOUT WITH (FORMAT csv, HEADER true)', fh
-            )
+            copy_sql = pg_sql.SQL(
+                "COPY {} TO STDOUT WITH (FORMAT csv, HEADER true)"
+            ).format(pg_sql.Identifier(table))
+            cur.copy_expert(copy_sql.as_string(cur), fh)
     finally:
         raw.close()
     sha256 = hashlib.sha256(csv_path.read_bytes()).hexdigest()
@@ -175,8 +186,18 @@ def cmd_execute(engine: Engine, out_dir: Path) -> int:
                 f"({entry['row_count']} -> {current_rows}); re-run 'backup'"
             )
             return 1
-        with engine.begin() as conn:
-            conn.execute(text(f'DROP TABLE "{table}"'))
+        raw = engine.raw_connection()
+        try:
+            with raw.cursor() as cur:
+                cur.execute(
+                    pg_sql.SQL("DROP TABLE {}").format(pg_sql.Identifier(table))
+                )
+            raw.commit()
+        except Exception:
+            raw.rollback()
+            raise
+        finally:
+            raw.close()
         print(f"DROPPED {table} ({current_rows} rows; backup at {entry['csv_path']})")
     return 0
 
