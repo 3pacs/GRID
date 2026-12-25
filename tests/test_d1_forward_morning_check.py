@@ -427,3 +427,89 @@ def test_as_the_units_program_an_unset_run_dir_texts_red(tmp_path: Path) -> None
     assert done.returncode == 1, done.stderr[-2000:]
     sent = got.read_text()
     assert f"GRID D1 {S}: RED check" in sent and "the check crashed" in sent
+
+
+# ------------------------------------------------------------------------------- EDGAR closed on a trading day
+
+INDEX_URL = "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261215.idx"
+BLOCKED = {"stage": "run", "error": "Blocked", "reason": f"{INDEX_URL}: HTTP 403 (SEC fair-access block); stopping"}
+STILL = {"high_water_after": "2026-12-15T02:50:09.000000Z"}  # 21:50 New York time on the 14th
+
+
+def _reconcile_failed_unit(_args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], 0, stdout=f"{MC.RECONCILE_UNIT} loaded failed failed x\n", stderr="")
+
+
+def _reconcile(root: Path, *failures: dict, day: date = S, status: str = "FAILED", run_id: str = "reconcile",
+               at: datetime = datetime(2026, 12, 16, 11, 15, tzinfo=UTC)) -> None:
+    _write_run(root, EC.PRODUCER, EC.PRODUCER_VERSION, run_id, at, *(("failure", f) for f in failures),
+               ("run_end", {"mode": "reconcile", "day": day.isoformat(), "status": status, "started_db": at.isoformat(),
+                            "ended_db": at.isoformat()}))
+
+
+def _closed(root: Path, *failures: dict, closing: dict | None = None) -> Path:
+    build(root, closing=STILL if closing is None else closing, skip=("reconcile",))
+    _reconcile(root, *(failures or (BLOCKED,)))
+    return root
+
+
+@pytest.mark.parametrize("failure", [BLOCKED, {"stage": "run", "error": "FileNotFoundError", "reason": INDEX_URL}])
+def test_a_day_edgar_was_closed_is_green_and_says_so(tmp_path: Path, failure: dict) -> None:
+    code, pusher = _main(_closed(tmp_path, failure), systemctl=_reconcile_failed_unit)
+    assert code == 0 and pusher.calls == []
+    (line,) = _log(tmp_path)
+    items = {i["name"]: i for i in line["items"]}
+    why = "EDGAR closed: no daily index, and no filing in the feed since 2026-12-14 21:50 ET"
+    assert items["reconcile"]["detail"] == f"nothing to reconcile: {why}"
+    assert items["reconcile"]["data"]["runs"][0]["status"] == "FAILED"  # the record is shown as it is
+    assert items["units"]["data"] == {"failed": [], "excused": {MC.RECONCILE_UNIT: why}}
+
+
+@pytest.mark.parametrize(("why", "failures", "closing"), [
+    ("a filing was disseminated that day", (BLOCKED,), {"high_water_after": "2026-12-15T05:00:00.000000Z"}),
+    ("the closing poll had a gap", (BLOCKED,), {**STILL, "continuous": False}),
+    ("the closing poll failed", (BLOCKED,), {**STILL, "status": "FAILED"}),
+    ("no high-water mark", (BLOCKED,), {"high_water_after": None}),
+    ("a high-water mark with no zone", (BLOCKED,), {"high_water_after": "2026-12-14T02:50:09"}),
+    ("another day's index", ({**BLOCKED, "reason": BLOCKED["reason"].replace("1215", "1214")},), None),
+    ("a filing's page refused", ({**BLOCKED, "reason": "https://www.sec.gov/x: HTTP 403"},), None),
+    ("a server error", ({**BLOCKED, "error": "BackfillError", "reason": f"{INDEX_URL}: HTTP 503"},), None),
+    ("a 403 text from another error", ({**BLOCKED, "error": "BackfillError"},), None),
+    ("another stage", ({**BLOCKED, "stage": "receipt"},), None),
+    ("a second failure", (BLOCKED, {"stage": "receipt", "error": "X", "reason": "y"}), None),
+])
+def test_anything_less_than_a_closed_edgar_stays_red(tmp_path: Path, why: str, failures: tuple, closing) -> None:
+    code, _ = _main(_closed(tmp_path, *failures, closing=closing), systemctl=_reconcile_failed_unit)
+    (line,) = _log(tmp_path)
+    assert code == 1 and {"units", "reconcile"} <= set(line["red"]), why
+
+
+def test_a_closed_edgar_excuses_only_the_reconcile_unit(tmp_path: Path) -> None:
+    def two(_args: list[str]) -> subprocess.CompletedProcess:
+        out = f"{MC.RECONCILE_UNIT} loaded failed failed x\ngrid-d1-edgar-poll.service loaded failed failed x\n"
+        return subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+
+    code, _ = _main(_closed(tmp_path), systemctl=two)
+    (line,) = _log(tmp_path)
+    assert code == 1 and line["red"] == ["units"]
+    assert next(i for i in line["items"] if i["name"] == "units")["data"]["failed"] == ["grid-d1-edgar-poll.service"]
+
+
+def test_a_later_reconcile_owns_the_units_failed_state(tmp_path: Path) -> None:
+    _closed(tmp_path)
+    _reconcile(tmp_path, BLOCKED, day=date(2026, 12, 14), run_id="later", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
+    assert MC.edgar_closed(tmp_path, S) is None
+
+
+def test_a_day_with_an_earlier_reconcile_that_ran_is_not_a_closed_day(tmp_path: Path) -> None:
+    build(tmp_path, closing=STILL)  # its reconcile of S ended OK, so the SEC did publish the index
+    _reconcile(tmp_path, BLOCKED, run_id="again", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
+    assert MC.edgar_closed(tmp_path, S) is None
+
+
+def test_a_reconcile_that_ran_is_not_a_closed_day(tmp_path: Path) -> None:
+    _closed(tmp_path)
+    _reconcile(tmp_path, status="PARTIAL", run_id="again", at=datetime(2026, 12, 16, 11, 40, tzinfo=UTC))
+    assert MC.edgar_closed(tmp_path, S) is None
+    code, _ = _main(tmp_path, systemctl=_reconcile_failed_unit)
+    assert code == 1 and _log(tmp_path)[0]["red"] == ["units"]

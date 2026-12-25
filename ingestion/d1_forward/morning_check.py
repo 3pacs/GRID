@@ -13,6 +13,8 @@ not a regular session it says so and exits 0. Otherwise it checks, reading only:
 5. **records**: ``verify-records`` finds no broken chain, for every producer's run records.
 6. **units**: no ``grid-d1-*`` unit has failed (``systemctl --state=failed``), this check's own unit excepted.
 7. **reconcile**: the reconcile of S's calendar day ran (``OK`` or ``PARTIAL``), with its ``missed_by_polls``.
+   One failure is not red: a day EDGAR was closed though the market was open (:func:`edgar_closed`), such as
+   2026-12-24. Check 6 then excepts the reconcile unit too, which that same run left failed.
 8. **raw size**: the size of each producer's ``raw/`` directory, as ``du`` counts it. Never red.
 
 It needs no database and no writer password: every check reads the producers' run records under the D1 run
@@ -64,6 +66,7 @@ CHECK_VERSION = "d1-morning-check-v1"
 CHECKS_DIR = "checks"  # not a producer's directory: no producer, verify-records or audit reads it
 LOG_NAME = "morning-check.jsonl"
 SELF_UNIT = "grid-d1-morning-check.service"
+RECONCILE_UNIT = "grid-d1-edgar-reconcile.service"
 PUSH_CMD = "/home/grid/bin/push-anik"  # the host's phone helper; it reads the topic from its own file
 ENDED = ("OK", "PARTIAL")
 RETRY_SECONDS = 2.0  # a check that raised is read once more: a producer may be appending a line
@@ -198,14 +201,66 @@ def _systemctl(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60, check=False)
 
 
-def check_units(systemctl: Systemctl = _systemctl) -> Item:
+def check_units(systemctl: Systemctl = _systemctl, excused: Mapping[str, str] | None = None) -> Item:
+    """``excused`` maps a unit whose failure another check has explained to that reason: reported, not red."""
     got = systemctl(["list-units", "grid-d1-*", "--all", "--state=failed", "--no-legend", "--plain"])
     if got.returncode != 0:
         return Item("units", False, f"systemctl exited {got.returncode}: {got.stderr.strip()[:200]}")
-    failed = sorted({line.split()[0] for line in got.stdout.splitlines() if line.strip()} - {SELF_UNIT})
+    every = {line.split()[0] for line in got.stdout.splitlines() if line.strip()} - {SELF_UNIT}
+    explained = {u: why for u, why in sorted((excused or {}).items()) if u in every}
+    failed = sorted(every - set(explained))
+    data = {"failed": failed, **({"excused": explained} if explained else {})}
     if failed:
-        return Item("units", False, "failed: " + ", ".join(failed), {"failed": failed})
-    return Item("units", True, "no grid-d1 unit failed", {"failed": []})
+        return Item("units", False, "failed: " + ", ".join(failed), data)
+    if explained:
+        return Item("units", True, "no other grid-d1 unit failed; excused: " + "; ".join(
+            f"{u} ({why})" for u, why in explained.items()), data)
+    return Item("units", True, "no grid-d1 unit failed", data)
+
+
+def _index_absent(failure: Mapping[str, Any], url: str) -> bool:
+    """Whether a run's failure line says the SEC refused exactly ``url`` as it refuses a file it does not have.
+
+    The SEC answers HTTP 403, not 404, for a daily index it never published. The collector's fetcher reads every 403
+    as a fair-access block, so the line alone cannot tell the two apart: :func:`edgar_closed` needs the feed too."""
+    reason = str(failure.get("reason") or "")
+    return failure.get("stage") == "run" and (
+        (failure.get("error") == "Blocked" and reason.startswith(f"{url}: HTTP 403"))
+        or (failure.get("error") == "FileNotFoundError" and reason == url))
+
+
+def edgar_closed(root: Path, session: date) -> str | None:
+    """Why the failed reconcile of ``session`` had nothing to read, or None when the records do not show it.
+
+    EDGAR can be closed on a day the market trades (federal offices closed by executive order: 2026-12-24). It then
+    publishes no daily form index, and the reconcile ends ``FAILED``. All of this must hold, from the records alone:
+
+    - every reconcile of the day ended ``FAILED``, and the last one is the collector's latest reconcile of any day
+      (so the unit's failed state is that run's);
+    - its only failure is the day's own index URL, refused as an absent file is (:func:`_index_absent`);
+    - the session's collector status is ``OK``: its closing poll read the feed without a gap, so the SEC was not
+      blocking this host;
+    - that poll's high-water mark is before the session's New York day: not one collected filing was disseminated on
+      it. On a day EDGAR is open there are over a hundred.
+
+    It cannot tell a closed EDGAR from one whose feed stood still all day and whose index was also missing."""
+    ends = _run_ends(root, EC.PRODUCER)
+    reconciles = [r for r in ends if r.get("mode") == "reconcile"]
+    runs = [r for r in reconciles if r.get("day") == session.isoformat()]
+    if not runs or any(r.get("status") != "FAILED" for r in runs) or reconciles[-1] is not runs[-1]:
+        return None
+    url = EC.DAILY_INDEX_URL.format(y=session.year, q=(session.month - 1) // 3 + 1, ymd=session.strftime("%Y%m%d"))
+    failures = [f for f in ST.read_records(root, EC.PRODUCER, ["failure"]) if f.get("run_id") == runs[-1].get("run_id")]
+    if len(failures) != 1 or not _index_absent(failures[0], url):
+        return None
+    st = EC.session_status(root, session)
+    closing = [r for r in ends if r.get("mode") == "poll" and r.get("run_id") == st.closing_run_id]
+    if st.status != "OK" or len(closing) != 1 or not closing[0].get("high_water_after"):
+        return None
+    newest = datetime.fromisoformat(closing[0]["high_water_after"])
+    if newest.tzinfo is None or newest.astimezone(S.ET).date() >= session:
+        return None
+    return f"EDGAR closed: no daily index, and no filing in the feed since {newest.astimezone(S.ET):%Y-%m-%d %H:%M} ET"
 
 
 def check_reconcile(root: Path, session: date) -> Item:
@@ -215,10 +270,18 @@ def check_reconcile(root: Path, session: date) -> Item:
                                             "failed")} for r in runs]}
     good = [r for r in runs if r.get("status") in ENDED]
     if not good:
+        closed = edgar_closed(root, session)
+        if closed:
+            return Item("reconcile", True, f"nothing to reconcile: {closed}", {**data, "edgar_closed": closed})
         return Item("reconcile", False, "no reconcile of the day" if not runs else
                     "no reconcile ended OK or PARTIAL: " + ", ".join(str(r.get("status")) for r in runs), data)
     last = good[-1]
     return Item("reconcile", True, f"{last.get('status')}: missed_by_polls {last.get('missed_by_polls')}", data)
+
+
+def _excused_units(root: Path, session: date) -> dict[str, str]:
+    closed = edgar_closed(root, session)
+    return {RECONCILE_UNIT: closed} if closed else {}
 
 
 def du_bytes(path: Path) -> int:
@@ -269,7 +332,7 @@ def run(root: Path, session: date, *, cal: S.Calendar | None = None, systemctl: 
         ("universe", lambda: check_universe(root, session)),
         ("audit", lambda: check_audit(root, session, record_path)),
         ("records", lambda: check_records(root)),
-        ("units", lambda: check_units(systemctl)),
+        ("units", lambda: check_units(systemctl, _excused_units(root, session))),
         ("reconcile", lambda: check_reconcile(root, session)),
     ]
     items = [_guarded(name, fn, sleep) for name, fn in checks]

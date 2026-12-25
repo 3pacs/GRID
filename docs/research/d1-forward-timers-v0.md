@@ -60,7 +60,7 @@ follow DST without edits. (`tests/test_d1_forward_timers.py` checks every elapse
     systemd treats an `ExecCondition` exit of 1–254 as "skip" and 255 as a failure.
 
   The collector polls every weekday, holidays included, because EDGAR is open on some market holidays.
-- **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (HTTP 404), which is expected.
+- **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (the SEC answers HTTP 403, not 404, for an index it never published), which is expected. When the market is open that day, the morning check knows it (§11).
 - **Timeouts** are sized to the run, never to the next trigger:
   - A killed poll is worse than a slow one: a poll stopped after reading the feed is a gap, and fails the session.
   - A capture takes about 40–60 minutes (#1699 note 1). If the 18:10 run is still going at 19:20, systemd drops that trigger, and the next scheduled run retries.
@@ -532,6 +532,14 @@ It checks the previous weekday S (Friday, on a Monday). If S is not a regular se
 | 6 | `systemctl list-units 'grid-d1-*' --state=failed` | any failed unit, the check's own excepted |
 | 7 | the reconcile of S's calendar day | none ended `OK` or `PARTIAL`. Its `missed_by_polls` is logged |
 | 8 | the size of each producer's `raw/` (as `du` counts it) | never: logged for the §4 size check |
+
+**EDGAR closed on a trading day.** Federal offices can be closed by executive order while the market trades, as on
+2026-12-24. The SEC then publishes no daily form index, so the reconcile ends `FAILED` and its unit reads failed.
+Checks 6 and 7 do not go red for that when the run records show all of it: the only failure is that day's own index
+URL, refused with HTTP 403 or 404; the session's collector status is `OK`; and the closing poll's high-water mark is
+before that day, so the feed carried no collected filing on it. The line says `nothing to reconcile: EDGAR closed`.
+Anything less stays red. The check cannot tell this from a feed that stood still all day with its index missing too.
+The reconcile unit still reads failed until its next good run.
 
 **It is not a producer, and it reads only.** Every check reads the producers' run records under the run directory,
 through the functions their own CLIs call. It reads no database, takes no producer lock and writes no producer record,
