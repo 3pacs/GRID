@@ -19,8 +19,9 @@ writer's own rules) is read again and its rows go to
 
 ``read``       The rows come from filings read in full: as many lines as the cover
                page counts. A filing whose value unit is unsettled
-               (``value_unit_13f``) gives rows without ``value_usd``, and the
-               number it states is kept in ``reported_value``.
+               (``value_unit_13f``) gives rows without ``value_usd``. Such a row
+               keeps what each filing states for it in ``reported_values``, by
+               accession, so a unit settled later needs no new read.
 ``carried``    The filing is from before 13F tables were XML, so nothing here can
                read it. The stored rows are copied as they are. They are not
                verified: values, options and amendments may all be wrong.
@@ -69,7 +70,7 @@ _STORED_ROWS_SQL = text(
 )
 _INSERT_ROW_SQL = text(
     "INSERT INTO institutional_holdings_rebuild "
-    "(cik, holder_name, ticker, cusip, shares_held, value_usd, reported_value, report_date, filed_date) "
+    "(cik, holder_name, ticker, cusip, shares_held, value_usd, reported_values, report_date, filed_date) "
     "VALUES (:cik, :holder, :ticker, :cusip, :shares, :value, :reported, :report_date, :filed_date)"
 )
 _RECORD_QUARTER_SQL = text(
@@ -289,12 +290,17 @@ class HoldingsRebuild:
     @staticmethod
     def _row(ticker: str, held: list[dict[str, Any]], filed_date: date) -> dict[str, Any]:
         """One ticker's lines as one row. A sum with an unknown part is unknown."""
-        def total(key: str) -> int | None:
-            parts = [line.get(key) for line in held]
+        def total(key: str, lines: list[dict[str, Any]] = held) -> int | None:
+            parts = [line.get(key) for line in lines]
             return None if None in parts else sum(int(part) for part in parts)
 
-        return {"ticker": ticker, "cusip": held[0].get("cusip"), "shares": total("shares"), "value": total("value"),
-                "reported": total("reported_value"), "filed_date": filed_date}
+        value = total("value")
+        by_filing: dict[str, list[dict[str, Any]]] = {}
+        for line in held:
+            by_filing.setdefault(line["accession"], []).append(line)
+        reported = {accession: total("reported_value", lines) for accession, lines in by_filing.items()}
+        return {"ticker": ticker, "cusip": held[0].get("cusip"), "shares": total("shares"), "value": value,
+                "reported": json.dumps(reported) if value is None else None, "filed_date": filed_date}
 
     def _carry(self, cik: str, filing: live.LatestFiling) -> QuarterOutcome:
         """The stored rows of a text-era quarter, unchanged and unverified."""

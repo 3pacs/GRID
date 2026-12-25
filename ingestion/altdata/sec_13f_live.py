@@ -536,9 +536,9 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
         ]
         unit = _settled_unit(cik, snapshot.accession, reported, filing.get("filing_date"))
         self.units[snapshot.accession] = unit
-        for holding, line in zip(snapshot.holdings, in_dollars(reported, unit)):
+        for holding, stated, line in zip(snapshot.holdings, reported, in_dollars(reported, unit)):
             holding["value_usd"], holding["value_multiplier"] = line["value"], unit.multiplier
-            holding["unsettled_value"] = line.get("reported_value")
+            holding["accession"], holding["reported_value"] = snapshot.accession, stated["value"]
         return snapshot
 
     def read_in_full(self, cik: str, entry: dict[str, Any]) -> list[dict[str, Any]] | str:
@@ -551,7 +551,8 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
                 "name_of_issuer": h["name"],
                 "cusip": h["cusip"].upper(),
                 "value": h["value_usd"],
-                "reported_value": h.get("unsettled_value"),
+                "accession": h["accession"],
+                "reported_value": h["reported_value"],
                 "shares": _flows_13f._parse_share_count(h.get("shares")),
                 "share_type": h.get("share_type", ""),
                 "put_call": h.get("put_call"),

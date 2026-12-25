@@ -71,14 +71,9 @@ def settle_value_unit(lines: Iterable[dict[str, Any]], by_date: int | None) -> V
 
 
 def in_dollars(lines: Iterable[dict[str, Any]], unit: ValueUnit) -> list[dict[str, Any]]:
-    """Copies of ``lines`` with ``value`` in whole USD.
-
-    With an unsettled unit ``value`` is ``None`` and the number the filing
-    states is kept as ``reported_value``.
-    """
-    if unit.multiplier is None:
-        return [{**line, "value": None, "reported_value": line.get("value")} for line in lines]
+    """Copies of ``lines`` with ``value`` in whole USD, ``None`` when the unit is unsettled."""
     return [
-        {**line, "value": None if line.get("value") is None else line["value"] * unit.multiplier}
+        {**line, "value": None if unit.multiplier is None or line.get("value") is None
+         else line["value"] * unit.multiplier}
         for line in lines
     ]

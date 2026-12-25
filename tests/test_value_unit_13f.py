@@ -45,5 +45,5 @@ def test_in_dollars_copies_and_never_guesses():
     assert in_dollars(lines, settle_value_unit(lines, 1000)) == [
         {"shares": 10, "value": 3_000}, {"shares": 10, "value": None}]
     assert in_dollars(lines, settle_value_unit(lines, 1)) == [
-        {"shares": 10, "value": None, "reported_value": 3}, {"shares": 10, "value": None, "reported_value": None}]
+        {"shares": 10, "value": None}, {"shares": 10, "value": None}]
     assert lines[0] == {"shares": 10, "value": 3}

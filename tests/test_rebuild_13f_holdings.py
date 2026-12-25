@@ -60,8 +60,8 @@ def stored(engine) -> list[tuple]:
 
 def rebuilt(engine, report: date) -> dict[str, tuple]:
     with engine.connect() as conn:
-        rows = conn.execute(text("SELECT ticker, shares_held, value_usd, reported_value, report_date FROM institutional_holdings_rebuild"))
-        return {r[0]: tuple(r[1:4]) for r in rows if str(r[4])[:10] == report.isoformat()}
+        rows = conn.execute(text("SELECT ticker, shares_held, value_usd, reported_values, report_date FROM institutional_holdings_rebuild"))
+        return {r[0]: (r[1], r[2], json.loads(r[3]) if r[3] else None) for r in rows if str(r[4])[:10] == report.isoformat()}
 
 
 def outcomes(engine) -> dict[str, tuple]:
@@ -108,7 +108,7 @@ def test_a_quarter_is_read_again_and_the_stored_rows_stay(engine, monkeypatch):
 
     assert rebuilder(engine).run() == {"read": 2}
     assert set(rebuilt(engine, OLD).values()) == {(1_000, 50_000, None)}
-    assert set(rebuilt(engine, NEW).values()) == {(1_000, None, 40)}       # both numbers kept, no dollars claimed
+    assert list(rebuilt(engine, NEW).values()) == [(1_000, None, {"A-1": 40})] * 12     # no dollars claimed
     assert stored(engine) == before
 
     with engine.connect() as conn:
@@ -150,11 +150,23 @@ def test_an_amended_quarter_keeps_the_evidence_of_each_filing(engine, monkeypatc
     assert job.run() == {"read": 1}
     rows = rebuilt(engine, NEW)
     assert rows.pop("NEWT") == (1_000, 70_000, None)
-    assert set(rows.values()) == {(1_000, None, 40)}
+    assert list(rows.values()) == [(1_000, None, {"A-1": 40})] * 12
     assert job.compare()["quarters"] == [("read", "some values", 1, 12, 13)]
     with engine.connect() as conn:
         units = json.loads(conn.execute(text("SELECT unit_evidence FROM institutional_holdings_rebuild_quarters")).scalar())
     assert {a: u["basis"] for a, u in units.items()} == {"A-1": "contradicted", "A-1N": "date_and_ratios"}
+
+
+def test_a_row_made_of_two_filings_keeps_what_each_states(engine, monkeypatch):
+    """One unit is settled and the other not, so the row can be finished later without a new read."""
+    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(0.04)),
+              s.Filing("A-1N", date(2026, 3, 1), NEW, {"FXNEW0001": ("BOOK 0 CORP", 70_000, 1_000)},
+                       form="13F-HR/A", amendment_type="NEW HOLDINGS"))
+    store(engine, NEW, NEW_FILED, 0.04)
+    job = rebuilder(engine)
+    ticker = job._cusip_map._map["FXNEW0001"] = next(iter(TICKERS.values()))
+    assert job.run() == {"read": 1}
+    assert rebuilt(engine, NEW)[ticker] == (2_000, None, {"A-1": 40, "A-1N": 70_000})
 
 
 @pytest.mark.parametrize("price", [0.04, 40.0])

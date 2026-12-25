@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS institutional_holdings_rebuild (
     cusip        TEXT,
     shares_held  BIGINT,
     value_usd    NUMERIC,
-    reported_value NUMERIC,   -- as the filing states it, when its unit is unsettled
+    reported_values TEXT,     -- JSON {accession: amount as that filing states it}, when value_usd is unknown
     filed_date   DATE,
     PRIMARY KEY (cik, report_date, ticker)
 )
