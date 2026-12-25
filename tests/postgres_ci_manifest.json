@@ -356,6 +356,13 @@
         "tests/test_trade_signal_trust_pg.py"
       ],
       "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_backup_table_cleanup_20261006_pg.py"
+      ],
+      "database": "empty",
+      "note": "creates its own four tables (plus one quarantine table) from scratch; no migrated schema needed"
     }
   ],
   "not_run": [
