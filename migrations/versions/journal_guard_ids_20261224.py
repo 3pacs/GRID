@@ -20,7 +20,10 @@ column and its index first, because the guard can't name a missing column.
 
 Replacing a function takes its owner. Deploy runs this as the application role;
 where that role doesn't own the function or the table, the upgrade changes
-nothing and logs a warning with the statement to run as the owner.
+nothing and logs a warning with the statement to run as the owner. The revision
+is stamped either way, so on such a database the stamp doesn't mean the columns
+are locked. The same goes for a journal whose trigger is missing or disabled:
+the upgrade warns, and the owner puts the trigger back.
 
 downgrade() keeps the stricter guard: no older code edits either column.
 """
@@ -106,6 +109,16 @@ WHERE c.oid = to_regclass('decision_journal')
   AND p.oid = to_regprocedure('enforce_journal_immutability()')
 """
 
+# tgtype 19 = BEFORE (2) + UPDATE (16) + FOR EACH ROW (1). O and A fire in a normal session.
+TRIGGER_ACTIVE = """
+SELECT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid = to_regclass('decision_journal') AND NOT tgisinternal
+      AND tgfoid = to_regprocedure('enforce_journal_immutability()')
+      AND tgtype = 19 AND tgenabled IN ('O', 'A') AND tgqual IS NULL
+)
+"""
+
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '5s'")
@@ -120,8 +133,15 @@ def upgrade() -> None:
         return
     if offline or not op.get_bind().execute(text(HAS_COLUMN)).scalar():
         op.execute(ADD_COLUMN)
-        op.execute(ADD_INDEX)
+    op.execute(ADD_INDEX)
     op.execute(GUARD_FUNCTION)
+    if not offline and not op.get_bind().execute(text(TRIGGER_ACTIVE)).scalar():
+        log.warning(
+            "journal_guard_ids: the function is in place, but no enabled BEFORE UPDATE row trigger on "
+            "decision_journal calls it, so nothing is locked. If trg_journal_immutability exists but is "
+            "disabled, its owner runs: ALTER TABLE decision_journal ENABLE TRIGGER trg_journal_immutability. "
+            "If it is missing, its owner runs the CREATE TRIGGER statement in schema.sql."
+        )
 
 
 def downgrade() -> None:

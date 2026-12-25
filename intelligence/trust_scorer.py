@@ -2798,6 +2798,10 @@ class TrustScorer:
         (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade that already has its row
         changes nothing. The ``trade_signal_trust`` view adds the rows up.
 
+        Nothing calls this today. Only sources labelled ``wrong:`` count, and the caller must first
+        have verified that label against the underlying's own move. This writer only inserts; the table itself doesn't refuse an UPDATE
+        or DELETE, so check that before anything reads it.
+
         Returns the number of signals lowered.
         """
         from contracts.schemas import WRONG_SIGNAL

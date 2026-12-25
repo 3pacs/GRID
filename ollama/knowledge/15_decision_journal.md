@@ -44,7 +44,8 @@ decision fields after insertion. Only outcome fields can be updated later.
 - transition_probability, grid_recommendation, baseline_recommendation
 - action_taken, counterfactual, operator_confidence
 
-This prevents retroactive modification of the decision record.
+This prevents retroactive modification of the decision record, as long as the
+trigger is present and enabled on that database.
 
 ## Performance Analysis
 
