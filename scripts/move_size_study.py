@@ -2,12 +2,13 @@
 
     # on a machine that reaches GRID's database: SPY, QQQ and VIX as held today (one read-only query)
     python -m scripts.move_size_study export --etf etf.csv --vix vix.csv
-    # exam B: the S&P 500 store (DIR holds prices/<TICKER>.csv, members.csv, renames.json)
-    python -m scripts.move_size_study exam --frozen frozen-v2.json --store DIR --vix vix.csv --out exam-b.json
-    # exam C: SPY and QQQ on the days after v1's exam
-    python -m scripts.move_size_study exam --frozen frozen-v2.json --etf etf.csv --vix vix.csv --out exam-c.json
+    # an exam that was registered before its first day; DIR holds prices/<TICKER>.csv, members.csv, renames.json
+    python -m scripts.move_size_study exam --registration registration-d.json --frozen frozen-v2.json --store DIR --vix vix.csv
+    python -m scripts.move_size_study exam --registration registration-e.json --frozen frozen-v2.json --etf etf.csv --vix vix.csv
 
-``dev`` chose the configuration on days up to 2022-12-30. An exam refuses to run when its result file exists (one look).
+``dev`` chose the configuration on days up to 2022-12-30. An exam runs once. Its registration names it and pins the model, this
+script and the packages; it writes a receipt beside the results before it reads a price; and it refuses a second start. Exams A, B
+and C are spent: docs/research/move-size-results.md says what they can and cannot show.
 Apart from ``export`` it reads files only. ``arch`` 9.0.0 adds the GARCH rival and the Model Confidence Set to an index exam;
 without it they are left out and the result says so.
 """
@@ -17,12 +18,17 @@ import argparse
 import bisect
 import csv
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import math
+import platform
+import re
+import secrets
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
+from datetime import UTC, date, datetime
 from itertools import product
 from pathlib import Path
 
@@ -32,17 +38,32 @@ import pandas as pd
 from analysis import move_size as ms
 
 DEV_LAST = "2022-12-30"
-EXAM_FIRST = {"B": "2023-01-03", "C": "2026-04-02"}      # stocks; SPY and QQQ after v1's exam
 ETFS = ("SPY", "QQQ")
 SIMPLE_ORDER = ("GS", "R", "A", "B", "J")        # simplest first, for the keep-it-simple rule
 INPUT_ORDER = {"har": 0, "har_vix": 1, "har_vix_down": 2}
 PRICES = ("open", "high", "low", "close", "adjClose")
 MIN_EXAM_DAYS = 250
+RECEIPTS = Path(__file__).resolve().parents[1] / "docs" / "research" / "move-size"
+EVIDENCE = ("back-test on prices as held today: a later correction of an old price is in it, so it does not show what a live "
+            "forecast would have said on the day")
 CHUNK = 60
 
 
 def sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sessions(first: str, last: str, held) -> list:
+    """Every New York session from ``first`` through ``last``. A row of the arrays has to be one session, or "5 sessions
+    ahead" is not. A session with no prices stays as a blank row, so nothing is scored across it; a day the exchange was
+    shut is refused."""
+    from ingestion.market_calendar import is_market_open
+
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(first, last) if is_market_open(d.date())]
+    extra = sorted(set(held) - set(days))
+    if extra:
+        raise SystemExit(f"prices on {len(extra)} days that are not New York sessions, the first being {extra[0]}")
+    return days
 
 
 def load_vix(path: Path) -> pd.Series:
@@ -53,7 +74,10 @@ def load_vix(path: Path) -> pd.Series:
 def load_etfs(path: Path, last: str | None) -> dict:
     d = pd.read_csv(path, header=[0, 1], index_col=0)
     d.index = d.index.astype(str).str[:10]
+    if d.index.has_duplicates or not d.index.is_monotonic_increasing:
+        raise SystemExit(f"{path.name}: days are repeated or out of order; the file is refused, not repaired")
     d = d[d.index <= last] if last else d
+    d = d.reindex(sessions(d.index[0], d.index[-1], d.index))
     names = {"open": "Open", "high": "High", "low": "Low", "close": "Close", "adjClose": "Adj Close"}
     f = {k: pd.DataFrame({s: pd.to_numeric(d[(s, n)]) for s in ETFS}) for k, n in names.items()}
     return {"dates": list(d.index), "names": list(ETFS), "member": np.ones((len(d), len(ETFS)), bool),
@@ -70,12 +94,16 @@ def load_store(root: Path) -> dict:
         if d.empty:
             continue
         d["date"] = d["date"].str[:10]
-        d = d.drop_duplicates("date").set_index("date")
+        d = d.drop_duplicates()
+        if d["date"].duplicated().any():
+            raise SystemExit(f"{p.name}: one day holds two different rows; the file is refused, not repaired")
+        d = d.set_index("date")
         for k in PRICES:
             store[k][p.stem] = d[k]
     f = {k: pd.DataFrame(x).sort_index() for k, x in store.items()}
-    keep = f["close"].notna().sum(axis=1) >= 100
-    f = {k: x[keep] for k, x in f.items()}
+    held = f["close"].index
+    days = sessions(held[0], held[-1], held)
+    f = {k: x.reindex(days) for k, x in f.items()}
     dates, names = list(f["close"].index), list(f["close"].columns)
     csv.field_size_limit(16 * 1024 * 1024)
     with open(root / "members.csv", newline="") as fh:
@@ -95,7 +123,7 @@ def prepare(raw: dict, vix: pd.Series) -> dict:
     v, r = ms.daily_variance(*(raw[k] for k in PRICES))
     x = vix.reindex(raw["dates"])
     return {"dates": np.array(raw["dates"]), "names": raw["names"], "member": raw["member"], "v": v, "r": r,
-            "vix": x.ffill(limit=1).to_numpy(), "vix_missing": int(x.isna().sum())}
+            "vix": x.ffill(limit=1).to_numpy(), "vix_missing": int(x.isna().sum()), "vix_stale": x.isna().to_numpy()}
 
 
 def gjr(r: np.ndarray, every: int = 21, window: int = 1000) -> dict:
@@ -107,6 +135,7 @@ def gjr(r: np.ndarray, every: int = 21, window: int = 1000) -> dict:
     first = int(np.flatnonzero(np.isfinite(r))[0])
     for t0 in range(first + window, t_n, every):
         y = r[t0 - window + 1:t0 + 1]
+        y = y[np.isfinite(y)]
         p = arch_model(y, mean="Constant", vol="GARCH", p=1, o=1, q=1, dist="t", rescale=False).fit(disp="off", show_warning=False)
         mu, om, al, ga, be = (p.params[k] for k in ("mu", "omega", "alpha[1]", "gamma[1]", "beta[1]"))
         s2 = float(p.conditional_volatility[-1] ** 2)
@@ -114,8 +143,8 @@ def gjr(r: np.ndarray, every: int = 21, window: int = 1000) -> dict:
         nxt = s2
         for t in range(t0, min(t0 + every, t_n)):
             s2 = nxt                                     # the variance of session t, known since the session before
-            e = r[t] - mu
-            nxt = om + (al + ga * (e < 0)) * e * e + be * s2
+            e = r[t] - mu                                # a session with no price moves the variance by its expected step
+            nxt = om + ((al + ga * (e < 0)) * e * e + be * s2 if np.isfinite(e) else k * s2)
             step, tot = nxt, 0.0
             for h in range(1, max(ms.HORIZONS) + 1):
                 tot += step
@@ -286,22 +315,99 @@ def gain(loss: dict, rival: str, rows: np.ndarray) -> np.ndarray:
         return np.where(g > 0, 1 - m / g, np.nan)
 
 
+def environment() -> dict:
+    """What can change a score besides the inputs: the scorer, the calendar and the packages."""
+    from ingestion import market_calendar
+
+    def held(name: str) -> str | None:
+        return importlib.metadata.version(name) if importlib.util.find_spec(name) else None
+
+    return {"model": sha(Path(ms.__file__)), "scorer": sha(Path(__file__)), "calendar": sha(Path(market_calendar.__file__)),
+            "python": platform.python_version(), **{k: held(k) for k in ("numpy", "pandas", "arch")}}
+
+
+def input_hashes(a: argparse.Namespace) -> dict:
+    """What the exam reads, by content; for the store, every price file by name."""
+    out = {"vix": sha(a.vix), "frozen": sha(a.frozen), "registration": sha(a.registration)}
+    if a.store is None:
+        return {**out, "etf": sha(a.etf)}
+    return {**out, "members": sha(a.store / "members.csv"), "renames": sha(a.store / "renames.json"),
+            "prices": {p.name: sha(p) for p in sorted((a.store / "prices").glob("*.csv"))}}
+
+
+def registered(a: argparse.Namespace) -> dict:
+    """The exam's registration, refused unless it was made before the first day it scores and nothing it pins has moved."""
+    reg = json.loads(a.registration.read_text())
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", reg["exam"]):
+        raise SystemExit("an exam's name is lower-case letters, digits and dashes")
+    if date.fromisoformat(reg["first"]) <= date.fromisoformat(reg["registered"]):
+        raise SystemExit(f"exam {reg['exam']} would score days that were already known when it was registered")
+    if reg["reads"] != ("etf" if a.store is None else "store"):
+        raise SystemExit(f"exam {reg['exam']} is registered to read the {reg['reads']}")
+    if reg["frozen"] != sha(a.frozen):
+        raise SystemExit("the frozen configuration is not the registered one")
+    now = environment()
+    moved = sorted(k for k in now if reg["environment"].get(k) != now[k])
+    if moved:
+        raise SystemExit(f"changed since exam {reg['exam']} was registered: {', '.join(moved)}")
+    return reg
+
+
+def open_exam(a: argparse.Namespace, reg: dict) -> tuple:
+    """The one look, spent before any price is read: ``(receipt, where the result goes)``. Both places follow from the exam's
+    name alone. "x" lets one of two starts through, and a crash leaves the receipt, so neither buys another look."""
+    receipt, result = (RECEIPTS / f"{kind}-{reg['exam']}.json" for kind in ("receipt", "exam"))
+    if result.exists():
+        raise SystemExit(f"{result.name} exists: this exam has had its one look")
+    body = {"status": "STARTED", "exam": reg["exam"], "at": datetime.now(UTC).isoformat(timespec="seconds"), "nonce": secrets.token_hex(8),
+            "registration": reg, "environment": environment(), "inputs": input_hashes(a)}
+    text = json.dumps(body, indent=1) + "\n"
+    try:
+        with open(receipt, "x") as fh:
+            fh.write(text)
+    except FileExistsError:
+        raise SystemExit(f"{receipt.name} exists: this exam has had its one look, whatever became of it") from None
+    return receipt, result
+
+
+def support(s: dict, d: dict, first: str, names_ok: np.ndarray) -> dict:
+    """How many forecasts were asked for, scored and left out at each horizon, so a share is never read without its count."""
+    asked = d["member"][:, names_ok] & (d["dates"] >= first)[:, None]
+    out = {}
+    for h in ms.HORIZONS:
+        scored, half = np.isfinite(s[h]["loss"]["M"][:, names_ok]), s[h]["half"][:, names_ok]
+        known = np.isfinite(ms.future_sum(d["v"], h)[:, names_ok])
+        out[h] = {"asked": int(asked.sum()), "outcome_known": int((asked & known).sum()), "scored": int(scored.sum()),
+                  "range_finite": int((scored & np.isfinite(half)).sum()), "range_infinite": int((scored & np.isinf(half)).sum()),
+                  "range_missing": int((scored & np.isnan(half)).sum())}
+    return out
+
+
 def cmd_exam(a: argparse.Namespace) -> dict:
-    if a.out.exists():
-        raise SystemExit(f"{a.out} exists: this exam has had its one look")
     fz = json.loads(a.frozen.read_text())
     if fz["code"] != sha(Path(ms.__file__)):
         raise SystemExit("analysis/move_size.py changed since the configuration was frozen; a changed model is a v2")
+    reg = registered(a)
+    receipt, result = open_exam(a, reg)
+    res = {"schema": "move-size-exam/3", "exam": reg["exam"], "evidence": EVIDENCE, "receipt": sha(receipt), **score_exam(a, fz, reg["first"])}
+    with open(result, "x") as fh:
+        fh.write(json.dumps(res, indent=1) + "\n")
+    return res
+
+
+def score_exam(a: argparse.Namespace, fz: dict, first: str) -> dict:
     spec, vix = ms.Spec(**fz["spec"]), load_vix(a.vix)
     etf = a.store is None
     raw = load_etfs(a.etf, None) if etf else load_store(a.store)
     d = prepare(raw, vix)
     garch = [gjr(d["r"][:, j]) for j in range(len(d["names"]))] if etf and has_arch() else None
-    first = EXAM_FIRST["C" if etf else "B"]
     s = score(d, spec, garch, first, a.workers)
     dates = d["dates"]
     seen = np.isfinite(s[1]["loss"]["M"]).any(axis=1)
     exam = dates[seen]
+    if not seen.any():
+        return {"pass": None, "unavailable": "no session has a forecast, a baseline and a known outcome",
+                "support": support(s, d, first, np.ones(len(d["names"]), bool))}
     mid = exam[len(exam) // 2]
     enough = np.isfinite(s[1]["loss"]["M"]).sum(axis=0) >= MIN_EXAM_DAYS
     cuts = {"all": dates >= first, "first_half": (dates >= first) & (dates < mid), "second_half": dates >= mid,
@@ -327,15 +433,16 @@ def cmd_exam(a: argparse.Namespace) -> dict:
            **({"range_80_inside_interval": ci[0] <= 0.80 <= ci[1]} if etf else
               {"better_in_both_halves": halves, "range_holds_78_to_82": 0.78 <= cover <= 0.82}),
            "second_proxy_same_sign": all(np.mean([second[h][r] for h in ms.HORIZONS]) > 0 for r in ("G", "GS"))}
-    out = {"schema": "move-size-exam/2", "exam": "C" if etf else "B", "spec": fz["spec"], "best_simple": fz["best_simple"],
+    out = {"spec": fz["spec"], "best_simple": fz["best_simple"],
            "days": [int(seen.sum()), str(exam[0]), str(exam[-1])], "names": int(names_ok.sum()), "split_at": str(mid),
            "headline_error_cut": headline, "error_cut": gains, "second_proxy_gain": second,
            "coverage": {"pooled": cover, "interval_95": ci, **{str(h): float(np.nanmean(s[h]["hit"][:, names_ok])) for h in ms.HORIZONS},
                         **{k: float(np.nanmean(np.concatenate([s[h]["hit"][x][:, names_ok].ravel() for h in ms.HORIZONS]))) for k, x in thirds.items()},
                         **{k: float(np.nanmean(np.concatenate([s[h]["hit"][cuts[k]][:, names_ok].ravel() for h in ms.HORIZONS]))) for k in ("2023", "2024", "2025", "2026")}},
            "infinite_ranges": int(sum(np.isinf(s[h]["half"][seen][:, names_ok]).sum() for h in ms.HORIZONS)),
-           "bar": bar, "pass": all(bar.values()), "vix_missing": d["vix_missing"],
-           "inputs": {"vix": sha(a.vix), "frozen": sha(a.frozen), **({"etf": sha(a.etf)} if etf else {})}}
+           "bar": bar, "pass": all(bar.values()), "support": support(s, d, first, names_ok),
+           "names_left_out": [n for n, k in zip(d["names"], names_ok) if not k],
+           "vix_absent": int(d["vix_stale"][dates >= first].sum()), "vix_carried_one_day": int((d["vix_stale"] & np.isfinite(d["vix"]))[dates >= first].sum())}
     if etf:
         if has_arch():
             from arch.bootstrap import MCS
@@ -370,6 +477,7 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--store", type=Path)
     p.add_argument("--vix", type=Path, required=True)
     p.add_argument("--frozen", type=Path)
+    p.add_argument("--registration", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args(argv)
@@ -378,11 +486,15 @@ def main(argv: list | None = None) -> int:
             p.error("export needs --etf")
         print(json.dumps(cmd_export(a), indent=1))
         return 0
-    if a.out is None or (a.step == "dev" and a.etf is None) or (
-            a.step == "exam" and (a.frozen is None or (a.etf is None) == (a.store is None))):
-        p.error("dev needs --etf and --out; exam needs --frozen, --out and one of --etf or --store")
-    res = cmd_dev(a) if a.step == "dev" else cmd_exam(a)
-    a.out.write_text(json.dumps(res, indent=1) + "\n")
+    if a.step == "dev":
+        if a.etf is None or a.out is None:
+            p.error("dev needs --etf and --out")
+        res = cmd_dev(a)
+        a.out.write_text(json.dumps(res, indent=1) + "\n")
+    else:
+        if a.frozen is None or a.registration is None or a.out or (a.etf is None) == (a.store is None):
+            p.error("exam needs --registration, --frozen and one of --etf or --store; its result is written beside its receipt")
+        res = cmd_exam(a)
     print(json.dumps(res, indent=1))
     return 0
 
