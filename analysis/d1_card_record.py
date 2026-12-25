@@ -411,9 +411,15 @@ def check_anchors(root: Path, texts: Iterable[str]) -> dict:
 
 
 def vault_texts(vault: Path) -> list[str]:
-    """The vault's copies of this record's hub posts (``00-Agent-Reports/<day>/d1-card-record__*``)."""
-    return [p.read_text(encoding="utf-8")
-            for p in sorted(Path(vault).glob(f"00-Agent-Reports/*/{WITNESS_AGENT}__*card-record-*.md"))]
+    """The vault's copies of this record's hub posts: ``00-Agent-Reports/<day>/d1-card-record__*``, and the same files
+    after the vault's archive moved them unchanged to ``00-Agent-Reports/_Archive/<month>/<day>/``.
+
+    Every file is read, in both places. A run posted twice is never reduced to one copy here: two anchors that differ
+    must both reach :func:`check_anchors`."""
+    reports = Path(vault) / "00-Agent-Reports"
+    name = f"{WITNESS_AGENT}__*card-record-*.md"
+    paths = {*reports.glob(f"*/{name}"), *reports.glob(f"_Archive/*/*/{name}")}
+    return [p.read_text(encoding="utf-8") for p in sorted(paths)]
 
 
 def main(argv: Iterable[str] | None = None, *, out: Any = None, reporter: Reporter | None = None) -> int:
