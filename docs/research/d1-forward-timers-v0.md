@@ -535,11 +535,16 @@ It checks the previous weekday S (Friday, on a Monday). If S is not a regular se
 
 **EDGAR closed on a trading day.** Federal offices can be closed by executive order while the market trades, as on
 2026-12-24. The SEC then publishes no daily form index, so the reconcile ends `FAILED` and its unit reads failed.
-Checks 6 and 7 do not go red for that when the run records show all of it: the only failure is that day's own index
-URL, refused with HTTP 403 or 404; the session's collector status is `OK`; and the closing poll's high-water mark is
-before that day, so the feed carried no collected filing on it. The line says `nothing to reconcile: EDGAR closed`.
-Anything less stays red. The check cannot tell this from a feed that stood still all day with its index missing too.
-The reconcile unit still reads failed until its next good run.
+Checks 6 and 7 do not go red for that when the run records show all of it:
+- the reconcile's only failure is that day's own index URL, refused with HTTP 403 or 404;
+- no reconcile started after it;
+- the session's collector status is `OK`;
+- no poll saw a collected filing disseminated on that day.
+
+The line says `nothing to reconcile: EDGAR closed`. Anything less stays red. The records cannot rule out three things:
+a feed that stood still all day with its index missing too; an SEC block that began after the closing poll; and, after
+a reconcile that recorded the refusal, a second start of the unit that failed before writing any record. The reconcile
+unit still reads failed until its next good run.
 
 **It is not a producer, and it reads only.** Every check reads the producers' run records under the run directory,
 through the functions their own CLIs call. It reads no database, takes no producer lock and writes no producer record,

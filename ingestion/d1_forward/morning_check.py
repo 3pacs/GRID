@@ -235,32 +235,41 @@ def edgar_closed(root: Path, session: date) -> str | None:
     EDGAR can be closed on a day the market trades (federal offices closed by executive order: 2026-12-24). It then
     publishes no daily form index, and the reconcile ends ``FAILED``. All of this must hold, from the records alone:
 
-    - every reconcile of the day ended ``FAILED``, and the last one is the collector's latest reconcile of any day
-      (so the unit's failed state is that run's);
+    - every reconcile of the day ended ``FAILED``, and the last one is the last reconcile of any day the collector
+      started, so no later run that died without an end is excused with it;
     - its only failure is the day's own index URL, refused as an absent file is (:func:`_index_absent`);
-    - the session's collector status is ``OK``: its closing poll read the feed without a gap, so the SEC was not
-      blocking this host;
-    - that poll's high-water mark is before the session's New York day: not one collected filing was disseminated on
-      it. On a day EDGAR is open there are over a hundred.
+    - the session's collector status is ``OK``: its closing poll read the feed without a gap;
+    - no poll saw a collected filing disseminated on the session's New York day: not one ``coverage`` line's newest
+      entry or high-water mark is dated on it. The closing poll alone is not enough, because a stale page can move
+      its mark back. On a day EDGAR is open there are over a hundred.
 
-    It cannot tell a closed EDGAR from one whose feed stood still all day and whose index was also missing."""
-    ends = _run_ends(root, EC.PRODUCER)
-    reconciles = [r for r in ends if r.get("mode") == "reconcile"]
-    runs = [r for r in reconciles if r.get("day") == session.isoformat()]
-    if not runs or any(r.get("status") != "FAILED" for r in runs) or reconciles[-1] is not runs[-1]:
+    What the records cannot show: a feed that stood still all day with the index missing too; an SEC block of this
+    host that began after the closing poll; and, when a reconcile of the day had already recorded the refusal, a later
+    start of the unit that failed before it wrote any record (a refused gate, a lock wait that ran out)."""
+    recs = ST.read_records(root, EC.PRODUCER, ["run_start", "coverage", "failure", "run_end"])
+    starts = [r for r in recs if r["kind"] == "run_start" and r.get("mode") == "reconcile"]
+    ends = [r for r in recs if r["kind"] == "run_end"]
+    runs = [r for r in ends if r.get("mode") == "reconcile" and r.get("day") == session.isoformat()]
+    if not runs or any(r.get("status") != "FAILED" for r in runs):
+        return None
+    run_id = runs[-1].get("run_id")
+    if not starts or starts[-1].get("run_id") != run_id:
         return None
     url = EC.DAILY_INDEX_URL.format(y=session.year, q=(session.month - 1) // 3 + 1, ymd=session.strftime("%Y%m%d"))
-    failures = [f for f in ST.read_records(root, EC.PRODUCER, ["failure"]) if f.get("run_id") == runs[-1].get("run_id")]
+    failures = [r for r in recs if r["kind"] == "failure" and r.get("run_id") == run_id]
     if len(failures) != 1 or not _index_absent(failures[0], url):
         return None
     st = EC.session_status(root, session)
     closing = [r for r in ends if r.get("mode") == "poll" and r.get("run_id") == st.closing_run_id]
     if st.status != "OK" or len(closing) != 1 or not closing[0].get("high_water_after"):
         return None
-    newest = datetime.fromisoformat(closing[0]["high_water_after"])
-    if newest.tzinfo is None or newest.astimezone(S.ET).date() >= session:
+    marks = [datetime.fromisoformat(v) for r in recs for v in (r.get("newest"), r.get("high_water_after")) if v]
+    if any(m.tzinfo is None for m in marks):
         return None
-    return f"EDGAR closed: no daily index, and no filing in the feed since {newest.astimezone(S.ET):%Y-%m-%d %H:%M} ET"
+    newest = max((m.astimezone(S.ET) for m in marks if m.astimezone(S.ET).date() <= session), default=None)
+    if newest is None or newest.date() == session:
+        return None
+    return f"EDGAR closed: no daily index, and no filing in the feed since {newest:%Y-%m-%d %H:%M} ET"
 
 
 def check_reconcile(root: Path, session: date) -> Item:
