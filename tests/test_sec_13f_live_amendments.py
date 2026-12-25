@@ -101,21 +101,37 @@ def test_a_position_listed_on_both_counts_once(engine, edgar):
     assert _stored(engine)[s.PEER_A][:2] == (500, 50_000)
 
 
-def test_each_filing_of_an_amended_quarter_has_its_own_value_unit(engine, edgar):
-    """The original reports thousands against its date, the supplement dollars. One line is on both."""
-    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}      # $40 and up, in thousands
+def test_one_filing_of_an_amended_quarter_can_have_values_and_the_other_not(engine, edgar):
+    """The original's value per share contradicts its date. The supplement's does not."""
+    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}
     edgar.filings[s.CIK_ALPHA].clear()
     edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
-    in_dollars = {c: (n, v * 1_000, q) for c, (n, v, q) in list(book.items())[:1]}
-    extra = {f"FXMORE{i:03d}": (f"MORE {i} CORP", 90_000, 1_000) for i in range(3)}
-    _amend(edgar, "A-0N", {**in_dollars, **extra}, "NEW HOLDINGS")
+    _amend(edgar, "A-0N", {"FXMORE001": ("MORE CORP", 90_000, 1_000)}, "NEW HOLDINGS")
 
     cusips = live.CusipTickerMap(data_dirs=[])
-    cusips._map = {c: c[2:] for c in (*book, *extra)}
+    cusips._map = {c: c[2:] for c in (*book, "FXMORE001")}
     (result,) = live.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[FILER])
     assert (result.status, result.withheld) == ("ok", [])
-    stored = {ticker: value for ticker, (_shares, value, _filed) in _stored(engine).items()}
-    assert stored == {**{f"BOOK{i:03d}": (40 + i) * 1_000 for i in range(12)}, **{f"MORE{i:03d}": 90_000 for i in range(3)}}
+    assert result.unpriced == [f"{REPORT}: 12 of 13 rows (A-0N)"]
+    stored = _stored(engine)
+    assert stored.pop("MORE001")[:2] == (1_000, 90_000)
+    assert {row[:2] for row in stored.values()} == {(1_000, None)}
+
+
+def test_a_position_on_both_filings_is_not_merged_when_one_has_no_value(engine, edgar):
+    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}
+    edgar.filings[s.CIK_ALPHA].clear()
+    edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
+    _amend(edgar, "A-0N", {"FXBOOK000": ("BOOK 0 CORP", 40_000, 1_000)}, "NEW HOLDINGS")
+    result = _run(engine)
+    assert result.status == "withheld" and "listed differently" in result.withheld[0]
+
+
+def test_an_original_with_a_short_table_is_withheld(engine, edgar):
+    edgar.filings[s.CIK_ALPHA][0].infotable = "truncated"
+    result = _run(engine)
+    assert result.status == "withheld" and "read 1 lines, its cover page counts 2" in result.withheld[0]
+    assert _stored(engine) == {}
 
 
 @pytest.mark.parametrize(("kind", "holdings", "knobs", "reason"), [

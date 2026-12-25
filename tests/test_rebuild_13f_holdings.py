@@ -8,6 +8,7 @@ runs the same flow on PostgreSQL.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import sys
 from datetime import date
@@ -59,8 +60,8 @@ def stored(engine) -> list[tuple]:
 
 def rebuilt(engine, report: date) -> dict[str, tuple]:
     with engine.connect() as conn:
-        rows = conn.execute(text("SELECT ticker, shares_held, value_usd, report_date FROM institutional_holdings_rebuild"))
-        return {r[0]: (r[1], r[2]) for r in rows if str(r[3])[:10] == report.isoformat()}
+        rows = conn.execute(text("SELECT ticker, shares_held, value_usd, reported_value, report_date FROM institutional_holdings_rebuild"))
+        return {r[0]: tuple(r[1:4]) for r in rows if str(r[4])[:10] == report.isoformat()}
 
 
 def outcomes(engine) -> dict[str, tuple]:
@@ -102,14 +103,23 @@ def engine(monkeypatch):
 
 def test_a_quarter_is_read_again_and_the_stored_rows_stay(engine, monkeypatch):
     use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(0.04)), s.Filing("A-0", OLD_FILED, OLD, _book(0.05)))
-    store(engine, NEW, NEW_FILED, 0.04)         # thousands after the cut-over
+    store(engine, NEW, NEW_FILED, 0.04)         # thousands after the cut-over, or 4 cent stocks
     store(engine, OLD, OLD_FILED, 0.05)         # the raw reader before December 2026
     before = stored(engine)
 
     assert rebuilder(engine).run() == {"read": 2}
-    assert set(rebuilt(engine, NEW).values()) == {(1_000, 40_000)}
-    assert set(rebuilt(engine, OLD).values()) == {(1_000, 50_000)}
+    assert set(rebuilt(engine, OLD).values()) == {(1_000, 50_000, None)}
+    assert set(rebuilt(engine, NEW).values()) == {(1_000, None, 40)}       # both numbers kept, no dollars claimed
     assert stored(engine) == before
+
+    with engine.connect() as conn:
+        evidence = dict(conn.execute(text(
+            "SELECT accession, unit_evidence FROM institutional_holdings_rebuild_quarters")).fetchall())
+    assert json.loads(evidence["A-1"])["A-1"] == {
+        "multiplier": None, "basis": "contradicted", "priced_lines": 12, "below_one": 1.0}
+    assert json.loads(evidence["A-0"])["A-0"]["basis"] == "date_and_ratios"
+    assert [row[:3] for row in rebuilder(engine).compare()["quarters"]] == [
+        ("read", "every value", 1), ("read", "no value", 1)]
 
 
 def test_an_option_line_leaves_the_share_count(engine, monkeypatch):
@@ -117,7 +127,7 @@ def test_an_option_line_leaves_the_share_count(engine, monkeypatch):
     use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), options=((cusip, "T0 CORP", 80_000, 2_000, "Put"),)))
     store(engine, NEW, NEW_FILED, 40.0, shares=3_000)
     rebuilder(engine).run()
-    assert rebuilt(engine, NEW)[ticker] == (1_000, 40_000)
+    assert rebuilt(engine, NEW)[ticker] == (1_000, 40_000, None)
 
 
 def test_an_amendment_stored_alone_gets_its_quarter_back(engine, monkeypatch):
@@ -131,28 +141,62 @@ def test_an_amendment_stored_alone_gets_its_quarter_back(engine, monkeypatch):
     assert set(rebuilt(engine, NEW)) == {*TICKERS.values(), "NEWT"}
 
 
-@pytest.mark.parametrize(("price", "value"), [(0.04, 40_000), (40.0, 40_000)])
-def test_a_text_filing_keeps_its_stored_rows_in_dollars(engine, monkeypatch, price, value):
+def test_an_amended_quarter_keeps_the_evidence_of_each_filing(engine, monkeypatch):
+    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(0.04)),
+              s.Filing("A-1N", date(2026, 3, 1), NEW, {"FXNEW0001": ("NEW CORP", 70_000, 1_000)},
+                       form="13F-HR/A", amendment_type="NEW HOLDINGS"))
+    store(engine, NEW, NEW_FILED, 0.04)
+    job = rebuilder(engine)
+    job._cusip_map._map["FXNEW0001"] = "NEWT"
+    assert job.run() == {"read": 1}
+    rows = rebuilt(engine, NEW)
+    assert rows.pop("NEWT") == (1_000, 70_000, None)
+    assert set(rows.values()) == {(1_000, None, 40)}
+    assert job.compare()["quarters"] == [("read", "some values", 1, 12, 13)]
+    with engine.connect() as conn:
+        units = json.loads(conn.execute(text("SELECT unit_evidence FROM institutional_holdings_rebuild_quarters")).scalar())
+    assert {a: u["basis"] for a, u in units.items()} == {"A-1": "contradicted", "A-1N": "date_and_ratios"}
+
+
+@pytest.mark.parametrize("price", [0.04, 40.0])
+def test_a_text_filing_keeps_its_stored_rows_as_they_are(engine, monkeypatch, price):
     use_edgar(monkeypatch, s.Filing("A-T", TEXT_FILED, TEXT, _book(40.0), infotable="missing", cover="missing"))
     store(engine, TEXT, TEXT_FILED, price)
     assert rebuilder(engine).run() == {"carried": 1}
-    assert set(rebuilt(engine, TEXT).values()) == {(1_000, value)}
+    assert set(rebuilt(engine, TEXT).values()) == {(1_000, 1_000 * price, None)}
+    assert "not verified" in outcomes(engine)["2004-12-31"][1]
 
 
-def test_what_cannot_be_read_is_named_and_gets_no_rows(engine, monkeypatch):
-    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), infotable="missing"))
+def test_a_text_filing_stored_twice_is_not_carried(engine, monkeypatch):
+    use_edgar(monkeypatch, s.Filing("A-T", TEXT_FILED, TEXT, _book(40.0), infotable="missing", cover="missing"))
+    store(engine, TEXT, TEXT_FILED, 40.0)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO institutional_holdings (cik, holder_name, ticker, shares_held, report_date, source) "
+                          "VALUES (:c, 'Old Name', 'T0', 7, :r, 'sec_13f_live')"), {"c": s.CIK_ALPHA, "r": TEXT})
+    assert rebuilder(engine).run() == {"withheld": 1}
+    assert "two holder names" in outcomes(engine)["2004-12-31"][1] and rebuilt(engine, TEXT) == {}
+
+
+@pytest.mark.parametrize(("knobs", "reason"), [
+    ({"infotable": "missing"}, "missing_infotable"),
+    ({"infotable": "truncated"}, "entry_count_mismatch"),
+    ({"cover": "missing"}, "missing_cover_page"),
+])
+def test_what_cannot_be_read_in_full_is_named_and_gets_no_rows(engine, monkeypatch, knobs, reason):
+    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), **knobs))
     store(engine, NEW, NEW_FILED, 40.0)
     store(engine, OLD, OLD_FILED, 40.0)         # EDGAR lists nothing for it
     assert rebuilder(engine).run() == {"withheld": 2}
     assert outcomes(engine) == {
-        "2025-12-31": ("withheld", "no information table could be read"),
+        "2025-12-31": ("withheld", reason),
         "2021-12-31": ("withheld", "EDGAR lists no 13F-HR for this quarter"),
     }
     assert rebuilt(engine, NEW) == rebuilt(engine, OLD) == {}
 
 
-def test_a_failed_request_is_tried_again_and_a_finished_quarter_is_not(engine, monkeypatch):
-    fake = use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), fail="503"),
+@pytest.mark.parametrize(("fail", "fail_on"), [("503", "index"), ("429", "cover"), ("timeout", "infotable")])
+def test_a_failed_request_is_tried_again_and_a_finished_quarter_is_not(engine, monkeypatch, fail, fail_on):
+    fake = use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0), fail=fail, fail_on=fail_on),
                      s.Filing("A-0", OLD_FILED, OLD, _book(0.05)))
     store(engine, NEW, NEW_FILED, 40.0)
     store(engine, OLD, OLD_FILED, 0.05)

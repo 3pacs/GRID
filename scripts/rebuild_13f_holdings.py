@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if outcomes and set(outcomes) == {"error"} else 0
 
     result = rebuild.compare()
-    print("status, unit from, filer-quarters, stored rows, rebuilt rows")
+    print("status, values, filer-quarters, stored rows, rebuilt rows")
     for row in result["quarters"]:
         print("  " + " | ".join(str(v) for v in row))
     print("status, shares, value, lines, filer-quarters")

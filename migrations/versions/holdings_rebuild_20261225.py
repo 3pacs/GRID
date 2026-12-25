@@ -6,14 +6,15 @@ Revises: journal_guard_ids_20261224
 Why
 ---
 The ``sec_13f_live`` rows of ``institutional_holdings`` were written before the
-December 2026 reader fixes: values stored in thousands, option lines added into
-shares, quarters taken from an amendment alone. ``ingestion/altdata/
+December 2026 reader fixes: values that look like thousands, option lines added
+into shares, quarters taken from an amendment alone. ``ingestion/altdata/
 rebuild_13f_holdings.py`` reads the filings again, and its rows need a place
 where they can be compared with the stored ones first.
 
 What upgrade() does
 -------------------
-Creates two empty tables. ``institutional_holdings`` is not read or changed.
+Creates two empty tables for that comparison; nothing in GRID reads them.
+``institutional_holdings`` is not read or changed.
 
 downgrade() does nothing: a filled side table is hours of EDGAR reads.
 """
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS institutional_holdings_rebuild (
     cusip        TEXT,
     shares_held  BIGINT,
     value_usd    NUMERIC,
+    reported_value NUMERIC,   -- as the filing states it, when its unit is unsettled
     filed_date   DATE,
     PRIMARY KEY (cik, report_date, ticker)
 )
@@ -48,8 +50,8 @@ CREATE TABLE IF NOT EXISTS institutional_holdings_rebuild_quarters (
     accession         TEXT,
     form              TEXT,
     filed_date        DATE,
-    value_multiplier  INTEGER,
-    unit_basis        TEXT,
+    unit_evidence     TEXT,   -- JSON: accession -> multiplier, basis, priced_lines, below_one
+    rows_without_value INTEGER NOT NULL DEFAULT 0,
     option_lines      INTEGER NOT NULL DEFAULT 0,
     unmatched_lines   INTEGER NOT NULL DEFAULT 0,
     rows_written      INTEGER NOT NULL DEFAULT 0,

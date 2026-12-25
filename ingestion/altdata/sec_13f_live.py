@@ -19,8 +19,10 @@ For each tracked filer CIK we:
    XML attachment (the structured positions list).
 3. Parse each ``<infoTable>`` entry into a dict with issuer, CUSIP,
    value, share count, and whether the line is a put or a call. The value is
-   turned into whole USD by the unit the filing's own prices show
-   (``value_unit_13f``): some managers still report thousands.
+   turned into whole USD by the unit the filing date asks for, unless the
+   filing's own value per share contradicts it (``value_unit_13f``): some
+   managers still report thousands. Such a quarter is stored without values.
+   A filing with fewer lines than its cover page counts is not stored.
 4. Resolve CUSIP -> ticker via an on-disk CUSIP map built from the
    FINRA FTD CSVs that GRID already ships in ``data/ftd_cnsfails*.csv``.
 5. Upsert rows into ``institutional_holdings`` keyed by the unique index
@@ -639,34 +641,39 @@ def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
 
 
 def fetch_infotable(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
-    """One filing's lines with ``value`` in whole USD; see :func:`read_filing_lines`."""
-    return read_filing_lines(cik, filing)[0]
+    """Download one 13F filing's lines, ``value`` in whole USD.
 
-
-def read_filing_lines(cik: str, filing: LatestFiling) -> tuple[list[dict[str, Any]], ValueUnit]:
-    """Download one 13F filing's lines and settle the unit of their values.
-
-    Every line's ``value`` is whole USD, or ``None`` when neither the filing
-    date nor the filing's own prices settle the unit (``value_unit_13f``).
+    ``value`` is ``None`` on every line when the filing's own value per share
+    contradicts the unit its date asks for (``value_unit_13f``).
     """
     lines = _fetch_reported_lines(cik, filing)
-    unit = _settled_unit(cik, filing.accession, lines, filing.filing_date)
-    return in_dollars(lines, unit), unit
+    return in_dollars(lines, _settled_unit(cik, filing.accession, lines, filing.filing_date))
 
 
 def _settled_unit(
     cik: str, accession: str, lines: list[dict[str, Any]], filing_date: date | str | None,
 ) -> ValueUnit:
-    """The unit of ``lines``, logged when the filing date alone would have been wrong."""
+    """The unit of ``lines``, logged when it stays unsettled."""
     unit = settle_value_unit(lines, _flows_13f._13f_value_multiplier(filing_date))
-    if lines and unit.basis in ("prices", "unsettled"):
+    if lines and unit.multiplier is None:
         log.warning(
-            "13F CIK={c}: {a} filed={f} {w} ({b:.0%} of {n} share lines are under 1 a share)",
-            c=cik, a=accession, f=filing_date, b=unit.below_one or 0.0, n=unit.priced_lines,
-            w=("has values of an unknown unit, so none is stored" if unit.multiplier is None
-               else f"reports values in {'thousands' if unit.multiplier == 1000 else 'dollars'}, against its date"),
+            "13F CIK={c}: the value unit of {a} filed={f} is unsettled ({w}: {b:.0%} of {n} share lines are "
+            "under 1 a share), so no value is stored",
+            c=cik, a=accession, f=filing_date, w=unit.basis, b=unit.below_one or 0.0, n=unit.priced_lines,
         )
     return unit
+
+
+def _lines_counted_by_cover(cik: str, filing: LatestFiling) -> int | None:
+    """``tableEntryTotal`` of the filing's cover page, ``None`` when it cannot be read."""
+    url = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{filing.accession.replace('-', '')}/{_flows_13f._13F_COVER_DOCUMENT}"
+    time.sleep(_EDGAR_RATE_DELAY)
+    try:
+        cover = _flows_13f._parse_13f_cover(_get_bytes(url))
+    except Exception as exc:
+        log.warning("13F CIK={c}: no cover page for {a}: {e}", c=cik, a=filing.accession, e=str(exc))
+        return None
+    return _flows_13f._parse_nonneg_int(cover.get("tableEntryTotal"))
 
 
 def _fetch_reported_lines(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
@@ -717,7 +724,7 @@ def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]
     2. Otherwise probe any non-``primary_doc`` XML in the directory and
        keep the first one whose root contains an ``<infoTable>`` child.
 
-    ``value`` is as reported; :func:`read_filing_lines` settles its unit.
+    ``value`` is as reported; :func:`fetch_infotable` settles its unit.
     """
     acc_nodash = filing.accession.replace("-", "")
     base = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{acc_nodash}"
@@ -866,8 +873,8 @@ class FilerResult:
             amendments could not be settled. A new quarter stays unknown and a
             stored one keeps its rows, so the next run tries it again.
         option_lines: Put and call lines left out of those filings' rows.
-        unpriced: Quarters stored with shares and no value, because the unit of
-            the filing's values could not be settled.
+        unpriced: One line per quarter stored with rows that have shares and no
+            value, because the value unit of a filing is unsettled.
     """
 
     filer: Filer
@@ -893,13 +900,15 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
     reads each filing with proof that it is complete. Only those EDGAR reads
     are used here, so no source row is resolved and nothing is stored.
 
-    It scales values by the filing date alone. Here each filing's values take
-    the unit its own prices show, before a supplement is compared with or added
-    to the filing it supplements: the two can be in different units.
+    It scales values by the filing date alone. Here each filing's value unit is
+    checked first (``value_unit_13f``), before a supplement is compared with or
+    added to the filing it supplements: one can be settled and the other not.
+
+    ``units`` keeps the unit found for each accession read.
     """
 
     def __init__(self) -> None:
-        pass
+        self.units: dict[str, ValueUnit] = {}
 
     def _fetch_13f_filing(self, cik: str, filing: dict[str, Any]) -> _flows_13f.FilingSnapshot:
         snapshot = super()._fetch_13f_filing(cik, filing)
@@ -910,9 +919,29 @@ class _FilingReader(_flows_13f.InstitutionalFlowsPuller):
             for h in snapshot.holdings
         ]
         unit = _settled_unit(cik, snapshot.accession, reported, filing.get("filing_date"))
+        self.units[snapshot.accession] = unit
         for holding, line in zip(snapshot.holdings, in_dollars(reported, unit)):
             holding["value_usd"], holding["value_multiplier"] = line["value"], unit.multiplier
+            holding["unsettled_value"] = line.get("reported_value")
         return snapshot
+
+    def read_in_full(self, cik: str, entry: dict[str, Any]) -> list[dict[str, Any]] | str:
+        """The filing's lines, or why it could not be read in full (cover page, period, line count)."""
+        snapshot = self._read_filing_snapshot(cik, entry)
+        if not snapshot.complete:
+            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
+        return [
+            {
+                "name_of_issuer": h["name"],
+                "cusip": h["cusip"].upper(),
+                "value": h["value_usd"],
+                "reported_value": h.get("unsettled_value"),
+                "shares": _flows_13f._parse_share_count(h.get("shares")),
+                "share_type": h.get("share_type", ""),
+                "put_call": h.get("put_call"),
+            }
+            for h in snapshot.holdings
+        ]
 
 
 class SEC13FLiveIngestor:
@@ -1019,7 +1048,7 @@ class SEC13FLiveIngestor:
 
     def _read_amended_quarter(
         self, cik: str, filing: LatestFiling, covers: dict[str, tuple[str | None, str, date | None]],
-        stored_filed: date | None = None,
+        stored_filed: date | None = None, reader: _FilingReader | None = None,
     ) -> tuple[LatestFiling, list[dict[str, Any]]] | str | None:
         """``(standing filing, its full positions)``, or why the quarter is unknown.
 
@@ -1038,9 +1067,10 @@ class SEC13FLiveIngestor:
 
         ``stored_filed`` is the filing date of a quarter already stored. The
         answer is ``None`` when, once the covers have named their quarters, no
-        amendment of this one is later than that.
+        amendment of this one is later than that. ``reader`` lets a caller see
+        the value unit of each filing read.
         """
-        reader = _FilingReader()
+        reader = reader or _FilingReader()
 
         def cover(entry: dict[str, Any], report_date: date | None) -> tuple[str | None, str, date | None]:
             return self._cover(cik, entry["accession"], covers, report_date)
@@ -1056,7 +1086,8 @@ class SEC13FLiveIngestor:
             return None
         if not any(e["is_amendment"] for e in entries):
             time.sleep(_EDGAR_RATE_DELAY)
-            return filing, fetch_infotable(cik, filing)
+            lines = reader.read_in_full(cik, _index_entry(filing))
+            return lines if isinstance(lines, str) else (filing, lines)
         for entry in entries:
             if entry["is_amendment"]:
                 entry["amendment_type"], how, _period = cover(entry, filing.report_date)
@@ -1070,26 +1101,16 @@ class SEC13FLiveIngestor:
         if standing.get("amendment_classification") == _flows_13f.UNCLASSIFIED_AMENDMENT:
             return f"{selected[0]['accession']} unclassified amendment: {selected[0]['classification_reason']}"
         time.sleep(_EDGAR_RATE_DELAY)
-        snapshot = reader._read_filing_snapshot(cik, standing)
-        if not snapshot.complete:
-            return str(snapshot.evidence.get("supplement_reason") or snapshot.status)
+        lines = reader.read_in_full(cik, standing)
+        if isinstance(lines, str):
+            return lines
         settled = LatestFiling(
             accession=standing["accession"],
             filing_date=date.fromisoformat(standing["filing_date"]),
             report_date=filing.report_date,
             form=standing["form"],
         )
-        return settled, [
-            {
-                "name_of_issuer": h["name"],
-                "cusip": h["cusip"].upper(),
-                "value": h["value_usd"],
-                "shares": _flows_13f._parse_share_count(h.get("shares")),
-                "share_type": h.get("share_type", ""),
-                "put_call": h.get("put_call"),
-            }
-            for h in snapshot.holdings
-        ]
+        return settled, lines
 
     def _known_report_dates(self, filer: Filer) -> set[date]:
         """``report_date``s already on file for this filer's ``sec_13f_live`` rows.
@@ -1234,6 +1255,13 @@ class SEC13FLiveIngestor:
             else:
                 time.sleep(_EDGAR_RATE_DELAY)
                 positions = fetch_infotable(filer.cik, filing)
+                counted = _lines_counted_by_cover(filer.cik, filing) if positions else 0
+                if len(positions) != counted:
+                    why = (f"{filing.accession} read {len(positions)} lines, its cover page counts "
+                           f"{'unknown' if counted is None else counted}")
+                    log.warning("13F CIK={c}: withholding report={r} ({w})", c=filer.cik, r=filing.report_date, w=why)
+                    withheld.append(f"{filing.report_date}: {why}")
+                    continue
             # An option line states the underlying's CUSIP, shares and value.
             # The table cannot say that a row is an option, so it is left out.
             shares = [pos for pos in positions if not pos.get("put_call")]
@@ -1271,8 +1299,9 @@ class SEC13FLiveIngestor:
                 )
 
             written = self._upsert_positions(filer, filing, matched)
-            if written and all(pos.get("value") is None for pos, _ticker in matched):
-                unpriced.append(f"{filing.report_date}: {filing.accession}")
+            missing = {ticker for pos, ticker in matched if pos.get("value") is None}
+            if written and missing:
+                unpriced.append(f"{filing.report_date}: {len(missing)} of {written} rows ({filing.accession})")
             rows_written += written
             last_filing = filing
 
@@ -1344,7 +1373,10 @@ class SEC13FLiveIngestor:
                 },
             )
             bucket["shares"] += int(pos.get("shares") or 0)
-            bucket["value_usd"] += int(pos.get("value") or 0)
+            if pos.get("value") is None or bucket["value_usd"] is None:
+                bucket["value_usd"] = None      # a sum with an unknown part is unknown
+            else:
+                bucket["value_usd"] += int(pos["value"])
 
         if not agg:
             return 0

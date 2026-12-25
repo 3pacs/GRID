@@ -204,26 +204,56 @@ def _book(price: float, lines: int = 12) -> list[dict]:
             for i in range(lines)]
 
 
-def test_a_filer_still_reporting_thousands_after_the_cut_over_is_scaled():
-    """Twelve filers had $40 stocks stored at 4 cents a share, up to the June 2026 quarter."""
-    with patch.object(m, "_fetch_infotable_edgartools", return_value=_book(0.04)):
-        lines, unit = m.read_filing_lines("1067983", _FILING)
-    assert {line["value"] for line in lines} == {40_000}
-    assert (unit.multiplier, unit.basis) == (1000, "prices")
+@pytest.mark.parametrize(("filed", "price"), [
+    (date(2026, 8, 14), 0.40),      # a book of 40 cent stocks, or a $400 one in thousands
+    (date(2022, 11, 14), 1.5),      # a book of $1,500 stocks in thousands, or a $1.50 one
+])
+def test_value_per_share_alone_never_changes_the_unit(filed, price):
+    """It objects, and then no dollars are stored: both readings fit the same numbers."""
+    filing = m.LatestFiling(accession="A-1", filing_date=filed, report_date=date(2026, 6, 30), form="13F-HR")
+    with patch.object(m, "_fetch_infotable_edgartools", return_value=_book(price, lines=500)), patch.object(
+        m, "_fetch_infotable_raw", return_value=_book(price, lines=500)
+    ):
+        lines = m.fetch_infotable("1067983", filing)
+    assert {(line["shares"], line["value"], line["reported_value"]) for line in lines} == {(1_000, None, int(1_000 * price))}
+
+
+def _ingest(engine, monkeypatch, lines: list[dict], counted: int | None) -> m.FilerResult:
+    monkeypatch.setattr(m, "list_recent_13f_filings", lambda _cik: [_FILING])
+    monkeypatch.setattr(m, "_fetch_infotable_edgartools", lambda _filing: lines)
+    monkeypatch.setattr(m, "_lines_counted_by_cover", lambda _cik, _filing: counted)
+    monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
+    cusips = m.CusipTickerMap(data_dirs=[])
+    cusips._map = {f"{i:09d}": f"T{i}" for i in range(12)}
+    (result,) = m.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[m.Filer("one", "42", "One LLC")])
+    return result
+
+
+def _rows(engine) -> list[tuple]:
+    with engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(text("SELECT shares_held, value_usd FROM institutional_holdings"))]
 
 
 def test_an_unsettled_unit_stores_the_shares_and_no_value(holdings_engine, monkeypatch):
-    filer = m.Filer("few", "42", "Few Lines LLC")
-    monkeypatch.setattr(m, "list_recent_13f_filings", lambda _cik: [_FILING])
-    monkeypatch.setattr(m, "_fetch_infotable_edgartools", lambda _filing: _book(0.04, lines=3))
-    monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
-    cusips = m.CusipTickerMap(data_dirs=[])
-    cusips._map = {f"{i:09d}": f"T{i}" for i in range(3)}
-    (result,) = m.SEC13FLiveIngestor(engine=holdings_engine, cusip_map=cusips).run(filers=[filer])
-    with holdings_engine.connect() as conn:
-        rows = conn.execute(text("SELECT shares_held, value_usd FROM institutional_holdings WHERE cik = '42'")).fetchall()
-    assert [tuple(row) for row in rows] == [(1_000, None)] * 3
-    assert result.status == "ok" and result.unpriced == [f"{_FILING.report_date}: {_FILING.accession}"]
+    result = _ingest(holdings_engine, monkeypatch, _book(0.04), 12)
+    assert _rows(holdings_engine) == [(1_000, None)] * 12
+    assert result.status == "ok"
+    assert result.unpriced == [f"{_FILING.report_date}: 12 of 12 rows ({_FILING.accession})"]
+
+
+@pytest.mark.parametrize("counted", [13, None])
+def test_a_filing_not_read_in_full_is_withheld(holdings_engine, monkeypatch, counted):
+    result = _ingest(holdings_engine, monkeypatch, _book(40.0), counted)
+    assert _rows(holdings_engine) == []
+    assert result.status == "withheld" and "read 12 lines" in result.withheld[0]
+
+
+def test_a_position_with_an_unknown_part_has_no_value(holdings_engine, monkeypatch):
+    lines = _book(40.0)
+    lines.append({**lines[0], "value": None})
+    result = _ingest(holdings_engine, monkeypatch, lines, 13)
+    assert sorted(_rows(holdings_engine), key=str) == sorted([(2_000, None), *[(1_000, 40_000)] * 11], key=str)
+    assert "1 of 12 rows" in result.unpriced[0]
 
 
 def test_an_edgartools_without_the_reported_values_is_not_used():
@@ -602,6 +632,7 @@ def test_process_filer_backfills_every_missed_quarter(holdings_engine, monkeypat
         return [{"cusip": "037833100", "value": 10, "shares": 1}]
 
     monkeypatch.setattr(m, "fetch_infotable", fake_fetch)
+    monkeypatch.setattr(m, "_lines_counted_by_cover", lambda _cik, _filing: 1)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
@@ -662,6 +693,7 @@ def test_process_filer_sleeps_before_every_infotable_fetch(holdings_engine, monk
         return [{"cusip": "037833100", "value": 10, "shares": 1}]
 
     monkeypatch.setattr(m, "fetch_infotable", fake_fetch)
+    monkeypatch.setattr(m, "_lines_counted_by_cover", lambda _cik, _filing: 1)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])

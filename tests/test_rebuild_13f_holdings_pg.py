@@ -35,12 +35,12 @@ def test_the_comparison_says_what_was_wrong_with_the_stored_rows(engine, monkeyp
     option = ("FXCO00000", "T0 CORP", 80_000, 2_000, "Put")
     shared.use_edgar(
         monkeypatch,
-        s.Filing("A-1", shared.NEW_FILED, shared.NEW, shared._book(0.04)),                  # stored as dollars
+        s.Filing("A-1", shared.NEW_FILED, shared.NEW, shared._book(0.04)),                  # unit unsettled
         s.Filing("A-0", shared.OLD_FILED, shared.OLD, shared._book(0.05), options=(option,)),
         s.Filing("A-T", shared.TEXT_FILED, shared.TEXT, {}, infotable="missing", cover="missing"),
     )
     shared.store(engine, shared.NEW, shared.NEW_FILED, 0.04)
-    shared.store(engine, shared.OLD, shared.OLD_FILED, 50.0)
+    shared.store(engine, shared.OLD, shared.OLD_FILED, 0.05)                                 # stored as dollars
     shared.store(engine, shared.TEXT, shared.TEXT_FILED, 40.0)
     with engine.begin() as conn:        # the option was added into one stored row; one row is gone from the filing
         conn.execute(text("UPDATE institutional_holdings SET shares_held = 3000 WHERE ticker = 'T0' AND report_date = :r"),
@@ -56,9 +56,9 @@ def test_the_comparison_says_what_was_wrong_with_the_stored_rows(engine, monkeyp
 
     found = {(status, shares, value): (lines, quarters) for status, shares, value, lines, quarters in job.compare()["lines"]}
     assert found == {
-        ("read", "same shares", "value was 1,000 times too small"): (12, 1),
-        ("read", "same shares", "same value"): (10, 1),
-        ("read", "shares differ", "same value"): (1, 1),
+        ("read", "same shares", "one value unknown"): (12, 1),
+        ("read", "same shares", "rebuilt value is 1,000 times larger"): (10, 1),
+        ("read", "shares differ", "rebuilt value is 1,000 times larger"): (1, 1),
         ("read", "only stored", "-"): (1, 1),
         ("read", "only rebuilt", "-"): (1, 1),
         ("carried", "same shares", "same value"): (12, 1),
