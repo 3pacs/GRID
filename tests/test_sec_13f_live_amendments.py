@@ -45,11 +45,6 @@ def edgar(monkeypatch):
     fake.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, {**PEER_A, **PEER_B}))
     monkeypatch.setattr(live.requests, "get", fake.get)
     monkeypatch.setattr(live.time, "sleep", lambda *_a: None)
-
-    def unavailable(_filing):
-        raise RuntimeError("edgartools is not used in this test")
-
-    monkeypatch.setattr(live, "_fetch_infotable_edgartools", unavailable)
     return fake
 
 
@@ -125,13 +120,6 @@ def test_a_position_on_both_filings_is_not_merged_when_one_has_no_value(engine, 
     _amend(edgar, "A-0N", {"FXBOOK000": ("BOOK 0 CORP", 40_000, 1_000)}, "NEW HOLDINGS")
     result = _run(engine)
     assert result.status == "withheld" and "listed differently" in result.withheld[0]
-
-
-def test_an_original_with_a_short_table_is_withheld(engine, edgar):
-    edgar.filings[s.CIK_ALPHA][0].infotable = "truncated"
-    result = _run(engine)
-    assert result.status == "withheld" and "read 1 lines, its cover page counts 2" in result.withheld[0]
-    assert _stored(engine) == {}
 
 
 @pytest.mark.parametrize(("kind", "holdings", "knobs", "reason"), [

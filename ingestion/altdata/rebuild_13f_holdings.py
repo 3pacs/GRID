@@ -240,7 +240,7 @@ class HoldingsRebuild:
     def _read(self, cik: str, filing: live.LatestFiling, covers: dict[str, Any]) -> QuarterOutcome:
         reader = live._FilingReader()
         if filing.quarter_filings:
-            settled = self._writer._read_amended_quarter(cik, filing, covers, reader=reader)
+            settled = self._writer._read_amended_quarter(cik, filing, covers, None, reader)
             if isinstance(settled, tuple):
                 filing, lines = settled
             else:

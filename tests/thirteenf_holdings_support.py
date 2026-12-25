@@ -58,6 +58,8 @@ class Filing:
     cover: str = "ok"  # "ok" | "missing" | "malformed"
     amendment_type: str = "RESTATEMENT"  # what the cover page says for a /A form
     cover_entry_total: int | None = None  # override the cover's tableEntryTotal
+    cover_report_date: date | None = None  # the cover names another quarter than the index
+    cover_form: str | None = None  # the cover names another form than the index
     # Transient failure on this filing's documents: "429" | "503" | "timeout",
     # on "index" (index.json), "cover" (primary_doc.xml) or "infotable".
     fail: str | None = None
@@ -166,14 +168,15 @@ def _cover_date(d: date) -> str:
 
 def _cover_xml(f: Filing) -> bytes:
     is_amendment = f.form.endswith("/A")
+    period = _cover_date(f.cover_report_date or f.report_date)
     total = len(f.holdings) + len(f.options) if f.cover_entry_total is None else f.cover_entry_total
     amendment = (f"<amendmentInfo><amendmentType>{f.amendment_type}</amendmentType></amendmentInfo>"
                  if is_amendment else "")
     return (
         f'<edgarSubmission xmlns="{COVER_NS}" xmlns:com="http://www.sec.gov/edgar/common">'
-        f"<headerData><submissionType>{f.form}</submissionType>"
-        f"<filerInfo><periodOfReport>{_cover_date(f.report_date)}</periodOfReport></filerInfo></headerData>"
-        f"<formData><coverPage><reportCalendarOrQuarter>{_cover_date(f.report_date)}</reportCalendarOrQuarter>"
+        f"<headerData><submissionType>{f.cover_form or f.form}</submissionType>"
+        f"<filerInfo><periodOfReport>{period}</periodOfReport></filerInfo></headerData>"
+        f"<formData><coverPage><reportCalendarOrQuarter>{period}</reportCalendarOrQuarter>"
         f"<isAmendment>{'true' if is_amendment else 'false'}</isAmendment>{amendment}</coverPage>"
         f"<summaryPage><otherIncludedManagersCount>0</otherIncludedManagersCount>"
         f"<tableEntryTotal>{total}</tableEntryTotal>"

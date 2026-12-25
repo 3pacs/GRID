@@ -77,7 +77,6 @@ def use_edgar(monkeypatch, *filings: s.Filing) -> s.FakeEdgar:
         fake.add(s.CIK_ALPHA, filing)
     monkeypatch.setattr(live.requests, "get", fake.get)
     monkeypatch.setattr(live.time, "sleep", lambda *_a: None)
-    monkeypatch.setattr(live, "_fetch_infotable_edgartools", lambda _filing: [])
     monkeypatch.setattr(live, "filer_by_cik", lambda cik: FILER if cik == s.CIK_ALPHA else None)
     return fake
 

@@ -22,7 +22,10 @@ For each tracked filer CIK we:
    turned into whole USD by the unit the filing date asks for, unless the
    filing's own value per share contradicts it (``value_unit_13f``): some
    managers still report thousands. Such a quarter is stored without values.
-   A filing with fewer lines than its cover page counts is not stored.
+   A filing is stored only when it was read in full: its cover page must
+   parse, name the same quarter and form, and count exactly the lines read.
+   One reader does this for every quarter, amended or not (``_FilingReader``,
+   the ETF-flows 13F writer's).
 4. Resolve CUSIP -> ticker via an on-disk CUSIP map built from the
    FINRA FTD CSVs that GRID already ships in ``data/ftd_cnsfails*.csv``.
 5. Upsert rows into ``institutional_holdings`` keyed by the unique index
@@ -51,14 +54,12 @@ from __future__ import annotations
 import csv
 import glob
 import os
-import threading
 import time
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
 from datetime import date
 from datetime import datetime as _datetime
 from itertools import chain
-from typing import Any, Callable, Iterable, Iterator, TypeVar
+from typing import Any, Iterable, Iterator
 
 import requests
 from loguru import logger as log
@@ -71,7 +72,6 @@ from ingestion.altdata.value_unit_13f import ValueUnit, in_dollars, settle_value
 # ── SEC EDGAR HTTP config ─────────────────────────────────────────────────────
 
 _EDGAR_SUBMISSIONS_URL: str = "https://data.sec.gov/submissions/CIK{cik}.json"
-_EDGAR_ARCHIVE_BASE: str = "https://www.sec.gov/Archives/edgar/data"
 
 # The SEC requires a UA with contact info. Matches institutional_flows.py.
 _EDGAR_HEADERS: dict[str, str] = {
@@ -88,107 +88,6 @@ _EDGAR_RATE_DELAY: float = 0.15
 # submissions index is fetched anyway. A pending amendment costs 2 requests
 # for its cover page and about 3 for each filing the quarter is made of.
 _AMENDMENT_RECHECK_QUARTERS: int = 4
-
-# edgartools identity. The SEC requires a contact UA; edgartools enforces this
-# globally via set_identity(). We mirror the UA used for the raw-HTTP fallback
-# so both code paths present the same identity to EDGAR.
-_EDGAR_IDENTITY: str = os.environ.get(
-    "SEC_USER_AGENT", "GRID-Research research@grid.local"
-)
-_identity_set: bool = False
-
-
-def _ensure_identity() -> None:
-    """Set the edgartools global identity exactly once per process."""
-    global _identity_set
-    if _identity_set:
-        return
-    from edgar import set_identity
-
-    set_identity(_EDGAR_IDENTITY)
-    _identity_set = True
-
-
-# ── edgartools HTTP/2 deadlock guard ─────────────────────────────────────────
-#
-# edgartools's HTTP layer (httpxthrottlecache) auto-enables HTTP/2 whenever the
-# optional `h2` package happens to be importable -- no opt-in required
-# (httpxthrottlecache/httpxclientmanager.py: `HTTP2 = importlib.util.find_spec
-# ("h2") is not None`, used as the default for httpx_params["http2"]). That
-# HTTP/2 path deadlocked repeatedly in prod fetching 13F infotables:
-# faulthandler showed the main thread permanently blocked in
-# httpcore/_sync/http2.py:131 acquiring a stream-allocation lock that takes no
-# timeout of its own (pyrate_limiter's asyncio rate-limit bucket thread was
-# still alive, so it was not a process-wide hang -- just this one call, forever).
-#
-# edgartools's public `configure_http()` has no `http2` parameter, so there is
-# no supported way to ask for HTTP/1.1. We flip the same private knob
-# `configure_http()` itself mutates (`edgar.httpclient.HTTP_MGR.httpx_params`)
-# and recreate the client the same way it does when a setting changes.
-_http1_forced: bool = False
-
-
-def _ensure_http1_transport() -> None:
-    """Force edgartools's shared HTTP client onto HTTP/1.1, once per process.
-
-    HTTP/1.1 has no stream-multiplexing lock, so the httpcore deadlock class
-    described above cannot occur on this transport.
-    """
-    global _http1_forced
-    if _http1_forced:
-        return
-    from edgar import httpclient as _edgar_httpclient
-
-    _edgar_httpclient.HTTP_MGR.httpx_params["http2"] = False
-    if _edgar_httpclient.HTTP_MGR._client is not None:
-        _edgar_httpclient.HTTP_MGR._client.close()
-        _edgar_httpclient.HTTP_MGR._client = None
-    _http1_forced = True
-
-
-_T = TypeVar("_T")
-
-# Hard ceiling on the whole edgartools attempt (resolve + fetch + parse), not
-# just one HTTP request. Belt-and-suspenders alongside _ensure_http1_transport:
-# httpcore's lock.acquire() that deadlocked in prod takes no timeout of its
-# own, so no request-level timeout (edgartools's or httpx's default) can ever
-# catch it -- disabling HTTP/2 removes that specific lock, but nothing rules
-# out edgartools hanging some other way in the future, so every attempt is
-# still capped from the outside.
-_EDGARTOOLS_FETCH_TIMEOUT: float = 45.0
-
-
-def _call_with_timeout(fn: Callable[..., _T], *args: Any, timeout: float, **kwargs: Any) -> _T:
-    """Run ``fn(*args, **kwargs)`` with a hard wall-clock timeout.
-
-    A genuine deadlock (like the httpcore lock above) never raises, so
-    ``except Exception`` around a direct call cannot catch it -- there is
-    nothing to catch, the call just never returns. Running it on a daemon
-    thread and bounding it with ``Thread.join(timeout=)`` is the only way to
-    cap a call we cannot make well-behaved from the outside: on timeout we
-    raise ``TimeoutError`` (the caller treats this exactly like any other
-    edgartools failure) and abandon the thread. It is daemonic, so a thread
-    that stays stuck forever never blocks process exit.
-    """
-    result: list[_T] = []
-    error: list[BaseException] = []
-
-    def _run() -> None:
-        try:
-            result.append(fn(*args, **kwargs))
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread below
-            error.append(exc)
-
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    thread.join(timeout)
-    if thread.is_alive():
-        name = getattr(fn, "__name__", repr(fn))
-        raise TimeoutError(f"{name} did not return within {timeout}s")
-    if error:
-        raise error[0]
-    return result[0]
-
 
 # ── Filer universe ────────────────────────────────────────────────────────────
 #
@@ -314,69 +213,6 @@ class CusipTickerMap:
         return len(self._map)
 
 
-# ── 13F XML parsing ──────────────────────────────────────────────────────────
-
-
-def _strip_ns(tag: str) -> str:
-    """Drop ``{namespace}`` from an XML element tag."""
-    return tag.split("}", 1)[1] if "}" in tag else tag
-
-
-def parse_infotable_xml(xml_bytes: bytes) -> list[dict[str, Any]]:
-    """Parse 13F ``informationtable.xml`` into position dicts.
-
-    The schema uses a namespace ``http://www.sec.gov/edgar/document/thirteenf/informationtable``
-    but older filings used ``http://www.sec.gov/document/thirteenf``. We
-    iterate namespace-agnostically via local-name matching.
-
-    Parameters:
-        xml_bytes: Raw XML document bytes.
-
-    Returns:
-        A list of dicts, one per ``<infoTable>`` entry, with keys:
-        ``name_of_issuer``, ``cusip``, ``value`` (as the filing reports it),
-        ``shares``, ``share_type``, and ``put_call`` on an option line.
-    """
-    try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError as exc:
-        log.warning("13F XML parse error: {e}", e=str(exc))
-        return []
-
-    positions: list[dict[str, Any]] = []
-    for entry in root.iter():
-        if _strip_ns(entry.tag) != "infoTable":
-            continue
-
-        row: dict[str, Any] = {}
-        for child in entry.iter():
-            tag = _strip_ns(child.tag)
-            text_val = (child.text or "").strip() if child.text else ""
-            if tag == "nameOfIssuer":
-                row["name_of_issuer"] = text_val
-            elif tag == "cusip":
-                row["cusip"] = text_val.upper()
-            elif tag == "value":
-                try:
-                    row["value"] = round(float(text_val))
-                except (ValueError, TypeError):
-                    row["value"] = None
-            elif tag == "sshPrnamt":
-                try:
-                    row["shares"] = int(float(text_val))
-                except (ValueError, TypeError):
-                    row["shares"] = None
-            elif tag == "sshPrnamtType":
-                row["share_type"] = text_val
-            elif tag == "putCall" and text_val:
-                row["put_call"] = text_val
-
-        if row.get("cusip") and row.get("name_of_issuer"):
-            positions.append(row)
-
-    return positions
-
-
 # ── Filing discovery + download ──────────────────────────────────────────────
 
 
@@ -385,13 +221,6 @@ def _get_json(url: str) -> dict[str, Any]:
     resp = requests.get(url, headers=_EDGAR_HEADERS, timeout=_REQUEST_TIMEOUT)
     resp.raise_for_status()
     return resp.json()
-
-
-def _get_bytes(url: str) -> bytes:
-    """Fetch raw bytes from EDGAR."""
-    resp = requests.get(url, headers=_EDGAR_HEADERS, timeout=_REQUEST_TIMEOUT)
-    resp.raise_for_status()
-    return resp.content
 
 
 @dataclass(frozen=True)
@@ -547,109 +376,6 @@ def find_latest_13f(cik: str) -> LatestFiling | None:
     return filings[0] if filings else None
 
 
-_PUT_CALL_COLUMNS: tuple[str, ...] = ("PutCall", "put_call")
-
-
-def _infotable_df_to_positions(df: Any) -> list[dict[str, Any]]:
-    """Convert an edgartools 13F infotable DataFrame into position dicts.
-
-    edgartools returns one row per ``<infoTable>`` entry. Column names
-    differ across edgartools major versions (4.x emits lower-case
-    ``value``/``cusip``; 5.x emits ``Value``/``Cusip``), so we resolve
-    every column case-insensitively to stay version-tolerant.
-
-    Parameters:
-        df: A pandas DataFrame as produced by ``ThirteenF.raw_infotable``.
-
-    Returns:
-        Position dicts matching :func:`parse_infotable_xml`'s output shape:
-        ``name_of_issuer``, ``cusip``, ``value`` (in the table's own unit),
-        ``shares``, ``share_type``, and ``put_call`` on an option line.
-    """
-    cols = {str(c).lower(): c for c in df.columns}
-
-    def pick(*names: str) -> str | None:
-        for n in names:
-            hit = cols.get(n.lower())
-            if hit is not None:
-                return hit
-        return None
-
-    issuer_c = pick("Issuer", "nameOfIssuer", "name_of_issuer")
-    cusip_c = pick("Cusip", "cusip")
-    value_c = pick("Value", "value")
-    shares_c = pick("SharesPrnAmount", "sshPrnamt", "shares")
-    type_c = pick("Type", "SharesPrnType", "sshPrnamtType", "share_type")
-    put_call_c = pick(*_PUT_CALL_COLUMNS)
-
-    def as_int(val: Any) -> int | None:
-        try:
-            if val is None:
-                return None
-            return int(float(val))
-        except (ValueError, TypeError):
-            return None
-
-    positions: list[dict[str, Any]] = []
-    for record in df.to_dict("records"):
-        cusip = str(record.get(cusip_c) or "").strip().upper() if cusip_c else ""
-        issuer = str(record.get(issuer_c) or "").strip() if issuer_c else ""
-        if not cusip or not issuer:
-            continue
-        position = {
-            "name_of_issuer": issuer,
-            "cusip": cusip,
-            "value": as_int(record.get(value_c)) if value_c else None,
-            "shares": as_int(record.get(shares_c)) if shares_c else None,
-            "share_type": (
-                str(record.get(type_c) or "").strip() if type_c else ""
-            ),
-        }
-        put_call = record.get(put_call_c) if put_call_c else None
-        if isinstance(put_call, str) and put_call.strip():   # None and NaN mean shares
-            position["put_call"] = put_call.strip()
-        positions.append(position)
-    return positions
-
-
-def _fetch_infotable_edgartools(filing: LatestFiling) -> list[dict[str, Any]]:
-    """Parse a 13F infotable via edgartools.
-
-    Resolves the filing by accession number and reads the already-parsed
-    ``raw_infotable`` DataFrame, replacing the manual ``index.json`` directory
-    walk and namespace-agnostic XML parsing of the raw path. ``raw_infotable``
-    holds the values as reported. ``infotable`` is not used: depending on the
-    edgartools version its values are scaled, unscaled, or scaled by a rule
-    that is not ours. Raises on any failure, a version without
-    ``raw_infotable`` included, so the caller can fall back to the raw path.
-    """
-    _ensure_identity()
-    _ensure_http1_transport()
-    from edgar import find
-
-    resolved = find(filing.accession)
-    thirteenf = resolved.obj() if hasattr(resolved, "obj") else resolved
-    if not hasattr(thirteenf, "raw_infotable"):
-        raise ValueError("edgartools has no raw_infotable, so the unit of its values is unknown")
-    table = thirteenf.raw_infotable
-    if table is None or getattr(table, "empty", False):
-        return []
-    if not {str(c).lower() for c in table.columns} & {c.lower() for c in _PUT_CALL_COLUMNS}:
-        # Without it an option line reads as shares; the raw XML does say.
-        raise ValueError("edgartools infotable has no put/call column")
-    return _infotable_df_to_positions(table)
-
-
-def fetch_infotable(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
-    """Download one 13F filing's lines, ``value`` in whole USD.
-
-    ``value`` is ``None`` on every line when the filing's own value per share
-    contradicts the unit its date asks for (``value_unit_13f``).
-    """
-    lines = _fetch_reported_lines(cik, filing)
-    return in_dollars(lines, _settled_unit(cik, filing.accession, lines, filing.filing_date))
-
-
 def _settled_unit(
     cik: str, accession: str, lines: list[dict[str, Any]], filing_date: date | str | None,
 ) -> ValueUnit:
@@ -662,116 +388,6 @@ def _settled_unit(
             c=cik, a=accession, f=filing_date, w=unit.basis, b=unit.below_one or 0.0, n=unit.priced_lines,
         )
     return unit
-
-
-def _lines_counted_by_cover(cik: str, filing: LatestFiling) -> int | None:
-    """``tableEntryTotal`` of the filing's cover page, ``None`` when it cannot be read."""
-    url = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{filing.accession.replace('-', '')}/{_flows_13f._13F_COVER_DOCUMENT}"
-    time.sleep(_EDGAR_RATE_DELAY)
-    try:
-        cover = _flows_13f._parse_13f_cover(_get_bytes(url))
-    except Exception as exc:
-        log.warning("13F CIK={c}: no cover page for {a}: {e}", c=cik, a=filing.accession, e=str(exc))
-        return None
-    return _flows_13f._parse_nonneg_int(cover.get("tableEntryTotal"))
-
-
-def _fetch_reported_lines(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
-    """Download and parse the infotable for a specific 13F filing, values as reported.
-
-    Primary path uses edgartools, which resolves the filing and parses the
-    structured positions table for us. If edgartools is unavailable, errors
-    (e.g. an API change or transient resolution failure), or does not return
-    within ``_EDGARTOOLS_FETCH_TIMEOUT`` seconds (it deadlocked repeatedly in
-    prod on an httpcore HTTP/2 lock -- see ``_ensure_http1_transport`` /
-    ``_call_with_timeout``), we fall back to the raw-HTTP path in
-    :func:`_fetch_infotable_raw`, so a live pull never loses data or hangs
-    forever over a library hiccup.
-
-    A filing made before 2023-01-03 is read from the raw XML only. edgartools
-    also reads the text tables older filings have, but its text parser leaves
-    the put/call column blank, so an option there would pass for shares.
-    """
-    if _flows_13f._13f_value_multiplier(filing.filing_date) != 1:
-        return _fetch_infotable_raw(cik, filing)
-    try:
-        positions = _call_with_timeout(
-            _fetch_infotable_edgartools, filing, timeout=_EDGARTOOLS_FETCH_TIMEOUT
-        )
-        if positions:
-            return positions
-        log.debug(
-            "edgartools returned no positions for {a}; trying raw path",
-            a=filing.accession,
-        )
-    except Exception as exc:
-        log.warning(
-            "edgartools 13F parse failed for {a}; falling back to raw XML: {e}",
-            a=filing.accession,
-            e=str(exc),
-        )
-    return _fetch_infotable_raw(cik, filing)
-
-
-def _fetch_infotable_raw(cik: str, filing: LatestFiling) -> list[dict[str, Any]]:
-    """Raw-HTTP fallback: walk ``index.json`` and parse the infotable XML.
-
-    Many modern 13F filings use randomised filenames (e.g. ``50240.xml``)
-    rather than the canonical ``informationtable.xml``, so we use a
-    multi-step strategy:
-
-    1. Prefer files whose names contain ``infotable`` / ``information``.
-    2. Otherwise probe any non-``primary_doc`` XML in the directory and
-       keep the first one whose root contains an ``<infoTable>`` child.
-
-    ``value`` is as reported; :func:`fetch_infotable` settles its unit.
-    """
-    acc_nodash = filing.accession.replace("-", "")
-    base = f"{_EDGAR_ARCHIVE_BASE}/{int(cik)}/{acc_nodash}"
-    index = _get_json(f"{base}/index.json")
-
-    xml_candidates: list[str] = []
-    preferred: str | None = None
-    for item in index.get("directory", {}).get("item", []):
-        name = (item.get("name") or "")
-        lname = name.lower()
-        if not lname.endswith(".xml"):
-            continue
-        if lname == "primary_doc.xml":
-            continue
-        if "infotable" in lname or "information" in lname:
-            preferred = name
-            break
-        xml_candidates.append(name)
-
-    if preferred:
-        ordered = [preferred]
-    else:
-        ordered = xml_candidates
-
-    if not ordered:
-        log.warning(
-            "No candidate infotable XML for CIK={c} accession={a}",
-            c=cik, a=filing.accession,
-        )
-        return []
-
-    for name in ordered:
-        time.sleep(_EDGAR_RATE_DELAY)
-        try:
-            xml_bytes = _get_bytes(f"{base}/{name}")
-        except Exception as exc:
-            log.debug("Failed to fetch {n}: {e}", n=name, e=str(exc))
-            continue
-        positions = parse_infotable_xml(xml_bytes)
-        if positions:
-            return positions
-
-    log.warning(
-        "No parseable infotable in {n} XML candidates for CIK={c} accession={a}",
-        n=len(ordered), c=cik, a=filing.accession,
-    )
-    return []
 
 
 # ── Writer ───────────────────────────────────────────────────────────────────
@@ -1048,7 +664,7 @@ class SEC13FLiveIngestor:
 
     def _read_amended_quarter(
         self, cik: str, filing: LatestFiling, covers: dict[str, tuple[str | None, str, date | None]],
-        stored_filed: date | None = None, reader: _FilingReader | None = None,
+        stored_filed: date | None, reader: _FilingReader,
     ) -> tuple[LatestFiling, list[dict[str, Any]]] | str | None:
         """``(standing filing, its full positions)``, or why the quarter is unknown.
 
@@ -1067,11 +683,9 @@ class SEC13FLiveIngestor:
 
         ``stored_filed`` is the filing date of a quarter already stored. The
         answer is ``None`` when, once the covers have named their quarters, no
-        amendment of this one is later than that. ``reader`` lets a caller see
-        the value unit of each filing read.
+        amendment of this one is later than that. ``reader`` keeps the value
+        unit of each filing it read.
         """
-        reader = reader or _FilingReader()
-
         def cover(entry: dict[str, Any], report_date: date | None) -> tuple[str | None, str, date | None]:
             return self._cover(cik, entry["accession"], covers, report_date)
 
@@ -1224,6 +838,7 @@ class SEC13FLiveIngestor:
         unpriced: list[str] = []
         covers: dict[str, tuple[str | None, str, date | None]] = {}
         last_filing = filings[0]
+        reader = _FilingReader()
         # Lazy: the second part runs once the covers of the first have been read.
         by_cover = self._quarters_named_by_covers(filer, filings, covers, known, stored_filed, withheld)
         for filing in chain(new_filings, by_cover):
@@ -1233,14 +848,11 @@ class SEC13FLiveIngestor:
                 form=filing.form, f=filing.filing_date,
                 r=filing.report_date, a=filing.accession,
             )
-            # Unconditional: EDGAR rate-limits per-second across *all*
-            # requests, not just infotable-to-infotable gaps. Without this,
-            # the first fetch_infotable per filer fires immediately after
-            # the submissions request that list_recent_13f_filings() just
-            # made, with no delay between them.
+            # EDGAR rate-limits all requests, so also wait after the submissions
+            # request that list_recent_13f_filings() just made.
             if filing.quarter_filings:
                 settled = self._read_amended_quarter(
-                    filer.cik, filing, covers, stored_filed.get(filing.report_date)
+                    filer.cik, filing, covers, stored_filed.get(filing.report_date), reader
                 )
                 if settled is None:
                     continue
@@ -1254,12 +866,13 @@ class SEC13FLiveIngestor:
                 filing, positions = settled
             else:
                 time.sleep(_EDGAR_RATE_DELAY)
-                positions = fetch_infotable(filer.cik, filing)
-                counted = _lines_counted_by_cover(filer.cik, filing) if positions else 0
-                if len(positions) != counted:
-                    why = (f"{filing.accession} read {len(positions)} lines, its cover page counts "
-                           f"{'unknown' if counted is None else counted}")
-                    log.warning("13F CIK={c}: withholding report={r} ({w})", c=filer.cik, r=filing.report_date, w=why)
+                positions = reader.read_in_full(filer.cik, _index_entry(filing))
+                if isinstance(positions, str):
+                    why = f"{filing.accession} {positions}"
+                    log.warning(
+                        "13F CIK={c}: withholding report={r}, it was not read in full ({w})",
+                        c=filer.cik, r=filing.report_date, w=why,
+                    )
                     withheld.append(f"{filing.report_date}: {why}")
                     continue
             # An option line states the underlying's CUSIP, shares and value.
