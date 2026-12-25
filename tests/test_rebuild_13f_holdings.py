@@ -219,6 +219,16 @@ def test_a_failed_request_is_tried_again_and_a_finished_quarter_is_not(engine, m
     assert rebuilder(engine).run() == {}
 
 
+def test_no_quarter_is_finished_without_a_cusip_map(engine, monkeypatch):
+    use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0)))
+    store(engine, NEW, NEW_FILED, 40.0)
+    job = rebuilder(engine)
+    job._cusip_map._map = {}
+    with pytest.raises(RuntimeError, match="no CUSIP map"):
+        job.run()
+    assert outcomes(engine) == {}
+
+
 def test_a_run_stops_at_its_limits_and_carries_on(engine, monkeypatch):
     use_edgar(monkeypatch, s.Filing("A-1", NEW_FILED, NEW, _book(40.0)), s.Filing("A-0", OLD_FILED, OLD, _book(0.05)))
     store(engine, NEW, NEW_FILED, 40.0)

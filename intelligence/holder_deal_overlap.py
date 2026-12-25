@@ -168,7 +168,8 @@ _LEG_SQL = text(
 
 
 # 3. Quick-exit detection: has the filer's NEXT 13F after the
-#    announcement_date got a zero (or missing) position on the target?
+#    announcement_date got no position on the target? Shares decide, not
+#    value: a stored value can be unknown (NULL) while the shares are held.
 _QUICK_EXIT_SQL = text(
     """
     WITH next_reports AS (
@@ -182,12 +183,13 @@ _QUICK_EXIT_SQL = text(
     SELECT
         (SELECT report_date FROM next_reports LIMIT 1) AS next_date,
         (
-            SELECT COALESCE(SUM(value_usd), 0)
+            SELECT COUNT(*)
             FROM """ + REPORTED_HOLDINGS + """
             WHERE ticker      = :target
               AND holder_name = :filer
               AND report_date = (SELECT report_date FROM next_reports LIMIT 1)
-        )                                               AS next_value_usd
+              AND COALESCE(shares_held, 1) <> 0
+        )                                               AS next_held_rows
     """
 )
 
@@ -329,8 +331,7 @@ def detect_overlap_for_deal(
                         },
                     ).fetchone()
                     next_date = row[0] if row else None
-                    next_val = float(row[1]) if row and row[1] is not None else 0.0
-                    quick_exit = bool(next_date is not None and next_val == 0.0)
+                    quick_exit = bool(next_date is not None and row[1] == 0)
                 except Exception as exc:
                     log.debug(
                         "quick_exit lookup failed for {f}/{t}: {e}",

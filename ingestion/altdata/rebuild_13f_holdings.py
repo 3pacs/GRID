@@ -187,10 +187,15 @@ class HoldingsRebuild:
 
         Each quarter is one transaction, so a run can stop anywhere and the next
         one carries on. Returns the number of quarters by status.
+
+        Raises:
+            RuntimeError: the CUSIP map is empty, so every quarter would be
+                recorded as read with no rows.
         """
         started = clock()
         outcomes: Counter[str] = Counter()
-        self._cusip_map.size()      # built once, before the clock matters
+        if not self._cusip_map.size():      # also builds it, before the clock matters
+            raise RuntimeError("no CUSIP map: data/ftd_cnsfails*.csv is missing or unreadable")
         for cik, quarters in sorted(self.outstanding(filers).items()):
             filer = live.filer_by_cik(cik)
             listed: list[live.LatestFiling] | str | None = None
