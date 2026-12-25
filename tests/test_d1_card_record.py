@@ -543,6 +543,62 @@ def test_only_this_record_s_posts_are_read_from_the_vault(tmp_path: Path) -> Non
     assert CR.check_anchors(tmp_path, CR.vault_texts(vault))["intact"] is True
 
 
+def _archive(vault: Path, name: str) -> Path:
+    """Move one post as the vault's archive does: bytes unchanged, two directories deeper."""
+    old = vault / "00-Agent-Reports" / "2026-12-17" / name
+    new = vault / "00-Agent-Reports" / "_Archive" / "2026-12" / "2026-12-17" / name
+    new.parent.mkdir(parents=True, exist_ok=True)
+    old.rename(new)
+    return new
+
+
+def test_a_post_the_vault_archived_is_still_an_anchor(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    vault = _vault(tmp_path, hub.posts)
+    names = sorted(p.name for p in (vault / "00-Agent-Reports" / "2026-12-17").iterdir())
+    before = CR.check_anchors(tmp_path, CR.vault_texts(vault))
+    assert before["intact"] is True and len(names) == 2
+    for name in names:  # first one post archived and one not, then both
+        _archive(vault, name)
+        assert len(CR.vault_texts(vault)) == 2
+        assert CR.check_anchors(tmp_path, CR.vault_texts(vault)) == before
+
+
+def test_an_archived_post_that_disagrees_is_not_hidden_by_a_newer_one(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    vault = _vault(tmp_path, hub.posts)
+    ends, _ = CR.run_ends(tmp_path)
+    day = vault / "00-Agent-Reports" / "2026-12-17"
+    (kept,) = (p for p in day.iterdir() if CR.anchor_line(ends[1]) in p.read_text(encoding="utf-8"))
+    text = kept.read_text(encoding="utf-8")
+    archived = _archive(vault, kept.name)
+    archived.write_text(text.replace(ends[1]["run_end_sha256"], "0" * 64), encoding="utf-8")
+    kept.write_text(text, encoding="utf-8")
+    got = CR.check_anchors(tmp_path, CR.vault_texts(vault))
+    assert [r["state"] for r in got["runs"]] == [CR.ANCHORED, CR.MISMATCH] and got["intact"] is False
+
+
+def test_the_archive_is_read_only_where_the_vault_puts_this_record_s_posts(tmp_path: Path) -> None:
+    two_runs(tmp_path)
+    hub = Hub()
+    CR.deliver(tmp_path, hub, run_id="w1")
+    vault = _vault(tmp_path, hub.posts)
+    ends, _ = CR.run_ends(tmp_path)
+    forged = framed(CR.anchor_line({**ends[1], "run_end_sha256": "0" * 64}), "x")
+    archive = vault / "00-Agent-Reports" / "_Archive"
+    post = f"{CR.WITNESS_AGENT}__host-a__card-record-x.md"
+    for f in (archive / "2026-12" / post, archive / "2026-12" / "2026-12-17" / "nested" / post,
+              archive / "2026-12" / "2026-12-17" / "codex__host-b__review-of-card-record-c2.md"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(forged, encoding="utf-8")
+    assert len(CR.vault_texts(vault)) == 2
+    assert CR.check_anchors(tmp_path, CR.vault_texts(vault))["intact"] is True
+
+
 def test_the_anchor_proves_a_card_recorded_before_its_window_only_if_the_hub_had_it_first(tmp_path: Path) -> None:
     # note 2 on #1750: c1's card has no day 0 (no window); c2's card's window opens 09:30 New York on 2026-12-17
     two_runs(tmp_path)

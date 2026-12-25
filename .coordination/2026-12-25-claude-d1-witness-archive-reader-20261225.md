@@ -1,0 +1,3 @@
+- 2026-12-25 claude (milestone driver), branch `claude/d1-witness-archive-reader-20261225`, base origin/main `eda1b606` (GRID #1129, #1131; source only):
+  - `analysis/d1_card_record.py`: `--check-vault` also reads the card record's hub posts after the vault's report archive has moved them. Before, a run whose post was archived would have read as not anchored.
+  - Nothing is posted, anchored again or moved. The archive job has not run yet; this needs to be merged before its first run.
