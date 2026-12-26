@@ -1,0 +1,1682 @@
+{
+ "documents_changed": 1653,
+ "documents_changed_by_reading": [
+  {
+   "after": "BREAK - 10-K: a cover title is unreadable",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 18
+  },
+  {
+   "after": "COVER - 10-K: common class on an OTC venue only",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 7
+  },
+  {
+   "after": "COVER Cboe BZX",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 7
+  },
+  {
+   "after": "COVER NYSE",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 230
+  },
+  {
+   "after": "COVER NYSE 10-K: one exchange, common class named",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 2
+  },
+  {
+   "after": "COVER NYSE American",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 9
+  },
+  {
+   "after": "COVER NYSE Arca",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 79
+  },
+  {
+   "after": "COVER NYSE/NYSE Chicago",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 15
+  },
+  {
+   "after": "COVER Nasdaq",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-K",
+   "n": 54
+  },
+  {
+   "after": "COVER NYSE/NYSE American",
+   "before": "COVER NYSE",
+   "form": "10-K",
+   "n": 1
+  },
+  {
+   "after": "COVER NYSE/NYSE Chicago",
+   "before": "COVER NYSE",
+   "form": "10-K",
+   "n": 34
+  },
+  {
+   "after": "COVER NYSE/Nasdaq",
+   "before": "COVER NYSE",
+   "form": "10-K",
+   "n": 2
+  },
+  {
+   "after": "COVER NYSE",
+   "before": "COVER NYSE 10-K: one exchange, common class named",
+   "form": "10-K",
+   "n": 6
+  },
+  {
+   "after": "BREAK - 10-K: common class on an exchange and an OTC venue",
+   "before": "COVER Nasdaq",
+   "form": "10-K",
+   "n": 1
+  },
+  {
+   "after": "COVER NYSE Chicago/Nasdaq",
+   "before": "COVER Nasdaq",
+   "form": "10-K",
+   "n": 2
+  },
+  {
+   "after": "COVER NYSE/Nasdaq",
+   "before": "COVER Nasdaq",
+   "form": "10-K",
+   "n": 1
+  },
+  {
+   "after": "COVER Nasdaq",
+   "before": "COVER - 10-K: no class read as common",
+   "form": "10-KT",
+   "n": 1
+  },
+  {
+   "after": "BREAK - Form 25: class or exchange unreadable",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 16
+  },
+  {
+   "after": "REM Cboe BZX",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 8
+  },
+  {
+   "after": "REM NYSE",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 31
+  },
+  {
+   "after": "REM NYSE American",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 8
+  },
+  {
+   "after": "REM NYSE Arca",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 19
+  },
+  {
+   "after": "REM Nasdaq",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25",
+   "n": 10
+  },
+  {
+   "after": "REM Cboe BZX",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25-NSE",
+   "n": 1
+  },
+  {
+   "after": "REM NYSE",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25-NSE",
+   "n": 125
+  },
+  {
+   "after": "REM NYSE American",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25-NSE",
+   "n": 4
+  },
+  {
+   "after": "REM NYSE Arca",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25-NSE",
+   "n": 7
+  },
+  {
+   "after": "REM Nasdaq",
+   "before": "NONE - Form 25: not a common class",
+   "form": "25-NSE",
+   "n": 22
+  },
+  {
+   "after": "BREAK - 8-A12B: a class title is unreadable",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 10
+  },
+  {
+   "after": "BREAK - 8-A12B: no exchange named",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 4
+  },
+  {
+   "after": "REG Cboe BZX",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 50
+  },
+  {
+   "after": "REG Cboe BZX/Nasdaq",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 1
+  },
+  {
+   "after": "REG NYSE",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 191
+  },
+  {
+   "after": "REG NYSE American",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 45
+  },
+  {
+   "after": "REG NYSE Arca",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 264
+  },
+  {
+   "after": "REG NYSE Chicago",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 2
+  },
+  {
+   "after": "REG NYSE Texas",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 3
+  },
+  {
+   "after": "REG NYSE/NYSE Arca",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 12
+  },
+  {
+   "after": "REG Nasdaq",
+   "before": "NONE - 8-A12B: no common class on an exchange",
+   "form": "8-A12B",
+   "n": 76
+  },
+  {
+   "after": "REG NYSE American/NYSE Chicago",
+   "before": "REG NYSE American",
+   "form": "8-A12B",
+   "n": 1
+  },
+  {
+   "after": "REG NYSE American/Nasdaq",
+   "before": "REG Nasdaq",
+   "form": "8-A12B",
+   "n": 1
+  },
+  {
+   "after": "REG Nasdaq/Nasdaq BX",
+   "before": "REG Nasdaq",
+   "form": "8-A12B",
+   "n": 1
+  },
+  {
+   "after": "REG NYSE/Nasdaq BX",
+   "before": "REG Nasdaq BX",
+   "form": "8-A12B",
+   "n": 1
+  },
+  {
+   "after": "BREAK - 8-K: cover table speaks of a delisting",
+   "before": "COVER - 8-K: common class on an OTC venue only",
+   "form": "8-K",
+   "n": 1
+  },
+  {
+   "after": "BREAK - 8-K: cover table speaks of a delisting",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 5
+  },
+  {
+   "after": "COVER - 8-K: common class on an OTC venue only",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 8
+  },
+  {
+   "after": "COVER Cboe BZX",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 9
+  },
+  {
+   "after": "COVER NYSE",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 120
+  },
+  {
+   "after": "COVER NYSE American",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 3
+  },
+  {
+   "after": "COVER NYSE Arca",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 54
+  },
+  {
+   "after": "COVER NYSE/NYSE Chicago",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 14
+  },
+  {
+   "after": "COVER NYSE/NYSE Texas",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 3
+  },
+  {
+   "after": "COVER Nasdaq",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 31
+  },
+  {
+   "after": "NONE - 8-K: a cover title is unreadable",
+   "before": "COVER - 8-K: no class read as common",
+   "form": "8-K",
+   "n": 14
+  },
+  {
+   "after": "COVER NYSE/NYSE Chicago",
+   "before": "COVER NYSE",
+   "form": "8-K",
+   "n": 7
+  },
+  {
+   "after": "COVER NYSE/NYSE Texas",
+   "before": "COVER NYSE",
+   "form": "8-K",
+   "n": 1
+  },
+  {
+   "after": "COVER NYSE Chicago/Nasdaq",
+   "before": "COVER Nasdaq",
+   "form": "8-K",
+   "n": 1
+  }
+ ],
+ "g3_development_venue_samples": [
+  {
+   "accession": "0000714603-16-000046",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "DST"
+  },
+  {
+   "accession": "0000818479-18-000017",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "XRAY"
+  },
+  {
+   "accession": "0000868611-15-000031",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "SONC"
+  },
+  {
+   "accession": "0000898174-16-000072",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "RGA"
+  },
+  {
+   "accession": "0000935703-18-000027",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "DLTR"
+  },
+  {
+   "accession": "0000935703-18-000044",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "DLTR"
+  },
+  {
+   "accession": "0000947871-12-000385",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BEAV"
+  },
+  {
+   "accession": "0000947871-12-000552",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BEAV"
+  },
+  {
+   "accession": "0001014473-15-000072",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "VRSN"
+  },
+  {
+   "accession": "0001104659-12-002435",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "LVLT"
+  },
+  {
+   "accession": "0001104659-12-011357",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CAKE"
+  },
+  {
+   "accession": "0001104659-12-022873",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "RIG"
+  },
+  {
+   "accession": "0001104659-12-049159",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "LQDT"
+  },
+  {
+   "accession": "0001104659-12-057000",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "KMP"
+  },
+  {
+   "accession": "0001104659-13-005180",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "STX"
+  },
+  {
+   "accession": "0001104659-13-077792",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "AON"
+  },
+  {
+   "accession": "0001104659-13-078986",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "INGR"
+  },
+  {
+   "accession": "0001104659-14-071068",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "MHR"
+  },
+  {
+   "accession": "0001104659-15-027130",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "ALKS"
+  },
+  {
+   "accession": "0001104659-16-092323",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "STX"
+  },
+  {
+   "accession": "0001104659-16-148240",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BPL"
+  },
+  {
+   "accession": "0001104659-17-003081",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "IBM"
+  },
+  {
+   "accession": "0001104659-17-038421",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BPL"
+  },
+  {
+   "accession": "0001104659-18-004710",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "SANM"
+  },
+  {
+   "accession": "0001104659-18-005724",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "ASB"
+  },
+  {
+   "accession": "0001104659-18-063746",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "PEP"
+  },
+  {
+   "accession": "0001140361-15-016472",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CMP"
+  },
+  {
+   "accession": "0001157523-13-002188",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "IRM"
+  },
+  {
+   "accession": "0001161154-17-000063",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "ETP"
+  },
+  {
+   "accession": "0001171843-15-003887",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "FHN"
+  },
+  {
+   "accession": "0001171843-18-004648",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "FNSR"
+  },
+  {
+   "accession": "0001193125-12-195997",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "RGA"
+  },
+  {
+   "accession": "0001193125-12-222072",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "PAA"
+  },
+  {
+   "accession": "0001193125-12-304810",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BX"
+  },
+  {
+   "accession": "0001193125-13-224408",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CDE"
+  },
+  {
+   "accession": "0001193125-13-235756",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "LAMR"
+  },
+  {
+   "accession": "0001193125-13-286122",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CLWR"
+  },
+  {
+   "accession": "0001193125-15-076970",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "LYB"
+  },
+  {
+   "accession": "0001193125-15-158770",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "AMT"
+  },
+  {
+   "accession": "0001193125-15-287495",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "TDW"
+  },
+  {
+   "accession": "0001193125-16-557031",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CCI"
+  },
+  {
+   "accession": "0001193125-16-799152",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "TRCO"
+  },
+  {
+   "accession": "0001193125-17-194685",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "WPZ"
+  },
+  {
+   "accession": "0001193125-17-239266",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "LYB"
+  },
+  {
+   "accession": "0001193125-18-029923",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "LYB"
+  },
+  {
+   "accession": "0001193125-18-052974",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "CNP"
+  },
+  {
+   "accession": "0001193125-18-070512",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "WPZ"
+  },
+  {
+   "accession": "0001193125-18-301439",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "BX"
+  },
+  {
+   "accession": "0001398432-12-000603",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "ARR"
+  },
+  {
+   "accession": "0001404912-17-000018",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED",
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED",
+    "NOT_LISTED"
+   ],
+   "ticker": "KKR"
+  },
+  {
+   "accession": "0001437749-17-012848",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "JBHT"
+  },
+  {
+   "accession": "0001451505-18-000065",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "RIG"
+  },
+  {
+   "accession": "0001483096-18-000018",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "WPZ"
+  },
+  {
+   "accession": "0001506307-15-000003",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "KMI"
+  },
+  {
+   "accession": "0001552000-16-000124",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "MPLX"
+  },
+  {
+   "accession": "0001552000-16-000218",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "MPLX"
+  },
+  {
+   "accession": "0001558370-17-006690",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "RIG"
+  },
+  {
+   "accession": "0001564590-15-002360",
+   "g3_reason": "VENUE_UNKNOWN",
+   "status_after": [
+    "UNKNOWN"
+   ],
+   "status_before": [
+    "UNKNOWN"
+   ],
+   "ticker": "BLUE"
+  },
+  {
+   "accession": "0001564590-17-007847",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "AWI"
+  },
+  {
+   "accession": "0001628280-18-013780",
+   "g3_reason": "VENUE_NOT_LISTED",
+   "status_after": [
+    "NOT_LISTED"
+   ],
+   "status_before": [
+    "NOT_LISTED"
+   ],
+   "ticker": "MRTX"
+  }
+ ],
+ "inputs": {
+  "acceptance_8k_sha256": "c43ba7d55b57a7943decc8cb61052eeab95f12cd7a7d06d5a1a628a4c47c9cd3",
+  "audit_draw_sha256": "80d0bf78c9d1c2bf879a604edbd2a11cd86c16e53c3a5c00748444d6a7399772",
+  "calendar": "pinned XNYS: 9b8f0079f89eb6b5f744a6466373fb9af1af74abaafb01b68dc89e39984372ac",
+  "new_evidence_sha256": "ca7e110d797e394b3eb1201b3878590ce382a25015e771d93f053eac86b8bb06",
+  "old_evidence_sha256": "33f0ee858fee94c808e9cb9a82f3fd371fa46251fe839755b7e6922f69706066"
+ },
+ "proof_not_listed_changes": [
+  {
+   "n": 168,
+   "proven_after": true,
+   "proven_before": false,
+   "window": "holdout"
+  },
+  {
+   "n": 5,
+   "proven_after": false,
+   "proven_before": true,
+   "window": "holdout"
+  }
+ ],
+ "reads": "two venue_evidence files (EDGAR filings only), G2 acceptance instants, the pinned calendar, the G3 receipts' development audit samples, and the drawn documents' 12(b) tables. No price, volume, universe or outcome",
+ "receipt": "g15_venue_units_fix",
+ "rule": "d1-g15-venue-rule-v1",
+ "single_filer_moves": [
+  {
+   "after": "UNKNOWN",
+   "before": "LISTED",
+   "family": "D1-F1",
+   "n": 4,
+   "window": "development"
+  },
+  {
+   "after": "LISTED",
+   "before": "NOT_LISTED",
+   "family": "D1-F1",
+   "n": 4185,
+   "window": "development"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "NOT_LISTED",
+   "family": "D1-F1",
+   "n": 105,
+   "window": "development"
+  },
+  {
+   "after": "LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F1",
+   "n": 213,
+   "window": "development"
+  },
+  {
+   "after": "NOT_LISTED",
+   "before": "LISTED",
+   "family": "D1-F2",
+   "n": 3,
+   "window": "development"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "LISTED",
+   "family": "D1-F2",
+   "n": 4,
+   "window": "development"
+  },
+  {
+   "after": "LISTED",
+   "before": "NOT_LISTED",
+   "family": "D1-F2",
+   "n": 2531,
+   "window": "development"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "NOT_LISTED",
+   "family": "D1-F2",
+   "n": 51,
+   "window": "development"
+  },
+  {
+   "after": "LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F2",
+   "n": 76,
+   "window": "development"
+  },
+  {
+   "after": "NOT_LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F2",
+   "n": 7,
+   "window": "development"
+  },
+  {
+   "after": "NOT_LISTED",
+   "before": "LISTED",
+   "family": "D1-F1",
+   "n": 1,
+   "window": "holdout"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "LISTED",
+   "family": "D1-F1",
+   "n": 127,
+   "window": "holdout"
+  },
+  {
+   "after": "LISTED",
+   "before": "NOT_LISTED",
+   "family": "D1-F1",
+   "n": 2482,
+   "window": "holdout"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "NOT_LISTED",
+   "family": "D1-F1",
+   "n": 75,
+   "window": "holdout"
+  },
+  {
+   "after": "LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F1",
+   "n": 11,
+   "window": "holdout"
+  },
+  {
+   "after": "NOT_LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F1",
+   "n": 1,
+   "window": "holdout"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "LISTED",
+   "family": "D1-F2",
+   "n": 85,
+   "window": "holdout"
+  },
+  {
+   "after": "LISTED",
+   "before": "NOT_LISTED",
+   "family": "D1-F2",
+   "n": 1110,
+   "window": "holdout"
+  },
+  {
+   "after": "UNKNOWN",
+   "before": "NOT_LISTED",
+   "family": "D1-F2",
+   "n": 73,
+   "window": "holdout"
+  },
+  {
+   "after": "LISTED",
+   "before": "UNKNOWN",
+   "family": "D1-F2",
+   "n": 9,
+   "window": "holdout"
+  }
+ ],
+ "single_filer_unchanged": 397498,
+ "skipped_rows": {
+  "form_8k_a": 28275,
+  "no_d1_family": 566502
+ },
+ "validation_draw": {
+  "documents": [
+   {
+    "accession": "0000065984-17-000067",
+    "cik": 7323,
+    "form": "10-K",
+    "group": "10-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Registrant Entergy Corporation Common Stock, $0.01 Par Value 179,394,698 shares outstanding at January 31, 2017 New York Stock Exchange, Inc. Chicago Stock Exchange, Inc. Entergy Arkansas, Inc. Mortgage Bonds, 4.90% Series due December 2052 New York Stock Exchange, Inc. Mortgage Bonds, 4.75% Series due June 2063 New York Stock Exchange, Inc. Mortgage Bonds, 4.875% Series due September 2066 New York Stock Exchange, Inc. Entergy Louisiana, LLC Mortgage Bonds, 5.25% Series due July 2052 New York St"
+   },
+   {
+    "accession": "0001628280-21-001867",
+    "cik": 10456,
+    "form": "10-K",
+    "group": "10-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Common stock, $1.00 par value BAX (NYSE) New York Stock Exchange Chicago Stock Exchange 0.4% Global Notes due 2024 BAX 24 New York Stock Exchange 1.3% Global Notes due 2025 BAX 25 New York Stock Exchange 1.3% Global Notes due 2029 BAX 29 New York Stock Exchange"
+   },
+   {
+    "accession": "0000815097-17-000001",
+    "cik": 1125259,
+    "form": "10-K",
+    "group": "10-K / exchange set changed",
+    "new": "COVER NYSE",
+    "old": "COVER NYSE 10-K: one exchange, common class named",
+    "table": "Common Stock ($0.01 par value) Ordinary Shares each represented by American Depositary Shares ($1.66 par value), Special Voting Share, GBP 1.00 par value and Trust Shares of beneficial interest in the P&O Princess Special Voting Trust New York Stock Exchange, Inc. New York Stock Exchange, Inc"
+   },
+   {
+    "accession": "0000065984-11-000033",
+    "cik": 1348952,
+    "form": "10-K",
+    "group": "10-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Registrant Entergy Corporation Common Stock, $0.01 Par Value 179,037,924 shares outstanding at January 31, 2011 New York Stock Exchange, Inc. Chicago Stock Exchange, Inc. Entergy Arkansas, Inc. Mortgage Bonds, 5.75% Series due November 2040 New York Stock Exchange, Inc. Entergy Louisiana, LLC Mortgage Bonds, 6.0% Series due March 2040 New York Stock Exchange, Inc. Mortgage Bonds, 5.875% Series due June 2041 New York Stock Exchange, Inc. Entergy Mississippi, Inc. Mortgage Bonds, 6.0% Series due N"
+   },
+   {
+    "accession": "0001104659-10-014567",
+    "cik": 792161,
+    "form": "10-K",
+    "group": "10-K / now OTC only",
+    "new": "COVER - 10-K: common class on an OTC venue only",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Depositary Units Representing Class A Limited Partners\u2019 Interests OTC"
+   },
+   {
+    "accession": "0001412347-19-000010",
+    "cik": 1412347,
+    "form": "10-K",
+    "group": "10-K / now OTC only",
+    "new": "COVER - 10-K: common class on an OTC venue only",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Common Units representing limited partner interests Common Units Representing Limited Partner Interests OTC Pink"
+   },
+   {
+    "accession": "0001599916-22-000274",
+    "cik": 1880249,
+    "form": "10-K",
+    "group": "10-K / now OTC only",
+    "new": "COVER - 10-K: common class on an OTC venue only",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "None None None; Shares are however quoted on the OTC Markets Group Inc\u2019s Pink\u00ae Open Market"
+   },
+   {
+    "accession": "0001193125-15-068526",
+    "cik": 902739,
+    "form": "10-K",
+    "group": "10-K / now break/none/other",
+    "new": "BREAK - 10-K: a cover title is unreadable",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Comcast Corporation Class A Common Stock, $0.01 par value Class A Special Common Stock, $0.01 par value 2.0% Exchangeable Subordinated Debentures due 2029 5.00% Notes due 2061 5.50% Notes due 2029 9.455% Guaranteed Notes due 2022 NASDAQ Global Select Market NASDAQ Global Select Market New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange NBCUniversal Media, LLC NONE"
+   },
+   {
+    "accession": "0001193125-10-037551",
+    "cik": 1166691,
+    "form": "10-K",
+    "group": "10-K / now break/none/other",
+    "new": "BREAK - 10-K: a cover title is unreadable",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Class A Common Stock, $0.01 par value Class A Special Common Stock, $0.01 par value 2.0% Exchangeable Subordinated Debentures due 2029 6.625% Notes due 2056 7.00% Notes due 2055 7.00% Notes due 2055, Series B 8.375% Guaranteed Notes due 2013 9.455% Guaranteed Notes due 2022 NASDAQ Global Select Market NASDAQ Global Select Market New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange"
+   },
+   {
+    "accession": "0001193125-13-067658",
+    "cik": 1166691,
+    "form": "10-K",
+    "group": "10-K / now break/none/other",
+    "new": "BREAK - 10-K: a cover title is unreadable",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Class A Common Stock, $0.01 par value Class A Special Common Stock, $0.01 par value 2.0% Exchangeable Subordinated Debentures due 2029 5.00% Notes due 2061 5.50% Notes due 2029 8.375% Guaranteed Notes due 2013 9.455% Guaranteed Notes due 2022 NASDAQ Global Select Market NASDAQ Global Select Market New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange New York Stock Exchange"
+   },
+   {
+    "accession": "0001144204-18-013345",
+    "cik": 1372807,
+    "form": "10-K",
+    "group": "10-K / now break/none/other",
+    "new": "BREAK - 10-K: a cover title is unreadable",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Common Stock, par value $0.01 per share 7.375% Notes Due 2019 6.125% Notes Due 2022 The NASDAQ Global Select Market New York Stock Exchange The NASDAQ Global Select Market"
+   },
+   {
+    "accession": "0001047469-17-001061",
+    "cik": 51143,
+    "form": "10-K",
+    "group": "10-K / now listed/removed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Voting shares outstanding at February 10, 2017 Capital stock, par value $.20 per share 943,212,551 New York Stock Exchange Chicago Stock Exchange 1.375% Notes due 2019 New York Stock Exchange 2.750% Notes due 2020 New York Stock Exchange 1.875% Notes due 2020 New York Stock Exchange 0.500% Notes due 2021 New York Stock Exchange 2.625% Notes due 2022 New York Stock Exchange 1.25% Notes due 2023 New York Stock Exchange 1.125% Notes due 2024 New York Stock Exchange 2.875% Notes due 2025 New York St"
+   },
+   {
+    "accession": "0000072633-10-000027",
+    "cik": 72633,
+    "form": "10-K",
+    "group": "10-K / now listed/removed",
+    "new": "COVER NYSE",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Units of Beneficial Interest New York Stock Exchange"
+   },
+   {
+    "accession": "0001384072-10-000011",
+    "cik": 1384072,
+    "form": "10-K",
+    "group": "10-K / now listed/removed",
+    "new": "COVER NYSE",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "Common Units New York Stock Exchange"
+   },
+   {
+    "accession": "0001615774-19-004110",
+    "cik": 1708646,
+    "form": "10-K",
+    "group": "10-K / now listed/removed",
+    "new": "COVER NYSE Arca",
+    "old": "COVER - 10-K: no class read as common",
+    "table": "( ) Shares of Beneficial Interest Perth Mint Physical Gold ETF NYSE Arca, Inc"
+   },
+   {
+    "accession": "0001193125-08-246386",
+    "cik": 1278680,
+    "form": "25",
+    "group": "25 / now break/none/other",
+    "new": "BREAK - Form 25: class or exchange unreadable",
+    "old": "NONE - Form 25: not a common class",
+    "table": "Management Team Intermediary Investors and Exchange-Traded Products Department (415) 597-2000 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Shares of the iShares\u00ae COMEX\u00ae Gold Trust (Description of class"
+   },
+   {
+    "accession": "0000905148-08-004840",
+    "cik": 1383054,
+    "form": "25",
+    "group": "25 / now break/none/other",
+    "new": "BREAK - Form 25: class or exchange unreadable",
+    "old": "NONE - Form 25: not a common class",
+    "table": "or registered) c/o DB Commodity Services LLC 60 Wall Street New York, New York 10005 (212) 250-5883 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Common Units of Beneficial Interest (Description of class"
+   },
+   {
+    "accession": "0000905148-08-004832",
+    "cik": 1383062,
+    "form": "25",
+    "group": "25 / now break/none/other",
+    "new": "BREAK - Form 25: class or exchange unreadable",
+    "old": "NONE - Form 25: not a common class",
+    "table": "or registered) c/o DB Commodity Services LLC 60 Wall Street New York, New York 10005 (212) 250-5883 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Common Units of Beneficial Interest (Description of class"
+   },
+   {
+    "accession": "0000905148-08-004848",
+    "cik": 1383149,
+    "form": "25",
+    "group": "25 / now break/none/other",
+    "new": "BREAK - Form 25: class or exchange unreadable",
+    "old": "NONE - Form 25: not a common class",
+    "table": "or registered) c/o DB Commodity Services LLC 60 Wall Street New York, New York 10005 (212) 250-5883 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Common Units of Beneficial Interest (Description of class"
+   },
+   {
+    "accession": "0001104659-20-134585",
+    "cik": 1070423,
+    "form": "25",
+    "group": "25 / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": "e of Exchange where security is listed and/or registered) 333 Clay Street, Suite 1600, Houston, Texas 77002 (719) 646-4100 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Common Units (Description of class"
+   },
+   {
+    "accession": "0001193125-13-406743",
+    "cik": 1553079,
+    "form": "25",
+    "group": "25 / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": "Representing Limited Partnership Interests, no par value Series 60 Operating Partnership Units Representing Limited Partnership Interests, no par value Series 250 Operating Partnership Units Representing Limited Partnership Interests, no par value. (Description of class"
+   },
+   {
+    "accession": "0001104659-20-134587",
+    "cik": 1581990,
+    "form": "25",
+    "group": "25 / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": "of Exchange where security is listed and/or registered) 333 Clay Street, Suite 1600, Houston, Texas 77002 (719) 646-4100 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Class A Shares (Description of class"
+   },
+   {
+    "accession": "0001193125-17-220224",
+    "cik": 1617798,
+    "form": "25",
+    "group": "25 / now listed/removed",
+    "new": "REM Nasdaq",
+    "old": "NONE - Form 25: not a common class",
+    "table": "registered) 8111 Westchester Drive, Suite 600, Dallas, Texas 75225, (832) 456-4000 (Address, including zip code, and telephone number, including area code, of Issuer\u2019s principal executive offices) Common Units Representing Limited Partner Interests (Description of class"
+   },
+   {
+    "accession": "0000876661-09-000461",
+    "cik": 721765,
+    "form": "25-NSE",
+    "group": "25-NSE / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": ""
+   },
+   {
+    "accession": "0000876661-17-000076",
+    "cik": 1420783,
+    "form": "25-NSE",
+    "group": "25-NSE / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": ""
+   },
+   {
+    "accession": "0000876661-19-001211",
+    "cik": 1509228,
+    "form": "25-NSE",
+    "group": "25-NSE / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": ""
+   },
+   {
+    "accession": "0000876661-19-000226",
+    "cik": 1598968,
+    "form": "25-NSE",
+    "group": "25-NSE / now listed/removed",
+    "new": "REM NYSE",
+    "old": "NONE - Form 25: not a common class",
+    "table": ""
+   },
+   {
+    "accession": "0000899140-01-500102",
+    "cik": 859120,
+    "form": "8-A12B/A",
+    "group": "8-A12B / exchange set changed",
+    "new": "REG NYSE/Nasdaq BX",
+    "old": "REG Nasdaq BX",
+    "table": "which ------------------- ------------------------------ Shares of Common Stock, Boston Stock Exchange (Shares of par value $0.001 Registrant are currently listed on the New York Stock Exchange)"
+   },
+   {
+    "accession": "0001144204-06-029063",
+    "cik": 1318641,
+    "form": "8-A12B",
+    "group": "8-A12B / exchange set changed",
+    "new": "REG Nasdaq/Nasdaq BX",
+    "old": "REG Nasdaq",
+    "table": "Which Common Stock, $0.005 par value per share Nasdaq Capital Market Boston Stock Exchange"
+   },
+   {
+    "accession": "0001213900-15-008835",
+    "cik": 1495536,
+    "form": "8-A12B",
+    "group": "8-A12B / now break/none/other",
+    "new": "BREAK - 8-A12B: a class title is unreadable",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Common Stock, $0.0001 par value per share Warrants to Purchase Common Stock NYSE MKT LLC NYSE MKT LLC"
+   },
+   {
+    "accession": "0001522727-26-000091",
+    "cik": 1522727,
+    "form": "8-A12B",
+    "group": "8-A12B / now break/none/other",
+    "new": "BREAK - 8-A12B: no exchange named",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Common units Texas Stock Exchange"
+   },
+   {
+    "accession": "0001552275-26-000082",
+    "cik": 1552275,
+    "form": "8-A12B",
+    "group": "8-A12B / now break/none/other",
+    "new": "BREAK - 8-A12B: no exchange named",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Common Units Representing Limited Partner Interests Texas Stock Exchange"
+   },
+   {
+    "accession": "0001140361-20-011942",
+    "cik": 1804176,
+    "form": "8-A12B/A",
+    "group": "8-A12B / now break/none/other",
+    "new": "BREAK - 8-A12B: a class title is unreadable",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Units, each consisting of one share of Class A common stock, $0.0001 par value, and one-third of one redeemable warrant Class A common stock, par value $0.0001 per share Redeemable warrants, each whole warrant exercisable for one share of Class A common stock, each at an exercise price of $11.50 per share New York Stock Exchange LLC New York Stock Exchange LLC New York Stock Exchange LLC"
+   },
+   {
+    "accession": "0000910484-96-000115",
+    "cik": 1022321,
+    "form": "8-A12B",
+    "group": "8-A12B / now listed/removed",
+    "new": "REG NYSE",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "WHICH : : Common Units representing limited partner interests New York Stock Exchange - ------------------------- -----------------------"
+   },
+   {
+    "accession": "0000950129-06-007081",
+    "cik": 1223786,
+    "form": "8-A12B",
+    "group": "8-A12B / now listed/removed",
+    "new": "REG NYSE",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Units representing limited liability company interests New York Stock Exchange"
+   },
+   {
+    "accession": "0001193125-06-086869",
+    "cik": 1330568,
+    "form": "8-A12B",
+    "group": "8-A12B / now listed/removed",
+    "new": "REG NYSE American",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Shares of the iShares Silver Trust American Stock Exchange"
+   },
+   {
+    "accession": "0001193125-13-207897",
+    "cik": 1569134,
+    "form": "8-A12B",
+    "group": "8-A12B / now listed/removed",
+    "new": "REG NYSE",
+    "old": "NONE - 8-A12B: no common class on an exchange",
+    "table": "Common Units representing limited partner interests New York Stock Exchange"
+   },
+   {
+    "accession": "0001193125-19-201842",
+    "cik": 10456,
+    "form": "8-K",
+    "group": "8-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Common Stock, $1.00 par value BAX (NYSE) New York Stock Exchange Chicago Stock Exchange 1.3% Global Notes due 2025 BAX 25 New York Stock Exchange 1.3% Global Notes due 2029 BAX 29 New York Stock Exchange 0.4% Global Notes due 2024 BAX 24 New York Stock Exchange"
+   },
+   {
+    "accession": "0001628280-21-001450",
+    "cik": 10456,
+    "form": "8-K",
+    "group": "8-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Common Stock, $1.00 par value BAX (NYSE) New York Stock Exchange Chicago Stock Exchange 1.3% Global Notes due 2025 BAX 25 New York Stock Exchange 1.3% Global Notes due 2029 BAX 29 New York Stock Exchange 0.4% Global Notes due 2024 BAX 24 New York Stock Exchange"
+   },
+   {
+    "accession": "0001193125-25-141068",
+    "cik": 916540,
+    "form": "8-K",
+    "group": "8-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Texas",
+    "old": "COVER NYSE",
+    "table": "Common stock $0.01 par value per share DAR New York Stock Exchange (\u201cNYSE\u201d) NYSE Texas"
+   },
+   {
+    "accession": "0000065984-19-000239",
+    "cik": 1427437,
+    "form": "8-K",
+    "group": "8-K / exchange set changed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER NYSE",
+    "table": "Registrant Entergy Corporation ETR Common Stock, $0.01 Par Value New York Stock Exchange LLC NYSE Chicago, Inc. Entergy Arkansas, LLC EAB Mortgage Bonds 4.90% Series due December 2052 New York Stock Exchange LLC EAE Mortgage Bonds 4.75% Series due June 2063 New York Stock Exchange LLC EAI Mortgage Bonds 4.875% Series due September 2066 New York Stock Exchange LLC Entergy Louisiana, LLC ELJ Mortgage Bonds 5.25% Series due July 2052 New York Stock Exchange LLC ELU Mortgage Bonds 4.70% Series due J"
+   },
+   {
+    "accession": "0001174947-19-000790",
+    "cik": 36840,
+    "form": "8-K",
+    "group": "8-K / now OTC only",
+    "new": "COVER - 8-K: common class on an OTC venue only",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Shares of beneficial interest, without par value FREVS OTC Pink Market"
+   },
+   {
+    "accession": "0001493152-20-003236",
+    "cik": 1069680,
+    "form": "8-K",
+    "group": "8-K / now OTC only",
+    "new": "COVER - 8-K: common class on an OTC venue only",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "As of the date of this filing, Issuer Hannover House, Inc. (symbol OTC: HHSE) has not yet registered its securities. The company\u2019s stock shares are currently being traded on the OTC Markets Pinksheets Exchange. Issuer is in the process of completing the filing of a Form 10 Registration imminently, after which time, the company\u2019s shares will become registered with the Securities and Exchange Commission. Section 1 - Registrant\u2019s Business and Operations"
+   },
+   {
+    "accession": "0001628280-20-017406",
+    "cik": 1524769,
+    "form": "8-K",
+    "group": "8-K / now OTC only",
+    "new": "COVER - 8-K: common class on an OTC venue only",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Common Units CHKR OTC Markets Group, Inc"
+   },
+   {
+    "accession": "0001104659-20-103946",
+    "cik": 1538822,
+    "form": "8-K",
+    "group": "8-K / now OTC only",
+    "new": "COVER - 8-K: common class on an OTC venue only",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Units of Beneficial Interest ROYTL OTC Pink"
+   },
+   {
+    "accession": "0001213900-23-079220",
+    "cik": 1126975,
+    "form": "8-K",
+    "group": "8-K / now break/none/other",
+    "new": "BREAK - 8-K: cover table speaks of a delisting",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Common Units MMP New York Stock Exchange (1) (1) The common units of Magellan Midstream Partners, L.P. ceased being traded prior to the opening of the market on September 25, 2023 and will no longer be listed on the NYSE. Introductory Note On September 25, 2023 (the \u201cClosing Date\u201d), Otter Merger Sub, LLC (\u201cMerger Sub\u201d), a Delaware limited liability company and wholly owned direct, subsidiary of ONEOK, Inc., an Oklahoma corporation (\u201cONEOK\u201d), completed its merger (the \u201cMerger\u201d) with and into Mage"
+   },
+   {
+    "accession": "0001193125-24-083531",
+    "cik": 1449488,
+    "form": "8-K",
+    "group": "8-K / now break/none/other",
+    "new": "BREAK - 8-K: cover table speaks of a delisting",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Common Units CCLP NASDAQ (1) (1) As more fully disclosed herein, the registrant\u2019s common units representing limited partner interests ceased being traded following the close of trading on April 1, 2024 and will no longer be listed on the The Nasdaq Stock Market LLC effective as of the open of trading on April 2, 2024. A Form 25 was filed with the Securities and Exchange Commission to delist the registrant\u2019s common units representing limited partner interests from The Nasdaq Stock Market LLC and "
+   },
+   {
+    "accession": "0001193125-20-230836",
+    "cik": 1458891,
+    "form": "8-K",
+    "group": "8-K / now break/none/other",
+    "new": "BREAK - 8-K: cover table speaks of a delisting",
+    "old": "COVER - 8-K: common class on an OTC venue only",
+    "table": "Shares, Nominal Value $0.01 per Share NEBLQ * * * On July 31, 2020, the New York Stock Exchange suspended trading in the ordinary shares at the market opening. Since August 4, 2020, the ordinary shares have been quoted on the OTC Pink Open Market under the symbol \u201cNEBLQ.\u201d"
+   },
+   {
+    "accession": "0001615774-19-006862",
+    "cik": 1464790,
+    "form": "8-K",
+    "group": "8-K / now break/none/other",
+    "new": "NONE - 8-K: a cover title is unreadable",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Common Stock, par value $0.0001 per share 7.25% Senior Notes due 2027 7.50% Senior Notes due 2027 7.375% Senior Notes due 2023 6.875% Senior Notes due 2023 7.50% Senior Notes due 2021 RILY RILYG RILYZ RILYH RILYI RILYL Nasdaq Global Market Nasdaq Global Market Nasdaq Global Market Nasdaq Global Market Nasdaq Global Market Nasdaq Global Market Not Applicable ("
+   },
+   {
+    "accession": "0001104659-19-066657",
+    "cik": 51143,
+    "form": "8-K",
+    "group": "8-K / now listed/removed",
+    "new": "COVER NYSE/NYSE Chicago",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Capital stock, par value $.20 per share IBM New York Stock Exchange Chicago Stock Exchange 2.750% Notes due 2020 IBM 20B New York Stock Exchange 1.875% Notes due 2020 IBM 20A New York Stock Exchange 0.500% Notes due 2021 IBM 21B New York Stock Exchange 2.625% Notes due 2022 IBM 22A New York Stock Exchange 1.25% Notes due 2023 IBM 23A New York Stock Exchange 0.375% Notes due 2023 IBM 23B New York Stock Exchange 1.125% Notes due 2024 IBM 24A New York Stock Exchange 2.875% Notes due 2025 IBM 25A Ne"
+   },
+   {
+    "accession": "0001193125-19-151376",
+    "cik": 62362,
+    "form": "8-K",
+    "group": "8-K / now listed/removed",
+    "new": "COVER Nasdaq",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Units of Beneficial Interest MARPS NASDAQ Capital Market"
+   },
+   {
+    "accession": "0000805022-19-000022",
+    "cik": 805022,
+    "form": "8-K",
+    "group": "8-K / now listed/removed",
+    "new": "COVER NYSE",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Limited partner units representing limited partnership interests BPL New York Stock Exchange"
+   },
+   {
+    "accession": "0001193125-19-159754",
+    "cik": 1748773,
+    "form": "8-K",
+    "group": "8-K / now listed/removed",
+    "new": "COVER Nasdaq",
+    "old": "COVER - 8-K: no class read as common",
+    "table": "Common Units RTLR Nasdaq Global Select Market"
+   }
+  ],
+  "excludes": "the documents of the audit draw",
+  "groups": {
+   "10-K / exchange set changed": 42,
+   "10-K / now OTC only": 3,
+   "10-K / now break/none/other": 15,
+   "10-K / now listed/removed": 392,
+   "25 / now break/none/other": 12,
+   "25 / now listed/removed": 72,
+   "25-NSE / now listed/removed": 156,
+   "8-A12B / exchange set changed": 2,
+   "8-A12B / now break/none/other": 10,
+   "8-A12B / now listed/removed": 640,
+   "8-K / exchange set changed": 5,
+   "8-K / now OTC only": 4,
+   "8-K / now break/none/other": 16,
+   "8-K / now listed/removed": 230
+  },
+  "per_group": 4,
+  "seed": 20261223
+ }
+}
