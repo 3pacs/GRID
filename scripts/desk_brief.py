@@ -65,7 +65,7 @@ def collect(kind: str, session: B.SessionTimes, prev_day: date, as_of: datetime,
     sections.append(S.calendar(session, as_of, market_events=msf.get("events"), flow_events=msf.get("flow_events"),
                                treasury_events=msf.get("treasury_events"), record_day=msf.get("record_date")))
     if kind == "post_close":
-        sections.append(S.paper_record(cfg.get("paper_record"), kind, as_of))
+        sections.append(S.paper_record(cfg.get("paper_record"), kind, as_of, month=session.day.strftime("%Y-%m")))
     sections.append(S.desk_evening(cfg["desk_evening_dir"], kind, session, prev_day, as_of))
     sec, tr = S.records(cfg["records_url"], as_of)
     sections.append(sec)

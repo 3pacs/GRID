@@ -1104,13 +1104,106 @@ def _r(v: Any) -> str:
     return f"{v:+.3f}" if isinstance(v, (int, float)) else "n/a"
 
 
-def paper_record(path: str | None, kind: str, as_of: datetime | None = None) -> Section:
+MEASURE_THESIS = {"PASS": "strengthened", "FAIL": "weakened"}
+
+
+def _look_month(value: Any) -> str | None:
+    clock = parse_clock(value)
+    return clock.strftime("%Y-%m") if clock else None
+
+
+def desk_measure(modules: list, month: str) -> tuple[list[str], dict]:
+    """The desk loop's monthly measure (milestone 15), counted from the summary's own look fields.
+
+    Counts only: nothing is graded or re-derived here. A trade module whose registered look is SPENT is
+
+    * passed (the milestone's "confirmed out of sample") when the look's result is PASS, its source has not
+      marked the pass as no longer citable, and the record agrees with its source;
+    * retired when the result is FAIL, or a PASS its source says is no longer citable (it keeps its stored PASS);
+    * closed unresolved for any other result, and for ANY spent look whose record differs from its source
+      (``agrees_with_source`` false): disputed, so never passed or retired.
+
+    For the thesis the module tests, PASS reads strengthened, FAIL weakened, anything else unresolved. A lapsed
+    pass and a disputed look read unresolved: that is where the thesis stands now. "In the
+    month" is the UTC month of the look's own clock; the rest is to date. A queue-wide look (a module row with no
+    trades) is named apart and never counted as a module; one whose record differs from its source keeps its
+    place there with its counts withheld and reads unresolved. A module still collecting adds nothing here: its
+    count toward its look is on its own line. No R appears in these lines or facts for any module: the module
+    lines above them are written as before and are not changed by the measure.
+    """
+    groups: dict[str, list[dict]] = {"passed": [], "retired": [], "unresolved": []}
+    queue: list[dict] = []
+    for m in modules:
+        if not isinstance(m, dict):
+            continue
+        look = m.get("look") or {}
+        if look.get("status") != "SPENT":
+            continue
+        row = {"module_id": m.get("module_id"), "name": m.get("name") or m.get("module_id"), "look_id": look.get("id"),
+               "result": look.get("result"), "looked_at": look.get("looked_at"),
+               "in_month": _look_month(look.get("looked_at")) == month}
+        disputed = look.get("agrees_with_source") is False     # the record and its source disagree about this look
+        if m.get("trades") is None and "trades" in m:          # a queue-wide look: not a trade module
+            cleared = None if disputed else look.get("cleared")   # a disputed look's stored counts are withheld
+            queue.append({**row, "cleared": cleared, "k": None if disputed else look.get("k"),
+                          "differs_from_source": disputed,
+                          "thesis": "strengthened" if isinstance(cleared, int) and cleared > 0 else "unresolved"})
+            continue
+        result = look.get("result")
+        lapsed = result == "PASS" and look.get("citable") is False
+        row["thesis"] = "unresolved" if disputed or lapsed else MEASURE_THESIS.get(result, "unresolved")
+        if disputed:                                           # never passed or retired while the two disagree
+            groups["unresolved"].append({**row, "why": "the record differs from its source"})
+        elif result == "PASS" and not lapsed:
+            groups["passed"].append(row)
+        elif result == "FAIL" or lapsed:
+            groups["retired"].append({**row, "why": "look failed" if result == "FAIL" else "pass no longer citable"})
+        else:
+            groups["unresolved"].append(row)
+
+    def n(key: str) -> str:
+        rows = groups[key]
+        return f"{sum(1 for r in rows if r['in_month'])} ({len(rows)})"
+
+    def day(r: dict) -> str:
+        clock = parse_clock(r.get("looked_at"))
+        return clock.strftime("%Y-%m-%d") if clock else "date unknown"
+
+    first = (f"desk measure, {month} (to date in brackets): forward looks passed {n('passed')}, "
+             f"modules retired {n('retired')}, looks closed unresolved {n('unresolved')}")
+    if not any(groups.values()) and not queue:
+        first += "; no look has been spent"
+    lines = [first]
+    if groups["passed"]:
+        lines.append("passed its forward look: " + "; ".join(f"{r['name']} ({day(r)})" for r in groups["passed"]))
+    if groups["retired"]:
+        lines.append("retired: " + "; ".join(f"{r['name']} ({r['why']}, {day(r)})" for r in groups["retired"]))
+    if groups["unresolved"]:
+        lines.append("closed unresolved: " + "; ".join(
+            f"{r['name']} (stored result {r['result']}, {r['why']}, {day(r)})" if r.get("why")
+            else f"{r['name']} ({r['result']}, {day(r)})" for r in groups["unresolved"]))
+    if queue:
+        lines.append("queue-wide looks taken (not modules): " + "; ".join(
+            f"{r['name']} ({day(r)}, source disputed; counts withheld)" if r["differs_from_source"]
+            else f"{r['name']} ({day(r)}, cleared {r['cleared']} of {r['k']})" for r in queue))
+    logged = [r for rows in groups.values() for r in rows if r["in_month"]] + [r for r in queue if r["in_month"]]
+    if logged:
+        lines.append(f"results logged in {month}: " + "; ".join(f"{r['name']} {r['thesis']}" for r in logged))
+    facts = {"month": month, **{k: {"in_month": sum(1 for r in v if r["in_month"]), "to_date": len(v), "modules": v}
+                                for k, v in groups.items()}, "queue_looks": queue}
+    return lines, facts
+
+
+def paper_record(path: str | None, kind: str, as_of: datetime | None = None, *, month: str | None = None) -> Section:
     """The D4 paper record's summary (desk-paper-summary/1, written by the paper-record job, 3pacs/gex).
 
     Read format agreed with its owner (side-session note paper-record-read-format-20261121.md): the summary file
     only, never its ledger. The summary has already applied each registration's disclosure rule: ``stats`` is
     null unless the registration allows interim outcomes or the look is SPENT. The brief copies ``stats`` when it is
     non-null and never derives a mean, sign or hit rate from counts. Gross-only stats (before costs) are not shown.
+
+    ``month`` (YYYY-MM, the session's month) adds the desk loop's monthly measure, counted from the same summary
+    (``desk_measure``). Without it the section is as before.
     """
     title, key = "Graded paper calls (R after costs vs the null)", "paper_record"
     if not path:
@@ -1153,4 +1246,8 @@ def paper_record(path: str | None, kind: str, as_of: datetime | None = None) -> 
     if desk:
         looks = ", ".join(f"{k} {v}" for k, v in sorted((desk.get("looks") or {}).items()))
         lines.append(f"desk: {desk.get('modules')} modules, {desk.get('graded')} graded calls; looks {looks or 'none'}")
-    return Section(key, title, "ok", path, clock, tuple(lines), {"run_id": d.get("run_id")}, tuple(problems))
+    facts: dict = {"run_id": d.get("run_id")}
+    if month:
+        measure_lines, facts["measure"] = desk_measure(d.get("modules") or [], month)
+        lines += measure_lines
+    return Section(key, title, "ok", path, clock, tuple(lines), facts, tuple(problems))
