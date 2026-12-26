@@ -547,3 +547,51 @@ def test_options_registry_keeps_concentration_apart_from_assumed_gamma():
         assert mf.OPTIONS_SPECS[f]["measurement"].startswith("measurement-unqualified")
     for f in ("OIR1", "OIS1", "OIMID", "OIR1A", "OIS1A"):
         assert "unsigned" in mf.OPTIONS_SPECS[f]["measurement"] and "gamma" not in mf.OPTIONS_SPECS[f]["basis"]
+
+
+# --- settlement clock on an early-close session -----------------------------------------------
+
+
+class _Closes:
+    """A stand-in for the factory calendar: every session closes at 16:00 ET except ``early`` (13:00 ET)."""
+
+    def __init__(self, early):
+        self.early = early
+
+    def for_day(self, day):
+        from types import SimpleNamespace
+        return SimpleNamespace(opens=fo.et(day, "09:30"), closes=fo.et(day, "13:00" if day == self.early else "16:00"))
+
+
+def test_an_early_close_keeps_open_interest_levels_but_gives_no_modeled_gamma(tmp_path):
+    data, days, _hot = staged(tmp_path, n=30)
+    body = body_for(days, decision_times=["10:30", "14:00"], features=list(fo.DTE0_FEATURES))
+    spec = mf.RunFile.from_dict(body)
+    sessions_ = mf.load_sessions(data / mf.DATA_FILE, spec)
+    early, other = days[10], days[11]
+
+    def at(day, t, calendar):
+        opt = fo.OptionsInputs(fo.GexHist(data / fo.DATA_FILE, spec.decision_times), calendar=calendar)
+        return opt.features_at(day, sessions_[day], t, fo.et(day, t), fo.DTE0_FEATURES), opt
+
+    plain, _ = at(early, "10:30", None)
+    assert all(plain[f] is not None for f in fo.DTE0_FEATURES)  # the fixture has a full book and IVs at 10:25
+    got, opt = at(early, "10:30", _Closes(early))
+    assert {f: got[f] for f in ("OIR1", "OIS1", "OIMID")} == {f: plain[f] for f in ("OIR1", "OIS1", "OIMID")}
+    assert all(got[f] is None for f in fo.GAMMA_FEATURES)
+    clock = opt.coverage()["settlement_clock"]
+    assert (clock["calendar"], clock["decisions_without_gamma"], clock["sessions"]) == (True, 1, [early])
+    after, opt = at(early, "14:00", _Closes(early))
+    assert all(v is None for v in after.values()) and opt.early_close_after_close == 1
+    for t in ("10:30", "14:00"):  # a 16:00 close reads exactly as without a calendar
+        assert at(other, t, _Closes(early))[0] == at(other, t, None)[0]
+
+
+def test_the_pinned_calendar_closes_early_only_at_one_pm():
+    from zoneinfo import ZoneInfo
+    from analysis.factory_session_calendar import FactoryCalendar
+    cal = FactoryCalendar()
+    short = {d: s.closes.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M")
+             for d, s in cal.by_day.items() if s.closes.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M") != "16:00"}
+    assert short and set(short.values()) == {"13:00"}
+    assert "2024-12-24" in short and "2024-12-23" not in short

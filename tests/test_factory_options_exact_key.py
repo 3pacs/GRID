@@ -11,6 +11,7 @@ import itertools
 import math
 import sqlite3
 from datetime import timedelta
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -547,8 +548,21 @@ def strict(path, times=("14:00",), **policy):
     return fo.GexHist.strict(path, times, fo.StrictPolicy(fo.file_sha256(path), **policy))
 
 
-def features(gex, t="14:00"):
-    opt = fo.OptionsInputs(gex, levels=LEVELS)
+class Calendar:
+    """A stand-in for the pinned factory calendar: ``close`` (New York ``HH:MM``) on every day but ``closed``."""
+
+    def __init__(self, close="16:00", closed=()):
+        self.close, self.closed = close, closed
+
+    def for_day(self, day):
+        return None if day in self.closed else SimpleNamespace(opens=fo.et(day, "09:30"), closes=fo.et(day, self.close))
+
+
+REGULAR = Calendar()
+
+
+def features(gex, t="14:00", calendar=REGULAR):
+    opt = fo.OptionsInputs(gex, levels=LEVELS, calendar=calendar)
     return opt.features_at(DAY, Bars(), t, fo.et(DAY, t), fo.DTE0_FEATURES), opt
 
 
@@ -583,7 +597,7 @@ def test_strict_reads_a_store_holding_every_field_to_the_values_the_compatibilit
     assert census["session_schema"] == {"passes": 1, "fails": 0, "fails_by_reason": {}, "store_cannot_show": []}
     assert census["decisions"] == {"decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 0,
                                    "not_judged_without_bars": 1, "gamma_book_fails_by_reason": {}}   # no bars: not judged
-    assert fo.strict_census(exact, {DAY: Bars()}, LEVELS)["decisions"] == {
+    assert fo.strict_census(exact, {DAY: Bars()}, LEVELS, REGULAR)["decisions"] == {
         "decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 1, "not_judged_without_bars": 0,
         "gamma_book_fails_by_reason": {}}
 
@@ -604,7 +618,7 @@ def test_an_absent_optional_field_keeps_its_default_under_compatibility_and_give
     exact = strict(path)
     assert exact.strict_missing == tuple(reasons)
     assert_no_value(exact, reasons)
-    census = fo.strict_census(exact, {DAY: Bars()}, LEVELS)
+    census = fo.strict_census(exact, {DAY: Bars()}, LEVELS, REGULAR)
     assert census["session_schema"] == {"passes": 0, "fails": 1, "fails_by_reason": dict.fromkeys(sorted(reasons), 1),
                                         "store_cannot_show": reasons}
     assert census["decisions"] == {"decisions": 1, "session_schema_fails": 1, "gamma_book_qualifies": 0,
@@ -692,7 +706,7 @@ def test_an_unmarked_quote_row_is_an_update_under_strict_only_when_the_bound_pol
     assert all(out[f] is None for f in fo.GAMMA_FEATURES)                                     # no quote, no gamma value
     assert opt.coverage()["gexhist"]["modeled_gamma"]["decisions_without_by_reason"] == {"no_quote_at_mark": 1}
     # the session's fields pass, and its one decision is never counted as a qualifying mark
-    for census in (fo.strict_census(strict(nulls)), fo.strict_census(strict(nulls), {DAY: Bars()}, LEVELS)):
+    for census in (fo.strict_census(strict(nulls)), fo.strict_census(strict(nulls), {DAY: Bars()}, LEVELS, REGULAR)):
         assert census["session_schema"]["passes"] == 1 and census["decisions"]["gamma_book_qualifies"] == 0
         assert census["decisions"]["gamma_book_fails_by_reason"] == {"no_quote_at_mark": 1}
     # the policy bound to the file says, with its format contract, that an unmarked row is an update
@@ -834,7 +848,7 @@ def dominant_store(path, case, far=None):
 
 
 def features500(gex):
-    opt = fo.OptionsInputs(gex, levels=LEVELS)
+    opt = fo.OptionsInputs(gex, levels=LEVELS, calendar=REGULAR)
     return opt.features_at(DAY, Bars500(), "14:00", fo.et(DAY, "14:00"), fo.DTE0_FEATURES), opt
 
 
@@ -865,7 +879,7 @@ def test_strict_gives_no_modeled_gamma_when_the_dominant_contract_has_no_iv(tmp_
         assert opt_new.quotes_by_status == {"ok": 40, "unknown_provenance": 1}
     else:
         assert opt_new.quotes_by_status == opt_old.quotes_by_status
-    census = fo.strict_census(exact, {DAY: Bars500()}, LEVELS)
+    census = fo.strict_census(exact, {DAY: Bars500()}, LEVELS, REGULAR)
     assert census["session_schema"]["passes"] == 1                                    # the session, and apart from it
     assert census["decisions"] == {"decisions": 1, "session_schema_fails": 0, "gamma_book_qualifies": 0,
                                    "not_judged_without_bars": 0,
@@ -879,7 +893,7 @@ def test_strict_gives_the_compatibility_gamma_when_the_whole_book_is_quoted(tmp_
     assert opt_new.counts == opt_old.counts and opt_new.counts["gamma"] == 1
     gamma = opt_new.coverage()["gexhist"]["modeled_gamma"]
     assert (gamma["decisions_with"], gamma["decisions_without_by_reason"], gamma["book_contracts_without_iv"]) == (1, {}, 0)
-    assert fo.strict_census(strict(path), {DAY: Bars500()}, LEVELS)["decisions"]["gamma_book_qualifies"] == 1
+    assert fo.strict_census(strict(path), {DAY: Bars500()}, LEVELS, REGULAR)["decisions"]["gamma_book_qualifies"] == 1
     # the same store read without a warrant for unmarked rows, when the dominant row alone is unmarked, differs only there
     other = dominant_store(tmp_path / "y.db", "unmarked, no warrant")
     warranted = fo.GexHist.strict(other, ("14:00",), fo.StrictPolicy(fo.file_sha256(other), True, WARRANT))
@@ -896,7 +910,7 @@ def test_a_contract_outside_the_window_without_an_iv_leaves_strict_without_walls
     # missing IV: compatibility still gives numbers (the put counts as zero gamma); strict gives none of them
     assert all(old_a[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
     assert_no_modeled_gamma(old_a, opt_old_a, new_a, opt_new_a)
-    assert fo.strict_census(strict(bare), {DAY: Bars500()}, LEVELS)["decisions"]["gamma_book_fails_by_reason"] == {
+    assert fo.strict_census(strict(bare), {DAY: Bars500()}, LEVELS, REGULAR)["decisions"]["gamma_book_fails_by_reason"] == {
         "book_iv_incomplete": 1}
     # valid IV: strict gives every one of them, the same numbers as compatibility on the same store
     assert new_b == old_b and all(new_b[f] is not None for f in ("NGEX", "CWALL", "PWALL", "HWALL"))
@@ -913,10 +927,83 @@ def test_a_session_whose_fields_pass_and_whose_quote_set_is_empty_is_not_a_quali
                        adjusted=True, published=True, extra=True)
     exact = fo.GexHist.strict(path, ("10:00", "14:00"), fo.StrictPolicy(fo.file_sha256(path)))
     assert exact.day(DAY).unqualified == () and exact.day(DAY).marks == {"09:55": {}, "13:55": {}}
-    for census in (fo.strict_census(exact), fo.strict_census(exact, {DAY: Bars()}, LEVELS)):
+    for census in (fo.strict_census(exact), fo.strict_census(exact, {DAY: Bars()}, LEVELS, REGULAR)):
         assert census["session_schema"] == {"passes": 1, "fails": 0, "fails_by_reason": {}, "store_cannot_show": []}
         assert census["decisions"] == {"decisions": 2, "session_schema_fails": 0, "gamma_book_qualifies": 0,
                                        "not_judged_without_bars": 0,
                                        "gamma_book_fails_by_reason": {"no_quote_at_mark": 2}}
     out, opt = features(exact)
     assert all(out[f] is None for f in fo.GAMMA_FEATURES) and out["OIR1"] is not None    # the OI levels read no quote
+
+
+# --- the settlement clock: strict needs the session's close, and a closed day is not a missing calendar --------
+
+
+OI_LEVELS = ("OIR1", "OIS1", "OIMID")
+
+
+def test_strict_without_a_calendar_keeps_the_levels_and_gives_no_modeled_gamma(tmp_path):
+    exact = strict(full_store(tmp_path / "full.db"))
+    (with_cal, _), (without, opt) = features(exact), features(exact, calendar=None)
+    assert all(with_cal[f] is not None for f in ("NGEX", "CWALL", "PWALL"))
+    assert {f: without[f] for f in OI_LEVELS} == {f: with_cal[f] for f in OI_LEVELS} and without["OIR1"] is not None
+    assert all(without[f] is None for f in fo.GAMMA_FEATURES) and opt.counts["gamma"] == 0
+    cov = opt.coverage()
+    assert cov["gexhist"]["modeled_gamma"]["decisions_without_by_reason"] == {"calendar_unverified": 1}
+    clock = cov["settlement_clock"]
+    assert (clock["calendar"], clock["decisions_calendar_unverified"], clock["decisions_on_closed_days"]) == (False, 1, 0)
+    assert clock["says"].startswith("UNCHECKED")
+    # the census counts it the same way: no calendar, no qualifying decision
+    for calendar, qualifies, why in ((REGULAR, 1, {}), (None, 0, {"calendar_unverified": 1})):
+        got = fo.strict_census(exact, {DAY: Bars()}, LEVELS, calendar)["decisions"]
+        assert (got["gamma_book_qualifies"], got["gamma_book_fails_by_reason"]) == (qualifies, why)
+
+
+def test_the_compatibility_read_without_a_calendar_is_as_it_was_and_says_it_is_unchecked(tmp_path):
+    plain = fo.GexHist(full_store(tmp_path / "full.db"), ("14:00",))
+    (a, opt_a), (b, opt_b) = features(plain), features(plain, calendar=None)
+    assert a == b and b["NGEX"] is not None
+    assert opt_a.coverage()["settlement_clock"]["says"] == "checked against the pinned calendar"
+    clock = opt_b.coverage()["settlement_clock"]
+    assert clock["says"].startswith("UNCHECKED") and clock["decisions_calendar_unverified"] == 0
+
+
+@pytest.mark.parametrize("profile", ["compatibility", "strict"])
+def test_rows_stored_for_a_day_with_no_session_give_nothing(tmp_path, profile):
+    path = full_store(tmp_path / "full.db")
+    gex = strict(path) if profile == "strict" else fo.GexHist(path, ("14:00",))
+    assert features(gex)[0]["NGEX"] is not None                          # the rows and bars look like any session's
+    closed = Calendar(closed=(DAY,))
+    out, opt = features(gex, calendar=closed)
+    assert out == dict.fromkeys(fo.DTE0_FEATURES) and opt.counts["book"] == opt.counts["gamma"] == 0
+    clock = opt.coverage()["settlement_clock"]
+    assert (clock["calendar"], clock["decisions_on_closed_days"], clock["closed_days"]) == (True, 1, [DAY])
+    assert clock["decisions_calendar_unverified"] == clock["decisions_without_gamma"] == clock["decisions_after_close"] == 0
+    if profile == "strict":
+        got = fo.strict_census(gex, {DAY: Bars()}, LEVELS, closed)["decisions"]
+        assert got["gamma_book_qualifies"] == 0 and got["gamma_book_fails_by_reason"] == {"calendar_closed_day": 1}
+
+
+@pytest.mark.parametrize("profile", ["compatibility", "strict"])
+def test_the_early_close_boundary_is_the_close_itself(tmp_path, profile):
+    path, times = full_store(tmp_path / "full.db"), ("12:59", "13:00")
+    gex = strict(path, times) if profile == "strict" else fo.GexHist(path, times)
+    short = Calendar(close="13:00")
+    before, opt = features(gex, "12:59", short)
+    assert all(before[f] is not None for f in OI_LEVELS) and all(before[f] is None for f in fo.GAMMA_FEATURES)
+    assert opt.coverage()["settlement_clock"]["decisions_without_gamma"] == 1
+    at_close, opt = features(gex, "13:00", short)
+    assert at_close == dict.fromkeys(fo.DTE0_FEATURES)
+    assert opt.coverage()["settlement_clock"]["decisions_after_close"] == 1
+    if profile == "strict":
+        got = fo.strict_census(gex, {DAY: Bars()}, LEVELS, short)["decisions"]
+        assert got["gamma_book_qualifies"] == 0
+        assert got["gamma_book_fails_by_reason"] == {"early_close_after_close": 1, "early_close_clock": 1}
+
+
+def test_the_pinned_calendar_tells_a_closed_day_from_a_session():
+    from analysis.factory_session_calendar import FactoryCalendar
+    opt = fo.OptionsInputs(None, levels=LEVELS, calendar=FactoryCalendar())
+    assert opt._close("2024-12-25") is None and opt._close("2024-12-24") == fo.et("2024-12-24", "13:00")
+    with pytest.raises(ValueError, match="outside qualified calendar"):
+        opt._close("2031-01-02")
