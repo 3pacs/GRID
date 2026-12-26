@@ -166,6 +166,11 @@ are in the hash too. **Unless the same PR adds a sealed tree:**
 
   While a sealed registration is open, a change to any of these fails CI. It then needs a frozen adapter, or the
   registration's loss accepted in the PR.
+- **The one adapter.** `trade_dates.py` files a daily bar under its trade date. From the 2026-12-07 bar on, the vendor
+  stamps it at 21:00 ET the evening before, and `data.PolygonDailySource` (hashed, so left as it is) would file it one
+  day early. The adapter restates only the stamp in the vendor's answer, for live and sealed looks alike. A stamp of
+  any other form raises `SourceError`. `tests/test_edge_stream_trade_dates.py` pins its bytes; no look had read a daily
+  bar from after the change when it was added.
 - **When a tree goes.** Remove one only when no open registration in the live ledger reproduces under it.
 - **The first tree.** `tree_a1d9bd4c` (#1337, release tree `a1d9bd4c`, deployed from `ca04a2d5` on 2026-11-18)
   keeps the two forward registrations open on 2026-11-25: the SPY/QQQ/IWM test `69a84820` and EC1's confirmation
