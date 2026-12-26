@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from alpha_research.edge_stream import trade_dates as T
 
 #: The adapter's bytes. A sealed look reads daily bars through it, so while a
 #: registration that reads daily bars is open, changing it is a decision for the PR, not a side effect.
-ADAPTER_SHA256 = "b1b2f8bfa0c00ac8addea1d3ad9334d5f8b210868cf029f285005e116a920a83"
+ADAPTER_SHA256 = "9beedbfe5079429e678ee3c10851acd4b32cfa7f5096a0be62c8faebd18cb1a7"
 
 #: ``t`` as served for SPY on 2026-12-26 (stamps only).
 SERVED = {
@@ -72,21 +72,30 @@ def test_an_evening_stamp_in_summer_time():
     assert T.trade_date(stamp("2027-03-14", "21:00:00")) == date(2027, 3, 15)  # the day the clocks change
 
 
-@pytest.mark.parametrize(("day", "clock"), [
-    ("2026-12-08", "20:00:00"), ("2026-12-08", "22:00:00"), ("2026-12-08", "09:30:00"),  # no known form
-    ("2026-12-08", "21:00:01"), ("2026-12-08", "00:01:00"),
-    ("2026-12-03", "21:00:00"),                                # an evening stamp for a bar before the change
-    ("2026-12-11", "21:00:00"),                                # a Friday evening would be Saturday's bar
-    ("2026-12-12", "00:00:00"), ("2026-12-13", "00:00:00"),    # a weekend midnight
+def test_an_otc_bar_is_stamped_on_its_own_morning():
+    assert T.trade_date(stamp("2026-12-08", "08:00:00"), otc=True) == date(2026, 12, 8)
+    assert T.trade_date(stamp("2026-12-04", "00:00:00"), otc=True) == date(2026, 12, 4)
+    (got,) = T.restate([{"t": stamp("2026-12-08", "08:00:00"), "otc": True}])
+    assert got["t"] == stamp("2026-12-08", "00:00:00")
+
+
+@pytest.mark.parametrize(("day", "clock", "otc"), [
+    ("2026-12-08", "20:00:00", False), ("2026-12-08", "22:00:00", False), ("2026-12-08", "09:30:00", False),
+    ("2026-12-08", "21:00:01", False), ("2026-12-03", "00:01:00", False),
+    ("2026-12-08", "08:00:00", False), ("2026-12-08", "21:00:00", True),   # the other market's form
+    ("2026-12-03", "21:00:00", False), ("2026-12-04", "08:00:00", True),   # the new forms before the change
+    ("2026-12-07", "00:00:00", False), ("2026-12-08", "00:00:00", True),   # the old form after it
+    ("2026-12-11", "21:00:00", False), ("2026-12-05", "00:00:00", False),  # Saturday's bar
+    ("2026-12-24", "21:00:00", False), ("2026-11-26", "00:00:00", False),  # Christmas Day, Thanksgiving
 ])
-def test_any_other_stamp_is_refused(day, clock):
+def test_any_other_stamp_is_refused(day, clock, otc):
     with pytest.raises(D.SourceError, match="daily bar stamped"):
-        T.trade_date(stamp(day, clock))
+        T.trade_date(stamp(day, clock), otc=otc)
 
 
 def test_two_bars_for_one_day_are_refused():
     with pytest.raises(D.SourceError, match="two daily bars for 2026-12-08"):
-        T.restate([{"t": stamp("2026-12-07", "21:00:00")}, {"t": stamp("2026-12-08", "00:00:00")}])
+        T.restate([{"t": stamp("2026-12-07", "21:00:00")}, {"t": stamp("2026-12-07", "21:00:00")}])
 
 
 def test_restating_changes_the_stamp_only():
@@ -119,25 +128,25 @@ def test_todays_bar_is_not_returned(tmp_path):
     assert "/range/1/day/2026-12-14/2026-12-21?" in calls[0]
 
 
-def test_misdated_cache_rows_are_dropped_once_and_older_ones_kept(tmp_path):
-    _, minute, _ = source(tmp_path, NOW, cls=D.PolygonDailySource)
-    rows = [("SPY", "2026-11-26", "2026-12-26"), ("AAA", "2026-01-02", "2026-11-24"),
-            ("EDGE", "2026-01-02", "2026-12-07"), ("NEXT", "2026-01-02", "2026-12-08")]
-    with minute._db() as db:
-        db.executemany("INSERT INTO daily VALUES (?, ?, ?, '[]', 'x')", rows)
+def test_the_old_cache_is_neither_read_nor_changed(tmp_path):
+    """An older release may write misdated rows before, while and after this one runs: they never reach a look."""
+    old, minute, calls = source(tmp_path, NOW, cls=D.PolygonDailySource)
+    old.daily("SPY", *SPAN)
 
-    def tickers():
-        with minute._db() as db:
-            return {r[0] for r in db.execute("SELECT ticker FROM daily")}
+    def rows(path):
+        with sqlite3.connect(path) as db:
+            return db.execute("SELECT * FROM daily ORDER BY ticker").fetchall()
 
+    before = rows(minute.cache_path)
     src = T.TradeDatedDailySource(minute)
-    assert tickers() == {"AAA", "EDGE"}
-    bars = src.daily("SPY", *SPAN)
-    T.TradeDatedDailySource(minute)  # the next cycle keeps what was cached under the right dates
-    assert tickers() == {"AAA", "EDGE", "SPY"}
-    with minute._db() as db:
-        (cached,) = db.execute("SELECT bars FROM daily WHERE ticker = 'SPY'").fetchone()
-    assert [tuple(b) for b in json.loads(cached)] == bars
+    want = [d.isoformat() for d in weekdays(SPAN[0], SPAN[1] - timedelta(days=1))]
+    assert [b[0] for b in src.daily("SPY", *SPAN)] == want and len(calls) == 2
+    assert rows(minute.cache_path) == before
+    old.daily("QQQ", *SPAN)                                                    # a rollback, then this again
+    again = T.TradeDatedDailySource(minute)
+    assert [b[0] for b in again.daily("QQQ", *SPAN)] == want
+    assert [b[0] for b in again.daily("SPY", *SPAN)] == want and len(calls) == 4  # SPY from the cache
+    assert [r[0] for r in rows(tmp_path / T.CACHE_NAME)] == ["QQQ", "SPY"]
 
 
 def test_the_request_cap_still_ends_the_cycle(tmp_path):
