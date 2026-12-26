@@ -2147,8 +2147,86 @@
     "AVB",
     "EQR"
    ]
+  },
+  {
+   "date": "2026-09-21",
+   "add": [
+    "BE",
+    "ILMN",
+    "P"
+   ],
+   "remove": [
+    "BLDR",
+    "TAP",
+    "TTD"
+   ]
+  },
+  {
+   "date": "2026-10-01",
+   "add": [
+    "VYLR"
+   ],
+   "remove": []
+  },
+  {
+   "date": "2026-10-06",
+   "add": [
+    "SKYD",
+    "TWLO"
+   ],
+   "remove": [
+    "CTVA",
+    "PSKY",
+    "WBD"
+   ]
+  },
+  {
+   "date": "2026-11-04",
+   "add": [
+    "OKTA"
+   ],
+   "remove": [
+    "KVUE"
+   ]
+  },
+  {
+   "date": "2026-12-02",
+   "add": [
+    "SN"
+   ],
+   "remove": [
+    "AES"
+   ]
+  },
+  {
+   "date": "2026-12-04",
+   "add": [
+    "RKT"
+   ],
+   "remove": [
+    "TECH"
+   ]
+  },
+  {
+   "date": "2026-12-21",
+   "add": [
+    "LNG",
+    "ROIV"
+   ],
+   "remove": [
+    "ARE",
+    "MOS"
+   ]
   }
  ],
- "covers_to": "2026-08-18",
- "last_count": 503
+ "covers_to": "2026-12-21",
+ "last_count": 503,
+ "appended": [
+  {
+   "after": "2026-08-18",
+   "to": "2026-12-21",
+   "source": "https://raw.githubusercontent.com/fja05680/sp500/master/S%26P%20500%20Historical%20Components.csv",
+   "at": "2026-12-26T13:49:44+00:00"
+  }
+ ]
 }

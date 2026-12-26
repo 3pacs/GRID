@@ -484,7 +484,7 @@ The newspaper uncertainty proxy does not establish a market-moving shock, its ca
 ## DIX and dealer gamma
 
 DIX_d = Σ ShortVolume×close / Σ TotalVolume×close over day d's S&P 500 members (`config/sp500_membership.json`, built
-from fja05680/sp500 by `scripts/build_sp500_membership.py`), FINRA's CNMS file and same-day Tiingo closes. Share
+from fja05680/sp500 by `scripts/build_sp500_membership.py`, which appends new changes and keeps the stored history), FINRA's CNMS file and same-day Tiingo closes. Share
 weights track SqueezeMetrics' published DIX at only 0.90 correlation; dollar weights at 0.997 over 2,083 days. Checked
 2026-11-05..11 against SqueezeMetrics to the third decimal. Backfill: `python -m ingestion.altdata.finra_dix --backfill
 2018-08-01 <yesterday>`; nightly: the smart-scheduler entry `finra_dix`.
