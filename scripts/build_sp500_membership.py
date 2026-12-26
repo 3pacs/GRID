@@ -9,10 +9,10 @@ it; MIT licence). Members on day d = the start set with every change dated on or
     python scripts/build_sp500_membership.py --rebuild [--since 2017-01-01] ...
 
 The default appends: only changes dated after the file's ``covers_to`` are added, and what is stored stays as it is.
-It refuses when the source's members on ``covers_to`` are not the stored ones. ``--rebuild`` writes the whole file from
-the source again. That is not a refresh: in December 2026 the source re-dated its history (before 2019 it now gives the
-tickers of the day), so on 59 of the 176 dates stored up to 2026-08-18 (the
-last is 2024-04-02) the members would differ from those already used.
+It refuses a source whose members on ``covers_to`` are not the stored ones, or that fails :func:`checked`. ``--rebuild`` writes the whole file from
+the source again. That is not a refresh: in December 2026 the source revised its history. On 59 of the 176 dates stored
+up to 2026-08-18 the members would differ from those already used: 50 before 2019, mostly the ticker of the day in
+place of a later one, and 9 from 2019 to 2024-04-02, where some memberships differ too.
 
 Tickers are kept as the file writes them (class shares with a dot: BRK.B). The file lags S&P's announcements; its
 last change date is recorded as ``covers_to`` and readers treat later days with the last known set.
@@ -26,12 +26,33 @@ import io
 import json
 import os
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
        "S%26P%20500%20Historical%20Components.csv")
+
+
+#: Member counts the source has had since 1996 run from 498 to 507. A row far outside is a broken download, not news.
+COUNT_RANGE = (490, 520)
+
+
+def checked(rows: list[tuple[str, set[str]]], today: str) -> list[tuple[str, set[str]]]:
+    """The source's rows by date. What is appended is kept for good, so a source with a malformed or future date, a
+    member count outside ``COUNT_RANGE`` or two different lists for one day is refused whole."""
+    by_date: dict[str, set[str]] = {}
+    for d, members in rows:
+        if date.fromisoformat(d).isoformat() != d or d > today:
+            raise ValueError(f"not a past date: {d!r}")
+        if not COUNT_RANGE[0] <= len(members) <= COUNT_RANGE[1]:
+            raise ValueError(f"{d}: {len(members)} members")
+        if by_date.setdefault(d, members) != members:
+            raise ValueError(f"{d}: two different member lists")
+    if not by_date:
+        raise ValueError("the source has no rows")
+    return sorted(by_date.items())
 
 
 def changes_from_rows(rows: list[tuple[str, set[str]]], since: str) -> dict:
@@ -56,7 +77,7 @@ def members_after(doc: dict) -> set[str]:
     return cur
 
 
-def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str) -> dict:
+def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str, source: str = URL) -> dict:
     """``doc`` with the source's changes after its ``covers_to`` added; everything stored is kept as it is, its
     ``source`` and ``generated_at`` included. Each append is listed under ``appended`` with its own source and time.
     With nothing new, ``doc`` comes back unchanged.
@@ -79,7 +100,7 @@ def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str) -> dict:
             prev = members
     if len(changes) == len(doc["changes"]):
         return doc
-    note = {"after": covers_to, "to": rows[-1][0], "source": URL, "at": at}
+    note = {"after": covers_to, "to": rows[-1][0], "source": source, "at": at}
     return {**doc, "changes": changes, "covers_to": rows[-1][0], "last_count": len(rows[-1][1]),
             "appended": [*doc.get("appended", []), note]}
 
@@ -98,14 +119,16 @@ def main() -> None:
                                     timeout=120) as r:
             raw = r.read().decode()
     rows = [(r["date"], {t.strip() for t in r["tickers"].split(",") if t.strip()}) for r in csv.DictReader(io.StringIO(raw))]
+    rows = checked(rows, datetime.now(ZoneInfo("America/New_York")).date().isoformat())
+    source = f"local file {Path(a.csv).name}" if a.csv else URL
     out = Path(a.out)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if a.rebuild:
         doc = {"_comment": "S&P 500 members by date (start set + dated changes) from fja05680/sp500 (MIT). "
                            "Kept by scripts/build_sp500_membership.py. Read by ingestion/altdata/finra_dix.py.",
-               "version": "sp500-membership/1", "source": URL, "generated_at": now, **changes_from_rows(rows, a.since)}
+               "version": "sp500-membership/1", "source": source, "generated_at": now, **changes_from_rows(rows, a.since)}
     else:
-        doc = appended(json.loads(out.read_text()), rows, now)
+        doc = appended(json.loads(out.read_text()), rows, now, source)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, indent=1) + "\n")
     os.replace(tmp, out)

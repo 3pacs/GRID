@@ -65,20 +65,48 @@ def test_a_source_that_does_not_reach_the_last_covered_day_is_refused(rows):
         B.appended(DOC, rows, AT)
 
 
+CORE = {f"X{i:03d}" for i in range(500)}
+
+
+@pytest.mark.parametrize(("rows", "why"), [
+    ([], "no rows"),
+    ([("2020-01-02", CORE), ("2020-02-03", set())], "2020-02-03: 0 members"),
+    ([("2020-01-02", CORE), ("2020-02-03", set(sorted(CORE)[:489]))], "489 members"),
+    ([("2020-01-02", CORE | {f"Y{i}" for i in range(21)})], "521 members"),
+    ([("2020-01-02", CORE), ("2020-01-02", CORE | {"NEW"})], "two different member lists"),
+    ([("2020-03-03", CORE)], "not a past date"),
+    ([("20200102", CORE)], "not a past date"),
+    ([("zzz", CORE)], "Invalid isoformat"),
+])
+def test_a_broken_source_is_refused_whole(rows, why):
+    with pytest.raises(ValueError, match=why):
+        B.checked(rows, today="2020-03-02")
+
+
+def test_a_sound_source_is_sorted_and_repeats_are_one():
+    edge = [("2020-03-02", set(sorted(CORE)[:490])), ("2020-01-02", CORE | {f"Y{i}" for i in range(20)})]
+    assert B.checked([*edge, edge[0]], today="2020-03-02") == edge[::-1]
+
+
 def test_the_script_appends_by_default_and_rebuilds_only_when_asked(tmp_path, monkeypatch):
     src, out = tmp_path / "s.csv", tmp_path / "m.json"
-    src.write_text("date,tickers\n" + "".join(f'{d},"{",".join(sorted(m))}"\n' for d, m in ROWS))
+    stored = {**DOC, "base_members": sorted(CORE | set(DOC["base_members"])), "last_count": 503}
 
-    def run(*args):
-        out.write_text(json.dumps(DOC))
+    def run(rows, *args):
+        src.write_text("date,tickers\n" + "".join(f'{d},"{",".join(sorted(m | CORE))}"\n' for d, m in rows))
+        out.write_text(json.dumps(stored))
         monkeypatch.setattr(sys, "argv", ["build", "--csv", str(src), "--out", str(out), *args])
         B.main()
         return json.loads(out.read_text())
 
-    got = run()
-    assert got["base_members"] == ["AAA", "BBB", "CCC"] and got["source"] == "old" and len(got["changes"]) == 3
-    got = run("--rebuild", "--since", "2020-01-02")
-    assert got["base_members"] == ["BBB", "CCC", "OLD"] and got["source"] == B.URL and "appended" not in got
+    got = run(ROWS)
+    assert got["base_members"] == stored["base_members"] and got["source"] == "old" and len(got["changes"]) == 3
+    assert got["appended"][0]["source"] == "local file s.csv"
+    got = run(ROWS, "--rebuild", "--since", "2020-01-02")
+    assert "OLD" in got["base_members"] and got["source"] == "local file s.csv" and "appended" not in got
+    with pytest.raises(ValueError, match="not a past date"):
+        run([*ROWS, ("2999-01-04", ROWS[-1][1])])
+    assert json.loads(out.read_text()) == stored                               # refused: the file is as it was
 
 
 def test_the_shipped_history_up_to_2026_08_18_is_the_one_first_stored():
