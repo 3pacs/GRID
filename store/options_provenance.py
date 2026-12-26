@@ -22,6 +22,11 @@ those rows a reader may see. The rule:
   reader asks for "the latest", it gets the latest non-Schwab value instead (an
   earlier day), never a stand-in.
 
+That last sentence is for readers of "the latest". A reader that prices one
+particular day (a settlement, an outcome) must not let an earlier day answer
+for it: it asks for that day's own row and otherwise reports the price
+unavailable (``evaluation.prices``, "One session's close", 2026-12-09).
+
 How a row is traced to a capture. A capture batch records its provider in
 ``options_capture_batches.spot_provider`` and in ``clock_metadata->>'provider'``
 (#1299). Contract rows carry their ``capture_batch_id``; the daily-signal row
