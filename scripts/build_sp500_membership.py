@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Build config/sp500_membership.json: S&P 500 members by date, as a start set plus dated changes.
+"""Keep config/sp500_membership.json: S&P 500 members by date, as a start set plus dated changes.
 
-Source: fja05680/sp500, "S&P 500 Historical Components & Changes (Updated).csv" (one row per change date with the full
-member list after it; MIT licence). Members on day d = the start set with every change dated on or before d applied.
-The DIX series (``ingestion/altdata/finra_dix.py``) weights dark-pool short volume across these members.
+Source: fja05680/sp500, "S&P 500 Historical Components.csv" (one row per change date with the full member list after
+it; MIT licence). Members on day d = the start set with every change dated on or before d applied. The DIX series
+(``ingestion/altdata/finra_dix.py``) weights dark-pool short volume across these members.
 
-    python scripts/build_sp500_membership.py [--since 2017-01-01] [--csv local.csv] [--out config/sp500_membership.json]
+    python scripts/build_sp500_membership.py [--csv local.csv] [--out config/sp500_membership.json]
+    python scripts/build_sp500_membership.py --rebuild [--since 2017-01-01] ...
+
+The default appends: only changes dated after the file's ``covers_to`` are added, and what is stored stays as it is.
+It refuses when the source's members on ``covers_to`` are not the stored ones. ``--rebuild`` writes the whole file from
+the source again. That is not a refresh: in December 2026 the source re-dated its history (before 2019 it now gives the
+tickers of the day), so on 59 of the 176 dates stored up to 2026-08-18 (the
+last is 2024-04-02) the members would differ from those already used.
 
 Tickers are kept as the file writes them (class shares with a dot: BRK.B). The file lags S&P's announcements; its
 last change date is recorded as ``covers_to`` and readers treat later days with the last known set.
@@ -24,7 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = ("https://raw.githubusercontent.com/fja05680/sp500/master/"
-       "S%26P%20500%20Historical%20Components%20%26%20Changes%20(Updated).csv")
+       "S%26P%20500%20Historical%20Components.csv")
 
 
 def changes_from_rows(rows: list[tuple[str, set[str]]], since: str) -> dict:
@@ -41,9 +48,46 @@ def changes_from_rows(rows: list[tuple[str, set[str]]], since: str) -> dict:
             "covers_to": rows[-1][0], "last_count": len(rows[-1][1])}
 
 
+def members_after(doc: dict) -> set[str]:
+    """The members after every change in ``doc``."""
+    cur = set(doc["base_members"])
+    for ch in doc["changes"]:
+        cur = (cur - set(ch["remove"])) | set(ch["add"])
+    return cur
+
+
+def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str) -> dict:
+    """``doc`` with the source's changes after its ``covers_to`` added; everything stored is kept as it is, its
+    ``source`` and ``generated_at`` included. Each append is listed under ``appended`` with its own source and time.
+    With nothing new, ``doc`` comes back unchanged.
+
+    Raises ``ValueError`` when the source does not reach ``covers_to``, or has other members on that day: the new
+    changes would then be applied to a list they do not follow from."""
+    rows, covers_to, prev = sorted(rows), doc["covers_to"], members_after(doc)
+    known = [m for d, m in rows if d <= covers_to]
+    if not known or rows[-1][0] < covers_to:
+        raise ValueError(f"the source does not reach {covers_to}")
+    if known[-1] != prev:
+        raise ValueError(f"members on {covers_to} differ: stored only {sorted(prev - known[-1])}, "
+                         f"source only {sorted(known[-1] - prev)}")
+    changes = list(doc["changes"])
+    for d, members in rows:
+        if d > covers_to:
+            add, remove = sorted(members - prev), sorted(prev - members)
+            if add or remove:
+                changes.append({"date": d, "add": add, "remove": remove})
+            prev = members
+    if len(changes) == len(doc["changes"]):
+        return doc
+    note = {"after": covers_to, "to": rows[-1][0], "source": URL, "at": at}
+    return {**doc, "changes": changes, "covers_to": rows[-1][0], "last_count": len(rows[-1][1]),
+            "appended": [*doc.get("appended", []), note]}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--since", default="2017-01-01")
+    ap.add_argument("--rebuild", action="store_true", help="write the whole history from the source again")
+    ap.add_argument("--since", default="2017-01-01", help="with --rebuild: first day covered")
     ap.add_argument("--csv", default=None)
     ap.add_argument("--out", default=str(ROOT / "config" / "sp500_membership.json"))
     a = ap.parse_args()
@@ -54,11 +98,14 @@ def main() -> None:
                                     timeout=120) as r:
             raw = r.read().decode()
     rows = [(r["date"], {t.strip() for t in r["tickers"].split(",") if t.strip()}) for r in csv.DictReader(io.StringIO(raw))]
-    doc = {"_comment": "S&P 500 members by date (start set + dated changes) from fja05680/sp500 (MIT). "
-                       "Regenerate: python scripts/build_sp500_membership.py. Read by ingestion/altdata/finra_dix.py.",
-           "version": "sp500-membership/1", "source": URL,
-           "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **changes_from_rows(rows, a.since)}
     out = Path(a.out)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if a.rebuild:
+        doc = {"_comment": "S&P 500 members by date (start set + dated changes) from fja05680/sp500 (MIT). "
+                           "Kept by scripts/build_sp500_membership.py. Read by ingestion/altdata/finra_dix.py.",
+               "version": "sp500-membership/1", "source": URL, "generated_at": now, **changes_from_rows(rows, a.since)}
+    else:
+        doc = appended(json.loads(out.read_text()), rows, now)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, indent=1) + "\n")
     os.replace(tmp, out)
