@@ -129,7 +129,7 @@ def _insert_holding(
     ticker: str,
     holder: str,
     report_date: date,
-    value_usd: float,
+    value_usd: float | None,
     shares: int = 1000,
 ) -> None:
     with engine.begin() as conn:
@@ -322,6 +322,28 @@ def test_quick_exit_flag_set_when_next_13f_liquidated(
     assert target_row.pre_position_flag is True
     assert target_row.quick_exit_flag is True
     assert "QUICK EXIT" in target_row.narrative
+
+
+@pytest.mark.parametrize(("value", "shares", "exited"), [
+    (None, 1_200, False),           # the filing's value unit is unsettled; the shares are there
+    (3_000_000.0, 1_200, False),
+    (None, 0, True),
+    (0.0, 0, True),
+])
+def test_quick_exit_goes_by_shares_not_value(
+    live_engine: Engine, ticker_prefix: str, value: float | None, shares: int, exited: bool
+) -> None:
+    acq, tgt, filer = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_HOLDER"
+    ann = date(2025, 6, 15)
+    for ticker in (acq, tgt):
+        _insert_holding(live_engine, ticker=ticker, holder=filer,
+                        report_date=ann - timedelta(days=40), value_usd=5_000_000.0)
+    _insert_holding(live_engine, ticker=tgt, holder=filer,
+                    report_date=ann + timedelta(days=60), value_usd=value, shares=shares)
+    (row,) = detect_overlap_for_deal(live_engine, announcement_date=ann, acquirer_ticker=acq, target_ticker=tgt)
+    assert row.pre_position_flag is True
+    assert row.quick_exit_flag is exited
+    assert ("QUICK EXIT" in row.narrative) is exited
 
 
 def test_run_upserts_and_fetch_overlaps_for_actor(

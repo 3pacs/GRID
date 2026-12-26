@@ -897,7 +897,9 @@ def thirteen_f_changes(holdings: pd.DataFrame) -> tuple[pd.DataFrame, Counter]:
     h["shares"] = pd.to_numeric(h["shares_held"], errors="coerce").fillna(0.0)
     h["value"] = pd.to_numeric(h["value_usd"], errors="coerce")
     h = h.groupby(["filer", "security", "report_date"], as_index=False).agg(
-        shares=("shares", "sum"), value=("value", "sum"), filed=("filed", "max"),
+        shares=("shares", "sum"),
+        value=("value", lambda v: v.sum(skipna=False)),     # a sum with an unknown part is unknown, not 0
+        filed=("filed", "max"),
         ticker=("ticker", "first"), holder_name=("holder_name", "first"), row_id=("id", "min"),
     )
     rows = []

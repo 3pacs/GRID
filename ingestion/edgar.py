@@ -271,8 +271,7 @@ class EDGARPuller(BasePuller):
         """Return the infotable's market-value column, or ``None``.
 
         Case-insensitive, preferring ``Value`` (edgartools 5.x) then
-        ``value`` (4.x / raw XML), mirroring
-        ``ingestion.altdata.sec_13f_live._infotable_df_to_positions``.
+        ``value`` (4.x / raw XML).
         """
         cols = {str(c).lower(): c for c in holdings.columns}
         for name in ("Value", "value"):
@@ -373,8 +372,7 @@ class EDGARPuller(BasePuller):
                         # Resolve the value column case-insensitively:
                         # edgartools 5.x (5.28.4 on grid-hermes, 5.61.1
                         # locally) emits ``Value``; 4.x / the raw parser emit
-                        # ``value`` (same rule as sec_13f_live's
-                        # _infotable_df_to_positions). Testing for lowercase
+                        # ``value``. Testing for lowercase
                         # ``"value"`` only would write TOTAL_VALUE=0.0 and
                         # TOP5_CONCENTRATION=0.0 as SUCCESS for every filing.
                         value_col = self._pick_value_column(holdings)

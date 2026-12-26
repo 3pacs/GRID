@@ -1,104 +1,22 @@
-"""Tests for ingestion.altdata.sec_13f_live.
+"""Tests for ingestion.altdata.sec_13f_live: which quarters are read, what is stored for them.
 
-Covers the edgartools rip: the infotable DataFrame -> position-dict converter
-(version-tolerant across edgartools 4.x/5.x column casing), the
-edgartools-primary / raw-XML-fallback dispatch in ``fetch_infotable``, the pure
-XML parser, the CUSIP->ticker map, and the per-ticker aggregation + upsert.
-
-All SEC network access is mocked — no live endpoints are hit.
+EDGAR is ``thirteenf_holdings_support.FakeEdgar``. Amended quarters are in
+``test_sec_13f_live_amendments``.
 """
 
 from __future__ import annotations
 
-import threading
 from datetime import date
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
 import pytest
 from sqlalchemy import create_engine, text
 
 from ingestion.altdata import sec_13f_live as m
+from tests import thirteenf_holdings_support as s
 
 
-# ── infotable DataFrame -> positions converter ────────────────────────────────
-
-
-def test_converter_handles_5x_capitalized_columns():
-    """edgartools 5.x emits Issuer/Cusip/Value/SharesPrnAmount/Type."""
-    df = pd.DataFrame(
-        [
-            {
-                "Issuer": "APPLE INC",
-                "Class": "COM",
-                "Cusip": "037833100",
-                "Value": 1_000_000,
-                "SharesPrnAmount": 500,
-                "Type": "Shares",
-            }
-        ]
-    )
-    positions = m._infotable_df_to_positions(df)
-    assert positions == [
-        {
-            "name_of_issuer": "APPLE INC",
-            "cusip": "037833100",
-            "value": 1_000_000,
-            "shares": 500,
-            "share_type": "Shares",
-        }
-    ]
-
-
-def test_converter_handles_4x_lowercase_columns():
-    """edgartools 4.x (and the raw parser) emit lower-case column names."""
-    df = pd.DataFrame(
-        [
-            {
-                "name_of_issuer": "MSFT",
-                "cusip": "594918104",
-                "value": 2_000_000,
-                "shares": 300,
-                "share_type": "SH",
-            }
-        ]
-    )
-    positions = m._infotable_df_to_positions(df)
-    assert positions[0]["name_of_issuer"] == "MSFT"
-    assert positions[0]["cusip"] == "594918104"
-    assert positions[0]["value"] == 2_000_000
-    assert positions[0]["shares"] == 300
-
-
-def test_converter_drops_rows_missing_cusip_or_issuer():
-    df = pd.DataFrame(
-        [
-            {"Issuer": "", "Cusip": "", "Value": 0, "SharesPrnAmount": 0},
-            {"Issuer": "GOOD", "Cusip": "123456789", "Value": 5, "SharesPrnAmount": 1},
-        ]
-    )
-    positions = m._infotable_df_to_positions(df)
-    assert len(positions) == 1
-    assert positions[0]["name_of_issuer"] == "GOOD"
-
-
-def test_converter_coerces_bad_numeric_to_none():
-    df = pd.DataFrame(
-        [{"Issuer": "X", "Cusip": "111111111", "Value": "n/a", "SharesPrnAmount": None}]
-    )
-    positions = m._infotable_df_to_positions(df)
-    assert positions[0]["value"] is None
-    assert positions[0]["shares"] is None
-
-
-def test_converter_uppercases_cusip():
-    df = pd.DataFrame([{"Issuer": "X", "Cusip": "abc833100", "Value": 1}])
-    assert m._infotable_df_to_positions(df)[0]["cusip"] == "ABC833100"
-
-
-# ── fetch_infotable dispatch: edgartools primary, raw fallback ─────────────────
-
-
+_REPORT = date(2026, 6, 30)
 _FILING = m.LatestFiling(
     accession="0001067983-25-000019",
     filing_date=date(2025, 2, 14),
@@ -107,249 +25,93 @@ _FILING = m.LatestFiling(
 )
 
 
-def test_fetch_infotable_uses_edgartools_when_available():
-    rows = [{"name_of_issuer": "APPLE INC", "cusip": "037833100", "value": 9}]
-    with patch.object(m, "_fetch_infotable_edgartools", return_value=rows) as eg, patch.object(
-        m, "_fetch_infotable_raw"
-    ) as raw:
-        out = m.fetch_infotable("1067983", _FILING)
-    assert out == rows
-    eg.assert_called_once()
-    raw.assert_not_called()
-
-
-def test_fetch_infotable_falls_back_on_edgartools_error():
-    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
-    with patch.object(
-        m, "_fetch_infotable_edgartools", side_effect=RuntimeError("api drift")
-    ), patch.object(m, "_fetch_infotable_raw", return_value=rows) as raw:
-        out = m.fetch_infotable("1067983", _FILING)
-    assert out == rows
-    raw.assert_called_once()
-
-
-def test_fetch_infotable_falls_back_on_empty_edgartools_result():
-    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
-    with patch.object(m, "_fetch_infotable_edgartools", return_value=[]), patch.object(
-        m, "_fetch_infotable_raw", return_value=rows
-    ) as raw:
-        out = m.fetch_infotable("1067983", _FILING)
-    assert out == rows
-    raw.assert_called_once()
-
-
-def test_edgartools_path_converts_infotable(monkeypatch):
-    """_fetch_infotable_edgartools resolves the filing and converts its table."""
-    df = pd.DataFrame(
-        [{"Issuer": "APPLE INC", "Cusip": "037833100", "Value": 7, "SharesPrnAmount": 2, "PutCall": ""}]
-    )
-    fake_obj = MagicMock()
-    fake_obj.obj.return_value = MagicMock(infotable=df)
-
-    monkeypatch.setattr(m, "_ensure_identity", lambda: None)
-    fake_edgar = MagicMock(find=MagicMock(return_value=fake_obj))
-    with patch.dict("sys.modules", {"edgar": fake_edgar}):
-        positions = m._fetch_infotable_edgartools(_FILING)
-
-    fake_edgar.find.assert_called_once_with(_FILING.accession)
-    assert positions[0]["name_of_issuer"] == "APPLE INC"
-    assert positions[0]["value"] == 7
-
-
-def test_edgartools_table_without_a_put_call_column_is_read_from_the_raw_xml(monkeypatch):
-    """Option lines would pass for shares, so the raw XML, which says, is read instead."""
-    df = pd.DataFrame([{"Issuer": "X", "Cusip": "111111111", "Value": 7, "SharesPrnAmount": 2}])
-    resolved = MagicMock()
-    resolved.obj.return_value = MagicMock(infotable=df)
-    monkeypatch.setattr(m, "_ensure_identity", lambda: None)
-    monkeypatch.setattr(m, "_ensure_http1_transport", lambda: None)
-    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
-    with patch.dict("sys.modules", {"edgar": MagicMock(find=MagicMock(return_value=resolved))}), patch.object(
-        m, "_fetch_infotable_raw", return_value=rows
-    ):
-        assert m.fetch_infotable("1067983", _FILING) == rows
-
-
-def test_converter_marks_option_lines_and_only_those():
-    base = {"Issuer": "X", "Cusip": "111111111", "Value": 7, "SharesPrnAmount": 2}
-    df = pd.DataFrame([{**base, "PutCall": v} for v in ("Put", "Call", "", None, float("nan"))])
-    assert [p.get("put_call") for p in m._infotable_df_to_positions(df)] == ["Put", "Call", None, None, None]
-
-
-@pytest.mark.parametrize(("filed", "value"), [
-    (date(2023, 1, 2), 3_000_000), (date(2023, 1, 3), 3_000),
-])
-def test_value_unit_follows_the_filing_date_as_in_the_etf_flows_reader(monkeypatch, filed, value):
-    """The quarter is the same on both sides of the cut-over; only the filing date moves."""
-    from ingestion.altdata import institutional_flows as flows
-
-    xml = (b"<informationTable><infoTable><nameOfIssuer>X</nameOfIssuer><cusip>111111111</cusip>"
-           b"<value>3000</value><shrsOrPrnAmt><sshPrnamt>5</sshPrnamt></shrsOrPrnAmt></infoTable></informationTable>")
-    filing = m.LatestFiling(accession="A-1", filing_date=filed, report_date=date(2022, 12, 31), form="13F-HR")
-    monkeypatch.setattr(m, "_get_json", lambda _url: {"directory": {"item": [{"name": "infotable.xml"}]}})
-    monkeypatch.setattr(m, "_get_bytes", lambda _url: xml)
+@pytest.fixture()
+def edgar(monkeypatch):
+    fake = s.FakeEdgar()
+    monkeypatch.setattr(m.requests, "get", fake.get)
     monkeypatch.setattr(m.time, "sleep", lambda *_a: None)
-    (position,) = m._fetch_infotable_raw("1067983", filing)
-    assert position["value"] == value
-    (held,), _entries, _total = flows._parse_13f_infotable(xml, flows._13f_value_multiplier(filed))
-    assert held["value_usd"] == value
+    return fake
 
 
-def test_a_filing_in_thousands_is_never_read_through_edgartools():
-    old = m.LatestFiling(accession="A-1", filing_date=date(2022, 11, 14), report_date=date(2022, 9, 30), form="13F-HR")
-    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1_000}]
-    with patch.object(m, "_fetch_infotable_edgartools") as eg, patch.object(
-        m, "_fetch_infotable_raw", return_value=rows
-    ):
-        assert m.fetch_infotable("1067983", old) == rows
-    eg.assert_not_called()
+def _book(price: float) -> dict:
+    """Twelve holdings that all state ``price`` as value per share."""
+    return {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", int(1_000 * price), 1_000) for i in range(12)}
 
 
-# ── HTTP/2 deadlock guard: hard timeout + forcing HTTP/1.1 ─────────────────────
-#
-# Context: edgartools's HTTP layer deadlocked repeatedly in prod inside an
-# httpcore HTTP/2 lock that takes no timeout of its own -- a real hang, never
-# an exception, so `except Exception` around a direct call could never catch
-# it. `_call_with_timeout` bounds any call from the outside via a daemon
-# thread + `Thread.join(timeout=)`; `_ensure_http1_transport` removes the
-# HTTP/2 code path entirely (httpxthrottlecache auto-enables HTTP/2 whenever
-# `h2` is importable, with no opt-out via edgartools's own `configure_http()`).
+def _ingest(engine, edgar, holdings: dict, *, filed: date = date(2026, 8, 14), **knobs) -> m.FilerResult:
+    edgar.add(s.CIK_ALPHA, s.Filing("A-1", filed, _REPORT, holdings, **knobs))
+    cusips = m.CusipTickerMap(data_dirs=[])
+    cusips._map = {f"FXBOOK{i:03d}": f"T{i}" for i in range(12)}
+    (result,) = m.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(
+        filers=[m.Filer("alpha", s.CIK_ALPHA, s.ALPHA)])
+    return result
 
 
-def test_call_with_timeout_returns_the_wrapped_result():
-    assert m._call_with_timeout(lambda a, b: a + b, 2, 3, timeout=5) == 5
+def _rows(engine) -> list[tuple]:
+    with engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(text("SELECT shares_held, value_usd FROM institutional_holdings"))]
 
 
-def test_call_with_timeout_reraises_the_wrapped_exception():
-    def _boom():
-        raise ValueError("api drift")
-
-    with pytest.raises(ValueError, match="api drift"):
-        m._call_with_timeout(_boom, timeout=5)
-
-
-def test_call_with_timeout_raises_timeout_error_on_a_hang_and_does_not_block():
-    """A function that never returns (our stand-in for the httpcore deadlock)
-    must not hang the caller: join(timeout=) must return, and the leftover
-    thread must be daemonic so it can never block interpreter/test exit."""
-    released = threading.Event()
-    before = {t.ident for t in threading.enumerate()}
-
-    def _hangs_forever():
-        released.wait()  # never set; simulates the unkillable httpcore lock
-
-    with pytest.raises(TimeoutError, match="_hangs_forever"):
-        m._call_with_timeout(_hangs_forever, timeout=0.05)
-
-    leaked = [t for t in threading.enumerate() if t.ident not in before]
-    assert len(leaked) == 1
-    assert leaked[0].daemon is True, "a stuck worker must be daemonic or it would block process exit"
-    released.set()  # let it finish so it doesn't linger across other tests
+@pytest.mark.parametrize(("filed", "price", "value"), [
+    (date(2023, 1, 2), 0.04, 40_000), (date(2023, 1, 3), 40.0, 40_000),
+])
+def test_value_unit_follows_the_filing_date(holdings_engine, edgar, filed, price, value):
+    """The quarter is the same on both sides of the cut-over; only the filing date moves."""
+    result = _ingest(holdings_engine, edgar, _book(price), filed=filed)
+    assert _rows(holdings_engine) == [(1_000, value)] * 12
+    assert (result.status, result.unpriced) == ("ok", [])
 
 
-def test_fetch_infotable_falls_back_when_edgartools_hangs(monkeypatch):
-    """fetch_infotable must not hang forever if edgartools deadlocks -- it
-    should time out and fall through to the raw path, same as any other
-    edgartools failure."""
-    released = threading.Event()
-
-    def _hangs(_filing):
-        released.wait()
-
-    rows = [{"name_of_issuer": "RAW CO", "cusip": "999999999", "value": 1}]
-    monkeypatch.setattr(m, "_EDGARTOOLS_FETCH_TIMEOUT", 0.05)
-    with patch.object(m, "_fetch_infotable_edgartools", side_effect=_hangs), patch.object(
-        m, "_fetch_infotable_raw", return_value=rows
-    ) as raw:
-        out = m.fetch_infotable("1067983", _FILING)
-    assert out == rows
-    raw.assert_called_once()
-    released.set()
+@pytest.mark.parametrize(("filed", "price"), [
+    (date(2026, 8, 14), 0.40),      # a book of 40 cent stocks, or a $400 one in thousands
+    (date(2022, 11, 14), 1.5),      # a book of $1,500 stocks in thousands, or a $1.50 one
+])
+def test_value_per_share_alone_never_changes_the_unit(holdings_engine, edgar, filed, price):
+    """It objects, and then no dollars are stored: both readings fit the same numbers."""
+    result = _ingest(holdings_engine, edgar, _book(price), filed=filed)
+    assert _rows(holdings_engine) == [(1_000, None)] * 12
+    assert (result.status, result.unpriced) == ("ok", [f"{_REPORT}: 12 of 12 rows (A-1)"])
 
 
-def test_ensure_http1_transport_disables_http2_and_recreates_the_client(monkeypatch):
-    """Mirrors exactly what edgartools's own configure_http() does when a
-    setting changes: flip the flag in httpx_params, close and drop any
-    already-created client so the new setting takes effect on the very next
-    request."""
-    monkeypatch.setattr(m, "_http1_forced", False)
-    fake_client = MagicMock()
-    fake_mgr = MagicMock(httpx_params={"http2": True}, _client=fake_client)
-    fake_httpclient_module = MagicMock(HTTP_MGR=fake_mgr)
-    # `from edgar import httpclient` resolves via getattr on whatever object
-    # sys.modules["edgar"] holds -- same pattern the existing
-    # test_edgartools_path_converts_infotable test uses for `from edgar
-    # import find`, so it works regardless of what the real edgar package
-    # has already cached as an attribute.
-    fake_edgar = MagicMock(httpclient=fake_httpclient_module)
-
-    with patch.dict("sys.modules", {"edgar": fake_edgar}):
-        m._ensure_http1_transport()
-
-    assert fake_mgr.httpx_params["http2"] is False
-    fake_client.close.assert_called_once()
-    assert fake_mgr._client is None
+@pytest.mark.parametrize(("knobs", "reason"), [
+    ({"cover_entry_total": 13}, "entry_count_mismatch"),
+    ({"cover_entry_total": 0}, "entry_count_mismatch"),
+    ({"infotable": "truncated"}, "entry_count_mismatch"),
+    ({"infotable": "missing"}, "missing_infotable"),
+    ({"infotable": "malformed"}, "unparseable_infotable"),
+    ({"cover": "missing"}, "missing_cover_page"),
+    ({"cover": "malformed"}, "unparseable_cover_page"),
+    ({"cover_report_date": date(2026, 3, 31)}, "report_date_mismatch"),
+    ({"cover_form": "13F-NT"}, "form_mismatch"),
+    ({"fail": "timeout", "fail_on": "infotable"}, "fetch_failed"),
+])
+def test_a_filing_not_read_in_full_is_withheld(holdings_engine, edgar, knobs, reason):
+    result = _ingest(holdings_engine, edgar, _book(40.0), **knobs)
+    assert _rows(holdings_engine) == []
+    assert result.status == "withheld" and reason in result.withheld[0]
 
 
-def test_ensure_http1_transport_is_only_applied_once_per_process(monkeypatch):
-    monkeypatch.setattr(m, "_http1_forced", False)
-    fake_mgr = MagicMock(httpx_params={"http2": True}, _client=None)
-    fake_edgar = MagicMock(httpclient=MagicMock(HTTP_MGR=fake_mgr))
-
-    with patch.dict("sys.modules", {"edgar": fake_edgar}):
-        m._ensure_http1_transport()
-        first_params = dict(fake_mgr.httpx_params)
-        m._ensure_http1_transport()
-
-    # The second call is a no-op guarded by _http1_forced -- httpx_params is
-    # unchanged from what the first call already set.
-    assert dict(fake_mgr.httpx_params) == first_params
-    assert m._http1_forced is True
+def test_an_empty_book_is_only_empty_when_its_cover_says_so(holdings_engine, edgar):
+    assert _ingest(holdings_engine, edgar, {}).status == "no_positions"
+    edgar.filings.clear()
+    assert _ingest(holdings_engine, edgar, {}, cover_entry_total=2).status == "withheld"
+    edgar.filings.clear()
+    assert _ingest(holdings_engine, edgar, {}, cover="missing").status == "withheld"
+    assert _rows(holdings_engine) == []
 
 
-def test_fetch_infotable_edgartools_path_forces_http1(monkeypatch):
-    """_fetch_infotable_edgartools must call _ensure_http1_transport alongside
-    _ensure_identity, so every edgartools attempt runs on HTTP/1.1."""
-    calls: list[str] = []
-    monkeypatch.setattr(m, "_ensure_identity", lambda: calls.append("identity"))
-    monkeypatch.setattr(m, "_ensure_http1_transport", lambda: calls.append("http1"))
-
-    fake_obj = MagicMock()
-    fake_obj.obj.return_value = MagicMock(infotable=pd.DataFrame())
-    fake_edgar = MagicMock(find=MagicMock(return_value=fake_obj))
-    with patch.dict("sys.modules", {"edgar": fake_edgar}):
-        m._fetch_infotable_edgartools(_FILING)
-
-    assert calls == ["identity", "http1"]
+def test_option_lines_are_counted_and_not_stored(holdings_engine, edgar):
+    result = _ingest(holdings_engine, edgar, _book(40.0),
+                     options=(("FXBOOK000", "BOOK 0 CORP", 900_000, 5_000, "Put"),))
+    assert _rows(holdings_engine) == [(1_000, 40_000)] * 12
+    assert result.option_lines == 1
 
 
-# ── pure XML parser (raw fallback core) ────────────────────────────────────────
-
-
-def test_parse_infotable_xml_namespaced():
-    xml = b"""<?xml version="1.0"?>
-    <informationTable xmlns="http://www.sec.gov/edgar/document/thirteenf/informationtable">
-      <infoTable>
-        <nameOfIssuer>NVIDIA CORP</nameOfIssuer>
-        <cusip>67066G104</cusip>
-        <value>3000000</value>
-        <shrsOrPrnAmt><sshPrnamt>123</sshPrnamt><sshPrnamtType>SH</sshPrnamtType></shrsOrPrnAmt>
-      </infoTable>
-    </informationTable>"""
-    positions = m.parse_infotable_xml(xml)
-    assert positions == [
-        {
-            "name_of_issuer": "NVIDIA CORP",
-            "cusip": "67066G104",
-            "value": 3000000,
-            "shares": 123,
-            "share_type": "SH",
-        }
-    ]
-
-
-def test_parse_infotable_xml_bad_input_returns_empty():
-    assert m.parse_infotable_xml(b"not xml at all") == []
+def test_a_position_with_an_unknown_part_has_no_value(holdings_engine):
+    ingestor = m.SEC13FLiveIngestor(engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[]))
+    parts = [({"cusip": "1", "shares": 5, "value": v}, "AAA") for v in (None, 100, None)]
+    ingestor._upsert_positions(m.Filer("one", "42", "One LLC"), _FILING, [*parts, ({"cusip": "2", "shares": 5, "value": 100}, "BBB")])
+    assert sorted(_rows(holdings_engine), key=str) == [(15, None), (5, 100)]
 
 
 # ── CUSIP -> ticker map ────────────────────────────────────────────────────────
@@ -558,10 +320,10 @@ def test_process_filer_backfills_every_missed_quarter(holdings_engine, monkeypat
     monkeypatch.setattr(m, "list_recent_13f_filings", lambda cik: [q2, q1])
     monkeypatch.setattr(m.time, "sleep", lambda *_a, **_k: None)
 
-    def fake_fetch(cik, filing):
+    def fake_fetch(_reader, _cik, _entry):
         return [{"cusip": "037833100", "value": 10, "shares": 1}]
 
-    monkeypatch.setattr(m, "fetch_infotable", fake_fetch)
+    monkeypatch.setattr(m._FilingReader, "read_in_full", fake_fetch)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
@@ -596,10 +358,10 @@ def test_process_filer_backfills_every_missed_quarter(holdings_engine, monkeypat
 
 
 def test_process_filer_sleeps_before_every_infotable_fetch(holdings_engine, monkeypatch):
-    """A sleep must precede *every* fetch_infotable call, including the first.
+    """A sleep must precede *every* filing read, including the first.
 
     Regression test: the loop used to only sleep when i > 0, so the first
-    fetch_infotable per filer fired immediately after the submissions
+    read per filer fired immediately after the submissions
     request list_recent_13f_filings() just made — no delay between them.
     """
     q1 = m.LatestFiling(
@@ -617,11 +379,11 @@ def test_process_filer_sleeps_before_every_infotable_fetch(holdings_engine, monk
         m.time, "sleep", lambda *_a, **_k: calls.append("sleep")
     )
 
-    def fake_fetch(cik, filing):
+    def fake_fetch(_reader, _cik, _entry):
         calls.append("fetch")
         return [{"cusip": "037833100", "value": 10, "shares": 1}]
 
-    monkeypatch.setattr(m, "fetch_infotable", fake_fetch)
+    monkeypatch.setattr(m._FilingReader, "read_in_full", fake_fetch)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
@@ -646,7 +408,7 @@ def test_process_filer_up_to_date_skips_fetch_entirely(holdings_engine, monkeypa
     )
     monkeypatch.setattr(m, "list_recent_13f_filings", lambda cik: [only_known])
     fetch_mock = MagicMock()
-    monkeypatch.setattr(m, "fetch_infotable", fetch_mock)
+    monkeypatch.setattr(m._FilingReader, "read_in_full", fetch_mock)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
@@ -705,7 +467,7 @@ def test_renamed_filer_rerun_inserts_zero_rows(holdings_engine, monkeypatch):
     renamed_filer = m.Filer("citadel", "1423053", "Citadel Advisors LLC")
     monkeypatch.setattr(m, "list_recent_13f_filings", lambda cik: [only_known])
     fetch_mock = MagicMock()
-    monkeypatch.setattr(m, "fetch_infotable", fetch_mock)
+    monkeypatch.setattr(m._FilingReader, "read_in_full", fetch_mock)
 
     ingestor = m.SEC13FLiveIngestor(
         engine=holdings_engine, cusip_map=m.CusipTickerMap(data_dirs=[])
