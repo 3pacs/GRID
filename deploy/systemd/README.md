@@ -1211,6 +1211,31 @@ every scored row, private ones included. Only an admin request reads them
 (`/oracle/scorecard` admin branch, scoreboard weights); everyone else gets
 public-cohort counts (`tests/test_oracle_model_state_private.py`).
 
+## `GRID_OWNER_SCHWAB` (grid-hermes; on unless `off`)
+
+Owner decision 2026-12-17: what reaches only the owner may read Schwab captures.
+The first consumer is the forced-flow briefing (`intelligence/forced_flow_monitor.py`,
+Hermes 06:00-06:40 UTC) and its waterfall e-mail: the e-mail goes to the owner's
+alert mailbox, and `forced_flow_briefings` has no other reader
+(`tests/test_options_provenance.py` fails when one appears, or when another
+module uses the flag). Each briefing records `chain.schwab_private`.
+
+Hermes saves each task's return value in `analytical_snapshots`, which
+`/hermes-status` and the snapshots routes serve. For a private-use briefing
+that value is the row id, the calendar count and whether an e-mail went out;
+the regime, score, conditions and reason stay in `forced_flow_briefings`, and
+the monitor's log line says only that the briefing was stored. The e-mail's
+subject (count, regime label, chain day) is still written to the host journal
+by the shared sender's "Newsletter sent" line, and by its warning when a send
+is refused or its outcome is unknown. Those lines are WARNING and INFO: they
+reach the journal on the server and nothing the API serves.
+
+There is no deploy order: the release that reads Schwab rows is the only code
+that sees the result. To turn it off, set `GRID_OWNER_SCHWAB=off` in
+grid-hermes's environment and restart grid-hermes; the briefing then falls back
+to the latest non-Schwab capture, and holds its e-mail when that capture misses
+a completed session.
+
 ### When the forward pass has no usable forecast
 
 With the switch off and Schwab as the options provider, the Oracle cannot read

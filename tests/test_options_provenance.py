@@ -642,6 +642,82 @@ def test_only_the_oracle_engine_turns_on_the_private_use_flag() -> None:
     assert users == {"oracle/engine.py": 2}
 
 
+# ── Consumers whose output reaches only the owner (2026-12-17) ────────
+
+
+@pytest.mark.parametrize("value,on", [(None, True), ("", True), ("private-use", True), ("0", True),
+                                      ("off", False), (" Off ", False)])
+def test_owner_only_switch_is_on_unless_the_operator_turns_it_off(monkeypatch, value, on) -> None:
+    if value is None:
+        monkeypatch.delenv(op.OWNER_SCHWAB_ENV, raising=False)
+    else:
+        monkeypatch.setenv(op.OWNER_SCHWAB_ENV, value)
+    assert op.owner_only_reads_schwab() is on
+    assert op.include_schwab_rows(op.owner_only_reads_schwab()) is on
+
+
+def _production_sources() -> dict[str, str]:
+    out = {}
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT).as_posix()
+        if (rel.split("/")[0] in {"tests", "migrations", ".git", ".venv", "venv", "node_modules"}
+                or "site-packages" in rel):
+            continue
+        out[rel] = path.read_text(encoding="utf-8", errors="ignore")
+    return out
+
+
+def test_only_owner_only_consumers_turn_on_the_owner_flag() -> None:
+    """owner_only_reads_schwab() admits Schwab rows, so each call site is listed here.
+
+    Adding one means showing that nothing it writes reaches a non-admin reader: no route, publication,
+    chat context or stored-and-served table.
+    """
+    import ast
+
+    users: dict[str, int] = {}
+    for rel, source in _production_sources().items():
+        if rel == "store/options_provenance.py":
+            continue
+        if "owner_only_reads_schwab" not in source and "OWNER_SCHWAB" not in source:
+            continue
+        uses = sum(1 for node in ast.walk(ast.parse(source))
+                   if (isinstance(node, ast.Name) and node.id in {"owner_only_reads_schwab", "OWNER_SCHWAB_OFF"})
+                   or (isinstance(node, ast.Attribute)
+                       and node.attr in {"owner_only_reads_schwab", "OWNER_SCHWAB_OFF"}))
+        if uses:
+            users[rel] = uses
+        assert "GRID_OWNER_SCHWAB" not in source, f"{rel} reads the owner switch directly"
+    # The forced-flow briefing: the one call in check_gamma_regime.
+    assert users == {"intelligence/forced_flow_monitor.py": 1}
+
+
+def test_nothing_else_reads_the_forced_flow_briefings() -> None:
+    """The briefing is built from Schwab rows, so its table must stay unread by anything served.
+
+    A new reader of ``forced_flow_briefings`` (a route, a digest, chat context, a publication) fails here:
+    either it is admin-only or owner-only and is added to this list with that shown, or the briefing has
+    to store its Schwab-derived numbers where that reader cannot see them.
+    """
+    readers = sorted(rel for rel, source in _production_sources().items()
+                     if "forced_flow_briefings" in source and rel != "store/options_provenance.py")   # its docstring
+    assert readers == ["intelligence/forced_flow_monitor.py"]
+
+
+def test_hermes_calls_the_reduced_entry_point_and_nothing_else_runs_the_cycle() -> None:
+    """Hermes stores its tasks' return values in analytical_snapshots, which API routes serve.
+
+    ``run_forced_flow_cycle`` returns the reduced summary of a private-use briefing;
+    ``forced_flow_cycle`` returns everything. Only the former may be called outside the monitor.
+    """
+    full = re.compile(r"(?<![A-Za-z_])forced_flow_cycle\b")
+    callers = sorted(rel for rel, source in _production_sources().items()
+                     if rel != "intelligence/forced_flow_monitor.py" and full.search(source))
+    assert callers == []
+    hermes = (ROOT / "scripts" / "hermes_operator.py").read_text(encoding="utf-8")
+    assert "from intelligence.forced_flow_monitor import run_forced_flow_cycle" in hermes
+
+
 # ── The engine tags what it built from Schwab rows ────────────────────
 
 
