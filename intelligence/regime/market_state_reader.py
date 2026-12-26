@@ -16,11 +16,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import DateTime, bindparam, inspect, text
 from sqlalchemy.engine import Engine
+
+# datetime.UTC is 3.11+. The hourly cron steps run the host's 3.10 system Python
+# (scripts/grid_cron_env.sh), so this module must import there.
+UTC = timezone.utc
 
 # The newest session, on or before :d, whose version stood at the clock :t:
 # from the current table (written at or before :t) and from the archive
