@@ -82,6 +82,20 @@ def test_a_closed_day_bar_without_a_usable_volume_is_dropped_quietly(pull, volum
     assert {r["od"] for r in written} == {date(2026, 12, 24)}
 
 
+def test_a_response_with_no_volume_at_all_is_filtered_too(pull):
+    bars = [_bar("2026-12-24"), _bar("2026-12-25", 11.0)]
+    for bar in bars:
+        del bar["volume"]
+    out, written, warnings = pull(bars)
+    assert out["status"] == "SUCCESS" and warnings == []
+    assert {r["od"] for r in written} == {date(2026, 12, 24)}
+
+
+def test_an_equity_ending_in_x_is_not_an_fx_pair(pull):
+    out, written, _ = pull([_bar("2026-12-25", 11.0, 0.0)], ticker="NFLX")
+    assert out["status"] == "PARTIAL" and written == []
+
+
 def test_an_fx_pair_keeps_its_bars_on_an_exchange_holiday(pull):
     out, written, warnings = pull([_bar("2026-11-26", 1.1, 0.0)], ticker="EURUSD=X")
     assert out["latest_obs"] == date(2026, 11, 26) and len(written) == 6 and warnings == []
