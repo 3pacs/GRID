@@ -334,6 +334,24 @@ _FIELD_MAP: dict[str, str] = {
 }
 
 
+# ingestion/market_calendar.py's holiday rules are checked from this date on;
+# earlier bars are stored as Tiingo serves them.
+CALENDAR_CHECKED_FROM = date(1985, 1, 1)
+
+
+def on_closed_day(day: date) -> bool:
+    """True when the US equity market was closed on ``day``, so it has no bar.
+
+    2026-12-26: Tiingo served a bar for Christmas Day (volume 0, the 12-24
+    close repeated) and a price fill stored it for SN and VYLR. By 12-27 Tiingo
+    no longer served it. Dates before ``CALENDAR_CHECKED_FROM`` are never
+    called closed.
+    """
+    from ingestion.market_calendar import is_market_open
+
+    return day >= CALENDAR_CHECKED_FROM and not is_market_open(day)
+
+
 def is_mutual_fund_symbol(ticker: str) -> bool:
     """Five letters ending in X: a mutual fund (NASDAQ fund-symbol convention).
 
@@ -502,6 +520,15 @@ class TiingoPuller(BasePuller):
             df["date"] = pd.to_datetime(df["date"]).dt.date
             inserted = 0
 
+            # Splits are read before the closed-day rows are dropped: a split
+            # is a corporate action, not a print, and must not be lost with one.
+            split_rows = self._split_rows(ticker, df)
+            df = self._drop_closed_days(ticker, df)
+            if df.empty and not split_rows:
+                result["status"] = "PARTIAL"
+                result["errors"].append("No data returned for an open session")
+                return result
+
             rows_batch: list[dict] = []
             for tiingo_field, grid_field in _FIELD_MAP.items():
                 if tiingo_field not in df.columns:
@@ -518,7 +545,7 @@ class TiingoPuller(BasePuller):
                         "val": float(row[tiingo_field]),
                     })
 
-            rows_batch.extend(self._split_rows(ticker, df))
+            rows_batch.extend(split_rows)
             if dry_run:
                 result["rows_would_insert"] = self._count_new_rows(rows_batch)
                 result["close_obs"] = [
@@ -622,6 +649,25 @@ class TiingoPuller(BasePuller):
             return True, date.fromisoformat(str(raw_end)[:10])
         except ValueError:
             return None, None
+
+    @staticmethod
+    def _drop_closed_days(ticker: str, df: pd.DataFrame) -> pd.DataFrame:
+        """``df`` without the bars dated on a day the market was closed.
+
+        A dropped bar that carries volume is a warning: real trading on a day
+        the calendar calls closed means the calendar is wrong.
+        """
+        closed = df["date"].map(on_closed_day).astype(bool)
+        if not closed.any():
+            return df
+        dropped = df[closed]
+        days = ", ".join(sorted(d.isoformat() for d in dropped["date"]))
+        if "volume" in df.columns and (dropped["volume"].fillna(0) > 0).any():
+            log.warning("Tiingo {t}: dropped bar(s) with volume on closed day(s) {d}; "
+                        "check ingestion/market_calendar.py", t=ticker, d=days)
+        else:
+            log.info("Tiingo {t}: dropped bar(s) on closed day(s) {d}", t=ticker, d=days)
+        return df[~closed]
 
     def _split_rows(self, ticker: str, df: pd.DataFrame) -> list[dict[str, Any]]:
         """``YF:{ticker}:split_factor`` rows for the non-unit ``splitFactor`` days in ``df``.
