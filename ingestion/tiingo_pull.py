@@ -524,10 +524,12 @@ class TiingoPuller(BasePuller):
             # is a corporate action, not a print, and must not be lost with one.
             split_rows = self._split_rows(ticker, df)
             df = self._drop_closed_days(ticker, df)
-            if df.empty and not split_rows:
+            if df.empty:
+                # No price, so not a SUCCESS, even when a split is still stored.
                 result["status"] = "PARTIAL"
                 result["errors"].append("No data returned for an open session")
-                return result
+                if not split_rows:
+                    return result
 
             rows_batch: list[dict] = []
             for tiingo_field, grid_field in _FIELD_MAP.items():

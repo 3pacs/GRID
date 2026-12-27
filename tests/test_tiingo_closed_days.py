@@ -90,7 +90,18 @@ def test_an_fx_pair_keeps_its_bars_on_an_exchange_holiday(pull):
 def test_a_split_dated_on_a_closed_day_is_kept_without_its_bar(pull):
     out, written, _ = pull([_bar("2026-12-25", 11.0, 0.0, split=2.0)])
     assert [(r["sid"], r["od"], r["val"]) for r in written] == [("YF:SN:split_factor", date(2026, 12, 25), 2.0)]
-    assert out["latest_obs"] is None
+    assert out["status"] == "PARTIAL" and out["latest_obs"] is None and out["rows_inserted"] == 1
+
+
+def test_a_dry_run_of_only_a_split_is_partial_too(pull):
+    out, written, _ = pull([_bar("2026-12-25", 11.0, 0.0, split=2.0)], dry_run=True)
+    assert out["status"] == "PARTIAL" and out["rows_would_insert"] == 1
+    assert out["close_obs"] == [] and written == []
+
+
+def test_a_closed_day_split_beside_a_session_bar_is_success(pull):
+    out, written, _ = pull([_bar("2026-12-24"), _bar("2026-12-25", 11.0, 0.0, split=2.0)])
+    assert out["status"] == "SUCCESS" and out["latest_obs"] == date(2026, 12, 24) and len(written) == 7
 
 
 @pytest.mark.parametrize(("day", "closed"), [
