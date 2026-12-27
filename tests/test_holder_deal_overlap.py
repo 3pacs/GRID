@@ -130,7 +130,7 @@ def _insert_holding(
     holder: str,
     report_date: date,
     value_usd: float | None,
-    shares: int = 1000,
+    shares: int | None = 1000,
 ) -> None:
     with engine.begin() as conn:
         conn.execute(
@@ -280,58 +280,57 @@ def test_detect_overlap_skips_immaterial_weak_leg(
     assert rows[0].quick_exit_flag is False
 
 
-def test_quick_exit_flag_set_when_next_13f_liquidated(
-    live_engine: Engine, ticker_prefix: str
-) -> None:
-    """Filer who sold the target in the next 13F gets quick_exit_flag=True."""
-    acq = f"{ticker_prefix}A"
-    tgt = f"{ticker_prefix}T"
-    filer = f"{ticker_prefix}_FAST_MONEY"
+@pytest.mark.parametrize("later", ["nothing", "other_filer", "same_filer_other_ticker"])
+def test_no_target_row_is_not_an_exit(live_engine: Engine, ticker_prefix: str, later: str) -> None:
+    """A report the filer has not made, or one without the target, is unknown and not a sale."""
+    acq, tgt, filer = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_HOLDER"
     ann = date(2025, 6, 15)
-    pre_rd = ann - timedelta(days=40)
-    post_rd = ann + timedelta(days=60)
+    for ticker in (acq, tgt):
+        _insert_holding(live_engine, ticker=ticker, holder=filer,
+                        report_date=ann - timedelta(days=40), value_usd=5_000_000.0)
+    if later != "nothing":
+        other = later == "other_filer"
+        _insert_holding(live_engine, ticker=tgt if other else acq,
+                        holder=f"{ticker_prefix}_OTHER" if other else filer,
+                        report_date=ann + timedelta(days=60), value_usd=1_000_000.0)
+    (row,) = detect_overlap_for_deal(live_engine, announcement_date=ann, acquirer_ticker=acq, target_ticker=tgt)
+    assert row.pre_position_flag is True
+    assert row.quick_exit_flag is False
+    assert "QUICK EXIT" not in row.narrative
 
-    _insert_deal_announcement(
-        live_engine, acquirer=acq, target=tgt, announcement_date=ann
-    )
-    _insert_holding(
-        live_engine, ticker=acq, holder=filer,
-        report_date=pre_rd, value_usd=5_000_000.0,
-    )
-    _insert_holding(
-        live_engine, ticker=tgt, holder=filer,
-        report_date=pre_rd, value_usd=3_000_000.0,
-    )
-    # Next quarter: acquirer position unchanged, target position GONE
-    # (another filer-ticker row exists so next_reports returns a date).
-    _insert_holding(
-        live_engine,
-        ticker=tgt,
-        holder=f"{ticker_prefix}_OTHER_HOLDER",
-        report_date=post_rd,
-        value_usd=1_000_000.0,
-    )
 
-    rows = detect_overlap_for_deal(
-        live_engine,
-        announcement_date=ann,
-        acquirer_ticker=acq,
-        target_ticker=tgt,
-    )
-    target_row = next(r for r in rows if r.filer_name == filer)
-    assert target_row.pre_position_flag is True
-    assert target_row.quick_exit_flag is True
-    assert "QUICK EXIT" in target_row.narrative
+def test_quick_exit_reads_the_filers_own_next_report(live_engine: Engine, ticker_prefix: str) -> None:
+    """Another filer's earlier report does not set the date, and a later quarter does not count."""
+    acq, tgt, filer = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_HOLDER"
+    ann = date(2025, 6, 15)
+    for ticker in (acq, tgt):
+        _insert_holding(live_engine, ticker=ticker, holder=filer,
+                        report_date=ann - timedelta(days=40), value_usd=5_000_000.0)
+    _insert_holding(live_engine, ticker=tgt, holder=f"{ticker_prefix}_OTHER",
+                    report_date=ann + timedelta(days=15), value_usd=1_000_000.0)
+    _insert_holding(live_engine, ticker=tgt, holder=filer,
+                    report_date=ann + timedelta(days=60), value_usd=0.0, shares=0)
+
+    def _row() -> OverlapRow:
+        (row,) = detect_overlap_for_deal(live_engine, announcement_date=ann, acquirer_ticker=acq, target_ticker=tgt)
+        return row
+
+    assert _row().quick_exit_flag is True
+    _insert_holding(live_engine, ticker=acq, holder=filer,
+                    report_date=ann + timedelta(days=15), value_usd=5_000_000.0)
+    assert _row().quick_exit_flag is False
 
 
 @pytest.mark.parametrize(("value", "shares", "exited"), [
     (None, 1_200, False),           # the filing's value unit is unsettled; the shares are there
     (3_000_000.0, 1_200, False),
+    (None, None, False),
+    (0.0, None, False),
     (None, 0, True),
     (0.0, 0, True),
 ])
 def test_quick_exit_goes_by_shares_not_value(
-    live_engine: Engine, ticker_prefix: str, value: float | None, shares: int, exited: bool
+    live_engine: Engine, ticker_prefix: str, value: float | None, shares: int | None, exited: bool
 ) -> None:
     acq, tgt, filer = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_HOLDER"
     ann = date(2025, 6, 15)

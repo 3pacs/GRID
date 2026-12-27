@@ -19,9 +19,10 @@ Signal logic (see ``migrations/0034_holder_deal_overlap.sql``):
     4. For each such filer, compute the two position values and flag
        ``pre_position_flag`` whenever either leg clears the
        ``MIN_POSITION_USD`` material-position floor.
-    5. Flag ``quick_exit_flag`` when the filer's NEXT 13F report
-       after the deal announcement has no row for the target (the
-       position was liquidated in the quarter following the deal).
+    5. Flag ``quick_exit_flag`` when the filer's own NEXT stored 13F
+       after the deal announcement states zero shares of the target.
+       A missing report or a missing target row is unknown, not an exit,
+       and stays unflagged.
 
 Idempotent: upserts on
     (deal_announcement_date, acquirer_ticker, target_ticker, filer_name)
@@ -117,6 +118,8 @@ _DEALS_SQL = text(
 #    inside the lookback window, then INNER JOIN on
 #    ``holder_name`` where both snapshots are non-null. Some filers
 #    have CIK variants; we dedupe on the normalized ``holder_name``.
+#    A leg with any unknown (NULL) value has an unknown total, not the sum
+#    of the parts that are known.
 _LEG_SQL = text(
     """
     WITH target_cutoff AS (
@@ -135,7 +138,7 @@ _LEG_SQL = text(
     ),
     acquirer_leg AS (
         SELECT holder_name,
-               SUM(value_usd)   AS value_usd,
+               CASE WHEN COUNT(*) = COUNT(value_usd) THEN SUM(value_usd) END AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
         FROM """ + REPORTED_HOLDINGS + """
@@ -146,7 +149,7 @@ _LEG_SQL = text(
     ),
     target_leg AS (
         SELECT holder_name,
-               SUM(value_usd)   AS value_usd,
+               CASE WHEN COUNT(*) = COUNT(value_usd) THEN SUM(value_usd) END AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
         FROM """ + REPORTED_HOLDINGS + """
@@ -167,29 +170,25 @@ _LEG_SQL = text(
 )
 
 
-# 3. Quick-exit detection: has the filer's NEXT 13F after the
-#    announcement_date got no position on the target? Shares decide, not
-#    value: a stored value can be unknown (NULL) while the shares are held.
+# 3. Quick-exit detection: does the filer's OWN next stored 13F after the
+#    announcement state that the target is gone? Only a target row with zero
+#    shares says so. A filer with no later report, or a later report without
+#    the target, proves nothing: no stored record says that a quarter was read
+#    in full with every CUSIP mapped to a ticker. Shares decide, not value: a
+#    value can be unknown (NULL) while the shares are held.
 _QUICK_EXIT_SQL = text(
     """
-    WITH next_reports AS (
-        SELECT DISTINCT report_date
-        FROM """ + REPORTED_HOLDINGS + """
-        WHERE ticker      = :target
-          AND report_date > :announcement_date
-        ORDER BY report_date
-        LIMIT 1
-    )
-    SELECT
-        (SELECT report_date FROM next_reports LIMIT 1) AS next_date,
-        (
-            SELECT COUNT(*)
-            FROM """ + REPORTED_HOLDINGS + """
-            WHERE ticker      = :target
-              AND holder_name = :filer
-              AND report_date = (SELECT report_date FROM next_reports LIMIT 1)
-              AND COALESCE(shares_held, 1) <> 0
-        )                                               AS next_held_rows
+    SELECT COUNT(*)                                             AS target_rows,
+           COUNT(CASE WHEN shares_held = 0 THEN 1 END)          AS zero_rows
+    FROM """ + REPORTED_HOLDINGS + """
+    WHERE ticker      = :target
+      AND holder_name = :filer
+      AND report_date = (
+          SELECT MIN(report_date)
+          FROM """ + REPORTED_HOLDINGS + """
+          WHERE holder_name = :filer
+            AND report_date > :announcement_date
+      )
     """
 )
 
@@ -330,8 +329,7 @@ def detect_overlap_for_deal(
                             "filer": filer,
                         },
                     ).fetchone()
-                    next_date = row[0] if row else None
-                    quick_exit = bool(next_date is not None and row[1] == 0)
+                    quick_exit = bool(row and row[0] > 0 and row[1] == row[0])
                 except Exception as exc:
                     log.debug(
                         "quick_exit lookup failed for {f}/{t}: {e}",
