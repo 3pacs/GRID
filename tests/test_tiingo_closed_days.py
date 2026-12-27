@@ -24,7 +24,7 @@ def _bar(day: str, close: float = 10.0, volume: float = 1000.0, split: float = 1
 @pytest.fixture
 def pull(monkeypatch):
     """Run pull_ticker over scripted bars: ``(result, rows handed to the insert, warnings)``."""
-    def _run(bars: list[dict], **kwargs):
+    def _run(bars: list[dict], ticker: str = "SN", **kwargs):
         puller = TiingoPuller.__new__(TiingoPuller)
         puller.engine, puller.source_id = MagicMock(), 524
         resp = MagicMock(status_code=200)
@@ -35,7 +35,7 @@ def pull(monkeypatch):
         monkeypatch.setattr(puller, "_insert_rows", lambda rows: written.extend(rows) or len(rows))
         monkeypatch.setattr(puller, "_count_new_rows", len)
         monkeypatch.setattr(tp.log, "warning", lambda msg, **k: warnings.append(msg.format(**k)))
-        return puller.pull_ticker("SN", start_date="2026-12-20", **kwargs), written, warnings
+        return puller.pull_ticker(ticker, start_date="2026-12-20", **kwargs), written, warnings
     return _run
 
 
@@ -64,6 +64,29 @@ def test_volume_on_a_closed_day_is_dropped_with_a_warning(pull):
     assert len(warnings) == 1 and "2026-12-25" in warnings[0] and "market_calendar" in warnings[0]
 
 
+def test_one_traded_bar_among_placeholders_still_warns(pull):
+    _, written, warnings = pull([_bar("2026-11-26", 10.0, 0.0), _bar("2026-12-24"), _bar("2026-12-25", 11.0, 500.0)])
+    assert {r["od"] for r in written} == {date(2026, 12, 24)}
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize("volume", [None, "missing", "0"])
+def test_a_closed_day_bar_without_a_usable_volume_is_dropped_quietly(pull, volume):
+    bar = _bar("2026-12-25", 11.0)
+    if volume == "missing":
+        del bar["volume"]
+    else:
+        bar["volume"] = volume
+    out, written, warnings = pull([_bar("2026-12-24"), bar])
+    assert out["status"] == "SUCCESS" and warnings == []
+    assert {r["od"] for r in written} == {date(2026, 12, 24)}
+
+
+def test_an_fx_pair_keeps_its_bars_on_an_exchange_holiday(pull):
+    out, written, warnings = pull([_bar("2026-11-26", 1.1, 0.0)], ticker="EURUSD=X")
+    assert out["latest_obs"] == date(2026, 11, 26) and len(written) == 6 and warnings == []
+
+
 def test_a_split_dated_on_a_closed_day_is_kept_without_its_bar(pull):
     out, written, _ = pull([_bar("2026-12-25", 11.0, 0.0, split=2.0)])
     assert [(r["sid"], r["od"], r["val"]) for r in written] == [("YF:SN:split_factor", date(2026, 12, 25), 2.0)]
@@ -77,7 +100,9 @@ def test_a_split_dated_on_a_closed_day_is_kept_without_its_bar(pull):
     (date(2026, 11, 27), False),
     (date(2025, 1, 9), True),       # day of mourning
     (date(1992, 1, 20), False),     # MLK Day was a session before 1998
-    (date(1984, 12, 25), False),    # before the calendar's checked range
+    (date(1985, 1, 1), True),       # the first day of the calendar's checked range
+    (date(1984, 12, 31), False),
+    (date(1984, 12, 25), False),    # before it, nothing is called closed
 ])
 def test_on_closed_day(day, closed):
     assert on_closed_day(day) is closed

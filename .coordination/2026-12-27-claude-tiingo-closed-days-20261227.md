@@ -1,5 +1,5 @@
 - 2026-12-27 claude (milestone driver), branch `claude/tiingo-closed-days-20261227`, base origin/main ae458943 (ingestion, tests). Refs #1311.
-  - `TiingoPuller.pull_ticker` drops bars dated on a day the US market was closed (from 1985 on, the calendar's checked range), for the routine pull, `pull_all` and dry runs alike.
+  - `TiingoPuller.pull_ticker` drops bars dated on a day the US market was closed (from 1985 on, the calendar's checked range), for the routine pull, `pull_all` and dry runs alike. FX pairs (`=X`) are exempt.
   - Why: on 2026-12-26 Tiingo served a Christmas Day bar (volume 0, the 12-24 close repeated) and a fill stored it for SN and VYLR. On 12-27 it was no longer served.
   - A dropped bar with volume logs a warning, because the calendar may be wrong. A split dated on a closed day is kept.
   - Not changed: the 12 rows already stored, and Tiingo readers with their own request code (`ingestion/altdata/finra_dix.py`, the D1 capture, research scripts).

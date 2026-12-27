@@ -652,17 +652,20 @@ class TiingoPuller(BasePuller):
 
     @staticmethod
     def _drop_closed_days(ticker: str, df: pd.DataFrame) -> pd.DataFrame:
-        """``df`` without the bars dated on a day the market was closed.
+        """``df`` without the bars dated on a day the US equity market was closed.
 
-        A dropped bar that carries volume is a warning: real trading on a day
-        the calendar calls closed means the calendar is wrong.
+        FX pairs (``EURUSD=X``) are returned unchanged: they trade on days the
+        exchange is closed. A dropped bar that carries volume is a warning,
+        because the calendar may be the part that is wrong.
         """
+        if ticker.endswith("=X"):
+            return df
         closed = df["date"].map(on_closed_day).astype(bool)
         if not closed.any():
             return df
         dropped = df[closed]
         days = ", ".join(sorted(d.isoformat() for d in dropped["date"]))
-        if "volume" in df.columns and (dropped["volume"].fillna(0) > 0).any():
+        if "volume" in df.columns and (pd.to_numeric(dropped["volume"], errors="coerce") > 0).any():
             log.warning("Tiingo {t}: dropped bar(s) with volume on closed day(s) {d}; "
                         "check ingestion/market_calendar.py", t=ticker, d=days)
         else:

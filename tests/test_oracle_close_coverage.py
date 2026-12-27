@@ -342,7 +342,7 @@ def test_pull_ticker_dry_run_counts_and_never_writes(monkeypatch: pytest.MonkeyP
     with eng.begin() as c:
         c.execute(text("INSERT INTO raw_series VALUES ('YF:ERAS:close', :s, :d, 9.0, 'SUCCESS')"),
                   {"s": SRC, "d": held})
-    days = [held, date(2026, 9, 11), date(2026, 9, 12)]
+    days = [held, date(2026, 9, 11), date(2026, 9, 14)]
     monkeypatch.setattr(tp.requests, "get", MagicMock(return_value=_resp(days)))
     p = _tiingo_puller(eng)
     p._insert_rows = MagicMock(side_effect=AssertionError("dry run wrote"))
