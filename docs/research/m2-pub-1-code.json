@@ -39,7 +39,7 @@
     "ingestion/d1_forward/qualified_versions.py": "ffbe87c03f84a116c483174e8dc70a8a835a3966b1c4c9a84246c9942ce80167",
     "ingestion/d1_forward/reader.py": "192cb9d368643914dc8b6d21b75adafeee497bcb051efb1f4670237a347120d2",
     "ingestion/market_calendar.py": "165260bca83e3096a880174cdadcd05af7c16f47bbfe3936e799ead60bf6b42c",
-    "intelligence/regime/market_state_reader.py": "b9913da10356409423b7bcf439eecff99bdd3bc5066d27b1b512eb35d74e657d",
+    "intelligence/regime/market_state_reader.py": "b71326bb416bd682f589347ce35434e2ce23086b03824af3d7074cc11c409ab7",
     "store/observations.py": "49e82a31ed5a1b4f46900fceebceeb8aa1cecfbc7003466bc945fd83af7f6c51",
     "store/pit.py": "06444fc11ecb39419b89da55a837110de9a7439506d3dc94043a695f9652f356"
   },

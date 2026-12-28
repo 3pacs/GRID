@@ -13,7 +13,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from loguru import logger as log
@@ -21,6 +21,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from oracle.signal_aggregator import WeightConfig, WeightMode
+
+# datetime.UTC is 3.11+. The hourly cron steps run the host's 3.10 system Python
+# (scripts/grid_cron_env.sh), so this module must import there.
+UTC = timezone.utc
 
 
 def signal_registry_enabled() -> bool:
