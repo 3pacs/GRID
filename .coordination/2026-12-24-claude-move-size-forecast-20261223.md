@@ -11,4 +11,4 @@
     - Runner: an exam's first day has to come after every day an earlier exam in the checkout reached (a result's last scored day, or the day of a receipt with no scored day), so a new name cannot score spent days; a registration dated in the future is refused. The registration date itself stays self-declared, and the results page now says so.
     - Narrowed, not fixed: the counts cover the names kept, and stock files are sorted with identical repeats dropped. The results page lists what a prospective exam still needs (independent timestamp and fixed last day, full registered membership in the counts, scoring the hashed bytes).
     - `datetime.UTC` replaced by `timezone.utc`, so the script imports on Python 3.10.
-    - Verified: both test files pass, five new tests. Synthetic prices only.
+    - Verified: both test files pass (43 passed, 1 skipped), four new tests. Synthetic prices only.
