@@ -42,14 +42,16 @@ headline and a "Data gaps (fail closed)" list: every section that is not `ok`, w
 The Oracle stores one row per model, side and day, so one idea can be stored many times and on both sides. The section
 prints one line per ticker, expiry and forecast day (the New York day the row was made). `net_calls` counts:
 
-- each model once, on its newest call of that day (a model with both sides at one instant has no vote);
+- each model once, on its newest row of that day (a model with both sides at one instant has no vote, and neither has one
+  whose newest row is an abstention for that ticker and expiry; the line says how many abstained after a call);
 - calls equal in side, entry, target and confidence once, whichever model names they carry;
 - CALL and BULLISH as up, PUT and BEARISH as down (`evaluation.realized_outcomes.graded_side`); anything else has no vote.
 
 A net side needs more than two thirds of the votes; anything closer reads "no net call". Beside it are the number up and
 down and the range of each side's stated confidences and targets. Confidences are not averaged: each is a model's claim about its
 own target, not a probability that the price rises. Models share inputs, so the votes are not independent evidence. It
-is display only: no stored row changes, and section 3 still lists each call.
+is display only: no stored row changes, and section 3 still lists each call. If the window hits the row limit, the lines of the
+oldest day read are marked incomplete.
 
 ## Always-up baseline (section 2)
 

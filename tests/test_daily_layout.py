@@ -228,6 +228,44 @@ def test_a_model_that_changed_its_mind_counts_once_on_its_last_side(engine):
     assert "**net DOWN**; 0 up; 1 down" in line and "1 distinct call(s) from 4 stored row(s)" in line
 
 
+def test_a_models_newer_abstention_withdraws_its_call_and_no_one_elses(engine):
+    later = date(2026, 12, 18)
+    _pred(engine, made=AS_OF - timedelta(hours=5), direction="CALL", model="a")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="NONE", model="a", reason="no quote")
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**no net call**; 0 up; 0 down; 1 model(s) abstained after an earlier call, no vote" in line
+    assert "0 distinct call(s) from 1 stored row(s)" in line
+    _pred(engine, made=AS_OF - timedelta(hours=4), direction="CALL", model="b")             # another model
+    _pred(engine, made=AS_OF - timedelta(hours=4), direction="PUT", model="a", expiry=later)  # another expiry
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="NONE", ticker="QQQ", model="a")  # never called: no line
+    sec = _forecasts(engine)
+    first, second = sorted(_net_lines(sec))
+    assert "expires 2026-12-03" in first and "**net UP**; 1 up" in first and "1 model(s) abstained" in first
+    assert "expires 2026-12-18" in second and "**net DOWN**" in second and "abstained" not in second
+    assert (sec.facts["forecasts_apply_today"], sec.facts["abstentions"]) == (3, 2)
+
+
+def test_a_call_after_an_abstention_counts_and_one_at_the_same_instant_does_not(engine):
+    _pred(engine, made=AS_OF - timedelta(hours=5), direction="NONE", model="a")
+    _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL", model="a")
+    same = AS_OF - timedelta(hours=3)
+    _pred(engine, made=same, direction="PUT", model="b")
+    _pred(engine, made=same, direction="NONE", model="b")
+    (line,) = _net_lines(_forecasts(engine))
+    assert "**net UP**; 1 up" in line and "; 0 down; 1 model(s) abstained" in line
+
+
+def test_a_day_the_row_limit_cut_is_marked_and_the_newer_day_is_not(engine, monkeypatch):
+    for hours, model in ((2, "a"), (3, "b"), (12, "a"), (13, "b")):                         # two on each New York day
+        _pred(engine, made=AS_OF - timedelta(hours=hours), direction="CALL", model=model, conf=0.5 + hours / 100)
+    monkeypatch.setattr(L, "FORECAST_ROW_CAP", 3)
+    sec = _forecasts(engine)
+    whole, cut = _net_lines(sec)
+    assert "forecast 2026-12-03: **net UP**;" in whole
+    assert "forecast 2026-12-02: **net UP** (incomplete: the row limit cut this day);" in cut
+    assert "1 net line(s) made on 2026-12-02 rest on part of that day" in sec.problems[0]
+
+
 def test_tickers_expiries_and_forecast_days_are_never_netted_together(engine):
     later = date(2026, 12, 18)
     _pred(engine, made=AS_OF - timedelta(hours=2), direction="CALL")
@@ -347,6 +385,17 @@ def test_private_scoring_date_is_one_labelled_line_and_moves_no_public_figure(en
     assert (after.status, after.source_clock, after.problems, after.facts) == (
         before.status, before.source_clock, before.problems, before.facts)
     assert after.status == "stale" and "public cohort's newest scored outcome" in after.problems[-1]
+
+
+def test_a_failed_private_read_costs_the_public_record_nothing(engine, monkeypatch):
+    _scored(engine, "CALL", "hit", 1.0)
+    before = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    monkeypatch.setattr(L, "_NEWEST_PRIVATE_SCORED_SQL", text("SELECT nothing FROM no_such_table"))
+    after = L.oracle_track_record(engine, AS_OF, scoreboard_reader=lambda e: _board())
+    (added,) = [line for line in after.lines if line not in before.lines]
+    assert "schwab-private cohort: not read (OperationalError)" in added
+    assert (after.status, after.source_clock, after.problems, after.facts) == (
+        before.status, before.source_clock, before.problems, before.facts)
 
 
 def test_track_record_stale_when_nothing_scored_for_a_week(engine):
