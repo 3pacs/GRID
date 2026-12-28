@@ -286,7 +286,7 @@ class TrialGemSignal:
                     signal_type = "WATCHLIST"
                 red_flags.append("market_cap_unknown")
                 penalties["market_cap_unknown"] = 1.0
-            runway_score = score_components.get("cash_runway") if company_data.get("cash_runway_months") else None
+            runway_score = score_components.get("cash_runway") if company_data.get("cash_runway_months") is not None else None
             if company_data.get("no_cash_burn"):
                 runway_score = 1.0  # no burn: the cash doesn't run out, though there is no month count
             elif runway_score is None:
@@ -655,7 +655,8 @@ class TrialGemSignal:
         Order: ticker_metrics_daily → company_profiles.profile.market_cap →
         FMP profile (key required) → None.
         Runway from company_profiles.profile (cash_runway_months, or
-        cash / quarterly_burn * 3). Never raises.
+        cash / quarterly_burn * 3). A cash figure of 0 is known: 0 months,
+        whatever the burn. Never raises.
         """
         as_of = as_of or datetime.date.today()
         profile = self._profile(ticker)
@@ -669,22 +670,23 @@ class TrialGemSignal:
             mcap_usd = self._market_cap_from_fmp(ticker)
             source = "fmp" if mcap_usd else None
 
-        runway = _pos_float(profile.get("cash_runway_months"))
-        if runway is None:
-            cash = _pos_float(profile.get("cash"))
-            burn = _pos_float(profile.get("quarterly_burn"))
-            if cash is not None and burn is not None:
-                runway = round(cash / max(burn, 1.0) * 3.0, 1)
+        cash = _nonneg_float(profile.get("cash"))
+        burn = _nonneg_float(profile.get("quarterly_burn"))
+        runway = _nonneg_float(profile.get("cash_runway_months"))
+        if runway is None and cash == 0:
+            runway = 0.0
+        elif runway is None and cash is not None and burn is not None and burn > 0:
+            runway = round(cash / max(burn, 1.0) * 3.0, 1)
 
         return {
             "market_cap_mm": round(mcap_usd / 1e6, 2) if mcap_usd else None,
             "market_cap_source": source,
             "cash_runway_months": runway,
-            "no_cash_burn": profile.get("cash") is not None and profile.get("quarterly_burn") == 0,
+            "no_cash_burn": cash is not None and cash > 0 and burn == 0,
             "cash_runway_missing": None if runway is not None else _runway_missing_reason(profile),
             "pipeline_depth": _int_or_none(profile.get("pipeline_depth")),
-            "cash": _pos_float(profile.get("cash")),
-            "quarterly_burn": _pos_float(profile.get("quarterly_burn")),
+            "cash": cash,
+            "quarterly_burn": burn,
         }
 
     def _company_gate(self, company_data: dict) -> str:
@@ -713,7 +715,7 @@ class TrialGemSignal:
             enroll_pct = min(1.0, trial.enrollment_actual / trial.enrollment_target)
 
         cash_score = 0.5
-        if company_data.get("cash_runway_months"):
+        if company_data.get("cash_runway_months") is not None:
             cash_score = min(1.0, company_data["cash_runway_months"] / 24)
 
         endpoint_c = self._endpoint_clarity_score(trial)
@@ -885,17 +887,22 @@ class TrialGemSignal:
 # ── Module helpers ────────────────────────────────────────────────────────────
 
 
-def _pos_float(value: Any) -> Optional[float]:
-    """Finite positive float or None."""
+def _nonneg_float(value: Any) -> Optional[float]:
+    """Finite float >= 0 or None, for figures where 0 is a fact (cash, burn, runway)."""
     if value is None or value == "":
         return None
     try:
         f = float(value)
     except (TypeError, ValueError):
         return None
-    if f != f or f in (float("inf"), float("-inf")) or f <= 0:
+    if f != f or f == float("inf") or f < 0:
         return None
     return f
+
+
+def _pos_float(value: Any) -> Optional[float]:
+    """Finite positive float or None, for figures where 0 means missing (market cap)."""
+    return _nonneg_float(value) or None
 
 
 def _runway_missing_reason(profile: dict) -> str:

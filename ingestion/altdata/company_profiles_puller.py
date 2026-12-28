@@ -136,12 +136,13 @@ _UPSERT_SQL = (
     # inputs) survive while market-cap fields are refreshed.
     # A figure this pull did not learn keeps its value, so it also keeps the time
     # it was learned: rows from before these keys take it from ``enriched_at``.
-    "profile = jsonb_build_object("
+    # A row without that time gets no key, not a null one.
+    "profile = jsonb_strip_nulls(jsonb_build_object("
     "'market_cap_at', company_profiles.profile->'enriched_at', "
     "'cash_at', company_profiles.profile->'enriched_at', "
     "'cash_source', company_profiles.profile->'enrichment_source', "
     "'quarterly_burn_at', company_profiles.profile->'enriched_at', "
-    "'quarterly_burn_source', company_profiles.profile->'enrichment_source') "
+    "'quarterly_burn_source', company_profiles.profile->'enrichment_source')) "
     "|| COALESCE(company_profiles.profile, '{}'::jsonb) || EXCLUDED.profile, "
     "last_analyzed = EXCLUDED.last_analyzed"
 )
@@ -229,7 +230,8 @@ class CompanyProfilesPuller:
                 if row is None:
                     continue
                 row_to_bind = dict(row)
-                row_to_bind["profile"] = json.dumps(row["profile"])
+                # The merge lets a null key replace a stored value: write only what this pull learned.
+                row_to_bind["profile"] = json.dumps({k: v for k, v in row["profile"].items() if v is not None})
                 with self.engine.begin() as conn:
                     conn.execute(text(_UPSERT_SQL), row_to_bind)
                 upserted += 1

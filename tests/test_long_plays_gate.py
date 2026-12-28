@@ -623,3 +623,27 @@ def test_a_name_blocked_only_by_an_unknown_runway_is_named(monkeypatch: pytest.M
     [note] = [n for n in board["method_notes"] if "runway is unknown" in n]
     assert "1 name(s)" in note and "NORW" in note
     assert all(c["trial_route_block"] is None for c in board["candidates"] if c["trial_signal"] is None)
+
+
+@pytest.mark.parametrize("runway_score", [None, 0.0, 0.1, 0.9])
+@pytest.mark.parametrize(("over", "reason"), [
+    ({"signal_type": "AVOID"}, "no live BUY or WATCHLIST trial signal"),
+    ({"signal_age_days": lp.TRIAL_ROUTE_LOOKBACK_DAYS + 1.0}, "trial signal not from the last 30 days"),
+    ({"signal_age_days": None}, "trial signal not from the last 30 days"),
+    ({"catalyst_days_out": lp.TRIAL_ROUTE_CATALYST_MAX_DAYS + 1.0}, "no catalyst inside 548 days"),
+    ({"catalyst_days_out": None}, "no catalyst inside 548 days"),
+])
+def test_the_runway_is_judged_last(over: dict[str, Any], reason: str, runway_score: float | None) -> None:
+    """The board names the "unknown runway" blocks as names nothing else disqualifies."""
+    inputs = {"signal_type": "BUY", "signal_age_days": 1.0, "catalyst_days_out": 90.0, "cash_runway_score": runway_score}
+    assert lp.trial_route_block(**{**inputs, **over}) == reason
+
+
+def test_zero_months_of_cash_is_known_to_the_board() -> None:
+    created = datetime(2026, 9, 4, 8, 0, tzinfo=timezone.utc)
+    engine, _ = _engine(rows=[("ZERO", "No cash", None, None, "BUY", 0.0, 0.0, None, None, created)])
+    row = lp._load_trial_tickers(engine, AS_OF)["ZERO"]
+    assert (row["cash_runway_score"], row["cash_runway_months"]) == (0.0, 0.0)
+    why = {"themes": [], "thesis_sources": [], "projection_3y": None, "sweep": None, "options": None, "catalysts": []}
+    assert "runway 0 mo" in lp._why(**why, runway_months=0.0)
+    assert "runway" not in lp._why(**why, runway_months=None)
