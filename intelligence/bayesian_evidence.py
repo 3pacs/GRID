@@ -39,6 +39,8 @@ import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from oracle.vote_probability import vote_p_up
+
 
 # Numerical safety bounds for logit conversion
 _MIN_PROB = 1e-6
@@ -232,22 +234,16 @@ def from_oracle_votes(
         direction (str) - 'bullish' / 'bearish' / 'neutral'
         family (str, optional) - signal family for correlation grouping
 
-    Neutral votes are dropped. Bearish votes have their probability
-    inverted (1 - confidence) so the result is the P(bullish).
+    Neutral votes are dropped. The rest become P(bullish) through
+    ``oracle.vote_probability.vote_p_up``: a low-confidence vote carries no
+    evidence, and never evidence for the other side.
     """
     evidence: list[EvidenceItem] = []
     for v in votes:
         direction = str(v.get("direction", "")).lower()
         if direction not in ("bullish", "bearish"):
             continue
-        try:
-            conf = float(v.get("confidence") or 0.5)
-        except (TypeError, ValueError):
-            conf = 0.5
-        conf = max(0.0, min(1.0, conf))
-        # For bearish votes, invert confidence: a bearish vote at 0.8
-        # confidence means P(bullish) = 0.2
-        prob_bullish = conf if direction == "bullish" else 1.0 - conf
+        prob_bullish = vote_p_up(direction, v.get("confidence"))
         evidence.append(EvidenceItem(
             name=str(v.get("name") or v.get("model_name") or ""),
             probability=prob_bullish,

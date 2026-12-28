@@ -3255,14 +3255,10 @@ class EnsemblePredictor:
 
     @staticmethod
     def _vote_p_up(direction: str, confidence: float) -> float:
-        """Map a head's (direction, confidence) into signed P(up) in [0, 1]."""
-        c = max(0.0, min(1.0, float(confidence)))
-        d = (direction or "").strip().lower()
-        if d == "bullish":
-            return c
-        if d == "bearish":
-            return 1.0 - c
-        return 0.5
+        """P(up) for one head's vote (``oracle.vote_probability.vote_p_up``)."""
+        from oracle.vote_probability import vote_p_up
+
+        return vote_p_up(direction, confidence)
 
     @staticmethod
     def _damp_edge(confidence: float, multiplier: float) -> float:
