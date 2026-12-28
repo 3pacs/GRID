@@ -1,0 +1,9 @@
+- 2026-12-28 claude, branch `claude/project-thread-dlzij2`, base origin/main 19e73cee7. Puts the rebuilt 13F quarters in place of the stored ones. Source and tests only: nothing was replaced on any server. Merging and running it are each the owner's decision.
+  - `ingestion/altdata/replace_13f_holdings.py` and `scripts/replace_13f_holdings.py` (`plan`, `apply`, `undo`). Only quarters the rebuild recorded as `read` are replaced. `carried` and `withheld` quarters keep their rows and get an `unverified` mark.
+  - Migration `holdings_replace_20261228`: `institutional_holdings_replaced` (every changed row's old version, append-only for `grid`) and `institutional_holdings_checks` (one mark per quarter). Both empty.
+  - A changed row keeps its `id` and gets the replacement time as `created_at`; the archive keeps the old one.
+  - A quarter that changed since the rebuild is left alone and counted.
+  - `api/routers/actor_detail.py`: each entry of `holders_top10` says `unverified`. The PWA does not show it.
+  - Rebuild run on griddb 2026-12-28 (owner's OK, side tables only): 4,653 quarters, 3,003 read, 1,546 carried, 104 withheld, 0 errors.
+  - Dry run on griddb the same day, read-only: 3,002 quarters replaced, 1,651 marked; 366,216 rows updated (56,666 of them lose a dollar value whose unit is in doubt), 36,573 deleted, 18,538 inserted.
+  - Left: the owner's word to merge and to run; then `holder_deal_overlap` (rows derived from old holdings are not removed by its upsert).

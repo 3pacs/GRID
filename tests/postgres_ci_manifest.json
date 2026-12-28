@@ -362,6 +362,12 @@
         "tests/test_rebuild_13f_holdings_pg.py"
       ],
       "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_replace_13f_holdings_pg.py"
+      ],
+      "database": "empty"
     }
   ],
   "not_run": [
