@@ -109,6 +109,7 @@ def main() -> int:
             f"rows={r.rows_written} matched={r.positions_matched}/{r.positions_total}"
             + (f"  error={r.error}" if r.error else "")
             + (f"  withheld={'; '.join(r.withheld)}" if r.withheld else "")
+            + (f"  stored without values={'; '.join(r.unpriced)}" if r.unpriced else "")
         )
 
     # Fail the run only if every single filer errored — "up_to_date" (no new

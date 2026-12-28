@@ -309,6 +309,17 @@ class TestThirteenF:
         assert skips["sec_13f:first_quarter_coverage_start"] == 2
         assert set(cands["known_at"]) == {pd.Timestamp(R.next_session_open_after(date(2026, 5, 12)))}
 
+    @pytest.mark.parametrize("unknown", [(2,), (2, 3)])
+    def test_an_unknown_value_is_not_a_size_of_zero(self, unknown):
+        rows = [holding(1, "1001", "X", 100, "2025-12-31", "2026-02-10"),
+                holding(2, "1001", "X", 150, "2026-03-31", "2026-05-12"),
+                holding(3, "1001", "X", 50, "2026-03-31", "2026-05-12")]
+        for row in rows:
+            if row["id"] in unknown:
+                row["value_usd"] = None
+        cands, _ = A.thirteen_f_changes(frame(rows))
+        assert list(cands["transaction_code"]) == ["INC"] and cands["size_usd"].isna().all()
+
     def test_gap_and_missing_filed_date(self):
         rows = [holding(1, "1001", "X", 100, "2025-03-31", "2025-05-01"),
                 holding(2, "1001", "X", 150, "2026-03-31", "2026-05-12"),

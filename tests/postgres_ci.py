@@ -17,8 +17,8 @@ automatic run. ``tests/postgres_ci_manifest.json`` names them:
   environment said. A skipped test, a failed test, an error or an entry that
   ran nothing fails the run. There is no expected-failure list.
 
-  An entry is one file, with one intended exception, so the manifest is 60
-  files in 59 databases: ``tests/contracts/test_migration.py`` and
+  An entry is one file, with one intended exception, so the manifest is 61
+  files in 60 databases: ``tests/contracts/test_migration.py`` and
   ``tests/contracts/test_dead_letter.py`` share a database, in that order,
   because the dead-letter tests need the tables the migration test creates.
   Roles belong to the server, not to a database, so a role one file creates
