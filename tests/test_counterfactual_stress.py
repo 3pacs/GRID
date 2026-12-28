@@ -1,6 +1,7 @@
 """Tests for intelligence/counterfactual_stress.py (CAT-175)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -18,6 +19,8 @@ from intelligence.counterfactual_stress import (
     FragilityFlag,
     SignalPerturbation,
     StressTestReport,
+    _REPORT_LAYERS,
+    _stress_verdict_from_aggregate,
     build_advisory,
     classify_robustness,
     compute_robustness_score,
@@ -295,15 +298,16 @@ class TestRunStressTest:
         assert result.original_verdict == "high"
 
     def test_knife_edge_report_is_fragile(self):
-        # One dominant signal carrying the call. Perturbing it must flip.
+        # One dominant signal carrying the call. Perturbing it must flip:
+        # conviction 0.79 falls to 0.43 and 0.08, under the live bar of 0.70.
         evs = [
-            _evidence("dominant", 0.95, 0.05, count=200, conv=1.5),
+            _evidence("dominant", 0.95, 0.15, count=200, conv=0.75),
             _evidence("filler", 0.05, 0.05, count=200, conv=1.5),
         ]
         rep = _report(
             evidence=evs,
             confidence=0.72,
-            aggregate=1.45,
+            aggregate=0.95 * 0.75 + 0.05 * 1.5,
             verdict="high",
         )
         result = run_stress_test(rep)
@@ -312,8 +316,44 @@ class TestRunStressTest:
         # The dominant signal should appear in the flags.
         sources = {f.signal_source for f in result.fragility_flags}
         assert "dominant" in sources
-        # At least one perturbation should have flipped.
-        assert result.break_count >= 1
+        # Every shift of the dominant signal flips it, none of the filler's.
+        assert result.break_count == 3
+        assert {p.signal_source for p in result.perturbations if p.verdict_changed} == {"dominant"}
+
+    @pytest.mark.parametrize("conviction", [0.75, 0.95, 1.10, 1.14, 1.16, 1.30])
+    def test_nothing_perturbed_means_nothing_broken(self, conviction):
+        # Signals with no history don't move, so the verdict can't either.
+        # Every HIGH call under 1.15 used to read as broken by all of them.
+        report = _report(
+            evidence=[SignalEvidence("new_a", 0.6, None, "no_history"),
+                      SignalEvidence("new_b", 0.4, None, "no_history")],
+            confidence=0.7, aggregate=1.0, verdict="high")
+        assert run_stress_test(report).robustness_score == 1.0
+        assert _stress_verdict_from_aggregate(conviction, 0.7) == "high"
+
+    def test_stronger_evidence_never_reads_as_less_robust(self):
+        # Five equal signals, each a step better calibrated than the last run.
+        scores = []
+        for brier in (0.15, 0.13, 0.11, 0.09, 0.07, 0.05):
+            weight = compute_conviction_weight(brier, 200)
+            evs = [_evidence(f"s{i}", 0.2, brier, count=200, conv=weight) for i in range(5)]
+            rep = _report(evidence=evs, confidence=0.7, aggregate=weight, verdict="high")
+            scores.append(run_stress_test(rep).robustness_score)
+        assert scores == sorted(scores)
+        assert scores[1:] == [1.0] * 5            # was 0.0 up to a weight of 1.2
+
+    @pytest.mark.parametrize("layer", sorted(_REPORT_LAYERS))
+    def test_the_layers_that_moved_the_call_are_kept(self, layer):
+        # The perturbed conviction used to drop every adjuster but fudge.
+        field_name, _ = _REPORT_LAYERS[layer]
+        evs = [_evidence("s", 1.0, 0.10, count=200, conv=1.125)]
+        counted = replace(_report(evidence=evs, confidence=0.7), layer_coverage={layer: True},
+                          **{field_name: 0.95})
+        ignored = replace(counted, layer_coverage={layer: "advisory"})
+        for with_layer, without in zip(run_stress_test(counted).perturbations,
+                                       run_stress_test(ignored).perturbations):
+            assert with_layer.new_aggregate_conviction == pytest.approx(
+                0.95 * without.new_aggregate_conviction)
 
     def test_no_trade_report_no_perturbations_needed(self):
         rep = _report(

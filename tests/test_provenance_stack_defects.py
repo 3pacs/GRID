@@ -2192,7 +2192,9 @@ class TestEvidenceFloor:
         [
             pytest.param(0, ("low", "low", False), id="0-eligible"),
             pytest.param(1, ("high", "high", True), id="1-eligible"),
-            pytest.param(2, ("high", "medium", True), id="2-eligible"),
+            # Was MEDIUM: a second good card lowered the verdict, because
+            # stress held both cards to a bar the call is not decided by.
+            pytest.param(2, ("high", "high", True), id="2-eligible"),
         ],
     )
     def test_exact_threshold_in_the_calibrated_band_on_fenced_layers(
@@ -2633,18 +2635,12 @@ class TestCodexHold6032982233SignedInput:
         swapped = cs._swap_signal_evidence(prov.signal_evidence, idx, 0.6)
         assert swapped[idx].signed_input == prov.signal_evidence[idx].signed_input
         assert swapped[idx].receipt == prov.signal_evidence[idx].receipt is not None
-        # The floor holds at every sigma: no perturbation reaches LOW. A HIGH
-        # call (the only band that tickets since GRID #1421) is read as
-        # MEDIUM by stress when its perturbed conviction is under the 1.15
-        # support floor, so the card's perturbations count as breaks; the
-        # rows without a card do not move.
+        # The floor holds at every sigma, and so does the live bar of 0.70:
+        # no perturbation changes what the live policy would have said.
         for pert in resp.stress_report.perturbations:
-            if pert.signal_source == "jodi_oil":
-                assert pert.new_aggregate_conviction < cs.HIGH_STRESS_CONVICTION_FLOOR
-                assert (pert.new_verdict, pert.verdict_changed) == ("medium", True)
-            else:
-                assert (pert.new_verdict, pert.verdict_changed) == ("high", False)
-        assert resp.stress_report.robustness_label == "fragile"
+            assert pert.new_aggregate_conviction >= 0.7
+            assert (pert.new_verdict, pert.verdict_changed) == ("high", False)
+        assert resp.stress_report.robustness_label == "robust"
         assert resp.stress_report.live_parity is True
 
     def test_an_input_from_another_ticker_or_decision_is_refused(self) -> None:

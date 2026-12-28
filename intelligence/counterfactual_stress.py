@@ -72,11 +72,23 @@ BRIER_PERTURBATION_DELTA: float = 0.05
 FRAGILITY_THRESHOLD: float = 0.7   # below → fragile
 ROBUST_THRESHOLD: float = 0.9      # above → robust
 
-# ``signal_provenance._verdict_from_aggregate`` temporarily routes HIGH by
-# calibrated confidence bucket alone while the calibration substrate refills.
-# Stress testing still needs an evidence-sensitive support floor, or holding
-# confidence fixed makes every 0.55-0.85 HIGH immune to signal perturbations.
-HIGH_STRESS_CONVICTION_FLOOR: float = 1.15
+# The adjuster layers a report carries, by coverage name: the report field that
+# holds the layer's value and the ``compute_aggregate_conviction`` argument it
+# goes back in as. ``fudge_alerts`` is passed as a count; ``edge_signal`` is
+# never applied to a report.
+_REPORT_LAYERS: dict[str, tuple[str, str]] = {
+    "cooccurrence": ("cooccurrence_lift", "cooccurrence_lift"),
+    "confidence_bucket": ("confidence_bucket_multiplier", "confidence_bucket_multiplier"),
+    "scenario": ("scenario_multiplier", "scenario_multiplier"),
+    "null_hypothesis": ("null_hypothesis_penalty", "null_hypothesis_penalty_value"),
+    "meta_learning": ("meta_learning_multiplier", "meta_learning_multiplier"),
+    "contra_indicator": ("contra_indicator_multiplier", "contra_indicator_multiplier"),
+    "short_squeeze": ("squeeze_multiplier", "squeeze_multiplier"),
+    "prediction_market_arb": ("arbitrage_multiplier", "arbitrage_multiplier"),
+    "convergence": ("convergence_multiplier", "convergence_multiplier"),
+    "money_flow": ("money_flow_multiplier", "money_flow_multiplier"),
+    "memory_lesson": ("memory_lesson_multiplier", "memory_lesson_multiplier"),
+}
 
 
 # ── Data classes ──────────────────────────────────────────────────────────
@@ -224,18 +236,18 @@ def classify_robustness(score: float) -> str:
 def _stress_verdict_from_aggregate(
     conviction: float,
     confidence: float,
-    original_verdict: str,
     *,
     report: TradeProvenanceReport | None = None,
     signal_evidence: list[SignalEvidence] | None = None,
 ) -> str:
-    """Return the verdict used for counterfactual break detection.
+    """The verdict the call would have had with this conviction and evidence.
 
-    Live provenance owns the final trade bucket. Counterfactual stress asks a
-    narrower question: does this HIGH call still have single-signal evidence
-    support after the perturbation? The 1.15 floor is the documented high
-    conviction support boundary that provenance plans to restore once the
-    calibration substrate is populated again.
+    The bar is the one the call itself was decided by, never a stricter one: a
+    stress test asks what a worse input does to the verdict, so with nothing
+    perturbed it has to return the verdict it started from. Until 2026-12-28 a
+    HIGH call was also held to a conviction of 1.15 that the live policy does
+    not ask for, so a HIGH call under 1.15 counted as broken by every
+    perturbation, including those that changed nothing.
 
     A live report from ``build_provenance_report`` (``actionable``, with an
     explicit decision instant) was decided by
@@ -258,15 +270,21 @@ def _stress_verdict_from_aggregate(
             ),
             layers_advisory=report.layers_advisory,
         )
-    else:
-        verdict = _verdict_from_aggregate(conviction, confidence)
-    if (
-        str(original_verdict).lower() == "high"
-        and verdict == "high"
-        and conviction < HIGH_STRESS_CONVICTION_FLOOR
-    ):
-        return "medium"
-    return verdict
+        return verdict
+    return _verdict_from_aggregate(conviction, confidence)
+
+
+def _applied_layers(report: TradeProvenanceReport) -> dict[str, float]:
+    """The adjuster layers that moved ``report.aggregate_conviction``, as
+    ``compute_aggregate_conviction`` arguments, so a perturbed conviction
+    differs from the report's by the perturbation alone. Layers that did not
+    count (absent, advisory, not applicable) are left out, as they were there.
+    """
+    return {
+        argument: float(getattr(report, field_name))
+        for layer, (field_name, argument) in _REPORT_LAYERS.items()
+        if report.layer_coverage.get(layer) is True
+    }
 
 
 def identify_fragility_flags(
@@ -479,6 +497,7 @@ def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
         advisory = build_advisory(empty_report, report)
         return replace(empty_report, advisory=advisory, **labels)
 
+    layers = _applied_layers(report)
     for idx, ev in enumerate(report.signal_evidence):
         base_brier, base_count = _scorecard_brier_and_count(ev.scorecard)
         for sigma in STRESS_PERTURBATION_SIGMAS:
@@ -493,11 +512,11 @@ def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
                 disagreement_score=report.disagreement_score,
                 red_team_epistemic_risk=report.red_team_epistemic_risk,
                 fudge_alert_count=len(report.shipping_fudge_alerts),
+                **layers,
             )
             new_verdict = _stress_verdict_from_aggregate(
                 new_aggregate,
                 report.confidence,
-                report.verdict,
                 report=report,
                 signal_evidence=swapped,
             )
