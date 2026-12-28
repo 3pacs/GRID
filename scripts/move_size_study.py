@@ -356,6 +356,12 @@ def spent_through() -> str | None:
     return max(days, default=None)
 
 
+def reserved_through() -> str | None:
+    """The last day a forward test has reserved for itself (``scripts/move_size_forward.py``), or None. An exam registered here
+    has no last day, so it may only start after this one."""
+    return max((json.loads(p.read_text())["verdict_on"] for p in RECEIPTS.glob("forward-*.json")), default=None)
+
+
 def registered(a: argparse.Namespace) -> dict:
     """The exam's registration, refused when its first day is not after its stated date, when that date is in the future, or
     when something it pins has moved. The stated date is self-declared. ``open_exam`` refuses spent days."""
@@ -394,6 +400,9 @@ def open_exam(a: argparse.Namespace, reg: dict) -> tuple:
     spent = spent_through()
     if spent is not None and reg["first"] <= spent:
         raise SystemExit(f"exam {reg['exam']} would score days already spent: earlier exams here reach {spent}")
+    kept = reserved_through()
+    if kept is not None and reg["first"] <= kept:
+        raise SystemExit(f"exam {reg['exam']} would score days a forward test has reserved: they end on {kept}")
     body = {"status": "STARTED", "exam": reg["exam"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "nonce": secrets.token_hex(8),
             "registration": reg, "environment": environment(), "inputs": input_hashes(a)}
     text = json.dumps(body, indent=1) + "\n"
