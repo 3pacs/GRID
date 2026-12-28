@@ -59,7 +59,10 @@ Rule:
   - If stress.robustness_label == 'fragile' AND stress.robustness_score < 0.5
       → downgrade one level (high→medium, medium→low, low→no_trade)
   - If pattern.confidence_signal > 0.0 AND pattern.confidence_signal < 0.3
-      → downgrade one level (the historical base rate disagrees)
+      → downgrade one level (the historical base rate disagrees). The signal
+      is the upper 95% bound of how often similar past days moved the call's
+      way, at the call's horizon, so it is below 0.3 only when the history is
+      against the call by more than chance; 0.0 means no estimate.
   - Otherwise: keep provenance.verdict
 
   Ticket availability has NO influence on verdict — it's a separate
@@ -341,10 +344,15 @@ def _run_provenance(
 def _run_pattern_library(
     engine: Engine,
     ticker: str,
+    *,
+    direction: str | None = None,
+    horizon_days: int = 7,
 ) -> tuple[Any | None, float | None, str | None]:
     try:
         from intelligence.pattern_library import build_pattern_match_report
-        report = build_pattern_match_report(engine, ticker=ticker)
+        report = build_pattern_match_report(
+            engine, ticker=ticker, direction=direction, horizon_days=horizon_days
+        )
         confidence = getattr(report, "confidence_signal", None)
         if confidence is not None:
             if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
@@ -472,7 +480,12 @@ def should_i_trade(
     if err:
         stage_errors["provenance"] = err
 
-    pattern_report, pattern_confidence, err = _run_pattern_library(engine, ticker)
+    pattern_report, pattern_confidence, err = _run_pattern_library(
+        engine,
+        ticker,
+        direction=getattr(prediction, "direction", None),
+        horizon_days=horizon_days,
+    )
     if err:
         stage_errors["pattern_library"] = err
 

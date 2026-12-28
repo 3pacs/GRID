@@ -345,7 +345,7 @@ def _offline(
             epistemic_risk_score=0.2,
         )
 
-    def _pattern(_engine: Any, *, ticker: str) -> Any:
+    def _pattern(_engine: Any, *, ticker: str, **_call: Any) -> Any:
         if clock is not None:
             clock.offset = clock.issue
         return SimpleNamespace(confidence_signal=0.0)

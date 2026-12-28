@@ -5,7 +5,7 @@ Covers:
 - Pure math helpers (cosine similarity, normalizers, percentiles)
 - compute_base_rate classification + percentile sanity
 - find_nearest_analogs ordering + identity
-- confidence_signal_from_base_rates dampening curve
+- confidence_signal_from_base_rates: which side, how far beyond chance
 - build_state_vector with mocked engine (all-None and partial coverage)
 - build_pattern_match_report happy path + insufficient-analogs path
 - Frozen dataclass to_dict roundtrip
@@ -20,7 +20,6 @@ import pytest
 
 from intelligence.pattern_library import (
     BaseRateDistribution,
-    CONFIDENCE_SATURATION_COUNT,
     DEFAULT_K_NEAREST,
     FORWARD_HORIZONS_DAYS,
     HistoricalAnalog,
@@ -208,24 +207,50 @@ class TestConfidenceSignal:
             sufficient_sample=n >= MIN_ANALOGS_FOR_BASE_RATE,
         )
 
-    def test_strong_sample(self):
-        dist = self._make_dist(n=CONFIDENCE_SATURATION_COUNT, win=0.7)
-        sig = confidence_signal_from_base_rates({7: dist}, horizon=7)
-        assert sig == pytest.approx(0.7, abs=1e-9)
+    def _signal(self, n: int, win: float, direction: str | None = "bullish") -> float:
+        return confidence_signal_from_base_rates(
+            {7: self._make_dist(n, win)}, horizon=7, direction=direction
+        )
 
-    def test_above_saturation(self):
-        dist = self._make_dist(n=CONFIDENCE_SATURATION_COUNT * 2, win=0.7)
-        sig = confidence_signal_from_base_rates({7: dist}, horizon=7)
-        assert sig == pytest.approx(0.7, abs=1e-9)
+    def test_seventy_percent_wins_is_not_disagreement(self):
+        # The audited case: 0.70 over the default 50 analogs came out as 0.2625,
+        # under the gateway's 0.3, so a good record marked the call down.
+        assert self._signal(50, 0.7) == pytest.approx(0.8086, abs=1e-3)
 
-    def test_insufficient_sample_returns_zero(self):
-        dist = self._make_dist(n=5, win=0.7)
-        sig = confidence_signal_from_base_rates({7: dist}, horizon=7)
-        assert sig == 0.0
+    @pytest.mark.parametrize("n", [20, 21, 50, 100, 200])
+    @pytest.mark.parametrize("win", [0.5, 0.6, 0.7, 1.0])
+    def test_a_history_on_the_calls_side_never_disagrees(self, n, win):
+        assert self._signal(n, win) >= win - 1e-9
+        assert self._signal(n, 1.0 - win, "bearish") >= win - 1e-9
 
-    def test_missing_horizon(self):
-        sig = confidence_signal_from_base_rates({30: self._make_dist(50, 0.6)}, horizon=7)
-        assert sig == 0.0
+    @pytest.mark.parametrize("n", [20, 50, 100])
+    def test_a_history_against_the_call_still_disagrees(self, n):
+        assert 0.0 < self._signal(n, 0.05) < 0.3
+        assert 0.0 < self._signal(n, 0.95, "bearish") < 0.3
+
+    def test_bullish_and_bearish_mirror_each_other(self):
+        for win in (0.1, 0.35, 0.5, 0.8):
+            assert self._signal(50, win) == pytest.approx(self._signal(50, 1.0 - win, "bearish"))
+
+    def test_the_same_rate_on_fewer_analogs_says_less(self):
+        # 20% over 20 is within chance of 0.3; over 200 it is not.
+        assert self._signal(20, 0.2) > 0.3 > self._signal(200, 0.2)
+
+    def test_flat_analogs_are_evidence_for_neither_side(self):
+        from dataclasses import replace
+
+        quiet = replace(self._make_dist(100, 0.0), win_pct=0.28, loss_pct=0.02, flat_pct=0.70)
+        rate = confidence_signal_from_base_rates({7: quiet}, horizon=7, direction="bullish")
+        assert rate > 0.9                     # 28 of the 30 that moved; was 0.28 of all 100
+        few = replace(quiet, win_pct=0.0, loss_pct=0.19, flat_pct=0.81)
+        assert confidence_signal_from_base_rates({7: few}, horizon=7, direction="bullish") == 0.0
+
+    def test_no_estimate_is_zero(self):
+        assert self._signal(5, 0.7) == 0.0
+        assert self._signal(50, 0.7, "neutral") == 0.0
+        assert self._signal(50, 0.7, None) == 0.0
+        other = {30: self._make_dist(50, 0.6)}
+        assert confidence_signal_from_base_rates(other, horizon=7, direction="bullish") == 0.0
 
 
 # ── build_state_vector with mocked engines ───────────────────────────────
@@ -334,6 +359,7 @@ class TestBuildPatternMatchReport:
             ticker="SPY",
             as_of=query_date,
             k=DEFAULT_K_NEAREST,
+            direction="bullish",
         )
 
         assert isinstance(report, PatternMatchReport)
@@ -348,8 +374,22 @@ class TestBuildPatternMatchReport:
         assert seven_d.win_pct == pytest.approx(21 / 30)
         assert seven_d.sufficient_sample is True
         # Confidence should be > 0 since we have >= MIN_ANALOGS
-        assert report.confidence_signal > 0.0
-        assert report.confidence_signal <= 1.0
+        assert 0.7 < report.confidence_signal <= 1.0
+        assert (report.direction, report.horizon_days) == ("bullish", 7)
+
+        def rerun(**call):
+            return build_pattern_match_report(
+                engine=MagicMock(), ticker="SPY", as_of=query_date, **call)
+
+        # The same days, asked about a fall, and asked without a direction.
+        assert rerun(direction="bearish").confidence_signal < report.confidence_signal
+        assert rerun().confidence_signal == 0.0
+        # A horizon outside the standard set is read, and is the one used.
+        for by_h in forward_lookup.values():
+            by_h[14] = -by_h[7]
+        at_14 = rerun(direction="bullish", horizon_days=14)
+        assert set(at_14.base_rates) == {*FORWARD_HORIZONS_DAYS, 14}
+        assert at_14.confidence_signal == pytest.approx(rerun(direction="bearish").confidence_signal)
 
     def test_insufficient_analogs_zero_confidence(self, monkeypatch):
         from intelligence import pattern_library as pl
@@ -386,6 +426,7 @@ class TestBuildPatternMatchReport:
             engine=MagicMock(),
             ticker=None,
             as_of=query_date,
+            direction="bullish",
         )
         assert report.analog_count == 5
         assert report.confidence_signal == 0.0

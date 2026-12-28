@@ -47,9 +47,9 @@ FORWARD_HORIZONS_DAYS: tuple[int, ...] = (1, 7, 30, 90)
 # whose absolute value is below this threshold is classified as "flat".
 DEFAULT_OUTCOME_THRESHOLD_PCT: float = 0.5
 
-# Confidence dampening: linear ramp from MIN_ANALOGS_FOR_BASE_RATE to this
-# saturation count. Below MIN, signal is 0; at SATURATION, dampening = 1.
-CONFIDENCE_SATURATION_COUNT: int = 100
+# Two-sided 95% normal quantile, for the interval in
+# ``confidence_signal_from_base_rates``.
+_Z_95: float = 1.959964
 
 # Z-score lookback for normalization (matches cross_reference.py)
 ZSCORE_LOOKBACK_DAYS: int = 504
@@ -223,8 +223,13 @@ class PatternMatchReport:
     analog_count: int
     top_k_analogs: tuple[HistoricalAnalog, ...]
     base_rates: dict[int, BaseRateDistribution]
-    confidence_signal: float  # in [0, 1]
+    # Upper 95% bound of how often analogs that moved went the call's way, in
+    # [0, 1]; 0.0 is "no estimate" (``confidence_signal_from_base_rates``).
+    confidence_signal: float
     generated_at: str
+    # What ``confidence_signal`` is about.
+    direction: str | None = None
+    horizon_days: int = 7
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -236,6 +241,8 @@ class PatternMatchReport:
             "base_rates": {str(k): v.to_dict() for k, v in self.base_rates.items()},
             "confidence_signal": self.confidence_signal,
             "generated_at": self.generated_at,
+            "direction": self.direction,
+            "horizon_days": self.horizon_days,
         }
 
 
@@ -447,23 +454,46 @@ def find_nearest_analogs(
 def confidence_signal_from_base_rates(
     base_rates: dict[int, BaseRateDistribution],
     horizon: int = 7,
+    *,
+    direction: str | None,
 ) -> float:
-    """Convert a horizon's win_pct into a [0, 1] conviction signal.
+    """The best case the analogs leave for a call in ``direction``, in [0, 1].
 
-    Dampening curve (linear ramp on sample size):
-        n < MIN_ANALOGS_FOR_BASE_RATE             -> 0.0
-        MIN_ANALOGS <= n <= CONFIDENCE_SATURATION -> linear ramp 0..1
-        n > CONFIDENCE_SATURATION                 -> full strength
+    Among the analogs that moved past the win/loss threshold at ``horizon``,
+    take the share that moved the call's way, and return the upper end of its
+    95% Wilson interval. A low number therefore means the history is against
+    the call by more than chance; a small sample gives a high one, because it
+    can't say much either way.
 
-    Final signal = win_pct * dampening_factor.
+    Returns 0.0, which readers treat as "no estimate", for a call that is not
+    bullish or bearish, a horizon that was not read, or fewer than
+    ``MIN_ANALOGS_FOR_BASE_RATE`` analogs that moved. Flat and unreadable
+    analogs are evidence for neither side and are not counted.
+
+    Until 2026-12-28 this was the share of rises times a sample-size ramp, for
+    every call. 70% rises over 50 analogs came out as 0.26, which the gateway
+    reads as disagreement below 0.3, and a bearish call was marked down for a
+    history of falls.
+
+    The interval treats the analogs as independent. Neighbouring days are not,
+    so the true interval is wider and the check fires more readily than the
+    stated 95%.
     """
+    from oracle.uncertainty import _wilson_interval
+
     dist = base_rates.get(horizon)
-    if dist is None or dist.n_analogs < MIN_ANALOGS_FOR_BASE_RATE:
+    side = str(direction or "").strip().lower()
+    if dist is None or side not in ("bullish", "bearish"):
         return 0.0
-    span = max(1, CONFIDENCE_SATURATION_COUNT - MIN_ANALOGS_FOR_BASE_RATE)
-    raw_factor = (dist.n_analogs - MIN_ANALOGS_FOR_BASE_RATE) / span
-    dampening = max(0.0, min(1.0, raw_factor))
-    return max(0.0, min(1.0, dist.win_pct * dampening))
+    rises = round(dist.win_pct * dist.n_analogs)
+    falls = round(dist.loss_pct * dist.n_analogs)
+    moved = rises + falls
+    if moved < MIN_ANALOGS_FOR_BASE_RATE:
+        return 0.0
+    _, upper, _ = _wilson_interval(
+        (rises if side == "bullish" else falls) / moved, moved, _Z_95
+    )
+    return upper
 
 
 # ── DB-touching helpers ───────────────────────────────────────────────────
@@ -732,8 +762,16 @@ def build_pattern_match_report(
     as_of: date | None = None,
     k: int = DEFAULT_K_NEAREST,
     threshold_pct: float = DEFAULT_OUTCOME_THRESHOLD_PCT,
+    *,
+    direction: str | None = None,
+    horizon_days: int = 7,
 ) -> PatternMatchReport:
     """End-to-end: state vector -> nearest analogs -> base rates -> report.
+
+    ``direction`` and ``horizon_days`` are the call being checked. The horizon
+    is read in addition to ``FORWARD_HORIZONS_DAYS`` when it is not one of
+    them. Without a direction the report has base rates but no
+    ``confidence_signal``.
 
     Never raises. On any failure path returns a degraded report with
     confidence_signal=0.0 so the oracle can fall back gracefully.
@@ -772,16 +810,17 @@ def build_pattern_match_report(
 
     # 4. Forward returns for those analog dates
     analog_dates = [d for d, _ in nearest]
-    forward_lookup = read_forward_returns(engine, ticker, analog_dates)
+    horizons = tuple(sorted({*FORWARD_HORIZONS_DAYS, int(horizon_days)}))
+    forward_lookup = read_forward_returns(engine, ticker, analog_dates, horizons)
 
     # 5. Build per-horizon return lists and HistoricalAnalog records
-    horizon_returns: dict[int, list[float]] = {h: [] for h in FORWARD_HORIZONS_DAYS}
+    horizon_returns: dict[int, list[float]] = {h: [] for h in horizons}
     analog_records: list[HistoricalAnalog] = []
 
     for d, sim in nearest:
-        per_horizon = forward_lookup.get(d, {h: float("nan") for h in FORWARD_HORIZONS_DAYS})
+        per_horizon = forward_lookup.get(d, {h: float("nan") for h in horizons})
         outcomes: dict[int, str] = {}
-        for h in FORWARD_HORIZONS_DAYS:
+        for h in horizons:
             r = per_horizon.get(h, float("nan"))
             horizon_returns[h].append(r)
             outcomes[h] = _classify_outcome(r, threshold_pct)
@@ -797,15 +836,17 @@ def build_pattern_match_report(
     # 6. Compute per-horizon base rates (filter NaN out of the percentile
     #    stats but keep total count for the win/loss/flat tally)
     base_rates: dict[int, BaseRateDistribution] = {}
-    for h in FORWARD_HORIZONS_DAYS:
+    for h in horizons:
         base_rates[h] = compute_base_rate(
             horizon_returns[h],
             threshold_pct=threshold_pct,
             horizon_days=h,
         )
 
-    # 7. Confidence signal off the 7d horizon
-    confidence = confidence_signal_from_base_rates(base_rates, horizon=7)
+    # 7. What the analogs leave for this call, at its own horizon
+    confidence = confidence_signal_from_base_rates(
+        base_rates, horizon=int(horizon_days), direction=direction
+    )
 
     return PatternMatchReport(
         ticker=ticker,
@@ -816,6 +857,8 @@ def build_pattern_match_report(
         base_rates=base_rates,
         confidence_signal=confidence,
         generated_at=generated_at,
+        direction=direction,
+        horizon_days=int(horizon_days),
     )
 
 
@@ -826,7 +869,6 @@ __all__ = [
     "LOOKBACK_DAYS_DEFAULT",
     "FORWARD_HORIZONS_DAYS",
     "DEFAULT_OUTCOME_THRESHOLD_PCT",
-    "CONFIDENCE_SATURATION_COUNT",
     "LIQUIDITY_STATE_ORDERING",
     "STATE_VECTOR_FEATURES",
     "MarketStateVector",
