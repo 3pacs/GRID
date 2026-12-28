@@ -433,6 +433,28 @@ class TestPullTickerSeries:
         assert not any(k.startswith("BSKY:") for k in rows)
         assert "APEWISDOM:wallstreetbets:NVDA:mentions_24h" in rows
 
+    @pytest.mark.parametrize("age_h", [None, 7])
+    def test_a_frozen_archive_writes_no_counts(self, engine: Any, age_h: int | None) -> None:
+        # 2026-12-19 to 12-21 stored 144 zeros a day this way.
+        router = Router()
+        router.arctic.posts = [] if age_h is None else [
+            a_post("o", "wallstreetbets", FT - age_h * 3600, "NVDA calls")]
+        router.arctic.comments = []
+        out = _puller(engine, router).pull_ticker_series(tickers=["NVDA"], now=FETCH)
+        stored = _rows(engine)
+        assert not [k for k in stored if "ARCTICSHIFT" in str(k)]
+        assert [k for k in stored if "APEWISDOM" in str(k)]  # the other sources still land
+        assert out["status"] == "PARTIAL" and "archive is frozen" in out["error"]
+
+    def test_frozen_comments_do_not_drop_current_posts(self, engine: Any) -> None:
+        router = Router()
+        router.arctic.comments = []
+        out = _puller(engine, router).pull_ticker_series(tickers=["NVDA"], now=FETCH)
+        stored = [str(k) for k in _rows(engine) if "ARCTICSHIFT" in str(k)]
+        assert any("posts_24h" in k for k in stored)
+        assert not any("comments" in k for k in stored)
+        assert "arctic shift comments: archive is frozen: no comment" in out["error"]
+
     def test_everything_down_is_failed_and_writes_nothing(self, engine: Any) -> None:
         out = _puller(engine, Router(fail={"bluesky", "apewisdom", "arctic", "tradestie"})).pull_ticker_series(
             tickers=["NVDA"], now=FETCH)

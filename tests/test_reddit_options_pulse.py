@@ -617,9 +617,19 @@ class TestFetchDailyThreadArcticShift:
                  author="AutoModerator"),
             post("first", "wallstreetbets", t(5, 10), title, author="AutoModerator"),
             post("repost", "wallstreetbets", t(5, 14), title, author="verified-trader"),
+            post("fresh", "wallstreetbets", t(5, 21), "Anyone else holding?"),
         ])
         now = datetime(2026, 11, 5, 22, tzinfo=timezone.utc)
         assert _fetch_daily_thread(session=fake, now=now)["post"]["id"] == "first"
+
+    def test_a_frozen_archive_is_the_reported_reason(self):
+        from datetime import timedelta
+
+        from ingestion.altdata.arctic_shift import ArcticShiftStale
+        from ingestion.altdata.reddit_options_pulse import _fetch_daily_thread
+
+        with pytest.raises(ArcticShiftStale, match="archive is frozen"):
+            _fetch_daily_thread(session=self._fake(), now=self.NOW + timedelta(hours=26))
 
     def test_falls_back_to_moves_tomorrow(self):
         from ingestion.altdata.reddit_options_pulse import _fetch_daily_thread

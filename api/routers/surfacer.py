@@ -23,6 +23,7 @@ from sqlalchemy.engine import Engine
 
 from api.auth import require_auth
 from api.dependencies import get_db_engine
+from features.per_signal_brier import brier_or_none
 
 router = APIRouter(
     prefix="/api/v1/surfacer",
@@ -810,9 +811,9 @@ def _scorecard_from_row(row: Any, source: str, horizon: int, regime: str | None 
     samples = int(data.get("scored_count") or 0)
     hits = int(data.get("hit_count") or 0)
     hit_rate = hits / samples if samples else None
-    brier = _safe_float(data.get("running_brier"))
+    brier = brier_or_none(data.get("running_brier"))
     # Brier below 0.25 beats a coin-flip confidence forecast; lower is better.
-    conviction_weight = _clamp((0.30 - brier) / 0.18, 0.0, 1.5) if samples else 0.0
+    conviction_weight = _clamp((0.30 - brier) / 0.18, 0.0, 1.5) if samples and brier is not None else 0.0
     return {
         "signal_source": source,
         "horizon_days": actual_horizon,
@@ -822,11 +823,11 @@ def _scorecard_from_row(row: Any, source: str, horizon: int, regime: str | None 
         "samples": samples,
         "hits": hits,
         "hit_rate": round(hit_rate, 4) if hit_rate is not None else None,
-        "running_brier": round(brier, 6),
+        "running_brier": round(brier, 6) if brier is not None else None,
         "running_ece": round(_safe_float(data.get("running_ece")), 6),
         "conviction_weight": round(conviction_weight, 4),
         "last_updated": _iso(data.get("last_updated")),
-        "calibrated": samples >= (10 if regime else 20),
+        "calibrated": brier is not None and samples >= (10 if regime else 20),
         "note": SURFACER_CALIBRATION_NOTE,
     }
 
@@ -968,7 +969,8 @@ def _merge_track_records(ticker_record: dict[str, Any], signal_cards: list[dict[
         for card in exact_cards
     ) / signal_weight
     signal_samples = sum(int(card.get("samples") or 0) for card in exact_cards)
-    signal_brier = sum(_safe_float(card.get("running_brier")) * int(card.get("samples") or 0) for card in exact_cards) / max(signal_samples, 1)
+    # Averages the cards that have a Brier; None when none does.
+    signal_brier = _weighted_average(exact_cards, "running_brier")
 
     if usable_ticker:
         combined_samples = ticker_samples + signal_samples
@@ -985,7 +987,7 @@ def _merge_track_records(ticker_record: dict[str, Any], signal_cards: list[dict[
     result.update({
         "samples": combined_samples,
         "hit_rate": round(combined_hit, 4),
-        "signal_brier": round(signal_brier, 6),
+        "signal_brier": round(signal_brier, 6) if signal_brier is not None else None,
         "source": source,
         "note": result.get("note") or SURFACER_CALIBRATION_NOTE,
     })

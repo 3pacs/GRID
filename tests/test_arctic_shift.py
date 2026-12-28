@@ -217,3 +217,15 @@ class TestPaging:
         got, complete = a.newest_comments("economics", since=NOW - timedelta(hours=24),
                                           until=NOW, session=fake)
         assert len(got) == 1 and complete is True
+
+
+class TestAssertFresh:
+    def test_limit_is_inclusive_and_past_it_raises(self) -> None:
+        edge = NOW.timestamp() - a.MAX_ARCHIVE_LAG_H * 3600
+        a.assert_fresh(edge, until=NOW)
+        with pytest.raises(a.ArcticShiftStale, match="no comment in the last 6 h"):
+            a.assert_fresh(edge - 1, until=NOW, what="comment")
+
+    def test_nothing_read_is_stale(self) -> None:
+        with pytest.raises(a.ArcticShiftError, match="none in the window read"):
+            a.assert_fresh(None, until=NOW)

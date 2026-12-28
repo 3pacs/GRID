@@ -388,9 +388,9 @@ def _scorecard_brier_and_count(
     Defensive: when no history exists, treat as cold-start (0.1 Brier,
     0 scored — which means perturbed_conviction_weight will return the
     neutral 1.0). That keeps the stress test deterministic for cold
-    signals without crashing.
+    signals without crashing. A card without a usable Brier is the same case.
     """
-    if scorecard is None:
+    if scorecard is None or scorecard.running_brier is None:
         return (0.1, 0)
     return (float(scorecard.running_brier), int(scorecard.scored_count))
 
