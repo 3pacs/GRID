@@ -188,6 +188,51 @@ def test_dates_after_covers_to_are_unknown_not_carried_forward(tmp_path: Path) -
         assert np.isnan(panel.loc[d, "net_adv_ratio"])
 
 
+def _checked_file(tmp_path: Path, checked_through: object) -> Path:
+    path = _membership_file(tmp_path)
+    doc = json.loads(path.read_text())
+    doc["checked_through"] = checked_through
+    path.write_text(json.dumps(doc))
+    return path
+
+
+def test_days_up_to_checked_through_use_the_last_set_and_later_days_are_unknown(tmp_path: Path) -> None:
+    members_on = sp500_members_on(_checked_file(tmp_path, "2026-01-08"))
+    last = members_on(date(2026, 1, 7))
+    assert "NEW" in last and "T0" not in last
+    assert members_on(date(2026, 1, 8)) == last                                 # checked, no change listed
+    late = members_on(date(2026, 1, 9))
+    assert isinstance(late, UnknownMembership) and late.reason == "after membership checked_through 2026-01-08"
+
+    cols = [f"T{i}" for i in range(20)] + ["NEW"]
+    px = pd.DataFrame({c: np.arange(6, dtype=float) + 100.0 for c in cols},
+                      index=pd.bdate_range("2026-01-02", periods=6))  # 01-02 .. 01-09
+    panel = compute_true_breadth_panel(px, members_on=members_on)
+    assert panel.loc[date(2026, 1, 8), "status"] == STATUS_PARTIAL and panel.loc[date(2026, 1, 8), "members"] == 20
+    assert panel.loc[date(2026, 1, 9), "status"] == STATUS_UNKNOWN
+    assert panel.loc[date(2026, 1, 9), "reason"] == "after membership checked_through 2026-01-08"
+
+
+def test_checked_through_on_the_last_change_day_adds_no_day(tmp_path: Path) -> None:
+    members_on = sp500_members_on(_checked_file(tmp_path, "2026-01-07"))
+    assert not isinstance(members_on(date(2026, 1, 7)), UnknownMembership)
+    assert isinstance(members_on(date(2026, 1, 8)), UnknownMembership)
+
+
+@pytest.mark.parametrize("value", ["2026-01-06", "20260108", 20260108, ""], ids=repr)
+def test_a_checked_through_before_covers_to_or_not_iso_is_refused(tmp_path: Path, value: object) -> None:
+    with pytest.raises(ValueError, match="checked_through"):
+        sp500_members_on(_checked_file(tmp_path, value))
+
+
+def test_the_shipped_file_is_known_through_its_check_day() -> None:
+    doc = json.loads((Path(__file__).resolve().parents[1] / "config" / "sp500_membership.json").read_text())
+    members_on = sp500_members_on()
+    checked = date.fromisoformat(doc["checked_through"])
+    assert len(members_on(checked)) == doc["last_count"]
+    assert isinstance(members_on(checked + pd.Timedelta(days=1)), UnknownMembership)
+
+
 def test_future_rows_have_no_effect_on_past_rows() -> None:
     # Known-at control: row d may use only rows at or before d.
     px = _prices(n_tickers=60, n_days=230)

@@ -1,0 +1,7 @@
+- 2026-12-28 claude (milestone driver), branch `claude/breadth-reader-20261228`, base origin/main 57e03804 (config, script, two modules, tests, docs). Refs #1311.
+  - `config/sp500_membership.json` gets `checked_through`: the last New York day `scripts/build_sp500_membership.py` downloaded the source and found no change after `covers_to`. It is 2026-12-28 from today's run; no change was appended and the stored history is unchanged.
+  - `features/true_breadth.sp500_members_on` knows the members up to `checked_through` (it was `covers_to`, the last change date, so every session since 2026-12-21 read as unknown). Later days stay unknown. A file without the field behaves as before.
+  - The DIX reader is unchanged: it still uses the last set on any later day.
+  - Verified: 170 tests in the six files that read the membership file or the builder; the builder run against the live source.
+  - Measured, read-only: all 503 current members have a stored Tiingo adjusted close on 2026-12-23 and 2026-12-24 (443 on 2026-12-11).
+  - Left on #1311: the breadth variable in the market-state record (a batch known-at read of the member closes and one receipt for it), and a scheduled run of the builder so `checked_through` keeps moving (a scheduler change, the owner's).

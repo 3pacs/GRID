@@ -109,6 +109,62 @@ def test_the_script_appends_by_default_and_rebuilds_only_when_asked(tmp_path, mo
     assert json.loads(out.read_text()) == stored                               # refused: the file is as it was
 
 
+def test_a_check_moves_checked_through_forward_only():
+    full = B.appended(DOC, ROWS, AT)
+    got = B.confirmed(full, ROWS[::-1], "2020-09-10", "t1")
+    assert (got["checked_through"], got["checked"]) == ("2020-09-10", {"at": "t1", "source": B.URL})
+    assert {k: v for k, v in got.items() if k not in ("checked_through", "checked")} == full
+    assert B.confirmed(got, ROWS, "2020-09-10", "t2") is got                   # the same day again
+    assert B.confirmed(got, ROWS, "2020-09-01", "t2") is got                   # an earlier day never moves it back
+    later = B.confirmed(got, ROWS, "2020-09-11", "t3", "elsewhere")
+    assert (later["checked_through"], later["checked"]) == ("2020-09-11", {"at": "t3", "source": "elsewhere"})
+    assert B.confirmed(full, ROWS, "2020-08-03", "t")["checked_through"] == "2020-08-03"   # the change day itself
+
+
+@pytest.mark.parametrize("rows,today", [
+    (ROWS, "2020-03-10"),                                                      # the source has news not yet appended
+    (ROWS[:1], "2020-03-10"),                                                  # the source stops before covers_to
+    ([ROWS[0], ("2020-03-02", {"BBB", "CCC", "ZZZ"})], "2020-03-10"),          # other members on covers_to
+    ([], "2020-03-10"),
+    (ROWS[:2], "2020-03-01"),                                                  # a check day before covers_to
+    (ROWS[:2], "20200310"),
+], ids=["news", "short", "other-members", "empty", "early-day", "not-iso"])
+def test_a_check_that_proves_nothing_is_refused(rows, today):
+    with pytest.raises(ValueError):
+        B.confirmed(DOC, rows, today, "t")
+    assert "checked_through" not in DOC
+
+
+def test_only_a_download_moves_checked_through(tmp_path, monkeypatch):
+    out = tmp_path / "m.json"
+    out.write_text(json.dumps({**DOC, "base_members": sorted(CORE | set(DOC["base_members"])), "last_count": 503}))
+    text = "date,tickers\n" + "".join(f'{d},"{",".join(sorted(m | CORE))}"\n' for d, m in ROWS)
+    src = tmp_path / "s.csv"
+    src.write_text(text)
+    monkeypatch.setattr(sys, "argv", ["build", "--csv", str(src), "--out", str(out)])
+    B.main()
+    assert "checked_through" not in json.loads(out.read_text())                # a local file has no download day
+
+    class _Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return text.encode()
+
+    monkeypatch.setattr(B.urllib.request, "urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(sys, "argv", ["build", "--out", str(out)])
+    B.main()
+    got = json.loads(out.read_text())
+    today = B.datetime.now(B.ZoneInfo("America/New_York")).date().isoformat()
+    assert got["checked_through"] == today and got["checked"]["source"] == B.URL
+    assert got["covers_to"] == "2020-08-03" and Membership(got).checked_through == today
+
+
+def test_the_shipped_check_day_is_not_before_the_last_change():
+    doc = json.loads(CONFIG.read_text())
+    assert doc["covers_to"] <= doc["checked_through"] <= doc["checked"]["at"][:10]
+    assert Membership(doc).checked_through == doc["checked_through"]
+
+
 def test_the_shipped_history_up_to_2026_08_18_is_the_one_first_stored():
     doc = json.loads(CONFIG.read_text())
     past = [doc["base_date"], doc["base_members"], [c for c in doc["changes"] if c["date"] <= "2026-08-18"]]

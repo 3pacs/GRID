@@ -15,7 +15,13 @@ up to 2026-08-18 the members would differ from those already used: 50 before 201
 place of a later one, and 9 from 2019 to 2024-04-02, where some memberships differ too.
 
 Tickers are kept as the file writes them (class shares with a dot: BRK.B). The file lags S&P's announcements; its
-last change date is recorded as ``covers_to`` and readers treat later days with the last known set.
+last change date is recorded as ``covers_to``.
+
+``checked_through`` is the last New York day on which this script downloaded the source and found no change after
+``covers_to`` (:func:`confirmed`). It says what the source showed that day, not what S&P had announced: a change the
+source had not yet listed is missed until a later run appends it. The DIX reader uses the last known set on any later
+day; ``features/true_breadth.py`` uses it up to ``checked_through`` and reads later days as unknown. A local ``--csv``
+never moves ``checked_through``, because the file does not say when it was downloaded.
 """
 
 from __future__ import annotations
@@ -105,6 +111,23 @@ def appended(doc: dict, rows: list[tuple[str, set[str]]], at: str, source: str =
             "appended": [*doc.get("appended", []), note]}
 
 
+def confirmed(doc: dict, rows: list[tuple[str, set[str]]], today: str, at: str, source: str = URL) -> dict:
+    """``doc`` with ``checked_through`` moved to ``today``: the source, downloaded today, ends on ``covers_to`` with
+    the stored members, so it lists no later change. ``checked_through`` never moves back, and ``checked`` keeps the
+    time and source of the newest check.
+
+    Raises ``ValueError`` when the source's last row is not ``covers_to`` with the stored members (append first), or
+    when ``today`` is before ``covers_to``."""
+    rows = sorted(rows)
+    if not rows or rows[-1][0] != doc["covers_to"] or rows[-1][1] != members_after(doc):
+        raise ValueError(f"the source does not end on {doc['covers_to']} with the stored members")
+    if date.fromisoformat(today).isoformat() != today or today < doc["covers_to"]:
+        raise ValueError(f"check day {today!r} is not a day on or after {doc['covers_to']}")
+    if doc.get("checked_through", "") >= today:
+        return doc
+    return {**doc, "checked_through": today, "checked": {"at": at, "source": source}}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rebuild", action="store_true", help="write the whole history from the source again")
@@ -119,7 +142,8 @@ def main() -> None:
                                     timeout=120) as r:
             raw = r.read().decode()
     rows = [(r["date"], {t.strip() for t in r["tickers"].split(",") if t.strip()}) for r in csv.DictReader(io.StringIO(raw))]
-    rows = checked(rows, datetime.now(ZoneInfo("America/New_York")).date().isoformat())
+    today = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    rows = checked(rows, today)
     source = f"local file {Path(a.csv).name}" if a.csv else URL
     out = Path(a.out)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -129,11 +153,14 @@ def main() -> None:
                "version": "sp500-membership/1", "source": source, "generated_at": now, **changes_from_rows(rows, a.since)}
     else:
         doc = appended(json.loads(out.read_text()), rows, now, source)
+    if not a.csv:
+        doc = confirmed(doc, rows, today, now, source)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(doc, indent=1) + "\n")
     os.replace(tmp, out)
     print(json.dumps({"base_date": doc["base_date"], "base": len(doc["base_members"]), "changes": len(doc["changes"]),
-                      "covers_to": doc["covers_to"], "last_count": doc["last_count"]}))
+                      "covers_to": doc["covers_to"], "last_count": doc["last_count"],
+                      "checked_through": doc.get("checked_through")}))
 
 
 if __name__ == "__main__":
