@@ -73,7 +73,8 @@ Point in time
   so it may be sold or merely omitted.
 * A manager whose latest filing has no ``compared`` receipt (unreadable,
   unclassified amendment, a NEW HOLDINGS supplement the writer could not
-  add to the filing it supplements, or a fetch that failed once
+  add to the filing it supplements, a filing whose dollars are unknown
+  because its value unit is unsettled, or a fetch that failed once
   the accession was known) shows nothing
   (``managers_latest_filing_unverified``): its last verified filing cannot
   be claimed as current. So does a manager with an unvalidatable receipt

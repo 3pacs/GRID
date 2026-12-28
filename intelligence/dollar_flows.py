@@ -91,6 +91,9 @@ _NOT_SHOWN_13F_ACTION = "NOT_SHOWN"
 # The 13F writer's filing receipts, ``13F-FILING:{cik}:{accession}``
 # (institutional_flows.RECEIPT_SERIES_PREFIX).
 _13F_RECEIPT_PREFIX = "13F-FILING:"
+# Quarantine reason of a change row whose filing, or the prior filing it was
+# compared with, has unknown dollars (_13f_filings_without_dollars).
+_13F_VALUE_UNIT_UNSETTLED = "value_unit_unsettled"
 
 # SEC Form 13F XML <value> cutover: whole dollars >= 2023-01-03, thousands earlier.
 _13F_DOLLAR_CUTOVER_DATE: date = date(2023, 1, 3)
@@ -1201,6 +1204,48 @@ def _extract_13f_vintage_meta(payload: dict[str, Any], obs_date: date) -> dict[s
     }
 
 
+def _receipts_with_payload(receipt_rows: list[Any]) -> list[tuple[Any, Any, Any, dict[str, Any], Any]]:
+    """The 13F filing receipts whose payload can be read, with it parsed."""
+    receipts = []
+    for row in receipt_rows:
+        payload = row[3]
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(payload, dict):
+            receipts.append((row[0], row[1], row[2], payload, row[4]))
+    return receipts
+
+
+def _13f_filings_without_dollars(receipt_rows: list[Any], **vintage_bounds: Any) -> set[str]:
+    """Accessions of the 13F filings whose dollars the writer now finds unknown.
+
+    Each receipt says, for both filings it is about, whether the filing's own
+    lines bear out the value unit its date gives (``value_unit``). Where they
+    contradict it, change rows stored before the writer checked this may be
+    1,000 times too small. The unit belongs to the filing and not to the pair,
+    so the newest finding about an accession counts, whichever receipt has it;
+    a run that could not read the filing has no finding. A quarter merged from
+    several filings has unknown dollars when any of them has.
+    """
+    findings: list[tuple[str, date, None, bool, Any]] = []
+    for _series_id, _obs_date, _value, payload, pull_ts in _receipts_with_payload(receipt_rows):
+        for snapshot in (payload.get("curr_snapshot"), payload.get("prev_snapshot")):
+            if not isinstance(snapshot, dict):
+                continue
+            settled = {
+                part.get("accession"): part["value_unit"].get("multiplier") is not None
+                for part in snapshot.get("components") or [snapshot] if part.get("value_unit")
+            }
+            if not all(settled.values()):
+                settled[snapshot.get("accession")] = False
+            findings += [(str(accession), date.min, None, known, pull_ts) for accession, known in settled.items()]
+    newest = _dedup_raw_series_vintages(findings, **vintage_bounds)
+    return {accession for accession, _day, _value, known, _pull_ts in newest if not known}
+
+
 def _compared_13f_filings(
     receipt_rows: list[Any],
     *,
@@ -1214,16 +1259,7 @@ def _compared_13f_filings(
     only the receipt says that the filing replaced an earlier one. A filing
     compared once stays a replacement when a later run could not read it.
     """
-    compared = []
-    for row in receipt_rows:
-        payload = row[3]
-        if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except json.JSONDecodeError:
-                continue
-        if isinstance(payload, dict) and payload.get("comparison_status") == "compared":
-            compared.append((row[0], row[1], row[2], payload, row[4]))
+    compared = [r for r in _receipts_with_payload(receipt_rows) if r[3].get("comparison_status") == "compared"]
     filings = []
     for series_id, obs_date, _value, payload, _pull_ts in _dedup_raw_series_vintages(compared, **vintage_bounds):
         parts = series_id.split(":")
@@ -1630,7 +1666,8 @@ def _normalize_13f_flows(
     Resolves PIT-eligible vintages and 13F-HR/A amendments so restatements
     replace originals for each filer-quarter instead of double counting. The
     writer's filing receipts are read in the same statement, so an amendment
-    whose comparison changed nothing also retires the original's rows.
+    whose comparison changed nothing also retires the original's rows, and rows
+    of a filing whose dollars the writer now finds unknown are quarantined.
     Computes documented share-based estimates (``|delta_shares| * quarter-end
     implied price``) so constant shares at a new price produce zero flow, and
     quarantines legacy whole-position, mixed/unknown-unit, missing-share, and
@@ -1758,6 +1795,7 @@ def _normalize_13f_flows(
             ]
 
             # Stage 3: qualify rows and compute share-based flow estimates
+            without_dollars = _13f_filings_without_dollars(receipt_rows, **vintage_bounds)
             for item in resolved_candidates:
                 cik = item["cik"]
                 cusip = item["cusip"]
@@ -1766,6 +1804,9 @@ def _normalize_13f_flows(
                 raw_val = item["raw_val"]
                 payload = item["payload"]
                 meta = item["meta"]
+                if without_dollars & {meta["filing_accession"], meta["prev_filing_accession"]}:
+                    local_quarantine[_13F_VALUE_UNIT_UNSETTLED] += 1
+                    continue
 
                 estimate, reject_reason = _qualify_and_estimate_13f_flow(
                     action, raw_val, payload, obs_date, meta

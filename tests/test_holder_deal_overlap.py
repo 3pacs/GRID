@@ -278,6 +278,29 @@ def test_detect_overlap_skips_immaterial_weak_leg(
     assert rows[0].pre_position_flag is False
     # Below-threshold overlaps do not trigger the quick-exit probe.
     assert rows[0].quick_exit_flag is False
+    assert "($0.1M)" in rows[0].narrative and "overlap-below-threshold" in rows[0].narrative
+
+
+@pytest.mark.parametrize(("acq_value", "tgt_value", "label"), [
+    (None, 5_000_000.0, "overlap-value-unknown"),
+    (5_000_000.0, None, "overlap-value-unknown"),
+    (None, None, "overlap-value-unknown"),
+    (5_000_000.0, 0.0, "overlap-below-threshold"),      # a stated zero is known
+])
+def test_a_leg_of_unknown_value_is_not_called_below_the_threshold(
+    live_engine: Engine, ticker_prefix: str, acq_value: float | None, tgt_value: float | None, label: str
+) -> None:
+    """The filing's value unit is unsettled: the shares are held, their dollars were never measured."""
+    acq, tgt, filer = f"{ticker_prefix}A", f"{ticker_prefix}T", f"{ticker_prefix}_HOLDER"
+    ann = date(2025, 6, 15)
+    for ticker, value in ((acq, acq_value), (tgt, tgt_value)):
+        _insert_holding(live_engine, ticker=ticker, holder=filer,
+                        report_date=ann - timedelta(days=40), value_usd=value)
+    (row,) = detect_overlap_for_deal(live_engine, announcement_date=ann, acquirer_ticker=acq, target_ticker=tgt)
+    assert (row.acquirer_position_value_usd, row.target_position_value_usd) == (acq_value, tgt_value)
+    assert row.pre_position_flag is False and row.quick_exit_flag is False
+    assert row.narrative.endswith(f"— {label}.")
+    assert row.narrative.count("(unknown)") == [acq_value, tgt_value].count(None)
 
 
 @pytest.mark.parametrize("later", ["nothing", "other_filer", "same_filer_other_ticker"])
