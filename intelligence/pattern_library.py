@@ -17,8 +17,10 @@ Pipeline:
     build_state_vector(engine, today)
         -> query_historical_states(engine, lookback_days=1825)
         -> find_nearest_analogs(query_vec, history, k=50)
-        -> read_forward_returns(engine, ticker, dates)
-        -> compute_base_rate(returns) for each horizon
+        -> read_forward_returns(engine, ticker, dates, as_of=today)
+        -> compute_base_rate(returns) for each horizon, over every analog
+        -> independent_returns(...) for the call's horizon, non-overlapping
+           windows only, which is what confidence_signal is computed from
         -> PatternMatchReport with analogs + per-horizon base rates
 """
 
@@ -182,7 +184,9 @@ class HistoricalAnalog:
     date: date
     similarity: float  # cosine similarity, in [-1, 1]
     forward_returns: dict[int, float]  # horizon_days -> forward return (pct)
-    forward_outcomes: dict[int, str]  # horizon_days -> 'win' / 'loss' / 'flat'
+    # horizon_days -> 'win' / 'loss' / 'flat', or 'unknown' when the window has
+    # no price or had not closed by the query date
+    forward_outcomes: dict[int, str]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -224,12 +228,16 @@ class PatternMatchReport:
     top_k_analogs: tuple[HistoricalAnalog, ...]
     base_rates: dict[int, BaseRateDistribution]
     # Upper 95% bound of how often analogs that moved went the call's way, in
-    # [0, 1]; 0.0 is "no estimate" (``confidence_signal_from_base_rates``).
+    # [0, 1], over windows that don't overlap; 0.0 is "no estimate"
+    # (``confidence_signal_from_base_rates``). ``base_rates`` is every analog
+    # with a complete outcome and is context only.
     confidence_signal: float
     generated_at: str
     # What ``confidence_signal`` is about.
     direction: str | None = None
     horizon_days: int = 7
+    # Non-overlapping windows ``confidence_signal`` was computed from.
+    independent_windows: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -243,7 +251,16 @@ class PatternMatchReport:
             "generated_at": self.generated_at,
             "direction": self.direction,
             "horizon_days": self.horizon_days,
+            "independent_windows": self.independent_windows,
         }
+
+
+@dataclass(frozen=True)
+class ForwardWindow:
+    """One forward return and the session its later price is from."""
+
+    return_pct: float
+    end_date: date
 
 
 # ── Pure helpers (math + normalization) ───────────────────────────────────
@@ -475,9 +492,9 @@ def confidence_signal_from_base_rates(
     reads as disagreement below 0.3, and a bearish call was marked down for a
     history of falls.
 
-    The interval treats the analogs as independent. Neighbouring days are not,
-    so the true interval is wider and the check fires more readily than the
-    stated 95%.
+    The interval treats the analogs as independent, so ``base_rates`` has to
+    come from windows that don't overlap (``independent_returns``). Twenty
+    neighbouring days share one move and would read as twenty.
     """
     from oracle.uncertainty import _wilson_interval
 
@@ -494,6 +511,31 @@ def confidence_signal_from_base_rates(
         (rises if side == "bullish" else falls) / moved, moved, _Z_95
     )
     return upper
+
+
+def independent_returns(
+    nearest: list[tuple[date, float]],
+    windows: dict[date, dict[int, ForwardWindow]],
+    horizon: int,
+) -> list[float]:
+    """Returns over ``horizon`` from analogs whose windows share no day.
+
+    Most similar analog first, earlier date on a tie, and a window is kept
+    only if it meets none already kept. A window runs from the analog's date
+    to the session its later price is from, not to the date asked for. What
+    the return was plays no part in the choice.
+    """
+    kept: list[tuple[date, date]] = []
+    returns: list[float] = []
+    for start, _ in sorted(nearest, key=lambda a: (-a[1], a[0])):
+        window = windows.get(start, {}).get(horizon)
+        if window is None:
+            continue
+        if any(start <= end and window.end_date >= begin for begin, end in kept):
+            continue
+        kept.append((start, window.end_date))
+        returns.append(window.return_pct)
+    return returns
 
 
 # ── DB-touching helpers ───────────────────────────────────────────────────
@@ -692,63 +734,81 @@ def read_forward_returns(
     ticker: str | None,
     dates: list[date],
     horizons: tuple[int, ...] = FORWARD_HORIZONS_DAYS,
-) -> dict[date, dict[int, float]]:
-    """Read forward returns at canonical horizons for a list of base dates.
+    *,
+    as_of: date,
+) -> dict[date, dict[int, ForwardWindow]]:
+    """Forward returns at each horizon for a list of base dates, as known
+    before ``as_of``.
+
+    Only closes dated before ``as_of`` are read, so today's unfinished session
+    and anything after a historical ``as_of`` stay out. A window with no price,
+    or one that had not closed by then, is absent: it is neither a flat nor a
+    miss.
 
     ticker=None falls back to SPY. Never raises — empty dict on failure.
     """
-    if not dates:
-        return {}
+    out: dict[date, dict[int, ForwardWindow]] = {}
+    if not dates or engine is None:
+        return out
     symbol = (ticker or "SPY").upper()
-
-    if engine is None:
-        return {d: {h: float("nan") for h in horizons} for d in dates}
-
-    out: dict[date, dict[int, float]] = {}
     try:
         with engine.connect() as conn:
             for d in dates:
-                row_returns: dict[int, float] = {}
+                row: dict[int, ForwardWindow] = {}
                 for h in horizons:
-                    target = d + timedelta(days=h)
                     try:
-                        result = conn.execute(
-                            text(
-                                "SELECT base.close, fwd.close "
-                                "FROM ohlcv base "
-                                "JOIN ohlcv fwd ON fwd.ticker = base.ticker "
-                                "WHERE base.ticker = :tkr AND base.obs_date = :base_d "
-                                "AND fwd.obs_date = ("
-                                "  SELECT MIN(obs_date) FROM ohlcv "
-                                "  WHERE ticker = :tkr AND obs_date >= :target_d"
-                                ") "
-                                "LIMIT 1"
-                            ),
-                            {"tkr": symbol, "base_d": d, "target_d": target},
-                        ).fetchone()
-                        if result and result[0] and result[1]:
-                            base_px = float(result[0])
-                            fwd_px = float(result[1])
-                            if base_px > 0:
-                                row_returns[h] = (fwd_px - base_px) / base_px * 100.0
-                            else:
-                                row_returns[h] = float("nan")
-                        else:
-                            row_returns[h] = float("nan")
+                        window = _read_window(conn, symbol, d, h, as_of)
                     except Exception:  # noqa: BLE001
-                        row_returns[h] = float("nan")
-                out[d] = row_returns
+                        window = None
+                    if window is not None:
+                        row[h] = window
+                out[d] = row
     except Exception as exc:  # noqa: BLE001
         log.debug(f"pattern_library: forward-return read failed: {exc}")
-        return {d: {h: float("nan") for h in horizons} for d in dates}
-
+        return {}
     return out
 
 
-def _classify_outcome(ret_pct: float, threshold_pct: float) -> str:
-    """Classify a single return as win/loss/flat (NaN -> flat)."""
+def _read_window(
+    conn: Any, symbol: str, base: date, horizon: int, as_of: date
+) -> ForwardWindow | None:
+    """The window from ``base`` to the first close at or after ``horizon``
+    days later, or None when that close isn't dated before ``as_of``."""
+    result = conn.execute(
+        text(
+            "SELECT base.close, fwd.close, fwd.obs_date "
+            "FROM ohlcv base "
+            "JOIN ohlcv fwd ON fwd.ticker = base.ticker "
+            "WHERE base.ticker = :tkr AND base.obs_date = :base_d "
+            "AND fwd.obs_date < :as_of "
+            "AND fwd.obs_date = ("
+            "  SELECT MIN(obs_date) FROM ohlcv "
+            "  WHERE ticker = :tkr AND obs_date >= :target_d"
+            ") "
+            "LIMIT 1"
+        ),
+        {
+            "tkr": symbol,
+            "base_d": base,
+            "target_d": base + timedelta(days=horizon),
+            "as_of": as_of,
+        },
+    ).fetchone()
+    if not result or result[0] is None or result[1] is None:
+        return None
+    end = result[2].date() if isinstance(result[2], datetime) else result[2]
+    if not isinstance(end, date):
+        return None
+    base_px, fwd_px = float(result[0]), float(result[1])
+    if not (base_px > 0 and fwd_px > 0 and math.isfinite(base_px) and math.isfinite(fwd_px)):
+        return None
+    return ForwardWindow((fwd_px - base_px) / base_px * 100.0, end)
+
+
+def _classify_outcome(ret_pct: float | None, threshold_pct: float) -> str:
+    """Classify a single return as win/loss/flat; no return is 'unknown'."""
     if ret_pct is None or math.isnan(ret_pct):
-        return "flat"
+        return "unknown"
     if ret_pct > threshold_pct:
         return "win"
     if ret_pct < -threshold_pct:
@@ -809,32 +869,36 @@ def build_pattern_match_report(
     nearest = find_nearest_analogs(query_state.vector, history, k=k)
 
     # 4. Forward returns for those analog dates
+    #    whose window had closed before the query date
     analog_dates = [d for d, _ in nearest]
     horizons = tuple(sorted({*FORWARD_HORIZONS_DAYS, int(horizon_days)}))
-    forward_lookup = read_forward_returns(engine, ticker, analog_dates, horizons)
+    forward_lookup = read_forward_returns(
+        engine, ticker, analog_dates, horizons, as_of=query_date
+    )
 
     # 5. Build per-horizon return lists and HistoricalAnalog records
     horizon_returns: dict[int, list[float]] = {h: [] for h in horizons}
     analog_records: list[HistoricalAnalog] = []
 
     for d, sim in nearest:
-        per_horizon = forward_lookup.get(d, {h: float("nan") for h in horizons})
+        windows = forward_lookup.get(d, {})
+        returns = {h: w.return_pct for h, w in windows.items()}
         outcomes: dict[int, str] = {}
         for h in horizons:
-            r = per_horizon.get(h, float("nan"))
-            horizon_returns[h].append(r)
-            outcomes[h] = _classify_outcome(r, threshold_pct)
+            if h in returns:
+                horizon_returns[h].append(returns[h])
+            outcomes[h] = _classify_outcome(returns.get(h), threshold_pct)
         analog_records.append(
             HistoricalAnalog(
                 date=d,
                 similarity=sim,
-                forward_returns=dict(per_horizon),
+                forward_returns=returns,
                 forward_outcomes=outcomes,
             )
         )
 
-    # 6. Compute per-horizon base rates (filter NaN out of the percentile
-    #    stats but keep total count for the win/loss/flat tally)
+    # 6. Compute per-horizon base rates over every analog whose outcome is
+    #    known. An unread or unfinished one is left out, not counted as flat.
     base_rates: dict[int, BaseRateDistribution] = {}
     for h in horizons:
         base_rates[h] = compute_base_rate(
@@ -843,9 +907,14 @@ def build_pattern_match_report(
             horizon_days=h,
         )
 
-    # 7. What the analogs leave for this call, at its own horizon
+    # 7. What the analogs leave for this call, at its own horizon, counting
+    #    only windows that don't overlap
+    own_horizon = int(horizon_days)
+    independent = independent_returns(nearest, forward_lookup, own_horizon)
     confidence = confidence_signal_from_base_rates(
-        base_rates, horizon=int(horizon_days), direction=direction
+        {own_horizon: compute_base_rate(independent, threshold_pct, own_horizon)},
+        horizon=own_horizon,
+        direction=direction,
     )
 
     return PatternMatchReport(
@@ -858,7 +927,8 @@ def build_pattern_match_report(
         confidence_signal=confidence,
         generated_at=generated_at,
         direction=direction,
-        horizon_days=int(horizon_days),
+        horizon_days=own_horizon,
+        independent_windows=len(independent),
     )
 
 
@@ -874,6 +944,7 @@ __all__ = [
     "MarketStateVector",
     "HistoricalAnalog",
     "BaseRateDistribution",
+    "ForwardWindow",
     "PatternMatchReport",
     "cosine_similarity",
     "normalize_zscore",
@@ -883,6 +954,7 @@ __all__ = [
     "compute_base_rate",
     "find_nearest_analogs",
     "confidence_signal_from_base_rates",
+    "independent_returns",
     "build_state_vector",
     "query_historical_states",
     "read_forward_returns",

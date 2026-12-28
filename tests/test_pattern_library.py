@@ -7,12 +7,15 @@ Covers:
 - find_nearest_analogs ordering + identity
 - confidence_signal_from_base_rates: which side, how far beyond chance
 - build_state_vector with mocked engine (all-None and partial coverage)
-- build_pattern_match_report happy path + insufficient-analogs path
+- independent_returns: windows that don't overlap, by similarity
+- read_forward_returns against real SQL: only closes before the query date
+- build_pattern_match_report happy path, insufficient and overlapping analogs
 - Frozen dataclass to_dict roundtrip
 """
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import date, timedelta
 from unittest.mock import MagicMock
 
@@ -22,6 +25,7 @@ from intelligence.pattern_library import (
     BaseRateDistribution,
     DEFAULT_K_NEAREST,
     FORWARD_HORIZONS_DAYS,
+    ForwardWindow,
     HistoricalAnalog,
     LIQUIDITY_STATE_ORDERING,
     LOOKBACK_DAYS_DEFAULT,
@@ -36,10 +40,12 @@ from intelligence.pattern_library import (
     confidence_signal_from_base_rates,
     cosine_similarity,
     find_nearest_analogs,
+    independent_returns,
     normalize_clamp_div,
     normalize_minmax,
     normalize_ordinal,
     normalize_zscore,
+    read_forward_returns,
 )
 
 
@@ -253,6 +259,111 @@ class TestConfidenceSignal:
         assert confidence_signal_from_base_rates(other, horizon=7, direction="bullish") == 0.0
 
 
+# ── independent_returns ───────────────────────────────────────────────────
+
+def _windows(starts, ret=-2.0, days=7, horizon=7):
+    return {d: {horizon: ForwardWindow(ret, d + timedelta(days=days))} for d in starts}
+
+
+class TestIndependentReturns:
+    START = date(2025, 1, 6)
+
+    def test_neighbouring_days_count_once(self):
+        days = [self.START + timedelta(days=i) for i in range(20)]
+        nearest = [(d, 0.9) for d in days]
+        assert independent_returns(nearest, _windows(days), 7) == [-2.0] * 3
+
+    def test_windows_that_share_no_day_all_count(self):
+        days = [self.START + timedelta(days=8 * i) for i in range(20)]
+        assert len(independent_returns([(d, 0.9) for d in days], _windows(days), 7)) == 20
+        # A shared end day is an overlap, whichever of the two is picked first.
+        first, second = self.START, self.START + timedelta(days=7)
+        for sims in ((0.9, 0.8), (0.8, 0.9)):
+            nearest = list(zip((first, second), sims))
+            assert len(independent_returns(nearest, _windows([first, second]), 7)) == 1
+
+    def test_the_most_similar_wins_then_the_earlier_date(self):
+        a, b, c = (self.START + timedelta(days=i) for i in (0, 3, 5))
+        windows = {a: {7: ForwardWindow(1.0, a + timedelta(days=7))},
+                   b: {7: ForwardWindow(2.0, b + timedelta(days=7))},
+                   c: {7: ForwardWindow(3.0, c + timedelta(days=7))}}
+        assert independent_returns([(a, 0.5), (b, 0.9), (c, 0.8)], windows, 7) == [2.0]
+        for order in ([a, b, c], [c, b, a]):
+            assert independent_returns([(d, 0.9) for d in order], windows, 7) == [1.0]
+
+    def test_the_real_end_date_decides(self):
+        # A closed market pushes the first window's end past the second's start.
+        a, b = self.START, self.START + timedelta(days=9)
+        late = {a: {7: ForwardWindow(1.0, a + timedelta(days=10))}, **_windows([b], 2.0)}
+        assert independent_returns([(a, 0.9), (b, 0.8)], late, 7) == [1.0]
+
+    def test_a_missing_window_is_skipped_and_blocks_nothing(self):
+        a, b = self.START, self.START + timedelta(days=1)
+        assert independent_returns([(a, 0.9), (b, 0.8)], {a: {}, **_windows([b], 2.0)}, 7) == [2.0]
+
+
+# ── read_forward_returns on real SQL ──────────────────────────────────────
+
+class _SqliteEngine:
+    """Runs the module's own SQL on an in-memory table."""
+
+    def __init__(self, rows):
+        self.db = sqlite3.connect(":memory:")
+        self.db.execute("CREATE TABLE ohlcv (ticker TEXT, obs_date TEXT, close REAL)")
+        self.db.executemany(
+            "INSERT INTO ohlcv VALUES ('SPY', ?, ?)", [(d.isoformat(), px) for d, px in rows])
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params):
+        bound = {k: v.isoformat() if isinstance(v, date) else v for k, v in params.items()}
+        row = self.db.execute(sql, bound).fetchone()
+        result = MagicMock()
+        result.fetchone.return_value = row and (row[0], row[1], date.fromisoformat(row[2]))
+        return result
+
+
+class TestReadForwardReturns:
+    BASE = date(2025, 3, 3)
+
+    def _read(self, monkeypatch, closes, as_of, horizons=(7,)):
+        from intelligence import pattern_library as pl
+
+        monkeypatch.setattr(pl, "text", lambda sql: sql)
+        engine = _SqliteEngine([(self.BASE + timedelta(days=i), px) for i, px in closes])
+        return read_forward_returns(engine, None, [self.BASE], horizons, as_of=as_of)[self.BASE]
+
+    def test_the_end_date_is_the_session_that_was_read(self, monkeypatch):
+        row = self._read(monkeypatch, [(0, 100.0), (9, 98.0)], self.BASE + timedelta(days=30))
+        assert row[7].return_pct == pytest.approx(-2.0)
+        assert row[7].end_date == self.BASE + timedelta(days=9)
+
+    @pytest.mark.parametrize("days_later", [3, 7])
+    def test_a_window_not_closed_before_the_query_date_is_absent(self, monkeypatch, days_later):
+        # On the day it ends the close is still moving; before that it is the
+        # future, which a stored table does hold when as_of is in the past.
+        closes = [(0, 100.0), (1, 99.0), (7, 90.0), (8, 95.0)]
+        row = self._read(
+            monkeypatch, closes, self.BASE + timedelta(days=days_later), horizons=(1, 7))
+        assert set(row) == {1}
+        later = self._read(monkeypatch, closes, self.BASE + timedelta(days=8), horizons=(1, 7))
+        assert later[7].return_pct == pytest.approx(-10.0)
+
+    def test_no_usable_price_is_absent(self, monkeypatch):
+        as_of = self.BASE + timedelta(days=30)
+        assert self._read(monkeypatch, [(0, 100.0)], as_of) == {}
+        assert self._read(monkeypatch, [(7, 100.0)], as_of) == {}
+        assert self._read(monkeypatch, [(0, 0.0), (7, 100.0)], as_of) == {}
+        assert read_forward_returns(None, "SPY", [self.BASE], as_of=as_of) == {}
+
+
 # ── build_state_vector with mocked engines ───────────────────────────────
 
 def _make_engine_returning(rows_by_series: dict[str, list[tuple]]) -> MagicMock:
@@ -327,17 +438,19 @@ class TestBuildPatternMatchReport:
             coverage=1.0,
         )
 
-        # 30 historical states all very similar to the query
+        # 30 historical states all very similar to the query, far enough apart
+        # for their 7 and 14-day windows not to meet
         history = [
-            (query_date - timedelta(days=i + 1), tuple([0.5] * STATE_VECTOR_DIM))
+            (query_date - timedelta(days=20 * (i + 1)), tuple([0.5] * STATE_VECTOR_DIM))
             for i in range(30)
         ]
 
         # Forward returns: 70% wins of +2%, 30% losses of -2% at every horizon
-        forward_lookup: dict[date, dict[int, float]] = {}
+        forward_lookup: dict[date, dict[int, ForwardWindow]] = {}
         for idx, (d, _) in enumerate(history):
             ret = 2.0 if idx < 21 else -2.0
-            forward_lookup[d] = {h: ret for h in FORWARD_HORIZONS_DAYS}
+            forward_lookup[d] = {
+                h: ForwardWindow(ret, d + timedelta(days=h)) for h in FORWARD_HORIZONS_DAYS}
 
         monkeypatch.setattr(pl, "build_state_vector", lambda eng, as_of: query_state)
         monkeypatch.setattr(
@@ -348,9 +461,8 @@ class TestBuildPatternMatchReport:
         monkeypatch.setattr(
             pl,
             "read_forward_returns",
-            lambda eng, ticker, dates, horizons=FORWARD_HORIZONS_DAYS: {
-                d: forward_lookup.get(d, {h: float("nan") for h in horizons})
-                for d in dates
+            lambda eng, ticker, dates, horizons, *, as_of: {
+                d: forward_lookup.get(d, {}) for d in dates
             },
         )
 
@@ -376,6 +488,8 @@ class TestBuildPatternMatchReport:
         # Confidence should be > 0 since we have >= MIN_ANALOGS
         assert 0.7 < report.confidence_signal <= 1.0
         assert (report.direction, report.horizon_days) == ("bullish", 7)
+        assert report.independent_windows == 30
+        assert report.to_dict()["independent_windows"] == 30
 
         def rerun(**call):
             return build_pattern_match_report(
@@ -385,8 +499,8 @@ class TestBuildPatternMatchReport:
         assert rerun(direction="bearish").confidence_signal < report.confidence_signal
         assert rerun().confidence_signal == 0.0
         # A horizon outside the standard set is read, and is the one used.
-        for by_h in forward_lookup.values():
-            by_h[14] = -by_h[7]
+        for d, by_h in forward_lookup.items():
+            by_h[14] = ForwardWindow(-by_h[7].return_pct, d + timedelta(days=14))
         at_14 = rerun(direction="bullish", horizon_days=14)
         assert set(at_14.base_rates) == {*FORWARD_HORIZONS_DAYS, 14}
         assert at_14.confidence_signal == pytest.approx(rerun(direction="bearish").confidence_signal)
@@ -417,8 +531,9 @@ class TestBuildPatternMatchReport:
         monkeypatch.setattr(
             pl,
             "read_forward_returns",
-            lambda eng, ticker, dates, horizons=FORWARD_HORIZONS_DAYS: {
-                d: {h: 1.0 for h in horizons} for d in dates
+            lambda eng, ticker, dates, horizons, *, as_of: {
+                d: {h: ForwardWindow(1.0, d + timedelta(days=h)) for h in horizons}
+                for d in dates
             },
         )
 
@@ -430,6 +545,43 @@ class TestBuildPatternMatchReport:
         )
         assert report.analog_count == 5
         assert report.confidence_signal == 0.0
+
+    @pytest.mark.parametrize(
+        ("apart", "ret", "direction", "independent", "disagrees"),
+        [
+            (1, -2.0, "bullish", 3, False),   # one fall seen from 20 days
+            (8, -2.0, "bullish", 20, True),   # 20 separate falls
+            (1, 2.0, "bearish", 3, False),
+            (8, 2.0, "bearish", 20, True),
+            (8, -2.0, "bearish", 20, False),  # and on the call's side
+        ],
+        ids=["overlapping", "separate", "overlapping-bearish", "separate-bearish", "agreeing"],
+    )
+    def test_twenty_contrary_analogs(
+        self, monkeypatch, apart, ret, direction, independent, disagrees
+    ):
+        from intelligence import pattern_library as pl
+
+        query_date = date(2026, 1, 15)
+        vector = tuple([0.5] * STATE_VECTOR_DIM)
+        days = [query_date - timedelta(days=30 + apart * i) for i in range(20)]
+        monkeypatch.setattr(pl, "build_state_vector", lambda eng, as_of: MarketStateVector(
+            as_of, vector, tuple(s["name"] for s in STATE_VECTOR_FEATURES), 1.0))
+        monkeypatch.setattr(pl, "query_historical_states",
+                            lambda eng, **kw: [(d, vector) for d in sorted(days)])
+        monkeypatch.setattr(pl, "read_forward_returns",
+                            lambda eng, ticker, dates, horizons, *, as_of: _windows(dates, ret))
+
+        report = build_pattern_match_report(MagicMock(), "SPY", query_date, direction=direction)
+        # Every analog is still described; only separate windows are evidence.
+        assert report.base_rates[7].n_analogs == 20
+        assert report.independent_windows == independent
+        assert (0.0 < report.confidence_signal < 0.3) is disagrees
+        if independent < MIN_ANALOGS_FOR_BASE_RATE:
+            assert report.confidence_signal == 0.0      # no estimate: the call is left alone
+        # An outcome that was not read is unknown, not flat.
+        assert report.base_rates[30].n_analogs == 0
+        assert report.top_k_analogs[0].forward_outcomes[30] == "unknown"
 
 
 # ── Frozen dataclass to_dict roundtrip ────────────────────────────────────
