@@ -4,6 +4,7 @@
     python -m scripts.move_size_forward open    --log-dir DIR --merge-receipt pull.json     # once, before the first day
     python -m scripts.move_size_forward run     --log-dir DIR                               # evening and morning, every day
     python -m scripts.move_size_forward status  --log-dir DIR [--anchor OFFHOST_COPY]       # counts, never a score; exit 1 when behind
+    python -m scripts.move_size_forward closure --log-dir DIR --session 2027-03-04 --source https://www.nyse.com/... # the exchange did not open
     python -m scripts.move_size_forward audit   --log-dir DIR --session 2027-02-01          # recompute one saved forecast
 
 Rules and pass bars: docs/research/move-size-forward-1-protocol.md. Days, names and hashes: docs/research/move-size/forward-1.json.
@@ -27,6 +28,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -234,8 +236,8 @@ def base_arrays(got: dict, names: list[str], first: str, last: str) -> tuple[dic
 
 def panel(base: dict, records: list[dict], through: str) -> dict:
     """What the model sees: the base and every price the log holds, one row a session to ``through``. The first value saved for a
-    day stays. Splits after the base move the adjusted close; dividends after it do not. A calendar session on which nothing traded and
-    no VIX was published, with trading after it, was an unscheduled closure and is no row at all."""
+    day stays. Splits after the base move the adjusted close; dividends after it do not. A session leaves the axis only when a closure
+    record says the exchange did not open and no price or VIX for it was ever stored; missing data alone never removes one."""
     old = [str(d) for d in base["days"]]
     after = date.fromisoformat(old[-1]) + timedelta(days=1)
     days = old + sessions(after, date.fromisoformat(through))
@@ -260,9 +262,8 @@ def panel(base: dict, records: list[dict], through: str) -> dict:
         for d, v in rec["vix"].items():
             if d in at and np.isnan(vix[at[d]]):
                 vix[at[d]] = v
-    held = np.isfinite(x["close"]).any(axis=1)
-    last_held = int(np.flatnonzero(held)[-1]) if held.any() else -1
-    shut = ~held & np.isnan(vix) & (np.arange(len(days)) < last_held)        # nothing traded and trading went on later: the exchange was closed
+    said = {rec["session"] for rec in records if rec["kind"] == "closure"}
+    shut = np.array([d in said for d in days]) & np.isnan(x["close"]).all(axis=1) & np.isnan(vix)
     last_factor = np.ones(len(names))
     for j in range(len(names)):
         ok = np.flatnonzero(np.isfinite(base["adj"][:, j]) & (base["close"][:, j] > 0))
@@ -550,6 +551,37 @@ def run(log_dir: Path, read: Callable, clock: Callable[[], datetime], repo: Path
     return out
 
 
+CLOSURE_SOURCES = ("nyse.com", "nasdaqtrader.com", "sec.gov")
+
+
+def closure(log_dir: Path, session: str, source: str, clock: Callable[[], datetime], repo: Path = REPO) -> dict:
+    """Put an unscheduled exchange closure in the log: the day, where the exchange or the SEC says so, and when this was written.
+
+    Missing prices are no evidence of a closure. Refused for a day that is not a registered session after the base, a day still to come, a
+    day with any stored price or VIX, a second record, any other source, and once the verdict is in."""
+    reg, reg_sha = load_registration(repo)
+    log = open_log(log_dir, reg_sha)
+    url = urlsplit(source)
+    host = url.hostname or ""
+    if url.scheme != "https" or url.path in ("", "/") or not any(host == h or host.endswith("." + h) for h in CLOSURE_SOURCES):
+        raise Refused(f"a closure needs the notice itself, on {', '.join(CLOSURE_SOURCES)}")
+    with log.locked():
+        drop_torn_tails(log)
+        records, now = _checked(log), clock()
+        if any(r["kind"] == "verdict" for r in records):
+            raise Refused("the verdict is in")
+        if session not in sessions(date.fromisoformat(records[0]["base_last"]) + timedelta(days=1), date.fromisoformat(reg["verdict_on"])):
+            raise Refused(f"{session} is not a session of this test")
+        if now < opens(session):
+            raise Refused(f"{session} has not come yet")
+        if any(r["kind"] == "closure" and r["session"] == session for r in records):
+            raise Refused(f"{session} is already recorded as closed")
+        rows, _, vix = _held(records)
+        if session in vix or any(session in days for days in rows.values()):
+            raise Refused(f"prices are stored for {session}: the market was open")
+        return log.append_locked([{"kind": "closure", "session": session, "source": source, "run_at": now.isoformat()}])[0]
+
+
 def _checked(log: ForwardLog, anchor: Path | None = None) -> list[dict]:
     check = log.verify_chain(anchor)
     if not check["ok"]:
@@ -584,7 +616,7 @@ def status(log_dir: Path, now: datetime, anchor: Path | None = None, repo: Path 
     behind = [d for d in asked if deadline(d) <= now and d not in done]
     if deadline(reg["verdict_on"]) <= now and "verdict" not in kinds:
         behind.append("verdict")
-    return {"id": reg["id"], "forecasts": kinds.count("forecast"), "missed": [r["session"] for r in records if r["kind"] == "missed"],
+    return {"id": reg["id"], "closures": [r["session"] for r in records if r["kind"] == "closure"], "forecasts": kinds.count("forecast"), "missed": [r["session"] for r in records if r["kind"] == "missed"],
             "vix_carried": sum(bool(r.get("vix_carried")) for r in records), "behind": behind, "last_run": records[-1]["run_at"], "off_host_copy_checked": anchor is not None,
             "verdict": next((r for r in records if r["kind"] == "verdict"), None)}
 
@@ -674,7 +706,9 @@ def verdict(p: dict, records: list[dict], reg: dict) -> dict:
     bar, hs = reg["bar"], reg["judged_horizons"]
     s = {h: _one_horizon(p, records, days, h) for h in ms.HORIZONS}
     stocks = np.array([n not in reg["etfs"] for n in p["names"]])
-    count = {str(h): {"asked": len(days) * len(p["names"]), "scored": int(s[h]["ok"].sum()), "stocks_scored_share": float(s[h]["ok"][:, stocks].mean()),
+    ended = {h: sum(p["days"].index(d) + h < len(p["days"]) for d in days) for h in ms.HORIZONS}      # sessions whose outcome is over by the verdict
+    count = {str(h): {"asked": len(days) * len(p["names"]), "eligible": ended[h] * len(p["names"]), "scored": int(s[h]["ok"].sum()),
+                      "stocks_scored_share": float(s[h]["ok"][:, stocks].mean()),
                       **{f"{n}_scored": int(s[h]["ok"][:, p["names"].index(n)].sum()) for n in reg["etfs"]}} for h in ms.HORIZONS}
     carried = sum(bool(r["vix_carried"]) for r in records if r["kind"] == "forecast")
     support = {"sessions_asked": len(days), "closed": p["closed"], "sessions_saved": sum(r["kind"] == "forecast" for r in records), "vix_carried": carried, "by_horizon": count,
@@ -705,8 +739,8 @@ def verdict(p: dict, records: list[dict], reg: dict) -> dict:
                        "rule_range": _range(s, stocks, "rule", hs), "model_beats_rule": rule,
                        "offer": ("model" if rule["yes"] else "rule or model: the model did not clearly beat the VIX rule") if all(checks.values()) else None},
             "SPY": _spy(p, s, count, len(days), reg),
-            "not_judged": {"others": others, "21_sessions": {"stocks_median_error_cut": median_cut("model", "grid_scaled", horizons=[21]),
-                                                             "stocks_scored_share": count["21"]["stocks_scored_share"]}}}
+            "not_judged": {"others": others, "21_sessions": {"sessions_eligible": ended[21], "stocks_median_error_cut": median_cut("model", "grid_scaled", horizons=[21]),
+                                                             "stocks_scored_share_of_eligible": float(s[21]["ok"][:ended[21], stocks].mean()) if ended[21] else None}}}
 
 
 # --- command line -----------------------------------------------------------------------------------------------------------------
@@ -728,15 +762,17 @@ def _reader(timeout_s: int) -> Callable:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m scripts.move_size_forward")
-    ap.add_argument("command", choices=["check", "open", "run", "status", "audit"])
+    ap.add_argument("command", choices=["check", "open", "run", "status", "audit", "closure"])
     ap.add_argument("--log-dir", type=Path)
     ap.add_argument("--merge-receipt", type=Path, help="open: what `gh api repos/OWNER/REPO/pulls/N` returned")
-    ap.add_argument("--session", help="audit: the day of the forecast")
+    ap.add_argument("--session", help="audit: the day of the forecast; closure: the day the exchange stayed shut")
+    ap.add_argument("--source", help="closure: the exchange's or the SEC's own notice")
     ap.add_argument("--anchor", type=Path, help="status: a copy of the anchor file kept on another machine")
     ap.add_argument("--statement-timeout-s", type=int, default=120)
     a = ap.parse_args(argv)
-    if (a.command == "open") != (a.merge_receipt is not None) or (a.command == "audit") != (a.session is not None):
-        ap.error("open needs --merge-receipt, audit needs --session, and neither goes with another command")
+    if (a.command == "open") != (a.merge_receipt is not None) or (a.command in ("audit", "closure")) != (a.session is not None) or \
+            (a.command == "closure") != (a.source is not None):
+        ap.error("open needs --merge-receipt, audit needs --session, closure needs --session and --source, and none goes with another command")
 
     if (a.command == "check") != (a.log_dir is None):
         ap.error("every command but check needs --log-dir")
@@ -752,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
             out = start(a.log_dir, _reader(a.statement_timeout_s), json.loads(a.merge_receipt.read_text()), resolve_code_sha(REPO), clock)
         elif a.command == "run":
             out = run(a.log_dir, _reader(a.statement_timeout_s), clock)
+        elif a.command == "closure":
+            out = closure(a.log_dir, a.session, a.source, clock)
         elif a.command == "audit":
             out = audit(a.log_dir, a.session)
         else:

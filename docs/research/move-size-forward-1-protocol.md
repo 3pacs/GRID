@@ -24,7 +24,8 @@ counted, and scores computed from the bytes that were hashed. It also puts a pla
 
 ## What is judged: 1 and 5 sessions ahead
 Error is QLIKE on the summed daily variance. The average is over the two horizons. The 21-session forecast is saved and reported, not judged: 84 sessions hold
-four separate 21-session periods.
+four separate 21-session periods. The verdict day comes ten sessions after the last forecast, so the last 11 of those outcomes are still running then. That is by design and no lack of data: the result gives
+the sessions whose 21-session outcome has ended (73 without a closure) and the share of those that was scored.
 
 **The stocks pass when all of these hold:**
 1. The median stock's error is at least 5 % below GRID's estimate, and at least 5 % below the same estimate on a trailing scale. A stock with nothing scored counts as no improvement.
@@ -66,7 +67,9 @@ name. The rule is the default. The model is offered only if it fits and beats th
 - Dividends after the history file are not taken out of the overnight move, as in exam C. That adds a small move on a few days a year for each payer, to the model, the rule and GRID's estimate alike.
 - Stored Tiingo days are not revised, so a wrong price stays wrong for all of them.
 - The model reads 22 sessions without a gap, as in the exams. A price that never arrives costs that name about five weeks of forecasts. One that is only late costs nothing once it is in.
-- A calendar session on which no registered name traded and no VIX was published, with trading after it, counts as an unscheduled closure: it is no session at all, and its row is dropped.
+- The registered sessions stay the registered sessions. Missing prices, for one name or for all of them, are missing data and count against the test. A session leaves the count
+  only if the exchange did not open: a `closure` record in the log names the day and the notice on nyse.com, nasdaqtrader.com or sec.gov, carries the time it was written, comes before the
+  verdict, and holds only while no price or VIX for that day is stored. Forecasts lost before it was recorded stay lost. The verdict lists every such day.
 - One four-month stretch is one kind of market.
 
 ## Not started by merging

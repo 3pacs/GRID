@@ -486,8 +486,9 @@ def test_the_verdict_comes_on_its_day_once_and_status_shows_no_score_before(worl
     assert world.run()["did"] == "wrote the verdict"
     v = world.status()["verdict"]
     assert v["result"] == "JUDGED" and v["support"]["names_never_scored"] == ["DDD"]
-    assert v["support"]["by_horizon"]["5"] == {"asked": 60, "scored": 50, "stocks_scored_share": 0.75, "SPY_scored": 10, "QQQ_scored": 10}
-    assert v["support"]["by_horizon"]["21"]["scored"] == 0
+    assert v["support"]["by_horizon"]["5"] == {"asked": 60, "eligible": 60, "scored": 50, "stocks_scored_share": 0.75, "SPY_scored": 10, "QQQ_scored": 10}
+    assert v["support"]["by_horizon"]["21"]["scored"] == v["support"]["by_horizon"]["21"]["eligible"] == 0      # none is over by the verdict
+    assert v["not_judged"]["21_sessions"]["stocks_scored_share_of_eligible"] is None
     n = len(world.log())
     assert world.run("2027-02-24")["did"] == "nothing: the verdict is in" and len(world.log()) == n
 
@@ -501,17 +502,71 @@ def test_too_little_saved_gives_no_score(world):
     assert v["support"]["sessions_saved"] == 8 and v["support"]["sessions_asked"] == 10
 
 
-def test_an_unscheduled_closure_is_no_session(world):
+NOTICE = "https://www.nyse.com/trader-update/history#1"
+
+
+def test_an_outage_of_every_source_is_missing_data_and_no_closure(world):
     world.open()
-    shut = {(n, "2027-02-04") for n in (*NAMES, "VIX")}
-    world.gone |= shut
-    world.through("2027-02-22", skip=("2027-02-04",))
-    world.now = fwd.deadline("2027-02-04") - timedelta(hours=1)                     # (a run that morning had nothing to go on)
+    out = ("2027-02-04", "2027-02-09")
+    world.gone |= {(n, d) for n in (*NAMES, "VIX") for d in out}
+    world.through("2027-02-22", skip=out)
+    world.run("2027-02-23")
+    v = world.of("verdict")[0]
+    assert v["result"] == "INCOMPLETE" and v["support"]["closed"] == [] and v["support"]["sessions_asked"] == 10 and v["support"]["sessions_saved"] == 8
+    assert v["support"]["by_horizon"]["1"]["asked"] == 60 and [r["session"] for r in world.of("missed")] == list(out)
+
+
+def test_a_closure_the_exchange_announced_is_no_session(world):
+    world.open()
+    world.gone |= {(n, "2027-02-04") for n in (*NAMES, "VIX")}
+    world.through("2027-02-03")
+    world.now = at("2027-02-04", 12)
+    got = fwd.closure(world.dir, "2027-02-04", NOTICE, world.clock, world.repo)
+    assert got["run_at"] == world.now.isoformat() and got["source"] == NOTICE and got["prev_sha256"]
+    for d in world.days:
+        if "2027-02-04" < d <= "2027-02-22":
+            world.run(d)
+    assert world.status()["closures"] == ["2027-02-04"]
     world.run("2027-02-23")
     v = world.of("verdict")[0]
     assert v["support"]["closed"] == ["2027-02-04"] and v["support"]["sessions_asked"] == v["support"]["sessions_saved"] == 9
     assert v["result"] == "JUDGED" and v["support"]["by_horizon"]["5"]["scored"] == 54
     assert all(x[0] is not None for r in world.of("forecast") for f in r["forecasts"].values() for x in f.values())
+    with pytest.raises(fwd.Refused, match="verdict is in"):
+        fwd.closure(world.dir, "2027-02-22", NOTICE, world.clock, world.repo)
+
+
+def test_a_closure_needs_a_notice_a_past_session_and_no_prices(world):
+    world.open()
+    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
+    world.run("2027-02-01")
+    world.now = at("2027-02-02", 12)
+    before = world.log()
+    for day, source, why in (("2027-02-02", "http://www.nyse.com/a", "notice"), ("2027-02-02", "https://nyse.com.example.org/a", "notice"),
+                             ("2027-02-02", "https://notnyse.com/a", "notice"), ("2027-02-02", "https://www.nyse.com/", "notice"),
+                             ("2027-02-06", NOTICE, "not a session"), ("2027-01-14", NOTICE, "not a session"), ("2027-02-03", NOTICE, "not come"),
+                             ("2027-02-01", NOTICE, "was open")):
+        with pytest.raises(fwd.Refused, match=why):
+            fwd.closure(world.dir, day, source, world.clock, world.repo)
+    assert world.log() == before
+    fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
+    with pytest.raises(fwd.Refused, match="already recorded"):
+        fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
+
+
+@pytest.mark.parametrize("came", ["AAA", "VIX"])
+def test_a_price_that_turns_up_for_a_closed_day_voids_the_closure(world, came):
+    world.open()
+    world.gone |= {(n, "2027-02-02") for n in (*NAMES, "VIX")}
+    world.run("2027-02-01")
+    world.now = at("2027-02-02", 12)
+    fwd.closure(world.dir, "2027-02-02", NOTICE, world.clock, world.repo)
+    base = fwd.load_base(world.dir, world.log()[0]["base_sha256"])
+    assert fwd.panel(base, world.log(), "2027-02-03")["closed"] == ["2027-02-02"]
+    world.gone.discard((came, "2027-02-02"))
+    world.run("2027-02-03")
+    p = fwd.panel(base, world.log(), "2027-02-03")
+    assert p["closed"] == [] and p["days"][-2] == "2027-02-02"
 
 
 def test_with_no_price_at_all_nothing_is_saved(world):
@@ -685,6 +740,17 @@ def test_a_stock_that_vanishes_stays_in_the_count():
     assert fwd._cut(s, np.arange(42) == 2, "model", "grid", [1, 5])[0] == 0.0
     p["v"][:, 5:8] = np.nan
     assert fwd.verdict(p, recs, reg)["result"] == "INCOMPLETE"
+
+
+def test_21_session_outcomes_still_running_are_no_missing_data():
+    p, recs, reg = _judge(model=1.0, rule=1.5, half=1.0)
+    n = p["days"].index(reg["verdict_on"]) + 1
+    p.update(days=p["days"][:n], v=p["v"][:n], r=p["r"][:n])
+    v = fwd.verdict(p, recs, reg)
+    assert v["not_judged"]["21_sessions"]["sessions_eligible"] == 73 and v["not_judged"]["21_sessions"]["stocks_scored_share_of_eligible"] == 1.0
+    by = v["support"]["by_horizon"]
+    assert by["21"] == {"asked": 84 * 42, "eligible": 73 * 42, "scored": 73 * 42, "stocks_scored_share": pytest.approx(73 / 84), "SPY_scored": 73, "QQQ_scored": 73}
+    assert by["1"]["eligible"] == by["5"]["eligible"] == 84 * 42
 
 
 def test_a_verdict_is_written_as_plain_json():

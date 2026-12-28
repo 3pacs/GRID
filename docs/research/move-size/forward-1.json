@@ -27,7 +27,7 @@
   "vix_carried_share": 0.1
  },
  "pinned": {
-  "docs/research/move-size-forward-1-protocol.md": "bd79affe2621bdcb336fd4becb3e22adc5bd29354707dfaf1892f12048395c94",
+  "docs/research/move-size-forward-1-protocol.md": "7ec2b7c4850102a355e089482f38c421b05bdbaa86d64037a0f085f2362b48c3",
   "docs/research/move-size/frozen-v2.json": "003a627ed7cd290409bcd3b52305be6e52084b23acfcd643ee93f7327dc76607",
   "analysis/move_size.py": "54640efcaf6c727288f8d829f87c528ba07a9d1ac1338603a09652b0a89c970c"
  },
