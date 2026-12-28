@@ -19,8 +19,9 @@ each step. The output ``StressTestReport`` tells the trader:
   * how many perturbations flipped the verdict
   * which single signal — if any — could flip the verdict on its own
     at -2σ ("fragility signal")
-  * a single ``robustness_score`` in [0, 1] = fraction of perturbations
-    that did NOT flip the verdict
+  * a single ``robustness_score`` in [0, 1] = fraction of the perturbations
+    that changed something and did NOT flip the verdict, or None when no
+    signal had measured history to perturb: unknown, not robust
   * a one-sentence advisory naming the breaking signal (if any) so the
     operator can hedge or shrink position size
 
@@ -40,8 +41,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from features.per_signal_brier import (
-    MIN_CALIBRATED_SAMPLES,
-    SignalScorecard,
+    brier_or_none,
     compute_conviction_weight,
 )
 from intelligence.signal_provenance import (
@@ -149,10 +149,13 @@ class StressTestReport:
     ticker: str
     original_verdict: str
     original_conviction: float
+    # Only the perturbations that changed a signal's weight; the ones that
+    # could not (no usable history, or nothing left to lose) are counted in
+    # ``untested_count``.
     perturbations: list[SignalPerturbation]
     fragility_flags: list[FragilityFlag]
-    robustness_score: float
-    robustness_label: str  # 'robust' / 'moderate' / 'fragile'
+    robustness_score: float | None  # None: nothing could be tested
+    robustness_label: str  # 'robust' / 'moderate' / 'fragile' / 'unknown'
     break_count: int
     generated_at: str
     advisory: str
@@ -162,6 +165,7 @@ class StressTestReport:
     # live parity.
     basis: str = REPORT_BASIS_RESEARCH
     live_parity: bool = False
+    untested_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -172,9 +176,12 @@ class StressTestReport:
             "original_conviction": round(self.original_conviction, 4),
             "perturbations": [p.to_dict() for p in self.perturbations],
             "fragility_flags": [f.to_dict() for f in self.fragility_flags],
-            "robustness_score": round(self.robustness_score, 4),
+            "robustness_score": (
+                round(self.robustness_score, 4) if self.robustness_score is not None else None
+            ),
             "robustness_label": self.robustness_label,
             "break_count": self.break_count,
+            "untested_count": self.untested_count,
             "generated_at": self.generated_at,
             "advisory": self.advisory,
         }
@@ -212,20 +219,22 @@ def perturbed_conviction_weight(
     return compute_conviction_weight(float(perturbed_brier), int(scored_count))
 
 
-def compute_robustness_score(perturbations: list[SignalPerturbation]) -> float:
+def compute_robustness_score(perturbations: list[SignalPerturbation]) -> float | None:
     """Fraction of perturbations whose verdict did NOT change.
 
-    Empty perturbation grid → 1.0 (trivially robust — there's nothing
-    to flip).
+    Nothing perturbed → None: untested is unknown, not robust.
     """
     if not perturbations:
-        return 1.0
+        return None
     held = sum(1 for p in perturbations if not p.verdict_changed)
     return held / len(perturbations)
 
 
-def classify_robustness(score: float) -> str:
-    """Map a robustness score in [0, 1] to robust / moderate / fragile."""
+def classify_robustness(score: float | None) -> str:
+    """Map a robustness score in [0, 1] to robust / moderate / fragile;
+    no score is 'unknown'."""
+    if score is None:
+        return "unknown"
     if score >= ROBUST_THRESHOLD:
         return "robust"
     if score < FRAGILITY_THRESHOLD:
@@ -348,16 +357,24 @@ def build_advisory(
 
     Templates (order of precedence):
 
-      1. Empty signal evidence → "no signals to test"
+      1. Nothing could be tested → say so
       2. Fragile + at least one breaking signal → name the worst one
-      3. Robust → reassuring "would require N+ signals to flip"
-      4. Moderate → cautious middle ground
+      3. Robust → how many single-signal perturbations held
+      4. Moderate → how many flipped
+
+    Signals are perturbed one at a time, so nothing here may claim what
+    several moving together would do.
     """
-    if not report.perturbations:
+    tested = len(report.perturbations)
+    if not tested:
         return (
-            "Stress test skipped — no contributing signals to perturb. "
-            "Treat conviction as untestable."
+            f"Stress test unavailable — no signal has measured history to "
+            f"perturb ({report.untested_count} perturbations untested). "
+            f"The verdict is not stress-tested."
         )
+    coverage = (
+        f"{report.untested_count} untested; simultaneous shifts not assessed."
+    )
 
     fragile_flags = [f for f in report.fragility_flags if f.fragile]
     label = report.robustness_label
@@ -377,40 +394,46 @@ def build_advisory(
         return (
             f"Trade is FRAGILE — flipping {worst.signal_source} to "
             f"{sigma_label} alone would change verdict from {orig_verdict}. "
-            f"Reduce position size or add hedge."
+            f"Reduce position size or add hedge. {coverage}"
         )
 
     if label == "robust":
         return (
-            f"Trade is ROBUST — would require 3+ signals to flip "
-            f"simultaneously to break the {orig_verdict} call. "
-            f"Size with confidence."
+            f"Trade is ROBUST — {tested - report.break_count} of {tested} "
+            f"effective single-signal perturbations held the {orig_verdict} "
+            f"verdict; {coverage}"
         )
 
     # Moderate: some perturbations flipped, no single dominant breaker.
     return (
-        f"Trade is MODERATE — {report.break_count} of "
-        f"{len(report.perturbations)} stress perturbations flipped the "
-        f"{orig_verdict} verdict. Trim size and watch for invalidation."
+        f"Trade is MODERATE — {report.break_count} of {tested} effective "
+        f"single-signal perturbations flipped the {orig_verdict} verdict. "
+        f"Trim size and watch for invalidation. {coverage}"
     )
 
 
 # ── Main entry point ──────────────────────────────────────────────────────
 
 
-def _scorecard_brier_and_count(
-    scorecard: SignalScorecard | None,
-) -> tuple[float, int]:
-    """Pull (brier, scored_count) out of a possibly-None scorecard.
+def _effective_weight(ev: SignalEvidence, sigma: float) -> tuple[float, float] | None:
+    """``(perturbed Brier, perturbed weight)`` when shifting this signal by
+    ``sigma`` takes something away from the call, else None.
 
-    Defensive: when no history exists, treat as cold-start (0.1 Brier,
-    0 scored — which means perturbed_conviction_weight will return the
-    neutral 1.0). That keeps the stress test deterministic for cold
-    signals without crashing. A card without a usable Brier is the same case.
+    None means the shift tests nothing: no scorecard, no usable Brier, too few
+    scored rows to weigh by (those stay at the neutral 1.0 whatever the Brier),
+    no share in the call, or a weight that is already at its floor.
     """
-    if scorecard is None or scorecard.running_brier is None:
-        return (0.1, 0)
-    return (float(scorecard.running_brier), int(scorecard.scored_count))
+    card = ev.scorecard
+    if card is None or not card.is_calibrated or not ev.shapley_weight > 0.0:
+        return None
+    brier = brier_or_none(card.running_brier)
+    if brier is None:
+        return None
+    new_brier = perturb_brier(brier, sigma)
+    new_weight = perturbed_conviction_weight(new_brier, card.scored_count)
+    if not new_weight < card.conviction_weight:
+        return None
+    return new_brier, new_weight
 
 
 def _swap_signal_evidence(
@@ -421,46 +444,15 @@ def _swap_signal_evidence(
     """Return a copy of ``evidence_list`` with the target signal's
     scorecard conviction_weight overridden to ``new_weight``.
 
-    We rebuild the SignalEvidence (and its inner SignalScorecard) since
-    both are frozen dataclasses, keeping every other field, the receipt and
-    head vote included: stress perturbs the card's skill, not what the
-    signal said at the decision. Pure — never mutates the input.
+    Every other field is kept, the receipt and head vote included: stress
+    perturbs the card's skill, not what the signal said at the decision.
+    Pure — never mutates the input.
     """
-    new_list: list[SignalEvidence] = []
-    for i, ev in enumerate(evidence_list):
-        if i != target_index:
-            new_list.append(ev)
-            continue
-        old_card = ev.scorecard
-        if old_card is None:
-            # Synthesize a minimal scorecard so the perturbed weight has
-            # somewhere to live. Conviction-weight is the only field
-            # compute_aggregate_conviction reads.
-            new_card = SignalScorecard(
-                signal_source=ev.signal_source,
-                horizon_days=7,
-                scored_count=MIN_CALIBRATED_SAMPLES,
-                running_brier=0.1,
-                running_ece=0.1,
-                hit_rate=0.0,
-                last_updated=None,
-                is_calibrated=True,
-                conviction_weight=new_weight,
-            )
-        else:
-            new_card = SignalScorecard(
-                signal_source=old_card.signal_source,
-                horizon_days=old_card.horizon_days,
-                scored_count=old_card.scored_count,
-                running_brier=old_card.running_brier,
-                running_ece=old_card.running_ece,
-                hit_rate=old_card.hit_rate,
-                last_updated=old_card.last_updated,
-                is_calibrated=old_card.is_calibrated,
-                conviction_weight=new_weight,
-            )
-        new_list.append(replace(ev, scorecard=new_card))
-    return new_list
+    return [
+        ev if i != target_index
+        else replace(ev, scorecard=replace(ev.scorecard, conviction_weight=new_weight))
+        for i, ev in enumerate(evidence_list)
+    ]
 
 
 def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
@@ -471,6 +463,10 @@ def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
     one in turn at every sigma in ``STRESS_PERTURBATION_SIGMAS``,
     recomputes ``compute_aggregate_conviction`` (imported), and
     records the resulting verdict.
+
+    A perturbation that changes nothing tests nothing. Those (see
+    ``_effective_weight``) are counted in ``untested_count`` and stay out of
+    the score, so signals with no history can't make a call look robust.
     """
     perturbations: list[SignalPerturbation] = []
     live = live_decision_clock(report) is not None
@@ -479,30 +475,15 @@ def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
         "live_parity": live,
     }
 
-    if not report.signal_evidence:
-        # Empty evidence → no perturbations, trivially robust.
-        empty_score = compute_robustness_score(perturbations)
-        empty_report = StressTestReport(
-            ticker=report.ticker,
-            original_verdict=report.verdict,
-            original_conviction=report.aggregate_conviction,
-            perturbations=perturbations,
-            fragility_flags=[],
-            robustness_score=empty_score,
-            robustness_label=classify_robustness(empty_score),
-            break_count=0,
-            generated_at=datetime.now(timezone.utc).isoformat(),
-            advisory="",
-        )
-        advisory = build_advisory(empty_report, report)
-        return replace(empty_report, advisory=advisory, **labels)
-
+    untested = 0
     layers = _applied_layers(report)
     for idx, ev in enumerate(report.signal_evidence):
-        base_brier, base_count = _scorecard_brier_and_count(ev.scorecard)
         for sigma in STRESS_PERTURBATION_SIGMAS:
-            new_brier = perturb_brier(base_brier, sigma)
-            new_weight = perturbed_conviction_weight(new_brier, base_count)
+            effective = _effective_weight(ev, sigma)
+            if effective is None:
+                untested += 1
+                continue
+            new_brier, new_weight = effective
             swapped = _swap_signal_evidence(
                 report.signal_evidence, idx, new_weight
             )
@@ -549,6 +530,7 @@ def run_stress_test(report: TradeProvenanceReport) -> StressTestReport:
         break_count=break_count,
         generated_at=datetime.now(timezone.utc).isoformat(),
         advisory="",
+        untested_count=untested,
     )
     advisory = build_advisory(bare, report)
     return replace(bare, advisory=advisory, **labels)
