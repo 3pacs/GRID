@@ -175,6 +175,8 @@ def test_update_trust_scores_propagates_corrected_aggregates(monkeypatch):
                               [("insider", "a", "NO_MOVE", 4, TODAY)])
 
     def handler(sql, params):
+        if "AS feed_id" in sql:  # what the rows hold now: an older score, so the source is written
+            return [("insider", "a", 0.5, 0, 0, 0.0)]
         if "SELECT id FROM signal_sources" in sql:
             return [(1,)] if params["after_id"] == 0 else []
         if "UPDATE signal_sources" in sql:
