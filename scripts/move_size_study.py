@@ -362,6 +362,9 @@ def registered(a: argparse.Namespace) -> dict:
     reg = json.loads(a.registration.read_text())
     if not re.fullmatch(r"[a-z0-9-]{1,40}", reg["exam"]):
         raise SystemExit("an exam's name is lower-case letters, digits and dashes")
+    for k in ("first", "registered"):                # compared as text below, so one spelling only
+        if not isinstance(reg[k], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", reg[k]):
+            raise SystemExit(f"exam {reg['exam']}: {k} has to be a day written YYYY-MM-DD")
     if date.fromisoformat(reg["first"]) <= date.fromisoformat(reg["registered"]):
         raise SystemExit(f"exam {reg['exam']} would score days that were already known when it was registered")
     if date.fromisoformat(reg["registered"]) > datetime.now(timezone.utc).date():

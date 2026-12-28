@@ -93,7 +93,8 @@ def _exam(tmp_path, monkeypatch, **changes):
 @pytest.mark.parametrize("changes, why", [
     ({"registered": "2026-04-02"}, "already known"), ({"reads": "store"}, "registered to read the store"), ({"frozen": "0" * 64}, "not the registered one"),
     ({"environment": {}}, "changed since"), ({"environment": {**study.environment(), "scorer": "0" * 64}}, "registered: scorer$"),
-    ({"exam": "../b"}, "name")])
+    ({"exam": "../b"}, "name"), ({"first": "20260402"}, "first has to be a day written YYYY-MM-DD"),
+    ({"first": "2026-W14-4"}, "YYYY-MM-DD"), ({"registered": "20260401"}, "registered has to be")])
 def test_an_exam_that_is_not_the_registered_one_is_refused_before_its_look_is_spent(tmp_path, monkeypatch, changes, why):
     run = _exam(tmp_path, monkeypatch, **changes)
     with pytest.raises(SystemExit, match=why):

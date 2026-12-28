@@ -24,9 +24,9 @@ brackets below the same estimate put on the same scale. Files: `move-size/exam-a
 - The review of the runner was a hold, written before B and C ran, and was not read before they ran.
 
 ## What the next exam has to do
-`scripts/move_size_study.py` checks points 1 to 4 as far as each says. Commit the registration before its first day.
+`scripts/move_size_study.py` checks points 1 to 5 as far as each says. Commit the registration before its first day.
 1. A registration with a new name, a first day after the date it states, and the hashes of the frozen configuration, model, scorer, calendar and packages. The date is typed by the author: the runner refuses a date in the future and checks nothing else about it, so a reviewer compares it with the commit that added the file.
-2. A first day after every day an earlier exam in the same checkout reached: a result's last scored day, or the day of a receipt with no scored day. Exams A, B and C reach 2026-12-22. Another clone has no such record beyond the committed result files, and two names started at the same moment both pass.
+2. A first day after every day an earlier exam in the same checkout reached: a result's last scored day, or the day of a receipt with no scored day. Exams A, B and C reach 2026-12-22. Another clone has no such record beyond the committed result files, and two names started at the same moment both pass. The rule refuses more than double scoring: of two exams registered for the same future days only the first can run, and a crashed exam spends every day up to its receipt for every other exam.
 3. A receipt made with exclusive create before any price is read, naming every input file by hash. A crash or a second start of the same name gets no second look. The files are hashed and then opened again by path, so a file changed in between is scored under the old hash.
 4. One row per New York session; a missing price stays blank. In the index file, repeated or unordered days are refused. A stock file is sorted, identical repeated rows are dropped, and two different rows for one day are refused.
 5. Counts of the forecasts asked for, scored and left out at each horizon, among the names kept. A stock exam's counts leave out index members with no price file (not listed) and names with fewer than 250 scored sessions (listed, without counts).
