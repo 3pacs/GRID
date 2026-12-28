@@ -105,3 +105,30 @@ def test_a_broken_keyring_is_left_alone(files) -> None:
     with pytest.raises(ca.KeyringError):
         issue(keyring, env)
     assert json.loads(keyring.read_text()) == {"keys": "oops"}
+
+
+def test_an_existing_keyring_is_closed_to_other_users(files) -> None:
+    keyring, env = files
+    keyring.parent.mkdir()
+    keyring.write_text('{"keys": []}')
+    keyring.chmod(0o644)
+    issue(keyring, env)
+    assert stat.S_IMODE(keyring.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o604, 0o602, 0o601])
+def test_no_secret_goes_into_an_env_file_open_to_everyone(files, mode: int) -> None:
+    keyring, env = files
+    env.chmod(mode)
+    before = env.read_text()
+    with pytest.raises(SystemExit, match="Nothing was written"):
+        issue(keyring, env)
+    assert env.read_text() == before
+    assert not keyring.exists()
+
+
+def test_sign_in_can_be_turned_off_whatever_the_env_files_mode(files) -> None:
+    keyring, env = files
+    env.chmod(0o644)
+    run(keyring, "mode", "off", "--env-file", str(env))
+    assert stat.S_IMODE(env.stat().st_mode) == 0o644

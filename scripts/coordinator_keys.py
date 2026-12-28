@@ -35,16 +35,28 @@ from utils import coordinator_auth as ca  # noqa: E402
 DEFAULT_KEYRING = "/data/grid_v4/coordinator/keyring.json"
 
 
-def write_private(path: Path, text: str) -> None:
-    """Replace ``path`` in one step. New files are 0600; an existing mode is kept."""
+def owned_mode(path: Path) -> int | None:
+    """The mode of an existing file this user owns, ``None`` when there is no file."""
+    if not path.exists():
+        return None
+    info = path.stat()
+    if info.st_uid != os.geteuid():
+        raise SystemExit(f"{path} belongs to another user: run this as its owner")
+    return stat.S_IMODE(info.st_mode)
+
+
+def check_env_file(path: Path) -> None:
+    """Stop before a secret goes into a file that every local user can open."""
+    mode = owned_mode(path)
+    if mode is not None and mode & 0o007:
+        raise SystemExit(f"{path} is open to every user on this machine (mode {mode:04o}). "
+                         f"Nothing was written. Close it first: chmod o-rwx {path.resolve()}")
+
+
+def write_private(path: Path, text: str, mode: int = 0o600) -> None:
+    """Replace ``path`` in one step, with ``mode`` from the first byte on."""
     path = path.resolve()
-    mode = 0o600
-    if path.exists():
-        info = path.stat()
-        if info.st_uid != os.geteuid():
-            raise SystemExit(f"{path} belongs to another user: run this as its owner")
-        mode = stat.S_IMODE(info.st_mode)
-    else:
+    if owned_mode(path) is None:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
@@ -58,13 +70,15 @@ def write_private(path: Path, text: str) -> None:
 
 
 def set_env(path: Path, values: dict[str, str]) -> None:
-    """Set ``values`` in an env file, leaving every other line as it is."""
+    """Set ``values`` in an env file, leaving its mode and every other line as they are."""
+    mode = owned_mode(path)
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     kept = [line for line in lines
             if line.strip().removeprefix("export ").split("=", 1)[0].strip() not in values]
     # A new file starts with an empty line, so appending it to another is safe.
     kept = kept or [""]
-    write_private(path, "\n".join([*kept, *(f"{k}={v}" for k, v in values.items())]) + "\n")
+    write_private(path, "\n".join([*kept, *(f"{k}={v}" for k, v in values.items())]) + "\n",
+                  mode=0o600 if mode is None else mode)
 
 
 def get_env(path: Path, name: str) -> str:
@@ -84,6 +98,7 @@ def load(path: Path) -> dict:
 
 def save(path: Path, data: dict) -> None:
     ca.parse_keyring(data)  # never write a file the coordinator would refuse
+    # Always 0600, also when an older file was wider.
     write_private(path, json.dumps(data, indent=2) + "\n")
 
 
@@ -95,6 +110,7 @@ def find(data: dict, key_id: str) -> dict:
 
 
 def issue(args: argparse.Namespace) -> None:
+    check_env_file(args.env_file)
     data = load(args.keyring)
     secret = secrets.token_hex(32)
     entry = next((e for e in data["keys"] if e["key_id"] == args.key_id), None)
