@@ -63,6 +63,7 @@ from features.per_signal_brier import (
     MIN_CALIBRATED_SAMPLES,
     SignalScorecard,
     _canonical_horizon,
+    brier_or_none,
     compute_conviction_weight,
 )
 from intelligence.counterfactual_stress import run_stress_test
@@ -1112,12 +1113,12 @@ def _reconstruct_historical_scorecards(
         if not source or row_horizon != canonical_target:
             continue
         count = int(row[2] or 0)
-        brier = float(row[3] or 0.0)
+        brier = brier_or_none(row[3])
         ece = float(row[4] or 0.0)
         hits = int(row[5] or 0)
         last_updated = row[6]
         hit_rate = (hits / count) if count > 0 else 0.0
-        is_calibrated = count >= MIN_CALIBRATED_SAMPLES
+        is_calibrated = brier is not None and count >= MIN_CALIBRATED_SAMPLES
         conviction = (
             compute_conviction_weight(brier, count) if is_calibrated else 1.0
         )
