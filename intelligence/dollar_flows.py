@@ -1227,23 +1227,30 @@ def _13f_filings_without_dollars(receipt_rows: list[Any], **vintage_bounds: Any)
     contradict it, change rows stored before the writer checked this may be
     1,000 times too small. The unit belongs to the filing and not to the pair,
     so the newest finding about an accession counts, whichever receipt has it;
-    a run that could not read the filing has no finding. A quarter merged from
-    several filings has unknown dollars when any of them has.
+    a run that could not read the filing has no finding.
+
+    A quarter merged from several filings is stored under the last one's
+    accession, and has unknown dollars while any of them has. What it was merged
+    from is kept apart from what is found about that last filing's own lines: a
+    later supplement lists it as one of its parts, which clears only those lines.
     """
     findings: list[tuple[str, date, None, bool, Any]] = []
+    merged_from: list[tuple[str, date, None, tuple[str, str], Any]] = []
     for _series_id, _obs_date, _value, payload, pull_ts in _receipts_with_payload(receipt_rows):
         for snapshot in (payload.get("curr_snapshot"), payload.get("prev_snapshot")):
             if not isinstance(snapshot, dict):
                 continue
-            settled = {
-                part.get("accession"): part["value_unit"].get("multiplier") is not None
-                for part in snapshot.get("components") or [snapshot] if part.get("value_unit")
-            }
-            if not all(settled.values()):
-                settled[snapshot.get("accession")] = False
-            findings += [(str(accession), date.min, None, known, pull_ts) for accession, known in settled.items()]
+            whole = str(snapshot.get("accession"))
+            for part in snapshot.get("components") or [snapshot]:
+                accession = str(part.get("accession"))
+                merged_from.append((f"{whole}:{accession}", date.min, None, (whole, accession), pull_ts))
+                if part.get("value_unit"):
+                    known = part["value_unit"].get("multiplier") is not None
+                    findings.append((accession, date.min, None, known, pull_ts))
     newest = _dedup_raw_series_vintages(findings, **vintage_bounds)
-    return {accession for accession, _day, _value, known, _pull_ts in newest if not known}
+    unknown = {accession for accession, _day, _value, known, _pull_ts in newest if not known}
+    parts = [row[3] for row in _dedup_raw_series_vintages(merged_from, **vintage_bounds)]
+    return unknown | {whole for whole, accession in parts if accession in unknown}
 
 
 def _compared_13f_filings(

@@ -224,3 +224,31 @@ def test_a_merged_quarters_stored_rows_are_left_out_when_only_its_original_is_un
 
     _run(engine, monkeypatch, edgar)
     assert _flows(engine) == []
+
+
+@pytest.mark.parametrize("checked_between", [True, False])
+def test_a_later_settled_supplement_does_not_bring_a_merged_quarters_dollars_back(
+    engine, monkeypatch, checked_between
+):
+    """The second supplement's receipt lists the first as a part whose own lines are in dollars.
+    The rows stored under the first were merged with an original that still is not."""
+    first = s.Filing("A-0N", Q0_FILED + timedelta(days=2), Q0_REPORT, dict(ADDED),
+                     form="13F-HR/A", amendment_type="NEW HOLDINGS")
+    edgar = _edgar(PRIOR, _in_thousands(CURRENT), first)
+    _run_without_the_check(engine, monkeypatch, edgar)
+    assert len(_flows(engine)) == 3
+    s.age_13f_rows(engine)
+    if checked_between:
+        _run(engine, monkeypatch, edgar)
+        assert _flows(engine) == []
+        s.age_13f_rows(engine)
+
+    edgar.add(s.CIK_ALPHA, s.Filing(
+        "A-0NN", Q0_FILED + timedelta(days=4), Q0_REPORT,
+        {s.PEER_B_CUSIP: ("PEER B CORP", 70_000, 700)}, form="13F-HR/A", amendment_type="NEW HOLDINGS"))
+    _run(engine, monkeypatch, edgar)
+
+    parts = _receipt(engine)["curr_snapshot"]["components"]
+    assert [(p["accession"], p["value_unit"]["multiplier"]) for p in parts] == [
+        ("A-0", None), ("A-0N", 1), ("A-0NN", 1)]
+    assert _flows(engine) == []
