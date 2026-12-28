@@ -38,9 +38,11 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+
+UTC = timezone.utc
 
 DESK_SCHEMA = "desk-sector-state/1"
 SECTORS_RULE = "desk-sectors/1"
