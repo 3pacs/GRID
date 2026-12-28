@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -10,8 +13,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, event, text
 
-from contracts.handlers import trust
-from contracts.schemas import EdgeValidated, SignalFired
+from contracts.handlers import edges, trust
+from contracts.schemas import EdgeValidated, PostmortemCompleted, SignalFired, SignalRef
 
 
 @pytest.fixture
@@ -330,7 +333,7 @@ def test_on_edge_validated_skips_when_not_weak(trust_engine):
         implied_pct_cogs=0.10,
     )
 
-    trust.on_edge_validated(strong_edge, engine=trust_engine)
+    edges.on_edge_validated(strong_edge, engine=trust_engine)
 
     assert _trust_scores(trust_engine) == {1: pytest.approx(0.80)}
 
@@ -357,7 +360,7 @@ def test_on_edge_validated_respects_min_trust_floor(trust_engine):
             )
         )
 
-    trust.on_edge_validated(_weak_edge(17), engine=trust_engine)
+    edges.on_edge_validated(_weak_edge(17), engine=trust_engine)
 
     # 0.06 * 0.75 = 0.045 → clamped to 0.05.
     assert _trust_scores(trust_engine) == {1: pytest.approx(0.05)}
@@ -391,7 +394,7 @@ def test_on_edge_validated_decays_only_production_cross_lens_supply_shock_source
             )
         )
 
-    trust.on_edge_validated(_weak_edge(17), engine=trust_engine)
+    edges.on_edge_validated(_weak_edge(17), engine=trust_engine)
 
     assert _trust_scores(trust_engine) == {
         1: pytest.approx(0.60),
@@ -399,3 +402,132 @@ def test_on_edge_validated_decays_only_production_cross_lens_supply_shock_source
         3: pytest.approx(0.80),
         4: pytest.approx(0.80),
     }
+
+
+@pytest.mark.parametrize("fired_at", [
+    datetime(2026, 3, 3, 1, 30, tzinfo=timezone.utc),
+    datetime(2026, 3, 2, 20, 30, tzinfo=timezone(timedelta(hours=-5))),
+    datetime(2026, 3, 3, 1, 30),
+], ids=["utc", "new-york", "naive"])
+def test_replayed_signal_is_dated_and_priced_at_its_own_time(monkeypatch, fired_at):
+    """A signal handled long after it fired keeps the event's UTC instant, and
+    the entry price is looked up for that day, not for the replay's."""
+    from intelligence import trust_scorer
+
+    lookups: list[date] = []
+    monkeypatch.setattr(
+        trust_scorer, "_get_price_near_date",
+        lambda _engine, _ticker, day, *_a, **_k: lookups.append(day) or 105.25,
+    )
+    conn = _CaptureConn()
+    evt = _signal_fired(source="holder_overlap").model_copy(update={"timestamp": fired_at})
+
+    trust.on_signal_fired(evt, engine=_capture_engine(conn))
+
+    (params,) = [p for sql, p in conn.calls if "INSERT INTO signal_sources" in sql]
+    assert params["sd"] == datetime(2026, 3, 3, 1, 30, tzinfo=timezone.utc)
+    assert params["sd"].utcoffset() == timedelta(0)
+    assert lookups == [date(2026, 3, 3)]
+
+
+# ── a losing trade: the writer lowers the wrong signals only, and nothing calls it yet ──
+
+
+class _InsertRecorder:
+    """The rows sent to ``trade_signal_trust_events``."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    @contextmanager
+    def begin(self) -> Iterator[_InsertRecorder]:
+        yield self
+
+    def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+        assert "INSERT INTO trade_signal_trust_events" in str(statement)
+        self.rows.append(params)
+        return MagicMock(rowcount=1)
+
+
+def _postmortem(*sources: str, verdict: str = "MISS", producer: str = "trading.options_recommender",
+                pnl: str = "-12.50") -> PostmortemCompleted:
+    refs = [
+        SignalRef(signal_id=uuid4(), source=source, trust_at_prediction=0.5, weight_at_prediction=1.0)
+        for source in sources
+    ]
+    return PostmortemCompleted(
+        producer_module=producer,
+        correlation_id=uuid4(),
+        prediction_id=uuid4(),
+        ticker="XOM",
+        verdict=verdict,
+        realized_pnl=Decimal(pnl),
+        signals_used=refs,
+        root_cause="dealer gamma flip",
+        contributing_signal_ids=[r.signal_id for r in refs],
+    )
+
+
+def _lower(evt: PostmortemCompleted, engine: Any) -> int:
+    from intelligence.trust_scorer import TrustScorer
+
+    return TrustScorer(engine).lower_trust_after_losing_trade(
+        prediction_id=evt.prediction_id, signals=list(evt.signals_used), root_cause=evt.root_cause)
+
+
+def test_the_writer_lowers_only_the_signals_that_were_wrong():
+    engine = _InsertRecorder()
+    evt = _postmortem("wrong:pcr", "right:vanna", "backed_loss:charm", "wrong:iv_skew", "wrong:pcr", "wrong:")
+
+    assert _lower(evt, engine) == 2
+
+    assert [(r["signal"], r["delta"]) for r in engine.rows] == [("iv_skew", -0.03), ("pcr", -0.03)]
+    assert {r["pid"] for r in engine.rows} == {str(evt.prediction_id)}
+
+
+@pytest.mark.parametrize("evt", [
+    _postmortem("wrong:pcr", "right:vanna"),
+    _postmortem("backed_loss:pcr", "opposed_loss:vanna"),
+    _postmortem("wrong:pcr", verdict="HIT", pnl="0.1"),
+    _postmortem("wrong:pcr", producer="oracle.model:flow_momentum"),
+], ids=["an-1895-event-redelivered", "loss", "gain", "oracle-miss"])
+def test_no_postmortem_event_lowers_trust_yet(evt):
+    engine = _InsertRecorder()
+    trust.on_postmortem_completed(evt, engine=engine)
+    assert engine.rows == []
+
+
+def test_a_write_that_fails_is_a_warning_not_a_crash(monkeypatch):
+    from intelligence import trust_scorer
+
+    seen: list[str] = []
+    monkeypatch.setattr(trust_scorer.log, "warning", lambda msg, **_k: seen.append(msg))
+    engine = MagicMock()
+    engine.begin.side_effect = RuntimeError("no such table")
+    _lower(_postmortem("wrong:pcr"), engine)
+    assert len(seen) == 1
+
+
+def test_one_weak_edge_cuts_trust_once_through_the_router(trust_engine):
+    """The EdgeValidated route runs one handler, so 0.80 becomes 0.60, not 0.45
+    (owner decision 2026-12-22: edges.py keeps the cut)."""
+    from contracts.router import ROUTES, resolve_handler
+    from contracts.schemas import EdgeValidated as _EdgeValidated
+
+    assert ROUTES[_EdgeValidated] == ["contracts.handlers.edges.on_edge_validated"]
+    assert not hasattr(trust, "on_edge_validated")
+    with trust_engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO signal_sources (id, source_type, trust_score)
+                VALUES (1, 'cross_lens_supply_shock', 0.80)
+                """
+            )
+        )
+        conn.execute(
+            text("INSERT INTO supply_shock_attributions (signal_source_id, edge_id) VALUES (1, 17)")
+        )
+    for path in ROUTES[_EdgeValidated]:
+        resolve_handler(path)(_weak_edge(17), engine=trust_engine)
+    assert _trust_scores(trust_engine) == {1: pytest.approx(0.60)}

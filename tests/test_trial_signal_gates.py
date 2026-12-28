@@ -250,6 +250,7 @@ def test_run_daily_returns_counts(monkeypatch: pytest.MonkeyPatch) -> None:
             self.stats = {"trials": 10, "skipped_non_industry": 6, "skipped_unresolved": 1,
                           "skipped_cap_gate": 1, "cap_unknown": 1, "scored": 2, "deduped": 0}
             self.closed = False
+            self.fetch_incomplete = None
 
         def generate(self, top_n: int) -> list[Any]:
             created["top_n"] = top_n
@@ -354,3 +355,43 @@ def test_write_to_db_refreshes_the_same_day_row_instead_of_skipping(monkeypatch:
     sig, conn, _ = _signal(monkeypatch, [_trial("NCT2")], {"market_cap_mm": 500.0})
     assert sig.write_to_db(sig.generate(), run_id="t3") == 1
     assert not any("UPDATE trial_signals" in s for s, _ in conn.executed) and sig.stats["updated"] == 0
+
+
+# ── an unknown runway is stored as unknown, with a reason ─────────────────
+
+
+@pytest.mark.parametrize(("profile", "why"), [
+    (None, "cash_runway_unknown_not_enriched"),
+    ({"market_cap": 5e8}, "cash_runway_unknown_not_enriched"),
+    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
+    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8}, "cash_runway_unknown_no_burn_figure"),
+    ({"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 0.0, "quarterly_burn": 3e7}, "cash_runway_unknown_no_cash_figure"),
+])
+def test_an_unknown_runway_is_null_with_a_reason_not_a_neutral_half(
+    monkeypatch: pytest.MonkeyPatch, profile: dict[str, Any] | None, why: str,
+) -> None:
+    """0.5 stored for "unknown" passed the board's >= 0.4 floor as if it were 12 months of cash."""
+    sig, conn, _ = _signal(monkeypatch, [_trial()], None, rows={"FROM company_profiles": (profile,)} if profile else {})
+    monkeypatch.setattr(ts, "_fmp_api_key", lambda: "")
+    [result] = sig.generate()
+    assert result.cash_runway_score is None and result.cash_runway_months is None
+    assert [f for f in result.red_flags if "runway" in f] == [why]
+    assert sig.stats["runway_unknown"] == 1
+    sig.write_to_db([result], run_id="t")
+    params = conn.executed[-2][1]
+    assert params["cash_runway_score"] is None and why in params["red_flags"]
+
+    known, _conn, _ = _signal(monkeypatch, [_trial()], {"market_cap_mm": 500.0, "cash_runway_months": 12.0})
+    [known_result] = known.generate()
+    # The total is unchanged: unknown still counts as the neutral 0.5 in it.
+    assert known_result.trial_strength_score == result.trial_strength_score
+    assert not [f for f in known_result.red_flags if "runway" in f] and known.stats["runway_unknown"] == 0
+
+
+def test_a_company_that_burns_no_cash_has_the_full_runway_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = {"market_cap": 5e8, "enriched_at": "2026-12-22", "cash": 1e8, "quarterly_burn": 0.0}
+    sig, _conn, _ = _signal(monkeypatch, [_trial()], None, rows={"FROM company_profiles": (profile,)})
+    monkeypatch.setattr(ts, "_fmp_api_key", lambda: "")
+    [result] = sig.generate()
+    assert (result.cash_runway_score, result.cash_runway_months) == (1.0, None)
+    assert not [f for f in result.red_flags if "runway" in f] and sig.stats["runway_unknown"] == 0

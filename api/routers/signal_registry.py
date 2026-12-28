@@ -50,6 +50,7 @@ def list_signals(
     source_module: str | None = Query(None),
     signal_type: str | None = Query(None),
     limit: int = Query(200, ge=1, le=1000),
+    _token: str = Depends(require_auth),
 ):
     from intelligence.signal_registry import SignalRegistry, SignalType
     parsed_type = None
@@ -63,14 +64,18 @@ def list_signals(
 
 
 @router.get("/signals/registry/stats")
-def signal_stats():
+def signal_stats(_token: str = Depends(require_auth)):
     from intelligence.signal_registry import SignalRegistry
     counts = SignalRegistry.get_signal_count(get_db_engine())
     return {"total": sum(counts.values()), "by_source": counts, "as_of": datetime.now(timezone.utc).isoformat()}
 
 
 @router.get("/signals/registry/ticker/{ticker}")
-def signals_for_ticker(ticker: str, limit: int = Query(100, ge=1, le=500)):
+def signals_for_ticker(
+    ticker: str,
+    limit: int = Query(100, ge=1, le=500),
+    _token: str = Depends(require_auth),
+):
     from intelligence.signal_registry import SignalRegistry
     t = ticker.strip().upper()
     rows = SignalRegistry.query_for_ticker(t, get_db_engine(), limit=limit)
@@ -91,7 +96,7 @@ def refresh_registry(_token: str = Depends(require_auth)):
 # ── Model Factory ────────────────────────────────────────────────────────
 
 @router.get("/oracle/factory")
-def list_models():
+def list_models(_token: str = Depends(require_auth)):
     from oracle.model_factory import ModelFactory
     f = ModelFactory(get_db_engine())
     specs = f.list_active_models()
@@ -99,7 +104,7 @@ def list_models():
 
 
 @router.get("/oracle/factory/{model_name}")
-def get_model(model_name: str):
+def get_model(model_name: str, _token: str = Depends(require_auth)):
     from oracle.model_factory import ModelFactory
     f = ModelFactory(get_db_engine())
     try:

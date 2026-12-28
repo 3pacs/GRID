@@ -1,0 +1,2 @@
+- 2026-12-22 claude, branch `claude/resolver-retry-workers-20261222`, base origin/main (resolver command line and its test; nothing run on any server):
+  - Each RETRY line repeats `--workers`. #1827 carried the filters back but not the thread count, so a run held to one worker was retried with eight. Found in the review handoff `2026-12-21-pr1827-resolver-retry-review`.

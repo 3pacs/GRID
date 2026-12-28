@@ -77,12 +77,11 @@ ROUTES: dict[type[BaseContract], list[str]] = {
         "contracts.handlers.oracle_anti_signals.on_cross_reference_anomaly",
         "contracts.handlers.alerts.on_cross_reference_anomaly",
     ],
-    # SYNTH-39 — edge validation fanout. The legacy ``edges`` handler
-    # downgrades each cross_lens *signal row*; the new ``trust`` handler
-    # downgrades the cross_lens *source's* Bayesian trust score.
+    # SYNTH-39 — edge validation. One handler only: a weak edge lowers the
+    # cited cross_lens rows' trust once (x0.75). A second, identical trust
+    # handler cut it twice and was removed (owner decision 2026-12-22).
     EdgeValidated: [
         "contracts.handlers.edges.on_edge_validated",
-        "contracts.handlers.trust.on_edge_validated",
     ],
     # SYNTH-30 / SYNTH-31 closure — regime transitions persist for oracle
     # family-weight routing and page the operator.

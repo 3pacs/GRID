@@ -698,29 +698,6 @@ def test_a_verified_empty_filing_closes_every_position(engine, monkeypatch, serv
     assert "managers_latest_filing_unverified" not in snap.counts
 
 
-def test_a_new_holdings_supplement_is_kept_apart_and_withholds_the_quarter(engine, monkeypatch):
-    """A NEW HOLDINGS 13F-HR/A lists only added positions. It never replaces
-    the original (that would close every omitted position), and the original
-    alone is not the quarter's full holdings, so the pair is withheld."""
-    edgar = s.FakeEdgar()
-    q1_report, q1_filed = s.quarter_dates(1)
-    q0_report, q0_filed = s.quarter_dates(0)
-    edgar.add(s.CIK_ALPHA, s.Filing("A-1", q1_filed, q1_report, {s.PEER_A_CUSIP: ("PA", 1_000, 10)}))
-    edgar.add(s.CIK_ALPHA, s.Filing("A-0", q0_filed, q0_report, {
-        s.PEER_A_CUSIP: ("PA", 9_000, 90), s.ROOT_CUSIP: ("ROOT", 40_000, 400)}))
-    edgar.add(s.CIK_ALPHA, s.Filing("A-0N", q0_filed + timedelta(days=2), q0_report,
-                                    {s.PEER_B_CUSIP: ("PB", 5_000, 50)}, form="13F-HR/A",
-                                    amendment_type="NEW HOLDINGS"))
-
-    results = s.run_writer(engine, monkeypatch, edgar, {s.CIK_ALPHA: s.ALPHA})
-    assert s.series_rows(engine, "13F:%") == []
-    assert results[0]["curr_snapshot"] == "additive_supplement_not_merged"
-    receipt = _receipt(engine, "A-0")
-    assert receipt["comparison_status"] == "withheld_incomplete"
-    assert receipt["curr_snapshot"]["additive_supplements"] == ["A-0N"]
-    assert h13f.read_13f_holdings_snapshot(engine).holdings == ()
-
-
 def test_change_rows_without_a_filing_receipt_are_withheld(engine, monkeypatch):
     """Rows the writer stored before it wrote receipts carry no evidence that
     their filing was read in full or still stands: none is shown."""

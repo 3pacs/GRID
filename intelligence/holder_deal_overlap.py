@@ -19,9 +19,10 @@ Signal logic (see ``migrations/0034_holder_deal_overlap.sql``):
     4. For each such filer, compute the two position values and flag
        ``pre_position_flag`` whenever either leg clears the
        ``MIN_POSITION_USD`` material-position floor.
-    5. Flag ``quick_exit_flag`` when the filer's NEXT 13F report
-       after the deal announcement has no row for the target (the
-       position was liquidated in the quarter following the deal).
+    5. Flag ``quick_exit_flag`` when the filer's own NEXT stored 13F
+       after the deal announcement states zero shares of the target.
+       A missing report or a missing target row is unknown, not an exit,
+       and stays unflagged.
 
 Idempotent: upserts on
     (deal_announcement_date, acquirer_ticker, target_ticker, filer_name)
@@ -41,6 +42,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from store.institutional_holdings import PLACEHOLDER_HOLDINGS, REPORTED_HOLDINGS
 
 # ── Tunables ─────────────────────────────────────────────────────────
 
@@ -116,28 +118,30 @@ _DEALS_SQL = text(
 #    inside the lookback window, then INNER JOIN on
 #    ``holder_name`` where both snapshots are non-null. Some filers
 #    have CIK variants; we dedupe on the normalized ``holder_name``.
+#    A leg with any unknown (NULL) value has an unknown total, not the sum
+#    of the parts that are known.
 _LEG_SQL = text(
     """
     WITH target_cutoff AS (
         SELECT MAX(report_date) AS d
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker      = :target
           AND report_date <  :announcement_date
           AND report_date >= :min_date
     ),
     acquirer_cutoff AS (
         SELECT MAX(report_date) AS d
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker      = :acquirer
           AND report_date <  :announcement_date
           AND report_date >= :min_date
     ),
     acquirer_leg AS (
         SELECT holder_name,
-               SUM(value_usd)   AS value_usd,
+               CASE WHEN COUNT(*) = COUNT(value_usd) THEN SUM(value_usd) END AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker = :acquirer
           AND report_date = (SELECT d FROM acquirer_cutoff)
           AND holder_name IS NOT NULL
@@ -145,10 +149,10 @@ _LEG_SQL = text(
     ),
     target_leg AS (
         SELECT holder_name,
-               SUM(value_usd)   AS value_usd,
+               CASE WHEN COUNT(*) = COUNT(value_usd) THEN SUM(value_usd) END AS value_usd,
                SUM(shares_held) AS shares,
                MAX(report_date) AS report_date
-        FROM institutional_holdings
+        FROM """ + REPORTED_HOLDINGS + """
         WHERE ticker = :target
           AND report_date = (SELECT d FROM target_cutoff)
           AND holder_name IS NOT NULL
@@ -166,27 +170,25 @@ _LEG_SQL = text(
 )
 
 
-# 3. Quick-exit detection: has the filer's NEXT 13F after the
-#    announcement_date got a zero (or missing) position on the target?
+# 3. Quick-exit detection: does the filer's OWN next stored 13F after the
+#    announcement state that the target is gone? Only a target row with zero
+#    shares says so. A filer with no later report, or a later report without
+#    the target, proves nothing: no stored record says that a quarter was read
+#    in full with every CUSIP mapped to a ticker. Shares decide, not value: a
+#    value can be unknown (NULL) while the shares are held.
 _QUICK_EXIT_SQL = text(
     """
-    WITH next_reports AS (
-        SELECT DISTINCT report_date
-        FROM institutional_holdings
-        WHERE ticker      = :target
-          AND report_date > :announcement_date
-        ORDER BY report_date
-        LIMIT 1
-    )
-    SELECT
-        (SELECT report_date FROM next_reports LIMIT 1) AS next_date,
-        (
-            SELECT COALESCE(SUM(value_usd), 0)
-            FROM institutional_holdings
-            WHERE ticker      = :target
-              AND holder_name = :filer
-              AND report_date = (SELECT report_date FROM next_reports LIMIT 1)
-        )                                               AS next_value_usd
+    SELECT COUNT(*)                                             AS target_rows,
+           COUNT(CASE WHEN shares_held = 0 THEN 1 END)          AS zero_rows
+    FROM """ + REPORTED_HOLDINGS + """
+    WHERE ticker      = :target
+      AND holder_name = :filer
+      AND report_date = (
+          SELECT MIN(report_date)
+          FROM """ + REPORTED_HOLDINGS + """
+          WHERE holder_name = :filer
+            AND report_date > :announcement_date
+      )
     """
 )
 
@@ -327,9 +329,7 @@ def detect_overlap_for_deal(
                             "filer": filer,
                         },
                     ).fetchone()
-                    next_date = row[0] if row else None
-                    next_val = float(row[1]) if row and row[1] is not None else 0.0
-                    quick_exit = bool(next_date is not None and next_val == 0.0)
+                    quick_exit = bool(row and row[0] > 0 and row[1] == row[0])
                 except Exception as exc:
                     log.debug(
                         "quick_exit lookup failed for {f}/{t}: {e}",
@@ -559,7 +559,9 @@ def fetch_overlaps_for_actor(
     """Return pre-positioned overlap rows touching one ticker.
 
     Used by ``api/routers/actor_detail.py`` to expose the
-    ``pre_positioned_by_filers`` payload on the drawer.
+    ``pre_positioned_by_filers`` payload on the drawer. A row built from
+    placeholder holdings is left out: the detector writes none any more,
+    but the ones it wrote before are still stored.
     """
     sql = text(
         """
@@ -568,9 +570,17 @@ def fetch_overlaps_for_actor(
                target_position_value_usd, holding_report_date,
                days_before_announcement, pre_position_flag,
                quick_exit_flag, narrative
-        FROM holder_deal_overlap
+        FROM holder_deal_overlap o
         WHERE pre_position_flag = true
           AND (acquirer_ticker = :a OR target_ticker = :a)
+          AND NOT EXISTS (
+              SELECT 1 FROM """ + PLACEHOLDER_HOLDINGS + """
+              WHERE placeholder_holdings.holder_name = o.filer_name
+                AND placeholder_holdings.report_date <= o.holding_report_date  -- the later leg's date
+                AND ((placeholder_holdings.ticker = o.acquirer_ticker
+                      AND placeholder_holdings.value_usd = o.acquirer_position_value_usd)
+                  OR (placeholder_holdings.ticker = o.target_ticker
+                      AND placeholder_holdings.value_usd = o.target_position_value_usd)))
         ORDER BY deal_announcement_date DESC
         LIMIT :lim
         """

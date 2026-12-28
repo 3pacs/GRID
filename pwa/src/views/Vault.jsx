@@ -5,8 +5,10 @@ import {
     RefreshCw, FileText, Activity
 } from 'lucide-react';
 import { useAsyncData } from '../hooks/useAsyncData.js';
+import { useLatestRequest } from '../hooks/useLatestRequest.js';
 import LoadingSkeleton from '../components/LoadingSkeleton.jsx';
 import ErrorState from '../components/ErrorState.jsx';
+import { apiErrorMessage, isApiError, optionalApi, requireApi } from '../utils/apiResult.js';
 
 const DOMAINS = ['pipeline', 'tools', 'alpha', 'intel', 'grid'];
 const STATUSES = ['inbox', 'evaluating', 'approved', 'rejected', 'active'];
@@ -31,49 +33,84 @@ export default function Vault() {
     const [status, setStatus] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [searchResults, setSearchResults] = useState(null);
+    const [searchError, setSearchError] = useState(null);
     const [selectedNote, setSelectedNote] = useState(null);
     const [actions, setActions] = useState([]);
+    const [actionsError, setActionsError] = useState(null);
     const [syncing, setSyncing] = useState(false);
+    const [syncError, setSyncError] = useState(null);
+    // Which list the failed Approve/Reject/Archive was pressed in, so the message shows there.
+    const [statusError, setStatusError] = useState(null);
 
     const { data: notesData, loading, error, refetch: loadNotes } = useAsyncData(async () => {
         const params = {};
         if (domain) params.domain = domain;
         if (status) params.status = status;
-        const data = await api.vaultNotes(params);
+        const data = await requireApi(api.vaultNotes(params), { label: 'Vault notes' });
         return { notes: data.notes || [], total: data.total || 0 };
     }, { fallback: { notes: [], total: 0 }, deps: [domain, status] });
     const notes = notesData.notes;
     const total = notesData.total;
 
-    const { data: dashboard, refetch: loadDashboard } = useAsyncData(
-        () => api.vaultDashboard(),
+    const { data: dashboard, error: dashboardError, refetch: loadDashboard } = useAsyncData(
+        () => requireApi(api.vaultDashboard(), { label: 'Vault review queue' }),
         { fallback: null, deps: [domain, status] }
     );
 
+    const startSearch = useLatestRequest();
     const handleSearch = async () => {
+        const isLatest = startSearch();
+        setSearchError(null);
         if (!searchQuery.trim()) { setSearchResults(null); return; }
-        const data = await api.vaultSearch(searchQuery, domain);
-        setSearchResults(data.results || []);
+        try {
+            const data = await requireApi(api.vaultSearch(searchQuery, domain), { label: 'Vault search' });
+            if (isLatest()) setSearchResults(data.results || []);
+        } catch (err) {
+            if (!isLatest()) return;
+            setSearchResults(null);
+            setSearchError(err);
+        }
     };
 
-    const handleStatusChange = async (noteId, newStatus) => {
-        await api.vaultChangeStatus(noteId, newStatus);
+    const clearSearch = () => { startSearch(); setSearchResults(null); setSearchError(null); };
+
+    const handleStatusChange = async (note, newStatus, from) => {
+        setStatusError(null);
+        try {
+            const result = await api.vaultChangeStatus(note.id, newStatus);
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
+        } catch (err) {
+            setStatusError({ from, error: err, title: `Could not mark "${note.title}" as ${newStatus}` });
+            return;
+        }
         loadNotes();
         loadDashboard();
     };
 
     const handleSync = async () => {
         setSyncing(true);
-        await api.vaultSync();
-        await loadNotes();
-        await loadDashboard();
-        setSyncing(false);
+        setSyncError(null);
+        try {
+            const result = await api.vaultSync();
+            if (isApiError(result)) throw new Error(apiErrorMessage(result));
+            await loadNotes();
+            await loadDashboard();
+        } catch (err) {
+            setSyncError(err);
+        } finally {
+            setSyncing(false);
+        }
     };
 
+    const startActionsRequest = useLatestRequest();
     const selectNote = async (note) => {
+        const isLatest = startActionsRequest();
         setSelectedNote(note);
-        const resp = await api.vaultActions(note.id);
-        setActions(resp?.actions || []);
+        setStatusError(prev => (prev?.from === 'detail' ? null : prev));
+        const { value, error: loadError } = await optionalApi(api.vaultActions(note.id), { label: 'Activity log' });
+        if (!isLatest()) return;
+        setActions(value?.actions || []);
+        setActionsError(loadError);
     };
 
     const displayNotes = searchResults || notes;
@@ -97,13 +134,21 @@ export default function Vault() {
                 </button>
             </div>
 
+            {syncError && <ErrorState error={syncError} title="Vault sync failed" />}
+
             {/* Review items */}
+            {dashboardError && (
+                <ErrorState error={dashboardError} onRetry={loadDashboard} title="Review queue unavailable" />
+            )}
             {dashboard?.review_items?.length > 0 && (
                 <div style={{
                     background: '#1a1a2e', border: '1px solid #333', borderRadius: 12,
                     padding: 16, marginBottom: 24,
                 }}>
                     <h3 style={{ fontSize: 13, color: '#888', marginBottom: 12, marginTop: 0, textTransform: 'uppercase', letterSpacing: 1 }}>Needs Your Review</h3>
+                    {statusError?.from === 'review' && (
+                        <ErrorState error={statusError.error} title={statusError.title} />
+                    )}
                     {dashboard.review_items.map((item, i) => (
                         <div key={i} style={{
                             display: 'flex', justifyContent: 'space-between', alignItems: 'center',
@@ -122,11 +167,11 @@ export default function Vault() {
                                 <span style={{ color: '#e0e0e0' }}>{item.title}</span>
                             </div>
                             <div style={{ display: 'flex', gap: 6 }}>
-                                <button onClick={() => handleStatusChange(item.id, 'approved')}
+                                <button onClick={() => handleStatusChange(item, 'approved', 'review')}
                                     style={{ background: '#16a34a22', border: '1px solid #16a34a', borderRadius: 6, padding: '4px 12px', color: '#16a34a', cursor: 'pointer', fontSize: 12 }}>
                                     Approve
                                 </button>
-                                <button onClick={() => handleStatusChange(item.id, 'rejected')}
+                                <button onClick={() => handleStatusChange(item, 'rejected', 'review')}
                                     style={{ background: '#ef444422', border: '1px solid #ef4444', borderRadius: 6, padding: '4px 12px', color: '#ef4444', cursor: 'pointer', fontSize: 12 }}>
                                     Reject
                                 </button>
@@ -156,12 +201,12 @@ export default function Vault() {
                         <Search size={16} />
                     </button>
                 </div>
-                <select value={domain} onChange={e => { setDomain(e.target.value); setSearchResults(null); }}
+                <select value={domain} onChange={e => { setDomain(e.target.value); clearSearch(); }}
                     style={{ padding: '8px 12px', background: '#111', border: '1px solid #333', borderRadius: 8, color: '#e0e0e0', fontSize: 13 }}>
                     <option value="">All Domains</option>
                     {DOMAINS.map(d => <option key={d} value={d}>{d}</option>)}
                 </select>
-                <select value={status} onChange={e => { setStatus(e.target.value); setSearchResults(null); }}
+                <select value={status} onChange={e => { setStatus(e.target.value); clearSearch(); }}
                     style={{ padding: '8px 12px', background: '#111', border: '1px solid #333', borderRadius: 8, color: '#e0e0e0', fontSize: 13 }}>
                     <option value="">All Statuses</option>
                     {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
@@ -171,7 +216,9 @@ export default function Vault() {
             {/* Notes list + Detail panel */}
             <div style={{ display: 'grid', gridTemplateColumns: selectedNote ? '1fr 1fr' : '1fr', gap: 16 }}>
                 <div>
-                {loading && !searchResults && notes.length === 0 ? (
+                {searchError ? (
+                    <ErrorState error={searchError} onRetry={handleSearch} title="Vault search unavailable" />
+                ) : loading && !searchResults && notes.length === 0 ? (
                     <LoadingSkeleton variant="text" count={5} />
                 ) : error && !searchResults ? (
                     <ErrorState error={error} onRetry={loadNotes} title="Vault notes unavailable" />
@@ -214,17 +261,20 @@ export default function Vault() {
                             <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0, color: '#e0e0e0' }}>{selectedNote.title}</h2>
                             <div style={{ display: 'flex', gap: 6 }}>
                                 {selectedNote.status !== 'approved' && (
-                                    <button onClick={() => handleStatusChange(selectedNote.id, 'approved')}
+                                    <button onClick={() => handleStatusChange(selectedNote, 'approved', 'detail')}
                                         style={{ background: '#16a34a22', border: '1px solid #16a34a', borderRadius: 6, padding: '4px 12px', color: '#16a34a', cursor: 'pointer', fontSize: 12 }}>Approve</button>
                                 )}
                                 {selectedNote.status !== 'rejected' && (
-                                    <button onClick={() => handleStatusChange(selectedNote.id, 'rejected')}
+                                    <button onClick={() => handleStatusChange(selectedNote, 'rejected', 'detail')}
                                         style={{ background: '#ef444422', border: '1px solid #ef4444', borderRadius: 6, padding: '4px 12px', color: '#ef4444', cursor: 'pointer', fontSize: 12 }}>Reject</button>
                                 )}
-                                <button onClick={() => handleStatusChange(selectedNote.id, 'archived')}
+                                <button onClick={() => handleStatusChange(selectedNote, 'archived', 'detail')}
                                     style={{ background: '#22222266', border: '1px solid #333', borderRadius: 6, padding: '4px 12px', color: '#888', cursor: 'pointer', fontSize: 12 }}>Archive</button>
                             </div>
                         </div>
+                        {statusError?.from === 'detail' && (
+                            <ErrorState error={statusError.error} title={statusError.title} />
+                        )}
 
                         <div style={{ fontSize: 12, color: '#555', marginBottom: 16, display: 'flex', gap: 16 }}>
                             <span style={{ background: '#1a1a2e', padding: '2px 8px', borderRadius: 4 }}>{selectedNote.domain}</span>
@@ -236,6 +286,11 @@ export default function Vault() {
                             {selectedNote.body}
                         </pre>
 
+                        {actionsError && (
+                            <div style={{ marginTop: 24 }}>
+                                <ErrorState error={actionsError} onRetry={() => selectNote(selectedNote)} title="Activity log unavailable" />
+                            </div>
+                        )}
                         {actions.length > 0 && (
                             <div style={{ marginTop: 24, borderTop: '1px solid #222', paddingTop: 16 }}>
                                 <h3 style={{ fontSize: 13, color: '#666', marginBottom: 8, marginTop: 0, textTransform: 'uppercase', letterSpacing: 1 }}>Activity Log</h3>

@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<notificationOfRemoval>
+
+    <schemaVersion>X0203</schemaVersion>
+
+    <exchange>
+        <cik>0001354457</cik>
+        <entityName>The Nasdaq Stock Market LLC</entityName>
+    </exchange>
+
+    <issuer>
+        <cik>0001511198</cik>
+        <entityName>First Connecticut Bancorp, Inc.</entityName>
+        <fileNumber>001-35209</fileNumber>
+        <address>
+            <street1>One Farm Glen Boulevard</street1>
+            <street2></street2>
+            <city>Farmington</city>
+            <stateOrCountryCode>CT</stateOrCountryCode>
+            <stateOrCountry>CONNECTICUT</stateOrCountry>
+            <zipCode>06032</zipCode>
+        </address>
+        <telephoneNumber>(860) 676-4600</telephoneNumber>
+    </issuer>
+
+    <descriptionClassSecurity>Common Stock</descriptionClassSecurity>
+
+    <ruleProvision>17 CFR 240.12d2-2(a)(3)</ruleProvision>
+
+    <signatureData>
+        <signatureName>Tara Petta</signatureName>
+        <signatureTitle>Senior Director</signatureTitle>
+        <signatureDate>2018-10-01</signatureDate>
+    </signatureData>
+</notificationOfRemoval>

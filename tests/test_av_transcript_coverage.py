@@ -116,10 +116,18 @@ def test_invalid_rate_fails_closed(tmp_path, rate):
         TranscriptState(tmp_path / "state.db", rate, None)
 
 
+FIXED_NOW = 1797940800.0  # 2026-12-22T12:00:00Z
+
+
 @pytest.fixture
 def puller(tmp_path, monkeypatch):
     monkeypatch.setattr("ingestion.base.BasePuller._resolve_source_id", lambda self: 1)
     monkeypatch.setattr("ingestion.earnings_events_puller.time.sleep", lambda _: None)
+    # A fixed midday clock. With sleep stubbed, a run's next pacing slot is
+    # `now + interval`; near 00:00 UTC that slot falls on the next day, and
+    # `TranscriptState.reserve` rightly refuses it, so the test depended on the
+    # time of day it ran (seen in CI on 2026-12-22 at 23:59Z).
+    monkeypatch.setattr("ingestion.av_transcript_plan.time.time", lambda: FIXED_NOW)
     p = EarningsEventsPuller(MagicMock(), av_api_key="synthetic-secret", av_max_calls=2,
                              av_state_path=tmp_path / "state.db")
     return p

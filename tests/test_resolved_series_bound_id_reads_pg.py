@@ -205,11 +205,13 @@ def _ids(conn, names: list[str]) -> list[int]:
 
 
 def _series(conn, name: str, *, le: date | None = None, nonnull: bool = False,
-            with_vintage: bool = False) -> list[tuple]:
+            with_vintage: bool = False, known_by: date | None = None) -> list[tuple]:
     """(obs_date, value) per date, newest date first, each date's newest vintage.
 
     Computed in Python from the raw rows (the policy, independent of any SQL
-    ordering). *le* and *nonnull* apply the read's own filters first.
+    ordering). *le*, *nonnull* and *known_by* (no vintage after that day; a
+    seeded row's release_date is its vintage_date) apply the read's own filters
+    first.
     """
     rows = conn.execute(text(
         "SELECT rs.obs_date, rs.vintage_date, rs.value FROM resolved_series rs "
@@ -217,6 +219,8 @@ def _series(conn, name: str, *, le: date | None = None, nonnull: bool = False,
     best: dict[date, tuple[date, float | None]] = {}
     for obs, vintage, value in rows:
         if (le is not None and obs > le) or (nonnull and value is None):
+            continue
+        if known_by is not None and vintage > known_by:
             continue
         if obs not in best or vintage > best[obs][0]:
             best[obs] = (vintage, value)
@@ -397,14 +401,19 @@ def test_single_name_readers_take_the_newest_vintage(pg, name):
     with pg.connect() as conn:
         newest = _series(conn, name)[0]
         newest_le_today = _series(conn, name, le=TODAY)[0]
-        newest_le_d = _series(conn, name, le=_d(1))[0]
+        known_d = _series(conn, name, le=_d(1), known_by=_d(1))[0]
+        revised_d = _series(conn, name, le=_d(1))[0]
         (fid,) = _ids(conn, [name])
         assert _q(conn, research, {"fid": fid}) == [newest[::-1]]
     assert newest[1] == pytest.approx({"rev_full": 10.1, "xle_full": 90.2}[name])
     assert _get_feature_value(pg, name) == (newest[1], newest[0])
     assert _lookup_feature_value(pg, name) == (newest[1], str(newest[0]))
     assert _load_latest_value(pg, name) == newest_le_today[1]
-    assert MarketPhysicsVerifier(pg, pit_store=None)._get_latest_value(name, _d(1)) == newest_le_d[1]
+    # The verifier reads point in time: the vintages of _d(1) that arrived later are not known on _d(1).
+    verifier = MarketPhysicsVerifier(pg, pit_store=None)
+    assert known_d[0] == revised_d[0] and known_d[1] != revised_d[1]
+    assert verifier._get_latest_value(name, _d(1)) == known_d[1]
+    assert verifier._get_latest_value(name, TODAY) == newest_le_today[1]
 
 
 @pytest.mark.parametrize("ticker", ["spy", "btc", "aapl", "zzz", "tie", "rev"])

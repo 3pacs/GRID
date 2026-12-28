@@ -8,6 +8,14 @@ queued another build, and the site returned Cloudflare 524s with /health
 blocked for 10+ minutes. These tests pin the fix: single-flight builds,
 stale-while-revalidate, a fast "building" answer on a cold cache, sync
 (threadpool) handlers, and a graph sized to the curated actors.
+
+2026-12-18: the "must not wait for the build" checks were wall-clock bounds
+(< 1 s, < 2 s) and failed on loaded CI runners (1.95 s, 2.10 s) while the
+code was correct. Requests that started after the slow ones finished in
+milliseconds, so the whole worker process had stalled; no request was
+blocked on the build. The checks now prove it by ordering: the test holds
+the fake build, and every request must return while it is still held. A
+request that waited on the build could only return after the build finished.
 """
 
 from __future__ import annotations
@@ -36,12 +44,26 @@ from intelligence.actors.models import Actor  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 
+# Backstop for joins and waits: long enough that a slow runner never trips it.
+# Hitting it means a thread hung, not that something was slow.
+_BACKSTOP_S = 30.0
+# The fake build holds this long unless the test releases it. Longer than the
+# backstop, so a request blocked on the build fails the join instead of being
+# freed by the builder giving up.
+_BUILDER_HOLD_S = 60.0
+
 
 class _BlockingBuilder:
-    """Stands in for build_actor_graph: counts calls, blocks until released."""
+    """Stands in for build_actor_graph: counts calls, blocks until released.
+
+    ``done`` counts calls that have returned (or given up). It only grows, so
+    reading it after some requests returned bounds what they could have seen:
+    if it is still N, none of them returned after build N+1 finished.
+    """
 
     def __init__(self) -> None:
         self.calls = 0
+        self.done = 0
         self.release = threading.Event()
         self.started = threading.Event()
         self._lock = threading.Lock()
@@ -51,7 +73,12 @@ class _BlockingBuilder:
             self.calls += 1
             n = self.calls
         self.started.set()
-        assert self.release.wait(10), "test never released the builder"
+        try:
+            released = self.release.wait(_BUILDER_HOLD_S)
+        finally:
+            with self._lock:
+                self.done += 1
+        assert released, "test never released the builder"
         node = {"id": f"a{n}", "label": f"Actor {n}", "sector": "AI", "influence": 0.9}
         return {"nodes": [node], "links": [], "metadata": {"build": n}}
 
@@ -68,7 +95,7 @@ def builder(monkeypatch):
     ia.clear_actor_graph()
 
 
-def _wait_for_build_idle(timeout: float = 10.0) -> None:
+def _wait_for_build_idle(timeout: float = _BACKSTOP_S) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if ia._actor_graph_build_lock.acquire(blocking=False):
@@ -76,6 +103,14 @@ def _wait_for_build_idle(timeout: float = 10.0) -> None:
             return
         time.sleep(0.01)
     raise AssertionError("actor graph build never finished")
+
+
+def _wait_for_calls(b: _BlockingBuilder, n: int, timeout: float = _BACKSTOP_S) -> None:
+    deadline = time.monotonic() + timeout
+    while b.calls < n:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"builder reached {b.calls} calls, expected {n}")
+        time.sleep(0.01)
 
 
 def _call() -> dict:
@@ -89,23 +124,24 @@ def test_handlers_run_in_threadpool_not_on_the_event_loop():
 
 def test_cold_cache_returns_building_immediately_and_builds_once(builder):
     results: list[dict] = []
-    durations: list[float] = []
 
     def hit() -> None:
-        t0 = time.monotonic()
         results.append(_call())
-        durations.append(time.monotonic() - t0)
 
     threads = [threading.Thread(target=hit) for _ in range(8)]
     for t in threads:
         t.start()
     for t in threads:
-        t.join(5)
+        t.join(_BACKSTOP_S)
 
+    assert not any(t.is_alive() for t in threads), "a cold request hung"
     assert len(results) == 8
     assert all(r["status"] == "building" and r["nodes"] == [] for r in results)
-    assert max(durations) < 1.0, "a cold request must not wait for the build"
-    assert builder.started.wait(5)
+    # Every request has returned and the build is still held (never released,
+    # none finished), so no request waited for it.
+    assert builder.started.wait(_BACKSTOP_S)
+    assert not builder.release.is_set()
+    assert builder.done == 0, "a cold request must not wait for the build"
     assert builder.calls == 1, "concurrent cold requests must share one build"
 
     builder.release.set()
@@ -123,11 +159,12 @@ def test_expired_graph_is_served_stale_while_one_rebuild_runs(builder):
     builder.release.clear()
     ia._actor_graph_cache.clear()  # simulate the TTL expiring
 
-    t0 = time.monotonic()
     stale = [_call() for _ in range(5)]
-    assert time.monotonic() - t0 < 1.0, "an expired graph must be served without waiting"
     assert all([n["id"] for n in r["nodes"]] == ["a1"] for r in stale)
-    assert builder.started.wait(5)
+    # All five were served while the rebuild is still held (only build 1 has
+    # finished), so none of them waited for it.
+    _wait_for_calls(builder, 2)
+    assert builder.done == 1, "an expired graph must be served without waiting"
     assert builder.calls == 2, "exactly one background rebuild"
 
     builder.release.set()
@@ -154,11 +191,12 @@ def test_endpoint_through_fastapi_is_fast_while_build_blocks(builder):
     app.include_router(ia.router)
     app.dependency_overrides[require_auth] = lambda: "t"
     with TestClient(app) as client:
-        t0 = time.monotonic()
         resp = client.get("/actor-network")
         assert resp.status_code == 200
         assert resp.json()["status"] == "building"
-        assert time.monotonic() - t0 < 2.0
+        # The response came back while the build it started is still held.
+        assert builder.started.wait(_BACKSTOP_S)
+        assert builder.done == 0, "the endpoint must not wait for the build"
     assert builder.calls == 1
 
 

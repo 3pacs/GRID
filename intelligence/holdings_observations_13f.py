@@ -61,7 +61,10 @@ Point in time
 * Per filer-quarter, the winning filing is the latest by (filing date,
   amendment, accession) among the filings the receipts name, current or
   prior side: the writer's own selection rule. A restatement therefore
-  replaces the original even when it changed nothing.
+  replaces the original even when it changed nothing. An original that the
+  writer merged with NEW HOLDINGS supplements stands under the last
+  supplement's accession and filing date, so it replaces the original alone
+  in the same way, from the day that supplement was filed.
 * Per ``(manager, CUSIP)`` the observation with the latest report date wins.
   A CLOSED (``filing_disappearance``) ends the holding: it is never shown as
   held. A NOT_SHOWN (``absent_under_declared_omissions``) is not shown as
@@ -69,7 +72,8 @@ Point in time
   position was absent from a filing that declares confidential omissions,
   so it may be sold or merely omitted.
 * A manager whose latest filing has no ``compared`` receipt (unreadable,
-  unclassified amendment, additive supplement, or a fetch that failed once
+  unclassified amendment, a NEW HOLDINGS supplement the writer could not
+  add to the filing it supplements, or a fetch that failed once
   the accession was known) shows nothing
   (``managers_latest_filing_unverified``): its last verified filing cannot
   be claimed as current. So does a manager with an unvalidatable receipt

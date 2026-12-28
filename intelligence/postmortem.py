@@ -1455,25 +1455,54 @@ def _verdict_from_outcome(outcome: str) -> str:
     return "MISS"
 
 
-def _build_signals_used_from_pm(
-    pm: "PostMortem",
-) -> list:
-    """Pull the SignalRef list out of a trade postmortem's decision snapshot.
+def _losing_trade_signals(pm: "PostMortem") -> tuple[list[str], list[str]]:
+    """(backed, opposed) signal names of a losing options trade, from the signals stored with it.
 
-    The journal stores signal names without trust/weight metadata for
-    trade tickets, so we default both to 0.5 / 1.0 (neutral priors).
-    Returns a list of ``contracts.schemas.SignalRef`` instances.
+    This says which side of the losing trade a signal was on, not whether it was right: an option can
+    lose while the underlying moves the predicted way (time decay, volatility, an early exit), and the
+    event carries no underlying price at the exit. So nothing here is ``wrong:`` or ``right:``.
+
+    Only an explicit bullish or bearish direction counts. A name stored on both sides is left out. The
+    names come from the recommendation's own ``signals`` / ``opposing_signals``; ``which_signals_were_*``
+    is not used, because on a trade it holds sanity gates.
+    """
+    sides = {
+        "bull": {"bullish", "bull", "long", "up", "call"},
+        "bear": {"bearish", "bear", "short", "down", "put"},
+    }
+    with_trade = {"CALL": "bull", "PUT": "bear"}.get(str(pm.direction or "").strip().upper())
+    if with_trade is None:
+        return [], []
+    against = "bear" if with_trade == "bull" else "bull"
+    data = pm.data_at_decision if isinstance(pm.data_at_decision, dict) else {}
+
+    def names(key: str, side: str) -> list[str]:
+        entries = data.get(key)
+        found = [
+            e["name"].strip() for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"].strip()
+            and str(e.get("direction") or "").strip().lower() in sides[side]
+        ]
+        return list(dict.fromkeys(found))
+
+    buckets = ("decision_signals", "decision_signals_opposing")
+    backed = list(dict.fromkeys(n for key in buckets for n in names(key, with_trade)))
+    opposed = list(dict.fromkeys(n for key in buckets for n in names(key, against)))
+    return [n for n in backed if n not in opposed], [n for n in opposed if n not in backed]
+
+
+def _signal_refs(labelled: list[tuple[str, list[str]]]) -> list:
+    """``SignalRef`` per signal; its source is the label (``wrong:``, ``backed_loss:``, ...) and the name.
+
+    No trust or weight is stored with a signal at decision time, so both carry neutral
+    values (0.5 / 1.0).
     """
     from uuid import uuid5, NAMESPACE_URL
 
     from contracts.schemas import SignalRef
 
-    right = list(pm.which_signals_were_right or [])
-    wrong = list(pm.which_signals_were_wrong or [])
-    all_names = [f"right:{n}" for n in right] + [f"wrong:{n}" for n in wrong]
-
     refs: list[SignalRef] = []
-    for name in all_names:
+    for name in [f"{label}{n}" for label, names in labelled for n in names]:
         try:
             refs.append(
                 SignalRef(
@@ -1506,7 +1535,7 @@ def _emit_trade_postmortem(
             new_correlation_id,
         )
         from contracts.emit import emit as _contracts_emit
-        from contracts.schemas import PostmortemCompleted
+        from contracts.schemas import BACKED_LOSS, OPPOSED_LOSS, PostmortemCompleted
     except Exception as exc:  # pragma: no cover — defensive import guard
         log.debug("postmortem: contracts import failed: {e}", e=str(exc))
         return
@@ -1530,7 +1559,10 @@ def _emit_trade_postmortem(
         log.warning("postmortem: trade {id} has no finite return; not emitting realized_pnl", id=trade_id)
         return
 
-    signals_used = _build_signals_used_from_pm(pm)
+    verdict = _verdict_from_outcome(pm.outcome)
+    # Only a loss has backers and opponents of a loss; a gain or a flat trade names no signal.
+    backed, opposed = _losing_trade_signals(pm) if verdict == "MISS" and realized < 0 else ([], [])
+    signals_used = _signal_refs([(OPPOSED_LOSS, opposed), (BACKED_LOSS, backed)])
     # ``contributing_signal_ids`` must be a list of UUIDs only — reuse
     # the signal_id from each SignalRef so the two fields agree.
     contributing_ids = [r.signal_id for r in signals_used]
@@ -1547,7 +1579,7 @@ def _emit_trade_postmortem(
                 correlation_id=corr_id,
                 prediction_id=prediction_uuid,
                 ticker=str(pm.ticker).upper(),
-                verdict=_verdict_from_outcome(pm.outcome),
+                verdict=verdict,
                 realized_pnl=Decimal(str(realized)),
                 signals_used=signals_used,
                 root_cause=str(pm.root_cause or "")[:2000],
@@ -1583,7 +1615,7 @@ def _emit_prediction_postmortem(
             new_correlation_id,
         )
         from contracts.emit import emit as _contracts_emit
-        from contracts.schemas import PostmortemCompleted
+        from contracts.schemas import RIGHT_SIGNAL, WRONG_SIGNAL, PostmortemCompleted
     except Exception as exc:  # pragma: no cover — defensive import guard
         log.debug("postmortem: contracts import failed: {e}", e=str(exc))
         return
@@ -1610,7 +1642,10 @@ def _emit_prediction_postmortem(
         log.warning("postmortem: prediction {id} has no finite return; not emitting realized_pnl", id=prediction_id)
         return
 
-    signals_used = _build_signals_used_from_pm(pm)
+    signals_used = _signal_refs([
+        (RIGHT_SIGNAL, list(pm.which_signals_were_right or [])),
+        (WRONG_SIGNAL, list(pm.which_signals_were_wrong or [])),
+    ])
     contributing_ids = [r.signal_id for r in signals_used]
 
     resolved_model = model_name

@@ -8,7 +8,7 @@
     │                                                                     │
     │  ┌───────────┐   ┌──────────────┐   ┌───────────┐   ┌───────────┐ │
     │  │  React 18  │   │  FastAPI      │   │ PostgreSQL│   │ LLM Layer │ │
-    │  │  PWA       │──▶│  REST + WS    │──▶│ TimescaleDB│  │ Ollama /  │ │
+    │  │  PWA       │──▶│  REST + WS    │──▶│ 14        │   │ Ollama /  │ │
     │  │  Zustand   │◀──│  Port 8000    │◀──│ Port 5432 │  │ Hyperspace│ │
     │  │  Port 5173 │   │              │   │           │   │ llama.cpp │ │
     │  └───────────┘   └──────┬───────┘   └───────────┘   └─────┬─────┘ │

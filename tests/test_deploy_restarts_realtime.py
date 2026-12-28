@@ -139,15 +139,16 @@ def test_restart_repoints_realtime_at_the_deployed_tree():
     # The drop-in write itself moved into scripts/realtime_dropin_backup.sh
     # (backup-before-overwrite, unit-tested in
     # tests/test_realtime_dropin_backup.py) -- this step now only needs to
-    # call that script with $DEPLOY_PATH as the working directory to hand to.
+    # call that script with the exact release $DEPLOY_PATH resolves to (the
+    # pin itself is tested in tests/test_resolve_pinned_release.py).
     assert "realtime_dropin_backup.sh" in run, (
         "the restart step no longer calls the drop-in backup script -- "
         "either it was removed or written inline again, losing the "
         "backup-before-overwrite behavior"
     )
-    assert '"$DEPLOY_PATH"' in run, (
+    assert '"$REALTIME_RELEASE"' in run, (
         "the drop-in backup script is not being told to point "
-        "WorkingDirectory at $DEPLOY_PATH, so the daemon would still "
+        "WorkingDirectory at the deployed release, so the daemon would still "
         "resolve ingestion.realtime.ws_listener against the old tree"
     )
     assert "daemon-reload" in run, (

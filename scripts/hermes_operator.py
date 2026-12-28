@@ -159,7 +159,6 @@ CYCLE_TIMEOUT_SECONDS = 4500          # 75 min max per cycle (oracle dominates o
 # completion, so an outstanding checkout is visible well before -- or even
 # without -- a cycle ever finishing.
 OUTSTANDING_CHECKOUT_POLL_SECONDS = 60
-PIPELINE_INTERVAL_HOURS = 6           # run full pipeline every 6 hours
 DATA_FRESHNESS_THRESHOLD_HOURS = 26   # flag stale sources after 26h
 MAX_PULL_RETRIES = 3                  # retry failed pulls up to 3 times
 AUTORESEARCH_MAX_ITER = 5             # hypothesis iterations per cycle
@@ -186,6 +185,12 @@ GIT_BRANCH = "main"
 SOURCE_COOLDOWN_MINUTES = 30          # min minutes between retries of same source
 SOURCE_MAX_CONSECUTIVE_FAILS = 5      # after N consecutive fails, extend cooldown to 6h
 TIMEOUT_BLACKLIST_HOURS = 24          # blacklist sources that cause cycle timeouts
+# The steps that ask cooldowns.can_retry(<name>) before they run. Only these get
+# a timeout blacklist entry: for any other step the entry would skip nothing and
+# only show it as blacklisted on the health surfaces while it keeps running.
+TIMEOUT_GATED_STEPS = frozenset({
+    "oracle_cycle", "signal_classification", "anomaly_narration", "knowledge_mapping",
+})
 
 # Per-step timeouts — caps how long a single step can hold up the cycle.
 # Hung LLM calls used to consume the full 900s cycle budget; these caps + the
@@ -486,7 +491,10 @@ SIGNAL_CLASSIFICATION_LIMIT = int(os.getenv("GRID_SIGNAL_CLASSIFICATION_LIMIT", 
 
 
 def _run_with_timeout(name: str, fn, timeout_s: int, state):
-    """Execute fn() with a hard timeout. On timeout, blacklist via cooldown.
+    """Execute fn() with a hard timeout.
+
+    On timeout, a step in TIMEOUT_GATED_STEPS is blacklisted via cooldown. Any
+    other step gets no entry: its own schedule decides when it runs again.
 
     Uses concurrent.futures so the call returns even if the worker thread is
     still alive (it becomes a daemon-like orphan). This is acceptable because
@@ -516,11 +524,14 @@ def _run_with_timeout(name: str, fn, timeout_s: int, state):
         ex.shutdown(wait=True)  # success path — let the worker tear down cleanly
         return result, True
     except concurrent.futures.TimeoutError:
-        log.warning(
-            "Step '{n}' timed out after {s}s — blacklisting for {h}h",
-            n=name, s=timeout_s, h=TIMEOUT_BLACKLIST_HOURS,
-        )
-        state.cooldowns.blacklist_for_timeout(name)
+        if name in TIMEOUT_GATED_STEPS:
+            log.warning(
+                "Step '{n}' timed out after {s}s — blacklisting for {h}h",
+                n=name, s=timeout_s, h=TIMEOUT_BLACKLIST_HOURS,
+            )
+            state.cooldowns.blacklist_for_timeout(name)
+        else:
+            log.warning("Step '{n}' timed out after {s}s", n=name, s=timeout_s)
         # CRITICAL: wait=False so we don't block on the orphan thread.
         # cancel_futures=True attempts to cancel anything still queued
         # (no-op here since we only submitted one future).
@@ -1303,7 +1314,6 @@ from scripts.hermes_fixers import (  # noqa: E402, F401
     _retry_source,
     retry_not_fresh_reason,
     diagnose_and_fix_pulls,
-    maybe_run_pipeline,
     run_self_diagnostics,
     maybe_run_autoresearch,
     save_cycle_snapshot,
@@ -1833,12 +1843,10 @@ def _run_diagnostics_step(
     ``run_cycle``.
 
     Deliberately no ``can_retry("diagnostics")`` check on timeout — same
-    reasoning as ``_run_sector_and_intelligence_steps`` above: the
-    blacklist entry ``_run_with_timeout`` writes on a timeout is only
-    honoured by call sites that explicitly check
-    ``state.cooldowns.can_retry(<name>)`` before running (traced to exactly
-    four: ``oracle_cycle``, ``signal_classification``, ``anomaly_narration``,
-    ``knowledge_mapping``). ``diagnostics`` is not one of them and adding
+    reasoning as ``_run_sector_and_intelligence_steps`` below:
+    ``_run_with_timeout`` blacklists only the steps that check
+    ``state.cooldowns.can_retry(<name>)`` before running
+    (``TIMEOUT_GATED_STEPS``). ``diagnostics`` is not one of them and adding
     that check now would make a single timeout block every diagnostics
     cycle for ``TIMEOUT_BLACKLIST_HOURS`` (24h) — this step already has its
     own per-call budget (``REPAIR_BUDGET_SECONDS``) and its natural
@@ -1922,20 +1930,13 @@ def _run_sector_and_intelligence_steps(
     here (see the handoff doc's "NOT fixed here" note).
 
     Blacklist trace (do not "fix" this by adding a can_retry check):
-    ``_run_with_timeout`` calls
-    ``state.cooldowns.blacklist_for_timeout("sector_health")`` on a
-    timeout, same as it does for every named step. But that blacklist
-    entry is only ever honoured by a call site that explicitly checks
-    ``state.cooldowns.can_retry(<name>)`` before running — traced here to
-    exactly four such call sites: ``oracle_cycle``, ``signal_classification``,
-    ``anomaly_narration`` and ``knowledge_mapping``. ``intelligence_tasks``
-    and ``resolution`` do not consult it either (see
-    ``_run_resolution_step``'s docstring for the same trace on
-    ``resolution``), so for those steps a timeout's blacklist entry is
-    written but never read — it changes nothing about whether the step
-    runs again. This new ``sector_health`` step deliberately joins that
-    second group: it does NOT check ``can_retry("sector_health")``. Adding
-    that check would make a single timeout block every retry for
+    ``_run_with_timeout`` writes a timeout blacklist entry only for the four
+    steps that check ``state.cooldowns.can_retry(<name>)`` before running
+    (``TIMEOUT_GATED_STEPS``: ``oracle_cycle``, ``signal_classification``,
+    ``anomaly_narration`` and ``knowledge_mapping``). ``sector_health``,
+    ``intelligence_tasks`` and ``resolution`` are not among them, so a
+    timeout of theirs writes no entry. Adding ``sector_health`` to that
+    group would make a single timeout block every retry for
     ``TIMEOUT_BLACKLIST_HOURS`` (24h), reintroducing a multi-day stall on
     top of a step that already has its own bounded retry/backoff
     (``SECTOR_HEALTH_RETRY_BACKOFF_MINUTES`` = 60, capped at
@@ -2074,8 +2075,8 @@ def _run_trust_cycle_step(
     consulted. The rules above are this step's throttle. The 24 h timeout
     blacklist would stop trust scoring for a day after one slow pass. For
     the same reason the ``intelligence_tasks`` step has never consulted it
-    (see ``_run_sector_and_intelligence_steps``): the "blacklisting for 24h"
-    log line on that step changes nothing.
+    (see ``_run_sector_and_intelligence_steps``), and neither step gets a
+    blacklist entry on a timeout.
     """
     if dry_run:
         return
@@ -3269,12 +3270,10 @@ def _run_daily_intel_block(
 
     ``cooldowns.can_retry`` is deliberately NOT consulted here — same
     reasoning ``_run_sector_and_intelligence_steps`` documents for the
-    sector-health/intelligence-tasks split: the blacklist entry
-    ``_run_with_timeout`` writes on a timeout is only honoured by call
-    sites that explicitly check ``state.cooldowns.can_retry(<name>)``
-    before running (exactly four elsewhere in this module — oracle_cycle,
-    signal_classification, anomaly_narration, knowledge_mapping), and
-    daily-intel task names are not among them. This ledger's own
+    sector-health/intelligence-tasks split: ``_run_with_timeout`` blacklists
+    only the steps that check ``state.cooldowns.can_retry(<name>)`` before
+    running (``TIMEOUT_GATED_STEPS``), and daily-intel task names are not
+    among them. This ledger's own
     ``DAILY_INTEL_MAX_ATTEMPTS`` is the throttle for a
     persistently-failing daily-intel task; adding the 24h can_retry
     blacklist on top would mean a single timeout blocks that task for a
@@ -4671,15 +4670,12 @@ def _run_resolution_step(engine: Any, state: OperatorState) -> dict[str, Any]:
         budget is what keeps the step inside its timeout, so that path is no
         longer the normal way a slow cycle ends.
 
-    _run_with_timeout also calls ``blacklist_for_timeout("resolution")``, but
-    unlike oracle_cycle, signal_classification, anomaly_narration and
-    knowledge_mapping, nothing here consults ``cooldowns.can_retry()`` — so
-    that entry has never actually skipped a resolution step. Production on
-    2026-09-14 showed exactly that: ``resolution`` blacklisted until 10:15
-    UTC while every cycle from 6008 to 6015 ran it and succeeded. The entry is
-    left as-is deliberately; honouring it here would introduce a 24h stall
-    that does not currently exist. It is a misleading health signal, not a
-    live failure mode.
+    A timeout here writes no blacklist entry: this step does not consult
+    ``cooldowns.can_retry()``, so it is not in ``TIMEOUT_GATED_STEPS``. It
+    used to write one, and on 2026-09-14 the health surfaces showed
+    ``resolution`` blacklisted until 10:15 UTC while every cycle from 6008 to
+    6015 ran it and succeeded. Honouring the entry instead would introduce a
+    24h stall that has never existed.
 
     A timeout, an exception, or a worker error still holds the watermark
     exactly where it was: those runs cannot say how much of their work
@@ -5982,17 +5978,18 @@ def main(args: list[str] | None = None) -> None:
         t.join(timeout=timeout)
         if t.is_alive():
             stuck_on = state.current_step
-            # WARNING — the cycle timeout is a handled degrade: the stuck
-            # step gets blacklisted and the next cycle starts fresh. Real
-            # failures inside cycle steps log ERROR at the call site.
+            # WARNING — the cycle timeout is a handled degrade: the next
+            # cycle starts fresh. Real failures inside cycle steps log ERROR
+            # at the call site.
             log.warning(
                 "Cycle {n} TIMED OUT after {s}s (stuck on: {step}) "
-                "— blacklisting and starting fresh",
+                "— starting fresh",
                 n=state.cycle_count, s=timeout,
                 step=stuck_on or "unknown",
             )
-            # Blacklist whatever was running when we timed out
-            if stuck_on:
+            # Blacklist what was running, if anything reads the entry (it
+            # logs its own line).
+            if stuck_on in TIMEOUT_GATED_STEPS:
                 state.cooldowns.blacklist_for_timeout(stuck_on)
             return  # Thread is daemon, will be abandoned
         if error[0]:

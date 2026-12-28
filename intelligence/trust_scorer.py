@@ -40,6 +40,7 @@ from ingestion.altdata.quiverquant_identity import (
     is_calendar_dated_leftover,
 )
 from ingestion.altdata import quiverquant_transactions as tx
+from intelligence.actor_identity import is_placeholder_ticker
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -368,6 +369,9 @@ def _infer_signal_direction(
 
 # Recency weighting half-life in days
 RECENCY_HALF_LIFE_DAYS: int = 90
+
+# What one losing trade takes off each signal that was wrong on it (a row in trade_signal_trust_events).
+LOSING_TRADE_TRUST_DELTA: float = -0.03
 
 # 2026-04-29: source_types proven noise by signal_replay_backtest.
 # Membership rule: replay shows |lift_buy_minus_sell| < 0.5% over n>=200.
@@ -2284,6 +2288,10 @@ def register_signal(
         log.warning("Invalid signal_type '{d}' for signal registration", d=signal_type)
         return None
 
+    if is_placeholder_ticker(ticker, listed=True):
+        log.warning("register_signal: no ticker ({t!r}) from {st}, not stored", t=ticker, st=source_type)
+        return None
+
     # 2026-04-29: noise gate — sources that the replay backtester proved have
     # zero directional lift get registered as PENDING-but-no-BUY/SELL. We
     # still capture the trade event for audit + co-occurrence analysis, but
@@ -2776,86 +2784,61 @@ class TrustScorer:
 
         return updated
 
-    def update_source_trust_from_postmortem(
+    def lower_trust_after_losing_trade(
         self,
         *,
         prediction_id: Any,
-        verdict: str,
         signals: list[Any],
         root_cause: str | None = None,
     ) -> int:
-        """Bayes-update ``source_trust`` from a ``PostmortemCompleted``.
+        """Lower trust in the signals that were wrong on a losing trade, and only in those.
 
-        For every unique ``source`` referenced by ``signals``, nudge its
-        aggregate trust toward the postmortem verdict. HIT reinforces,
-        MISS decays, PARTIAL nudges mildly. Uses a fixed learning rate so
-        one bad postmortem can never obliterate a source's reputation.
+        Owner decision 2026-12-23: a signal that argued against the trade, or took no side, did its
+        job and keeps its trust. Each wrong signal gets one row in ``trade_signal_trust_events``
+        (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade that already has its row
+        changes nothing. The ``trade_signal_trust`` view adds the rows up.
 
-        Returns the number of distinct source rows touched.
+        Nothing calls this today. Only sources labelled ``wrong:`` count, and the caller must first
+        have verified that label against the underlying's own move. This writer only inserts; the table itself doesn't refuse an UPDATE
+        or DELETE, so check that before anything reads it.
+
+        Returns the number of signals lowered.
         """
-        if not signals:
+        from contracts.schemas import WRONG_SIGNAL
+
+        labels = [
+            str((s.get("source") if isinstance(s, dict) else getattr(s, "source", None)) or "")
+            for s in signals or []
+        ]
+        wrong = sorted({n[len(WRONG_SIGNAL):].strip() for n in labels if n.startswith(WRONG_SIGNAL)} - {""})
+        if not wrong:
             return 0
 
-        delta_map = {"HIT": 0.02, "PARTIAL": 0.005, "MISS": -0.03}
-        delta = delta_map.get(str(verdict), 0.0)
-        if delta == 0.0:
-            return 0
-
-        sources: dict[str, list[float]] = {}
-        for s in signals:
-            src = getattr(s, "source", None)
-            if src is None and isinstance(s, dict):
-                src = s.get("source")
-            if not src:
-                continue
-            prior = getattr(s, "trust_at_prediction", None)
-            if prior is None and isinstance(s, dict):
-                prior = s.get("trust_at_prediction")
-            try:
-                prior_f = float(prior) if prior is not None else 0.5
-            except (TypeError, ValueError):
-                prior_f = 0.5
-            sources.setdefault(str(src), []).append(prior_f)
-
-        if not sources:
-            return 0
-
-        updated = 0
         try:
             with self.engine.begin() as conn:
-                for source, priors in sources.items():
-                    avg_prior = sum(priors) / len(priors)
-                    posterior = max(0.0, min(1.0, avg_prior + delta))
-                    result = conn.execute(
+                return sum(
+                    conn.execute(
                         text(
-                            "INSERT INTO source_trust "
-                            "    (source_type, source_id, trust_score, last_updated, notes) "
-                            "VALUES (:st, :sid, :t, :now, :notes) "
-                            "ON CONFLICT (source_type, source_id) DO UPDATE "
-                            "SET trust_score = :t, "
-                            "    last_updated = :now, "
-                            "    notes = :notes"
+                            "INSERT INTO trade_signal_trust_events "
+                            "    (prediction_id, signal, delta, notes) "
+                            "VALUES (:pid, :signal, :delta, :notes) "
+                            "ON CONFLICT (prediction_id, signal) DO NOTHING"
                         ),
                         {
-                            "st": "contract_feedback",
-                            "sid": source,
-                            "t": posterior,
-                            "now": datetime.now(timezone.utc),
-                            "notes": (
-                                f"postmortem={prediction_id} verdict={verdict} "
-                                f"root_cause={root_cause or ''}"
-                            )[:500],
+                            "pid": str(prediction_id),
+                            "signal": name,
+                            "delta": LOSING_TRADE_TRUST_DELTA,
+                            "notes": (root_cause or "")[:500],
                         },
-                    )
-                    updated += result.rowcount or 0
+                    ).rowcount or 0
+                    for name in wrong
+                )
         except Exception as exc:
-            log.debug(
-                "trust_scorer.update_source_trust_from_postmortem: {e}",
-                e=str(exc),
+            log.warning(
+                "trust_scorer.lower_trust_after_losing_trade: {n} signal(s) of {pid} not recorded: {e}",
+                n=len(wrong), pid=prediction_id, e=str(exc),
             )
             return 0
-
-        return updated
 
     def get_convergence_alerts(
         self,

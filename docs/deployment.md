@@ -140,7 +140,7 @@ Data sources with missing keys will be skipped. The system logs warnings at star
 
 ## Database Setup
 
-GRID requires [[PostgreSQL]] 15 with the [[TimescaleDB]] extension. SQLite and MySQL are not supported (the [[PIT Store|PIT query engine]] uses `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes).
+GRID runs on [[PostgreSQL]] 14 (production) and 15 (the Docker setup below). The [[TimescaleDB]] extension is optional; production does not have it. SQLite and MySQL are not supported (the [[PIT Store|PIT query engine]] uses `DISTINCT ON`, `MAKE_INTERVAL`, array types, and partial indexes).
 
 ### Using Docker Compose (recommended)
 

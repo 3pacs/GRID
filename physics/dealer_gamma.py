@@ -98,6 +98,10 @@ FLIP_SEARCH_STEP_PCT: float = 0.001
 DEFAULT_RESOLUTION: str = "last_completed_capture"
 
 
+# Strikes returned in ``per_strike``. Totals and walls use the whole chain.
+PER_STRIKE_SHOWN = 30
+
+
 def _utc_now() -> datetime:
     """Wall clock for chain-age and completion checks (patchable in tests)."""
     return datetime.now(timezone.utc)
@@ -149,7 +153,7 @@ def bs_vanna(S: float, K: float, T: float, r: float, sigma: float) -> float:
 
 
 def bs_charm(S: float, K: float, T: float, r: float, sigma: float, is_call: bool = True) -> float:
-    """Charm: dDelta/dTime (delta decay). Negative T means time passing."""
+    """Charm: change in delta per year of calendar time passing (delta decay)."""
     if T <= 1e-6 or sigma <= 0 or S <= 0:
         return 0.0
     return float(_bs.charm(S, K, T, r, sigma, is_call=is_call))
@@ -214,7 +218,8 @@ class DealerGammaEngine:
             - dealer_delta: float (modeled net dealer-side option delta)
             - regime: str (LONG_GAMMA / SHORT_GAMMA / NEUTRAL)
             - profile: list of {spot, gex} for charting
-            - per_strike: list of {strike, call_gex, put_gex, net_gex}
+            - per_strike: list of {strike, call_gex, put_gex, net_gex} for the
+              ``PER_STRIKE_SHOWN`` strikes nearest spot, lowest strike first
             - vanna_exposure: float (aggregate vanna)
             - charm_exposure: float (aggregate charm)
 
@@ -337,7 +342,10 @@ class DealerGammaEngine:
             "profile": profile,
             "per_strike": [
                 {k: round(v, 4) if isinstance(v, float) else v for k, v in s.items()}
-                for s in per_strike[:30]
+                for s in sorted(
+                    sorted(per_strike, key=lambda s: abs(s["strike"] - spot))[:PER_STRIKE_SHOWN],
+                    key=lambda s: s["strike"],
+                )
             ],
         }
 

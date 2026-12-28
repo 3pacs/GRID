@@ -123,10 +123,10 @@ def _record_gateway(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             trade_ticket=None, stage_errors=errors,
         )
 
-    # Patch the module the ranker's late import will load *now*: another test
-    # file (test_pair_conviction.py) swaps ``intelligence.decision_gateway``
-    # in sys.modules and pops it, so the object imported at the top of this
-    # file can be a stale copy by the time this runs.
+    # Patch the module the ranker's late import will load *now*: a test file
+    # that swaps ``intelligence.decision_gateway`` in sys.modules and pops it
+    # (test_pair_conviction.py did until #1832) leaves the object imported at
+    # the top of this file a stale copy by the time this runs.
     current = importlib.import_module("intelligence.decision_gateway")
     monkeypatch.setattr(current, "should_i_trade", fake_should_i_trade)
     monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: "tech")

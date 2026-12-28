@@ -265,3 +265,86 @@ def test_intelligence_step_checks_the_loaded_working_directory_before_restart() 
     restart = run.index("systemctl restart grid-intelligence")
     reload = run.index("systemctl daemon-reload")
     assert reload < check < restart
+
+
+def _realtime_restart_run() -> str:
+    workflow = yaml.safe_load(DEPLOY_YML.read_text(encoding="utf-8"))
+    for step in workflow["jobs"]["deploy"]["steps"]:
+        if (step.get("name") or "").startswith("Restart grid-realtime"):
+            return step["run"]
+    raise AssertionError("deploy.yml has no 'Restart grid-realtime' step")
+
+
+def _run_realtime_step(tmp_path: Path, *, expected_sha: str | None = None, loaded: str | None = None):
+    """Run the real step against a temp release, with /etc, sudo and systemctl replaced."""
+    releases = tmp_path / "grid_release.releases"
+    releases.mkdir()
+    rel = releases / "current"
+    rel.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(rel), *args], check=True)
+    (rel / "scripts").mkdir()
+    for name in ("resolve_pinned_release.sh", "realtime_dropin_backup.sh"):
+        (rel / "scripts" / name).write_bytes((REPO_ROOT / "scripts" / name).read_bytes())
+    subprocess.run(["git", "-C", str(rel), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(rel), "commit", "-qm", "r"], check=True)
+    sha = subprocess.run(
+        ["git", "-C", str(rel), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    link = tmp_path / "grid_release"
+    link.symlink_to(rel)
+
+    etc = tmp_path / "etc"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    calls = tmp_path / "calls"
+    dropin = etc / "systemd/system/grid-realtime.service.d/zz-release-worktree.conf"
+    show = f"echo {loaded}" if loaded else f"sed -n 's/^WorkingDirectory=//p' {dropin}"
+    (fake_bin / "sudo").write_text('#!/bin/bash\nexec "$@"\n', encoding="utf-8")
+    (fake_bin / "systemctl").write_text(
+        f'#!/bin/bash\necho "$*" >> {calls}\n[ "$1" = show ] && {show}\nexit 0\n', encoding="utf-8"
+    )
+    for name in ("sudo", "systemctl"):
+        (fake_bin / name).chmod(0o755)
+
+    run = _realtime_restart_run().replace("${{ github.sha }}", expected_sha or sha).replace("/etc/", f"{etc}/")
+    result = subprocess.run(
+        ["bash", "-c", run],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "DEPLOY_PATH": str(link),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+    )
+    return result, rel, dropin, calls.read_text(encoding="utf-8") if calls.exists() else ""
+
+
+@pytest.mark.unit
+def test_realtime_drop_in_names_the_exact_release_not_the_symlink(tmp_path: Path) -> None:
+    result, rel, dropin, calls = _run_realtime_step(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert dropin.read_text(encoding="utf-8") == f"[Service]\nWorkingDirectory={rel}\n"
+    assert calls.splitlines()[0] == "daemon-reload"
+    assert calls.splitlines()[-1] == "restart grid-realtime"
+
+
+@pytest.mark.unit
+def test_realtime_is_not_touched_when_the_release_is_another_commit(tmp_path: Path) -> None:
+    result, _, dropin, calls = _run_realtime_step(tmp_path, expected_sha="0" * 40)
+
+    assert result.returncode != 0
+    assert not dropin.exists()
+    assert "restart" not in calls
+
+
+@pytest.mark.unit
+def test_realtime_is_not_restarted_when_systemd_loaded_another_directory(tmp_path: Path) -> None:
+    result, _, _, calls = _run_realtime_step(tmp_path, loaded="/somewhere/else")
+
+    assert result.returncode != 0
+    assert "restart" not in calls

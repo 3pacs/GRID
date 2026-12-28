@@ -32,8 +32,8 @@ before the meeting is a federal holiday; no stored meeting from 2017 on meets th
 The session table is today's knowledge of the calendar. For a forward record that is what was known; in a backfilled
 record ``flow_events`` can list a closure that had not been announced on that day (2018-12-05, 2025-01-09).
 
-Not here, because each needs a published source rather than a rule: the Treasury refunding and auction schedule and
-official release times of day.
+Not here, because each needs a published source rather than a rule: the Treasury refunding dates
+(``treasury_calendar``), the auction schedule and official release times of day.
 
 Pure: no I/O. The caller passes the session table and the FOMC statement days.
 """

@@ -147,7 +147,8 @@ def test_edgartools_6_only_where_python_supports_it() -> None:
     assert "5.62.1" in edgartools("3.10").specifier
     for python_version in ("3.11", "3.12", "3.14"):
         spec = edgartools(python_version).specifier
-        assert "6.6.0" in spec, python_version
+        assert "6.7.0" in spec, python_version
+        assert "6.6.0" not in spec, python_version
         assert "6.5.0" not in spec, python_version
         assert "6.2.0" not in spec, python_version
         assert "5.62.1" not in spec, python_version

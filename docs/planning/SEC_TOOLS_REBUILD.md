@@ -33,6 +33,9 @@ yesterday.*
   - **Server validation still needed:** run one live filer pull on grid-svr and confirm
     the edgartools path returns parsed positions (it falls back to raw XML if not, so this
     is a "is the happy path actually firing" check, not a correctness risk).
+  - **Replaced 2026-12-25:** this writer now reads every filing with the ETF-flows 13F writer's
+    reader, which checks the cover page. edgartools checks no cover, changes the unit of values
+    between versions and leaves put/call blank on text filings.
 
 ## Remaining modules — rebuild plan
 

@@ -293,11 +293,35 @@ class GateChecker:
             isinstance(dd, dict)
             and any(isinstance(v, dict) and "drifted" in v for v in dd.values())
         )
-        has_conf = bool(isinstance(cd, dict) and cd.get("sufficient_data") is True)
+        # A confidence check counts only when its test actually ran (a finite p-value).
+        has_conf = bool(
+            isinstance(cd, dict)
+            and cd.get("sufficient_data") is True
+            and isinstance(cd.get("p_value"), (int, float))
+            and not isinstance(cd.get("p_value"), bool)
+            and math.isfinite(float(cd["p_value"]))
+        )
         explicit_checked = report.get("checked") is True
 
         if not (has_imp or has_data or has_conf or explicit_checked):
             return {"available": False, "reason": "drift report contains no evaluated metrics"}
+
+        # Coverage: "not critical in the features that could be tested" is not
+        # evidence for promotion. When the report states its coverage, every
+        # feature in the model's set must have been tested; a partial report
+        # stays available as a diagnostic but fails closed here (the existing
+        # force + reason override still applies).
+        total = report.get("features_total")
+        tested = report.get("features_tested")
+        if (
+            isinstance(total, int) and not isinstance(total, bool)
+            and isinstance(tested, int) and not isinstance(tested, bool)
+            and total > 0 and tested < total
+        ):
+            return {
+                "available": False,
+                "reason": f"drift report covers {tested} of {total} features",
+            }
 
         return {
             "available": True,

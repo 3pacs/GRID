@@ -1,7 +1,8 @@
 """Focused tests for contracts.handlers.journal.on_prediction_scored.
 
-Covers the verdict→outcome mapping, Brier-style ``realized_value``, the
-``outcome IS NULL`` idempotency guard, ``contracts_audit`` correlation
+Covers the HIT/PARTIAL/MISS → HELPED/NEUTRAL/HARMED mapping (owner decision
+2026-12-22; ``outcome_value`` is left alone), the ``outcome_recorded_at IS NULL``
+idempotency guard, ``contracts_audit`` correlation
 join, and the must-not-raise contract guarantee.
 """
 from __future__ import annotations
@@ -89,25 +90,39 @@ def _normalized(sql: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("verdict", "expected_outcome", "expected_realised"),
+    ("verdict", "expected_journal_verdict"),
     [
-        ("HIT", "PROFIT", 1.0),
-        ("MISS", "LOSS", 0.0),
-        ("PARTIAL", "PARTIAL", 0.5),
+        ("HIT", "HELPED"),
+        ("MISS", "HARMED"),
+        ("PARTIAL", "NEUTRAL"),
     ],
 )
-def test_on_prediction_scored_maps_verdict_to_outcome_and_realised(
-    verdict, expected_outcome, expected_realised
-):
+def test_on_prediction_scored_maps_verdict_to_journal_verdict(verdict, expected_journal_verdict):
     engine = RecordingEngine(rowcount=1)
 
     on_prediction_scored(_event(verdict=verdict), engine=engine)
 
     assert len(engine.conn.calls) == 1
     sql, params = engine.conn.calls[0]
-    assert params["oc"] == expected_outcome
-    assert params["rv"] == expected_realised
-    assert "UPDATE decision_journal" in _normalized(sql)
+    normalized = _normalized(sql)
+    assert params["verdict"] == expected_journal_verdict
+    assert "UPDATE decision_journal" in normalized
+    assert "SET verdict = :verdict, outcome_recorded_at = now()" in normalized
+    # Only columns that exist in decision_journal; outcome_value keeps meaning a return.
+    for absent in ("outcome_value", "realized_value", "SET outcome =", "outcome IS NULL"):
+        assert absent not in normalized
+
+
+def test_journal_verdicts_are_allowed_by_the_schema_check():
+    from pathlib import Path
+
+    from contracts.handlers import journal
+
+    schema = Path(__file__).resolve().parents[2].joinpath("schema.sql").read_text(encoding="utf-8")
+    check = schema[schema.index("verdict                 TEXT CHECK"):]
+    check = check[: check.index(")),") + 3]
+    for value in journal._VERDICT_TO_JOURNAL.values():
+        assert f"'{value}'" in check
 
 
 def test_on_prediction_scored_binds_correlation_id_for_audit_join():
@@ -133,7 +148,7 @@ def test_on_prediction_scored_only_touches_open_provisional_rows():
 
     sql, _ = engine.conn.calls[0]
     # Idempotency guard: closed rows must never be re-stamped.
-    assert "outcome IS NULL" in _normalized(sql)
+    assert "AND outcome_recorded_at IS NULL" in _normalized(sql)
 
 
 def test_on_prediction_scored_empty_prediction_id_is_noop():

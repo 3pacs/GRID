@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.routing import iter_route_contexts
 from loguru import logger as log
 from sqlalchemy import text
@@ -37,6 +38,7 @@ from api.schemas.system import (
     StaleSource,
     SystemStatusResponse,
 )
+from api.settings_exposure import redacted_settings, writable_values
 from ingestion.source_freshness import (
     CATALOG_RUN_ERROR_CHARS,
     CATALOG_RUN_LOOKBACK_DAYS,
@@ -1585,34 +1587,77 @@ def hermes_status(
 
 # ── Settings endpoints ────────────────────────────────────────────
 
-# Secret fields that should be redacted in settings responses
-_SECRET_FIELDS = {
-    "DB_PASSWORD", "FRED_API_KEY", "BLS_API_KEY", "TRADINGVIEW_WEBHOOK_SECRET",
-    "KOSIS_API_KEY", "COMTRADE_API_KEY", "JQUANTS_API_KEY", "JQUANTS_PASSWORD", "USDA_NASS_API_KEY",
-    "NOAA_TOKEN", "EIA_API_KEY", "GDELT_API_KEY", "WORLDNEWS_API_KEY", "NEWSAPI_KEY",
-    "COINGECKO_API_KEY", "ALPHAVANTAGE_API_KEY", "TWELVEDATA_API_KEY",
-    "OPENAI_API_KEY", "GRID_MASTER_PASSWORD_HASH", "GRID_JWT_SECRET",
-    "POLYMARKET_API_KEY", "POLYMARKET_PRIVATE_KEY", "KALSHI_PASSWORD",
-    "AGENTS_OPENAI_API_KEY", "AGENTS_ANTHROPIC_API_KEY",
-    "HYPERLIQUID_PRIVATE_KEY", "ALERT_SMTP_PASSWORD",
-}
-
 
 @router.get("/settings")
 def get_settings(
-    _token: str = Depends(require_auth),
+    _token: str = Depends(require_role("admin")),
 ) -> dict:
-    """Return current configuration with secrets redacted."""
+    """Return current configuration, masked by ``api/settings_exposure.py``.
+
+    Admin only: no PWA view reads it; contributors use ``GET /api/v1/config``.
+    """
     from config import settings
 
-    result: dict[str, object] = {}
-    for field_name in settings.model_fields:
-        val = getattr(settings, field_name, None)
-        if field_name.upper() in _SECRET_FIELDS or field_name in _SECRET_FIELDS:
-            result[field_name] = "***" if val else ""
+    return {"settings": redacted_settings(settings)}
+
+
+_ENV_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
+#: Characters bash (scripts ``source .env``), systemd ``EnvironmentFile`` and
+#: python-dotenv all read literally. No space, quote, ``$``, backtick,
+#: backslash, ``#``, ``;``, ``&``, ``|``, ``<``, ``>``, parentheses or line break.
+_ENV_VALUE_RE = re.compile(r"[A-Za-z0-9_./:@,+=%-]*")
+
+
+def settings_updates(payload: dict) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """Split a POST /settings payload into writable ``.env`` lines and refusals.
+
+    An allowlist: a key must be an upper-case declared setting named in
+    ``api.settings_exposure.API_WRITABLE_SETTINGS``, and its value must be one
+    that setting accepts. The settings loader matches ``.env`` names without
+    regard to case, so ``db_password`` or `` DB_PASSWORD`` would otherwise set
+    another field. A value may hold only characters every ``.env`` reader
+    takes literally: several scripts ``source`` the file in bash, where a
+    space, ``$(...)`` or a quote would run or reshape a command, and
+    python-dotenv expands ``${VAR}``, which would copy a secret into a shown
+    field.
+    """
+    from config import settings
+
+    fields = type(settings).model_fields
+    updates: dict[str, str] = {}
+    refused: list[dict[str, str]] = []
+    for key, value in payload.items():
+        if key == "settings":
+            continue
+        if not isinstance(key, str) or not _ENV_KEY_RE.fullmatch(key):
+            refused.append({"key": str(key)[:80], "reason": "not an upper-case setting name"})
+            continue
+        if key not in fields:
+            refused.append({"key": key, "reason": "not a known setting"})
+            continue
+        try:
+            allowed = writable_values(key)
+        except KeyError:
+            refused.append({"key": key, "reason": "not writable through the API"})
+            continue
+        text = "" if value is None else str(value)
+        if not _ENV_VALUE_RE.fullmatch(text):
+            refused.append({
+                "key": key,
+                "reason": "value may hold only letters, digits and _ . / : @ , + = % -",
+            })
+        elif allowed is not None and text not in allowed:
+            refused.append({"key": key, "reason": "value must be one of " + ", ".join(sorted(allowed))})
         else:
-            result[field_name] = val
-    return {"settings": result}
+            updates[key] = text
+    return updates, refused
+
+
+def env_file_path() -> str:
+    """The checkout's ``.env``, which ``POST /settings`` rewrites. Tests point it at a temp file."""
+    return os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
+    )
 
 
 @router.post("/settings")
@@ -1622,18 +1667,18 @@ def update_settings(
 ) -> dict:
     """Update configuration — writes changed values to .env file.
 
-    Only non-secret, non-database fields may be updated via this endpoint.
+    Only the settings in ``api.settings_exposure.API_WRITABLE_SETTINGS`` may be
+    written; any refused key refuses the whole request before ``.env`` is opened.
     Restart is required for changes to take effect.
     """
 
-    blocked = _SECRET_FIELDS | {"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"}
-    updates = {k: v for k, v in payload.items() if k not in blocked and k != "settings"}
-
+    updates, refused = settings_updates(payload)
+    if refused:
+        raise HTTPException(status_code=400, detail={"refused": refused})
     if not updates:
         return {"status": "no_changes", "message": "No updatable fields provided"}
 
-    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
-    env_path = os.path.normpath(env_path)
+    env_path = env_file_path()
 
     # Read existing .env
     existing_lines: list[str] = []
@@ -2002,41 +2047,41 @@ def _get_puller_stats(engine) -> list[dict]:
     return pullers
 
 
-def _get_feature_count(engine) -> int:
-    """Query feature_registry for total feature count."""
+def _get_feature_count(engine) -> int | None:
+    """Query feature_registry for total feature count; None when it cannot be read."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text("SELECT COUNT(*) FROM feature_registry")).fetchone()
-            return r[0] if r else 0
+            return r[0] if r else None
     except Exception as exc:
         log.debug("System: feature_registry count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
-def _get_resolved_count(engine) -> int:
-    """Query resolved_series for row count."""
+def _get_resolved_count(engine) -> int | None:
+    """Query resolved_series for row count; None when unknown (never analysed, or unreadable)."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text(
                 "SELECT reltuples::bigint FROM pg_class WHERE relname = 'resolved_series'"
             )).fetchone()
-            return r[0] if r and r[0] > 0 else 0
+            return r[0] if r and r[0] >= 0 else None
     except Exception as exc:
         log.debug("System: resolved_series count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
-def _get_raw_count(engine) -> int:
-    """Query raw_series for approximate row count."""
+def _get_raw_count(engine) -> int | None:
+    """Query raw_series for approximate row count; None when unknown (never analysed, or unreadable)."""
     try:
         with engine.connect() as conn:
             r = conn.execute(text(
                 "SELECT reltuples::bigint FROM pg_class WHERE relname = 'raw_series'"
             )).fetchone()
-            return r[0] if r and r[0] > 0 else 0
+            return r[0] if r and r[0] >= 0 else None
     except Exception as exc:
         log.debug("System: raw_series count failed: {e}", e=str(exc))
-        return 0
+        return None
 
 
 def _compute_architecture_db_stats(engine) -> dict:
@@ -2064,6 +2109,12 @@ def _fmt_count(n: int | None) -> str:
     return f"{n:,}" if n is not None else "count unknown"
 
 
+def _unprobed_node(node_id: str, label: str, node_type: str) -> dict:
+    """A module nothing checks: its status is unknown, never a green "healthy"."""
+    return {"id": node_id, "label": label, "type": node_type, "status": "unknown",
+            "status_reason": "no health check runs for this module"}
+
+
 @router.get("/architecture")
 def architecture(_token: str = Depends(require_auth)) -> dict:
     """System architecture introspection.
@@ -2074,7 +2125,9 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
     The database stats (puller activity, table counts) come from the
     ``architecture`` precompute job (every 30 min; ``precompute`` block
     says how old). Before the first run they are ``null`` / ``unknown``,
-    never 0. Route and file counts are read live (cheap).
+    never 0, and no puller is listed. A module without a health check is
+    ``unknown`` with a ``status_reason``. Route and file counts are read
+    live (cheap).
     """
     from api.precompute_serving import read_precomputed
 
@@ -2091,7 +2144,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
         api_endpoint_count = _count_routes(_app)
     except Exception as exc:
         log.debug("System: could not import app for route count: {e}", e=str(exc))
-        api_endpoint_count = 0
+        api_endpoint_count = None
 
     # List frontend views
     view_files = _list_view_files()
@@ -2109,18 +2162,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "id": "ingestion",
             "label": "Data Ingestion",
             "type": "layer",
-            "children": puller_nodes if puller_nodes else [
-                {"id": "fred", "label": "FRED (35 series)", "type": "puller", "status": "unknown"},
-                {"id": "yfinance", "label": "yFinance (50 tickers)", "type": "puller", "status": "unknown"},
-                {"id": "ecb_sdw", "label": "ECB SDW", "type": "puller", "status": "unknown"},
-                {"id": "bcb_br", "label": "BCB Brazil", "type": "puller", "status": "unknown"},
-                {"id": "congressional", "label": "Congressional Trades", "type": "puller", "status": "unknown"},
-                {"id": "sec_insider", "label": "SEC Insider", "type": "puller", "status": "unknown"},
-                {"id": "dark_pool", "label": "Dark Pool", "type": "puller", "status": "unknown"},
-                {"id": "unusual_whales", "label": "Unusual Whales", "type": "puller", "status": "unknown"},
-                {"id": "prediction_odds", "label": "Polymarket", "type": "puller", "status": "unknown"},
-                {"id": "gdelt", "label": "GDELT", "type": "puller", "status": "unknown"},
-            ],
+            "children": puller_nodes,
         },
         {
             "id": "normalization",
@@ -2129,8 +2171,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "children": [
                 {"id": "resolver", "label": "Conflict Resolver", "type": "processor",
                  "status": _count_status(resolved_count)},
-                {"id": "entity_map", "label": "Entity Map", "type": "processor",
-                 "status": "healthy"},
+                _unprobed_node("entity_map", "Entity Map", "processor"),
             ],
         },
         {
@@ -2154,15 +2195,15 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "label": "Intelligence",
             "type": "layer",
             "children": [
-                {"id": "trust_scorer", "label": "Trust Scoring", "type": "engine", "status": "healthy"},
-                {"id": "cross_reference", "label": "Cross-Reference", "type": "engine", "status": "healthy"},
-                {"id": "sleuth", "label": "Sleuth (Investigator)", "type": "engine", "status": "healthy"},
-                {"id": "lever_pullers", "label": "Lever Pullers", "type": "engine", "status": "healthy"},
-                {"id": "actor_network", "label": "Actor Network", "type": "engine", "status": "healthy"},
-                {"id": "source_audit", "label": "Source Audit", "type": "engine", "status": "healthy"},
-                {"id": "postmortem", "label": "Postmortem", "type": "engine", "status": "healthy"},
-                {"id": "thesis_tracker", "label": "Thesis Tracker", "type": "engine", "status": "healthy"},
-                {"id": "trend_tracker", "label": "Trend Tracker", "type": "engine", "status": "healthy"},
+                _unprobed_node("trust_scorer", "Trust Scoring", "engine"),
+                _unprobed_node("cross_reference", "Cross-Reference", "engine"),
+                _unprobed_node("sleuth", "Sleuth (Investigator)", "engine"),
+                _unprobed_node("lever_pullers", "Lever Pullers", "engine"),
+                _unprobed_node("actor_network", "Actor Network", "engine"),
+                _unprobed_node("source_audit", "Source Audit", "engine"),
+                _unprobed_node("postmortem", "Postmortem", "engine"),
+                _unprobed_node("thesis_tracker", "Thesis Tracker", "engine"),
+                _unprobed_node("trend_tracker", "Trend Tracker", "engine"),
             ],
         },
         {
@@ -2170,10 +2211,10 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
             "label": "Trading",
             "type": "layer",
             "children": [
-                {"id": "recommender", "label": "Options Recommender", "type": "engine", "status": "healthy"},
-                {"id": "tracker", "label": "Outcome Tracker", "type": "engine", "status": "healthy"},
-                {"id": "paper_engine", "label": "Paper Trading", "type": "engine", "status": "healthy"},
-                {"id": "signal_executor", "label": "Signal Executor", "type": "engine", "status": "healthy"},
+                _unprobed_node("recommender", "Options Recommender", "engine"),
+                _unprobed_node("tracker", "Outcome Tracker", "engine"),
+                _unprobed_node("paper_engine", "Paper Trading", "engine"),
+                _unprobed_node("signal_executor", "Signal Executor", "engine"),
             ],
         },
         {
@@ -2218,7 +2259,7 @@ def architecture(_token: str = Depends(require_auth)) -> dict:
     ]
 
     # Aggregate stats
-    total_pullers = len(puller_nodes)
+    total_pullers = len(puller_nodes) or None  # none listed: not computed, or the read failed
     total_modules = sum(len(m.get("children", [])) for m in modules)
 
     stats = {

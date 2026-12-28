@@ -179,3 +179,8 @@ def test_check_unit_compatibility_skips_unknown_families() -> None:
     )
 
     assert warnings == []
+
+
+@pytest.mark.parametrize("family", ["vol", "breadth", "earnings"])
+def test_every_mixed_unit_registry_family_is_known(family: str) -> None:
+    assert validate_convention("feature", -250.0, family) == []

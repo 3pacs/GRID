@@ -210,7 +210,7 @@ def resolve_feature_batch(
                         w.value,
                         w.pull_timestamp::date,
                         w.pull_timestamp::date,
-                        1,
+                        w.source_id,
                         FALSE
                     FROM winners w
                     ON CONFLICT (feature_id, obs_date, vintage_date) DO NOTHING

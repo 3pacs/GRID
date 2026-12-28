@@ -34,6 +34,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.altdata import arctic_shift
 from ingestion.base import BasePuller, retry_on_failure
+from intelligence.actor_identity import is_placeholder_ticker
 
 # ── Configuration ────────────────────────────────────────────────────
 
@@ -694,7 +695,7 @@ class SmartMoneyPuller(BasePuller):
             obs_date: Observation date for the signal row.
         """
         ticker = str(signal.get("ticker") or "").strip()
-        if not ticker:
+        if is_placeholder_ticker(ticker):
             return
 
         direction = str(signal.get("direction", "NEUTRAL"))

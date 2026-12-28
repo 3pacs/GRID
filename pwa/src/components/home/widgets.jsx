@@ -253,9 +253,11 @@ function MacroRegimeCard({ title }) {
     // decision lives.
     const r = data ? plainRegime(regime, data?.confidence) : null;
     // The reading's own date is always "today" on a scheduled run. data_as_of is
-    // the day its inputs are actually from — the only one worth showing him.
-    const dataAge = data?.data_staleness_days;
-    const dataDate = plainDate(data?.data_as_of);
+    // the day its inputs are actually from — the only one worth showing him. When
+    // the API doesn't know that day, a reading that is itself old still says so.
+    const inputsDated = typeof data?.data_staleness_days === 'number';
+    const dataAge = inputsDated ? data.data_staleness_days : data?.staleness_days;
+    const dataDate = plainDate(inputsDated ? data.data_as_of : data?.as_of_date);
     const stale = typeof dataAge === 'number' && dataAge > REGIME_DATA_STALE_AFTER_DAYS;
     return (
         <Shell title={title || 'The market right now'}>

@@ -556,9 +556,6 @@ const s = {
     },
     ledgerMove: { fontSize: '11px', fontFamily: mono, marginTop: '4px' },
 
-    // Sparkline
-    sparkWrap: { height: '50px', marginTop: '8px' },
-
     // Tabs
     tabs: { ...shared.tabs, marginBottom: '4px', marginTop: '20px' },
     tab: (active) => shared.tab(active),
@@ -662,137 +659,6 @@ function ensureKeyframes() {
         }
     `;
     document.head.appendChild(style);
-}
-
-
-// ── Sparkline component (D3) ────────────────────────────────────────────
-
-function Sparkline({ data, color, width: w = 160, height: h = 44 }) {
-    const ref = useRef(null);
-
-    useEffect(() => {
-        if (!ref.current || !data || data.length < 2) return;
-        const svg = d3.select(ref.current);
-        svg.selectAll('*').remove();
-        svg.attr('width', w).attr('height', h);
-
-        const x = d3.scaleLinear().domain([0, data.length - 1]).range([2, w - 2]);
-        const y = d3.scaleLinear()
-            .domain([d3.min(data, d => d.value) * 0.97, d3.max(data, d => d.value) * 1.03])
-            .range([h - 2, 2]);
-
-        const line = d3.line().x((d, i) => x(i)).y(d => y(d.value)).curve(d3.curveMonotoneX);
-        const area = d3.area().x((d, i) => x(i)).y0(h).y1(d => y(d.value)).curve(d3.curveMonotoneX);
-
-        svg.append('path').datum(data).attr('d', area).attr('fill', color).attr('opacity', 0.08);
-
-        const path = svg.append('path').datum(data)
-            .attr('d', line).attr('fill', 'none')
-            .attr('stroke', color).attr('stroke-width', 1.5);
-
-        const totalLen = path.node().getTotalLength();
-        path.attr('stroke-dasharray', `${totalLen} ${totalLen}`)
-            .attr('stroke-dashoffset', totalLen)
-            .transition().duration(600).ease(d3.easeCubicOut)
-            .attr('stroke-dashoffset', 0);
-    }, [data, color, w, h]);
-
-    return <svg ref={ref} style={{ display: 'block' }} />;
-}
-
-
-// ── Divergence overlay chart (D3) ───────────────────────────────────────
-
-function DivergenceChart({ official, physical, width: w = 500, height: h = 140 }) {
-    const ref = useRef(null);
-
-    useEffect(() => {
-        if (!ref.current || !official?.length || !physical?.length) return;
-        const svg = d3.select(ref.current);
-        svg.selectAll('*').remove();
-        svg.attr('width', w).attr('height', h);
-
-        const margin = { top: 12, right: 10, bottom: 20, left: 36 };
-        const cw = w - margin.left - margin.right;
-        const ch = h - margin.top - margin.bottom;
-        const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
-
-        const allVals = [...official.map(d => d.value), ...physical.map(d => d.value)];
-        const x = d3.scaleLinear().domain([0, Math.max(official.length, physical.length) - 1]).range([0, cw]);
-        const y = d3.scaleLinear()
-            .domain([d3.min(allVals) * 0.95, d3.max(allVals) * 1.05])
-            .range([ch, 0]);
-
-        // Shaded divergence gap
-        const areaClip = d3.area()
-            .x((d, i) => x(i))
-            .y0((d, i) => y(physical[i] ? physical[i].value : d.value))
-            .y1(d => y(d.value))
-            .curve(d3.curveMonotoneX);
-
-        const defs = svg.append('defs');
-        const divGrad = defs.append('linearGradient')
-            .attr('id', 'div-gap-grad').attr('x1', '0').attr('y1', '0').attr('x2', '0').attr('y2', '1');
-        divGrad.append('stop').attr('offset', '0%').attr('stop-color', colors.red).attr('stop-opacity', 0.2);
-        divGrad.append('stop').attr('offset', '100%').attr('stop-color', colors.red).attr('stop-opacity', 0.05);
-
-        g.append('path').datum(official).attr('d', areaClip).attr('fill', 'url(#div-gap-grad)');
-
-        // Grid
-        const yTicks = y.ticks(4);
-        g.selectAll('.grid').data(yTicks).enter().append('line')
-            .attr('x1', 0).attr('x2', cw)
-            .attr('y1', d => y(d)).attr('y2', d => y(d))
-            .attr('stroke', colors.border).attr('stroke-width', 0.4).attr('opacity', 0.5);
-
-        // Official line
-        const offLine = d3.line().x((d, i) => x(i)).y(d => y(d.value)).curve(d3.curveMonotoneX);
-        const offPath = g.append('path').datum(official)
-            .attr('d', offLine).attr('fill', 'none')
-            .attr('stroke', colors.accent).attr('stroke-width', 2);
-        const offLen = offPath.node().getTotalLength();
-        offPath.attr('stroke-dasharray', `${offLen} ${offLen}`)
-            .attr('stroke-dashoffset', offLen)
-            .transition().duration(700).ease(d3.easeCubicOut).attr('stroke-dashoffset', 0);
-
-        // Physical line
-        const physLine = d3.line().x((d, i) => x(i)).y(d => y(d.value)).curve(d3.curveMonotoneX);
-        const physPath = g.append('path').datum(physical)
-            .attr('d', physLine).attr('fill', 'none')
-            .attr('stroke', colors.red).attr('stroke-width', 2).attr('stroke-dasharray', '6,3');
-        const physLen = physPath.node().getTotalLength();
-        physPath.attr('stroke-dasharray', `${physLen} ${physLen}`)
-            .attr('stroke-dashoffset', physLen)
-            .transition().duration(700).ease(d3.easeCubicOut).attr('stroke-dashoffset', 0)
-            .on('end', function () { d3.select(this).attr('stroke-dasharray', '6,3'); });
-
-        // Y axis
-        g.append('g')
-            .call(d3.axisLeft(y).ticks(4).tickSize(0).tickFormat(d3.format('.0f')))
-            .call(g => g.select('.domain').remove())
-            .call(g => g.selectAll('.tick text').attr('font-size', '9px').attr('font-family', mono).attr('fill', colors.textMuted));
-
-        // X axis
-        const months = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
-        g.append('g').attr('transform', `translate(0,${ch})`)
-            .call(d3.axisBottom(x).ticks(Math.min(12, official.length)).tickSize(0)
-                .tickFormat(i => months[Math.round(i) % 12] || ''))
-            .call(g => g.select('.domain').remove())
-            .call(g => g.selectAll('.tick text').attr('font-size', '8px').attr('font-family', mono).attr('fill', colors.textMuted));
-
-        // Legend
-        const leg = g.append('g').attr('transform', `translate(${cw - 120}, -2)`);
-        leg.append('line').attr('x1', 0).attr('x2', 16).attr('y1', 0).attr('y2', 0)
-            .attr('stroke', colors.accent).attr('stroke-width', 2);
-        leg.append('text').attr('x', 20).attr('y', 3)
-            .attr('font-size', '8px').attr('font-family', mono).attr('fill', colors.textMuted).text('Official');
-        leg.append('line').attr('x1', 62).attr('x2', 78).attr('y1', 0).attr('y2', 0)
-            .attr('stroke', colors.red).attr('stroke-width', 2).attr('stroke-dasharray', '4,2');
-        leg.append('text').attr('x', 82).attr('y', 3)
-            .attr('font-size', '8px').attr('font-family', mono).attr('fill', colors.textMuted).text('Physical');
-    }, [official, physical, w, h]);
-
-    return <svg ref={ref} style={{ display: 'block', width: '100%' }} />;
 }
 
 
@@ -1389,33 +1255,13 @@ export default function CrossReference({ onNavigate }) {
                                     <div style={{ ...s.detailColTitle, color: colors.accent }}>OFFICIAL STORY</div>
                                     <div style={s.detailSource}>{selectedData.officialSource}</div>
                                     <div style={{ ...s.detailValue, color: colors.accent }}>{selectedData.officialValue}</div>
-                                    {selectedData.officialTrend?.length > 1 && (
-                                        <div style={s.sparkWrap}>
-                                            <Sparkline data={selectedData.officialTrend} color={colors.accent} />
-                                        </div>
-                                    )}
                                 </div>
                                 <div style={s.detailCol}>
                                     <div style={{ ...s.detailColTitle, color: colors.red }}>PHYSICAL REALITY</div>
                                     <div style={s.detailSource}>{selectedData.physicalSource}</div>
                                     <div style={{ ...s.detailValue, color: colors.red }}>{selectedData.physicalValue}</div>
-                                    {selectedData.physicalTrend?.length > 1 && (
-                                        <div style={s.sparkWrap}>
-                                            <Sparkline data={selectedData.physicalTrend} color={colors.red} />
-                                        </div>
-                                    )}
                                 </div>
                             </div>
-
-                            {/* Divergence overlay chart */}
-                            {selectedData.officialTrend?.length > 1 && selectedData.physicalTrend?.length > 1 && (
-                                <>
-                                    <div style={s.sectionTitle}>DIVERGENCE X-RAY</div>
-                                    <div style={{ background: colors.bg, borderRadius: tokens.radius.md, padding: '12px', marginBottom: '12px' }}>
-                                        <DivergenceChart official={selectedData.officialTrend} physical={selectedData.physicalTrend} />
-                                    </div>
-                                </>
-                            )}
 
                             {/* Individual checks drill-down */}
                             {selectedData.checks?.length > 0 && (

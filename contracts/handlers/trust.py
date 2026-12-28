@@ -9,10 +9,10 @@ that class. Heavy behaviour stays in ``intelligence/trust_scorer.py``.
 """
 from __future__ import annotations
 
+from datetime import timezone
 from typing import TYPE_CHECKING
 
 from loguru import logger as log
-from sqlalchemy import text
 
 from contracts.financial_signal_guard import is_financial_divergence_signal
 
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
 
     from contracts.schemas import (
-        EdgeValidated,
         PostmortemCompleted,
         PredictionScored,
         SignalFired,
@@ -37,15 +36,10 @@ _TRUST_REGISTER_MIN_STRENGTH: float = 0.0  # always register
 _BUY_SIGNAL_TYPES: frozenset = frozenset({"BUY", "buy", "LONG", "long"})
 _SELL_SIGNAL_TYPES: frozenset = frozenset({"SELL", "sell", "SHORT", "short"})
 
-_CROSS_LENS_SUPPLY_SHOCK_SOURCE_TYPE: str = "cross_lens_supply_shock"
-
-
-#: Multiplicative trust factor applied to ``cross_lens_supply_shock`` rows
-#: that cite an edge which just turned weak. Mirrors the value used in
-#: ``contracts.handlers.edges`` so a single weak validation produces a
-#: consistent decay across both handlers.
-_WEAK_EDGE_TRUST_FACTOR: float = 0.75
-_MIN_TRUST_FLOOR: float = 0.05
+#: A weak ``EdgeValidated`` lowers cross_lens trust once, in
+#: ``contracts.handlers.edges.on_edge_validated`` (owner decision 2026-12-22).
+#: This module had a second, identical handler on the same route, so one weak
+#: edge cut trust twice (0.80 -> 0.45 instead of 0.60); it was removed.
 
 
 def on_prediction_scored(
@@ -76,25 +70,21 @@ def on_prediction_scored(
 def on_postmortem_completed(
     evt: "PostmortemCompleted", *, engine: "Engine"
 ) -> None:
-    """Bayes-update source trust using a postmortem verdict.
+    """Lower no signal's trust after a losing trade, until a signal's direction can be graded.
 
-    The postmortem contract carries the full list of contributing signals
-    plus the ground-truth verdict. Each contributing signal's source gets a
-    small trust update proportional to how wrong the aggregate call was.
+    Owner decision 2026-12-23: a losing options trade lowers trust only in the
+    signals that were wrong. The loss is not that proof, because an option can
+    lose while the underlying moves the predicted way, and a ``wrong:`` label is
+    not either: #1895 put it on every signal that backed a loss, and those
+    events can be delivered again. ``TrustScorer.lower_trust_after_losing_trade``
+    is the writer to call once the event carries a verified grade of its own.
+
+    A missed oracle prediction is not a trade: its model is decayed in
+    ``contracts.handlers.oracle_weights``.
     """
-    from intelligence.trust_scorer import TrustScorer
-
-    scorer = TrustScorer(engine)
-    updated = scorer.update_source_trust_from_postmortem(
-        prediction_id=evt.prediction_id,
-        verdict=evt.verdict,
-        signals=list(getattr(evt, "signals_used", None) or []),
-        root_cause=evt.root_cause,
-    )
-    log.info(
-        "trust.on_postmortem_completed: prediction={pid} verdict={v} "
-        "sources_updated={n}",
-        pid=evt.prediction_id, v=evt.verdict, n=updated,
+    log.debug(
+        "trust.on_postmortem_completed: {pid} {v}: no graded direction, no trust change",
+        pid=evt.prediction_id, v=evt.verdict,
     )
 
 
@@ -164,10 +154,21 @@ def on_signal_fired(
         "strength": strength,
     }
 
+    # Date the row by when the signal fired, not by when this handler ran: a
+    # delayed or replayed event must be priced and scored from its own time.
+    # In UTC, because register_signal takes the calendar day off this value.
+    fired_at = getattr(evt, "timestamp", None)
+    if fired_at is not None:
+        fired_at = (
+            fired_at.replace(tzinfo=timezone.utc)
+            if fired_at.tzinfo is None
+            else fired_at.astimezone(timezone.utc)
+        )
+
     # Never pass the strength as ``signal_value``: the scorer would price
     # the row off a 0-1 "close", so every BUY scored CORRECT and every SELL
     # WRONG whatever the market did. ``None`` makes register_signal fetch
-    # the PIT close at registration time.
+    # the PIT close for ``signal_date``.
     try:
         row_id = register_signal(
             engine,
@@ -175,6 +176,7 @@ def on_signal_fired(
             source_id=source_id,
             ticker=ticker,
             signal_type=direction,
+            signal_date=fired_at,
             signal_value=None,
             metadata=metadata,
         )
@@ -191,66 +193,3 @@ def on_signal_fired(
         s=source, t=ticker, d=direction, x=strength, r=row_id,
     )
 
-
-def on_edge_validated(
-    evt: "EdgeValidated", *, engine: "Engine"
-) -> None:
-    """Bayesian-update cross_lens source trust on weak-edge validations.
-
-    Companion to ``contracts.handlers.edges.on_edge_validated`` which owns
-    the cross_lens *signal* trust downgrade. This handler owns the higher-
-    level *source* trust update: the cross_lens *attribution module*
-    itself loses a small slice of Bayesian credit every time one of its
-    cited edges is empirically weakened.
-
-    Best-effort: any DB failure is logged at ``warning`` and swallowed.
-    """
-    if not getattr(evt, "relationship_weak", False):
-        return
-
-    edge_id = int(getattr(evt, "edge_id", 0) or 0)
-    if edge_id <= 0:
-        return
-
-    correlation = float(getattr(evt, "validation_correlation", 0.0) or 0.0)
-
-    try:
-        with engine.begin() as conn:
-            result = conn.execute(
-                text(
-                    """
-                    UPDATE signal_sources AS s
-                    SET trust_score = GREATEST(
-                            :floor,
-                            COALESCE(s.trust_score, 0.5) * :factor
-                        )
-                    WHERE s.source_type = :source_type
-                      AND s.id IN (
-                          SELECT s2.id
-                          FROM signal_sources s2
-                          JOIN supply_shock_attributions a
-                            ON a.signal_source_id = s2.id
-                          WHERE a.edge_id = :eid
-                      )
-                    """
-                ),
-                {
-                    "floor": _MIN_TRUST_FLOOR,
-                    "factor": _WEAK_EDGE_TRUST_FACTOR,
-                    "eid": edge_id,
-                    "source_type": _CROSS_LENS_SUPPLY_SHOCK_SOURCE_TYPE,
-                },
-            )
-            downgraded = getattr(result, "rowcount", 0) or 0
-    except Exception as exc:
-        log.warning(
-            "trust.on_edge_validated(edge_id={eid}): {e}",
-            eid=edge_id, e=str(exc),
-        )
-        return
-
-    log.info(
-        "trust.on_edge_validated: edge={eid} corr={c:+.3f} "
-        "cross_lens_sources_downgraded={n}",
-        eid=edge_id, c=correlation, n=downgraded,
-    )

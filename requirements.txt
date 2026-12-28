@@ -16,17 +16,17 @@ pandas>=2.1.0
 numpy>=1.26.0
 duckdb>=1.5.5
 fedfred>=1.2.9
-yfinance>=1.8.0
+yfinance>=1.9.0
 requests>=2.34.2
 beautifulsoup4>=4.14.3
 # edgartools 6.x requires Python >=3.11. deploy_build_hook.sh still installs
 # requirements.txt into grid-svr's Python 3.10 interpreter (kept current so
 # deploy/python314/cutover.sh rollback works), so 3.10 stays on 5.x. The 3.11+
-# floor is 6.6.0 (6.3.0 was the first to fix a circular ImportError that
+# floor is 6.7.0 (6.3.0 was the first to fix a circular ImportError that
 # 6.1.0/6.2.0 raised on a fresh process's first fund import or Filing.obj()).
 # deploy/python314/constraints-3.14.txt pins the exact version; bump both together.
 edgartools>=4.6.3; python_version < "3.11"
-edgartools>=6.6.0; python_version >= "3.11"
+edgartools>=6.7.0; python_version >= "3.11"
 # strategy.portfolio_workbook_plan imports openpyxl at module load (Workbook,
 # load_workbook, styles), and pandas .to_excel/.read_excel paths in
 # ingestion/altdata (aaii_sentiment, nyfed_gscpi) + ingestion/trade (wiod)
@@ -35,7 +35,7 @@ openpyxl>=3.1.5
 
 # Analysis
 scikit-learn>=1.4.0
-scipy>=1.12.0
+scipy>=1.15.3
 statsmodels>=0.15.0
 tsfresh>=0.21.2
 
@@ -44,7 +44,7 @@ networkx>=3.2.0
 python-louvain>=0.16
 # Full actor-universe graph (3.5M nodes / 11M edges): PageRank, Leiden,
 # k-core, sampled betweenness in C (intelligence/actors/universe.py).
-igraph>=0.11.8
+igraph>=1.0.0
 
 # Visualization (for orthogonality audit outputs)
 matplotlib>=3.8.0,<3.11; python_version < "3.11"
@@ -53,10 +53,10 @@ seaborn>=0.13.2
 
 # Utilities
 python-dotenv>=1.2.4
-schedule>=1.2.0
-pytz>=2024.1  # schedule.at(..., "UTC") timezone support
+schedule>=1.2.2
+pytz>=2026.6  # schedule.at(..., "UTC") timezone support
 pydantic>=2.14.4
-pydantic-settings>=2.1.0
+pydantic-settings>=2.15.0
 eval_type_backport>=0.4.0
 loguru>=0.7.2
 
@@ -71,7 +71,7 @@ langfuse>=4.15.2
 # International data
 akshare>=1.18.88
 dbnomics>=1.2.5
-eurostat>=1.1.1
+eurostat>=2.0.1
 requests-cache>=1.3.3
 
 # Physical economy
@@ -82,11 +82,11 @@ requests-cache>=1.3.3
 boto3>=1.44.3
 
 # Utilities (extended)
-tqdm>=4.70.1
+tqdm>=4.70.2
 tenacity>=8.2.0
 websockets>=16.1.1
 pyarrow>=25.0.1
-polars>=1.40.1
+polars>=2.0.0
 
 # ML model training
 # XGBoost 3.4.1 requires Python >=3.12; retain the compatible baseline
@@ -104,14 +104,18 @@ xgboost>=3.4.1; python_version >= "3.12"
 # API
 fastapi>=0.139.2,<0.140.0
 uvicorn>=0.54.0
-python-multipart>=0.0.6
+# python-multipart 0.0.33+ requires Python >=3.11; the 3.10 interpreter kept for
+# deploy/python314/cutover.sh rollback stays on 0.0.32, the last release it can install.
+# deploy/python314/constraints-3.14.txt pins the exact 3.11+ version; bump both together.
+python-multipart>=0.0.32; python_version < "3.11"
+python-multipart>=0.0.37; python_version >= "3.11"
 PyJWT>=2.15.1,<3
 passlib[bcrypt]>=1.7.4
 bcrypt>=4.0,<4.1
 httpx>=0.26.0
 
 # Durable event streaming (Redpanda / Kafka)
-kafka-python-ng>=2.2.0
+kafka-python-ng>=2.2.3
 
 # Object storage
 minio>=7.2.20
@@ -122,7 +126,7 @@ prefect>=3.7.0
 # Testing
 pytest>=9.2.0
 pytest-timeout>=2.4.0
-pytest-xdist>=3.8.0
+pytest-xdist>=3.9.0
 pytrends>=4.9.2
 # Declared, not inherited. PyYAML was already installed everywhere as a prefect
 # dependency, but tests/test_deploy_restarts_hermes.py parses the deploy

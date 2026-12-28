@@ -35,7 +35,6 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 import numpy as np
-from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -49,6 +48,12 @@ DEFAULT_STATES: tuple[str, ...] = (
     "EXPANSION",
     "EXPANSION_STRONG",
 )
+
+# The states ``regime_history.regime`` holds (its CHECK constraint in
+# schema.sql), which are not the ALPHA-5 states above. A history read from that
+# table must be fitted on these: ``fit_transition_matrix`` skips every
+# transition into or out of a state it is not given.
+REGIME_HISTORY_STATES: tuple[str, ...] = ("CRISIS", "FRAGILE", "NEUTRAL", "GROWTH")
 
 # Laplace smoothing to avoid zero probabilities when a transition
 # hasn't been observed yet.
@@ -347,39 +352,34 @@ def read_regime_history(
     *,
     lookback_days: int = 730,
 ) -> list[str]:
-    """Read the regime state history from classifier snapshots.
+    """Read the daily regime labels from ``regime_history``, oldest first.
 
-    Falls back to calling the classifier directly for each day in the
-    lookback window if no snapshot table exists — that's slow but safe
-    for first-run cold starts. The preferred path is a
-    ``regime_history`` table populated by the daily scheduler.
+    ``scripts/auto_regime.py`` writes one row per ``obs_date``. An empty list
+    means the window holds no rows. A failed query raises: until 2026-12-21
+    this selected columns the table has never had and returned ``[]``, which
+    the daily refit reported as "insufficient history".
     """
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(
-                text(
-                    """
-                    SELECT regime_state
-                    FROM regime_history
-                    WHERE snapshot_date >= CURRENT_DATE - :days * INTERVAL '1 day'
-                      AND regime_state IS NOT NULL
-                    ORDER BY snapshot_date ASC
-                    """
-                ),
-                {"days": int(lookback_days)},
-            ).fetchall()
-    except Exception as exc:  # noqa: BLE001
-        log.debug("regime_history read failed: {e}", e=str(exc))
-        return []
-    return [str(r[0]) for r in rows if r[0]]
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT regime
+                FROM regime_history
+                WHERE obs_date >= CURRENT_DATE - :days * INTERVAL '1 day'
+                ORDER BY obs_date ASC
+                """
+            ),
+            {"days": int(lookback_days)},
+        ).fetchall()
+    return [str(r[0]).upper() for r in rows]
 
 
 def fit_from_db(engine: Engine, *, lookback_days: int = 730) -> TransitionMatrix | None:
     """Read regime history from the DB and fit a transition matrix.
 
-    Returns None when history is too thin (<30 observations).
+    Returns None when history is too thin (<30 observations). A failed read raises.
     """
     history = read_regime_history(engine, lookback_days=lookback_days)
     if len(history) < _MIN_HISTORY:
         return None
-    return fit_transition_matrix(history)
+    return fit_transition_matrix(history, REGIME_HISTORY_STATES)

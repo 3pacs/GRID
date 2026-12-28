@@ -185,16 +185,28 @@ def get_watchlist_prices(
     return {"prices": {}, "fresh": False, "cached": False, "source": _PRICE_SOURCE}
 
 
+# Why the portfolio view has no dollar figures, no 1-month return and no beta.
+_PORTFOLIO_NO_SIZES = "GRID stores no position sizes for watchlist names"
+_PORTFOLIO_NO_1M = "no 1-month return is loaded for watchlist names"
+_PORTFOLIO_NO_BETA = "no measured beta per name"
+
+
 @router.get("/portfolio")
 def get_portfolio(
     _token: str = Depends(require_auth),
 ) -> dict:
-    """Portfolio analytics view — watchlist as a portfolio with P&L, allocation, risk.
+    """Portfolio analytics view — watchlist as a portfolio with allocation and risk.
 
     Since we don't have actual position sizes, each ticker gets equal weight
     unless a custom weight column is set. Computes allocation by sector and
-    asset type, risk metrics (concentration, beta, diversification), and
-    options P&L from the recommendation tracker.
+    asset type, risk metrics (concentration, diversification), and options
+    P&L from the recommendation tracker.
+
+    What GRID does not hold is null with a ``*_reason``, never estimated:
+    the portfolio's value and dollar P&L (no position sizes), its 1-month
+    P&L (no 1-month return loaded) and its beta (none measured per name).
+    ``total_pnl_1d_pct`` is the weighted mean of the measured 1-day changes,
+    and null unless every name has one.
 
     This view's weights are an illustration, not holdings. The risk map's
     concentration block (``intelligence_risk``, ``weight_basis:
@@ -223,11 +235,15 @@ def get_portfolio(
 
     if not rows:
         return {
-            "total_value": 0, "total_pnl_1d": 0, "total_pnl_1d_pct": 0,
-            "total_pnl_1m": 0, "positions": [], "allocation": {
+            "total_value": None, "total_value_reason": _PORTFOLIO_NO_SIZES,
+            "total_pnl_1d": None, "total_pnl_1d_pct": None,
+            "total_pnl_1d_pct_reason": "the watchlist is empty",
+            "total_pnl_1m": None, "total_pnl_1m_reason": _PORTFOLIO_NO_1M,
+            "positions": [], "allocation": {
                 "by_sector": {}, "by_asset_type": {},
             }, "risk_metrics": {
-                "concentration_top3": 0, "beta_weighted": 0,
+                "concentration_top3": 0, "beta_weighted": None,
+                "beta_weighted_reason": _PORTFOLIO_NO_BETA,
                 "sector_diversification_score": 0,
             }, "options_pnl": options_pnl,
         }
@@ -267,10 +283,7 @@ def get_portfolio(
     sector_ctx = _wh.watchlist_sectors([(it["ticker"], it["asset_type"]) for it in items])
 
     # ── Build positions list ─────────────────────────────────────
-    ESTIMATED_PORTFOLIO = 125_000  # estimated portfolio value
     positions = []
-    total_pnl_1d = 0.0
-    total_pnl_1m = 0.0
 
     for it in items:
         tk = it["ticker"]
@@ -278,18 +291,6 @@ def get_portfolio(
         price = pd_.get("price")
         pct_1d = pd_.get("pct_1d")
         pct_1w = pd_.get("pct_1w")
-
-        # Estimate 1m from 1w if not available
-        pct_1m = None
-        if pct_1w is not None:
-            pct_1m = pct_1w * 4.0 / 1.0  # rough extrapolation from 1w
-
-        alloc_value = ESTIMATED_PORTFOLIO * it["weight"]
-        pnl_1d = round(alloc_value * pct_1d, 2) if pct_1d is not None else 0
-        pnl_1m = round(alloc_value * (pct_1m or 0), 2)
-
-        total_pnl_1d += pnl_1d
-        total_pnl_1m += pnl_1m
 
         positions.append({
             "ticker": tk,
@@ -300,8 +301,15 @@ def get_portfolio(
             "weight": round(it["weight"], 4),
             "sector": sector_ctx.get(tk, "Other"),
             "asset_type": it["asset_type"],
-            "pnl_1d": pnl_1d,
         })
+
+    # A name with no 1-day change is not a 0% change, so the total needs all of them.
+    unpriced = sum(1 for p in positions if p["change_1d"] is None)
+    total_pnl_1d_pct = None
+    if not unpriced:
+        total_pnl_1d_pct = round(sum(
+            it["weight"] * p["change_1d"] for it, p in zip(items, positions)
+        ), 4)
 
     # ── Allocation ───────────────────────────────────────────────
     by_sector: dict[str, float] = {}
@@ -316,22 +324,20 @@ def get_portfolio(
     sorted_weights = sorted([p["weight"] for p in positions], reverse=True)
     concentration_top3 = round(sum(sorted_weights[:3]), 4) if len(sorted_weights) >= 3 else 1.0
 
-    # Simple beta estimate: weight stocks ~1.1, crypto ~1.8, etf ~1.0
-    beta_map = {"stock": 1.1, "crypto": 1.8, "etf": 1.0, "commodity": 0.6,
-                "index": 1.0, "forex": 0.3}
-    beta_weighted = round(sum(
-        p["weight"] * beta_map.get(p["asset_type"], 1.0) for p in positions
-    ), 2)
-
     # Sector diversification: 1 - HHI (Herfindahl) of sector weights
     hhi = sum(w ** 2 for w in by_sector.values())
     sector_diversification = round(1.0 - hhi, 4)
 
     return {
-        "total_value": ESTIMATED_PORTFOLIO,
-        "total_pnl_1d": round(total_pnl_1d, 2),
-        "total_pnl_1d_pct": round(total_pnl_1d / ESTIMATED_PORTFOLIO, 4) if ESTIMATED_PORTFOLIO else 0,
-        "total_pnl_1m": round(total_pnl_1m, 2),
+        "total_value": None,
+        "total_value_reason": _PORTFOLIO_NO_SIZES,
+        "total_pnl_1d": None,
+        "total_pnl_1d_pct": total_pnl_1d_pct,
+        "total_pnl_1d_pct_reason": (
+            f"{unpriced} of {n} names have no 1-day change" if unpriced else None
+        ),
+        "total_pnl_1m": None,
+        "total_pnl_1m_reason": _PORTFOLIO_NO_1M,
         "positions": positions,
         "allocation": {
             "by_sector": by_sector,
@@ -339,7 +345,8 @@ def get_portfolio(
         },
         "risk_metrics": {
             "concentration_top3": concentration_top3,
-            "beta_weighted": beta_weighted,
+            "beta_weighted": None,
+            "beta_weighted_reason": _PORTFOLIO_NO_BETA,
             "sector_diversification_score": sector_diversification,
         },
         "options_pnl": options_pnl,

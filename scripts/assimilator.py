@@ -31,6 +31,9 @@ from llm.router import get_llm as get_client
 COORDINATOR_URL = os.getenv("GRID_COORDINATOR_URL", "http://localhost:8100")
 POLL_INTERVAL = 15  # seconds
 
+# Tries at extracting one response before it is stored raw and escalated.
+MAX_PARSE_ATTEMPTS = 10
+
 # analytical_snapshots.category written for every assimilated insight.
 SNAPSHOT_CATEGORY = "human_llm_insight"
 
@@ -169,14 +172,47 @@ def store_insight(job: dict, parsed: dict) -> int:
     return snapshot_id
 
 
+def record_parse_failure(job_id: int, result_id: int) -> int:
+    """Count one failed extraction of a response; return its total so far.
+
+    Each failure is a COMPLETED → COMPLETED row in ``compute_state_log``, so
+    the count survives a restart. It is not kept with the response: whoever
+    submits a result writes that row's ``output`` and ``metrics``, and could
+    start the count at any number. The coordinator refuses that transition, so
+    no request to it can add or remove one of these rows. A re-run of the job
+    writes a new result and starts again from zero.
+    """
+    from scripts.compute_coordinator import get_conn
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        key = (job_id, f"assimilator could not parse result {result_id}")
+        cur.execute(
+            "INSERT INTO compute_state_log (job_id, from_state, to_state, reason) "
+            "VALUES (%s, 'COMPLETED', 'COMPLETED', %s)",
+            key,
+        )
+        cur.execute(
+            "SELECT count(*) FROM compute_state_log WHERE job_id=%s "
+            "AND from_state='COMPLETED' AND to_state='COMPLETED' AND reason=%s",
+            key,
+        )
+        failures = cur.fetchone()[0]
+        conn.commit()
+        return failures
+    finally:
+        conn.close()
+
+
 def process_completed_jobs() -> tuple[int, int]:
     """Process all completed HUMAN_LLM_QUERY jobs.
 
     Returns:
         tuple[int, int]: ``(processed, failed)`` — jobs assimilated, and jobs
-        whose insight could not be stored. `failed` is reported separately so
-        a pass that persisted nothing is not indistinguishable from an idle
-        one (the `--once` exit code depends on it).
+        whose response could not be parsed or stored. `failed` is reported
+        separately so a pass that persisted nothing is not indistinguishable
+        from an idle one (the `--once` exit code depends on it).
     """
     processed = 0
     failed = 0
@@ -215,7 +251,7 @@ def process_completed_jobs() -> tuple[int, int]:
             conn = get_conn()
             cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
             cur.execute(
-                "SELECT output FROM compute_results WHERE job_id=%s ORDER BY created_at DESC LIMIT 1",
+                "SELECT id, output FROM compute_results WHERE job_id=%s ORDER BY created_at DESC LIMIT 1",
                 (job_id,),
             )
             row = cur.fetchone()
@@ -228,6 +264,7 @@ def process_completed_jobs() -> tuple[int, int]:
             output = row["output"] if isinstance(row["output"], dict) else json.loads(row["output"])
             raw_response = output.get("response", "")
             model_used = output.get("model_used", "unknown")
+            result_id = row["id"]
         except Exception as e:
             log.warning("Failed to fetch result for job #{id}: {e}", id=job_id, e=e)
             continue
@@ -238,7 +275,44 @@ def process_completed_jobs() -> tuple[int, int]:
 
         # Parse with Hermes
         log.info("Parsing response for job #{id} ({model})...", id=job_id, model=model_used)
-        parsed = parse_response(raw_response, query, context, model_used)
+        parse_error = "Hermes returned an empty result"
+        try:
+            parsed = parse_response(raw_response, query, context, model_used)
+        except Exception as exc:
+            # The LLM is behind the network, so one failure must not abort the
+            # rest of the batch.
+            parsed = None
+            parse_error = f"{type(exc).__name__}: {exc}"
+
+        if not parsed:
+            try:
+                failures = record_parse_failure(job_id, result_id)
+            except Exception as exc:
+                failed += 1
+                log.warning(
+                    "Parsing job #{id} failed ({p}) and could not be counted: {e}",
+                    id=job_id, p=parse_error, e=exc,
+                )
+                continue
+            if failures < MAX_PARSE_ATTEMPTS:
+                failed += 1
+                log.warning(
+                    "Parsing job #{id} failed ({n}/{m}): {e}, will retry",
+                    id=job_id, n=failures, m=MAX_PARSE_ATTEMPTS, e=parse_error,
+                )
+                continue
+            log.error(
+                "Job #{id} never parsed after {n} attempts ({e}), storing the raw "
+                "response for a person to read",
+                id=job_id, n=failures, e=parse_error,
+            )
+            # The shape parse_response itself stores when Hermes is offline.
+            parsed = {
+                "raw": True,
+                "response": raw_response[:5000],
+                "model_used": model_used,
+                "parsed": False,
+            }
 
         if parsed:
             try:

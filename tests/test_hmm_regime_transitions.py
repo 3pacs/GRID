@@ -1,11 +1,16 @@
 """CAT-121 — HMM regime transition matrix tests."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 
 from intelligence.hmm_regime_transitions import (
     DEFAULT_STATES,
+    REGIME_HISTORY_STATES,
+    TransitionMatrix,
     compute_entropy,
     fit_from_db,
     fit_transition_matrix,
@@ -25,6 +30,15 @@ def _build_engine(rows):
     conn.execute.return_value = result
     eng.connect.return_value = conn
     return eng
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _regime_history_columns() -> set[str]:
+    schema = (_ROOT / "schema.sql").read_text(encoding="utf-8")
+    body = re.search(r"CREATE TABLE IF NOT EXISTS regime_history \((.*?)\n\);", schema, re.S).group(1)
+    return set(re.findall(r"^    (\w+)\s+(?:DATE|TEXT|DOUBLE|TIMESTAMPTZ)", body, re.M))
 
 
 class TestFitTransitionMatrix:
@@ -158,21 +172,46 @@ class TestDBWrappers:
         assert read_regime_history(eng) == []
 
     def test_read_regime_history_populated(self):
-        eng = _build_engine(["NEUTRAL", "TIGHTENING", "NEUTRAL", "EXPANSION"])
-        assert read_regime_history(eng) == ["NEUTRAL", "TIGHTENING", "NEUTRAL", "EXPANSION"]
+        eng = _build_engine(["NEUTRAL", "FRAGILE", "neutral", "GROWTH"])
+        assert read_regime_history(eng) == ["NEUTRAL", "FRAGILE", "NEUTRAL", "GROWTH"]
 
-    def test_db_error_returns_empty(self):
+    def test_db_error_raises_instead_of_reading_as_no_history(self):
         eng = MagicMock()
         eng.connect.side_effect = RuntimeError("down")
-        assert read_regime_history(eng) == []
+        with pytest.raises(RuntimeError, match="down"):
+            read_regime_history(eng)
+        with pytest.raises(RuntimeError, match="down"):
+            fit_from_db(eng)
+
+    def test_query_names_only_columns_regime_history_has(self):
+        eng = _build_engine([])
+        read_regime_history(eng)
+        sql = str(eng.connect.return_value.__enter__.return_value.execute.call_args[0][0])
+        selected = re.search(r"SELECT\s+(.*?)\s+FROM\s+regime_history", sql, re.S).group(1)
+        filtered = re.findall(r"(?:WHERE|AND|ORDER BY)\s+(\w+)", sql)
+        assert {c.strip() for c in selected.split(",")} | set(filtered) <= _regime_history_columns()
+
+    def test_states_are_the_ones_the_table_accepts_and_the_writer_writes(self):
+        from scripts.auto_regime import REGIME_HISTORY_LABELS
+
+        assert set(REGIME_HISTORY_STATES) == set(REGIME_HISTORY_LABELS)
 
     def test_fit_from_db_insufficient_history(self):
         eng = _build_engine(["NEUTRAL"] * 10)
         assert fit_from_db(eng) is None
 
     def test_fit_from_db_sufficient(self):
-        history = ["NEUTRAL"] * 50 + ["EXPANSION"] * 10
+        history = ["NEUTRAL"] * 50 + ["GROWTH"] * 10 + ["FRAGILE"] * 5 + ["CRISIS"] * 2
         eng = _build_engine(history)
         tm = fit_from_db(eng)
         assert tm is not None
-        assert tm.transitions_observed > 0
+        assert tm.states == REGIME_HISTORY_STATES
+        # Every consecutive pair counts: none is dropped as an unknown state.
+        assert tm.transitions_observed == len(history) - 1
+
+    def test_daily_job_logs_only_fields_the_matrix_has(self):
+        """The job had only ever seen None, so its log line's missing field went unnoticed."""
+        source = (_ROOT / "intelligence" / "scheduler.py").read_text(encoding="utf-8")
+        job = source.split("def _hmm_transition_matrix_daily()", 1)[1].split("\n    def ", 1)[0]
+        used = set(re.findall(r"\bmatrix\.(\w+)", job))
+        assert used and used <= set(TransitionMatrix.__dataclass_fields__)

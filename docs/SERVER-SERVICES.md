@@ -9,9 +9,9 @@ All services run on `grid-svr` (Tailscale: `100.75.185.36`, user: `grid`).
 1. **`verify`** (runs on GitHub-hosted `ubuntu-latest`): starts Postgres, runs
    `tests/test_api.py` and `tests/test_pit.py`.
 2. **`deploy`** (runs on the self-hosted `grid-svr` runner, only if `verify` passed or was
-   skipped): fetches `main` straight from GitHub and hard-resets
-   `/data/grid_v4/grid_release` to it, `pip install -r requirements.txt`, `cd pwa && npm ci
-   && npm run build`, then `alembic upgrade head`. It writes a systemd drop-in
+   skipped): builds the pushed commit in its own directory (`scripts/deploy_release_swap.sh`:
+   dependencies, `cd pwa && npm ci && npm run build`, `alembic upgrade head`) and points
+   `/data/grid_v4/grid_release` at it only when all of that succeeds. It writes a systemd drop-in
    (`/etc/systemd/system/grid-api.service.d/zz-release-worktree.conf`) pointing `grid-api`'s
    `WorkingDirectory` at `/data/grid_v4/grid_release` and restarts the service. It then
    verifies `/api/v1/system/health`, that the built PWA (`pwa_dist/assets/...`) is served,
@@ -27,10 +27,14 @@ debugging on the server).
 
 ## Deploy Path (grid-hermes)
 
-`grid-hermes` does **not** share the `grid-api` release tree, and
-`.github/workflows/deploy.yml` never touches it: that workflow hard-resets
-`/data/grid_v4/grid_release` and restarts `grid-api` only. So **merging to `main`
-does not deploy Hermes.**
+**A push to `main` deploys Hermes too.** After the API check passes,
+`.github/workflows/deploy.yml` points `grid-hermes` at `/data/grid_v4/grid_release`
+(the same `zz-release-worktree.conf` drop-in as `grid-api`), restarts it if it is active and
+enabled, and verifies the tree it runs. An operator's stop or disable is a hold and is left alone.
+
+**The rest of this section is history: how it worked before that step was added
+(#487 and #490 shipped without running; see the comment above "Restart grid-hermes" in
+the workflow).** Hermes then ran from its own checkout, and merging did not deploy it.
 
 Verified read-only on 2026-09-11 (ops-exec runs
 [34549441175](https://github.com/3pacs/GRID/actions/runs/34549441175) and
@@ -67,7 +71,7 @@ Hermes updates its own tree from inside its cycle via
 2. **A pulled tree is not a running tree.** The process imports its modules at
    start, so new code only takes effect on `systemctl restart grid-hermes`.
 
-**Getting a Hermes-side change live therefore takes an operator**, in this order:
+**Getting a Hermes-side change live therefore took an operator**, in this order:
 
 ```bash
 # 1. Reconcile the tree. This is an operator decision — the local commits and
@@ -198,11 +202,11 @@ the CLI prints a ready-to-paste retry line per failure. Because every insert is
 
 | # | Service | Port | Process | Location |
 |---|---------|------|---------|----------|
-| 1 | **PostgreSQL + TimescaleDB** | 5432 | Docker container `grid_db` | `~/grid_v4/grid_repo/grid/docker-compose.yml` |
+| 1 | **PostgreSQL 14** (no TimescaleDB) | 5432 | Host cluster `14/main`, database `griddb` | See [server-config.md](server-config.md), "Database". `docker-compose.yml` (`grid_db`, PostgreSQL 15 + TimescaleDB) is for local development |
 | 2 | **llama.cpp (Qwen3.8-27B, RTX 3090)** | 127.0.0.1:18081 | `grid-hermes-3090-oracle.service` (`llama-server`, CUDA) | `/data/fleet-software/llama.cpp/v0.4.0/build/bin/llama-server` (`100.75.185.36:8086` is `grid-oracle-forward-z4.socket`, a proxy to gridz4, not this GPU) |
 | 3 | **Crucix** | 3117 | Node.js app | `~/grid_v4/Crucix/` (has own `.env`) |
 | 4 | **GRID API (uvicorn)** | 8000 | `grid_venv-314/bin/python -m uvicorn api.main:app` | `/data/grid_v4/grid_release` (deployed tree — see [Deploy Pipeline](#deploy-pipeline-grid-api) below) |
-| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/home/grid/grid_v4/grid_repo` → `/data/grid_v4/grid_repo` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
+| 5 | **Hermes Operator** | — | `grid_venv-314/bin/python scripts/hermes_operator.py` | `/data/grid_v4/grid_release` (see [Deploy Path (grid-hermes)](#deploy-path-grid-hermes)) |
 | 6 | **Compute Coordinator** | 8100 | `uvicorn scripts.compute_coordinator:app` | `~/grid_v4/grid_repo/grid/` |
 | 7 | **Compute Worker** | — | `grid_venv-314/bin/python scripts/worker.py` | `~/grid_v4/grid_repo/grid/` |
 
@@ -482,9 +486,9 @@ item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the
 
 | Unit (`.service` + `.timer`) | Runs | When (New York time) |
 |---|---|---|
-| `grid-d1-edgar-poll` | `python -m ingestion.d1_forward.edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri |
+| `grid-d1-edgar-poll` | `python -m ingestion.d1_forward.edgar_collector_v2 poll` | every 15 min, 06:00–19:30, Mon–Fri |
 | `grid-d1-edgar-closing-poll` | the same poll (the session's scheduled run) | 19:45, Mon–Fri |
-| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday>` | 06:15, Tue–Sat |
+| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <yesterday>` | 06:15, Tue–Sat |
 | `grid-d1-price-capture` | `python -m ingestion.d1_forward.price_capture daily --scheduled` | 18:10 and 19:20, sessions only |
 | `grid-d1-universe-snapshot` (item 6) | `python -m ingestion.d1_forward.universe_run snapshot --session <today>` | 19:52, sessions only, after the closing poll has ended |
 | `grid-d1-universe-decide` (item 6) | `universe_run decide --session <today> --qualified <the record's versions>` | 20:01, sessions only, after the snapshot |

@@ -58,6 +58,8 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.altdata.verified_13f_filers import VERIFIED_FILERS
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # CONSTANTS
@@ -103,35 +105,43 @@ _DEFAULT_INFLUENCE: dict[str, float] = {
     "individual": 0.35,
 }
 
-# Top 13F filer CIKs (largest by AUM, publicly available from SEC EDGAR)
-# This list bootstraps institutional discovery; the system expands it from
-# actual 13F filings found in the database.
+# Rough assets under management of the large 13F filers that bootstrap
+# institutional discovery (the system expands it from the 13F filings found in
+# the database), by key in ``ingestion/altdata/verified_13f_filers.py``. CIKs
+# and names come only from that map: this module's own copy had 22 of its 25
+# managers under another manager's CIK or under one the map does not hold.
+_SEED_13F_AUM_USD: dict[str, int] = {
+    "berkshire_hathaway": 350_000_000_000,
+    "blackrock": 10_000_000_000_000,
+    "vanguard": 8_000_000_000_000,
+    "state_street": 4_000_000_000_000,
+    "bridgewater": 150_000_000_000,
+    "renaissance": 130_000_000_000,
+    "citadel": 60_000_000_000,
+    "millennium": 60_000_000_000,
+    "de_shaw": 55_000_000_000,
+    "aqr": 100_000_000_000,
+    "man_group": 70_000_000_000,
+    "elliott_management": 55_000_000_000,
+    "soros_fund": 25_000_000_000,
+    "tiger_global": 30_000_000_000,
+    "point72": 30_000_000_000,
+    "baupost": 25_000_000_000,
+    "viking_global": 30_000_000_000,
+    "capital_research_global": 2_500_000_000_000,
+    "wellington": 1_000_000_000_000,
+    "appaloosa": 13_000_000_000,
+    "lone_pine": 20_000_000_000,
+    "coatue": 20_000_000_000,
+}
+
+# Not seeded: Two Sigma Investments, FMR LLC and T. Rowe Price Associates. The
+# map holds a sister registrant of each (Two Sigma Advisers, FMR Co, T. Rowe
+# Price Investment Management), which is not proof of these ones' CIKs.
 _SEED_13F_FILERS: dict[str, dict[str, Any]] = {
-    "0001067983": {"name": "Berkshire Hathaway", "aum_est": 350_000_000_000},
-    "0001350694": {"name": "BlackRock", "aum_est": 10_000_000_000_000},
-    "0001061768": {"name": "Vanguard Group", "aum_est": 8_000_000_000_000},
-    "0001166559": {"name": "State Street Corp", "aum_est": 4_000_000_000_000},
-    "0001364742": {"name": "Bridgewater Associates", "aum_est": 150_000_000_000},
-    "0001037389": {"name": "Renaissance Technologies", "aum_est": 130_000_000_000},
-    "0001056728": {"name": "Citadel Advisors", "aum_est": 60_000_000_000},
-    "0001649339": {"name": "Millennium Management", "aum_est": 60_000_000_000},
-    "0001336528": {"name": "D.E. Shaw & Co", "aum_est": 55_000_000_000},
-    "0001159159": {"name": "Two Sigma Investments", "aum_est": 50_000_000_000},
-    "0001345471": {"name": "AQR Capital Management", "aum_est": 100_000_000_000},
-    "0001061165": {"name": "Man Group", "aum_est": 70_000_000_000},
-    "0000921669": {"name": "Elliott Management", "aum_est": 55_000_000_000},
-    "0001003935": {"name": "Soros Fund Management", "aum_est": 25_000_000_000},
-    "0001079114": {"name": "Tiger Global Management", "aum_est": 30_000_000_000},
-    "0001135730": {"name": "Point72 Asset Management", "aum_est": 30_000_000_000},
-    "0001045810": {"name": "Baupost Group", "aum_est": 25_000_000_000},
-    "0001543160": {"name": "Viking Global Investors", "aum_est": 30_000_000_000},
-    "0000315066": {"name": "Capital Research Global", "aum_est": 2_500_000_000_000},
-    "0000093751": {"name": "Fidelity (FMR LLC)", "aum_est": 4_500_000_000_000},
-    "0001037644": {"name": "T. Rowe Price Associates", "aum_est": 1_400_000_000_000},
-    "0000764180": {"name": "Wellington Management", "aum_est": 1_000_000_000_000},
-    "0001006438": {"name": "Appaloosa Management", "aum_est": 13_000_000_000},
-    "0001279708": {"name": "Lone Pine Capital", "aum_est": 20_000_000_000},
-    "0001535472": {"name": "Coatue Management", "aum_est": 20_000_000_000},
+    f.cik.zfill(10): {"name": f.display_name, "aum_est": _SEED_13F_AUM_USD[f.key]}
+    for f in VERIFIED_FILERS
+    if f.key in _SEED_13F_AUM_USD
 }
 
 
@@ -2364,7 +2374,7 @@ def batch_discover_insiders(engine: Engine, days_back: int = 365) -> dict:
 def discover_all_13f_filers(engine: Engine) -> dict:
     """Query EDGAR data for all 13F-HR filers — targeting ~5,000 institutions.
 
-    Expands beyond the 25 seed filers to capture every institutional investor
+    Expands beyond the seed filers to capture every institutional investor
     managing >$100M. Pulls from:
     1. The seed list (_SEED_13F_FILERS)
     2. All 13F: prefixed series in raw_series (no LIMIT cap)

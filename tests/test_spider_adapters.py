@@ -53,6 +53,45 @@ class TestSecCrossRefAdapter:
         )
         assert self._make().discover("Nobody", {}) == []
 
+    @patch("intelligence.spider.sources.sec_crossref.requests.get")
+    def test_target_hint_carries_the_identity_parsed_from_the_display_name(self, mock_get):
+        mock_get.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "hits": {"hits": [{
+                    "_source": {
+                        "form_type": "SC 13G",
+                        "entity_name": "iSHARES TRUST  (CIK 0001100663)",
+                        "display_names": [
+                            "CENOVUS ENERGY INC.  (CVE, CVE-PB)  (CIK 0001071297)",
+                            "SMITH JOHN A  (CIK 0000999999)",
+                            "Some Random Fund",
+                        ],
+                        "file_date": "2026-01-15",
+                    }
+                }]}
+            },
+        )
+        results = self._make().discover("Test Actor", {})
+        filing = {"form_type": "SC 13G", "filing_date": "2026-01-15"}
+        # The raw string stays the target name: the spider folds on it.
+        assert {r.target_name: r.target_hint for r in results} == {
+            "CENOVUS ENERGY INC.  (CVE, CVE-PB)  (CIK 0001071297)": {
+                **filing, "base_name": "CENOVUS ENERGY INC.", "is_person": False,
+                "cik": "0001071297", "tickers": ["CVE", "CVE-PB"],
+            },
+            "SMITH JOHN A  (CIK 0000999999)": {
+                **filing, "base_name": "SMITH JOHN A", "is_person": True, "cik": "0000999999",
+            },
+            "Some Random Fund": {
+                **filing, "base_name": "Some Random Fund", "is_person": False,
+            },
+            "iSHARES TRUST  (CIK 0001100663)": {
+                "form_type": "SC 13G", "base_name": "iSHARES TRUST", "is_person": False,
+                "cik": "0001100663",
+            },
+        }
+
 
 # ── ICIJ Offshore ──
 

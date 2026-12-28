@@ -264,6 +264,29 @@ def test_load_persisted_sectors_snapshot_seeds_stale_tier(monkeypatch):
     fake_store.get_latest.assert_called_once_with(flows_router._SECTOR_SNAPSHOT_CATEGORY, n=1)
 
 
+def test_a_seeded_snapshot_keeps_only_its_remaining_lifetime(monkeypatch):
+    """GR0213: an hour before the limit when seeded, it is gone an hour later, not six hours later."""
+    from utils import ttl_cache
+
+    clock = {"t": 5000.0}
+    monkeypatch.setattr(ttl_cache.time, "monotonic", lambda: clock["t"])
+    age = timedelta(seconds=flows_router._SECTOR_STALE_TTL - 3600)
+    fake_store = MagicMock()
+    fake_store.get_latest.return_value = [{"payload": {
+        "sectors": {"Energy": {"etf": "XLE"}},
+        "computed_at": (datetime.now(timezone.utc) - age).isoformat(),
+    }}]
+    monkeypatch.setattr("store.snapshots.AnalyticalSnapshotStore", lambda db_engine: fake_store)
+    monkeypatch.setattr(flows_router, "get_db_engine", lambda: MagicMock())
+
+    flows_router._load_persisted_sectors_snapshot()
+
+    clock["t"] += 3500
+    assert flows_router._sector_stale_cache.get(flows_router._SECTOR_CACHE_KEY) is not None
+    clock["t"] += 200
+    assert flows_router._sector_stale_cache.get(flows_router._SECTOR_CACHE_KEY) is None
+
+
 def test_load_persisted_sectors_snapshot_skips_when_older_than_stale_ttl(monkeypatch):
     """A days-old persisted snapshot must never be seeded as merely 'stale'
     with no indication of its true age — skip it outright."""

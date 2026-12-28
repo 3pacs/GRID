@@ -1,9 +1,9 @@
 # TEMPLATE — NOT INSTALLED BY ANY CODE PATH, CI JOB OR DEPLOY WORKFLOW. A proposal for plan §6 item 4 (GRID #1129):
 # installing it is the owner's approval. Runbook and open notes: docs/research/d1-forward-timers-v0.md.
 #
-# Forward D1, producer 1 (d1-edgar-collector-v1): one poll of EDGAR's latest-filings feed. It stores every new 8-K
+# Forward D1, producer 1 (d1-edgar-collector-v2): one poll of EDGAR's latest-filings feed. It stores every new 8-K
 # and venue form into d1_edgar_filings as grid_d1_writer, with receipts, and appends to its hash-chained run record
-# under GRID_D1_RUN_DIR (raw bytes gzipped under edgar_collector/raw/). docs/research/d1-forward-producers-v0.md §2.
+# under GRID_D1_RUN_DIR (raw bytes gzipped under edgar_collector/raw/). docs/research/d1-forward-producers-v0.md §2 and §2.1.
 #
 # The regular polls, every 15 minutes 06:00–19:30 ET on weekdays. The 19:45 closing poll is its own unit
 # (grid-d1-edgar-closing-poll), so a slow 19:30 poll cannot swallow its trigger. All three collector units share
@@ -26,7 +26,7 @@
 # Stop a run now:    sudo systemctl stop grid-d1-edgar-poll.service
 #   A poll killed after it read the feed reads STOPPED, and is a gap: the session it covers is not OK.
 [Unit]
-Description=GRID forward D1 EDGAR collector: poll (d1-edgar-collector-v1)
+Description=GRID forward D1 EDGAR collector: poll (d1-edgar-collector-v2)
 Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
 After=network-online.target postgresql.service
 Wants=network-online.target
@@ -43,8 +43,8 @@ UMask=0077
 ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
     && /usr/bin/git diff --quiet HEAD -- \
     && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
-    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v1 \
-    && exec /usr/bin/flock -n -E 75 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector poll'
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v2 \
+    && exec /usr/bin/flock -n -E 75 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector_v2 poll'
 SuccessExitStatus=75
 TimeoutStartSec=30min
 StandardOutput=journal

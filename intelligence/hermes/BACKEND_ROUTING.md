@@ -39,6 +39,7 @@ HERMES_DAILY_SPEND_CAP_USD=5.00     # the cap only applies to the openai backend
 
 ## Notes
 
+- **Name:** this package is GRID's own analyst bridge, not NousResearch's `hermes-agent`. It does not import, vendor or depend on it, so a `hermes-agent` search result, issue or advisory does not apply here. NousResearch appears in this repo in two other places only: `oracle/trace_evolver.py` follows a pattern from their `hermes-agent-self-evolution`, and `scripts/build_llamacpp.sh` and `scripts/start_llamacpp.sh` suggest a Hermes-3 model download.
 - The **`GRID_ALLOW_PAID_LLM` gate** (in `config.load_hermes_config`) zeroes the openai-backend key unless explicitly opted in — so a stray `OPENAI_API_KEY` in the env can't silently start billing through the bridge. The `codex` backend is subscription-based and unaffected by this gate. The spend cap (`HERMES_DAILY_SPEND_CAP_USD`) and `SpendLedger` likewise apply only to the `openai` backend.
 - `HermesAgent` always falls back to the local REASON-tier analyst on `None` from either cloud backend, so a throttle or outage degrades to local rather than failing the run.
 - Provider/policy facts above were current as of **2026-06-21**; re-check the Codex rate card before relying on subscription headroom for anything unattended.

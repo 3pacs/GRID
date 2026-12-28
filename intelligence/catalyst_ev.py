@@ -724,7 +724,8 @@ _CATALYST_NAMES_SQL = text(
            ts.market_cap_mm,
            ts.cash_runway_months,
            tc.raw_json #> '{protocolSection,designModule,phases}',
-           tc.raw_json #> '{protocolSection,conditionsModule,conditions}'
+           tc.raw_json #> '{protocolSection,conditionsModule,conditions}',
+           tc.parsed_at
     FROM catalyst_calendar cc
     LEFT JOIN trial_signals ts
            ON ts.ticker = cc.ticker
@@ -902,9 +903,31 @@ def _load_catalyst_names(
                 "signal_type": (str(row[9]).strip().upper() if row[9] else None),
                 "market_cap_mm": _finite(row[10]),
                 "trial_runway_months": _finite(row[11]),
+                "trial_cache_parsed_at": row[14] if len(row) > 14 else None,
             }
         )
     return out
+
+
+def _trial_cache_note(catalysts: Sequence[dict[str, Any]]) -> str:
+    """How old the joined ``trial_cache`` rows are.
+
+    The ingestor gives each row a 24 h ``expires_at``, but the board's join
+    ignores it, so a stopped ingestor would otherwise keep serving old phases
+    with nothing on the board to show it.
+    """
+    parsed = [
+        c["trial_cache_parsed_at"]
+        for c in catalysts
+        if isinstance(c.get("trial_cache_parsed_at"), datetime)
+    ]
+    if not parsed:
+        return "trial_cache: no row joined to any catalyst, so no fetch age to report"
+    return (
+        f"trial_cache: {len(parsed)} of {len(catalysts)} catalysts joined a ct.gov row; "
+        f"oldest fetched {min(parsed).isoformat()}, newest {max(parsed).isoformat()} — rows "
+        "expire after 24 h, but this board still reads an expired one"
+    )
 
 
 def _load_profiles(engine: Engine, as_of: date) -> dict[str, dict[str, Any]]:
@@ -1118,6 +1141,7 @@ def build_catalyst_board(
             f"registry (trial_cache), {len(catalysts) - scored - registry} with none — the last "
             "group is unranked (no_trial_evidence), never scored on the default base rate"
         )
+        notes.append(_trial_cache_note(catalysts))
 
     ranked: list[dict[str, Any]] = []
     unranked: list[dict[str, Any]] = []

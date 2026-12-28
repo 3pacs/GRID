@@ -1,9 +1,12 @@
 # GRID — Claude Code Guidelines
 
-Read `AGENTS.md` first for shared agent instructions. Historical session entries
-are preserved in `docs/agent-history/AGENTS-legacy-20261125.md`; current task
-coordination is one file per pull request under `.coordination/` (rule in
-`AGENTS.md`, "Deployment and handoff"). `.coordination.md` is frozen history.
+@AGENTS.md
+
+The line above loads the shared agent instructions (`AGENTS.md`) into every Claude
+session; they apply together with this file. Historical session entries are preserved
+in `docs/agent-history/AGENTS-legacy-20261125.md`; current task coordination is one
+file per pull request under `.coordination/` (rule in `AGENTS.md`, "Deployment and
+handoff"). `.coordination.md` is frozen history.
 
 This file is the **always-on core**: identity, standing rules, non-negotiable guardrails,
 and a load-on-demand index. Heavy reference material lives in `docs/reference/` and is
@@ -74,7 +77,7 @@ This enforces grep-before-create discipline and prevents the duplication documen
 
 ## Tech Stack
 
-- **Backend:** Python 3.11+, [[FastAPI]], [[SQLAlchemy]] 2.0, [[PostgreSQL]] + [[TimescaleDB]] (production griddb is PostgreSQL 14; CI tests 14 and 15)
+- **Backend:** Python 3.11+, [[FastAPI]], [[SQLAlchemy]] 2.0, [[PostgreSQL]] (production griddb is PostgreSQL 14 without [[TimescaleDB]]; CI tests 14 and 15; the Docker dev database is 15 + TimescaleDB)
 - **Frontend:** React 18, Vite, [[Zustand]], served as PWA from [[FastAPI]]
 - **LLM:** Local Qwen 3.8 27B on GPU (topology from the 2026-11-05 fleet audit; routing
   changed 2026-11-06). **gridz4** llama-server `Qwen3.8-27B-Q4_K_M` on `gridz4:8080`
@@ -241,3 +244,4 @@ Read the matching file only when the task calls for it — keep this core file l
 | Proving what the Research Desk's sources said when read after a session close (leads, declared tests, factory ledger) | `docs/reference/DESK_SOURCE_RECEIPTS.md` (+ `intelligence/desk_source_receipts.py`) |
 | Writing or reading the daily desk brief (pre-open and post-close: market state, calendar, trials' counts toward their looks, data problems) | `docs/reference/DESK_BRIEF.md` (+ `analysis/desk_brief.py`, `analysis/desk_brief_sources.py`, `config/desk_brief_sources.json`) |
 | Publishing GRID's trading-day state to the vault for the owner's morning brief (Oracle forecasts and abstentions, levels, health; schwab-private labelling) | `docs/reference/DAILY_LAYOUT.md` (+ `analysis/daily_layout.py`, `scripts/daily_layout.py`) |
+| Building the 24/7 setup-hunting agents (the `setup-candidate/1` format, the paced subscription-CLI runner for Haiku/Gemini/Luna, kill switch, run ledger) | `docs/reference/SETUP_AGENTS.md` (+ `intelligence/setup_agents/`) |

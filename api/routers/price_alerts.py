@@ -189,18 +189,17 @@ def create_alert(req: AlertCreate, token: str = Depends(require_auth)) -> dict:
 def list_alerts(token: str = Depends(require_auth)) -> dict:
     """Active alerts + recently triggered ones for the current user."""
     owner = _user_id_from_token(token) or "dad"
-    cols = ["id", "ticker", "direction", "threshold", "note", "active",
-            "created_at", "triggered_at", "last_price", "price_at_create"]
     try:
         engine = get_db_engine()
         ensure_alerts_table(engine)
         with engine.connect() as conn:
             rows = conn.execute(text(
-                f"SELECT {', '.join(cols)} FROM sd_price_alerts "
+                "SELECT id, ticker, direction, threshold, note, active, "
+                "created_at, triggered_at, last_price, price_at_create FROM sd_price_alerts "
                 "WHERE owner = :o AND (active = true OR triggered_at > now() - interval '7 days') "
                 "ORDER BY active DESC, COALESCE(triggered_at, created_at) DESC LIMIT 100"
             ), {"o": owner}).fetchall()
-        return {"alerts": [dict(zip(cols, r)) for r in rows]}
+        return {"alerts": [dict(r._mapping) for r in rows]}
     except Exception as exc:
         return {"alerts": [], "error": str(exc)}
 

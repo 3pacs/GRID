@@ -39,6 +39,11 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      # Only for scripts/source_grid_env.sh; the phases work on the server's own trees.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Phase 0 — inventory (read-only)
         shell: bash
         run: |
@@ -186,9 +191,7 @@ jobs:
         run: |
           set +e
           # GRID .env lives next to config.py in the tree the services run from; the runner shell has none.
-          for f in "$RELEASE/.env" "$HERMES_TREE/.env" "$HERMES_TREE/grid/.env" /data/grid_v4/astrogrid_dedup/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh" /data/grid_v4/astrogrid_dedup/.env
           {
             echo "## Phase 4 — restart + smoke"
             echo '```'
@@ -218,9 +221,7 @@ jobs:
         run: |
           set +e
           # GRID .env lives next to config.py in the tree the services run from; the runner shell has none.
-          for f in "$RELEASE/.env" "$HERMES_TREE/.env" "$HERMES_TREE/grid/.env" /data/grid_v4/astrogrid_dedup/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh" /data/grid_v4/astrogrid_dedup/.env
           cd "$RELEASE"
           {
             echo "## Phase 5 — jobs"
@@ -261,9 +262,7 @@ jobs:
         run: |
           set +e
           # GRID .env lives next to config.py in the tree the services run from; the runner shell has none.
-          for f in "$RELEASE/.env" "$HERMES_TREE/.env" "$HERMES_TREE/grid/.env" /data/grid_v4/astrogrid_dedup/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh" /data/grid_v4/astrogrid_dedup/.env
           cd "$RELEASE"
           {
             echo "## Phase 6 — email"
@@ -297,9 +296,7 @@ jobs:
         run: |
           set +e
           # GRID .env lives next to config.py in the tree the services run from; the runner shell has none.
-          for f in "$RELEASE/.env" "$HERMES_TREE/.env" "$HERMES_TREE/grid/.env" /data/grid_v4/astrogrid_dedup/.env; do
-            if [ -f "$f" ]; then set -a; . "$f"; set +a; echo "(env sourced from $f)"; break; fi
-          done
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh" /data/grid_v4/astrogrid_dedup/.env
           cd "$RELEASE"
           pg() {
             if sudo -n -u postgres psql griddb -c "select 1" >/dev/null 2>&1; then sudo -n -u postgres psql griddb "$@"

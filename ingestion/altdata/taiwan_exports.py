@@ -64,7 +64,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 # ---------------------------------------------------------------------------
@@ -256,10 +256,8 @@ class TaiwanExportsPuller(BasePuller):
             try:
                 raw_rows = self._fetch_fred_series(series_id)
             except Exception as exc:  # noqa: BLE001 — graceful degradation
-                log.warning(
-                    "TaiwanExports: FRED {sid} failed: {e}",
-                    sid=series_id,
-                    e=str(exc),
+                log_fred_series_failure(
+                    self.SOURCE_NAME, "goods_exports", series_id, exc
                 )
                 continue
 

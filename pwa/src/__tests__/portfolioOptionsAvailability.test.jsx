@@ -80,6 +80,36 @@ describe('portfolio options availability', () => {
         expect(screen.getByText('1W / 1L')).toBeInTheDocument();
     });
 
+    it('shows -- and the reason for figures GRID does not hold, never $0 or a beta label (GR0088)', async () => {
+        api.getPortfolio.mockResolvedValue({
+            ...basePortfolio,
+            total_value: null, total_value_reason: 'GRID stores no position sizes for watchlist names',
+            total_pnl_1d: null, total_pnl_1d_pct: -0.0125, total_pnl_1d_pct_reason: null,
+            total_pnl_1m: null, total_pnl_1m_reason: 'no 1-month return is loaded',
+            positions: [{ ticker: 'AAA', price: 10, change_1d: 0.01, weight: 1, sector: 'Technology' }],
+            risk_metrics: {
+                concentration_top3: 1, beta_weighted: null, beta_weighted_reason: 'no measured beta per name',
+                sector_diversification_score: 0,
+            },
+            options_pnl: null,
+        });
+        render(<Portfolio />);
+        expect(await screen.findByText('GRID stores no position sizes for watchlist names')).toBeInTheDocument();
+        expect(screen.getByText('no 1-month return is loaded')).toBeInTheDocument();
+        expect(screen.getByText('no measured beta per name')).toBeInTheDocument();
+        expect(screen.getByText('-1.25%')).toBeInTheDocument();
+        expect(document.body.textContent).not.toMatch(/\$|\+--|moderate|defensive|aggressive/);
+    });
+
+    it('gives the reason when the 1-day return is not measured for every name', async () => {
+        api.getPortfolio.mockResolvedValue({
+            ...basePortfolio, total_pnl_1d_pct: null,
+            total_pnl_1d_pct_reason: '1 of 2 names have no 1-day change', options_pnl: null,
+        });
+        render(<Portfolio />);
+        expect(await screen.findByText('1 of 2 names have no 1-day change')).toBeInTheDocument();
+    });
+
     it('optionsWinRate is null for 0/0 and for missing counts', () => {
         expect(optionsWinRate(0, 0)).toBeNull();
         expect(optionsWinRate(null, null)).toBeNull();

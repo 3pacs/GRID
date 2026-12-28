@@ -36,7 +36,7 @@ import requests
 from loguru import logger as log
 from sqlalchemy import text
 
-from ingestion.base import BasePuller
+from ingestion.base import BasePuller, log_fred_series_failure
 
 
 # ── Core MMF series ───────────────────────────────────────────────────────
@@ -96,8 +96,9 @@ class MMFCompositionPuller(BasePuller):
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:  # noqa: BLE001
-            log.warning("mmf_composition fetch failed {c}: {e}",
-                        c=fred_code, e=str(exc))
+            log_fred_series_failure(
+                self.SOURCE_NAME, MMF_SERIES.get(fred_code, fred_code), fred_code, exc,
+            )
             return []
         rows: list[MMFRow] = []
         for obs in payload.get("observations", []):

@@ -73,6 +73,13 @@ def test_default_is_today_and_unchanged(runner, monkeypatch):
     assert fake.call_args.kwargs["target_date"] == date.today()
 
 
+def test_a_failed_save_fails_the_run(runner, monkeypatch, capsys):
+    fake = MagicMock(return_value={"date": "x", "saved": False, "error": "not saved to the database"})
+    monkeypatch.setattr("intelligence.market_diary.write_diary_entry", fake)
+    assert runner.main(["--json"], engine=object()) == 1
+    assert "not saved to the database" in capsys.readouterr().err
+
+
 def test_templates_wire_previous_session():
     root = Path(__file__).resolve().parent.parent / "deploy" / "systemd"
     svc = (root / "grid-market-diary.service.template").read_text()

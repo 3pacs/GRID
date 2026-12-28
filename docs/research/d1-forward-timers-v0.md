@@ -20,9 +20,9 @@ that still name `/usr/bin/python3`).
 
 | Unit (`.service` + `.timer`) | Command | When (New York time) | `Persistent` | `AccuracySec` | `TimeoutStartSec` |
 |---|---|---|---|---|---|
-| `grid-d1-edgar-poll` | `edgar_collector poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
-| `grid-d1-edgar-closing-poll` | `edgar_collector poll` | 19:45, Mon–Fri | true | 1s | 30min |
-| `grid-d1-edgar-reconcile` | `edgar_collector reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
+| `grid-d1-edgar-poll` | `edgar_collector_v2 poll` | every 15 min, 06:00–19:30, Mon–Fri | false | 1s | 30min |
+| `grid-d1-edgar-closing-poll` | `edgar_collector_v2 poll` | 19:45, Mon–Fri | true | 1s | 30min |
+| `grid-d1-edgar-reconcile` | `edgar_collector_v2 reconcile --date <yesterday, ET>` | 06:15, Tue–Sat | true | 1min | 90min |
 | `grid-d1-price-capture` | `price_capture daily --scheduled` | 18:10 and 19:20, on sessions | false | 1s | 110min |
 | `grid-d1-universe-snapshot` | `universe_run snapshot --session <today, ET>` | 19:52, on sessions, after the closing poll has ended | false | 1s | 30min |
 | `grid-d1-universe-decide` | `universe_run decide --session <today, ET> --qualified <the record's versions>` | 20:01, on sessions, after the snapshot (and any capture still running) | false | 1s | 90min |
@@ -60,7 +60,7 @@ follow DST without edits. (`tests/test_d1_forward_timers.py` checks every elapse
     systemd treats an `ExecCondition` exit of 1–254 as "skip" and 255 as a failure.
 
   The collector polls every weekday, holidays included, because EDGAR is open on some market holidays.
-- **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (HTTP 404), which is expected.
+- **Reconcile runs Tuesday to Saturday.** EDGAR publishes a daily form index for business days only. A federal holiday's reconcile ends `FAILED` (the SEC answers HTTP 403, not 404, for an index it never published), which is expected. When the market is open that day, the morning check knows it (§11).
 - **Timeouts** are sized to the run, never to the next trigger:
   - A killed poll is worse than a slow one: a poll stopped after reading the feed is a gap, and fails the session.
   - A capture takes about 40–60 minutes (#1699 note 1). If the 18:10 run is still going at 19:20, systemd drops that trigger, and the next scheduled run retries.
@@ -177,7 +177,7 @@ env file, and created nothing new. The steps stay here for a reinstall.
      -p Environment=PYTHONPATH=/data/grid_v4/grid_release -p Environment=PYTHONUNBUFFERED=1 -p UMask=0077 \
      /data/grid_v4/grid_venv-314/bin/python -m "$@"; }
    d1run ingestion.d1_forward.qualified_versions check      # every entry stands, no mismatch
-   d1run ingestion.d1_forward.qualified_versions versions   # names d1-edgar-collector-v1 and d1-price-capture-v1 (item 6: and d1-universe-run-v2)
+   d1run ingestion.d1_forward.qualified_versions versions   # names d1-edgar-collector-v2 and d1-price-capture-v1 (item 6: and d1-universe-run-v2)
    ```
 4. **Copy the templates of the approved item only** (N2 of the #1709 review: installing a unit is the approval).
    Item 4, the collector:
@@ -229,7 +229,7 @@ env file, and created nothing new. The steps stay here for a reinstall.
   import json, pathlib, subprocess
   rec = json.loads(pathlib.Path("/data/grid_v4/grid_release/docs/research/d1-qualified-versions.json").read_text())
   head = subprocess.run(["git", "-C", "/data/grid_v4/grid_release", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-  for producer, version in (("edgar_collector", "d1-edgar-collector-v1"), ("price_capture", "d1-price-capture-v1"),
+  for producer, version in (("edgar_collector", "d1-edgar-collector-v2"), ("price_capture", "d1-price-capture-v1"),
                             ("universe_run", "d1-universe-run-v2")):
       files = sorted(pathlib.Path("/data/grid_v4/d1-forward", producer).glob("runs-*.jsonl"))
       starts = [json.loads(l) for f in files for l in f.read_text().splitlines() if '"kind":"run_start"' in l]
@@ -287,6 +287,23 @@ A session whose collector runs stopped reads `NOT_RUN` or `FAILED`, and its late
 conservative reading, and it is on record. Item 6 alone rolls back with the last two names only; a session after
 it has no snapshot and no decision log, which the run record shows.
 
+### 5.1 Switching the collector units to `d1-edgar-collector-v2`
+
+v2 (`docs/research/d1-forward-producers-v0.md` §2.1) is v1 plus one path for an index-headers page whose acceptance
+is empty. It shares v1's run record, lock and high-water mark, so the switch needs no state change: the first v2 poll
+reads back from v1's mark, and ruling (c) reads v1's and v2's polls as one stream. Only after v2's record entry is on
+`main` and deployed (each unit's gate refuses an unrecorded version, so a unit switched early only fails visibly):
+1. Check the release tree: `d1run ingestion.d1_forward.qualified_versions versions` names `d1-edgar-collector-v2`.
+2. Copy the three switched services only (`grid-d1-edgar-{poll,closing-poll,reconcile}.service.template`, as in
+   step 4); the timers do not change. Then `sudo systemctl daemon-reload`. Do it outside 19:30–20:05 New York time,
+   so no closing poll straddles the switch.
+3. The next poll's `run_start` shows `producer_version: d1-edgar-collector-v2` and its `files_sha256` equal to the
+   v2 entry's `named_files` (the check above, with the v2 pair). `edgar_collector status --session <S>` reads `OK`
+   after the 19:45 poll.
+
+To go back, copy the v1 templates from the commit before the switch and reload: v1 continues v2's mark the same way.
+v1's entry stays in the record, so its rows and receipts stay accepted.
+
 ## 6. The one-time warm-up (item 5, an operator command, not a timer)
 
 Rule 9 needs 60 stored bars before A, and the volatility window needs more. The warm-up loads each candidate's
@@ -330,7 +347,7 @@ With `d1run` from §5 step 3:
 - `d1run ingestion.d1_forward.edgar_collector status --session <S>`: S's scheduled collector run (ruling (c)).
 - `d1run ingestion.d1_forward.price_capture matured --exit-session <X>`: the capture that matures X (rule 7).
 - `d1run ingestion.d1_forward.<producer> verify-records`: the run-record chains.
-- **A missed reconcile (writes):** `d1run ingestion.d1_forward.edgar_collector reconcile --date <YYYY-MM-DD>`. It is never a scheduled run.
+- **A missed reconcile (writes):** `d1run ingestion.d1_forward.edgar_collector_v2 reconcile --date <YYYY-MM-DD>`, the version the units run. It is never a scheduled run.
 - **Never** `systemctl start grid-d1-price-capture.service` (it is refused: `RefuseManualStart=yes`), and **never** `price_capture daily --scheduled` by hand. A hand capture, if ever needed, is `daily` without `--scheduled` (it stores bars and matures nothing).
 - `d1run ingestion.d1_forward.universe_run verify-records`: the universe run's chain.
 - **A missed or failed decide (writes a run record):** after D, `d1run ingestion.d1_forward.universe_run decide --session <S> --qualified "$(d1run ingestion.d1_forward.qualified_versions versions)"`, with **no `--rerun`**. It replays at C = D, so it is valid whenever it runs; if no earlier decide ended `OK`, its first `OK` run is S's decision log. It refuses (exit 1) if S already has its log.
@@ -515,6 +532,22 @@ It checks the previous weekday S (Friday, on a Monday). If S is not a regular se
 | 6 | `systemctl list-units 'grid-d1-*' --state=failed` | any failed unit, the check's own excepted |
 | 7 | the reconcile of S's calendar day | none ended `OK` or `PARTIAL`. Its `missed_by_polls` is logged |
 | 8 | the size of each producer's `raw/` (as `du` counts it) | never: logged for the §4 size check |
+
+**EDGAR closed on a trading day.** Federal offices can be closed by executive order while the market trades, as on
+2026-12-24. The SEC then publishes no daily form index, so the reconcile ends `FAILED` and its unit reads failed.
+Checks 6 and 7 do not go red for that when all of this holds:
+- the SEC announced the closure: the day is in the check's own list (`EDGAR_CLOSED`), with the announcement's URL;
+- the reconcile's only failure is that day's own index URL, refused with HTTP 403 or 404;
+- no reconcile started after it;
+- the session's collector status is `OK`;
+- nothing recorded is dated on that day: no feed entry or high-water mark a poll recorded, and no fetched filing's
+  acceptance;
+- for check 6, the unit's last invocation exited 2 and printed that same run's id in its journal.
+
+The line says `nothing to reconcile: EDGAR closed, as the SEC announced`. Anything less stays red, a closure nobody
+entered included. Add a trading day to the list in a reviewed change, after reading the SEC's announcement. EDGAR is
+also closed on Columbus Day and Veterans Day, when the market trades: the next are 2027-10-11 and 2027-11-11, to enter
+once the SEC's 2027 calendar lists them. The reconcile unit still reads failed until its next good run.
 
 **It is not a producer, and it reads only.** Every check reads the producers' run records under the run directory,
 through the functions their own CLIs call. It reads no database, takes no producer lock and writes no producer record,

@@ -1,7 +1,7 @@
 # TEMPLATE — NOT INSTALLED BY ANY CODE PATH, CI JOB OR DEPLOY WORKFLOW. A proposal for plan §6 item 4 (GRID #1129):
 # installing it is the owner's approval. Runbook and open notes: docs/research/d1-forward-timers-v0.md.
 #
-# Forward D1, producer 1 (d1-edgar-collector-v1): reconcile the previous New York calendar day against EDGAR's
+# Forward D1, producer 1 (d1-edgar-collector-v2): reconcile the previous New York calendar day against EDGAR's
 # daily form index. Any collected filing the polls missed is stored (late under rule 3) and recorded as
 # missed_by_polls. A reconcile run is never a session's scheduled collector run (ruling (c)). It waits up to 30
 # minutes for the shared collector lock, so it never runs beside a poll.
@@ -24,7 +24,7 @@
 # Stop the schedule: sudo systemctl disable --now grid-d1-edgar-reconcile.timer   (a run already going is left to finish)
 # Stop a run now:    sudo systemctl stop grid-d1-edgar-reconcile.service
 [Unit]
-Description=GRID forward D1 EDGAR collector: reconcile the previous day (d1-edgar-collector-v1)
+Description=GRID forward D1 EDGAR collector: reconcile the previous day (d1-edgar-collector-v2)
 Documentation=file:///data/grid_v4/grid_release/docs/research/d1-forward-timers-v0.md
 After=network-online.target postgresql.service
 Wants=network-online.target
@@ -41,8 +41,8 @@ UMask=0077
 ExecStart=/bin/sh -c 'R=$$(/usr/bin/readlink -f /data/grid_v4/grid_release) && cd "$$R" && export PYTHONPATH="$$R" \
     && /usr/bin/git diff --quiet HEAD -- \
     && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions check \
-    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v1 \
-    && exec /usr/bin/flock -w 1800 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector reconcile --date "$$(TZ=America/New_York /usr/bin/date -d yesterday -I)"'
+    && /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.qualified_versions versions | /usr/bin/grep -qw d1-edgar-collector-v2 \
+    && exec /usr/bin/flock -w 1800 /tmp/grid-d1-edgar-collector.lock /data/grid_v4/grid_venv-314/bin/python -m ingestion.d1_forward.edgar_collector_v2 reconcile --date "$$(TZ=America/New_York /usr/bin/date -d yesterday -I)"'
 TimeoutStartSec=90min
 Nice=10
 StandardOutput=journal

@@ -43,7 +43,7 @@ Autonomous daemon running every 5 minutes (300s cycle):
 
 1. **Health Monitor** — checks DB, data freshness, LLM availability
 2. **Pull Fixer** — detects failed pulls, diagnoses, retries (max 3x)
-3. **Pipeline Runner** — runs full pipeline on schedule (every 6h)
+3. **Pipeline Runner** — runs the full pipeline when self-diagnostics issues `RUN_PIPELINE` (no fixed schedule)
 4. **Data Gatherer** — fills historical gaps
 5. **Autoresearch** — generates hypotheses when healthy
 6. **Self-Diagnostics** — reads own error logs, proposes fixes
@@ -51,7 +51,6 @@ Autonomous daemon running every 5 minutes (300s cycle):
 **[[Hermes Scheduler|Hermes]] Configuration:**
 - `CYCLE_INTERVAL_SECONDS = 300` (5 min between cycles)
 - `CYCLE_TIMEOUT_SECONDS = 900` (15 min max per cycle)
-- `PIPELINE_INTERVAL_HOURS = 6`
 - `DATA_FRESHNESS_THRESHOLD_HOURS = 26`
 - `MAX_PULL_RETRIES = 3`
 - `SOURCE_COOLDOWN_MINUTES = 30`

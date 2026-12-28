@@ -23,6 +23,7 @@ import { api } from '../api.js';
 
 vi.mock('../api.js', () => ({
     api: {
+        getSnapshotCategories: vi.fn(),
         getSnapshotLatest: vi.fn(),
         getSnapshotHistory: vi.fn(),
         compareSnapshots: vi.fn(),
@@ -40,8 +41,15 @@ const SNAP_B = {
     payload: { silhouette_score: 0.48, n_clusters: 5 },
 };
 
+const categoryList = (...names) => ({
+    entries: names.map(category => ({ category, snapshot_count: 1, latest_snapshot_date: '2026-09-11' })),
+    total: names.length, limit: 500, offset: 0, has_more: false,
+});
+
 describe('Snapshots list handling per the real API contract', () => {
     beforeEach(() => {
+        api.getSnapshotCategories.mockReset();
+        api.getSnapshotCategories.mockResolvedValue(categoryList('clustering', 'orthogonality'));
         api.getSnapshotLatest.mockReset();
         api.getSnapshotHistory.mockReset();
         api.compareSnapshots.mockReset();
@@ -212,5 +220,81 @@ describe('Snapshots list handling per the real API contract', () => {
             expect(screen.getAllByText('Snapshots unavailable: the server sent an unreadable response.').length).toBeGreaterThan(0);
         });
         expect(screen.queryByText('Snapshots unavailable: the server answered with status 200.')).not.toBeInTheDocument();
+    });
+});
+
+// The view used to hardcode eight categories, so every other one written to
+// analytical_snapshots could not be opened.
+describe('Snapshots categories come from GET /snapshots/categories', () => {
+    beforeEach(() => {
+        api.getSnapshotCategories.mockReset();
+        api.getSnapshotLatest.mockReset();
+        api.getSnapshotHistory.mockReset();
+        api.getSnapshotLatest.mockResolvedValue([]);
+        api.getSnapshotHistory.mockResolvedValue([]);
+    });
+
+    it('offers the categories the server reports and opens one of them', async () => {
+        api.getSnapshotCategories.mockResolvedValue(categoryList('alpha101', 'clustering', 'sector_flows'));
+
+        render(<Snapshots />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'sector flows' }));
+
+        expect(await screen.findByText('No snapshots found for sector flows')).toBeInTheDocument();
+        expect(api.getSnapshotHistory).toHaveBeenLastCalledWith('sector_flows');
+        expect(screen.getByRole('button', { name: 'alpha101' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'options scan' })).not.toBeInTheDocument();
+    });
+
+    it('opens the first reported category when the default has no snapshots, ignoring the late first load', async () => {
+        let resolveFirst;
+        api.getSnapshotCategories.mockResolvedValue(categoryList('alpha101'));
+        api.getSnapshotLatest.mockImplementation((category) => (category === 'clustering'
+            ? new Promise((resolve) => { resolveFirst = resolve; }) : Promise.resolve([SNAP_B])));
+        api.getSnapshotHistory.mockImplementation((category) => Promise.resolve(category === 'clustering' ? [SNAP_A] : [SNAP_B]));
+
+        render(<Snapshots />);
+
+        expect((await screen.findAllByText('2026-09-11 12:00:00')).length).toBe(2);
+        resolveFirst([SNAP_A]);
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+        expect(screen.queryByText('2026-09-10 12:00:00')).not.toBeInTheDocument();
+    });
+
+    it('says the list failed, keeps the core categories usable, and retries', async () => {
+        api.getSnapshotCategories.mockResolvedValueOnce({ error: true, status: 503, message: 'snapshot_store_unavailable' });
+
+        render(<Snapshots />);
+
+        expect(await screen.findByText('Category list unavailable')).toBeInTheDocument();
+        expect(screen.getByText('Only the core pipeline categories are shown: the server answered with status 503.')).toBeInTheDocument();
+        expect(screen.queryByText(/snapshot_store_unavailable/)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'options scan' })).toBeInTheDocument();
+
+        api.getSnapshotCategories.mockResolvedValueOnce(categoryList('clustering', 'sector_flows'));
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        expect(await screen.findByRole('button', { name: 'sector flows' })).toBeInTheDocument();
+        expect(screen.queryByText('Category list unavailable')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'options scan' })).not.toBeInTheDocument();
+    });
+
+    it('reports a body with no entries list as unreadable, not as an empty list', async () => {
+        api.getSnapshotCategories.mockResolvedValue({ weird: 'shape' });
+
+        render(<Snapshots />);
+
+        expect(await screen.findByText('Only the core pipeline categories are shown: the server sent an unreadable response.')).toBeInTheDocument();
+        expect(screen.queryByText('No snapshot categories recorded yet')).not.toBeInTheDocument();
+    });
+
+    it('says so when the server has no categories yet', async () => {
+        api.getSnapshotCategories.mockResolvedValue(categoryList());
+
+        render(<Snapshots />);
+
+        expect(await screen.findByText('No snapshot categories recorded yet')).toBeInTheDocument();
+        expect(screen.queryByText('Category list unavailable')).not.toBeInTheDocument();
     });
 });

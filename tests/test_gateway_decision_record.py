@@ -559,6 +559,12 @@ def test_every_production_caller_labels_its_decisions() -> None:
     assert kw["caller"].value == gdr.CALLER_API_TOP  # type: ignore[attr-defined]
     ((_, kw),) = _calls("intelligence/scheduler.py", "rank_universe")
     assert "caller" not in kw
+    # The ranker's own CLI is labelled apart from the weekly sweep.
+    ((_, kw),) = _calls("intelligence/universe_ranker.py", "rank_universe")
+    assert isinstance(kw["caller"], ast.Name) and kw["caller"].id == "CALLER_UNIVERSE_RANKER_CLI"
+    assert gdr.CALLER_UNIVERSE_RANKER_CLI not in {
+        gdr.CALLER_UNIVERSE_RANKER, gdr.CALLER_API_TOP, gdr.CALLER_UNSPECIFIED,
+    }
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -593,3 +599,245 @@ def test_the_ticker_route_records_its_price_source() -> None:
     priced = [kw for kw in calls if "current_price" in kw]
     assert len(priced) == 1
     assert priced[0]["price_source"].value == "operator_query_parameter"
+
+
+# ── review follow-ups (GRID #1422 closing log) ────────────────────────────
+
+
+@pytest.mark.parametrize("conviction,confidence,band", [
+    (0.9, 0.5, "low"),    # conviction alone would be HIGH: confidence below 0.55 decides
+    (0.9, 0.7, "high"),   # the calibrated band
+    (0.8, 0.95, "low"),   # the saturated band (#1421)
+    (0.8, 0.5, "low"),
+])
+def test_replay_takes_the_stored_confidence_where_it_decides_the_band(
+    captured: list[dict[str, Any]], conviction: float, confidence: float, band: str,
+) -> None:
+    """Full coverage and one eligible receipt: the band turns on confidence
+    alone, so a replay that reads anything but the stored confidence differs."""
+    witness._gateway(receipts=True)
+    (record,) = captured
+    stored = _round_trip(record)
+    stored["provenance"]["verdict_inputs"].update(
+        aggregate_conviction=conviction, confidence=confidence, evidence_coverage=1.0,
+        eligible_directional_evidence=1, layers_present=5, layers_total=5,
+    )
+    stored["provenance"]["verdict"] = band
+    replay = gdr.replay_record(stored)
+    assert replay.replayed_provenance_verdict == band
+    assert replay.provenance_matches is True
+
+
+def test_called_at_is_taken_before_the_prediction_stage_runs(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    """The clock moves only while the prediction stage runs: ``called_at``
+    read after it would be 5 s later."""
+    from datetime import UTC, timedelta
+    from datetime import datetime as real_datetime
+
+    t0 = real_datetime(2026, 12, 11, 20, 0, 0, tzinfo=UTC)
+    elapsed = [0]
+
+    class _Clock(real_datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
+            return t0 + timedelta(seconds=elapsed[0])
+
+    _stub_gateway(monkeypatch)
+    stub_prediction = dg._run_prediction
+
+    def slow_prediction(engine: Any, ticker: str, horizon: int) -> Any:
+        elapsed[0] += 5
+        return stub_prediction(engine, ticker, horizon)
+
+    monkeypatch.setattr(dg, "_run_prediction", slow_prediction)
+    monkeypatch.setattr(dg, "datetime", _Clock)
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0, current_price=12.5)
+    (record,) = captured
+    assert record["called_at"] == t0.isoformat()
+    assert record["price"]["received_with_call_at"] == t0.isoformat()
+    assert record["generated_at"] == (t0 + timedelta(seconds=5)).isoformat()
+
+
+def test_the_record_holds_the_calls_instrument_account_size_and_vol(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    _stub_gateway(monkeypatch)
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=25_000.0, vol_30d=0.31,
+                      instrument="option")
+    (record,) = captured
+    assert record["instrument"] == "option"
+    assert record["account_size_usd"] == 25_000.0
+    assert record["vol_30d"] == 0.31
+    captured.clear()
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0)
+    (record,) = captured
+    assert (record["instrument"], record["account_size_usd"], record["vol_30d"]) == ("equity", 1.0, None)
+
+
+def test_a_refused_decision_clock_records_its_refusal(
+    monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]],
+) -> None:
+    from datetime import datetime as real_datetime
+
+    from intelligence.signal_provenance import parse_decision_instant
+
+    naive = real_datetime(2026, 12, 11, 20, 0, 0)
+    _stub_gateway(monkeypatch)
+    stub_prediction = dg._run_prediction
+
+    def naive_prediction(engine: Any, ticker: str, horizon: int) -> Any:
+        prediction, err = stub_prediction(engine, ticker, horizon)
+        prediction.as_of = naive
+        return prediction, err
+
+    monkeypatch.setattr(dg, "_run_prediction", naive_prediction)
+    dg.should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0)
+    (record,) = captured
+    clock = record["decision_clock"]
+    refusal = parse_decision_instant(naive)[1]
+    assert refusal is not None and "has no timezone" in refusal
+    assert clock["refusal"] == refusal
+    assert clock["status"] == refusal.split(":", 1)[0] == "decision_clock_not_timezone_aware"
+    assert clock["as_of"] == naive.isoformat() and clock["as_of_utc"] is None
+
+
+def test_the_typed_ticker_column_is_the_records_upper_case_ticker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lower-case request is recorded upper case, and the typed ``ticker``
+    column is bound from the record."""
+    _stub_gateway(monkeypatch)
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    conn.execute.return_value.first.return_value = (9,)
+    engine = MagicMock()
+    engine.begin.return_value = conn
+    resp = dg.should_i_trade(engine, "nvda", account_size_usd=1.0)
+    assert resp.decision_record_id == 9 and resp.ticker == "NVDA"
+    _, params = conn.execute.call_args_list[0].args
+    assert json.loads(params["record"])["ticker"] == "NVDA"
+    assert params["ticker"] == "NVDA"
+
+
+@pytest.fixture()
+def fake_db(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """``db.get_engine`` for the CLIs, with no database behind it."""
+    import sys
+    import types
+
+    engine = MagicMock()
+    module = types.ModuleType("db")
+    module.get_engine = lambda: engine  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "db", module)
+    return engine
+
+
+def test_the_replay_cli_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fake_db: MagicMock,
+) -> None:
+    found = gdr.replay_record({"provenance": {}, "outcome": {"unified_verdict": "no_trade"}},
+                              stored_sha256="e" * 64)
+    seen: list[int] = []
+
+    def replay(engine: Any, record_id: int) -> Any:
+        assert engine is fake_db
+        seen.append(record_id)
+        return found if record_id == 3 else None
+
+    monkeypatch.setattr(gdr, "replay_stored_decision", replay)
+    assert gdr.main(["replay", "404"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"record_id": 404, "found": False}
+    assert gdr.main(["replay", "3"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["found"] is True and out["record_id"] == 3 and out["record_sha256"] == "e" * 64
+    for bad in ([], ["replay"], ["replay", "x"], ["show", "3"], ["replay", "3", "4"]):
+        assert gdr.main(bad) == 2, bad
+    assert seen == [404, 3]
+
+
+def _recorded_decision(ids: dict[str, int | None]) -> Any:
+    """A fake ``should_i_trade``: AAA is ranked (medium), BBB is low."""
+    seen: list[str] = []
+
+    def fake(engine: Any, ticker: str, **kw: Any) -> Any:
+        seen.append(kw["caller"])
+        return SimpleNamespace(
+            unified_verdict="medium" if ticker == "AAA" else "low",
+            provenance_report=SimpleNamespace(aggregate_conviction=0.9 if ticker == "AAA" else 0.4),
+            stress_report=SimpleNamespace(robustness_score=0.8, robustness_label="robust"),
+            trade_ticket=None, stage_errors={},
+            decision_record_id=ids.get(ticker),
+            decision_record_error=None if ids.get(ticker) else "insert failed: RuntimeError",
+        )
+
+    fake.seen = seen  # type: ignore[attr-defined]
+    return fake
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_sweep_rankings_and_the_persisted_row_carry_their_record_ids(
+    monkeypatch: pytest.MonkeyPatch, parallel: bool,
+) -> None:
+    import importlib
+
+    from intelligence import universe_ranker as ur
+
+    fake = _recorded_decision({"AAA": 31, "BBB": None})
+    monkeypatch.setattr(importlib.import_module("intelligence.decision_gateway"), "should_i_trade", fake)
+    monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: None)
+    report = ur.rank_universe(MagicMock(), ["AAA", "BBB"], parallel=parallel)
+    by_ticker = {r.ticker: r for r in report.all_rankings}
+    assert by_ticker["AAA"].decision_record_id == 31 and by_ticker["AAA"].decision_record_error is None
+    assert by_ticker["BBB"].decision_record_id is None
+    assert by_ticker["BBB"].decision_record_error == "insert failed: RuntimeError"
+    body = report.to_dict()
+    assert [r["decision_record_id"] for r in body["top_k"]] == [31]
+    assert {r["ticker"]: r["decision_record_id"] for r in body["all_rankings"]} == {"AAA": 31, "BBB": None}
+    # Every swept ticker joins to its record from the persisted row, top-K or not.
+    assert report.verdict_counts["decision_record_ids"] == {"AAA": 31, "BBB": None}
+
+    conn = MagicMock()
+    conn.__enter__ = MagicMock(return_value=conn)
+    conn.__exit__ = MagicMock(return_value=False)
+    conn.execute.return_value.first.return_value = (5,)
+    engine = MagicMock()
+    engine.begin.return_value = conn
+    monkeypatch.setattr(ur, "ensure_ranking_table", lambda e: None)
+    assert ur.persist_ranking(engine, report) == 5
+    _, params = conn.execute.call_args_list[-1].args
+    assert [r["decision_record_id"] for r in json.loads(params["top_k"])] == [31]
+    assert json.loads(params["verdict_counts"])["decision_record_ids"] == {"AAA": 31, "BBB": None}
+
+
+def test_a_ticker_the_gateway_never_answered_has_no_record_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    from intelligence import universe_ranker as ur
+
+    def fake(engine: Any, ticker: str, **kw: Any) -> Any:
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(importlib.import_module("intelligence.decision_gateway"), "should_i_trade", fake)
+    monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: None)
+    report = ur.rank_universe(MagicMock(), ["AAA"])
+    (ranking,) = report.all_rankings
+    assert ranking.error and ranking.decision_record_id is None and ranking.decision_record_error is None
+    assert report.verdict_counts["decision_record_ids"] == {"AAA": None}
+
+
+def test_the_ranker_cli_records_under_its_own_label(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fake_db: MagicMock,
+) -> None:
+    import importlib
+
+    from intelligence import universe_ranker as ur
+
+    fake = _recorded_decision({"AAA": 31, "BBB": 32})
+    monkeypatch.setattr(importlib.import_module("intelligence.decision_gateway"), "should_i_trade", fake)
+    monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: None)
+    assert ur.main(["--universe", "AAA,BBB"]) == 0
+    assert fake.seen == [gdr.CALLER_UNIVERSE_RANKER_CLI] * 2  # type: ignore[attr-defined]
+    assert "record=31" in capsys.readouterr().out

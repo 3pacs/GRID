@@ -776,8 +776,9 @@ class TestDResearchRefusal:
 # (file, enclosing function, callee). ``generate_ticket``, ``TradeTicket``
 # and ``_run_trade_ticket`` are the gated provenance ticket path;
 # ``should_i_trade`` callers receive the gateway's gated ticket;
-# ``generate_pair_ticket``, ``PairTradeTicket`` and ``scan_candidate_pairs``
-# are the pair path, which builds its own ticket from two gateway responses.
+# ``generate_pair_ticket``, ``generate_pair_decision``, ``_pair_ticket_from_legs``,
+# ``PairTradeTicket`` and ``scan_candidate_pairs`` are the pair path, which
+# builds its own ticket from two gateway responses.
 _TICKET_CALLEES: frozenset[str] = frozenset(
     {
         "generate_ticket",
@@ -785,6 +786,8 @@ _TICKET_CALLEES: frozenset[str] = frozenset(
         "_run_trade_ticket",
         "should_i_trade",
         "generate_pair_ticket",
+        "generate_pair_decision",
+        "_pair_ticket_from_legs",
         "PairTradeTicket",
         "scan_candidate_pairs",
     }
@@ -792,13 +795,16 @@ _TICKET_CALLEES: frozenset[str] = frozenset(
 _PINNED_CALL_SITES: frozenset[tuple[str, str, str]] = frozenset(
     {
         ("api/routers/conviction.py", "get_pair_candidates", "scan_candidate_pairs"),
-        ("api/routers/conviction.py", "get_pair_ticket", "generate_pair_ticket"),
+        # GRID #1422 follow-up: the route keeps both legs' decision record ids.
+        ("api/routers/conviction.py", "get_pair_ticket", "generate_pair_decision"),
         ("api/routers/conviction.py", "get_ticker_conviction", "should_i_trade"),
         ("api/routers/conviction.py", "get_ticker_narrative", "should_i_trade"),
         ("intelligence/decision_gateway.py", "_run_trade_ticket", "generate_ticket"),
         ("intelligence/decision_gateway.py", "should_i_trade", "_run_trade_ticket"),
         ("intelligence/pair_conviction.py", "_run_leg", "should_i_trade"),
-        ("intelligence/pair_conviction.py", "generate_pair_ticket", "PairTradeTicket"),
+        ("intelligence/pair_conviction.py", "_pair_ticket_from_legs", "PairTradeTicket"),
+        ("intelligence/pair_conviction.py", "generate_pair_decision", "_pair_ticket_from_legs"),
+        ("intelligence/pair_conviction.py", "generate_pair_ticket", "generate_pair_decision"),
         ("intelligence/pair_conviction.py", "scan_candidate_pairs", "generate_pair_ticket"),
         ("intelligence/universe_ranker.py", "_run_one_ticker", "should_i_trade"),
         ("scripts/call_a_trade.py", "main", "generate_ticket"),
@@ -814,7 +820,7 @@ _PINNED_IMPORTS: frozenset[tuple[str, str, str]] = frozenset(
     {
         ("api/routers/conviction.py", "intelligence.decision_gateway", "should_i_trade"),
         ("api/routers/conviction.py", "intelligence.pair_conviction", "DEFAULT_PAIR_CANDIDATES"),
-        ("api/routers/conviction.py", "intelligence.pair_conviction", "generate_pair_ticket"),
+        ("api/routers/conviction.py", "intelligence.pair_conviction", "generate_pair_decision"),
         ("api/routers/conviction.py", "intelligence.pair_conviction", "scan_candidate_pairs"),
         ("intelligence/decision_gateway.py", "trading.trade_ticket_generator", "generate_ticket"),
         # GRID #1422: the decision-record replay re-applies the pure verdict
@@ -947,7 +953,8 @@ class TestENoFallbackOrBypass:
       - ``api/routers/conviction.py`` (``/ticker``, ``/narrative``) and
         ``intelligence/universe_ranker.py::_run_one_ticker`` call
         ``should_i_trade`` and only read its gated ticket.
-      - ``intelligence/pair_conviction.py::generate_pair_ticket`` builds a
+      - ``intelligence/pair_conviction.py::_pair_ticket_from_legs`` (reached
+        through ``generate_pair_decision`` and ``generate_pair_ticket``) builds a
         ``PairTradeTicket`` from two ``should_i_trade`` responses, served by
         ``/conviction/pair/{long}/{short}`` and ``/conviction/pair/candidates``
         (``scan_candidate_pairs``). It must abstain when its legs abstain:
@@ -957,7 +964,7 @@ class TestENoFallbackOrBypass:
     """
 
     def test_e_the_pair_path_checks_the_gate_before_it_builds_a_pair_ticket(self) -> None:
-        lines = _function_call_lines("intelligence/pair_conviction.py", "generate_pair_ticket")
+        lines = _function_call_lines("intelligence/pair_conviction.py", "_pair_ticket_from_legs")
         (gate,) = lines["_pair_leg_refusal"]
         (build,) = lines["PairTradeTicket"]
         assert gate < build

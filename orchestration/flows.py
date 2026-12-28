@@ -41,20 +41,21 @@ from orchestration.tasks import (
 
 
 # -- Core puller groups -------------------------------------------------------
+# Names from ingestion/smart_scheduler.py PULLER_REGISTRY. run_puller cannot run
+# them from here; an ingest that lists any therefore ends "incomplete".
 
 CRITICAL_PULLERS = [
-    "fred", "bls_cpi", "treasury_yields", "ecb_rates",
+    "fred", "bls", "yield_curve_full", "ecb",
     "congressional", "insider_filings", "dark_pool",
 ]
 
 MARKET_PULLERS = [
-    "tiingo_eod", "tiingo_crypto", "tiingo_forex",
-    "unusual_whales", "prediction_odds", "fed_liquidity",
+    "tiingo", "unusual_whales", "prediction_odds", "fed_liquidity",
 ]
 
 ALTDATA_PULLERS = [
     "fara", "foia_cables", "gdelt", "supply_chain",
-    "institutional_flows", "smart_money",
+    "etf_flows", "smart_money",
 ]
 
 
@@ -87,17 +88,19 @@ def ingest_flow(puller_groups: list[str] | None = None) -> dict:
 
     # Emit completion event
     total_rows = sum(r.get("rows", 0) for r in results if isinstance(r, dict))
+    pullers_run = sum(1 for r in results if isinstance(r, dict) and r.get("status") == "success")
+    status = "complete" if pullers_run == len(pullers) else "incomplete"
     emit_event("ingestion", {
-        "event_type": "ingest_complete",
-        "pullers_run": len(pullers),
+        "event_type": f"ingest_{status}",
+        "pullers_run": pullers_run,
         "total_rows": total_rows,
         "groups": groups,
     })
 
-    log.info(f"Ingest flow complete: {total_rows} total rows from {len(pullers)} pullers")
+    log.info(f"Ingest flow {status}: {total_rows} total rows from {pullers_run} of {len(pullers)} pullers")
 
     return {
-        "status": "complete",
+        "status": status,
         "puller_results": results,
         "resolve_result": resolve_result,
         "refresh_result": refresh_result,
@@ -171,7 +174,7 @@ def nightly_flow() -> dict:
     log.info("Nightly flow complete")
 
     return {
-        "status": "complete",
+        "status": ingest_result["status"],
         "ingest": ingest_result,
         "scoring": score_result,
         "analytics": analytics_result,
@@ -191,7 +194,7 @@ def quick_cycle_flow() -> dict:
     alert_result = alert_flow()
 
     return {
-        "status": "complete",
+        "status": ingest_result["status"],
         "ingest": ingest_result,
         "scoring": score_result,
         "alerts": alert_result,

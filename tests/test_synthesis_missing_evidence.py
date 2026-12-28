@@ -55,9 +55,10 @@ def test_red_team_exception_is_unknown():
 def test_partial_gateway_cannot_issue_ticket():
     with (
         # Patch the module object this test imported, not whatever sits in
-        # sys.modules: tests/test_pair_conviction.py swaps and pops that entry,
-        # and a string-target patch would then miss should_i_trade's globals
-        # and run the real stack (including a live red-team LLM call).
+        # sys.modules: a test that swaps that entry without restoring it (as
+        # tests/test_pair_conviction.py did until #1832) would make a
+        # string-target patch miss should_i_trade's globals and run the real
+        # stack (including a live red-team LLM call).
         patch.object(
             gateway, "_run_prediction", return_value=(SimpleNamespace(), None),
         ),

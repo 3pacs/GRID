@@ -703,9 +703,6 @@ class GRIDApi {
 
     // Config
     async getConfig() { return this._fetch('/api/v1/config'); }
-    async updateConfig(data) {
-        return this._fetch('/api/v1/config', { method: 'PUT', body: JSON.stringify(data) });
-    }
     async getSources() { return this._fetch('/api/v1/config/sources'); }
     async updateSource(id, data) {
         return this._fetch(`/api/v1/config/sources/${id}`, {
@@ -1349,6 +1346,9 @@ class GRIDApi {
     }
 
     // Snapshots
+    async getSnapshotCategories(limit = 500) {
+        return this._fetch(`/api/v1/snapshots/categories?limit=${limit}`);
+    }
     async getSnapshotLatest(category, n = 1) {
         return this._fetch(`/api/v1/snapshots/latest/${encodeURIComponent(category)}?n=${n}`);
     }

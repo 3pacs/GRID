@@ -500,7 +500,8 @@ def run_intelligence_loop() -> None:
                 s=report.tickers_succeeded, a=report.tickers_attempted,
                 p=len(playbook_pool), b=len(board_pool - playbook_pool),
                 r=report.regime_signature,
-                v=report.verdict_counts,
+                # the per-ticker record ids stay in the stored row, not the log line
+                v={k: n for k, n in report.verdict_counts.items() if k != "decision_record_ids"},
                 t=[x.ticker for x in report.top_k[:5]],
                 row=row_id,
             )
@@ -1255,7 +1256,7 @@ def run_intelligence_loop() -> None:
             else:
                 log.info(
                     "HMM transition matrix refit: {n} states, {s} samples",
-                    n=len(matrix.states), s=matrix.n_samples,
+                    n=len(matrix.states), s=matrix.transitions_observed,
                 )
         except Exception as exc:  # noqa: BLE001
             log.warning("HMM transition matrix daily failed: {e}", e=str(exc))

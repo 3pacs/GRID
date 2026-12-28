@@ -18,7 +18,8 @@ Usage:
 Wire into hermes_operator:
     Start as a daemon thread alongside the operator loop.
     Hermes enqueues its narrative tasks at priority 2.
-    Background generators auto-fill at priority 3.
+    Background generators auto-fill at priority 3, except the types in
+    ``LOWEST_PRIORITY_TYPES``, which go in at priority 4 (lowest).
 
 Implementation split across:
   - orchestration.llm_task_models   — LLMTask dataclass, type constants, config
@@ -48,6 +49,9 @@ from orchestration.llm_task_models import (  # noqa: F401
     MAX_HISTORY,
     TASK_TYPE_TIERS,
     DEFAULT_TASK_TIER,
+    PRIORITY_LOWEST,
+    LOWEST_PRIORITY_TYPES,
+    background_priority,
 )
 
 # Re-export workers/router for backward compatibility
@@ -61,6 +65,8 @@ from orchestration.llm_task_workers import (  # noqa: F401
 _TASK_TIMEOUT_SECONDS = TASK_TIMEOUT_SECONDS
 _BACKGROUND_BATCH_SIZE = BACKGROUND_BATCH_SIZE
 _BACKGROUND_REFILL_COOLDOWN = BACKGROUND_REFILL_COOLDOWN
+#: Refill cooldown (s) while only lowest-priority work is queued.
+_LOWEST_DRAIN_REFILL_COOLDOWN = 60
 _MAX_HISTORY = MAX_HISTORY
 
 # Task types that keep the model's thinking phase. Every other task asks the
@@ -113,6 +119,10 @@ class LLMTaskQueue:
 
         # Background refill tracking
         self._last_refill: float = 0.0
+        # True once a lowest-priority task has run since the last refill.
+        # While lowest work waits, a refill needs one such run first, so
+        # ordinary priority-3 filler cannot starve priority 4 for good.
+        self._lowest_ran_since_refill: bool = True
         self._last_briefing: datetime | None = None
         self._interpreted_features: set[str] = set()
         self._researched_actors: set[str] = set()
@@ -223,7 +233,8 @@ class LLMTaskQueue:
             task_type: One of the type constants (e.g. ``"trade_review"``).
             prompt: Full prompt text for the LLM.
             context: Arbitrary metadata dict stored with the task.
-            priority: 1 = realtime, 2 = scheduled, 3 = background.
+            priority: 1 = realtime, 2 = scheduled, 3 = background,
+                4 = lowest (see ``LOWEST_PRIORITY_TYPES``).
             callback: Optional ``fn(task: LLMTask)`` invoked after completion.
 
         Returns:
@@ -234,7 +245,7 @@ class LLMTaskQueue:
 
         task = LLMTask(
             id=task_id,
-            priority=max(1, min(3, priority)),
+            priority=max(1, min(PRIORITY_LOWEST, priority)),
             task_type=task_type,
             prompt=prompt,
             context=context or {},
@@ -265,6 +276,8 @@ class LLMTaskQueue:
                 return None
             task = heapq.heappop(self._queue)
             self._running = task
+            if task.priority >= PRIORITY_LOWEST:
+                self._lowest_ran_since_refill = True
 
         # Mark idle end
         if self._last_idle_start is not None:
@@ -634,7 +647,8 @@ class LLMTaskQueue:
     # Main loop
     # ------------------------------------------------------------------
     def run_forever(self) -> None:
-        """Process queue continuously.  Refill with background tasks when empty.
+        """Process queue continuously.  Refill with background tasks when only
+        lowest-priority work (or nothing) is waiting.
 
         Intended to run in a daemon thread.  Call ``stop()`` to exit.
         """
@@ -642,12 +656,22 @@ class LLMTaskQueue:
         log.info("LLM Task Queue started — processing continuously")
 
         while not self._stop.is_set():
-            # If queue is empty, generate background work
+            # Refill when nothing above the lowest priority is waiting, so
+            # priority-3 background work (setup work included) never waits
+            # behind a queue of lowest-priority tasks.
             with self._lock:
-                queue_len = len(self._queue)
+                urgent = sum(1 for t in self._queue if t.priority < PRIORITY_LOWEST)
+                waiting = len(self._queue)
+                lowest_ran = self._lowest_ran_since_refill
 
-            if queue_len == 0:
-                self._maybe_refill_background()
+            if urgent == 0 and (waiting == 0 or lowest_ran):
+                # While lowest-priority work waits, one of those tasks runs
+                # between refills (no starvation), and the generators run at
+                # most once a minute (they query the database).
+                self._maybe_refill_background(
+                    cooldown=_BACKGROUND_REFILL_COOLDOWN if waiting == 0
+                    else max(_BACKGROUND_REFILL_COOLDOWN, _LOWEST_DRAIN_REFILL_COOLDOWN)
+                )
 
             with self._lock:
                 queue_len = len(self._queue)
@@ -669,19 +693,33 @@ class LLMTaskQueue:
     # ------------------------------------------------------------------
     # Background task generators
     # ------------------------------------------------------------------
-    def _maybe_refill_background(self) -> None:
+    def _maybe_refill_background(self, cooldown: float | None = None) -> None:
         """Generate a batch of background tasks if cooldown has elapsed."""
         now = time.monotonic()
-        if now - self._last_refill < _BACKGROUND_REFILL_COOLDOWN:
+        wait = _BACKGROUND_REFILL_COOLDOWN if cooldown is None else cooldown
+        if now - self._last_refill < wait:
             return
         self._last_refill = now
 
         tasks = _generate_background_tasks(self._engine, self)
-        for t_type, prompt, ctx in tasks[:_BACKGROUND_BATCH_SIZE]:
-            self.enqueue(t_type, prompt, context=ctx, priority=3)
+        with self._lock:
+            lowest_queued = any(t.priority >= PRIORITY_LOWEST for t in self._queue)
+        if lowest_queued:
+            # Lowest-priority work from an earlier refill is still waiting:
+            # add no more of it (no duplicates, no unbounded growth).
+            tasks = [t for t in tasks if background_priority(t[0]) < PRIORITY_LOWEST]
+        # Stable sort before the cut, so the batch keeps priority-3 work and
+        # drops lowest-priority work first (generator order within a priority).
+        tasks = sorted(tasks, key=lambda t: background_priority(t[0]))[:_BACKGROUND_BATCH_SIZE]
+        for t_type, prompt, ctx in tasks:
+            self.enqueue(t_type, prompt, context=ctx, priority=background_priority(t_type))
+        with self._lock:
+            self._lowest_ran_since_refill = not any(
+                t.priority >= PRIORITY_LOWEST for t in self._queue
+            )
 
         if tasks:
-            log.info("LLM-TQ refilled {n} background tasks", n=min(len(tasks), _BACKGROUND_BATCH_SIZE))
+            log.info("LLM-TQ refilled {n} background tasks", n=len(tasks))
 
     # ------------------------------------------------------------------
     # Status / introspection
@@ -698,7 +736,7 @@ class LLMTaskQueue:
                     "priority": self._running.priority,
                     "started_at": self._running.started_at,
                 }
-            by_priority = {1: 0, 2: 0, 3: 0}
+            by_priority = {p: 0 for p in range(1, PRIORITY_LOWEST + 1)}
             for t in self._queue:
                 by_priority[t.priority] = by_priority.get(t.priority, 0) + 1
 

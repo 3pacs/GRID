@@ -89,13 +89,14 @@ def test_populated_portfolio_reads_actual_positions_and_cached_quotes(isolated_w
             response = _get_portfolio()
         assert response.status_code == 200, response.text
         payload = response.json()
-        assert payload["total_value"] == 125000
-        assert [(p["ticker"], p["weight"], p["price"], p["pnl_1d"])
+        assert payload["total_value"] is None and payload["total_value_reason"]
+        assert [(p["ticker"], p["weight"], p["price"], p["change_1d"])
                 for p in payload["positions"]] == [
-                    ("AAA", 0.25, 10.0, 312.5),
-                    ("BBB", 0.75, 20.0, -1875.0),
+                    ("AAA", 0.25, 10.0, 0.01),
+                    ("BBB", 0.75, 20.0, -0.02),
                 ]
-        assert payload["total_pnl_1d"] == -1562.5
+        assert payload["total_pnl_1d"] is None
+        assert payload["total_pnl_1d_pct"] == -0.0125           # 0.25 * 1% + 0.75 * -2%
         assert payload["allocation"]["by_asset_type"] == {"stock": 0.25, "etf": 0.75}
         assert payload["options_pnl"]["wins"] == 1
         assert payload["options_pnl"]["total_return"] == 12.5
@@ -148,7 +149,7 @@ def test_empty_table_is_zero_and_missing_table_is_unavailable(isolated_watchlist
             empty = _get_portfolio()
             assert empty.status_code == 200
             assert empty.json()["positions"] == []
-            assert empty.json()["total_value"] == 0
+            assert empty.json()["total_value"] is None
             empty_pnl = dict(empty.json()["options_pnl"])
             assert empty_pnl.pop("market_date")              # the New York date the counts split on
             assert empty_pnl == {

@@ -187,4 +187,6 @@ def test_the_key_model_documents_match_rule_4():
     for text in (readme, signers, doc):
         text = " ".join(text.replace("#", " ").split())
         assert "own" in text.lower() and "revision 8" in text and "passphrase-protected or hardware-backed" in text
-    assert [ln for ln in signers.splitlines() if ln.strip() and not ln.lstrip().startswith("#")] == []
+    # Rule 4: each principal adds its own key in a reviewed commit, so key lines may appear after signing;
+    # each one must pass the strict parser (one line per principal, no shared key, exact namespace option).
+    assert A.parse_signers(ROOT / "docs/research/d0-admission/allowed_signers")[1] == []

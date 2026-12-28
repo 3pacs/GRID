@@ -14,19 +14,39 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections.abc import Mapping
+from typing import Any
 
 from loguru import logger as log
 from sqlalchemy import text
 
 sys.path.insert(0, ".")
 from db import get_engine
+from store.graph import MERGE_ACTOR, MERGE_CONNECTION, execute_cypher, prepare_cypher
 
 
-def _escape(val: str) -> str:
-    """Escape single quotes for Cypher string literals."""
-    if val is None:
-        return ""
-    return str(val).replace("\\", "\\\\").replace("'", "\\'")
+def _actor_params(r: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``MERGE_ACTOR`` values for one actors row."""
+    return {
+        "actor_id": str(r["id"]),
+        "name": r["name"] or "",
+        "tier": r["tier"] or "unknown",
+        "category": r["category"] or "unknown",
+        "title": r.get("title") or "",
+        "influence_score": float(r.get("influence_score") or 0),
+        "trust_score": float(r.get("trust_score") or 0.5),
+        "credibility": r.get("credibility") or "inferred",
+    }
+
+
+def _connection_params(r: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``MERGE_CONNECTION`` values for one actor_connections row."""
+    return {
+        "actor_a": str(r["actor_a"]),
+        "actor_b": str(r["actor_b"]),
+        "relationship": r["relationship"] or "CONNECTS",
+        "strength": float(r.get("strength") or 0.5),
+    }
 
 
 def sync_actors(engine, limit: int | None = None, batch_size: int = 500) -> int:
@@ -45,43 +65,11 @@ def sync_actors(engine, limit: int | None = None, batch_size: int = 500) -> int:
 
     for i in range(0, total, batch_size):
         batch = rows[i : i + batch_size]
-        cypher_parts = []
-        for row in batch:
-            r = dict(row._mapping)
-            props = {
-                "actor_id": r["id"],
-                "name": _escape(r["name"]),
-                "tier": r["tier"] or "unknown",
-                "category": r["category"] or "unknown",
-                "title": _escape(r.get("title") or ""),
-                "influence_score": float(r.get("influence_score") or 0),
-                "trust_score": float(r.get("trust_score") or 0.5),
-                "motivation_model": r.get("motivation_model") or "unknown",
-                "credibility": r.get("credibility") or "inferred",
-            }
-            cypher_parts.append(
-                f"MERGE (a:Actor {{actor_id: '{props['actor_id']}'}}) "
-                f"SET a.name = '{props['name']}', "
-                f"a.tier = '{props['tier']}', "
-                f"a.category = '{props['category']}', "
-                f"a.title = '{props['title']}', "
-                f"a.influence_score = {props['influence_score']}, "
-                f"a.trust_score = {props['trust_score']}, "
-                f"a.credibility = '{props['credibility']}'"
-            )
-
-        # Execute batch as single Cypher query
-        cypher = "\n".join(cypher_parts)
-        cypher_sql = f"""
-            SELECT * FROM cypher('grid_graph', $$
-                {cypher}
-            $$) AS (result agtype)
-        """
-
         try:
             with engine.begin() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                conn.execute(text(cypher_sql))
+                prepare_cypher(conn, MERGE_ACTOR)
+                for row in batch:
+                    execute_cypher(conn, _actor_params(row._mapping))
             synced += len(batch)
             if synced % 5000 == 0 or synced == total:
                 log.info("Actors synced: {n}/{total}", n=synced, total=total)
@@ -90,21 +78,10 @@ def sync_actors(engine, limit: int | None = None, batch_size: int = 500) -> int:
             # Try individual inserts for failed batch
             for row in batch:
                 try:
-                    r = dict(row._mapping)
-                    name = _escape(r["name"])
-                    single_sql = f"""
-                        SELECT * FROM cypher('grid_graph', $$
-                            MERGE (a:Actor {{actor_id: '{r["id"]}'}})
-                            SET a.name = '{name}',
-                                a.tier = '{r.get("tier", "unknown")}',
-                                a.category = '{r.get("category", "unknown")}',
-                                a.influence_score = {float(r.get("influence_score") or 0)}
-                        $$) AS (result agtype)
-                    """
                     with engine.begin() as conn:
                         conn.execute(text("LOAD 'age'"))
-                        conn.execute(text("SET search_path = ag_catalog, public"))
-                        conn.execute(text(single_sql))
+                        prepare_cypher(conn, MERGE_ACTOR)
+                        execute_cypher(conn, _actor_params(row._mapping))
                     synced += 1
                 except Exception:
                     pass
@@ -129,27 +106,11 @@ def sync_connections(engine, limit: int | None = None, batch_size: int = 200) ->
 
     for i in range(0, total, batch_size):
         batch = rows[i : i + batch_size]
-        cypher_parts = []
-        for row in batch:
-            r = dict(row._mapping)
-            rel = _escape(r["relationship"] or "CONNECTS")
-            strength = float(r.get("strength") or 0.5)
-            cypher_parts.append(
-                f"MATCH (a:Actor {{actor_id: '{r['actor_a']}'}}), (b:Actor {{actor_id: '{r['actor_b']}'}}) "
-                f"MERGE (a)-[r:CONNECTS {{relationship: '{rel}', strength: {strength}}}]->(b)"
-            )
-
-        cypher = "\n".join(cypher_parts)
-        cypher_sql = f"""
-            SELECT * FROM cypher('grid_graph', $$
-                {cypher}
-            $$) AS (result agtype)
-        """
-
         try:
             with engine.begin() as conn:
-                conn.execute(text("SET search_path = ag_catalog, public"))
-                conn.execute(text(cypher_sql))
+                prepare_cypher(conn, MERGE_CONNECTION)
+                for row in batch:
+                    execute_cypher(conn, _connection_params(row._mapping))
             synced += len(batch)
             if synced % 10000 == 0 or synced == total:
                 log.info("Connections synced: {n}/{total}", n=synced, total=total)

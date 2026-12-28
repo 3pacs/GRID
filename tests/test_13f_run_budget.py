@@ -306,7 +306,7 @@ def test_read_in_full_is_a_named_list_of_statuses(status):
     "fetch_failed:timeout", "fetch_failed:http_503", "fetch_failed:http_403",   # failed or refused fetch
     "unparseable_cover_page", "unparseable_infotable",                         # a document that did not parse
     "unknown_filing_date_or_accession",                                        # nothing was fetched
-    "additive_supplement_not_merged",                                          # the original's table is never loaded
+    "additive_supplement_not_merged",                                          # the quarter's full holdings are unknown
     "a_status_added_later",                                                    # not listed: not read in full
 ])
 def test_everything_else_is_not_read_in_full_and_says_why(status):
@@ -730,17 +730,18 @@ def test_the_change_row_lock_wait_is_cut_to_the_time_left_and_only_tried_after_t
 
 # ── Incomplete reads that are stable are still not a finished check ────────
 #
-# Codex review 6080669374: two withheld paths never read the pair, although
-# they give the same answer every run. They keep their withheld receipt and
+# Codex review 6080669374: some withheld paths never read the pair in full,
+# although they give the same answer every run. They keep their withheld receipt and
 # write no position row, and the manager is FAILED, not NO_DATA, so a run
 # with one of them beside a compared manager is PARTIAL.
 
 
-def _with_a_new_holdings_supplement(edgar: s.FakeEdgar) -> None:
+def _with_a_new_holdings_supplement_whose_table_is_gone(edgar: s.FakeEdgar) -> None:
     curr = edgar.filings[s.CIK_ALPHA][1]
     edgar.add(s.CIK_ALPHA, s.Filing(
         "9000000001-26-000009", curr.filing_date + timedelta(days=2), curr.report_date,
-        {s.PEER_B_CUSIP: ("PEER B INC", 5_000, 50)}, form="13F-HR/A", amendment_type="NEW HOLDINGS"))
+        {s.PEER_B_CUSIP: ("PEER B INC", 5_000, 50)}, form="13F-HR/A", amendment_type="NEW HOLDINGS",
+        fail="404", fail_on="infotable"))
 
 
 def _with_an_amendment_whose_index_is_gone(edgar: s.FakeEdgar, dated: bool) -> None:
@@ -751,12 +752,13 @@ def _with_an_amendment_whose_index_is_gone(edgar: s.FakeEdgar, dated: bool) -> N
 
 
 @pytest.mark.parametrize("arrange,snapshot_status,reason", [
-    (_with_a_new_holdings_supplement, "additive_supplement_not_merged", "additive_supplement_not_merged"),
+    (_with_a_new_holdings_supplement_whose_table_is_gone, "additive_supplement_not_merged",
+     "additive_supplement_not_merged: 9000000001-26-000009 missing_infotable"),
     (lambda e: _with_an_amendment_whose_index_is_gone(e, dated=True), "unclassified_amendment",
      "missing_filing_index"),
     (lambda e: _with_an_amendment_whose_index_is_gone(e, dated=False), "unresolved_undated_amendment",
      "missing_filing_index"),
-], ids=["new_holdings_supplement", "amendment_index_gone", "undated_amendment_index_gone"])
+], ids=["new_holdings_supplement_table_gone", "amendment_index_gone", "undated_amendment_index_gone"])
 def test_a_stable_but_incomplete_read_beside_a_compared_manager_is_partial_with_its_own_coverage(
     engine, monkeypatch, arrange, snapshot_status, reason
 ):

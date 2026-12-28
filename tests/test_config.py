@@ -54,38 +54,26 @@ class TestGetConfig:
         data = response.json()
         assert "config" in data
         config = data["config"]
-        # Sensitive fields must be excluded
+        # Sensitive fields are masked (see tests/test_settings_exposure.py)
         for field in ("DB_PASSWORD", "FRED_API_KEY", "GRID_MASTER_PASSWORD_HASH", "GRID_JWT_SECRET"):
-            assert field not in config and field.lower() not in config
+            assert config[field] in ("***", "")
 
 
 # ---------------------------------------------------------------------------
-# PUT /api/v1/config — update configuration
+# PUT /api/v1/config — removed
 # ---------------------------------------------------------------------------
 
 
 class TestUpdateConfig:
-    """Updating configuration respects sensitive-field restrictions."""
+    """The in-process settings write was removed (POST /api/v1/system/settings remains)."""
 
-    def test_update_sensitive_field_rejected(self):
-        """PUT /api/v1/config with a sensitive field returns 400."""
+    def test_update_config_is_not_routed(self):
         response = client.put(
             "/api/v1/config",
-            json={"DB_PASSWORD": "hacked"},
+            json={"LOG_LEVEL": "DEBUG"},
             headers=_auth_header(),
         )
-        assert response.status_code == 400
-        assert "sensitive" in response.json()["detail"].lower()
-
-    def test_update_nonexistent_field_ignored(self):
-        """PUT /api/v1/config with unknown field returns 200 but no updates."""
-        response = client.put(
-            "/api/v1/config",
-            json={"totally_fake_field": 42},
-            headers=_auth_header(),
-        )
-        assert response.status_code == 200
-        assert response.json()["updated"] == {}
+        assert response.status_code == 405
 
 
 # ---------------------------------------------------------------------------

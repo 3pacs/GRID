@@ -440,7 +440,8 @@ export function normalizeAstrogridSectorMap(payload) {
 }
 
 export function normalizeAstrogridSectorDetail(payload) {
-    if (!isObject(payload)) return null;
+    // "unavailable": the server has no computed copy yet, so there is nothing to overlay.
+    if (!isObject(payload) || payload.status === 'unavailable') return null;
     const subsectors = Object.entries(isObject(payload.subsectors) ? payload.subsectors : {}).map(([name, entry]) => {
         const actors = toArray(entry?.actors).map((actor, index) => ({
             id: actor?.ticker || actor?.name || `${name}_actor_${index + 1}`,

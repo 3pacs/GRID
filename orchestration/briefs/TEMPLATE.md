@@ -2,7 +2,7 @@
 
 ## Context
 GRID is a multi-agent trading intelligence platform.
-- **Backend:** Python 3.11, FastAPI, SQLAlchemy 2.0, PostgreSQL 15 + TimescaleDB
+- **Backend:** Python 3.11, FastAPI, SQLAlchemy 2.0, PostgreSQL 14 (production)
 - **Frontend:** React 18, Vite, Zustand, inline styles (no CSS framework), dark theme (#080C10 bg)
 - **Icons:** Lucide React
 - **LLM:** llama.cpp local inference (Hermes 8B)

@@ -1,5 +1,7 @@
 """Tests for scripts.ux_auditor — UX audit engine."""
 
+import re
+from pathlib import Path
 
 from scripts.ux_auditor import (
     _test_journey,
@@ -49,6 +51,15 @@ class TestEndpointRegistry:
             assert "path" in ep
             assert "desc" in ep
             assert ep["path"].startswith("/api/")
+
+    def test_snapshot_probes_hit_a_route_the_router_serves(self):
+        source = (Path(__file__).resolve().parents[1] / "api" / "routers" / "snapshots.py").read_text(encoding="utf-8")
+        prefix = re.search(r'APIRouter\(prefix="([^"]+)"', source).group(1)
+        served = {prefix + p for p in re.findall(r'@router\.get\("([^"]*)"', source)}
+        probes = [ep for ep in _ENDPOINT_REGISTRY if ep["path"].startswith(prefix)]
+        assert probes
+        for ep in probes:
+            assert ep["path"].split("?")[0] in served, f"{ep['path']} is served by no route"
 
 
 class TestUserJourneys:

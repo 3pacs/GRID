@@ -5,6 +5,7 @@ Usage:
 
     _cache = TTLCache(ttl=300, max_size=200)
     _cache.set("key", value)
+    _cache.set("older", value, ttl=60)  # this entry's own lifetime
     hit = _cache.get("key")  # returns None if expired or missing
     _cache.clear()
 """
@@ -54,15 +55,22 @@ class TTLCache:
                 return None
             return value
 
-    def set(self, key: str, value: Any) -> None:
-        """Store a value with the configured TTL.
+    def set(self, key: str, value: Any, ttl: float | None = None) -> None:
+        """Store a value with the configured TTL, or this entry's own ``ttl``.
+
+        ``ttl`` is for a value that already has some age, e.g. a snapshot
+        loaded from disk: pass what is left of its lifetime.
 
         If the cache exceeds max_size after insertion, expired entries
         are purged first; if still over limit, the oldest entries are
         removed until size is within bounds.
         """
+        if ttl is None:
+            ttl = self._ttl
+        elif ttl <= 0:
+            raise ValueError("ttl must be positive")
         now = time.monotonic()
-        expires_at = now + self._ttl
+        expires_at = now + ttl
         with self._lock:
             self._store[key] = (expires_at, value)
             if len(self._store) > self._max_size:

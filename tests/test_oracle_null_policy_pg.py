@@ -90,7 +90,15 @@ def test_ids() -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def cleanup_test_rows(pg_engine: Engine, test_ids: list[str]):
+def _oracle_tables(pg_engine: Engine) -> None:
+    """Create the oracle tables as a first engine start does: no migration and not schema.sql declares them."""
+    engine = object.__new__(oracle.engine.OracleEngine)   # not __init__, which also loads the model registry
+    engine.engine = pg_engine
+    engine._ensure_tables()
+
+
+@pytest.fixture(autouse=True)
+def cleanup_test_rows(pg_engine: Engine, _oracle_tables: None, test_ids: list[str]):
     yield
     if not test_ids:
         return

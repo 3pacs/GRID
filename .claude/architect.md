@@ -223,6 +223,6 @@ Example architecture for an AI-powered SaaS platform:
 - Graceful degradation (LLM down → structured data, GPU down → CPU fallback)
 - Flywheel: Data → Features → Regime → Hypotheses → Models → Decisions → Outcomes → Calibration
 
-**Services:** API :8000 (23 routers), llama.cpp :8080 (Qwen 32B, ctx 8192), Crucix :3117, Hermes daemon (6h Oracle, hourly briefings, 4h capital flows), PostgreSQL 15
+**Services:** API :8000 (23 routers), llama.cpp :8080 (Qwen 32B, ctx 8192), Crucix :3117, Hermes daemon (6h Oracle, hourly briefings, 4h capital flows), PostgreSQL 14
 
 **Key files:** docs/planning/ROADMAP.md (canonical roadmap), docs/planning/MASTER-PLAN.md (Palantir vision), schema.sql, config.py, api/main.py (scheduler)
