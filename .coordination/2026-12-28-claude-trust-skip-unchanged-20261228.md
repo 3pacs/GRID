@@ -5,3 +5,4 @@
   - Timing difference: a row inserted during a pass, for a source that is skipped, gets its values on the next pass. A row inserted behind the cursor already waited like that.
   - Left: the saving on grid-svr is not measured. After a deploy, compare the new log line ("sources had changed values") and the pass time with the ~12-14 min recorded on 2026-11-18. The first pass of a UTC day still rewrites every source whose decayed score moved.
   - CI on a810abed2: two of the 165 native Quiver cases (audit context, publication cleanup) errored in setup, before any trust code ran. The writer's 2 s statement timeout also covered the fixture's own CREATE TABLE. The setup now has its own 30 s limit in `tests/test_qq_short_transactions_pg.py`; the writer's 2 s limit is unchanged.
+  - CI on 31325b51: `tests/test_no_sql_fstrings.py` refused the new read because it was built with an f-string. It is static SQL now, and a test holds its CASE to `feed_source_id_sql()`.

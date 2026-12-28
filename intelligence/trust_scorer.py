@@ -1172,8 +1172,11 @@ def compute_trust_scores(
 
 #: One row per feed and distinct stored aggregate. Every column of the UPDATE in
 #: ``_propagate_trust`` is here, so one matching row means nothing to write.
-_STORED_TRUST_SQL = f"""
-    SELECT source_type, {feed_source_id_sql()} AS feed_id,
+#: The CASE is ``feed_source_id_sql()`` written out (a test compares them).
+_STORED_TRUST_SQL = """
+    SELECT source_type,
+           CASE WHEN substr(source_id, 1, 3) = 'qq_' AND position(':' in source_id) > 0
+                THEN split_part(source_id, ':', 1) ELSE source_id END AS feed_id,
            trust_score, hit_count, miss_count, avg_lead_time_hours
     FROM signal_sources
     GROUP BY 1, 2, 3, 4, 5, 6
