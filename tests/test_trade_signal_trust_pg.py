@@ -1,9 +1,10 @@
-"""PostgreSQL proof of ``trade_signal_trust_20261224``: the writer's rows, redelivery, and the view that adds them up."""
+"""PostgreSQL proof of ``trade_signal_trust_20261224``: the handler's rows, redelivery, and the view that adds them up."""
 from __future__ import annotations
 
 import importlib.util
 import os
 import uuid
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, text
 
-from contracts.schemas import PostmortemCompleted, SignalRef
-from intelligence.trust_scorer import TrustScorer
+from contracts.handlers import trust
+from contracts.schemas import PostmortemCompleted, SignalGrades
+from intelligence.postmortem import InMemoryEmit, PostMortem, _emit_trade_postmortem, _grade_losing_trade
 
 MIGRATION = Path(__file__).resolve().parents[1] / "migrations/versions/trade_signal_trust_20261224.py"
 
@@ -44,18 +46,19 @@ def pg(monkeypatch):
         admin.dispose()
 
 
-def _loss(*sources: str) -> PostmortemCompleted:
-    refs = [SignalRef(signal_id=uuid.uuid4(), source=s, trust_at_prediction=0.5, weight_at_prediction=1.0)
-            for s in sources]
+def _loss(*wrong: str, right: tuple[str, ...] = ()) -> PostmortemCompleted:
     return PostmortemCompleted(
         producer_module="trading.options_recommender", correlation_id=uuid.uuid4(), prediction_id=uuid.uuid4(),
-        ticker="XOM", verdict="MISS", realized_pnl=Decimal("-0.5"), signals_used=refs, root_cause="moved down",
-        contributing_signal_ids=[r.signal_id for r in refs],
+        ticker="XOM", verdict="MISS", realized_pnl=Decimal("-0.5"), signals_used=[], root_cause="moved down",
+        contributing_signal_ids=[],
+        signal_grades=SignalGrades(entry_session=date(2026, 11, 6), entry_price=100.0, exit_session=date(2026, 11, 13),
+                                   exit_price=94.0, right=list(right), wrong=list(wrong)),
     )
 
 
 def _lower(evt: PostmortemCompleted, engine) -> None:
-    TrustScorer(engine).lower_trust_after_losing_trade(prediction_id=evt.prediction_id, signals=evt.signals_used)
+    # As the bus delivers it: through JSON and back.
+    trust.on_postmortem_completed(PostmortemCompleted(**evt.model_dump(mode="json")), engine=engine)
 
 
 def _trust(engine) -> dict[str, tuple[Decimal, int]]:
@@ -65,15 +68,53 @@ def _trust(engine) -> dict[str, tuple[Decimal, int]]:
 
 
 def test_losses_add_up_and_a_redelivery_counts_once(pg):
-    first = _loss("wrong:pcr", "wrong:charm", "right:max_pain")
+    first = _loss("pcr", "charm", right=("max_pain",))
     _lower(first, pg)
     _lower(first, pg)
-    _lower(_loss("wrong:pcr", "right:charm"), pg)
+    _lower(_loss("pcr", right=("charm",)), pg)
 
     assert _trust(pg) == {"pcr": (Decimal("0.44"), 2), "charm": (Decimal("0.47"), 1)}
 
 
 def test_trust_stops_at_zero(pg):
     for _ in range(18):
-        _lower(_loss("wrong:pcr"), pg)
+        _lower(_loss("pcr"), pg)
     assert _trust(pg) == {"pcr": (Decimal(0), 18)}
+
+
+def test_a_losing_trade_is_graded_from_the_stored_closes_and_lowers_only_the_wrong_signal(pg):
+    """``raw_series`` to ``trade_signal_trust``: a call expired worthless while the stock rose 3%."""
+    friday, expiry = date(2026, 11, 6), date(2026, 11, 13)
+    with pg.begin() as conn:
+        conn.execute(text("CREATE TABLE source_catalog (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"))
+        conn.execute(text(
+            "CREATE TABLE raw_series (id BIGSERIAL PRIMARY KEY, series_id TEXT NOT NULL, source_id INTEGER NOT NULL,"
+            " obs_date DATE NOT NULL, value DOUBLE PRECISION, pull_timestamp TIMESTAMPTZ NOT NULL,"
+            " pull_status TEXT NOT NULL, raw_payload JSONB)"))
+        conn.execute(text("INSERT INTO source_catalog VALUES (1, 'TIINGO')"))
+        for day, value in ((friday, 100.0), (expiry, 103.0)):
+            conn.execute(
+                text("INSERT INTO raw_series (series_id, source_id, obs_date, value, pull_timestamp, pull_status)"
+                     " VALUES ('YF:SPY:close', 1, :d, :v, :p, 'SUCCESS')"),
+                {"d": day, "v": value, "p": datetime.combine(day, time(23, 30), timezone.utc)},
+            )
+    pm = PostMortem(
+        trade_id=7, ticker="SPY", direction="CALL", outcome="EXPIRED", actual_return=-1.0,
+        data_at_decision={"decision_signals": [{"name": "pcr", "direction": "CALL"}],
+                          "decision_signals_opposing": [{"name": "max_pain", "direction": "PUT"}]},
+        thesis_at_decision="", sanity_results_at_decision={}, what_actually_happened="", price_path=[],
+        failure_category="", root_cause="", which_signals_were_wrong=[], which_signals_were_right=[],
+        what_we_missed="", recommended_fix="", confidence_in_analysis=0.5, generated_at="",
+    )
+    pm.signal_grades = _grade_losing_trade(
+        pg, pm, decision_at=datetime(2026, 11, 9, 15, tzinfo=timezone.utc), expiry=expiry,
+        closed_at=datetime(2026, 11, 14, 7, tzinfo=timezone.utc), now=datetime(2026, 11, 14, 8, tzinfo=timezone.utc))
+    sent = InMemoryEmit()
+    _emit_trade_postmortem(pm=pm, trade_id=7, emit=sent)
+    for _ in range(2):  # delivered twice
+        _lower(sent.events[0], pg)
+
+    assert _trust(pg) == {"max_pain": (Decimal("0.47"), 1)}
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT notes FROM trade_signal_trust_events")).scalar_one().startswith(
+            "stock 100 (2026-11-06) -> 103 (2026-11-13)")

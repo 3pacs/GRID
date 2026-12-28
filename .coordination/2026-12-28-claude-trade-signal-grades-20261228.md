@@ -1,0 +1,6 @@
+- 2026-12-28 claude, branch `claude/trade-signal-grades-20261228`, base origin/main 19e73cee. Follow-up to #1895 and #1898. Source and tests; no migration, nothing run on any server. Owner decision 2026-12-23: a losing trade lowers trust only in the signals that were wrong.
+  - `intelligence/trust_scorer.py`: `grade_signal_on_stock_move` grades a direction right, wrong or ungraded with the signal evaluator's rule and dead band (`MOVE_THRESHOLD_PCT`, 1%).
+  - `intelligence/postmortem.py`: a losing trade's signals are graded on the stock's Settled closes (`settled_path`, v3): the last session settled by the entry, as received by the entry, and the expiry session. Missing, late, older or split-suspect closes leave them ungraded with the reason. The record keeps it in `full_analysis.signal_grades`.
+  - `contracts/schemas.py`, `contracts/handlers/trust.py`: the event carries the grade in its own optional field, `signal_grades`. Only a graded wrong signal on a loss gets a row in `trade_signal_trust_events`; an old `wrong:` label still does nothing, and a redelivery changes nothing.
+  - Nothing reads `trade_signal_trust`, and nothing should yet: only losses write to it, and whether winning trades raise trust is not decided. A winning trade has no postmortem, so its grades are not recorded.
+  - Trades whose postmortem already exists are not graded again.

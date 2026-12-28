@@ -1,14 +1,26 @@
-"""A losing options trade says which side each signal was on, and lowers trust in none of them.
+"""A losing options trade says which side each signal was on, and grades each on the stock's own move.
 
 Owner decision 2026-12-23: only signals that were wrong lose trust. An option can lose while the
 underlying moves the predicted way, so a loss alone doesn't show that a signal was wrong.
 """
 from __future__ import annotations
 
+import json
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
 import pytest
 
+import intelligence.postmortem as pm_mod
 from contracts.handlers import trust
-from intelligence.postmortem import InMemoryEmit, PostMortem, _emit_trade_postmortem
+from evaluation.realized_outcomes import CloseVintage, InMemorySettledMarket, SplitEvent
+from intelligence.postmortem import (
+    InMemoryEmit,
+    InMemoryRecordStore,
+    PostMortem,
+    _emit_trade_postmortem,
+    generate_postmortem,
+)
 
 CALL_TRADE = {
     "decision_signals": [
@@ -100,3 +112,159 @@ def test_only_a_loss_names_backers_and_opponents(outcome, ret):
 def test_a_name_stored_twice_on_one_side_is_sent_once():
     twice = [{"name": "pcr", "direction": "bullish"}]
     assert _sources("CALL", {"decision_signals": twice, "decision_signals_opposing": twice}) == ["backed_loss:pcr"]
+
+
+# ── the grade: the stock's Settled closes at the entry and at the exit ──
+
+UTC, NY = timezone.utc, ZoneInfo("America/New_York")
+# Entered Mon 2026-11-09 10:00 ET, when the last settled close was Friday's; expires Fri 11-13.
+PRIOR_THU, PRIOR_FRI, MON, TUE, WED, THU, FRI = (
+    date(2026, 11, d) for d in (5, 6, 9, 10, 11, 12, 13))
+ENTERED = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)
+SCORED = datetime(2026, 11, 14, 7, 0, tzinfo=UTC)
+NOW = datetime(2026, 11, 20, 15, 0, tzinfo=UTC)
+
+
+def _close(day: date, value: float, *, source: str = "TIINGO", received: datetime | None = None) -> CloseVintage:
+    received = received or datetime.combine(day, time(19, 30), NY).astimezone(UTC)
+    return CloseVintage("SPY", day, value, source, received)
+
+
+def _week(entry: float, *rest: float) -> list[CloseVintage]:
+    return [_close(d, v) for d, v in zip((PRIOR_FRI, MON, TUE, WED, THU, FRI), (entry, *rest))]
+
+
+class _TradeRow:
+    """Serves the one recommendation; any other read is a test failure."""
+
+    def __init__(self, row: tuple) -> None:
+        self.row = row
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+    def execute(self, stmt, _params=None):
+        assert "FROM options_recommendations" in str(stmt), stmt
+        return self
+
+    def fetchone(self):
+        return self.row
+
+
+def _lose(monkeypatch, closes, *, splits=(), direction="CALL", signals=CALL_TRADE, ret=-1.0, outcome="EXPIRED",
+          entered=ENTERED, closed_at=SCORED, expiry=FRI):
+    """``(grades on the record, grades on the event)`` of one losing trade written end to end."""
+    monkeypatch.setattr(pm_mod, "_ensure_tables", lambda _e: None)
+    monkeypatch.setattr(pm_mod, "_reconstruct_decision_data", lambda *_a, **_k: {})
+    monkeypatch.setattr(pm_mod, "_load_underlying_entry_spot", lambda *_a, **_k: (100.0, "fixture"))
+    row = (7, "SPY", direction, 105.0, expiry, 1.0, 2.0, 0.5, 0.6, "thesis", "{}", entered, outcome, ret, closed_at,
+           "", json.dumps(signals["decision_signals"]), json.dumps(signals["decision_signals_opposing"]))
+    sent, records = InMemoryEmit(), InMemoryRecordStore()
+    pm = generate_postmortem(
+        _TradeRow(row), 7, narrate=False, records=records, emit=sent, clock=lambda: NOW,
+        market=InMemorySettledMarket({"SPY": closes}, {"SPY": list(splits)}),
+    )
+    assert pm is not None and len(records.records) == 1
+    (evt,) = sent.events
+    return pm.signal_grades, evt.signal_grades
+
+
+def test_a_falling_stock_makes_the_bullish_signals_wrong_and_the_warning_right(monkeypatch):
+    record, sent = _lose(monkeypatch, _week(100, 99, 98, 97, 96, 95))
+    assert (sent.wrong, sent.right) == (["pcr", "charm"], ["max_pain"])
+    assert (sent.entry_session, sent.entry_price) == (PRIOR_FRI, 100.0)
+    assert (sent.exit_session, sent.exit_price) == (FRI, 95.0)
+    assert (record["wrong"], record["right"], record["ungraded"]) == (["pcr", "charm"], ["max_pain"], [])
+    assert (record["reason"], record["dead_band_pct"]) == (None, 1.0)
+
+
+def test_an_option_that_expired_worthless_on_a_rising_stock_leaves_its_backers_right(monkeypatch):
+    # +3% never reached the 105 strike: the option lost all of it, the bullish signals were right.
+    _, sent = _lose(monkeypatch, _week(100, 101, 101, 102, 102, 103))
+    assert (sent.wrong, sent.right) == (["max_pain"], ["pcr", "charm"])
+
+
+def test_a_losing_put_is_graded_the_other_way(monkeypatch):
+    signals = {"decision_signals": [{"name": "max_pain", "direction": "PUT"}],
+               "decision_signals_opposing": [{"name": "pcr", "direction": "CALL"}]}
+    _, sent = _lose(monkeypatch, _week(100, 101, 102, 103, 104, 105), direction="PUT", signals=signals)
+    assert (sent.wrong, sent.right) == (["max_pain"], ["pcr"])
+
+
+def _split(day: date, ratio: float = 2.0) -> SplitEvent:
+    return SplitEvent("SPY", day, ratio, "TIINGO", datetime(2026, 11, 8, tzinfo=UTC))
+
+
+FALL = _week(100, 99, 98, 97, 96, 95)
+
+
+@pytest.mark.parametrize("why,closes,kw", [
+    ("1% or less", _week(100, 90, 90, 95, 98, 99), {}),
+    ("was known at the entry", FALL[1:], {}),
+    # An older close never stands in for the entry session's.
+    ("was known at the entry", [_close(PRIOR_THU, 100), *FALL[1:]], {}),
+    ("was known at the entry", [_close(PRIOR_FRI, 100, received=ENTERED + timedelta(hours=1)), *FALL[1:]], {}),
+    ("expiry session", FALL[:-1], {}),
+    ("expiry session", [*FALL[:-1], _close(FRI, 95, source="yfinance")], {}),
+    ("expiry session", [*FALL[:-1], _close(FRI, 95, received=NOW + timedelta(hours=1))], {}),
+    # As-traded closes across a recorded 2:1 split: smooth once rebased, still not graded.
+    ("a split", _week(100, 99, 98, 48.5, 48, 47.5), {"splits": [_split(WED)]}),
+    ("a split", _week(100, 99, 98, 97, 96, 47.5), {"splits": [_split(FRI)]}),
+    # A split GRID never recorded, forward and reverse.
+    ("a split", _week(100, 99, 49, 49, 48, 48), {}),
+    ("a split", _week(100, 99, 990, 985, 980, 970), {}),
+    ("not held", FALL, {"closed_at": datetime(2026, 11, 11, 20, 0, tzinfo=UTC)}),
+    ("time of day", FALL, {"entered": MON}),
+    ("no session closed", FALL, {"entered": datetime(2026, 11, 13, 21, 30, tzinfo=UTC)}),
+], ids=["dead-band", "no-entry", "stale-entry", "entry-came-late", "no-exit", "exit-yahoo-only", "exit-came-late",
+        "split", "split-on-exit-day", "unrecorded-split", "unrecorded-reverse-split", "closed-early",
+        "no-entry-clock", "entered-after-the-close"])
+def test_without_two_sound_prices_nothing_is_graded(monkeypatch, why, closes, kw):
+    record, sent = _lose(monkeypatch, closes, **kw)
+    assert sent is None
+    assert (record["right"], record["wrong"]) == ([], [])
+    assert record["ungraded"] == ["pcr", "charm", "max_pain"]
+    assert why in record["reason"]
+
+
+def test_a_split_outside_the_trade_does_not_stop_the_grade(monkeypatch):
+    # In force before the entry close, or after the exit: both closes are on one share basis.
+    splits = [_split(PRIOR_FRI), _split(date(2026, 11, 16))]
+    _, sent = _lose(monkeypatch, FALL, splits=splits)
+    assert (sent.entry_price, sent.exit_price, sent.wrong) == (100.0, 95.0, ["pcr", "charm"])
+
+
+def test_a_holiday_expiry_is_graded_on_the_session_before_it(monkeypatch):
+    # Sat 11-14 has no session: Friday's close.
+    _, sent = _lose(monkeypatch, FALL, expiry=date(2026, 11, 14), closed_at=datetime(2026, 11, 16, 7, tzinfo=UTC))
+    assert sent.exit_session == FRI
+
+
+@pytest.mark.parametrize("signals,ret", [
+    ({"decision_signals": [{"name": "iv", "direction": "neutral"}], "decision_signals_opposing": []}, -1.0),
+    (CALL_TRADE, 0.0),
+], ids=["no-direction", "no-loss"])
+def test_a_trade_with_nothing_to_grade_records_no_grade(monkeypatch, signals, ret):
+    assert _lose(monkeypatch, FALL, signals=signals, ret=ret) == (None, None)
+
+
+def test_a_failed_price_read_is_not_recorded_as_ungraded(monkeypatch):
+    class Broken(InMemorySettledMarket):
+        def split_events(self, ticker, *, known_at):
+            raise RuntimeError("split book unreadable")
+
+    pm = PostMortem(
+        trade_id=7, ticker="SPY", direction="CALL", outcome="LOSS", actual_return=-0.5, data_at_decision=CALL_TRADE,
+        thesis_at_decision="", sanity_results_at_decision={}, what_actually_happened="", price_path=[],
+        failure_category="", root_cause="", which_signals_were_wrong=[], which_signals_were_right=[],
+        what_we_missed="", recommended_fix="", confidence_in_analysis=0.5, generated_at="",
+    )
+    with pytest.raises(RuntimeError):
+        pm_mod._grade_losing_trade(None, pm, decision_at=ENTERED, expiry=FRI, closed_at=SCORED, now=NOW,
+                                   market=Broken({"SPY": FALL}))
