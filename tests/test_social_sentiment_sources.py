@@ -97,6 +97,10 @@ class TestRedditArcticShift:
         with pytest.raises(RuntimeError, match="HTTP 500"):
             _puller(fake.get)._reddit_hot_all(["wallstreetbets", "stocks"], now=NOW)
 
+    def test_a_frozen_archive_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="archive is frozen"):
+            _puller(FakeArctic(posts=[]).get)._reddit_hot_all(["wallstreetbets", "stocks"], now=NOW)
+
 
 class TestApeWisdom:
     def test_rows_are_normalized(self) -> None:

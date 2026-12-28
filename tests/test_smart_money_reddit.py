@@ -74,6 +74,29 @@ def test_one_board_down_is_partial_all_down_is_failed(monkeypatch: pytest.Monkey
     assert out["status"] == "FAILED" and "arctic shift" in out["error"]
 
 
+@pytest.mark.parametrize("ages_h", [[], [7, 9], [30]])
+def test_a_frozen_archive_is_failed_not_an_empty_success(
+        monkeypatch: pytest.MonkeyPatch, ages_h: list[int]) -> None:
+    # 2026-12-19 to midday 12-21: the archive answered 200 with nothing new and
+    # every run read SUCCESS / NO_NEW_DATA.
+    now = time.time()
+    _route(monkeypatch, FakeArctic(posts=[
+        post(f"o{h}", "stocks", now - 3600 * h, "AMD puts, crash coming") for h in ages_h]))
+    p = _puller()
+    p._load_trust_scores = lambda: None
+    p._store_signal = lambda *a: pytest.fail("stored a signal from a frozen archive")
+    out = p.pull_reddit(["wallstreetbets", "stocks"])
+    assert out["status"] == "FAILED" and out["rows_inserted"] == 0
+    assert "archive is frozen" in out["error"]
+
+
+def test_one_current_board_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
+    _route(monkeypatch, FakeArctic(posts=[post("n", "stocks", time.time() - 3600, "Hello")]))
+    p = _puller()
+    p._load_trust_scores = lambda: None
+    assert p.pull_reddit(["wallstreetbets", "stocks"])["status"] == "SUCCESS"
+
+
 def test_unknown_score_skips_only_the_score_gate() -> None:
     p = _puller()
     post = {"title": "NVDA calls breakout", "selftext": "going long", "author": "trader",
@@ -209,6 +232,7 @@ def test_re_pulling_the_same_posts_never_promotes(monkeypatch: pytest.MonkeyPatc
     now = time.time()
     posts = [post(f"d{i}", "stocks", now - 3600 * (8 + i), "TSLA puts, crash coming",
                   author=f"bear{i}") for i in (1, 2, 3)]
+    posts.append(post("new", "stocks", now - 60, "Weekend plans?"))  # the archive is current
     prior = [_stored(f"bear{i}", f"d{i}", now - 3600 * (8 + i)) for i in (1, 2, 3)]
     raw, emitted = _run_with_prior(monkeypatch, posts, prior)
     assert {r["trust_tier"] for r in raw} == {"unscored"} and emitted == []
@@ -219,6 +243,7 @@ def test_legacy_rows_without_post_ids_dedupe_by_author_and_text(
     now = time.time()
     posts = [post(f"d{i}", "stocks", now - 3600 * (8 + i), "TSLA puts, crash coming",
                   author=f"bear{i}") for i in (1, 2, 3)]
+    posts.append(post("new", "stocks", now - 60, "Weekend plans?"))  # the archive is current
     prior = [(sid, {**pl, "post_id": ""}) for sid, pl in
              (_stored(f"bear{i}", "", now - 3600 * (8 + i)) for i in (1, 2, 3))]
     raw, emitted = _run_with_prior(monkeypatch, posts, prior)
