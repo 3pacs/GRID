@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
+from oracle.vote_size import signed_vote_size
 
 
 class WeightMode(str, Enum):
@@ -124,7 +125,10 @@ class SignalAggregator:
         for entry in weighted:
             direction = entry.get("direction", "neutral")
             w = entry["_eff_weight"]
-            strength = float(entry.get("strength", entry.get("value", 0.5)))
+            # A registry row has no ``strength``; its raw ``value`` is in the
+            # source's own unit and must not be added to another source's.
+            explicit = entry.get("strength")
+            strength = float(explicit) if explicit is not None else signed_vote_size(entry)
             confidence = float(entry.get("confidence", 0.5))
             confidence_wsum += confidence * w
             if direction == "bullish":
