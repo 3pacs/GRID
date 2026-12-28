@@ -14,10 +14,14 @@ readers that turn rows into a direction added up raw values:
   counted as a 60-sigma signal on every ticker.
 
 The rule here: the z-score when the row has one, including a measured 0.0;
-otherwise the value, never counted as more than one ordinary signal (1.0). The
-sources that publish no z-score but a value already on a -1 to 1 scale
-(``flow_thesis``, ``ai_trader``, ``news_intel``) keep it. ``confidence`` and
-the weights are applied by the callers, as before.
+otherwise the value, never counted as more than one ordinary signal (1.0).
+That second half is a cap, not a unit conversion: it bounds what a wrong unit
+can do, but a value below 1.0 still counts in whatever unit its source uses. It
+is there so that sources which publish no z-score but a value already on a -1
+to 1 scale (``flow_thesis``, ``ai_trader``, ``news_intel``) keep it. A row that
+states its own ``strength`` is taken at its word if that is a finite number,
+and casts no vote if it is not. ``confidence`` and the weights are applied by
+the callers.
 """
 
 from __future__ import annotations
@@ -35,18 +39,20 @@ def _finite(value: Any) -> float | None:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
 
 def signed_vote_size(row: Mapping[str, Any]) -> float:
-    """The row's vote in standard units, with the sign its source gave it.
+    """The row's vote size, with the sign its source gave it.
 
-    0.0 (no vote) when the row states neither a usable z-score nor a usable
-    value. The row's ``direction`` decides the side; both readers take the
-    size of this number.
+    0.0 (no vote) when the row states an unusable ``strength``, or neither a
+    usable z-score nor a usable value. The row's ``direction`` decides the
+    side; both readers take the size of this number.
     """
+    if row.get("strength") is not None:
+        return _finite(row["strength"]) or 0.0
     z = _finite(row.get("z_score"))
     if z is not None:
         return z

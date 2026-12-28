@@ -38,6 +38,14 @@ def _row(source, direction, value, z_score, confidence=0.7):
     ({"z_score": float("nan"), "value": 0.4}, 0.4),
     ({"z_score": float("inf"), "value": float("nan")}, 0.0),
     ({"z_score": True, "value": "n/a"}, 0.0),
+    ({"z_score": 10**400, "value": 0.4}, 0.4),    # too large for a float: not usable
+    ({"z_score": None, "value": 10**400}, 0.0),
+    ({"strength": -0.8, "z_score": 2.0}, -0.8),   # a stated strength is taken as given
+    ({"strength": None, "z_score": 2.0}, 2.0),
+    ({"strength": float("nan"), "z_score": 2.0}, 0.0),  # unusable: no vote, no fallback
+    ({"strength": float("inf"), "z_score": 2.0}, 0.0),
+    ({"strength": 10**400, "z_score": 2.0}, 0.0),
+    ({"strength": "strong", "z_score": 2.0}, 0.0),
     ({}, 0.0),
 ])
 def test_size(row, size):
@@ -56,7 +64,7 @@ def test_a_large_unit_no_longer_decides_a_head():
     assert vote.strength == pytest.approx((2.5 + 2.1 - 0.6) / 3, abs=1e-4)
 
 
-def test_changing_only_the_unit_changes_nothing():
+def test_changing_only_the_unit_changes_nothing_when_there_is_a_z_score():
     def vote(scale):
         return SignalAggregator().aggregate([
             _row("feature:trend", "bullish", 1.2 * scale, 0.6),
@@ -69,6 +77,49 @@ def test_changing_only_the_unit_changes_nothing():
 def test_an_explicit_strength_is_kept():
     row = {**_row("x", "bullish", 9.0, 9.0), "strength": 0.8}
     assert SignalAggregator().aggregate([row], WeightConfig(), AS_OF).strength == 0.8
+
+
+def _aggregate(*rows):
+    return SignalAggregator().aggregate(list(rows), WeightConfig(), AS_OF)
+
+
+WEAK_BULL = _row("feature:trend", "bullish", 1.0, 0.6, confidence=0.6)
+
+
+@pytest.mark.parametrize("silent", [
+    _row("feature:vol", "bullish", 31.0, 0.0, confidence=1.0),          # same side, no size
+    _row("feature:vol", "bearish", 31.0, 0.0, confidence=1.0),          # other side, no size
+    _row("feature:value", "neutral", 31.0, 3.0, confidence=1.0),        # extreme, but no side
+    {**_row("x", "bearish", 9.0, 9.0, confidence=1.0), "strength": float("nan")},
+], ids=["zero_aligned", "zero_opposed", "neutral", "invalid_strength"])
+def test_rows_that_cast_no_vote_cannot_make_a_head_surer(silent):
+    alone = _aggregate(WEAK_BULL)
+    vote = _aggregate(WEAK_BULL, *[dict(silent) for _ in range(9)])
+    assert alone.confidence == 0.6
+    assert vote.direction == "bullish"
+    assert vote.confidence == pytest.approx((0.6 + 9 * 0.5) / 10)       # was 0.96
+    assert (vote.bullish_count, vote.bearish_count, vote.neutral_count) == (1, 0, 9)
+    assert vote.coherence == 1.0                                        # zero_opposed was 0.9
+    assert vote.signal_count == 10                                      # still coverage
+    assert vote.strength == pytest.approx(0.06)
+
+
+def test_only_rows_without_size_is_no_vote():
+    vote = _aggregate(_row("a", "bullish", 5.0, 0.0, 1.0), _row("b", "bearish", 5.0, 0.0, 1.0))
+    assert (vote.direction, vote.strength, vote.coherence) == ("neutral", 0.0, 0.0)
+    assert vote.confidence == 0.5                                       # no edge; was 1.0
+    assert (vote.signal_count, vote.neutral_count) == (2, 2)
+
+
+def test_two_real_opposing_votes_are_unchanged():
+    vote = _aggregate(_row("a", "bullish", 5.0, 2.0, 0.8), _row("b", "bearish", 5.0, 1.0, 0.6))
+    assert (vote.direction, vote.strength, vote.confidence) == ("bullish", 0.5, 0.7)
+    assert vote.coherence == 0.5
+
+
+def test_one_oversized_number_does_not_drop_the_other_rows():
+    signals = _forecast_signals([_row("x", "bullish", 10**400, None), WEAK_BULL])
+    assert [s.z_score for s in signals] == [0.0, 0.6]                   # was [] (OverflowError)
 
 
 def _forecast_signals(rows):
