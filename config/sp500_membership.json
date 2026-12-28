@@ -2228,5 +2228,10 @@
    "source": "https://raw.githubusercontent.com/fja05680/sp500/master/S%26P%20500%20Historical%20Components.csv",
    "at": "2026-12-26T13:49:44+00:00"
   }
- ]
+ ],
+ "checked_through": "2026-12-28",
+ "checked": {
+  "at": "2026-12-28T19:58:29+00:00",
+  "source": "https://raw.githubusercontent.com/fja05680/sp500/master/S%26P%20500%20Historical%20Components.csv"
+ }
 }
