@@ -139,10 +139,56 @@ def test_of_many_starts_at_once_one_gets_the_look(tmp_path, monkeypatch):
     assert sorted(map(str, got)) == ["0"] + ["refused"] * 7 and len(looks) == 1
 
 
+def test_a_new_name_cannot_score_days_an_earlier_exam_reached(tmp_path, monkeypatch):
+    spent = study.RECEIPTS
+    assert study.spent_through() == "2026-12-22"                       # exam C's last scored day
+    for first in ("2026-04-02", "2026-12-22"):
+        run = _exam(tmp_path, monkeypatch, exam="new-name", first=first)
+        monkeypatch.setattr(study, "RECEIPTS", spent)
+        with pytest.raises(SystemExit, match="already spent: earlier exams here reach 2026-12-22"):
+            run()
+        assert not list(tmp_path.glob("receipt-*")) and not (spent / "receipt-new-name.json").exists()
+
+
+def test_a_second_name_cannot_score_the_days_of_the_first(tmp_path, monkeypatch):
+    run = _exam(tmp_path, monkeypatch)
+    monkeypatch.setattr(study, "score_exam", lambda *_: {"pass": None, "days": [3, "2026-04-02", "2026-04-07"]})
+    assert run() == 0
+    reg = json.loads((tmp_path / "registration.json").read_text())
+    for first, ok in (("2026-04-02", False), ("2026-04-07", False), ("2026-04-08", True)):
+        (tmp_path / "registration.json").write_text(json.dumps({**reg, "exam": f"again-{first}", "first": first}))
+        if ok:
+            assert run() == 0
+        else:
+            with pytest.raises(SystemExit, match="already spent"):
+                run()
+
+
+def test_a_crashed_exam_spends_every_day_up_to_its_receipt(tmp_path, monkeypatch):
+    run = _exam(tmp_path, monkeypatch)
+    assert study.spent_through() is None
+    monkeypatch.setattr(study, "load_etfs", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        run()
+    at = json.loads((tmp_path / "receipt-test.json").read_text())["at"][:10]
+    assert study.spent_through() == at
+    reg = json.loads((tmp_path / "registration.json").read_text())
+    (tmp_path / "registration.json").write_text(json.dumps({**reg, "exam": "other", "registered": "2026-04-01", "first": at}))
+    with pytest.raises(SystemExit, match="already spent"):
+        run()
+
+
+def test_a_registration_dated_in_the_future_is_refused(tmp_path, monkeypatch):
+    run = _exam(tmp_path, monkeypatch, registered="2999-01-01", first="2999-01-02")
+    with pytest.raises(SystemExit, match="has not come"):
+        run()
+    assert not list(tmp_path.glob("receipt-*"))
+
+
 def test_the_spent_exams_cannot_be_run_again(tmp_path, monkeypatch):
     spent = study.RECEIPTS
     for name in ("a", "b", "c"):
-        run = _exam(tmp_path, monkeypatch, exam=name)
+        run = _exam(tmp_path, monkeypatch, exam=name, registered="2026-12-22", first="2026-12-23")
         monkeypatch.setattr(study, "RECEIPTS", spent)
         with pytest.raises(SystemExit, match=f"exam-{name}.json exists"):
             run()
@@ -179,6 +225,7 @@ def test_an_exam_with_nothing_to_score_says_so_and_passes_nothing(tmp_path, monk
     assert run() == 0
     res = json.loads((tmp_path / "exam-test.json").read_text())
     assert res["pass"] is None and "unavailable" in res and res["support"]["1"]["scored"] == 0 < res["support"]["1"]["asked"]
+    assert study.spent_through() == json.loads((tmp_path / "receipt-test.json").read_text())["at"][:10]   # it read the prices
 
 
 def _etf_file(path, days):

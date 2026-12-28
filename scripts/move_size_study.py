@@ -8,7 +8,9 @@
 
 ``dev`` chose the configuration on days up to 2022-12-30. An exam runs once. Its registration names it and pins the model, this
 script and the packages; it writes a receipt beside the results before it reads a price; and it refuses a second start. Exams A, B
-and C are spent: docs/research/move-size-results.md says what they can and cannot show.
+and C are spent: docs/research/move-size-results.md says what they can and cannot show. A new exam's first day has to come after
+every day an earlier result or receipt in this checkout could have scored. The registration's own date is what its author typed:
+nothing here checks it against a clock it does not control, so a reviewer checks it against the commit that added the file.
 Apart from ``export`` it reads files only. ``arch`` 9.0.0 adds the GARCH rival and the Model Confidence Set to an index exam;
 without it they are left out and the result says so.
 """
@@ -28,7 +30,7 @@ import secrets
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from itertools import product
 from pathlib import Path
 
@@ -335,13 +337,35 @@ def input_hashes(a: argparse.Namespace) -> dict:
             "prices": {p.name: sha(p) for p in sorted((a.store / "prices").glob("*.csv"))}}
 
 
+def spent_through() -> str | None:
+    """The last day an exam recorded in this checkout could have scored: a result's last scored day, or, for an exam with
+    a receipt and no scored day (it crashed, or had nothing to score), the day the receipt was written, since it may have
+    read every price up to then. None when there is neither."""
+    days = []
+    for p in sorted(RECEIPTS.glob("exam-*.json")):
+        got = json.loads(p.read_text()).get("days")
+        if got:
+            days.append(str(got[2]))
+    for p in sorted(RECEIPTS.glob("receipt-*.json")):
+        result = RECEIPTS / p.name.replace("receipt-", "exam-", 1)
+        try:
+            if not (result.exists() and json.loads(result.read_text()).get("days")):
+                days.append(str(json.loads(p.read_text())["at"])[:10])
+        except json.JSONDecodeError:                 # being written by another start right now: it may read up to today
+            days.append(datetime.now(timezone.utc).date().isoformat())
+    return max(days, default=None)
+
+
 def registered(a: argparse.Namespace) -> dict:
-    """The exam's registration, refused unless it was made before the first day it scores and nothing it pins has moved."""
+    """The exam's registration, refused when its first day is not after its stated date, when that date is in the future, or
+    when something it pins has moved. The stated date is self-declared. ``open_exam`` refuses spent days."""
     reg = json.loads(a.registration.read_text())
     if not re.fullmatch(r"[a-z0-9-]{1,40}", reg["exam"]):
         raise SystemExit("an exam's name is lower-case letters, digits and dashes")
     if date.fromisoformat(reg["first"]) <= date.fromisoformat(reg["registered"]):
         raise SystemExit(f"exam {reg['exam']} would score days that were already known when it was registered")
+    if date.fromisoformat(reg["registered"]) > datetime.now(timezone.utc).date():
+        raise SystemExit(f"exam {reg['exam']} is registered on a day that has not come")
     if reg["reads"] != ("etf" if a.store is None else "store"):
         raise SystemExit(f"exam {reg['exam']} is registered to read the {reg['reads']}")
     if reg["frozen"] != sha(a.frozen):
@@ -355,11 +379,19 @@ def registered(a: argparse.Namespace) -> dict:
 
 def open_exam(a: argparse.Namespace, reg: dict) -> tuple:
     """The one look, spent before any price is read: ``(receipt, where the result goes)``. Both places follow from the exam's
-    name alone. "x" lets one of two starts through, and a crash leaves the receipt, so neither buys another look."""
+    name alone. "x" lets one of two starts through, and a crash leaves the receipt, so neither buys another look.
+
+    A first day that is not after ``spent_through()`` is refused, so another name does not score days an earlier exam reached.
+    That holds in one checkout, for exams started one after another: two names started at the same moment both pass it."""
     receipt, result = (RECEIPTS / f"{kind}-{reg['exam']}.json" for kind in ("receipt", "exam"))
     if result.exists():
         raise SystemExit(f"{result.name} exists: this exam has had its one look")
-    body = {"status": "STARTED", "exam": reg["exam"], "at": datetime.now(UTC).isoformat(timespec="seconds"), "nonce": secrets.token_hex(8),
+    if receipt.exists():
+        raise SystemExit(f"{receipt.name} exists: this exam has had its one look, whatever became of it")
+    spent = spent_through()
+    if spent is not None and reg["first"] <= spent:
+        raise SystemExit(f"exam {reg['exam']} would score days already spent: earlier exams here reach {spent}")
+    body = {"status": "STARTED", "exam": reg["exam"], "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "nonce": secrets.token_hex(8),
             "registration": reg, "environment": environment(), "inputs": input_hashes(a)}
     text = json.dumps(body, indent=1) + "\n"
     try:
@@ -371,7 +403,9 @@ def open_exam(a: argparse.Namespace, reg: dict) -> tuple:
 
 
 def support(s: dict, d: dict, first: str, names_ok: np.ndarray) -> dict:
-    """How many forecasts were asked for, scored and left out at each horizon, so a share is never read without its count."""
+    """How many forecasts were asked for, scored and left out at each horizon, among the names kept (``names_ok``). In a store
+    exam that leaves out index members with no price file and names under ``MIN_EXAM_DAYS`` scored sessions: the second are
+    listed in ``names_left_out`` without counts, the first are not listed."""
     asked = d["member"][:, names_ok] & (d["dates"] >= first)[:, None]
     out = {}
     for h in ms.HORIZONS:
