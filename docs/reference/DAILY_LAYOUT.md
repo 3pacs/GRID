@@ -25,8 +25,8 @@ Schwab read rules (`store/options_provenance.py`), the dealer-gamma engine behin
 
 | # | Section | Source (read when) | Fails closed as |
 |---|---|---|---|
-| 1 | Oracle forecasts and abstentions | `oracle_predictions` created in the 36 h before the as-of, expiry on or after the session; `oracle.forward_health` for the last session's pass | `empty`: "NO ORACLE FORECAST applies", the newest forecast and row of any age; every-row-abstained reads "ALL ABSTAINED" |
-| 2 | Track record | `build_oracle_scoreboard` (public cohort), the last 30 d of scored rows, `realized_alpha_daily` | `empty` with no scored rows; `stale` when nothing was scored for 7 d; alpha with n 0 says no alpha is stated |
+| 1 | Oracle forecasts and abstentions | `oracle_predictions` created in the 36 h before the as-of, expiry on or after the session; `oracle.forward_health` for the last session's pass | `empty`: "NO ORACLE FORECAST applies", the newest forecast and row of any age; every-row-abstained reads "ALL ABSTAINED". One line per ticker, expiry and forecast day; see "Net calls" |
+| 2 | Track record | `build_oracle_scoreboard` (public cohort), the last 30 d of scored rows, `always_up_baseline` on the same rows, the schwab-private cohort's newest scoring date (one labelled line), `realized_alpha_daily` | `empty` with no scored rows; `stale` when nothing was scored for 7 d; alpha with n 0 says no alpha is stated |
 | 3 | Yesterday's calls against the close | `oracle_predictions` made on the previous session's New York day or scored since its close | `empty`: "No forecast was made on <day>" |
 | 4 | Market state | the desk brief's `market_state` adapter, `market_state_daily` by `computed_at <= as-of`, revisions respected | the adapter's own `empty`/`unknown` and problems |
 | 5 | Regime label | `regime_history`, the version written at or before the as-of | `stale` when older than the previous session; `empty` |
@@ -36,6 +36,29 @@ Schwab read rules (`store/options_provenance.py`), the dealer-gamma engine behin
 
 Every section prints its source and its newest clock with age. The top of the file ("Read this first") gives the
 headline and a "Data gaps (fail closed)" list: every section that is not `ok`, with the newest data's timestamp.
+
+## Net calls (section 1)
+
+The Oracle stores one row per model, side and day, so one idea can be stored many times and on both sides. The section
+prints one line per ticker, expiry and forecast day (the New York day the row was made). `net_calls` counts:
+
+- each model once, on its newest call of that day (a model with both sides at one instant has no vote);
+- calls equal in side, entry, target and confidence once, whichever model names they carry;
+- CALL and BULLISH as up, PUT and BEARISH as down (`evaluation.realized_outcomes.graded_side`); anything else has no vote.
+
+A net side needs more than two thirds of the votes; anything closer reads "no net call". Beside it are the number up and
+down and the range of each side's stated confidences and targets. Confidences are not averaged: each is a model's claim about its
+own target, not a probability that the price rises. Models share inputs, so the votes are not independent evidence. It
+is display only: no stored row changes, and section 3 still lists each call.
+
+## Always-up baseline (section 2)
+
+`oracle.scoreboard.always_up_baseline` grades an up call on each row the hit rate beside it counts: a hit when the price rose
+by at least half the row's expected move (1% when none is stated), a partial when it rose by less, a miss when it was flat or
+fell. That is the live grading rule, so on a row that said up it is the stored verdict. A row whose direction has no graded
+side, or with no recorded return, is left out of both sides and counted. The all-time line reads the scoreboard's rows, rescores
+included; the 30-day line reads stored verdicts, as the figure above it does. It is a base rate for how the market moved over
+those rows, not a test of skill.
 
 ## Rules
 
@@ -47,7 +70,9 @@ headline and a "Data gaps (fail closed)" list: every section that is not `ok`, w
 - **Schwab-private** (owner decision 2026-11-23). The vault is the owner's private repository, so the owner's view is
   used: Oracle predictions tagged `flow_context.private_use = "schwab"`, and a GEX chain that only the owner's read can see
   (the public read returns another capture or none), are shown and labelled `schwab-private`. The track record is the
-  public cohort's, as the scoreboard states it for every viewer. `tests/test_daily_layout_guard.py` fails if any
+  public cohort's, as the scoreboard states it for every viewer; the private cohort's newest scoring date is one labelled line
+  beside it and moves no public figure, status or data gap. The layout has only this owner view: it goes to a 0600 file, the
+  private vault and `agent_reports`, whose readers are admin only. `tests/test_daily_layout_guard.py` fails if any
   served module (API, MCP, contributor surfaces) imports the layout.
 - **Read only.** The command refuses unless `SHOW default_transaction_read_only` is `on` on its connection (it opens the
   connection with that option), every statement is a SELECT, and nothing writes `decision_journal`.
