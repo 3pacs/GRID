@@ -21,7 +21,8 @@ last change date is recorded as ``covers_to``.
 ``covers_to`` (:func:`confirmed`). It says what the source showed that day, not what S&P had announced: a change the
 source had not yet listed is missed until a later run appends it. The DIX reader uses the last known set on any later
 day; ``features/true_breadth.py`` uses it up to ``checked_through`` and reads later days as unknown. A local ``--csv``
-never moves ``checked_through``, because the file does not say when it was downloaded.
+never moves ``checked_through``, because the file does not say when it was downloaded; when it appends a change dated
+after ``checked_through``, breadth knows the members up to that change date only, until a download run checks again.
 """
 
 from __future__ import annotations
@@ -116,14 +117,19 @@ def confirmed(doc: dict, rows: list[tuple[str, set[str]]], today: str, at: str, 
     the stored members, so it lists no later change. ``checked_through`` never moves back, and ``checked`` keeps the
     time and source of the newest check.
 
-    Raises ``ValueError`` when the source's last row is not ``covers_to`` with the stored members (append first), or
-    when ``today`` is before ``covers_to``."""
+    Raises ``ValueError`` when the source does not reach ``covers_to`` or ends with other members than the stored ones
+    (append first), when ``today`` is before ``covers_to``, or when the stored ``checked_through`` is not a day up to
+    ``today``. A later source row that repeats the stored members is no change and is accepted."""
     rows = sorted(rows)
-    if not rows or rows[-1][0] != doc["covers_to"] or rows[-1][1] != members_after(doc):
-        raise ValueError(f"the source does not end on {doc['covers_to']} with the stored members")
+    if not rows or rows[-1][0] < doc["covers_to"] or rows[-1][1] != members_after(doc):
+        raise ValueError(f"the source does not end with the stored members on or after {doc['covers_to']}")
     if date.fromisoformat(today).isoformat() != today or today < doc["covers_to"]:
         raise ValueError(f"check day {today!r} is not a day on or after {doc['covers_to']}")
-    if doc.get("checked_through", "") >= today:
+    held = doc.get("checked_through")
+    if held is not None and (not isinstance(held, str) or len(held) != 10
+                             or date.fromisoformat(held).isoformat() != held or held > today):
+        raise ValueError(f"stored checked_through {held!r} is not a day up to {today}")
+    if held is not None and held >= today:
         return doc
     return {**doc, "checked_through": today, "checked": {"at": at, "source": source}}
 

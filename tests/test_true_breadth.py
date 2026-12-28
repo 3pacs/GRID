@@ -219,10 +219,18 @@ def test_checked_through_on_the_last_change_day_adds_no_day(tmp_path: Path) -> N
     assert isinstance(members_on(date(2026, 1, 8)), UnknownMembership)
 
 
-@pytest.mark.parametrize("value", ["2026-01-06", "20260108", 20260108, ""], ids=repr)
-def test_a_checked_through_before_covers_to_or_not_iso_is_refused(tmp_path: Path, value: object) -> None:
+@pytest.mark.parametrize("value", ["20260108", 20260108, ""], ids=repr)
+def test_a_checked_through_that_is_not_an_iso_date_is_refused(tmp_path: Path, value: object) -> None:
     with pytest.raises(ValueError, match="checked_through"):
         sp500_members_on(_checked_file(tmp_path, value))
+
+
+def test_a_check_older_than_the_last_change_leaves_covers_to_as_the_last_known_day(tmp_path: Path) -> None:
+    # a local-file append moved covers_to past the stored check
+    members_on = sp500_members_on(_checked_file(tmp_path, "2026-01-05"))
+    assert "NEW" in members_on(date(2026, 1, 7))
+    late = members_on(date(2026, 1, 8))
+    assert isinstance(late, UnknownMembership) and late.reason == "after membership covers_to 2026-01-07"
 
 
 def test_the_shipped_file_is_known_through_its_check_day() -> None:

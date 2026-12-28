@@ -115,20 +115,32 @@ def test_a_check_moves_checked_through_forward_only():
     assert (got["checked_through"], got["checked"]) == ("2020-09-10", {"at": "t1", "source": B.URL})
     assert {k: v for k, v in got.items() if k not in ("checked_through", "checked")} == full
     assert B.confirmed(got, ROWS, "2020-09-10", "t2") is got                   # the same day again
-    assert B.confirmed(got, ROWS, "2020-09-01", "t2") is got                   # an earlier day never moves it back
+    with pytest.raises(ValueError, match="stored checked_through"):            # a check day before the stored one:
+        B.confirmed(got, ROWS, "2020-09-01", "t2")                             # refused, never moved back
     later = B.confirmed(got, ROWS, "2020-09-11", "t3", "elsewhere")
     assert (later["checked_through"], later["checked"]) == ("2020-09-11", {"at": "t3", "source": "elsewhere"})
     assert B.confirmed(full, ROWS, "2020-08-03", "t")["checked_through"] == "2020-08-03"   # the change day itself
+    same = [*ROWS, ("2020-09-05", ROWS[-1][1])]                                 # a later row that changes nothing
+    assert B.appended(full, same, AT) is full
+    assert B.confirmed(full, same, "2020-09-10", "t")["checked_through"] == "2020-09-10"
+
+
+@pytest.mark.parametrize("held", ["2999-01-01", "2020-09-11", "20200901", 20200901, ""], ids=repr)
+def test_a_stored_check_day_that_is_not_a_past_day_is_refused(held):
+    full = {**B.appended(DOC, ROWS, AT), "checked_through": held}
+    with pytest.raises(ValueError, match="stored checked_through"):
+        B.confirmed(full, ROWS, "2020-09-10", "t")
 
 
 @pytest.mark.parametrize("rows,today", [
     (ROWS, "2020-03-10"),                                                      # the source has news not yet appended
+    ([*ROWS[:2], ("2020-03-05", {"BBB", "CCC", "ZZZ"})], "2020-03-10"),        # news, and nothing stored on its day
     (ROWS[:1], "2020-03-10"),                                                  # the source stops before covers_to
     ([ROWS[0], ("2020-03-02", {"BBB", "CCC", "ZZZ"})], "2020-03-10"),          # other members on covers_to
     ([], "2020-03-10"),
     (ROWS[:2], "2020-03-01"),                                                  # a check day before covers_to
     (ROWS[:2], "20200310"),
-], ids=["news", "short", "other-members", "empty", "early-day", "not-iso"])
+], ids=["news", "later-news", "short", "other-members", "empty", "early-day", "not-iso"])
 def test_a_check_that_proves_nothing_is_refused(rows, today):
     with pytest.raises(ValueError):
         B.confirmed(DOC, rows, today, "t")
@@ -157,6 +169,23 @@ def test_only_a_download_moves_checked_through(tmp_path, monkeypatch):
     today = B.datetime.now(B.ZoneInfo("America/New_York")).date().isoformat()
     assert got["checked_through"] == today and got["checked"]["source"] == B.URL
     assert got["covers_to"] == "2020-08-03" and Membership(got).checked_through == today
+
+
+def test_a_local_append_past_the_check_leaves_a_file_breadth_reads(tmp_path, monkeypatch):
+    from features.true_breadth import UnknownMembership, sp500_members_on
+
+    out, src = tmp_path / "m.json", tmp_path / "s.csv"
+    out.write_text(json.dumps({**DOC, "base_members": sorted(CORE | set(DOC["base_members"])), "last_count": 503,
+                               "checked_through": "2020-04-01", "checked": {"at": "t", "source": "s"}}))
+    src.write_text("date,tickers\n" + "".join(f'{d},"{",".join(sorted(m | CORE))}"\n' for d, m in ROWS))
+    monkeypatch.setattr(sys, "argv", ["build", "--csv", str(src), "--out", str(out)])
+    B.main()
+    got = json.loads(out.read_text())
+    assert (got["covers_to"], got["checked_through"]) == ("2020-08-03", "2020-04-01")
+    members_on = sp500_members_on(out)
+    assert "EEE" in members_on(date(2020, 8, 3)) and "FFF" not in members_on(date(2020, 8, 3))
+    late = members_on(date(2020, 8, 4))
+    assert isinstance(late, UnknownMembership) and late.reason == "after membership covers_to 2020-08-03"
 
 
 def test_the_shipped_check_day_is_not_before_the_last_change():
