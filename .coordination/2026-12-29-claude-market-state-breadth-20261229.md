@@ -9,7 +9,7 @@
     - Share basis (basis-break/1), added after the first independent review: a stored member close keeps the basis
       of its first pull, so the first session after a recorded split or a close outside 0.7 to 1.4 times the previous
       one is removed and the ticker is not observed until 50 sessions on one basis follow. The receipt lists them.
-  - Verified: `tests/test_market_state_breadth.py` (new, 25 tests, 26 cases) and the existing market-state, breadth
+  - Verified: `tests/test_market_state_breadth.py` (new, 24 tests, 25 cases) and the existing market-state, breadth
     and desk-brief tests pass locally. Read-only on production for the record dated 2026-12-28: 281 sessions with a
     value, the newest 0.5259 for 2026-12-24 with 502 of 503 members observed; 25 sessions removed as basis breaks
     (15 recorded splits, 10 price jumps); no stored row on a closed day in the window.

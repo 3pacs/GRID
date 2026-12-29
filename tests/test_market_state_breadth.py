@@ -305,7 +305,7 @@ def test_the_member_is_observed_again_after_fifty_sessions_on_one_basis(engine, 
     assert panel.loc[SESSIONS[split_at + 50], "pct_above_50ma"] == 1.0
 
 
-def test_a_small_recorded_split_is_a_break_and_an_unrecorded_one_is_the_stated_limit(engine, tmp_path) -> None:  # noqa: F811
+def test_a_small_recorded_split_is_a_break(engine, tmp_path) -> None:  # noqa: F811
     split_at = len(SESSIONS) - 11
     _seed_rising(engine, "M07", split_at=split_at, factor=0.95, record_split=True)
     reads = M._Reads(engine, AS_OF, M.LOOKBACK_DAYS, membership_path=_rising_file(tmp_path))

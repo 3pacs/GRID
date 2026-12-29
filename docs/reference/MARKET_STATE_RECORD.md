@@ -416,7 +416,9 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
   ticker's previous stored close. The receipt lists every session removed, with its kind. Limits, also in the
   receipt: a split that is neither recorded in time nor outside those bounds is not seen, and that one ticker is
   misread for up to 49 sessions (about 0.2 points of breadth); a real one-day move outside the bounds removes the
-  ticker for 50 sessions; dividends are not re-based, so the closes behave as unadjusted closes around an
+  ticker for 50 sessions, and more than about 25 such tickers inside 50 sessions would take coverage below the
+  floor and leave breadth unknown; a recorded split inside rows that already share one basis (one backfill pull)
+  is removed all the same, because the rule cannot tell the two cases apart; dividends are not re-based, so the closes behave as unadjusted closes around an
   ex-dividend date.
 - **Sessions.** The closes are put on the pinned XNYS sessions before anything rolls. A stored row dated a closed
   day is dropped and counted (`off_session_rows_dropped`, which keeps the count and the newest five dates): a vendor can serve a carried bar on a holiday, and one
@@ -432,8 +434,9 @@ arithmetic is `features/true_breadth.py` (`pct_above_50ma`); the record supplies
 - **Timing.** The record for a session reads to the end of that UTC day. The members' closes for the session are
   pulled after that, so the newest breadth in a decision record is normally the session before (1 session old).
 - **Receipt.** `source_lineage.member_panel` (`market-state-member-panel/1`) is one receipt for the whole panel:
-  tickers read, rows used, a sha256 over every row used (series, date, value, source, pull time, known-at time
-  and basis; by ticker, then date), how many rows were pulled against modeled, the calendar, and the member
+  tickers read, rows read on sessions, a sha256 over every one of those rows (series, date, value, source, pull
+  time, known-at time and basis; by ticker, then date; a close later removed as a basis break is still counted
+  and hashed), how many rows were pulled against modeled, the calendar, and the member
   file's sha256, `covers_to` and `checked_through`. It is a fingerprint of what was selected, not custody.
 - **The member file is a current view.** It keeps only its newest state: it does not say what it listed on an
   earlier day, and a change its source lists late rewrites days already read. The receipt says so (`view:
