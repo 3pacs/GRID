@@ -32,12 +32,12 @@ def graded(db):  # noqa: F811
 
 
 def _add(engine, row_id: int, *, ret: str = "0.0000", outcome: str = "WRONG", day: date = SIGNAL_DAY,
-         value: str = '{"direction": "CALL"}', source: str = "options_flow", at: datetime = SCORED) -> None:
+         value: str = '{"direction": "CALL"}', source: str = "options_flow", at: datetime | None = SCORED) -> None:
     with engine.begin() as conn:
         conn.execute(text(
             "INSERT INTO signal_sources (id, source_type, source_id, ticker, signal_date, signal_type, signal_value, "
             "outcome, outcome_return, scored_at, created_at) VALUES (:id, :s, :sid, 'SPY', :d, 'UNUSUAL_OPTIONS', :v, "
-            ":o, CAST(:r AS NUMERIC), :at, :at)"),
+            ":o, CAST(:r AS NUMERIC), CAST(:at AS TIMESTAMPTZ), now())"),
             {"id": row_id, "s": source, "sid": f"s{row_id}", "d": day, "v": value, "o": outcome, "r": ret, "at": at})
 
 
@@ -76,6 +76,7 @@ def test_apply_changes_the_affected_grade_and_undo_restores_it(graded, tmp_path)
     ({"source": "insider", "value": '{"direction": "buy", "price": 300}', "ret": "100"},
      "signal_price_on_another_basis"),
     ({"day": SIGNAL_DAY + timedelta(days=60)}, "no_public_close"),
+    ({"at": None}, "no_scoring_time"),
 ])
 def test_each_row_is_judged_on_its_evidence(graded, change, reason) -> None:
     _add(graded, 1, **change)

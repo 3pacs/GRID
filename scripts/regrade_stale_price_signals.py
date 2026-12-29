@@ -66,6 +66,7 @@ RETURN_TOLERANCE = 0.01
 SPLIT_JUMP = 1.4       # two neighbouring closes this far apart are treated as a split, not a move
 BASIS_RATIO = 1.25     # a signal's own price this far from that day's close is on another basis
 BATCH = 5_000
+NOT_JUDGED = ("not_affected", "not_trust_evidence", "no_scoring_time")
 FIELDS = ("id", "source_type", "ticker", "signal_date", "old_outcome", "old_return", "old_scored_at",
           "new_outcome", "new_return", "entry_day", "eval_day")
 
@@ -124,6 +125,8 @@ def judge(row: dict[str, Any], spots: Series, closes: Any) -> tuple[str, dict[st
     signal_day = _day(row["signal_date"])
     if row["source_type"] == QQ_GOV_CONTRACTS and is_calendar_dated_leftover(signal_day, row["signal_value"]):
         return "not_trust_evidence", None    # the scorer and trust leave these out too
+    if row["scored_at"] is None:
+        return "no_scoring_time", None
     eval_day = signal_day + timedelta(days=EVALUATION_WINDOWS.get(row["source_type"], 7))
     own = _extract_price(row["signal_value"], source_type=row["source_type"])
     old_entry = (signal_day, own) if own is not None else spots.on_or_before(signal_day)
@@ -200,13 +203,13 @@ def plan(conn: Connection, fix_live_at: datetime) -> tuple[list[dict[str, Any]],
 
         for row in rows:
             reason, change = judge(row, spots, closes)
-            if reason not in ("not_affected", "not_trust_evidence") and row["scored_at"] >= fix_live_at:
+            if reason not in NOT_JUDGED and row["scored_at"] >= fix_live_at:
                 after_fix += reason != "old_price_does_not_reproduce_the_grade"
                 continue
             reasons[reason] += 1
             if change is not None:
                 changes.append(change)
-            elif reason not in ("not_affected", "not_trust_evidence"):
+            elif reason not in NOT_JUDGED:
                 kept[reason][row["source_type"]] += 1
     by_type: dict[str, Counter[str]] = defaultdict(Counter)
     for c in changes:
