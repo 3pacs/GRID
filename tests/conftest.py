@@ -18,6 +18,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from tests import ci_scheduling as _ci
+from tests import leftover_output as _leftover
 
 # Mirrors the DB_* defaults in config.Settings (config.py:46-50), so a plain
 # local `pytest` behaves exactly as it did before this was configurable.
@@ -123,13 +124,39 @@ def pytest_collection_modifyitems(config, items):
         ))
 
 
+# Output from threads that outlive their test (tests/leftover_output.py).
+_leftover.install()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _leftover.current_test = nodeid
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    _leftover.current_test = _leftover.OUTSIDE
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    _leftover.diverted.update(getattr(node, "workeroutput", {}).get("leftover_output", {}))
+
+
+def pytest_terminal_summary(terminalreporter):
+    if _leftover.diverted:
+        terminalreporter.section("output kept out of other tests")
+        for line in _leftover.summary_lines(_leftover.diverted):
+            terminalreporter.write_line(line)
+
+
 def pytest_runtest_logreport(report):
     if report.when == "setup" and os.environ.get(_ci.MANIFEST_ENV, "").strip():
         _EXECUTED.add(_ci.node_key(report.nodeid))
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """Write the executed node ids of a sharded run (GRID_TEST_MANIFEST_DIR)."""
+    """Hand leftover output to the controller, and write a sharded run's executed node ids (GRID_TEST_MANIFEST_DIR)."""
+    if hasattr(session.config, "workeroutput"):
+        session.config.workeroutput["leftover_output"] = dict(_leftover.diverted)
     manifest_dir = os.environ.get(_ci.MANIFEST_ENV, "").strip()
     config = session.config
     if (
