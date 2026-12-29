@@ -321,12 +321,21 @@ def test_an_accepted_marker_does_not_cover_a_newer_one(make) -> None:
     assert server.switch(server.old).returncode == 1
     # and once more under the lock, for one that arrives after the second comparison
     plan = json.loads((server.tmp / "release-switch.json").read_text())
+    (server.tmp / "release-switch.json.services").write_text("this switch")
+    saved = server.releases / ".last-switch-services"
     locked = ["bash", str(server.work / "scripts" / "deploy_release_rollback.sh"), str(server.live),
-              "--schema-compatible", "--override-stuck-activation", "--switch", server.new, server.old, plan["state"]]
+              "--schema-compatible", "--override-stuck-activation", "--switch", server.new, server.old, plan["state"],
+              str(server.tmp / "release-switch.json.services")]
     assert subprocess.run(locked, capture_output=True, check=False).returncode == 7
     assert server.live.resolve().name == server.new and marker.read_text().startswith("label=b ")
+    assert not saved.exists()
     marker.write_text("label=a swapped_at=x\n")
+    saved.write_text("another switch")  # made after the check: refused, and its record is kept
+    assert subprocess.run(locked, capture_output=True, check=False).returncode == 7
+    assert saved.read_text() == "another switch"
+    saved.unlink()
     assert subprocess.run(locked, capture_output=True, check=False).returncode == 0
+    assert saved.read_text() == "this switch"
     assert server.live.resolve().name == server.old
 
 

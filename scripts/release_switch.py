@@ -63,8 +63,8 @@ PACKAGE_FILES = (
 SHOWN = "MainPID,WorkingDirectory,Type,UnitFileState,ActiveState,SubState"
 UNREADABLE = "unreadable"
 # In the releases folder. The order is shared with deploy_release_rollback.sh.
-STATE_FILES = (".activation-in-progress", ".previous-release", ".last-switch")
 SAVED_SERVICES = ".last-switch-services"
+STATE_FILES = (".activation-in-progress", ".previous-release", ".last-switch", SAVED_SERVICES)
 
 
 class Refused(Exception):
@@ -382,13 +382,16 @@ def switch(live_path: Path, state: Path) -> int:
         raise Refused("something changed since the check (database, packages, services or deploy records); "
                       "nothing was switched, run it again")
     first = earlier_required(live_path, plan["from"], plan["to"])
-    Path(f"{live_path}.releases", SAVED_SERVICES).write_text(json.dumps(
+    # Only the script puts it in the releases folder, under the lock and after its own checks:
+    # a refused switch must not replace the record of the one that was made.
+    services = state.with_name(f"{state.name}.services")
+    services.write_text(json.dumps(
         {"from": plan["from"], "to": plan["to"], "required": sorted({*first, *plan["required"]})}), encoding="utf-8")
     script = Path(__file__).resolve().parent / "deploy_release_rollback.sh"
     # --schema-compatible: the preflight compared the database, or its list was accepted.
     return subprocess.run(["bash", str(script), str(live_path), "--schema-compatible",
                            *(["--override-stuck-activation"] if plan["marker"] else []),
-                           "--switch", plan["from"], plan["to"], plan["state"]], check=False).returncode
+                           "--switch", plan["from"], plan["to"], plan["state"], str(services)], check=False).returncode
 
 
 def restart_others(live_path: Path, state: Path) -> int:

@@ -54,7 +54,7 @@
 # that no deploy is actually running -- never inferred from elapsed time.
 #
 # Usage: deploy_release_rollback.sh <live_path> --schema-compatible [--override-stuck-activation]
-#                                   [--switch <from_sha> <to_sha> <state>]
+#                                   [--switch <from_sha> <to_sha> <state> <services>]
 #
 # This script only repoints <live_path>. It restarts nothing, so every running
 # service keeps the code it started with. To step GRID back and have the
@@ -70,9 +70,12 @@
 # so a run whose restarts failed can be repeated. It records the move in
 # <live_path>.releases/.last-switch and writes .activation-in-progress for
 # <to_sha>; the caller clears that marker, as after a deploy. <state> is the
-# hash of .activation-in-progress, .previous-release and .last-switch as they
-# were checked (deploy_state in scripts/release_switch.py). It is compared under
-# the lock, so --override-stuck-activation covers that marker and no newer one.
+# hash of .activation-in-progress, .previous-release, .last-switch and
+# .last-switch-services as they were checked (deploy_state in
+# scripts/release_switch.py). It is compared under the lock, so
+# --override-stuck-activation covers that marker and no newer one. <services> is
+# the list of services that have to move. It is stored as .last-switch-services
+# under the same lock, once every check has passed.
 #
 # Reads <live_path>.releases/.previous-release (written by
 # deploy_release_swap.sh after every successful swap) and repoints
@@ -93,7 +96,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then
-  echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state>]" >&2
+  echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state> <services>]" >&2
   exit 2
 fi
 
@@ -105,26 +108,32 @@ OVERRIDE_STUCK="false"
 SWITCH_FROM=""
 SWITCH_TO=""
 SWITCH_STATE=""
+SWITCH_SERVICES=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --schema-compatible) SCHEMA_ACK="true" ;;
     --override-stuck-activation) OVERRIDE_STUCK="true" ;;
     --switch)
       if [[ ! "${2:-}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${3:-}" =~ ^[0-9a-f]{40}$ ]] || [ "$2" = "$3" ]; then
-        echo "--switch needs two different 40-character commits: <from_sha> <to_sha> <state>" >&2
+        echo "--switch needs two different 40-character commits: <from_sha> <to_sha> <state> <services>" >&2
         exit 2
       fi
       if [[ ! "${4:-}" =~ ^[0-9a-f]{64}$ ]]; then
-        echo "--switch needs the hash of the deploy records that were checked: <from_sha> <to_sha> <state>" >&2
+        echo "--switch needs the hash of the deploy records that were checked: <from_sha> <to_sha> <state> <services>" >&2
         exit 2
       fi
       SWITCH_FROM="$2"
       SWITCH_TO="$3"
       SWITCH_STATE="$4"
-      shift 3
+      SWITCH_SERVICES="${5:-}"
+      if [ ! -f "$SWITCH_SERVICES" ]; then
+        echo "--switch needs the file that lists the services to move: <from_sha> <to_sha> <state> <services>" >&2
+        exit 2
+      fi
+      shift 4
       ;;
     *)
-      echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state>]" >&2
+      echo "usage: $0 <live_path> --schema-compatible [--override-stuck-activation] [--switch <from_sha> <to_sha> <state> <services>]" >&2
       echo "unrecognized argument: $1" >&2
       exit 2
       ;;
@@ -180,7 +189,7 @@ fi
 LAST_SWITCH="${RELEASES_DIR}/.last-switch"
 if [ -n "$SWITCH_TO" ]; then
   state_now="$(
-    for name in .activation-in-progress .previous-release .last-switch; do
+    for name in .activation-in-progress .previous-release .last-switch .last-switch-services; do
       if [ -e "${RELEASES_DIR}/${name}" ]; then
         echo "$name $(sha256sum < "${RELEASES_DIR}/${name}" | cut -d' ' -f1)"
       else
@@ -257,6 +266,9 @@ fi
 if [ -n "$SWITCH_TO" ]; then
   # Both before the move: a switch that dies halfway must be recorded and must
   # keep the next one out until someone has looked.
+  services_tmp="${RELEASES_DIR}/.last-switch-services.tmp-$$"
+  cp "$SWITCH_SERVICES" "$services_tmp"
+  mv -T "$services_tmp" "${RELEASES_DIR}/.last-switch-services"
   printf 'from=%s to=%s\n' "$SWITCH_FROM" "$SWITCH_TO" > "$LAST_SWITCH"
   echo "label=$SWITCH_TO swapped_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) rollback_from=$SWITCH_FROM" > "$INPROGRESS_MARKER"
 fi
