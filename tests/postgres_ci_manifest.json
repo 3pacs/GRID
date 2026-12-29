@@ -101,7 +101,7 @@
     },
     {
       "files": [
-        "tests/test_confidence_calibration_pg.py"
+        "tests/test_raw_confidence_pg.py"
       ],
       "database": "empty"
     },

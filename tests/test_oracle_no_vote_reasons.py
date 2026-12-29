@@ -36,7 +36,7 @@ def _signals(direction: str, n: int) -> list[oe.Signal]:
 def quiet(monkeypatch):
     """Calibration and weight overrides out of the way, as in the signal-path tests."""
     monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration",
-                        SimpleNamespace(publish_confidence=lambda v, *a: (v, {})))
+                        SimpleNamespace(calibrate_confidence=lambda v, *a: v))
     import intelligence.signal_weight_overrides as swo
     monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
 

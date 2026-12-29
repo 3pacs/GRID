@@ -1,5 +1,6 @@
-- 2026-12-29 claude, branch `claude/confidence-raw-source-20261229`, base origin/main 8fa946f4. Source and tests; nothing live changes until it is merged and deployed.
-  - Why: the nightly `confidence_reliability_curves` rebuild grouped forecasts by the stored confidence, which the table had already adjusted, while the engine looks a cell up by the raw value. The raw value was stored nowhere. PR 1937 found no direction skill in the stated confidence.
-  - Change: each forecast stores `confidence_raw` and `confidence_status` in `flow_context`. The table is built from raw values of fairly graded public forecasts only, and keeps a cell only when it beats the other calls of the same side, day and expiry. An unproven confidence is stated at no more than 0.5.
-  - Verified: unit tests, and the rebuild on a local PostgreSQL 16.
-  - Left: Codex's accept, the coordinator's ACK and Anik's yes. The change reaches the Oracle when its process restarts on the new release.
+- 2026-12-29 claude, branch `claude/confidence-raw-source-20261229`, base origin/main 2b046407. Source and tests; nothing live changes until it is merged and deployed.
+  - Why: the nightly `confidence_reliability_curves` rebuild groups forecasts by the stored confidence, which the table had already adjusted, while the engine looks a cell up by the raw value. The raw value was stored nowhere, so no honest curve could be built.
+  - Change: each forecast stores `confidence_raw`, `confidence_status` and `confidence_measured` in `flow_context`. New `intelligence/raw_confidence.py` judges raw cells nightly against the other calls of the same side, day and expiry, and reports thin cells as provisional. It is a diagnostic: the stored confidence, guard, tickets, ensemble and Brier scorecards are unchanged.
+  - Changed after Codex's review at 57664356: the first version stated unproven calls at 0.5 or lower. That would have skipped the guard's high-confidence checks and scored a label as a 50% forecast, so it is gone.
+  - Verified: unit tests, both scorecard replays, the guard, and the rebuild on a local PostgreSQL 16.
+  - Left: the operational curve still learns from its own output; replacing it is a separate reviewed change. Codex's accept, the coordinator's ACK and Anik's yes.

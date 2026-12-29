@@ -384,7 +384,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `intelligence/confidence_calibration.py` — 392 LOC
 **Docstring:** Per-model confidence reliability curves.
-**Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `measured_confidence`, `publish_confidence`, `calibrate_confidence`, `calibrate_confidence_default`, `GradedCall`, `proven_cells`, `build_reliability_curves`, `main`
+**Functions:** `ensure_tables`, `CalibrationCurve`, `invalidate_cache`, `calibrate_confidence`, `calibrate_confidence_default`, `build_reliability_curves`, `main`
 **Reads:** `__future__`, `argparse`, `dataclasses`, `db`, `loguru`, `sqlalchemy`, `sys`, `typing`
 **Imported by:** `intelligence/news_impact.py`, `oracle/contrast_distillation.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`, `oracle/psi_model.py`
 
@@ -925,6 +925,11 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Functions:** `RAGIndexer`, `RAGRetriever`, `get_rag_context`, `ask`, `main`
 **Reads:** `__future__`, `argparse`, `collections`, `config`, `db`, `json`, `loguru`, `numpy`, `os`, `requests`, `sentence_transformers`, `sklearn`, `sqlalchemy`, `sys`, `time`, `typing`
 **Imported by:** `intelligence/causation_graph.py`, `intelligence/causation_scoring.py`, `intelligence/forensics.py`, `intelligence/postmortem.py`, `intelligence/sleuth.py`, `intelligence/thesis_tracker.py`
+
+#### `intelligence/raw_confidence.py` — 256 LOC
+**Docstring:** What the Oracle's raw confidence has earned: a diagnostic that changes no call.
+**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `build_raw_cells`
+**Imported by:** `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
 
 #### `intelligence/reasoning_bank.py` — 623 LOC
 **Docstring:** GRID Intelligence — ReasoningBank-style memory layer.

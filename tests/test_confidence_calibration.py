@@ -1,33 +1,29 @@
 """Tests for ``intelligence.confidence_calibration``.
 
 The pure helpers (``_bucket_for``) are tested directly. The DB-touching
-paths use a minimal FakeEngine that stores rows in a dict so the full
-lookup loop is exercised without postgres.
+paths (``calibrate_confidence``, ``build_reliability_curves``) use a
+minimal FakeEngine that stores rows in a dict so the full lookup loop
+is exercised without postgres.
 """
 
 from __future__ import annotations
 
-import random
-import re
-from contextlib import contextmanager
-from dataclasses import replace
-from datetime import date
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 from intelligence.confidence_calibration import (
-    RAW_CURVE_PREFIX,
-    UNPROVEN_CEILING,
-    GradedCall,
+    BUCKET_BOUNDARIES,
+    MIN_PREDICTIONS_PER_BUCKET,
+    MIN_PREDICTIONS_TOTAL,
     _bucket_for,
     build_reliability_curves,
     calibrate_confidence,
     calibrate_confidence_default,
     invalidate_cache,
-    proven_cells,
-    publish_confidence,
 )
+
 
 # ── Pure helper: _bucket_for ─────────────────────────────────────────────
 
@@ -58,7 +54,53 @@ class TestBucketFor:
         assert _bucket_for(0.50) == (0.50, 0.60)
 
 
-# ── Fake engine: curve rows by stored (prefixed) model name ──────────────
+# ── Fake engine for calibrate_confidence + build_reliability_curves ──────
+
+
+class _FakeConn:
+    def __init__(self, engine: "_FakeEngine") -> None:
+        self.engine = engine
+
+    def __enter__(self) -> "_FakeConn":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        pass
+
+    def execute(self, sql: Any, params: dict[str, Any] | None = None) -> Any:
+        text_sql = str(sql).strip()
+        params = params or {}
+
+        if text_sql.startswith("CREATE TABLE") or text_sql.startswith("CREATE INDEX"):
+            return MagicMock()
+
+        if text_sql.startswith("TRUNCATE"):
+            self.engine.curves.clear()
+            return MagicMock()
+
+        if "FROM confidence_reliability_curves" in text_sql:
+            model = params["m"]
+            rows = [
+                (lower, n, hits, rate)
+                for (m, lower), (n, hits, rate) in self.engine.curves.items()
+                if m == model
+            ]
+            return _Result(rows)
+
+        if "FROM oracle_predictions" in text_sql:
+            # Returns the fake predictions verbatim
+            return _Result(self.engine.predictions)
+
+        if text_sql.startswith("INSERT INTO confidence_reliability_curves"):
+            key = (params["m"], params["lo"])
+            self.engine.curves[key] = (
+                int(params["n"]),
+                int(params["h"]),
+                float(params["r"]),
+            )
+            return MagicMock()
+
+        return MagicMock()
 
 
 class _Result:
@@ -70,41 +112,23 @@ class _Result:
 
 
 class _FakeEngine:
-    """Holds curve rows and graded predictions; a failed ``begin`` block rolls back."""
-
-    def __init__(self, curves=None, predictions=None, fail_on: str | None = None) -> None:
+    def __init__(
+        self,
+        curves: dict[tuple[str, float], tuple[int, int, float]] | None = None,
+        predictions: list[tuple[str, float, int]] | None = None,
+    ) -> None:
         self.curves = dict(curves or {})
+        # Predictions: (model_name, confidence, hit_flag)
         self.predictions = list(predictions or [])
-        self.fail_on = fail_on
-        self.queries: list[str] = []
 
-    @contextmanager
-    def connect(self):
-        yield self
+    def connect(self) -> _FakeConn:
+        return _FakeConn(self)
 
-    @contextmanager
-    def begin(self):
-        before = dict(self.curves)
-        try:
-            yield self
-        except Exception:
-            self.curves = before
-            raise
+    def begin(self) -> _FakeConn:
+        return _FakeConn(self)
 
-    def execute(self, sql: Any, params: dict[str, Any] | None = None) -> Any:
-        statement, params = str(sql).strip(), params or {}
-        self.queries.append(statement)
-        if self.fail_on and statement.startswith(self.fail_on):
-            raise RuntimeError("planted failure")
-        if statement.startswith("TRUNCATE"):
-            self.curves.clear()
-        elif statement.startswith("INSERT INTO confidence_reliability_curves"):
-            self.curves[(params["m"], params["lo"])] = (params["n"], params["h"], params["r"])
-        elif "FROM confidence_reliability_curves" in statement:
-            return _Result([(lo, *v) for (m, lo), v in self.curves.items() if m == params["m"]])
-        elif "oracle_predictions" in statement:
-            return _Result(self.predictions)
-        return _Result([])
+
+# ── calibrate_confidence ─────────────────────────────────────────────────
 
 
 @pytest.fixture(autouse=True)
@@ -114,148 +138,129 @@ def _clear_cache():
     invalidate_cache()
 
 
-PROVEN = {(RAW_CURVE_PREFIX + "m", 0.60): (200, 140, 0.70)}
-
-
-class TestPublishConfidence:
-    def test_unproven_states_no_edge_and_keeps_the_raw_value(self):
-        for raw in (0.51, 0.72, 0.95):
-            value, context = publish_confidence(raw, "m", _FakeEngine())
-            assert value == UNPROVEN_CEILING
-            assert context == {"confidence_raw": raw, "confidence_status": "unproven"}
-
-    def test_unproven_never_raises_a_low_confidence(self):
-        assert publish_confidence(0.2, "m", _FakeEngine())[0] == 0.2
-
-    def test_a_proven_cell_states_its_realized_rate(self):
-        value, context = publish_confidence(0.63, "m", _FakeEngine(PROVEN))
-        assert value == pytest.approx(0.70)
-        assert context == {"confidence_raw": 0.63, "confidence_status": "measured"}
-
-    def test_only_the_proven_cell_of_that_model_counts(self):
-        assert publish_confidence(0.75, "m", _FakeEngine(PROVEN))[0] == UNPROVEN_CEILING
-        assert publish_confidence(0.63, "other", _FakeEngine(PROVEN))[0] == UNPROVEN_CEILING
-
-    def test_rows_of_the_old_self_fed_table_are_ignored(self):
-        engine = _FakeEngine({("m", 0.60): (500, 450, 0.90)})
-        assert publish_confidence(0.63, "m", engine) == (
-            UNPROVEN_CEILING, {"confidence_raw": 0.63, "confidence_status": "unproven"})
-
-    def test_an_unreadable_table_counts_as_unproven(self):
-        engine = _FakeEngine(PROVEN, fail_on="SELECT")
-        assert publish_confidence(0.63, "m", engine)[0] == UNPROVEN_CEILING
-
-
 class TestCalibrateConfidence:
-    def test_returns_raw_where_nothing_is_proven(self):
-        assert calibrate_confidence(0.95, None, _FakeEngine()) == 0.95
-        assert calibrate_confidence(0.95, "unknown", _FakeEngine()) == 0.95
+    def test_returns_raw_when_model_is_none(self):
+        engine = _FakeEngine()
+        assert calibrate_confidence(0.95, None, engine) == 0.95
+        assert calibrate_confidence(0.95, "", engine) == 0.95
 
-    def test_returns_the_rate_of_a_proven_cell_clamped(self):
-        assert calibrate_confidence(0.63, "m", _FakeEngine(PROVEN)) == pytest.approx(0.70)
+    def test_returns_raw_when_no_curve_exists(self):
+        engine = _FakeEngine(curves={})
+        assert calibrate_confidence(0.95, "unknown_model", engine) == 0.95
+
+    def test_returns_raw_when_total_below_min(self):
+        # Total = 10 (below MIN_PREDICTIONS_TOTAL=30)
+        engine = _FakeEngine(curves={
+            ("thin_model", 0.90): (10, 1, 0.10),
+        })
+        assert calibrate_confidence(0.95, "thin_model", engine) == 0.95
+
+    def test_returns_calibrated_rate_when_bucket_has_data(self):
+        # Model has 100 total predictions; bucket [0.90, 1.0001) has
+        # 50 predictions, 5 hits → calibrated rate = 0.10
+        curves: dict[tuple[str, float], tuple[int, int, float]] = {
+            ("options_flow_mut_g34098", 0.90): (50, 5, 0.10),
+            ("options_flow_mut_g34098", 0.50): (50, 25, 0.50),
+        }
+        engine = _FakeEngine(curves=curves)
+        # Raw 0.95 lands in [0.90, 1.0] → calibrated to 0.10
+        assert calibrate_confidence(0.95, "options_flow_mut_g34098", engine) == pytest.approx(0.10)
+        # Raw 0.55 lands in [0.50, 0.60) → calibrated to 0.50
+        assert calibrate_confidence(0.55, "options_flow_mut_g34098", engine) == pytest.approx(0.50)
+
+    def test_returns_raw_when_bucket_thin(self):
+        # 100 total predictions but the queried bucket has only 2
+        curves: dict[tuple[str, float], tuple[int, int, float]] = {
+            ("model_x", 0.20): (98, 49, 0.50),
+            ("model_x", 0.90): (2, 1, 0.50),  # < MIN_PREDICTIONS_PER_BUCKET
+        }
+        engine = _FakeEngine(curves=curves)
+        # Raw 0.95 → bucket has only 2 preds → return raw unchanged
+        assert calibrate_confidence(0.95, "model_x", engine) == 0.95
+        # Raw 0.25 → well-populated bucket → calibrated to 0.50
+        assert calibrate_confidence(0.25, "model_x", engine) == pytest.approx(0.50)
+
+    def test_clamped_to_valid_range(self):
+        # Pathological: bucket rate stored as 1.5 (corrupt data)
+        curves: dict[tuple[str, float], tuple[int, int, float]] = {
+            ("evil", 0.50): (100, 150, 1.5),  # impossible but defensive
+        }
+        engine = _FakeEngine(curves=curves)
+        assert calibrate_confidence(0.55, "evil", engine) == 1.0
+
+    def test_caches_curve_per_model(self):
+        # Calling twice for the same model should hit the cache, not
+        # re-read from the engine. Verify by mutating the engine
+        # between calls and confirming the second call returns the
+        # cached (old) data.
+        engine = _FakeEngine(curves={
+            ("cached", 0.50): (100, 50, 0.50),
+        })
+        first = calibrate_confidence(0.55, "cached", engine)
+        # Mutate the underlying curves to a new value
+        engine.curves[("cached", 0.50)] = (100, 0, 0.0)
+        second = calibrate_confidence(0.55, "cached", engine)
+        # Cache should serve the original value
+        assert first == pytest.approx(0.50)
+        assert second == pytest.approx(0.50)
+
+        # After invalidate, the new value is picked up
         invalidate_cache()
-        assert calibrate_confidence(0.63, "m", _FakeEngine({(RAW_CURVE_PREFIX + "m", 0.60): (9, 9, 1.5)})) == 1.0
-
-    def test_a_running_process_sees_a_rebuild_once_the_cache_ages_out(self, monkeypatch):
-        import intelligence.confidence_calibration as mod
-
-        clock = [1000.0]
-        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
-        engine = _FakeEngine(PROVEN)
-        assert calibrate_confidence(0.63, "m", engine) == pytest.approx(0.70)
-        engine.curves.clear()
-        assert calibrate_confidence(0.63, "m", engine) == pytest.approx(0.70)
-        clock[0] += mod.CURVE_CACHE_SECONDS + 1
-        assert calibrate_confidence(0.63, "m", engine) == 0.63
+        third = calibrate_confidence(0.55, "cached", engine)
+        assert third == pytest.approx(0.0)
 
 
-# ── Which cells are proven ───────────────────────────────────────────────
-
-
-def _calls(skilled_raw: float | None, months: int = 8, days: int = 5, seed: int = 0, model: str = "m",
-           month_only: int | None = None) -> list[GradedCall]:
-    """Each day 30 tickers are called; ``model`` calls 6 of them, right 80% of the time at ``skilled_raw``.
-
-    The market itself swings by month, so a hit rate alone says nothing.
-    """
-    rng = random.Random(seed)
-    calls = []
-    for month in range(1, months + 1):
-        base = rng.choice((0.25, 0.75))
-        for day in range(1, days + 1):
-            created, expiry = date(2027, month, day), date(2027, month, 26)
-            for k in range(30):
-                calls.append(GradedCall("rest", None, rng.random() < base, f"T{k}", True, created, expiry))
-            for k in range(30, 36):
-                knows = skilled_raw is not None and month_only in (None, month)
-                raw = skilled_raw if skilled_raw is not None else 0.65
-                calls.append(GradedCall(model, raw, rng.random() < (min(0.98, base + 0.23) if knows else base),
-                                        f"T{k}", True, created, expiry))
-    return calls
-
-
-class TestProvenCells:
-    def test_a_cell_that_beats_the_other_calls_is_proven(self):
-        cells, judged = proven_cells(_calls(0.65))
-        assert judged == 1 and list(cells) == [("m", 0.60)]
-        n, hits = cells[("m", 0.60)]
-        assert n == 8 * 5 * 6 and 0 < hits < n
-
-    def test_a_rising_market_or_luck_is_rarely_proven(self):
-        """5% is the design rate; 1,000 other worlds gave 3.9%."""
-        assert sum(bool(proven_cells(_calls(None, seed=s))[0]) for s in range(1000, 1200)) <= 18
-        everyone_right = [replace(c, hit=True) for c in _calls(0.65)]
-        assert proven_cells(everyone_right)[0] == {}
-
-    def test_one_great_month_or_too_few_months_is_not_proof(self):
-        assert proven_cells(_calls(0.65, month_only=3))[0] == {}
-        assert proven_cells(_calls(0.65, months=5, days=8)) == ({}, 0)
-
-    def test_calls_without_a_raw_value_set_the_bar_but_never_a_cell(self):
-        cells, judged = proven_cells([replace(c, raw=None) for c in _calls(0.65)])
-        assert cells == {} and judged == 0
-
-    def test_too_few_other_tickers_means_no_comparison(self):
-        assert proven_cells([c for c in _calls(0.65) if c.model_name == "m"]) == ({}, 0)
-
-    def test_row_order_does_not_matter(self):
-        calls = _calls(0.65)
-        shuffled = random.Random(1).sample(calls, len(calls))
-        assert proven_cells(shuffled) == proven_cells(calls)
+# ── build_reliability_curves ─────────────────────────────────────────────
 
 
 class TestBuildReliabilityCurves:
-    @staticmethod
-    def _rows(calls):
-        return [(c.model_name, None if c.raw is None else str(c.raw), c.hit, c.ticker, c.is_long, c.created, c.expiry)
-                for c in calls]
+    def test_skips_models_below_min_total(self):
+        engine = _FakeEngine(predictions=[
+            ("thin", 0.5, 0),
+            ("thin", 0.5, 1),
+            # Only 2 total — below MIN_PREDICTIONS_TOTAL=30
+        ])
+        summary = build_reliability_curves(engine, min_total=30)
+        assert summary["models_processed"] == 0
+        assert summary["models_skipped_low_n"] == 1
+        assert engine.curves == {}
 
-    def test_writes_proven_cells_under_the_raw_name_and_the_oracle_reads_them(self):
-        engine = _FakeEngine({("m", 0.60): (99, 99, 1.0)}, self._rows(_calls(0.65)))
-        summary = build_reliability_curves(engine)
-        assert summary["rows_written"] == 1 and not summary["failed"]
-        assert list(engine.curves) == [(RAW_CURVE_PREFIX + "m", 0.60)]
-        n, hits, rate = engine.curves[(RAW_CURVE_PREFIX + "m", 0.60)]
-        assert rate == pytest.approx(hits / n)
-        assert publish_confidence(0.65, "m", engine)[0] == pytest.approx(rate)
+    def test_writes_one_row_per_populated_bucket(self):
+        # 40 predictions all in the same bucket [0.50, 0.60)
+        engine = _FakeEngine(predictions=[
+            ("m", 0.55, i % 2)  # 50% hit rate
+            for i in range(40)
+        ])
+        summary = build_reliability_curves(engine, min_total=30)
+        assert summary["models_processed"] == 1
+        assert summary["rows_written"] == 1
+        # Bucket lower 0.50 should be populated
+        assert ("m", 0.50) in engine.curves
+        n, hits, rate = engine.curves[("m", 0.50)]
+        assert n == 40
+        assert hits == 20
+        assert rate == pytest.approx(0.50)
 
-    def test_a_table_never_learns_from_what_it_published(self):
-        """The stored, already adjusted confidence is not even read."""
-        engine = _FakeEngine(predictions=self._rows(_calls(0.65)))
-        build_reliability_curves(engine)
-        query = next(q for q in engine.queries if "oracle_predictions" in q)
-        assert ":raw_key" in query
-        assert not re.search(r"(?<![_\w])confidence(?![_\w])", query)
+    def test_separate_buckets_get_separate_rows(self):
+        # 20 in [0.10, 0.20) all miss; 20 in [0.80, 0.90) all hit
+        preds = [("m", 0.15, 0) for _ in range(20)]
+        preds.extend([("m", 0.85, 1) for _ in range(20)])
+        engine = _FakeEngine(predictions=preds)
+        summary = build_reliability_curves(engine, min_total=30)
+        assert summary["models_processed"] == 1
+        assert summary["rows_written"] == 2
+        assert engine.curves[("m", 0.10)][2] == pytest.approx(0.0)
+        assert engine.curves[("m", 0.80)][2] == pytest.approx(1.0)
 
-    def test_a_failed_rebuild_keeps_the_previous_table(self):
-        engine = _FakeEngine(PROVEN, self._rows(_calls(0.65)), fail_on="INSERT")
-        assert build_reliability_curves(engine)["failed"]
-        assert engine.curves == PROVEN
-
-    def test_a_malformed_raw_value_is_no_raw_value(self):
-        rows = [(m, "NaN" if raw else raw, *rest) for m, raw, *rest in self._rows(_calls(0.65))]
-        summary = build_reliability_curves(_FakeEngine(predictions=rows))
-        assert summary["calls_with_raw"] == 0 and summary["rows_written"] == 0
+    def test_truncate_clears_prior_curves(self):
+        engine = _FakeEngine(
+            curves={("old_model", 0.50): (100, 50, 0.50)},
+            predictions=[("new_model", 0.55, 1) for _ in range(40)],
+        )
+        build_reliability_curves(engine, min_total=30)
+        # The old curve is gone (TRUNCATE cleared the table)
+        assert ("old_model", 0.50) not in engine.curves
+        assert ("new_model", 0.50) in engine.curves
 
 
 # ── calibrate_confidence_default (engine-less wrapper) ───────────────────
@@ -269,6 +274,8 @@ class TestCalibrateConfidenceDefault:
     def test_engine_import_failure_falls_back_to_raw(self, monkeypatch):
         # Simulate `db.get_engine` raising — the wrapper must swallow and
         # return the raw value, never crash the hot path.
+        import intelligence.confidence_calibration as mod
+
         def _boom(*a, **kw):
             raise RuntimeError("db unavailable")
 

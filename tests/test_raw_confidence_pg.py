@@ -1,4 +1,4 @@
-"""The nightly confidence rebuild on a real PostgreSQL table: what it reads and what it keeps.
+"""The nightly raw-confidence rebuild on a real PostgreSQL table: what it reads and what it keeps.
 
 Uses the shared pg_engine only when the database name ends in ``_test``; each
 test owns a temporary schema. No production data.
@@ -16,6 +16,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from intelligence import confidence_calibration as cc
+from intelligence import raw_confidence as rc
 from store.options_provenance import ORACLE_PRIVATE_USE_KEY, ORACLE_PRIVATE_USE_SCHWAB
 
 _DDL = """
@@ -36,31 +37,34 @@ def pg(pg_engine: Engine):
         conn.execute(CreateSchema(schema))
     engine = create_engine(
         pg_engine.url, connect_args={"options": "-c search_path=" + schema + " -c statement_timeout=5000"})
-    cc.invalidate_cache()
+    rc.invalidate_cache()
     try:
         with engine.begin() as conn:
             conn.execute(text(_DDL))
         yield engine
     finally:
-        cc.invalidate_cache()
+        rc.invalidate_cache()
         engine.dispose()
         with pg_engine.begin() as conn:
             conn.execute(DropSchema(schema, cascade=True))
 
 
-def _seed(engine: Engine, *, early: bool = False, private: bool = False) -> int:
+def _seed(engine: Engine, *, early: bool = False, late: bool = False, private: bool = False) -> int:
     """Eight months of calls: model ``m`` at raw 0.65 is right far more often than the rest, which hit one in four."""
     rows = []
     today = datetime.now(timezone.utc).date()
     for month in range(1, 9):
         expiry = today - timedelta(days=30 * month)
-        graded = datetime.combine(expiry, datetime.min.time(), timezone.utc) + timedelta(hours=12 if early else 26)
+        graded = datetime.combine(expiry, datetime.min.time(), timezone.utc) + timedelta(days=-3 if early else 2)
         for day in range(4):
-            created = datetime.combine(expiry - timedelta(days=5 + day), datetime.min.time(), timezone.utc)
+            created = datetime.combine(
+                expiry - timedelta(days=5 + day), datetime.min.time(), timezone.utc)
+            if late:  # made after the close it is graded on
+                created = graded - timedelta(hours=1 + day)
             for k in range(20):
                 skilled = k >= 12
                 hit = (month % 2 == 0 or (k + day) % 4 != 0) if skilled else (k + day) % 4 == 0
-                context = {cc.RAW_CONFIDENCE_KEY: 0.65} if skilled else {}
+                context = {rc.RAW_KEY: 0.65} if skilled else {}
                 if private:
                     context[ORACLE_PRIVATE_USE_KEY] = ORACLE_PRIVATE_USE_SCHWAB
                 rows.append({"c": created, "t": f"T{k}", "e": expiry, "m": "m" if skilled else "rest",
@@ -78,23 +82,27 @@ def _table(engine: Engine) -> list[tuple]:
             "SELECT model_name, bucket_lower, n_predictions, n_hits FROM confidence_reliability_curves"))]
 
 
-def test_a_proven_raw_cell_is_stored_and_published_and_old_rows_are_cleared(pg: Engine):
+def test_the_nightly_job_keeps_both_tables_apart(pg: Engine):
     n = _seed(pg)
-    cc.ensure_tables(pg)
-    with pg.begin() as conn:
-        conn.execute(text("INSERT INTO confidence_reliability_curves VALUES ('m', 0.6, 0.7, 500, 480, 0.96, NOW())"))
-    assert cc.publish_confidence(0.65, "m", pg)[0] == cc.UNPROVEN_CEILING  # the old, self-fed row
-    summary = cc.build_reliability_curves(pg)
-    assert not summary["failed"] and summary["calls"] == n and summary["calls_with_raw"] == 8 * 4 * 8
+    summary = rc.build_raw_cells(pg)
+    assert (summary["failed"], summary["calls"], summary["calls_with_raw"]) == (False, n, 8 * 4 * 8)
     [(name, lower, calls, hits)] = _table(pg)
-    assert (name, lower, calls) == (cc.RAW_CURVE_PREFIX + "m", 0.6, 256)
-    assert cc.publish_confidence(0.65, "m", pg) == (
-        pytest.approx(hits / calls), {"confidence_raw": 0.65, "confidence_status": "measured"})
+    assert (name, lower, calls) == (rc.RAW_CURVE_PREFIX + "m", 0.6, 256)
+    assert rc.confidence_context(0.65, "m", pg) == {
+        "confidence_raw": 0.65, "confidence_status": "measured",
+        "confidence_measured": pytest.approx(hits / calls)}
+    cc.invalidate_cache()
+    assert cc.calibrate_confidence(0.65, "m", pg) == 0.65  # the operational lookup is unchanged
+
+    # The operational rebuild empties the table and writes its own rows; the diagnostic runs after it.
+    assert cc.build_reliability_curves(pg)["rows_written"] == 2
+    rc.build_raw_cells(pg)
+    assert sorted(r[0] for r in _table(pg)) == ["m", rc.RAW_CURVE_PREFIX + "m", "rest"]
 
 
-@pytest.mark.parametrize("left_out", [{"early": True}, {"private": True}])
-def test_early_graded_and_private_rows_teach_nothing(pg: Engine, left_out: dict):
+@pytest.mark.parametrize("left_out", [{"early": True}, {"late": True}, {"private": True}])
+def test_early_graded_late_made_and_private_rows_teach_nothing(pg: Engine, left_out: dict):
     _seed(pg, **left_out)
-    summary = cc.build_reliability_curves(pg)
+    summary = rc.build_raw_cells(pg)
     assert not summary["failed"] and summary["calls"] == 0 and _table(pg) == []
-    assert cc.publish_confidence(0.65, "m", pg)[0] == cc.UNPROVEN_CEILING
+    assert rc.confidence_context(0.65, "m", pg)["confidence_status"] == "unproven"

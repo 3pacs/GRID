@@ -40,6 +40,7 @@ from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from intelligence.raw_confidence import RAW_KEY, confidence_context
 from store.options_provenance import (
     ORACLE_PRIVATE_USE_KEY,
     ORACLE_PRIVATE_USE_SCHWAB,
@@ -2083,12 +2084,27 @@ class OracleEngine:
                             journal_mult = journal_bias.get(
                                 "confidence_multiplier", 1.0,
                             )
-                            # Bounded like every other raw value, then published
-                            # through intelligence.confidence_calibration.
-                            raw_capped = max(0.0, min(0.95, pred.confidence * journal_mult))
-                            adjusted, confidence_ctx = self._published_confidence(
-                                raw_capped, getattr(pred, "model_name", "") or "",
+                            # Per-model reliability calibration — see
+                            # intelligence.confidence_calibration for why the
+                            # old blanket min(0.95, ...) was demoted in favour
+                            # of an empirical lookup against
+                            # confidence_reliability_curves.
+                            adjusted = pred.confidence * journal_mult
+                            confidence_ctx = confidence_context(
+                                max(0.0, min(0.95, pred.flow_context.get(RAW_KEY, pred.confidence) * journal_mult)),
+                                getattr(pred, "model_name", "") or "", self.engine,
                             )
+                            try:
+                                from intelligence.confidence_calibration import (
+                                    calibrate_confidence,
+                                )
+                                adjusted = calibrate_confidence(
+                                    adjusted,
+                                    getattr(pred, "model_name", "") or "",
+                                    self.engine,
+                                )
+                            except Exception:  # pragma: no cover — defensive
+                                adjusted = min(0.95, adjusted)
                             pred = replace(
                                 pred,
                                 confidence=round(
@@ -2325,17 +2341,24 @@ class OracleEngine:
                     log.debug("Convergence signal skipped for {t}: {e}", t=ticker, e=str(e))
 
                 # Count-robust base score before coherence/weight/boost multipliers,
-                # clamped to [0.5, 0.95] before the reliability curve.
+                # clamped to [0.5, 0.95] before empirical reliability calibration.
                 base_score = 0.5 + 0.45 * math.tanh(signal_strength / 3.0)
                 journal_mult = journal_bias.get("confidence_multiplier", 1.0)
                 raw_confidence = (
                     base_score * coherence * model.weight * convergence_boost * journal_mult
                 )
                 raw_capped = max(0.5, min(0.95, raw_confidence))
+                # Recorded beside the operational confidence below, never used for it.
+                confidence_ctx = confidence_context(raw_capped, model.name, self.engine)
 
-                # A proven cell of the model's own curve, else no more than "no edge".
-                confidence, confidence_ctx = self._published_confidence(raw_capped, model.name)
-                confidence = max(0.05, min(0.95, confidence))
+                # Per-model reliability curve (intelligence.confidence_calibration):
+                # falls back to raw_capped when the model has no curve data (cold start).
+                try:
+                    from intelligence.confidence_calibration import calibrate_confidence
+                    confidence = calibrate_confidence(raw_capped, model.name, self.engine)
+                    confidence = max(0.05, min(0.95, confidence))
+                except Exception:  # pragma: no cover — defensive fallback
+                    confidence = min(0.95, raw_capped)
 
                 # Expiry: explicit horizon when requested (long-horizon sweep),
                 # else the next monthly options expiry (3rd Friday).
@@ -2971,16 +2994,6 @@ class OracleEngine:
             third_friday = first_friday + timedelta(weeks=2)
 
         return third_friday
-
-    def _published_confidence(self, raw: float, model_name: str) -> tuple[float, dict[str, Any]]:
-        """The stated confidence for ``raw`` and the context that keeps the raw value.
-
-        A curve that cannot be read counts as unproven, so it can only lower a
-        confidence (intelligence.confidence_calibration.publish_confidence).
-        """
-        from intelligence.confidence_calibration import publish_confidence
-
-        return publish_confidence(raw, model_name, self.engine)
 
     def _store_predictions(
         self, predictions: list[OraclePrediction], *, should_continue: Any = None,

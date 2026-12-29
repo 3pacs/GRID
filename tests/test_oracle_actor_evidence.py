@@ -93,7 +93,7 @@ def test_real_generation_uses_decision_clock_and_persists_audit(monkeypatch, bas
     monkeypatch.setattr(oracle, "_find_anti_signals", lambda signals, direction, ticker=None, **kw: [])
     monkeypatch.setattr(oracle, "_get_realized_daily_vol", lambda ticker, **kw: 0.01)
     monkeypatch.setitem(sys.modules, "config", SimpleNamespace(settings=SimpleNamespace(SIGNAL_OVERRIDES_ENABLED=False)))
-    monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration", SimpleNamespace(publish_confidence=lambda value, *args: (value, {})))
+    monkeypatch.setitem(sys.modules, "intelligence.confidence_calibration", SimpleNamespace(calibrate_confidence=lambda value, *args: value))
     # Three neutral context observations ensure the standard model data gate
     # does not itself suppress the synthetic actor-only scoring comparison.
     monkeypatch.setattr(oracle, "_gather_signals", lambda *args, **kwargs: [
