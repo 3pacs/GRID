@@ -1,7 +1,8 @@
 - 2026-12-29 claude, branch `claude/transcript-revisions-20261229`, base origin/main a02ee0428. GRID #1960, gap 1: keep every received version of an earnings-call transcript. Anik asked to keep going on the milestones (2026-12-29); the merge adds a table to griddb, so it needs Anik's own yes.
   - `migrations/versions/transcript_versions_20261229.py`: one empty table, `earnings_transcript_versions`, append-only by trigger. `earnings_events` is not touched and nothing is backfilled.
-  - `ingestion/transcript_versions.py`: stores each changed provider answer as a new version with its own receipt. The same answer read again changes nothing. A verified row stored earlier is saved as a version just before it would be replaced; a row without a verified receipt is not replaced.
+  - `ingestion/transcript_versions.py`: stores each changed provider answer as a new version with its own receipt. The same answer read again changes nothing. A verified row stored earlier is saved as a version just before it would be replaced; a row without a verified receipt stays, and the answer is kept beside it as a version.
   - `intelligence/earnings_transcript_analyzer.py`: `run_av_analysis` reads the newest version received by `as_of`.
   - Overlap: #1951 and #1978 also add a migration on `holdings_replace_20261228` and a line to the PostgreSQL manifest. Whichever merges later points its `down_revision` at the earlier one and adds up the counts.
+  - First review held 89d94b84: beside an unverified row the answer was stored nowhere and asked for again each day. Fixed, with its three smaller code notes (answers JSONB refuses, a puller clock ahead of the database, a row overwritten by older code).
   - Verified: see the pull request. Nothing run on any server except read-only counts.
   - Left: independent review, CI, Anik's yes. Other readers of `earnings_events` still see the newest copy only.

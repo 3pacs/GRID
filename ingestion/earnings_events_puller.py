@@ -334,9 +334,14 @@ class EarningsEventsPuller(BasePuller):
                 "AND source = 'ALPHAVANTAGE' AND full_text IS NOT NULL "
                 "AND length(trim(full_text)) > 0"
             ), {"ticker": ticker}).fetchall()
+            # A transcript kept beside an unverified row is held too: do not ask for it again.
+            versions = conn.execute(text(
+                "SELECT fiscal_quarter, period_end, filing_date, raw_payload "
+                "FROM earnings_transcript_versions WHERE ticker = :ticker AND source = 'ALPHAVANTAGE'"
+            ), {"ticker": ticker}).fetchall()
         expected = {(p.quarter, p.period_end): p for p in periods}
         verified, legacy = set(), set()
-        for quarter, end, filed, raw in rows:
+        for is_version, (quarter, end, filed, raw) in [(False, r) for r in rows] + [(True, r) for r in versions]:
             key = (quarter, end)
             period = expected.get(key)
             try:
@@ -349,7 +354,8 @@ class EarningsEventsPuller(BasePuller):
                          and observed <= datetime.now(timezone.utc))
             except (KeyError, TypeError, ValueError):
                 valid = False
-            (verified if valid else legacy).add(key)
+            if valid or not is_version:
+                (verified if valid else legacy).add(key)
         return verified, legacy - verified
 
     def _pull_planned_transcripts(self, plans, per_ticker, cik_map):

@@ -168,7 +168,7 @@ def test_query_is_parameterized_and_source_scoped(analyzer):
 
 
 def test_a_stored_version_says_which_one_it_is(analyzer):
-    use_rows(analyzer, [row(version=2), row(ticker="MSFT", raw={**row()[6], "symbol": "MSFT"})])
+    use_rows(analyzer, [row(version=2), row(event_id=2, ticker="MSFT", raw={**row()[6], "symbol": "MSFT"})])
     versioned, plain = analyzer.run_av_analysis(as_of=AS_OF)["analyses"]
     assert versioned["transcript_version"] == 2
     assert versioned["analysis_basis"] == "recomputed_from_version_received_by_as_of"

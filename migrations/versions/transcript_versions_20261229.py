@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS earnings_transcript_versions (
     fiscal_period_accession TEXT NOT NULL CHECK (btrim(fiscal_period_accession) <> ''),
     received_at             TIMESTAMPTZ NOT NULL, -- first durable receipt of this version; never moved
     receipt_basis           TEXT NOT NULL CHECK (receipt_basis IN ('provider_response', 'stored_row')),
-    response                JSONB,                -- the provider's answer; unknown for a 'stored_row'
+    response                TEXT,                 -- the provider's answer as JSON; unknown for a 'stored_row'
     response_sha256         TEXT,
     full_text               TEXT NOT NULL,
     text_sha256             TEXT NOT NULL,
@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS earnings_transcript_versions (
     CONSTRAINT earnings_transcript_versions_response
         CHECK ((receipt_basis = 'provider_response')
                = (response IS NOT NULL AND response_sha256 IS NOT NULL)),
+    CONSTRAINT earnings_transcript_versions_response_hash
+        CHECK (response_sha256 = encode(sha256(convert_to(response, 'UTF8')), 'hex')),
     CONSTRAINT earnings_transcript_versions_received CHECK (received_at <= recorded_at)
 )
 """

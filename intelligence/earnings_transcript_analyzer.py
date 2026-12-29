@@ -543,21 +543,19 @@ class EarningsTranscriptAnalyzer:
                     WHERE e.event_type = 'EARNINGS_CALL' AND e.source = 'ALPHAVANTAGE'
                       AND e.full_text IS NOT NULL AND e.created_at <= :as_of
                       AND NOT EXISTS (SELECT 1 FROM earnings_transcript_versions v
-                                      WHERE v.event_id = e.id)
+                                      WHERE v.event_id = e.id
+                                        AND v.raw_payload ->> 'observed_at' = e.raw_payload ->> 'observed_at')
                     UNION ALL
                     SELECT v.event_id, v.ticker, v.filing_date, v.period_end, v.fiscal_quarter,
                            v.full_text, v.raw_payload, v.received_at, v.version_no
                     FROM earnings_transcript_versions v
                     WHERE v.source = 'ALPHAVANTAGE' AND v.received_at <= :as_of
-                      AND NOT EXISTS (SELECT 1 FROM earnings_transcript_versions n
-                                      WHERE n.event_id = v.event_id AND n.version_no > v.version_no
-                                        AND n.received_at <= :as_of)
                 """), {"as_of": as_of}).fetchall()
         except Exception as exc:
             log.warning("AV transcript analysis unavailable ({kind})", kind=type(exc).__name__)
             return {"status": "unavailable", "analyses": [], "stored": 0}
 
-        candidates = {}
+        newest: dict[Any, tuple] = {}
         rejected = 0
         for event_id, ticker, filed, end, quarter, body, raw, created, version_no in rows:
             if wanted is not None and ticker not in wanted:
@@ -570,6 +568,21 @@ class EarningsTranscriptAnalyzer:
                         or created.utcoffset() is None):
                     raise ValueError("unknown availability")
                 known_at = max(observed, created)
+                if known_at > as_of:
+                    raise ValueError("not yet received")
+            except (KeyError, TypeError, ValueError, AttributeError):
+                rejected += 1
+                continue
+            # One stored call is one vote: the newest copy held at as_of, whatever its period end.
+            held = newest.get(event_id)
+            if held is None or (known_at, version_no or 0) > (held[7], held[8] or 0):
+                newest[event_id] = (event_id, ticker, filed, end, quarter, body, payload, known_at, version_no)
+
+        candidates = {}
+        for candidate in newest.values():
+            event_id, ticker, filed, end, quarter, body, payload, known_at, version_no = candidate
+            try:
+                observed = datetime.fromisoformat(payload["observed_at"])
                 if (payload.get("filing_date_basis") != "matched_sec_filing_not_call_date"
                         or payload.get("fiscal_period_source") != "SEC_EDGAR_Fundamentals"
                         or not isinstance(payload.get("fiscal_period_accession"), str)
@@ -578,14 +591,13 @@ class EarningsTranscriptAnalyzer:
                         or not isinstance(end, date) or not isinstance(filed, date)
                         or not isinstance(quarter, str) or not re.fullmatch(r"[0-9]{4}Q[1-4]", quarter)
                         or not end <= filed <= observed.astimezone(timezone.utc).date()
-                        or not cutoff <= known_at <= as_of
+                        or known_at < cutoff
                         or not isinstance(body, str) or len(body.strip()) < 200):
                     raise ValueError("unverified or unavailable transcript")
             except (KeyError, TypeError, ValueError, AttributeError):
                 rejected += 1
                 continue
             key = (ticker, quarter, end)
-            candidate = (event_id, ticker, filed, end, quarter, body, payload, known_at, version_no)
             # Multiple ingested copies of a period must not become extra votes.
             if key not in candidates or (known_at, event_id) > (candidates[key][7], candidates[key][0]):
                 candidates[key] = candidate

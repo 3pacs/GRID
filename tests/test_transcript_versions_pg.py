@@ -19,7 +19,7 @@ from sqlalchemy.exc import DBAPIError
 
 from ingestion.av_transcript_plan import TranscriptPeriod
 from ingestion.earnings_events_puller import EarningsEventsPuller
-from ingestion.transcript_versions import response_sha256, sha256_text
+from ingestion.transcript_versions import sha256_text
 from intelligence.earnings_transcript_analyzer import EarningsTranscriptAnalyzer
 from tests.transcript_versions_support import create_versions_table
 
@@ -158,8 +158,16 @@ def test_a_change_outside_the_text_is_a_version_too(engine, pull):
     pull(GOOD, speaker="CFO")
     one, two = versions(engine)
     assert one.full_text == two.full_text and one.response_sha256 != two.response_sha256
-    assert two.response["transcript"][0]["speaker"] == "CFO"
-    assert response_sha256(two.response) == two.response_sha256   # the stored answer proves its hash
+    assert json.loads(two.response)["transcript"][0]["speaker"] == "CFO"
+    assert sha256_text(two.response) == two.response_sha256       # the stored answer proves its hash
+
+
+@pytest.mark.parametrize("speaker", ["C\x00EO", "C\ud800EO", float("nan"), 1e22, -0.0])
+def test_an_answer_jsonb_would_refuse_or_rewrite_is_kept_exactly(engine, pull, speaker):
+    assert pull(GOOD, speaker=speaker) == (1, None)
+    [only] = versions(engine)
+    assert repr(json.loads(only.response)["transcript"][0]["speaker"]) == repr(speaker)
+    assert pull(GOOD, speaker=speaker) == (0, None) and versions(engine) == [only]
 
 
 def test_a_changed_period_end_does_not_count_the_call_twice(engine, pull):
@@ -203,11 +211,65 @@ def test_the_same_text_as_an_older_stored_row_changes_nothing(engine, pull):
     {"filing_date_basis": None}, {"observed_at": None}, {"observed_at": "2026-11-21T06:04:20"},
     {"fiscal_period_accession": " "},
 ])
-def test_a_stored_row_without_a_verified_receipt_is_not_replaced(engine, pull, payload):
+def test_an_answer_is_kept_beside_a_stored_row_without_a_verified_receipt(engine, pull, payload):
     store_old_row(engine, **payload)
     held = rows(engine, "SELECT * FROM earnings_events")
-    assert pull(CORRECTED) == (0, None)
-    assert versions(engine) == [] and rows(engine, "SELECT * FROM earnings_events") == held
+    assert pull(CORRECTED) == (1, None) and pull(CORRECTED) == (0, None)
+    [one] = versions(engine)
+    assert (one.version_no, one.receipt_basis, one.full_text) == (1, "provider_response", CORRECTED.strip())
+    assert pull(GOOD) == (0, None) and [v.version_no for v in versions(engine)] == [1, 2]
+    assert rows(engine, "SELECT * FROM earnings_events") == held
+    assert [a["transcript_version"] for a in analyses(engine)] == [2]
+
+
+def test_a_transcript_kept_beside_an_unverified_row_is_not_asked_for_again(engine, pull):
+    """A row from before verified periods sits on the same key: filed on its calendar quarter's end."""
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO earnings_events (ticker, event_type, filing_date, period_end, fiscal_quarter, full_text, "
+            "raw_payload, source) VALUES ('AAPL', 'EARNINGS_CALL', :filed, :filed, :quarter, :body, '{}', "
+            "'ALPHAVANTAGE')"), {"filed": PERIOD.filed, "quarter": PERIOD.quarter, "body": GOOD})
+    puller = EarningsEventsPuller(engine, av_api_key="synthetic")
+    mine, old = (PERIOD.quarter, PERIOD.period_end), (PERIOD.quarter, PERIOD.filed)
+    assert puller._stored_transcript_periods("AAPL", [PERIOD]) == (set(), {old})
+    assert pull(GOOD) == (1, None)
+    assert puller._stored_transcript_periods("AAPL", [PERIOD]) == ({mine}, {old})
+    refiled = TranscriptPeriod(PERIOD.quarter, PERIOD.period_end, PERIOD.filed, "0000000001-26-000009")
+    assert puller._stored_transcript_periods("AAPL", [refiled]) == (set(), {old})   # a new filing is asked for
+
+
+def test_a_row_overwritten_by_older_code_is_read_and_then_saved(engine, pull):
+    """A rollback runs the old writer again: it replaces the row and adds no version."""
+    pull(GOOD)
+    late = datetime.now(timezone.utc)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE earnings_events SET full_text = :body, raw_payload = jsonb_set(raw_payload, "
+                          "'{observed_at}', to_jsonb(CAST(:at AS text)))"), {"body": CORRECTED, "at": late.isoformat()})
+    [now] = analyses(engine)
+    assert (now["transcript_version"], now["known_at"]) == (None, late.isoformat()) and now["overall_tone"] < 0
+    pull(GOOD)
+    assert [(v.version_no, v.receipt_basis) for v in versions(engine)] == [
+        (1, "provider_response"), (2, "stored_row"), (3, "provider_response")]
+    assert versions(engine)[1].received_at == late
+    assert analyses(engine, as_of=late)[0]["transcript_version"] == 2
+
+
+def test_a_version_the_reader_cannot_use_yet_leaves_the_held_one(engine, pull, monkeypatch):
+    """The puller's clock runs ahead of the database's: the new version waits, the old one still counts."""
+    pull(GOOD)
+    ahead = datetime.now(timezone.utc) + timedelta(hours=1)
+    real = EarningsEventsPuller._upsert_event
+    monkeypatch.setattr(EarningsEventsPuller, "_upsert_event", lambda self, **kw: real(
+        self, **{**kw, "raw_payload": {**kw["raw_payload"], "observed_at": ahead.isoformat()}}))
+    pull(CORRECTED)
+    assert len(versions(engine)) == 2
+    assert [a["transcript_version"] for a in analyses(engine)] == [1]
+
+
+def test_a_newer_unusable_text_does_not_bring_the_old_one_back(engine, pull):
+    pull(GOOD)
+    pull("Withdrawn.")
+    assert len(versions(engine)) == 2 and analyses(engine) == []
 
 
 def test_two_workers_with_the_same_answer_store_one_version(engine):
@@ -247,9 +309,23 @@ def test_the_database_refuses_to_rewrite_a_version(engine, pull, statement):
 def test_a_failure_between_the_two_writes_keeps_neither(engine, pull, monkeypatch):
     pull(GOOD)
     held = versions(engine), rows(engine, "SELECT * FROM earnings_events")
-    monkeypatch.setattr("ingestion.transcript_versions.sha256_text", lambda v: "0" * 64)  # the CHECK refuses it
+    def refuse(*args, **kwargs):
+        raise RuntimeError("no room")
+    monkeypatch.setattr("ingestion.transcript_versions._add", refuse)
     assert pull(CORRECTED) == (0, "state_or_storage_error")
     assert (versions(engine), rows(engine, "SELECT * FROM earnings_events")) == held
+
+
+@pytest.mark.parametrize("column", ["full_text", "response"])
+def test_the_database_refuses_a_version_whose_hash_is_wrong(engine, pull, column):
+    pull(GOOD)
+    copy = ("INSERT INTO earnings_transcript_versions (event_id, version_no, source, ticker, fiscal_quarter, period_end, "
+            "filing_date, fiscal_period_accession, received_at, receipt_basis, response, response_sha256, full_text, "
+            "text_sha256, raw_payload) SELECT event_id, 2, source, ticker, fiscal_quarter, period_end, filing_date, "
+            "fiscal_period_accession, received_at, receipt_basis, response || :r, response_sha256, full_text || :f, "
+            "text_sha256, raw_payload FROM earnings_transcript_versions")
+    with pytest.raises(DBAPIError, match="hash"), engine.begin() as conn:
+        conn.execute(text(copy), {"r": "x" if column == "response" else "", "f": "x" if column == "full_text" else ""})
 
 
 def test_a_filing_row_is_written_as_before(engine):
