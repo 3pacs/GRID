@@ -141,6 +141,8 @@ class JobResult(BaseModel):
     output: dict = {}
     metrics: dict = {}
     error: Optional[str] = None
+    #: The claim's ``dispatched_at``, see enforce_claim. Workers from before 2026-12-29 send none.
+    claimed_at: Optional[datetime] = None
 
 
 # ── Database ───────────────────────────────────────────────────
@@ -941,6 +943,27 @@ def enforce_job_owner(cur: Any, job_id: int, worker_id: int, route: tuple[str, s
         raise HTTPException(409, decision.reason)
 
 
+CLAIM_LOCK_SQL = "SELECT assigned_worker, dispatched_at FROM compute_jobs WHERE id=%s FOR UPDATE"
+
+
+def enforce_claim(cur: Any, job_id: int, worker_id: int, claimed_at: datetime | None) -> None:
+    """A start or result that names its claim must match the job's current one (409).
+
+    ``dispatched_at`` is stamped at every claim, so with the worker it names one claim. A job that
+    was requeued and claimed again, also by the same worker, refuses the earlier claim's calls
+    instead of moving or finishing the new one. Checked under the row lock the transition uses, in
+    every sign-in mode. A caller that sends no ``claimed_at`` is not checked, as before.
+    """
+    if claimed_at is None:
+        return
+    cur.execute(CLAIM_LOCK_SQL, (job_id,))
+    row = cur.fetchone()
+    if row is None:
+        return  # transition_job reports the missing job (404)
+    if tuple(row) != (worker_id, claimed_at):
+        raise HTTPException(409, "job was claimed again or requeued since this claim")
+
+
 async def check_request_auth(request: Request, mode: str) -> None:
     route_obj = request.scope.get("route")
     template = getattr(route_obj, "path", None) or request.url.path
@@ -1227,12 +1250,13 @@ def claim_job(
 
 
 @app.post("/jobs/{job_id}/start")
-def start_job(job_id: int, worker_id: int):
+def start_job(job_id: int, worker_id: int, claimed_at: Optional[datetime] = None):
     # One transaction, so the owner check's row lock holds until the
     # transition commits (in autocommit each statement released it).
     with db_conn() as conn:
         cur = conn.cursor()
         enforce_job_owner(cur, job_id, worker_id, coord_auth.START_ROUTE)
+        enforce_claim(cur, job_id, worker_id, claimed_at)
         transition_job(cur, job_id, JobState.IN_PROGRESS, "worker started execution", worker_id)
         cur.execute(worker_heartbeat_update_sql(), (worker_id,))
         conn.commit()
@@ -1264,6 +1288,7 @@ def complete_job(job_id: int, result: JobResult):
         # Before the idempotent ack, so a worker whose job was re-claimed is
         # never told that the new owner's result is its own.
         enforce_job_owner(cur, job_id, result.worker_id, coord_auth.COMPLETE_ROUTE)
+        enforce_claim(cur, job_id, result.worker_id, result.claimed_at)
         recorded = completion_already_recorded(cur, job_id)
         if recorded:
             conn.rollback()
@@ -1271,19 +1296,24 @@ def complete_job(job_id: int, result: JobResult):
                      id=job_id, s=recorded)
             return {"status": "already_recorded", "job_id": job_id, "state": recorded}
 
-        if result.error:
-            transition_job(cur, job_id, JobState.FAILED, result.error, result.worker_id)
-            cur.execute("UPDATE compute_jobs SET error_message=%s WHERE id=%s", (result.error, job_id))
-        else:
-            transition_job(cur, job_id, JobState.COMPLETED, "worker reported completion", result.worker_id)
-            cur.execute(clear_job_error_sql(), (job_id,))
+        try:
+            if result.error:
+                transition_job(cur, job_id, JobState.FAILED, result.error, result.worker_id)
+                cur.execute("UPDATE compute_jobs SET error_message=%s WHERE id=%s", (result.error, job_id))
+            else:
+                transition_job(cur, job_id, JobState.COMPLETED, "worker reported completion", result.worker_id)
+                cur.execute(clear_job_error_sql(), (job_id,))
 
-        # Store result
-        cur.execute(
-            "INSERT INTO compute_results (job_id,worker_id,output,metrics,error) VALUES (%s,%s,%s,%s,%s)",
-            (job_id, result.worker_id, json.dumps(result.output),
-             json.dumps(result.metrics), result.error),
-        )
+            # Store result
+            cur.execute(
+                "INSERT INTO compute_results (job_id,worker_id,output,metrics,error) VALUES (%s,%s,%s,%s,%s)",
+                (job_id, result.worker_id, json.dumps(result.output),
+                 json.dumps(result.metrics), result.error),
+            )
+        except (psycopg2.DataError, ValueError) as exc:
+            # A value PostgreSQL cannot hold (a NUL in a text). A 500 would read as "try again";
+            # this never succeeds, and the worker records a failure on 422.
+            raise HTTPException(422, f"result cannot be stored: {type(exc).__name__}") from exc
 
         # Decrement worker active count and derive state atomically.
         cur.execute(worker_complete_update_sql(), (result.worker_id,))

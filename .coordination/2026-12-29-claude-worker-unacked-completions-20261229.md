@@ -8,3 +8,11 @@
   - `scripts/worker_drain_receipt.py`, `deploy.yml`, `docs/DEPLOY.md`: wording only.
   - Verified: `tests/test_worker_unacknowledged_jobs.py` replays both outages through the real main loop under a real SIGUSR1; `tests/test_worker_unacknowledged_jobs_pg.py` (in the CI manifest) runs the worker's code against the real coordinator app, 8 passed on PostgreSQL 14 and on 15. Both fail on the old worker. 17 mutants, all caught. Related tests and guards pass.
   - Left: independent review, CI, Anik's word for the merge. The first deploy after the merge still drains the old worker code, so it can still hit the old gap once.
+- 2026-12-29 claude, same branch, after the independent review (ACCEPT_WITH_NOTES at 65cfc08a), Codex's three findings and Dot's four at the same head. This replaces the entry above where they differ.
+  - Claim check is atomic: the worker sends its claim's `dispatched_at` as `claimed_at` on `/start` and `/complete`; the coordinator's `enforce_claim` compares worker and instant under the row lock, in every sign-in mode, and answers 409. Optional, so older workers are served as before.
+  - Only 400, 413 and 422 turn a result into a recorded failure. No answer, 5xx, 429, 401/403 and 409 keep the result; the count of 20 refusals is gone. The coordinator now answers 422, not 500, for data PostgreSQL cannot store.
+  - The retry wait's exponent is bounded (it raised after about four hours of outage and dropped the result).
+  - `metrics` that is not a dict, NaN, and any exception from the handler (`CancelledError` included) come back as a failure payload. `dispatched_at` is compared as an instant.
+  - A finished claim that is not this one reads as lost, not as this worker's recorded result.
+  - Not changed: the reaper can still requeue a job when the worker's heartbeats fail for longer than the job's timeout plus grace. The late result is now refused instead of landing on the new claim.
+  - Verified: see the pull request.

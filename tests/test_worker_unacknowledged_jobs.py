@@ -8,6 +8,7 @@ deploy restarted the worker, and the job was requeued and ran a second time.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -56,12 +57,15 @@ class Coordinator:
         self.job["state"] = target
         return Resp({"status": "ok"})
 
-    def post(self, url, json=None, **kwargs):
+    def post(self, url, json=None, params=None, **kwargs):
         route = url.rsplit("/", 1)[1]
         self.calls.append(route)
-        if route == "complete":
-            requests.Request("POST", "http://c/", json=json).prepare()  # encodes as the real call does
-        return self._answer(route) or self._serve(route, json)
+        requests.Request("POST", "http://c/", json=json).prepare()  # encodes as the real call does
+        return self._answer(route) or self._fence(json or params) or self._serve(route, json)
+
+    def _fence(self, claim):
+        held = (self.job["assigned_worker"], self.job["dispatched_at"])
+        return None if (claim["worker_id"], claim["claimed_at"]) == held else Resp({}, 409)
 
     def _serve(self, route, body):
         if route == "start":
@@ -136,11 +140,13 @@ def test_a_start_whose_response_was_lost_counts_as_started(coord):
     {"state": "DISPATCHED", "dispatched_at": "2026-12-29T10:09:00+00:00"},   # ours again, a later claim
     {"state": "CANCELLED"},
     {"state": "COMPLETED"},
+    {"state": "COMPLETED", "assigned_worker": 8},
 ])
 def test_a_claim_that_is_no_longer_ours_is_not_run(coord, change):
     claimed = dict(coord.job)
     coord.job.update(change)
-    coord.always["start"] = 409
+    if change == {"state": "COMPLETED"}:
+        coord.always["start"] = 400
     assert worker.run_claimed_job(claimed, "http://c", 7) is False
     assert coord.runs == [] and "complete" not in coord.calls
 
@@ -174,7 +180,6 @@ def test_a_result_is_reported_until_it_is_accepted(coord):
     assert run(coord) is True
     assert coord.results[0]["output"] == {"rows": 3} and coord.results[0]["error"] is None
     assert len(coord.runs) == 1
-    assert max(coord.slept) == worker.RETRY_MAX_S
 
 
 @pytest.mark.unit
@@ -191,71 +196,94 @@ def test_a_result_already_recorded_is_not_sent_again(coord):
 
 
 @pytest.mark.unit
-def test_reporting_stops_when_the_job_was_requeued(coord):
-    coord.always["complete"] = 409
-
+@pytest.mark.parametrize("change", [
+    {"state": "QUEUED", "assigned_worker": None, "dispatched_at": None},
+    {"dispatched_at": "2026-12-29T10:09:00+00:00"},                          # this worker's later claim
+    {"dispatched_at": "2026-12-29T10:09:00+00:00", "state": "COMPLETED"},    # ...which has finished
+])
+def test_a_result_for_an_earlier_claim_is_not_recorded(coord, monkeypatch, change):
     def execute(job, _url):
-        coord.runs.append(1)
-        coord.job.update(state="QUEUED", assigned_worker=None)
+        coord.job.update(change)
         return {"output": {}}
 
-    worker.execute_job, saved = execute, worker.execute_job
-    try:
-        assert run(coord) is False
-    finally:
-        worker.execute_job = saved
+    monkeypatch.setattr(worker, "execute_job", execute)
+    assert run(coord) is False
     assert coord.calls.count("complete") == 1 and coord.results == []
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("result", [
-    {"output": {"sharpe": float("nan")}, "metrics": {}},     # requests refuses to encode it
-    {"output": {"blob": object()}, "metrics": {}},
+    {"output": {"sharpe": float("nan")}, "metrics": {}},     # JSON has no NaN
+    {"output": {"blob": object()}},
+    {"output": {}, "metrics": ["not", "a", "dict"]},
+    {"output": {}, "metrics": "text"},
+    None,
+    ["not", "a", "dict"],
 ])
-def test_a_result_that_cannot_be_sent_is_recorded_as_failed(coord, monkeypatch, result):
+def test_a_malformed_result_is_recorded_as_failed(coord, monkeypatch, result):
     """It ran, so it must not be left for the reaper to run again, nor hold the slot for ever."""
     monkeypatch.setattr(worker, "execute_job", lambda *a: result)
     assert run(coord) is True
-    assert coord.job["state"] == "FAILED"
+    assert coord.job["state"] == "FAILED" and coord.calls.count("complete") == 1
     assert coord.results[0]["output"] == {} and "could not be recorded" in coord.results[0]["error"]
 
 
 @pytest.mark.unit
-def test_a_result_the_coordinator_keeps_refusing_is_recorded_as_failed(coord):
-    coord.fail["complete"] = [500] * worker.RESULT_REFUSAL_LIMIT
-    assert run(coord) is True
-    assert coord.job["state"] == "FAILED" and len(coord.results) == 1
-    assert coord.calls.count("complete") == worker.RESULT_REFUSAL_LIMIT + 1
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("status", [413, 422])
-def test_a_result_the_coordinator_cannot_accept_is_recorded_as_failed_at_once(coord, status):
-    coord.fail["complete"] = [status]
-    assert run(coord) is True
-    assert coord.job["state"] == "FAILED" and coord.calls.count("complete") == 2
-
-
-@pytest.mark.unit
-def test_an_outage_never_turns_a_good_result_into_a_failure(coord):
-    """Unanswered attempts are not refusals: only an answering coordinator can refuse a result."""
-    coord.fail["complete"] = [500] * (worker.RESULT_REFUSAL_LIMIT * 3)
-    coord.fail["get"] = [500] * (worker.RESULT_REFUSAL_LIMIT * 3)
-    assert run(coord) is True
-    assert coord.job["state"] == "COMPLETED" and coord.results[0]["output"] == {"rows": 3}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("bad", [SystemExit(3), RuntimeError("boom"), None, ["not", "a", "dict"]])
-def test_a_handler_that_ends_badly_is_still_reported(coord, monkeypatch, bad):
+@pytest.mark.parametrize("raised", [SystemExit(3), RuntimeError("boom"), asyncio.CancelledError()])
+def test_a_handler_that_ends_badly_is_still_reported(coord, monkeypatch, raised):
     def execute(*_a):
-        if isinstance(bad, BaseException):
-            raise bad
-        return bad
+        raise raised
 
     monkeypatch.setattr(worker, "execute_job", execute)
     assert run(coord) is True
-    assert coord.job["state"] == "FAILED" and coord.results[0]["error"]
+    assert coord.job["state"] == "FAILED" and type(raised).__name__ in coord.results[0]["error"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("status", [400, 413, 422])
+def test_a_result_the_coordinator_can_never_accept_is_recorded_as_failed(coord, status):
+    coord.fail["complete"] = [status]
+    assert run(coord) is True
+    assert coord.job["state"] == "FAILED" and coord.calls.count("complete") == 2
+    assert "could not be recorded" in coord.results[0]["error"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fault", [DOWN, requests.ReadTimeout("slow"), 401, 403, 409, 429, 500, 503])
+@pytest.mark.parametrize("readable", [True, False])
+def test_what_can_pass_never_costs_a_good_result(coord, fault, readable):
+    """Reads may answer throughout: that says nothing about whether the result was refused."""
+    coord.fail["complete"] = [fault] * 60
+    if not readable:
+        coord.fail["get"] = [DOWN] * 60
+    assert run(coord) is True
+    assert coord.job["state"] == "COMPLETED"
+    assert coord.results[0]["output"] == {"rows": 3} and coord.results[0]["metrics"]["compute_time_ms"] >= 0
+
+
+@pytest.mark.unit
+def test_a_day_long_outage_neither_raises_nor_waits_longer(coord):
+    """2.0 ** 1024 raises: an uncapped exponent dropped the result about four hours in."""
+    coord.fail["complete"] = [DOWN] * 6000
+    coord.fail["get"] = [DOWN] * 6000
+    assert run(coord) is True
+    assert coord.results[0]["output"] == {"rows": 3}
+    assert coord.slept[:5] == [1.0, 2.0, 4.0, 8.0, worker.RETRY_MAX_S] and set(coord.slept[4:]) == {worker.RETRY_MAX_S}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("held, same", [
+    ("2026-12-29T10:04:06.500000+00:00", True),
+    ("2026-12-29T10:04:06.500000Z", True),
+    ("2026-12-29T02:04:06.500000-08:00", True),              # another session time zone
+    ("2026-12-29T10:04:06.500001+00:00", False),
+    ("2026-12-29T10:04:06.500000-08:00", False),
+    ("garbage", True), (None, True),                          # no evidence of another claim
+])
+def test_claims_are_compared_as_instants(coord, held, same):
+    job = {**coord.job, "dispatched_at": "2026-12-29T10:04:06.500000+00:00"}
+    coord.job["dispatched_at"] = held
+    assert worker.claim_status("http://c", job, 7) == ("claimed" if same else "lost")
 
 
 # ── the drain, through the real main loop ───────────────────────────────────
