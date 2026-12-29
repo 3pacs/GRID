@@ -19,7 +19,7 @@ import httpx
 from loguru import logger as log
 
 from config import settings
-from trading.order_gate import order_block_reason, report_spend
+from trading.order_gate import OrderBlocked, OrderTicket, begin_order, unfinished_orders
 
 
 # ---------------------------------------------------------------------------
@@ -249,11 +249,8 @@ class PolymarketTrader:
                 token_id=condition_id,
             )
             signed_order = client.create_order(order_args)
-            blocked = order_block_reason("polymarket", notional_usd=amount_usd)
-            if blocked:
-                return {"error": blocked, "status": "blocked"}
-            result = client.post_order(signed_order, OrderType.GTC)
-            report_spend("polymarket", amount_usd)
+            self._settle_earlier(client)
+            result, status = self._send(client, signed_order, OrderType.GTC, condition_id, usd=size * price)
 
             log.info(
                 "Polymarket BUY: {outcome} on {cid} — ${amt} ({sz} shares @ {p})",
@@ -261,7 +258,7 @@ class PolymarketTrader:
                 amt=amount_usd, sz=size, p=price,
             )
             return {
-                "status": "filled",
+                "status": status,
                 "condition_id": condition_id,
                 "outcome": outcome,
                 "amount_usd": amount_usd,
@@ -271,6 +268,8 @@ class PolymarketTrader:
             }
         except ImportError:
             return {"error": "py-clob-client not installed"}
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
         except Exception as exc:
             log.error("Polymarket buy failed: {e}", e=exc)
             return {"error": str(exc)}
@@ -308,16 +307,16 @@ class PolymarketTrader:
                 token_id=condition_id,
             )
             signed_order = client.create_order(order_args)
-            # Polymarket only takes a sell of shares the account holds.
-            order_block_reason("polymarket", notional_usd=amount * price, reduces_exposure=True)
-            result = client.post_order(signed_order, OrderType.GTC)
+            self._settle_earlier(client)
+            result, status = self._send(client, signed_order, OrderType.GTC, condition_id,
+                                        sell_qty=amount, held_qty=self._held(client, condition_id))
 
             log.info(
                 "Polymarket SELL: {outcome} on {cid} — {amt} shares @ {p}",
                 outcome=outcome, cid=condition_id[:12], amt=amount, p=price,
             )
             return {
-                "status": "filled",
+                "status": status,
                 "condition_id": condition_id,
                 "outcome": outcome,
                 "amount": amount,
@@ -326,9 +325,64 @@ class PolymarketTrader:
             }
         except ImportError:
             return {"error": "py-clob-client not installed"}
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
         except Exception as exc:
             log.error("Polymarket sell failed: {e}", e=exc)
             return {"error": str(exc)}
+
+
+    def _send(self, client: Any, signed_order: Any, order_type: Any, token_id: str,
+              **size: float) -> tuple[Any, str]:
+        """Check, send and record a signed order. Returns the answer and its status.
+
+        ``size`` is what ``begin_order`` needs: ``usd``, or ``sell_qty`` and ``held_qty``.
+        """
+        ticket = begin_order("polymarket", token_id, **size)
+        try:
+            result = client.post_order(signed_order, order_type)
+        except Exception as exc:  # noqa: BLE001 — a timeout is not a rejection
+            status = ticket.failed(exc)
+            return {"error": f"Polymarket order {status}: {type(exc).__name__}. Do not send it again."}, status
+        order_id = result.get("orderID") if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get("success") is False:
+            ticket.refused()
+            return result, "rejected"
+        if not order_id:
+            ticket.unknown("the answer names no order")
+            return result, "unknown"
+        ticket.resting(str(order_id))
+        self._settle(client, ticket, str(order_id))
+        return result, "submitted"
+
+    def _settle(self, client: Any, ticket: OrderTicket, order_id: str) -> None:
+        """Take over how much of an order was matched, at its limit price (the worst it can be)."""
+        try:
+            order = client.get_order(order_id)
+            matched, asked, price = float(order["size_matched"]), float(order["original_size"]), float(order["price"])
+            if not 0 <= matched <= asked * 1.000001 or not 0 < price < 1:
+                raise ValueError("sizes do not fit")
+            status = str(order["status"]).upper()
+        except Exception as exc:  # noqa: BLE001 — the order is sent; its result stays open
+            log.warning("Polymarket order lookup failed: {e}", e=type(exc).__name__)
+            return
+        over = matched >= asked * 0.999999 or status.startswith(("CANCEL", "INVALID"))
+        ticket.filled(matched, matched * price, done=over)
+
+    def _settle_earlier(self, client: Any) -> None:
+        for ticket, order in unfinished_orders("polymarket"):
+            if order["ref"]:
+                self._settle(client, ticket, order["ref"])
+
+    @staticmethod
+    def _held(client: Any, token_id: str) -> float:
+        """Shares the account holds, as the exchange reports them (six decimals)."""
+        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams
+
+        answer = client.get_balance_allowance(
+            BalanceAllowanceParams(asset_type=AssetType.CONDITIONAL, token_id=token_id)
+        )
+        return float(answer["balance"]) / 1e6
 
 
 # ---------------------------------------------------------------------------
@@ -553,13 +607,17 @@ class KalshiTrader:
             body = {k: v for k, v in body.items() if v is not None}
 
             headers = self._headers()  # may log in, so the check comes after it
-            blocked = order_block_reason("kalshi", notional_usd=cost_usd)
-            if blocked:
-                return {"error": blocked, "status": "blocked"}
-            resp = self._http.post("/portfolio/orders", headers=headers, json=body)
-            resp.raise_for_status()
-            report_spend("kalshi", cost_usd)
-            data = resp.json()
+            self._settle_earlier(headers)
+            # Fees come on top: at most 7 cents times price times (1 - price) a contract, rounded up.
+            fee_usd = contracts * 0.07 * price_cents * (100 - price_cents) / 10_000 + 0.01
+            ticket = begin_order("kalshi", f"{event_ticker}:{side.lower()}", usd=cost_usd + fee_usd)
+            try:
+                resp = self._http.post("/portfolio/orders", headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:  # noqa: BLE001 — a timeout is not a rejection
+                return self._not_confirmed(ticket, exc)
+            self._record(ticket, data.get("order", data), price_cents, selling=False)
 
             log.info(
                 "Kalshi BUY: {side} {n}x {tk} @ {p}c (${cost:.2f})",
@@ -575,6 +633,8 @@ class KalshiTrader:
                 "cost_usd": cost_usd,
                 "order": data.get("order", data),
             }
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
         except Exception as exc:
             log.error("Kalshi buy failed: {e}", e=exc)
             return {"error": str(exc)}
@@ -608,14 +668,18 @@ class KalshiTrader:
             }
 
             headers = self._headers()
-            # Selling more than is held opens the other side on Kalshi, and what
-            # is held is not checked here, so this counts as a new position.
-            blocked = order_block_reason("kalshi", notional_usd=contracts * price_cents / 100)
-            if blocked:
-                return {"error": blocked, "status": "blocked"}
-            resp = self._http.post("/portfolio/orders", headers=headers, json=body)
-            resp.raise_for_status()
-            data = resp.json()
+            self._settle_earlier(headers)
+            # Selling more than is held would open the other side.
+            ticket = begin_order(
+                "kalshi", f"{event_ticker}:yes", sell_qty=contracts, held_qty=self._held_yes(event_ticker, headers),
+            )
+            try:
+                resp = self._http.post("/portfolio/orders", headers=headers, json=body)
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:  # noqa: BLE001 — a timeout is not a rejection
+                return self._not_confirmed(ticket, exc)
+            self._record(ticket, data.get("order", data), price_cents, selling=True)
 
             log.info(
                 "Kalshi SELL: {n}x {tk} @ {p}c",
@@ -628,6 +692,54 @@ class KalshiTrader:
                 "price_cents": price_cents,
                 "order": data.get("order", data),
             }
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
         except Exception as exc:
             log.error("Kalshi sell failed: {e}", e=exc)
             return {"error": str(exc)}
+
+    @staticmethod
+    def _not_confirmed(ticket: OrderTicket, exc: Exception) -> dict:
+        status = ticket.failed(exc)
+        log.error("Kalshi order {s}: {e}", s=status, e=type(exc).__name__)
+        return {"error": f"Kalshi order {status}: {type(exc).__name__}. Do not send it again.", "status": status}
+
+    def _held_yes(self, ticker: str, headers: dict[str, str]) -> float:
+        """Yes contracts the account holds in this market, as Kalshi reports them."""
+        resp = self._http.get("/portfolio/positions", headers=headers, params={"ticker": ticker})
+        resp.raise_for_status()
+        rows = [p for p in resp.json().get("market_positions", []) if p.get("ticker") == ticker]
+        return max(0.0, sum(float(p["position_fp"] if "position_fp" in p else p["position"]) for p in rows))
+
+    @staticmethod
+    def _record(ticket: OrderTicket, order: dict[str, Any], price_cents: float, *, selling: bool) -> None:
+        """Take over an order's fills. A field that is missing leaves the order unresolved."""
+        ref = str(order.get("order_id") or "")
+        try:
+            count = float(order["fill_count_fp"])
+            fees = float(order["taker_fees_dollars"]) + float(order["maker_fees_dollars"])
+            if selling:  # at the limit price, the worst it can be
+                usd = max(0.0, count * price_cents / 100 - fees)
+            else:
+                usd = float(order["taker_fill_cost_dollars"]) + float(order["maker_fill_cost_dollars"]) + fees
+            done = {"executed": True, "canceled": True, "resting": False}[order["status"]]
+        except (KeyError, TypeError, ValueError):
+            ticket.unknown("Kalshi's answer does not say what was filled", ref)
+            return
+        ticket.resting(ref)
+        ticket.filled(count, usd, done=done)
+
+    def _settle_earlier(self, headers: dict[str, str]) -> None:
+        """Look up orders that were not finished when last seen."""
+        for ticket, open_order in unfinished_orders("kalshi"):
+            if not open_order["ref"]:
+                continue
+            try:
+                resp = self._http.get(f"/portfolio/orders/{open_order['ref']}", headers=headers)
+                resp.raise_for_status()
+                order = resp.json()["order"]
+                price_cents = float(order["yes_price_dollars"]) * 100
+            except Exception as exc:  # noqa: BLE001 — it stays as it is
+                log.warning("Kalshi order lookup failed: {e}", e=type(exc).__name__)
+                continue
+            self._record(ticket, order, price_cents, selling=open_order["side"] == "sell")

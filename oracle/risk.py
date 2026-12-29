@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -34,6 +34,7 @@ from loguru import logger as log
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
 from oracle.breaker_store import BreakerState, BreakerStateUnavailable, BreakerStore, safe_error
+from oracle.order_book import OrderBook, OrderRefused
 
 _NEW_YORK = ZoneInfo("America/New_York")
 
@@ -318,6 +319,7 @@ class CircuitBreaker:
             max_positions=rc.get("max_positions", 10),
             enable_kill_switch=rc.get("enable_kill_switch", True),
         )
+        self._book = OrderBook()
         self._events: list[RiskEvent] = []
         self._last_halt_time: datetime | None = None
         log.info(
@@ -388,7 +390,16 @@ class CircuitBreaker:
             )
             self._record_event("blocked", result.reason)
             return result
+        return self._check_loaded(regime, recommended_action, position_size, current_price)
 
+    def _check_loaded(
+        self,
+        regime: str,
+        recommended_action: str,
+        position_size: float,
+        current_price: float | None,
+    ) -> RiskCheckResult:
+        """Check against the state this object holds now."""
         # Check cooldown
         if self._in_cooldown():
             result = RiskCheckResult(
@@ -493,28 +504,82 @@ class CircuitBreaker:
         event = BreakerEvent("outcome", f"result of {pnl:.2f}", "record_outcome", regime=regime, pnl=pnl,
                              position_delta=position_delta, price=price)
 
+        self._count(event, lambda: self._apply_outcome(event))
+
+    def _count(self, event: BreakerEvent, apply: Any) -> None:
+        """Save a change that can move the day's losses, and act on a limit it crosses."""
         limit_crossed = halted_now = False
 
         def change() -> None:
             nonlocal limit_crossed, halted_now
             was_over, was_halted = self._risk_mgr.daily_loss_exceeded, self._risk_mgr.is_kill_switch_active()
-            self._apply_outcome(event)
+            apply()
             limit_crossed = self._risk_mgr.daily_loss_exceeded and not was_over
             halted_now = self._risk_mgr.is_kill_switch_active() and not was_halted
-            if self._risk_mgr.is_kill_switch_active():
+            if halted_now or (event.kind == "outcome" and self._risk_mgr.is_kill_switch_active()):
                 self._last_halt_time = datetime.now(timezone.utc)
 
         with self._lock:
             self._change(change, event)
-            if self._risk_mgr.is_kill_switch_active():
-                self._record_event("kill_switch", f"Kill switch triggered by P&L update (pnl={pnl})")
             if halted_now:
+                self._record_event("kill_switch", f"Kill switch triggered by P&L update (pnl={event.pnl})")
                 self._alert("Kill switch ON", self._risk_mgr.halt_reason)
             elif limit_crossed:
                 self._alert(
                     "Daily loss limit reached",
-                    f"Losses today: {self._risk_mgr.get_daily_pnl():.2f}. New tickets are blocked until the next New York day.",
+                    f"Losses today: {self._risk_mgr.get_daily_pnl():.2f}. New orders are blocked until the next New York day.",
                 )
+
+    # ── Orders (trading/order_gate.py) ────────────────────────────────
+
+    def check_unfunded_order(self, market: str) -> RiskCheckResult:
+        """Check an order that risks no money: a paper, dry-run or testnet one."""
+        with self._lock:
+            return self._check_new_exposure(market, "BUY", 0.0, None)
+
+    def reserve_order(self, write: Any, *, usd: float | None, reason: str, market: str) -> None:
+        """Check a new real order against every limit and reserve it, as one locked step.
+
+        ``write`` adds the order to the book. Raises OrderRefused when a limit
+        or an order with an unknown outcome stands in the way, and
+        BreakerStateUnavailable when the reservation could not be saved.
+        """
+        if usd is None or not math.isfinite(usd) or usd <= 0:
+            raise OrderRefused("the order has no value in dollars, so the limits cannot cover it")
+
+        def change() -> None:
+            if waiting := self._book.unresolved():
+                raise OrderRefused(f"the outcome of an earlier order is not known: {waiting}")
+            held = self._risk_mgr.get_positions_summary()["num_positions"] + len(self._book.markets() | {market})
+            if held > self.config.max_positions:
+                raise OrderRefused(f"Max positions reached ({self.config.max_positions})")
+            check = self._check_loaded(market, "BUY", self._book.exposure() + usd, None)
+            if not check.passed:
+                raise OrderRefused(check.reason)
+            write(self._book)
+
+        with self._lock:
+            self._save_waiting()
+            self._change(change, BreakerEvent("order", reason, "order_gate", regime=market))
+
+    def change_order_book(self, step: Any, *, reason: str, market: str, by: str = "order_gate") -> None:
+        """Run ``step`` on the saved order book and count the profit or loss it returns."""
+        event = BreakerEvent("order", reason, by, regime=market)
+
+        def apply() -> None:
+            event.pnl = float(step(self._book) or 0.0)
+            if not math.isfinite(event.pnl) or abs(event.pnl) >= _ABSURD:
+                raise ValueError("a result is not usable")
+            self._apply_outcome(event)
+
+        self._count(event, apply)
+
+    def order_book(self) -> OrderBook:
+        """A copy of the open orders and holdings. Raises BreakerStateUnavailable."""
+        with self._lock:
+            if not self._refresh():
+                raise BreakerStateUnavailable(self._unreadable)
+            return OrderBook(self._book.saved())
 
     # ── Kill switch controls ──────────────────────────────────────────
 
@@ -575,6 +640,9 @@ class CircuitBreaker:
             "num_positions": summary["num_positions"],
             "unrealized_pnl": round(summary["unrealized_pnl"], 2),
             "events_count": len(self._events),
+            "orders_at_risk": round(self._book.exposure(), 2),
+            "unresolved_order": self._book.unresolved(),
+            "order_book": self._book.saved(),
             "last_halt": self._last_halt_time.isoformat() if self._last_halt_time else None,
         }
 
@@ -595,6 +663,7 @@ class CircuitBreaker:
     def _load(self, state: BreakerState) -> None:
         self._risk_mgr.restore(state)
         self._last_halt_time = state.last_halt_at
+        self._book = OrderBook(state.order_book)
 
     def _refresh(self) -> bool:
         """Take over the saved state. False when it cannot be read: treat that as stopped."""
@@ -660,7 +729,7 @@ class CircuitBreaker:
         def apply(state: BreakerState) -> BreakerState:
             self._load(state)
             change()
-            return self._risk_mgr.snapshot(self._last_halt_time, event.by)
+            return replace(self._risk_mgr.snapshot(self._last_halt_time, event.by), order_book=self._book.saved())
 
         self._load(self._store.update(apply, event))
 
@@ -676,7 +745,7 @@ class CircuitBreaker:
         try:
             self._write(change, event)
         except BreakerStateUnavailable as exc:
-            if event.kind == "reset":
+            if event.kind not in ("stop", "outcome"):
                 raise
             try:
                 self._store.pending.save(event)

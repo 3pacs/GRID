@@ -3,6 +3,11 @@
     python scripts/kill_switch.py status
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
+    python scripts/kill_switch.py settle KEY --pnl -12.50 --by anik --reason "why"
+
+``status`` also lists open orders and holdings. ``settle`` is for one whose
+end GRID cannot see: KEY is the order's id or the holding's market, and
+``--pnl`` the profit or loss it made, which counts toward the loss limits.
 
 The state is one database row, so a change reaches every GRID process at its
 next check and stays through restarts and deploys. ``off`` also works when the
@@ -24,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from oracle.breaker_store import BreakerStateUnavailable  # noqa: E402
+from oracle.order_book import OrderRefused  # noqa: E402
 from oracle.risk import StopNotConfirmed, get_global_circuit_breaker  # noqa: E402
 
 
@@ -35,6 +41,11 @@ def main(argv: list[str] | None = None) -> int:
         change = sub.add_parser(name)
         change.add_argument("--by", required=True)
         change.add_argument("--reason", required=True)
+    settle = sub.add_parser("settle")
+    settle.add_argument("key")
+    settle.add_argument("--pnl", required=True, type=float)
+    settle.add_argument("--by", required=True)
+    settle.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
 
     breaker = get_global_circuit_breaker()
@@ -43,6 +54,13 @@ def main(argv: list[str] | None = None) -> int:
             breaker.activate_kill_switch(args.reason, by=args.by)
         elif args.command == "off":
             breaker.reset_kill_switch(args.reason, by=args.by)
+        elif args.command == "settle":
+            breaker.change_order_book(
+                lambda book: book.settle(args.key, args.pnl), reason=args.reason, market=args.key, by=args.by,
+            )
+    except OrderRefused as exc:
+        print(f"NOT CHANGED: {exc}", file=sys.stderr)
+        return 2
     except BreakerStateUnavailable as exc:
         print(exc if args.command == "on" else f"NOT CHANGED: {exc}", file=sys.stderr)
         return 3 if args.command == "on" and not isinstance(exc, StopNotConfirmed) else 2

@@ -613,8 +613,8 @@ agent wave.
   `circuit_breaker`, `wallet_manager`, and 5% Kelly cap. `pre_create_check` will confirm
   nothing exists.
 - **Global circuit breaker: saved since 2026-12-29** (`oracle/breaker_store.py`, table
-  `risk_breaker_state`). Every order path asks it right before sending and real losses go back
-  to it (`trading/order_gate.py`). Contagion tickets are not orders and do not check it.
+  `risk_breaker_state`). Every order path asks it right before sending. A real order also reserves
+  its size, and losses count from actual fills (`trading/order_gate.py`, `oracle/order_book.py`). Contagion tickets are not orders and do not check it.
 - **One model lifecycle.** Either route `model_evolver`/`trace_evolver` changes through
   `governance/registry.transition` + `validation/gates.py`, or retire the registry. Today
   the governed path is manual and the ungoverned path runs every 6 h.

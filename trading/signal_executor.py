@@ -477,7 +477,7 @@ def _reserve_and_open_trade(
         return -1, "open_entry_exists", gross
     if gross + position_size > MAX_GROSS_EXPOSURE + 1e-9:
         return -1, "max_gross_exposure", gross
-    if order_block_reason("paper", notional_usd=0.0):
+    if order_block_reason("paper"):
         return -1, "kill_switch", gross
 
     trade_id = pe.open_trade(

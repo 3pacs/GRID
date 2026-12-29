@@ -83,7 +83,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import requests
 from loguru import logger as log
 
-from trading.order_gate import order_block_reason, report_realized_pnl
+from trading.order_gate import OrderBlocked, OrderTicket, begin_order, order_block_reason, unfinished_orders
 from trading.robinhood_risk_store import InMemoryRiskStore, RiskStore, utc_today
 
 ROBINHOOD_BASE_URL: str = "https://trading.robinhood.com"
@@ -422,7 +422,8 @@ class RobinhoodCryptoTrader:
             return {"error": f"request failed: {exc}"}
         if resp.status_code >= 400:
             log.warning("Robinhood {m} {p} -> HTTP {s}", m=method, p=path, s=resp.status_code)
-            return {"error": f"HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}"}
+            return {"error": f"HTTP {resp.status_code}: {getattr(resp, 'text', '')[:200]}",
+                    "http_status": resp.status_code}
         try:
             return resp.json() if getattr(resp, "content", b"") else {}
         except ValueError:
@@ -706,8 +707,7 @@ class RobinhoodCryptoTrader:
     def _settle_wallet_pnl(self, wallet: dict[str, Any] | None, symbol: str,
                            qty: Decimal, fill_price: float) -> None:
         """Best-effort realized P&L on a REAL (``submitted``) SELL fill, fed
-        to the overall kill switch (``trading/order_gate.py``) and to
-        ``WalletManager.update_pnl`` via ``self.wallet_pnl_fn``.
+        to ``WalletManager.update_pnl`` via ``self.wallet_pnl_fn``.
 
         NEVER called for a dry-run: ``update_pnl`` mutates the wallet's
         current_capital / total_pnl / win-loss / max_drawdown and runs its
@@ -722,25 +722,22 @@ class RobinhoodCryptoTrader:
         estimates cost basis as the volume-weighted average of GRID's own
         prior BUY fills for (venue, symbol) in the persisted order log since
         the last SELL. That is an ESTIMATE from GRID's own history, not
-        Robinhood's authoritative basis, and is skipped (logged as an error)
-        when there is no cost history to compute from (e.g. a position that
-        predates this connector's order log). The wallet part is also skipped
-        with no ACTIVE wallet or no ``wallet_pnl_fn`` wired. BUY fills never call this — there is no
+        Robinhood's authoritative basis, and is skipped (no call at all) when
+        there is no ACTIVE wallet, no ``wallet_pnl_fn`` wired, or no cost
+        history to compute from (e.g. a position that predates this
+        connector's order log). BUY fills never call this — there is no
         realized P&L to record until a sale closes some of the position.
         """
-        avg_cost = None
-        if fill_price > 0:
-            try:
-                avg_cost = self.risk_store.average_cost(self.venue, symbol, include_simulated=False)
-            except Exception as exc:  # noqa: BLE001 — a P&L estimate must never block a settled order
-                log.warning("Robinhood avg-cost lookup failed for {s}: {e}", s=symbol, e=str(exc))
+        if wallet is None or self.wallet_pnl_fn is None or fill_price <= 0:
+            return
+        try:
+            avg_cost = self.risk_store.average_cost(self.venue, symbol, include_simulated=False)
+        except Exception as exc:  # noqa: BLE001 — a P&L estimate must never block a settled order
+            log.warning("Robinhood avg-cost lookup failed for {s}: {e}", s=symbol, e=str(exc))
+            return
         if not avg_cost or avg_cost <= 0:
-            log.error("Robinhood sell of {s}: no cost basis, its result is not counted in the loss limits", s=symbol)
             return
         pnl = (float(fill_price) - avg_cost) * float(qty)
-        report_realized_pnl("robinhood", pnl)
-        if wallet is None or self.wallet_pnl_fn is None:
-            return
         try:
             self.wallet_pnl_fn(wallet["id"], pnl, pnl > 0)
             log.info("Robinhood wallet {w} P&L settled: {p:+.2f}", w=wallet["id"], p=pnl)
@@ -869,30 +866,50 @@ class RobinhoodCryptoTrader:
         with _venue_lock(self.venue), self.risk_store.claim_order(self.venue, key) as done:
             yield done
 
-    def _submit(self, order: dict[str, Any], context: dict[str, Any], force_dry_run: bool = False) -> dict[str, Any]:
+    def _submit(self, order: dict[str, Any], context: dict[str, Any], force_dry_run: bool = False,
+                held: float | None = None) -> dict[str, Any]:
         """Send *order* when live; otherwise return it as a dry run.
+
+        *held* is the quantity Robinhood says can be sold, for a sell. A live
+        order whose answer never came returns ``unknown``: it may have gone
+        through and is never sent again under its idempotency key.
 
         ``force_dry_run`` overrides ``self.live`` for one call without
         mutating shared state — how :meth:`simulate_order` /
         :meth:`simulate_close` guarantee no network side effect regardless
         of the connector's configured mode.
         """
-        # A sell here is always cut to the quantity held (open_position and
-        # close_position), so it can only make a position smaller.
-        blocked = order_block_reason(
-            "robinhood", notional_usd=float(context["size_usd"]), reduces_exposure=order["side"] == "sell",
-        )
-        if blocked:
-            return {"status": "blocked", "guard": "kill_switch", "order": order, **context, "error": blocked}
         if not self.live or force_dry_run:
+            if order["side"] == "buy" and (blocked := order_block_reason("robinhood")):
+                return {"status": "blocked", "guard": "kill_switch", "order": order, **context, "error": blocked}
             log.info("DRY RUN Robinhood order (ROBINHOOD_LIVE_TRADING=false): {o}", o=order)
             return {"status": "dry_run", "order": order, **context,
                     "note": "ROBINHOOD_LIVE_TRADING is false — order built and risk-checked, not sent",
                     "timestamp": datetime.now(timezone.utc).isoformat()}
+        self._settle_earlier()
+        qty = float(context["quantity"])
+        try:
+            if order["side"] == "buy":
+                # A market order can fill above the ask, so it reserves the slippage a limit would allow.
+                worst = max(context["executable_price"], context["ask"] * (1 + self.limit_slippage_bps / 10000.0))
+                ticket = begin_order("robinhood", order["symbol"], usd=qty * worst, ref=order["client_order_id"])
+            else:
+                ticket = begin_order("robinhood", order["symbol"], sell_qty=qty, held_qty=held,
+                                     ref=order["client_order_id"])
+        except OrderBlocked as exc:
+            return {"status": "blocked", "guard": "kill_switch", "order": order, **context, "error": str(exc)}
         result = self._request("POST", PATH_ORDERS, body=order)
         if "error" in result:
-            log.error("Robinhood order failed: {e}", e=result["error"])
-            return {"status": "rejected", "order": order, **context, "error": result["error"]}
+            if result.get("http_status") in (400, 401, 403, 404, 422):
+                ticket.refused()
+                status = "rejected"
+            else:
+                ticket.unknown("Robinhood gave no clear answer, it may have gone through")
+                status = "unknown"
+            log.error("Robinhood order {s}: {e}", s=status, e=result["error"])
+            return {"status": status, "order": order, **context, "error": result["error"]}
+        ticket.resting()
+        self._take_fill(ticket, result)
         log.info("Robinhood order accepted: id={i} state={s}", i=result.get("id"), s=result.get("state"))
         self._send_alert(
             "[GRID] LIVE Robinhood order submitted",
@@ -903,6 +920,33 @@ class RobinhoodCryptoTrader:
         return {"status": "submitted", "order_id": result.get("id"), "state": result.get("state"),
                 "order": order, **context, "raw_response": result,
                 "timestamp": datetime.now(timezone.utc).isoformat()}
+
+    @staticmethod
+    def _take_fill(ticket: OrderTicket, row: dict[str, Any]) -> bool:
+        """Give an order row from Robinhood to the overall kill switch. True when the order is finished."""
+        state = str(row.get("state") or "").lower()
+        done = state in ("filled", "canceled", "rejected", "failed")
+        qty = _to_float(row.get("filled_asset_quantity"), 0.0)
+        price = _to_float(row.get("average_price"), 0.0)
+        if (qty > 0 and price <= 0) or (state == "filled" and qty <= 0):
+            ticket.unknown("Robinhood's answer does not say what was filled")
+            return False
+        if qty > 0 or done:
+            ticket.filled(qty, qty * price, done=done)
+        return done
+
+    def _settle_earlier(self) -> None:
+        """Take over what became of earlier live orders before a new one is checked."""
+        waiting = {order["ref"]: ticket for ticket, order in unfinished_orders("robinhood")}
+        if not waiting:
+            return
+        payload = self._request("GET", PATH_ORDERS, params={"limit": 50})
+        if isinstance(payload, dict) and "error" in payload:
+            log.warning("Robinhood orders could not be read, earlier orders stay open: {e}", e=payload["error"])
+            return
+        for row in self._results(payload):
+            if ticket := waiting.get(str(row.get("client_order_id") or "")):
+                self._take_fill(ticket, row)
 
     def _record_and_settle(self, *, wallet: dict[str, Any] | None, symbol: str, side: str,
                            direction: str, size_usd: float, qty: Decimal, quote: dict[str, Any],
@@ -1058,6 +1102,7 @@ class RobinhoodCryptoTrader:
             return {"error": f"{symbol} is not tradable right now ({pair.get('status')})."}
         qty = round_down_to_increment(size_usd / quote["reference_price"], pair.get("quantity_increment"))
 
+        held = None
         if side == "sell":
             held = next((p for p in self.get_positions() if p["symbol"] == symbol), None)
             if not held or held["available"] <= 0:
@@ -1095,7 +1140,8 @@ class RobinhoodCryptoTrader:
             else:
                 self.risk_store.touch(self.venue, risk["equity_usd"], utc_today(), increment_order=True)
 
-        result = self._submit(order, context, force_dry_run=force_dry_run)
+        result = self._submit(order, context, force_dry_run=force_dry_run,
+                              held=float(held["available"]) if held else None)
 
         if not force_dry_run:
             self._record_and_settle(wallet=wallet, symbol=symbol, side=side, direction=direction,
@@ -1179,7 +1225,8 @@ class RobinhoodCryptoTrader:
         }
         log.info("Robinhood close {s} — {q} [{m}]", s=symbol, q=context["quantity"], m=self.mode)
 
-        result = self._submit(order, context, force_dry_run=force_dry_run)
+        result = self._submit(order, context, force_dry_run=force_dry_run,
+                              held=float(held["available"]) if held else None)
 
         if not force_dry_run:
             self._record_and_settle(wallet=wallet, symbol=symbol, side="sell", direction="CLOSE",

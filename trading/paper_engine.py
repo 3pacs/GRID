@@ -231,7 +231,7 @@ class PaperTradingEngine:
         kill switch is on. Closing a trade is never blocked. Paper results are
         not reported to the switch: its limits count real money.
         """
-        if order_block_reason("paper", notional_usd=0.0):
+        if order_block_reason("paper"):
             return -1
         with (self.engine.begin() if conn is None else nullcontext(conn)) as conn:
             # Check strategy is active

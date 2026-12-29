@@ -3598,10 +3598,10 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `datetime`, `json`, `llm`, `loguru`, `sqlalchemy`, `typing`, `yfinance`
 **Imported by:** `alerts/hundredx_digest.py`, `api/routers/trading.py`, `intelligence/scheduler.py`
 
-#### `trading/order_gate.py` — 70 LOC
+#### `trading/order_gate.py` — 155 LOC
 **Docstring:** The one stop between GRID and a venue: the overall kill switch, asked right before every order.
-**Functions:** `OrderBlocked`, `order_block_reason`, `report_realized_pnl`, `report_spend`
-**Reads:** `oracle.breaker_store`, `oracle.risk`
+**Functions:** `OrderBlocked`, `OrderTicket`, `begin_order`, `order_block_reason`, `unfinished_orders`
+**Reads:** `oracle.breaker_store`, `oracle.order_book`, `oracle.risk`
 **Imported by:** `trading/hyperliquid.py`, `trading/paper_engine.py`, `trading/prediction_markets.py`, `trading/prediction_pmxt.py`, `trading/robinhood.py`, `trading/signal_executor.py`, `trading/solana/executor.py`, `trading/solana/jupiter_client.py`
 
 #### `trading/paper_engine.py` — 375 LOC
@@ -3950,14 +3950,19 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `settings.GRID_KILL_SWITCH_DIR`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`
 
-#### `oracle/breaker_store.py` — 176 LOC
+#### `oracle/breaker_store.py` — 186 LOC
 **Docstring:** Where the overall kill switch keeps its state, so a restart or a deploy cannot clear it.
 **Functions:** `BreakerState`, `BreakerStateUnavailable`, `BreakerStore`, `safe_error`
 **Reads:** `risk_breaker_state`
 **Writes:** `risk_breaker_state`, `risk_breaker_events`
 **Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
 
-#### `oracle/risk.py` — 762 LOC
+#### `oracle/order_book.py` — 170 LOC
+**Docstring:** What GRID has at risk at each venue: orders whose outcome is open, and holdings at cost.
+**Functions:** `OrderBook`, `OrderRefused`, `check_book`
+**Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`, `scripts/kill_switch.py`, `trading/order_gate.py`
+
+#### `oracle/risk.py` — 831 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
 **Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`

@@ -14,9 +14,11 @@ from sqlalchemy import create_engine, text
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
 from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
+from oracle.order_book import OrderRefused
 from oracle.risk import CircuitBreaker
 
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations/versions/risk_breaker_state_20261229.py"
+VERSIONS = Path(__file__).resolve().parents[1] / "migrations/versions"
+MIGRATIONS = ("risk_breaker_state_20261229", "risk_order_book_20261229")
 
 
 @pytest.fixture(autouse=True)
@@ -30,9 +32,11 @@ def migrated(monkeypatch, tmp_path):
     if not db_url:
         pytest.skip("GRID_TEST_DB_URL is not configured")
     pytest.importorskip("alembic")
-    spec = importlib.util.spec_from_file_location("risk_breaker_state_20261229", MIGRATION)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    migrations = []
+    for name in MIGRATIONS:
+        spec = importlib.util.spec_from_file_location(name, VERSIONS / f"{name}.py")
+        migrations.append(importlib.util.module_from_spec(spec))
+        spec.loader.exec_module(migrations[-1])
     admin = create_engine(db_url)
     schema = f"breaker_{uuid.uuid4().hex[:12]}"
     with admin.begin() as conn:
@@ -42,8 +46,9 @@ def migrated(monkeypatch, tmp_path):
 
     def upgrade() -> None:
         with engine.begin() as conn:
-            monkeypatch.setattr(migration, "op", SimpleNamespace(execute=lambda sql: conn.execute(text(sql))))
-            migration.upgrade()
+            for migration in migrations:
+                monkeypatch.setattr(migration, "op", SimpleNamespace(execute=lambda sql: conn.execute(text(sql))))
+                migration.upgrade()
 
     try:
         yield engine, upgrade
@@ -151,9 +156,44 @@ def test_a_loss_whose_commit_answer_was_lost_counts_once(migrated):
     """positions = '{"a": {"size": 1}}'""",
     "pnl_day = 'infinity'",
     "total_pnl = 'infinity'",
+    """order_book = '{"orders": {}}'""",
+    """order_book = '{"orders": {}, "holdings": {"a": {"qty": 1, "cost": -5}}}'""",
 ])
 def test_saved_values_that_make_no_sense_stop(migrated, bad):
     engine, upgrade = migrated
     upgrade()
     _run(engine, f"UPDATE risk_breaker_state SET {bad.replace(':', chr(92) + ':')}")
     assert _new_process(engine).get_status()["state_readable"] is False
+
+
+def _buy(engine, order_id: str, usd: float) -> bool:
+    def write(book):
+        book.open(order_id, venue="v", market="v:X", side="buy", usd=usd, qty=0.0, held=None, ref="")
+
+    try:
+        _new_process(engine).reserve_order(write, usd=usd, reason="open", market="v:X")
+    except OrderRefused:
+        return False
+    return True
+
+
+def test_orders_sent_at_the_same_time_share_one_limit(migrated):
+    engine, upgrade = migrated
+    upgrade()
+    with ThreadPoolExecutor(8) as pool:
+        sent = list(pool.map(lambda i: _buy(engine, f"o{i}", 9_000.0), range(12)))
+    assert sum(sent) == 5, "five times $9,000 fit under $50,000"
+    assert _new_process(engine).get_status()["orders_at_risk"] == 45_000.0
+
+
+def test_an_order_step_is_saved_with_its_result(migrated):
+    engine, upgrade = migrated
+    upgrade()
+    assert _buy(engine, "a", 100.0)
+    _new_process(engine).change_order_book(lambda b: b.fill("a", 10, 90.0, True), reason="filled a", market="v:X")
+    _new_process(engine).change_order_book(lambda b: b.settle("v:X", -90.0), reason="expired", market="v:X", by="anik")
+    status = _new_process(engine).get_status()
+    assert (status["daily_pnl"], status["orders_at_risk"]) == (-90.0, 0.0)
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT kind, changed_by, pnl FROM risk_breaker_events ORDER BY event_at")).all()
+    assert [tuple(r) for r in rows] == [("order", "order_gate", 0.0), ("order", "order_gate", 0.0), ("order", "anik", -90.0)]

@@ -19,7 +19,7 @@ from typing import Any
 from loguru import logger as log
 
 from config import settings
-from trading.order_gate import order_block_reason, report_spend
+from trading.order_gate import OrderBlocked, begin_order
 
 # ── Graceful import of pmxt SDK ──────────────────────────────────────────
 
@@ -314,9 +314,10 @@ class PmxtTrader:
             }
 
         try:
-            blocked = order_block_reason("pmxt", notional_usd=amount_usd)
-            if blocked:
-                return {"error": blocked, "status": "blocked"}
+            ticket = begin_order("pmxt", f"{platform}:{event_id}:{outcome}", usd=amount_usd)
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
+        try:
             order = pmxt.create_order(
                 event_id=event_id,
                 outcome=outcome,
@@ -324,7 +325,7 @@ class PmxtTrader:
                 amount=amount_usd,
                 platform=platform,
             )
-            report_spend("pmxt", amount_usd)
+            ticket.resting()  # GRID reads no fills from pmxt: it stays reserved until someone settles it
 
             log.info(
                 "PmxtTrader BUY: {outcome} on {eid} — ${amt:.2f}",
@@ -343,8 +344,8 @@ class PmxtTrader:
             }
 
         except Exception as exc:
-            log.error("PmxtTrader buy failed: {e}", e=exc)
-            return {"error": str(exc)}
+            log.error("PmxtTrader buy failed: {e}", e=type(exc).__name__)
+            return {"error": f"pmxt order failed: {type(exc).__name__}", "status": ticket.failed(exc)}
 
     def sell(
         self,
@@ -380,10 +381,11 @@ class PmxtTrader:
             }
 
         try:
-            # Kalshi is one of the platforms, where a sell can open the other side.
-            blocked = order_block_reason("pmxt", notional_usd=amount_usd)
-            if blocked:
-                return {"error": blocked, "status": "blocked"}
+            # What is held is not known here, and a sell can open the other side, so it counts as new.
+            ticket = begin_order("pmxt", f"{platform}:{event_id}:{outcome}", usd=amount_usd)
+        except OrderBlocked as exc:
+            return {"error": str(exc), "status": "blocked"}
+        try:
             order = pmxt.create_order(
                 event_id=event_id,
                 outcome=outcome,
@@ -391,6 +393,7 @@ class PmxtTrader:
                 amount=amount_usd,
                 platform=platform,
             )
+            ticket.unknown("GRID reads no fills from pmxt, so what the sale made is not known")
 
             log.info(
                 "PmxtTrader SELL: {outcome} on {eid} — ${amt:.2f}",
@@ -409,5 +412,5 @@ class PmxtTrader:
             }
 
         except Exception as exc:
-            log.error("PmxtTrader sell failed: {e}", e=exc)
-            return {"error": str(exc)}
+            log.error("PmxtTrader sell failed: {e}", e=type(exc).__name__)
+            return {"error": f"pmxt order failed: {type(exc).__name__}", "status": ticket.failed(exc)}

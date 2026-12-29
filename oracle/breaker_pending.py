@@ -23,9 +23,9 @@ from pathlib import Path
 _ALERTED = "outage-alerted"
 
 
-@dataclass(frozen=True)
+@dataclass
 class BreakerEvent:
-    """One change to the kill switch: a ``stop``, a ``reset`` or a trade's ``outcome``."""
+    """One change to the kill switch: a ``stop``, a ``reset``, a trade's ``outcome`` or a step of an ``order``."""
 
     kind: str
     reason: str

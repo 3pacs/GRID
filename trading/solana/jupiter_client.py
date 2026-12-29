@@ -26,7 +26,7 @@ from typing import Any, Callable
 import httpx
 from loguru import logger as log
 
-from trading.order_gate import OrderBlocked, order_block_reason, report_spend
+from trading.order_gate import OrderBlocked, begin_order
 
 # Canonical mint addresses — exposed for convenience so callers don't
 # hard-code them.
@@ -34,6 +34,9 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 
 _USDC_DECIMALS = 6
+# /execute answers that say the transaction was never sent. The others can follow an attempt.
+# https://developers.jup.ag/docs/ultra/response
+_NEVER_SENT = {-1, -2, -3, -4, -5}
 
 _PRICE_URL = "https://api.jup.ag/price/v3"
 _ULTRA_ORDER_URL = "https://api.jup.ag/ultra/v1/order"
@@ -262,16 +265,14 @@ class JupiterClient:
 
         signed_tx = wallet.sign_base64_transaction(order.transaction)
 
-        # Selling a token for USDC can only spend tokens the wallet holds. A swap
-        # that does not start from USDC has no size GRID can price: the check then
-        # covers the stop and the loss limits, not the exposure cap.
-        spends_usdc = order.input_mint == USDC_MINT
-        spent_usd = order.in_amount / 10**_USDC_DECIMALS if spends_usdc else 0.0
-        blocked = order_block_reason(
-            "solana", notional_usd=spent_usd, reduces_exposure=order.output_mint == USDC_MINT,
-        )
-        if blocked:
-            raise OrderBlocked(blocked)
+        if order.input_mint == USDC_MINT:
+            ticket = begin_order("solana", order.output_mint, usd=order.in_amount / 10**_USDC_DECIMALS)
+        elif order.output_mint == USDC_MINT:
+            ticket = begin_order(
+                "solana", order.input_mint, sell_qty=order.in_amount, held_qty=self._held(wallet.address, order.input_mint),
+            )
+        else:
+            raise OrderBlocked("Neither side of this swap is USDC, so the limits have no dollar value for it")
 
         payload = {
             "signedTransaction": signed_tx,
@@ -282,12 +283,33 @@ class JupiterClient:
                 _ULTRA_EXECUTE_URL, json=payload, headers=self._headers()
             )
             resp.raise_for_status()
-            if spends_usdc:
-                report_spend("solana", spent_usd)
-            return resp.json()
-        except httpx.HTTPError as exc:
-            log.error("Jupiter ultra execute error: {e}", e=str(exc))
-            raise JupiterError(f"execute_swap failed: {exc}") from exc
+            result = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            outcome = ticket.failed(exc)
+            log.error("Jupiter ultra execute error, order {o}: {e}", o=outcome, e=type(exc).__name__)
+            raise JupiterError(f"execute_swap {outcome}: {type(exc).__name__}. Do not send it again.") from None
+        try:
+            paid, got = float(result["inputAmountResult"]), float(result["outputAmountResult"])
+        except (KeyError, TypeError, ValueError):
+            paid = got = 0.0
+        if result.get("status") == "Success" and paid > 0 and got > 0:
+            if order.input_mint == USDC_MINT:
+                ticket.filled(got, paid / 10**_USDC_DECIMALS, done=True)
+            else:
+                ticket.filled(paid, got / 10**_USDC_DECIMALS, done=True)
+        elif result.get("status") == "Failed" and result.get("code") in _NEVER_SENT:
+            ticket.refused()
+        else:
+            ticket.unknown(f"Jupiter answered {result.get('status')} with code {result.get('code')}",
+                           ref=str(result.get("signature") or ""))
+        return result
+
+    def _held(self, address: str, mint: str) -> float:
+        """What the wallet holds of a token, in its smallest unit, as Jupiter reports it."""
+        holdings = self.get_holdings(address)
+        if mint == SOL_MINT:
+            return float(holdings["sol"]["amount"] if "sol" in holdings else holdings["amount"])
+        return sum(float(account["amount"]) for account in holdings.get("tokens", {}).get(mint, []))
 
     def get_holdings(self, address: str) -> dict[str, Any]:
         """Return SOL + token holdings for a wallet address.

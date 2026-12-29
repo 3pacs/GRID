@@ -2,7 +2,8 @@
 
 This reads the source of the whole repository. It looks for the calls,
 endpoints and SQL that place orders. A function that holds one must call
-``order_block_reason`` (``trading/order_gate.py``) before it. A new order path
+``begin_order``, or ``order_block_reason`` when no money is at risk
+(``trading/order_gate.py``), before it. A new order path
 without that call fails here, and so does a new file that imports a broker SDK.
 """
 
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE = "order_block_reason"
+GATES = ("order_block_reason", "begin_order")
 
 # Method names that place an order in the SDKs GRID uses or could add.
 SEND_CALLS = {
@@ -40,12 +41,14 @@ BROKER_SDKS = {
 # Matches that place nothing, or whose order is checked one call deeper: file::function::match, and why.
 NOT_AN_ORDER = {
     "trading/prediction_markets.py::PolymarketTrader.buy::create_order":
-        "py_clob_client signs here; post_order sends, and it is checked",
+        "py_clob_client signs here; _send sends, after begin_order",
     "trading/prediction_markets.py::PolymarketTrader.sell::create_order":
-        "py_clob_client signs here; post_order sends, and it is checked",
+        "py_clob_client signs here; _send sends, after begin_order",
     "trading/robinhood.py::RobinhoodCryptoTrader.get_orders::PATH_ORDERS": "GET: lists orders",
     "trading/robinhood.py::RobinhoodCryptoTrader.cancel_order::PATH_ORDERS": "cancels an order",
     "trading/robinhood.py::RobinhoodCryptoTrader.reconcile_stale_orders::PATH_ORDERS": "GET: lists orders",
+    "trading/robinhood.py::RobinhoodCryptoTrader._settle_earlier::PATH_ORDERS": "GET: lists orders",
+    "trading/prediction_markets.py::KalshiTrader._settle_earlier::/orders/": "GET: reads one order",
     "trading/solana/jupiter_client.py::JupiterClient.get_order::_ULTRA_ORDER_URL":
         "GET: a quote with an unsigned transaction",
     "trading/solana/executor.py::PaperSolanaExecutor._execute_live::execute_swap":
@@ -128,15 +131,9 @@ def _own_nodes(function: ast.AST) -> list[ast.AST]:
 
 
 def _gate_lines(nodes: list[ast.AST]) -> list[int]:
-    """Lines of gate calls that count: the answer is used, or the call says the order only reduces."""
+    """Lines of gate calls whose answer is used. A ticket nobody keeps cannot record what the venue said."""
     ignored = {id(n.value) for n in nodes if isinstance(n, ast.Expr)}
-    return [
-        n.lineno for n in nodes
-        if isinstance(n, ast.Call) and _call_name(n) == GATE and (
-            id(n) not in ignored
-            or any(k.arg == "reduces_exposure" and getattr(k.value, "value", None) is True for k in n.keywords)
-        )
-    ]
+    return [n.lineno for n in nodes if isinstance(n, ast.Call) and _call_name(n) in GATES and id(n) not in ignored]
 
 
 def ungated_sends(tree: ast.AST) -> dict[str, int]:
@@ -202,7 +199,7 @@ def test_every_order_path_asks_the_kill_switch_first(trees):
     found = {f"{name}::{where}": line for name, tree in trees.items() for where, line in ungated_sends(tree).items()}
     new = {where: line for where, line in found.items() if where not in NOT_AN_ORDER}
     assert not new, (
-        "These functions place an order without calling trading.order_gate.order_block_reason right before it. "
+        "These functions place an order without calling trading.order_gate.begin_order right before it. "
         f"Add the check, or list the match in NOT_AN_ORDER with the reason it places nothing: {new}"
     )
     assert not set(NOT_AN_ORDER) - set(found), "NOT_AN_ORDER lists matches that are gone: remove them"
@@ -223,11 +220,12 @@ def test_broker_sdks_are_imported_only_where_the_paths_were_reviewed(trees):
     "http.post(MADE_URL, json=order)",
     "conn.execute(text('INSERT INTO paper_trades (ticker) VALUES (:t)'))",
     # Asked, but the answer is thrown away.
-    "order_block_reason('x', notional_usd=1)\n    client.post_order(signed)",
+    "order_block_reason('x')\n    client.post_order(signed)",
+    "begin_order('x', 'm', usd=1)\n    client.post_order(signed)",
     # Asked too late.
-    "client.post_order(signed)\n    blocked = order_block_reason('x', notional_usd=1)",
+    "client.post_order(signed)\n    blocked = order_block_reason('x')",
     # Asked in a nested function that may never run.
-    "def ask():\n        return order_block_reason('x', notional_usd=1)\n    client.post_order(signed)",
+    "def ask():\n        return order_block_reason('x')\n    client.post_order(signed)",
 ])
 def test_an_order_path_without_the_check_is_caught(body):
     source = f"ORDERS_URL = 'https://x.test/orders'\nMADE_URL = f'{{BASE}}/orders/'\ndef send():\n    {body}\n"
@@ -236,8 +234,8 @@ def test_an_order_path_without_the_check_is_caught(body):
 
 
 @pytest.mark.parametrize("body", [
-    "blocked = order_block_reason('x', notional_usd=1)\n    if blocked:\n        return\n    client.post_order(signed)",
-    "order_block_reason('x', notional_usd=1, reduces_exposure=True)\n    client.post_order(signed)",
+    "blocked = order_block_reason('x')\n    if blocked:\n        return\n    client.post_order(signed)",
+    "ticket = begin_order('x', 'm', usd=1)\n    client.post_order(signed)",
 ])
 def test_an_order_path_with_the_check_passes(body):
     assert ungated_sends(ast.parse(f"def send():\n    {body}\n")) == {}

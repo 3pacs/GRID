@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
 from oracle.breaker_pending import BreakerEvent, PendingEvents
+from oracle.order_book import OrderRefused, check_book
 
 MISSING_STATE_REASON = "saved kill switch state was missing"
 
@@ -35,11 +36,11 @@ _TIMEOUTS = text(
     "SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '5s', true)"
 )
 _READ = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1"
 )
 _LOCK = text(
-    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, "
+    "SELECT halted, halt_reason, last_halt_at, pnl_day, daily_pnl, total_pnl, positions, order_book, "
     "changed_by, updated_at FROM risk_breaker_state WHERE id = 1 FOR UPDATE"
 )
 _CREATE_STOPPED = text(
@@ -49,15 +50,16 @@ _CREATE_STOPPED = text(
 _WRITE = text(
     "UPDATE risk_breaker_state SET halted = :halted, halt_reason = :halt_reason, "
     "last_halt_at = :last_halt_at, pnl_day = :pnl_day, daily_pnl = :daily_pnl, "
-    "total_pnl = :total_pnl, positions = CAST(:positions AS JSONB), changed_by = :changed_by, "
+    "total_pnl = :total_pnl, positions = CAST(:positions AS JSONB), order_book = CAST(:order_book AS JSONB), changed_by = :changed_by, "
     "updated_at = NOW() WHERE id = 1"
 )
 
 _RECORD_EVENT = text(
     "INSERT INTO risk_breaker_events (id, kind, reason, changed_by, regime, pnl, position_delta, price, event_at) "
     "VALUES (CAST(:id AS UUID), :kind, :reason, :by, :regime, :pnl, :position_delta, :price, "
-    "CAST(:at AS TIMESTAMPTZ)) ON CONFLICT (id) DO NOTHING RETURNING id"
+    "CAST(:at AS TIMESTAMPTZ))"
 )
+_HAS_EVENT = text("SELECT 1 FROM risk_breaker_events WHERE id = CAST(:id AS UUID)")
 
 
 class BreakerStateUnavailable(RuntimeError):
@@ -75,6 +77,7 @@ class BreakerState:
     daily_pnl: float = 0.0
     total_pnl: float = 0.0
     positions: dict[str, dict[str, float]] = field(default_factory=dict)
+    order_book: dict[str, Any] = field(default_factory=dict)  # oracle.order_book.OrderBook
     changed_by: str = ""
     updated_at: datetime | None = None
 
@@ -99,6 +102,7 @@ def _checked(state: BreakerState) -> BreakerState:
             and (not isinstance(state.last_halt_at, datetime) or state.last_halt_at.tzinfo is None))
     ):
         raise ValueError("a saved value is not usable")
+    check_book(state.order_book)
     return state
 
 
@@ -118,6 +122,7 @@ def _state_from_row(row: Any) -> BreakerState:
         daily_pnl=float(row.daily_pnl),
         total_pnl=float(row.total_pnl),
         positions=parsed,
+        order_book=row.order_book,
         changed_by=row.changed_by or "",
         updated_at=row.updated_at,
     ))
@@ -148,14 +153,16 @@ class BreakerStore:
         """Apply ``change`` to the saved state under a row lock and return the result.
 
         ``event`` describes the change. If it was already saved, nothing changes.
+        OrderRefused from ``change`` passes through with nothing saved.
         """
         try:
             with self._engine_factory().begin() as conn:
                 conn.execute(_TIMEOUTS)
                 state = self._locked(conn)
-                if conn.execute(_RECORD_EVENT, asdict(event)).one_or_none() is None:
+                if conn.execute(_HAS_EVENT, {"id": event.id}).one_or_none() is not None:
                     return state
                 state = _checked(change(state))
+                conn.execute(_RECORD_EVENT, asdict(event))  # after the change, which may fill in the result
                 conn.execute(_WRITE, {
                     "halted": state.halted,
                     "halt_reason": state.halt_reason,
@@ -164,9 +171,12 @@ class BreakerStore:
                     "daily_pnl": state.daily_pnl,
                     "total_pnl": state.total_pnl,
                     "positions": json.dumps(state.positions, allow_nan=False),
+                    "order_book": json.dumps(state.order_book, allow_nan=False),
                     "changed_by": state.changed_by,
                 })
             return state
+        except OrderRefused:
+            raise  # nothing was saved, and nothing is wrong with the state
         except Exception as exc:  # noqa: BLE001 — the caller must know it was not saved
             raise BreakerStateUnavailable(safe_error(exc)) from None
 
