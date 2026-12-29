@@ -31,6 +31,7 @@ from typing import Any
 
 import numpy as np
 from loguru import logger as log
+from store.options_age import options_floor
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
 
 
@@ -667,14 +668,16 @@ class CapitalFlowResearchEngine:
         try:
 
             with self.engine.connect() as conn:
-                # Pull all options signals from latest date
+                # Each ticker's latest visible day, when it is recent enough to be current
                 rows = conn.execute(
                     visible_sql(
                         "SELECT ticker, put_call_ratio, iv_atm, max_pain, "
                         "spot_price, total_oi, signal_date "
                         "FROM " + LATEST_DAILY_SIGNALS + " ods "
+                        "WHERE signal_date >= :floor "
                         "ORDER BY ticker"
-                    )
+                    ),
+                    {"floor": options_floor(as_of)},
                 ).fetchall()
 
                 # Map tickers to sectors

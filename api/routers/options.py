@@ -369,10 +369,15 @@ def get_options_signals(
 ) -> dict:
     """Return latest options daily signals.
 
+    With ``ticker``: that ticker's dated history, however old. Without it: the
+    market list the Options page shows as current, so only recent days
+    (``store/options_age.py``).
+
     Days captured from Schwab are shown to admins only
     (``store/options_provenance.py``); other viewers get the latest
     non-Schwab days.
     """
+    from store.options_age import options_floor
     from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
     engine = get_db_engine()
@@ -397,10 +402,11 @@ def get_options_signals(
                     "iv_skew, total_oi, total_volume, near_expiry, spot_price, "
                     "iv_atm, term_structure_slope, oi_concentration "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
+                    "WHERE signal_date >= :floor "
                     "ORDER BY signal_date DESC, ticker LIMIT :lim",
                     include_schwab,
                 ),
-                {"lim": limit},
+                {"lim": limit, "floor": options_floor()},
             ).fetchall()
 
     signals = [

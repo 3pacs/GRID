@@ -14,6 +14,7 @@ from loguru import logger as log
 from utils.ttl_cache import TTLCache
 from sqlalchemy import text
 from store.options_iv import public_wing_fields
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 from api.dependencies import get_db_engine
@@ -563,11 +564,12 @@ def _preload_one(tk: str) -> str | None:
                         "iv_25d_put, iv_25d_call, term_structure_slope, oi_concentration, "
                         "iv_m90_put_v1, iv_m110_call_v1, wing_iv_metadata "
                         "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
-                        "WHERE ticker = :ticker "
+                        "WHERE ticker = :ticker AND signal_date >= :floor "
                         "ORDER BY signal_date DESC LIMIT 5"
                     ),
                     # The analysis is cached per ticker for every viewer: never a Schwab day.
-                    {"ticker": ticker_upper},
+                    # The page shows the first row as current, so an old one is no row.
+                    {"ticker": ticker_upper, "floor": options_floor()},
                 ).fetchall()
                 analysis["options"] = [
                     {

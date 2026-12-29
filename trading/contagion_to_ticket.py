@@ -53,6 +53,7 @@ from trading.options_recommender import (
     pick_expiry,
     pick_strike,
 )
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # ── Contagion-specific tunables ────────────────────────────────────────────
@@ -204,7 +205,7 @@ def _load_recent_predictions(
 
 
 def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
-    """Latest row from ``options_daily_signals`` for a ticker."""
+    """Latest ``options_daily_signals`` row for a ticker, or None when it is too old to price a ticket."""
     with engine.connect() as conn:
         row = conn.execute(
             visible_sql(
@@ -212,12 +213,12 @@ def _load_options_signal(engine: Engine, ticker: str) -> dict[str, Any] | None:
                 SELECT ticker, signal_date, put_call_ratio, max_pain,
                        iv_skew, spot_price, iv_atm, near_expiry
                 FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-                WHERE LOWER(ticker) = LOWER(:t)
+                WHERE LOWER(ticker) = LOWER(:t) AND signal_date >= :floor
                 ORDER BY signal_date DESC
                 LIMIT 1
                 """
             ),
-            {"t": ticker},
+            {"t": ticker, "floor": options_floor()},
         ).fetchone()
     if row is None:
         return None
@@ -445,7 +446,7 @@ def _build_single_ticket(
 
     signal = _load_options_signal(engine, ticker)
     if signal is None:
-        return None, "no options_daily_signals data"
+        return None, "no recent options_daily_signals data"
 
     # GEX-7: unified dealer-context loader — crypto goes through dealer_flow,
     # equity through dealer_gamma. Schema is identical so no downstream change.

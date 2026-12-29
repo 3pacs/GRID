@@ -8,6 +8,7 @@ import pytest
 
 from analysis.vol_surface import VolSurfaceEngine
 from discovery.options_scanner import OptionsScanner
+from store.options_age import options_floor
 
 DAY = date(2026, 11, 10)
 
@@ -70,8 +71,8 @@ def test_valid_primary_preserved_with_bound_identity_and_date():
     engine, _, queries = make_engine((Decimal('750.25'),), (749,))
     assert engine._get_spot_price('SPY', DAY) == 750.25
     assert len(queries) == 1
-    assert queries[0][1] == {'ticker': 'SPY', 'd': DAY}
-    assert 'signal_date <= :d' in queries[0][0]
+    assert queries[0][1] == {'ticker': 'SPY', 'd': DAY, 'floor': options_floor(DAY)}
+    assert 'signal_date <= :d AND signal_date >= :floor' in queries[0][0]
 
 
 def test_valid_secondary_preserved_with_bound_identity_and_date():

@@ -42,6 +42,7 @@ from ingestion.altdata.quiverquant_identity import (
 )
 from ingestion.altdata import quiverquant_transactions as tx
 from intelligence.actor_identity import is_placeholder_ticker
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -639,7 +640,7 @@ def _get_price_near_date(
     the same closes.
 
     Checks (in order):
-      1. options_daily_signals.spot_price
+      1. options_daily_signals.spot_price, no older than ``store/options_age.py`` allows
       2. raw_series YF close data (latest vintage pulled by *as_of*)
       3. yfinance live fetch (last resort, closes <= target_date only)
     """
@@ -647,9 +648,9 @@ def _get_price_near_date(
     with engine.connect() as conn:
         row = conn.execute(visible_sql("""
             SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-            WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
+            WHERE ticker = :t AND signal_date <= :d AND signal_date >= :floor AND spot_price > 0
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker, "d": target_date}).fetchone()
+        """), {"t": ticker, "d": target_date, "floor": options_floor(target_date)}).fetchone()
         if row:
             return float(row[0])
 

@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from api.auth import require_auth
 from store.institutional_holdings import REPORTED_HOLDINGS
+from store.options_age import options_floor
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
 from api.dependencies import get_db_engine
 from utils.ttl_cache import TTLCache
@@ -226,8 +227,8 @@ def _compute_sectors_payload() -> dict[str, Any]:
         with engine.connect() as conn:
             opts = conn.execute(visible_sql(
                 "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, total_oi "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods"
-            )).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day
+                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
+            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
             for o in opts:
                 opts_map[o[0]] = {
                     "pcr": o[1], "iv": o[2], "max_pain": o[3],
@@ -804,8 +805,8 @@ def _build_sector_detail(sector_name: str) -> tuple[dict[str, Any], bool]:
         with engine.connect() as conn:
             opts = conn.execute(visible_sql(
                 "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price, total_oi "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods"
-            )).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day
+                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
+            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
             for o in opts:
                 opts_map[o[0]] = {
                     "pcr": o[1], "iv": o[2], "max_pain": o[3],
@@ -2153,8 +2154,8 @@ def get_sankey_data(
         with engine.connect() as conn:
             opts = conn.execute(visible_sql(
                 "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price "
-                "FROM " + LATEST_DAILY_SIGNALS + " ods"
-            )).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day
+                "FROM " + LATEST_DAILY_SIGNALS + " ods WHERE signal_date >= :floor"
+            ), {"floor": options_floor()}).fetchall()  # cached for every viewer: each ticker's latest non-Schwab day, if recent
             for o in opts:
                 opts_map[o[0]] = {"pcr": o[1], "iv": o[2], "max_pain": o[3], "spot": o[4]}
     except Exception as exc:

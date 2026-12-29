@@ -23,6 +23,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.market_calendar import is_market_open
 from store.availability import unavailable
+from store.options_age import options_floor
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
 
 SPOT_CONTRACT = "spy_receipt_chain_batch_quote_day_pit_v6"
@@ -240,9 +241,10 @@ def _gather_positioning_data(engine: Engine) -> dict[str, Any]:
                 "SELECT ticker, put_call_ratio, iv_skew, iv_atm, "
                 "       total_oi, spot_price "
                 "FROM " + LATEST_DAILY_SIGNALS + " ods "
+                "WHERE signal_date >= :floor "
                 "ORDER BY total_oi DESC "
                 "LIMIT 10"
-            )).fetchall()
+            ), {"floor": options_floor(_utc_day())}).fetchall()
 
             for row in rows:
                 data["top_signals"].append({

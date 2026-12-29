@@ -38,6 +38,7 @@ from typing import Any
 
 from loguru import logger as log
 from sqlalchemy.engine import Engine
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -156,11 +157,12 @@ def options_implied_probability(
                     WHERE ticker = :t
                       AND iv_atm IS NOT NULL
                       AND spot_price IS NOT NULL
+                      AND signal_date >= :floor
                     ORDER BY signal_date DESC
                     LIMIT 1
                     """
                 ),
-                {"t": ticker.upper()},
+                {"t": ticker.upper(), "floor": options_floor()},
             ).fetchone()
     except Exception as exc:  # noqa: BLE001
         log.debug("options_implied read failed for {t}: {e}", t=ticker, e=str(exc))

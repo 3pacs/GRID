@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from api.auth import require_auth, viewer_is_admin
 from store.feature_ids import feature_ids
+from store.options_age import options_floor
 from store.options_provenance import LATEST_DAILY_SIGNALS, visible_sql
 from trading.options_tracker import market_date
 from api.dependencies import get_db_engine
@@ -413,9 +414,9 @@ def list_watchlist_enriched(
             opts = conn.execute(visible_sql(
                 "SELECT ticker, put_call_ratio, iv_atm, max_pain, spot_price "
                 "FROM " + LATEST_DAILY_SIGNALS + " ods "
-                "WHERE ticker = ANY(:tickers)",
+                "WHERE ticker = ANY(:tickers) AND signal_date >= :floor",
                 include_schwab,
-            ), {"tickers": tickers}).fetchall()
+            ), {"tickers": tickers, "floor": options_floor()}).fetchall()
             for o in opts:
                 opts_map[o[0]] = {"pcr": o[1], "iv": o[2], "max_pain": o[3], "spot": o[4]}
     except Exception as exc:

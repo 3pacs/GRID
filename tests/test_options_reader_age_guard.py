@@ -12,7 +12,7 @@ It passes when the SQL bounds the day from below or names one day
 (``signal_date >= :floor``, ``BETWEEN``, ``= :day``), or when the enclosing
 function ages the row with ``store.availability`` (``dated_reading`` or ``freshness``).
 
-Everything else must be listed below, and the lists may only shrink.
+Everything else must be listed below with the reason, and the lists may only shrink.
 
 Known limits: the guard sees that the age helper is called, not that its answer is
 used, and it does not see SQL whose fragment sits in a variable. Review covers those.
@@ -43,49 +43,40 @@ OWN_AGE_CHECK: dict[str, int] = {
     "intelligence/sentiment_scorer.py::_score_put_call_ratio": 1,
 }
 
-# Readers that predate this guard and take the newest visible row at any age.
-# Listed on 2026-12-29, not approved: some serve the row's own date beside it, others
-# show or score it as current. Give one an age limit, then delete its entry.
-KNOWN_UNBOUNDED: dict[str, int] = {
-    "analysis/capital_flows.py::_pull_options_positioning": 1,
-    "analysis/vol_surface.py::_get_spot_price": 1,
-    "api/routers/actor_detail.py::_ticker_signals": 1,
-    "api/routers/chat.py::_gather_options_context": 1,
-    "api/routers/dad.py::_latest_options_context": 1,
+# Takes the newest visible row at any age, and was read on 2026-12-29: an old row there is not
+# passed off as current. The reason sits beside each entry. A new reader does not belong here:
+# bind ``store.options_age.options_floor`` instead.
+SHOWS_ITS_DATE: dict[str, int] = {
+    # Answers for one stored day and returns that day as snap_date.
     "api/routers/derivatives.py::get_oi_heatmap": 1,
-    "api/routers/derivatives.py::get_overview": 1,
-    "api/routers/derivatives.py::get_signals": 1,
     "api/routers/derivatives.py::get_skew": 1,
     "api/routers/derivatives.py::get_term_structure": 1,
     "api/routers/derivatives.py::get_vol_surface": 1,
-    "api/routers/flows.py::_build_sector_detail": 1,
-    "api/routers/flows.py::_compute_sectors_payload": 1,
-    "api/routers/flows.py::get_sankey_data": 1,
-    "api/routers/options.py::get_options_signals": 2,
-    "api/routers/surfacer.py::_fetch_options_context": 1,
-    "api/routers/watchlist_analysis.py::get_ticker_analysis": 1,
-    "api/routers/watchlist_core.py::list_watchlist_enriched": 1,
-    "api/routers/watchlist_helpers.py::_preload_one": 1,
-    "api/routers/watchlist_overview.py::get_ticker_overview": 1,
-    "api/routers/watchlist_overview.py::get_ticker_quote": 1,
-    "intelligence/consensus_crowdedness.py::_read_options_pcr": 1,
-    "intelligence/credit_event_probability.py::_read_equity_vol": 1,
-    "intelligence/earnings_intel.py::_get_iv_data": 1,
-    "intelligence/earnings_intel.py::_get_price_near": 1,
-    "intelligence/market_implied_prob.py::options_implied_probability": 1,
+    # Every row carries its signal_date.
+    "api/routers/derivatives.py::get_overview": 1,
+    "api/routers/derivatives.py::get_signals": 1,
+    # One ticker's dated history; the market list beside it is bounded.
+    "api/routers/options.py::get_options_signals": 1,
+    # Returns the date with a freshness state; _grid_decision_stack scores only a recent day.
+    "api/routers/dad.py::_latest_options_context": 1,
+    # Labelled descriptive context with its date and age_days, never an anchor or an attribution input.
     "intelligence/postmortem.py::<module>": 2,
-    "intelligence/thesis_tracker.py::_get_spy_price_near": 1,
-    "intelligence/trust_scorer.py::_get_price_near_date": 1,
-    "ollama/dealer_flow_briefing.py::_gather_positioning_data": 1,
-    "ollama/market_briefing.py::_fetch_spy_put_call": 1,
-    "oracle/engine.py::<module>": 1,
-    "oracle/publish.py::_measured_entry_price": 1,
-    "orchestration/llm_task_workers.py::_gen_deep_forensics": 1,
-    "orchestration/llm_task_workers.py::_gen_earnings_preview": 1,
-    "paper_log/gex_levels/chain.py::<module>": 1,
-    "trading/contagion_to_ticket.py::_load_options_signal": 1,
-    "valuation/derivatives_support.py::_get_options_sentiment": 1,
 }
+
+# Its caller decides on the row's day before using any value.
+AGED_BY_ITS_CALLER: dict[str, int] = {
+    # OracleEngine.decision_time_options_read refuses a row of another market session.
+    "oracle/engine.py::<module>": 1,
+    # paper_log/gex_levels/preopen.py excludes the session as stale_chain.
+    "paper_log/gex_levels/chain.py::<module>": 1,
+}
+
+# Unbounded and unused: score_old_theses, its only caller, is held (THESIS_SCORING_HELD).
+# Bound it in the change that lifts the hold.
+HELD: dict[str, int] = {
+    "intelligence/thesis_tracker.py::_get_spy_price_near": 1,
+}
+LISTED = {**OWN_AGE_CHECK, **SHOWS_ITS_DATE, **AGED_BY_ITS_CALLER, **HELD}
 
 
 def _flatten(node: ast.AST) -> str | None:
@@ -156,19 +147,18 @@ def reads_at_any_age() -> dict[str, int]:
 
 
 def test_no_new_reader_takes_the_latest_options_row_at_any_age() -> None:
-    allowed = {**OWN_AGE_CHECK, **KNOWN_UNBOUNDED}
-    over = {where: n for where, n in reads_at_any_age().items() if n > allowed.get(where, 0)}
+    over = {where: n for where, n in reads_at_any_age().items() if n > LISTED.get(where, 0)}
     assert not over, (
         f"Takes the newest visible options row with no age limit: {over}. Schwab days are hidden, so that row "
-        "can be weeks old. Bound the day in the SQL (signal_date >= :floor), or select it and age it with "
+        "can be weeks old. Bound the day in the SQL (signal_date >= :floor, store.options_age.options_floor), or select it and age it with "
         "store.availability.dated_reading, and serve no current value when it is stale."
     )
 
 
 def test_listed_readers_are_still_there() -> None:
-    assert not OWN_AGE_CHECK.keys() & KNOWN_UNBOUNDED.keys()
+    assert len(LISTED) == sum(map(len, (OWN_AGE_CHECK, SHOWS_ITS_DATE, AGED_BY_ITS_CALLER, HELD)))
     found = reads_at_any_age()
-    old = {w: (n, found.get(w, 0)) for w, n in {**OWN_AGE_CHECK, **KNOWN_UNBOUNDED}.items() if found.get(w, 0) != n}
+    old = {w: (n, found.get(w, 0)) for w, n in LISTED.items() if found.get(w, 0) != n}
     assert not old, f"List out of date (listed, found): {old}; lower or delete the entry"
 
 

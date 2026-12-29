@@ -27,6 +27,7 @@ import numpy as np
 from loguru import logger as log
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 
@@ -644,8 +645,9 @@ def _get_iv_data(conn, ticker: str) -> dict | None:
             SELECT iv_atm, iv_skew, term_structure_slope, spot_price
             FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
             WHERE ticker = :t AND iv_atm IS NOT NULL AND iv_atm >= 0.03
+              AND signal_date >= :floor
             ORDER BY signal_date DESC LIMIT 1
-        """), {"t": ticker}).fetchone()
+        """), {"t": ticker, "floor": options_floor()}).fetchone()
         if not row:
             return None
 
@@ -760,9 +762,9 @@ def _get_price_near(conn, ticker: str, target_date: date) -> float | None:
     """Get price at or near a specific date."""
     row = conn.execute(visible_sql("""
         SELECT spot_price FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
-        WHERE ticker = :t AND signal_date <= :d AND spot_price > 0
+        WHERE ticker = :t AND signal_date <= :d AND signal_date >= :floor AND spot_price > 0
         ORDER BY signal_date DESC LIMIT 1
-    """), {"t": ticker, "d": target_date}).fetchone()
+    """), {"t": ticker, "d": target_date, "floor": options_floor(target_date)}).fetchone()
     if row:
         return float(row[0])
 

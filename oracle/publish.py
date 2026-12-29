@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 
 from oracle.dedup_index import EXTERNAL_RECORDING_POLICY, ensure_dedup_index, forecast_identity
 from oracle.entry_price_policy import NULL_WRITE_POLICY
+from store.options_age import options_floor
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 from oracle.prediction_context import (
     build_prediction_context,
@@ -75,8 +76,8 @@ def _measured_entry_price(
     nothing — see ``tests/test_oracle_engine_spot_price_basis.py``.
 
     Point-in-time: ``signal_date <= as_of`` never reads a close from after the
-    prediction was made. No observation on or before that date means ``None``,
-    not a stand-in.
+    prediction was made. No observation in the days up to that date
+    (``options_floor``) means ``None``, not a stand-in.
 
     Returns ``(price, basis)``. ``basis`` always carries a ``status`` of
     ``"measured"`` or ``"unavailable"`` and is stored on the row beside the
@@ -92,14 +93,16 @@ def _measured_entry_price(
                     FROM """ + VISIBLE_DAILY_SIGNALS + """ ods
                     WHERE ticker = :t
                       AND signal_date <= :d
+                      AND signal_date >= :floor
                       AND spot_price > 0
                     ORDER BY signal_date DESC
                     LIMIT 1
                     """
                 ),
                 # AstroGrid predictions are published: a Schwab-captured day
-                # never supplies the entry price; the latest non-Schwab day does.
-                {"t": ticker, "d": as_of},
+                # never supplies the entry price; the latest non-Schwab day does,
+                # unless it is too old to be an entry price (store/options_age.py).
+                {"t": ticker, "d": as_of, "floor": options_floor(as_of)},
             ).fetchone()
     except Exception as exc:  # pragma: no cover - defensive; never block a publish
         return None, {
@@ -117,7 +120,7 @@ def _measured_entry_price(
             "as_of": as_of_iso,
             "reason": (
                 f"no {_ENTRY_PRICE_SOURCE} observation for {ticker} "
-                f"on or before {as_of_iso}"
+                f"from {options_floor(as_of).isoformat()} to {as_of_iso}"
             ),
         }
 

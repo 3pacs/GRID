@@ -1596,16 +1596,20 @@ class MarketBriefingEngine:
         """
         try:
             from sqlalchemy import text
+            from store.options_age import options_floor
 
+            # Schwab days never reach either source, so the newest row can be
+            # weeks old. An old one is unavailable, not the current ratio.
+            floor = options_floor(as_of_date)
             row = conn.execute(
                 text(
                     "SELECT rs.value, rs.obs_date "
                     "FROM resolved_series rs "
                     "JOIN feature_registry fr ON fr.id = rs.feature_id "
-                    "WHERE fr.name = :name "
+                    "WHERE fr.name = :name AND rs.obs_date >= :floor "
                     "ORDER BY rs.obs_date DESC LIMIT 1"
                 ),
-                {"name": "spy_pcr"},
+                {"name": "spy_pcr", "floor": floor},
             ).fetchone()
             if row and row[0] is not None and float(row[0]) > 0:
                 obs_d, _, _ = self._parse_utc_clock(row[1])
@@ -1625,9 +1629,10 @@ class MarketBriefingEngine:
                     "SELECT put_call_ratio, signal_date "
                     "FROM " + VISIBLE_DAILY_SIGNALS + " ods "
                     "WHERE ticker = :ticker AND put_call_ratio IS NOT NULL "
+                    "AND signal_date >= :floor "
                     "ORDER BY signal_date DESC LIMIT 1"
                 ),
-                {"ticker": "SPY"},
+                {"ticker": "SPY", "floor": floor},
             ).fetchone()
             if row and row[0] is not None and float(row[0]) > 0:
                 obs_d, _, _ = self._parse_utc_clock(row[1])
