@@ -33,7 +33,9 @@ from sqlalchemy.engine.url import make_url
 
 pytestmark = pytest.mark.xdist_group("postgres")
 
-_FUTURE = date(2026, 12, 31)
+# Relative to today, like _PAST: a fixed date stops being in the future once the
+# clock reaches it, and then every test here fails against correct readers.
+_FUTURE = date.today() + timedelta(days=30)
 _PAST = date.today() - timedelta(days=2)
 
 # Set by a dedicated CI step (see .github/workflows/test.yml, "Future-dated
