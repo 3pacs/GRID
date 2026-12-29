@@ -5,6 +5,7 @@ Usage:
         --files FILES.jsonl --out NEW_DIR [--sectors SECTORS.jsonl] [--acceptance ACCEPTANCE.jsonl ...]
     python -m analysis.company_list files   --meta TIINGO_META.json --data-dir SMALLCAP_STORE --out FILES.jsonl
     python -m analysis.company_list members --list DIR --day 2014-06-02
+    python -m analysis.company_list explain --history ... --changes ... --identifiers ... --files ... LSI:2010-01-04
 
 A ticker is a label that moves between companies; a price file here is named by Tiingo's permanent id
 (``analysis/smallcap_universe.py``). This module joins the two by date, from sources and rules, with no table of
@@ -62,6 +63,7 @@ SCHEMA = "company-list/1"
 FIRST_DAY = "2010-01-01"
 COUNT_RANGE = (490, 520)          # member counts outside this are a broken download (scripts/build_sp500_membership.py)
 STALE_SECTOR_DAYS = 100           # a sector label older than this on D says so
+STRAY_DAYS = 14                   # an SEC holding this short that contradicts the log is a mistyped filing
 STOP_GRACE_DAYS = 7               # a file "stopped by" a ticker change when its last bar is within this of the change
 OUTPUT = ("members.jsonl", "sectors.jsonl", "earnings.jsonl", "summary.json")
 CALENDAR_TAIL = (("factory-xnys-2025-01-01-2026-11-10.json", "8ba2e6ee00506cb60a4128c550d977090518b25f9d571e828122826bb5b7e141"),
@@ -98,7 +100,7 @@ _LEGAL = frozenset(["THE", "INC", "INCORPORATED", "CORP", "CORPORATION", "CO", "
 
 def company_key(name: str) -> str:
     """A company name without case, punctuation and legal form: "LSI Corp." and "LSI Corporation" are one."""
-    folded = re.sub(r"[^A-Z0-9 ]", " ", name.upper().replace("&", " AND ").replace("'", ""))
+    folded = re.sub(r"[^A-Z0-9 ]", " ", re.sub(r"\([^)]*\)", " ", name).upper().replace("&", " AND ").replace("'", ""))
     return " ".join(t for t in folded.split() if t not in _LEGAL)
 
 
@@ -119,11 +121,11 @@ class File:
     perma: str
     ticker: str   # folded
     name: str
-    first: str
-    last: str
+    first: str | None   # None, with ``last``: a listed company the store holds no price file for
+    last: str | None
 
     def trades(self, day: str) -> bool:
-        return self.first <= day <= self.last
+        return self.first is not None and self.first <= day <= self.last
 
 
 def load_files(path: Path) -> list[File]:
@@ -131,23 +133,30 @@ def load_files(path: Path) -> list[File]:
     for n, r in enumerate(_jsonl(path), start=1):
         if set(r) != set(FILE_KEYS):
             raise CompanyListError(f"{path} line {n}: keys {sorted(r)}")
-        f = File(r["perma"], normalize_ticker(r["ticker"]) or "", r["name"] or "",
-                 _day(r["first"], f"{path} line {n}"), _day(r["last"], f"{path} line {n}"))
-        if f.perma in seen or f.first > f.last:
+        life = (None, None) if r["first"] is r["last"] is None else (
+            _day(r["first"], f"{path} line {n}"), _day(r["last"], f"{path} line {n}"))
+        f = File(r["perma"], normalize_ticker(r["ticker"]) or "", r["name"] or "", *life)
+        if f.perma in seen or (f.first and f.first > f.last):
             raise CompanyListError(f"{path} line {n}: {f.perma} repeated, or its life ends before it starts")
         seen.add(f.perma)
         out.append(f)
-    if not out:
+    if not any(f.first for f in out):
         raise CompanyListError(f"{path}: no price file")
     return out
 
 
 def export_files(meta: Path, data_dir: Path) -> list[dict]:
-    """The current panel generation's files as ``FILE_KEYS`` rows: ids, labels and dates, never a price."""
-    names = {c.perma: c for c in D1.U.load_companies(meta)}
+    """Every company Tiingo lists, as ``FILE_KEYS`` rows, with the first and last day of its price file in the current
+    panel generation, or null for both. Ids, labels and dates: never a price."""
     files, _, _ = D1.load_price_files(meta, data_dir)
-    return [{"perma": f.perma, "ticker": names[f.perma].ticker, "name": names[f.perma].name, "first": f.first,
-             "last": f.last} for f in files]
+    return file_rows(meta, {f.perma: (f.first, f.last) for f in files})
+
+
+def file_rows(meta: Path, lives: dict[str, tuple[str, str]]) -> list[dict]:
+    companies = D1.U.load_companies(meta)
+    if missing := set(lives) - {c.perma for c in companies}:
+        raise CompanyListError(f"price files of companies not in the list: {sorted(missing)[:3]}")
+    return [dict(zip(FILE_KEYS, (c.perma, c.ticker, c.name, *lives.get(c.perma, (None, None))))) for c in companies]
 
 
 @dataclass(frozen=True)
@@ -256,11 +265,12 @@ class Resolver:
     def __init__(self, index: Index, identity: D1.Identity, files: list[File]) -> None:
         self.index, self.identity, self.files = index, identity, files
         self.by_ticker: dict[str, list[File]] = defaultdict(list)
+        self.unpriced: dict[str, list[File]] = defaultdict(list)   # the same, for companies with no price file
         for f in files:
             if f.ticker:
-                self.by_ticker[f.ticker].append(f)
+                (self.by_ticker if f.first else self.unpriced)[f.ticker].append(f)
         self.cik_of = {e: c for c, e in identity.entity_of_cik.items()}
-        self.store_last = max(f.last for f in files)
+        self.store_last = max(f.last for f in files if f.last)
 
     def _owner(self, f: File) -> str | None:
         return self.identity.owner_of(f.ticker, f.last)
@@ -312,16 +322,46 @@ class Resolver:
         elif pick is None and len(sec) > 1:
             return Answer("SEVERAL_FILES", cik=cik)
         elif pick is None:
+            if (known := self._listed(s, day)) is not None:
+                return Answer("NO_PRICE_FILE", known.perma, "NAME", cik)
             if not any(f.trades(day) for t in self._names(s, day, entity) for f in self.by_ticker.get(t, [])):
                 return Answer("NO_PRICE_FILE", cik=cik)
             return Answer("NOT_TIED_TO_A_FILE", cik=cik)
         elif sec and pick not in sec:
-            return Answer("CONFLICT", cik=cik)
+            if not self._stray(s, entity, day):
+                return Answer("CONFLICT", cik=cik)
+            cik, basis = self.cik_of.get(self._owner(pick)), led[1]
         else:
             basis = "SEC+INDEX" if sec else led[1]
         if cik is None:
             cik = self.cik_of.get(self._owner(pick))
         return Answer("RESOLVED", pick.perma, basis, cik, pick.ticker == s)
+
+    def _listed(self, symbol: str, day: str) -> File | None:
+        """The one company Tiingo lists without a price file under a ticker the member had, and under its name."""
+        found = {f for t, at, _, _ in self.index.walk(symbol, day) for f in self.unpriced.get(t, [])
+                 if (name := company_key(self.index.name_of(t, at))) and name == company_key(f.name)}
+        return next(iter(found)) if len(found) == 1 else None
+
+    def _stray(self, symbol: str, entity: str | None, day: str) -> bool:
+        """The SEC holding rests on a filing or two that named the wrong ticker: it lasts ``STRAY_DAYS`` at most."""
+        return all(r.valid_to is not None and r.valid_to <= _shift(r.valid_from, STRAY_DAYS)
+                   for r in self.identity.tickers.get(entity, []) if r.ticker == symbol and r.holds(day))
+
+    def explain(self, symbol: str, day: str) -> dict:
+        """What each route saw. For a person asking why a member is refused."""
+        s = _fold(symbol, "member")
+        entity = self.identity.owner_of(s, day)
+        walk = self.index.walk(s, day)
+
+        def show(f: File) -> dict:
+            return {**asdict(f), "owner": self._owner(f) if f.last else None}
+        names = self._names(s, day, entity)
+        return {"answer": asdict(self.answer(symbol, day)), "sec_holder": entity, "log": [
+                    {"ticker": t, "from": a, "until": b, "handed_on": h, "name": self.index.name_of(t, a)} for t, a, b, h in walk],
+                "sec_files": [f.perma for f in self._sec(entity, day)], "holders": {
+                    t: [[e, r.valid_from, r.valid_to, r.primary] for e, r in self.identity.holders.get(t, [])] for t in sorted(names)},
+                "files": [show(f) for t in sorted(names) for f in self.by_ticker.get(t, []) + self.unpriced.get(t, [])]}
 
     def _names(self, s: str, day: str, entity: str | None) -> set[str]:
         return {s} | {t for t, *_ in self.index.walk(s, day)} | {r.ticker for r in self.identity.tickers.get(entity, [])}
@@ -366,11 +406,12 @@ def member_rows(res: Resolver, first: str, until: str) -> list[dict]:
 
 
 def _unshare(rows: list[dict]) -> list[dict]:
-    """Two members on one file the same day: the one the file is named for keeps it, the others are refused."""
+    """Two members on one file the same day: the one the file is named for keeps it, else the one the log leads to it.
+    The others are refused: they are share classes the store has no file for."""
     by_file: dict[str, list[dict]] = defaultdict(list)
     out = []
     for r in rows:
-        (by_file[r["perma"]] if r["perma"] else out).append(r)
+        (by_file[r["perma"]] if r["status"] == "RESOLVED" else out).append(r)
     for group in by_file.values():
         days = sorted({d for r in group for d in (r["from"], r["until"])})
         for r in group:
@@ -379,7 +420,7 @@ def _unshare(rows: list[dict]) -> list[dict]:
                 if not (r["from"] <= a and b <= r["until"]):
                     continue
                 here = [x for x in group if x["from"] <= a and b <= x["until"]]
-                named = [x for x in here if x["direct"]]
+                named = [x for x in here if x["direct"]] or [x for x in here if "INDEX" in x["basis"]]
                 keep = len(here) == 1 or (named == [r])
                 piece = {**r, "from": a, "until": b}
                 if not keep:
@@ -495,7 +536,7 @@ class CompanyList:
         if not self.summary["first_day"] <= day < self.summary["until"]:
             raise CompanyListError(f"{day} is outside {self.summary['first_day']} to before {self.summary['until']}")
         return [{**{k: r[k] for k in ("symbol", "status", "perma", "basis", "cik")},
-                 "price_file": f"prices/{r['perma']}.csv" if r["perma"] else None,
+                 "price_file": f"prices/{r['perma']}.csv" if r["status"] == "RESOLVED" else None,
                  **self.sector_on(member_key(r), day)}
                 for r in self.rows if r["from"] <= day < r["until"]]
 
@@ -579,6 +620,10 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--sectors", type=Path)
     b.add_argument("--acceptance", type=Path, action="append")
     b.add_argument("--first", default=FIRST_DAY)
+    e = sub.add_parser("explain")
+    for flag in ("--history", "--changes", "--identifiers", "--files"):
+        e.add_argument(flag, required=True, type=Path)
+    e.add_argument("ask", nargs="+", metavar="SYMBOL:DAY")
     m = sub.add_parser("members")
     m.add_argument("--list", required=True, type=Path)
     m.add_argument("--day", required=True)
@@ -594,6 +639,11 @@ def main(argv: list[str] | None = None) -> int:
             s = build(a.history, a.changes, a.identifiers, a.files, a.out, sectors=a.sectors, acceptance=a.acceptance,
                       first=a.first)
             print(json.dumps({k: s[k] for k in ("until", "earnings_filings", "sector_labels_unused", "years")}, indent=1))
+        elif a.cmd == "explain":
+            res = Resolver(Index(a.history, a.changes), D1.Identity(a.identifiers), load_files(a.files))
+            for ask in a.ask:
+                symbol, _, day = ask.partition(":")
+                print(json.dumps({"ask": ask, **res.explain(symbol, _day(day, ask))}, sort_keys=True))
         else:
             sys.stdout.buffer.write(_dump(CompanyList(a.list).members(a.day)))
     except (CompanyListError, D1.UniverseBuildError, D1.U.UniverseError) as e:

@@ -164,6 +164,7 @@ def test_two_members_never_share_a_file(tmp_path):
     cl = built(tmp_path, stays=CLASSES, extra_changes=CLASS_CHANGES, held=CLASS_HELD, files=files)
     assert on(cl, "UAA", "2017-06-01")["perma"] == perma(21)
     assert on(cl, "UA", "2017-06-01")["status"] == "SHARED_FILE"
+    assert (on(cl, "UA", "2016-06-01")["perma"], on(cl, "UA.C", "2016-06-01")["status"]) == (perma(21), "SHARED_FILE")
     for day in ("2015-06-01", "2016-06-01", "2017-06-01"):
         ids = [r["perma"] for r in cl.members(day) if r["perma"]]
         assert len(ids) == len(set(ids))
@@ -259,3 +260,29 @@ def test_the_calendar_runs_past_its_first_part():
     i = cal.days.index("2026-07-01")
     assert cal.days[i - 1] == "2026-06-30" and cal.days[-1] == "2027-12-31"
     assert len(cal.days) == len(set(cal.days)) == len(cal.opens) == len(cal.closes)
+
+
+def test_a_listed_company_without_a_file_keeps_its_id_and_has_no_file(tmp_path):
+    """Tiingo lists LSI Corp with no prices, and another company trades as LSI all along."""
+    files = [(n, t, name, None, None) if n in (5, 7) else (n, t, name, a, b) for n, t, name, a, b in FILES]
+    cl = built(tmp_path, files=files)
+    for symbol, n in (("LSI", 7), ("GENZ", 5)):
+        got = on(cl, symbol, "2010-01-04")
+        assert (got["status"], got["perma"], got["price_file"], got["cik"]) == ("NO_PRICE_FILE", perma(n), None, n)
+
+
+def test_a_mistyped_filing_does_not_unseat_the_member(tmp_path):
+    """For a week another filer's form named BBT; the log and the file's owner say who BBT was."""
+    held = [(6, "BBT", "2006-01-03", "2013-08-06"), (6, "BBT", "2013-08-16", "2019-12-08"), (6, "TFC", "2019-12-09", None),
+            (66, "BBT", "2013-08-07", "2013-08-15"), (66, "OLDX", "2006-01-03", None), *(h for h in HELD if h[0] != 6)]
+    files = [*FILES, (66, "OLDX", "Old X", "2009-01-02", END)]
+    got = on(built(tmp_path, held=held, files=files), "BBT", "2013-08-09")
+    assert (got["perma"], got["basis"], got["cik"]) == (perma(6), "INDEX", 6)
+
+
+def test_explain_shows_both_routes(tmp_path, capsys):
+    p = world(tmp_path)
+    args = [x for k in ("history", "changes", "identifiers", "files") for x in (f"--{k}", str(p[k]))]
+    assert L.main(["explain", *args, "FB:2015-01-05"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert (got["answer"]["perma"], [w["ticker"] for w in got["log"]], got["sec_files"]) == (perma(1), ["FB", "META"], [perma(1)])
