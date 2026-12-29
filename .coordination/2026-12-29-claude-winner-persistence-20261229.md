@@ -1,0 +1,6 @@
+- 2026-12-29 claude, branch `claude/winner-persistence-20261229`, base origin/main 5ba0b0d. Source, tests and one protocol; reads only.
+  - Why: Anik asked for a system with identifiable winners (2026-12-29). `prune_rule_v1` found 103 `EDGE` feeds, with a note that many are one rising stock counted per strike.
+  - Change: `docs/research/winner-persistence-v1-protocol.md` (rules, committed before any number was read), `scripts/winner_persistence.py` (picks units on exits to 2026-11-05, checks them on entries from 2026-11-06, drift removed; Oracle confidence against direction; age of the calibration table), `tests/test_winner_persistence.py`.
+  - It promotes nothing and changes no score, weight or gate.
+  - Reviewed 2026-12-29: row-order fixes, then a second read-only run with the same verdicts.
+  - Result: `docs/research/winner-persistence-v1-results.md`. Past winners not shown to keep winning; confidence does not rank winners.
