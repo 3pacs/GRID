@@ -563,6 +563,21 @@ The hash uses UTF-8 canonical JSON (sorted keys, compact separators, strict fini
 order. It fingerprints selection, not immutable custody: underlying source rows still need retained storage.
 No raw payload, URL, credential or extra provider request is included. Values/selection/scoring are unchanged.
 
+The three stored inputs outside `_Reads.series` have receipts too (#1191), each a fingerprint of the
+rows read and the clock their table keeps:
+
+| Key in `source_lineage` | Rows | Clock |
+|---|---|---|
+| `fred_vintages.<series>` | every news-index version loaded | `fetched_at`; `realtime_end` is not hashed, because a refresh extends it in place |
+| `dealer_gex_daily` | every SPY row loaded | `created_at`, the row's write clock, not the option capture's own |
+| `spy_closes` | the closes of the chosen `basis`; `closes_known` counts each candidate (null: not read, or not readable) | `YF:SPY:close`: the raw receipt above. `spy_full`: none is stored, so every clock counts as missing |
+
+`latest_row` gives the newest row in full and `newest_clock` the latest clock. `written_after_as_of` counts rows
+stored after the end of the record's UTC day: the decision record runs the next evening, so its reads can include
+them, and they are not evidence of what GRID held that day. Under a cutoff no such row is read. A table that could
+not be read says `unreadable`, never zero rows. A receipt that fails to build says `receipt_failed` and changes no
+value. Records written before this have none of the three keys, and none is rewritten to add them.
+
 `modeled_lag` remains distinct from `pulled`, missing clocks remain missing, and a mixed-source refusal is
 distinct from an empty successful read. Nothing is promoted to PIT-qualified. ALFRED selection/capture,
 dealer capture, the selected SPY window and calendar publication/capture are explicitly unqualified paths.

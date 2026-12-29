@@ -51,7 +51,7 @@ _UPSERT_SQL = text(
 )
 
 _READ_SQL = text(
-    "SELECT obs_date, realtime_start, realtime_end, value FROM fred_vintages "
+    "SELECT obs_date, realtime_start, realtime_end, value, fetched_at FROM fred_vintages "
     "WHERE series_id = :s AND obs_date >= :o0 AND obs_date <= :o1 AND realtime_start <= :rt1"
 )
 
@@ -123,7 +123,7 @@ def intervals_known_at(rows: Iterable[tuple]) -> list[tuple[date, date, date, fl
 
 
 def load(engine: Engine, series_id: str, obs_start: date, obs_end: date, rt_until: date, *,
-         fetched_by: datetime | None = None) -> pd.DataFrame:
+         fetched_by: datetime | None = None, with_fetched_at: bool = False) -> pd.DataFrame:
     """Vintage rows for observations in ``[obs_start, obs_end]`` published by ``rt_until``.
 
     ``fetched_by`` (timezone-aware) answers as GRID knew it at that instant. Only versions fetched by then count
@@ -131,21 +131,31 @@ def load(engine: Engine, series_id: str, obs_start: date, obs_end: date, rt_unti
     is rebuilt from those versions alone (:func:`intervals_known_at`), never from the stored ``realtime_end``,
     which a later refresh extends in place. So a refresh after the instant cannot change the read. Without
     ``fetched_by`` the read is unchanged and uses the stored ends.
+
+    ``with_fetched_at`` adds each version's own ``fetched_at`` (an aware UTC instant, or None) from the same read, for
+    a reader that records which versions it used.
     """
     if fetched_by is not None and fetched_by.utcoffset() is None:
         raise ValueError("fetched_by must be timezone-aware")
     params = {"s": series_id, "o0": obs_start, "o1": obs_end, "rt1": rt_until}
     with engine.connect() as conn:
         if fetched_by is None:
-            rows = conn.execute(_READ_SQL, params).fetchall()
+            read = conn.execute(_READ_SQL, params).fetchall()
+            rows = [r[:4] for r in read]
+            fetched = {(_day(r[0]), _day(r[1])): _fetched_instant(r[4]) for r in read}
         else:
             cut = fetched_by.astimezone(timezone.utc)
-            rows = intervals_known_at(r[:3] for r in conn.execute(_READ_FETCHED_SQL, params).fetchall()
-                                      if (t := _fetched_instant(r[3])) is not None and t <= cut)
+            read = [r for r in conn.execute(_READ_FETCHED_SQL, params).fetchall()
+                    if (t := _fetched_instant(r[3])) is not None and t <= cut]
+            rows = intervals_known_at(r[:3] for r in read)
+            fetched = {(_day(r[0]), _day(r[1])): _fetched_instant(r[3]) for r in read}
     df = pd.DataFrame(rows, columns=["obs_date", "realtime_start", "realtime_end", "value"])
     for c in ("obs_date", "realtime_start", "realtime_end"):
         # Plain dates: the open end 9999-12-31 is past pandas' nanosecond Timestamp range.
         df[c] = [x if isinstance(x, date) else date.fromisoformat(str(x)[:10]) for x in df[c]]
+    if with_fetched_at:
+        df["fetched_at"] = pd.Series([fetched[k] for k in zip(df["obs_date"], df["realtime_start"])],
+                                     index=df.index, dtype=object)
     return df
 
 

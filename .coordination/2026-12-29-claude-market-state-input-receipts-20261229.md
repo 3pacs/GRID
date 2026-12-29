@@ -1,0 +1,5 @@
+- 2026-12-29 claude, branch `claude/market-state-input-receipts-20261229`, base origin/main cadd4113. Source, tests and docs; no migration, timer or production write.
+  - Why: #1191 asks every record to say which input data vintages it was computed from. A read-only check of the 25 provisional records on 2026-12-29 found no clock for the news vintages, dealer gamma or SPY closes, so those inputs could not be checked against the close.
+  - Change: `source_lineage` gains `fred_vintages`, `dealer_gex_daily` and `spy_closes` receipts, built from the same reads the values use. `store.fred_vintages.load` can return `fetched_at`. The dealer read now always selects `created_at`.
+  - Values, labels, selection and the record rule are unchanged.
+  - Left: the intraday source receipts and the #1160 parity table, both still open on #1191.
