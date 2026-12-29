@@ -901,7 +901,14 @@ class CurrentSecDefaultTests(unittest.TestCase):
         # step's schedule, order, timeout or gate changes, and no SEC, FINRA
         # or dispatch-prefix change. Needs reviewer acceptance like the prior
         # pins.
-        for path,marker,pin in [(OPER,'\nimport argparse\n','1ac895ccfc3742497eb901ad8d9e8ec26f2d01fda95c82ebda7b34bb249c03a3'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
+        # OPER re-pinned 1ac895cc -> 400f7dfe (2026-12-29,
+        # claude/trust-sync-short-writes-20261229): the only operator edit is
+        # two lines in _trust_cycle_summary that carry
+        # actor_trust_sync_incomplete, why the actor trust sync stopped early,
+        # when there is a reason. No step's schedule, order, timeout or gate
+        # changes, and no SEC, FINRA or dispatch-prefix change. Needs reviewer
+        # acceptance like the prior pins.
+        for path,marker,pin in [(OPER,'\nimport argparse\n','400f7dfe8299eeaa04ef5fd206d4da8ddf8dee97754e6ea8a59cb16acdd8eb6e'),(SCHED,'\nimport calendar\n','ee965eb8a636ab556138c132a6972d1bec485e471d7423e538086027c581fde0')]:
             source = path.read_text(encoding='utf-8')
             tail = scheduler_tail_before_reviewed_options_delta(source) if path == SCHED else operator_tail_before_reviewed_resolution_logs(source)
             self.assertEqual(digest(tail.encode()), pin)
