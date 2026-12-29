@@ -54,6 +54,16 @@ on:
         type: boolean
         required: false
         default: false
+      rollback_to:
+        description: 'Go back to a release that is still on the server instead of deploying: its full 40-character commit. Builds nothing and never touches the database. Leave empty for a deploy. See docs/SERVER-SERVICES.md, "Going back to an older release".'
+        type: string
+        required: false
+        default: ''
+      rollback_accept:
+        description: 'Only with rollback_to: the code printed by a refused run, to go on although the older release differs in database changes, packages or services.'
+        type: string
+        required: false
+        default: ''
 
 # Fixed group, deliberately NOT scoped by github.ref: $DEPLOY_PATH is one
 # single, fixed resource regardless of which ref triggers a run (a push to
@@ -78,7 +88,8 @@ jobs:
   verify:
     name: Pre-deploy Verification
     runs-on: ubuntu-latest
-    if: github.event.inputs.skip_tests != 'true'
+    # Going back builds nothing and runs no code from this commit but the deploy scripts.
+    if: github.event.inputs.skip_tests != 'true' && !inputs.rollback_to
 
     steps:
       - uses: actions/checkout@v7
@@ -148,6 +159,9 @@ jobs:
     runs-on: [self-hosted, grid-svr]
     needs: [verify]
     if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    env:
+      # The release this run makes live, and the one each restarted service is checked against.
+      RELEASE_SHA: ${{ inputs.rollback_to || github.sha }}
 
     steps:
       # Fetches ONLY this job's own orchestration scripts
@@ -169,6 +183,7 @@ jobs:
       # only takes effect for steps that run *after* this one in the same
       # job -- the "Build release tree" step's npm commands rely on that.
       - name: Set up Node (this job only)
+        if: ${{ !inputs.rollback_to }}
         uses: actions/setup-node@v7
         with:
           # Keep this in sync with test.yml's NODE_VERSION by hand -- env
@@ -195,6 +210,7 @@ jobs:
       # tests/deploy/test_deploy_release_swap.sh for failure-injection proof
       # that a failed build leaves the previous release fully usable.
       - name: Build release tree
+        if: ${{ !inputs.rollback_to }}
         env:
           SRC_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
         run: |
@@ -207,6 +223,34 @@ jobs:
             "$SRC_URL" \
             "${{ github.sha }}" \
             "${{ inputs.skip_migrations }}"
+
+      # Going back to an older release (rollback_to), in place of the build above. The restart
+      # and verify steps below are the ones a deploy uses; they read $RELEASE_SHA.
+      # The check reads the live database's revision and refuses when the older release does not
+      # fit the database, the installed packages or the running services, unless rollback_accept
+      # carries the code for exactly that list. See scripts/release_switch.py.
+      - name: Check the release to go back to
+        if: ${{ inputs.rollback_to }}
+        env:
+          ROLLBACK_ACCEPT: ${{ inputs.rollback_accept }}
+          DO_RESTART: ${{ inputs.do_restart }}
+          ACTIVATIONS: ${{ inputs.activate_scheduler || inputs.activate_realtime || inputs.activate_intelligence }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != refs/heads/main ] || [ "$DO_RESTART" != true ] || [ "$ACTIVATIONS" != false ]; then
+            echo "::error::rollback_to needs the main branch, do_restart=true and no activate_* input"
+            exit 1
+          fi
+          . "$GITHUB_WORKSPACE/scripts/source_grid_env.sh"
+          python3 scripts/release_switch.py preflight --live-path "$DEPLOY_PATH" --to "$RELEASE_SHA" \
+            --accept "$ROLLBACK_ACCEPT" --state "$RUNNER_TEMP/release-switch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Switch to the older release
+        id: release_switch
+        if: ${{ inputs.rollback_to }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_switch.py switch --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json"
 
       # Installed units silently kept stale ExecStart/Environment lines after a
       # deploy until 2026-11-08 (grid-publication-packet.service ran a day
@@ -259,7 +303,7 @@ jobs:
           # own header) and independently verifies the deployed SHA by reading
           # the target's own git history directly.
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$api_pid" "${{ github.sha }}" \
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$api_pid" "$RELEASE_SHA" \
             || fail "release-tree verification failed for grid-api (pid=$api_pid) -- see the deploy_verify_release_tree output above"
           curl -fsS http://localhost:8000/ > /tmp/grid-index.html || fail "GET / failed"
           index_js="$(grep -o '/assets/index-[^"]*\.js' /tmp/grid-index.html | head -1 || true)"
@@ -403,7 +447,7 @@ jobs:
           # Resolved-cwd comparison plus an independent read of the deployed
           # SHA -- see scripts/deploy_verify_release_tree.sh's own header.
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "$RELEASE_SHA"
 
       # grid-coordinator (uvicorn scripts.compute_coordinator:app, :8100) is a
       # long-running daemon like grid-hermes: a deploy that does not restart it
@@ -475,7 +519,7 @@ jobs:
           set -euo pipefail
           pid="$(systemctl show -p MainPID --value grid-coordinator)"
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "$RELEASE_SHA"
 
       # grid-goal-worker@grid-svr (python -m scripts.goal_worker) is another
       # long-running daemon that keeps whatever release it booted in. It ran
@@ -562,7 +606,7 @@ jobs:
           set -euo pipefail
           pid="$(systemctl show -p MainPID --value grid-goal-worker@grid-svr)"
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "$RELEASE_SHA"
 
       # grid-worker (scripts/worker.py, the compute worker that claims jobs from
       # grid-coordinator) is a long-running daemon too, and nothing restarted it
@@ -704,7 +748,7 @@ jobs:
           set -euo pipefail
           pid="$(systemctl show -p MainPID --value grid-worker)"
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "$RELEASE_SHA"
 
       # astrogrid-api (uvicorn astrogrid_api.main:app, :8010) is the standalone
       # AstroGrid site's API. It is one more long-running process that keeps
@@ -774,7 +818,7 @@ jobs:
           set -euo pipefail
           pid="$(systemctl show -p MainPID --value astrogrid-api)"
           chmod +x scripts/deploy_verify_release_tree.sh
-          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "${{ github.sha }}"
+          ./scripts/deploy_verify_release_tree.sh "$DEPLOY_PATH" "$pid" "$RELEASE_SHA"
 
       # grid-realtime has the exact same class of bug already fixed for
       # grid-hermes (#487/#490): its unit runs `ExecStart=/usr/bin/python3 -m
@@ -1433,6 +1477,20 @@ jobs:
           fi
           echo "**grid-intelligence activated successfully** (pid=${new_pid} logged the deployed pool telemetry and is still the current active process)." | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The steps above leave a service alone when it is held, busy or not on their list. After a
+      # deploy that is reported; after going back it matters, because such a service may still run
+      # the code that was left. Runs even when a restart above failed, to show where each one is.
+      - name: Move the remaining services off the release that was left
+        if: ${{ always() && steps.release_switch.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_switch.py restart-others --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json"
+          python3 scripts/release_switch.py census --live-path "$DEPLOY_PATH" --state "$RUNNER_TEMP/release-switch.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Report services left on another release
+        if: ${{ !inputs.rollback_to && (github.event_name == 'push' || inputs.do_restart == true) }}
+        run: python3 scripts/release_switch.py report --live-path "$DEPLOY_PATH"
+
       # scripts/deploy_release_swap.sh's own lock only covers ITS run (build
       # + swap) -- it's released the instant that script exits, before any
       # of the restart/verify steps above ever run. Those steps hold no lock
@@ -1448,7 +1506,7 @@ jobs:
       # activation gates fired or failed above, is the ONLY thing that
       # normally clears it -- this IS the "positively established
       # deployment completion" signal the rollback script waits for.
-      # Label-scoped (via ${{ github.sha }}) so this only ever clears a
+      # Label-scoped (via $RELEASE_SHA) so this only ever clears a
       # marker THIS job's own swap wrote, never a later deploy's, even
       # though the fixed concurrency group above should make that
       # impossible in practice. If the job is killed outright (not just a
@@ -1456,12 +1514,13 @@ jobs:
       # indefinitely -- deploy_release_rollback.sh does not time it out; an
       # operator who has confirmed no deploy is actually running must pass
       # --override-stuck-activation to proceed past it.
+      # A run that refused to go back made no switch, so the marker it saw is not its own.
       - name: Clear activation-in-progress marker
-        if: always()
+        if: ${{ always() && (!inputs.rollback_to || steps.release_switch.outcome == 'success') }}
         run: |
           set -euo pipefail
           chmod +x scripts/deploy_clear_activation_marker.sh
-          ./scripts/deploy_clear_activation_marker.sh "$DEPLOY_PATH" "${{ github.sha }}"
+          ./scripts/deploy_clear_activation_marker.sh "$DEPLOY_PATH" "$RELEASE_SHA"
 
       - name: Notify success
         if: success()
