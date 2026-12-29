@@ -6,7 +6,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -14,6 +14,7 @@ from loguru import logger as log
 
 from api.auth import require_auth, require_role, viewer_is_admin
 from api.dependencies import get_db_engine
+from intelligence.admin_confidence import read_admin_cells
 from oracle.engine import EnsemblePredictor, OracleEngine
 from oracle.entry_price_policy import (
     PNL_BASIS_SPOT_LOOKUP_FAILED,
@@ -502,6 +503,34 @@ def trigger_evolve(
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Evolution failed: {exc}") from exc
+
+
+# ── GET /admin-confidence ─────────────────────────────────────────────
+
+@router.get("/admin-confidence")
+def get_admin_confidence(
+    response: Response,
+    model: str | None = Query(None, min_length=1, max_length=200),
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    _token: str = Depends(require_role("admin")),
+) -> dict[str, Any]:
+    """What the raw confidence has earned over every forecast, private-use included. Admin only.
+
+    A measurement for the owner: no forecast, gate or stored confidence reads
+    it (``intelligence/admin_confidence.py``). A cell below the minimum
+    coverage is unavailable, with the reason, never a number.
+    """
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["X-GRID-Audience"] = "private"
+    try:
+        return read_admin_cells(get_db_engine(), model=model, limit=limit, offset=offset)
+    except Exception as exc:
+        log.warning("admin confidence cells unreadable: {e}", e=str(exc))
+        raise HTTPException(
+            status_code=503, detail="admin confidence cells are unreadable",
+            headers={"Cache-Control": "no-store, private"},
+        ) from exc
 
 
 # ── GET /scorecard ────────────────────────────────────────────────────

@@ -23,6 +23,12 @@
     },
     {
       "files": [
+        "tests/test_admin_confidence_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_actor_universe_pg.py"
       ],
       "database": "empty"

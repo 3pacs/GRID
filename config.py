@@ -857,6 +857,14 @@ class Settings(BaseSettings):
     # the record is still written. Set it in the server's env file only.
     GRID_DESK_STATE_DB: str = ""
 
+    # S&P 500 member list, refreshed copy (ingestion/sp500_membership.py): an
+    # absolute path OUTSIDE the release tree, so a deploy does not replace it.
+    # scripts/build_sp500_membership.py --runtime keeps it (daily timer);
+    # breadth in the market-state record reads it when it is sound and not
+    # behind config/sp500_membership.json. Blank, absent or refused -> the
+    # committed file is read. Set it in the server's env file only.
+    GRID_SP500_MEMBERSHIP_PATH: str = ""
+
     # Hyperliquid perp trading
     HYPERLIQUID_PRIVATE_KEY: str = ""
     HYPERLIQUID_TESTNET: bool = True
