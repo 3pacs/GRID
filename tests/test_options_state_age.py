@@ -111,6 +111,102 @@ def test_the_money_flow_map_age_limit_counts_from_its_own_date(engine, age, used
     assert ("put_call_ratio_status" in markets) is not used
 
 
+BAD = [float("nan"), float("inf"), float("-inf"), -0.4]
+
+
+class _Result:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _Rows:
+    """An engine whose successive reads return the given rows (SQLite can't store NaN)."""
+
+    def __init__(self, *rows):
+        self.rows = list(rows)
+        self.reads = 0
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, *args, **kwargs):
+        self.reads += 1
+        return _Result(self.rows.pop(0))
+
+
+def _only(monkeypatch):
+    monkeypatch.setattr(money_flow, "MARKET_TICKERS", {"equities": "SPY"})
+    monkeypatch.setattr(money_flow, "SECTOR_ETFS", {"Technology": "XLK"})
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_an_impossible_fresh_ratio_is_invalid_everywhere(engine, monkeypatch, bad):
+    _only(monkeypatch)
+    state = ftd._get_dealer_gamma_state(_Rows((bad, TODAY)))
+    assert (state["direction"], state["value"], state["status"]) == (ftd.NEUTRAL, None, "invalid")
+    assert money_flow._get_put_call_ratio(_Rows((bad, TODAY)), "SPY", TODAY) is None
+    assert money_flow._get_whale_flow(_Rows((bad, TODAY)), "SPY", TODAY) is None
+    markets = _metrics(money_flow._build_markets_layer(_Rows((bad, TODAY)), TODAY), "equities")
+    assert "put_call_ratio" not in markets and markets["put_call_ratio_status"] == "invalid"
+    sector = _metrics(money_flow._build_sectors_layer(_Rows((bad, TODAY)), TODAY), "technology")
+    assert "whale_flow" not in sector and sector["whale_flow_status"] == "invalid"
+
+
+@pytest.mark.parametrize("bad", [*BAD, 0.0])
+@pytest.mark.parametrize("column", [0, 1])
+def test_max_pain_needs_a_positive_finite_strike_and_spot(engine, bad, column):
+    row = [600.0, 650.0, TODAY]
+    row[column] = bad
+    state = ftd._get_vanna_charm_state(_Rows(tuple(row)))
+    assert (state["direction"], state["value"], state["status"]) == (ftd.NEUTRAL, None, "invalid")
+
+
+def test_zero_is_a_measured_ratio_and_null_is_a_missing_one(engine):
+    # ingestion/options.py stores NULL when call open interest is 0, and 0 when put open interest is.
+    _row(engine, TODAY - timedelta(days=1), pcr=0.0)
+    state = ftd._get_dealer_gamma_state(engine)
+    assert (state["direction"], state["value"]) == (ftd.BULLISH, 0.0)
+    assert money_flow._get_put_call_ratio(engine, "SPY", TODAY) == "0.0"
+    assert money_flow._get_whale_flow(engine, "SPY", TODAY) == "call_heavy"
+    _row(engine, TODAY, pcr=None)
+    state = ftd._get_dealer_gamma_state(engine)
+    assert (state["direction"], state["value"], state["status"]) == (ftd.NEUTRAL, None, "missing")
+    markets = _metrics(money_flow._build_markets_layer(engine, TODAY), "equities")
+    assert "put_call_ratio" not in markets and markets["put_call_ratio_status"] == "missing"
+
+
+@pytest.mark.parametrize(("build", "node", "metric"), [
+    ("_build_markets_layer", "equities", "put_call_ratio"),
+    ("_build_sectors_layer", "technology", "whale_flow"),
+])
+def test_a_map_node_takes_its_value_and_label_from_one_read(engine, monkeypatch, build, node, metric):
+    # A refresh between two reads must not pair a withheld value with a fresh date.
+    _only(monkeypatch)
+    rows = _Rows((0.4, OLD), (0.4, TODAY))
+    first = _metrics(getattr(money_flow, build)(rows, TODAY), node)
+    assert rows.reads == 1
+    assert metric not in first
+    assert (first[metric + "_status"], first[metric + "_as_of"]) == ("stale", "2026-11-19")
+    second = _metrics(getattr(money_flow, build)(rows, TODAY), node)
+    assert rows.reads == 2
+    assert metric in second and metric + "_status" not in second
+
+
+def test_whale_flow_is_labelled_as_a_put_call_proxy(engine):
+    _row(engine, TODAY, pcr=0.4, ticker=money_flow.SECTOR_ETFS["Technology"])
+    sector = _metrics(money_flow._build_sectors_layer(engine, TODAY), "technology")
+    assert (sector["whale_flow"], sector["whale_flow_basis"]) == ("call_heavy", "put_call_ratio_proxy")
+
+
 def test_a_map_with_no_reading_at_all_carries_no_label(engine):
     markets = _metrics(money_flow._build_markets_layer(engine, TODAY), "equities")
     assert not [k for k in markets if k.startswith("put_call_ratio")]

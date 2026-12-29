@@ -17,7 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.altdata.fed_liquidity import RRPONTSYD_TO_MILLIONS
-from store.availability import Freshness, freshness
+from store.availability import DatedReading, dated_reading
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 # Oldest SPY options row each state may use, in calendar days. Days captured from
@@ -518,17 +518,19 @@ def _utc_today() -> date:
     return datetime.now(timezone.utc).date()
 
 
-def _stale_options_state(reading: str, fresh: Freshness) -> dict[str, Any]:
-    """An old options row is not a current direction: no value, so no vote, and its date is named."""
+def _unused_options_state(name: str, reading: DatedReading, max_age_days: int) -> dict[str, Any]:
+    """A missing, invalid or old options row is not a current direction: no value, so no vote."""
+    why = {
+        "missing": f"the newest row, from {reading.as_of}, has none",
+        "invalid": f"the newest row, from {reading.as_of}, holds an impossible value",
+        "stale": f"the newest usable reading is from {reading.as_of}, more than {max_age_days} days old",
+    }[reading.status]
     return {
         "direction": NEUTRAL,
         "value": None,
-        "status": "stale",
-        "as_of": fresh.as_of.isoformat() if fresh.as_of else None,
-        "detail": (
-            f"{reading} not used: the newest usable reading is from {fresh.as_of}, "
-            f"more than {fresh.stale_after_days} days old"
-        ),
+        "status": reading.status,
+        "as_of": reading.as_of.isoformat() if reading.as_of else None,
+        "detail": f"{name} not used: {why}",
     }
 
 
@@ -542,11 +544,13 @@ def _get_dealer_gamma_state(engine: Engine) -> dict[str, Any]:
                 WHERE ticker = 'SPY' AND signal_date <= :today
                 ORDER BY signal_date DESC LIMIT 1
             """), {"today": today}).fetchone()
-            if row and row[0]:
-                pcr = float(row[0])
-                fresh = freshness(row[1], stale_after_days=PUT_CALL_MAX_AGE_DAYS, today=today)
-                if fresh.stale is not False:
-                    return _stale_options_state("SPY PCR", fresh)
+            if row:
+                # The puller stores NULL when there is no call open interest, so 0 is a measured ratio.
+                reading = dated_reading(row[0], row[1], stale_after_days=PUT_CALL_MAX_AGE_DAYS,
+                                        today=today, allow_zero=True)
+                if reading.value is None:
+                    return _unused_options_state("SPY PCR", reading, PUT_CALL_MAX_AGE_DAYS)
+                pcr = reading.value
                 if pcr < 0.7:
                     direction = BULLISH
                 elif pcr > 1.3:
@@ -557,7 +561,7 @@ def _get_dealer_gamma_state(engine: Engine) -> dict[str, Any]:
                 return {
                     "direction": direction,
                     "value": pcr,
-                    "as_of": fresh.as_of.isoformat(),
+                    "as_of": reading.as_of.isoformat(),
                     "detail": f"SPY PCR: {pcr:.2f} ({pcr_label})",
                 }
     except Exception as exc:
@@ -577,10 +581,14 @@ def _get_vanna_charm_state(engine: Engine) -> dict[str, Any]:
                 ORDER BY signal_date DESC LIMIT 1
             """), {"today": today}).fetchone()
             if row:
-                mp, spot = float(row[0]), float(row[1])
-                fresh = freshness(row[2], stale_after_days=MAX_PAIN_MAX_AGE_DAYS, today=today)
-                if fresh.stale is not False:
-                    return _stale_options_state("SPY max pain", fresh)
+                mp_reading, spot_reading = (
+                    dated_reading(v, row[2], stale_after_days=MAX_PAIN_MAX_AGE_DAYS, today=today, allow_zero=False)
+                    for v in (row[0], row[1])
+                )
+                for name, reading in (("SPY max pain", mp_reading), ("SPY max pain (spot price)", spot_reading)):
+                    if reading.value is None:
+                        return _unused_options_state(name, reading, MAX_PAIN_MAX_AGE_DAYS)
+                mp, spot = mp_reading.value, spot_reading.value
                 gap_pct = (spot - mp) / spot * 100
                 if gap_pct > 1.5:
                     direction = BEARISH  # Spot above max pain, charm pulls down
@@ -593,7 +601,7 @@ def _get_vanna_charm_state(engine: Engine) -> dict[str, Any]:
                     "value": round(gap_pct, 2),
                     "max_pain": mp,
                     "spot": spot,
-                    "as_of": fresh.as_of.isoformat(),
+                    "as_of": mp_reading.as_of.isoformat(),
                     "detail": f"Spot {gap_pct:+.1f}% from max pain ${mp:.0f}",
                 }
     except Exception as exc:

@@ -10,11 +10,11 @@ built from a ``VISIBLE_*`` / ``LATEST_*`` options fragment and asks for the newe
 row (``ORDER BY <day> DESC ... LIMIT``, ``MAX(<day>)``, or a ``LATEST_*`` fragment).
 It passes when the SQL bounds the day from below or names one day
 (``signal_date >= :floor``, ``BETWEEN``, ``= :day``), or when the enclosing
-function ages the row with ``store.availability.freshness``.
+function ages the row with ``store.availability`` (``dated_reading`` or ``freshness``).
 
 Everything else must be listed below, and the lists may only shrink.
 
-Known limits: the guard sees that ``freshness`` is called, not that its answer is
+Known limits: the guard sees that the age helper is called, not that its answer is
 used, and it does not see SQL whose fragment sits in a variable. Review covers those.
 """
 
@@ -36,7 +36,7 @@ _DAY = r"(?:\w+\.)?(?:signal_date|snap_date)"
 _NEWEST = re.compile(r"\bORDER\s+BY\b[^)]*?" + _DAY + r"\s+DESC\b.*?\bLIMIT\b|\bMAX\(\s*" + _DAY, re.I | re.S)
 _BOUNDED = re.compile(_DAY + r"\s*(?:>=?\s*[:\w(]|BETWEEN\b|=\s*:)", re.I)
 
-# Checks the row's age in its own code instead of through freshness().
+# Checks the row's age in its own code instead of through store/availability.py.
 OWN_AGE_CHECK: dict[str, int] = {
     "analysis/thesis_scorer.py::_score_dealer_gamma": 1,
     "analysis/thesis_scorer.py::_score_vanna_charm": 1,
@@ -113,8 +113,9 @@ def _takes_newest_at_any_age(sql: str) -> bool:
     return newest and not _BOUNDED.search(sql)
 
 
-def _calls_freshness(func: ast.AST) -> bool:
-    return any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "freshness"
+def _ages_the_row(func: ast.AST) -> bool:
+    return any(isinstance(n, ast.Call)
+               and getattr(n.func, "id", getattr(n.func, "attr", None)) in {"freshness", "dated_reading"}
                for n in ast.walk(func))
 
 
@@ -128,7 +129,7 @@ def scan(source: str) -> Counter[str]:
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             sql = _flatten(node)
             if sql is not None:
-                if _takes_newest_at_any_age(sql) and not (func is not None and _calls_freshness(func)):
+                if _takes_newest_at_any_age(sql) and not (func is not None and _ages_the_row(func)):
                     found[getattr(func, "name", "<module>")] += 1
                 return
         for child in ast.iter_child_nodes(node):
@@ -160,7 +161,7 @@ def test_no_new_reader_takes_the_latest_options_row_at_any_age() -> None:
     assert not over, (
         f"Takes the newest visible options row with no age limit: {over}. Schwab days are hidden, so that row "
         "can be weeks old. Bound the day in the SQL (signal_date >= :floor), or select it and age it with "
-        "store.availability.freshness, and serve no current value when it is stale."
+        "store.availability.dated_reading, and serve no current value when it is stale."
     )
 
 
@@ -186,6 +187,7 @@ def test_scanner_flags_unbounded_reads_and_passes_bounded_ones() -> None:
         'VISIBLE_DAILY_SIGNALS + " ods WHERE signal_date BETWEEN :a AND :b ORDER BY signal_date DESC LIMIT 1"))',
         'VISIBLE_SNAPSHOTS + " s WHERE snap_date = :d ORDER BY expiry"))',
         'VISIBLE_DAILY_SIGNALS + " ods ORDER BY signal_date DESC LIMIT 1"))\n    freshness(row[1], stale_after_days=5)',
+        'VISIBLE_DAILY_SIGNALS + " ods ORDER BY signal_date DESC LIMIT 1"))\n    dated_reading(row[0], row[1])',
         'OTHER_TABLE + " t ORDER BY signal_date DESC LIMIT 1"))',
     ]
     for tail in flagged:
