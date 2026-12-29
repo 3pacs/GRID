@@ -46,6 +46,7 @@ from sqlalchemy.engine import Engine
 
 from ingestion.base import BasePuller, retry_on_failure
 from ingestion.av_transcript_plan import TranscriptPeriod, TranscriptState, verified_periods
+from ingestion.transcript_versions import store_transcript
 
 # Transcript sentiment is the AlphaVantage per-entry average only. The
 # Task #175 LLM classifier (ingestion.ml.earnings_sentiment_llm, qwen2.5:14b
@@ -395,6 +396,7 @@ class EarningsEventsPuller(BasePuller):
                                  "observed_at": datetime.now(timezone.utc).isoformat(),
                                  "sentiment_source": SENTIMENT_SOURCE},
                     source="ALPHAVANTAGE",
+                    response=payload,
                 )
                 if inserted:
                     inserted_count += 1
@@ -461,8 +463,13 @@ class EarningsEventsPuller(BasePuller):
         confidence: float | None,
         raw_payload: dict[str, Any] | None,
         source: str = "SEC_EDGAR",
+        response: dict[str, Any] | None = None,
     ) -> bool:
-        """Insert one row, idempotent on the UNIQUE constraint."""
+        """Insert one row, idempotent on the UNIQUE constraint.
+
+        A transcript passes the provider's ``response``: each version is then kept with its own
+        receipt (ingestion/transcript_versions.py), and the same answer read again changes nothing.
+        """
         import json as _json
         sql = """
             INSERT INTO earnings_events
@@ -489,24 +496,28 @@ class EarningsEventsPuller(BasePuller):
                 source        = EXCLUDED.source
             RETURNING (xmax = 0) AS inserted
         """
+        params = {
+            "ticker": ticker,
+            "cik": cik,
+            "event_type": event_type,
+            "filing_date": filing_date,
+            "period_end": period_end,
+            "fiscal_quarter": fiscal_quarter,
+            "accession": accession,
+            "url": url,
+            "title": title,
+            "summary": summary,
+            "full_text": full_text,
+            "sentiment": sentiment,
+            "confidence": confidence,
+            "raw_payload": _json.dumps(raw_payload) if raw_payload is not None else None,
+            "source": source,
+        }
         with self.engine.begin() as conn:
-            row = conn.execute(text(sql), {
-                "ticker": ticker,
-                "cik": cik,
-                "event_type": event_type,
-                "filing_date": filing_date,
-                "period_end": period_end,
-                "fiscal_quarter": fiscal_quarter,
-                "accession": accession,
-                "url": url,
-                "title": title,
-                "summary": summary,
-                "full_text": full_text,
-                "sentiment": sentiment,
-                "confidence": confidence,
-                "raw_payload": _json.dumps(raw_payload) if raw_payload is not None else None,
-                "source": source,
-            }).fetchone()
+            if response is not None:
+                return store_transcript(conn, {**params, "raw_payload": raw_payload}, response,
+                                        lambda: conn.execute(text(sql), params)) == "inserted"
+            row = conn.execute(text(sql), params).fetchone()
         return bool(row[0]) if row else False
 
     # ------------------------------------------------------------------

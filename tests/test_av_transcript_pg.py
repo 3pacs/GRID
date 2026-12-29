@@ -15,6 +15,7 @@ from sqlalchemy.engine import URL
 
 from ingestion.av_transcript_plan import TranscriptPeriod
 from ingestion.earnings_events_puller import EarningsEventsPuller
+from tests.transcript_versions_support import create_versions_table
 
 
 pytestmark = pytest.mark.integration
@@ -41,7 +42,7 @@ def engine():
         # read-only inspection, 2026-11-07. Only this disposable DB is modified.
         conn.execute(text("""
             DROP VIEW IF EXISTS earnings_calendar_compat;
-            DROP TABLE IF EXISTS raw_series, earnings_events, source_catalog;
+            DROP TABLE IF EXISTS raw_series, earnings_events, source_catalog, earnings_transcript_versions;
             CREATE TABLE IF NOT EXISTS source_catalog (
                 id serial PRIMARY KEY, name text NOT NULL UNIQUE,
                 active boolean NOT NULL DEFAULT true, last_pull_at timestamptz);
@@ -66,6 +67,7 @@ def engine():
                 created_at timestamptz NOT NULL DEFAULT now(),
                 UNIQUE (ticker,event_type,filing_date,fiscal_quarter));
         """))
+        create_versions_table(conn)
     yield eng
     eng.dispose()
 
@@ -82,6 +84,8 @@ def no_provider_calls(monkeypatch):
 @pytest.fixture
 def puller(engine, tmp_path, monkeypatch):
     with engine.begin() as conn:
+        conn.execute(text("DROP TABLE earnings_transcript_versions"))      # append-only: no TRUNCATE
+        create_versions_table(conn)
         conn.execute(text("TRUNCATE raw_series, earnings_events, source_catalog RESTART IDENTITY"))
         conn.execute(text("INSERT INTO source_catalog (id,name) VALUES "
                           "(1,'earnings_events'),(2,'SEC_EDGAR_Fundamentals'),(3,'other')"))
