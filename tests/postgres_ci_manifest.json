@@ -392,6 +392,12 @@
         "tests/test_trust_propagation_skip_pg.py"
       ],
       "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_worker_unacknowledged_jobs_pg.py"
+      ],
+      "database": "empty"
     }
   ],
   "not_run": [

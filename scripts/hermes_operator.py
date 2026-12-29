@@ -2031,6 +2031,8 @@ def _trust_cycle_summary(result: dict[str, Any]) -> dict[str, Any]:
         summary["sources"] = (result.get("trust_update") or {}).get("total")
         summary["convergence_count"] = result.get("convergence_count")
         summary["actor_trust_synced"] = result.get("actor_trust_synced")
+        if result.get("actor_trust_sync_incomplete"):
+            summary["actor_trust_sync_incomplete"] = result["actor_trust_sync_incomplete"]
     else:
         summary["propagated_sources"] = result.get("propagated_sources")
         summary["resume_after"] = result.get("resume_after")

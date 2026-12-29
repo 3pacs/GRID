@@ -9,10 +9,8 @@ Covers:
   contagion model head weight via ``ModelRegistry.decay_model_by_source``.
 - ``contracts.handlers.journal.on_signal_fired`` inserts a provisional row
   when ``|strength| > 0.7`` and skips when below.
-- ``contracts.handlers.oracle_signals.on_signal_fired`` switch now handles
-  all five wave-B/C signal types.
 - Router integrity: new routes registered for EdgeValidated,
-  OptionsTradeOutcome, and SignalFired has TWO handlers.
+  OptionsTradeOutcome and SignalFired.
 - Emit helpers in chain_contagion, news_contagion_listener,
   supply_chokepoints, supply_chain_edge_validator, contagion_to_ticket, and
   postmortem all call ``contracts.emit.emit`` without raising and never
@@ -80,12 +78,10 @@ class TestRouterIntegrity:
         paths = ROUTES[OptionsTradeOutcome]
         assert "contracts.handlers.trade_outcomes.on_options_trade_outcome" in paths
 
-    def test_signal_fired_has_two_handlers(self):
+    def test_signal_fired_routed(self):
         assert SignalFired in ROUTES
         paths = ROUTES[SignalFired]
-        assert "contracts.handlers.oracle_signals.on_signal_fired" in paths
         assert "contracts.handlers.journal.on_signal_fired" in paths
-        assert len(paths) >= 2
 
     def test_all_new_routes_resolve(self):
         for contract_cls in (EdgeValidated, OptionsTradeOutcome, SignalFired):
@@ -278,65 +274,6 @@ class TestJournalHandler:
 
         # Should log + return without crashing.
         journal.on_signal_fired(self._evt(strength=0.95), engine=mock_engine)
-
-
-# ── 6. oracle_signals handles all five signal types ────────────────────
-
-
-class TestOracleSignalsSwitch:
-    def _evt(self, signal_type: str, ticker: str = "XOM") -> SignalFired:
-        return SignalFired(
-            producer_module="intelligence.test",
-            correlation_id=uuid4(),
-            signal_id=uuid4(),
-            source=f"test:{signal_type}",
-            signal_type=signal_type,
-            strength=0.6,
-            ticker=ticker,
-            raw_row_ids=[],
-        )
-
-    @pytest.mark.parametrize(
-        "signal_type, expected_source_type",
-        [
-            ("holder_overlap", "holder_overlap"),
-            ("contagion_ranked_impact", "contagion"),
-            ("chokepoint_crossing", "chokepoint_crossing"),
-            ("contagion_trigger", "news_trigger"),
-        ],
-    )
-    def test_handler_routes_signal_type(
-        self, signal_type, expected_source_type, mock_engine,
-    ):
-        from contracts.handlers import oracle_signals
-
-        oracle_signals.on_signal_fired(
-            self._evt(signal_type), engine=mock_engine,
-        )
-
-        assert mock_engine.begin.called
-        conn = mock_engine.begin.return_value.__enter__.return_value
-        args, kwargs = conn.execute.call_args
-        params = args[1] if len(args) > 1 else kwargs
-        assert params["st"] == expected_source_type
-
-    def test_financial_type_replay_is_quarantined(self):
-        from contracts.handlers import oracle_signals
-
-        engine = MagicMock()
-        oracle_signals.on_signal_fired(
-            self._evt("fundamental_divergence"), engine=engine,
-        )
-        engine.begin.assert_not_called()
-        engine.connect.assert_not_called()
-
-    def test_unknown_type_ignored(self, mock_engine):
-        from contracts.handlers import oracle_signals
-
-        oracle_signals.on_signal_fired(
-            self._evt("not_a_real_signal"), engine=mock_engine,
-        )
-        assert not mock_engine.begin.called
 
 
 # ── 7. Producer-side emit helpers are non-fatal ─────────────────────────

@@ -84,7 +84,7 @@ no data. Turning them off is a follow-up.
 | A2 | Someone who can watch or replay traffic | Stopped. The secret never crosses the wire, a signature covers the body, and a timestamp window plus a nonce stop replay. The tailnet already encrypts traffic between hosts. |
 | A3 | A compromised worker host (it holds one worker key) | Contained to that host's own worker rows and jobs. It cannot register other hostnames, claim as another worker, submit jobs, or complete jobs it did not claim. **It still holds that host's database credentials** (§7). |
 | A4 | A compromised coordinator host | Not addressed. It holds the keyring and the database. |
-| A5 | An honest worker that went stale (its job was requeued and re-claimed by another worker) | Stopped. Its late `/complete` is refused, where today it would overwrite the new run's result. |
+| A5 | An honest worker that went stale (its job was requeued and re-claimed by another worker) | Stopped. Its late `/complete` is refused, where today it would overwrite the new run's result. Since 2026-12-29 the worker also sends its claim's `dispatched_at` as `claimed_at`, and a start or result for an earlier claim is refused (409) in every mode, also when the same worker claimed the job again. |
 
 ## 3. Scheme
 

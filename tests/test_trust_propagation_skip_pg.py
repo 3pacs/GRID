@@ -1,7 +1,8 @@
-"""Real-PostgreSQL proof that trust propagation skips rows that already hold the numbers.
+"""Real-PostgreSQL proof that the trust cycle writes only the rows that change, and locks no reader out.
 
-The pass used to rewrite every ``signal_sources`` row of every source, changed or not. The stored
-values must be the same as before; only the needless writes go. Each test gets a disposable schema.
+The pass used to rewrite every ``signal_sources`` row of every source, changed or not, and the actor
+sync wrote about a million of them in one transaction before that. The stored values must be the same
+as before; only the needless writes go. Each test gets a disposable schema.
 Skipped without PostgreSQL (``GRID_TEST_DB_URL`` or ``DB_URL``).
 """
 
@@ -18,6 +19,7 @@ from sqlalchemy import create_engine, event, text
 os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("DB_PASSWORD", "testpass")
 
+from intelligence import actor_signal_bridge as bridge  # noqa: E402
 from intelligence import trust_scorer as ts  # noqa: E402
 
 _DB_URL = os.environ.get("GRID_TEST_DB_URL") or os.environ.get("DB_URL")
@@ -172,7 +174,7 @@ def test_a_new_outcome_rewrites_its_source_only(engine, monkeypatch):
     "trust_score = 0.9", "trust_score = NULL", "hit_count = 7", "miss_count = NULL", "avg_lead_time_hours = 1.5",
 ])
 def test_a_value_another_step_overwrote_is_put_back(engine, monkeypatch, change):
-    """The actor sync writes trust_score before each propagation, so this happens every cycle."""
+    """Until 2026-12-29 the actor sync did this to every scored source, every cycle."""
     _run(monkeypatch, engine)
     with engine.begin() as conn:
         conn.execute(text(f"UPDATE signal_sources SET {change} WHERE id = 5"))
@@ -221,3 +223,183 @@ def test_the_read_limit_does_not_outlive_the_read(engine, monkeypatch):
     _run(monkeypatch, engine)
     with engine.connect() as conn:
         assert conn.execute(text("SHOW statement_timeout")).scalar() == default
+
+
+# ── The actor sync: only sources without a computed trust, in short transactions ──
+
+# What main ran until 2026-12-29, one statement over the whole table.
+_OLD_SYNC = """
+    UPDATE signal_sources ss SET trust_score = a.trust_score FROM actors a
+    WHERE LOWER(ss.source_id) = LOWER(a.name) AND a.trust_score IS NOT NULL
+      AND a.trust_score != COALESCE(ss.trust_score, 0.5)"""
+
+
+@pytest.fixture
+def actors(engine):
+    """``a`` is a scored source with an actor; Jane Doe and Shared Name have no graded outcome."""
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE actors (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                                 influence_score NUMERIC, trust_score NUMERIC)"""))
+        for row in [("a", "A", 0.9, 0.9), ("jane_doe", "Jane Doe", 0.5, 0.73),
+                    ("shared_1", "Shared Name", 0.2, 0.31), ("shared_2", "SHARED name", 0.8, 0.62),
+                    ("shared_3", "Shared Name", 0.8, 0.44), ("no_score", "never-scored", 0.5, None)]:
+            conn.execute(text("INSERT INTO actors VALUES (:i, :n, :f, :t)"),
+                         dict(zip("inft", row)))
+    _add(engine, "insider", "JANE DOE", ["PENDING"] * 120)
+    _add(engine, "insider", "Shared Name", ["PENDING"] * 3)
+    return engine
+
+
+def _cycle(monkeypatch, engine, day=DAY):
+    """Propagation, then the sync, as ``run_trust_cycle`` runs them. Returns the sync's UPDATE sizes."""
+    result, _ = _run(monkeypatch, engine, day)
+    return result, _sync(engine, result)
+
+
+def _sync(engine, result, incomplete=None, **kwargs):
+    updates: list[int] = []
+
+    def after(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE"):
+            updates.append(cursor.rowcount)
+
+    event.listen(engine, "after_cursor_execute", after)
+    try:
+        done = bridge.sync_actor_trust_to_signal_sources(
+            engine, scored_sources={ts._trust_source_key(s) for s in result["sources"]}, **kwargs)
+    finally:
+        event.remove(engine, "after_cursor_execute", after)
+    assert done["rows"] == sum(updates)
+    assert (done["incomplete"] or "").startswith(incomplete or "") and bool(done["incomplete"]) is bool(incomplete)
+    return updates
+
+
+def _trust(engine):
+    return {(r["source_type"], r["source_id"], i): float(r["trust_score"]) for i, r in _rows(engine).items()}
+
+
+def test_the_sync_leaves_scored_sources_alone_and_writes_in_short_batches(actors, monkeypatch):
+    result, updates = _cycle(monkeypatch, actors)
+    computed = {s["source_id"]: s["trust_score"] for s in result["sources"]}
+    held = {}
+    for (_, source_id, _), score in _trust(actors).items():
+        held.setdefault(source_id, set()).add(score)
+    assert held["a"] == {computed["a"]} != {0.9}, "the computed trust, not the actor's"
+    assert held["JANE DOE"] == {0.73}
+    assert held["Shared Name"] == {0.62}, "most influential, then lowest id"
+    assert held["never-scored"] == {0.5}
+    assert updates == [50, 50, 20, 3]
+
+
+def test_a_repeated_cycle_writes_nothing(actors, monkeypatch):
+    _cycle(monkeypatch, actors)
+    before = _rows(actors)
+    result, _ = _run(monkeypatch, actors)
+    assert sum(s["propagated_rows"] for s in result["sources"]) == 0, "nothing overwrote the scored rows"
+    assert _sync(actors, result) == []
+    assert _rows(actors) == before, "same row versions"
+
+
+def test_the_end_state_is_the_one_the_old_order_left(actors, monkeypatch):
+    """Old: sync everything, then propagate. A name that one actor has ends the same."""
+    with actors.begin() as conn:
+        conn.execute(text("DELETE FROM actors WHERE id IN ('shared_1', 'shared_2')"))
+        conn.execute(text("CREATE TABLE start AS SELECT * FROM signal_sources"))
+        conn.execute(text(_OLD_SYNC))
+    _run(monkeypatch, actors)
+    old = _trust(actors)
+    with actors.begin() as conn:
+        conn.execute(text("UPDATE signal_sources s SET trust_score = t.trust_score, hit_count = t.hit_count, "
+                          "miss_count = t.miss_count, avg_lead_time_hours = t.avg_lead_time_hours "
+                          "FROM start t WHERE t.id = s.id"))
+    _cycle(monkeypatch, actors)
+    assert _trust(actors) == old
+
+
+def test_a_score_with_more_digits_than_a_float_is_stored_once(actors, monkeypatch):
+    with actors.begin() as conn:
+        conn.execute(text("UPDATE actors SET trust_score = 2.0 / 3 WHERE id = 'jane_doe'"))
+    result, updates = _cycle(monkeypatch, actors)
+    assert sum(updates) == 123
+    assert _sync(actors, result) == []
+
+
+def test_a_stopped_sync_carries_on_next_time(actors, monkeypatch):
+    result, _ = _run(monkeypatch, actors)
+    left = iter([True, True, False])
+    stopped = _sync(actors, result, incomplete="no time left", should_continue=lambda: next(left))
+    assert stopped == [50]
+    # The first page holds its score by now, so only the rest is written.
+    assert _sync(actors, result, should_continue=lambda: True) == [0, 50, 20, 3]
+
+
+def test_no_time_left_reads_nothing(actors, monkeypatch):
+    result, _ = _run(monkeypatch, actors)
+    statements = []
+    event.listen(actors, "after_cursor_execute", lambda c, cur, sql, *a: statements.append(sql))
+    assert _sync(actors, result, incomplete="no time left", should_continue=lambda: False) == []
+    assert statements == []
+
+
+def test_committed_rows_are_counted_when_a_later_page_is_cancelled(actors, monkeypatch):
+    result, _ = _run(monkeypatch, actors)
+    page = bridge._sync_page
+    calls = []
+
+    def second_page_is_cancelled(engine, *args):
+        calls.append(args)
+        if len(calls) == 2:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT set_config('statement_timeout', '20', true)"))
+                conn.execute(text("SELECT pg_sleep(5)"))
+        return page(engine, *args)
+
+    monkeypatch.setattr(bridge, "_sync_page", second_page_is_cancelled)
+    assert _sync(actors, result, incomplete="OperationalError") == [50]
+    assert sorted(_trust(actors).values()).count(0.73) == 50
+    monkeypatch.setattr(bridge, "_sync_page", page)
+    assert sum(_sync(actors, result)) == 73
+    assert _sync(actors, result) == []
+
+
+# ── _ensure_tables: a reader that finds everything takes no table lock ──
+
+
+@contextmanager
+def _trust_tables():
+    """An empty schema with the trust tables, made by ``_ensure_tables`` itself."""
+    admin = create_engine(_DB_URL)
+    name = "trust_ddl_" + uuid.uuid4().hex[:12]
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{name}"'))
+    engine = create_engine(_DB_URL, connect_args={"options": f"-csearch_path={name} -clock_timeout=500"})
+    try:
+        ts._ensure_tables(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{name}" CASCADE'))
+        admin.dispose()
+
+
+def test_the_dashboard_read_does_not_wait_for_an_open_write():
+    """CREATE INDEX IF NOT EXISTS waited here even though the index exists."""
+    with _trust_tables() as engine, engine.connect() as writer:
+        writer.execute(text("LOCK TABLE signal_sources IN ROW EXCLUSIVE MODE"))  # any open UPDATE
+        assert ts.load_trust_scores_cached(engine) is None
+        with pytest.raises(Exception, match="lock timeout"), engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS idx_signal_sources_pending "
+                              "ON signal_sources (outcome, signal_date)"))
+
+
+def test_a_missing_index_is_still_created():
+    with _trust_tables() as engine:
+        with engine.begin() as conn:
+            assert ts._missing_trust_relations(conn) == []
+            conn.execute(text("DROP INDEX idx_stsc_updated_at"))
+            assert ts._missing_trust_relations(conn) == ["idx_stsc_updated_at"]
+        ts._ensure_tables(engine)
+        with engine.connect() as conn:
+            assert ts._missing_trust_relations(conn) == []

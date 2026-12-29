@@ -168,6 +168,7 @@ INSIDER_BUYER_TICKERS_SQL = """
 # after their removal is needed for breadth, and a long-dead symbol would be
 # fetched every day for nothing.
 SP500_MEMBERSHIP_PATH = Path(__file__).resolve().parents[1] / "config" / "sp500_membership.json"
+FORWARD_TESTS_DIR = Path(__file__).resolve().parents[1] / "docs" / "research" / "move-size"
 # Calendar days fetched before a ticker's first member date: at least 200
 # sessions, the longest trailing window true_breadth uses (pct_above_200ma).
 SP500_WARMUP_DAYS = 300
@@ -995,6 +996,25 @@ class TiingoPuller(BasePuller):
         return [w.ticker for w in windows if w.current and is_tiingo_equity(w.ticker)]
 
     @staticmethod
+    def forward_test_tickers(today: date | None = None, folder: Path | None = None) -> list[str]:
+        """Names a registered forward test still needs prices for (docs/research/move-size/forward-*.json).
+
+        A test counts every name it registered to its verdict day, also one
+        that leaves the index meanwhile and so drops out of
+        :meth:`sp500_tickers`. No database. Never raises; a missing or
+        malformed file adds nothing and warns.
+        """
+        out: set[str] = set()
+        for path in sorted((folder or FORWARD_TESTS_DIR).glob("forward-*.json")):
+            try:
+                doc = json.loads(path.read_text())
+                if (today or datetime.now(_ET).date()) <= date.fromisoformat(doc["verdict_on"]):
+                    out.update([*doc["etfs"], *doc["stocks"]])
+            except Exception as exc:  # noqa: BLE001 -- graceful degradation
+                log.warning("Tiingo: forward test {p} unavailable: {e}", p=path.name, e=str(exc))
+        return sorted(t for t in out if is_tiingo_equity(t))
+
+    @staticmethod
     def default_tickers(db_engine: Engine | None = None) -> list[str]:
         """YF_TICKER_LIST ∪ the current S&P 500 members ∪ every sector-map
         ETF/actor ticker ∪ the oracle, active-hypothesis and insider-buyer
@@ -1031,6 +1051,7 @@ class TiingoPuller(BasePuller):
 
         all_tickers = set(YF_TICKER_LIST)
         all_tickers.update(TiingoPuller.sp500_tickers())
+        all_tickers.update(TiingoPuller.forward_test_tickers())
         if db_engine is not None:
             all_tickers.update(TiingoPuller.oracle_tickers(db_engine))
             all_tickers.update(TiingoPuller.hypothesis_tickers(db_engine))

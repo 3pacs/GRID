@@ -59,16 +59,13 @@ ROUTES: dict[type[BaseContract], list[str]] = {
         "contracts.handlers.trade_outcomes.on_options_trade_outcome",
         "contracts.handlers.calibration.on_options_trade_outcome",
     ],
-    # SYNTH-B/C wave — offensive alpha fanout. The oracle_signals handler
-    # projects detector-emitted SignalFired contracts into signal_sources
-    # so _gather_signals_from_registry can consume them on the next cycle.
-    # The trust handler registers the signal into the Bayesian beta posterior
-    # tracking table so its outcome can be deposited later.
-    # The journal handler mirrors high-strength signals into
-    # ``decision_journal`` as provisional rows.
+    # SYNTH-B/C wave — detector signals. The journal handler mirrors
+    # high-strength signals into ``decision_journal`` as provisional rows.
+    # Nothing here writes ``signal_sources``, which feeds Oracle and the trust
+    # scorer: no detector that emits SignalFired is shown to predict anything.
+    # Two handlers that tried to (oracle_signals and trust) fail on the live
+    # table's columns and were removed 2026-12-29. A type needs a passed test before it gets one.
     SignalFired: [
-        "contracts.handlers.oracle_signals.on_signal_fired",
-        "contracts.handlers.trust.on_signal_fired",
         "contracts.handlers.journal.on_signal_fired",
     ],
     # SYNTH-28 / SYNTH-32 closure — cross-reference anomalies feed the

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -475,7 +476,8 @@ class DrainControl:
     Jobs already claimed run to completion; nothing is cancelled. The status file
     is the drain receipt the deploy waits for before it restarts the worker: it
     reads ``drained`` only when a drain was requested and no claimed job is
-    still running. The coordinator's reaper retries a job at least once; it does
+    still running. A job whose result the coordinator has not recorded counts as
+    running (``report_result``). The coordinator's reaper retries a job at least once; it does
     not undo a handler that committed before its completion was reported, so a
     restart has to wait for completion rather than rely on the reaper.
 
@@ -610,71 +612,185 @@ COMPLETE_TIMEOUT_S = 90
 TERMINAL_JOB_STATES = frozenset({"COMPLETED", "FAILED", "VALID", "ASSIMILATED"})
 
 
-def job_already_recorded(coordinator, job_id):
-    """True when the coordinator already holds a terminal state for *job_id*.
+#: Longest wait between two attempts to start or report a job.
+RETRY_MAX_S = 15.0
 
-    Used after a failed ``/complete`` call: a read timeout or a 400 on retry
-    usually means the first report landed and the retry is redundant.
+#: How long to ask for a start before leaving the job for the reaper. It has not run yet, so
+#: running it later repeats nothing.
+START_GIVE_UP_S = 600.0
+
+#: Answers that say this result will never be accepted. Everything else (no answer, 5xx, 429, a
+#: sign-in refusal) can pass, so the result is kept and sent again.
+RESULT_REFUSED = frozenset({400, 413, 422})
+
+
+def _instant(value):
+    """A ``dispatched_at`` text as an instant; None when it is missing, unreadable or has no offset."""
+    text = str(value or "")
+    try:
+        at = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    return at if at.utcoffset() is not None else None
+
+
+def claim_status(coordinator, job, worker_id):
+    """Where the coordinator has *job* now, judged against this worker's claim of it.
+
+    ``started`` / ``claimed``: still this claim's, IN_PROGRESS / DISPATCHED. ``closed``: this
+    claim's job is in a terminal state, which does not say that its result is in. ``lost``:
+    requeued, cancelled, gone, or claimed again since, also by this worker (``dispatched_at`` is
+    stamped at every claim). ``unknown``: no answer, or one that does not say whose claim it is.
     """
     try:
-        r = requests.get(f"{coordinator}/jobs/{job_id}", timeout=10, **COORDINATOR_AUTH)
+        r = requests.get(f"{coordinator}/jobs/{job['id']}", timeout=10, **COORDINATOR_AUTH)
+        if r.status_code == 404:
+            return "lost"
         r.raise_for_status()
-        state = str((r.json() or {}).get("state", "")).upper()
-        return state in TERMINAL_JOB_STATES
+        now = r.json()
+        state = str(now["state"]).upper()
+        if state in ("CREATED", "QUEUED", "CANCELLED"):
+            return "lost"
+        holder, held_since = now["assigned_worker"], _instant(now["dispatched_at"])
     except Exception as exc:  # noqa: BLE001 — best-effort probe
-        log.debug("Could not read job #{j} state: {e}", j=job_id, e=exc)
-        return False
+        log.debug("Could not read job #{j} state: {e}", j=job["id"], e=exc)
+        return "unknown"
+    if held_since is None:
+        return "unknown"
+    if holder != worker_id or held_since != _instant(job.get("dispatched_at")):
+        return "lost"
+    if state in TERMINAL_JOB_STATES:
+        return "closed"
+    return {"IN_PROGRESS": "started", "DISPATCHED": "claimed"}.get(state, "unknown")
 
 
-def run_claimed_job(job, coordinator, worker_id):
+def _retry_wait(attempt):
+    # The exponent is bounded first: 2.0 ** 1024 raises, about four hours into an outage.
+    time.sleep(min(2.0 ** min(attempt - 1, 10), RETRY_MAX_S))
+
+
+def start_claimed_job(job, coordinator, worker_id):
+    """Have the coordinator record the job as started; False when it must not be run.
+
+    A result is only accepted from IN_PROGRESS, so a job run without a recorded start cannot be
+    reported: it is requeued and runs again (2026-12-29, a coordinator restart just after a claim).
+    ``claimed_at`` names the claim: the coordinator refuses a start for an earlier one (409). It
+    always returns one with a claim. Without it the calls would go out unchecked, as an older
+    worker's do, so such a job is not run.
+    """
     job_id = job["id"]
+    if _instant(job.get("dispatched_at")) is None:
+        log.error("Job #{j} came without a readable claim time ({t!r}); not run, left for the reaper",
+                  j=job_id, t=job.get("dispatched_at"))
+        return False
+    deadline = time.monotonic() + START_GIVE_UP_S
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            r = requests.post(f"{coordinator}/jobs/{job_id}/start",
+                              params={"worker_id": worker_id, "claimed_at": job.get("dispatched_at")},
+                              timeout=10, **COORDINATOR_AUTH)
+            r.raise_for_status()
+            return True
+        except Exception as exc:
+            log.warning("Failed to mark job #{j} as started, attempt {a}: {e}", j=job_id, a=attempt, e=exc)
+        status = claim_status(coordinator, job, worker_id)
+        if status == "started":
+            return True  # it was recorded; only the response was lost
+        if status in ("lost", "closed"):
+            log.warning("Job #{j} is no longer this worker's; not running it", j=job_id)
+            return False
+        if time.monotonic() >= deadline:
+            log.error("Job #{j} could not be started in {s:.0f}s; not run, left for the reaper",
+                      j=job_id, s=START_GIVE_UP_S)
+            return False
+        _retry_wait(attempt)
 
-    try:
-        requests.post(f"{coordinator}/jobs/{job_id}/start",
-                      params={"worker_id": worker_id}, timeout=10, **COORDINATOR_AUTH)
-    except Exception as exc:
-        log.warning("Failed to mark job #{j} as started: {e}", j=job_id, e=exc)
 
-    start_time = time.time()
-    result = execute_job(job, coordinator)
-    elapsed_ms = int((time.time() - start_time) * 1000)
+def _result_payload(job, worker_id, output=None, metrics=None, error=None):
+    return {"job_id": job["id"], "worker_id": worker_id, "claimed_at": job.get("dispatched_at"),
+            "output": output or {}, "metrics": metrics or {}, "error": error}
 
-    output = result.get("output", {})
-    metrics = result.get("metrics", {})
-    metrics["compute_time_ms"] = elapsed_ms
-    error = result.get("error")
 
-    payload = {
-        "job_id": job_id,
-        "worker_id": worker_id,
-        "output": output,
-        "metrics": metrics,
-        "error": error,
-    }
-    reported = False
-    for attempt in range(1, 4):
+def _unrecordable(job, worker_id, reason):
+    return _result_payload(job, worker_id,
+                           error=f"job ran, but its result could not be recorded: {str(reason)[:500]}")
+
+
+def report_result(job, coordinator, worker_id, payload):
+    """Report a job that ran until the coordinator has its result; False when the claim was lost.
+
+    It does not give up while the job is still this worker's: the job counts as active until this
+    returns, so a drain waits for it and the deploy does not restart the worker over a result
+    that would be lost and run again. Only ``/complete`` itself says a result is in: sent again,
+    it acknowledges one it already has. A result the coordinator says it can never accept is
+    recorded as a failure instead: the job ran and must not run again.
+    """
+    job_id = job["id"]
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             r = requests.post(f"{coordinator}/jobs/{job_id}/complete", json=payload,
                               timeout=COMPLETE_TIMEOUT_S, **COORDINATOR_AUTH)
             r.raise_for_status()
-            reported = True
-            break
+            return True
         except Exception as exc:
-            if job_already_recorded(coordinator, job_id):
-                log.info("Job #{id} result already recorded by coordinator (attempt {a}: {e})",
-                         id=job_id, a=attempt, e=exc)
-                reported = True
-                break
-            level = log.warning if attempt < 3 else log.error
-            level("Failed to report result for job #{id} attempt {a}: {e}",
-                  id=job_id, a=attempt, e=exc)
-            time.sleep(min(attempt * 2, 5))
+            error = exc
+        refused = getattr(getattr(error, "response", None), "status_code", None) in RESULT_REFUSED
+        status = claim_status(coordinator, job, worker_id)
+        if status == "closed" and refused:
+            log.error("Job #{id} ran, but was closed without its result: {e}", id=job_id, e=error)
+            return False
+        if status == "lost":
+            log.error("Job #{id} ran, but its claim was lost before its result was recorded; "
+                      "it may run again: {e}", id=job_id, e=error)
+            return False
+        log.warning("Failed to report result for job #{id} attempt {a}: {e}", id=job_id, a=attempt, e=error)
+        if status == "claimed":
+            # The coordinator lost the start (a database crash can): record it again, not a failure.
+            start_claimed_job(job, coordinator, worker_id)
+        elif refused and status == "started":
+            log.error("Job #{id} ran, but its result was refused; recording a failure: {e}", id=job_id, e=error)
+            payload = _unrecordable(job, worker_id, error)
+        _retry_wait(attempt)
 
-    if error:
-        log.warning("Job #{id} failed: {e}", id=job_id, e=error)
+
+def _run_to_payload(job, coordinator, worker_id):
+    """Run the job; its result, or why there is none, as a payload that can be sent.
+
+    Nothing escapes: an exception here would drop a job that ran without reporting it. So a handler
+    that exits, a malformed result and one JSON cannot carry (NaN) all come back as failures.
+    """
+    start_time = time.time()
+    try:
+        result = execute_job(job, coordinator)
+    except BaseException as exc:  # noqa: BLE001 — a job thread: SystemExit and CancelledError included
+        result = {"error": f"{type(exc).__name__}: {exc}"}
+    elapsed_ms = int((time.time() - start_time) * 1000)
+    try:
+        output, metrics, error = (result.get(k) for k in ("output", "metrics", "error"))
+        if output and not isinstance(output, dict):
+            raise TypeError(f"output is a {type(output).__name__}, not a dict")
+        error = str(error) if error else None
+        payload = _result_payload(job, worker_id, output, {**(metrics or {}), "compute_time_ms": elapsed_ms}, error)
+        json.dumps(payload, allow_nan=False)
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        return _unrecordable(job, worker_id, f"{type(exc).__name__}: {exc}")
+
+
+def run_claimed_job(job, coordinator, worker_id):
+    """Start, run and report one job. True once the coordinator has its result."""
+    if not start_claimed_job(job, coordinator, worker_id):
+        return False
+    payload = _run_to_payload(job, coordinator, worker_id)
+    reported = report_result(job, coordinator, worker_id, payload)
+    if payload["error"]:
+        log.warning("Job #{id} failed: {e}", id=job["id"], e=payload["error"])
     elif reported:
-        log.info("Job #{id} completed in {ms}ms", id=job_id, ms=elapsed_ms)
-
+        log.info("Job #{id} completed in {ms}ms", id=job["id"], ms=payload["metrics"]["compute_time_ms"])
     return reported
 
 

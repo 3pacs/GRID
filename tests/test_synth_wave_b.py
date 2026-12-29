@@ -1,7 +1,6 @@
 """Tests for SYNTH Wave B handler wiring (SYNTH-24..33).
 
-Covers the new ``contracts.handlers.oracle_signals`` module, the new
-``SignalFired`` route in ``contracts.router.ROUTES``, the anti-signal
+Covers the ``SignalFired`` route in ``contracts.router.ROUTES``, the anti-signal
 extensions on ``oracle.engine.OracleEngine`` (cross-lens supply shocks,
 regulatory threats), the sector-health routing helper, and the new
 ``SIGNAL_TRUST_DELTA``/``SIGNAL_HALF_LIFE_DAYS``/``EVALUATION_WINDOWS``
@@ -23,52 +22,6 @@ from contracts.router import ROUTES, resolve_handler
 from contracts.schemas import SignalFired
 
 
-# ── Fixtures ───────────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def holder_signal() -> SignalFired:
-    return SignalFired(
-        producer_module="intelligence.holder_deal_overlap",
-        correlation_id=uuid4(),
-        signal_id=uuid4(),
-        source="holder_deal_overlap:VanguardGroup",
-        signal_type="holder_overlap",
-        strength=1.0,
-        ticker="AAPL",
-        actor_hint="Vanguard Group Inc",
-        raw_row_ids=[],
-    )
-
-
-@pytest.fixture
-def fundamental_signal() -> SignalFired:
-    return SignalFired(
-        producer_module="intelligence.fundamental_divergence",
-        correlation_id=uuid4(),
-        signal_id=uuid4(),
-        source="fundamental_divergence:Technology",
-        signal_type="fundamental_divergence",
-        strength=-0.6,  # short_candidate
-        ticker="NVDA",
-        raw_row_ids=[],
-    )
-
-
-@pytest.fixture
-def unrelated_signal() -> SignalFired:
-    return SignalFired(
-        producer_module="intelligence.other",
-        correlation_id=uuid4(),
-        signal_id=uuid4(),
-        source="other",
-        signal_type="something_else",
-        strength=1.0,
-        ticker="AAPL",
-        raw_row_ids=[],
-    )
-
-
 # ── 1. Router integrity (SignalFired route registered) ───────────────────
 
 
@@ -77,79 +30,44 @@ class TestRouterIntegrity:
         assert SignalFired in ROUTES
         paths = ROUTES[SignalFired]
         assert paths, "SignalFired must have at least one handler"
-        assert "contracts.handlers.oracle_signals.on_signal_fired" in paths
+
+    def test_signal_fired_reaches_only_the_journal(self):
+        """``signal_sources`` feeds Oracle and the trust scorer. No detector that
+        emits SignalFired has passed a test, so none may be routed there. Give a
+        type its own reviewed route once it has."""
+        assert ROUTES[SignalFired] == ["contracts.handlers.journal.on_signal_fired"]
+
+    @pytest.mark.parametrize("signal_type", [
+        "holder_overlap", "fundamental_divergence", "contagion_ranked_impact",
+        "chokepoint_crossing", "contagion_trigger",
+    ])
+    @pytest.mark.parametrize("strength", [0.95, -0.95])
+    def test_no_routed_handler_writes_signal_sources(self, signal_type, strength):
+        engine = MagicMock()
+        conn = engine.begin.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.return_value = (17,)
+        evt = SignalFired(
+            producer_module="intelligence.test",
+            correlation_id=uuid4(),
+            signal_id=uuid4(),
+            source=f"test:{signal_type}",
+            signal_type=signal_type,
+            strength=strength,
+            ticker="XOM",
+            raw_row_ids=[],
+        )
+        for path in ROUTES[SignalFired]:
+            resolve_handler(path)(evt, engine=engine)
+        sql = [str(c.args[0]) for c in conn.execute.call_args_list]
+        assert not any("signal_sources" in statement for statement in sql)
+        # The journal keeps its row for every type that is not quarantined.
+        written = any("INSERT INTO decision_journal" in statement for statement in sql)
+        assert written == (signal_type != "fundamental_divergence")
 
     def test_all_wave_b_handlers_resolve(self):
         for path in ROUTES[SignalFired]:
             handler = resolve_handler(path)
             assert callable(handler), f"{path} is not callable"
-
-
-# ── 2. oracle_signals handler ────────────────────────────────────────────
-
-
-class TestOracleSignalsHandler:
-    def test_handler_routes_holder_overlap(self, holder_signal, mock_engine):
-        from contracts.handlers import oracle_signals
-
-        oracle_signals.on_signal_fired(holder_signal, engine=mock_engine)
-
-        # engine.begin() should have been used and exactly one insert issued
-        assert mock_engine.begin.called
-        conn = mock_engine.begin.return_value.__enter__.return_value
-        assert conn.execute.call_count == 1
-        args, kwargs = conn.execute.call_args
-        params = args[1] if len(args) > 1 else kwargs
-        assert params["st"] == "holder_overlap"
-        assert params["t"] == "AAPL"
-        assert params["d"] == "BUY"
-        assert params["p"] == pytest.approx(1.0)
-
-    def test_handler_quarantines_fundamental_divergence_replay(
-        self, fundamental_signal,
-    ):
-        from contracts.handlers import oracle_signals
-
-        engine = MagicMock()
-        oracle_signals.on_signal_fired(fundamental_signal, engine=engine)
-
-        engine.begin.assert_not_called()
-        engine.connect.assert_not_called()
-
-    def test_handler_ignores_unrelated_types(
-        self, unrelated_signal, mock_engine,
-    ):
-        from contracts.handlers import oracle_signals
-
-        oracle_signals.on_signal_fired(unrelated_signal, engine=mock_engine)
-
-        # No DB writes for types this handler does not own.
-        assert not mock_engine.begin.called
-
-    def test_handler_swallows_db_errors(self, holder_signal, mock_engine):
-        from contracts.handlers import oracle_signals
-
-        conn = mock_engine.begin.return_value.__enter__.return_value
-        conn.execute.side_effect = RuntimeError("boom")
-
-        # Must not raise — dispatcher relies on that guarantee.
-        oracle_signals.on_signal_fired(holder_signal, engine=mock_engine)
-
-    def test_handler_skips_zero_strength(self, mock_engine):
-        from contracts.handlers import oracle_signals
-
-        evt = SignalFired(
-            producer_module="intelligence.holder_deal_overlap",
-            correlation_id=uuid4(),
-            signal_id=uuid4(),
-            source="x",
-            signal_type="holder_overlap",
-            strength=0.0,
-            ticker="AAPL",
-            raw_row_ids=[],
-        )
-        oracle_signals.on_signal_fired(evt, engine=mock_engine)
-        assert not mock_engine.begin.called
 
 
 # ── 3. Oracle anti-signal extensions ──────────────────────────────────────
@@ -454,7 +372,7 @@ class TestHolderOverlapEmit:
             narrative="",
         )
 
-        _emit_holder_overlap_signal(row)
+        assert _emit_holder_overlap_signal(row) == 2
 
         assert len(captured) == 2  # one per leg
         assert {c.signal_type for c in captured} == {"holder_overlap"}

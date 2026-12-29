@@ -89,7 +89,7 @@ def test_record_reports_both_variables_from_the_declared_sources(engine) -> None
     _seed(engine)
     _seed_tlt(engine)
     st = M.compute_market_state(engine, AS_OF, calendar=CAL).to_dict()
-    assert st["rule"] == "market-state/7"
+    assert st["rule"] == "market-state/8"
     vrp, sb = st["variables"]["variance_risk_premium"], st["variables"]["stock_bond_corr"]
     assert vrp["status"] == "ok" and sb["status"] == "ok"
     assert vrp["group"] == "volatility" and sb["group"] == "cross_asset"
@@ -112,8 +112,7 @@ def test_a_tlt_close_pulled_after_as_of_never_changes_the_record(engine) -> None
     assert json.dumps(before, sort_keys=True) == json.dumps(after, sort_keys=True)
 
 
-def test_breadth_is_listed_pending_and_max_age_covers_the_new_variables() -> None:
-    assert "breadth" in M.PENDING and "breadth" not in M.VAR_NAMES
+def test_max_age_covers_the_new_variables() -> None:
     assert M.MAX_AGE["variance_risk_premium"].unit == "sessions"
     assert M.MAX_AGE["stock_bond_corr"].limit == 2
     assert M.SOURCES[M.TREASURY_PRICE] == "TIINGO" and M.TREASURY_PRICE in M.LAGS
