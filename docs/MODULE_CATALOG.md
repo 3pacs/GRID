@@ -480,7 +480,7 @@ Pydantic request/response models:
 ### Outputs & Logging
 - `outputs/llm_logger.py` — Timestamped markdown logger
 - `outputs/insight_scanner.py` — Periodic LLM insight scanner
-- `server_log/git_sink.py` — Loguru sink to git-tracked JSONL
+- `server_log/git_sink.py` — Loguru sink to a local JSONL file
 - `server_log/inbox.py` — Operator inbox (git-based comms)
 - `server_log/sanitizer.py` — Sanitize logs (scrub secrets)
 
