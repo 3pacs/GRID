@@ -136,6 +136,12 @@ def pytest_runtest_logfinish(nodeid, location):
     _leftover.current_test = _leftover.OUTSIDE
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    with _leftover.fixture_setup(fixturedef.scope, request.node.nodeid):
+        return (yield)
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
     _leftover.diverted.update(getattr(node, "workeroutput", {}).get("leftover_output", {}))

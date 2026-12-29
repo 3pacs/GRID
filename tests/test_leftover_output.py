@@ -1,5 +1,6 @@
 """Output from a thread that an earlier test left running stays out of capsys (tests/leftover_output.py)."""
 import json
+import queue
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -82,3 +83,49 @@ def test_a_pooled_worker_belongs_to_whoever_submitted_the_work(monkeypatch, caps
 def test_the_summary_names_the_test_that_left_the_thread():
     assert leftover_output.summary_lines({"tests/test_a.py::test_b": 3}) == [
         "    3 write(s) from a thread left by tests/test_a.py::test_b"]
+
+
+@pytest.fixture(scope="module")
+def shared_worker():
+    """One queue-driven worker for the whole module, started by whichever test asks first."""
+    requests: queue.Queue = queue.Queue()
+
+    def serve():
+        while (request := requests.get()) is not None:
+            text, done = request
+            print(text)
+            done.set()
+
+    worker = threading.Thread(target=serve, daemon=True)
+    worker.start()
+
+    def ask(text):
+        done = threading.Event()
+        requests.put((text, done))
+        assert done.wait(10)
+
+    yield ask
+    requests.put(None)
+    worker.join(10)
+
+
+@pytest.mark.parametrize("turn", ["first", "second"])
+def test_a_worker_shared_by_a_module_fixture_is_captured_in_every_test(shared_worker, capsys, turn):
+    shared_worker(f"for the {turn} test")
+    assert capsys.readouterr().out == f"for the {turn} test\n"
+
+
+@pytest.mark.parametrize(("scope", "nodeid", "inside", "outside"), [
+    ("module", "tests/test_a.py", "tests/test_a.py::test_x", "tests/test_ab.py::test_x"),
+    ("class", "tests/test_a.py::TestA", "tests/test_a.py::TestA::test_x", "tests/test_a.py::test_x"),
+    ("package", "tests/contracts", "tests/contracts/test_a.py::test_x", "tests/test_a.py::test_x"),
+    ("session", "", "tests/test_a.py::test_x", None),
+])
+def test_a_shared_thread_belongs_to_its_fixtures_scope_only(monkeypatch, scope, nodeid, inside, outside):
+    with leftover_output.fixture_setup(scope, nodeid):
+        shared = leftover_output.owner()
+    monkeypatch.setattr(leftover_output, "current_test", inside)
+    assert leftover_output._is_current(shared)
+    if outside is not None:
+        monkeypatch.setattr(leftover_output, "current_test", outside)
+        assert not leftover_output._is_current(shared)
