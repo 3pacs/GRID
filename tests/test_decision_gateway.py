@@ -117,17 +117,31 @@ def test_the_pattern_check_reads_the_calls_own_direction_and_horizon(
 
     days = [date(2024, 1, 1) + timedelta(days=15 * i) for i in range(50)]   # windows don't meet
     vector = tuple([0.5] * pl.STATE_VECTOR_DIM)
-    monkeypatch.setattr(pl, "build_state_vector", lambda e, d: pl.MarketStateVector(
+    monkeypatch.setattr(pl, "build_state_vector", lambda inputs, d: pl.MarketStateVector(
         as_of=d, vector=vector, feature_names=(), coverage=1.0))
-    monkeypatch.setattr(pl, "query_historical_states", lambda e, **kw: [(d, vector) for d in days])
+    monkeypatch.setattr(pl, "query_historical_states", lambda inputs, d: [(day, vector) for day in days])
     # Only the call's horizon carries the outcome; the others say the opposite.
-    monkeypatch.setattr(pl, "read_forward_returns", lambda e, t, dates, horizons, *, as_of: {
+    monkeypatch.setattr(pl, "read_forward_returns", lambda e, t, dates, horizons, *, as_of_ts: {
         d: {h: pl.ForwardWindow(r if h == 14 else -r, d + timedelta(days=h)) for h in horizons}
         for d, r in zip(days, returns_pct)})
     _report, confidence, error = dg._run_pattern_library(
         MagicMock(), "NVDA", direction=direction, horizon_days=14)
     assert error is None
     assert combine_verdict("medium", confidence, "robust", 0.95)[0] == verdict
+
+
+@pytest.mark.parametrize("engine", [None, MagicMock()], ids=["no-database", "unreadable"])
+def test_past_patterns_without_data_leave_the_call_alone(engine):
+    """Missing data is in the report. As a stage error it would force no_trade."""
+    from intelligence import decision_gateway as dg
+
+    report, confidence, error = dg._run_pattern_library(
+        engine, "NVDA", direction="bullish", horizon_days=14)
+    assert error is None
+    assert report.no_estimate_reason == "only 0 of 12 market inputs have data"
+    verdict, reasons = combine_verdict("medium", confidence, "robust", 0.95)
+    assert verdict == "medium"
+    assert "pattern evidence unavailable" in reasons[0]
 
 
 def test_the_gateway_hands_the_call_to_the_pattern_check(monkeypatch):

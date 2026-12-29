@@ -501,6 +501,34 @@ item: items 4 and 5 were installed on 2026-12-15 and 2026-12-16, and item 6 (the
 - **Morning check** (proposed, NOT installed): `grid-d1-morning-check`, 07:00 New York time on weekdays, checks the previous
   session's D1 runs, reading only, and texts through `/home/grid/bin/push-anik` on red. Not a producer. Timers doc §11.
 
+## S&P 500 member list refresh (host timer)
+
+GRID #1311. Templates `deploy/systemd/grid-sp500-membership.{service,timer}.template`; NOT installed until the
+operator installs them (the service template's header has the lines). Rule and readers:
+`docs/reference/MARKET_STATE_RECORD.md`, "Member file".
+
+| Unit (`.service` + `.timer`) | Runs | When (UTC) |
+|---|---|---|
+| `grid-sp500-membership` | `scripts/build_sp500_membership.py --runtime` | 21:05 and 22:35, every day |
+
+- **What it does.** Two public downloads: the member-list change history and the current list of members. Only
+  when the current list equals the history's last member set does it append any new change and move
+  `checked_through` to today in the runtime file named by `GRID_SP500_MEMBERSHIP_PATH`. No database, no provider
+  key. It never writes the committed `config/sp500_membership.json`, and refuses a path in a release tree, the
+  releases directory or a checkout.
+- **How it runs.** `User=grid`, from `/data/grid_v4/grid_release`, on `grid_venv-314` (named in the unit, so there
+  is no `py314.conf` drop-in). `GRID_SP500_MEMBERSHIP_PATH` goes in the repo `.env`, which the market-state units
+  read too: the same line turns the refresh on and points breadth at its file.
+- **Reading the result.** `journalctl -u grid-sp500-membership.service -n 5`: one JSON line per run with `outcome`
+  (`written`, `already_current`, `source_unreachable`, `source_refused`, `unconfirmed`, `not_configured`,
+  `committed_unreadable`, `write_failed`). Exit 0 for the first two; 2, 3, 4 or 5 otherwise, and the runtime file
+  is then left as it was. `unconfirmed` (5) means the two sources name different members: the line lists the names
+  on each side, and the checked day stays where it was until a run finds them equal. Several such days in a row
+  mean one source has stopped being kept up; breadth then reads `stale`, which is the honest answer. The next
+  market-state record shows which file breadth read: `source_lineage.member_panel.membership.origin`.
+- **Stop.** `sudo systemctl disable --now grid-sp500-membership.timer`. Blank the setting to send breadth back to
+  the committed file.
+
 ## Cron Jobs
 
 Installed via `bash scripts/setup_cron.sh`:
