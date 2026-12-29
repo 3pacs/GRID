@@ -910,26 +910,26 @@ def build_pattern_match_report(
     # 5. What the analogs leave for this call, at its own horizon, counting
     #    only windows that don't overlap
     independent = independent_returns(nearest, windows, own_horizon)
-    confidence = 0.0
     reason: str | None = None
     if query_state.coverage < MIN_STATE_COVERAGE:
         have = STATE_VECTOR_DIM - len(missing)
         reason = f"only {have} of {STATE_VECTOR_DIM} market inputs have data"
     elif price_problem is not None:
         reason = price_problem
-    else:
-        confidence = confidence_signal_from_base_rates(
-            {own_horizon: compute_base_rate(independent, threshold_pct, own_horizon)},
-            horizon=own_horizon,
-            direction=direction,
+    usable = (
+        {own_horizon: compute_base_rate(independent, threshold_pct, own_horizon)}
+        if reason is None
+        else {}
+    )
+    signal = confidence_signal_from_base_rates(
+        usable, horizon=own_horizon, direction=direction)
+    if reason is None and signal == 0.0:
+        reason = (
+            f"{len(independent)} separate past windows, and at least "
+            f"{MIN_ANALOGS_FOR_BASE_RATE} must have moved"
+            if str(direction or "").strip().lower() in ("bullish", "bearish")
+            else "the call has no direction"
         )
-        if confidence == 0.0:
-            reason = (
-                f"{len(independent)} separate past windows, and at least "
-                f"{MIN_ANALOGS_FOR_BASE_RATE} must have moved"
-                if str(direction or "").strip().lower() in ("bullish", "bearish")
-                else "the call has no direction"
-            )
 
     return PatternMatchReport(
         ticker=ticker,
@@ -938,7 +938,7 @@ def build_pattern_match_report(
         analog_count=len(analog_records),
         top_k_analogs=tuple(analog_records),
         base_rates=base_rates,
-        confidence_signal=confidence,
+        confidence_signal=signal,
         generated_at=datetime.now(timezone.utc).isoformat(),
         direction=direction,
         horizon_days=own_horizon,
