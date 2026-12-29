@@ -697,10 +697,6 @@ def test_sentiment_yf_reads_ignore_intraday_incomplete_and_match_market_briefing
     assert "VIX/VIX3M spot term-structure slope" in vts.detail
     assert "inverted" in vts.detail
 
-    fg = sentiment_scorer._score_fear_greed(engine)
-    expected_fg = 100 - (26.0 - 10) * (100 / 30)
-    assert fg.raw_value == pytest.approx(expected_fg)
-
     mom = sentiment_scorer._score_momentum(engine)
     # Nov 19 close (5680) vs 5 sessions earlier Nov 12 (5780) -> negative, NOT +14% from 6500 intraday.
     assert mom.raw_value < 0.0
@@ -727,7 +723,6 @@ def test_sentiment_yf_reads_fail_closed_when_only_intraday_exists(monkeypatch):
     )
 
     assert sentiment_scorer._score_volatility(engine).detail == "No VIX data available"
-    assert sentiment_scorer._score_fear_greed(engine).detail == "No data available"
 
 
 # ── Follow-up Defect 1: _score_trend with < 200 vs >= 200 policy sessions ─

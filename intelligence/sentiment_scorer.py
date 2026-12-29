@@ -40,7 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
-from store.observations import read_daily_policy_n, read_latest, read_window
+from store.observations import read_daily_policy_n, read_latest, read_window, read_window_known_at
 from store.options_provenance import VISIBLE_DAILY_SIGNALS, visible_sql
 
 _YF_DAILY_LOOKBACK_DAYS = 14
@@ -119,12 +119,43 @@ DEFAULT_WEIGHTS = {
     "regime": 0.06,            # Regime state from decision_journal
     "yield_curve": 0.05,       # 10Y-2Y spread direction
     "credit_spread": 0.05,     # HYG/LQD ratio (credit risk appetite)
-    # ── Sentiment & Social ──
-    "social_sentiment": 0.04,  # Reddit/Bluesky bull ratio
-    "fear_greed": 0.04,        # CNN Fear & Greed index proxy
     # ── Convergence ──
     "convergence": 0.04,       # Multi-source signal agreement
 }
+
+# Mood readings: shown beside the score, never part of it. No forward test has
+# shown that any of them predicts returns. Enforced in compute_sentiment by
+# name, because a stored sentiment_weights row written before this set existed
+# still carries weights for social_sentiment and fear_greed.
+MOOD_ONLY_COMPONENTS = frozenset({"social_sentiment", "fear_greed", "news_tone"})
+
+# Added to each mood detail, which the briefing prompt prints as it is.
+_MOOD_NOTE = "mood only: not part of the score, not a reason for it, not a forecast"
+
+# Which components may enter the score. Separate from weights_version, which only
+# counts learned weights: scores made under different policies are not comparable.
+COMPOSITE_POLICY = "mood-excluded-20261229"
+
+# Average text tone per ticker, each already in [-1, 1], one row per UTC fetch
+# day, written by ingestion/social_sentiment.py. Stocks and SPY only: crypto
+# posts are not stock-market mood.
+_SOCIAL_SOURCE = "SocialSentiment"
+_SOCIAL_TONE_SERIES = {
+    "Bluesky": "BSKY:{t}:finbert_compound",
+    "WallStreetBets": "TRADESTIE:wallstreetbets:{t}:sentiment_score",
+}
+# Feeds whose rows describe an earlier day than the fetch, and the payload key
+# that names it. Tradestie publishes finished US/Eastern days.
+_SOCIAL_DAY_KEYS = {"WallStreetBets": "tradestie_date"}
+_SOCIAL_TICKERS = (
+    "SPY", "NVDA", "AAPL", "MSFT", "GOOGL", "META", "AMZN", "TSLA", "AMD", "INTC", "AVGO",
+)
+_SOCIAL_MIN_TICKERS = 3
+_SOCIAL_MAX_AGE_DAYS = 2
+_REDDIT_DIRECTION_DAYS = 3
+_REDDIT_MIN_RECORDS = 5
+_FEAR_GREED_MAX_AGE_DAYS = 5   # covers a long weekend
+_NEWS_TONE_MAX_AGE_DAYS = 14   # the index is published weekly
 
 # Signal type → direction mapping
 BULLISH_SIGNALS = {"BUY", "CLUSTER_BUY", "UNUSUAL_BUY", "CONTRACT_AWARD"}
@@ -192,6 +223,7 @@ class SentimentResult:
             "context": self.context,
             "timestamp": self.timestamp,
             "weights_version": self.weights_version,
+            "composite_policy": COMPOSITE_POLICY,
         }
 
 
@@ -867,53 +899,189 @@ def _score_credit_spread(engine: Engine) -> SentimentComponent:
     return SentimentComponent(name="credit_spread", raw_value=0.0, score=0.0, weight=0.0, detail="No data available")
 
 
-def _score_social_sentiment(engine: Engine) -> SentimentComponent:
-    """Social media bull/bear ratio from source_accuracy or ingested sentiment."""
+def _abstain(name: str, reason: str, detail: str, obs_date: date | None = None) -> SentimentComponent:
+    return SentimentComponent(
+        name=name, raw_value=0.0, score=0.0, weight=0.0, detail=detail, abstain_reason=reason,
+        obs_date=obs_date.isoformat() if obs_date else None,
+    )
+
+
+def _utc_today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _described_day(conn: Any, row_id: int | None, key: str) -> date | None:
+    """The day a stored row describes, from its own payload; None when it does not say."""
+    payload = conn.execute(
+        text("SELECT raw_payload FROM raw_series WHERE id = :id AND pull_status = 'SUCCESS'"), {"id": row_id},
+    ).scalar()
     try:
-        with engine.connect() as conn:
-            # Check for recent social signals
-            rows = conn.execute(text(
-                "SELECT signal_type, COUNT(*) FROM signal_sources "
-                "WHERE source_type IN ('social', 'reddit', 'bluesky') "
-                "AND signal_date >= CURRENT_DATE - 3 "
-                "GROUP BY signal_type"
-            )).fetchall()
-            buys = sum(r[1] for r in rows if r[0] in BULLISH_SIGNALS)
-            sells = sum(r[1] for r in rows if r[0] in BEARISH_SIGNALS)
-            total = buys + sells
-            if total >= 5:
-                ratio = buys / total
-                score = (ratio - 0.5) * 2
-                return SentimentComponent(
-                    name="social_sentiment", raw_value=ratio, score=max(-1.0, min(1.0, score)), weight=0.0,
-                    detail=f"Social: {buys} bullish, {sells} bearish, ratio={ratio:.0%}",
-                )
-    except Exception as e:
-        log.debug("Social sentiment scoring failed: {e}", e=e)
-    return SentimentComponent(name="social_sentiment", raw_value=0.0, score=0.0, weight=0.0, detail="No data available")
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        return date.fromisoformat(payload[key])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _social_tone(conn: Any, pattern: str, day_key: str | None, today: date) -> tuple[float, int, date] | None:
+    """(mean tone, tickers, day described) of the newest day in one feed, or None.
+
+    One day only, so tickers read on different days are never averaged together.
+    Freshness is judged on the day described, which can be earlier than the
+    fetch day in ``obs_date``. A row that should name its day and does not is
+    left out.
+    """
+    newest: list[tuple[date, float]] = []
+    for t in _SOCIAL_TICKERS:
+        rows = read_window_known_at(
+            conn, pattern.format(t=t), source=_SOCIAL_SOURCE, as_of=today, lag=None,
+            start=today - timedelta(days=_SOCIAL_MAX_AGE_DAYS), id_tiebreak=True,
+        )
+        if not rows or not -1.0 <= rows[-1].value <= 1.0:
+            continue
+        described = rows[-1].obs_date if day_key is None else _described_day(conn, rows[-1].row_id, day_key)
+        if described is not None and 0 <= (today - described).days <= _SOCIAL_MAX_AGE_DAYS:
+            newest.append((described, rows[-1].value))
+    if not newest:
+        return None
+    day = max(d for d, _ in newest)
+    tones = [v for d, v in newest if d == day]
+    if len(tones) < _SOCIAL_MIN_TICKERS:
+        return None
+    return sum(tones) / len(tones), len(tones), day
+
+
+def _reddit_direction(conn: Any, today: date) -> tuple[float, str, date] | None:
+    """(net direction, detail, newest date) of tracked Reddit calls, or None.
+
+    ingestion/altdata/smart_money.py stores these as signal_type HEAT_SPIKE with
+    the direction inside signal_value. Its unique key keeps one row per author,
+    ticker and day, so this counts those records, not distinct posts.
+    """
+    rows = conn.execute(text(
+        "SELECT signal_value, signal_date FROM signal_sources "
+        "WHERE source_type = 'social' AND signal_type = 'HEAT_SPIKE' "
+        "AND signal_date >= :cutoff AND signal_date <= :today"
+    ), {"cutoff": today - timedelta(days=_REDDIT_DIRECTION_DAYS), "today": today}).fetchall()
+    bull = bear = 0
+    newest: date | None = None
+    for value, signal_date in rows:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                continue
+        if not isinstance(value, dict) or value.get("platform") != "reddit":
+            continue
+        direction = value.get("direction")
+        if direction not in ("BULLISH", "BEARISH"):
+            continue
+        bull += direction == "BULLISH"
+        bear += direction == "BEARISH"
+        day = signal_date if isinstance(signal_date, date) else date.fromisoformat(str(signal_date)[:10])
+        newest = day if newest is None else max(newest, day)
+    if newest is None or bull + bear < _REDDIT_MIN_RECORDS:
+        return None
+    detail = f"tracked Reddit author-ticker-days: {bull} bullish, {bear} bearish"
+    return (bull - bear) / (bull + bear), detail, newest
+
+
+def _score_social_sentiment(engine: Engine) -> SentimentComponent:
+    """Mood of public posts: the plain mean of every social feed with a recent reading.
+
+    Each feed is read on its own connection, so one that fails is named in the
+    detail and the others still count.
+    """
+    name = "social_sentiment"
+    today = _utc_today()
+
+    def tone_reader(feed: str, pattern: str) -> Any:
+        def read(conn: Any) -> tuple[float, str, date] | None:
+            tone = _social_tone(conn, pattern, _SOCIAL_DAY_KEYS.get(feed), today)
+            return None if tone is None else (tone[0], f"{feed} tone={tone[0]:+.2f} over {tone[1]} tickers", tone[2])
+        return read
+
+    readers = {feed: tone_reader(feed, pattern) for feed, pattern in _SOCIAL_TONE_SERIES.items()}
+    readers["Reddit"] = lambda conn: _reddit_direction(conn, today)
+
+    readings: list[tuple[float, str, date]] = []
+    failed: list[str] = []
+    for feed, read in readers.items():
+        try:
+            with engine.connect() as conn:
+                reading = read(conn)
+        except Exception as e:
+            log.warning("Social mood: {f} read failed: {e}", f=feed, e=e)
+            failed.append(feed)
+            continue
+        if reading is not None:
+            readings.append(reading)
+    if not readings:
+        if failed:
+            return _abstain(name, "read_failed", f"Read failed for {', '.join(failed)}; no social reading available")
+        return _abstain(name, "no_recent_social_reading", "No recent social reading available")
+    mean = sum(r[0] for r in readings) / len(readings)
+    detail = "; ".join(f"{r[1]} ({r[2]})" for r in readings)
+    if failed:
+        detail += f"; read failed for {', '.join(failed)}"
+    return SentimentComponent(
+        name=name, raw_value=mean, score=mean, weight=0.0,
+        detail=detail, obs_date=min(r[2] for r in readings).isoformat(),
+    )
 
 
 def _score_fear_greed(engine: Engine) -> SentimentComponent:
-    """Fear & Greed proxy from VIX + put/call + breadth composite."""
-    # This is a synthetic indicator combining other signals
-    # We compute it from existing data rather than external API
+    """The stored CNN Fear & Greed Index. Unknown when missing or stale, never rebuilt from VIX."""
+    name = "fear_greed"
     try:
+        today = _utc_today()
         with engine.connect() as conn:
-            vix_obs = _latest_daily_close(conn, "YF:^VIX:close")
-            if vix_obs:
-                vix_val = vix_obs.value
-                # Simple fear/greed: VIX < 15 = extreme greed, > 30 = extreme fear
-                fg_score = max(0, min(100, 100 - (vix_val - 10) * (100 / 30)))
-                # Map 0-100 to [-1, +1]: 50 = neutral
-                score = (fg_score - 50) / 50
-                label = "extreme fear" if fg_score < 20 else "fear" if fg_score < 40 else "neutral" if fg_score < 60 else "greed" if fg_score < 80 else "extreme greed"
-                return SentimentComponent(
-                    name="fear_greed", raw_value=fg_score, score=max(-1.0, min(1.0, score)), weight=0.0,
-                    detail=f"Fear/Greed proxy={fg_score:.0f}/100 ({label}, VIX as of {vix_obs.obs_date})",
-                )
+            obs = read_latest(conn, "feargreed.cnn_value", source="Fear_Greed", as_of=today)
     except Exception as e:
-        log.debug("Fear/greed scoring failed: {e}", e=e)
-    return SentimentComponent(name="fear_greed", raw_value=0.0, score=0.0, weight=0.0, detail="No data available")
+        log.warning("Fear & Greed read failed: {e}", e=e)
+        return _abstain(name, "read_failed", "CNN Fear & Greed could not be read; no reading available")
+    if obs is None:
+        return _abstain(name, "missing_cnn_fear_greed", "No CNN Fear & Greed reading available")
+    if (today - obs.obs_date).days > _FEAR_GREED_MAX_AGE_DAYS:
+        return _abstain(
+            name, "stale_cnn_fear_greed",
+            f"CNN Fear & Greed last read {obs.obs_date}; no current reading available", obs.obs_date,
+        )
+    if not 0.0 <= obs.value <= 100.0:
+        return _abstain(
+            name, "invalid_cnn_fear_greed",
+            "CNN Fear & Greed is outside 0-100; no valid reading available", obs.obs_date,
+        )
+    return SentimentComponent(
+        name=name, raw_value=obs.value, score=(obs.value - 50.0) / 50.0, weight=0.0,
+        detail=f"CNN Fear & Greed={obs.value:.0f}/100 ({obs.obs_date})", obs_date=obs.obs_date.isoformat(),
+    )
+
+
+def _score_news_tone(engine: Engine) -> SentimentComponent:
+    """San Francisco Fed Daily News Sentiment Index: tone of economic news, not of public posts."""
+    name = "news_tone"
+    try:
+        today = _utc_today()
+        with engine.connect() as conn:
+            obs = read_latest(conn, "sffed.news_sentiment", source="SF_Fed_News_Sentiment", as_of=today)
+    except Exception as e:
+        log.warning("News tone read failed: {e}", e=e)
+        return _abstain(name, "read_failed", "News tone could not be read; no reading available")
+    if obs is None:
+        return _abstain(name, "missing_news_tone", "No San Francisco Fed news tone available")
+    if not math.isfinite(obs.value):
+        return _abstain(name, "invalid_news_tone", "San Francisco Fed news tone is not a number; no valid reading available")
+    if (today - obs.obs_date).days > _NEWS_TONE_MAX_AGE_DAYS:
+        return _abstain(
+            name, "stale_news_tone",
+            f"San Francisco Fed news tone last read {obs.obs_date}; no current reading available", obs.obs_date,
+        )
+    return SentimentComponent(
+        name=name, raw_value=obs.value, score=max(-1.0, min(1.0, obs.value)), weight=0.0,
+        detail=f"San Francisco Fed news sentiment={obs.value:+.2f} ({obs.obs_date})",
+        obs_date=obs.obs_date.isoformat(),
+    )
 
 
 def _score_convergence(engine: Engine) -> SentimentComponent:
@@ -968,18 +1136,23 @@ def compute_sentiment(engine: Engine) -> SentimentResult:
         _score_regime(engine),
         _score_yield_curve(engine),
         _score_credit_spread(engine),
-        # Sentiment & Social
-        _score_social_sentiment(engine),
-        _score_fear_greed(engine),
         # Convergence
         _score_convergence(engine),
+        # Mood only (MOOD_ONLY_COMPONENTS): shown, never weighted
+        _score_social_sentiment(engine),
+        _score_fear_greed(engine),
+        _score_news_tone(engine),
     ]
 
     # Apply weights: only components with a directional/valid reading participate.
-    # Abstained/unavailable components keep weight=0.0, and active weights are
+    # Mood-only and abstained/unavailable components keep weight=0.0, and active weights are
     # renormalized to sum to 1.0 so missing/unsigned proxies carry zero weight.
     active_raw: list[tuple[SentimentComponent, float]] = []
     for comp in components:
+        if comp.name in MOOD_ONLY_COMPONENTS:
+            comp.weight = 0.0
+            comp.detail = f"{comp.detail} [{_MOOD_NOTE}]"
+            continue
         if _is_unavailable_component(comp):
             comp.weight = 0.0
             continue
