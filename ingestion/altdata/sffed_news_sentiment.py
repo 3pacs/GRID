@@ -29,6 +29,7 @@ from typing import Any
 
 import requests
 from loguru import logger as log
+from sqlalchemy import text
 
 from ingestion.base import BasePuller, retry_on_failure
 
@@ -111,21 +112,30 @@ class SFFedNewsSentimentPuller(BasePuller):
         return resp.content.decode("utf-8")
 
     def pull_all(self) -> list[dict[str, Any]]:
-        """Fetch the full file and insert days that are new or whose value changed."""
-        now = datetime.now(timezone.utc)
-        try:
-            values = parse_csv(self._fetch(), now.date())
-            newest = max(values)
-            if (now.date() - newest).days > _FROZEN_AFTER_DAYS:
-                raise ValueError(f"file is frozen: newest day is {newest}")
-        except (requests.RequestException, OSError, ValueError) as exc:
-            log.warning("SF Fed news sentiment: {e}", e=str(exc))
-            return [{"feature": SERIES_ID, "status": "FAILED", "rows_inserted": 0, "error": str(exc)}]
+        """Fetch the full file and insert days that are new or whose value changed.
 
-        payload = {"source": _CREDIT, "source_url": _CSV_URL, "retrieved_at": now.isoformat()}
+        The fetch happens while this transaction holds the file lock, so runs
+        that overlap take turns: a run that waited fetches after the other one
+        committed, and an older copy can never be stored over a newer one.
+        """
         inserted = 0
         with self.engine.begin() as conn:
             self._file_advisory_lock(conn, SERIES_ID)
+            try:
+                body = self._fetch()
+                retrieved_at = datetime.now(timezone.utc)
+                values = parse_csv(body, retrieved_at.date())
+                newest = max(values)
+                if (retrieved_at.date() - newest).days > _FROZEN_AFTER_DAYS:
+                    raise ValueError(f"file is frozen: newest day is {newest}")
+            except (requests.RequestException, OSError, ValueError) as exc:
+                log.warning("SF Fed news sentiment: {e}", e=str(exc))
+                return [{"feature": SERIES_ID, "status": "FAILED", "rows_inserted": 0, "error": str(exc)}]
+
+            # The database clock now, not the transaction's start: the row must not
+            # look known during the lock wait or the download.
+            received_at = conn.execute(text("SELECT clock_timestamp()")).scalar()
+            payload = {"source": _CREDIT, "source_url": _CSV_URL, "retrieved_at": retrieved_at.isoformat()}
             stored = self._latest_stored_values(SERIES_ID, conn)
             for day, value in sorted(values.items()):
                 if stored.get(day) == value:
@@ -133,7 +143,7 @@ class SFFedNewsSentimentPuller(BasePuller):
                 result = self._insert_raw(
                     conn, SERIES_ID, day, value,
                     raw_payload={**payload, "revised_from": stored[day]} if day in stored else payload,
-                    return_result=True,
+                    return_result=True, received_at=received_at,
                 )
                 if result.rowcount != 1:
                     raise RuntimeError(f"insert of {day} reported {result.rowcount} rows")
