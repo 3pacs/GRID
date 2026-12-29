@@ -34,7 +34,8 @@
 # touched at all.
 #
 # One previous release is kept (<live_path>.releases/<previous label>) for
-# manual inspection or a manual rollback; older ones are pruned. After every
+# manual inspection or a manual rollback; older ones are pruned, for now only
+# those on deploy/release-prune-approved.txt (PRUNE_ONLY_APPROVED). After every
 # successful swap the release that WAS live is recorded at
 # <live_path>.releases/.previous-release (one absolute path, plain text) so
 # scripts/deploy_release_rollback.sh can repoint <live_path> back at it
@@ -423,6 +424,41 @@ protect_runtime_cgroup() {
     done <<< "$members"
   done <<< "$files"
 }
+# grid-gamma-time and grid-spy-band-flags exit on purpose once a swap repoints
+# the live path, and systemd starts them again five seconds later. In between,
+# systemd reports activating with the auto-restart substate (or, from 254,
+# auto-restart-queued), no main PID and no process. Reading that as ambiguous
+# stopped 93 of the 96 prunes of 2026-12-19..29, so old releases piled up.
+# The gap is safe only when the next run is known not to need an old release:
+# one of these two units, configured to start in the live path itself, with the
+# loaded command of its shipped template, no other command around it, and no
+# environment entry that names the release root. Anything else, and any query
+# that fails, keeps the old answer: ambiguous.
+UNIT_TEMPLATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
+PRUNE_LIST="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/release-prune-approved.txt"
+PRUNE_ONLY_APPROVED=1
+watcher_restart_gap_is_known() {
+  local unit="$1" workdir="$2" template expected loaded line starts=0
+  case "$unit" in
+    grid-gamma-time.service | grid-spy-band-flags.service) ;;
+    *) return 1 ;;
+  esac
+  [ "$workdir" = "$LIVE_PATH" ] || return 1
+  template="$UNIT_TEMPLATE_DIR/$unit.template"
+  [ -f "$template" ] || return 1
+  expected="$(sed -n 's/^ExecStart=//p' "$template")" || return 1
+  [ -n "$expected" ] && [[ "$expected" != *$'\n'* && "$expected" != *"$RELEASES_DIR"* ]] || return 1
+  loaded="$(systemctl show --property=ExecCondition,ExecStartPre,ExecStart,ExecStartPost,ExecStop,ExecStopPost,Environment -- "$unit")" || return 1
+  [[ "$loaded" != *"$RELEASES_DIR"* ]] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+      "ExecStart={ path=${expected%% *} ; argv[]=$expected ; "*) starts=$((starts + 1)) ;;
+      Environment=* | ExecCondition= | ExecStartPre= | ExecStartPost= | ExecStop= | ExecStopPost= | '') ;;
+      *) return 1 ;;
+    esac
+  done <<< "$loaded"
+  [ "$starts" = 1 ]
+}
 refresh_runtime_release_dirs() {
   [ "${test_only_skip_preservation:-0}" != 1 ] || return 0
   local installed loaded units unit details key value load pid workdir workdir_seen
@@ -505,6 +541,12 @@ refresh_runtime_release_dirs() {
     fi
     if [ -n "$cgroup" ] && [ "$cgroup" != "$actual_cgroup" ]; then
       protect_runtime_cgroup "$cgroup" "$unit declared" "$pid"
+    fi
+    # The two watchers that restart themselves after a swap are between two runs
+    # exactly while the prune below runs. See watcher_restart_gap_is_known.
+    if [ "$runtime_member_count" = 0 ] && [ "$pid" = 0 ] && [ "$state" = activating ] &&
+       [[ "$substate" =~ ^auto-restart(-queued)?$ ]] && watcher_restart_gap_is_known "$unit" "$workdir"; then
+      continue
     fi
     if [ "$runtime_member_count" = 0 ] && [ "$state" != inactive ] && [ "$state" != failed ]; then
       echo "ambiguous empty/inconsistent cgroup for $unit" >&2
@@ -659,6 +701,35 @@ if [ -n "$previous_target" ]; then
     exit 5
   fi
   mapfile -t all_releases <<< "$release_inventory"
+  # The owner approved one exact list of releases to delete (path, commit and
+  # tree). With PRUNE_ONLY_APPROVED=1 nothing else is ever deleted here, also when
+  # none of the list is left, and a listed release goes only while its checkout
+  # still is that commit and tree with no edited tracked file. A list that is
+  # missing, linked, empty, malformed or names a release twice deletes nothing.
+  # Clearing other unused releases again is a separate, reviewed change to 0.
+  declare -A approved_tree=()
+  only_approved="$PRUNE_ONLY_APPROVED"
+  # The older filesystem tests have no real releases to list.
+  [ "${test_only_skip_preservation:-0}" != 1 ] || only_approved=0
+  if [ "$only_approved" != 0 ]; then
+    if [ ! -f "$PRUNE_LIST" ] || [ -L "$PRUNE_LIST" ]; then
+      echo 'approved prune list missing or linked; refusing prune' >&2
+      exit 5
+    fi
+    while read -r sha tree extra || [ -n "$sha" ]; do
+      [[ "$sha" != '' && "$sha" != '#'* ]] || continue
+      if [[ ! "$sha $tree" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]] || [ -n "$extra" ] ||
+         [ -n "${approved_tree["$RELEASES_DIR/$sha"]:-}" ]; then
+        echo 'approved prune list malformed or repeats a release; refusing prune' >&2
+        exit 5
+      fi
+      approved_tree["$RELEASES_DIR/$sha"]="$tree"
+    done < "$PRUNE_LIST"
+    if [ "${#approved_tree[@]}" = 0 ]; then
+      echo 'approved prune list empty; refusing prune' >&2
+      exit 5
+    fi
+  fi
   kept=0
   for rel in "${all_releases[@]}"; do
     refresh_runtime_release_dirs
@@ -672,6 +743,18 @@ if [ -n "$previous_target" ]; then
            [ "${runtime_release_dirs[$rel]:-0}" = 1 ]; }; }; then
       kept=$((kept + 1))
       continue
+    fi
+    if [ "$only_approved" != 0 ]; then
+      if [ -z "${approved_tree[$rel]:-}" ]; then
+        echo "keeping $rel: not on the approved prune list" >&2
+        kept=$((kept + 1))
+        continue
+      fi
+      if ! (verify_preserved_checkout "approved prune" "$rel" "${rel##*/}" "${approved_tree[$rel]}"); then
+        echo "keeping $rel: not the release that was approved" >&2
+        kept=$((kept + 1))
+        continue
+      fi
     fi
     if [ "$kept" -ge "$KEEP_RELEASES" ]; then
       echo "pruning old release $rel" >&2
