@@ -257,7 +257,7 @@ def _cycle(monkeypatch, engine, day=DAY):
     return result, _sync(engine, result)
 
 
-def _sync(engine, result, **kwargs):
+def _sync(engine, result, incomplete=None, **kwargs):
     updates: list[int] = []
 
     def after(conn, cursor, statement, parameters, context, executemany):
@@ -266,11 +266,12 @@ def _sync(engine, result, **kwargs):
 
     event.listen(engine, "after_cursor_execute", after)
     try:
-        written = bridge.sync_actor_trust_to_signal_sources(
+        done = bridge.sync_actor_trust_to_signal_sources(
             engine, scored_sources={ts._trust_source_key(s) for s in result["sources"]}, **kwargs)
     finally:
         event.remove(engine, "after_cursor_execute", after)
-    assert written == sum(updates)
+    assert done["rows"] == sum(updates)
+    assert (done["incomplete"] or "").startswith(incomplete or "") and bool(done["incomplete"]) is bool(incomplete)
     return updates
 
 
@@ -326,9 +327,40 @@ def test_a_score_with_more_digits_than_a_float_is_stored_once(actors, monkeypatc
 
 def test_a_stopped_sync_carries_on_next_time(actors, monkeypatch):
     result, _ = _run(monkeypatch, actors)
-    left = iter([True, False])
-    assert _sync(actors, result, should_continue=lambda: next(left)) == [50]
-    assert _sync(actors, result, should_continue=lambda: True) == [50, 20, 3]
+    left = iter([True, True, False])
+    stopped = _sync(actors, result, incomplete="no time left", should_continue=lambda: next(left))
+    assert stopped == [50]
+    # The first page holds its score by now, so only the rest is written.
+    assert _sync(actors, result, should_continue=lambda: True) == [0, 50, 20, 3]
+
+
+def test_no_time_left_reads_nothing(actors, monkeypatch):
+    result, _ = _run(monkeypatch, actors)
+    statements = []
+    event.listen(actors, "after_cursor_execute", lambda c, cur, sql, *a: statements.append(sql))
+    assert _sync(actors, result, incomplete="no time left", should_continue=lambda: False) == []
+    assert statements == []
+
+
+def test_committed_rows_are_counted_when_a_later_page_is_cancelled(actors, monkeypatch):
+    result, _ = _run(monkeypatch, actors)
+    page = bridge._sync_page
+    calls = []
+
+    def second_page_is_cancelled(engine, *args):
+        calls.append(args)
+        if len(calls) == 2:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT set_config('statement_timeout', '20', true)"))
+                conn.execute(text("SELECT pg_sleep(5)"))
+        return page(engine, *args)
+
+    monkeypatch.setattr(bridge, "_sync_page", second_page_is_cancelled)
+    assert _sync(actors, result, incomplete="OperationalError") == [50]
+    assert sorted(_trust(actors).values()).count(0.73) == 50
+    monkeypatch.setattr(bridge, "_sync_page", page)
+    assert sum(_sync(actors, result)) == 73
+    assert _sync(actors, result) == []
 
 
 # ── _ensure_tables: a reader that finds everything takes no table lock ──

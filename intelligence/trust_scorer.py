@@ -2242,18 +2242,15 @@ def _sync_actor_trust(
     engine: Engine,
     scored: list[dict[str, Any]],
     should_continue: Callable[[], bool] | None = None,
-) -> int:
+) -> dict[str, Any]:
     """Give the rows of sources without a computed trust their actor's score."""
-    try:
-        from intelligence.actor_signal_bridge import sync_actor_trust_to_signal_sources
-        return sync_actor_trust_to_signal_sources(
-            engine,
-            scored_sources={_trust_source_key(s) for s in scored},
-            should_continue=should_continue,
-        )
-    except Exception as exc:  # noqa: BLE001 -- the computed scores are already stored
-        log.warning("Actor trust sync stopped: {e}", e=str(exc)[:300])
-        return 0
+    from intelligence.actor_signal_bridge import sync_actor_trust_to_signal_sources
+
+    return sync_actor_trust_to_signal_sources(
+        engine,
+        scored_sources={_trust_source_key(s) for s in scored},
+        should_continue=should_continue,
+    )
 
 
 def run_trust_cycle(
@@ -2296,7 +2293,8 @@ def run_trust_cycle(
     With neither argument the cycle runs to completion in one call.
 
     Returns:
-        dict with scoring, trust_update, convergence, report and complete.
+        dict with scoring, trust_update, convergence, report, complete, and the
+        actor sync's committed rows and, when it stopped early, why.
     """
     if progress is None:
         progress = {}
@@ -2362,7 +2360,7 @@ def run_trust_cycle(
     report_input = {"sources": ranked if ranked is not None else trust_update.get("sources", [])}
 
     # 3. Actor scores for the sources without a computed trust
-    actor_sync_count = _sync_actor_trust(engine, report_input["sources"], should_continue)
+    actor_sync = _sync_actor_trust(engine, report_input["sources"], should_continue)
 
     # 4. Detect convergence
     convergence = detect_convergence(engine)
@@ -2378,7 +2376,8 @@ def run_trust_cycle(
         "trust_update": trust_update,
         "convergence": convergence,
         "convergence_count": len(convergence),
-        "actor_trust_synced": actor_sync_count,
+        "actor_trust_synced": actor_sync["rows"],
+        "actor_trust_sync_incomplete": actor_sync["incomplete"],
         "report": report,
     }
     sources_total = len(report_input["sources"])

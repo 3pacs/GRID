@@ -260,7 +260,8 @@ def _stub_scorer(monkeypatch, n_sources: int = 5) -> dict[str, list]:
                         lambda engine: calls["forward"].append(1) or {"skipped": "off"})
     monkeypatch.setattr(ts, "_sync_actor_trust",
                         lambda engine, scored, should_continue=None: calls["actor"].append(
-                            sorted(s["source_id"] for s in scored)) or calls["order"].append("actor") or 4)
+                            sorted(s["source_id"] for s in scored)) or calls["order"].append("actor")
+                        or {"rows": 4, "incomplete": None})
     monkeypatch.setattr(ts, "compute_trust_scores", lambda engine: {
         "sources": [dict(s) for s in ranked], "total": len(ranked), "outcome_basis": "legacy"})
 
@@ -326,8 +327,10 @@ def test_a_failed_actor_sync_does_not_cost_the_cycle_its_report(monkeypatch):
     real = ts._sync_actor_trust
     _stub_scorer(monkeypatch)
     monkeypatch.setattr(ts, "_sync_actor_trust", real)
-    monkeypatch.setattr("intelligence.actor_signal_bridge.sync_actor_trust_to_signal_sources",
-                        MagicMock(side_effect=RuntimeError("db went away")))
-    result = ts.run_trust_cycle(object())
+    engine = MagicMock()
+    engine.connect.side_effect = RuntimeError("db went away")
+    result = ts.run_trust_cycle(engine)
     assert result["complete"] is True and result["actor_trust_synced"] == 0
+    assert result["actor_trust_sync_incomplete"] == "RuntimeError: db went away"
     assert "Total tracked sources: 5" in result["report"]
+    assert ho._trust_cycle_summary(result)["actor_trust_sync_incomplete"]

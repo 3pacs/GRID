@@ -5,3 +5,4 @@
   - End state: unchanged for scored sources and for a name one actor has. For a name several actors share, the most influential actor's score is stored (then lowest id) instead of whichever row the join met.
   - Verified: `tests/test_trust_propagation_skip_pg.py` on PostgreSQL 16 (12 new cases), the trust-cycle tests, and old against new on 60,000 made-up rows (in the pull request).
   - Left after a deploy: compare the log lines "Actor trust sync" and "Trust propagation" over a repeat cycle, and confirm the dashboard's trust section has no error.
+  - After the review of 31026401: the sync checks the time left before its first read and before each page, reads and writes a page of 50 in one bounded transaction, and returns the committed rows with the reason when it stops early (`actor_trust_sync_incomplete`, also in the Hermes summary).
