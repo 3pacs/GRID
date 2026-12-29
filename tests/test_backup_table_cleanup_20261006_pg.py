@@ -454,7 +454,7 @@ def test_a_column_named_like_the_row_alias_is_refused_and_a_column_named_t_is_fi
 def test_a_failed_connection_leaves_no_partial_directory(out_dir, capsys):
     from sqlalchemy import create_engine
 
-    dead = create_engine("postgresql://nobody:nothing@127.0.0.1:1/none")
+    dead = create_engine("postgresql://nobody:x@127.0.0.1:1/none")
     with pytest.raises(Exception):  # noqa: B017, PT011
         cleanup.cmd_backup(dead, out_dir)
     assert list(out_dir.parent.iterdir()) == []
