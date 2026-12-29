@@ -1402,6 +1402,7 @@ class OracleEngine:
         """
         try:
             from oracle.model_factory import ModelFactory
+            from oracle.vote_size import signed_vote_size
             factory = ModelFactory(self.engine)
             raw = factory.get_signals_for_model(
                 model.name, datetime.now(timezone.utc), ticker=ticker,
@@ -1412,7 +1413,7 @@ class OracleEngine:
             signals = []
             for s in raw:
                 direction = s.get("direction", "neutral")
-                z = float(s.get("z_score") or s.get("value") or 0)
+                z = signed_vote_size(s)
                 conf = float(s.get("confidence", 0.5))
                 name = s.get("source_module", "unknown")
                 family = name.split(":")[1] if ":" in name else name
@@ -3255,14 +3256,10 @@ class EnsemblePredictor:
 
     @staticmethod
     def _vote_p_up(direction: str, confidence: float) -> float:
-        """Map a head's (direction, confidence) into signed P(up) in [0, 1]."""
-        c = max(0.0, min(1.0, float(confidence)))
-        d = (direction or "").strip().lower()
-        if d == "bullish":
-            return c
-        if d == "bearish":
-            return 1.0 - c
-        return 0.5
+        """P(up) for one head's vote (``oracle.vote_probability.vote_p_up``)."""
+        from oracle.vote_probability import vote_p_up
+
+        return vote_p_up(direction, confidence)
 
     @staticmethod
     def _damp_edge(confidence: float, multiplier: float) -> float:

@@ -281,9 +281,10 @@ def test_two_simultaneous_pull_ticker_calls_never_write_two_success_rows(
 
     import ingestion.tiingo_pull as tp
 
-    rounds = 8
+    sessions = (3, 4, 5, 6, 7, 10, 11, 12)    # August 2026, no weekend: pull_ticker drops closed days
+    rounds = len(sessions)
     payloads = {
-        r: [{"date": f"2026-08-{r + 1:02d}T00:00:00.000Z", "open": 1.0 + r, "high": 2.0 + r,
+        r: [{"date": f"2026-08-{sessions[r]:02d}T00:00:00.000Z", "open": 1.0 + r, "high": 2.0 + r,
              "low": 0.5 + r, "close": 1.5 + r, "volume": 100 + r, "adjClose": 1.5 + r}]
         for r in range(rounds)
     }

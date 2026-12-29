@@ -95,7 +95,7 @@ class SignalScorecard:
     signal_source: str
     horizon_days: int
     scored_count: int
-    running_brier: float
+    running_brier: float | None  # None: no usable score stored (not a perfect 0.0)
     running_ece: float
     hit_rate: float
     last_updated: datetime | None
@@ -108,7 +108,9 @@ class SignalScorecard:
             "signal_source": self.signal_source,
             "horizon_days": self.horizon_days,
             "scored_count": self.scored_count,
-            "running_brier": round(self.running_brier, 6),
+            "running_brier": (
+                round(self.running_brier, 6) if self.running_brier is not None else None
+            ),
             "running_ece": round(self.running_ece, 6),
             "hit_rate": round(self.hit_rate, 4),
             "last_updated": (
@@ -255,8 +257,22 @@ def record_scored_prediction(
 # ── Conviction weighter ───────────────────────────────────────────────────
 
 
+def brier_or_none(value: Any) -> float | None:
+    """A stored Brier score, or None when it is missing or not a possible score.
+
+    A Brier score lies in [0, 1] and lower is better, so reading a missing one
+    as 0.0 turns "never measured" into "perfect". NaN did the same: it falls
+    through every comparison in ``compute_conviction_weight``.
+    """
+    try:
+        brier = float(value)
+    except (TypeError, ValueError):
+        return None
+    return brier if math.isfinite(brier) and 0.0 <= brier <= 1.0 else None
+
+
 def compute_conviction_weight(
-    running_brier: float,
+    running_brier: float | None,
     scored_count: int,
     *,
     weight_sum: float | None = None,
@@ -265,6 +281,7 @@ def compute_conviction_weight(
 
     Rules (hard-coded, deterministic):
 
+    - No usable Brier (``brier_or_none``) → 1.0 (neutral — never measured)
     - Below MIN_CALIBRATED_SAMPLES → 1.0 (neutral — insufficient history)
     - When ``weight_sum`` (Σw) is provided and below MIN_EFFECTIVE_WEIGHT_SUM
       (5.0) → 1.0 (neutral — insufficient effective sample weight)
@@ -274,7 +291,8 @@ def compute_conviction_weight(
 
     Pure function — no engine required.
     """
-    if scored_count < MIN_CALIBRATED_SAMPLES:
+    running_brier = brier_or_none(running_brier)
+    if running_brier is None or scored_count < MIN_CALIBRATED_SAMPLES:
         return 1.0
     if weight_sum is not None and (
         not math.isfinite(weight_sum)
@@ -315,12 +333,12 @@ def _row_to_scorecard(row: Any) -> SignalScorecard:
     source = row[0]
     horizon = int(row[1])
     count = int(row[2] or 0)
-    brier = float(row[3] or 0.0)
+    brier = brier_or_none(row[3])
     ece = float(row[4] or 0.0)
     hits = int(row[5] or 0)
     last_updated = row[6]
     hit_rate = (hits / count) if count > 0 else 0.0
-    is_calibrated = count >= MIN_CALIBRATED_SAMPLES
+    is_calibrated = brier is not None and count >= MIN_CALIBRATED_SAMPLES
     conviction = (
         compute_conviction_weight(brier, count)
         if is_calibrated

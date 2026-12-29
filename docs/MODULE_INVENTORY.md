@@ -1888,7 +1888,7 @@ The modules below are still on disk, so they keep their entries, but they do not
 
 #### `ingestion/altdata/sec_13f_live.py` — 1012 LOC
 **Docstring:** Live SEC 13F-HR ingestor for the ``institutional_holdings`` table.
-**Functions:** `CusipTickerMap`, `parse_infotable_xml`, `LatestFiling`, `list_recent_13f_filings`, `find_latest_13f`, `fetch_infotable`, `FilerResult`, `SEC13FLiveIngestor`, `run`
+**Functions:** `CusipTickerMap`, `LatestFiling`, `list_recent_13f_filings`, `find_latest_13f`, `FilerResult`, `SEC13FLiveIngestor`, `run`
 **Reads:** `__future__`, `csv`, `dataclasses`, `datetime`, `db`, `edgar`, `glob`, `ingestion`, `loguru`, `os`, `requests`, `sqlalchemy`, `threading`, `time`, `typing`, `xml`
 **Imported by:** `ingestion/scheduler.py`
 

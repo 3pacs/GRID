@@ -45,11 +45,6 @@ def edgar(monkeypatch):
     fake.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, {**PEER_A, **PEER_B}))
     monkeypatch.setattr(live.requests, "get", fake.get)
     monkeypatch.setattr(live.time, "sleep", lambda *_a: None)
-
-    def unavailable(_filing):
-        raise RuntimeError("edgartools is not used in this test")
-
-    monkeypatch.setattr(live, "_fetch_infotable_edgartools", unavailable)
     return fake
 
 
@@ -99,6 +94,32 @@ def test_a_position_listed_on_both_counts_once(engine, edgar):
     _amend(edgar, "A-0N", {**PEER_A, **ROOT}, "NEW HOLDINGS")
     _run(engine)
     assert _stored(engine)[s.PEER_A][:2] == (500, 50_000)
+
+
+def test_one_filing_of_an_amended_quarter_can_have_values_and_the_other_not(engine, edgar):
+    """The original's value per share contradicts its date. The supplement's does not."""
+    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}
+    edgar.filings[s.CIK_ALPHA].clear()
+    edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
+    _amend(edgar, "A-0N", {"FXMORE001": ("MORE CORP", 90_000, 1_000)}, "NEW HOLDINGS")
+
+    cusips = live.CusipTickerMap(data_dirs=[])
+    cusips._map = {c: c[2:] for c in (*book, "FXMORE001")}
+    (result,) = live.SEC13FLiveIngestor(engine=engine, cusip_map=cusips).run(filers=[FILER])
+    assert (result.status, result.withheld) == ("ok", [])
+    assert result.unpriced == [f"{REPORT}: 12 of 13 rows (A-0N)"]
+    stored = _stored(engine)
+    assert stored.pop("MORE001")[:2] == (1_000, 90_000)
+    assert {row[:2] for row in stored.values()} == {(1_000, None)}
+
+
+def test_a_position_on_both_filings_is_not_merged_when_one_has_no_value(engine, edgar):
+    book = {f"FXBOOK{i:03d}": (f"BOOK {i} CORP", 40 + i, 1_000) for i in range(12)}
+    edgar.filings[s.CIK_ALPHA].clear()
+    edgar.add(s.CIK_ALPHA, s.Filing("A-0", FILED, REPORT, book))
+    _amend(edgar, "A-0N", {"FXBOOK000": ("BOOK 0 CORP", 40_000, 1_000)}, "NEW HOLDINGS")
+    result = _run(engine)
+    assert result.status == "withheld" and "listed differently" in result.withheld[0]
 
 
 @pytest.mark.parametrize(("kind", "holdings", "knobs", "reason"), [

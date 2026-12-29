@@ -866,7 +866,36 @@ def fara_from_signal_sources(frame: pd.DataFrame, spec: SourceSpec, observed_at:
 MAX_QUARTER_GAP_DAYS = 100
 
 
-def thirteen_f_changes(holdings: pd.DataFrame) -> tuple[pd.DataFrame, Counter]:
+def _correction_times(corrections: pd.DataFrame | None) -> dict[tuple[str, Any, str], datetime]:
+    """``(filer, quarter, security) -> when the position was corrected here``, the latest per key."""
+    out: dict[tuple[str, Any, str], datetime] = {}
+    if corrections is None or corrections.empty:
+        return out
+    c = _keyed_holdings(corrections)
+    for filer, report, security, at in zip(c["filer"], c["report_date"], c["security"], c["corrected_at"]):
+        key, when = (filer, report, security), R.to_utc(at)
+        if when is None:
+            raise ValueError(f"13F correction without a time: {key}")
+        out[key] = max(when, out.get(key, when))
+    return out
+
+
+def _keyed_holdings(holdings: pd.DataFrame) -> pd.DataFrame:
+    """A copy with ``filer`` and ``security``, the two identities a change is keyed by."""
+    h = holdings.copy()
+    h["report_date"] = pd.to_datetime(h["report_date"]).dt.date
+    h["filer"] = h["cik"].map(lambda v: f"cik:{int(str(v).strip())}" if v is not None and str(v).strip().isdigit()
+                              else None)
+    h["filer"] = h["filer"].fillna("name:" + R.name_tokens_series(h["holder_name"]))
+    h["security"] = h["cusip"].astype("string").str.strip().str.upper()
+    h["security"] = ("cusip:" + h["security"]).where(h["security"].notna() & (h["security"] != ""),
+                                                    "tkr:" + R.normalize_ticker_series(h["ticker"]).fillna("?"))
+    return h
+
+
+def thirteen_f_changes(
+    holdings: pd.DataFrame, corrections: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, Counter]:
     """``institutional_holdings`` -> one event per (filer, security, quarter) position change.
 
     A change needs the filer's previous *filed* quarter (at most
@@ -877,27 +906,29 @@ def thirteen_f_changes(holdings: pd.DataFrame) -> tuple[pd.DataFrame, Counter]:
     amendment, so a row's ``filed_date`` always belongs to its current
     content; rows without one are dropped (``created_at`` is not a valid
     bound for an overwritable row).
+
+    ``corrections`` names the positions a replacement of stored quarters
+    changed, added or removed (``ingestion/altdata/replace_13f_holdings.py``),
+    with the time. The filing date does not cover those: the filing was public,
+    but GRID held another version of it. A change that rests on one, in either
+    quarter, is known from the correction on (basis ``first_seen``).
     """
     skips: Counter = Counter()
     src = "sec_13f"
+    corrected = _correction_times(corrections)
     if holdings.empty:
         return empty_candidates(), skips
-    h = holdings.copy()
-    h["report_date"] = pd.to_datetime(h["report_date"]).dt.date
+    h = _keyed_holdings(holdings)
     h["filed"] = pd.to_datetime(h["filed_date"], errors="coerce").dt.date
     no_filed = h["filed"].isna()
     skips[f"{src}:no_filed_date"] += int(no_filed.sum())
     h = h[~no_filed.to_numpy()]
-    h["filer"] = h["cik"].map(lambda v: f"cik:{int(str(v).strip())}" if v is not None and str(v).strip().isdigit()
-                              else None)
-    h["filer"] = h["filer"].fillna("name:" + R.name_tokens_series(h["holder_name"]))
-    h["security"] = h["cusip"].astype("string").str.strip().str.upper()
-    h["security"] = ("cusip:" + h["security"]).where(h["security"].notna() & (h["security"] != ""),
-                                                    "tkr:" + R.normalize_ticker_series(h["ticker"]).fillna("?"))
     h["shares"] = pd.to_numeric(h["shares_held"], errors="coerce").fillna(0.0)
     h["value"] = pd.to_numeric(h["value_usd"], errors="coerce")
     h = h.groupby(["filer", "security", "report_date"], as_index=False).agg(
-        shares=("shares", "sum"), value=("value", "sum"), filed=("filed", "max"),
+        shares=("shares", "sum"),
+        value=("value", lambda v: v.sum(skipna=False)),     # a sum with an unknown part is unknown, not 0
+        filed=("filed", "max"),
         ticker=("ticker", "first"), holder_name=("holder_name", "first"), row_id=("id", "min"),
     )
     rows = []
@@ -927,11 +958,14 @@ def thirteen_f_changes(holdings: pd.DataFrame) -> tuple[pd.DataFrame, Counter]:
                 code = "NEW" if was_sh == 0 else ("EXIT" if now_sh == 0 else ("INC" if delta > 0 else "DEC"))
                 per_share = (float(ref["value"]) / float(ref["shares"])) if ref["shares"] and pd.notna(ref["value"]) else None
                 ticker = R.normalize_ticker(ref["ticker"])
+                fixed = [corrected[k] for k in ((filer, q, security), (filer, prev_q, security)) if k in corrected]
+                late = max(fixed, default=known) > known
                 rows.append({
                     "channel": "thirteen_f",
                     "dedup_key": R.thirteen_f_dedup_key(filer, security, q),
                     "loose_key": "|".join([filer, ticker or security, q.isoformat()]),
-                    "event_date": q, "known_at": known, "known_at_basis": "filing",
+                    "event_date": q, "known_at": max(fixed) if late else known,
+                    "known_at_basis": "first_seen" if late else "filing",
                     "actor_id": filer.split(":", 1)[1] if filer.startswith("cik:") else filer,
                     "actor_id_basis": "filer_cik" if filer.startswith("cik:") else "normalized_name",
                     "actor_type": "institution", "actor_name": str(ref["holder_name"]), "co_actor_ids": "",

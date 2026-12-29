@@ -452,6 +452,28 @@ def test_reconstruct_no_lookahead_filters_future_rows():
     assert "gamma" not in out
 
 
+@pytest.mark.parametrize(
+    "stored", [None, float("nan"), float("inf"), -0.1, 1.5, "not a number"])
+def test_reconstruct_unknown_brier_is_neutral_and_uncalibrated(stored: Any) -> None:
+    as_of = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    engine = FakeEngine(scorecard_rows=[
+        _make_scorecard_row("alpha", 7, as_of - timedelta(days=1), count=50, brier=stored)])
+    card = wfv._reconstruct_historical_scorecards(engine, as_of=as_of, horizon_days=7)["alpha"]
+    assert (card.running_brier, card.is_calibrated, card.conviction_weight) == (None, False, 1.0)
+    assert card.scored_count == 50 and card.hit_rate == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("stored, weight", [(0.0, 1.5), (0.2, None)])
+def test_reconstruct_measured_brier_still_scores(stored: float, weight: float | None) -> None:
+    as_of = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    engine = FakeEngine(scorecard_rows=[
+        _make_scorecard_row("alpha", 7, as_of - timedelta(days=1), count=50, brier=stored)])
+    card = wfv._reconstruct_historical_scorecards(engine, as_of=as_of, horizon_days=7)["alpha"]
+    assert card.is_calibrated and card.running_brier == stored
+    assert card.conviction_weight == pytest.approx(
+        wfv.compute_conviction_weight(stored, 50) if weight is None else weight)
+
+
 def test_reconstruct_snaps_raw_horizon_to_canonical_bucket():
     # features.per_signal_brier._canonical_horizon snaps 3/4/5d → 7d when
     # writing per_signal_brier_history rows. The reader MUST snap too —

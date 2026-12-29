@@ -99,6 +99,51 @@ class TestCombineVerdict:
         assert v == "no_trade"
 
 
+@pytest.mark.parametrize("direction,returns_pct,verdict", [
+    ("bullish", [2.0] * 35 + [-2.0] * 15, "medium"),   # 70% wins; was marked down to low
+    ("bearish", [-2.0] * 45 + [2.0] * 5, "medium"),    # falls support a bearish call; was low
+    ("bullish", [-2.0] * 45 + [2.0] * 5, "low"),       # history against the call still counts
+    ("bearish", [2.0] * 45 + [-2.0] * 5, "low"),       # and for a bearish call; was not seen
+    ("neutral", [-2.0] * 45 + [2.0] * 5, "medium"),    # nothing to check
+], ids=["wins", "falls-for-bearish", "falls", "wins-against-bearish", "neutral"])
+def test_the_pattern_check_reads_the_calls_own_direction_and_horizon(
+    monkeypatch, direction, returns_pct, verdict
+):
+    """From the analogs' returns to the verdict, for a call over 14 days."""
+    from datetime import date, timedelta
+
+    from intelligence import decision_gateway as dg
+    from intelligence import pattern_library as pl
+
+    days = [date(2024, 1, 1) + timedelta(days=15 * i) for i in range(50)]   # windows don't meet
+    vector = tuple([0.5] * pl.STATE_VECTOR_DIM)
+    monkeypatch.setattr(pl, "build_state_vector", lambda e, d: pl.MarketStateVector(
+        as_of=d, vector=vector, feature_names=(), coverage=1.0))
+    monkeypatch.setattr(pl, "query_historical_states", lambda e, **kw: [(d, vector) for d in days])
+    # Only the call's horizon carries the outcome; the others say the opposite.
+    monkeypatch.setattr(pl, "read_forward_returns", lambda e, t, dates, horizons, *, as_of: {
+        d: {h: pl.ForwardWindow(r if h == 14 else -r, d + timedelta(days=h)) for h in horizons}
+        for d, r in zip(days, returns_pct)})
+    _report, confidence, error = dg._run_pattern_library(
+        MagicMock(), "NVDA", direction=direction, horizon_days=14)
+    assert error is None
+    assert combine_verdict("medium", confidence, "robust", 0.95)[0] == verdict
+
+
+def test_the_gateway_hands_the_call_to_the_pattern_check(monkeypatch):
+    from intelligence import decision_gateway as dg
+
+    seen = {}
+    monkeypatch.setattr(dg, "_run_prediction", lambda e, t, h: (
+        SimpleNamespace(ticker="NVDA", direction="bearish", confidence=0.7, horizon=30), None))
+    monkeypatch.setattr(dg, "_run_red_team", lambda p, llm_client=None: (None, None, None))
+    monkeypatch.setattr(dg, "_run_provenance", lambda e, p, r: (None, "off"))
+    monkeypatch.setattr(dg, "_run_pattern_library",
+                        lambda e, t, **call: seen.update(call) or (None, None, None))
+    should_i_trade(MagicMock(), "NVDA", account_size_usd=1.0, horizon_days=30, record_decision=False)
+    assert seen == {"direction": "bearish", "horizon_days": 30}
+
+
 class TestDowngradeVerdict:
     def test_high_to_medium(self):
         assert _downgrade_verdict("high") == "medium"

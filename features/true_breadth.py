@@ -28,8 +28,18 @@ Membership is required, never defaulted: ``members_on(d)`` returns the members
 *as of* ``d``, or :class:`UnknownMembership` with a reason. :func:`sp500_members_on`
 builds it from the dated file ``config/sp500_membership.json`` (base set +
 dated changes, via ``ingestion.altdata.finra_dix.Membership``) and returns
-UNKNOWN before the file's ``base_date`` and after its ``covers_to`` (the last
-change date the file records): the last member set is not carried forward.
+UNKNOWN before the file's ``base_date`` and after its last known day. That day
+is the later of ``covers_to`` (the last change date) and ``checked_through``
+(the last day ``scripts/build_sp500_membership.py`` downloaded the source and
+found no change after ``covers_to``; absent in an older file). From ``covers_to``
+to ``checked_through`` the members are the last recorded set, as the source
+showed it on the check day; the source lags S&P, so a change it had not yet
+listed is missed until a later check, and a change the source lists late,
+dated inside the checked span, then changes the members of those days. The
+file keeps only its newest state, so it is a current view: it does not say
+what it held on an earlier day. The check day itself counts as known from the
+moment of the check, which may be before that day's close. Past the last known
+day the last set is not carried forward.
 
 Exact availability. The price panel is plain (no vintages), so the caller must
 pass a known-at-aligned panel: row ``d`` holds only values known by the end of
@@ -141,7 +151,9 @@ def _membership_date(value: object, name: str) -> date:
 def sp500_members_on(path: Path | None = None) -> Callable[[date], frozenset[str] | UnknownMembership]:
     """``members_on`` over the dated S&P 500 membership file.
 
-    Known on ``[base_date, covers_to]``; UNKNOWN (with the reason) outside it.
+    Known from ``base_date`` to the later of ``covers_to`` and ``checked_through``
+    (``covers_to`` in a file without ``checked_through``); UNKNOWN (with the
+    reason) outside it. ``ValueError`` when ``checked_through`` is not an ISO date.
     Tickers are as the file spells them (``BRK.B``); the price frame's columns
     must use the same spelling.
     """
@@ -150,12 +162,17 @@ def sp500_members_on(path: Path | None = None) -> Callable[[date], frozenset[str
     membership = Membership.load(path or MEMBERSHIP_PATH)
     base = _membership_date(membership.base_date, "base_date")
     covers_to = _membership_date(membership.covers_to, "covers_to")
+    last_name, last = "covers_to", covers_to
+    if membership.checked_through is not None:
+        checked = _membership_date(membership.checked_through, "checked_through")
+        if checked > covers_to:      # an append from a local file moves covers_to past an older check: covers_to stands
+            last_name, last = "checked_through", checked
 
     def members_on(d: date) -> frozenset[str] | UnknownMembership:
         if d < base:
             return UnknownMembership(f"before membership base_date {base.isoformat()}")
-        if d > covers_to:
-            return UnknownMembership(f"after membership covers_to {covers_to.isoformat()}")
+        if d > last:
+            return UnknownMembership(f"after membership {last_name} {last.isoformat()}")
         return membership.on(d)
 
     return members_on

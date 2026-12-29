@@ -85,6 +85,42 @@ def test_the_deal_detector_finds_no_overlap_in_them(engine):
     assert {r[0] for r in legs} == {"Real Fund LP", "Second Fund LP"}
 
 
+def test_a_deal_leg_with_an_unknown_part_has_no_total(engine):
+    with engine.begin() as conn:
+        for holder, ticker, value in (("Two Line LP", "AMD", 2_000_000), ("Two Line LP", "AMD", None),
+                                      ("Two Line LP", "AAPL", 1_000_000), ("Two Line LP", "AAPL", 3_000_000)):
+            conn.execute(text(
+                "INSERT INTO institutional_holdings (holder_name, ticker, shares_held, value_usd, report_date, source) "
+                "VALUES (:h, :t, 10, :v, :d, :src)"), {"h": holder, "t": ticker, "v": value, "d": Q4, "src": LIVE})
+        legs = conn.execute(hdo._LEG_SQL, {
+            "acquirer": "AMD", "target": "AAPL", "announcement_date": date(2025, 2, 1),
+            "min_date": date(2024, 8, 5)}).fetchall()
+    assert {r[0]: (r[1], r[2]) for r in legs}["Two Line LP"] == (None, 4_000_000)
+
+
+@pytest.mark.parametrize(("later", "expected"), [
+    ([], (0, 0)),                                                   # no later report
+    ([("Other LP", "AAPL", 5, 1)], (0, 0)),                         # someone else's report
+    ([("Real Fund LP", "AMD", 5, 1)], (0, 0)),                      # the filer's report, target not in it
+    ([("Real Fund LP", "AAPL", 0, 1)], (1, 1)),                     # zero shares stated
+    ([("Real Fund LP", "AAPL", None, 1)], (1, 0)),
+    ([("Real Fund LP", "AAPL", 5, 1)], (1, 0)),
+    ([("Real Fund LP", "AMD", 5, 1), ("Real Fund LP", "AAPL", 0, 2)], (0, 0)),   # only the next report counts
+    ([("Other LP", "AAPL", 5, 1), ("Real Fund LP", "AAPL", 0, 2)], (1, 1)),      # another filer does not set the date
+])
+def test_an_exit_needs_the_filers_own_next_report_to_state_zero_shares(engine, later, expected):
+    quarter_ends = {1: date(2025, 3, 31), 2: date(2025, 6, 30)}
+    with engine.begin() as conn:
+        for holder, ticker, shares, quarter in later:
+            conn.execute(text(
+                "INSERT INTO institutional_holdings (holder_name, ticker, shares_held, value_usd, report_date, source) "
+                "VALUES (:h, :t, :s, NULL, :d, :src)"),
+                {"h": holder, "t": ticker, "s": shares, "d": quarter_ends[quarter], "src": LIVE})
+        row = conn.execute(hdo._QUICK_EXIT_SQL, {
+            "target": "AAPL", "filer": "Real Fund LP", "announcement_date": date(2025, 2, 1)}).fetchone()
+    assert tuple(row) == expected
+
+
 def test_overlap_rows_already_derived_from_them_are_not_served(engine):
     with engine.begin() as conn:
         conn.execute(text(

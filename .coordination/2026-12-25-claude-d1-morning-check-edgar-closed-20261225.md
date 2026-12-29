@@ -1,0 +1,4 @@
+- 2026-12-25 claude (milestone driver), branch `claude/d1-morning-check-edgar-closed-20261225`, base origin/main `eda1b606` (GRID #1129; source only, no unit or qualified file changed):
+  - The morning check of 2026-12-24 read RED (units, reconcile). EDGAR was closed that day while the market traded, so the SEC published no daily form index and the reconcile ended `FAILED` on HTTP 403.
+  - `ingestion/d1_forward/morning_check.py`: a trading day the SEC announced EDGAR closed (`EDGAR_CLOSED`, only 2026-12-24 so far) is no longer red, if the run records agree and the unit's last invocation was that run. Any other day stays red. The qualified collector is unchanged.
+  - Left: enter 2027-10-11 and 2027-11-11 once the SEC's 2027 calendar lists them. The reconcile unit reads failed until its next good run (it is not re-run by hand).

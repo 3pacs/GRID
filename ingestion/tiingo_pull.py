@@ -168,6 +168,7 @@ INSIDER_BUYER_TICKERS_SQL = """
 # after their removal is needed for breadth, and a long-dead symbol would be
 # fetched every day for nothing.
 SP500_MEMBERSHIP_PATH = Path(__file__).resolve().parents[1] / "config" / "sp500_membership.json"
+FORWARD_TESTS_DIR = Path(__file__).resolve().parents[1] / "docs" / "research" / "move-size"
 # Calendar days fetched before a ticker's first member date: at least 200
 # sessions, the longest trailing window true_breadth uses (pct_above_200ma).
 SP500_WARMUP_DAYS = 300
@@ -332,6 +333,24 @@ _FIELD_MAP: dict[str, str] = {
     "volume": "volume",
     "adjClose": "adj_close",
 }
+
+
+# ingestion/market_calendar.py's holiday rules are checked from this date on;
+# earlier bars are stored as Tiingo serves them.
+CALENDAR_CHECKED_FROM = date(1985, 1, 1)
+
+
+def on_closed_day(day: date) -> bool:
+    """True when the US equity market was closed on ``day``, so it has no bar.
+
+    2026-12-26: Tiingo served a bar for Christmas Day (volume 0, the 12-24
+    close repeated) and a price fill stored it for SN and VYLR. By 12-27 Tiingo
+    no longer served it. Dates before ``CALENDAR_CHECKED_FROM`` are never
+    called closed.
+    """
+    from ingestion.market_calendar import is_market_open
+
+    return day >= CALENDAR_CHECKED_FROM and not is_market_open(day)
 
 
 def is_mutual_fund_symbol(ticker: str) -> bool:
@@ -502,6 +521,17 @@ class TiingoPuller(BasePuller):
             df["date"] = pd.to_datetime(df["date"]).dt.date
             inserted = 0
 
+            # Splits are read before the closed-day rows are dropped: a split
+            # is a corporate action, not a print, and must not be lost with one.
+            split_rows = self._split_rows(ticker, df)
+            df = self._drop_closed_days(ticker, df)
+            if df.empty:
+                # No price, so not a SUCCESS, even when a split is still stored.
+                result["status"] = "PARTIAL"
+                result["errors"].append("No data returned for an open session")
+                if not split_rows:
+                    return result
+
             rows_batch: list[dict] = []
             for tiingo_field, grid_field in _FIELD_MAP.items():
                 if tiingo_field not in df.columns:
@@ -518,7 +548,7 @@ class TiingoPuller(BasePuller):
                         "val": float(row[tiingo_field]),
                     })
 
-            rows_batch.extend(self._split_rows(ticker, df))
+            rows_batch.extend(split_rows)
             if dry_run:
                 result["rows_would_insert"] = self._count_new_rows(rows_batch)
                 result["close_obs"] = [
@@ -622,6 +652,28 @@ class TiingoPuller(BasePuller):
             return True, date.fromisoformat(str(raw_end)[:10])
         except ValueError:
             return None, None
+
+    @staticmethod
+    def _drop_closed_days(ticker: str, df: pd.DataFrame) -> pd.DataFrame:
+        """``df`` without the bars dated on a day the US equity market was closed.
+
+        FX pairs (``EURUSD=X``) are returned unchanged: they trade on days the
+        exchange is closed. A dropped bar that carries volume is a warning,
+        because the calendar may be the part that is wrong.
+        """
+        if ticker.endswith("=X"):
+            return df
+        closed = df["date"].map(on_closed_day).astype(bool)
+        if not closed.any():
+            return df
+        dropped = df[closed]
+        days = ", ".join(sorted(d.isoformat() for d in dropped["date"]))
+        if "volume" in df.columns and (pd.to_numeric(dropped["volume"], errors="coerce") > 0).any():
+            log.warning("Tiingo {t}: dropped bar(s) with volume on closed day(s) {d}; "
+                        "check ingestion/market_calendar.py", t=ticker, d=days)
+        else:
+            log.info("Tiingo {t}: dropped bar(s) on closed day(s) {d}", t=ticker, d=days)
+        return df[~closed]
 
     def _split_rows(self, ticker: str, df: pd.DataFrame) -> list[dict[str, Any]]:
         """``YF:{ticker}:split_factor`` rows for the non-unit ``splitFactor`` days in ``df``.
@@ -944,6 +996,25 @@ class TiingoPuller(BasePuller):
         return [w.ticker for w in windows if w.current and is_tiingo_equity(w.ticker)]
 
     @staticmethod
+    def forward_test_tickers(today: date | None = None, folder: Path | None = None) -> list[str]:
+        """Names a registered forward test still needs prices for (docs/research/move-size/forward-*.json).
+
+        A test counts every name it registered to its verdict day, also one
+        that leaves the index meanwhile and so drops out of
+        :meth:`sp500_tickers`. No database. Never raises; a missing or
+        malformed file adds nothing and warns.
+        """
+        out: set[str] = set()
+        for path in sorted((folder or FORWARD_TESTS_DIR).glob("forward-*.json")):
+            try:
+                doc = json.loads(path.read_text())
+                if (today or datetime.now(_ET).date()) <= date.fromisoformat(doc["verdict_on"]):
+                    out.update([*doc["etfs"], *doc["stocks"]])
+            except Exception as exc:  # noqa: BLE001 -- graceful degradation
+                log.warning("Tiingo: forward test {p} unavailable: {e}", p=path.name, e=str(exc))
+        return sorted(t for t in out if is_tiingo_equity(t))
+
+    @staticmethod
     def default_tickers(db_engine: Engine | None = None) -> list[str]:
         """YF_TICKER_LIST ∪ the current S&P 500 members ∪ every sector-map
         ETF/actor ticker ∪ the oracle, active-hypothesis and insider-buyer
@@ -980,6 +1051,7 @@ class TiingoPuller(BasePuller):
 
         all_tickers = set(YF_TICKER_LIST)
         all_tickers.update(TiingoPuller.sp500_tickers())
+        all_tickers.update(TiingoPuller.forward_test_tickers())
         if db_engine is not None:
             all_tickers.update(TiingoPuller.oracle_tickers(db_engine))
             all_tickers.update(TiingoPuller.hypothesis_tickers(db_engine))

@@ -63,6 +63,7 @@ from features.per_signal_brier import (
     MIN_CALIBRATED_SAMPLES,
     SignalScorecard,
     _canonical_horizon,
+    brier_or_none,
     compute_conviction_weight,
 )
 from intelligence.counterfactual_stress import run_stress_test
@@ -128,7 +129,7 @@ class BacktestTrade:
     verdict: str                    # unified verdict our stack WOULD have emitted
     aggregate_conviction: float
     robustness_label: str           # robust / moderate / fragile / unknown
-    robustness_score: float
+    robustness_score: float | None  # None: not stress-tested
     oracle_confidence: float
     oracle_direction: str
     outcome_verdict: str            # hit / partial / miss
@@ -1112,12 +1113,12 @@ def _reconstruct_historical_scorecards(
         if not source or row_horizon != canonical_target:
             continue
         count = int(row[2] or 0)
-        brier = float(row[3] or 0.0)
+        brier = brier_or_none(row[3])
         ece = float(row[4] or 0.0)
         hits = int(row[5] or 0)
         last_updated = row[6]
         hit_rate = (hits / count) if count > 0 else 0.0
-        is_calibrated = count >= MIN_CALIBRATED_SAMPLES
+        is_calibrated = brier is not None and count >= MIN_CALIBRATED_SAMPLES
         conviction = (
             compute_conviction_weight(brier, count) if is_calibrated else 1.0
         )
@@ -1286,7 +1287,7 @@ def walk_forward(
             try:
                 stress = run_stress_test(provenance)
                 stress_label = stress.robustness_label
-                stress_score = float(stress.robustness_score)
+                stress_score = stress.robustness_score
             except Exception as exc:  # noqa: BLE001
                 log.debug(
                     "walk_forward: stress test failed id={i}: {e}",
@@ -1294,7 +1295,7 @@ def walk_forward(
                     e=str(exc),
                 )
                 stress_label = "unknown"
-                stress_score = 0.0
+                stress_score = None
 
             # Ticket generation happens against the provenance report —
             # we don't care whether it succeeds (we only need verdict +

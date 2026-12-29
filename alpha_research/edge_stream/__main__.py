@@ -21,16 +21,17 @@ from pathlib import Path
 
 from . import ledger as L
 from . import sanity
-from .data import EdgarEventSource, PolygonDailySource, PolygonMinuteSource
+from .data import EdgarEventSource, PolygonMinuteSource
 from .series import GridSeriesSource
 from .runner import build_status, run_cycle
+from .trade_dates import TradeDatedDailySource
 
 
 def _extras(source: PolygonMinuteSource, data: Path) -> dict:
-    """Sources of the multi-day families: daily bars (same key and request cap as the minute
-    bars), SEC filings for the event families (needs ``SEC_USER_AGENT``; without it nothing is
+    """Sources of the multi-day families: daily bars by trade date (same key and request cap as the
+    minute bars), SEC filings for the event families (needs ``SEC_USER_AGENT``; without it nothing is
     registered) and GRID series for the daily-signal families (needs griddb; without it they wait)."""
-    return {"daily": PolygonDailySource(source), "events": EdgarEventSource(data / "bars.sqlite3"),
+    return {"daily": TradeDatedDailySource(source), "events": EdgarEventSource(data / "bars.sqlite3"),
             "series": GridSeriesSource()}
 
 

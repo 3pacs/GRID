@@ -1,0 +1,3 @@
+- 2026-12-29 claude (to-do backlog, "Twelve PostgreSQL test files still run nowhere"), branch `claude/pg-private-clusters-20261229`, base origin/main c0d6e4d2 (tests and CI only; nothing run on any server or production database).
+  - New `tests/postgres_private_ci.py` and `.github/workflows/postgres-private-tests.yml`: eight files that accept only a throwaway PostgreSQL cluster of their own now get one each, built under `/tmp` and deleted afterwards. The test files and their guards are unchanged.
+  - Those eight leave `not_run` in `tests/postgres_ci_manifest.json`. Four stay, with their reasons: the opt-in scale test, two PostgreSQL 14 files and the one that needs pgvector.

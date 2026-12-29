@@ -32,6 +32,7 @@ from typing import Any, Callable
 from loguru import logger as log
 from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 
 from ingestion.altdata.quiverquant_identity import (
     calendar_dated_leftover_sql,
@@ -315,6 +316,34 @@ def _direction_from_text(raw: Any) -> str:
     if tokens & {"put", "puts"}:
         return "bearish"
     return "unknown"
+
+
+def grade_signal_on_stock_move(direction: Any, entry_price: Any, exit_price: Any) -> str:
+    """``"right"``, ``"wrong"`` or ``"ungraded"``: the signal's direction against the stock's own move.
+
+    The option's profit or loss plays no part. The rule is the signal evaluator's
+    (``evaluation.signal_outcomes``) with its dead band, ``MOVE_THRESHOLD_PCT``: a move of 1% or less
+    either way proves nothing. An unknown or neutral direction and a missing or unusable price are
+    ungraded too, never a wrong. The caller must pass two prices on one share basis, each of its own
+    session.
+    """
+    from evaluation.signal_outcomes import _classify_direction
+
+    side = {"bullish": "BUY", "bearish": "SELL"}.get(_direction_from_text(direction))
+    prices: list[float] = []
+    for raw in (entry_price, exit_price):
+        try:
+            price = float(raw) if not isinstance(raw, bool) else math.nan
+        except (TypeError, ValueError):
+            price = math.nan
+        if not math.isfinite(price) or price <= 0:
+            return "ungraded"
+        prices.append(price)
+    if side is None:
+        return "ungraded"
+    entry, exit_ = prices
+    outcome = _classify_direction(side, (exit_ - entry) / entry * 100.0, MOVE_THRESHOLD_PCT)
+    return {"CORRECT": "right", "WRONG": "wrong"}.get(outcome, "ungraded")
 
 
 def _infer_signal_direction(
@@ -1170,12 +1199,70 @@ def compute_trust_scores(
     return {"sources": sources, "total": len(sources), "outcome_basis": basis}
 
 
+#: Limit on the one read below. Hermes gives a pass 480 s, plus 300 s for what
+#: cannot stop at that budget; a read this slow is not worth waiting for.
+_STORED_TRUST_TIMEOUT_MS = 30_000
+
+#: One row per feed and distinct stored aggregate. Every column of the UPDATE in
+#: ``_propagate_trust`` is here, so one matching row means nothing to write.
+#: The CASE is ``feed_source_id_sql()`` written out (a test compares them).
+_STORED_TRUST_SQL = """
+    SELECT source_type,
+           CASE WHEN substr(source_id, 1, 3) = 'qq_' AND position(':' in source_id) > 0
+                THEN split_part(source_id, ':', 1) ELSE source_id END AS feed_id,
+           trust_score, hit_count, miss_count, avg_lead_time_hours
+    FROM signal_sources
+    GROUP BY 1, 2, 3, 4, 5, 6
+"""
+
+
+def _trust_values(ts: Any, hits: Any, misses: Any, lead: Any) -> tuple[Any, ...]:
+    """The four stored aggregates, comparable whether the column is NUMERIC or double precision."""
+    return tuple(None if v is None else float(v) for v in (ts, hits, misses, lead))
+
+
+def _sources_already_stored(engine: Engine, sources: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """Keys of the sources whose rows all hold exactly the aggregates just computed.
+
+    One read replaces a walk of short transactions per source. A source with no
+    stored row, or with rows that disagree, is not in the set, so it is written.
+
+    The read counts against the caller's budget, so it has its own limit
+    (``_STORED_TRUST_TIMEOUT_MS``). It only saves work: if the database cancels
+    or drops it, nothing is skipped and every source is written, as before.
+    """
+    if not sources:
+        return set()
+    try:
+        with engine.connect() as conn:
+            if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+                conn.execute(text("SELECT set_config('statement_timeout', :ms, true)"),
+                             {"ms": str(_STORED_TRUST_TIMEOUT_MS)})
+            rows = conn.execute(text(_STORED_TRUST_SQL)).fetchall()
+    except OperationalError as exc:
+        log.warning("Trust propagation: stored values unreadable, writing every source: {e}", e=str(exc)[:200])
+        return set()
+    stored: dict[tuple[str, str], set[tuple[Any, ...]]] = {}
+    for src_type, feed_id, ts, hits, misses, lead in rows:
+        stored.setdefault((str(src_type), str(feed_id)), set()).add((ts, hits, misses, lead))
+    current: set[tuple[str, str]] = set()
+    for s in sources:
+        key = _trust_source_key(s)
+        held = stored.get(key, set())
+        if len(held) == 1 and _trust_values(*next(iter(held))) == _trust_values(
+            s["trust_score"], s["hit_count"], s["miss_count"], s["avg_lead_time_hours"],
+        ):
+            current.add(key)
+    return current
+
+
 def _propagate_trust(engine: Engine, entry: dict[str, Any]) -> int:
     """Write one source's aggregates to its signal_sources rows (50-row pages).
 
     One UPDATE per short transaction changes at most 50 rows for every
-    source. On failure the exception carries ``trust_rows_propagated`` (rows
-    of this source already committed).
+    source. A row that already holds the four values is left alone, and the
+    returned count is of rows changed. On failure the exception carries
+    ``trust_rows_propagated`` (rows of this source already committed).
     """
     src_type, src_id = entry["source_type"], entry["source_id"]
     params = {
@@ -1208,6 +1295,10 @@ def _propagate_trust(engine: Engine, entry: dict[str, Any]) -> int:
                           AND (source_id = :si
                                OR (CAST(:keyed_prefix AS TEXT) IS NOT NULL
                                    AND substr(source_id, 1, :keyed_len) = :keyed_prefix))
+                          AND (trust_score IS DISTINCT FROM CAST(:ts AS DOUBLE PRECISION)
+                               OR hit_count IS DISTINCT FROM CAST(:hc AS INTEGER)
+                               OR miss_count IS DISTINCT FROM CAST(:mc AS INTEGER)
+                               OR avg_lead_time_hours IS DISTINCT FROM CAST(:alt AS DOUBLE PRECISION))
                     """).bindparams(bindparam("target_ids", expanding=True)),
                         {**params, "target_ids": ids}).rowcount
         except Exception as exc:
@@ -1236,7 +1327,10 @@ def update_trust_scores(
 
     Updates the trust aggregates (``trust_score``, ``hit_count``,
     ``miss_count``, ``avg_lead_time_hours``) on every ``signal_sources`` row
-    of each source. The outcome basis follows
+    of each source that does not hold them yet. Trust decays by calendar day,
+    so a later pass of the same day repeats most values; those sources are
+    skipped (``propagated_rows`` 0) and their rows already hold the same
+    numbers. The outcome basis follows
     ``GRID_TRUST_USE_CORRECTED_OUTCOMES``.
 
     Returns ranked list of source dicts.
@@ -1248,8 +1342,9 @@ def update_trust_scores(
     stops and the result carries ``complete=False`` plus ``resume_after``
     (the last key written), so the next call carries on from there. At
     ~13.6k sources the full walk takes ~12-14 min on grid-svr, longer than
-    the Hermes step that used to wrap it. ``sources`` then holds only the
-    sources written by this call, ranked; ``ranked_sources`` holds the full
+    the Hermes step that used to wrap it (measured before unchanged sources
+    were skipped). ``sources`` then holds only the sources covered by this
+    call, ranked; ``ranked_sources`` holds the full
     ranked list. With neither argument the behaviour is unchanged: every
     source, in rank order.
     """
@@ -1263,6 +1358,7 @@ def update_trust_scores(
             (s for s in todo if after is None or _trust_source_key(s) > after),
             key=_trust_source_key,
         )
+    already_stored = _sources_already_stored(engine, todo)
     complete = True
     last_key = after
     sources_updated: list[dict[str, Any]] = []
@@ -1271,7 +1367,9 @@ def update_trust_scores(
             complete = False
             break
         try:
-            entry["propagated_rows"] = _propagate_trust(engine, entry)
+            entry["propagated_rows"] = (
+                0 if _trust_source_key(entry) in already_stored else _propagate_trust(engine, entry)
+            )
         except Exception as exc:
             exc.trust_rows_updated = (
                 sum(s.get("propagated_rows", 0) for s in sources_updated)
@@ -1280,6 +1378,12 @@ def update_trust_scores(
             raise
         sources_updated.append(entry)
         last_key = _trust_source_key(entry)
+
+    log.info(
+        "Trust propagation: {w} of {n} sources had changed values, {r} rows written",
+        w=sum(_trust_source_key(s) not in already_stored for s in sources_updated),
+        n=len(sources_updated), r=sum(s["propagated_rows"] for s in sources_updated),
+    )
 
     if resumable:
         sources_updated.sort(key=lambda s: s.get("rank", 0))
@@ -2788,29 +2892,24 @@ class TrustScorer:
         self,
         *,
         prediction_id: Any,
-        signals: list[Any],
-        root_cause: str | None = None,
+        wrong_signals: list[str],
+        notes: str = "",
     ) -> int:
-        """Lower trust in the signals that were wrong on a losing trade, and only in those.
+        """Lower trust in the signals that were wrong on a losing trade.
 
-        Owner decision 2026-12-23: a signal that argued against the trade, or took no side, did its
-        job and keeps its trust. Each wrong signal gets one row in ``trade_signal_trust_events``
-        (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade that already has its row
-        changes nothing. The ``trade_signal_trust`` view adds the rows up.
+        Owner decision 2026-12-23: a signal that was right about the stock, or could not be graded,
+        keeps its trust. ``wrong_signals`` are the names :func:`grade_signal_on_stock_move` graded
+        wrong; the caller answers for that and for the trade having lost. Each gets one row in
+        ``trade_signal_trust_events`` (``LOSING_TRADE_TRUST_DELTA``). The bus redelivers, so a trade
+        that already has its row changes nothing. The ``trade_signal_trust`` view adds the rows up.
 
-        Nothing calls this today. Only sources labelled ``wrong:`` count, and the caller must first
-        have verified that label against the underlying's own move. This writer only inserts; the table itself doesn't refuse an UPDATE
-        or DELETE, so check that before anything reads it.
+        Rows #1895 wrote came from the loss alone. Rows from here carry the graded prices at the
+        start of ``notes`` ("stock ..."). This writer only inserts; the table itself doesn't refuse
+        an UPDATE or DELETE, so check that before anything reads it.
 
         Returns the number of signals lowered.
         """
-        from contracts.schemas import WRONG_SIGNAL
-
-        labels = [
-            str((s.get("source") if isinstance(s, dict) else getattr(s, "source", None)) or "")
-            for s in signals or []
-        ]
-        wrong = sorted({n[len(WRONG_SIGNAL):].strip() for n in labels if n.startswith(WRONG_SIGNAL)} - {""})
+        wrong = sorted({str(n).strip() for n in wrong_signals or []} - {""})
         if not wrong:
             return 0
 
@@ -2828,7 +2927,7 @@ class TrustScorer:
                             "pid": str(prediction_id),
                             "signal": name,
                             "delta": LOSING_TRADE_TRUST_DELTA,
-                            "notes": (root_cause or "")[:500],
+                            "notes": notes[:500],
                         },
                     ).rowcount or 0
                     for name in wrong

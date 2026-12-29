@@ -45,7 +45,7 @@ def _stub_stack(monkeypatch: pytest.MonkeyPatch, *, verdict: str = "high") -> li
     monkeypatch.setattr(dg, "_run_prediction", lambda engine, t, h: (prediction, None))
     monkeypatch.setattr(dg, "_run_red_team", lambda p, llm_client=None: (None, 0.1, None))
     monkeypatch.setattr(dg, "_run_provenance", lambda engine, p, r: (provenance, None))
-    monkeypatch.setattr(dg, "_run_pattern_library", lambda engine, t: (None, None, None))
+    monkeypatch.setattr(dg, "_run_pattern_library", lambda engine, t, **kw: (None, None, None))
     monkeypatch.setattr(dg, "_run_stress_test", lambda p: (stress, "robust", 0.9, None))
 
     def fake_ticket(provenance_report: Any, **kwargs: Any) -> tuple[Any, str | None]:

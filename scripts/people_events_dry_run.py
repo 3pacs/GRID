@@ -122,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         form345=form345,
         signal_sources=frames.get("signal_sources"),
         holdings=frames.get("institutional_holdings"),
+        holdings_corrections=frames.get("holdings_corrections"),
         identifiers=frames.get("security_identifiers"),
         stored=frames.get("people_events"),
         observed_at=observed_at,

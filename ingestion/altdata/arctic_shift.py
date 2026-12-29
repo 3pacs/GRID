@@ -26,6 +26,13 @@ What it is not
   down a bit", HTTP 422) more often than not; callers page the newest posts
   and match titles locally.
 
+- Not always current. From about 18:00Z on 2026-12-17 it answered normally but
+  held no newer posts (Reddit had blocked its collector, upstream issue 99),
+  so every 24 h window emptied while each run read SUCCESS, and 432 counts of
+  0 were stored as measurements on 2026-12-19 to 12-21. A caller that reads
+  "now" passes its newest record to ``assert_fresh``: a frozen archive is a
+  failed read, not a quiet Reddit.
+
 Rate limits and safety
 ----------------------
 Limits are dynamic (``X-RateLimit-Reset`` seconds on every answer, 429 when
@@ -68,6 +75,10 @@ REQUEST_TIMEOUT_S: tuple[float, float] = (10.0, 40.0)
 MAX_RESPONSE_BYTES: int = 4_000_000
 PAGE_LIMIT: int = 100
 SCORE_SETTLED_H: float = 36.0
+# Oldest the newest record may be, over all boards of one run, before the
+# archive counts as frozen. Healthy lag is minutes, and the boards GRID reads
+# together post several times an hour, weekends included.
+MAX_ARCHIVE_LAG_H: float = 6.0
 MAX_TEXT_CHARS: int = 4000
 LOCK_PATH_ENV: str = "GRID_ARCTIC_SHIFT_LOCK"
 
@@ -87,6 +98,24 @@ class ArcticShiftError(RuntimeError):
 
 class ArcticShiftBusy(ArcticShiftError):
     """No request slot (or rate-limit reset) within the caller's budget."""
+
+
+class ArcticShiftStale(ArcticShiftError):
+    """The API answers, but holds nothing recent: its collector has stopped."""
+
+
+def assert_fresh(newest: float | None, *, until: datetime, what: str = "post") -> None:
+    """Raise ``ArcticShiftStale`` unless ``newest`` is recent as of ``until``.
+
+    ``newest`` is the latest ``created_utc`` over every board the caller read
+    in this run (None when all came back empty).
+    """
+    if newest is not None and until.timestamp() - newest <= MAX_ARCHIVE_LAG_H * 3600:
+        return
+    seen = ("none in the window read" if newest is None else
+            f"newest is from {datetime.fromtimestamp(newest, tz=timezone.utc):%Y-%m-%d %H:%MZ}")
+    raise ArcticShiftStale(
+        f"archive is frozen: no {what} in the last {MAX_ARCHIVE_LAG_H:g} h ({seen})")
 
 
 # ── cross-process spacing ────────────────────────────────────────────
@@ -436,12 +465,15 @@ def thread_comments(
 __all__ = [
     "BASE_URL",
     "LOCK_PATH_ENV",
+    "MAX_ARCHIVE_LAG_H",
     "MIN_INTERVAL_S",
     "PAGE_LIMIT",
     "SCORE_SETTLED_H",
     "USER_AGENT",
     "ArcticShiftBusy",
     "ArcticShiftError",
+    "ArcticShiftStale",
+    "assert_fresh",
     "comment",
     "newest_comments",
     "post",

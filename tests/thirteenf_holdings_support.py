@@ -58,10 +58,13 @@ class Filing:
     cover: str = "ok"  # "ok" | "missing" | "malformed"
     amendment_type: str = "RESTATEMENT"  # what the cover page says for a /A form
     cover_entry_total: int | None = None  # override the cover's tableEntryTotal
+    cover_report_date: date | None = None  # the cover names another quarter than the index
+    cover_form: str | None = None  # the cover names another form than the index
     # Transient failure on this filing's documents: "429" | "503" | "timeout",
     # on "index" (index.json), "cover" (primary_doc.xml) or "infotable".
     fail: str | None = None
     fail_on: str = "index"
+    older_page: bool = False  # listed on the submissions' second page, not under filings.recent
     index_report_date: bool = True  # False: the submissions index leaves reportDate blank
     confidential_omitted: bool = False  # the cover page's isConfidentialOmitted
     # Option lines beside ``holdings``: (cusip, issuer name, value, shares, "Put" | "Call")
@@ -100,15 +103,23 @@ class FakeEdgar:
 
     def get(self, url: str, headers: Any = None, timeout: Any = None) -> _Resp:
         if url.startswith("https://data.sec.gov/submissions/CIK"):
-            cik = url.rsplit("CIK", 1)[1].split(".json", 1)[0].lstrip("0")
+            cik, _, page = url.rsplit("CIK", 1)[1].split(".json", 1)[0].lstrip("0").partition("-submissions-")
             match = next((c for c in self.filings if c.lstrip("0") == cik), None)
             if match is None:
                 return _Resp(status=404)
+            if page:
+                listed = [f for f in self._visible(match) if f.older_page]
+                return _Resp(payload={
+                    "accessionNumber": [f.accession for f in listed],
+                    "filingDate": [f.filing_date.isoformat() for f in listed],
+                    "reportDate": [f.report_date.isoformat() if f.index_report_date else "" for f in listed],
+                    "form": [f.form for f in listed],
+                })
             # The real submissions shape: parallel arrays under filings.recent,
             # other forms mixed in, and no amendment type anywhere.
             rows = [(f.form, f.accession, f.filing_date, f.report_date if f.index_report_date else None,
                      "xslForm13F_X02/primary_doc.xml")
-                    for f in self._visible(match)]
+                    for f in self._visible(match) if not f.older_page]
             rows.append(("4", f"{match}-26-900001", self.today, None, "xslF345X05/form4.xml"))
             rows.sort(key=lambda r: r[2], reverse=True)
             return _Resp(payload={
@@ -129,7 +140,8 @@ class FakeEdgar:
                     "isInlineXBRL": [0 for _ in rows],
                     "primaryDocument": [r[4] for r in rows],
                     "primaryDocDescription": ["" for _ in rows],
-                }, "files": []},
+                }, "files": [{"name": f"CIK{match.zfill(10)}-submissions-001.json"}]
+                    if any(f.older_page for f in self.filings[match]) else []},
             })
         for cik, rows in self.filings.items():
             for f in rows:
@@ -166,14 +178,15 @@ def _cover_date(d: date) -> str:
 
 def _cover_xml(f: Filing) -> bytes:
     is_amendment = f.form.endswith("/A")
+    period = _cover_date(f.cover_report_date or f.report_date)
     total = len(f.holdings) + len(f.options) if f.cover_entry_total is None else f.cover_entry_total
     amendment = (f"<amendmentInfo><amendmentType>{f.amendment_type}</amendmentType></amendmentInfo>"
                  if is_amendment else "")
     return (
         f'<edgarSubmission xmlns="{COVER_NS}" xmlns:com="http://www.sec.gov/edgar/common">'
-        f"<headerData><submissionType>{f.form}</submissionType>"
-        f"<filerInfo><periodOfReport>{_cover_date(f.report_date)}</periodOfReport></filerInfo></headerData>"
-        f"<formData><coverPage><reportCalendarOrQuarter>{_cover_date(f.report_date)}</reportCalendarOrQuarter>"
+        f"<headerData><submissionType>{f.cover_form or f.form}</submissionType>"
+        f"<filerInfo><periodOfReport>{period}</periodOfReport></filerInfo></headerData>"
+        f"<formData><coverPage><reportCalendarOrQuarter>{period}</reportCalendarOrQuarter>"
         f"<isAmendment>{'true' if is_amendment else 'false'}</isAmendment>{amendment}</coverPage>"
         f"<summaryPage><otherIncludedManagersCount>0</otherIncludedManagersCount>"
         f"<tableEntryTotal>{total}</tableEntryTotal>"

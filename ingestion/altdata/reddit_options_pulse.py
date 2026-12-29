@@ -421,6 +421,8 @@ def _fetch_daily_thread(
     except (arctic_shift.ArcticShiftError, requests.RequestException, ValueError) as exc:
         log.warning("reddit_options_pulse: recent posts failed: {e}", e=str(exc))
         return None
+    # Raises: pull() reports a frozen archive as the reason, not "no thread".
+    arctic_shift.assert_fresh(max((p["created_utc"] for p in posts), default=None), until=until)
 
     pinned = [p for p in posts
               if p["author"].lower() in DAILY_THREAD_AUTHORS

@@ -1261,6 +1261,9 @@ def completion_already_recorded(cur, job_id: int) -> str | None:
 def complete_job(job_id: int, result: JobResult):
     with db_conn() as conn:
         cur = conn.cursor()
+        # Before the idempotent ack, so a worker whose job was re-claimed is
+        # never told that the new owner's result is its own.
+        enforce_job_owner(cur, job_id, result.worker_id, coord_auth.COMPLETE_ROUTE)
         recorded = completion_already_recorded(cur, job_id)
         if recorded:
             conn.rollback()
@@ -1268,7 +1271,6 @@ def complete_job(job_id: int, result: JobResult):
                      id=job_id, s=recorded)
             return {"status": "already_recorded", "job_id": job_id, "state": recorded}
 
-        enforce_job_owner(cur, job_id, result.worker_id, coord_auth.COMPLETE_ROUTE)
         if result.error:
             transition_job(cur, job_id, JobState.FAILED, result.error, result.worker_id)
             cur.execute("UPDATE compute_jobs SET error_message=%s WHERE id=%s", (result.error, job_id))
