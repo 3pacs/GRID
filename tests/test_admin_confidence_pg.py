@@ -227,3 +227,23 @@ def test_a_failed_build_keeps_the_previous_cells(pg: Engine, monkeypatch):
     monkeypatch.setattr(ac, "_INSERT_BUILD", "INSERT INTO confidence_admin_builds (built_at) VALUES (NULL)")
     assert ac.build_admin_cells(pg)["failed"]
     assert _cells(pg) == cells
+
+
+def test_downgrade_drops_both_tables_and_upgrade_makes_them_again(pg: Engine, monkeypatch):
+    migration = _migration()
+
+    def _tables() -> list[str]:
+        with pg.connect() as conn:
+            return [r[0] for r in conn.execute(text(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"
+                " AND table_name LIKE 'confidence_admin%' ORDER BY table_name"))]
+
+    assert _tables() == ["confidence_admin_builds", "confidence_admin_cells"]
+    for step, expected in ((migration.downgrade, []), (migration.upgrade, ["confidence_admin_builds",
+                                                                         "confidence_admin_cells"])):
+        with pg.begin() as conn:
+            monkeypatch.setattr(migration, "op", SimpleNamespace(execute=lambda sql, c=conn: c.execute(text(sql))))
+            step()
+        assert _tables() == expected
+    with pg.connect() as conn:  # the shared table is not the migration's to drop
+        assert conn.execute(text("SELECT COUNT(*) FROM confidence_reliability_curves")).scalar() == 0
