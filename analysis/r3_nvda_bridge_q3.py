@@ -26,6 +26,8 @@ FILING_PATH = base.FIXTURES / "nvda-20261025.htm.gz"
 FILING_SHA256 = "09d9f5be348132d9ace40504a0b98f7f3258fa8725159a838fce4b42af80e2d4"
 FILING_URL = "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000101/nvda-20261025.htm"
 ACCESSION, FILED = "0001045810-26-000101", "2026-12-09"
+#: The committed first-half companion, pinned by its exact bytes.
+FIRST_HALF_SHA256 = "fd68531b596e7e90d10c4b304ca5b4e65be1915b977f7bc36f82aa08903c47cf"
 COMPANION_PATH = Path("docs/research/r3-nvda/revenue-cash-bridge-q3-companion-v1.json")
 START, END = "2026-07-27", "2026-10-25"
 
@@ -129,11 +131,12 @@ def nine_months(rows: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def build(filing_raw: bytes, prior_filing_raw: bytes, cash_raw: bytes, bridge: dict[str, Any]) -> dict[str, Any]:
+def build(filing_raw: bytes, prior_filing_raw: bytes, cash_raw: bytes, bridge_raw: bytes) -> dict[str, Any]:
     """Q3 from the pinned 10-Q and the first-half bridge."""
     base._pinned(filing_raw, FILING_SHA256, "Q3 10-Q")
     base._pinned(prior_filing_raw, base.FILING_SHA256, "Q2 10-Q")
     first_half = json.loads(base._pinned(cash_raw, base.DESK_CASH_SHA256, "cash reconciliation"))["facts"]["H1"]
+    bridge = json.loads(base._pinned(bridge_raw, FIRST_HALF_SHA256, "first-half bridge"))
     parser = Rows()
     parser.feed(filing_raw.decode("utf-8"))
     rows = parser.rows
@@ -197,14 +200,18 @@ def build(filing_raw: bytes, prior_filing_raw: bytes, cash_raw: bytes, bridge: d
         row["accession"] = ACCESSION
     prepaid = roll["first_half"]["recognized"]["value"] - roll["nine_months"]["recognized"]["value"]
     text = page_text(filing_raw)
-    orders = RPO_QUOTE.findall(text)
-    if len(orders) != 1:
+    obligations = RPO_QUOTE.findall(text)
+    if len(obligations) != 1:
         raise ValueError("remaining performance obligation sentence not found")
     for quote in CONTROL_QUOTES:
         if quote not in text:
             raise ValueError(f"control statement not found: {quote[:60]}")
     cash_held = observe(sheet, "Cash and cash equivalents", start=None)
     securities = observe(sheet, "Marketable debt securities", start=None)
+
+    timing["parts"]["income_tax_accrued_not_yet_paid"]["meaning"] = (
+        "change in the current taxes payable balance; the 10-Q does not report the amount of income taxes paid"
+    )
 
     return {
         "schema": SCHEMA,
@@ -217,7 +224,11 @@ def build(filing_raw: bytes, prior_filing_raw: bytes, cash_raw: bytes, bridge: d
             "q3_10q": {"sha256": FILING_SHA256, "url": FILING_URL, "accession": ACCESSION, "filed": FILED},
             "q2_10q": {"sha256": base.FILING_SHA256},
             "cash_reconciliation": {"sha256": base.DESK_CASH_SHA256},
-            "first_half_bridge": {"schema": bridge["schema"], "built_at": bridge["built_at"]},
+            "first_half_bridge": {
+                "sha256": FIRST_HALF_SHA256,
+                "schema": bridge["schema"],
+                "built_at": bridge["built_at"],
+            },
         },
         "operating_bridge": operating,
         "closing_balances": closing,
@@ -247,8 +258,9 @@ def build(filing_raw: bytes, prior_filing_raw: bytes, cash_raw: bytes, bridge: d
                 income["revenue"]["value"] - prepaid, "revenue less the deferred revenue part"
             ),
             "deferred_revenue_roll": roll,
-            "orders_over_one_year_not_yet_recognized": {
-                "value": round(float(orders[0]) * 1000),
+            "remaining_performance_obligations_contracts_over_one_year": {
+                "value": round(float(obligations[0]) * 1000),
+                "scope": "contracts longer than one year only; not all orders",
                 "kind": "observed",
                 "accession": ACCESSION,
             },
@@ -266,7 +278,7 @@ def build_from_repo(root: Path = base.REPO) -> dict[str, Any]:
         gzip.decompress((root / FILING_PATH).read_bytes()),
         gzip.decompress((root / base.FILING_PATH).read_bytes()),
         (root / base.CASH_PATH).read_bytes(),
-        base.build_from_repo(root),
+        (root / base.COMPANION_PATH).read_bytes(),
     )
 
 

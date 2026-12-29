@@ -18,7 +18,7 @@ def inputs():
         gzip.decompress((REPO / b.FILING_PATH).read_bytes()),
         gzip.decompress((REPO / base.FILING_PATH).read_bytes()),
         (REPO / base.CASH_PATH).read_bytes(),
-        base.build_from_repo(REPO),
+        (REPO / base.COMPANION_PATH).read_bytes(),
     ]
 
 
@@ -43,11 +43,31 @@ def test_first_half_companion_is_unchanged():
     assert path.read_text(encoding="utf-8") == base.render(base.build_from_repo(REPO))
 
 
-@pytest.mark.parametrize("index", range(3))
+@pytest.mark.parametrize("index", range(4))
 def test_changed_input_bytes_are_refused(index):
     changed = inputs()
     changed[index] += b" "
     with pytest.raises(ValueError, match="hash mismatch"):
+        b.build(*changed)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("balances", "Q2", "taxes_payable_current"),
+        ("valuation_convention", "net_cash", "parts", "total_debt"),
+        ("periods", "Q2", "cash_timing", "parts", "receivables_residual"),
+    ],
+)
+def test_altered_first_half_values_are_refused(path):
+    changed = inputs()
+    bridge = json.loads(changed[3])
+    node = bridge
+    for key in path:
+        node = node[key]
+    node["value"] += 1
+    changed[3] = base.render(bridge).encode("utf-8")
+    with pytest.raises(ValueError, match="first-half bridge"):
         b.build(*changed)
 
 
@@ -84,9 +104,10 @@ def test_swing_from_second_quarter_adds_up(built):
     assert swing["parts"]["income_tax_accrued_not_yet_paid"] == 1454 - (-5432)
 
 
-def test_tax_timing_did_not_reverse_again(built):
+def test_tax_item_is_the_change_in_the_payable_balance(built):
     parts = built["cash_timing"]["parts"]
     assert parts["income_tax_accrued_not_yet_paid"]["value"] == 6660 - 5206
+    assert "does not report the amount" in parts["income_tax_accrued_not_yet_paid"]["meaning"]
 
 
 def test_free_cash_flow_on_each_basis(built):
@@ -103,6 +124,7 @@ def test_recognition_ties_to_the_deferred_revenue_roll(built):
     roll = {k: v["value"] for k, v in found["deferred_revenue_roll"]["nine_months"].items()}
     assert roll["opening"] + roll["additions"] + roll["recognized"] == roll["closing"] == 2738 + 2174
     assert found["from_customer_prepayments_and_deferred_revenue"]["value"] == 29911 - 13869
+    assert found["remaining_performance_obligations_contracts_over_one_year"]["value"] == 3900
     assert found["linked_to_ledger"]["value"] is None
 
 

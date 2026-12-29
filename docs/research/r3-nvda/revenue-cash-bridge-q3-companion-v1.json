@@ -139,6 +139,7 @@
    "income_tax_accrued_not_yet_paid": {
     "formula": "change in current taxes payable",
     "kind": "derived",
+    "meaning": "change in the current taxes payable balance; the 10-Q does not report the amount of income taxes paid",
     "persistence": "temporary",
     "value": 1454
    },
@@ -277,7 +278,8 @@
   },
   "first_half_bridge": {
    "built_at": "2026-12-29T22:26:54Z",
-   "schema": "r3-nvda-bridge/1"
+   "schema": "r3-nvda-bridge/1",
+   "sha256": "fd68531b596e7e90d10c4b304ca5b4e65be1915b977f7bc36f82aa08903c47cf"
   },
   "q2_10q": {
    "sha256": "318cab6d5d4180917258f9678db08e618ad37c233902ba9a3330fc2d05b63b82"
@@ -585,9 +587,10 @@
    "kind": "derived",
    "value": 99802
   },
-  "orders_over_one_year_not_yet_recognized": {
+  "remaining_performance_obligations_contracts_over_one_year": {
    "accession": "0001045810-26-000101",
    "kind": "observed",
+   "scope": "contracts longer than one year only; not all orders",
    "value": 3900
   }
  },

@@ -13,8 +13,8 @@ valuation or a trade signal.
 
 ## What it shows
 
-**Operating cash flow doubled from $24.1B to $48.3B. Q2's large tax payment did not repeat, and that is
-$6.9B of the $24.2B rise.**
+**Operating cash flow doubled from $24.1B to $48.3B. Higher earnings contribute $13.1B of the $24.2B
+rise, and the taxes-payable timing component $6.9B.**
 
 | USD millions | Q2 | Q3 | Change |
 |---|---|---|---|
@@ -29,6 +29,8 @@ $6.9B of the $24.2B rise.**
 | Everything else | +3,144 | +3,516 | +372 |
 | **Operating cash flow** | **24,077** | **48,254** | **+24,177** |
 
+- **The tax item is arithmetic, not an observed payment.** It is the change in the current taxes payable
+  balance: down $5.4B in Q2, up $1.5B in Q3. The 10-Q does not report the amount of income taxes paid.
 - **Customer prepayments were used up faster than new ones arrived.** Deferred revenue fell from $6.4B to
   $4.9B. It supplied $16.0B of Q3 revenue (13.8%).
 - **The receivables residual is still negative.** It is what is left after assuming receivables grow in
@@ -64,5 +66,5 @@ to within $5M. Net cash was $21,141M on 2026-10-25, down from $23,220M.
 ## Still open in #1432
 
 No source in the ledger gives NVIDIA dollars, a delivery date and cancellation terms for one order, so
-none of the 26 demand records can be tied to revenue. NVIDIA discloses only orders longer than one year
-($3.9B).
+none of the 26 demand records can be tied to revenue. NVIDIA discloses remaining performance obligations
+only for contracts longer than one year ($3.9B). That is not its order book.
