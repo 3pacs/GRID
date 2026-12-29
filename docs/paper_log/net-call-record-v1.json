@@ -1,0 +1,33 @@
+{
+  "id": "net_call_record_v1",
+  "tickers": [
+    "SPY",
+    "QQQ"
+  ],
+  "recording_policy": "oracle_forward_v2",
+  "horizon_days": 1,
+  "cutoff_minutes_before_close": 30,
+  "logged_by_minutes_before_close": 10,
+  "strong": {
+    "conviction": 0.666666,
+    "votes": 3
+  },
+  "close_rule": "oracle_expiry_close_v3",
+  "give_up_days": 10,
+  "judged_sessions": 250,
+  "cost": 0.0002,
+  "bar": {
+    "alpha": 0.05,
+    "newey_west_lags": 5,
+    "scored_share": 0.9,
+    "sessions_off_usual_side": 40
+  },
+  "log_dir": "/data/grid/paper_log/net_call_record_v1",
+  "pinned": {
+    "analysis/research_forward_log.py": "1038016213ca5f94947651d1ce5e9428e027b2301aa124bb0008e1658d482ac7",
+    "docs/paper_log/net-call-record-v1-preregistration.md": "b86b7d7cbc6aeb9d4755af58d8eef698459381527530dbbb1466d8805a801848",
+    "oracle/net_calls.py": "5f0cf780db9671f9d88bb2d365388e051e3af291d985d2a63bb5533bedbf2718",
+    "scripts/move_size_study.py": "f81e95f6a244e382a49e1b8d28741e34c6fc6dc3a92771ae64f4eb74691116b2",
+    "scripts/net_call_record.py": "f49fc6566544c9c3389f14f7eab6de28693eb3cfc891ab943fd661087642c211"
+  }
+}
