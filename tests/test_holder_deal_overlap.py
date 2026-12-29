@@ -21,6 +21,7 @@ import os
 import uuid
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -429,14 +430,26 @@ def test_run_upserts_and_fetch_overlaps_for_actor(
 
 
 @pytest.fixture
-def signals(monkeypatch) -> list[tuple[str, float]]:
-    """(filer, strength) of each signal fired, in place of the contract bus."""
+def signals(monkeypatch, live_engine: Engine):
+    """(filer, strength) of each signal fired, two per overlap. Only the audit row is written."""
+    emit_module = import_module("contracts.emit")       # ``contracts.emit`` is also a function
+
+    script = Path(__file__).parent.parent / "scripts/migrations/20260411_contracts_infrastructure.sql"
+    with live_engine.begin() as conn:
+        had = conn.execute(text("SELECT to_regclass('contracts_audit')")).scalar()
+        if not had:                                     # no alembic revision creates it
+            conn.exec_driver_sql(script.read_text())
     fired: list[tuple[str, float]] = []
-    monkeypatch.setattr(
-        "intelligence.holder_deal_overlap._emit_holder_overlap_signal",
-        lambda r: fired.append((r.filer_name, 1.0 if r.quick_exit_flag else 0.5)) or 2,     # one per leg
-    )
-    return fired
+
+    def _emit(contract):
+        emit_module._write_audit(live_engine, contract, "test")
+        fired.append((contract.actor_hint, contract.strength))
+
+    monkeypatch.setattr(emit_module, "emit", _emit)
+    yield fired
+    if not had:
+        with live_engine.begin() as conn:
+            conn.execute(text("DROP TABLE contracts_audit, contracts_dead_letter"))
 
 
 def _stored(engine: Engine, prefix: str) -> list[tuple]:
@@ -623,11 +636,48 @@ def test_an_overlap_is_signalled_once_and_again_on_a_quick_exit(live_engine: Eng
     _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
     run(live_engine)
     run(live_engine)
-    assert signals == [(fund, 0.5)]
+    assert signals == [(fund, 0.5)] * 2
     _insert_holding(live_engine, ticker=tgt, holder=fund, report_date=ann + timedelta(days=30), value_usd=0.0, shares=0)
     run(live_engine)
     run(live_engine)
-    assert signals == [(fund, 0.5), (fund, 1.0)]
+    assert signals == [(fund, 0.5)] * 2 + [(fund, 1.0)] * 2
+
+
+def _overlap(prefix: str, **changes) -> OverlapRow:
+    ann = _today() - timedelta(days=30)
+    row = OverlapRow(ann, f"{prefix}A", f"{prefix}T", f"{prefix}_FUND", 9e6, 9e6, ann - timedelta(days=20), 20, True, False, "n")
+    return replace(row, **changes)
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_a_flag_that_goes_and_comes_back_is_not_signalled_again(live_engine: Engine, ticker_prefix: str, signals, quick) -> None:
+    row = _overlap(ticker_prefix, quick_exit_flag=quick)
+    unknown = replace(row, target_position_value_usd=None, pre_position_flag=False, quick_exit_flag=False)
+    assert [store_deal(live_engine, [r]) for r in (row, unknown, row, replace(row, quick_exit_flag=False))] == [2, 0, 0, 0]
+
+
+def test_a_signal_that_failed_is_sent_by_the_next_run(live_engine: Engine, ticker_prefix: str, signals, monkeypatch) -> None:
+    emit_module = import_module("contracts.emit")       # ``contracts.emit`` is also a function
+
+    row, works, calls = _overlap(ticker_prefix), emit_module.emit, []
+
+    def _second_fails(contract):
+        calls.append(contract.ticker)
+        if len(calls) == 2:
+            raise RuntimeError("bus down")
+        works(contract)
+
+    monkeypatch.setattr(emit_module, "emit", _second_fails)
+    store_deal(live_engine, [row])
+    store_deal(live_engine, [row])
+    store_deal(live_engine, [row])
+    assert calls == [row.acquirer_ticker, row.target_ticker, row.target_ticker]
+
+
+def test_nothing_is_signalled_when_the_memory_cannot_be_read(live_engine: Engine, ticker_prefix: str, signals, monkeypatch) -> None:
+    monkeypatch.setattr("intelligence.holder_deal_overlap._FIRED_SQL", text("SELECT event_id FROM no_such_table"))
+    assert store_deal(live_engine, [_overlap(ticker_prefix)]) == 0 == len(signals)
+    assert len(_stored(live_engine, ticker_prefix)) == 1
 
 
 @pytest.mark.parametrize("age,fires", [(-1, 0), (0, 1), (SIGNAL_MAX_DEAL_AGE_DAYS, 1), (SIGNAL_MAX_DEAL_AGE_DAYS + 1, 0)])
@@ -637,7 +687,7 @@ def test_only_a_recent_deal_is_signalled(live_engine: Engine, ticker_prefix: str
     _hold(live_engine, ticker_prefix, "FUND", ann - timedelta(days=20))
     rows = detect_overlap_for_deal(
         live_engine, announcement_date=ann, acquirer_ticker=f"{ticker_prefix}A", target_ticker=f"{ticker_prefix}T")
-    assert store_deal(live_engine, rows, today=ann + timedelta(days=age)) == 2 * fires == 2 * len(signals)
+    assert store_deal(live_engine, rows, today=ann + timedelta(days=age)) == 2 * fires == len(signals)
     assert len(_stored(live_engine, ticker_prefix)) == 1
 
 

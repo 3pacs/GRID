@@ -42,6 +42,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from loguru import logger as log
 from sqlalchemy import text
@@ -237,13 +238,7 @@ _UPSERT_SQL = text(
     """
 )
 
-_STORED_SQL = text(
-    """
-    SELECT filer_name, pre_position_flag, quick_exit_flag
-    FROM holder_deal_overlap
-    WHERE deal_announcement_date = :d AND acquirer_ticker = :a AND target_ticker = :t
-    """
-)
+_FIRED_SQL = text("SELECT event_id FROM contracts_audit WHERE event_id = ANY(CAST(:ids AS uuid[]))")
 _ALL_STORED_SQL = text("SELECT to_jsonb(o) FROM holder_deal_overlap o ORDER BY o.id")
 _LAST_REPORT_SQL = text(
     "SELECT MAX(report_date) FROM " + REPORTED_HOLDINGS + " "
@@ -443,21 +438,15 @@ def store_deal(engine: Engine, rows: list[OverlapRow], *, today: date | None = N
     Nothing is removed here: a run that finds less may have read a partial
     load (see ``plan_removal``).
 
-    SYNTH-24: an overlap that is new as pre-positioned, or whose quick exit is
-    new, fires a ``SignalFired`` contract when the deal is recent. It fires
-    after the rows are committed, and a failure to emit never undoes them.
+    SYNTH-24: a pre-positioned overlap of a recent deal fires a ``SignalFired``
+    contract per leg, and once more on a quick exit. ``contracts_audit`` is the
+    memory of what has fired, not the stored flags: a flag goes and comes back
+    when a holding is unknown for a run. The rows are committed first, and a
+    failure to emit never undoes them.
     """
     if not rows:
         return 0
-    deal = rows[0]
     with engine.begin() as conn:
-        stored = {
-            r.filer_name: r
-            for r in conn.execute(
-                _STORED_SQL,
-                {"d": deal.deal_announcement_date, "a": deal.acquirer_ticker, "t": deal.target_ticker},
-            )
-        }
         for r in rows:
             conn.execute(
                 _UPSERT_SQL,
@@ -477,18 +466,28 @@ def store_deal(engine: Engine, rows: list[OverlapRow], *, today: date | None = N
             )
 
     today = today or datetime.now(timezone.utc).date()
-    if not 0 <= (today - deal.deal_announcement_date).days <= SIGNAL_MAX_DEAL_AGE_DAYS:
+    if not 0 <= (today - rows[0].deal_announcement_date).days <= SIGNAL_MAX_DEAL_AGE_DAYS:
         return 0
 
     # Raw scans without a material position are too noisy to feed oracle directly.
+    due = [r for r in rows if r.pre_position_flag]
+    ids = [str(_signal_id(r, t, q)) for r in due for t in (r.acquirer_ticker, r.target_ticker) for q in (False, True)]
+    try:
+        with engine.connect() as conn:
+            fired = {str(i) for i in conn.execute(_FIRED_SQL, {"ids": ids}).scalars()}
+    except Exception as exc:
+        log.warning("holder_deal_overlap: contracts_audit unreadable, nothing signalled: {e}", e=str(exc))
+        return 0
     signalled = 0
-    for r in rows:
-        before = stored.get(r.filer_name)
-        known = before is not None and before.pre_position_flag
-        if not r.pre_position_flag or (known and (before.quick_exit_flag or not r.quick_exit_flag)):
-            continue
+    for r in due:
+        # A quick exit says all that the plain signal says, so nothing follows it.
+        legs = [
+            t for t in (r.acquirer_ticker, r.target_ticker)
+            if str(_signal_id(r, t, True)) not in fired
+            and (r.quick_exit_flag or str(_signal_id(r, t, False)) not in fired)
+        ]
         try:
-            signalled += _emit_holder_overlap_signal(r)
+            signalled += _emit_holder_overlap_signal(r, legs)
         except Exception as exc:  # pragma: no cover - defensive only
             log.debug(
                 "holder_deal_overlap emit skipped for {a}/{t}: {e}",
@@ -612,8 +611,16 @@ def restore_removed(engine: Engine, plan: dict[str, list[dict[str, Any]]]) -> in
         return sum(conn.execute(_RESTORE_SQL, {"row": json.dumps(e["row"])}).rowcount for e in plan["remove"])
 
 
-def _emit_holder_overlap_signal(r: OverlapRow) -> int:
-    """Emit ``SignalFired`` for each leg of one pre-positioned overlap row. Returns how many.
+def _signal_id(r: OverlapRow, ticker: str, quick_exit: bool) -> UUID:
+    """The same event id every time the same thing is signalled."""
+    return uuid5(NAMESPACE_URL, json.dumps([
+        "holder_deal_overlap", str(r.deal_announcement_date), r.acquirer_ticker, r.target_ticker,
+        r.filer_name, ticker, quick_exit,
+    ]))
+
+
+def _emit_holder_overlap_signal(r: OverlapRow, legs: list[str] | None = None) -> int:
+    """Emit ``SignalFired`` for one pre-positioned overlap row, per leg (default both). Returns how many.
 
     Strength is +1 when the filer also quick-exited post-announcement
     (strongest confirmation that the overlap was intentional), +0.5
@@ -621,8 +628,6 @@ def _emit_holder_overlap_signal(r: OverlapRow) -> int:
     list — the overlap is derived from a JOIN across two tables, so we
     record the ticker pair in the source string instead.
     """
-    from uuid import uuid4
-
     from contracts.correlation import get_current_correlation_id, new_correlation_id
     from contracts.emit import emit as _emit
     from contracts.schemas import SignalFired
@@ -631,10 +636,11 @@ def _emit_holder_overlap_signal(r: OverlapRow) -> int:
     corr_id = get_current_correlation_id() or new_correlation_id()
     # Emit one signal per leg — both tickers inherit the pre-position
     # confirmation. The oracle handler normalises to upper case.
-    tickers = [t for t in (r.acquirer_ticker, r.target_ticker) if t]
+    tickers = [t for t in ((r.acquirer_ticker, r.target_ticker) if legs is None else legs) if t]
     for ticker in tickers:
         _emit(
             SignalFired(
+                event_id=_signal_id(r, ticker, r.quick_exit_flag),
                 producer_module="intelligence.holder_deal_overlap",
                 correlation_id=corr_id,
                 signal_id=uuid4(),
