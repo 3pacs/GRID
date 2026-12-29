@@ -575,6 +575,8 @@ jobs:
       # Before the restart the worker is drained (DrainControl in
       # scripts/worker.py): SIGUSR1 stops its claims, and the restart waits for
       # a receipt from the running process saying no claimed job is left.
+      # A finished job is left until the coordinator, restarted above, has its
+      # result.
       # grid-compute-reaper retries a job cut off by a stop, but it cannot undo
       # a handler that committed before reporting completion (DATA_PULL,
       # embedding batches), so the restart waits for completion instead. A

@@ -9,7 +9,8 @@ Standard library only: the deploy runs it with the runner's own python3.
 
     worker_drain_receipt.py check --file F --pid P [--since T] [--proc-root /proc]
         Exit 0   drained: a drain requested at or after T by process P, no job running.
-        Exit 3   draining: the request is seen, a claimed job is still running.
+        Exit 3   draining: the request is seen, a claimed job is still running, or it has
+                 finished and the coordinator does not have its result yet.
         Exit 4   no usable receipt: missing, unreadable, another process's file,
                  or a protocol this script does not know. The worker cannot be
                  drained; it must not be signalled (an older worker dies on SIGUSR1).
@@ -82,7 +83,7 @@ def classify(receipt: object, pid: int, since: float | None,
     if type(active) is not int or active < 0:
         return NOT_DRAINING, f"active job count {active!r} is unreadable"
     if active > 0 or receipt.get("drained") is not True:
-        return DRAINING, f"{active} claimed job(s) still running"
+        return DRAINING, f"{active} claimed job(s) still running or not yet recorded by the coordinator"
     return DRAINED, "drained: no new claims, no job running"
 
 

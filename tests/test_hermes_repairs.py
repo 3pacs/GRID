@@ -282,12 +282,12 @@ class TestWorkerCompletion:
         assert len([u for u in posts if u.endswith("/complete")]) == 2
         assert gets == ["http://c/jobs/7", "http://c/jobs/7"]
 
-    def test_job_already_recorded_false_when_probe_fails(self, monkeypatch):
+    def test_claim_status_unknown_when_probe_fails(self, monkeypatch):
         def get(url, **kwargs):
             raise RuntimeError("down")
 
         monkeypatch.setattr(worker.requests, "get", get)
-        assert worker.job_already_recorded("http://c", 1) is False
+        assert worker.claim_status("http://c", {"id": 1}, 1) == "unknown"
 
     def test_completion_timeout_widened(self):
         assert worker.COMPLETE_TIMEOUT_S >= 60
