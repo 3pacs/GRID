@@ -36,7 +36,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger as log
-from sqlalchemy import text
+from sqlalchemy import Date, text
 from sqlalchemy.engine import Engine
 
 from store.journal_qualification import DECISION_JOURNAL, non_provisional_journal_select
@@ -156,6 +156,7 @@ _REDDIT_DIRECTION_DAYS = 3
 _REDDIT_MIN_RECORDS = 5
 _FEAR_GREED_MAX_AGE_DAYS = 5   # covers a long weekend
 _NEWS_TONE_MAX_AGE_DAYS = 14   # the index is published weekly
+_PUT_CALL_MAX_AGE_DAYS = 5     # covers a long weekend
 
 # Signal type → direction mapping
 BULLISH_SIGNALS = {"BUY", "CLUSTER_BUY", "UNUSUAL_BUY", "CONTRACT_AWARD"}
@@ -691,9 +692,15 @@ def _score_trend(engine: Engine) -> SentimentComponent:
 
 
 def _score_put_call_ratio(engine: Engine) -> SentimentComponent:
-    """SPY put/call ratio from options data — high = fear (contrarian bullish)."""
+    """SPY put/call ratio from options data — high = fear (contrarian bullish).
+
+    Reads only rows that did not come from Schwab (``store/options_provenance.py``:
+    this score is stored and served, so it may not use the owner's private data).
+    Days captured from Schwab are therefore invisible here, and the newest visible
+    row can be weeks old. An old row is not today's reading: abstain.
+    """
     try:
-        today = date.today()
+        today = _utc_today()
         with engine.connect() as conn:
             row = conn.execute(
                 visible_sql(
@@ -704,7 +711,7 @@ def _score_put_call_ratio(engine: Engine) -> SentimentComponent:
                     "AND ods.put_call_ratio > 0 "
                     "AND ods.signal_date <= :as_of "
                     "ORDER BY ods.signal_date DESC LIMIT 1"
-                ),
+                ).columns(signal_date=Date),
                 {"ticker": "SPY", "as_of": today},
             ).fetchone()
             if row and row[0] is not None:
@@ -713,6 +720,13 @@ def _score_put_call_ratio(engine: Engine) -> SentimentComponent:
                     log.warning("SPY put/call ratio non-positive or non-finite ({v}); abstaining", v=row[0])
                 else:
                     sig_date = row[1]
+                    if (today - sig_date).days > _PUT_CALL_MAX_AGE_DAYS:
+                        return _abstain(
+                            "put_call_ratio", "stale_put_call_ratio",
+                            f"SPY put/call abstained: the newest usable reading is from {sig_date}, "
+                            f"more than {_PUT_CALL_MAX_AGE_DAYS} days old",
+                            obs_date=sig_date,
+                        )
                     # SPY PCR < 0.7 = complacent (bearish contrarian), > 1.0 = fear (bullish contrarian)
                     if pcr < 0.7:
                         score = -0.5
@@ -722,10 +736,11 @@ def _score_put_call_ratio(engine: Engine) -> SentimentComponent:
                         score = 0.3
                     else:
                         score = min(1.0, (pcr - 1.0) * 2 + 0.5)
-                    date_note = f" as of {sig_date}" if sig_date else ""
+                    date_note = f" as of {sig_date}"
                     return SentimentComponent(
                         name="put_call_ratio", raw_value=pcr, score=max(-1.0, min(1.0, score)), weight=0.0,
                         detail=f"SPY P/C ratio={pcr:.2f}{date_note} ({'fear/contrarian bullish' if pcr > 1.0 else 'complacent' if pcr < 0.7 else 'normal'})",
+                        obs_date=sig_date.isoformat(),
                     )
     except Exception as e:
         log.debug("Put/call scoring failed: {e}", e=e)
