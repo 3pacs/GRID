@@ -17,7 +17,11 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine, text
 
-from ingestion.altdata.replace_13f_holdings import HoldingsReplacement, plan_id
+from ingestion.altdata.replace_13f_holdings import (
+    HELD_ELSEWHERE,
+    HoldingsReplacement,
+    plan_id,
+)
 
 sqlite3.register_adapter(date, lambda d: d.isoformat())
 sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
@@ -272,6 +276,34 @@ class Cases:
         fill(engine)
         apply(engine)
         assert [r["shares_held"] for r in table(engine) if r["source"] == "sec_13f_curated"] == [1]
+
+    @pytest.mark.parametrize("cik, source", [("0000000002", "sec_13f_live"), (CIK, "sec_13f_curated")])
+    def test_a_quarter_whose_new_row_is_held_elsewhere_is_left_and_the_run_goes_on(self, engine, cik, source):
+        fill(engine)
+        held = ("INSERT INTO institutional_holdings (cik, holder_name, ticker, shares_held, report_date, filed_date, "
+                "source, created_at) VALUES (:c, :h, 'MISS', 9, :r, :f, :s, :at)")
+        params = {"c": cik, "h": HOLDER, "r": READ, "f": FILED, "s": source, "at": THEN}
+        left = {f"quarters left: {HELD_ELSEWHERE}": 1, "quarters unverified": 2}
+
+        change(engine, held, **params)
+        before = table(engine)
+        plan, counts = job(engine).plan()
+        assert counts == left
+        assert [q["status"] for q in plan["quarters"]] == ["unverified", "unverified"]
+        assert job(engine).apply(plan) == {"quarters unverified": 2}
+        assert table(engine) == before
+
+    def test_a_row_held_elsewhere_after_the_plan_does_not_stop_the_run(self, engine):
+        fill(engine)
+        plan, _ = job(engine).plan()
+        change(engine,
+               "INSERT INTO institutional_holdings (cik, holder_name, ticker, shares_held, report_date, filed_date, "
+               "source, created_at) VALUES ('0000000002', :h, 'MISS', 9, :r, :f, 'sec_13f_live', :at)",
+               h=HOLDER, r=READ, f=FILED, at=THEN)
+        before = table(engine)
+        assert job(engine).apply(plan) == {f"quarters left: {HELD_ELSEWHERE}": 1, "quarters unverified": 2}
+        assert table(engine) == before
+        assert [m["status"] for m in table(engine, "institutional_holdings_checks", "report_date")] == ["unverified"] * 2
 
     def test_undo_of_an_unknown_run_is_refused(self, engine):
         with pytest.raises(ValueError, match="no quarter"):
