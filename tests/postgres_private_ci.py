@@ -18,7 +18,7 @@ it listens on ``127.0.0.1`` at a port the system picks. It never touches a
 server it did not start, and it refuses to run as root (PostgreSQL does too).
 
     python -m tests.postgres_private_ci list
-    python -m tests.postgres_private_ci run --bindir /usr/lib/postgresql/16/bin \
+    python -m tests.postgres_private_ci run --bindir /usr/lib/postgresql/15/bin \
         [--report-dir DIR] [--only tests/test_x.py ...]
 
 Used by ``.github/workflows/postgres-private-tests.yml``.
@@ -107,6 +107,14 @@ ENTRIES: tuple[PrivateEntry, ...] = (
 )
 
 
+def settings_environment(database: str, user: str, port: int) -> dict[str, str]:
+    """GRID's own database settings, naming this cluster. ``config.Settings`` refuses an empty password."""
+    return {
+        "DB_HOST": "127.0.0.1", "DB_PORT": str(port), "DB_NAME": database, "DB_USER": user,
+        "DB_PASSWORD": "unused-trust-auth",
+    }
+
+
 def clean_environment(base: dict[str, str] | None = None) -> dict[str, str]:
     """A copy of the environment that names no database: no libpq, ``DB_*`` or test-database variable."""
     source = os.environ if base is None else base
@@ -171,10 +179,7 @@ def private_cluster(entry: PrivateEntry, bindir: Path) -> Iterator[dict[str, str
 
 def _migrate(entry: PrivateEntry, psql: list[str], user: str, port: int) -> None:
     """The documented new-database steps, as postgres-tests.yml runs them."""
-    env = clean_environment() | {
-        "DB_HOST": "127.0.0.1", "DB_PORT": str(port), "DB_NAME": str(entry.database), "DB_USER": user,
-        "DB_PASSWORD": "unused-trust-auth",
-    }
+    env = clean_environment() | settings_environment(str(entry.database), user, port)
     _run([*psql, "-d", str(entry.database), "-f", str(ROOT / "schema.sql")])
     _run([sys.executable, "-m", "alembic", "stamp", BASELINE], env=env)
     _run([*psql, "-d", str(entry.database), "-c", "CREATE ROLE grid_d1_writer NOLOGIN"])
@@ -183,6 +188,9 @@ def _migrate(entry: PrivateEntry, psql: list[str], user: str, port: int) -> None
 
 def _pytest(entry: PrivateEntry, values: dict[str, str], junit: Path) -> pgci.Verdict:
     env = clean_environment() | {entry.variable: entry.value.format(**values)}
+    if entry.database is not None:
+        # A cluster on a socket has nothing at this port, so an application engine built by mistake can't connect.
+        env |= settings_environment(entry.database, entry.role or values["user"], int(values["port"]))
     done = subprocess.run(
         pgci.pytest_command((entry.file,), junit), cwd=ROOT, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,

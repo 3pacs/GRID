@@ -9,8 +9,11 @@ name: PostgreSQL private-cluster tests
 # file, then stops and deletes it. A skipped test fails the job exactly like a
 # failed one.
 #
-# Hosted runner only, with the PostgreSQL programs its image already has:
-# never a persistent or production database.
+# Hosted runner only: never a persistent or production database. PostgreSQL 15
+# comes from the project's own package archive, because that is the major
+# version docker-compose.yml and the other test jobs use. The runner image has
+# 18, where a new database can't take every migration: 18 lists NOT NULL as
+# constraints, and op_rescores_no_data_20261203 refuses the ones it doesn't know.
 
 on:
   push:
@@ -50,13 +53,21 @@ jobs:
         timeout-minutes: 10
         run: python -m pip install -r requirements.txt
 
+      - name: Install PostgreSQL 15 (programs only, no server started)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/postgresql-common
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-15
+          /usr/lib/postgresql/15/bin/postgres --version
+
       - name: PostgreSQL tests, one private cluster per file (a skip fails)
         run: |
           set -euo pipefail
-          bindir="$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -type d -name bin | sort -V | tail -n 1)"
-          "$bindir/postgres" --version
           python -m tests.postgres_private_ci run \
-            --bindir "$bindir" \
+            --bindir /usr/lib/postgresql/15/bin \
             --report-dir "$RUNNER_TEMP/postgres-private-tests"
 
       - name: Upload JUnit reports
