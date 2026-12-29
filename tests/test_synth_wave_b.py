@@ -454,7 +454,7 @@ class TestHolderOverlapEmit:
             narrative="",
         )
 
-        _emit_holder_overlap_signal(row)
+        assert _emit_holder_overlap_signal(row) == 2
 
         assert len(captured) == 2  # one per leg
         assert {c.signal_type for c in captured} == {"holder_overlap"}
