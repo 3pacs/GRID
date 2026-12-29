@@ -425,8 +425,19 @@ _UPSERT_SQL = text(
         shares_held = EXCLUDED.shares_held,
         value_usd   = EXCLUDED.value_usd,
         cusip       = EXCLUDED.cusip,
-        filed_date  = EXCLUDED.filed_date,
-        source      = EXCLUDED.source
+        filed_date  = EXCLUDED.filed_date
+    WHERE institutional_holdings.cik = EXCLUDED.cik
+      AND institutional_holdings.source = 'sec_13f_live'
+    """
+)
+# The unique key names neither the filer nor the source, so another filer's row or
+# a curated one can hold it. Such a row is never this writer's to change: the upsert
+# above skips it, and this finds it first.
+HELD_ELSEWHERE_SQL = text(
+    """
+    SELECT ticker FROM institutional_holdings
+    WHERE holder_name = :holder_name AND report_date = :report_date
+      AND (COALESCE(cik, '') <> :cik OR COALESCE(source, '') <> 'sec_13f_live')
     """
 )
 
@@ -885,8 +896,16 @@ class SEC13FLiveIngestor:
         only by a restatement that was filed no earlier than the row's own
         filing and that does not list the row's CUSIP. A missing ticker alone is
         no proof: the CUSIP map can have changed since the row was stored.
+
+        A stored row from a later filing than ``filing`` keeps the whole quarter,
+        also when ``filing`` holds its ticker: another writer stored a newer
+        version while this one was being read.
         """
         gone = [row for row in stored if row["ticker"] not in held]
+        filed = {row["ticker"]: _flows_13f._parse_13f_date(row["filed_date"]) for row in stored}
+        newer = [ticker for ticker, day in filed.items() if day is not None and day > filing.filing_date]
+        if newer:
+            return f"{_named(newer)} stored from a later filing than {filing.accession} of {filing.filing_date}"
         if not gone:
             return []
 
@@ -900,8 +919,10 @@ class SEC13FLiveIngestor:
             return kept("a cover page says positions were left out for confidential treatment")
         if not held:
             return kept("it has no share line with a known ticker")
-        filed = {row["ticker"]: _flows_13f._parse_13f_date(row["filed_date"]) for row in gone}
-        later = [ticker for ticker, day in filed.items() if day is None or day > filing.restated_on]
+        undated = [ticker for ticker, day in filed.items() if day is None]
+        if undated:
+            return kept(f"{_named(undated)} stored without a filing date, so may be from a later filing")
+        later = [row["ticker"] for row in gone if filed[row["ticker"]] > filing.restated_on]
         if later:
             return kept(f"{_named(later)} may be from a filing after the restatement of {filing.restated_on}")
         cusips = {row["ticker"]: (row["cusip"] or "").strip().upper() for row in gone}
@@ -1046,7 +1067,7 @@ class SEC13FLiveIngestor:
             try:
                 write = self._write_quarter(filer, filing, matched, unresolved)
             except (SQLAlchemyError, RuntimeError) as exc:
-                if not stored_before:
+                if not stored_before and isinstance(exc, SQLAlchemyError):
                     raise
                 # Rolled back. The filer's later quarters can still be written.
                 log.exception("13F CIK={c}: report={r} was not rewritten", c=filer.cik, r=filing.report_date)
@@ -1119,7 +1140,12 @@ class SEC13FLiveIngestor:
         without. What is stored is read under the quarter's lock, so rows that
         another writer put there meanwhile are seen. A stored row that is not in
         ``matched`` is archived and deleted when ``_rows_to_remove`` says the
-        filing dropped it. Otherwise nothing is written.
+        filing dropped it. Otherwise nothing is written. Nothing is written
+        either when a row of another filer or source holds a key it needs.
+
+        Raises:
+            RuntimeError: a row could not be archived, deleted or written. The
+                transaction is rolled back.
 
         Within a single filing the same ticker can appear multiple times
         (e.g. one row per share class). We aggregate shares and value
@@ -1179,6 +1205,13 @@ class SEC13FLiveIngestor:
                 )
                 return QuarterWrite(kept=f"its rows are stored under another holder name ({_named(conflicting)})")
 
+            elsewhere = set(agg).intersection(
+                conn.execute(HELD_ELSEWHERE_SQL, {**key, "holder_name": filer.display_name}).scalars())
+            if elsewhere:
+                return QuarterWrite(kept=(
+                    f"another filer or source holds the holder name, ticker and date of {len(elsewhere)} "
+                    f"row(s) of {filing.accession} ({_named(elsewhere)})"))
+
             row_locks = conn.dialect.name == "postgresql" and not self._dry_run
             stored = [dict(row) for row in conn.execute(
                 _STORED_ROWS_LOCKED_SQL if row_locks else _STORED_ROWS_SQL, key).mappings()]
@@ -1193,7 +1226,7 @@ class SEC13FLiveIngestor:
             if gone:
                 self._remove_rows(conn, filer, filing, gone)
             for bucket in agg.values():
-                conn.execute(
+                upserted = conn.execute(
                     _UPSERT_SQL,
                     {
                         "cik": filer.cik,
@@ -1206,6 +1239,10 @@ class SEC13FLiveIngestor:
                         "filed_date": filing.filing_date,
                     },
                 )
+                if upserted.rowcount != 1:
+                    raise RuntimeError(
+                        f"{bucket['ticker']} of {filer.cik} {filing.report_date} was not written: "
+                        "another filer or source holds its key")
                 rows_written += 1
         if removed:
             log.info(

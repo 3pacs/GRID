@@ -150,19 +150,64 @@ class Cases:
         assert "T4 may still be in it under another ticker" in result.withheld[0]
         assert rows(engine) == before and archive(engine) == []
 
-    @pytest.mark.parametrize(("column", "value", "reason"), [
-        ("cusip", None, "may still be in it"),
-        ("filed_date", None, "may be from a filing after"),
-        ("filed_date", RESTATED + timedelta(days=1), "may be from a filing after"),
+    @pytest.mark.parametrize(("ticker", "column", "value", "reason"), [
+        ("T4", "cusip", None, "may still be in it"),
+        ("T4", "filed_date", None, "without a filing date"),
+        ("T4", "filed_date", RESTATED + timedelta(days=1), "from a later filing than A-0R"),
+        # T0 is in the restatement: the older filing must not overwrite a newer version.
+        ("T0", "filed_date", None, "without a filing date"),
+        ("T0", "filed_date", RESTATED + timedelta(days=1), "from a later filing than A-0R"),
     ])
-    def test_a_row_the_restatement_may_not_cover_stays(self, engine, edgar, column, value, reason):
+    def test_a_row_the_restatement_may_not_cover_stays(self, engine, edgar, ticker, column, value, reason):
         ingest(engine)
-        change(engine, f"UPDATE institutional_holdings SET {column} = :v WHERE ticker = 'T4' AND report_date = :r",  # noqa: S608
-               v=value, r=REPORT)
+        change(engine, f"UPDATE institutional_holdings SET {column} = :v WHERE ticker = :t AND report_date = :r",  # noqa: S608
+               v=value, t=ticker, r=REPORT)
         before = rows(engine)
         restate(edgar, KEPT)
         assert reason in ingest(engine).withheld[0]
         assert rows(engine) == before and archive(engine) == []
+
+    def test_a_dropped_row_newer_than_the_restatement_stays(self, engine, edgar):
+        """The quarter stands under a later supplement, but the restatement is older than the row."""
+        ingest(engine)
+        change(engine, "UPDATE institutional_holdings SET filed_date = :v WHERE ticker = 'T4' AND report_date = :r",
+               v=RESTATED + timedelta(days=1), r=REPORT)
+        before = rows(engine)
+        restate(edgar, KEPT)
+        restate(edgar, {"FXMORE010": ("MORE CORP", 90_000, 1_000)}, accession="A-0N", filed=RESTATED + timedelta(days=2),
+                kind="NEW HOLDINGS")
+        assert "T4 may be from a filing after the restatement" in ingest(
+            engine, cusips={**CUSIPS, "FXMORE010": "MORE"}).withheld[0]
+        assert rows(engine) == before and archive(engine) == []
+
+    @pytest.mark.parametrize(("cik", "source"), [(s.CIK_ALPHA, "sec_13f_curated"), (s.CIK_BETA, "sec_13f_live"), (None, None)])
+    @pytest.mark.parametrize("seen_late", [False, True])
+    def test_a_key_held_by_another_filer_or_source_keeps_the_quarter(
+            self, engine, edgar, monkeypatch, cik, source, seen_late):
+        """Same holder name, ticker and quarter. Late: the row shows up only at the upsert, after the deletes."""
+        ingest(engine)
+        change(engine, "INSERT INTO institutional_holdings (cik, holder_name, ticker, cusip, shares_held, report_date, "
+                       "filed_date, source) VALUES (:c, :h, 'MORE', 'FXMORE010', 7, :r, :f, :src)",
+               c=cik, h=s.ALPHA, r=REPORT, f=FILED, src=source)
+        before = rows(engine)
+        restate(edgar, {**KEPT, "FXMORE010": ("MORE CORP", 90_000, 1_000)})
+        cusips = {**CUSIPS, "FXMORE010": "MORE"}
+        if seen_late:
+            monkeypatch.setattr(live, "HELD_ELSEWHERE_SQL", text(live.HELD_ELSEWHERE_SQL.text + " AND 1 = 0"))
+        else:
+            assert "another filer or source" in ingest(engine, cusips=cusips, dry_run=True).withheld[0]
+        result = ingest(engine, cusips=cusips)
+        assert (result.status, result.rows_removed) == ("withheld", 0)
+        assert "another filer or source" in result.withheld[0]
+        assert rows(engine) == before and archive(engine) == []
+
+    def test_a_kept_quarter_does_not_stop_the_next_one(self, engine, edgar):
+        """The older quarter's key is held by a curated row; the newer quarter is still written."""
+        change(engine, "INSERT INTO institutional_holdings (cik, holder_name, ticker, report_date, source) "
+                       "VALUES (:c, :h, 'T0', :r, 'sec_13f_curated')", c=s.CIK_ALPHA, h=s.ALPHA, r=BEFORE)
+        result = ingest(engine)
+        assert result.status == "ok" and len(result.withheld) == 1 and result.withheld[0].startswith(str(BEFORE))
+        assert tickers(engine) == BOOK_TICKERS and tickers(engine, report=BEFORE) == {"T0"}
 
     def test_a_new_holdings_amendment_never_removes(self, engine, edgar):
         """A stored ticker that neither filing lists is not this amendment's doing."""

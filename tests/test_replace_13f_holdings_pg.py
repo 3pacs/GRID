@@ -40,7 +40,14 @@ def engine(monkeypatch):
 class TestLiveRemovals(removals.Cases):
     """The live writer removes what a restatement dropped, on the migrations' tables."""
 
-    def test_a_row_that_appears_while_the_filing_is_read_is_seen_under_the_lock(self, engine, edgar, monkeypatch):
+    @pytest.mark.parametrize("sql", [
+        # A new row; and a newer version of a row the restatement holds, while it drops two others.
+        "INSERT INTO institutional_holdings (cik, holder_name, ticker, cusip, report_date, filed_date, source) "
+        "VALUES (:c, :h, 'LATE', 'FXLATE001', :r, :f, 'sec_13f_live')",
+        "UPDATE institutional_holdings SET shares_held = 9, filed_date = :f "
+        "WHERE cik = :c AND holder_name = :h AND ticker = 'T0' AND report_date = :r",
+    ])
+    def test_what_changes_while_the_filing_is_read_is_seen_under_the_lock(self, engine, edgar, sql):
         """The writer waits for the lock, then decides on what is stored by then."""
         removals.ingest(engine)
         removals.restate(edgar, removals.KEPT)
@@ -51,13 +58,16 @@ class TestLiveRemovals(removals.Cases):
             thread.start()
             thread.join(2.0)
             assert thread.is_alive()
-            conn.execute(text("INSERT INTO institutional_holdings (cik, holder_name, ticker, cusip, report_date, filed_date, source) "
-                              "VALUES (:c, :h, 'LATE', 'FXLATE001', :r, :f, 'sec_13f_live')"),
+            conn.execute(text(sql),
                          {"c": removals.s.CIK_ALPHA, "h": removals.s.ALPHA, "r": removals.REPORT,
                           "f": removals.RESTATED + timedelta(days=9)})
+            changed = [dict(r) for r in conn.execute(text(
+                "SELECT ticker, shares_held, filed_date FROM institutional_holdings ORDER BY id")).mappings()]
         thread.join(20)
-        assert "LATE may be from a filing after the restatement" in done[0].withheld[0]
-        assert removals.tickers(engine) == {*removals.BOOK_TICKERS, "LATE"}
+        assert "from a later filing than A-0R" in done[0].withheld[0]
+        with engine.connect() as conn:
+            assert [dict(r) for r in conn.execute(text(
+                "SELECT ticker, shares_held, filed_date FROM institutional_holdings ORDER BY id")).mappings()] == changed
         assert removals.archive(engine) == []
 
 
