@@ -102,6 +102,10 @@ def _chat(engine, today):
     return _gather_options_context("SPY")[0] or None
 
 
+# RECENT_DAILY_SIGNALS is PostgreSQL only (DISTINCT ON). CI runs these in "Options Schwab-provenance PostgreSQL
+# contract", which fails on a skip, so they ask for that backend alone instead of skipping on SQLite.
+on_postgres = pytest.mark.parametrize("db", ["pg"], indirect=True)
+
 READERS = [_crowdedness, _credit_vol, _implied_probability, _published_entry, _ticket_signal,
            _valuation_sentiment, _surface_spot, _scored_price, _earnings_price, _forensics_task, _chat]
 
@@ -148,9 +152,8 @@ def test_a_day_that_was_priced_still_scores_from_its_own_row(db, monkeypatch) ->
 
 
 @pytest.mark.parametrize(("age", "shown"), [(OPTIONS_MAX_AGE_DAYS, ["SPY"]), (OPTIONS_MAX_AGE_DAYS + 1, [])])
+@on_postgres
 def test_capital_flow_positioning_drops_an_old_day(db, age, shown) -> None:  # noqa: F811
-    if db.dialect.name != "postgresql":
-        pytest.skip("RECENT_DAILY_SIGNALS is PostgreSQL only (DISTINCT ON)")
     from analysis.capital_flows import CapitalFlowResearchEngine
     reader = object.__new__(CapitalFlowResearchEngine)
     reader.engine = db
@@ -249,8 +252,6 @@ TODAY = SCHWAB_DAY + timedelta(days=2)
 @pytest.fixture
 def market(db, monkeypatch):  # noqa: F811
     """One ticker per case. SPY: a public day at the limit, with a newer Schwab day over it."""
-    if db.dialect.name != "postgresql":
-        pytest.skip("RECENT_DAILY_SIGNALS is PostgreSQL only (DISTINCT ON)")
     monkeypatch.setattr("store.options_age._utc_today", lambda: TODAY)
     with db.begin() as conn:
         _add(conn, "SAME", TODAY, 0.5)
@@ -272,6 +273,7 @@ def _rounded(pairs) -> dict[str, float]:
 
 
 @pytest.mark.parametrize(("include_schwab", "expected"), [(False, PUBLIC), (True, ADMIN)])
+@on_postgres
 def test_recent_rows_for_each_viewer(market, include_schwab, expected) -> None:
     with market.connect() as conn:
         rows = conn.execute(visible_sql("SELECT ticker, put_call_ratio FROM " + RECENT_DAILY_SIGNALS + " ods",
@@ -279,6 +281,7 @@ def test_recent_rows_for_each_viewer(market, include_schwab, expected) -> None:
     assert _rounded(rows) == expected
 
 
+@on_postgres
 def test_recent_rows_for_a_past_day(market) -> None:
     """As of six days before today, only what was dated by then and recent then."""
     with market.connect() as conn:
@@ -287,6 +290,7 @@ def test_recent_rows_for_a_past_day(market) -> None:
     assert _rounded(rows) == {"SPY": 0.4, "SIX": 1.8}
 
 
+@on_postgres
 def test_flow_map_carries_each_rows_day(market) -> None:
     from api.routers.flows import _recent_options_map
     found = _recent_options_map(market)
@@ -294,6 +298,7 @@ def test_flow_map_carries_each_rows_day(market) -> None:
     assert found["SPY"]["as_of"] == PUBLIC_DAY.isoformat() and found["SAME"]["as_of"] == TODAY.isoformat()
 
 
+@on_postgres
 def test_dealer_flow_briefing_signals(market, monkeypatch) -> None:
     from ollama import dealer_flow_briefing as briefing
     monkeypatch.setattr(briefing, "_utc_day", lambda: TODAY)
@@ -303,6 +308,7 @@ def test_dealer_flow_briefing_signals(market, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("include_schwab", "expected"), [(False, PUBLIC), (True, ADMIN)])
+@on_postgres
 def test_options_market_list(market, monkeypatch, include_schwab, expected) -> None:
     from api.routers import options
     monkeypatch.setattr(options, "get_db_engine", lambda: market)
@@ -314,6 +320,7 @@ def test_options_market_list(market, monkeypatch, include_schwab, expected) -> N
 
 
 @pytest.mark.parametrize(("include_schwab", "expected"), [(False, PUBLIC), (True, ADMIN)])
+@on_postgres
 def test_watchlist_batch(market, include_schwab, expected) -> None:
     from api.routers.watchlist_core import _recent_options_by_ticker
     with market.connect() as conn:
@@ -321,6 +328,7 @@ def test_watchlist_batch(market, include_schwab, expected) -> None:
     assert _rounded((t, o["pcr"]) for t, o in found.items()) == expected
 
 
+@on_postgres
 def test_watchlist_ticker_rows(market) -> None:
     from api.routers.watchlist_helpers import _recent_options_rows
     with market.connect() as conn:
@@ -330,6 +338,7 @@ def test_watchlist_ticker_rows(market) -> None:
         assert _recent_options_rows(conn, "SIX") == [] == _recent_options_rows(conn, "ONLYAHEAD")
 
 
+@on_postgres
 def test_capital_flow_positioning_as_of_a_past_day_reads_no_later_row(market) -> None:
     from analysis.capital_flows import CapitalFlowResearchEngine
     reader = object.__new__(CapitalFlowResearchEngine)
