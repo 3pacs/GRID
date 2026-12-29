@@ -263,6 +263,12 @@
     },
     {
       "files": [
+        "tests/test_move_size_forward_pg.py"
+      ],
+      "database": "empty"
+    },
+    {
+      "files": [
         "tests/test_options_digest_calls_migration_pg.py"
       ],
       "database": "empty"
