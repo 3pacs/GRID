@@ -28,8 +28,8 @@ Two independent routes tie symbol S on day D to a file. Tiingo names a file by t
   (``Identity.owner_of``: the file's one holder on its last day).
 * **INDEX**: S is followed through the change log's renames after D to the last ticker the member had. A file under a
   ticker that was later given up counts only if it stopped trading by then. The file must also trade on the last day
-  the log ties to that ticker, and the entity holding the ticker that day must be the file's owner. With no SEC
-  holder and no owner at all, the company names must match instead.
+  the log ties to that ticker, and the entity holding the ticker that day must be the file's owner. When SEC
+  data has no holder that day, the company names must match instead.
 
 Both routes naming one file, or only one route naming one, resolves the member (``basis`` says which). Every other
 member says why it has no price file that day:
@@ -37,6 +37,7 @@ member says why it has no price file that day:
 * ``NO_PRICE_THAT_DAY``: the id is known, and its file starts later or has ended.
 * ``NO_PRICE_FILE``: the id is known, and the store has no file for it.
 * ``NO_ID``: no company in Tiingo's list could be tied to the member. ``cik`` still names the filer, where SEC data does.
+* ``UNSURE_HISTORY``: a file is there, but its bars that day may be the other side of a merger (``Resolver._filer``).
 * ``SHARED_FILE``: the only file found belongs to another member that day (a second share class). Two members never share one.
 * ``CONFLICT``: the routes name different files. ``SEVERAL_FILES``: the SEC route names more than one and the log none.
 
@@ -69,7 +70,6 @@ SCHEMA = "company-list/1"
 FIRST_DAY = "2010-01-01"
 COUNT_RANGE = (490, 520)          # member counts outside this are a broken download (scripts/build_sp500_membership.py)
 STALE_SECTOR_DAYS = 100           # a sector label older than this on D says so
-STRAY_DAYS = 14                   # an SEC holding this short that contradicts the log is a mistyped filing
 STOP_GRACE_DAYS = 10              # a file "stopped by" a ticker change when its last bar is within this of the change
 OUTPUT = ("members.jsonl", "sectors.jsonl", "earnings.jsonl", "summary.json")
 CALENDAR_TAIL = (("factory-xnys-2025-01-01-2026-11-10.json", "8ba2e6ee00506cb60a4128c550d977090518b25f9d571e828122826bb5b7e141"),
@@ -107,7 +107,7 @@ _LEGAL = frozenset(["THE", "INC", "INCORPORATED", "CORP", "CORPORATION", "CO", "
 def company_key(name: str) -> str:
     """A company name without case, punctuation and legal form: "LSI Corp." and "LSI Corporation" are one."""
     folded = re.sub(r"[^A-Z0-9 ]", " ", re.sub(r"\([^)]*\)", " ", name).upper().replace("&", " AND ").replace("'", ""))
-    return " ".join(t for t in folded.split() if t not in _LEGAL)
+    return "".join(t for t in folded.split() if t not in _LEGAL)
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -248,6 +248,17 @@ class Index:
                 out.append((t, at, end, False))
             return out
 
+    def names(self, symbol: str, day: str) -> set[str]:
+        """Every ticker the member has had: back through the log's renames up to ``day``, and on from there."""
+        out, t, at = {w[0] for w in self.walk(symbol, day)}, symbol, day
+        while True:
+            back = max(((d, old) for old, new in self.renamed.items() for d, to in new.items() if to == t and d <= at),
+                       default=None)
+            if back is None or back[1] in out:
+                return out
+            at, t = back
+            out.add(t)
+
     def name_of(self, ticker: str, day: str) -> str:
         """The company name the log gives the ticker nearest to ``day``; the latest row on or before it wins."""
         rows = sorted(self.company.get(ticker, []))
@@ -324,7 +335,7 @@ class Resolver:
         holder, owner = self.identity.owner_of(ticker, anchor), self._owner(f)
         if holder is not None and holder == owner:
             return "INDEX"
-        if holder is None and owner is None:
+        if holder is None:
             name = company_key(self.index.name_of(ticker, anchor))
             if name and name == company_key(f.name):
                 return "INDEX_NAME"
@@ -347,15 +358,39 @@ class Resolver:
             if (known := self._listed(s, day)) is not None:
                 return Answer("NO_PRICE_FILE", known.perma, "NAME", cik)
             return Answer("NO_ID", cik=cik)
-        elif sec and pick not in sec:
-            if not self._stray(s, entity, day):
-                return Answer("CONFLICT", cik=cik)
-            cik, basis = self.cik_of.get(self._owner(pick)), led[1]
         else:
-            basis = "SEC+INDEX" if sec else led[1]
-        if cik is None:
-            cik = self.cik_of.get(self._owner(pick))
+            sure, filer = self._filer(s, entity, pick, day)
+            if sec and pick not in sec and filer == entity:
+                return Answer("CONFLICT", cik=cik)
+            if not sure:
+                return Answer("UNSURE_HISTORY", cik=cik)
+            cik, basis = self.cik_of.get(filer), "SEC+INDEX" if pick in sec else led[1]
         return Answer("RESOLVED", pick.perma, basis, cik, pick.ticker == s)
+
+    def _filer(self, s: str, entity: str | None, f: File, day: str) -> tuple[bool, str | None]:
+        """Whether the file's bars on ``day`` are surely this member's, and which entity filed for it then.
+
+        The file's owner is the filer when it held one of the member's tickers by ``day``: another entity holding the
+        symbol that day is a mistyped filing or a namesake. Else the owner came later (a new parent company), the filer
+        is whoever held the symbol, and Tiingo may have joined the file to either side of a merger. Two signs of that:
+
+        * the owner was itself another listed company on ``day`` (AMB took over ProLogis and its ticker);
+        * another company held the file's ticker on ``day``, and no ticker passed straight from the filer to the owner
+          (DOW became DWDP under a new parent, which then took DuPont's DD: that file starts with DuPont's prices)."""
+        owner = self._owner(f)
+        if owner is None or entity is None or owner == entity:
+            return True, entity or owner
+        rows, names = self.identity.tickers.get(owner, []), self.index.names(s, day)
+        if any(r.ticker in names and r.valid_from <= day for r in rows):
+            return True, owner
+        if any(r.holds(day) for r in rows):
+            return False, entity
+        if f.ticker == s or self.identity.owner_of(f.ticker, day) in (None, entity):
+            return True, entity
+        held = {r.ticker for r in rows}
+        passed = any(t in held and any(r.ticker == t for r in self.identity.tickers.get(entity, []))
+                     for t, *_ in self.index.walk(s, day))
+        return passed, entity
 
     def _not_that_day(self, symbol: str, entity: str | None, day: str) -> File | None:
         """The member's own file, when it starts after ``day`` or has already ended: its owner held the symbol on ``day``."""
@@ -369,11 +404,6 @@ class Resolver:
         found = {f for t, at, _, _ in self.index.walk(symbol, day) for f in self.unpriced.get(t, [])
                  if (name := company_key(self.index.name_of(t, at))) and name == company_key(f.name)}
         return next(iter(found)) if len(found) == 1 else None
-
-    def _stray(self, symbol: str, entity: str | None, day: str) -> bool:
-        """The SEC holding rests on a filing or two that named the wrong ticker: it lasts ``STRAY_DAYS`` at most."""
-        return all(r.valid_to is not None and r.valid_to <= _shift(r.valid_from, STRAY_DAYS)
-                   for r in self.identity.tickers.get(entity, []) if r.ticker == symbol and r.holds(day))
 
     def explain(self, symbol: str, day: str) -> dict:
         """What each route saw. For a person asking why a member is refused."""
@@ -412,13 +442,15 @@ class Resolver:
         rows = [r for _, r in self.identity.holders.get(s, [])]
         entities = {e for e, _ in self.identity.holders.get(s, [])}
         tickers = {s} | {r.ticker for e in entities for r in self.identity.tickers.get(e, [])}
-        days = {lo} | {r.valid_from for r in rows} | {_shift(r.valid_to, 1) for r in rows if r.valid_to}
-        reach = self._reach(s)
+        reach, days = self._reach(s), {lo}
         for t in reach:
             days |= self.index.breaks[t]
         for t in reach | tickers:
             for f in self.by_ticker.get(t, []):
                 days |= {f.first, _shift(f.last, 1), _shift(f.last, STOP_GRACE_DAYS + 1)}
+                rows += self.identity.tickers.get(self._owner(f), [])            # what _filer reads
+                rows += [r for _, r in self.identity.holders.get(f.ticker, [])]
+        days |= {r.valid_from for r in rows} | {_shift(r.valid_to, 1) for r in rows if r.valid_to}
         return sorted(d for d in days if lo <= d < hi)
 
 

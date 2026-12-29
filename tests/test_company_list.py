@@ -311,3 +311,41 @@ def test_explain_shows_both_routes(tmp_path, capsys):
     assert L.main(["explain", *args, "FB:2015-01-05"]) == 0
     got = json.loads(capsys.readouterr().out)
     assert (got["answer"]["perma"], [w["ticker"] for w in got["log"]], got["sec_files"]) == (perma(1), ["FB", "META"], [perma(1)])
+
+
+def test_a_file_from_the_other_side_of_a_merger_is_refused(tmp_path):
+    """DOW became DWDP under a new parent, which then took DuPont's DD: the DD file starts with DuPont's prices."""
+    stays = [*STAYS, ("DOW", "Dow Chemical", "2009-12-01", "2017-09-01"), ("DWDP", "DowDuPont", "2017-09-01", "2019-06-03"),
+             ("DD", "DuPont de Nemours", "2019-06-03", None)]
+    held = [*HELD, (40, "DOW", "2006-01-03", "2017-08-31"), (41, "DD", "2006-01-03", "2017-08-31"),
+            (42, "DWDP", "2017-09-01", "2019-06-02"), (42, "DD", "2019-06-03", None)]
+    cl = built(tmp_path, stays=stays, held=held, renames=[*RENAMES, ("2017-09-01", "DOW", "DWDP"), ("2019-06-03", "DWDP", "DD")],
+               files=[*FILES, (42, "DD", "DuPont de Nemours Inc", "2009-01-02", END)])
+    got = on(cl, "DOW", "2015-01-05")
+    assert (got["status"], got["perma"], got["price_file"], got["cik"]) == ("UNSURE_HISTORY", None, None, 40)
+    assert on(cl, "DWDP", "2018-01-03")["perma"] == on(cl, "DD", "2020-01-03")["perma"] == perma(42)
+
+
+def test_an_owner_that_was_another_listed_company_that_day_is_refused(tmp_path):
+    """AMB bought ProLogis and took its ticker: the PLD file may be either before that day."""
+    stays = [*STAYS, ("PLD", "Prologis", "2009-12-01", None)]
+    held = [*HELD, (50, "PLD", "2006-01-03", "2011-06-02"), (51, "AMB", "2006-01-03", "2011-06-02"), (51, "PLD", "2011-06-03", None)]
+    cl = built(tmp_path, stays=stays, held=held, files=[*FILES, (51, "PLD", "Prologis Inc", "2009-01-02", END)])
+    assert on(cl, "PLD", "2010-01-04")["status"] == "UNSURE_HISTORY"
+    assert (on(cl, "PLD", "2011-06-03")["perma"], on(cl, "PLD", "2011-06-03")["cik"]) == (perma(51), 51)
+
+
+def test_a_ticker_passed_straight_to_the_new_parent_keeps_the_history(tmp_path):
+    """Watson became Actavis (ACT), whose new parent kept ACT and then took Allergan's AGN."""
+    stays = [*STAYS, ("WPI", "Watson", "2009-12-01", "2013-01-24"), ("ACT", "Actavis", "2013-01-24", "2015-06-15"),
+             ("AGN", "Allergan plc", "2015-06-15", "2020-05-12")]
+    held = [*HELD, (60, "WPI", "2006-01-03", "2013-01-23"), (60, "ACT", "2013-01-24", "2013-09-30"), (61, "ACT", "2013-10-01", "2015-06-14"),
+            (61, "AGN", "2015-06-15", "2020-05-11"), (62, "AGN", "2006-01-03", "2015-03-17")]
+    cl = built(tmp_path, stays=stays, held=held, renames=[*RENAMES, ("2013-01-24", "WPI", "ACT"), ("2015-06-15", "ACT", "AGN")],
+               files=[*FILES, (61, "AGN", "Allergan plc", "2009-01-02", "2020-05-08")])
+    assert [(on(cl, s, d)["perma"], on(cl, s, d)["cik"]) for s, d in (("WPI", "2010-01-04"), ("ACT", "2013-06-03"), ("ACT", "2014-01-03"))] == [
+        (perma(61), 60), (perma(61), 60), (perma(61), 61)]
+
+
+def test_a_name_matches_whatever_its_spaces_and_hyphens():
+    assert L.company_key("Twenty-First Century Fox, Inc.") == L.company_key("TwentyFirst Century Fox Inc")
