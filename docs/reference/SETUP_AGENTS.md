@@ -46,7 +46,7 @@ One JSON object per setup. `validate()` lists every problem; `parse()` raises on
 and pacing allow it.
 
 - **Pacing per agent.**
-  - `min_interval_s` between calls;
+  - `min_interval_s` from the end of one call to the start of the next;
   - `max_calls` per rolling `window_s`;
   - after a usage-limit answer, a backoff of `backoff_s` that doubles per consecutive limited call,
     up to `max_backoff_s`.
@@ -75,7 +75,13 @@ and pacing allow it.
     (an inherited `ANTHROPIC_API_KEY` would also move Claude off the subscription). The one
     exception is the spec's own `env_passthrough`: Haiku gets `CLAUDE_CODE_OAUTH_TOKEN`, the
     unattended sign-in from `claude setup-token`;
-  - the child runs in its own process group, which is killed as a group on timeout.
+  - that token can sit in `~/.config/grid-setup-agents/claude-oauth-token`, so cron needs no token in
+    its own environment. Only the Haiku child gets it. The file must be a regular file of the same
+    user, mode 600, holding one token; otherwise the call fails with the reason and the CLI is not
+    started. A variable that is already set wins over the file;
+  - the child runs in its own process group, which is killed as a group on timeout or on a stop signal.
+- **Sign-in:** a refused or expired login is recorded as `sign-in expired or refused`, not as a
+  usage limit.
 - **Haiku and Gemini are enabled; Luna is refused.**
   - Gemini (`agy`) has no flag that turns tools off, and under a shared account's settings it read
     files and ran commands with no approval. So it runs as its own unprivileged user through a
@@ -94,7 +100,16 @@ and pacing allow it.
     only the CLI's auth. Codex's read-only sandbox can still read local secrets and repeat them in
     an answer. Luna's builder work runs in its own Codex panes.
 - **Timeouts:** after the kill, the drain is bounded at 5 s even when a descendant escaped the
-  process group.
+  process group. A child that outlives its kill is left behind rather than waited for.
+
+Code outside this repository uses the same runner through its command line. The prompt goes on
+stdin, and one JSON object with `status`, `reason` and `answer` comes back. Exit 0 means `ok`. A
+caller with a deadline passes `--timeout-s`, because killing the runner itself with SIGKILL would
+leave the CLI running:
+
+```bash
+python -m intelligence.setup_agents ask --agent haiku --task <name> --data-dir <dir> --timeout-s 60 < prompt.txt
+```
 
 Soak commands:
 

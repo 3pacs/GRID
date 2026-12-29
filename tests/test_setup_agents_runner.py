@@ -495,3 +495,199 @@ def test_timeout_when_the_group_cannot_be_signalled(monkeypatch: pytest.MonkeyPa
     code, answer, stderr = R._call(spec, "p")
     assert code is None and stderr.startswith("timed out")
     assert R.classify(code, answer, stderr, "p", "agy_stream")[0] == "timeout"
+
+
+# --- sign-in token file, finding the CLI, sign-in errors, stop signals ---------------------------
+
+TOKEN = "sk-test-" + "x" * 40
+
+
+def _token_home(tmp_path: Path, body: str = TOKEN + "\n", mode: int = 0o600) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    path = home / R.SECRET_DIR / "claude-oauth-token"
+    path.parent.mkdir(parents=True)
+    path.write_text(body)
+    path.chmod(mode)
+    return home, path
+
+
+@pytest.mark.unit
+def test_token_file_reaches_haiku_only(tmp_path: Path) -> None:
+    home, _ = _token_home(tmp_path)
+    env = {"HOME": str(home)}
+    assert R.secret_env(R.DEFAULT_SPECS["haiku"], env) == {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
+    assert R.secret_env(R.DEFAULT_SPECS["gemini"], env) == {}
+    assert R.secret_env(R.DEFAULT_SPECS["luna"], env) == {}
+
+
+@pytest.mark.unit
+def test_a_set_variable_wins_and_no_file_means_the_cli_login(tmp_path: Path) -> None:
+    home, path = _token_home(tmp_path)
+    haiku = R.DEFAULT_SPECS["haiku"]
+    assert R.secret_env(haiku, {"HOME": str(home), "CLAUDE_CODE_OAUTH_TOKEN": "already"}) == {}
+    path.unlink()
+    assert R.secret_env(haiku, {"HOME": str(home)}) == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("body", "mode"), [
+    (TOKEN, 0o644), (TOKEN, 0o640), ("", 0o600), ("short", 0o600),
+    (f"{TOKEN}\n{TOKEN}", 0o600), (f"export X={TOKEN} y", 0o600), ("x" * 5000, 0o600),
+])
+def test_an_unsafe_or_malformed_token_file_is_refused(tmp_path: Path, body: str, mode: int) -> None:
+    home, _ = _token_home(tmp_path, body, mode)
+    with pytest.raises(R.SecretRefused) as err:
+        R.secret_env(R.DEFAULT_SPECS["haiku"], {"HOME": str(home)})
+    assert TOKEN not in str(err.value)
+
+
+@pytest.mark.unit
+def test_a_linked_or_special_token_file_is_refused(tmp_path: Path) -> None:
+    import os
+    home, path = _token_home(tmp_path)
+    real = path.rename(tmp_path / "elsewhere")
+    path.symlink_to(real)
+    haiku, env = R.DEFAULT_SPECS["haiku"], {"HOME": str(home)}
+    with pytest.raises(R.SecretRefused):
+        R.secret_env(haiku, env)
+    path.unlink()
+    os.mkfifo(path, 0o600)  # must not block waiting for a writer
+    with pytest.raises(R.SecretRefused):
+        R.secret_env(haiku, env)
+
+
+@pytest.mark.unit
+def test_token_reaches_a_real_child_and_never_the_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, path = _token_home(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    script = 'cat > /dev/null; printf "%s" "${#CLAUDE_CODE_OAUTH_TOKEN}"'
+    spec = _spec(argv=("sh", "-c", script), min_interval_s=0.0, timeout_s=10,
+                 secret_file=("CLAUDE_CODE_OAUTH_TOKEN", "claude-oauth-token"))
+    data = tmp_path / "data"
+    res = R.run("haiku", "hi", task="t", data_dir=data, specs={"haiku": spec})
+    assert res.status == "ok" and res.text == str(len(TOKEN))
+    path.chmod(0o644)
+    res = R.run("haiku", "hi", task="t", data_dir=data, specs={"haiku": spec})
+    assert res.status == "failed" and "chmod 600" in res.reason
+    assert TOKEN not in (data / "runs.jsonl").read_text()
+
+
+@pytest.mark.unit
+def test_cli_is_found_in_local_bin_when_path_lacks_it(tmp_path: Path) -> None:
+    cli = tmp_path / ".local" / "bin" / "claude-for-test"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o755)
+    assert R.find_cli("claude-for-test", {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}) == str(cli)
+    assert R.find_cli("claude-for-test", {"PATH": "/usr/bin:/bin"}) is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("fields", [
+    {"api_error_status": 401, "result": "whatever"},
+    {"result": "Failed to authenticate: this login reached its time limit and cannot be renewed"},
+    {"result": "Not logged in · Please run /login"},
+])
+def test_an_expired_login_is_named_and_is_not_a_limit(fields: dict) -> None:
+    out = R.classify(1, _claude_json(is_error=True, **fields), "", "p", "claude_json")
+    assert out == ("failed", "sign-in expired or refused", "")
+
+
+@pytest.mark.unit
+def test_model_text_about_logins_is_ok() -> None:
+    assert R.classify(0, _claude_json(result="not logged in"), "", "p", "claude_json")[0] == "ok"
+
+
+@pytest.mark.unit
+def test_interval_counts_from_the_end_of_a_long_call(tmp_path: Path) -> None:
+    clock = _Clock()
+
+    def slow(spec, prompt):
+        clock.t += 100
+        return 0, "ready", ""
+
+    _run(tmp_path, clock, slow)
+    clock.t += 10
+    res = _run(tmp_path, clock, slow)
+    assert res.status == "skipped" and res.retry_after_s == pytest.approx(50.0)
+
+
+@pytest.mark.unit
+def test_a_child_that_cannot_be_killed_does_not_hold_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    monkeypatch.setattr(R, "_kill_group", lambda proc: None)
+    spec = R.AgentSpec(name="sh", argv=("sh", "-c", "exec sleep 25"), timeout_s=1)
+    started = time.monotonic()
+    assert R._call(spec, "p")[0] is None
+    assert time.monotonic() - started < 20
+
+
+@pytest.mark.unit
+def test_unsafe_config_reason_is_bounded() -> None:
+    import json
+    lines = [json.dumps({"event": "init", "init": {"permission_mode": "x" * 5000}}),
+             json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "hi"}})]
+    status, reason, _ = R.classify(0, "\n".join(lines), "", "p", "agy_stream")
+    assert status == "failed" and len(reason) <= 80
+
+
+def _fake_claude(tmp_path: Path, body: str) -> dict[str, str]:
+    import os
+    cli = tmp_path / "bin" / "claude"
+    cli.parent.mkdir()
+    cli.write_text("#!/bin/sh\n" + body)
+    cli.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
+    return env | {"PATH": f"{cli.parent}:/usr/bin:/bin", "HOME": str(tmp_path)}
+
+
+def _ask_argv(tmp_path: Path, *extra: str) -> list[str]:
+    import sys
+    return [sys.executable, "-m", "intelligence.setup_agents", "ask", "--agent", "haiku",
+            "--task", "t", "--data-dir", str(tmp_path / "data"), *extra]
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.unit
+def test_ask_sends_stdin_and_prints_the_whole_answer(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    env = _fake_claude(tmp_path, """n=$(wc -c)
+printf '{"type":"result","subtype":"success","is_error":false,"result":"%s %0300d"}' "$n" 7
+""")
+    out = subprocess.run(_ask_argv(tmp_path), input=b"a prompt", capture_output=True, env=env, cwd=ROOT, timeout=60)
+    doc = json.loads(out.stdout)
+    assert out.returncode == 0 and doc["status"] == "ok"
+    assert doc["answer"] == "8 " + "0" * 299 + "7"
+
+
+@pytest.mark.unit
+def test_ask_deadline_and_stop_signal_both_end_the_cli(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import time
+    marker = tmp_path / "survived"
+    env = _fake_claude(tmp_path, f'touch "{tmp_path}/started"; sleep 4; touch "{marker}"\n')
+    out = subprocess.run(_ask_argv(tmp_path, "--timeout-s", "1"), input=b"p", capture_output=True,
+                         env=env, cwd=ROOT, timeout=60)
+    assert out.returncode == 1 and json.loads(out.stdout)["status"] == "timeout"
+    (tmp_path / "started").unlink()
+
+    argv = _ask_argv(tmp_path)
+    argv[argv.index(str(tmp_path / "data"))] = str(tmp_path / "data2")
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=env, cwd=ROOT)
+    proc.stdin.write(b"p")
+    proc.stdin.close()
+    for _ in range(200):
+        if (tmp_path / "started").exists():
+            break
+        time.sleep(0.1)
+    proc.terminate()
+    assert proc.wait(timeout=20) == 143
+    time.sleep(4.5)
+    assert not marker.exists()
+    assert [r["status"] for r in R.read_ledger(tmp_path / "data2")] == ["started"]

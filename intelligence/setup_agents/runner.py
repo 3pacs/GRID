@@ -5,7 +5,8 @@ Claude Haiku through the Claude Code CLI, Gemini through the Antigravity CLI
 (``agy``) and Luna (gpt-5.6-luna) through the Codex CLI. A subscription is billed by its
 usage caps (a rolling window and a weekly cap), so the budget here is pacing:
 
-* ``min_interval_s`` -- at least this long between two calls of one agent;
+* ``min_interval_s`` -- at least this long from the end of one call of an agent
+  to the start of its next;
 * ``max_calls`` per ``window_s`` -- at most this many calls of one agent in
   the rolling window;
 * after a usage-limit answer, back off ``backoff_s`` doubling per consecutive
@@ -54,6 +55,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -88,6 +90,20 @@ LIMIT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+#: The CLI's own notice that its sign-in is missing, expired or refused.
+AUTH_PATTERN = re.compile(
+    r"failed to authenticate|not logged in|please run /login|auth login|setup-token|"
+    r"oauth token|invalid (api key|bearer token|authentication)",
+    re.IGNORECASE,
+)
+
+#: Where a host keeps a CLI's long-lived sign-in token, under HOME.
+SECRET_DIR = Path(".config") / "grid-setup-agents"
+
+
+class SecretRefused(RuntimeError):
+    """The sign-in token file exists but may not be used. Never quotes it."""
+
 
 @dataclass(frozen=True)
 class AgentSpec:
@@ -111,6 +127,9 @@ class AgentSpec:
     enabled: bool = True
     disabled_reason: str = ""
     env_passthrough: tuple[str, ...] = ()
+    #: (variable, file name in SECRET_DIR): a sign-in token for this CLI only,
+    #: used when the variable is not already set. See ``secret_env``.
+    secret_file: tuple[str, str] | None = None
 
 
 #: Starting points. Replace with the ceilings the phase-0 soak measures.
@@ -133,6 +152,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         # Unattended hosts sign in with `claude setup-token`; only this CLI
         # sees that token.
         env_passthrough=("CLAUDE_CODE_OAUTH_TOKEN",),
+        secret_file=("CLAUDE_CODE_OAUTH_TOKEN", "claude-oauth-token"),
     ),
     "gemini": AgentSpec(
         # The Antigravity CLI (agy), run as its own unprivileged user through
@@ -263,7 +283,8 @@ def pacing_wait(spec: AgentSpec, rows: list[dict[str, Any]], now: float) -> tupl
         waits.append((outcomes[-1]["ts"] + backoff - now, f"backoff x{bad_run}"))
 
     if starts:
-        waits.append((starts[-1] + spec.min_interval_s - now, "min interval"))
+        # From the end of the last call when it has one, else from its start.
+        waits.append((max(r["ts"] for r in mine) + spec.min_interval_s - now, "min interval"))
         in_window = [t for t in starts if t > now - spec.window_s]
         if len(in_window) >= spec.max_calls:
             oldest = in_window[len(in_window) - spec.max_calls]
@@ -298,6 +319,55 @@ def child_env(
     spec's own ``env_passthrough`` (its CLI's sign-in token, nothing else)."""
     source = os.environ if environ is None else environ
     return {k: source[k] for k in (*ENV_ALLOWLIST, *extra) if k in source}
+
+
+def secret_env(spec: AgentSpec, environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The sign-in variable read from ``spec.secret_file``, or {}.
+
+    {} when the spec names no file, the variable is already set, or there is
+    no file (the CLI then uses its own login). A file that is not a private
+    regular file of this user, or does not hold one plain token, is refused.
+    """
+    source = os.environ if environ is None else environ
+    if spec.secret_file is None or source.get(spec.secret_file[0]):
+        return {}
+    variable, name = spec.secret_file
+    path = Path(source.get("HOME") or Path.home()) / SECRET_DIR / name
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise SecretRefused(f"token file not readable ({type(exc).__name__})") from None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise SecretRefused("token file is not a regular file of this user")
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            raise SecretRefused("token file is open to other users (chmod 600)")
+        raw = fh.read(4097)
+    token = raw.strip()
+    if not re.fullmatch(rb"[\x21-\x7e]{20,4096}", token):
+        raise SecretRefused("token file does not hold one plain token")
+    return {variable: token.decode("ascii")}
+
+
+def find_cli(name: str, environ: dict[str, str] | None = None) -> str | None:
+    """The CLI's path: ``PATH``, then ``~/.local/bin`` (cron's PATH lacks it)."""
+    source = os.environ if environ is None else environ
+    path = source.get("PATH", os.defpath)
+    if source.get("HOME"):
+        path = os.pathsep.join((path, os.path.join(source["HOME"], ".local", "bin")))
+    return shutil.which(name, path=path)
+
+
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # Gone already, or owned by another user (a child run through sudo):
+        # that child's own time limit ends it.
+        pass
 
 
 def _decode(value: Any) -> str:
@@ -359,7 +429,7 @@ def _classify_agy(code: int | None, stdout: str, stderr: str, prompt: str) -> tu
         # Fail closed: no init, or any init not strict, means the answer may
         # have come from a session with tools.
         shown = sorted(str(m) for m in modes) or ["none"]
-        return "failed", f"unsafe agent config: permission_mode {','.join(shown)}", ""
+        return "failed", f"unsafe agent config: permission_mode {','.join(shown)}"[:80], ""
     if result.get("status") == "SUCCESS":
         response = result.get("response")
         if code == 0 and isinstance(response, str) and response.strip():
@@ -381,7 +451,10 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
     with tempfile.TemporaryDirectory(prefix=f"setup_agent_{spec.name}_") as td:
         out_path = os.path.join(td, "last_message.txt")
         argv = [out_path if a == OUT_PLACEHOLDER else a for a in spec.argv]
-        payload = stdin_payload(spec, prompt)  # raises before any child starts
+        argv[0] = find_cli(argv[0]) or argv[0]
+        # Both of these raise before any child starts.
+        payload = stdin_payload(spec, prompt)
+        env = child_env(extra=spec.env_passthrough) | secret_env(spec)
         # List argv, no shell, prompt on stdin, minimal environment.
         proc = subprocess.Popen(
             argv,
@@ -389,18 +462,13 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=td,
-            env=child_env(extra=spec.env_passthrough),
+            env=env,
             start_new_session=True,
         )
         try:
             out_b, err_b = proc.communicate(payload, timeout=spec.timeout_s)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                # Gone already, or owned by another user (a child run through
-                # sudo): that child's own time limit ends it; drain below.
-                pass
+            _kill_group(proc)
             try:
                 out_b, err_b = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired as drain:
@@ -410,8 +478,17 @@ def _call(spec: AgentSpec, prompt: str) -> tuple[int | None, str, str]:
                 for pipe in (proc.stdout, proc.stderr):
                     if pipe is not None:
                         pipe.close()
-                proc.wait()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    # Another user's child that outlives its kill. Do not hold
+                    # the agent lock for it: the timeout backoff keeps the
+                    # next call well clear of it.
+                    pass
             return None, _decode(out_b).strip(), f"timed out after {spec.timeout_s}s\n{_decode(err_b)}"
+        except BaseException:  # Ctrl-C or a stop signal: leave no child behind
+            _kill_group(proc)
+            raise
         answer = _decode(out_b).strip()
         if spec.output == "file" and os.path.exists(out_path):
             with open(out_path, encoding="utf-8", errors="replace") as fh:
@@ -451,7 +528,9 @@ def classify(
             if not doc.get("api_error_status") and LIMIT_PATTERN.search(result):
                 # is_error with no API status: the text is the CLI's own notice.
                 return "limited", "limit:cli notice", ""
-            return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip(), ""
+            if status_code in (401, 403) or (not status_code and AUTH_PATTERN.search(result)):
+                return "failed", "sign-in expired or refused", ""
+            return "failed", f"cli error {doc.get('subtype') or 'unknown'} {status_code or ''}".strip()[:80], ""
         if code == 0 and result.strip():
             return "ok", "", result.strip()
         return "failed", f"exit {code}, empty result", ""
@@ -498,7 +577,7 @@ def run(
     stop = stopped(data_dir, agent)
     if stop:
         return RunResult(agent, "skipped", f"kill switch {stop}")
-    if caller is _call and shutil.which(spec.argv[0]) is None:
+    if caller is _call and find_cli(spec.argv[0]) is None:
         return RunResult(agent, "skipped", f"CLI {spec.argv[0]!r} not on PATH")
 
     with _agent_lock(data_dir, agent) as held:
@@ -517,6 +596,9 @@ def run(
         })
         try:
             code, answer, stderr = caller(spec, prompt)
+        except SecretRefused as exc:  # its text is ours and never quotes the file
+            code, answer, stderr = -1, "", ""
+            status, reason = "failed", str(exc)
         except Exception as exc:  # noqa: BLE001 - any crash is a recorded failure
             code, answer, stderr = -1, "", ""
             status, reason = "failed", f"runner error {type(exc).__name__}"
