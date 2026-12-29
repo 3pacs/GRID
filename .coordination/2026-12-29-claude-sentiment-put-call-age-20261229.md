@@ -1,0 +1,7 @@
+- 2026-12-29 claude, branch `claude/sentiment-put-call-age-20261229`, base origin/main 5debb3f6. Source and tests only.
+  - Fault: on 2026-12-29 the sentiment score used a SPY put/call reading from 2026-11-19 at +1.00, because `_score_put_call_ratio` took the newest visible row at any age.
+  - Why no newer row is visible: `store/options_provenance.py` hides each ticker day captured from Schwab from every reader that is stored and served, and this score is one. Schwab captures of the core names began on 2026-11-21. That is the licence rule, not a broken feed, so this change does not touch it.
+  - `intelligence/sentiment_scorer.py`: a reading more than 5 days old abstains (`stale_put_call_ratio`), names its date, and leaves the score. The other weights renormalize as for any abstention. "Today" is the UTC day, as in the other dated components. Thresholds and weights are unchanged.
+  - `tests/test_sentiment_put_call_age.py` (new). `tests/test_flows_sentiment_defects.py`: one test pins the clock, because its rows are from November.
+  - Not changed: `analysis/flow_thesis_data.py` (`_get_dealer_gamma_state`, `_get_vanna_charm_state`) and `analysis/money_flow.py` (`_get_put_call_ratio`) read the newest visible row with no age limit too. A public replacement for the SPY reading would be a new measurement and needs its own evidence.
+  - Left: Codex review, the coordinator's OK, the owner's word to merge, then a grid-intelligence activation, because the hourly briefing runs there.
