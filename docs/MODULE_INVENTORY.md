@@ -926,6 +926,11 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `argparse`, `collections`, `config`, `db`, `json`, `loguru`, `numpy`, `os`, `requests`, `sentence_transformers`, `sklearn`, `sqlalchemy`, `sys`, `time`, `typing`
 **Imported by:** `intelligence/causation_graph.py`, `intelligence/causation_scoring.py`, `intelligence/forensics.py`, `intelligence/postmortem.py`, `intelligence/sleuth.py`, `intelligence/thesis_tracker.py`
 
+#### `intelligence/raw_confidence.py` — 256 LOC
+**Docstring:** What the Oracle's raw confidence has earned: a diagnostic that changes no call.
+**Functions:** `invalidate_cache`, `measured_rate`, `confidence_context`, `GradedCall`, `Cell`, `judge_cells`, `build_raw_cells`
+**Imported by:** `intelligence/confidence_calibration.py`, `oracle/engine.py`, `oracle/forecaster_adapter.py`
+
 #### `intelligence/reasoning_bank.py` — 623 LOC
 **Docstring:** GRID Intelligence — ReasoningBank-style memory layer.
 **Functions:** `ReasoningLesson`, `write_reasoning_lesson`, `retrieve_lessons`, `lesson_count`, `build_fingerprint_from_decision_data`, `LessonEvidence`, `memory_lesson_evidence`, `memory_lesson_conviction_multiplier`

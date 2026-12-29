@@ -385,7 +385,13 @@ def main(argv: list[str] | None = None) -> int:
         min_total=int(args.min_total),
     )
     print(summary)
-    return 0
+
+    # Diagnostic only: what the raw confidence has earned. Runs second, because
+    # the rebuild above truncates the table both write to.
+    from intelligence.raw_confidence import build_raw_cells
+    raw_summary = build_raw_cells(engine, days=int(args.days))
+    print(raw_summary)
+    return 1 if raw_summary["failed"] else 0
 
 
 if __name__ == "__main__":
