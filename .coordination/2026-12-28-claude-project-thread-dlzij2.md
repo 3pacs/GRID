@@ -1,0 +1,14 @@
+- 2026-12-28 claude, branch `claude/project-thread-dlzij2`, base origin/main 19e73cee7. Puts the rebuilt 13F quarters in place of the stored ones. Source and tests only: nothing was replaced on any server. Merging and running it are each the owner's decision.
+  - `ingestion/altdata/replace_13f_holdings.py` and `scripts/replace_13f_holdings.py` (`plan`, `apply`, `undo`). Only quarters the rebuild recorded as `read` are replaced. `carried` and `withheld` quarters keep their rows and get an `unverified` mark.
+  - Migration `holdings_replace_20261228`: `institutional_holdings_replaced` (every changed row's old version, append-only for `grid`) and `institutional_holdings_checks` (one mark per quarter). Both empty.
+  - A changed row keeps its `id` and gets the replacement time as `created_at`; the archive keeps the old one.
+  - After Codex's CHANGE at f27e2fb4 (row count, filing date and holder name can't see a same-day correction): `plan` saves a fingerprint of each quarter's stored rows and of the rebuild's record and rows; `apply` takes that file and compares both under lock. `undo` needs the quarter to be exactly what `apply` left and checks that the old rows came back.
+  - The rebuild recorded no fingerprint, so a quarter with a row written by a later transaction than the rebuild's record (`xmin`) is left alone. Checked read-only on griddb 2026-12-29: 0 of 4,653.
+  - After Codex's second read, at 9b5e5fc2: `apply` reads the rebuild's record again under the lock, and the rebuild records a quarter under that lock too.
+  - After Codex's third read, at 0e725d92: `people_events_pipeline` dates a 13F change that rests on a corrected position from the correction (basis `first_seen`), not from the filing. No `thirteen_f` event is stored in griddb yet (only `form4`, checked 2026-12-29).
+  - GRID#1913 merged first, so `holdings_replace_20261228` now follows its `opt_rec_entry_ref_20261229`.
+  - `sec_13f_live.py`: `_upsert_positions` takes the same advisory lock per filer-quarter, and writes nothing if the quarter then holds a ticker its caller did not see.
+  - `api/routers/actor_detail.py`: each entry of `holders_top10` says `unverified`. The PWA does not show it.
+  - Rebuild run on griddb 2026-12-28 (owner's OK, side tables only): 4,653 quarters, 3,003 read, 1,546 carried, 104 withheld, 0 errors.
+  - Dry run on griddb the same day, read-only: 3,002 quarters replaced, 1,651 marked; 366,216 rows updated (56,666 of them lose a dollar value whose unit is in doubt), 36,573 deleted, 18,538 inserted.
+  - Left: the owner's word to merge and to run; but first `holder_deal_overlap`: its upsert does not remove rows derived from old holdings, and it emits a signal for every old deal over its floor on each run, so corrected values can send old deals as new signals. That is a change of its own.

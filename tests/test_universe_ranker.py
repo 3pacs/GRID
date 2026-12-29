@@ -76,7 +76,7 @@ def _make_should_i_trade_response(
     ticker: str = "AAPL",
     verdict: str = "high",
     conviction: float = 1.2,
-    robustness: float = 0.95,
+    robustness: float | None = 0.95,
     robustness_label: str = "robust",
     has_ticket: bool = True,
 ) -> MagicMock:
@@ -106,6 +106,9 @@ class TestCompositeScore:
     def test_zero_robustness_halves_score(self) -> None:
         # 1.2 × 0.5 = 0.6
         assert composite_score(1.2, 0.0) == pytest.approx(0.6)
+
+    def test_not_stress_tested_leaves_conviction_alone(self) -> None:
+        assert composite_score(1.2, None) == pytest.approx(1.2)
 
     def test_upper_clamp(self) -> None:
         # 3.0 × 1.0 = 3.0 → clamped to 1.5
@@ -350,6 +353,18 @@ class TestRunOneTicker:
         assert result.has_ticket is True
         assert result.error is None
         assert result.composite_score > 0
+
+    def test_a_call_that_was_not_stress_tested_is_not_halved(self, monkeypatch) -> None:
+        resp = _make_should_i_trade_response(
+            "AAPL", conviction=1.25, robustness=None, robustness_label="unknown"
+        )
+        _install_fake_decision_gateway(monkeypatch, lambda engine, ticker, **kw: resp)
+        monkeypatch.setattr(ur, "_get_ticker_sector", lambda t: "tech")
+
+        result = ur._run_one_ticker(MagicMock(), "AAPL", account_size_usd=100_000.0)
+        assert result.composite_score == pytest.approx(1.25)
+        out = result.to_dict()
+        assert (out["robustness_score"], out["robustness_label"]) == (None, "unknown")
 
     def test_should_i_trade_raises(self, monkeypatch) -> None:
         def boom(*args, **kwargs):

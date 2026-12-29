@@ -107,7 +107,7 @@ class PairLeg:
     target_price: float
     conviction: float                    # aggregate conviction in [0, 1]
     robustness_label: str                # 'robust' / 'moderate' / 'fragile' / 'unknown'
-    robustness_score: float              # in [0, 1]; 0.0 when unknown
+    robustness_score: float | None       # in [0, 1]; None when unknown
     signal_summary: str                  # 3-line summary of the single-leg provenance
     sector: str | None = None            # best-effort sector tag from sector_networks
     # This leg's gateway_decision_records row (GRID #1422); None when not recorded.
@@ -363,15 +363,16 @@ def compute_pair_invalidation(long_leg: PairLeg, short_leg: PairLeg) -> str:
 
 def verdict_from_pair_conviction(
     pair_conviction: float,
-    worst_leg_robustness: float,
+    worst_leg_robustness: float | None,
 ) -> str:
     """Map the numeric pair_conviction_score to a coarse verdict.
 
     A very fragile worst-leg (robustness < 0.5) downgrades by one
-    level — the pair is only as robust as its worst leg.
+    level — the pair is only as robust as its worst leg. None (neither leg
+    could be stress-tested) downgrades nothing.
     """
     pc = max(0.0, min(1.0, float(pair_conviction)))
-    wr = max(0.0, min(1.0, float(worst_leg_robustness)))
+    wr = 1.0 if worst_leg_robustness is None else max(0.0, min(1.0, float(worst_leg_robustness)))
 
     if pc < MIN_LEG_CONVICTION * MIN_SPREAD_SHARPNESS:
         return "no_trade"
@@ -493,7 +494,8 @@ def _extract_leg_fields(response: Any, direction: str) -> dict[str, Any]:
     )
 
     robustness_label = getattr(stress, "robustness_label", None) or "unknown"
-    robustness_score = float(getattr(stress, "robustness_score", 0.0) or 0.0)
+    raw_score = getattr(stress, "robustness_score", None)
+    robustness_score = None if raw_score is None else float(raw_score)
 
     # Price fields — only present when trade_ticket was generated
     entry = float(getattr(ticket, "entry_price", 0.0) or 0.0)
@@ -563,7 +565,7 @@ def _run_leg(
         "signal_direction": "neutral",
         "conviction": 0.0,
         "robustness_label": "unknown",
-        "robustness_score": 0.0,
+        "robustness_score": None,
         "entry_price": 0.0,
         "stop_price": 0.0,
         "target_price": 0.0,
@@ -650,7 +652,10 @@ def _build_pair_leg(
         target_price=round(float(target), 4),
         conviction=round(float(raw.get("conviction", 0.0)), 6),
         robustness_label=str(raw.get("robustness_label") or "unknown"),
-        robustness_score=round(float(raw.get("robustness_score", 0.0)), 6),
+        robustness_score=(
+            round(float(raw["robustness_score"]), 6)
+            if raw.get("robustness_score") is not None else None
+        ),
         signal_summary=str(raw.get("signal_summary") or ""),
         sector=_sector_for_ticker(raw.get("ticker", "")),
         decision_record_id=raw.get("decision_record_id"),
@@ -844,8 +849,9 @@ def _pair_ticket_from_legs(
         pair_conv = compute_pair_conviction_score(long_conv, short_conv, sharpness)
 
         worst_robust = min(
-            float(long_raw.get("robustness_score", 0.0) or 0.0),
-            float(short_raw.get("robustness_score", 0.0) or 0.0),
+            (float(raw["robustness_score"]) for raw in (long_raw, short_raw)
+             if raw.get("robustness_score") is not None),
+            default=None,
         )
         verdict = verdict_from_pair_conviction(pair_conv, worst_robust)
         if verdict == "no_trade":

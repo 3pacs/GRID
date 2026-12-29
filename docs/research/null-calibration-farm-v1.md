@@ -1,5 +1,11 @@
 # Null-calibration farm v1: the measured size and power of GRID's tests (S7, 2026-11-06)
 
+> **Status, 2026-12-28.** The rates below measure the code of 2026-11-06. Recommendations 1 and 2 shipped in
+> `alpha_research/validation/gauntlet.py` on 2026-11-23 (#1364): the permutation null runs at zero cost, and its
+> blocks are sized from the signal's persistence (`ceil(2 x half-life)`, a documented deviation). So the 71–83 %
+> false-positive rate is the old code's, not today's. A 100-world calibration test in the suite bounds the new rate;
+> the full sweep has not been re-run. This page does not say whether recommendations 3 to 7 have shipped.
+
 **What this measures.** How often GRID's statistical tests reject when nothing is
 there (empirical size at nominal 5%, target 4–6%), and how often they detect a small
 planted effect (power). Seeded synthetic worlds with a known answer are pushed through

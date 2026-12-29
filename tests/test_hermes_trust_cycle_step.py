@@ -269,6 +269,9 @@ def _stub_scorer(monkeypatch, n_sources: int = 5) -> dict[str, list]:
         return 1
 
     monkeypatch.setattr(ts, "_propagate_trust", propagate)
+    # Nothing is stored yet, so every source is walked (tests/test_trust_propagation_skip_pg.py
+    # covers the skip).
+    monkeypatch.setattr(ts, "_sources_already_stored", lambda engine, sources: set())
     monkeypatch.setattr(ts, "detect_convergence",
                         lambda engine, **kw: calls["converge"].append(1) or [])
     monkeypatch.setattr(ts, "_get_llm_trust_narrative", lambda sources, conv: None)

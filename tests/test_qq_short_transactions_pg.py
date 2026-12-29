@@ -42,6 +42,8 @@ def pg(monkeypatch):
     engine.dispose()
     engine = create_engine(url, connect_args={"options": f"-c search_path={schema} -c statement_timeout=2000 -c lock_timeout=1000"})
     with engine.begin() as conn:
+        # The 2 s limit is the writer's contract, not the setup's: on a slow runner it cancelled this DDL.
+        conn.execute(text("SET LOCAL statement_timeout = '30s'"))
         conn.execute(text("""CREATE TABLE signal_sources (
             id BIGSERIAL PRIMARY KEY, source_type TEXT NOT NULL, source_id TEXT NOT NULL,
             ticker TEXT NOT NULL CHECK(ticker <> 'BAD'), signal_type TEXT NOT NULL,
