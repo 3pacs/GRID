@@ -91,8 +91,6 @@ def _isolate(monkeypatch):
                         SimpleNamespace(calibrate_confidence=lambda v, *a: v,
                                         calibrate_confidence_default=lambda v, m: v))
     monkeypatch.setattr(confidence_calibration, "calibrate_confidence_default", lambda v, m: v)
-    import intelligence.signal_weight_overrides as swo
-    monkeypatch.setattr(swo, "SIGNAL_OVERRIDES_ENABLED", False)
     monkeypatch.setattr(prediction_context, "fetch_liquidity_regime", lambda *a: "NEUTRAL")
     monkeypatch.setattr(prediction_context, "fetch_fci_regime", lambda *a: "NEUTRAL")
     monkeypatch.setattr(prediction_context, "fetch_vix_level", lambda *a: None)

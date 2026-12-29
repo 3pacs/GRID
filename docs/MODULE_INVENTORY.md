@@ -1091,12 +1091,6 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Reads:** `__future__`, `dataclasses`, `datetime`, `enum`, `json`, `loguru`, `sqlalchemy`, `typing`, `uuid`
 **Imported by:** `alpha_research/adapters/signal_adapter.py`, `api/routers/signal_registry.py`, `intelligence/adapters/ai_trader_adapter.py`, `intelligence/adapters/base.py`, `intelligence/adapters/cross_reference_adapter.py`, `intelligence/adapters/dollar_flows_adapter.py`, `intelligence/adapters/earnings_adapter.py`, `intelligence/adapters/feature_adapter.py`, … (+9)
 
-#### `intelligence/signal_weight_overrides.py` — 154 LOC
-**Docstring:** Per-signal conviction multipliers derived from the auto-improve corpus.
-**Functions:** `get_override`, `set_enabled`
-**Reads:** `__future__`, `loguru`, `os`, `typing`
-**Imported by:** `intelligence/signal_provenance.py`, `oracle/engine.py`
-
 #### `intelligence/sleuth.py` — 1309 LOC
 **Docstring:** GRID Intelligence — Investigative Research Engine (Sleuth).
 **Functions:** `Lead`, `ensure_tables`, `Sleuth`, `get_sleuth`

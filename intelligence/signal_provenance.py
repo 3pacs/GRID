@@ -560,20 +560,14 @@ def aggregate_conviction_with_coverage(
     historically hit together get a boost; pairs that dragged each other
     down get a discount.
     """
-    # Per-signal overrides from intelligence.signal_weight_overrides.
-    # Default-ON, env-gated. Multiplier of 1.0 = no effect.
-    try:
-        from intelligence.signal_weight_overrides import get_override as _signal_override
-    except Exception:  # noqa: BLE001
-        _signal_override = lambda _s: 1.0  # noqa: E731
-
+    # The base term is exactly the documented formula. No hand-set per-source
+    # multiplier is applied here (removed 2026-12-29).
     base = 0.0
     for ev in signal_evidence:
-        override = _signal_override(getattr(ev, "signal_source", ""))
         if ev.scorecard is None:
-            base += ev.shapley_weight * 1.0 * override  # neutral on no-history
+            base += ev.shapley_weight * 1.0  # neutral on no-history
         else:
-            base += ev.shapley_weight * ev.scorecard.conviction_weight * override
+            base += ev.shapley_weight * ev.scorecard.conviction_weight
 
     coverage: dict[str, bool | str] = {}
     na_layers = frozenset(not_applicable)

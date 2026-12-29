@@ -448,7 +448,6 @@ class TestDefect1HonestCoverage:
 
 class TestDefect2NoDoubleCounting:
     def test_disagreement_and_fragility_not_applied_in_aggregate_conviction(self) -> None:
-        # Use a signal with no SIGNAL_WEIGHT_OVERRIDES entry (override = 1.0).
         ev = [sp.SignalEvidence("jodi_oil", 1.0, _card("jodi_oil", 1.3), "strong")]
 
         clean = sp.aggregate_conviction_with_coverage(
@@ -492,10 +491,10 @@ class TestDefect2NoDoubleCounting:
         assert rep_stressed.disagreement_score == pytest.approx(0.65)
         assert rep_stressed.fragility_multiplier == pytest.approx(0.72)
         # Neither disagreement nor fragility is multiplied into conviction again.
-        # flow_momentum expands to equity(1.2x), flows(1.0x), breadth(1.0x), vol(0.3x)
-        # -> mean override 0.875 -> 1.25 * 0.875 = 1.09375 for both clean & stressed.
+        # flow_momentum expands to equity, flows, breadth and vol, each with the
+        # same 1.25 card and no per-family multiplier: 1.25 for both.
         assert rep_stressed.aggregate_conviction == pytest.approx(rep_clean.aggregate_conviction)
-        assert rep_stressed.aggregate_conviction == pytest.approx(1.25 * 0.875)
+        assert rep_stressed.aggregate_conviction == pytest.approx(1.25)
 
 
 # ── Defect 3: Shipping fudge alerts restricted to SHIPPING_EXPOSED_SECTORS ──
@@ -3151,9 +3150,9 @@ def _exact_case(
     """``(prediction, oracle_models map, family)`` for one exact-ensemble
     case; ``family`` holds the strong fenced card and is the one the
     aggregate head vote signs bullish. ``confidence`` is each head's."""
-    # Codex's example is a vol+macro head. ``vol`` carries a 0.30 production
-    # weight override (intelligence.signal_weight_overrides), which would
-    # hold conviction under 0.70 on its own, so the card family is credit.
+    # Codex's example is a vol+macro head. The card family here is credit:
+    # it was chosen while ``vol`` still carried a hand-set 0.30 multiplier
+    # (removed 2026-12-29), and the cases do not depend on which family it is.
     credit_macro = {"credit_macro": ["credit", "macro"]}
     if case == "unconsumed-family":
         # A credit+macro head bullish from macro alone: it read no credit input.
