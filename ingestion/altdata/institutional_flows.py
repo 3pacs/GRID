@@ -27,7 +27,9 @@ Data stored:
     13F:{manager_cik}:{cusip}:{action} — quarterly position changes
     13F-FILING:{manager_cik}:{accession} — one receipt per filing pair read:
         which accession was compared against which, and whether both sides
-        were complete (cover-page entry count matched); see _fetch_13f_filing
+        were complete (cover-page entry count matched); see _fetch_13f_filing.
+        A pair is withheld when either filing's dollars are unknown because
+        its own lines contradict its date's unit; see _check_value_unit
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ import logging
 import math
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -51,6 +54,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
+from ingestion.altdata.value_unit_13f import ValueUnit, settle_value_unit
 from ingestion.altdata.verified_13f_filers import VERIFIED_FILERS
 from ingestion.base import BasePuller, _stable_lock_key, retry_on_failure
 
@@ -279,6 +283,15 @@ RECEIPT_MEASURE = "13f_filing_comparison_receipt"
 SNAPSHOT_COMPLETE = "complete"
 SNAPSHOT_VERIFIED_EMPTY = "verified_empty"
 COMPLETE_SNAPSHOT_STATUSES: frozenset[str] = frozenset({SNAPSHOT_COMPLETE, SNAPSHOT_VERIFIED_EMPTY})
+# Why a pair of filings was not compared: the receipt's ``withheld_reason``.
+WITHHELD_INCOMPLETE_SNAPSHOT = "incomplete_filing_snapshot"
+# A filing's own lines contradict the unit its date gives (value_unit_13f), so
+# its dollars are unknown and the pair has no dollar change to state. Its share
+# counts are kept in the snapshot. No change row carries them: raw_series.value
+# is a dollar amount and cannot be empty. Change rows stored for such a filing
+# before the check existed stay stored; ``dollar_flows`` leaves them out by the
+# ``value_unit`` evidence in the receipt's snapshots.
+WITHHELD_VALUE_UNIT = "value_unit_unsettled"
 
 # One 13F writer at a time, whoever calls (2026-11-26, GRID #1492). Between
 # 11-24 03:47Z and 11-26 18:27Z griddb held 6,622 receipts for 73 filings: about
@@ -319,6 +332,15 @@ def _local_name(tag: Any) -> str:
     return tag.split("}", 1)[1] if "}" in tag else tag
 
 
+def _reported_value(holding: dict[str, Any]) -> float | None:
+    """The ``<value>`` a line states, in the unit the filing uses, or ``None`` if unreadable."""
+    try:
+        value = float(str(holding.get("value", "")).replace(",", ""))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
 def _parse_13f_infotable(
     content: bytes, value_mult: int | None
 ) -> tuple[list[dict[str, Any]], int, float | None]:
@@ -343,13 +365,7 @@ def _parse_13f_infotable(
             key = _INFOTABLE_FIELDS.get(_local_name(child.tag))
             if key and key not in holding and child.text and child.text.strip():
                 holding[key] = child.text.strip()
-        raw_value: float | None = None
-        try:
-            raw_value = float(str(holding.get("value", "")).replace(",", ""))
-            if not math.isfinite(raw_value) or raw_value < 0:
-                raw_value = None
-        except ValueError:
-            raw_value = None
+        raw_value = _reported_value(holding)
         if raw_value is None or value_total is None:
             value_total = None
         else:
@@ -518,6 +534,40 @@ def _13f_value_multiplier(filing_date: date | str | None) -> int | None:
         )
         return None
     return 1 if parsed >= _13F_DOLLAR_CUTOVER_DATE else 1000
+
+
+def _check_value_unit(holdings: list[dict[str, Any]], filing_date: date | str | None) -> ValueUnit:
+    """Settle one filing's value unit; take its dollars away in place when it is unsettled.
+
+    ``_parse_13f_infotable`` scales by the filing date alone. Some filers go
+    on reporting thousands after the cutover, and their dollars come out 1,000
+    times too small. When the filing's own lines contradict its date the unit
+    is unknown: ``value_usd`` becomes ``None``, never 0 and never a rescaled
+    guess, and the share counts stay. It reads the value as reported, so a
+    second check of the same lines gives the same answer.
+    """
+    unit = settle_value_unit(
+        [{"shares": _parse_share_count(h.get("shares")), "value": _reported_value(h),
+          "share_type": h.get("share_type"), "put_call": h.get("put_call")} for h in holdings],
+        _13f_value_multiplier(filing_date),
+    )
+    if unit.multiplier is None:
+        for h in holdings:
+            h.update(value_usd=None, value_units="unknown", value_multiplier=None)
+            h.pop("reported_value_units", None)
+    return unit
+
+
+def _unsettled_units(snap: FilingSnapshot) -> dict[str, dict[str, Any]]:
+    """``{accession: value unit evidence}`` of the filings in ``snap`` whose dollars are unknown.
+
+    A quarter with NEW HOLDINGS supplements is several filings, each with a unit of its own.
+    """
+    parts = snap.evidence.get("components") or [snap.evidence]
+    return {
+        str(part["accession"]): part["value_unit"]
+        for part in parts if part.get("value_unit") and part["value_unit"]["multiplier"] is None
+    }
 
 
 UNCLASSIFIED_AMENDMENT = "unclassified"
@@ -943,6 +993,10 @@ def _not_read_in_full(snap: FilingSnapshot) -> str | None:
     if snap.status == "unresolved_undated_amendment":
         reasons = [str(u.get("reason") or "unknown") for u in snap.evidence.get("unresolved_amendments") or []]
         return next((r for r in reasons if r not in AMENDMENT_COVER_READ), None if reasons else "unknown")
+    if snap.evidence.get("disagreeing_cusips") and _unsettled_units(snap):
+        # Every part was read. A position listed twice can't be matched while
+        # one listing's dollars are unknown, and a new read would not change that.
+        return None
     if snap.status == SUPPLEMENT_NOT_MERGED and snap.evidence.get("supplement_reason"):
         return f"{snap.status}: {snap.evidence['supplement_reason']}"
     return snap.status
@@ -1624,7 +1678,8 @@ class InstitutionalFlowsPuller(BasePuller):
                 or thousands of dollars (< 2023-01-03).
 
         Returns:
-            List of holding dicts.
+            List of holding dicts, without dollars when the filing's own lines
+            contradict the unit its date gives.
         """
         value_mult = _13f_value_multiplier(filing_date)
         # Build the filing directory URL
@@ -1665,6 +1720,10 @@ class InstitutionalFlowsPuller(BasePuller):
                 "XML parse error for CIK={c}: {e}", c=cik, e=str(exc)
             )
             return []
+        unit = _check_value_unit(holdings, filing_date)
+        if unit.multiplier is None:
+            log.warning("13F CIK={c}: the value unit of {a} is unsettled ({b}); its dollars are unknown",
+                        c=cik, a=accession, b=unit.basis)
         return holdings
 
     @retry_on_failure(
@@ -2021,6 +2080,12 @@ class InstitutionalFlowsPuller(BasePuller):
         returns an incomplete snapshot instead of raising, so the caller still stores a dated
         ``withheld_incomplete`` receipt for the newer accession and an older
         receipt is never left standing as the latest.
+
+        Each filing's value unit is checked here, before a supplement is
+        compared with or added to the filing it supplements: one can be settled
+        and the other not. The finding is the snapshot's ``value_unit``
+        evidence. An unsettled unit does not make the snapshot incomplete,
+        because the filing was read in full and its share counts hold.
         """
         accession = str(filing.get("accession") or "").strip()
         evidence: dict[str, Any] = {
@@ -2038,7 +2103,7 @@ class InstitutionalFlowsPuller(BasePuller):
         if filing.get("standing_filing"):
             return self._read_as_amended(cik, filing, evidence)
         try:
-            return self._fetch_13f_filing(cik, filing)
+            snap = self._fetch_13f_filing(cik, filing)
         except (requests.RequestException, OSError, TimeoutError, ValueError) as exc:
             kind = _failure_kind(exc)
             log.warning(
@@ -2047,6 +2112,15 @@ class InstitutionalFlowsPuller(BasePuller):
             )
             evidence["failure"] = kind
             return FilingSnapshot(accession=accession, status=f"fetch_failed:{kind}", evidence=evidence)
+        if snap.holdings:
+            unit = _check_value_unit(snap.holdings, filing.get("filing_date"))
+            snap.evidence["value_unit"] = {
+                "multiplier": unit.multiplier,
+                "basis": unit.basis,
+                "priced_lines": unit.priced_lines,
+                "below_one": None if unit.below_one is None else round(unit.below_one, 4),
+            }
+        return snap
 
     def _read_as_amended(
         self, cik: str, filing: dict[str, Any], evidence: dict[str, Any],
@@ -2297,8 +2371,10 @@ class InstitutionalFlowsPuller(BasePuller):
            NEW HOLDINGS supplements are added to the filing they supplement
            (``_read_as_amended``), which then carries the last one's
            accession and filing date (``_as_amended_filing``).
-        3. If either side is incomplete, withhold the comparison and store a
-           ``withheld_incomplete`` receipt; nothing else is written.
+        3. If either side is incomplete, or either side's value unit is
+           unsettled (``_check_value_unit``), withhold the comparison and store
+           a ``withheld_incomplete`` receipt with the reason; nothing else is
+           written. The run logs how many filings had no usable dollars.
         4. Otherwise compare to detect NEW/CLOSED/INCREASED/DECREASED
            positions, store them as 13F:{cik}:{cusip}:{action} series, and
            store a ``compared`` receipt as 13F-FILING:{cik}:{accession}.
@@ -2327,6 +2403,7 @@ class InstitutionalFlowsPuller(BasePuller):
         )
         stopped_at: int | None = None
         stopped_phase: str | None = None
+        without_dollars: dict[str, str] = {}    # accession -> why its value unit is unsettled
 
         for position, (cik, manager_name) in enumerate(managers):
             if budget.spent():
@@ -2449,17 +2526,24 @@ class InstitutionalFlowsPuller(BasePuller):
                 }
                 receipt_series = f"{RECEIPT_SERIES_PREFIX}:{cik}:{curr_acc}"
 
-                if not (curr_snap.complete and prev_snap.complete):
+                unsettled = {**_unsettled_units(prev_snap), **_unsettled_units(curr_snap)}
+                without_dollars.update({acc: unit["basis"] for acc, unit in unsettled.items()})
+                if unsettled or not (curr_snap.complete and prev_snap.complete):
                     # An unreadable or partial table is not an empty snapshot:
                     # comparing it would emit false CLOSED (current side) or
-                    # false NEW (prior side). Withhold the pair and record why.
+                    # false NEW (prior side). A side whose dollars are unknown
+                    # leaves every change without a value; storing "compared"
+                    # with no rows would read as nothing having changed.
+                    # Withhold the pair and record why.
+                    withheld_reason = WITHHELD_VALUE_UNIT if unsettled else WITHHELD_INCOMPLETE_SNAPSHOT
                     log.warning(
-                        "13F {m} (CIK={c}): withholding comparison {p} -> {a}: "
-                        "current {cs}, prior {ps}",
-                        m=manager_name, c=cik, p=prev_acc, a=curr_acc,
-                        cs=curr_snap.status, ps=prev_snap.status,
+                        "13F {m} (CIK={c}): withholding comparison {p} -> {a} ({r}): "
+                        "current {cs}, prior {ps}, value unit unsettled in {u}",
+                        m=manager_name, c=cik, p=prev_acc, a=curr_acc, r=withheld_reason,
+                        cs=curr_snap.status, ps=prev_snap.status, u=unsettled or "none",
                     )
-                    receipt.update({"comparison_status": "withheld_incomplete", "changes_detected": 0})
+                    receipt.update({"comparison_status": "withheld_incomplete",
+                                    "withheld_reason": withheld_reason, "changes_detected": 0})
                     with self.engine.begin() as conn:
                         receipts_inserted = self._insert_receipt(conn, receipt_series, obs_date, receipt,
                                                                  curr_snap)
@@ -2477,7 +2561,7 @@ class InstitutionalFlowsPuller(BasePuller):
                         "manager": manager_name,
                         "status": "FAILED" if fetch_failure else "NO_DATA",
                         "comparison_status": "withheld_incomplete",
-                        "reason": "incomplete_filing_snapshot",
+                        "reason": withheld_reason,
                         "curr_snapshot": curr_snap.status,
                         "prev_snapshot": prev_snap.status,
                         "rows_inserted": 0,
@@ -2680,6 +2764,13 @@ class InstitutionalFlowsPuller(BasePuller):
                     "status": "FAILED",
                     "error": str(exc),
                 })
+
+        if without_dollars:
+            reasons = dict(Counter(without_dollars.values()))
+            log.warning(
+                "13F pass: dollars of {n} filing(s) withheld because their value unit is unsettled ({r}): {a}",
+                n=len(without_dollars), r=reasons, a=sorted(without_dollars),
+            )
 
         if stopped_at is None:
             InstitutionalFlowsPuller._resume_13f_at_cik = None
