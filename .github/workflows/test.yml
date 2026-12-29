@@ -807,7 +807,7 @@ jobs:
           TESTING: "true"
         run: |
           set -o pipefail
-          python -m pytest tests/test_options_provenance_pg.py tests/test_options_column_reads.py -q -rA | tee /tmp/grid-options-provenance-pg.txt
+          python -m pytest tests/test_options_provenance_pg.py tests/test_options_column_reads.py tests/test_spy_vol_panel_reader_pg.py -q -rA | tee /tmp/grid-options-provenance-pg.txt
           if grep -q "SKIPPED" /tmp/grid-options-provenance-pg.txt; then
             echo "::error::Options Schwab-provenance PostgreSQL contract was skipped"
             exit 1
