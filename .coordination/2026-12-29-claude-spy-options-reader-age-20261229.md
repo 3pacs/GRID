@@ -1,0 +1,7 @@
+- 2026-12-29 claude, branch `claude/spy-options-reader-age-20261229`, base origin/main 4613775b. Source and tests only. Follow-up to #1956.
+  - Fault: readers that take the newest visible options row had no age limit. Days captured from Schwab are hidden from them (`store/options_provenance.py`, unchanged here), so for SPY that row dates from about 2026-11-19 and was served as current.
+  - `analysis/flow_thesis_data.py`: `_get_dealer_gamma_state` (put/call, 5 days) and `_get_vanna_charm_state` (max pain, 4 days) return no value when the row is older. They name its date, and the unified thesis does not count them.
+  - `analysis/money_flow.py`: `_get_put_call_ratio`, and `_get_whale_flow` beside it with the same fault, use a 5-day limit counted from the map's own date. The map shows `put_call_ratio_status` / `whale_flow_status` = `stale` and the reading's date instead of a value.
+  - `tests/test_options_reader_age_guard.py` (new): a new reader that takes the newest visible options row must bound the day in SQL or age it with `store.availability.freshness`. Existing readers with no recognised limit are listed there; the list may only shrink.
+  - Not changed: the listed readers. Some serve the row's date, others show or score it as current; each needs its own look.
+  - Left: Codex review, the coordinator's OK, the owner's word to merge, then a grid-intelligence activation for the jobs that run there.
