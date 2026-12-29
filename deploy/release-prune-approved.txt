@@ -1,7 +1,7 @@
 # Old releases on grid-svr that the owner approved deleting: commit, then tree.
-# Listed 2026-12-29 21:41 UTC. While any of these is still on the server,
-# scripts/deploy_release_swap.sh deletes only releases on this list. Once none is
-# left, it clears every release that nothing uses again.
+# Listed 2026-12-29 21:41 UTC. While PRUNE_ONLY_APPROVED=1 in
+# scripts/deploy_release_swap.sh, a deploy deletes only releases on this list,
+# also when none of them is left. Emptying the list deletes nothing.
 # Releases in use, the live one and the recorded recovery ones are always kept.
 5debb3f6b8e461f5995ba02b09fcd85d69d8acb7 5f70f57ab62d5d304a623b68ee90302fe015f7c6
 da12d1e0d3f5711a104ed3778f362aeb018d20f0 bc2dd87bfe6ea964ab4370a71946439a2365e7f0

@@ -34,8 +34,8 @@
 # touched at all.
 #
 # One previous release is kept (<live_path>.releases/<previous label>) for
-# manual inspection or a manual rollback; older ones are pruned (only those on
-# deploy/release-prune-approved.txt while any of them is left). After every
+# manual inspection or a manual rollback; older ones are pruned, for now only
+# those on deploy/release-prune-approved.txt (PRUNE_ONLY_APPROVED). After every
 # successful swap the release that WAS live is recorded at
 # <live_path>.releases/.previous-release (one absolute path, plain text) so
 # scripts/deploy_release_rollback.sh can repoint <live_path> back at it
@@ -436,6 +436,7 @@ protect_runtime_cgroup() {
 # that fails, keeps the old answer: ambiguous.
 UNIT_TEMPLATE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/systemd"
 PRUNE_LIST="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/deploy/release-prune-approved.txt"
+PRUNE_ONLY_APPROVED=1
 watcher_restart_gap_is_known() {
   local unit="$1" workdir="$2" template expected loaded line starts=0
   case "$unit" in
@@ -701,27 +702,34 @@ if [ -n "$previous_target" ]; then
   fi
   mapfile -t all_releases <<< "$release_inventory"
   # The owner approved one exact list of releases to delete (path, commit and
-  # tree). While any of them is still here, delete only those, and only when the
-  # checkout still is that commit and tree with no edited tracked file. The rest
-  # waits for the first deploy that finds none of the list left.
-  # A missing or malformed list deletes nothing; one with no entries limits nothing.
-  if [ ! -f "$PRUNE_LIST" ] || [ -L "$PRUNE_LIST" ]; then
-    echo 'approved prune list missing or linked; refusing prune' >&2
-    exit 5
-  fi
+  # tree). With PRUNE_ONLY_APPROVED=1 nothing else is ever deleted here, also when
+  # none of the list is left, and a listed release goes only while its checkout
+  # still is that commit and tree with no edited tracked file. A list that is
+  # missing, linked, empty, malformed or names a release twice deletes nothing.
+  # Clearing other unused releases again is a separate, reviewed change to 0.
   declare -A approved_tree=()
-  while read -r sha tree extra || [ -n "$sha" ]; do
-    [[ "$sha" != '' && "$sha" != '#'* ]] || continue
-    if [[ ! "$sha $tree" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]] || [ -n "$extra" ]; then
-      echo 'malformed approved prune list; refusing prune' >&2
+  only_approved="$PRUNE_ONLY_APPROVED"
+  # The older filesystem tests have no real releases to list.
+  [ "${test_only_skip_preservation:-0}" != 1 ] || only_approved=0
+  if [ "$only_approved" != 0 ]; then
+    if [ ! -f "$PRUNE_LIST" ] || [ -L "$PRUNE_LIST" ]; then
+      echo 'approved prune list missing or linked; refusing prune' >&2
       exit 5
     fi
-    approved_tree["$RELEASES_DIR/$sha"]="$tree"
-  done < "$PRUNE_LIST"
-  only_approved=0
-  for rel in "${all_releases[@]}"; do
-    [ -z "${approved_tree[$rel]:-}" ] || only_approved=1
-  done
+    while read -r sha tree extra || [ -n "$sha" ]; do
+      [[ "$sha" != '' && "$sha" != '#'* ]] || continue
+      if [[ ! "$sha $tree" =~ ^[0-9a-f]{40}\ [0-9a-f]{40}$ ]] || [ -n "$extra" ] ||
+         [ -n "${approved_tree["$RELEASES_DIR/$sha"]:-}" ]; then
+        echo 'approved prune list malformed or repeats a release; refusing prune' >&2
+        exit 5
+      fi
+      approved_tree["$RELEASES_DIR/$sha"]="$tree"
+    done < "$PRUNE_LIST"
+    if [ "${#approved_tree[@]}" = 0 ]; then
+      echo 'approved prune list empty; refusing prune' >&2
+      exit 5
+    fi
+  fi
   kept=0
   for rel in "${all_releases[@]}"; do
     refresh_runtime_release_dirs
@@ -736,7 +744,7 @@ if [ -n "$previous_target" ]; then
       kept=$((kept + 1))
       continue
     fi
-    if [ "$only_approved" = 1 ]; then
+    if [ "$only_approved" != 0 ]; then
       if [ -z "${approved_tree[$rel]:-}" ]; then
         echo "keeping $rel: not on the approved prune list" >&2
         kept=$((kept + 1))
