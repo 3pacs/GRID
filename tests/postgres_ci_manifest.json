@@ -1,5 +1,5 @@
 {
-  "_about": "Read by tests/postgres_ci.py (see its docstring). 'run': test files the PostgreSQL tests job runs, each entry in a fresh database ('empty', or 'migrated' = schema.sql plus every alembic revision); any skipped or failed test in them fails the job. An entry is one file, except the first: the migration and dead-letter contract tests share one database on purpose, so 'run' is 63 files in 62 databases. 'not_run': the other test files whose PostgreSQL tests no job runs, with the number of such tests and why (measured on 2026-12-17; the four files that failed then were repaired on 2026-12-21). Nothing here is an expected-failure list: the job tolerates no failure.",
+  "_about": "Read by tests/postgres_ci.py (see its docstring). 'run': test files the PostgreSQL tests job runs, each entry in a fresh database ('empty', or 'migrated' = schema.sql plus every alembic revision); any skipped or failed test in them fails the job. An entry is one file, except the first: the migration and dead-letter contract tests share one database on purpose, so 'run' is 64 files in 63 databases. tests/postgres_private_ci.py runs the files that accept only a private cluster of their own. 'not_run': the other test files whose PostgreSQL tests no job runs, with the number of such tests and why (measured on 2026-12-17; the four files that failed then were repaired on 2026-12-21). Nothing here is an expected-failure list: the job tolerates no failure.",
   "run": [
     {
       "files": [
@@ -374,44 +374,20 @@
         "tests/test_replace_13f_holdings_pg.py"
       ],
       "database": "empty"
+    },
+    {
+      "files": [
+        "tests/test_trust_propagation_skip_pg.py"
+      ],
+      "database": "empty"
     }
   ],
   "not_run": [
-    {
-      "file": "tests/test_fred_short_transactions_pg.py",
-      "kind": "needs-setup",
-      "tests": 4,
-      "reason": "errors at setup: requires a database and role with fixed names of its own (fred805_safety_test)"
-    },
     {
       "file": "tests/test_daily_intel_scale_pg.py",
       "kind": "opt-in",
       "tests": 1,
       "reason": "scale test: seeds well over a million rows and runs only with GRID_SCALE_TESTS=1"
-    },
-    {
-      "file": "tests/test_sec_financial_periods_pg.py",
-      "kind": "opt-in",
-      "tests": 207,
-      "reason": "starts a private cluster from PostgreSQL server binaries (SEC_TEST_POSTGRES_BIN), not a database on a running server"
-    },
-    {
-      "file": "tests/test_market_state_readiness_postgres.py",
-      "kind": "opt-in",
-      "tests": 12,
-      "reason": "reads its own variable (GRID_STATE_TEST_DB_URL) and accepts only grid_state_test on a private socket-only server under /tmp/grid-state-pg.*"
-    },
-    {
-      "file": "tests/test_options_capture_panel_pg.py",
-      "kind": "opt-in",
-      "tests": 8,
-      "reason": "reads its own variable (D2_PANEL_TEST_URL) and accepts only d2_test on a private Unix socket under /tmp/grid-d2-pg.*"
-    },
-    {
-      "file": "tests/test_av_transcript_pg.py",
-      "kind": "opt-in",
-      "tests": 6,
-      "reason": "reads its own variable (GRID_AV_TEST_PG_ROOT) and accepts only a private socket-only cluster under /tmp/grid-av-qualification.*"
     },
     {
       "file": "tests/test_options_capture_pg14_scratch.py",
@@ -426,28 +402,10 @@
       "reason": "marked skip unconditionally: a PostgreSQL 14 check of a retired contract, kept for local use"
     },
     {
-      "file": "tests/test_astrogrid_insights_native.py",
-      "kind": "opt-in",
-      "tests": 1,
-      "reason": "reads its own variable (ASTROGRID_INSIGHT_TEST_DB_URL) and refuses a database not named astrogrid_insight_e2e_*; this job creates and drops only pgci_<n>_test"
-    },
-    {
-      "file": "tests/test_astrogrid_order_flow_native.py",
-      "kind": "opt-in",
-      "tests": 1,
-      "reason": "reads its own variable (ASTROGRID_FLOW_TEST_DB_URL) and refuses a database not named astrogrid_insight_e2e_flow_*; this job creates and drops only pgci_<n>_test"
-    },
-    {
       "file": "tests/test_reasoning_bank.py",
       "kind": "opt-in",
       "tests": 1,
       "reason": "one test behind its own switch (GRID_PG_INTEGRATION=1); needs the pgvector extension, which the postgres:15 image does not ship"
-    },
-    {
-      "file": "tests/test_wing_iv_migration_pg.py",
-      "kind": "opt-in",
-      "tests": 1,
-      "reason": "reads its own variable (GRID_WING_IV_TEST_DSN) and refuses a database not named grid_wing_iv_test_*; this job creates and drops only pgci_<n>_test"
     }
   ]
 }

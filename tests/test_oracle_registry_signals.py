@@ -37,7 +37,8 @@ def test_registry_signal_preserves_z_score():
     # z_score must carry the registry z, not 0
     assert sigs[0].z_score == 2.5
     assert sigs[0].value == 2.5
-    assert sigs[1].z_score == -1.7  # falls back to the "value" key
+    # no z-score: the raw value stands in, capped at one ordinary signal
+    assert sigs[1].z_score == -1.0
     # downstream direction scoring must produce a non-zero contribution
     assert all(s.z_score * s.weight != 0 for s in sigs)
 

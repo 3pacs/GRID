@@ -1884,15 +1884,15 @@ class TestZeroEvidenceGatewayPin:
         # Round 7: no row has a receipt, and the reason says so.
         assert all(ev.receipt is None for ev in prov.signal_evidence)
         assert f"{sp.NO_SIGNED_FAMILY_RECEIPT}: 3 of 3 rows" in prov.verdict_reason
-        # Stress re-derives every perturbation under the same floor, so none
-        # of them flips the LOW call (before the floor, 0.55-0.85 read as
-        # fragile at 0.00 and was downgraded to NO_TRADE).
-        assert resp.stress_report.robustness_label == "robust"
-        assert resp.stress_report.robustness_score == pytest.approx(1.0)
-        assert resp.stress_report.break_count == 0
-        assert {p.new_verdict for p in resp.stress_report.perturbations} == {"low"}
+        # No row has a scorecard, so there is nothing to perturb: the call is
+        # not stress-tested (it read "robust" at 1.00 until 2026-12-28), and
+        # that neither vetoes nor lowers it.
+        assert resp.stress_report.robustness_label == "unknown"
+        assert resp.stress_report.robustness_score is None
+        assert resp.stress_report.perturbations == []
+        assert resp.stress_report.untested_count == 9
         assert resp.unified_verdict == "low"
-        assert any("pattern evidence unavailable" in r for r in resp.verdict_reasons)
+        assert any("not stress-tested" in r for r in resp.verdict_reasons)
         assert resp.trade_ticket is None
         assert set(resp.stage_errors) == {"trade_ticket"}
         assert resp.stage_errors["trade_ticket"] == "verdict=low below ticket threshold"
@@ -2176,7 +2176,8 @@ class TestEvidenceFloor:
             confidence=confidence, cards=cards, receipts=_receipts(*_ZERO_EVIDENCE_CONTRIBUTIONS)
         )
         assert _outcome(resp) == expected
-        assert resp.stress_report.robustness_label == "robust"
+        # No calibrated card, nothing to perturb.
+        assert resp.stress_report.robustness_label == ("robust" if eligible else "unknown")
         assert _eligible_count(resp.provenance_report) == eligible
         if eligible == 0:
             assert resp.provenance_report.verdict_reason.startswith(
@@ -2192,7 +2193,9 @@ class TestEvidenceFloor:
         [
             pytest.param(0, ("low", "low", False), id="0-eligible"),
             pytest.param(1, ("high", "high", True), id="1-eligible"),
-            pytest.param(2, ("high", "medium", True), id="2-eligible"),
+            # Was MEDIUM: a second good card lowered the verdict, because
+            # stress held both cards to a bar the call is not decided by.
+            pytest.param(2, ("high", "high", True), id="2-eligible"),
         ],
     )
     def test_exact_threshold_in_the_calibrated_band_on_fenced_layers(
@@ -2240,18 +2243,20 @@ class TestEvidenceFloor:
             receipts=_receipts(*_ZERO_EVIDENCE_CONTRIBUTIONS) if receipted else None,
         )
         prov = resp.provenance_report
-        # Perturbing a row that holds no decision-bearing scorecard moves
-        # neither conviction nor eligibility, so stress must reach the
-        # provenance verdict there: it applies the same floor and coverage.
-        by_source = {ev.signal_source: ev for ev in prov.signal_evidence}
-        quiet = [
-            p for p in resp.stress_report.perturbations
-            if by_source[p.signal_source].scorecard is None
-        ]
+        # With nothing perturbed, stress reaches the provenance verdict: it
+        # applies the same floor and coverage.
+        assert cs._stress_verdict_from_aggregate(
+            prov.aggregate_conviction, prov.confidence,
+            report=prov, signal_evidence=prov.signal_evidence,
+        ) == prov.verdict
+        # A row that holds no decision-bearing scorecard has nothing to
+        # perturb, so it is counted as untested, never as having held.
+        quiet = {ev.signal_source for ev in prov.signal_evidence if ev.scorecard is None}
         assert quiet
-        for p in quiet:
-            assert p.new_aggregate_conviction == pytest.approx(prov.aggregate_conviction)
-            assert (p.new_verdict, p.verdict_changed) == (prov.verdict, False)
+        stress = resp.stress_report
+        assert not quiet & {p.signal_source for p in stress.perturbations}
+        assert stress.untested_count >= 3 * len(quiet)
+        assert stress.untested_count + len(stress.perturbations) == 3 * len(prov.signal_evidence)
         # Re-deriving the verdict with the shared policy reproduces it.
         assert sp.decide_verdict(
             prov.aggregate_conviction,
@@ -2633,18 +2638,12 @@ class TestCodexHold6032982233SignedInput:
         swapped = cs._swap_signal_evidence(prov.signal_evidence, idx, 0.6)
         assert swapped[idx].signed_input == prov.signal_evidence[idx].signed_input
         assert swapped[idx].receipt == prov.signal_evidence[idx].receipt is not None
-        # The floor holds at every sigma: no perturbation reaches LOW. A HIGH
-        # call (the only band that tickets since GRID #1421) is read as
-        # MEDIUM by stress when its perturbed conviction is under the 1.15
-        # support floor, so the card's perturbations count as breaks; the
-        # rows without a card do not move.
+        # The floor holds at every sigma, and so does the live bar of 0.70:
+        # no perturbation changes what the live policy would have said.
         for pert in resp.stress_report.perturbations:
-            if pert.signal_source == "jodi_oil":
-                assert pert.new_aggregate_conviction < cs.HIGH_STRESS_CONVICTION_FLOOR
-                assert (pert.new_verdict, pert.verdict_changed) == ("medium", True)
-            else:
-                assert (pert.new_verdict, pert.verdict_changed) == ("high", False)
-        assert resp.stress_report.robustness_label == "fragile"
+            assert pert.new_aggregate_conviction >= 0.7
+            assert (pert.new_verdict, pert.verdict_changed) == ("high", False)
+        assert resp.stress_report.robustness_label == "robust"
         assert resp.stress_report.live_parity is True
 
     def test_an_input_from_another_ticker_or_decision_is_refused(self) -> None:

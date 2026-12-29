@@ -2,8 +2,9 @@
 
 A head reports a direction and a confidence. The confidence is the weighted
 mean of its signals' own confidence (``oracle.signal_aggregator``): how good
-the evidence is, on a 0 to 1 scale, neutral and opposing signals included. It
-is not a measured probability that the call is right, so a low value means
+the evidence is, on a 0 to 1 scale. Opposing signals are included, and a signal
+that takes no side counts as 0.5 (no edge), whatever its own confidence. It is
+not a measured probability that the call is right, so a low value means
 "little evidence", never "evidence for the other side".
 
 Until 2026-12-28 three modules each read it as P(called side) without that

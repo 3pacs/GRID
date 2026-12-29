@@ -5,7 +5,7 @@ a single ranked stream the oracle can score against:
 
   * ``earnings_calendar``   — quarterly earnings dates per ticker
   * ``catalyst_calendar``   — clinical trial readouts (trial_signals path)
-  * Hard-coded FOMC dates   — Fed meeting calendar for 2026
+  * FOMC statement days     — config/econ_release_dates.json
   * Computed OPEX dates     — third Friday of each month + quarterly OPEX
 
 The Tier A shortlist (#102) puts this at ~1.5% Brier lift on the ~30%
@@ -25,13 +25,14 @@ then `proximity_score()` and `events_for_window()` can be called directly
 by `discovery/options_scanner.py` and `trading/options_recommender.py`.
 
 The aggregator is read-only at the DB layer — it never writes back. Calendar
-ingestion is owned by the per-domain pullers (earnings_intel, trial_ingestor,
-manual FOMC seed). All catalyst dedupe + ranking happens in memory.
+ingestion is owned by the per-domain pullers (earnings_intel, trial_ingestor)
+and scripts/build_econ_release_dates.py. All catalyst dedupe + ranking happens in memory.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any
 
 from loguru import logger as log
@@ -39,6 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from ingestion.av_transcript_plan import AV_TRANSCRIPT_NOT_SUPERSEDED_SQL
+from intelligence.regime.market_state import load_calendar
 
 
 # ── Catalyst types ─────────────────────────────────────────────────────────
@@ -70,21 +72,28 @@ _CATALYST_IMPACT: dict[str, float] = {
 }
 
 
-# ── Hard-coded FOMC calendar ───────────────────────────────────────────────
-# 2026 FOMC dates published by the Fed. Dates are the SECOND day of each
-# two-day meeting (the day the rate decision + dot plot drops). Update
-# annually when the Fed publishes the next year's calendar.
+# ── Scheduled macro releases ───────────────────────────────────────────────
 
-_FOMC_DATES_2026: list[date] = [
-    date(2026, 1, 28),
-    date(2026, 3, 18),
-    date(2026, 4, 29),
-    date(2026, 6, 17),
-    date(2026, 7, 29),
-    date(2026, 9, 16),
-    date(2026, 11, 4),
-    date(2026, 12, 16),
-]
+
+@lru_cache(maxsize=1)
+def _release_calendar() -> dict[str, list[date]]:
+    """config/econ_release_dates.json, read once per process: it only changes with a release."""
+    return load_calendar()
+
+
+def release_dates_between(event: str, start: date, end: date) -> list[date]:
+    """Scheduled dates of ``event`` ("fomc", "cpi", ...) in [start, end].
+
+    Warns when the window runs past the last listed date: no date there means unknown, not "none".
+    """
+    days = _release_calendar().get(event, [])
+    if not days or end > days[-1]:
+        log.warning(
+            "{ev} dates in config/econ_release_dates.json end {last}, window ends {end}: "
+            "regenerate with scripts/build_econ_release_dates.py",
+            ev=event, last=days[-1] if days else "(none listed)", end=end,
+        )
+    return [d for d in days if start <= d <= end]
 
 
 # ── Data class ─────────────────────────────────────────────────────────────
@@ -266,17 +275,16 @@ def _seeded_market_events(*, start: date, end: date) -> list[CatalystEvent]:
     events: list[CatalystEvent] = []
 
     # FOMC
-    for d in _FOMC_DATES_2026:
-        if start <= d <= end:
-            events.append(CatalystEvent(
-                ticker=None,
-                event_type=CATALYST_FOMC,
-                event_date=d,
-                confidence_window_days=2,
-                source="fomc_seed_2026",
-                notes="FOMC rate decision + dot plot",
-                impact=_CATALYST_IMPACT[CATALYST_FOMC],
-            ))
+    for d in release_dates_between("fomc", start, end):
+        events.append(CatalystEvent(
+            ticker=None,
+            event_type=CATALYST_FOMC,
+            event_date=d,
+            confidence_window_days=2,
+            source="econ_release_dates",
+            notes="FOMC rate decision",
+            impact=_CATALYST_IMPACT[CATALYST_FOMC],
+        ))
 
     # OPEX — generate for any year that intersects the window
     years = {start.year, end.year}

@@ -195,7 +195,7 @@ class TickerRanking:
     sector: str | None
     verdict: str
     aggregate_conviction: float
-    robustness_score: float
+    robustness_score: float | None  # None: the call was not stress-tested
     robustness_label: str | None
     composite_score: float
     has_ticket: bool
@@ -217,7 +217,9 @@ class TickerRanking:
             "sector": self.sector,
             "verdict": self.verdict,
             "aggregate_conviction": round(self.aggregate_conviction, 4),
-            "robustness_score": round(self.robustness_score, 4),
+            "robustness_score": (
+                round(self.robustness_score, 4) if self.robustness_score is not None else None
+            ),
             "robustness_label": self.robustness_label,
             "composite_score": round(self.composite_score, 4),
             "has_ticket": self.has_ticket,
@@ -304,7 +306,7 @@ class UniverseRankingReport:
 
 def composite_score(
     aggregate_conviction: float,
-    robustness_score: float,
+    robustness_score: float | None,
 ) -> float:
     """Robustness-weighted conviction.
 
@@ -312,7 +314,9 @@ def composite_score(
 
     A stress-robust conviction of 1.2 (1.2 × 1.0 = 1.2) beats a fragile
     1.4 (1.4 × 0.5 = 0.7). Robustness of 0 halves the conviction,
-    robustness of 1 preserves it. Result is clamped to
+    robustness of 1 preserves it. None (not stress-tested) leaves it as it
+    is, as the gateway does with the verdict: untested is not fragile.
+    Result is clamped to
     [COMPOSITE_SCORE_MIN, COMPOSITE_SCORE_MAX] so downstream Kelly
     sizing stays bounded.
     """
@@ -321,7 +325,7 @@ def composite_score(
     except (TypeError, ValueError):
         conviction = 0.0
     try:
-        robustness = float(robustness_score)
+        robustness = 1.0 if robustness_score is None else float(robustness_score)
     except (TypeError, ValueError):
         robustness = 0.0
 
@@ -629,7 +633,10 @@ def _run_one_ticker(
     ticket = getattr(response, "trade_ticket", None)
 
     aggregate_conviction = _extract_float(prov, "aggregate_conviction", 0.0)
-    robustness_score = _extract_float(stress, "robustness_score", 0.0)
+    robustness_score = (
+        _extract_float(stress, "robustness_score", 0.0)
+        if getattr(stress, "robustness_score", None) is not None else None
+    )
     robustness_label = getattr(stress, "robustness_label", None)
 
     score = composite_score(aggregate_conviction, robustness_score)
@@ -1196,7 +1203,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  {i:2d}. {r.ticker:8s} verdict={r.verdict:6s} "
             f"conviction={r.aggregate_conviction:.2f} "
-            f"robust={r.robustness_score:.2f} "
+            f"robust={'n/a' if r.robustness_score is None else format(r.robustness_score, '.2f')} "
             f"score={r.composite_score:.2f} "
             f"record={r.decision_record_id}"
         )

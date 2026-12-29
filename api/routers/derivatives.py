@@ -22,6 +22,7 @@ from loguru import logger as log
 
 from api.auth import require_auth, viewer_is_admin
 from api.dependencies import get_db_engine
+from intelligence.catalyst_aggregator import release_dates_between
 from store.availability import unavailable
 from store.options_provenance import (
     LATEST_SIGNAL_EACH_TICKER,
@@ -964,38 +965,13 @@ def _generate_opex_calendar(start_date: date, end_date: date) -> list[dict]:
 def _generate_catalysts(start_date: date, end_date: date, ticker: str) -> list[dict]:
     """Generate known macro catalysts for the date range.
 
-    Hardcodes recurring FOMC and CPI dates. Attempts yfinance for earnings.
+    FOMC and CPI dates come from config/econ_release_dates.json. Attempts yfinance for earnings.
     """
     catalysts = []
 
-    # FOMC 2026 scheduled dates (2-day meetings ending on these dates)
-    fomc_dates = [
-        date(2026, 1, 28), date(2026, 3, 18), date(2026, 5, 6),
-        date(2026, 6, 17), date(2026, 7, 29), date(2026, 9, 16),
-        date(2026, 10, 28), date(2026, 12, 16),
-    ]
-    for d in fomc_dates:
-        if start_date <= d <= end_date:
-            catalysts.append({
-                "date": str(d),
-                "type": "fomc",
-                "label": "FOMC Decision",
-            })
-
-    # CPI release dates 2026 (typically ~10th-15th of each month)
-    cpi_dates = [
-        date(2026, 1, 14), date(2026, 2, 11), date(2026, 3, 11),
-        date(2026, 4, 10), date(2026, 5, 13), date(2026, 6, 10),
-        date(2026, 7, 15), date(2026, 8, 12), date(2026, 9, 16),
-        date(2026, 10, 14), date(2026, 11, 12), date(2026, 12, 9),
-    ]
-    for d in cpi_dates:
-        if start_date <= d <= end_date:
-            catalysts.append({
-                "date": str(d),
-                "type": "cpi",
-                "label": "CPI Release",
-            })
+    for event, label in (("fomc", "FOMC Decision"), ("cpi", "CPI Release")):
+        for d in release_dates_between(event, start_date, end_date):
+            catalysts.append({"date": str(d), "type": event, "label": label})
 
     # Try yfinance for earnings date
     try:
