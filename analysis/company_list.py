@@ -55,6 +55,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from analysis import d1_universe as D1
+from ingestion.market_calendar import SessionManifest
 from intelligence.people_events_pipeline.rules import normalize_ticker
 
 SCHEMA = "company-list/1"
@@ -63,6 +64,8 @@ COUNT_RANGE = (490, 520)          # member counts outside this are a broken down
 STALE_SECTOR_DAYS = 100           # a sector label older than this on D says so
 STOP_GRACE_DAYS = 7               # a file "stopped by" a ticker change when its last bar is within this of the change
 OUTPUT = ("members.jsonl", "sectors.jsonl", "earnings.jsonl", "summary.json")
+CALENDAR_TAIL = (("factory-xnys-2025-01-01-2026-11-10.json", "8ba2e6ee00506cb60a4128c550d977090518b25f9d571e828122826bb5b7e141"),
+                 ("factory-xnys-2026-11-11-2027-12-31.json", "f82a4f593d3625ee1ff6a2732795cf7d3400fe112fcead67e47546c683bba9b4"))
 FILE_KEYS = ("perma", "ticker", "name", "first", "last")
 
 
@@ -508,12 +511,23 @@ class CompanyList:
 
 
 class _Calendar(D1.Calendar):
-    """D1's pinned session calendar, with the opens it reads but does not keep."""
+    """D1's pinned session calendar (to 2026-06-30) with its opens, continued by the factory's pinned parts."""
 
     def __init__(self) -> None:
         super().__init__()
         doc = json.loads((D1.MANIFEST_ROOT / D1.CALENDAR[0][0]).read_text())
         self.opens = [D1.datetime.fromisoformat(r["opens"]).astimezone(D1.timezone.utc) for r in doc["sessions"]]
+        tail = SessionManifest(CALENDAR_TAIL)
+        ours = dict(zip(self.days, zip(self.opens, self.closes)))
+        for day, s in zip(tail.days, tail.sessions):
+            if day.isoformat() <= self.days[-1] and ours.get(day.isoformat()) == (s.opens, s.closes):
+                continue
+            if day.isoformat() <= self.days[-1]:
+                raise CompanyListError(f"the calendar parts disagree on {day}")
+            self.days.append(day.isoformat())
+            self.opens.append(s.opens)
+            self.closes.append(s.closes)
+        self.version = f"{self.version} + {tail.version}"
 
 
 def build(history: Path, changes: Path, identifiers: Path, files: Path, out: Path, *, sectors: Path | None = None,
@@ -528,7 +542,8 @@ def build(history: Path, changes: Path, identifiers: Path, files: Path, out: Pat
     until = _shift(res.store_last, 1)
     members = member_rows(res, _day(first, "first day"), until)
     labels, unused = sector_rows(members, _jsonl(sectors)) if sectors else ([], 0)
-    nights = earnings_rows(members, acceptance or [], _Calendar())
+    cal = _Calendar()
+    nights = earnings_rows(members, acceptance or [], cal)
     body = {"members.jsonl": _dump(members), "sectors.jsonl": _dump(labels), "earnings.jsonl": _dump(nights)}
     inputs = {"history": history, "changes": changes, "identifiers": identifiers, "files": files,
               **({"sectors": sectors} if sectors else {}), **{f"acceptance_{i}": p for i, p in enumerate(acceptance or [])}}
@@ -536,7 +551,7 @@ def build(history: Path, changes: Path, identifiers: Path, files: Path, out: Pat
                "files": {n: hashlib.sha256(b).hexdigest() for n, b in body.items()},
                "inputs_sha256": {k: D1._sha(p) for k, p in inputs.items()},
                "code": {"module_sha256": D1._sha(Path(__file__)), "revision": D1._code_revision()},
-               "sector_labels_unused": unused, "earnings_filings": len(nights), "years": coverage(members, first, until)}
+               "calendar": cal.version, "sector_labels_unused": unused, "earnings_filings": len(nights), "years": coverage(members, first, until)}
     tmp.mkdir(parents=True)
     for name, raw in body.items():
         (tmp / name).write_bytes(raw)

@@ -252,3 +252,10 @@ def test_every_row_equals_the_answer_asked_on_its_own_days(tmp_path):
         while day < r["until"]:
             assert res.answer(r["symbol"], day).perma == r["perma"], (r["symbol"], day)
             day = L._shift(day, 1)
+
+
+def test_the_calendar_runs_past_its_first_part():
+    cal = L._Calendar()
+    i = cal.days.index("2026-07-01")
+    assert cal.days[i - 1] == "2026-06-30" and cal.days[-1] == "2027-12-31"
+    assert len(cal.days) == len(set(cal.days)) == len(cal.opens) == len(cal.closes)
