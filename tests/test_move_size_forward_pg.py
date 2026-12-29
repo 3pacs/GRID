@@ -1,7 +1,7 @@
 """The move-size test's price read against real PostgreSQL: one row a day however many copies GRID holds, and the same prices as before.
 
 GRID's Tiingo history holds about 50 equal pulls of most days. Reading them all is what stopped the pre-opening check on 2026-12-29.
-Skipped without GRID_TEST_DB_URL or DB_URL (a disposable PostgreSQL)."""
+Skipped without GRID_TEST_DB_URL (a disposable PostgreSQL)."""
 from __future__ import annotations
 
 import os
@@ -17,9 +17,9 @@ from sqlalchemy import create_engine, text
 
 from scripts import move_size_forward as fwd
 
-_DB_URL = os.environ.get("GRID_TEST_DB_URL") or os.environ.get("DB_URL")
+_DB_URL = os.environ.get("GRID_TEST_DB_URL")
 pytestmark = [
-    pytest.mark.skipif(not _DB_URL, reason="requires disposable PostgreSQL via GRID_TEST_DB_URL or DB_URL"),
+    pytest.mark.skipif(not _DB_URL, reason="requires disposable PostgreSQL via GRID_TEST_DB_URL"),
     pytest.mark.xdist_group("postgres"),
 ]
 
@@ -99,7 +99,28 @@ def test_the_short_read_keeps_what_reading_everything_kept(conn):
     assert dict(fwd.by_day(list(newest.values()), NOW)) != dict(want)
 
 
-def test_vix_keeps_every_pull_because_the_check_asks_for_the_first(conn):
-    at = [datetime(2026, 4, 1, h, 0, tzinfo=timezone.utc) for h in (21, 23)]
-    _add(conn, [("CBOE:VIX", CBOE, date(2026, 4, 1), p, 17.0, "SUCCESS") for p in at])
-    assert sorted(p for s, _, _, p in _read(conn) if s == "CBOE:VIX") == at
+def _utc(day, hour):
+    return datetime(day.year, day.month, day.day, hour, 0, tzinfo=timezone.utc)
+
+
+def test_each_edge_by_name(conn):
+    a, b, c, d = (date(2026, 4, x) for x in (6, 7, 8, 9))                                            # New York closes at 20:00 UTC in April
+    _add(conn, [("YF:AAA:close", TIINGO, a, _utc(a, 13), 1.0, "SUCCESS"), ("YF:AAA:close", TIINGO, a, _utc(a, 19), 2.0, "SUCCESS"),    # only before the close
+                ("YF:AAA:split_factor", TIINGO, a, _utc(a, 13), 4.0, "SUCCESS"),                     # a split is known before its day trades
+                ("YF:AAA:close", TIINGO, b, _utc(b, 21), 5.0, "SUCCESS"), ("YF:AAA:close", TIINGO, b, _utc(b, 22), float("nan"), "SUCCESS"),
+                ("YF:AAA:close", TIINGO, b, _utc(b, 23), 0.0, "FAILED"),                             # later, and no price
+                ("YF:AAA:close", TIINGO, c, _utc(c, 21), 6.0, "SUCCESS"), ("YF:AAA:close", TIINGO, c, NOW + timedelta(seconds=1), 7.0, "SUCCESS"),
+                ("YF:AAA:close", TIINGO, d, NOW + timedelta(hours=1), 8.0, "SUCCESS"),               # stored after the check began
+                ("YF:AAA:close", YAHOO, d, _utc(d, 21), 9.0, "SUCCESS")])
+    got = dict(fwd.by_day(_read(conn), NOW))
+    assert got == dict(fwd.by_day(_everything(conn), NOW))
+    assert got == {"YF:AAA:split_factor": {a.isoformat(): (4.0, _utc(a, 13))},
+                   "YF:AAA:close": {b.isoformat(): (5.0, _utc(b, 21)), c.isoformat(): (6.0, _utc(c, 21))}}
+
+
+def test_vix_comes_with_every_pull_so_its_first_arrival_is_the_true_one(conn):
+    day = date(2026, 4, 8)
+    pulls = [_utc(day, 19), _utc(day, 21), _utc(day, 23), _utc(day + timedelta(days=1), 15)]         # before the close, first after it, later, after the next open
+    _add(conn, [("CBOE:VIX", CBOE, day, p, 17.0, "SUCCESS") for p in pulls])
+    got = sorted(p for s, _, _, p in _read(conn) if s == "CBOE:VIX")
+    assert got == pulls and min(p for p in got if p >= fwd._at(day.isoformat(), fwd.CLOSE_HOUR)) == pulls[1]
