@@ -8,16 +8,18 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import re
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from oracle import risk
-from oracle.order_book import OrderBook, check_book
-from tests.kill_switch_fakes import FakeStore
+from oracle.order_book import VENUES, OrderBook, check_book
+from tests.kill_switch_fakes import FakeStore, opening
 from trading import order_gate
 from trading.solana.jupiter_client import SOL_MINT, USDC_MINT, JupiterError
 
@@ -118,7 +120,7 @@ def test_an_exit_while_the_state_is_away_leaves_a_stop_behind(switch):
 @pytest.mark.parametrize("down", [False, True])
 def test_a_sell_must_fit_in_what_the_venue_says_is_held(switch, down):
     switch._store.down = down
-    for held in (None, 0.0, 1.9, float("nan")):
+    for held in (None, 0.0, 1.9, -5.0, float("nan"), float("inf")):
         with pytest.raises(order_gate.OrderBlocked):
             order_gate.begin_order("a", "X", sell_qty=2, held=lambda: held)
 
@@ -152,18 +154,26 @@ def test_a_holding_is_read_after_the_sale_is_reserved(switch):
 def test_nothing_new_until_the_opening_holdings_are_entered(switch, tmp_path, capsys):
     from scripts import kill_switch
 
-    switch._store.row.order_book["opened"] = False
+    switch._store.row.order_book["opened"] = ""
     with pytest.raises(order_gate.OrderBlocked, match="opening"):
         order_gate.begin_order("a", "X", usd=100)
     assert order_gate.order_block_reason("paper") is None
     order_gate.begin_order("a", "X", reduce_only=True).refused()
 
     file = tmp_path / "held.json"
-    command = ["opening", "--holdings", str(file), "--by", "anik", "--reason", "checked"]
-    for bad in ("", "[]", "null", '{"BTC": {"qty": 1, "cost": 2}}', '{"a:X": {"qty": 0, "cost": 2}}', '{"a:X": {"qty": 1}}'):
+    command = ["opening", "--receipt", str(file), "--by", "anik", "--reason", "checked"]
+    good = opening(robinhood={"BTC-USD": {"qty": 2, "cost": 49950}})
+    for bad in (
+        "", "[]", "null", "{}", json.dumps({**good, "as_of": "2026-12-01T00:00:00+00:00"}),
+        json.dumps({**good, "as_of": "2999-01-01T00:00:00+00:00"}),
+        json.dumps({**good, "venues": {**good["venues"], "kalshi": {"source": "", "open_orders": 0, "holdings": {}}}}),
+        json.dumps({**good, "venues": {**good["venues"], "kalshi": {"source": "x", "open_orders": 1, "holdings": {}}}}),
+        json.dumps({**good, "venues": {k: v for k, v in good["venues"].items() if k != "kalshi"}}),
+        json.dumps(opening(kalshi={"T": {"qty": 0, "cost": 2}})), json.dumps(opening(kalshi={"T": {"qty": 1}})),
+    ):
         file.write_text(bad)
-        assert kill_switch.main(command) == 2
-    file.write_text('{"a:X": {"qty": 2, "cost": 49950}}')
+        assert kill_switch.main(command) == 2, bad
+    file.write_text(json.dumps(good))
     assert kill_switch.main(command) == 0 and kill_switch.main(command) == 2
     with pytest.raises(order_gate.OrderBlocked, match="exposure"):
         order_gate.begin_order("a", "X", usd=100)
@@ -171,12 +181,13 @@ def test_nothing_new_until_the_opening_holdings_are_entered(switch, tmp_path, ca
 
 
 @pytest.mark.parametrize("book", [
-    None, [], False, {}, {"orders": {}, "holdings": {}}, {"orders": [], "holdings": {}, "opened": True},
-    {"orders": {}, "holdings": [], "opened": True}, {"orders": {}, "holdings": {}, "opened": 1},
-    {"orders": {"x": {}}, "holdings": {}, "opened": True},
+    None, [], False, {}, {"orders": {}, "holdings": {}}, {"orders": [], "holdings": {}, "clocks": {}, "opened": ""},
+    {"orders": {}, "holdings": [], "clocks": {}, "opened": ""}, {"orders": {}, "holdings": {}, "clocks": {}, "opened": True},
+    {"orders": {}, "holdings": {}, "clocks": {"a:X": -1}, "opened": ""},
+    {"orders": {"x": {}}, "holdings": {}, "clocks": {}, "opened": ""},
 ])
 def test_a_saved_book_that_makes_no_sense_is_refused(book):
-    with pytest.raises(ValueError):
+    with pytest.raises((TypeError, ValueError)):
         check_book(book)
 
 
@@ -248,11 +259,35 @@ def test_a_sale_without_a_known_cost_stays_open_and_makes_nothing_up(switch):
         order_gate.begin_order("a", "Y", usd=1)
 
 
-def test_losses_from_fills_reach_the_daily_limit(switch):
-    order_gate.begin_order("a", "X", usd=6_000).filled(1, 6_000, done=True)
-    order_gate.begin_order("a", "X", sell_qty=1, held=lambda: 1).filled(1, 500, done=True)
-    with pytest.raises(order_gate.OrderBlocked, match="Daily loss"):
-        order_gate.begin_order("a", "X", usd=1)
+def test_two_lost_bets_stop_the_day_and_four_turn_the_switch_on(switch):
+    bets = [order_gate.begin_order("a", f"X{i}", usd=250) for i in range(4)]
+    for i, bet in enumerate(bets):
+        bet.filled(1, 250.0, done=True)
+        order_gate.begin_order("a", f"X{i}", sell_qty=1, held=lambda: 1).filled(1, 0.0, done=True)
+        if i == 0:
+            order_gate.begin_order("a", "Y", usd=250).refused()
+        else:
+            with pytest.raises(order_gate.OrderBlocked, match="Daily loss" if i < 3 else "Cooldown"):
+                order_gate.begin_order("a", "Y", usd=1)
+        assert switch.is_halted is (i == 3)
+
+
+@pytest.mark.parametrize("older", [4, 5])
+def test_a_closed_position_does_not_come_back_from_an_older_reading(switch, older):
+    order_gate.begin_order("a", "X", reduce_only=True).finished(0.0, qty=0, cost=0, at=5)
+    order_gate.begin_order("a", "X", reduce_only=True).finished(-1.0, qty=2, cost=200, at=older)
+    assert _book(switch).holdings == {}
+    if older == 4:
+        assert _book(switch).orders == {} and _daily(switch) == -1.0
+    else:
+        assert "two different positions" in _book(switch).unresolved() and _daily(switch) == 0.0
+
+
+def test_the_opening_receipt_covers_every_venue_that_gets_orders():
+    root = Path(order_gate.__file__).parents[1]
+    sent = {m for p in root.joinpath("trading").rglob("*.py")
+            for m in re.findall(r'begin_order\(\s*"(\w+)"', p.read_text(encoding="utf-8"))}
+    assert sent == set(VENUES)
 
 
 @pytest.mark.parametrize("step", [
@@ -338,7 +373,7 @@ def test_hyperliquid_counts_the_venues_own_result_less_fees(hyper, switch):
 def test_hyperliquid_open_records_the_position_it_leaves(hyper, switch):
     trader = hyper(size="0", after="0.5", total="0.5", fills=[_hl_fill(1, "0.5", "0", "0", side="B")])
     assert trader.open_position("ETH", "LONG", 50)["status"] == "filled"
-    assert _book(switch).holdings == {"hyperliquid:ETH": {"qty": 0.5, "cost": 50.0, "at": 1}}
+    assert _book(switch).holdings == {"hyperliquid:ETH": {"qty": 0.5, "cost": 50.0}}
 
 
 def test_hyperliquid_fills_of_one_moment_need_no_order(hyper, switch):
@@ -354,7 +389,7 @@ def test_hyperliquid_position_is_taken_with_the_newest_fill_only(hyper, switch):
     assert _book(switch).unresolved()
     switch._store.row.order_book.update(orders={})
     hyper(fills=late, after="3").close_position("ETH")
-    assert _book(switch).holdings["hyperliquid:ETH"] == {"qty": 3.0, "cost": 300.0, "at": 5}
+    assert _book(switch).holdings["hyperliquid:ETH"] == {"qty": 3.0, "cost": 300.0}
     order_gate.begin_order("hyperliquid", "ETH", reduce_only=True).finished(-1.0, qty=0, cost=0, at=4)
     assert _book(switch).holdings["hyperliquid:ETH"]["qty"] == 3.0, "an older position does not replace it"
     switch._store.row.order_book.update(holdings={})

@@ -3957,12 +3957,12 @@ The modules below are still on disk, so they keep their entries, but they do not
 **Writes:** `risk_breaker_state`, `risk_breaker_events`
 **Imported by:** `oracle/risk.py`, `scripts/kill_switch.py`
 
-#### `oracle/order_book.py` — 234 LOC
+#### `oracle/order_book.py` — 274 LOC
 **Docstring:** What GRID has at risk at each venue: orders whose outcome is open, and holdings at cost.
 **Functions:** `OrderBook`, `OrderRefused`, `check_book`, `check_holdings`, `new_book`
 **Imported by:** `oracle/breaker_store.py`, `oracle/risk.py`, `scripts/kill_switch.py`, `trading/order_gate.py`
 
-#### `oracle/risk.py` — 915 LOC
+#### `oracle/risk.py` — 917 LOC
 **Docstring:** GRID pre-trade risk gate (circuit breaker / kill switch).
 **Functions:** `RiskCheckResult`, `CircuitBreakerConfig`, `RiskEvent`, `StopNotConfirmed`, `CircuitBreaker`, `get_global_circuit_breaker`, `reset_global_circuit_breaker`
 **Reads:** `__future__`, `dataclasses`, `datetime`, `loguru`, `typing`

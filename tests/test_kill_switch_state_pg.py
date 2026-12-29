@@ -15,6 +15,7 @@ from sqlalchemy import create_engine, text
 from oracle.breaker_pending import BreakerEvent, PendingEvents
 from oracle.breaker_store import BreakerStateUnavailable, BreakerStore
 from oracle.order_book import OrderRefused
+from tests.kill_switch_fakes import opening
 from oracle.risk import CircuitBreaker
 
 VERSIONS = Path(__file__).resolve().parents[1] / "migrations/versions"
@@ -159,7 +160,7 @@ def test_a_loss_whose_commit_answer_was_lost_counts_once(migrated):
     "pnl_day = 'infinity'",
     "total_pnl = 'infinity'",
     """order_book = '{"orders": {}}'""",
-    """order_book = '{"orders": {}, "holdings": {"a:b": {"qty": 1, "cost": -5}}, "opened": true}'""",
+    """order_book = '{"orders": {}, "holdings": {"a:b": {"qty": 1, "cost": -5}}, "clocks": {}, "opened": ""}'""",
     "order_book = '{}'", "order_book = 'null'", "order_book = '[]'", "order_book = 'false'",
 ])
 def test_saved_values_that_make_no_sense_stop(migrated, bad):
@@ -170,7 +171,7 @@ def test_saved_values_that_make_no_sense_stop(migrated, bad):
 
 
 def _open_book(engine) -> None:
-    _new_process(engine).change_order_book(lambda b: b.open_with({}), reason="nothing held", market="opening", by="anik")
+    _new_process(engine).change_order_book(lambda b: b.open_with(opening()), reason="nothing held", market="opening", by="anik")
 
 
 def _buy(engine, order_id: str, usd: float) -> bool:

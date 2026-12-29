@@ -9,8 +9,8 @@ reservation into a holding at cost, and a sale's result is its proceeds less
 that cost. When the venue has not said, nothing is made up: the order stays,
 and :meth:`OrderBook.unresolved` names it, which stops new exposure.
 
-A book is not ``opened`` until a person has entered what was held before it
-existed (``scripts/kill_switch.py opening``). Until then there is no telling
+A book is not ``opened`` until a person has entered what each venue held before
+it existed (``scripts/kill_switch.py opening``). Until then there is no telling
 how much is at risk, so new exposure is stopped.
 """
 
@@ -46,8 +46,14 @@ _ORDER_NUMBERS = ("usd", "qty", "got_qty", "got_usd")
 _ORDER_TEXTS = ("venue", "market", "side", "status", "ref", "why", "at")
 
 
+# Every venue GRID can send a real order to. The opening receipt has to cover all of them.
+VENUES = ("hyperliquid", "kalshi", "pmxt", "polymarket", "robinhood", "solana")
+OPENING_MAX_AGE = timedelta(hours=1)
+
+
 def new_book() -> dict[str, Any]:
-    return {"orders": {}, "holdings": {}, "opened": False}
+    """``opened`` is the time of the opening receipt, ``clocks`` when each market's position was last read."""
+    return {"orders": {}, "holdings": {}, "clocks": {}, "opened": ""}
 
 
 def check_holdings(holdings: Any) -> dict[str, dict[str, float]]:
@@ -55,7 +61,7 @@ def check_holdings(holdings: Any) -> dict[str, dict[str, float]]:
     if not isinstance(holdings, dict):
         raise ValueError("holdings are not usable")
     for market, holding in holdings.items():
-        if not all(market.partition(":")) or not isinstance(holding, dict) or not {"qty", "cost"} <= set(holding) <= {"qty", "cost", "at"}:
+        if not all(market.partition(":")) or not isinstance(holding, dict) or set(holding) != {"qty", "cost"}:
             raise ValueError(f"the holding {market} is not usable")
         for name, value in holding.items():
             _amount(name, value)
@@ -66,10 +72,14 @@ def check_holdings(holdings: Any) -> dict[str, dict[str, float]]:
 
 def check_book(book: Any) -> dict[str, Any]:
     """Return a saved book if every value in it makes sense, or raise ValueError. An empty value is not a book."""
-    if not isinstance(book, dict) or set(book) != {"orders", "holdings", "opened"}:
+    if not isinstance(book, dict) or set(book) != set(new_book()):
         raise ValueError("the saved order book is not usable")
-    if not isinstance(book["orders"], dict) or not isinstance(book["opened"], bool):
+    if not isinstance(book["orders"], dict) or not isinstance(book["clocks"], dict):
         raise ValueError("the saved order book is not usable")
+    if book["opened"] != "" and datetime.fromisoformat(book["opened"]).tzinfo is None:
+        raise ValueError("the opening time is not usable")
+    for at in book["clocks"].values():
+        _amount("at", at)
     check_holdings(book["holdings"])
     for order_id, order in book["orders"].items():
         uuid.UUID(order_id)
@@ -92,12 +102,15 @@ class OrderBook:
 
     def __init__(self, saved: dict[str, Any] | None = None) -> None:
         book = new_book() if saved is None else copy.deepcopy(check_book(saved))
-        self.opened: bool = book["opened"]
+        self.opened: str = book["opened"]
+        self.clocks: dict[str, float] = book["clocks"]
         self.orders: dict[str, dict[str, Any]] = book["orders"]
         self.holdings: dict[str, dict[str, float]] = book["holdings"]
 
     def saved(self) -> dict[str, Any]:
-        return copy.deepcopy({"orders": self.orders, "holdings": self.holdings, "opened": self.opened})
+        return copy.deepcopy(
+            {"orders": self.orders, "holdings": self.holdings, "clocks": self.clocks, "opened": self.opened}
+        )
 
     # ── What is at risk ───────────────────────────────────────────────
 
@@ -117,17 +130,34 @@ class OrderBook:
                 return f"{order['market']} order {order_id}: {order['why'] or 'its result was never recorded'}"
         return None
 
-    def open_with(self, holdings: Any) -> None:
-        """A person enters everything held at every venue, at cost. Only once, and only with no order open."""
+    def open_with(self, receipt: Any) -> None:
+        """A person enters what every venue shows: holdings at cost, and that no order is open.
+
+        ``receipt`` is ``{"as_of": time, "venues": {venue: {"source": text,
+        "open_orders": 0, "holdings": {market: {"qty": n, "cost": n}}}}}``.
+        Every venue has to be there, also one that holds nothing. Works once.
+        """
         if self.opened:
             raise OrderRefused("the opening holdings were entered before. Use settle to correct one")
         if self.orders:
             raise OrderRefused(f"orders are open, settle them first: {', '.join(self.orders)}")
         try:
+            as_of, venues = datetime.fromisoformat(receipt["as_of"]), receipt["venues"]
+            if not timedelta(0) <= datetime.now(timezone.utc) - as_of <= OPENING_MAX_AGE:
+                raise ValueError("as_of is not within the last hour")
+            if missing := set(VENUES) - set(venues):
+                raise ValueError(f"venues are missing: {', '.join(sorted(missing))}")
+            holdings = {}
+            for name, venue in venues.items():
+                if set(venue) != {"source", "open_orders", "holdings"} or not str(venue["source"] or "").strip():
+                    raise ValueError(f"{name} needs source, open_orders and holdings")
+                if isinstance(venue["open_orders"], bool) or venue["open_orders"] != 0:
+                    raise ValueError(f"{name} has open orders. Let them finish or cancel them, then read it again")
+                holdings |= {f"{name}:{market}": holding for market, holding in venue["holdings"].items()}
             self.holdings = copy.deepcopy(check_holdings(holdings))
-        except ValueError as exc:
-            raise OrderRefused(str(exc)) from None
-        self.opened = True
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise OrderRefused(f"the opening receipt is not usable: {exc}") from None
+        self.opened = as_of.isoformat()
 
     # ── The life of an order ──────────────────────────────────────────
 
@@ -216,15 +246,25 @@ class OrderBook:
     def finish(self, order_id: str, result: float, qty: float, cost: float, at: float) -> float:
         """Take a venue's own result for a finished order, and the position at time ``at``.
 
-        A position older than the one already here does not replace it.
+        A position older than the last one does not replace it, also when the
+        last one was flat. Two different positions at one time are a
+        contradiction, and the order stays unresolved.
         """
-        order = self.orders.pop(order_id, None)
+        order = self.orders.get(order_id)
         if order is None:
             return 0.0
-        if _amount("at", at) >= self.holdings.get(order["market"], {}).get("at", 0.0):
-            self.holdings.pop(order["market"], None)
-            if qty > 0:
-                self.holdings[order["market"]] = {"qty": _amount("qty", qty), "cost": _amount("cost", cost), "at": at}
+        market = order["market"]
+        last = self.clocks.get(market, -1.0)
+        new = {"qty": _amount("qty", qty), "cost": _amount("cost", cost)} if qty else None
+        if _amount("at", at) == last and new != self.holdings.get(market):
+            self.lose_track(order_id, "the venue shows two different positions at one time")
+            return 0.0
+        if at > last:
+            self.clocks[market] = at
+            self.holdings.pop(market, None)
+            if new:
+                self.holdings[market] = new
+        self.orders.pop(order_id)
         return result
 
     def settle(self, key: str, result: float) -> float:

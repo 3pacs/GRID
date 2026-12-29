@@ -88,20 +88,20 @@ def test_a_loss_that_was_not_saved_stops_trading(alerts):
 def test_losses_add_up_over_restarts_and_each_limit_alerts_once(alerts):
     store = FakeStore()
     for _ in range(4):
-        CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-3_000.0)
-    assert store.row.halted and store.row.daily_pnl == -12_000.0
+        CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-300.0)
+    assert store.row.halted and store.row.daily_pnl == -1_200.0
     assert [a[0] for a in alerts] == ["Daily loss limit reached", "Kill switch ON"]
 
 
 def test_the_daily_limit_ends_with_the_day_but_a_halt_does_not(alerts, monkeypatch):
     store = FakeStore()
     monkeypatch.setattr(risk, "_trading_day", lambda: date(2026, 12, 28))
-    CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-6_000.0)
+    CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-600.0)
     assert not _allowed(CircuitBreaker(store=store))
     monkeypatch.setattr(risk, "_trading_day", lambda: date(2026, 12, 29))
     assert _allowed(CircuitBreaker(store=store))
 
-    CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-15_000.0)
+    CircuitBreaker(store=store).record_outcome("GROWTH", pnl=-1_500.0)
     monkeypatch.setattr(risk, "_trading_day", lambda: date(2026, 12, 30))
     assert CircuitBreaker(store=store).is_halted
 

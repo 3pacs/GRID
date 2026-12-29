@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import copy
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from oracle.breaker_pending import PendingEvents
 from oracle.breaker_store import BreakerState, BreakerStateUnavailable
+from oracle.order_book import VENUES
+
+
+def opening(**holdings) -> dict:
+    """An opening receipt in which every venue is empty except those named."""
+    venues = {name: {"source": "test", "open_orders": 0, "holdings": {}} for name in VENUES}
+    for name, held in holdings.items():
+        venues[name] = {"source": "test", "open_orders": 0, "holdings": held}
+    return {"as_of": datetime.now(timezone.utc).isoformat(), "venues": venues}
 
 
 class FakeStore:
@@ -15,7 +25,7 @@ class FakeStore:
 
     def __init__(self, down: bool = False) -> None:
         self.row = BreakerState()
-        self.row.order_book["opened"] = True
+        self.row.order_book["opened"] = "2026-12-29T00:00:00+00:00"
         self.down = down
         self.write_down = False  # reads work, writes do not
         self.saved_ids: set[str] = set()

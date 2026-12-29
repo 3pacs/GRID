@@ -159,7 +159,7 @@ def _check_held(ticket: OrderTicket, qty: float, held: Callable[[], float] | Non
     except Exception:
         ticket.refused()
         raise
-    if not qty <= free * (1 + 1e-9):  # also false for NaN
+    if not math.isfinite(free) or not qty <= free * (1 + 1e-9):
         ticket.refused()
         raise OrderRefused(f"sells more {ticket.market} than the venue says is held and not already being sold")
 

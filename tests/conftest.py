@@ -261,9 +261,10 @@ def _isolated_scheduler_run_dates(tmp_path, monkeypatch):
 def _kill_switch_in_memory(monkeypatch):
     """The overall kill switch reads no database in a test. tests/test_kill_switch_state*.py put a store back."""
     from oracle import risk
+    from tests.kill_switch_fakes import opening
 
     breaker = risk.CircuitBreaker()
-    breaker.change_order_book(lambda book: book.open_with({}), reason="nothing held", market="opening")
+    breaker.change_order_book(lambda book: book.open_with(opening()), reason="nothing held", market="opening")
     monkeypatch.setattr(risk, "_default_store", lambda: None)
     monkeypatch.setattr(risk, "_GLOBAL_BREAKER", breaker)
 

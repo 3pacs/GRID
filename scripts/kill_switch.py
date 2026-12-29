@@ -3,13 +3,17 @@
     python scripts/kill_switch.py status
     python scripts/kill_switch.py on  --by anik --reason "why"
     python scripts/kill_switch.py off --by anik --reason "why"
-    python scripts/kill_switch.py opening --holdings FILE --by anik --reason "why"
+    python scripts/kill_switch.py opening --receipt FILE --by anik --reason "why"
     python scripts/kill_switch.py settle KEY --pnl -12.50 --by anik --reason "why"
 
 ``opening`` is needed once, before the first real order: FILE is JSON with
-everything held at every venue, such as
-``{"robinhood:BTC-USD": {"qty": 0.01, "cost": 600}}``, or ``{}`` for nothing.
-Let orders that are still open at a venue finish or cancel them before.
+what each venue shows, read within the last hour. Every venue has to be there,
+also one that holds nothing, and none may have an open order:
+
+    {"as_of": "2027-01-04T15:00:00+00:00", "venues": {
+      "robinhood": {"source": "account page", "open_orders": 0,
+                    "holdings": {"BTC-USD": {"qty": 0.01, "cost": 600}}},
+      "kalshi": {"source": "not used", "open_orders": 0, "holdings": {}}, ...}}
 
 ``status`` also lists open orders and holdings. ``settle`` is for one whose
 end GRID cannot see: KEY is the order's id or the holding's market, and
@@ -55,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     settle.add_argument("--by", required=True)
     settle.add_argument("--reason", required=True)
     opening = sub.add_parser("opening")
-    opening.add_argument("--holdings", required=True, type=Path)
+    opening.add_argument("--receipt", required=True, type=Path)
     opening.add_argument("--by", required=True)
     opening.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
@@ -67,9 +71,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "off":
             breaker.reset_kill_switch(args.reason, by=args.by)
         elif args.command == "opening":
-            holdings = json.loads(args.holdings.read_text(encoding="utf-8"))
+            receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
             breaker.change_order_book(
-                lambda book: book.open_with(holdings), reason=args.reason, market="opening", by=args.by,
+                lambda book: book.open_with(receipt), reason=args.reason, market="opening", by=args.by,
             )
         elif args.command == "settle":
             breaker.change_order_book(

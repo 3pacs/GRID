@@ -26,7 +26,7 @@ depends_on = None
 
 STATEMENTS = (
     "ALTER TABLE risk_breaker_state ADD COLUMN IF NOT EXISTS order_book JSONB NOT NULL "
-    "DEFAULT '{\"orders\": {}, \"holdings\": {}, \"opened\": false}'",
+    "DEFAULT '{\"orders\": {}, \"holdings\": {}, \"clocks\": {}, \"opened\": \"\"}'",
     "ALTER TABLE risk_breaker_events DROP CONSTRAINT IF EXISTS risk_breaker_events_kind_check",
     "ALTER TABLE risk_breaker_events ADD CONSTRAINT risk_breaker_events_kind_check "
     "CHECK (kind IN ('stop', 'reset', 'outcome', 'folder', 'order'))",

@@ -134,7 +134,7 @@ class _RiskManager:
     @property
     def daily_loss_exceeded(self) -> bool:
         self._roll_day()
-        return self._daily_pnl < -self._max_daily_loss
+        return self._daily_pnl <= -self._max_daily_loss
 
     def check_order(self, market_id: str, side: str, size: float,
                     current_price: float) -> RiskCheckResult:
@@ -175,7 +175,7 @@ class _RiskManager:
         self._daily_pnl += pnl_delta
         self._total_pnl += pnl_delta
 
-        if self._enable_kill_switch and not self._halted and self._daily_pnl < self._kill_threshold:
+        if self._enable_kill_switch and not self._halted and self._daily_pnl <= self._kill_threshold:
             self._halted = True
             self._halt_reason = f"P&L ({self._daily_pnl:.2f}) below kill threshold ({self._kill_threshold:.2f})"
 
@@ -222,9 +222,11 @@ class _RiskManager:
 class CircuitBreakerConfig:
     """Configuration for GRID's circuit breaker.
 
+    The two loss limits are Anik's, 2026-12-29.
+
     Attributes:
-        max_daily_loss: Maximum allowed daily loss before halting (USD).
-        kill_switch_threshold: Loss that triggers immediate full halt (USD, negative).
+        max_daily_loss: Loss in one New York day at which new orders stop until the next day (USD).
+        kill_switch_threshold: Loss in one New York day that turns the switch on until someone turns it off (USD, negative).
         max_total_exposure: Maximum concurrent exposure (USD).
         max_positions: Maximum number of simultaneous regime positions.
         position_timeout_hours: Auto-close positions after this many hours.
@@ -232,8 +234,8 @@ class CircuitBreakerConfig:
         cooldown_after_halt_minutes: Minutes to wait after a halt before resuming.
     """
 
-    max_daily_loss: float = 5000.0
-    kill_switch_threshold: float = -10000.0
+    max_daily_loss: float = 500.0
+    kill_switch_threshold: float = -1000.0
     max_total_exposure: float = 50000.0
     max_positions: int = 10
     position_timeout_hours: float = 168.0

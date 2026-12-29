@@ -243,7 +243,7 @@ def test_kill_switch_via_record_outcome_blocks_subsequent_ticket():
     the kill-switch threshold, then verify the next ticket request is
     refused by the gate.
     """
-    # Default CircuitBreakerConfig has kill_switch_threshold=-10_000.
+    # Default CircuitBreakerConfig has kill_switch_threshold=-1_000.
     breaker = get_global_circuit_breaker()
     breaker.record_outcome(regime="GROWTH", pnl=-15_000.0)
     assert breaker.is_halted is True
