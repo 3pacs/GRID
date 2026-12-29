@@ -46,13 +46,25 @@ def _step(needle: str) -> dict:
 
 
 _FAKE = r"""
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 
 UNIT = os.environ["FAKE_UNIT"]
 path = Path(os.environ["FAKE_STATE"])
 state = json.loads(path.read_text())
 cmd, args = Path(sys.argv[0]).name, sys.argv[1:]
+
+
+def _worker(**changes):
+    # The simulated grid-worker rewrites its status file (scripts/worker.py DrainControl).
+    w = state["worker"]
+    w.update(changes)
+    receipt = {"protocol": 1, "pid": w["pid"], "worker_id": 7, "draining": w["draining"],
+               "drain_requested_at": w["requested_at"], "active_jobs": w["active"],
+               "drained": w["draining"] and w["active"] == 0, "updated_at": time.time()}
+    Path(state["status_file"]).write_text(json.dumps(receipt))
+
+
 if cmd == "sudo":
     cmd, args = args[0], args[1:]
 state["calls"].append([cmd, *args])
@@ -69,10 +81,20 @@ if cmd == "systemctl":
                    f"SubState={sub}\nUnitFileState={unit}\n")
     elif args == ["try-restart", UNIT]:
         state["restarts"] += 1
+        state["events"].append(f"try-restart(active={state['worker']['active']})")
     elif args == ["show", "-p", "MainPID", "--value", UNIT]:
         pids = state["pids"]
         j = state["pid_queries"]; state["pid_queries"] += 1
         out = str(pids[min(j, len(pids) - 1)]) + "\n"
+    elif args[:3] == ["kill", "--kill-who=main", "-s"] and args[4:] == [UNIT]:
+        sig, w = args[3], state["worker"]
+        state["events"].append(sig)
+        if not w["understands"]:
+            raise SystemExit(f"{sig} sent to a worker that does not speak the drain protocol")
+        if sig == "SIGUSR1" and w["responds"]:
+            _worker(draining=True, requested_at=time.time(), active=1 if w["busy_polls"] != 0 else 0)
+        elif sig == "SIGUSR2":
+            _worker(draining=False, requested_at=None)
     elif args[0] == "status":
         out = "fake status\n"
     else:
@@ -80,7 +102,13 @@ if cmd == "systemctl":
 elif cmd == "journalctl":
     out = "fake journal\n"
 elif cmd == "sleep":
-    pass
+    w = state.get("worker")
+    if w and w["draining"] and w["active"] and isinstance(w["busy_polls"], int):
+        w["busy_polls"] -= 1
+        if w["busy_polls"] <= 0:
+            # The side-effecting job commits and reports completion only now.
+            state["events"].append("job-completed")
+            _worker(active=0)
 elif cmd == "chmod":
     if args != ["+x", "scripts/deploy_verify_release_tree.sh"]:
         raise SystemExit(f"unexpected chmod {args!r}")
@@ -103,7 +131,15 @@ raise SystemExit(rc)
 """
 
 
-def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
+#: How the simulated grid-worker answers a drain. ``advertise``: it wrote a status file at
+#: start; ``file_pid``: the pid in it; ``understands``: SIGUSR1/2 are handled (False = a
+#: worker that predates the protocol, which a signal would kill); ``responds``: it acts on
+#: SIGUSR1; ``busy_polls``: sleeps until its running job finishes (0 = idle, None = never).
+IDLE = {"advertise": True, "file_pid": None, "understands": True, "responds": True, "busy_polls": 0}
+
+
+def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA, worker=None,
+         drain_timeout=None):
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     for name in ("sudo", "systemctl", "journalctl", "sleep", "chmod",
@@ -117,6 +153,24 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
     helper = scripts / "deploy_verify_release_tree.sh"
     helper.write_bytes((Path(REPO_ROOT) / "scripts/deploy_verify_release_tree.sh").read_bytes())
     helper.chmod(0o700)
+    (scripts / "worker_drain_receipt.py").write_bytes(
+        (Path(REPO_ROOT) / "scripts/worker_drain_receipt.py").read_bytes())
+    (fake_bin / "python3").symlink_to(sys.executable)
+    unit, label = case
+    drains = label == "grid-worker"
+    if drains:
+        # The drain step reads MainPID once before the settle window's two reads.
+        pids = (pids[0], *pids)
+    w = dict(IDLE, **(worker or {}))
+    status_file = tmp_path / "worker-status.json"
+    sim = {"pid": w["file_pid"] or pids[0], "draining": False, "requested_at": None, "active": 0,
+           "understands": w["understands"], "responds": w["responds"], "busy_polls": w["busy_polls"]}
+    if drains and w["advertise"]:
+        stale = bool(w.get("stale"))  # a drained receipt left by an earlier, abandoned request
+        status_file.write_text(json.dumps({
+            "protocol": 1, "pid": sim["pid"], "worker_id": 7, "draining": stale,
+            "drain_requested_at": 1.0 if stale else None, "active_jobs": 0, "drained": stale,
+            "updated_at": 1.0}))
     deploy = str(tmp_path / "release")
     states = [s.replace("{DEPLOY}", deploy) if isinstance(s, str) else s for s in states]
     state_path = tmp_path / "state.json"
@@ -124,12 +178,15 @@ def _run(tmp_path, case, *, states, pids=(4242,), cwd=None, sha=_EXPECTED_SHA):
         "states": states, "queries": 0, "calls": [], "restarts": 0,
         "pids": list(pids), "pid_queries": 0,
         "cwd": cwd or deploy, "deploy": deploy, "sha": sha,
+        "events": [], "worker": sim, "status_file": str(status_file),
     }))
     output = tmp_path / "output"
     output.write_text("")
-    unit, label = case
     env = {"PATH": str(fake_bin), "FAKE_STATE": str(state_path), "FAKE_UNIT": unit,
-           "DEPLOY_PATH": deploy, "GITHUB_OUTPUT": str(output), "LC_ALL": "C"}
+           "DEPLOY_PATH": deploy, "GITHUB_OUTPUT": str(output), "LC_ALL": "C",
+           "GRID_WORKER_STATUS_FILE": str(status_file)}
+    if drain_timeout is not None:
+        env["GRID_WORKER_DRAIN_TIMEOUT_S"] = str(drain_timeout)
 
     def sh(run):
         return subprocess.run(["/bin/bash", "-e", "-o", "pipefail", "-c", run],
@@ -278,3 +335,81 @@ def test_verify_rejects_wrong_cwd_or_sha(tmp_path, case, wrong):
     state = _run(tmp_path, case, states=[ELIGIBLE], **kw)
     assert state["results"][0].returncode == 0
     assert state["results"][-1].returncode != 0
+
+
+# ── grid-worker is drained before its restart ────────────────────────────────
+# Review of #1838 (agent-handoffs GRID/2026-12-22-pr1838-worker-restart-review.md): the reaper
+# retries a cut-off job, it does not undo one that committed before reporting completion. The
+# restart therefore waits for a drain receipt and is deferred when there is none.
+
+GW = ("grid-worker", "grid-worker")
+
+
+@pytest.mark.unit
+def test_idle_worker_is_drained_then_restarted_and_verified(tmp_path):
+    state = _run(tmp_path, GW, states=[ELIGIBLE])
+    assert [r.returncode for r in state["results"]] == [0, 0], state["results"][0].stdout
+    assert state["events"] == ["SIGUSR1", "try-restart(active=0)"]
+    assert state["output"] == ["verify=false", "verify=true"]
+    assert "drained after 0s" in state["results"][0].stdout
+
+
+@pytest.mark.unit
+def test_side_effecting_job_running_at_the_drain_defers_restart_until_it_completes(tmp_path):
+    """The failure-mode fixture the review asked for: a job has committed its side effects and has
+    not reported completion when the deploy arrives. No restart until it has; then restart and verify."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker={"busy_polls": 3})
+    assert [r.returncode for r in state["results"]] == [0, 0], state["results"][0].stdout
+    assert state["events"] == ["SIGUSR1", "job-completed", "try-restart(active=0)"]
+    assert state["restarts"] == 1
+    assert state["output"] == ["verify=false", "verify=true"]
+    assert "drained after 6s" in state["results"][0].stdout
+
+
+@pytest.mark.unit
+def test_drain_that_does_not_finish_in_time_is_cancelled_and_restart_deferred(tmp_path):
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker={"busy_polls": None}, drain_timeout=6)
+    assert [r.returncode for r in state["results"]] == [0]
+    assert state["events"] == ["SIGUSR1", "SIGUSR2"]
+    assert state["restarts"] == 0
+    assert state["output"] == ["verify=false"]
+    out = state["results"][0].stdout
+    assert "restart deferred after 6s" in out and "1 claimed job(s) still running" in out
+    assert "::warning::" in out
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("worker,why", [
+    ({"advertise": False, "understands": False}, "no status file"),
+    ({"file_pid": 999, "understands": False}, "belongs to pid 999"),
+])
+def test_worker_without_a_receipt_is_never_signalled_and_restart_deferred(tmp_path, worker, why):
+    """A worker that predates the protocol dies on SIGUSR1 (Python's default action), so it gets
+    no signal at all: the fake fails the step if it receives one."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker=worker)
+    assert [r.returncode for r in state["results"]] == [0], state["results"][0].stdout
+    assert state["events"] == []
+    assert state["restarts"] == 0
+    assert state["output"] == ["verify=false"]
+    assert "restart deferred, not drained" in state["results"][0].stdout
+    assert why in state["results"][0].stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("worker", [{"responds": False}, {"responds": False, "stale": True}])
+def test_receipt_older_than_this_request_never_counts(tmp_path, worker):
+    """Only a receipt for this deploy's own request counts, never one left by an earlier one."""
+    state = _run(tmp_path, GW, states=[ELIGIBLE], worker=worker, drain_timeout=4)
+    assert state["events"] == ["SIGUSR1", "SIGUSR2"]
+    assert state["restarts"] == 0
+    assert state["output"] == ["verify=false"]
+    assert "restart deferred after 4s" in state["results"][0].stdout
+
+
+@pytest.mark.unit
+def test_only_grid_worker_is_drained():
+    """The goal worker's step is unchanged: it claims no coordinator jobs."""
+    assert "SIGUSR1" not in _step("restart grid-goal-worker")["run"]
+    run = _step("restart grid-worker")["run"]
+    assert run.index("SIGUSR1") < run.index('sudo systemctl try-restart "$unit"')
+    assert "--kill-who=main" in run

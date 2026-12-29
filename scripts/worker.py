@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import json
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -429,6 +431,93 @@ def drain_finished_futures(active_futures):
         else:
             remaining.add(future)
     return remaining
+
+
+#: Version of the drain protocol below. The deploy reads it from the status file
+#: and never signals a worker that has not advertised it: Python's default action
+#: for SIGUSR1 is to terminate, so an older worker would be killed mid-job.
+DRAIN_PROTOCOL = 1
+
+#: Where the status file lives. The deploy runner on grid-svr runs as the same
+#: user as grid-worker, so it reads this file without sudo.
+DEFAULT_STATUS_FILE = "/data/grid/run/worker-status.json"
+
+
+class DrainControl:
+    """Stop claiming jobs on request, and say when no claimed job is still running.
+
+    SIGUSR1 asks for a drain: the main loop claims nothing more. SIGUSR2 resumes.
+    Jobs already claimed run to completion; nothing is cancelled. The status file
+    is the drain receipt the deploy waits for before it restarts the worker: it
+    reads ``drained`` only when a drain was requested and no claimed job is
+    still running. The coordinator's reaper retries a job at least once; it does
+    not undo a handler that committed before its completion was reported, so a
+    restart has to wait for completion rather than rely on the reaper.
+
+    Signal handlers only set fields; the main loop, the only place that claims,
+    reads them, so no claim starts after the loop has seen a drain request.
+    The status file is best effort: a host where it cannot be written keeps
+    running and claiming, and a deploy then finds no receipt and defers.
+    """
+
+    def __init__(self, status_file: str | None = None, clock=time.time):
+        self.status_file = status_file or os.environ.get("GRID_WORKER_STATUS_FILE") or DEFAULT_STATUS_FILE
+        self._clock = clock
+        self.drain_requested_at: float | None = None
+        self.worker_id = None
+        self._writable = True
+
+    def install(self) -> None:
+        signal.signal(signal.SIGUSR1, lambda *_: self.request())
+        signal.signal(signal.SIGUSR2, lambda *_: self.resume())
+
+    def request(self) -> None:
+        if self.drain_requested_at is None:
+            self.drain_requested_at = self._clock()
+
+    def resume(self) -> None:
+        self.drain_requested_at = None
+
+    @property
+    def draining(self) -> bool:
+        return self.drain_requested_at is not None
+
+    def claims_allowed(self) -> bool:
+        return not self.draining
+
+    def status(self, active_jobs: int) -> dict:
+        active_jobs = int(active_jobs)
+        return {
+            "protocol": DRAIN_PROTOCOL,
+            "pid": os.getpid(),
+            "worker_id": self.worker_id,
+            "draining": self.draining,
+            "drain_requested_at": self.drain_requested_at,
+            "active_jobs": active_jobs,
+            "drained": self.draining and active_jobs == 0,
+            "updated_at": self._clock(),
+        }
+
+    def write(self, active_jobs: int) -> bool:
+        """Replace the status file atomically; False (once logged) when it cannot be written."""
+        if not self._writable:
+            return False
+        path = Path(self.status_file)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(self.status(active_jobs), sort_keys=True))
+            os.replace(tmp, path)
+            return True
+        except OSError as exc:
+            self._writable = False
+            log.warning("Worker status file {p} not writable; deploys cannot drain this worker: {e}",
+                        p=path, e=exc)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return False
 
 
 def send_heartbeat(coordinator, worker_id, active_jobs=0):
@@ -1153,6 +1242,11 @@ def main():
     last_heartbeat = time.time()
     max_workers = max(int(args.max_concurrent or 1), 1)
     active_futures = set()
+    drain = DrainControl()
+    drain.worker_id = worker_id
+    drain.install()
+    drain.write(0)
+    was_draining = False
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         while True:
@@ -1164,12 +1258,28 @@ def main():
                     if send_heartbeat(coordinator, worker_id, active_jobs=len(active_futures)):
                         last_heartbeat = time.time()
 
+                # Written after finished jobs are collected and before any claim,
+                # so a "drained" receipt never hides a job claimed in this pass.
+                if drain.draining or was_draining:
+                    drain.write(len(active_futures))
+                    if drain.draining and not was_draining:
+                        log.info("Drain requested: no new claims; {n} job(s) still running",
+                                 n=len(active_futures))
+                    elif was_draining and not drain.draining:
+                        log.info("Drain cancelled: claiming again")
+                    was_draining = drain.draining
+                if drain.draining:
+                    time.sleep(1)
+                    continue
+
                 if args.heartbeat_only:
                     time.sleep(POLL_INTERVAL)
                     continue
 
                 slots = available_claim_slots(max_workers, len(active_futures))
                 for _ in range(slots):
+                    if not drain.claims_allowed():
+                        break
                     try:
                         job = claim_next_job(
                             coordinator,
