@@ -44,7 +44,8 @@ migration (the restarted services read and write as usual). It:
 3. **Restarts and checks** the same services as a deploy, each against the older commit.
 4. **Moves the rest.** Another service set to the live path that ran the abandoned release is
    restarted too. One pinned to that release (grid-scheduler, grid-intelligence, grid-realtime)
-   stays on it with a warning, and one that already ran another release is named and left alone. The
+   stays on it with a warning, as does one the deploy steps skip because it is disabled (a held
+   grid-worker is never restarted without its drain), and one that already ran another release is named and left alone. The
    run fails unless every other service that was running is up on the older release. A grid-worker too
    busy to be drained fails it, for example; dispatch the same rollback again once it is idle. A
    service that died in the first try is listed in the second, and has to be started by hand or

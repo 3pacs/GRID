@@ -44,9 +44,13 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 SHA = re.compile(r"[0-9a-f]{40}")
-# Restarted by deploy.yml on every deploy, when active and set to the live path.
+# Restarted by deploy.yml on every deploy, wherever they are set to: it points them at the live
+# path first. grid-hermes only while it is enabled.
+REPOINTED = {"grid-api.service", "grid-hermes.service"}
+# The same, but only when enabled and set to the live path. A disabled one is on hold, and
+# restarting a worker is only safe through the drain in its own step, never from here.
 RESTARTED = {
-    "grid-api.service", "grid-hermes.service", "grid-coordinator.service",
+    "grid-coordinator.service",
     "grid-goal-worker@grid-svr.service", "grid-worker.service", "astrogrid-api.service",
 }
 # Exit by themselves when the live path moves; systemd starts them again.
@@ -254,6 +258,8 @@ def running_services(live_path: Path) -> dict[str, Service]:
 
 def usual_restart(unit: str, service: Service, live_path: Path) -> bool:
     """Whether the deploy steps, or the service itself, take it to the new release."""
+    if unit in REPOINTED:
+        return unit == "grid-api.service" or service.enabled
     return service.workdir == str(live_path) and (
         unit in SELF_RESTARTING or (unit in RESTARTED and service.enabled))
 
@@ -297,19 +303,25 @@ def compare(live_path: Path, target: str) -> dict[str, Any]:
     differences += [f"packages: {name} differs, and the installed packages stay as they are"
                     for name in PACKAGE_FILES if packages[target][name] != packages[left][name]]
 
-    required, restart, stay, older = [], [], [], {}
+    required, restart, stay, held, older = [], [], [], [], {}
     services = running_services(live_path)
     for unit, service in services.items():
-        if not on_live_path(service.workdir, live_path):
+        if usual_restart(unit, service, live_path):
+            required.append(unit)
+        elif not on_live_path(service.workdir, live_path):
             if service.release in (left, UNREADABLE):
                 stay.append(unit)
-        elif usual_restart(unit, service, live_path) or service.release == target:
+        elif service.release == target:
             required.append(unit)
+        elif unit in REPOINTED | RESTARTED and service.release in (left, UNREADABLE):
+            held.append(unit)
         elif service.release in (left, UNREADABLE):
             required.append(unit)
             restart.append(unit)
         else:
             older[unit] = service.release
+    differences += [f"service: {unit} is not enabled, so it is on hold and stays on the release being left"
+                    for unit in held]
     down = [unit for unit in earlier_required(live_path, left, target) if unit not in services]
     differences += [f"service: {unit} is restarted too, which cuts off what it is doing" for unit in restart]
     differences += [f"service: {unit} is pinned to the release being left, or cannot be read, and is not touched"
@@ -322,7 +334,7 @@ def compare(live_path: Path, target: str) -> dict[str, Any]:
                            "check that no deploy or rollback is running")
     bound = [left, target, state, sorted(stamped or ()), packages, differences]
     return {"from": left, "to": target, "state": state, "marker": marker is not None,
-            "database": sorted(stamped or ()), "required": required, "restart": restart, "stay": stay,
+            "database": sorted(stamped or ()), "required": required, "restart": restart, "stay": stay + held,
             "older": older, "down": down, "differences": differences,
             "code": hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()[:12]}
 

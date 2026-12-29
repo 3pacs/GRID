@@ -358,6 +358,33 @@ def test_a_service_that_dies_in_its_restart_fails_this_run_and_the_next(make) ->
     assert server.finish(server.old).returncode == 0
 
 
+def test_a_disabled_worker_is_a_hold_and_is_never_restarted_undrained(make) -> None:
+    server = make()
+    server.unit("grid-worker", enabled="disabled")
+    refused = server.check(server.old)
+    assert "grid-worker.service is not enabled, so it is on hold" in refused.stdout
+    assert server.check(server.old, _code(refused)).returncode == 0
+    assert server.switch(server.old).returncode == 0
+    assert server.step("Restart grid-worker", server.old).returncode == 0
+    done = server.finish(server.old)
+    assert done.returncode == 0 and f"::warning::grid-worker.service runs {server.new}" in done.stdout
+    assert server.log.read_text() == ""
+
+
+def test_api_and_hermes_move_even_when_pinned_because_the_deploy_repoints_them(make) -> None:
+    for unit in ("grid-api", "grid-hermes"):
+        assert "zz-release-worktree.conf" in _step(f"Restart {unit}")["run"]
+    server = make()
+    for unit in ("grid-api", "grid-hermes"):
+        server.unit(unit, wd=server.releases / server.new)
+    assert server.check(server.old).returncode == 0  # nothing claims that they stay
+    assert server.switch(server.old).returncode == 0
+    assert server.finish(server.old).returncode == 1  # not repointed here, so not on the target
+    for unit in ("grid-api", "grid-hermes"):
+        server.unit(unit)
+    assert server.finish(server.old).returncode == 0
+
+
 def test_a_deploy_service_that_stopped_is_not_passed_over(make) -> None:
     server = make()
     server.unit("grid-coordinator", broken=True)
