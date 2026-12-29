@@ -122,3 +122,43 @@ rows with every multiplier at 1.0 (counts only; the 30 most recent days with Ora
   vetoed while the table was on were never stored, so whether any would have been
   published without it cannot be counted. The ensemble's combined call and the
   confidence the gateway read were not replayed.
+
+## Confidence tables: who teaches each, and who may read it
+
+Three things are learned from graded forecasts. They do not share readers.
+
+| Table | Rows | Learns from | Read by |
+|---|---|---|---|
+| `confidence_reliability_curves` | a model's name | public forecasts, grouped by the stored confidence (`intelligence/confidence_calibration.py`) | `calibrate_confidence`: this sets the stored `confidence` |
+| `confidence_reliability_curves` | `raw1:` + a model's name | public forecasts, grouped by the raw confidence; proven cells only (`intelligence/raw_confidence.py`) | `measured_rate`: recorded in `flow_context`, changes no call |
+| `confidence_admin_cells`, `confidence_admin_builds` | every cell with its coverage | every forecast, private-use included, grouped by the raw confidence (`intelligence/admin_confidence.py`) | `GET /api/v1/oracle/admin-confidence`, role `admin` only |
+
+**The admin cells (owner decision 2026-12-29).** While the Oracle runs on private-use
+data every forecast is tagged private-use, so the two public rows above learn nothing
+new. The admin cells are judged by the same rule as the `raw1:` cells
+(`raw_confidence.fairly_graded_calls` and `judge_cells`: made before its own close,
+graded after it, compared with the other tickers called on the same side, day and
+expiry), with the private-use forecasts included. They are a measurement for the owner:
+
+- No forecast path, guard, ticket, ensemble or scorecard reads them, and the build
+  writes neither `confidence_reliability_curves` nor a forecast. Giving a measured rate
+  any weight in a call needs its own reviewed change.
+- They are private, because a rate over private-use forecasts gives outcomes back. The
+  tables are named in one module and served by one admin-only route. A contributor gets
+  403 and the tables are not read. `tests/test_admin_confidence.py` fails when another
+  module names the tables, imports the module, or asks `fairly_graded_calls` for the
+  private-use cohort.
+- A cell below the minimum coverage (30 calls, 20 days, 6 expiry months) is stored
+  without hits, excess or p. A table constraint refuses a number without that coverage
+  or outside its range, and the reader checks the same again. The route shows such a
+  cell as `available: false` with the reason and its coverage counts. The constraint
+  holds a copy of the minimums; a test fails when they differ from the judge's, and
+  changing them needs a new migration.
+- A forecast made before the raw confidence was stored with it (#1939) carries no raw
+  value. It sets the bar the others are compared with and never forms a cell.
+- The nightly job (`python -m intelligence.confidence_calibration`) runs the three
+  builds in order: operational, `raw1:`, admin. The admin build replaces its cells in
+  one transaction; a failure keeps the previous ones and the job exits non-zero. One
+  admin build runs at a time (an advisory lock held to its commit), and the route reads
+  the build, the count and the cells in one snapshot, so a response never mixes two
+  builds.
